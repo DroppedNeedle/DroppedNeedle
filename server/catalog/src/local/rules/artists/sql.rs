@@ -5,6 +5,12 @@
 //! `residual_rules` once per query. Uses uniform sort keys
 //! (`favorite_artist_keys`) across `Seeded` and `Catalog` so cursor shapes stay
 //! identical regardless of planner dispatch.
+//!
+//! The lists a person's view narrows run `Catalog` too, over an
+//! [`ArtistTally`] in place of the kept counts: an artist's albums and
+//! appearances are then the view's. `ByName` reads them in name order
+//! instead, testing each artist, which a large library's first pages do
+//! with far fewer rows.
 
 #![allow(unused_parens)]
 
@@ -14,6 +20,7 @@ use crate::local::sql::{
     favorite_artist_keys, key_at, key_columns, order_by, rated_within,
 };
 use crate::local::stores::{ArtistScope, ArtistSort};
+use crate::local::view::sql::{ArtistTally, ViewRule, appears, leads};
 
 droppedneedle_kernel::sql_choice! {
     /// Artist scopes served on `/api/v3/library/artists`.
@@ -142,6 +149,10 @@ droppedneedle_kernel::sql! {
     family SMART_ARTIST_CATALOG_SCOPE_COUNT = smart_artist_catalog_scope_count;
     family SMART_ARTIST_CATALOG_TOTALS = smart_artist_catalog_totals;
 
+    /// A view's artists in name order, each tested for an album of it.
+    family SMART_ARTIST_BY_NAME_PAGE = smart_artist_by_name_page;
+    family SMART_ARTIST_BY_NAME_KEY_AT = smart_artist_by_name_key_at;
+
     /// Letter counts returned by the smart artist letters families.
     pub(crate) row SmartArtistLetterCount for family [
         smart_artist_seeded_letters,
@@ -191,26 +202,15 @@ fn scope_filter(scope: WebArtistScope) -> &'static str {
     }
 }
 
-fn min_tracks_pred(scope: WebArtistScope) -> &'static str {
-    match scope {
-        WebArtistScope::AlbumArtists => concat!(
-            " AND (? IS NULL OR (",
-            artist_min_led_tracks!("s.local_artist_id"),
-            ") = ?)"
-        ),
-        WebArtistScope::Contributors => concat!(
-            " AND (? IS NULL OR (",
-            artist_min_appearances!("s.local_artist_id"),
-            ") = ?)"
-        ),
-        WebArtistScope::All => concat!(
-            " AND (? IS NULL OR (",
-            artist_min_led_tracks!("s.local_artist_id"),
-            " OR ",
-            artist_min_appearances!("s.local_artist_id"),
-            ") = ?)"
-        ),
-    }
+fn min_tracks_pred(scope: WebArtistScope, rule: ViewRule) -> String {
+    let led = || artist_min_led_tracks("s.local_artist_id", rule);
+    let appearances = || artist_min_appearances("s.local_artist_id", rule);
+    let reaches = match scope {
+        WebArtistScope::AlbumArtists => led(),
+        WebArtistScope::Contributors => appearances(),
+        WebArtistScope::All => format!("{} OR {}", led(), appearances()),
+    };
+    format!(" AND (? IS NULL OR ({reaches}) = ?)")
 }
 
 fn residual_clause(mode: MatchMode) -> String {
@@ -259,14 +259,19 @@ fn seeded_from(sort: ArtistSort) -> String {
     )
 }
 
-fn catalog_from(sort: ArtistSort) -> String {
+fn catalog_from(sort: ArtistSort, tally: ArtistTally) -> String {
+    let counts = tally.table();
     let base = if sort == ArtistSort::Favorited {
-        "catalog_user_favorites fav \
-         CROSS JOIN library_artist_counts s ON s.local_artist_id = fav.item_id \
+        format!(
+            "catalog_user_favorites fav \
+         CROSS JOIN {counts} ON s.local_artist_id = fav.item_id \
          CROSS JOIN local_artists r ON r.id = s.local_artist_id"
+        )
     } else {
-        "library_artist_counts s \
+        format!(
+            "{counts} \
          CROSS JOIN local_artists r ON r.id = s.local_artist_id"
+        )
     };
     let extra = sort_extra_join(sort);
     format!("FROM {base}{extra}")
@@ -296,7 +301,7 @@ fn seeded_walk_inner(
 ) -> String {
     let keys = favorite_artist_keys(sort, descending);
     let sf = scope_filter(scope);
-    let mt = min_tracks_pred(scope);
+    let mt = min_tracks_pred(scope, ViewRule::Everything);
     let residual = residual_clause(mode);
     format!(
         "SELECT {} {} \
@@ -310,24 +315,34 @@ fn seeded_walk_inner(
 
 fn catalog_walk_inner(
     scope: WebArtistScope,
-    mode: MatchMode,
     sort: ArtistSort,
-    descending: bool,
+    shape: SmartArtistShape,
+    tally: ArtistTally,
 ) -> String {
-    let keys = favorite_artist_keys(sort, descending);
+    let keys = favorite_artist_keys(sort, shape.descending);
     let sf = scope_filter(scope);
-    let mt = min_tracks_pred(scope);
+    let mt = min_tracks_pred(scope, tally.rule());
     let fav_where = catalog_fav_where(sort);
     let fav_pred = catalog_fav_pred(sort);
-    let residual = residual_clause(mode);
+    let residual = residual_clause(shape.mode);
     format!(
         "SELECT {} {} \
-         WHERE {fav_where} AND (? IS NULL OR s.folded_name LIKE ? ESCAPE '\\'){sf}{mt}{ARTIST_RATED_PRED}{fav_pred}{residual} \
+         WHERE {fav_where} AND (? IS NULL OR s.folded_name LIKE ? ESCAPE '\\'){sf}{mt}{ARTIST_RATED_PRED}{fav_pred}{residual}{} \
          ORDER BY {} LIMIT ?",
         key_columns(&keys),
-        catalog_from(sort),
+        catalog_from(sort, tally),
+        after(&keys, shape.after_cursor),
         order_by(&keys),
     )
+}
+
+/// A walk from the top, for a key at a position or the letters.
+fn top(mode: MatchMode, descending: bool) -> SmartArtistShape {
+    SmartArtistShape {
+        mode,
+        descending,
+        after_cursor: false,
+    }
 }
 
 pub(crate) fn smart_artist_seeded_page(
@@ -337,7 +352,7 @@ pub(crate) fn smart_artist_seeded_page(
 ) -> String {
     let keys = favorite_artist_keys(sort, shape.descending);
     let sf = scope_filter(scope);
-    let mt = min_tracks_pred(scope);
+    let mt = min_tracks_pred(scope, ViewRule::Everything);
     let residual = residual_clause(shape.mode);
     format!(
         "{ARTIST_SEED_WITH}SELECT {} {} \
@@ -371,7 +386,7 @@ pub(crate) fn smart_artist_seeded_letters(scope: WebArtistScope, mode: MatchMode
 
 pub(crate) fn smart_artist_seeded_scope_count(scope: WebArtistScope, mode: MatchMode) -> String {
     let sf = scope_filter(scope);
-    let mt = min_tracks_pred(scope);
+    let mt = min_tracks_pred(scope, ViewRule::Everything);
     let residual = residual_clause(mode);
     format!(
         "{ARTIST_SEED_WITH}SELECT COUNT(*) FROM seed \
@@ -393,21 +408,12 @@ pub(crate) fn smart_artist_catalog_page(
     scope: WebArtistScope,
     sort: ArtistSort,
     shape: SmartArtistShape,
+    tally: ArtistTally,
 ) -> String {
-    let keys = favorite_artist_keys(sort, shape.descending);
-    let sf = scope_filter(scope);
-    let mt = min_tracks_pred(scope);
-    let fav_where = catalog_fav_where(sort);
-    let fav_pred = catalog_fav_pred(sort);
-    let residual = residual_clause(shape.mode);
     format!(
-        "{ARTIST_CATALOG_WITH}SELECT {} {} \
-         WHERE {fav_where} AND (? IS NULL OR s.folded_name LIKE ? ESCAPE '\\'){sf}{mt}{ARTIST_RATED_PRED}{fav_pred}{residual}{} \
-         ORDER BY {} LIMIT ?",
-        key_columns(&keys),
-        catalog_from(sort),
-        after(&keys, shape.after_cursor),
-        order_by(&keys),
+        "{ARTIST_CATALOG_WITH}{}{}",
+        tally.with(),
+        catalog_walk_inner(scope, sort, shape, tally)
     )
 }
 
@@ -416,34 +422,97 @@ pub(crate) fn smart_artist_catalog_key_at(
     mode: MatchMode,
     sort: ArtistSort,
     descending: bool,
+    tally: ArtistTally,
+) -> String {
+    format!(
+        "{ARTIST_CATALOG_WITH}{}{}",
+        tally.with(),
+        key_at(catalog_walk_inner(
+            scope,
+            sort,
+            top(mode, descending),
+            tally
+        ))
+    )
+}
+
+pub(crate) fn smart_artist_catalog_letters(
+    scope: WebArtistScope,
+    mode: MatchMode,
+    tally: ArtistTally,
+) -> String {
+    let walk = catalog_walk_inner(scope, ArtistSort::Name, top(mode, false), tally);
+    format!(
+        "{ARTIST_CATALOG_WITH}{}SELECT {LETTER_BUCKET} AS letter, COUNT(*) AS counted FROM ({walk}) GROUP BY letter",
+        tally.with()
+    )
+}
+
+pub(crate) fn smart_artist_catalog_scope_count(
+    scope: WebArtistScope,
+    mode: MatchMode,
+    tally: ArtistTally,
+) -> String {
+    let sf = scope_filter(scope);
+    let mt = min_tracks_pred(scope, tally.rule());
+    let residual = residual_clause(mode);
+    format!(
+        "{ARTIST_CATALOG_WITH}{}SELECT COUNT(*) FROM {} \
+         WHERE (? IS NULL OR s.folded_name LIKE ? ESCAPE '\\'){sf}{mt}{ARTIST_RATED_PRED}{EFFECTIVE_ARTIST_FAV_PRED}{residual}",
+        tally.with(),
+        tally.table()
+    )
+}
+
+pub(crate) fn smart_artist_catalog_totals(mode: MatchMode, tally: ArtistTally) -> String {
+    let residual = residual_clause(mode);
+    format!(
+        "{ARTIST_CATALOG_WITH}{}{ARTIST_TOTAL_COLUMNS}FROM {} \
+         WHERE (? IS NULL OR s.folded_name LIKE ? ESCAPE '\\'){ARTIST_RATED_PRED}{EFFECTIVE_ARTIST_FAV_PRED}{residual}",
+        tally.with(),
+        tally.table()
+    )
+}
+
+/// The name order with each artist tested for an album of the view in the
+/// scope: led, appeared on, or either. The binds of the catalog page by
+/// name.
+fn by_name_walk(scope: WebArtistScope, shape: SmartArtistShape, rule: ViewRule) -> String {
+    let keys = favorite_artist_keys(ArtistSort::Name, shape.descending);
+    let mt = min_tracks_pred(scope, rule);
+    let residual = residual_clause(shape.mode);
+    let in_view = match scope {
+        WebArtistScope::AlbumArtists => leads(rule),
+        WebArtistScope::Contributors => appears(rule),
+        WebArtistScope::All => format!("({} OR {})", leads(rule), appears(rule)),
+    };
+    format!(
+        "SELECT {} FROM local_artists r \
+         CROSS JOIN library_artist_counts s ON s.local_artist_id = r.id \
+         WHERE (? IS NULL OR s.folded_name LIKE ? ESCAPE '\\'){mt}{ARTIST_RATED_PRED}{EFFECTIVE_ARTIST_FAV_PRED}{residual} \
+         AND {in_view}{} ORDER BY {} LIMIT ?",
+        key_columns(&keys),
+        after(&keys, shape.after_cursor),
+        order_by(&keys),
+    )
+}
+
+pub(crate) fn smart_artist_by_name_page(
+    scope: WebArtistScope,
+    shape: SmartArtistShape,
+    rule: ViewRule,
+) -> String {
+    format!("{ARTIST_CATALOG_WITH}{}", by_name_walk(scope, shape, rule))
+}
+
+pub(crate) fn smart_artist_by_name_key_at(
+    scope: WebArtistScope,
+    mode: MatchMode,
+    descending: bool,
+    rule: ViewRule,
 ) -> String {
     format!(
         "{ARTIST_CATALOG_WITH}{}",
-        key_at(catalog_walk_inner(scope, mode, sort, descending))
-    )
-}
-
-pub(crate) fn smart_artist_catalog_letters(scope: WebArtistScope, mode: MatchMode) -> String {
-    let walk = catalog_walk_inner(scope, mode, ArtistSort::Name, false);
-    format!(
-        "{ARTIST_CATALOG_WITH}SELECT {LETTER_BUCKET} AS letter, COUNT(*) AS counted FROM ({walk}) GROUP BY letter"
-    )
-}
-
-pub(crate) fn smart_artist_catalog_scope_count(scope: WebArtistScope, mode: MatchMode) -> String {
-    let sf = scope_filter(scope);
-    let mt = min_tracks_pred(scope);
-    let residual = residual_clause(mode);
-    format!(
-        "{ARTIST_CATALOG_WITH}SELECT COUNT(*) FROM library_artist_counts s \
-         WHERE (? IS NULL OR s.folded_name LIKE ? ESCAPE '\\'){sf}{mt}{ARTIST_RATED_PRED}{EFFECTIVE_ARTIST_FAV_PRED}{residual}"
-    )
-}
-
-pub(crate) fn smart_artist_catalog_totals(mode: MatchMode) -> String {
-    let residual = residual_clause(mode);
-    format!(
-        "{ARTIST_CATALOG_WITH}{ARTIST_TOTAL_COLUMNS}FROM library_artist_counts s \
-         WHERE (? IS NULL OR s.folded_name LIKE ? ESCAPE '\\'){ARTIST_RATED_PRED}{EFFECTIVE_ARTIST_FAV_PRED}{residual}"
+        key_at(by_name_walk(scope, top(mode, descending), rule))
     )
 }

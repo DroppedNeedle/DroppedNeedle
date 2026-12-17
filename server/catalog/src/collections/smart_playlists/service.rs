@@ -17,6 +17,7 @@ use crate::local::{
     models::TrackView,
     rules::{MAX_PLAYLIST_LIMIT, MIN_PLAYLIST_LIMIT, TrackRule, validate_cursor_clock},
     services::{LibraryFailure, albums_without_art, list_smart_tracks},
+    view::LibraryView,
 };
 
 /// Errors returned when evaluating a smart playlist's matching tracks.
@@ -319,10 +320,11 @@ impl<'a> SmartPlaylistsService<'a> {
 
     pub async fn tracks(
         &self,
-        user_id: &str,
+        view: &LibraryView,
         id: String,
         page: PageRequest<MatchesCursor>,
     ) -> Result<Page<TrackView>, TracksError> {
+        let user_id = view.user_id();
         let playlist = match self
             .owned(user_id)
             .definition(id.clone())
@@ -388,7 +390,7 @@ impl<'a> SmartPlaylistsService<'a> {
         };
         let matches = list_smart_tracks(
             self.deps,
-            user_id,
+            view,
             &playlist.rule_group,
             snapshot_at,
             playlist.sort.to_track_sort(),

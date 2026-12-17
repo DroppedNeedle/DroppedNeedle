@@ -51,7 +51,9 @@ function fakeProfile() {
 			avatar_url: null,
 			role: 'user',
 			providers: ['local'],
-			created_at: 0
+			created_at: 0,
+			library_mode: 'whole',
+			adds_need_approval: false
 		},
 		'GET /api/v3/auth/providers': waits,
 		'GET /api/v3/auth/sessions': waits,

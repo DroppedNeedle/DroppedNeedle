@@ -34,6 +34,7 @@ const album: AlbumView = {
 	cover_available: true,
 	art_missing: false,
 	favorite: false,
+	place: 'yours',
 	date_added: 1,
 	contribution_id: null,
 	contribution_state: null

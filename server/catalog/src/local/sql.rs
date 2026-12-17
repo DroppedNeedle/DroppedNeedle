@@ -57,6 +57,7 @@ use super::player::{
     TrackKey, TrackSequence, TrackShape,
 };
 use super::stores::{AlbumSort, ArtistScope, ArtistSort, TrackSort};
+use super::view::sql::ViewRule;
 use droppedneedle_library::identity::asked_groups;
 use droppedneedle_library::{
     album_can_forget, all_owners, copy_of_group, match_flag_state, named_group_guess,
@@ -203,51 +204,44 @@ macro_rules! album_min_tracks {
     };
 }
 
-/// Whether an album artist, over an artist id column, reaches a number of
-/// tracks: the [`album_track!`]s of the distinct owned albums it leads
-/// (primary or co-credited), the count its card shows. It asks for the
-/// track at the number's place, so it reads that many at most. Binds the
-/// number less one.
-macro_rules! artist_min_led_tracks {
-    ($artist_id:literal) => {
-        concat!(
-            "EXISTS (SELECT 1 FROM (SELECT mla.id AS album_id FROM local_albums mla \
-             INDEXED BY idx_local_albums_artist_id WHERE mla.album_artist_id = ",
-            $artist_id,
-            " AND ",
-            $crate::local::sql::owned_album!("mla"),
-            " UNION ALL SELECT mlb.id AS album_id FROM local_album_artists mlaa \
-             INDEXED BY idx_local_album_artists_reverse \
-             JOIN local_albums mlb ON mlb.id = mlaa.local_album_id \
-             WHERE mlaa.local_artist_id = ",
-            $artist_id,
-            " AND mlb.album_artist_id != ",
-            $artist_id,
-            " AND ",
-            $crate::local::sql::owned_album!("mlb"),
-            " AND NOT EXISTS (SELECT 1 FROM local_album_artists mlae \
-             WHERE mlae.local_album_id = mlaa.local_album_id \
-             AND mlae.local_artist_id = mlaa.local_artist_id \
-             AND mlae.position < mlaa.position)) owned \
-             JOIN local_tracks ml INDEXED BY idx_local_tracks_album_availability ON ",
-            $crate::local::sql::album_track!("ml", "owned.album_id"),
-            " LIMIT 1 OFFSET ?)"
-        )
-    };
+/// Whether an album artist, over the artist id column `artist_id`, reaches
+/// a number of tracks: the [`album_track!`]s of the distinct owned albums
+/// of the view it leads (primary or co-credited), the count its card shows.
+/// It asks for the track at the number's place, so it reads that many at
+/// most. Binds the number less one.
+pub(crate) fn artist_min_led_tracks(artist_id: &str, rule: ViewRule) -> String {
+    format!(
+        "EXISTS (SELECT 1 FROM (SELECT mla.id AS album_id FROM local_albums mla \
+         INDEXED BY idx_local_albums_artist_id WHERE mla.album_artist_id = {artist_id} AND {}{} \
+         UNION ALL SELECT mlb.id AS album_id FROM local_album_artists mlaa \
+         INDEXED BY idx_local_album_artists_reverse \
+         JOIN local_albums mlb ON mlb.id = mlaa.local_album_id \
+         WHERE mlaa.local_artist_id = {artist_id} AND mlb.album_artist_id != {artist_id} AND {}{} \
+         AND NOT EXISTS (SELECT 1 FROM local_album_artists mlae \
+         WHERE mlae.local_album_id = mlaa.local_album_id \
+         AND mlae.local_artist_id = mlaa.local_artist_id \
+         AND mlae.position < mlaa.position)) owned \
+         JOIN local_tracks ml INDEXED BY idx_local_tracks_album_availability ON {} \
+         LIMIT 1 OFFSET ?)",
+        owned_album!("mla"),
+        rule.on("mla.id"),
+        owned_album!("mlb"),
+        rule.on("mlb.id"),
+        album_track!("ml", "owned.album_id"),
+    )
 }
 
-/// Whether a contributor, over an artist id column, reaches a number of
-/// appearances: its tracks on live albums someone else leads, as the kept
-/// credit pairs count them and its card shows. Binds the number less one.
-macro_rules! artist_min_appearances {
-    ($artist_id:literal) => {
-        concat!(
-            "(SELECT COALESCE(SUM(map.indexed_tracks), 0) \
-             FROM library_artist_album_credits map WHERE map.local_artist_id = ",
-            $artist_id,
-            " AND map.live = 1 AND map.appearance = 1) > ?"
-        )
-    };
+/// Whether a contributor, over the artist id column `artist_id`, reaches a
+/// number of appearances: its tracks on live albums of the view someone
+/// else leads, as the kept credit pairs count them and its card shows.
+/// Binds the number less one.
+pub(crate) fn artist_min_appearances(artist_id: &str, rule: ViewRule) -> String {
+    format!(
+        "(SELECT COALESCE(SUM(map.indexed_tracks), 0) \
+         FROM library_artist_album_credits map WHERE map.local_artist_id = {artist_id} \
+         AND map.live = 1 AND map.appearance = 1{}) > ?",
+        rule.on("map.local_album_id"),
+    )
 }
 
 /// Whether one user rated an item, its kind and id column given, within a
@@ -267,7 +261,7 @@ macro_rules! rated_within {
 
 #[cfg(test)]
 pub(crate) use album_primary_format;
-pub(crate) use {album_track, artist_min_appearances, artist_min_led_tracks, rated_within};
+pub(crate) use {album_track, rated_within};
 
 droppedneedle_kernel::sql! {
     /// Original date from the album's tags, including year or month precision.
@@ -1738,9 +1732,9 @@ pub(crate) fn title_keys() -> Vec<OrderKey> {
     vec![("a.title_folded", false), ("a.id", false)]
 }
 
-/// A page of the listed albums an artist leads: the artist twice, the
-/// cursor, the limit.
-pub(crate) fn led_album_page(after_cursor: bool) -> String {
+/// A page of the listed albums of the view an artist leads: the artist
+/// twice, the cursor, the limit.
+pub(crate) fn led_album_page(rule: ViewRule, after_cursor: bool) -> String {
     let keys = title_keys();
     format!(
         "SELECT {} FROM ( \
@@ -1748,21 +1742,24 @@ pub(crate) fn led_album_page(after_cursor: bool) -> String {
          UNION \
          SELECT laa.local_album_id AS id FROM local_album_artists laa \
          WHERE laa.local_artist_id = ?) owned \
-         JOIN local_albums a ON a.id = owned.id WHERE {}{} \
+         JOIN local_albums a ON a.id = owned.id WHERE {}{}{} \
          ORDER BY {} LIMIT ?",
         key_columns(&keys),
         owned_album!("a"),
+        rule.on("a.id"),
         after(&keys, after_cursor),
         order_by(&keys)
     )
 }
 
-/// A page of an artist's appearances: the artist, the cursor, the limit.
-pub(crate) fn appearance_page(after_cursor: bool) -> String {
+/// A page of an artist's appearances in the view: the artist, the cursor,
+/// the limit.
+pub(crate) fn appearance_page(rule: ViewRule, after_cursor: bool) -> String {
     let keys = title_keys();
     format!(
-        "SELECT {} FROM local_albums a WHERE {APPEARANCE_FILTER}{} ORDER BY {} LIMIT ?",
+        "SELECT {} FROM local_albums a WHERE {APPEARANCE_FILTER}{}{} ORDER BY {} LIMIT ?",
         key_columns(&keys),
+        rule.on("a.id"),
         after(&keys, after_cursor),
         order_by(&keys)
     )
@@ -2260,47 +2257,20 @@ enum ArtistIdCol {
 /// album artists by their led tracks, contributors by their appearances,
 /// each the count its card shows, and the other scopes by either. Binds
 /// the minimum, then the minimum less one, twice for the other scopes.
-fn min_tracks_test(scope: ArtistScope, id_col: ArtistIdCol) -> &'static str {
-    match (scope, id_col) {
-        (ArtistScope::AlbumArtists, ArtistIdCol::Walk) => {
-            concat!("((", artist_min_led_tracks!("min_artist"), ") = ?)")
+fn min_tracks_test(scope: ArtistScope, id_col: ArtistIdCol) -> String {
+    let artist = match id_col {
+        ArtistIdCol::Walk => "min_artist",
+        ArtistIdCol::ArtistRow => "r.id",
+        ArtistIdCol::CountsRow => "s.local_artist_id",
+    };
+    let led = || artist_min_led_tracks(artist, ViewRule::Everything);
+    let appearances = || artist_min_appearances(artist, ViewRule::Everything);
+    match scope {
+        ArtistScope::AlbumArtists => format!("(({}) = ?)", led()),
+        ArtistScope::Contributors => format!("(({}) = ?)", appearances()),
+        ArtistScope::All | ArtistScope::WithMusic => {
+            format!("(({} OR {}) = ?)", led(), appearances())
         }
-        (ArtistScope::AlbumArtists, ArtistIdCol::ArtistRow) => {
-            concat!("((", artist_min_led_tracks!("r.id"), ") = ?)")
-        }
-        (ArtistScope::AlbumArtists, ArtistIdCol::CountsRow) => {
-            concat!("((", artist_min_led_tracks!("s.local_artist_id"), ") = ?)")
-        }
-        (ArtistScope::Contributors, ArtistIdCol::Walk) => {
-            concat!("((", artist_min_appearances!("min_artist"), ") = ?)")
-        }
-        (ArtistScope::Contributors, ArtistIdCol::ArtistRow) => {
-            concat!("((", artist_min_appearances!("r.id"), ") = ?)")
-        }
-        (ArtistScope::Contributors, ArtistIdCol::CountsRow) => {
-            concat!("((", artist_min_appearances!("s.local_artist_id"), ") = ?)")
-        }
-        (ArtistScope::All | ArtistScope::WithMusic, ArtistIdCol::Walk) => concat!(
-            "((",
-            artist_min_led_tracks!("min_artist"),
-            " OR ",
-            artist_min_appearances!("min_artist"),
-            ") = ?)"
-        ),
-        (ArtistScope::All | ArtistScope::WithMusic, ArtistIdCol::ArtistRow) => concat!(
-            "((",
-            artist_min_led_tracks!("r.id"),
-            " OR ",
-            artist_min_appearances!("r.id"),
-            ") = ?)"
-        ),
-        (ArtistScope::All | ArtistScope::WithMusic, ArtistIdCol::CountsRow) => concat!(
-            "((",
-            artist_min_led_tracks!("s.local_artist_id"),
-            " OR ",
-            artist_min_appearances!("s.local_artist_id"),
-            ") = ?)"
-        ),
     }
 }
 
@@ -2323,7 +2293,7 @@ fn artist_tests(scope: ArtistScope, id_col: ArtistIdCol, min_tracks: bool, rated
         tests.push(min_tracks_test(scope, id_col));
     }
     if rated {
-        tests.push(rating_test(id_col));
+        tests.push(rating_test(id_col).to_owned());
     }
     tests.join(" AND ")
 }
@@ -2596,39 +2566,43 @@ pub(crate) fn artist_rows(ids: ListLen) -> String {
     )
 }
 
-/// Owned albums led per artist id and their indexed tracks, whoever is
-/// credited on them, one grouped pass over `ids` leaders (bound twice).
-pub(crate) fn artist_album_counts(ids: ListLen) -> String {
+/// Owned albums of the view led per artist id and their indexed tracks,
+/// whoever is credited on them, one grouped pass over `ids` leaders (bound
+/// twice).
+pub(crate) fn artist_album_counts(ids: ListLen, rule: ViewRule) -> String {
     let ids = marks(ids);
     format!(
         "SELECT owned.artist_id AS id, COUNT(*) AS total, \
          SUM((SELECT COUNT(*) FROM local_tracks t WHERE {})) AS tracks \
          FROM ( \
              SELECT la.album_artist_id AS artist_id, la.id AS album_id \
-             FROM local_albums la WHERE la.album_artist_id IN ({ids}) AND {} \
+             FROM local_albums la WHERE la.album_artist_id IN ({ids}) AND {}{} \
              UNION \
              SELECT laa.local_artist_id AS artist_id, lb.id AS album_id \
              FROM local_album_artists laa \
              JOIN local_albums lb ON lb.id = laa.local_album_id \
-             WHERE laa.local_artist_id IN ({ids}) AND {} \
+             WHERE laa.local_artist_id IN ({ids}) AND {}{} \
          ) owned GROUP BY 1",
         album_track!("t", "owned.album_id"),
         owned_album!("la"),
-        owned_album!("lb")
+        rule.on("la.id"),
+        owned_album!("lb"),
+        rule.on("lb.id"),
     )
 }
 
 /// Indexed credited tracks, appearance albums and appearance tracks per
-/// artist id, from the kept artist and album pairs of live albums. An
-/// appearance is on an album led by someone else.
-pub(crate) fn artist_credit_counts(ids: ListLen) -> String {
+/// artist id, from the kept artist and album pairs of the view's live
+/// albums. An appearance is on an album led by someone else.
+pub(crate) fn artist_credit_counts(ids: ListLen, rule: ViewRule) -> String {
     format!(
         "SELECT p.local_artist_id AS id, SUM(p.indexed_tracks) AS tracks, \
          SUM(p.appearance) AS appearances, \
          SUM(p.appearance * p.indexed_tracks) AS appearance_tracks \
          FROM library_artist_album_credits p \
-         WHERE p.local_artist_id IN ({}) AND p.live = 1 GROUP BY 1",
-        marks(ids)
+         WHERE p.local_artist_id IN ({}) AND p.live = 1{} GROUP BY 1",
+        marks(ids),
+        rule.on("p.local_album_id"),
     )
 }
 

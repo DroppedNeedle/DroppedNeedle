@@ -29,6 +29,7 @@ use local::stores::{
     After, AlbumFilter, AlbumSort, ArtistScope, ArtistSort, BoxFuture, LyricsPort, StoreError,
     TrackFilter, TrackSort,
 };
+use local::view::LibraryView;
 use serde_json::Value;
 use tower::ServiceExt as _;
 
@@ -64,7 +65,7 @@ fn scripted_lyrics() -> ScriptedLyrics {
 /// lyrics route, or the production lyrics without an online lookup. The
 /// cover cache, the download policy and the users come from `beside`;
 /// the metadata catalog holds no releases and calls no provider.
-fn deps(beside: &AuthRig, db: &Db, lyrics: Option<Arc<dyn LyricsPort>>) -> LibraryDeps {
+pub(crate) fn deps(beside: &AuthRig, db: &Db, lyrics: Option<Arc<dyn LyricsPort>>) -> LibraryDeps {
     let catalog = LocalCatalog::new(db.clone());
     let files = LibraryFiles::new(db.clone(), SharedResolver::default());
     let releases = crate::common::bundles::offline_catalog(db, beside.deps.clone());
@@ -91,6 +92,12 @@ fn deps(beside: &AuthRig, db: &Db, lyrics: Option<Arc<dyn LyricsPort>>) -> Libra
             droppedneedle_catalog::collections::smart_playlists::SmartSummaryCache::new(),
         ),
     }
+}
+
+/// Every album the server holds, asked for by `user`.
+fn server_of(user: &str) -> LibraryView {
+    let caller = test_principal(user, Role::User, "s", SessionKind::Standard);
+    LibraryView::of(&caller, local::models::LibraryViewKind::Server).expect("anyone may ask")
 }
 
 /// The signed-in user the routes run as.
@@ -267,7 +274,7 @@ async fn server_play_totals_are_aggregate_and_admin_only() {
     let service_deps = deps(&rig, fixture.runtime.db(), None);
     let album_err = local::services::list_albums(
         &service_deps,
-        "user-ada",
+        &server_of("user-ada"),
         &local::models::ListPageQuery::default(),
         &local::models::AlbumQuery {
             sort: Some(local::models::AlbumListSort::ServerPlays),
@@ -283,7 +290,7 @@ async fn server_play_totals_are_aggregate_and_admin_only() {
     );
     let track_err = local::services::list_tracks(
         &service_deps,
-        "user-ada",
+        &server_of("user-ada"),
         &local::models::ListPageQuery::default(),
         &local::models::TrackQuery {
             sort: Some(local::models::TrackListSort::ServerPlays),
@@ -312,7 +319,7 @@ fn app(deps: LibraryDeps, caller: Option<(&str, Role)>) -> Router {
     }
 }
 
-async fn get(app: Router, path: &str) -> (StatusCode, Value) {
+pub(crate) async fn get(app: Router, path: &str) -> (StatusCode, Value) {
     let response = app
         .oneshot(
             Request::get(path)
@@ -524,7 +531,7 @@ async fn sqlite_fixture() -> SqliteFixture {
 /// A release document for the missing-tracks tests: one disc of `tracks`
 /// by `artist`, 200 s each, then a medium for each `(position, format)` in
 /// `extra` holding one bonus track.
-fn release_document(
+pub(crate) fn release_document(
     id: &str,
     group: &str,
     title: &str,
@@ -856,7 +863,14 @@ async fn the_seeded_catalog_reads_back() {
     let filter = AlbumFilter::default();
     let (albums, total) = fixture
         .catalog
-        .list_albums(&filter, AlbumSort::Name, false, 50, &After::default())
+        .list_albums(
+            &LibraryView::everything(),
+            &filter,
+            AlbumSort::Name,
+            false,
+            50,
+            &After::default(),
+        )
         .await
         .map(|page| (page.items, page.total))
         .expect("albums list");
@@ -918,7 +932,14 @@ async fn the_seeded_catalog_reads_back() {
     ] {
         let (_, total) = fixture
             .catalog
-            .list_albums(&filter, AlbumSort::Name, false, 50, &After::default())
+            .list_albums(
+                &LibraryView::everything(),
+                &filter,
+                AlbumSort::Name,
+                false,
+                50,
+                &After::default(),
+            )
             .await
             .map(|page| (page.items, page.total))
             .expect(case);
@@ -929,7 +950,14 @@ async fn the_seeded_catalog_reads_back() {
     let filter = AlbumFilter::default();
     let (albums, _) = fixture
         .catalog
-        .list_albums(&filter, AlbumSort::Artist, false, 50, &After::default())
+        .list_albums(
+            &LibraryView::everything(),
+            &filter,
+            AlbumSort::Artist,
+            false,
+            50,
+            &After::default(),
+        )
         .await
         .map(|page| (page.items, page.total))
         .expect("artist sort");
@@ -943,7 +971,14 @@ async fn the_seeded_catalog_reads_back() {
     );
     let (albums, _) = fixture
         .catalog
-        .list_albums(&filter, AlbumSort::Artist, true, 50, &After::default())
+        .list_albums(
+            &LibraryView::everything(),
+            &filter,
+            AlbumSort::Artist,
+            true,
+            50,
+            &After::default(),
+        )
         .await
         .map(|page| (page.items, page.total))
         .expect("artist sort desc");
@@ -1029,7 +1064,7 @@ async fn the_seeded_catalog_reads_back() {
 
     let a1 = fixture
         .catalog
-        .get_artist("a1")
+        .get_artist(&LibraryView::everything(), "a1")
         .await
         .expect("lookup runs")
         .expect("a1 found");
@@ -1048,7 +1083,7 @@ async fn the_seeded_catalog_reads_back() {
 
     let a3 = fixture
         .catalog
-        .get_artist("a3")
+        .get_artist(&LibraryView::everything(), "a3")
         .await
         .expect("lookup runs")
         .expect("a3 found");
@@ -1066,7 +1101,7 @@ async fn the_seeded_catalog_reads_back() {
 
     let (led_albums, total) = fixture
         .catalog
-        .led_albums("a1", 50, &After::default())
+        .led_albums(&LibraryView::everything(), "a1", 50, &After::default())
         .await
         .map(|page| (page.items, page.total))
         .expect("led list");
@@ -1075,7 +1110,7 @@ async fn the_seeded_catalog_reads_back() {
 
     let (appearances, total) = fixture
         .catalog
-        .artist_appearances("a3", 50, &After::default())
+        .artist_appearances(&LibraryView::everything(), "a3", 50, &After::default())
         .await
         .map(|page| (page.items, page.total))
         .expect("appearances list");
@@ -1089,7 +1124,14 @@ async fn the_seeded_catalog_reads_back() {
     };
     let (tracks, total) = fixture
         .catalog
-        .list_tracks(&filter, TrackSort::Title, false, 50, &After::default())
+        .list_tracks(
+            &LibraryView::everything(),
+            &filter,
+            TrackSort::Title,
+            false,
+            50,
+            &After::default(),
+        )
         .await
         .map(|page| (page.items, page.total))
         .expect("q filter");
@@ -1103,7 +1145,14 @@ async fn the_seeded_catalog_reads_back() {
     };
     let (_, total) = fixture
         .catalog
-        .list_tracks(&filter, TrackSort::Title, false, 50, &After::default())
+        .list_tracks(
+            &LibraryView::everything(),
+            &filter,
+            TrackSort::Title,
+            false,
+            50,
+            &After::default(),
+        )
         .await
         .map(|page| (page.items, page.total))
         .expect("genre filter");
@@ -1115,7 +1164,14 @@ async fn the_seeded_catalog_reads_back() {
     };
     let (tracks, total) = fixture
         .catalog
-        .list_tracks(&filter, TrackSort::Title, false, 50, &After::default())
+        .list_tracks(
+            &LibraryView::everything(),
+            &filter,
+            TrackSort::Title,
+            false,
+            50,
+            &After::default(),
+        )
         .await
         .map(|page| (page.items, page.total))
         .expect("artist filter");
@@ -1132,7 +1188,11 @@ async fn the_seeded_catalog_reads_back() {
         "a missing track"
     );
 
-    let stats = fixture.catalog.stats().await.expect("stats read");
+    let stats = fixture
+        .catalog
+        .stats(&LibraryView::everything())
+        .await
+        .expect("stats read");
     assert_eq!(
         (stats.total_albums, stats.total_artists, stats.total_tracks),
         (3, 3, 4),
@@ -1143,7 +1203,11 @@ async fn the_seeded_catalog_reads_back() {
     assert_eq!(stats.format_breakdown.get("mp3"), Some(&1), "stats");
 
     // Genres and decades.
-    let genres = fixture.catalog.genres().await.expect("genres list");
+    let genres = fixture
+        .catalog
+        .genres(&LibraryView::everything())
+        .await
+        .expect("genres list");
     assert_eq!(genres.len(), 2, "genres");
     assert_eq!(genres[0].folded_name, "rock", "genres");
     assert_eq!(
@@ -1152,7 +1216,11 @@ async fn the_seeded_catalog_reads_back() {
         "genres"
     );
 
-    let decades = fixture.catalog.decades().await.expect("decades list");
+    let decades = fixture
+        .catalog
+        .decades(&LibraryView::everything())
+        .await
+        .expect("decades list");
     assert_eq!(decades.len(), 2, "decades");
     assert_eq!(decades[0].cover_album_id.as_deref(), Some("al1"));
     assert_eq!(decades[1].cover_album_id, None);
@@ -1181,13 +1249,13 @@ async fn the_seeded_catalog_reads_back() {
     );
     let counts = fixture
         .catalog
-        .favorite_counts("u1")
+        .favorite_counts(&server_of("u1"))
         .await
         .expect("counts read");
     assert_eq!(counts, (1, 1, 1), "favourites");
     let counts = fixture
         .catalog
-        .favorite_counts("nobody")
+        .favorite_counts(&server_of("nobody"))
         .await
         .expect("counts read");
     assert_eq!(counts, (0, 0, 0), "no favourites");
@@ -2847,7 +2915,10 @@ async fn genres_cache_hits_on_same_revision_and_refreshes_on_bump() {
     let db = fixture.runtime.db();
     let catalog = LocalCatalog::new(db.clone());
 
-    let first = catalog.genres().await.expect("initial genres");
+    let first = catalog
+        .genres(&LibraryView::everything())
+        .await
+        .expect("initial genres");
     let initial_count = first.len();
 
     // Update a track's genre WITHOUT bumping library_catalog_revision:
@@ -2862,7 +2933,10 @@ async fn genres_cache_hits_on_same_revision_and_refreshes_on_bump() {
     })
     .await
     .unwrap();
-    let cached = catalog.genres().await.expect("cached genres");
+    let cached = catalog
+        .genres(&LibraryView::everything())
+        .await
+        .expect("cached genres");
     assert_eq!(cached.len(), initial_count);
     assert!(
         !cached.iter().any(|g| g.folded_name == "shoegaze"),
@@ -2880,7 +2954,10 @@ async fn genres_cache_hits_on_same_revision_and_refreshes_on_bump() {
     })
     .await
     .unwrap();
-    let refreshed = catalog.genres().await.expect("refreshed genres");
+    let refreshed = catalog
+        .genres(&LibraryView::everything())
+        .await
+        .expect("refreshed genres");
     assert!(
         refreshed.iter().any(|g| g.folded_name == "shoegaze"),
         "genres() must refresh after library_catalog_revision advances"
@@ -2898,7 +2975,10 @@ async fn genres_cache_hits_on_same_revision_and_refreshes_on_bump() {
     .await
     .unwrap();
     let artists = catalog
-        .artists_by_ids(&["a-live".to_owned(), "a-retired".to_owned()])
+        .artists_by_ids(
+            &LibraryView::everything(),
+            &["a-live".to_owned(), "a-retired".to_owned()],
+        )
         .await
         .expect("artists_by_ids");
     assert_eq!(artists.len(), 1);

@@ -6,6 +6,12 @@
 //! walks used when no positive seed exists or every positive seed exceeds
 //! `SEED_CAP`). `SMART_TRACK_SEEDED_*`, `TRACK_SEED_PROBE`, and
 //! `CURRENT_ARTISTS` stay out of `TRACK_WALKS` in `persist_schema.rs`.
+//!
+//! They also serve the lists a person's view narrows, with no rules when
+//! the request has none: `Catalog` takes a [`ViewLead`], which says where
+//! the walk starts, and `Seeded` a [`ViewRule`] on the seeds. A narrowed
+//! `Catalog` page answers its keys alone, since most leads sort every row
+//! they read; the caller reads the page's tracks by id.
 
 use droppedneedle_kernel::db::statement::ListLen;
 
@@ -17,6 +23,7 @@ use crate::local::sql::{
     order_by, track_keys, track_play_sort_join, track_words,
 };
 use crate::local::stores::TrackSort;
+use crate::local::view::sql::{ViewLead, ViewRule};
 
 droppedneedle_kernel::sql_choice! {
     /// Whether residual rules require every rule to match or any rule to match.
@@ -385,11 +392,12 @@ fn seeded_from(sort: TrackSort, with_lookups: bool) -> String {
     }
 }
 
-fn catalog_from(sort: TrackSort, with_lookups: bool) -> String {
-    let base = if sort == TrackSort::Favorited {
-        FAVORITE_TRACKS
+/// What a catalog statement reads, and the view's part of its `WHERE`.
+fn catalog_from(sort: TrackSort, with_lookups: bool, lead: ViewLead) -> (String, String) {
+    let (base, view) = if sort == TrackSort::Favorited {
+        (FAVORITE_TRACKS, lead.rule().on("t.local_album_id"))
     } else {
-        "local_tracks t"
+        lead.tracks()
     };
     let lookups = if with_lookups { TRACK_LOOKUPS } else { "" };
     let seed = if sort == TrackSort::Random {
@@ -398,10 +406,20 @@ fn catalog_from(sort: TrackSort, with_lookups: bool) -> String {
         ""
     };
     let plays = track_play_sort_join(sort);
-    if lookups.is_empty() {
+    let from = if lookups.is_empty() {
         format!("FROM {base}{seed}{plays}")
     } else {
         format!("FROM {base} {lookups}{seed}{plays}")
+    };
+    (from, view)
+}
+
+/// The live test and substring match of a catalog total: a narrowed one
+/// reads many tracks' keys, as a walk does.
+fn catalog_like(lead: ViewLead) -> String {
+    match lead {
+        ViewLead::Everything => TRACK_LIKE.to_owned(),
+        _ => format!("{LIVE_TRACK_WALK}{TRACK_TEXT_LIKE}"),
     }
 }
 
@@ -413,74 +431,116 @@ fn catalog_fav_pred(sort: TrackSort) -> &'static str {
     }
 }
 
-fn seeded_page(sort: TrackSort, shape: SmartTrackShape, text: &str) -> String {
+fn seeded_page(sort: TrackSort, shape: SmartTrackShape, rule: ViewRule, text: &str) -> String {
     let keys = track_keys(sort, shape.descending);
     let residual = residual_clause(shape.mode);
     format!(
-        "{TRACK_SEED_WITH}SELECT {TRACK_COLUMNS}, {} {} WHERE {text}{TRACK_SCOPE}{residual}{} ORDER BY {} LIMIT ?",
+        "{TRACK_SEED_WITH}SELECT {TRACK_COLUMNS}, {} {} WHERE {text}{TRACK_SCOPE}{residual}{}{} ORDER BY {} LIMIT ?",
         key_columns(&keys),
         seeded_from(sort, true),
+        rule.on("t.local_album_id"),
         after(&keys, shape.after_cursor),
         order_by(&keys),
     )
 }
 
-fn catalog_page(sort: TrackSort, shape: SmartTrackShape, text: &str) -> String {
+fn catalog_page(sort: TrackSort, shape: SmartTrackShape, lead: ViewLead, text: &str) -> String {
+    if lead != ViewLead::Everything {
+        return format!(
+            "{TRACK_CATALOG_WITH}{}",
+            catalog_walk_inner(shape, sort, lead, text)
+        );
+    }
     let keys = track_keys(sort, shape.descending);
+    let (from, _) = catalog_from(sort, true, lead);
     let fav = catalog_fav_pred(sort);
     let residual = residual_clause(shape.mode);
     format!(
-        "{TRACK_CATALOG_WITH}SELECT {TRACK_COLUMNS}, {} {} WHERE {text}{TRACK_SCOPE}{fav}{residual}{} ORDER BY {} LIMIT ?",
+        "{TRACK_CATALOG_WITH}SELECT {TRACK_COLUMNS}, {} {from} WHERE {text}{TRACK_SCOPE}{fav}{residual}{} ORDER BY {} LIMIT ?",
         key_columns(&keys),
-        catalog_from(sort, true),
         after(&keys, shape.after_cursor),
         order_by(&keys),
     )
 }
 
-fn seeded_walk_inner(mode: MatchMode, sort: TrackSort, descending: bool, text: &str) -> String {
+fn seeded_walk_inner(
+    mode: MatchMode,
+    sort: TrackSort,
+    descending: bool,
+    rule: ViewRule,
+    text: &str,
+) -> String {
     let keys = track_keys(sort, descending);
     let residual = residual_clause(mode);
     format!(
-        "SELECT {} {} WHERE {text}{TRACK_SCOPE}{residual} ORDER BY {} LIMIT ?",
+        "SELECT {} {} WHERE {text}{TRACK_SCOPE}{residual}{} ORDER BY {} LIMIT ?",
         key_columns(&keys),
         seeded_from(sort, false),
+        rule.on("t.local_album_id"),
         order_by(&keys),
     )
 }
 
-fn catalog_walk_inner(mode: MatchMode, sort: TrackSort, descending: bool, text: &str) -> String {
-    let keys = track_keys(sort, descending);
+fn catalog_walk_inner(
+    shape: SmartTrackShape,
+    sort: TrackSort,
+    lead: ViewLead,
+    text: &str,
+) -> String {
+    let keys = track_keys(sort, shape.descending);
+    let (from, view) = catalog_from(sort, false, lead);
     let fav = catalog_fav_pred(sort);
-    let residual = residual_clause(mode);
+    let residual = residual_clause(shape.mode);
     format!(
-        "SELECT {} {} WHERE {text}{TRACK_SCOPE}{fav}{residual} ORDER BY {} LIMIT ?",
+        "SELECT {} {from} WHERE {text}{TRACK_SCOPE}{fav}{residual}{view}{} ORDER BY {} LIMIT ?",
         key_columns(&keys),
-        catalog_from(sort, false),
+        after(&keys, shape.after_cursor),
         order_by(&keys),
     )
 }
 
-pub(crate) fn smart_track_seeded_page_like(sort: TrackSort, shape: SmartTrackShape) -> String {
-    seeded_page(sort, shape, TRACK_LIKE)
+/// A catalog walk from the top, for a key at a position or the letters.
+fn catalog_top(
+    mode: MatchMode,
+    sort: TrackSort,
+    descending: bool,
+    lead: ViewLead,
+    text: &str,
+) -> String {
+    let shape = SmartTrackShape {
+        mode,
+        descending,
+        after_cursor: false,
+    };
+    catalog_walk_inner(shape, sort, lead, text)
+}
+
+pub(crate) fn smart_track_seeded_page_like(
+    sort: TrackSort,
+    shape: SmartTrackShape,
+    rule: ViewRule,
+) -> String {
+    seeded_page(sort, shape, rule, TRACK_LIKE)
 }
 
 pub(crate) fn smart_track_seeded_page_words(
     short: ListLen,
     sort: TrackSort,
     shape: SmartTrackShape,
+    rule: ViewRule,
 ) -> String {
-    seeded_page(sort, shape, &track_words(short))
+    seeded_page(sort, shape, rule, &track_words(short))
 }
 
 pub(crate) fn smart_track_seeded_key_at_like(
     mode: MatchMode,
     sort: TrackSort,
     descending: bool,
+    rule: ViewRule,
 ) -> String {
     format!(
         "{TRACK_SEED_WITH}{}",
-        key_at(seeded_walk_inner(mode, sort, descending, TRACK_LIKE))
+        key_at(seeded_walk_inner(mode, sort, descending, rule, TRACK_LIKE))
     )
 }
 
@@ -489,6 +549,7 @@ pub(crate) fn smart_track_seeded_key_at_words(
     mode: MatchMode,
     sort: TrackSort,
     descending: bool,
+    rule: ViewRule,
 ) -> String {
     format!(
         "{TRACK_SEED_WITH}{}",
@@ -496,13 +557,18 @@ pub(crate) fn smart_track_seeded_key_at_words(
             mode,
             sort,
             descending,
+            rule,
             &track_words(short)
         ))
     )
 }
 
-pub(crate) fn smart_track_seeded_letters_like(mode: MatchMode, sort: TrackSort) -> String {
-    let walk = seeded_walk_inner(mode, sort, false, TRACK_LIKE);
+pub(crate) fn smart_track_seeded_letters_like(
+    mode: MatchMode,
+    sort: TrackSort,
+    rule: ViewRule,
+) -> String {
+    let walk = seeded_walk_inner(mode, sort, false, rule, TRACK_LIKE);
     format!(
         "{TRACK_SEED_WITH}SELECT {LETTER_BUCKET} AS letter, COUNT(*) AS counted FROM ({walk}) GROUP BY letter"
     )
@@ -512,49 +578,62 @@ pub(crate) fn smart_track_seeded_letters_words(
     short: ListLen,
     mode: MatchMode,
     sort: TrackSort,
+    rule: ViewRule,
 ) -> String {
-    let walk = seeded_walk_inner(mode, sort, false, &track_words(short));
+    let walk = seeded_walk_inner(mode, sort, false, rule, &track_words(short));
     format!(
         "{TRACK_SEED_WITH}SELECT {LETTER_BUCKET} AS letter, COUNT(*) AS counted FROM ({walk}) GROUP BY letter"
     )
 }
 
-pub(crate) fn smart_track_seeded_count_like(mode: MatchMode) -> String {
+pub(crate) fn smart_track_seeded_count_like(mode: MatchMode, rule: ViewRule) -> String {
     let residual = residual_clause(mode);
     format!(
-        "{TRACK_SEED_WITH}SELECT COUNT(*) FROM seed CROSS JOIN local_tracks t ON t.id = seed.track_id WHERE {TRACK_LIKE}{TRACK_SCOPE}{residual}"
+        "{TRACK_SEED_WITH}SELECT COUNT(*) FROM seed CROSS JOIN local_tracks t ON t.id = seed.track_id WHERE {TRACK_LIKE}{TRACK_SCOPE}{residual}{}",
+        rule.on("t.local_album_id")
     )
 }
 
-pub(crate) fn smart_track_seeded_count_words(short: ListLen, mode: MatchMode) -> String {
+pub(crate) fn smart_track_seeded_count_words(
+    short: ListLen,
+    mode: MatchMode,
+    rule: ViewRule,
+) -> String {
     let residual = residual_clause(mode);
     format!(
-        "{TRACK_SEED_WITH}SELECT COUNT(*) FROM seed CROSS JOIN local_tracks t ON t.id = seed.track_id WHERE {}{TRACK_SCOPE}{residual}",
-        track_words(short)
+        "{TRACK_SEED_WITH}SELECT COUNT(*) FROM seed CROSS JOIN local_tracks t ON t.id = seed.track_id WHERE {}{TRACK_SCOPE}{residual}{}",
+        track_words(short),
+        rule.on("t.local_album_id")
     )
 }
 
-pub(crate) fn smart_track_catalog_page_like(sort: TrackSort, shape: SmartTrackShape) -> String {
-    catalog_page(sort, shape, TRACK_LIKE)
+pub(crate) fn smart_track_catalog_page_like(
+    sort: TrackSort,
+    shape: SmartTrackShape,
+    lead: ViewLead,
+) -> String {
+    catalog_page(sort, shape, lead, TRACK_LIKE)
 }
 
 pub(crate) fn smart_track_catalog_page_words(
     short: ListLen,
     sort: TrackSort,
     shape: SmartTrackShape,
+    lead: ViewLead,
 ) -> String {
-    catalog_page(sort, shape, &track_words(short))
+    catalog_page(sort, shape, lead, &track_words(short))
 }
 
 pub(crate) fn smart_track_catalog_key_at_like(
     mode: MatchMode,
     sort: TrackSort,
     descending: bool,
+    lead: ViewLead,
 ) -> String {
     let text = format!("{LIVE_TRACK_WALK}{TRACK_TEXT_LIKE}");
     format!(
         "{TRACK_CATALOG_WITH}{}",
-        key_at(catalog_walk_inner(mode, sort, descending, &text))
+        key_at(catalog_top(mode, sort, descending, lead, &text))
     )
 }
 
@@ -563,17 +642,22 @@ pub(crate) fn smart_track_catalog_key_at_words(
     mode: MatchMode,
     sort: TrackSort,
     descending: bool,
+    lead: ViewLead,
 ) -> String {
     let text = live_track_words(LIVE_TRACK_WALK, short);
     format!(
         "{TRACK_CATALOG_WITH}{}",
-        key_at(catalog_walk_inner(mode, sort, descending, &text))
+        key_at(catalog_top(mode, sort, descending, lead, &text))
     )
 }
 
-pub(crate) fn smart_track_catalog_letters_like(mode: MatchMode, sort: TrackSort) -> String {
+pub(crate) fn smart_track_catalog_letters_like(
+    mode: MatchMode,
+    sort: TrackSort,
+    lead: ViewLead,
+) -> String {
     let text = format!("{LIVE_TRACK_WALK}{TRACK_TEXT_LIKE}");
-    let walk = catalog_walk_inner(mode, sort, false, &text);
+    let walk = catalog_top(mode, sort, false, lead, &text);
     format!(
         "{TRACK_CATALOG_WITH}SELECT {LETTER_BUCKET} AS letter, COUNT(*) AS counted FROM ({walk}) GROUP BY letter"
     )
@@ -583,25 +667,33 @@ pub(crate) fn smart_track_catalog_letters_words(
     short: ListLen,
     mode: MatchMode,
     sort: TrackSort,
+    lead: ViewLead,
 ) -> String {
     let text = live_track_words(LIVE_TRACK_WALK, short);
-    let walk = catalog_walk_inner(mode, sort, false, &text);
+    let walk = catalog_top(mode, sort, false, lead, &text);
     format!(
         "{TRACK_CATALOG_WITH}SELECT {LETTER_BUCKET} AS letter, COUNT(*) AS counted FROM ({walk}) GROUP BY letter"
     )
 }
 
-pub(crate) fn smart_track_catalog_count_like(mode: MatchMode) -> String {
+pub(crate) fn smart_track_catalog_count_like(mode: MatchMode, lead: ViewLead) -> String {
     let residual = residual_clause(mode);
+    let (from, view) = lead.tracks();
     format!(
-        "{TRACK_CATALOG_WITH}SELECT COUNT(*) FROM local_tracks t WHERE {TRACK_LIKE}{TRACK_SCOPE}{EFFECTIVE_FAV_PRED}{residual}"
+        "{TRACK_CATALOG_WITH}SELECT COUNT(*) FROM {from} WHERE {}{TRACK_SCOPE}{EFFECTIVE_FAV_PRED}{residual}{view}",
+        catalog_like(lead)
     )
 }
 
-pub(crate) fn smart_track_catalog_count_words(short: ListLen, mode: MatchMode) -> String {
+pub(crate) fn smart_track_catalog_count_words(
+    short: ListLen,
+    mode: MatchMode,
+    lead: ViewLead,
+) -> String {
     let residual = residual_clause(mode);
+    let (from, view) = lead.tracks();
     format!(
-        "{TRACK_CATALOG_WITH}SELECT COUNT(*) FROM local_tracks t WHERE {}{TRACK_SCOPE}{EFFECTIVE_FAV_PRED}{residual}",
+        "{TRACK_CATALOG_WITH}SELECT COUNT(*) FROM {from} WHERE {}{TRACK_SCOPE}{EFFECTIVE_FAV_PRED}{residual}{view}",
         track_words(short)
     )
 }

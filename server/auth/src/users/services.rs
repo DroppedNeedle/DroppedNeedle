@@ -266,6 +266,8 @@ pub async fn get_profile(
     let user = own_user(deps, caller).await?;
     Ok(ProfileResponse {
         user: user_response(deps, &user).await?,
+        library_mode: caller.library_mode(),
+        adds_need_approval: caller.adds_wait(),
     })
 }
 

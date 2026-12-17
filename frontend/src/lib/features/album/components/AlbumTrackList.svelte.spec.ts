@@ -116,6 +116,7 @@ function libTrack(over: Partial<LibraryStatusTrack>): LibraryStatusTrack {
 		cover_available: false,
 		art_missing: false,
 		favorite: false,
+		place: 'yours',
 		row_revision: 1,
 		current_tier: 'lossless',
 		below_cutoff: false,

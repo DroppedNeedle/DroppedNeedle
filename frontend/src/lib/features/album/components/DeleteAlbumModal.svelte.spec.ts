@@ -55,6 +55,7 @@ describe('DeleteAlbumModal', () => {
 		api = fakeApi({
 			'GET /api/v3/library/albums/{id}/status': {
 				in_library: true,
+				place: 'yours',
 				album_id: 'local-1',
 				track_count: 9,
 				tracks: []
@@ -134,6 +135,7 @@ describe('DeleteAlbumModal', () => {
 		api.use({
 			'GET /api/v3/library/albums/{id}/status': {
 				in_library: true,
+				place: 'yours',
 				album_id: 'local-1',
 				track_count: 2,
 				tracks: [

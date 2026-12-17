@@ -26,8 +26,9 @@ use self::service::{SmartPlaylistsService, TracksError};
 use super::http::HttpResult;
 use crate::local::{
     LibraryDeps,
-    models::{ListOrder, TrackView},
+    models::{LibraryViewKind, ListOrder, TrackView},
     rules::{SmartPlaylistSort, TrackRuleGroup},
+    view::LibraryView,
 };
 
 /// A saved rule-group smart playlist. Track membership is evaluated live.
@@ -304,7 +305,11 @@ async fn smart_playlist_tracks(
     let page = PageRequest::<MatchesCursor>::read(query.limit, query.cursor.as_deref(), 50, 500)?;
     Ok(Json(
         SmartPlaylistsService::new(&deps)
-            .tracks(caller.user_id(), id, page)
+            .tracks(
+                &LibraryView::of(&caller, LibraryViewKind::Server)?,
+                id,
+                page,
+            )
             .await?,
     ))
 }

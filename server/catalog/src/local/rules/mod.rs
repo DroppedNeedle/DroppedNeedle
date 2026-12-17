@@ -296,6 +296,14 @@ pub struct TrackRuleGroup {
     pub rules: Vec<TrackRule>,
 }
 
+impl TrackRuleGroup {
+    /// The group that keeps every track: a list with no rules.
+    pub(crate) const NONE: Self = Self {
+        mode: RuleMatch::All,
+        rules: Vec::new(),
+    };
+}
+
 /// A validated compound filter over library albums.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
@@ -307,6 +315,14 @@ pub struct AlbumRuleGroup {
     pub rules: Vec<AlbumRule>,
 }
 
+impl AlbumRuleGroup {
+    /// The group that keeps every album: a list with no rules.
+    pub(crate) const NONE: Self = Self {
+        mode: RuleMatch::All,
+        rules: Vec::new(),
+    };
+}
+
 /// A validated compound filter over library artists.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
@@ -316,6 +332,14 @@ pub struct ArtistRuleGroup {
     pub mode: RuleMatch,
     /// Between 1 and 8 rules.
     pub rules: Vec<ArtistRule>,
+}
+
+impl ArtistRuleGroup {
+    /// The group that keeps every artist: a list with no rules.
+    pub(crate) const NONE: Self = Self {
+        mode: RuleMatch::All,
+        rules: Vec::new(),
+    };
 }
 
 fn check_rule_group_query_len(raw: &str) -> Result<(), String> {

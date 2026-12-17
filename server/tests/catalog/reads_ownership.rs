@@ -505,3 +505,925 @@ async fn acquisition_and_the_catalog_agree_on_every_kind_of_album() {
     }
     assert_eq!(owned, vec![1, 2, 8, 9, 11]);
 }
+
+/// Each person's view of one library: every list, its letters and its
+/// count, the genres, decades, formats and stats, the rule lists and the
+/// marks, for people who see the whole library, the whole less one album,
+/// their own three albums, and their own 1,001, over one catalog whose rows
+/// are seeded directly. Every answer is held to a model of the catalog in
+/// plain Rust, people's requests interleaved over one store, so a total one
+/// person's request remembered is never another's.
+mod views {
+    use std::collections::{BTreeMap, BTreeSet};
+
+    use axum::Router;
+    use axum::http::StatusCode;
+    use droppedneedle_auth::users::roles::{Role, SessionKind};
+    use droppedneedle_auth::{LibraryMode, LibrarySetting};
+    use droppedneedle_catalog::local::{self, LibraryDeps};
+    use serde_json::Value;
+
+    use crate::common::ScratchDir;
+    use crate::common::auth::{AuthRig, test_principal, with_test_principal};
+    use crate::reads_library::{deps, get, release_document};
+
+    const ALBUMS: usize = 1100;
+
+    /// Which albums a list keeps.
+    type AlbumPick = Box<dyn Fn(&Album) -> bool>;
+    const LETTERS: &[u8] = b"0abcdefghijklmnopqrstuvwxyz";
+
+    /// One album of the model, `v-al{i:04}`.
+    struct Album {
+        i: usize,
+        title: String,
+        artist: usize,
+        year: i64,
+        format: &'static str,
+        tracks: usize,
+        rock: bool,
+        zydeco: bool,
+        guest: Option<usize>,
+    }
+
+    fn catalog() -> Vec<Album> {
+        (0..ALBUMS)
+            .map(|i| Album {
+                i,
+                title: format!("{} album {i:04}", LETTERS[(i * 7) % 27] as char),
+                artist: i % 50,
+                year: 1960 + (i % 40) as i64,
+                format: ["flac", "mp3", "ogg"][i % 3],
+                tracks: 1 + i % 2,
+                rock: i % 7 == 0,
+                zydeco: i % 60 == 0,
+                guest: (i % 11 == 0).then_some((i / 11) % 5),
+            })
+            .collect()
+    }
+
+    fn album_id(i: usize) -> String {
+        format!("v-al{i:04}")
+    }
+
+    fn artist_name(k: usize) -> String {
+        format!("{} artist {k:02}", LETTERS[(k * 5) % 27] as char)
+    }
+
+    fn seed_sql(albums: &[Album]) -> String {
+        let mut sql = String::from(
+            "INSERT INTO auth_users (id, display_name, role, created_at, library_mode, \
+             adds_need_approval) VALUES ('u-whole', 'W', 'user', 1, 'whole', 0), \
+             ('u-less', 'L', 'user', 1, 'whole', 0), ('u-few', 'F', 'user', 1, 'own', 0), \
+             ('u-many', 'M', 'user', 1, 'own', 0), ('u-ask', 'A', 'user', 1, 'own', 1), \
+             ('u-admin', 'R', 'admin', 1, 'whole', 0);",
+        );
+        for k in 0..50 {
+            let name = artist_name(k);
+            sql.push_str(&format!(
+                "INSERT INTO local_artists (id, display_name, folded_name, kind, created_at, \
+                 updated_at) VALUES ('v-ar{k:02}', '{name}', '{name}', 'person', {k}, {k});"
+            ));
+        }
+        for g in 0..5 {
+            sql.push_str(&format!(
+                "INSERT INTO local_artists (id, display_name, folded_name, kind, created_at, \
+                 updated_at) VALUES ('v-gu{g}', 'guest {g}', 'guest {g}', 'person', 99, 99);"
+            ));
+        }
+        for album in albums {
+            let (i, id, k) = (album.i, album_id(album.i), album.artist);
+            let (title, name) = (&album.title, artist_name(k));
+            sql.push_str(&format!(
+                "INSERT INTO local_albums (id, root_id, grouping_key, title, title_folded, \
+                 album_artist_name, album_artist_name_folded, album_artist_id, year, \
+                 grouping_source, created_at, updated_at) VALUES ('{id}', 'r1', '{id}', \
+                 '{title}', '{title}', '{name}', '{name}', 'v-ar{k:02}', {}, 'automatic', \
+                 {}, 1); INSERT INTO local_album_artists (local_album_id, position, \
+                 local_artist_id, role) VALUES ('{id}', 0, 'v-ar{k:02}', 'main');",
+                album.year,
+                1000 + i,
+            ));
+            for n in 0..album.tracks {
+                let song = format!("{} song {i:04} {n}", LETTERS[(i + n) % 27] as char);
+                sql.push_str(&format!(
+                    "INSERT INTO local_tracks (id, local_album_id, root_id, file_path, \
+                     relative_path, path_hash, file_size_bytes, file_mtime_ns, stat_revision, \
+                     title, title_folded, artist_name, artist_name_folded, album_title, \
+                     album_title_folded, album_artist_name, album_artist_name_folded, \
+                     disc_number, track_number, year, duration_seconds, file_format, \
+                     availability, ingest_source, imported_at, membership_source) VALUES \
+                     ('v-t{i:04}-{n}', '{id}', 'r1', '/m/{i}-{n}', '{i}-{n}', 'h{i}-{n}', 100, \
+                     1, 's', '{song}', '{song}', '{name}', '{name}', '{title}', '{title}', \
+                     '{name}', '{name}', 1, {}, {}, 200.0, '{}', 'indexed', 'scan', {}, \
+                     'automatic'); INSERT INTO local_track_artists (local_track_id, position, \
+                     local_artist_id, role) VALUES ('v-t{i:04}-{n}', 0, 'v-ar{k:02}', 'main');",
+                    n + 1,
+                    album.year,
+                    album.format,
+                    1000 + i,
+                ));
+                let genres = [(album.rock, "Rock"), (album.zydeco, "Zydeco")];
+                for (position, (_, genre)) in genres.iter().filter(|(on, _)| *on).enumerate() {
+                    sql.push_str(&format!(
+                        "INSERT INTO local_track_genres (local_track_id, position, name, \
+                         folded_name, source) VALUES ('v-t{i:04}-{n}', {position}, '{genre}', \
+                         '{}', 'local');",
+                        genre.to_lowercase()
+                    ));
+                }
+            }
+            if let Some(g) = album.guest {
+                sql.push_str(&format!(
+                    "INSERT INTO local_track_artists (local_track_id, position, \
+                     local_artist_id, role) VALUES ('v-t{i:04}-0', 1, 'v-gu{g}', 'guest');"
+                ));
+            }
+        }
+        // An album whose file is gone and one merged away, both in every
+        // own library: neither is listed or counted.
+        sql.push_str(
+            "INSERT INTO local_albums (id, root_id, grouping_key, title, title_folded, \
+             album_artist_name, album_artist_name_folded, album_artist_id, year, \
+             grouping_source, created_at, updated_at) VALUES \
+             ('v-empty', 'r1', 'v-empty', 'a empty', 'a empty', 'x', 'x', 'v-ar00', 1970, \
+             'automatic', 5000, 1), \
+             ('v-gone', 'r1', 'v-gone', 'a gone', 'a gone', 'x', 'x', 'v-ar00', 1970, \
+             'automatic', 5000, 1); \
+             UPDATE local_albums SET retired_into_album_id = 'v-al0001' WHERE id = 'v-gone'; \
+             INSERT INTO local_tracks (id, local_album_id, root_id, file_path, relative_path, \
+             path_hash, file_size_bytes, file_mtime_ns, stat_revision, title, title_folded, \
+             artist_name, artist_name_folded, album_title, album_title_folded, \
+             album_artist_name, album_artist_name_folded, disc_number, track_number, year, \
+             duration_seconds, file_format, availability, ingest_source, imported_at, \
+             membership_source) VALUES ('v-gone-t', 'v-empty', 'r1', '/m/gone', 'gone', \
+             'hgone', 1, 1, 's', 'a gone', 'a gone', 'x', 'x', 'a empty', 'a empty', 'x', \
+             'x', 1, 1, 1970, 1.0, 'flac', 'missing', 'scan', 1, 'automatic');",
+        );
+        let mut rows = |user: &str, albums: &mut dyn Iterator<Item = usize>, state: &str| {
+            for i in albums {
+                sql.push_str(&format!(
+                    "INSERT INTO library_user_albums (user_id, local_album_id, state, \
+                     changed_at) VALUES ('{user}', '{}', '{state}', {});",
+                    album_id(i),
+                    1000 + i
+                ));
+            }
+        };
+        rows("u-less", &mut [0].into_iter(), "removed");
+        rows("u-few", &mut [0, 1, 77].into_iter(), "added");
+        rows("u-many", &mut (99..ALBUMS), "added");
+        rows("u-ask", &mut [2].into_iter(), "added");
+        rows("u-ask", &mut [1].into_iter(), "asked");
+        for user in ["u-few", "u-many"] {
+            for noise in ["v-empty", "v-gone"] {
+                sql.push_str(&format!(
+                    "INSERT INTO library_user_albums (user_id, local_album_id, state, \
+                     changed_at) VALUES ('{user}', '{noise}', 'added', 9000);"
+                ));
+            }
+        }
+        for user in ["u-whole", "u-less", "u-few", "u-many", "u-ask", "u-admin"] {
+            for i in [0, 1, 77, 500, 1000] {
+                sql.push_str(&format!(
+                    "INSERT INTO catalog_user_favorites (user_id, item_kind, item_id, \
+                     created_at) VALUES ('{user}', 'album', '{}', {i}), \
+                     ('{user}', 'track', 'v-t{i:04}-0', {i});",
+                    album_id(i)
+                ));
+            }
+            for (i, stars) in [(1, 5), (500, 4), (77, 2)] {
+                sql.push_str(&format!(
+                    "INSERT INTO catalog_user_ratings (user_id, item_kind, item_id, rating, \
+                     rated_at) VALUES ('{user}', 'album', '{}', {stars}, 1), \
+                     ('{user}', 'track', 'v-t{i:04}-0', {stars}, 1);",
+                    album_id(i)
+                ));
+            }
+            sql.push_str(&format!(
+                "INSERT INTO catalog_user_favorites (user_id, item_kind, item_id, created_at) \
+                 VALUES ('{user}', 'artist', 'v-ar27', 1), ('{user}', 'artist', 'v-ar00', 2); \
+                 INSERT INTO catalog_user_ratings (user_id, item_kind, item_id, rating, \
+                 rated_at) VALUES ('{user}', 'artist', 'v-ar01', 4, 1);"
+            ));
+        }
+        // Copies 0 and 1 are identified, 0 on an edition of three tracks.
+        for i in [0, 1] {
+            sql.push_str(&format!(
+                "INSERT INTO local_album_external_identities (local_album_id, provider, \
+                 release_group_mbid, release_mbid, decision_source, selected_at) VALUES \
+                 ('{}', 'musicbrainz', 'v-group-{i}', 'v-release-{i}', 'manual', 1);",
+                album_id(i)
+            ));
+        }
+        sql
+    }
+
+    /// Someone asking: their account, how they sign in, what they see.
+    #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+    enum Who {
+        Whole,
+        Less,
+        Few,
+        Many,
+    }
+
+    impl Who {
+        const ALL: [Self; 4] = [Self::Few, Self::Whole, Self::Less, Self::Many];
+
+        fn id(self) -> &'static str {
+            match self {
+                Self::Whole => "u-whole",
+                Self::Less => "u-less",
+                Self::Few => "u-few",
+                Self::Many => "u-many",
+            }
+        }
+
+        fn mode(self) -> LibraryMode {
+            match self {
+                Self::Whole | Self::Less => LibraryMode::Whole,
+                Self::Few | Self::Many => LibraryMode::Own,
+            }
+        }
+
+        /// Whether their library shows album `i`.
+        fn sees(self, i: usize) -> bool {
+            match self {
+                Self::Whole => true,
+                Self::Less => i != 0,
+                Self::Few => [0, 1, 77].contains(&i),
+                Self::Many => i >= 99,
+            }
+        }
+    }
+
+    fn router(deps: &LibraryDeps, user: &str, role: Role, mode: LibraryMode, wait: bool) -> Router {
+        let principal = test_principal(user, role, "sess-1", SessionKind::Standard)
+            .with_library(LibrarySetting::from_stored(mode, wait));
+        with_test_principal(
+            local::routes().with_state(deps.clone()).into_router(),
+            principal,
+        )
+    }
+
+    async fn read(router: Router, path: &str) -> Value {
+        let (status, body) = get(router, path).await;
+        assert_eq!(status, StatusCode::OK, "{path}: {body}");
+        body
+    }
+
+    /// Every item of a list, page after page, and its total.
+    async fn walk(app: impl Fn() -> Router, path: &str) -> (Vec<Value>, u64) {
+        let joiner = if path.contains('?') { '&' } else { '?' };
+        let mut items = Vec::new();
+        let mut url = format!("{path}{joiner}limit=200");
+        loop {
+            let page = read(app(), &url).await;
+            items.extend(page["items"].as_array().expect("items").iter().cloned());
+            let total = page["total"].as_u64().expect("total");
+            match page["next"].as_str() {
+                Some(next) => url = format!("{path}{joiner}limit=200&after={next}"),
+                None => return (items, total),
+            }
+        }
+    }
+
+    fn ids(items: &[Value]) -> Vec<String> {
+        items
+            .iter()
+            .map(|item| item["id"].as_str().expect("id").to_owned())
+            .collect()
+    }
+
+    /// What a letter index counts per letter key.
+    fn letter_of(text: &str) -> String {
+        match text.chars().next() {
+            Some(c) if c.is_ascii_lowercase() => c.to_ascii_uppercase().to_string(),
+            Some(c) if c > 'z' => "other".to_owned(),
+            _ => "#".to_owned(),
+        }
+    }
+
+    async fn letters(app: Router, path: &str) -> BTreeMap<String, u64> {
+        read(app, path).await["letters"]
+            .as_array()
+            .expect("letters")
+            .iter()
+            .map(|bucket| {
+                let key = bucket["key"].as_str().expect("key").to_owned();
+                (key, bucket["count"].as_u64().expect("count"))
+            })
+            .collect()
+    }
+
+    fn tally<'a>(names: impl Iterator<Item = &'a str>) -> BTreeMap<String, u64> {
+        let mut counted = BTreeMap::new();
+        for name in names {
+            *counted.entry(letter_of(name)).or_default() += 1;
+        }
+        counted
+    }
+
+    async fn post(app: Router, path: &str, body: Value) -> (StatusCode, Value) {
+        use tower::ServiceExt as _;
+        let response = app
+            .oneshot(
+                axum::http::Request::post(path)
+                    .header("content-type", "application/json")
+                    .body(axum::body::Body::from(body.to_string()))
+                    .expect("request builds"),
+            )
+            .await
+            .expect("router answers");
+        let status = response.status();
+        let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .expect("body reads");
+        (
+            status,
+            serde_json::from_slice(&bytes).expect("body is json"),
+        )
+    }
+
+    /// What a track search matches against: its title, artist and album.
+    fn track_text(a: &Album, n: usize) -> String {
+        let song = format!("{} song {:04} {n}", LETTERS[(a.i + n) % 27] as char, a.i);
+        format!("{song} {} {}", artist_name(a.artist), a.title)
+    }
+
+    fn rules(json: &str) -> String {
+        url::form_urlencoded::byte_serialize(json.as_bytes()).collect()
+    }
+
+    #[tokio::test]
+    #[allow(clippy::too_many_lines)]
+    async fn each_person_sees_their_own_library() {
+        let albums = catalog();
+        let dir = ScratchDir::new("library-views");
+        let runtime = crate::common::scratch_runtime(&dir.join("app.db")).await;
+        let sql = seed_sql(&albums);
+        runtime
+            .db()
+            .write(
+                droppedneedle_kernel::db::Lane::Foreground,
+                "views",
+                move |tx| {
+                    tx.execute_batch(&sql)
+                        .map_err(droppedneedle_kernel::db::DbError::from)
+                },
+            )
+            .await
+            .expect("seed runs");
+        let store = droppedneedle_library::identify::sqlite::SqliteIdentifyStore::new(
+            runtime.db().clone(),
+            std::sync::Arc::new(droppedneedle_kernel::test_support::ManualClock::at(1)),
+        );
+        store
+            .save_release(
+                &release_document(
+                    "v-release-0",
+                    "v-group-0",
+                    &albums[0].title,
+                    &artist_name(0),
+                    &["0 song 0000 0", "a song 0000 1", "b song 0000 2"],
+                    &[],
+                ),
+                droppedneedle_kernel::db::Lane::Foreground,
+            )
+            .expect("edition kept");
+        let rig = AuthRig::new("library-views").await;
+        let shared = deps(&rig, runtime.db(), None);
+        let as_who = |who: Who| {
+            let shared = shared.clone();
+            move || router(&shared, who.id(), Role::User, who.mode(), false)
+        };
+
+        // Albums: each filter and rule, by view, with letters and totals.
+        let picks: Vec<(&str, AlbumPick)> = vec![
+            ("", Box::new(|_| true)),
+            ("sort=date_added&order=desc", Box::new(|_| true)),
+            ("sort=year", Box::new(|_| true)),
+            ("sort=artist", Box::new(|_| true)),
+            ("sort=random", Box::new(|_| true)),
+            ("genre=Zydeco", Box::new(|a| a.zydeco)),
+            ("genre=Rock", Box::new(|a| a.rock)),
+            ("decade=1970", Box::new(|a| (1970..1980).contains(&a.year))),
+            ("formats=flac", Box::new(|a| a.format == "flac")),
+            ("lossless=false", Box::new(|a| a.format != "flac")),
+            ("min_tracks=2", Box::new(|a| a.tracks == 2)),
+            ("q=album%2000", Box::new(|a| a.i < 100)),
+            ("artist_id=v-ar03", Box::new(|a| a.artist == 3)),
+            (
+                "favorites=true",
+                Box::new(|a| [0, 1, 77, 500, 1000].contains(&a.i)),
+            ),
+            ("rating=4", Box::new(|a| [1, 500].contains(&a.i))),
+            ("missing_tracks=true", Box::new(|a| a.i == 0)),
+        ];
+        let zydeco_or_favourite = rules(
+            r#"{"match":"any","rules":[{"field":"genre","op":"is","value":"Zydeco"},{"field":"favorite","value":true}]}"#,
+        );
+        let years = rules(
+            r#"{"match":"all","rules":[{"field":"year","op":"between","min":1965,"max":1966}]}"#,
+        );
+        let mut picks = picks;
+        let rule_pick: AlbumPick = Box::new(|a| a.zydeco || [0, 1, 77, 500, 1000].contains(&a.i));
+        let year_pick: AlbumPick = Box::new(|a| (1965..=1966).contains(&a.year));
+        let rule_path = format!("rule_group={zydeco_or_favourite}");
+        let year_path = format!("rule_group={years}");
+        picks.push((rule_path.as_str(), rule_pick));
+        picks.push((year_path.as_str(), year_pick));
+        for (query, keeps) in &picks {
+            for view in ["mine", "server", "not_mine"] {
+                for who in Who::ALL {
+                    let kept = |a: &Album| {
+                        keeps(a)
+                            && match view {
+                                "mine" => who.sees(a.i),
+                                "not_mine" => !who.sees(a.i),
+                                _ => true,
+                            }
+                    };
+                    let path = format!("/api/v3/library/albums?view={view}&{query}");
+                    let (items, total) = walk(as_who(who), &path).await;
+                    let got: BTreeSet<String> = ids(&items).into_iter().collect();
+                    let want: BTreeSet<String> = albums
+                        .iter()
+                        .filter(|a| kept(a))
+                        .map(|a| album_id(a.i))
+                        .collect();
+                    assert_eq!(got, want, "{who:?} {path}");
+                    assert_eq!(total, want.len() as u64, "{who:?} {path}: total");
+                    assert_eq!(items.len(), want.len(), "{who:?} {path}: no row twice");
+                    for item in &items {
+                        let i: usize = item["id"].as_str().unwrap()[4..].parse().unwrap();
+                        let place = if who.sees(i) { "yours" } else { "on_server" };
+                        assert_eq!(item["place"], place, "{who:?} {path}");
+                    }
+                    if query.is_empty() {
+                        let mut order: Vec<&Album> = albums.iter().filter(|a| kept(a)).collect();
+                        order.sort_by(|a, b| a.title.cmp(&b.title).then(a.i.cmp(&b.i)));
+                        let order: Vec<String> = order.iter().map(|a| album_id(a.i)).collect();
+                        assert_eq!(ids(&items), order, "{who:?} {path}: name order");
+                    }
+                    if query.starts_with("sort=date_added") {
+                        let newest: Vec<usize> = items
+                            .iter()
+                            .map(|item| item["id"].as_str().unwrap()[4..].parse().unwrap())
+                            .collect();
+                        assert!(
+                            newest.windows(2).all(|two| two[0] > two[1]),
+                            "{who:?} {path}"
+                        );
+                    }
+                    if query.is_empty() || query.starts_with("genre") || query.starts_with("rule") {
+                        let path = format!("/api/v3/library/albums/letters?view={view}&{query}");
+                        let want =
+                            tally(albums.iter().filter(|a| kept(a)).map(|a| a.title.as_str()));
+                        assert_eq!(letters(as_who(who)(), &path).await, want, "{who:?} {path}");
+                    }
+                }
+            }
+        }
+
+        // Tracks.
+        type TrackPick = Box<dyn Fn(&Album, usize) -> bool>;
+        let track_picks: Vec<(String, TrackPick)> = vec![
+            (String::new(), Box::new(|_, _| true)),
+            ("sort=artist".into(), Box::new(|_, _| true)),
+            ("sort=album".into(), Box::new(|_, _| true)),
+            ("sort=random".into(), Box::new(|_, _| true)),
+            ("genre=Zydeco".into(), Box::new(|a, _| a.zydeco)),
+            ("genre=Rock".into(), Box::new(|a, _| a.rock)),
+            ("formats=flac".into(), Box::new(|a, _| a.format == "flac")),
+            (
+                "q=song%2000".into(),
+                Box::new(|a, n| track_text(a, n).contains("00")),
+            ),
+            (
+                "q=00".into(),
+                Box::new(|a, n| track_text(a, n).contains("00")),
+            ),
+            ("album_id=v-al0077".into(), Box::new(|a, _| a.i == 77)),
+            (
+                "artist_id=v-gu1".into(),
+                Box::new(|a, n| n == 0 && a.guest == Some(1)),
+            ),
+            (
+                "favorites=true".into(),
+                Box::new(|a, n| n == 0 && [0, 1, 77, 500, 1000].contains(&a.i)),
+            ),
+            ("rating=5".into(), Box::new(|a, n| n == 0 && a.i == 1)),
+            (
+                format!("rule_group={years}"),
+                Box::new(|a, _| (1965..=1966).contains(&a.year)),
+            ),
+        ];
+        for (query, keeps) in &track_picks {
+            for view in ["mine", "not_mine"] {
+                for who in Who::ALL {
+                    let path = format!("/api/v3/library/tracks?view={view}&{query}");
+                    let (items, total) = walk(as_who(who), &path).await;
+                    let got: BTreeSet<String> = ids(&items).into_iter().collect();
+                    let want: BTreeSet<String> = albums
+                        .iter()
+                        .filter(|a| who.sees(a.i) == (view == "mine"))
+                        .flat_map(|a| {
+                            (0..a.tracks)
+                                .filter(|n| keeps(a, *n))
+                                .map(|n| format!("v-t{:04}-{n}", a.i))
+                        })
+                        .collect();
+                    assert_eq!(got, want, "{who:?} {path}");
+                    assert_eq!(total, want.len() as u64, "{who:?} {path}: total");
+                    if query.is_empty() || query.starts_with("sort=artist") {
+                        let path = format!("/api/v3/library/tracks/letters?view={view}&{query}");
+                        let got = letters(as_who(who)(), &path).await;
+                        let sum: u64 = got.values().sum();
+                        assert_eq!(sum, want.len() as u64, "{who:?} {path}");
+                    }
+                }
+            }
+        }
+
+        // Artists: who leads and appears on the albums each view keeps.
+        for who in Who::ALL {
+            for view in ["mine", "not_mine"] {
+                let kept: Vec<&Album> = albums
+                    .iter()
+                    .filter(|a| who.sees(a.i) == (view == "mine"))
+                    .collect();
+                let mut led: BTreeMap<String, (u64, u64)> = BTreeMap::new();
+                for a in &kept {
+                    let entry = led.entry(format!("v-ar{:02}", a.artist)).or_default();
+                    entry.0 += 1;
+                    entry.1 += a.tracks as u64;
+                }
+                let mut appears: BTreeMap<String, u64> = BTreeMap::new();
+                for a in kept.iter().filter_map(|a| a.guest) {
+                    *appears.entry(format!("v-gu{a}")).or_default() += 1;
+                }
+                for (query, want) in [
+                    (
+                        "",
+                        led.keys()
+                            .chain(appears.keys())
+                            .cloned()
+                            .collect::<BTreeSet<_>>(),
+                    ),
+                    ("scope=album_artists", led.keys().cloned().collect()),
+                    ("scope=contributors", appears.keys().cloned().collect()),
+                    (
+                        "sort=album_count&order=desc",
+                        led.keys().chain(appears.keys()).cloned().collect(),
+                    ),
+                    (
+                        "sort=date_added",
+                        led.keys().chain(appears.keys()).cloned().collect(),
+                    ),
+                    (
+                        "min_tracks=40",
+                        led.iter()
+                            .filter(|(_, (_, t))| *t >= 40)
+                            .map(|(id, _)| id.clone())
+                            .collect(),
+                    ),
+                    (
+                        "favorites=true",
+                        ["v-ar00", "v-ar27"]
+                            .iter()
+                            .map(|id| (*id).to_owned())
+                            .filter(|id| led.contains_key(id))
+                            .collect(),
+                    ),
+                    (
+                        "rating=4",
+                        ["v-ar01"]
+                            .iter()
+                            .map(|id| (*id).to_owned())
+                            .filter(|id| led.contains_key(id))
+                            .collect(),
+                    ),
+                ] {
+                    let path = format!("/api/v3/library/artists?view={view}&{query}");
+                    let (items, total) = walk(as_who(who), &path).await;
+                    let got: BTreeSet<String> = ids(&items).into_iter().collect();
+                    assert_eq!(got, want, "{who:?} {path}");
+                    assert_eq!(total, want.len() as u64, "{who:?} {path}: total");
+                    for item in &items {
+                        let id = item["id"].as_str().unwrap();
+                        let (count, _) = led.get(id).copied().unwrap_or_default();
+                        assert_eq!(item["album_count"], count, "{who:?} {path} {id}");
+                        let appearances = appears.get(id).copied().unwrap_or_default();
+                        assert_eq!(
+                            item["appearance_album_count"], appearances,
+                            "{who:?} {path} {id}"
+                        );
+                    }
+                    if query.starts_with("sort=album_count") {
+                        let counts: Vec<u64> = items
+                            .iter()
+                            .map(|item| item["album_count"].as_u64().unwrap())
+                            .collect();
+                        assert!(
+                            counts.windows(2).all(|two| two[0] >= two[1]),
+                            "{who:?} {path}"
+                        );
+                    }
+                    if query.is_empty() {
+                        let page = read(as_who(who)(), &path).await;
+                        assert_eq!(
+                            page["album_artist_total"],
+                            led.len() as u64,
+                            "{who:?} {path}"
+                        );
+                        assert_eq!(
+                            page["contributor_total"],
+                            appears.len() as u64,
+                            "{who:?} {path}"
+                        );
+                        let path = format!("/api/v3/library/artists/letters?view={view}");
+                        let got: u64 = letters(as_who(who)(), &path).await.values().sum();
+                        assert_eq!(got, want.len() as u64, "{who:?} {path}");
+                    }
+                }
+            }
+            // An artist's own page and album lists count the person's albums.
+            let mine: Vec<&Album> = albums.iter().filter(|a| who.sees(a.i)).collect();
+            let led27 = mine.iter().filter(|a| a.artist == 27).count() as u64;
+            let artist = read(as_who(who)(), "/api/v3/library/artists/v-ar27").await;
+            assert_eq!(artist["album_count"], led27, "{who:?}");
+            let (items, total) = walk(as_who(who), "/api/v3/library/artists/v-ar27/albums").await;
+            assert_eq!((items.len() as u64, total), (led27, led27), "{who:?}");
+            let guest = mine.iter().filter(|a| a.guest == Some(1)).count() as u64;
+            let (items, total) =
+                walk(as_who(who), "/api/v3/library/artists/v-gu1/appearances").await;
+            assert_eq!((items.len() as u64, total), (guest, guest), "{who:?}");
+
+            // Genres, decades, formats and stats are the lists' own numbers.
+            let tracks = |a: &&Album| a.tracks as u64;
+            let mut genres = BTreeMap::new();
+            let rock: fn(&Album) -> bool = |a| a.rock;
+            let zydeco: fn(&Album) -> bool = |a| a.zydeco;
+            for (name, on) in [("Rock", rock), ("Zydeco", zydeco)] {
+                let with: Vec<&Album> = mine.iter().copied().filter(|a| on(a)).collect();
+                if !with.is_empty() {
+                    let counted = with.iter().map(|a| a.tracks as u64).sum::<u64>();
+                    genres.insert(name.to_owned(), (counted, with.len() as u64));
+                }
+            }
+            let got: BTreeMap<String, (u64, u64)> = read(as_who(who)(), "/api/v3/library/genres")
+                .await["items"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|g| {
+                    let name = g["name"].as_str().unwrap().to_owned();
+                    (
+                        name,
+                        (
+                            g["track_count"].as_u64().unwrap(),
+                            g["album_count"].as_u64().unwrap(),
+                        ),
+                    )
+                })
+                .collect();
+            assert_eq!(got, genres, "{who:?} genres");
+            let mut decades = BTreeMap::new();
+            for a in &mine {
+                *decades.entry(a.year / 10 * 10).or_insert(0_u64) += 1;
+            }
+            let got: BTreeMap<i64, u64> =
+                read(as_who(who)(), "/api/v3/library/decades").await["items"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|d| {
+                        (
+                            d["decade"].as_i64().unwrap(),
+                            d["album_count"].as_u64().unwrap(),
+                        )
+                    })
+                    .collect();
+            assert_eq!(got, decades, "{who:?} decades");
+            let mut formats = BTreeMap::new();
+            for a in &mine {
+                *formats.entry(a.format.to_owned()).or_insert(0_u64) += 1;
+            }
+            let got: BTreeMap<String, u64> = read(as_who(who)(), "/api/v3/library/albums/formats")
+                .await["items"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|f| {
+                    (
+                        f["format"].as_str().unwrap().to_owned(),
+                        f["album_count"].as_u64().unwrap(),
+                    )
+                })
+                .collect();
+            assert_eq!(got, formats, "{who:?} formats");
+            let stats = read(as_who(who)(), "/api/v3/library/stats").await;
+            assert_eq!(stats["total_albums"], mine.len() as u64, "{who:?} stats");
+            assert_eq!(
+                stats["total_tracks"],
+                mine.iter().map(tracks).sum::<u64>(),
+                "{who:?} stats"
+            );
+            let artists: BTreeSet<usize> = mine.iter().map(|a| a.artist).collect();
+            let guests: BTreeSet<usize> = mine.iter().filter_map(|a| a.guest).collect();
+            assert_eq!(
+                stats["total_artists"],
+                (artists.len() + guests.len()) as u64,
+                "{who:?} stats"
+            );
+            let hearts = [0, 1, 77, 500, 1000]
+                .iter()
+                .filter(|i| who.sees(**i))
+                .count() as u64;
+            assert_eq!(stats["favorite_albums"], hearts, "{who:?} stats");
+            assert_eq!(stats["favorite_tracks"], hearts, "{who:?} stats");
+            let flac = mine
+                .iter()
+                .filter(|a| a.format == "flac")
+                .map(tracks)
+                .sum::<u64>();
+            assert_eq!(
+                stats["format_breakdown"]["flac"].as_u64().unwrap_or(0),
+                flac,
+                "{who:?} stats"
+            );
+
+            // Recently added and suggestions keep to the library.
+            let recent = read(as_who(who)(), "/api/v3/library/recently-added?limit=5").await;
+            let mut newest: Vec<usize> = mine.iter().map(|a| a.i).collect();
+            newest.sort_unstable_by(|a, b| b.cmp(a));
+            newest.truncate(5);
+            let newest: Vec<String> = newest.into_iter().map(album_id).collect();
+            assert_eq!(
+                ids(recent["items"].as_array().unwrap()),
+                newest,
+                "{who:?} recent"
+            );
+            let picked = read(
+                as_who(who)(),
+                "/api/v3/library/suggestions?limit=12&decade=1970",
+            )
+            .await;
+            for track in picked["items"].as_array().unwrap() {
+                let i: usize = track["album_id"].as_str().unwrap()[4..].parse().unwrap();
+                assert!(who.sees(i), "{who:?} suggested {track}");
+            }
+        }
+
+        // Marks on what opens by id.
+        let few = as_who(Who::Few);
+        assert_eq!(
+            read(few(), "/api/v3/library/albums/v-al0001").await["place"],
+            "yours"
+        );
+        assert_eq!(
+            read(few(), "/api/v3/library/albums/v-al0005").await["place"],
+            "on_server"
+        );
+        assert_eq!(
+            read(few(), "/api/v3/library/albums/v-empty").await["place"],
+            "not_held"
+        );
+        assert_eq!(
+            read(few(), "/api/v3/library/albums/v-group-1/status").await["place"],
+            "yours"
+        );
+        let matched = read(few(), "/api/v3/library/albums/match/v-al0005").await;
+        assert_eq!(matched["items"][0]["place"], "on_server");
+        let ask = |role| {
+            let shared = shared.clone();
+            move || router(&shared, "u-ask", role, LibraryMode::Own, true)
+        };
+        assert_eq!(
+            read(ask(Role::User)(), "/api/v3/library/albums/v-al0001").await["place"],
+            "waiting"
+        );
+        let (status, member) = post(
+            ask(Role::User)(),
+            "/api/v3/library/membership",
+            serde_json::json!({"album_ids": ["v-group-0", "v-group-1"]}),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{member}");
+        assert_eq!(
+            member["places"],
+            serde_json::json!([{"id": "v-group-0", "place": "on_server"}, {"id": "v-group-1", "place": "waiting"}])
+        );
+        // A restricted person's ask waits; promoted, it reads as theirs, with
+        // no write, in the list, its count, letters and stats.
+        for (role, want) in [
+            (Role::User, vec!["v-al0002"]),
+            (Role::Trusted, vec!["v-al0001", "v-al0002"]),
+        ] {
+            let (items, total) = walk(ask(role), "/api/v3/library/albums?sort=date_added").await;
+            assert_eq!(ids(&items), want, "{role:?}");
+            assert_eq!(total, want.len() as u64, "{role:?}");
+            let stats = read(ask(role)(), "/api/v3/library/stats").await;
+            assert_eq!(stats["total_albums"], want.len() as u64, "{role:?}");
+            let got: u64 = letters(ask(role)(), "/api/v3/library/albums/letters")
+                .await
+                .values()
+                .sum();
+            assert_eq!(got, want.len() as u64, "{role:?}");
+        }
+
+        // A person's own change moves their key; an automatic one keeps their
+        // stamp and moves the catalog revision in its write, as every catalog
+        // write does: neither is answered from what was remembered before.
+        let count = |who: Who| {
+            let app = as_who(who);
+            async move {
+                read(app(), "/api/v3/library/albums?limit=1").await["total"]
+                    .as_u64()
+                    .unwrap()
+            }
+        };
+        assert_eq!(count(Who::Few).await, 3);
+        runtime
+            .db()
+            .write(droppedneedle_kernel::db::Lane::Foreground, "remove", |tx| {
+                tx.execute_batch(
+                    "UPDATE library_user_albums SET state = 'removed', changed_at = 99999 \
+                     WHERE user_id = 'u-few' AND local_album_id = 'v-al0001'",
+                )
+                .map_err(droppedneedle_kernel::db::DbError::from)
+            })
+            .await
+            .expect("removes");
+        assert_eq!(count(Who::Few).await, 2, "a removal moves the person's key");
+        runtime
+            .db()
+            .write(droppedneedle_kernel::db::Lane::Foreground, "move", |tx| {
+                tx.execute_batch(
+                    "UPDATE local_tracks SET local_album_id = 'v-al0500' WHERE id = 'v-t0077-0'; \
+                     UPDATE library_catalog_revision SET value = value + 1 WHERE singleton = 1",
+                )?;
+                droppedneedle_library::holdings::follow_moved_albums(tx, [("v-al0077", "v-al0500")])
+                    .map_err(droppedneedle_kernel::db::DbError::from)
+            })
+            .await
+            .expect("moves");
+        assert_eq!(
+            count(Who::Few).await,
+            3,
+            "a song's album joins with it, at the next revision"
+        );
+        assert_eq!(count(Who::Whole).await, ALBUMS as u64);
+
+        // In nobody's library: an admin's view, refused to anyone else.
+        let admin = {
+            let shared = shared.clone();
+            move || router(&shared, "u-admin", Role::Admin, LibraryMode::Whole, false)
+        };
+        assert_eq!(
+            walk(&admin, "/api/v3/library/albums?view=nobody").await.1,
+            0,
+            "a whole library removed nothing"
+        );
+        runtime
+            .db()
+            .write(droppedneedle_kernel::db::Lane::Foreground, "nobody", |tx| {
+                tx.execute_batch(
+                    "UPDATE auth_users SET library_mode = 'own' WHERE id = 'u-whole'; \
+                     INSERT INTO library_user_albums (user_id, local_album_id, state, changed_at) \
+                     VALUES ('u-admin', 'v-al0005', 'removed', 1), ('u-less', 'v-al0005', 'removed', 1);",
+                )
+                .map_err(droppedneedle_kernel::db::DbError::from)
+            })
+            .await
+            .expect("narrows");
+        let (items, total) = walk(&admin, "/api/v3/library/albums?view=nobody").await;
+        assert_eq!((ids(&items), total), (vec![album_id(5)], 1));
+        let (items, _) = walk(&admin, "/api/v3/library/tracks?view=nobody").await;
+        assert_eq!(ids(&items), ["v-t0005-0", "v-t0005-1"]);
+        let (items, _) = walk(&admin, "/api/v3/library/artists?view=nobody").await;
+        assert_eq!(ids(&items), ["v-ar05"]);
+        let decades = read(admin(), "/api/v3/library/decades?view=nobody").await;
+        assert_eq!(decades["items"][0]["album_count"], 1);
+        for route in [
+            "albums",
+            "albums/letters",
+            "albums/formats",
+            "artists",
+            "artists/letters",
+            "tracks",
+            "tracks/letters",
+            "genres",
+            "decades",
+        ] {
+            let path = format!("/api/v3/library/{route}?view=nobody");
+            let (status, _) = get(as_who(Who::Many)(), &path).await;
+            assert_eq!(status, StatusCode::FORBIDDEN, "{path}");
+            let (status, _) = get(admin(), &path).await;
+            assert_eq!(status, StatusCode::OK, "{path}");
+        }
+        drop(dir);
+    }
+}

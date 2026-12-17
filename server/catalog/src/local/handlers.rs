@@ -19,8 +19,10 @@ use super::models::{
     LyricsView, PageQuery, PlayStatsQuery, RecentQuery, ResolveTracksRequest,
     ResolveTracksResponse, ServerPlaysQuery, StatsView, SuggestionsQuery, SuggestionsResponse,
     TrackCopies, TrackListPage, TrackPage, TrackQuery, UnlinkedCopies, UnlinkedCopiesQuery,
+    ViewQuery,
 };
 use super::services;
+use super::view::LibraryView;
 
 fn server_plays_access(caller: &Principal, requested: bool) -> Result<Option<Admin>, ApiError> {
     requested
@@ -50,21 +52,16 @@ pub async fn list_albums(
     ValidQuery(query): ValidQuery<AlbumQuery>,
     ValidQuery(server_plays): ValidQuery<ServerPlaysQuery>,
 ) -> Result<Json<AlbumPage>, ApiError> {
+    let view = LibraryView::of(&caller, query.view.unwrap_or_default())?;
     let server_plays_admin = server_plays_access(
         &caller,
         server_plays.include_server_plays
             || query.sort == Some(super::models::AlbumListSort::ServerPlays),
     )?;
-    services::list_albums(
-        &deps,
-        caller.user_id(),
-        &paging,
-        &query,
-        server_plays_admin.as_ref(),
-    )
-    .await
-    .map(Json)
-    .map_err(ApiError::from)
+    services::list_albums(&deps, &view, &paging, &query, server_plays_admin.as_ref())
+        .await
+        .map(Json)
+        .map_err(ApiError::from)
 }
 
 /// The album list's letter index: where each first letter's rows start.
@@ -82,6 +79,7 @@ pub async fn list_albums(
         (status = 200, description = "Letter index", body = LetterIndex),
         (status = 400, description = "Bad query string"),
         (status = 401, description = "Not authenticated"),
+        (status = 403, description = "Not an administrator"),
     )
 )]
 pub async fn album_letters(
@@ -89,7 +87,8 @@ pub async fn album_letters(
     User(caller): User,
     ValidQuery(query): ValidQuery<AlbumQuery>,
 ) -> Result<Json<LetterIndex>, ApiError> {
-    services::album_letters(&deps, caller.user_id(), &query)
+    let view = LibraryView::of(&caller, query.view.unwrap_or_default())?;
+    services::album_letters(&deps, &view, &query)
         .await
         .map(Json)
         .map_err(ApiError::from)
@@ -100,16 +99,20 @@ pub async fn album_letters(
     get,
     tag = "library",
     path = "/api/v3/library/albums/formats",
+    params(ViewQuery),
     responses(
         (status = 200, description = "Album counts per format", body = AlbumFormatCounts),
         (status = 401, description = "Not authenticated"),
+        (status = 403, description = "Not an administrator"),
     )
 )]
 pub async fn album_format_counts(
     State(deps): State<LibraryDeps>,
-    User(_caller): User,
+    User(caller): User,
+    ValidQuery(query): ValidQuery<ViewQuery>,
 ) -> Result<Json<AlbumFormatCounts>, ApiError> {
-    services::album_format_counts(&deps)
+    let view = LibraryView::of(&caller, query.view.unwrap_or_default())?;
+    services::album_format_counts(&deps, &view)
         .await
         .map(Json)
         .map_err(ApiError::from)
@@ -160,7 +163,7 @@ pub async fn get_album(
     User(caller): User,
     Path(id): Path<String>,
 ) -> Result<Json<AlbumDetailView>, ApiError> {
-    services::get_album(&deps, caller.user_id(), &id)
+    services::get_album(&deps, &LibraryView::mine(&caller), &id)
         .await
         .map(Json)
         .map_err(ApiError::from)
@@ -185,7 +188,7 @@ pub async fn list_album_tracks(
     Path(id): Path<String>,
     ValidQuery(query): ValidQuery<PageQuery>,
 ) -> Result<Json<TrackPage>, ApiError> {
-    services::album_tracks(&deps, caller.user_id(), &id, &query)
+    services::album_tracks(&deps, &LibraryView::mine(&caller), &id, &query)
         .await
         .map(Json)
         .map_err(ApiError::from)
@@ -208,7 +211,7 @@ pub async fn list_album_copies(
     User(caller): User,
     Path(id): Path<String>,
 ) -> Result<Json<AlbumPage>, ApiError> {
-    services::album_copies(&deps, caller.user_id(), &id)
+    services::album_copies(&deps, &LibraryView::mine(&caller), &id)
         .await
         .map(Json)
         .map_err(ApiError::from)
@@ -232,7 +235,7 @@ pub async fn list_track_copies(
     User(caller): User,
     Path(id): Path<String>,
 ) -> Result<Json<TrackCopies>, ApiError> {
-    super::copies::track_copies(&deps, caller.user_id(), &id)
+    super::copies::track_copies(&deps, &LibraryView::mine(&caller), &id)
         .await
         .map(Json)
         .map_err(ApiError::from)
@@ -259,6 +262,7 @@ pub async fn list_artists(
     ValidQuery(query): ValidQuery<ArtistQuery>,
     ValidQuery(stats): ValidQuery<PlayStatsQuery>,
 ) -> Result<Json<ArtistPage>, ApiError> {
+    let view = LibraryView::of(&caller, query.view.unwrap_or_default())?;
     let server_plays_admin = server_plays_access(
         &caller,
         stats.include_server_plays
@@ -266,7 +270,7 @@ pub async fn list_artists(
     )?;
     services::list_artists(
         &deps,
-        caller.user_id(),
+        &view,
         &paging,
         &query,
         stats.include_play_stats,
@@ -292,6 +296,7 @@ pub async fn list_artists(
         (status = 200, description = "Letter index", body = LetterIndex),
         (status = 400, description = "Bad query string"),
         (status = 401, description = "Not authenticated"),
+        (status = 403, description = "Not an administrator"),
     )
 )]
 pub async fn artist_letters(
@@ -299,7 +304,8 @@ pub async fn artist_letters(
     User(caller): User,
     ValidQuery(query): ValidQuery<ArtistQuery>,
 ) -> Result<Json<LetterIndex>, ApiError> {
-    services::artist_letters(&deps, caller.user_id(), &query)
+    let view = LibraryView::of(&caller, query.view.unwrap_or_default())?;
+    services::artist_letters(&deps, &view, &query)
         .await
         .map(Json)
         .map_err(ApiError::from)
@@ -322,7 +328,7 @@ pub async fn get_artist(
     User(caller): User,
     Path(id): Path<String>,
 ) -> Result<Json<ArtistView>, ApiError> {
-    services::get_artist(&deps, caller.user_id(), &id)
+    services::get_artist(&deps, &LibraryView::mine(&caller), &id)
         .await
         .map(Json)
         .map_err(ApiError::from)
@@ -347,7 +353,7 @@ pub async fn list_artist_albums(
     Path(id): Path<String>,
     ValidQuery(query): ValidQuery<CursorQuery>,
 ) -> Result<Json<AlbumPage>, ApiError> {
-    services::artist_albums(&deps, caller.user_id(), &id, &query)
+    services::artist_albums(&deps, &LibraryView::mine(&caller), &id, &query)
         .await
         .map(Json)
         .map_err(ApiError::from)
@@ -372,7 +378,7 @@ pub async fn list_artist_appearances(
     Path(id): Path<String>,
     ValidQuery(query): ValidQuery<CursorQuery>,
 ) -> Result<Json<AlbumPage>, ApiError> {
-    services::artist_appearances(&deps, caller.user_id(), &id, &query)
+    services::artist_appearances(&deps, &LibraryView::mine(&caller), &id, &query)
         .await
         .map(Json)
         .map_err(ApiError::from)
@@ -428,13 +434,14 @@ pub async fn list_tracks(
     ValidQuery(query): ValidQuery<TrackQuery>,
     ValidQuery(stats): ValidQuery<PlayStatsQuery>,
 ) -> Result<Json<TrackListPage>, ApiError> {
+    let view = LibraryView::of(&caller, query.view.unwrap_or_default())?;
     let server_plays_admin = server_plays_access(
         &caller,
         stats.include_server_plays || query.sort == Some(super::models::TrackListSort::ServerPlays),
     )?;
     services::list_tracks(
         &deps,
-        caller.user_id(),
+        &view,
         &paging,
         &query,
         stats.include_play_stats,
@@ -460,6 +467,7 @@ pub async fn list_tracks(
         (status = 200, description = "Letter index", body = LetterIndex),
         (status = 400, description = "Bad query string"),
         (status = 401, description = "Not authenticated"),
+        (status = 403, description = "Not an administrator"),
     )
 )]
 pub async fn track_letters(
@@ -467,7 +475,8 @@ pub async fn track_letters(
     User(caller): User,
     ValidQuery(query): ValidQuery<TrackQuery>,
 ) -> Result<Json<LetterIndex>, ApiError> {
-    services::track_letters(&deps, caller.user_id(), &query)
+    let view = LibraryView::of(&caller, query.view.unwrap_or_default())?;
+    services::track_letters(&deps, &view, &query)
         .await
         .map(Json)
         .map_err(ApiError::from)
@@ -496,7 +505,8 @@ pub async fn get_lyrics(
         .map_err(ApiError::from)
 }
 
-/// Library totals plus the caller's favorite counts.
+/// The caller's library totals and favorite counts, with the server's
+/// review and identification counts.
 #[utoipa::path(
     get,
     tag = "library",
@@ -510,13 +520,14 @@ pub async fn get_stats(
     State(deps): State<LibraryDeps>,
     User(caller): User,
 ) -> Result<Json<StatsView>, ApiError> {
-    services::stats(&deps, caller.user_id())
+    services::stats(&deps, &LibraryView::mine(&caller))
         .await
         .map(Json)
         .map_err(ApiError::from)
 }
 
-/// Newest albums first, capped.
+/// The caller's newest albums first, capped: by import for a whole library,
+/// by when each joined it for a library of their own.
 #[utoipa::path(
     get,
     tag = "library",
@@ -533,27 +544,31 @@ pub async fn list_recently_added(
     User(caller): User,
     ValidQuery(query): ValidQuery<RecentQuery>,
 ) -> Result<Json<AlbumPage>, ApiError> {
-    services::recently_added(&deps, caller.user_id(), &query)
+    services::recently_added(&deps, &LibraryView::mine(&caller), &query)
         .await
         .map(Json)
         .map_err(ApiError::from)
 }
 
-/// Genres present in the local library, most tracks first.
+/// Genres present in the library, most tracks first.
 #[utoipa::path(
     get,
     tag = "library",
     path = "/api/v3/library/genres",
+    params(ViewQuery),
     responses(
         (status = 200, description = "Local library genres", body = GenresResponse),
         (status = 401, description = "Not authenticated"),
+        (status = 403, description = "Not an administrator"),
     )
 )]
 pub async fn list_genres(
     State(deps): State<LibraryDeps>,
-    _caller: User,
+    User(caller): User,
+    ValidQuery(query): ValidQuery<ViewQuery>,
 ) -> Result<Json<GenresResponse>, ApiError> {
-    services::genres(&deps)
+    let view = LibraryView::of(&caller, query.view.unwrap_or_default())?;
+    services::genres(&deps, &view)
         .await
         .map(Json)
         .map_err(ApiError::from)
@@ -564,16 +579,20 @@ pub async fn list_genres(
     get,
     tag = "library",
     path = "/api/v3/library/decades",
+    params(ViewQuery),
     responses(
         (status = 200, description = "Decades", body = DecadesResponse),
         (status = 401, description = "Not authenticated"),
+        (status = 403, description = "Not an administrator"),
     )
 )]
 pub async fn list_decades(
     State(deps): State<LibraryDeps>,
-    _caller: User,
+    User(caller): User,
+    ValidQuery(query): ValidQuery<ViewQuery>,
 ) -> Result<Json<DecadesResponse>, ApiError> {
-    services::decades(&deps)
+    let view = LibraryView::of(&caller, query.view.unwrap_or_default())?;
+    services::decades(&deps, &view)
         .await
         .map(Json)
         .map_err(ApiError::from)
@@ -602,7 +621,7 @@ pub async fn match_album(
     Path(mbid): Path<String>,
     ValidQuery(query): ValidQuery<PageQuery>,
 ) -> Result<Json<TrackPage>, ApiError> {
-    services::album_match(&deps, caller.user_id(), &mbid, &query)
+    services::album_match(&deps, &LibraryView::mine(&caller), &mbid, &query)
         .await
         .map(Json)
         .map_err(ApiError::from)
@@ -622,10 +641,10 @@ pub async fn match_album(
 )]
 pub async fn list_suggestions(
     State(deps): State<LibraryDeps>,
-    _caller: User,
+    User(caller): User,
     ValidQuery(query): ValidQuery<SuggestionsQuery>,
 ) -> Result<Json<SuggestionsResponse>, ApiError> {
-    services::suggestions(&deps, &query)
+    services::suggestions(&deps, &LibraryView::mine(&caller), &query)
         .await
         .map(Json)
         .map_err(ApiError::from)
@@ -645,10 +664,10 @@ pub async fn list_suggestions(
 )]
 pub async fn membership(
     State(deps): State<LibraryDeps>,
-    _caller: User,
+    User(caller): User,
     ValidJson(body): ValidJson<LibraryMembershipRequest>,
 ) -> Result<Json<LibraryMembershipResponse>, ApiError> {
-    services::membership(&deps, &body)
+    services::membership(&deps, &LibraryView::mine(&caller), &body)
         .await
         .map(Json)
         .map_err(ApiError::from)
@@ -671,7 +690,7 @@ pub async fn album_status(
     User(caller): User,
     Path(id): Path<String>,
 ) -> Result<Json<LibraryAlbumStatus>, ApiError> {
-    services::album_status(&deps, caller.user_id(), &id)
+    services::album_status(&deps, &LibraryView::mine(&caller), &id)
         .await
         .map(Json)
         .map_err(ApiError::from)

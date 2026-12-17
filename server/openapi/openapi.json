@@ -13869,6 +13869,15 @@
             }
           },
           {
+            "name": "view",
+            "in": "query",
+            "description": "Which part of the library to list, default `mine`. `nobody` is for\nadministrators.",
+            "required": false,
+            "schema": {
+              "$ref": "#/components/schemas/LibraryViewKind"
+            }
+          },
+          {
             "name": "missing_tracks",
             "in": "query",
             "description": "Only copies whose accepted edition has tracks no file holds, read\nfrom the release documents on file.",
@@ -14114,6 +14123,17 @@
         ],
         "summary": "How many albums each primary format has, for the format filter.",
         "operationId": "album_format_counts",
+        "parameters": [
+          {
+            "name": "view",
+            "in": "query",
+            "description": "Default `mine`. `nobody` is for administrators.",
+            "required": false,
+            "schema": {
+              "$ref": "#/components/schemas/LibraryViewKind"
+            }
+          }
+        ],
         "responses": {
           "200": {
             "description": "Album counts per format",
@@ -14127,6 +14147,16 @@
           },
           "401": {
             "description": "Not authenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Not an administrator",
             "content": {
               "application/json": {
                 "schema": {
@@ -14154,6 +14184,15 @@
         "description": "Takes the list's filters, sort and order. Sorted by title (`name`) or\nalbum artist (`artist`), it answers each letter's first position and\ncount in the list's own order, the letter read from the folded text the\nlist sorts on; any other sort has no letters.",
         "operationId": "album_letters",
         "parameters": [
+          {
+            "name": "view",
+            "in": "query",
+            "description": "Which part of the library to list, default `mine`. `nobody` is for\nadministrators.",
+            "required": false,
+            "schema": {
+              "$ref": "#/components/schemas/LibraryViewKind"
+            }
+          },
           {
             "name": "missing_tracks",
             "in": "query",
@@ -14356,6 +14395,16 @@
           },
           "401": {
             "description": "Not authenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Not an administrator",
             "content": {
               "application/json": {
                 "schema": {
@@ -18322,6 +18371,15 @@
             }
           },
           {
+            "name": "view",
+            "in": "query",
+            "description": "Which part of the library to list, default `mine`. `nobody` is for\nadministrators.",
+            "required": false,
+            "schema": {
+              "$ref": "#/components/schemas/LibraryViewKind"
+            }
+          },
+          {
             "name": "sort",
             "in": "query",
             "description": "Default `name`.",
@@ -18839,6 +18897,15 @@
         "operationId": "artist_letters",
         "parameters": [
           {
+            "name": "view",
+            "in": "query",
+            "description": "Which part of the library to list, default `mine`. `nobody` is for\nadministrators.",
+            "required": false,
+            "schema": {
+              "$ref": "#/components/schemas/LibraryViewKind"
+            }
+          },
+          {
             "name": "sort",
             "in": "query",
             "description": "Default `name`.",
@@ -18956,6 +19023,16 @@
           },
           "401": {
             "description": "Not authenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Not an administrator",
             "content": {
               "application/json": {
                 "schema": {
@@ -21015,6 +21092,17 @@
         ],
         "summary": "Decade shelves, oldest first.",
         "operationId": "list_decades",
+        "parameters": [
+          {
+            "name": "view",
+            "in": "query",
+            "description": "Default `mine`. `nobody` is for administrators.",
+            "required": false,
+            "schema": {
+              "$ref": "#/components/schemas/LibraryViewKind"
+            }
+          }
+        ],
         "responses": {
           "200": {
             "description": "Decades",
@@ -21028,6 +21116,16 @@
           },
           "401": {
             "description": "Not authenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Not an administrator",
             "content": {
               "application/json": {
                 "schema": {
@@ -21203,8 +21301,19 @@
         "tags": [
           "library"
         ],
-        "summary": "Genres present in the local library, most tracks first.",
+        "summary": "Genres present in the library, most tracks first.",
         "operationId": "list_genres",
+        "parameters": [
+          {
+            "name": "view",
+            "in": "query",
+            "description": "Default `mine`. `nobody` is for administrators.",
+            "required": false,
+            "schema": {
+              "$ref": "#/components/schemas/LibraryViewKind"
+            }
+          }
+        ],
         "responses": {
           "200": {
             "description": "Local library genres",
@@ -21218,6 +21327,16 @@
           },
           "401": {
             "description": "Not authenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Not an administrator",
             "content": {
               "application/json": {
                 "schema": {
@@ -24608,7 +24727,7 @@
         "tags": [
           "library"
         ],
-        "summary": "Newest albums first, capped.",
+        "summary": "The caller's newest albums first, capped: by import for a whole library,\nby when each joined it for a library of their own.",
         "operationId": "list_recently_added",
         "parameters": [
           {
@@ -27428,7 +27547,7 @@
         "tags": [
           "library"
         ],
-        "summary": "Library totals plus the caller's favorite counts.",
+        "summary": "The caller's library totals and favorite counts, with the server's\nreview and identification counts.",
         "operationId": "get_stats",
         "responses": {
           "200": {
@@ -27577,6 +27696,15 @@
               "type": "integer",
               "format": "int32",
               "minimum": 0
+            }
+          },
+          {
+            "name": "view",
+            "in": "query",
+            "description": "Which part of the library to list, default `mine`. `nobody` is for\nadministrators.",
+            "required": false,
+            "schema": {
+              "$ref": "#/components/schemas/LibraryViewKind"
             }
           },
           {
@@ -27778,6 +27906,15 @@
         "operationId": "track_letters",
         "parameters": [
           {
+            "name": "view",
+            "in": "query",
+            "description": "Which part of the library to list, default `mine`. `nobody` is for\nadministrators.",
+            "required": false,
+            "schema": {
+              "$ref": "#/components/schemas/LibraryViewKind"
+            }
+          },
+          {
             "name": "sort",
             "in": "query",
             "description": "Default `title`.",
@@ -27920,6 +28057,16 @@
           },
           "401": {
             "description": "Not authenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Not an administrator",
             "content": {
               "application/json": {
                 "schema": {
@@ -47396,6 +47543,24 @@
           }
         }
       },
+      "AlbumPlace": {
+        "type": "object",
+        "description": "Where one asked album stands in the caller's library. Over several\ncopies, the nearest to theirs.",
+        "required": [
+          "id",
+          "place"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "The asked id, lowercase."
+          },
+          "place": {
+            "$ref": "#/components/schemas/LibraryPlace",
+            "description": "Where it stands."
+          }
+        }
+      },
       "AlbumPreviewMode": {
         "type": "string",
         "description": "Which of an album's tracks an album preview answers.",
@@ -47976,7 +48141,8 @@
           "is_compilation",
           "cover_available",
           "art_missing",
-          "favorite"
+          "favorite",
+          "place"
         ],
         "properties": {
           "art_missing": {
@@ -48074,6 +48240,10 @@
           "is_compilation": {
             "type": "boolean",
             "description": "True for compilations and various-artists sets."
+          },
+          "place": {
+            "$ref": "#/components/schemas/LibraryPlace",
+            "description": "Where the album stands in the caller's library; `not_held` for one\nwith no streamable track."
           },
           "release_group_mbid": {
             "type": [
@@ -49475,7 +49645,8 @@
           "title",
           "artist_name",
           "art_missing",
-          "requested"
+          "requested",
+          "place"
         ],
         "properties": {
           "art_missing": {
@@ -49499,6 +49670,10 @@
               "null"
             ],
             "description": "First release date string, when known."
+          },
+          "place": {
+            "$ref": "#/components/schemas/LibraryPlace",
+            "description": "Always `not_held`: these are the albums the server lacks."
           },
           "primary_type": {
             "type": [
@@ -64887,6 +65062,7 @@
         "description": "What the library holds for one album, by local id or MusicBrainz id.\nUnknown albums answer with `in_library` false, never 404.",
         "required": [
           "in_library",
+          "place",
           "track_count",
           "tracks"
         ],
@@ -64900,7 +65076,11 @@
           },
           "in_library": {
             "type": "boolean",
-            "description": "True when at least one streamable track is held."
+            "description": "True when the server holds at least one streamable track, whoever's\nlibrary the album is in: `place` says whether it is in the caller's."
+          },
+          "place": {
+            "$ref": "#/components/schemas/LibraryPlace",
+            "description": "Where the album stands in the caller's library. Over several copies,\nthe nearest to theirs."
           },
           "track_count": {
             "type": "integer",
@@ -65970,6 +66150,7 @@
         "description": "Membership answer. Every list is lowercase and sorted by id.",
         "required": [
           "owned_ids",
+          "places",
           "requested_ids",
           "held_tracks"
         ],
@@ -65988,6 +66169,13 @@
             },
             "description": "Asked ids the library holds with at least one streamable track."
           },
+          "places": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AlbumPlace"
+            },
+            "description": "Where each of `owned_ids` stands in the caller's library, in the same\norder. An asked id not here is not held."
+          },
           "requested_ids": {
             "type": "array",
             "items": {
@@ -65996,6 +66184,14 @@
             "description": "Asked ids with an open acquisition request."
           }
         }
+      },
+      "LibraryMode": {
+        "type": "string",
+        "description": "Which albums a person's library shows.",
+        "enum": [
+          "whole",
+          "own"
+        ]
       },
       "LibraryPathRule": {
         "type": "object",
@@ -66021,6 +66217,16 @@
             "default": ""
           }
         }
+      },
+      "LibraryPlace": {
+        "type": "string",
+        "description": "Where an album stands in the caller's library.",
+        "enum": [
+          "yours",
+          "waiting",
+          "on_server",
+          "not_held"
+        ]
       },
       "LibraryPolicyApplyPreviewResponse": {
         "type": "object",
@@ -66679,6 +66885,16 @@
           }
         ],
         "description": "One held track on the album status view, judged against the upgrade\nsettings."
+      },
+      "LibraryViewKind": {
+        "type": "string",
+        "description": "Which part of the server's albums a list shows.",
+        "enum": [
+          "mine",
+          "server",
+          "not_mine",
+          "nobody"
+        ]
       },
       "LidarrArtistCandidate": {
         "type": "object",
@@ -74784,6 +75000,7 @@
                 "cover_available",
                 "art_missing",
                 "favorite",
+                "place",
                 "row_revision"
               ],
               "properties": {
@@ -74907,6 +75124,10 @@
                 "id": {
                   "type": "string",
                   "description": "Local track id."
+                },
+                "place": {
+                  "$ref": "#/components/schemas/LibraryPlace",
+                  "description": "Where the owning album stands in the caller's library."
                 },
                 "recording_mbid": {
                   "type": [
@@ -78659,6 +78880,23 @@
           {
             "$ref": "#/components/schemas/UserResponse",
             "description": "The account."
+          },
+          {
+            "type": "object",
+            "required": [
+              "library_mode",
+              "adds_need_approval"
+            ],
+            "properties": {
+              "adds_need_approval": {
+                "type": "boolean",
+                "description": "Whether an album the caller adds from the server waits for an\nadministrator. Never for a trusted person or an administrator."
+              },
+              "library_mode": {
+                "$ref": "#/components/schemas/LibraryMode",
+                "description": "Which albums the caller's library shows."
+              }
+            }
           }
         ],
         "description": "Own profile. Identity only; connected services and library stats belong\nto the connections and library routes."
@@ -91011,6 +91249,7 @@
           "cover_available",
           "art_missing",
           "favorite",
+          "place",
           "row_revision"
         ],
         "properties": {
@@ -91134,6 +91373,10 @@
           "id": {
             "type": "string",
             "description": "Local track id."
+          },
+          "place": {
+            "$ref": "#/components/schemas/LibraryPlace",
+            "description": "Where the owning album stands in the caller's library."
           },
           "recording_mbid": {
             "type": [

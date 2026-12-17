@@ -24,6 +24,7 @@ use super::sql;
 use super::sqlite::TextSearch;
 use super::store::{LocalCatalog, album_row, count, first, rows, scalar, unsigned};
 use super::stores::{AlbumRecord, ArtistRecord, StoreError};
+use super::view::Seen;
 
 /// One streamable track with everything a player shows.
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -1767,7 +1768,7 @@ impl LocalCatalog {
                 vec![pattern.clone(), pattern, count(limit), count(offset)],
             )
             .await?;
-        self.hydrate_artists(&ids).await
+        self.hydrate_artists(&Seen::everything(), &ids).await
     }
 
     /// Which of `ids` exist, for one kind (`artist`, `album`, `track`).

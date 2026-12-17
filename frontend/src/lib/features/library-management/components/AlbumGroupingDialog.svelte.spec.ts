@@ -23,6 +23,7 @@ const album: AlbumDetailView = {
 	cover_available: false,
 	art_missing: false,
 	favorite: false,
+	place: 'yours',
 	date_added: 1,
 	row_revision: 5,
 	listing_revision: 1,
@@ -62,6 +63,7 @@ function track(id: string, number: number): TrackView {
 		cover_available: false,
 		art_missing: false,
 		favorite: false,
+		place: 'yours',
 		row_revision: 1
 	};
 }

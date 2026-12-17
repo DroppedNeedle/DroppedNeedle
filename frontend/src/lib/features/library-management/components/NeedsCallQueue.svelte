@@ -146,6 +146,7 @@
 				guess_contradicted: false,
 				is_compilation: false,
 				favorite: false,
+				place: 'on_server',
 				cover_available: false,
 				art_missing: false,
 				format: null,

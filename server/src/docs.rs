@@ -41,6 +41,7 @@ use droppedneedle_kernel::{
         droppedneedle_catalog::local::models::FormatMode,
         droppedneedle_catalog::local::models::TracksMode,
         droppedneedle_catalog::local::models::RatingMode,
+        droppedneedle_catalog::local::models::LibraryViewKind,
         // Smart library filter rule schemas: query parameters carry them as JSON strings.
         droppedneedle_catalog::local::rules::RuleMatch,
         droppedneedle_catalog::local::rules::RatingOperator,

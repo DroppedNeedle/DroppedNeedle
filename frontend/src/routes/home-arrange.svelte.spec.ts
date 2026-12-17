@@ -564,7 +564,8 @@ describe('Studio cards', () => {
 		identity_state: 'linked',
 		is_compilation: false,
 		total_duration_seconds: 2760,
-		total_size_bytes: 1
+		total_size_bytes: 1,
+		place: 'yours' as const
 	};
 	const library: FakeRoutes = {
 		'GET /api/v3/library/albums': { items: [kindOfBlue], total: 1 },

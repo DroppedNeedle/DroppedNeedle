@@ -41,6 +41,42 @@ impl ListOrder {
     }
 }
 
+/// Which part of the server's albums a list shows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum LibraryViewKind {
+    /// The caller's library.
+    #[default]
+    Mine,
+    /// Every album the server holds.
+    Server,
+    /// The albums the server holds that the caller's library does not show.
+    NotMine,
+    /// The albums no one's library shows. Administrators only.
+    Nobody,
+}
+
+impl LibraryViewKind {
+    /// What tells a list over this part from the caller's own in a cursor;
+    /// nothing for their own.
+    pub(crate) const fn tag(self) -> &'static str {
+        match self {
+            Self::Mine => "",
+            Self::Server => "/server",
+            Self::NotMine => "/not-mine",
+            Self::Nobody => "/nobody",
+        }
+    }
+}
+
+/// The part of the library a count or grouping reads.
+#[derive(Debug, Clone, Copy, Default, Deserialize, IntoParams)]
+#[into_params(parameter_in = Query)]
+pub struct ViewQuery {
+    /// Default `mine`. `nobody` is for administrators.
+    pub view: Option<LibraryViewKind>,
+}
+
 /// How the album list is sorted.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, ToSchema)]
 #[serde(rename_all = "snake_case")]
@@ -263,6 +299,9 @@ pub struct LetterIndex {
 #[derive(Debug, Clone, Default, Deserialize, IntoParams)]
 #[into_params(parameter_in = Query)]
 pub struct AlbumQuery {
+    /// Which part of the library to list, default `mine`. `nobody` is for
+    /// administrators.
+    pub view: Option<LibraryViewKind>,
     /// Only copies whose accepted edition has tracks no file holds, read
     /// from the release documents on file.
     pub missing_tracks: Option<bool>,
@@ -358,6 +397,9 @@ pub struct ServerPlaysQuery {
 #[derive(Debug, Clone, Default, Deserialize, IntoParams)]
 #[into_params(parameter_in = Query)]
 pub struct ArtistQuery {
+    /// Which part of the library to list, default `mine`. `nobody` is for
+    /// administrators.
+    pub view: Option<LibraryViewKind>,
     /// Default `name`.
     pub sort: Option<ArtistListSort>,
     /// Default `asc`.
@@ -389,6 +431,9 @@ pub struct ArtistQuery {
 #[derive(Debug, Clone, Default, Deserialize, IntoParams)]
 #[into_params(parameter_in = Query)]
 pub struct TrackQuery {
+    /// Which part of the library to list, default `mine`. `nobody` is for
+    /// administrators.
+    pub view: Option<LibraryViewKind>,
     /// Default `title`.
     pub sort: Option<TrackListSort>,
     /// Default `asc`.

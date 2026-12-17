@@ -2,7 +2,8 @@
 //!
 //! Dispatches planned queries from [`super::plan`] over a single WAL read
 //! snapshot per request, respecting `effective_favorites` and bypassing shared
-//! `LocalCatalog::totals` whenever the filter is personal.
+//! `LocalCatalog::totals` whenever the filter is personal. A list a person's
+//! view narrows runs here too, with no rules when the request has none.
 
 use std::collections::{HashMap, HashSet};
 
@@ -11,7 +12,7 @@ use rusqlite::Connection;
 use rusqlite::types::Value;
 
 use super::plan::{
-    SEED_CAP, SeedBinds, SmartPlan, plan_track_rules, probe_arm, resolve_artists_on_conn,
+    SEED_CAP, SeedArm, SeedBinds, SmartPlan, plan_track_rules, probe_arm, resolve_artists_on_conn,
 };
 use super::sql::{
     self, MatchMode, SmartLetterCount, SmartPlaylistCoverRow, SmartPlaylistSummaryRow,
@@ -24,6 +25,8 @@ use crate::local::store::{LocalCatalog, count, rows, scalar, text, track_row, un
 use crate::local::stores::{
     After, KeyedPage, LETTERS, StoreError, TrackFilter, TrackRecord, TrackRulesFilter, TrackSort,
 };
+use crate::local::view::sql::ViewLead;
+use crate::local::view::{FILTER_KEEPS, Seen, ViewScope, Walked, every_row, one_past};
 
 fn seeded_cte_binds(user_id: &str, seed: &SeedBinds, residual_json: &str) -> Vec<Value> {
     let plays_json = serde_json::to_string(&seed.plays).unwrap_or_else(|_| "[]".to_owned());
@@ -117,18 +120,97 @@ fn build_walk_binds(
     values
 }
 
+/// Whether an index holds the order, and whether it holds the album id too.
+fn order_index(sort: TrackSort) -> (bool, bool) {
+    match sort {
+        TrackSort::Artist | TrackSort::Album => (true, true),
+        TrackSort::Title | TrackSort::DateAdded => (true, false),
+        // The hearts drive this order, not an index on the tracks.
+        TrackSort::Favorited | TrackSort::Random | TrackSort::ServerPlays => (false, false),
+    }
+}
+
+/// The share of the tracks `filter`'s own fields and its rules keep.
+fn kept(filter: &TrackFilter, rules: &TrackRuleGroup, effective_favorites: bool) -> f64 {
+    let narrow = filter.q.is_some()
+        || filter.album_id.is_some()
+        || filter.artist_id.is_some()
+        || filter.rating.is_some()
+        || effective_favorites;
+    let broad = filter.genre.is_some()
+        || !filter.formats.is_empty()
+        || filter.lossless.is_some()
+        || !rules.rules.is_empty();
+    match (narrow, broad) {
+        // One album's or one artist's tracks: the walk reads them all.
+        (true, _) => 0.0,
+        (false, true) => FILTER_KEEPS,
+        (false, false) => 1.0,
+    }
+}
+
+/// How a narrowed list reads, and where it starts: the plan, seeded by the
+/// genre filter where that genre's tracks are fewer than the rows the
+/// cheapest lead reads. The genre's own share of the tracks, once probed,
+/// is the share a walk keeps.
+pub(crate) fn by_genre(
+    conn: &Connection,
+    seen: &Seen,
+    plan: SmartPlan,
+    genre: Option<&str>,
+    walked: Walked,
+    covered: bool,
+) -> rusqlite::Result<(SmartPlan, ViewLead)> {
+    let (lead, _) = seen.track_page(walked, covered);
+    let (
+        false,
+        Some(genre),
+        SmartPlan::Catalog {
+            mode,
+            residual_json,
+            ..
+        },
+    ) = (seen.is_everything(), genre, &plan)
+    else {
+        return Ok((plan, lead));
+    };
+    let arm = SeedArm::Genre(genre.to_owned());
+    // A genre's probe names no user.
+    let tracks = probe_arm(conn, "", &arm)?;
+    if tracks == 0 {
+        return Ok((SmartPlan::Empty, lead));
+    }
+    if tracks > SEED_CAP {
+        return Ok((plan, lead));
+    }
+    let kept = seen.share_of_tracks(tracks);
+    let (lead, cost) = seen.track_page(Walked { kept, ..walked }, covered);
+    // Seeds are read by key and sorted, as the rows of a lead from albums.
+    if tracks as f64 * 2.0 >= cost {
+        return Ok((plan, lead));
+    }
+    let seeded = SmartPlan::Seeded {
+        mode: *mode,
+        seed: SeedBinds::from_arm(arm),
+        residual_json: residual_json.clone(),
+    };
+    Ok((seeded, lead))
+}
+
 fn smart_key_at_sql(
     seeded: bool,
     mode: MatchMode,
     short: Option<ListLen>,
     sort: TrackSort,
     descending: bool,
+    lead: ViewLead,
 ) -> String {
+    let rule = lead.rule();
     match (seeded, short) {
-        (true, Some(s)) => sql::smart_track_seeded_key_at_words(s, mode, sort, descending),
-        (true, None) => sql::smart_track_seeded_key_at_like(mode, sort, descending),
-        (false, Some(s)) => sql::smart_track_catalog_key_at_words(s, mode, sort, descending),
-        (false, None) => sql::smart_track_catalog_key_at_like(mode, sort, descending),
+        (true, Some(s)) => sql::smart_track_seeded_key_at_words(s, mode, sort, descending, rule),
+        (true, None) => sql::smart_track_seeded_key_at_like(mode, sort, descending, rule),
+        (false, Some(s)) => sql::smart_track_catalog_key_at_words(s, mode, sort, descending, lead),
+        (false, None) => sql::smart_track_catalog_key_at_like(mode, sort, descending, lead),
     }
 }
 
@@ -137,12 +219,14 @@ fn smart_page_sql(
     short: Option<ListLen>,
     sort: TrackSort,
     shape: SmartTrackShape,
+    lead: ViewLead,
 ) -> String {
+    let rule = lead.rule();
     match (seeded, short) {
-        (true, Some(s)) => sql::smart_track_seeded_page_words(s, sort, shape),
-        (true, None) => sql::smart_track_seeded_page_like(sort, shape),
-        (false, Some(s)) => sql::smart_track_catalog_page_words(s, sort, shape),
-        (false, None) => sql::smart_track_catalog_page_like(sort, shape),
+        (true, Some(s)) => sql::smart_track_seeded_page_words(s, sort, shape, rule),
+        (true, None) => sql::smart_track_seeded_page_like(sort, shape, rule),
+        (false, Some(s)) => sql::smart_track_catalog_page_words(s, sort, shape, lead),
+        (false, None) => sql::smart_track_catalog_page_like(sort, shape, lead),
     }
 }
 
@@ -151,69 +235,142 @@ fn smart_letters_sql(
     mode: MatchMode,
     short: Option<ListLen>,
     sort: TrackSort,
+    lead: ViewLead,
 ) -> String {
+    let rule = lead.rule();
     match (seeded, short) {
-        (true, Some(s)) => sql::smart_track_seeded_letters_words(s, mode, sort),
-        (true, None) => sql::smart_track_seeded_letters_like(mode, sort),
-        (false, Some(s)) => sql::smart_track_catalog_letters_words(s, mode, sort),
-        (false, None) => sql::smart_track_catalog_letters_like(mode, sort),
+        (true, Some(s)) => sql::smart_track_seeded_letters_words(s, mode, sort, rule),
+        (true, None) => sql::smart_track_seeded_letters_like(mode, sort, rule),
+        (false, Some(s)) => sql::smart_track_catalog_letters_words(s, mode, sort, lead),
+        (false, None) => sql::smart_track_catalog_letters_like(mode, sort, lead),
     }
 }
 
-fn count_on_conn(
-    conn: &Connection,
-    plan: &SmartPlan,
-    user_id: &str,
+/// One track list's filter as a total reads it.
+#[derive(Clone)]
+struct Counted {
+    user_id: String,
+    group: TrackRuleGroup,
+    now_ms: i64,
     short: Option<ListLen>,
+    genre: Option<String>,
     effective_favorites: bool,
     unfiltered_toolbar: bool,
-    filter_values: &[Value],
-) -> rusqlite::Result<u64> {
-    match plan {
-        SmartPlan::Empty => Ok(0),
-        SmartPlan::Seeded {
-            mode,
-            seed,
-            residual_json,
-        } => {
-            let mut values = seeded_cte_binds(user_id, seed, residual_json);
-            values.extend(filter_values.iter().cloned());
-            values.extend(track_residual_pred_binds(user_id));
-            let text = match short {
-                Some(s) => sql::smart_track_seeded_count_words(s, *mode),
-                None => sql::smart_track_seeded_count_like(*mode),
-            };
-            scalar::<i64>(conn, &text, &values).map(unsigned)
+    filter_values: Vec<Value>,
+}
+
+impl Counted {
+    /// The plan of a total over `lead`'s albums. Everyone's total keeps the
+    /// plan of a list with no view, so it is the number that list shows.
+    fn plan(&self, conn: &Connection, seen: &Seen, lead: ViewLead) -> rusqlite::Result<SmartPlan> {
+        let plan = plan_track_rules(
+            conn,
+            &self.user_id,
+            &self.group,
+            self.effective_favorites,
+            self.now_ms,
+        )?;
+        if lead == ViewLead::Everything || self.effective_favorites {
+            return Ok(plan);
         }
-        SmartPlan::Catalog {
-            mode,
-            residual_json,
-            complement,
-        } => {
-            if unfiltered_toolbar
-                && short.is_none()
-                && let Some(comp_arm) = complement
-                && probe_arm(conn, user_id, comp_arm)? <= SEED_CAP
-            {
-                let live_total: i64 = scalar(conn, base_sql::TRACK_TOTAL.text(), &[])?;
-                let mut comp_values =
-                    seeded_cte_binds(user_id, &SeedBinds::from_arm(comp_arm.clone()), "[]");
-                comp_values.extend(filter_values.iter().cloned());
-                comp_values.extend(track_residual_pred_binds(user_id));
-                let comp_sql = sql::smart_track_seeded_count_like(MatchMode::All);
-                let comp_count: i64 = scalar(conn, &comp_sql, &comp_values)?;
-                return Ok(unsigned(live_total).saturating_sub(unsigned(comp_count)));
+        let genre = self.genre.as_deref();
+        Ok(by_genre(conn, seen, plan, genre, Walked::WHOLE, true)?.0)
+    }
+
+    /// How many tracks of `lead`'s albums match.
+    fn count(&self, conn: &Connection, seen: &Seen, lead: ViewLead) -> rusqlite::Result<u64> {
+        let plan = self.plan(conn, seen, lead)?;
+        self.count_planned(conn, seen, lead, &plan)
+    }
+
+    /// [`Counted::count`] by a plan already made: any plan of the same
+    /// rules counts the same tracks.
+    fn count_planned(
+        &self,
+        conn: &Connection,
+        seen: &Seen,
+        lead: ViewLead,
+        plan: &SmartPlan,
+    ) -> rusqlite::Result<u64> {
+        let user_id = &self.user_id;
+        match plan {
+            SmartPlan::Empty => Ok(0),
+            SmartPlan::Seeded {
+                mode,
+                seed,
+                residual_json,
+            } => {
+                let mut values = seeded_cte_binds(user_id, seed, residual_json);
+                values.extend(self.filter_values.iter().cloned());
+                values.extend(track_residual_pred_binds(user_id));
+                let text = match self.short {
+                    Some(s) => sql::smart_track_seeded_count_words(s, *mode, lead.rule()),
+                    None => sql::smart_track_seeded_count_like(*mode, lead.rule()),
+                };
+                seen.scalar::<i64>(conn, &text, &values).map(unsigned)
             }
-            let mut values = vec![Value::Text(residual_json.clone())];
-            values.extend(filter_values.iter().cloned());
-            values.extend(effective_fav_binds(user_id, effective_favorites));
-            values.extend(track_residual_pred_binds(user_id));
-            let text = match short {
-                Some(s) => sql::smart_track_catalog_count_words(s, *mode),
-                None => sql::smart_track_catalog_count_like(*mode),
-            };
-            scalar::<i64>(conn, &text, &values).map(unsigned)
+            SmartPlan::Catalog {
+                mode,
+                residual_json,
+                complement,
+            } => {
+                if lead == ViewLead::Everything && self.unfiltered_toolbar && self.short.is_none() {
+                    // No rule and no filter: the maintained count of every track.
+                    if self.group.rules.is_empty() {
+                        return scalar::<i64>(conn, base_sql::TRACK_TOTAL.text(), &[])
+                            .map(unsigned);
+                    }
+                    if let Some(comp_arm) = complement
+                        && probe_arm(conn, user_id, comp_arm)? <= SEED_CAP
+                    {
+                        let live_total: i64 = scalar(conn, base_sql::TRACK_TOTAL.text(), &[])?;
+                        let mut comp_values =
+                            seeded_cte_binds(user_id, &SeedBinds::from_arm(comp_arm.clone()), "[]");
+                        comp_values.extend(self.filter_values.iter().cloned());
+                        comp_values.extend(track_residual_pred_binds(user_id));
+                        let comp_sql =
+                            sql::smart_track_seeded_count_like(MatchMode::All, lead.rule());
+                        let comp_count: i64 = scalar(conn, &comp_sql, &comp_values)?;
+                        return Ok(unsigned(live_total).saturating_sub(unsigned(comp_count)));
+                    }
+                }
+                let mut values = vec![Value::Text(residual_json.clone())];
+                values.extend(self.filter_values.iter().cloned());
+                values.extend(effective_fav_binds(user_id, self.effective_favorites));
+                values.extend(track_residual_pred_binds(user_id));
+                let text = match self.short {
+                    Some(s) => sql::smart_track_catalog_count_words(s, *mode, lead),
+                    None => sql::smart_track_catalog_count_like(*mode, lead),
+                };
+                seen.scalar::<i64>(conn, &text, &values).map(unsigned)
+            }
         }
+    }
+
+    /// How many of them each letter files in `sort` order.
+    fn letters(
+        &self,
+        conn: &Connection,
+        seen: &Seen,
+        lead: ViewLead,
+        sort: TrackSort,
+    ) -> rusqlite::Result<Vec<u64>> {
+        let plan = self.plan(conn, seen, lead)?;
+        let Some((seeded, mode)) = plan.active_dispatch() else {
+            return Ok(vec![0; LETTERS]);
+        };
+        let mut values = build_walk_binds(
+            &plan,
+            &self.user_id,
+            sort,
+            0,
+            self.effective_favorites,
+            &self.filter_values,
+        );
+        values.push(every_row());
+        let text = smart_letters_sql(seeded, mode, self.short, sort, lead);
+        seen.rows(conn, &text, &values, SmartLetterCount::read)
+            .map(|list| fold_letter_counts(list.into_iter().map(|r| (r.letter, r.counted))))
     }
 }
 
@@ -230,66 +387,92 @@ pub(crate) fn fold_letter_counts(rows: impl IntoIterator<Item = (i64, i64)>) -> 
     counts
 }
 
+/// A page as its statement answers it: whole rows, or a narrowed walk's
+/// ids, read by key once the page is known.
+enum PageRows {
+    Tracks(Vec<TrackRecord>),
+    Ids(Vec<String>),
+}
+
 impl LocalCatalog {
-    /// One page of streamable tracks filtered by a smart [`TrackRuleGroup`].
+    /// One page of streamable tracks the view keeps, filtered by the
+    /// filter's smart [`TrackRuleGroup`] when it has one, for caller
+    /// `user_id`.
+    #[allow(clippy::too_many_arguments)]
     pub(crate) async fn list_smart_tracks(
         &self,
+        scope: &ViewScope,
+        user_id: &str,
         filter: &TrackFilter,
-        rules: &TrackRulesFilter,
         sort: TrackSort,
         descending: bool,
         limit: u64,
         after: &After,
     ) -> Result<KeyedPage<TrackRecord>, StoreError> {
-        let Some((short, filter_values)) = self.track_filter(filter).await? else {
+        let Some((counted, personal)) = self.counted_tracks(user_id, filter, sort).await? else {
             return Ok(KeyedPage {
                 items: Vec::new(),
                 total: 0,
                 next: None,
             });
         };
-        let effective_favorites = filter.favorites_of.is_some() || sort == TrackSort::Favorited;
-        let personal = effective_favorites || filter.rating.is_some() || rules.group.is_personal();
-        let unfiltered_toolbar = toolbar_unfiltered(filter, effective_favorites);
         let keys = base_sql::track_keys(sort, descending);
         let width = keys.len();
-        let user_id = rules.user_id.clone();
-        let group = rules.group.clone();
-        let now_ms = rules.now_ms;
+        let (indexed, covered) = order_index(sort);
+        let walked = Walked {
+            reach: after.offset.saturating_add(limit),
+            indexed,
+            kept: kept(filter, &counted.group, counted.effective_favorites),
+        };
         let after_owned = after.clone();
-        let filter_values_page = filter_values.clone();
+        let scope = scope.clone();
+        let read = counted.clone();
 
-        // Share one WAL read snapshot across artist resolution, seed probes,
-        // offset key lookup, page read, and personal count so they agree.
-        let (items, next, inline_total) = self
+        // Share one WAL read snapshot across the person's head, artist
+        // resolution, seed probes, offset key lookup, page read, and
+        // personal count so they agree.
+        let (page, next, inline_total, seen) = self
             .read("library.tracks.smart_list", move |conn| {
-                let plan = plan_track_rules(conn, &user_id, &group, effective_favorites, now_ms)?;
+                let seen = scope.seen(conn)?;
+                let nothing = |seen| Ok((PageRows::Ids(Vec::new()), None, Some(0), seen));
+                if seen.is_empty() {
+                    return nothing(seen);
+                }
+                let user_id = &read.user_id;
+                let favorites = read.effective_favorites;
+                let plan = plan_track_rules(conn, user_id, &read.group, favorites, read.now_ms)?;
+                let (plan, lead) = if favorites {
+                    (plan, seen.track_page(walked, covered).0)
+                } else {
+                    by_genre(conn, &seen, plan, read.genre.as_deref(), walked, covered)?
+                };
                 let Some((seeded, mode)) = plan.active_dispatch() else {
-                    return Ok((Vec::new(), None, Some(0)));
+                    return nothing(seen);
                 };
                 let walk = build_walk_binds(
                     &plan,
-                    &user_id,
+                    user_id,
                     sort,
                     after_owned.seed,
-                    effective_favorites,
-                    &filter_values_page,
+                    favorites,
+                    &read.filter_values,
                 );
+                let short = read.short;
                 let start = if let Some(key) = &after_owned.key {
                     Start::After(key.clone())
                 } else if after_owned.offset == 0 {
                     Start::Top
                 } else {
-                    let key_sql = smart_key_at_sql(seeded, mode, short, sort, descending);
+                    let key_sql = smart_key_at_sql(seeded, mode, short, sort, descending, lead);
                     let mut key_binds = walk.clone();
                     key_binds.extend([count(1), count(after_owned.offset - 1)]);
-                    rows(conn, &key_sql, &key_binds, |row| key_of(row, width))?
+                    seen.rows(conn, &key_sql, &key_binds, |row| key_of(row, width))?
                         .into_iter()
                         .next()
                         .map_or(Start::PastEnd, Start::After)
                 };
-                let (items, next) = match start {
-                    Start::PastEnd => (Vec::new(), None),
+                let (page, next) = match start {
+                    Start::PastEnd => (PageRows::Ids(Vec::new()), None),
                     Start::Top | Start::After(_) => {
                         let shape = SmartTrackShape {
                             mode,
@@ -300,56 +483,52 @@ impl LocalCatalog {
                         if let Start::After(key) = &start {
                             page_binds.extend(base_sql::after_values(&keys, key));
                         }
-                        page_binds.push(count(limit.saturating_add(1)));
-                        let page_sql = smart_page_sql(seeded, short, sort, shape);
-                        let keyed = rows(conn, &page_sql, &page_binds, |row| {
-                            Ok((track_row(row)?, key_of(row, width)?))
-                        })?;
-                        split_page(keyed, limit)
+                        page_binds.push(one_past(limit));
+                        let page_sql = smart_page_sql(seeded, short, sort, shape, lead);
+                        if seeded || lead == ViewLead::Everything {
+                            let keyed = seen.rows(conn, &page_sql, &page_binds, |row| {
+                                Ok((track_row(row)?, key_of(row, width)?))
+                            })?;
+                            let (tracks, next) = split_page(keyed, limit);
+                            (PageRows::Tracks(tracks), next)
+                        } else {
+                            let keyed = seen.rows(conn, &page_sql, &page_binds, |row| {
+                                Ok((row.get::<_, String>(width - 1)?, key_of(row, width)?))
+                            })?;
+                            let (ids, next) = split_page(keyed, limit);
+                            (PageRows::Ids(ids), next)
+                        }
                     }
                 };
                 let inline_total = if personal {
-                    Some(count_on_conn(
-                        conn,
-                        &plan,
-                        &user_id,
-                        short,
-                        effective_favorites,
-                        unfiltered_toolbar,
-                        &filter_values_page,
-                    )?)
+                    Some(seen.total(conn, |conn, seen, lead| {
+                        read.count_planned(conn, seen, lead, &plan)
+                    })?)
                 } else {
                     None
                 };
-                Ok((items, next, inline_total))
+                Ok((page, next, inline_total, seen))
             })
             .await?;
 
+        let items = match page {
+            PageRows::Tracks(tracks) => tracks,
+            PageRows::Ids(ids) => {
+                let mut tracks = self.tracks_for_ids(&ids).await?;
+                ids.iter().filter_map(|id| tracks.remove(id)).collect()
+            }
+        };
         let total = if let Some(total) = inline_total {
             total
         } else {
-            let cache_key = non_personal_cache_key("smart tracks", filter, &rules.group, None);
-            let user_id = rules.user_id.clone();
-            let group = rules.group.clone();
-            let now_ms = rules.now_ms;
+            let key = total_key("tracks", filter, &counted.group, None);
             let totals = self
-                .list_totals(
-                    cache_key,
+                .seen_totals(
+                    &seen,
+                    &key,
                     false,
                     "library.tracks.smart_count",
-                    move |conn| {
-                        let plan = plan_track_rules(conn, &user_id, &group, false, now_ms)?;
-                        let total = count_on_conn(
-                            conn,
-                            &plan,
-                            &user_id,
-                            short,
-                            false,
-                            unfiltered_toolbar,
-                            &filter_values,
-                        )?;
-                        Ok(vec![total])
-                    },
+                    move |conn, seen, lead| Ok(vec![counted.count(conn, seen, lead)?]),
                 )
                 .await?;
             first_total(&totals)
@@ -358,52 +537,69 @@ impl LocalCatalog {
         Ok(KeyedPage { items, total, next })
     }
 
-    /// Letter index counts for streamable tracks filtered by a smart [`TrackRuleGroup`].
+    /// Letter index counts for the tracks [`Self::list_smart_tracks`] lists.
     pub(crate) async fn smart_track_letters(
         &self,
+        scope: &ViewScope,
+        user_id: &str,
         filter: &TrackFilter,
-        rules: &TrackRulesFilter,
         sort: TrackSort,
     ) -> Result<Vec<u64>, StoreError> {
-        let Some((short, filter_values)) = self.track_filter(filter).await? else {
+        let Some((counted, personal)) = self.counted_tracks(user_id, filter, sort).await? else {
             return Ok(vec![0; LETTERS]);
         };
-        let effective_favorites = filter.favorites_of.is_some() || sort == TrackSort::Favorited;
-        let personal = effective_favorites || filter.rating.is_some() || rules.group.is_personal();
-        let cache_key = if personal {
-            String::new()
-        } else {
-            non_personal_cache_key("smart track letters", filter, &rules.group, Some(sort))
-        };
-        let user_id = rules.user_id.clone();
-        let group = rules.group.clone();
-        let now_ms = rules.now_ms;
+        let seen = self.seen_in(scope).await?;
+        if seen.is_empty() {
+            return Ok(vec![0; LETTERS]);
+        }
+        let key = total_key("track letters", filter, &counted.group, Some(sort));
         // Share one WAL read snapshot across artist resolution, seed probes,
         // and letter counts so they agree.
-        self.list_totals(
-            cache_key,
+        self.seen_totals(
+            &seen,
+            &key,
             personal,
             "library.tracks.smart_letters",
-            move |conn| {
-                let plan = plan_track_rules(conn, &user_id, &group, effective_favorites, now_ms)?;
-                let Some((seeded, mode)) = plan.active_dispatch() else {
-                    return Ok(vec![0; LETTERS]);
-                };
-                let mut values = build_walk_binds(
-                    &plan,
-                    &user_id,
-                    sort,
-                    0,
-                    effective_favorites,
-                    &filter_values,
-                );
-                values.push(Value::Integer(-1));
-                let sql_text = smart_letters_sql(seeded, mode, short, sort);
-                rows(conn, &sql_text, &values, SmartLetterCount::read)
-                    .map(|list| fold_letter_counts(list.into_iter().map(|r| (r.letter, r.counted))))
-            },
+            move |conn, seen, lead| counted.letters(conn, seen, lead, sort),
         )
         .await
+    }
+
+    /// `filter` as caller `user_id`'s totals read it, and whether hearts,
+    /// ratings or plays make them theirs alone; none when no track text
+    /// matches.
+    async fn counted_tracks(
+        &self,
+        user_id: &str,
+        filter: &TrackFilter,
+        sort: TrackSort,
+    ) -> Result<Option<(Counted, bool)>, StoreError> {
+        let Some((short, filter_values)) = self.track_filter(filter).await? else {
+            return Ok(None);
+        };
+        let rules = filter.rules.clone().unwrap_or_else(|| TrackRulesFilter {
+            user_id: user_id.to_owned(),
+            group: TrackRuleGroup::NONE,
+            now_ms: 0,
+        });
+        let effective_favorites = filter.favorites_of.is_some() || sort == TrackSort::Favorited;
+        let personal = effective_favorites || filter.rating.is_some() || rules.group.is_personal();
+        Ok(Some((
+            Counted {
+                user_id: rules.user_id,
+                group: rules.group,
+                now_ms: rules.now_ms,
+                short,
+                genre: filter
+                    .genre
+                    .as_deref()
+                    .map(|name| droppedneedle_kernel::db::fold_text(name.trim())),
+                effective_favorites,
+                unfiltered_toolbar: toolbar_unfiltered(filter, effective_favorites),
+                filter_values,
+            },
+            personal,
+        )))
     }
 
     /// Resolve a batch of artist identifiers through live rows, aliases, and
@@ -514,16 +710,25 @@ pub(crate) fn evaluate_smart_playlist_summary(
     }
 }
 
-/// Shared cache key for non-personal smart track queries (omits `user_id` so
-/// shared artist/genre rules reuse `LocalCatalog::totals` safely across users).
-fn non_personal_cache_key(
-    prefix: &str,
+/// The key a track total is remembered under. It names no user: shared
+/// artist and genre rules reuse one total safely across people, and what
+/// one person's view keeps is told apart by the view's own key. With no
+/// rules it is the plain list's, so a narrowed list takes its part from
+/// the total everyone's list already counted.
+fn total_key(
+    list: &str,
     filter: &TrackFilter,
     group: &TrackRuleGroup,
     sort: Option<TrackSort>,
 ) -> String {
+    if group.rules.is_empty() {
+        return match sort {
+            Some(sort) => format!("{list} {sort:?} {filter:?}"),
+            None => format!("{list} {filter:?}"),
+        };
+    }
     format!(
-        "{prefix} sort={sort:?} q={:?} album={:?} artist={:?} genre={:?} formats={:?} without={} lossless={:?} rules={}",
+        "smart {list} sort={sort:?} q={:?} album={:?} artist={:?} genre={:?} formats={:?} without={} lossless={:?} rules={}",
         filter.q,
         filter.album_id,
         filter.artist_id,

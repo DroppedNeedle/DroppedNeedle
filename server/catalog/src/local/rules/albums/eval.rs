@@ -4,6 +4,8 @@
 //! probes positive arms with `LIMIT 5001` (`SEED_CAP = 5,000`), and dispatches
 //! static `sql!` queries from [`super::sql`] over a single WAL read
 //! snapshot. Personal rule groups never touch shared `LocalCatalog::totals`.
+//! A list a person's view narrows runs here too, with no rules when the
+//! request has none.
 
 use std::collections::HashMap;
 
@@ -22,10 +24,12 @@ use super::super::{
 use super::sql::{self as albums_sql, AlbumSeedProbe, SmartAlbumLetterCount, SmartAlbumShape};
 use crate::local::sql as base_sql;
 use crate::local::sqlite::{Start, album_filter_values, first_total, key_of, split_page};
-use crate::local::store::{LocalCatalog, count, rows, scalar, unsigned};
+use crate::local::store::{LocalCatalog, count, scalar, unsigned};
 use crate::local::stores::{
     After, AlbumFilter, AlbumRecord, AlbumRulesFilter, AlbumSort, KeyedPage, LETTERS, StoreError,
 };
+use crate::local::view::sql::ViewLead;
+use crate::local::view::{FILTER_KEEPS, Seen, ViewScope, Walked, every_row, one_past};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum AlbumSeedArm {
@@ -536,48 +540,168 @@ fn build_walk_binds(
     values
 }
 
-fn count_on_conn(
-    conn: &Connection,
-    plan: &AlbumSmartPlan,
-    user_id: &str,
-    effective_favorites: bool,
-    filter_values: &[Value],
-) -> rusqlite::Result<u64> {
-    match plan {
-        AlbumSmartPlan::Empty => Ok(0),
-        AlbumSmartPlan::Seeded {
-            mode,
-            seed,
-            residual_json,
-        } => {
-            let mut values = seeded_cte_binds(user_id, seed, residual_json);
-            values.extend(filter_values.iter().cloned());
-            values.extend(residual_pred_binds(user_id));
-            let text = albums_sql::smart_album_seeded_count(*mode);
-            scalar::<i64>(conn, &text, &values).map(unsigned)
-        }
-        AlbumSmartPlan::Catalog {
-            mode,
-            residual_json,
-        } => {
-            let mut values = vec![Value::Text(residual_json.clone())];
-            values.extend(filter_values.iter().cloned());
-            values.extend(effective_fav_binds(user_id, effective_favorites));
-            values.extend(residual_pred_binds(user_id));
-            let text = albums_sql::smart_album_catalog_count(*mode);
-            scalar::<i64>(conn, &text, &values).map(unsigned)
-        }
+/// How a page of `filter` in `sort` order walks its index.
+fn walked(filter: &AlbumFilter, counted: &Counted, sort: AlbumSort, reach: u64) -> Walked {
+    let narrow = filter.q.is_some()
+        || filter.artist_id.is_some()
+        || filter.rating.is_some()
+        || filter.missing_album_ids.is_some()
+        || counted.effective_favorites;
+    let broad = filter.genre.is_some()
+        || filter.decade.is_some()
+        || filter.year_from.is_some()
+        || filter.year_to.is_some()
+        || filter.lossless.is_some()
+        || !filter.formats.is_empty()
+        || filter.min_tracks.is_some()
+        || !counted.group.rules.is_empty();
+    Walked {
+        reach,
+        indexed: match sort {
+            AlbumSort::Name | AlbumSort::DateAdded | AlbumSort::Rediscover | AlbumSort::Year => {
+                true
+            }
+            // Hearts drive their own order, and no index holds the rest.
+            AlbumSort::Artist
+            | AlbumSort::Random
+            | AlbumSort::Favorited
+            | AlbumSort::ServerPlays => false,
+        },
+        kept: match (narrow, broad) {
+            (true, _) => 0.0,
+            (false, true) => FILTER_KEEPS,
+            (false, false) => 1.0,
+        },
     }
 }
 
-fn non_personal_cache_key(
-    prefix: &str,
+/// One album list's filter as a total reads it.
+#[derive(Clone)]
+struct Counted {
+    user_id: String,
+    group: AlbumRuleGroup,
+    effective_favorites: bool,
+    filter_values: Vec<Value>,
+}
+
+impl Counted {
+    /// `filter` as caller `user_id`'s totals read it, and whether hearts or
+    /// ratings make them theirs alone. The missing-tracks list moves with
+    /// release documents, not the revision, so its totals are never kept.
+    fn of(user_id: &str, filter: &AlbumFilter, sort: AlbumSort) -> (Self, bool) {
+        let rules = filter.rules.clone().unwrap_or_else(|| AlbumRulesFilter {
+            user_id: user_id.to_owned(),
+            group: AlbumRuleGroup::NONE,
+        });
+        let effective_favorites = filter.favorites_of.is_some() || sort == AlbumSort::Favorited;
+        let personal = effective_favorites
+            || filter.rating.is_some()
+            || filter.missing_album_ids.is_some()
+            || rules.group.is_personal();
+        let counted = Self {
+            user_id: rules.user_id,
+            group: rules.group,
+            effective_favorites,
+            filter_values: album_filter_values(filter),
+        };
+        (counted, personal)
+    }
+
+    fn plan(&self, conn: &Connection) -> rusqlite::Result<AlbumSmartPlan> {
+        plan_album_rules(conn, &self.user_id, &self.group, self.effective_favorites)
+    }
+
+    /// How many of `lead`'s albums match.
+    fn count(&self, conn: &Connection, seen: &Seen, lead: ViewLead) -> rusqlite::Result<u64> {
+        let plan = self.plan(conn)?;
+        self.count_planned(conn, seen, lead, plan)
+    }
+
+    /// [`Counted::count`] by a plan already made.
+    fn count_planned(
+        &self,
+        conn: &Connection,
+        seen: &Seen,
+        lead: ViewLead,
+        plan: AlbumSmartPlan,
+    ) -> rusqlite::Result<u64> {
+        let user_id = &self.user_id;
+        let (mut values, text) = match plan {
+            AlbumSmartPlan::Empty => return Ok(0),
+            AlbumSmartPlan::Seeded {
+                mode,
+                seed,
+                residual_json,
+            } => {
+                let mut values = seeded_cte_binds(user_id, &seed, &residual_json);
+                values.extend(self.filter_values.iter().cloned());
+                (
+                    values,
+                    albums_sql::smart_album_seeded_count(mode, lead.rule()),
+                )
+            }
+            AlbumSmartPlan::Catalog {
+                mode,
+                residual_json,
+            } => {
+                let mut values = vec![Value::Text(residual_json)];
+                values.extend(self.filter_values.iter().cloned());
+                values.extend(effective_fav_binds(user_id, self.effective_favorites));
+                (values, albums_sql::smart_album_catalog_count(mode, lead))
+            }
+        };
+        values.extend(residual_pred_binds(user_id));
+        seen.scalar::<i64>(conn, &text, &values).map(unsigned)
+    }
+
+    /// How many of them each letter files in `sort` order.
+    fn letters(
+        &self,
+        conn: &Connection,
+        seen: &Seen,
+        lead: ViewLead,
+        sort: AlbumSort,
+    ) -> rusqlite::Result<Vec<u64>> {
+        let plan = self.plan(conn)?;
+        let Some((seeded, mode)) = plan.active_dispatch() else {
+            return Ok(vec![0; LETTERS]);
+        };
+        let mut values = build_walk_binds(
+            &plan,
+            &self.user_id,
+            sort,
+            0,
+            self.effective_favorites,
+            &self.filter_values,
+        );
+        values.push(every_row());
+        let text = if seeded {
+            albums_sql::smart_album_seeded_letters(mode, sort, lead.rule())
+        } else {
+            albums_sql::smart_album_catalog_letters(mode, sort, lead)
+        };
+        seen.rows(conn, &text, &values, SmartAlbumLetterCount::read)
+            .map(|list| fold_letter_counts(list.into_iter().map(|r| (r.letter, r.counted))))
+    }
+}
+
+/// The key an album total is remembered under. With no rules it is the
+/// plain list's, so a narrowed list takes its part from the total
+/// everyone's list already counted.
+fn total_key(
+    list: &str,
     filter: &AlbumFilter,
     group: &AlbumRuleGroup,
     sort: Option<AlbumSort>,
 ) -> String {
+    if group.rules.is_empty() {
+        return match sort {
+            Some(sort) => format!("{list} {sort:?} {filter:?}"),
+            None => format!("{list} {filter:?}"),
+        };
+    }
     format!(
-        "{prefix} sort={sort:?} q={:?} artist={:?} decade={:?} genre={:?} year_from={:?} year_to={:?} lossless={:?} formats={:?} without={} min_tracks={:?} below={} rules={}",
+        "smart {list} sort={sort:?} q={:?} artist={:?} decade={:?} genre={:?} year_from={:?} year_to={:?} lossless={:?} formats={:?} without={} min_tracks={:?} below={} rules={}",
         filter.q,
         filter.artist_id,
         filter.decade,
@@ -594,44 +718,48 @@ fn non_personal_cache_key(
 }
 
 impl LocalCatalog {
-    /// One page of owned albums filtered by a smart [`AlbumRuleGroup`].
+    /// One page of owned albums the view keeps, filtered by the filter's
+    /// smart [`AlbumRuleGroup`] when it has one, for caller `user_id`.
+    #[allow(clippy::too_many_arguments)]
     pub(crate) async fn list_smart_albums(
         &self,
+        scope: &ViewScope,
+        user_id: &str,
         filter: &AlbumFilter,
-        rules: &AlbumRulesFilter,
         sort: AlbumSort,
         descending: bool,
         limit: u64,
         after: &After,
     ) -> Result<KeyedPage<AlbumRecord>, StoreError> {
-        let effective_favorites = filter.favorites_of.is_some() || sort == AlbumSort::Favorited;
-        let personal = effective_favorites
-            || filter.rating.is_some()
-            || filter.missing_album_ids.is_some()
-            || rules.group.is_personal();
+        let (counted, personal) = Counted::of(user_id, filter, sort);
         let keys = base_sql::album_keys(sort, descending);
         let width = keys.len();
-        let filter_values = album_filter_values(filter);
-        let filter_values_page = filter_values.clone();
-        let user_id = rules.user_id.clone();
-        let group = rules.group.clone();
+        let walked = walked(filter, &counted, sort, after.offset.saturating_add(limit));
         let after_owned = after.clone();
+        let scope = scope.clone();
+        let read = counted.clone();
 
-        // Share one WAL read snapshot across artist resolution, seed probes,
-        // offset key lookup, page key read, and personal total so they agree.
-        let (ids, next, inline_total) = self
+        // Share one WAL read snapshot across the person's head, artist
+        // resolution, seed probes, offset key lookup, page key read, and
+        // personal total so they agree.
+        let (ids, next, inline_total, seen) = self
             .read("library.albums.smart_list", move |conn| {
-                let plan = plan_album_rules(conn, &user_id, &group, effective_favorites)?;
+                let seen = scope.seen(conn)?;
+                if seen.is_empty() {
+                    return Ok((Vec::new(), None, Some(0), seen));
+                }
+                let plan = read.plan(conn)?;
                 let Some((seeded, mode)) = plan.active_dispatch() else {
-                    return Ok((Vec::new(), None, Some(0)));
+                    return Ok((Vec::new(), None, Some(0), seen));
                 };
+                let (lead, _) = seen.album_page(walked);
                 let walk = build_walk_binds(
                     &plan,
-                    &user_id,
+                    &read.user_id,
                     sort,
                     after_owned.seed,
-                    effective_favorites,
-                    &filter_values_page,
+                    read.effective_favorites,
+                    &read.filter_values,
                 );
                 let start = if let Some(key) = &after_owned.key {
                     Start::After(key.clone())
@@ -639,13 +767,14 @@ impl LocalCatalog {
                     Start::Top
                 } else {
                     let key_sql = if seeded {
-                        albums_sql::smart_album_seeded_key_at(mode, sort, descending)
+                        let rule = lead.rule();
+                        albums_sql::smart_album_seeded_key_at(mode, sort, descending, rule)
                     } else {
-                        albums_sql::smart_album_catalog_key_at(mode, sort, descending)
+                        albums_sql::smart_album_catalog_key_at(mode, sort, descending, lead)
                     };
                     let mut key_binds = walk.clone();
                     key_binds.extend([count(1), count(after_owned.offset - 1)]);
-                    rows(conn, &key_sql, &key_binds, |row| key_of(row, width))?
+                    seen.rows(conn, &key_sql, &key_binds, |row| key_of(row, width))?
                         .into_iter()
                         .next()
                         .map_or(Start::PastEnd, Start::After)
@@ -662,13 +791,13 @@ impl LocalCatalog {
                         if let Start::After(key) = &start {
                             page_binds.extend(base_sql::after_values(&keys, key));
                         }
-                        page_binds.push(count(limit.saturating_add(1)));
+                        page_binds.push(one_past(limit));
                         let page_sql = if seeded {
-                            albums_sql::smart_album_seeded_page(sort, shape)
+                            albums_sql::smart_album_seeded_page(sort, shape, lead.rule())
                         } else {
-                            albums_sql::smart_album_catalog_page(sort, shape)
+                            albums_sql::smart_album_catalog_page(sort, shape, lead)
                         };
-                        let keyed = rows(conn, &page_sql, &page_binds, |row| {
+                        let keyed = seen.rows(conn, &page_sql, &page_binds, |row| {
                             let key = key_of(row, width)?;
                             let id: String = row.get(width - 1)?;
                             Ok((id, key))
@@ -677,95 +806,77 @@ impl LocalCatalog {
                     }
                 };
                 let inline_total = if personal {
-                    Some(count_on_conn(
-                        conn,
-                        &plan,
-                        &user_id,
-                        effective_favorites,
-                        &filter_values_page,
-                    )?)
+                    Some(seen.total(conn, |conn, seen, lead| {
+                        read.count_planned(conn, seen, lead, plan.clone())
+                    })?)
                 } else {
                     None
                 };
-                Ok((ids, next, inline_total))
+                Ok((ids, next, inline_total, seen))
             })
             .await?;
 
         let mut albums = self.albums_by_id(&ids).await?;
         let items = ids.iter().filter_map(|id| albums.remove(id)).collect();
-
-        let total = if let Some(total) = inline_total {
-            total
-        } else {
-            let cache_key = non_personal_cache_key("smart albums", filter, &rules.group, None);
-            let user_id = rules.user_id.clone();
-            let group = rules.group.clone();
-            let totals = self
-                .list_totals(
-                    cache_key,
-                    false,
-                    "library.albums.smart_count",
-                    move |conn| {
-                        let plan = plan_album_rules(conn, &user_id, &group, false)?;
-                        let total = count_on_conn(conn, &plan, &user_id, false, &filter_values)?;
-                        Ok(vec![total])
-                    },
-                )
-                .await?;
-            first_total(&totals)
+        let total = match inline_total {
+            Some(total) => total,
+            None => self.album_total(&seen, filter, counted).await?,
         };
-
         Ok(KeyedPage { items, total, next })
     }
 
-    /// Letter index counts for owned albums filtered by a smart [`AlbumRuleGroup`].
+    /// How many albums of the view `filter` keeps, remembered.
+    async fn album_total(
+        &self,
+        seen: &Seen,
+        filter: &AlbumFilter,
+        counted: Counted,
+    ) -> Result<u64, StoreError> {
+        let key = total_key("albums", filter, &counted.group, None);
+        let totals = self
+            .seen_totals(
+                seen,
+                &key,
+                false,
+                "library.albums.smart_count",
+                move |conn, seen, lead| Ok(vec![counted.count(conn, seen, lead)?]),
+            )
+            .await?;
+        Ok(first_total(&totals))
+    }
+
+    /// How many albums the view keeps: the list's total with no filter.
+    pub(crate) async fn seen_album_count(&self, seen: &Seen) -> Result<u64, StoreError> {
+        if seen.is_empty() {
+            return Ok(0);
+        }
+        let filter = AlbumFilter::default();
+        let (counted, _) = Counted::of("", &filter, AlbumSort::Name);
+        self.album_total(seen, &filter, counted).await
+    }
+
+    /// Letter index counts for the albums [`Self::list_smart_albums`] lists.
     pub(crate) async fn smart_album_letters(
         &self,
+        scope: &ViewScope,
+        user_id: &str,
         filter: &AlbumFilter,
-        rules: &AlbumRulesFilter,
         sort: AlbumSort,
     ) -> Result<Vec<u64>, StoreError> {
-        let effective_favorites = filter.favorites_of.is_some() || sort == AlbumSort::Favorited;
-        let personal = effective_favorites
-            || filter.rating.is_some()
-            || filter.missing_album_ids.is_some()
-            || rules.group.is_personal();
-        let cache_key = if personal {
-            String::new()
-        } else {
-            non_personal_cache_key("smart album letters", filter, &rules.group, Some(sort))
-        };
-        let filter_values = album_filter_values(filter);
-        let user_id = rules.user_id.clone();
-        let group = rules.group.clone();
+        let (counted, personal) = Counted::of(user_id, filter, sort);
+        let seen = self.seen_in(scope).await?;
+        if seen.is_empty() {
+            return Ok(vec![0; LETTERS]);
+        }
+        let key = total_key("album letters", filter, &counted.group, Some(sort));
         // Share one WAL read snapshot across artist resolution, seed probes,
         // and letter counts so they agree.
-        self.list_totals(
-            cache_key,
+        self.seen_totals(
+            &seen,
+            &key,
             personal,
             "library.albums.smart_letters",
-            move |conn| {
-                let plan = plan_album_rules(conn, &user_id, &group, effective_favorites)?;
-                let Some((seeded, mode)) = plan.active_dispatch() else {
-                    return Ok(vec![0; LETTERS]);
-                };
-                let mut values = build_walk_binds(
-                    &plan,
-                    &user_id,
-                    sort,
-                    0,
-                    effective_favorites,
-                    &filter_values,
-                );
-                values.push(Value::Integer(-1));
-                let sql_text = if seeded {
-                    albums_sql::smart_album_seeded_letters(mode, sort)
-                } else {
-                    albums_sql::smart_album_catalog_letters(mode, sort)
-                };
-                rows(conn, &sql_text, &values, SmartAlbumLetterCount::read)
-                    .map(|list| fold_letter_counts(list.into_iter().map(|r| (r.letter, r.counted))))
-            },
+            move |conn, seen, lead| counted.letters(conn, seen, lead, sort),
         )
         .await
     }

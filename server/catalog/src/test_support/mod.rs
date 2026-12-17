@@ -101,6 +101,7 @@ pub fn statement_files() -> Vec<StatementFile> {
         crate::local::rules::artists::sql::registered(),
         crate::local::rules::sql::registered(),
         crate::local::sql::registered(),
+        crate::local::view::sql::registered(),
         crate::search::sql::registered(),
         crate::year::sql::registered(),
         crate::youtube::sql::registered(),

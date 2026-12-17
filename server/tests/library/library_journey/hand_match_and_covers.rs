@@ -688,7 +688,10 @@ async fn a_run_that_adds_ids_and_translates_keeps_the_artist() {
         droppedneedle_kernel::db::Db::open_for_tests(&managed.scratch.to_path_buf().join("app.db"))
             .expect("reader opens");
     let read = LocalCatalog::new(reader)
-        .get_artist(&artist)
+        .get_artist(
+            &droppedneedle_catalog::local::view::LibraryView::everything(),
+            &artist,
+        )
         .await
         .expect("artist reads")
         .expect("artist found");

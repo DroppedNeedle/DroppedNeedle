@@ -29,6 +29,7 @@ use droppedneedle_catalog::local::store::LocalCatalog;
 use droppedneedle_catalog::local::stores::{
     ArtistRecord, ArtistScope, ArtistSort, GenreRecord, LyricsPort, StoreError,
 };
+use droppedneedle_catalog::local::view::LibraryView;
 use droppedneedle_catalog::metadata::Catalog;
 use droppedneedle_catalog::metadata::song_links;
 use droppedneedle_kernel::db::DbError;
@@ -451,17 +452,26 @@ impl CompatLibrary {
             .filter(|id| seen.insert(id.clone()))
             .take(count)
             .collect();
-        Ok(self.catalog.artists_by_ids(&ids).await?)
+        Ok(self
+            .catalog
+            .artists_by_ids(&LibraryView::everything(), &ids)
+            .await?)
     }
 
     /// One artist.
     pub async fn artist(&self, id: &str) -> Result<Option<ArtistRecord>, CompatError> {
-        Ok(self.catalog.get_artist(id).await?)
+        Ok(self
+            .catalog
+            .get_artist(&LibraryView::everything(), id)
+            .await?)
     }
 
     /// Artists by id, in no particular order.
     pub async fn artists_by_ids(&self, ids: &[String]) -> Result<Vec<ArtistRecord>, CompatError> {
-        Ok(self.catalog.artists_by_ids(ids).await?)
+        Ok(self
+            .catalog
+            .artists_by_ids(&LibraryView::everything(), ids)
+            .await?)
     }
 
     /// One album.
@@ -605,7 +615,7 @@ impl CompatLibrary {
 
     /// Genres by track count.
     pub async fn genres(&self) -> Result<Vec<GenreRecord>, CompatError> {
-        Ok(self.catalog.genres().await?)
+        Ok(self.catalog.genres(&LibraryView::everything()).await?)
     }
 
     /// Stored lyrics for a track.
@@ -1070,7 +1080,11 @@ impl CompatLibrary {
         size_px: Option<u32>,
         size: &str,
     ) -> Result<Option<ImageBytes>, CompatError> {
-        let Some(artist) = self.catalog.get_artist(artist_id).await? else {
+        let Some(artist) = self
+            .catalog
+            .get_artist(&LibraryView::everything(), artist_id)
+            .await?
+        else {
             return Ok(None);
         };
         let Some(mbid) = artist.artist_mbid else {

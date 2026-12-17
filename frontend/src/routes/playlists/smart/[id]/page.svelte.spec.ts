@@ -27,6 +27,7 @@ const track = (title: string): Track => ({
 	art_missing: true,
 	cover_available: false,
 	favorite: false,
+	place: 'yours',
 	disc_number: 1,
 	track_number: 1,
 	duration_seconds: 228,
