@@ -396,7 +396,9 @@
 				idempotency_key: createUuid(),
 				target_root_id: null,
 				overrides,
-				include_organized: false
+				include_organized: false,
+				// Apply writes this exact plan and looks nothing up itself.
+				fetch_online: true
 			});
 			if (gen !== requestGeneration || !open) return;
 			rememberLibraryManagementPreviewToken(handle.job_id, handle.preview_token);
