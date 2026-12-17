@@ -1420,9 +1420,19 @@ fn plan_file(
         {
             let same = crate::publish::paths::holds(existing_path, &sha256_hex(synced.as_bytes()));
             if !same {
+                // Named as it sits on disk, which may differ in case.
+                let kept = existing_path.file_name().map_or_else(
+                    || lrc_rel.clone(),
+                    |name| {
+                        std::path::Path::new(&lrc_rel)
+                            .with_file_name(name)
+                            .to_string_lossy()
+                            .replace('\\', "/")
+                    },
+                );
                 item.facts
                     .warnings
-                    .push(format!("{lrc_rel} already exists, so its lyrics are kept."));
+                    .push(format!("{kept} already exists, so its lyrics are kept."));
             }
         } else if !lrc_at_dest && !lrc_travels {
             let output = generated_output(

@@ -984,11 +984,11 @@ async fn shared_folder_cover_guard_respects_indexed_availability() {
     assert!(managed.music.join("shared-missing/cover.png").exists());
 }
 
-/// An in-place (`SamePath`) album generating a `.lrc` that collides with an
-/// existing case-variant `.LRC` file on disk is caught at preview time as
-/// `PATH_COLLISION_DIFFERENT`, never `PATH_COLLISION_IDENTICAL`.
+/// An in-place (`SamePath`) album whose track already has a case-variant
+/// `.LRC` on disk keeps it: no `.lrc` beside it is generated (no second
+/// file, nothing replaced), and the warning names the file as it is.
 #[tokio::test]
-async fn same_path_generated_lrc_fold_sibling_collision_caught_at_preview() {
+async fn same_path_lrc_fold_sibling_is_kept_not_generated_beside() {
     let managed = ManagedLibrary::scripted(
         "lm-samepath-lrc-fold",
         |profile| {
@@ -1005,7 +1005,7 @@ async fn same_path_generated_lrc_fold_sibling_collision_caught_at_preview() {
     .await;
 
     let (album, _) = managed.add_album("lrc-fold", 1).await;
-    // Plant case-variant sibling on disk (`01.LRC` vs generated `01.lrc`).
+    // A case variant of the `01.lrc` the plan would write.
     std::fs::write(managed.music.join("lrc-fold/01.LRC"), b"[00:01.00] Old\n")
         .expect("write 01.LRC");
 
@@ -1013,12 +1013,16 @@ async fn same_path_generated_lrc_fold_sibling_collision_caught_at_preview() {
         .preview(SelectionKind::Albums, &[&album], "samepath-lrc")
         .await;
     assert_eq!(items.len(), 1);
-    assert_eq!(items[0].eligibility, Eligibility::Blocked, "{:?}", items[0]);
+    assert_eq!(items[0].eligibility, Eligibility::Warning, "{:?}", items[0]);
+    assert!(items[0].facts.reason.is_none(), "{:?}", items[0]);
     assert_eq!(
-        items[0].facts.reason.as_ref().map(|r| r.code.as_str()),
-        Some("PATH_COLLISION_DIFFERENT"),
-        "must report PATH_COLLISION_DIFFERENT, not PATH_COLLISION_IDENTICAL: {:?}",
-        items[0].facts.reason
+        items[0].facts.warnings,
+        ["lrc-fold/01.LRC already exists, so its lyrics are kept."]
+    );
+    assert!(
+        items[0].diff.generated.is_empty(),
+        "no .lrc is generated beside the kept one: {:?}",
+        items[0].diff.generated
     );
 }
 
