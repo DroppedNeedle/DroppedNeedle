@@ -458,6 +458,179 @@ async fn a_blocklisted_source_says_which_check_failed() {
     );
 }
 
+/// A download whose files sit outside the quality range blocklists its
+/// release as it fails over, so the retry of the album does not fetch the
+/// same files again; retrying the album by hand lifts the blocks.
+#[tokio::test]
+async fn a_copy_outside_the_quality_range_is_blocklisted_until_a_hand_retry() {
+    let db = AcquireDb::scratch().expect("scratch db");
+    db.add_user("u-ada", "Ada", "user").await.expect("user");
+    let dir = db.path().parent().expect("scratch dir").to_path_buf();
+    let config = Arc::new(
+        ConfigStore::scratch(&dir, Crypto::from_key_bytes(&[7u8; 32]).expect("key"))
+            .expect("config"),
+    );
+    let platform = TestPlatform::on(db.db(), &dir)
+        .settings(config)
+        .build()
+        .await;
+    let (library, _) = library_at(&platform);
+    let music = dir.join("music");
+    std::fs::create_dir_all(&music).expect("music root");
+    library
+        .scans
+        .add_root(
+            Some("music".to_owned()),
+            music.to_string_lossy().into_owned(),
+            EffectivePolicy::Automatic,
+        )
+        .expect("root adds");
+    let (acquire, fixed) = acquire_serving(
+        &platform,
+        &library,
+        Arc::new(LibraryLanding::new(
+            &library,
+            every_priority(Arc::new(Releases(Vec::new()))),
+        )),
+    );
+    let downloads = dir.join("downloads");
+    // The default range starts at MP3 320; these files are 192.
+    let mp3 = land_file(
+        &downloads.join("job"),
+        "01.mp3",
+        "management_full.mp3",
+        "Mysterons",
+        1,
+    );
+    fixed.serve(&downloads, &[mp3]);
+    acquire
+        .journal
+        .run("test.seed", |store| {
+            store.insert_task(&new_task("t-low", GOOD_GROUP), 1.0)
+        })
+        .await
+        .expect("task");
+
+    // The first copy is turned down and its release blocklisted at once.
+    acquire.worker.run_once(1).await;
+    acquire.worker.wait_for_landings().await;
+    let blocked: Vec<(String, String, String)> = acquire.db.db().rows(
+        "SELECT reason, reason_code, release_group_mbid FROM download_quarantine",
+        [],
+    );
+    assert_eq!(
+        blocked,
+        [(
+            "verify_failed".to_owned(),
+            "quality_rejected".to_owned(),
+            GOOD_GROUP.to_owned()
+        )],
+        "{blocked:?}"
+    );
+    let detail: String = acquire
+        .db
+        .db()
+        .one("SELECT detail FROM download_quarantine", []);
+    assert!(detail.contains("outside mp3_320 to lossless"), "{detail}");
+
+    // The other candidates fail the same way until the task has failed.
+    for pass in 2..10 {
+        acquire.worker.run_once(pass).await;
+        acquire.worker.wait_for_landings().await;
+        let task = acquire.journal.read_task("t-low").await.unwrap().unwrap();
+        if task.status.is_terminal() {
+            break;
+        }
+    }
+    let failed = acquire.journal.read_task("t-low").await.unwrap().unwrap();
+    assert_eq!(failed.status, TaskStatus::Failed);
+    let blocked: i64 = acquire
+        .db
+        .db()
+        .one("SELECT COUNT(*) FROM download_quarantine", []);
+    assert_eq!(blocked, 3, "one block for each copy tried");
+
+    // A hand retry of the album lifts them, for a quality range widened.
+    acquire
+        .worker
+        .retry_now(&failed, false)
+        .await
+        .expect("a hand retry starts");
+    let blocked: i64 = acquire
+        .db
+        .db()
+        .one("SELECT COUNT(*) FROM download_quarantine", []);
+    assert_eq!(blocked, 0, "the retry lifts the album's blocks");
+}
+
+/// The retry of a task whose copy was turned down for its quality takes
+/// the other release on offer, not the blocklisted one again.
+#[tokio::test]
+async fn the_retry_of_a_copy_outside_the_quality_range_takes_another_release() {
+    let db = AcquireDb::scratch().expect("scratch db");
+    db.add_user("u-ada", "Ada", "user").await.expect("user");
+    let dir = db.path().parent().expect("scratch dir").to_path_buf();
+    let config = Arc::new(
+        ConfigStore::scratch(&dir, Crypto::from_key_bytes(&[7u8; 32]).expect("key"))
+            .expect("config"),
+    );
+    let clock = Arc::new(droppedneedle_kernel::test_support::ManualClock::at(
+        1_700_000_000_000,
+    ));
+    let platform = TestPlatform::on(db.db(), &dir)
+        .clock(Arc::clone(&clock) as Arc<dyn droppedneedle_kernel::clock::Clock>)
+        .settings(config)
+        .build()
+        .await;
+    save_policy(&platform.settings, |policy| {
+        policy.max_failover_attempts = 1;
+        policy.auto_retry_base_interval_minutes = 1;
+    });
+    let (library, _) = library_at(&platform);
+    let (acquire, fixed) = acquire_serving(
+        &platform,
+        &library,
+        Arc::new(LibraryLanding::new(
+            &library,
+            every_priority(Arc::new(Releases(Vec::new()))),
+        )),
+    );
+    // Every search offers both releases; both are 192 kbps MP3, outside
+    // the default range.
+    fixed.offer(&["rel-a", "rel-b"]);
+    let downloads = dir.join("downloads");
+    let mp3 = land_file(
+        &downloads.join("job"),
+        "01.mp3",
+        "management_full.mp3",
+        "Mysterons",
+        1,
+    );
+    fixed.serve(&downloads, &[mp3]);
+    acquire
+        .journal
+        .run("test.seed", |store| {
+            store.insert_task(&new_task("t-low", GOOD_GROUP), 1.0)
+        })
+        .await
+        .expect("task");
+
+    // With one attempt each, the task fails on the first copy and its
+    // automatic retry starts a new task, which has no list of tried
+    // releases of its own.
+    for pass in 1..10 {
+        acquire.worker.run_once(pass).await;
+        acquire.worker.wait_for_landings().await;
+        clock.advance(30 * 60_000);
+    }
+    let tried: Vec<String> = acquire.db.db().column(
+        "SELECT json_extract(handle_json, '$.release_identity') FROM download_attempts \
+         ORDER BY rowid",
+        [],
+    );
+    assert_eq!(tried, ["rel-a", "rel-b"], "each release is fetched once");
+}
+
 /// MusicBrainz as [`Releases`], where one retired recording id was merged
 /// into another. Like the live client, it refuses an id that is not a
 /// MusicBrainz id.
@@ -5207,7 +5380,7 @@ async fn a_song_comes_from_any_edition_of_its_album() {
     );
 
     // A hand retry of the song lifts its album's sources refused as
-    // another edition, and only those.
+    // another edition or for a quality outside the range, and only those.
     rig.sql(&format!(
         "UPDATE download_tasks SET status = 'failed', completed_at = 1, updated_at = 1 \
          WHERE id = 't-foreign'; \
@@ -5215,7 +5388,9 @@ async fn a_song_comes_from_any_edition_of_its_album() {
          quarantined_at, reason_code) VALUES \
          ('soulseek', 'peer-a', '{upper}', 'verify_failed', 1, 'not_pinned_edition'), \
          ('soulseek', 'peer-b', '{group}', 'verify_failed', 1, 'wrong_track'), \
-         ('soulseek', 'peer-c', '{other}', 'verify_failed', 1, 'not_pinned_edition');",
+         ('soulseek', 'peer-c', '{other}', 'verify_failed', 1, 'not_pinned_edition'), \
+         ('soulseek', 'peer-d', '{group}', 'verify_failed', 1, 'quality_rejected'), \
+         ('soulseek', 'peer-e', '{other}', 'verify_failed', 1, 'quality_rejected');",
         group = foreign.group,
         upper = foreign.group.to_uppercase(),
         other = free.group,
@@ -5242,6 +5417,10 @@ async fn a_song_comes_from_any_edition_of_its_album() {
         "{left:?}"
     );
     assert!(!left.contains(&"peer-a".to_owned()), "{left:?}");
+    assert!(
+        !left.contains(&"peer-d".to_owned()) && left.contains(&"peer-e".to_owned()),
+        "{left:?}"
+    );
 }
 
 // "Get missing tracks" on a copy whose files carry another edition's

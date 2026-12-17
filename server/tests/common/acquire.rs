@@ -152,6 +152,14 @@ impl FixedPlugin {
         *self.connection.files.lock().expect("files") = files.to_vec();
     }
 
+    /// Offer exactly these releases, each named by its title and payload, on
+    /// every later search, in place of the one new release each search
+    /// offers otherwise.
+    pub fn offer(&self, names: &[&str]) {
+        *self.connection.offers.lock().expect("offers") =
+            names.iter().map(|name| (*name).to_owned()).collect();
+    }
+
     /// Make every later discard fail (or succeed again).
     pub fn fail_discards(&self, fail: bool) {
         self.connection.discard_fails.store(fail, Ordering::Relaxed);
@@ -486,6 +494,7 @@ struct FixedConnection {
     held: tokio::sync::Notify,
     adds: Mutex<Vec<String>>,
     added: tokio::sync::Notify,
+    offers: Mutex<Vec<String>>,
 }
 
 impl FixedConnection {
@@ -502,12 +511,29 @@ impl FixedConnection {
         Ok(match method {
             methods::SEARCH_ALBUM | methods::SEARCH_TRACK => {
                 let n = self.searches.fetch_add(1, Ordering::Relaxed);
-                json!([{
-                    "title": format!("Fixed release {n}"),
-                    "size_bytes": 1,
-                    "score": 1.0,
-                    "payload": format!("fixed-{n}"),
-                }])
+                let offers = self.offers.lock().expect("offers").clone();
+                if offers.is_empty() {
+                    json!([{
+                        "title": format!("Fixed release {n}"),
+                        "size_bytes": 1,
+                        "score": 1.0,
+                        "payload": format!("fixed-{n}"),
+                    }])
+                } else {
+                    Value::Array(
+                        offers
+                            .iter()
+                            .map(|name| {
+                                json!({
+                                    "title": name,
+                                    "size_bytes": 1,
+                                    "score": 1.0,
+                                    "payload": name,
+                                })
+                            })
+                            .collect(),
+                    )
+                }
             }
             methods::ENQUEUE => {
                 let task_id = params["task_id"].as_str().unwrap_or_default().to_owned();
