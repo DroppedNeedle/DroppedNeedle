@@ -9412,7 +9412,8 @@ fn every_registered_statement_prepares() {
 /// the library-wide track list, its total, the key of the track at a
 /// position in it and how many tracks each letter files (each over the
 /// whole filtered list, in its sort order), the newest and oldest
-/// imports, a random pick, the genres and one genre's tracks and total,
+/// imports, a random pick, the genres (everyone's, which a person's view
+/// takes some albums' from) and one genre's tracks and total,
 /// the playable totals across every folder, and the player apps' track
 /// lists, totals and unplayed halves over the whole library (one album's
 /// or one exact title's are families of their own, checked here), and
@@ -9498,6 +9499,7 @@ const TRACK_WALKS: &[&str] = &[
     "droppedneedle_catalog::local::rules::sql::SMART_PLAYLIST_CATALOG_COUNT",
     "droppedneedle_catalog::local::rules::sql::SMART_PLAYLIST_CATALOG_COVERS",
     "droppedneedle_catalog::local::sql::GENRES",
+    "droppedneedle_catalog::local::view::sql::VIEW_GENRES",
     "droppedneedle_catalog::local::sql::PLAYABLE_COUNTS",
     "droppedneedle_catalog::local::sql::IMPORT_TRACKS",
     "droppedneedle_catalog::local::sql::PLAYER_TRACK_PAGE",
@@ -9604,7 +9606,8 @@ const TRACK_WRITE_BREAKS: &[&str] = &[
 ];
 
 /// Intentional full scans of `local_albums`: catalog browse/count/letter/year
-/// pages, search LIKE queries, Discover shelves/anniversaries/release marks,
+/// pages (among them a person's view counted or listed from every album their
+/// library does not show, or no one's does), search LIKE queries, Discover shelves/anniversaries/release marks,
 /// library management and repair scope walks, reconcile/identify backfills,
 /// Jellyfin new/retired reads, support bundle counts, and the
 /// duplicates list (it finds albums that own no release group).
@@ -9618,6 +9621,19 @@ const ALBUM_WALKS: &[&str] = &[
     "droppedneedle_catalog::local::rules::albums::sql::SMART_ALBUM_CATALOG_KEY_AT",
     "droppedneedle_catalog::local::rules::albums::sql::SMART_ALBUM_CATALOG_LETTERS",
     "droppedneedle_catalog::local::rules::albums::sql::SMART_ALBUM_CATALOG_PAGE",
+    "droppedneedle_catalog::local::rules::sql::SMART_TRACK_CATALOG_COUNT_LIKE",
+    "droppedneedle_catalog::local::rules::sql::SMART_TRACK_CATALOG_COUNT_WORDS",
+    "droppedneedle_catalog::local::rules::sql::SMART_TRACK_CATALOG_KEY_AT_LIKE",
+    "droppedneedle_catalog::local::rules::sql::SMART_TRACK_CATALOG_KEY_AT_WORDS",
+    "droppedneedle_catalog::local::rules::sql::SMART_TRACK_CATALOG_LETTERS_LIKE",
+    "droppedneedle_catalog::local::rules::sql::SMART_TRACK_CATALOG_LETTERS_WORDS",
+    "droppedneedle_catalog::local::rules::sql::SMART_TRACK_CATALOG_PAGE_LIKE",
+    "droppedneedle_catalog::local::rules::sql::SMART_TRACK_CATALOG_PAGE_WORDS",
+    "droppedneedle_catalog::local::rules::artists::sql::SMART_ARTIST_CATALOG_KEY_AT",
+    "droppedneedle_catalog::local::rules::artists::sql::SMART_ARTIST_CATALOG_LETTERS",
+    "droppedneedle_catalog::local::rules::artists::sql::SMART_ARTIST_CATALOG_PAGE",
+    "droppedneedle_catalog::local::rules::artists::sql::SMART_ARTIST_CATALOG_SCOPE_COUNT",
+    "droppedneedle_catalog::local::rules::artists::sql::SMART_ARTIST_CATALOG_TOTALS",
     "droppedneedle_catalog::local::sql::ALBUM_COUNT",
     "droppedneedle_catalog::local::sql::ALBUM_FORMAT_COUNTS",
     "droppedneedle_catalog::local::sql::ALBUM_KEY_AT",
@@ -9631,6 +9647,10 @@ const ALBUM_WALKS: &[&str] = &[
     "droppedneedle_catalog::local::sql::RECENT_ALBUM_IDS",
     "droppedneedle_catalog::local::sql::STATS",
     "droppedneedle_catalog::local::sql::STATS_EXTRAS",
+    "droppedneedle_catalog::local::view::sql::VIEW_ALBUM_FORMATS",
+    "droppedneedle_catalog::local::view::sql::VIEW_GENRES",
+    "droppedneedle_catalog::local::view::sql::VIEW_RECENT_ALBUM_IDS",
+    "droppedneedle_catalog::local::view::sql::VIEW_TRACK_FORMATS",
     "droppedneedle_catalog::search::sql::ALBUM_HITS",
     "droppedneedle_compat::jellyfin::ids::sql::NEW_ALBUMS",
     "droppedneedle_compat::jellyfin::ids::sql::RETIRED_ALBUMS",
@@ -13931,4 +13951,915 @@ fn server_play_counts_upgrade_and_keep_in_step_with_history() {
     )
     .unwrap();
     assert!(totals().is_empty());
+}
+
+/// Tables whose rows a person's library narrows: a list or count reading
+/// one answers for one person's view unless it is listed below.
+const VIEW_TABLES: &[&str] = &[
+    "local_albums",
+    "local_tracks",
+    "local_artists",
+    "library_artist_counts",
+    "library_artist_album_credits",
+    "catalog_track_format_stats",
+    "local_track_genres",
+];
+
+/// The rule of what is in nobody's library, which binds no person.
+const NOBODYS: &str = "FROM auth_users nu WHERE nu.library_mode = 'whole'";
+
+/// Reads of those tables that answer for no one person, by module or by
+/// name, each with why. An entry ending in `::` or `_` covers every name it
+/// starts.
+const NO_VIEW: &[(&str, &str)] = &[
+    (
+        "droppedneedle_library::",
+        "the library crate's scans, identification, corrections, files \
+      and admin work act on the one set of files, never one person's view",
+    ),
+    (
+        "droppedneedle_tool::",
+        "the offline upgrade and recovery tool serves no person",
+    ),
+    (
+        "droppedneedle_kernel::",
+        "the job queue and the planner statistics count the server",
+    ),
+    (
+        "droppedneedle_media::",
+        "a stream, a download and a recorded play reach a file by id; what \
+      a person may play is the playback rule, not a list",
+    ),
+    (
+        "droppedneedle::admin::",
+        "the support bundle counts the server for an admin",
+    ),
+    (
+        "droppedneedle::settings::",
+        "the library folder settings count the server for an admin",
+    ),
+    (
+        "droppedneedle::layouts::",
+        "a widget's source is checked by id",
+    ),
+    (
+        "droppedneedle_acquire::downloads::",
+        "acquisition decides what the server holds",
+    ),
+    (
+        "droppedneedle_acquire::flows::",
+        "acquisition decides what the server holds",
+    ),
+    (
+        "droppedneedle_acquire::landing::",
+        "acquisition decides what the server holds",
+    ),
+    (
+        "droppedneedle_acquire::requests::sql::HELD_BY_OTHERS",
+        "acquisition decides what the server holds",
+    ),
+    (
+        "droppedneedle_acquire::requests::sql::PLANNED_COPY",
+        "acquisition decides what the server holds",
+    ),
+    (
+        "droppedneedle_acquire::requests::sql::LIBRARY_BYTES",
+        "the storage quota counts the server",
+    ),
+    (
+        "droppedneedle_acquire::requests::sql::USER_BYTES",
+        "the storage quota counts a person's downloads",
+    ),
+    (
+        "droppedneedle_acquire::requests::sql::TASK_PLACED_ALBUMS",
+        "a landing reads the albums its task placed",
+    ),
+    (
+        "droppedneedle_catalog::artwork::",
+        "a cover or a picture is served by id",
+    ),
+    (
+        "droppedneedle_catalog::youtube::",
+        "a song's link is read by id",
+    ),
+    (
+        "droppedneedle_catalog::local::copies::",
+        "a track's copies open from the track, by id",
+    ),
+    (
+        "droppedneedle_compat::jellyfin::ids::",
+        "the Jellyfin id table names every item once, for all",
+    ),
+    (
+        "droppedneedle_compat::sql::ARTISTS_WITH_LOCAL_ART",
+        "an artist's picture is served by id",
+    ),
+    (
+        "droppedneedle_catalog::collections::sql::COPY_IDS",
+        "a playlist entry is read by id",
+    ),
+    (
+        "droppedneedle_catalog::collections::sql::EXPORT_ENTRIES",
+        "a playlist entry is read by id",
+    ),
+    (
+        "droppedneedle_catalog::collections::sql::MARK_PLAY",
+        "a play is marked by id",
+    ),
+    (
+        "droppedneedle_catalog::collections::sql::HELD_COPIES",
+        "a playlist links an entry to any file the server holds",
+    ),
+    (
+        "droppedneedle_catalog::collections::sql::LIBRARY_COPY_",
+        "a playlist links an entry to any file the server holds",
+    ),
+    (
+        "droppedneedle_catalog::collections::sql::LINK_LIBRARY_COPY",
+        "a playlist links an entry to any file the server holds",
+    ),
+    (
+        "droppedneedle_catalog::collections::sql::PLAYLISTS_TO_LINK",
+        "a playlist links an entry to any file the server holds",
+    ),
+    (
+        "droppedneedle_catalog::collections::sql::LIST_COVERS",
+        "a playlist's cover is drawn from its own entries",
+    ),
+    (
+        "droppedneedle_catalog::collections::sql::PLAYLIST_COVERS",
+        "a playlist's cover is drawn from its own entries",
+    ),
+    (
+        "droppedneedle_catalog::collections::sql::TRACKS_",
+        "a playlist plays every song in it, whoever's album it is",
+    ),
+    (
+        "droppedneedle_catalog::local::rules::sql::CURRENT_ARTISTS",
+        "a rule's artist is resolved by id",
+    ),
+    (
+        "droppedneedle_catalog::local::rules::sql::TRACK_SEED_PROBE",
+        "a probe sizes a rule's seeds; the list keeps the view",
+    ),
+    (
+        "droppedneedle_catalog::local::rules::albums::sql::ALBUM_SEED_PROBE",
+        "a probe sizes a rule's seeds; the list keeps the view",
+    ),
+    (
+        "droppedneedle_catalog::local::rules::artists::sql::SMART_ARTIST_SEEDED_",
+        "seeded only where the view narrows nothing (`plan_seen`)",
+    ),
+    (
+        "droppedneedle_catalog::local::sql::ALBUM_PAGE",
+        "the list as everyone's, run only where `ViewScope` narrows nothing",
+    ),
+    (
+        "droppedneedle_catalog::local::sql::ALBUM_KEY_AT",
+        "the list as everyone's, run only where `ViewScope` narrows nothing",
+    ),
+    (
+        "droppedneedle_catalog::local::sql::ALBUM_LETTERS",
+        "the list as everyone's, run only where `ViewScope` narrows nothing",
+    ),
+    (
+        "droppedneedle_catalog::local::sql::ALBUM_COUNT",
+        "the list as everyone's, run only where `ViewScope` narrows nothing",
+    ),
+    (
+        "droppedneedle_catalog::local::sql::FAVORITE_ALBUM_PAGE",
+        "the list as everyone's, run only where `ViewScope` narrows nothing",
+    ),
+    (
+        "droppedneedle_catalog::local::sql::FAVORITE_ALBUM_COUNT",
+        "the list as everyone's, run only where `ViewScope` narrows nothing",
+    ),
+    (
+        "droppedneedle_catalog::local::sql::ARTIST_PAGE",
+        "the list as everyone's, run only where `ViewScope` narrows nothing",
+    ),
+    (
+        "droppedneedle_catalog::local::sql::ARTIST_KEY_AT",
+        "the list as everyone's, run only where `ViewScope` narrows nothing",
+    ),
+    (
+        "droppedneedle_catalog::local::sql::ARTIST_LETTERS",
+        "the list as everyone's, run only where `ViewScope` narrows nothing",
+    ),
+    (
+        "droppedneedle_catalog::local::sql::ARTIST_TOTALS",
+        "the list as everyone's, run only where `ViewScope` narrows nothing",
+    ),
+    (
+        "droppedneedle_catalog::local::sql::ARTIST_SCOPE_COUNT",
+        "the list as everyone's, run only where `ViewScope` narrows nothing",
+    ),
+    (
+        "droppedneedle_catalog::local::sql::FAVORITE_ARTIST_PAGE",
+        "the list as everyone's, run only where `ViewScope` narrows nothing",
+    ),
+    (
+        "droppedneedle_catalog::local::sql::FAVORITE_ARTIST_SCOPE_COUNT",
+        "the list as everyone's, run only where `ViewScope` narrows nothing",
+    ),
+    (
+        "droppedneedle_catalog::local::sql::FAVORITE_ARTIST_TOTALS",
+        "the list as everyone's, run only where `ViewScope` narrows nothing",
+    ),
+    (
+        "droppedneedle_catalog::local::sql::TRACK_PAGE_LIKE",
+        "the list as everyone's, run only where `ViewScope` narrows nothing",
+    ),
+    (
+        "droppedneedle_catalog::local::sql::TRACK_PAGE_WORDS",
+        "the list as everyone's, run only where `ViewScope` narrows nothing",
+    ),
+    (
+        "droppedneedle_catalog::local::sql::TRACK_KEY_AT_LIKE",
+        "the list as everyone's, run only where `ViewScope` narrows nothing",
+    ),
+    (
+        "droppedneedle_catalog::local::sql::TRACK_KEY_AT_WORDS",
+        "the list as everyone's, run only where `ViewScope` narrows nothing",
+    ),
+    (
+        "droppedneedle_catalog::local::sql::TRACK_LETTERS_LIKE",
+        "the list as everyone's, run only where `ViewScope` narrows nothing",
+    ),
+    (
+        "droppedneedle_catalog::local::sql::TRACK_LETTERS_WORDS",
+        "the list as everyone's, run only where `ViewScope` narrows nothing",
+    ),
+    (
+        "droppedneedle_catalog::local::sql::TRACK_COUNT_LIKE",
+        "the list as everyone's, run only where `ViewScope` narrows nothing",
+    ),
+    (
+        "droppedneedle_catalog::local::sql::TRACK_COUNT_WORDS",
+        "the list as everyone's, run only where `ViewScope` narrows nothing",
+    ),
+    (
+        "droppedneedle_catalog::local::sql::FAVORITE_TRACK_PAGE_LIKE",
+        "the list as everyone's, run only where `ViewScope` narrows nothing",
+    ),
+    (
+        "droppedneedle_catalog::local::sql::FAVORITE_TRACK_PAGE_WORDS",
+        "the list as everyone's, run only where `ViewScope` narrows nothing",
+    ),
+    (
+        "droppedneedle_catalog::local::sql::FAVORITE_TRACK_COUNT_LIKE",
+        "the list as everyone's, run only where `ViewScope` narrows nothing",
+    ),
+    (
+        "droppedneedle_catalog::local::sql::FAVORITE_TRACK_COUNT_WORDS",
+        "the list as everyone's, run only where `ViewScope` narrows nothing",
+    ),
+    (
+        "droppedneedle_catalog::local::sql::TRACK_TOTAL",
+        "the list as everyone's, run only where `ViewScope` narrows nothing",
+    ),
+    (
+        "droppedneedle_catalog::local::sql::STATS",
+        "the list as everyone's, run only where `ViewScope` narrows nothing",
+    ),
+    (
+        "droppedneedle_catalog::local::sql::STATS_FORMATS",
+        "the list as everyone's, run only where `ViewScope` narrows nothing",
+    ),
+    (
+        "droppedneedle_catalog::local::sql::RECENT_ALBUM_IDS",
+        "the list as everyone's, run only where `ViewScope` narrows nothing",
+    ),
+    (
+        "droppedneedle_catalog::local::sql::DECADES",
+        "the list as everyone's, run only where `ViewScope` narrows nothing",
+    ),
+    (
+        "droppedneedle_catalog::local::sql::DECADE_COVER_LOCAL",
+        "the list as everyone's, run only where `ViewScope` narrows nothing",
+    ),
+    (
+        "droppedneedle_catalog::local::sql::DECADE_COVER_GROUP",
+        "the list as everyone's, run only where `ViewScope` narrows nothing",
+    ),
+    (
+        "droppedneedle_catalog::local::sql::GENRES",
+        "the list as everyone's, run only where `ViewScope` narrows nothing",
+    ),
+    (
+        "droppedneedle_catalog::local::sql::ALBUM_FORMAT_COUNTS",
+        "the list as everyone's, run only where `ViewScope` narrows nothing",
+    ),
+    (
+        "droppedneedle_catalog::local::sql::FAVORITE_COUNTS",
+        "the list as everyone's, run only where `ViewScope` narrows nothing",
+    ),
+    (
+        "droppedneedle_catalog::local::sql::LED_ALBUM_COUNT",
+        "the list as everyone's, run only where `ViewScope` narrows nothing",
+    ),
+    (
+        "droppedneedle_catalog::local::sql::APPEARANCE_COUNT",
+        "the list as everyone's, run only where `ViewScope` narrows nothing",
+    ),
+    (
+        "droppedneedle_catalog::local::sql::ALBUM_BY_ID",
+        "read by id, or by a MusicBrainz id, and marked where it stands",
+    ),
+    (
+        "droppedneedle_catalog::local::sql::ALBUM_BY_GROUP",
+        "read by id, or by a MusicBrainz id, and marked where it stands",
+    ),
+    (
+        "droppedneedle_catalog::local::sql::ALBUM_COPIES",
+        "read by id, or by a MusicBrainz id, and marked where it stands",
+    ),
+    (
+        "droppedneedle_catalog::local::sql::ALBUM_PAGE_STATE",
+        "read by id, or by a MusicBrainz id, and marked where it stands",
+    ),
+    (
+        "droppedneedle_catalog::local::sql::ALBUM_ROWS",
+        "read by id, or by a MusicBrainz id, and marked where it stands",
+    ),
+    (
+        "droppedneedle_catalog::local::sql::ALBUM_TRACKS",
+        "read by id, or by a MusicBrainz id, and marked where it stands",
+    ),
+    (
+        "droppedneedle_catalog::local::sql::ALBUM_TRACKS_IN",
+        "read by id, or by a MusicBrainz id, and marked where it stands",
+    ),
+    (
+        "droppedneedle_catalog::local::sql::ALBUM_TRACK_COUNT",
+        "read by id, or by a MusicBrainz id, and marked where it stands",
+    ),
+    (
+        "droppedneedle_catalog::local::sql::ARTIST_BY_ID",
+        "read by id, or by a MusicBrainz id, and marked where it stands",
+    ),
+    (
+        "droppedneedle_catalog::local::sql::ARTIST_ROWS",
+        "read by id, or by a MusicBrainz id, and marked where it stands",
+    ),
+    (
+        "droppedneedle_catalog::local::sql::TRACKS_IN",
+        "read by id, or by a MusicBrainz id, and marked where it stands",
+    ),
+    (
+        "droppedneedle_catalog::local::sql::TRACK_BY_ID",
+        "read by id, or by a MusicBrainz id, and marked where it stands",
+    ),
+    (
+        "droppedneedle_catalog::local::sql::TRACK_HAS_LYRICS",
+        "read by id, or by a MusicBrainz id, and marked where it stands",
+    ),
+    (
+        "droppedneedle_catalog::local::sql::CURRENT_ALBUM",
+        "read by id, or by a MusicBrainz id, and marked where it stands",
+    ),
+    (
+        "droppedneedle_catalog::local::sql::CURRENT_ALBUMS",
+        "read by id, or by a MusicBrainz id, and marked where it stands",
+    ),
+    (
+        "droppedneedle_catalog::local::sql::CURRENT_ARTIST",
+        "read by id, or by a MusicBrainz id, and marked where it stands",
+    ),
+    (
+        "droppedneedle_catalog::local::sql::CURRENT_TRACK_ID",
+        "read by id, or by a MusicBrainz id, and marked where it stands",
+    ),
+    (
+        "droppedneedle_catalog::local::sql::GROUP_FOR_ALBUM",
+        "read by id, or by a MusicBrainz id, and marked where it stands",
+    ),
+    (
+        "droppedneedle_catalog::local::sql::LIVE_COPY_BY_GROUP",
+        "read by id, or by a MusicBrainz id, and marked where it stands",
+    ),
+    (
+        "droppedneedle_catalog::local::sql::ARTIST_FOR_MBID",
+        "read by id, or by a MusicBrainz id, and marked where it stands",
+    ),
+    (
+        "droppedneedle_catalog::local::sql::ARTISTS_FOR_MBIDS",
+        "read by id, or by a MusicBrainz id, and marked where it stands",
+    ),
+    (
+        "droppedneedle_catalog::local::sql::ARTIST_ART_IN",
+        "read by id, or by a MusicBrainz id, and marked where it stands",
+    ),
+    (
+        "droppedneedle_catalog::local::sql::GROUP_ART_IN",
+        "read by id, or by a MusicBrainz id, and marked where it stands",
+    ),
+    (
+        "droppedneedle_catalog::local::sql::ALBUM_SAMPLE_TRACKS",
+        "read by id, or by a MusicBrainz id, and marked where it stands",
+    ),
+    (
+        "droppedneedle_catalog::local::sql::ALBUM_EDITION_TRACKS",
+        "read by id, or by a MusicBrainz id, and marked where it stands",
+    ),
+    (
+        "droppedneedle_catalog::local::sql::ALBUM_ARTIST_CREDITS",
+        "read by id, or by a MusicBrainz id, and marked where it stands",
+    ),
+    (
+        "droppedneedle_catalog::local::sql::UNLINKED_COPIES",
+        "read by id, or by a MusicBrainz id, and marked where it stands",
+    ),
+    (
+        "droppedneedle_catalog::local::sql::OWNERS_BY_GROUP",
+        "read by id, or by a MusicBrainz id, and marked where it stands",
+    ),
+    (
+        "droppedneedle_catalog::local::sql::OWNERS_BY_RELEASE",
+        "read by id, or by a MusicBrainz id, and marked where it stands",
+    ),
+    (
+        "droppedneedle_catalog::local::sql::ALBUMS_WITH_EDITIONS",
+        "read by id, or by a MusicBrainz id, and marked where it stands",
+    ),
+    (
+        "droppedneedle_catalog::local::sql::STATS_EXTRAS",
+        "read by id, or by a MusicBrainz id, and marked where it stands",
+    ),
+    (
+        "droppedneedle_catalog::local::sql::ARTIST_GAP_ALBUMS",
+        "read by id, or by a MusicBrainz id, and marked where it stands",
+    ),
+    (
+        "droppedneedle_catalog::local::sql::IMPORT_TRACKS",
+        "read by id, or by a MusicBrainz id, and marked where it stands",
+    ),
+];
+
+/// Reads a later change makes answer for one person's view, by module or
+/// name, with the change that empties the entry.
+const NOT_SCOPED_YET: &[(&str, &str)] = &[
+    (
+        "droppedneedle_catalog::search::",
+        "search marks server hits: goes when Home, Discover, search and the catalog pages read the view",
+    ),
+    (
+        "droppedneedle_catalog::discover::",
+        "Home, Discover, radio and mixes: goes when Home, Discover, search and the catalog pages read the view",
+    ),
+    (
+        "droppedneedle_catalog::year::",
+        "Your Year: goes when Home, Discover, search and the catalog pages read the view",
+    ),
+    (
+        "droppedneedle_catalog::concerts::",
+        "concerts: goes when Home, Discover, search and the catalog pages read the view",
+    ),
+    (
+        "droppedneedle_catalog::collections::rotation::",
+        "rotation lists: goes when Home, Discover, search and the catalog pages read the view",
+    ),
+    (
+        "droppedneedle_catalog::collections::smart_playlists::",
+        "smart playlist summaries: goes when Home, Discover, search and the catalog pages read the view",
+    ),
+    (
+        "droppedneedle_catalog::local::rules::sql::SMART_PLAYLIST_",
+        "smart playlist summaries: goes when Home, Discover, search and the catalog pages read the view",
+    ),
+    (
+        "droppedneedle_catalog::collections::sql::RELEASE_",
+        "new releases of followed artists: goes when Home, Discover, search and the catalog pages read the view",
+    ),
+    (
+        "droppedneedle_catalog::collections::sql::UNSEEN_RELEASES",
+        "new releases of followed artists: goes when Home, Discover, search and the catalog pages read the view",
+    ),
+    (
+        "droppedneedle_acquire::requests::sql::MIX_LIBRARY_FILES",
+        "the Weekly Mix keeps what a person may play: goes when people add albums to their own library",
+    ),
+    (
+        "droppedneedle_catalog::jam::",
+        "a Jam's adds keep what a person may play: goes when the player apps and playback read the view",
+    ),
+    (
+        "droppedneedle_compat::",
+        "the Subsonic and Jellyfin lists: goes when the player apps and playback read the view",
+    ),
+    (
+        "droppedneedle_catalog::local::sql::LOCAL_ALBUM",
+        "the catalog pages' library marks: goes when Home, Discover, search and the catalog pages read the view",
+    ),
+    (
+        "droppedneedle_catalog::local::sql::LOCAL_ALBUM_TRACKS",
+        "the catalog pages' library marks: goes when Home, Discover, search and the catalog pages read the view",
+    ),
+    (
+        "droppedneedle_catalog::local::sql::LOCAL_ARTIST",
+        "the catalog pages' library marks: goes when Home, Discover, search and the catalog pages read the view",
+    ),
+    (
+        "droppedneedle_catalog::local::sql::LOCAL_ARTIST_ALBUMS",
+        "the catalog pages' library marks: goes when Home, Discover, search and the catalog pages read the view",
+    ),
+    (
+        "droppedneedle_catalog::local::sql::ARTIST_SONGS",
+        "the catalog pages' library marks: goes when Home, Discover, search and the catalog pages read the view",
+    ),
+    (
+        "droppedneedle_catalog::local::sql::ARTIST_APPEARS",
+        "the catalog pages' library marks: goes when Home, Discover, search and the catalog pages read the view",
+    ),
+    (
+        "droppedneedle_catalog::local::sql::IDENTIFIED_ALBUMS",
+        "the catalog pages' library marks: goes when Home, Discover, search and the catalog pages read the view",
+    ),
+    (
+        "droppedneedle_catalog::local::sql::IDENTIFIED_ALBUMS_SINCE",
+        "the catalog pages' library marks: goes when Home, Discover, search and the catalog pages read the view",
+    ),
+    (
+        "droppedneedle_catalog::local::sql::IDENTIFIED_ARTISTS",
+        "the catalog pages' library marks: goes when Home, Discover, search and the catalog pages read the view",
+    ),
+    (
+        "droppedneedle_catalog::local::sql::IDENTIFIED_ARTISTS_SINCE",
+        "the catalog pages' library marks: goes when Home, Discover, search and the catalog pages read the view",
+    ),
+    (
+        "droppedneedle_catalog::local::sql::OWNED_ARTISTS_IN",
+        "the catalog pages' library marks: goes when Home, Discover, search and the catalog pages read the view",
+    ),
+    (
+        "droppedneedle_catalog::local::sql::OWNED_GROUPS",
+        "the catalog pages' library marks: goes when Home, Discover, search and the catalog pages read the view",
+    ),
+    (
+        "droppedneedle_catalog::local::sql::OWNED_ISRCS",
+        "the catalog pages' library marks: goes when Home, Discover, search and the catalog pages read the view",
+    ),
+    (
+        "droppedneedle_catalog::local::sql::OWNED_RECORDINGS",
+        "the catalog pages' library marks: goes when Home, Discover, search and the catalog pages read the view",
+    ),
+    (
+        "droppedneedle_catalog::local::sql::ARTIST_OFFSET_PAGE",
+        "the player apps' reads: goes when the player apps and playback read the view",
+    ),
+    (
+        "droppedneedle_catalog::local::sql::ARTIST_TAG_IDS",
+        "the player apps' reads: goes when the player apps and playback read the view",
+    ),
+    (
+        "droppedneedle_catalog::local::sql::PLAYABLE_COUNTS",
+        "the player apps' reads: goes when the player apps and playback read the view",
+    ),
+    (
+        "droppedneedle_catalog::local::sql::PLAYER_ALBUMS_IN",
+        "the player apps' reads: goes when the player apps and playback read the view",
+    ),
+    (
+        "droppedneedle_catalog::local::sql::PLAYER_ALBUMS_PLAYED",
+        "the player apps' reads: goes when the player apps and playback read the view",
+    ),
+    (
+        "droppedneedle_catalog::local::sql::PLAYER_ALBUMS_PLAYED_COUNT",
+        "the player apps' reads: goes when the player apps and playback read the view",
+    ),
+    (
+        "droppedneedle_catalog::local::sql::PLAYER_ALBUMS_UNPLAYED",
+        "the player apps' reads: goes when the player apps and playback read the view",
+    ),
+    (
+        "droppedneedle_catalog::local::sql::PLAYER_ALBUMS_UNPLAYED_COUNT",
+        "the player apps' reads: goes when the player apps and playback read the view",
+    ),
+    (
+        "droppedneedle_catalog::local::sql::PLAYER_ALBUM_ARTIST_PAGE",
+        "the player apps' reads: goes when the player apps and playback read the view",
+    ),
+    (
+        "droppedneedle_catalog::local::sql::PLAYER_ALBUM_COUNT",
+        "the player apps' reads: goes when the player apps and playback read the view",
+    ),
+    (
+        "droppedneedle_catalog::local::sql::PLAYER_ALBUM_DISC_TOTALS",
+        "the player apps' reads: goes when the player apps and playback read the view",
+    ),
+    (
+        "droppedneedle_catalog::local::sql::PLAYER_ALBUM_IDS",
+        "the player apps' reads: goes when the player apps and playback read the view",
+    ),
+    (
+        "droppedneedle_catalog::local::sql::PLAYER_ALBUM_PAGE",
+        "the player apps' reads: goes when the player apps and playback read the view",
+    ),
+    (
+        "droppedneedle_catalog::local::sql::PLAYER_ALBUM_TRACK_PAGE",
+        "the player apps' reads: goes when the player apps and playback read the view",
+    ),
+    (
+        "droppedneedle_catalog::local::sql::PLAYER_ALBUM_YEARS",
+        "the player apps' reads: goes when the player apps and playback read the view",
+    ),
+    (
+        "droppedneedle_catalog::local::sql::PLAYER_ARTIST_DURATIONS",
+        "the player apps' reads: goes when the player apps and playback read the view",
+    ),
+    (
+        "droppedneedle_catalog::local::sql::PLAYER_DRAWN_TRACKS",
+        "the player apps' reads: goes when the player apps and playback read the view",
+    ),
+    (
+        "droppedneedle_catalog::local::sql::PLAYER_EXISTING",
+        "the player apps' reads: goes when the player apps and playback read the view",
+    ),
+    (
+        "droppedneedle_catalog::local::sql::PLAYER_HISTORY_ALBUMS",
+        "the player apps' reads: goes when the player apps and playback read the view",
+    ),
+    (
+        "droppedneedle_catalog::local::sql::PLAYER_KEYED_TRACKS_UNPLAYED",
+        "the player apps' reads: goes when the player apps and playback read the view",
+    ),
+    (
+        "droppedneedle_catalog::local::sql::PLAYER_KEYED_TRACKS_UNPLAYED_COUNT",
+        "the player apps' reads: goes when the player apps and playback read the view",
+    ),
+    (
+        "droppedneedle_catalog::local::sql::PLAYER_KEYED_TRACK_COUNT",
+        "the player apps' reads: goes when the player apps and playback read the view",
+    ),
+    (
+        "droppedneedle_catalog::local::sql::PLAYER_LISTED_TRACK_COUNT",
+        "the player apps' reads: goes when the player apps and playback read the view",
+    ),
+    (
+        "droppedneedle_catalog::local::sql::PLAYER_NATURAL_KEYS",
+        "the player apps' reads: goes when the player apps and playback read the view",
+    ),
+    (
+        "droppedneedle_catalog::local::sql::PLAYER_NATURAL_PAGE_FROM",
+        "the player apps' reads: goes when the player apps and playback read the view",
+    ),
+    (
+        "droppedneedle_catalog::local::sql::PLAYER_PLAY_STATS",
+        "the player apps' reads: goes when the player apps and playback read the view",
+    ),
+    (
+        "droppedneedle_catalog::local::sql::PLAYER_TITLE_TRACK_PAGE",
+        "the player apps' reads: goes when the player apps and playback read the view",
+    ),
+    (
+        "droppedneedle_catalog::local::sql::PLAYER_TRACKS_IN",
+        "the player apps' reads: goes when the player apps and playback read the view",
+    ),
+    (
+        "droppedneedle_catalog::local::sql::PLAYER_TRACKS_OF_RECORDINGS",
+        "the player apps' reads: goes when the player apps and playback read the view",
+    ),
+    (
+        "droppedneedle_catalog::local::sql::PLAYER_TRACKS_PLAYED",
+        "the player apps' reads: goes when the player apps and playback read the view",
+    ),
+    (
+        "droppedneedle_catalog::local::sql::PLAYER_TRACKS_PLAYED_COUNT",
+        "the player apps' reads: goes when the player apps and playback read the view",
+    ),
+    (
+        "droppedneedle_catalog::local::sql::PLAYER_TRACKS_UNPLAYED",
+        "the player apps' reads: goes when the player apps and playback read the view",
+    ),
+    (
+        "droppedneedle_catalog::local::sql::PLAYER_TRACKS_UNPLAYED_COUNT",
+        "the player apps' reads: goes when the player apps and playback read the view",
+    ),
+    (
+        "droppedneedle_catalog::local::sql::PLAYER_TRACK_COUNT",
+        "the player apps' reads: goes when the player apps and playback read the view",
+    ),
+    (
+        "droppedneedle_catalog::local::sql::PLAYER_TRACK_PAGE",
+        "the player apps' reads: goes when the player apps and playback read the view",
+    ),
+    (
+        "droppedneedle_catalog::local::sql::TRACK_KEY_SPAN",
+        "the player apps' reads: goes when the player apps and playback read the view",
+    ),
+];
+
+/// Every registered statement that reads a table in [`VIEW_TABLES`] keeps
+/// the reader's view: its text applies the rule (`:view_user`), it is the
+/// `Everything` combination of a family that takes the view, or it is
+/// listed in [`NO_VIEW`] or [`NOT_SCOPED_YET`]. Then each statement that
+/// keeps one person's albums runs over a library with one album they see
+/// and one they do not, and must name nothing of the other.
+#[test]
+fn every_library_read_keeps_the_readers_view() {
+    let table = Regex::new(&format!(r"\b(?:{})\b", VIEW_TABLES.join("|"))).unwrap();
+    let mut used: BTreeMap<&str, bool> = NO_VIEW
+        .iter()
+        .chain(NOT_SCOPED_YET)
+        .map(|(entry, _)| (*entry, false))
+        .collect();
+    let mut kept = Vec::new();
+    let mut wrong = std::collections::BTreeSet::new();
+    for (_, list) in REGISTRIES {
+        for file in list() {
+            if !matches!(file.schema, Schema::App) {
+                continue;
+            }
+            for declared in file.declared {
+                let made = match declared {
+                    Declared::Statement(one) => {
+                        vec![(one.name().to_owned(), String::new(), one.text().to_owned())]
+                    }
+                    Declared::Family(family) => family
+                        .combinations()
+                        .unwrap_or_default()
+                        .into_iter()
+                        .map(|(choices, text)| (family.name().to_owned(), choices, text))
+                        .collect(),
+                    Declared::Fragment(_) | Declared::Row(_) => continue,
+                };
+                for (name, choices, text) in made {
+                    if !table.is_match(&text) {
+                        continue;
+                    }
+                    if text.contains(":view_user") || text.contains(NOBODYS) {
+                        kept.push((name, choices, text));
+                        continue;
+                    }
+                    if choices.contains("Everything") {
+                        continue;
+                    }
+                    let listed = used
+                        .iter_mut()
+                        .filter(|(entry, _)| {
+                            name == **entry
+                                || ((entry.ends_with("::") || entry.ends_with('_'))
+                                    && name.starts_with(**entry))
+                        })
+                        .map(|(_, seen)| *seen = true)
+                        .count();
+                    if listed == 0 {
+                        wrong.insert(name);
+                    }
+                }
+            }
+        }
+    }
+    for (entry, seen) in &used {
+        assert!(
+            *seen,
+            "{entry}: listed, but no statement it names reads the library"
+        );
+    }
+    assert!(
+        wrong.is_empty(),
+        "statements that read the library without the reader's view:\n{}",
+        wrong.into_iter().collect::<Vec<_>>().join("\n")
+    );
+    sentinel_sees_only_its_album(&kept);
+}
+
+/// Run each statement of `kept` that keeps an own library's albums for a
+/// person with one album over a library of two,
+/// every other parameter empty or a page wide: no row may name the album
+/// or the artist they do not see, and each family answers a row somewhere.
+fn sentinel_sees_only_its_album(kept: &[(String, String, String)]) {
+    let dir = ScratchDir::new("view-sentinel");
+    let path = dir.join("app.db");
+    crate::common::migrated_db(&path);
+    let db = Connection::open(&path).expect("template copy opens");
+    let album = |id: &str, artist: &str| {
+        format!(
+            "INSERT INTO local_artists (id, display_name, folded_name, kind, created_at, \
+             updated_at) VALUES ('{artist}', '{artist}', '{artist}', 'person', 1, 1), \
+             ('{id}-guest', '{id}-guest', '{id}-guest', 'person', 1, 1); \
+             INSERT INTO local_albums (id, root_id, grouping_key, title, title_folded, \
+             album_artist_name, album_artist_name_folded, album_artist_id, year, \
+             grouping_source, created_at, updated_at) VALUES ('{id}', 'r1', '{id}', '{id}', \
+             '{id}', '{artist}', '{artist}', '{artist}', 1994, 'automatic', 1, 1); \
+             INSERT INTO local_album_artists (local_album_id, position, local_artist_id, role) \
+             VALUES ('{id}', 0, '{artist}', 'main'); \
+             INSERT INTO local_tracks (id, local_album_id, root_id, file_path, relative_path, \
+             path_hash, file_size_bytes, file_mtime_ns, stat_revision, title, title_folded, \
+             artist_name, artist_name_folded, album_title, album_title_folded, \
+             album_artist_name, album_artist_name_folded, disc_number, track_number, year, \
+             duration_seconds, file_format, availability, ingest_source, imported_at, \
+             membership_source) VALUES ('{id}-t', '{id}', 'r1', '/m/{id}', '{id}', 'h-{id}', 1, \
+             1, 's', '{id} song', '{id} song', '{artist}', '{artist}', '{id}', '{id}', \
+             '{artist}', '{artist}', 1, 1, 1994, 1.0, 'flac', 'indexed', 'scan', 1, 'automatic'); \
+             INSERT INTO local_track_artists (local_track_id, position, local_artist_id, role) \
+             VALUES ('{id}-t', 0, '{artist}', 'main'), ('{id}-t', 1, '{id}-guest', 'guest'); \
+             INSERT INTO local_album_external_identities (local_album_id, provider, \
+             release_group_mbid, decision_source, selected_at) \
+             VALUES ('{id}', 'musicbrainz', '{id}-group', 'automatic', 1); \
+             INSERT INTO local_track_genres (local_track_id, position, name, folded_name, source) \
+             VALUES ('{id}-t', 0, '{id} genre', '{id} genre', 'local');"
+        )
+    };
+    db.execute_batch(&format!(
+        "{}{} INSERT INTO auth_users (id, display_name, role, created_at, library_mode) \
+         VALUES ('sentinel', 'S', 'user', 1, 'own'); \
+         INSERT INTO library_user_albums (user_id, local_album_id, state, changed_at) \
+         VALUES ('sentinel', 'seen', 'added', 1);",
+        album("seen", "seen-artist"),
+        album("unseen", "unseen-artist"),
+    ))
+    .expect("the library seeds");
+    let limit = Regex::new(r"\b(LIMIT|OFFSET)$").unwrap();
+    // The leads and tallies that keep an own library's albums.
+    let own = Regex::new(r"\b(Mine|Walk|Members|LessRestAlbums)\b").unwrap();
+    let mut answered: BTreeMap<&str, bool> = BTreeMap::new();
+    let mut wrong = Vec::new();
+    for (name, choices, text) in kept {
+        if !own.is_match(choices) {
+            continue;
+        }
+        let mut statement = db.prepare(text).expect("a registered statement prepares");
+        // Each `?` is the next number past every one before it; a name keeps
+        // the number it first took.
+        // The families read for one artist or one decade read the seen one.
+        let keyed = |nth: usize| match name.rsplit("::").next() {
+            Some("LED_ALBUM_PAGE" | "ARTIST_ALBUM_COUNTS" | "ARTIST_CREDIT_COUNTS") => {
+                Some(rusqlite::types::Value::Text("seen-artist".to_owned()))
+            }
+            Some("APPEARANCE_PAGE") => Some(rusqlite::types::Value::Text("seen-guest".to_owned())),
+            Some("VIEW_DECADE_COVER") => {
+                Some(rusqlite::types::Value::Integer(1990 + 10 * nth as i64))
+            }
+            _ => None,
+        };
+        let mut at = 0;
+        for (nth, (offset, _)) in text.match_indices('?').enumerate() {
+            at += 1;
+            while statement
+                .parameter_name(at)
+                .is_some_and(|named| named.starts_with(':'))
+            {
+                at += 1;
+            }
+            let before = text[..offset].trim_end();
+            let value = if limit.is_match(before) {
+                rusqlite::types::Value::Integer(if before.ends_with("LIMIT") { 1000 } else { 0 })
+            } else if let Some(key) = keyed(nth) {
+                key
+            } else if before.ends_with("MATCH") {
+                rusqlite::types::Value::Text("seen".to_owned())
+            } else if before.ends_with("LIKE") {
+                rusqlite::types::Value::Text("%".to_owned())
+            } else {
+                rusqlite::types::Value::Null
+            };
+            statement.raw_bind_parameter(at, value).expect("binds");
+        }
+        for (named, value) in [
+            (
+                ":view_user",
+                rusqlite::types::Value::Text("sentinel".to_owned()),
+            ),
+            (":view_whole", rusqlite::types::Value::Integer(0)),
+            (":view_open", rusqlite::types::Value::Integer(1)),
+        ] {
+            if let Some(at) = statement.parameter_index(named).expect("names read") {
+                statement.raw_bind_parameter(at, value).expect("binds");
+            }
+        }
+        let mut rows = statement.raw_query();
+        let found = answered.entry(name).or_default();
+        while let Some(row) = rows
+            .next()
+            .unwrap_or_else(|error| panic!("{name}: {error}"))
+        {
+            *found = true;
+            for column in 0..row.as_ref().column_count() {
+                if let Ok(rusqlite::types::ValueRef::Text(value)) = row.get_ref(column)
+                    && String::from_utf8_lossy(value).contains("unseen")
+                {
+                    wrong.push(format!(
+                        "{name} {choices}: answers {}",
+                        String::from_utf8_lossy(value)
+                    ));
+                }
+            }
+        }
+    }
+    assert!(
+        wrong.is_empty(),
+        "rows from outside the view:\n{}",
+        wrong.join("\n")
+    );
+    let silent: Vec<&str> = answered
+        .into_iter()
+        .filter(|(name, found)| !found && !name.contains("SEEDED"))
+        .map(|(name, _)| name)
+        .collect();
+    assert!(
+        silent.is_empty(),
+        "families that answered nothing for their one album:\n{}",
+        silent.join("\n")
+    );
 }

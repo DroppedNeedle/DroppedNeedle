@@ -80,7 +80,7 @@ impl Statement {
 
 /// A closed set of values a family's builder takes: every value, listed
 /// once, so a test can build every statement the family can make.
-pub trait Choice: Copy {
+pub trait Choice: Copy + std::fmt::Debug {
     /// Every value.
     fn all() -> Vec<Self>;
 }
@@ -150,15 +150,28 @@ impl<A: Choice, B: Choice, C: Choice, D: Choice> Choice for (A, B, C, D) {
     }
 }
 
+impl<A: Choice, B: Choice, C: Choice, D: Choice, E: Choice> Choice for (A, B, C, D, E) {
+    fn all() -> Vec<Self> {
+        <(A, (B, C, D, E))>::all()
+            .into_iter()
+            .map(|(a, (b, c, d, e))| (a, b, c, d, e))
+            .collect()
+    }
+}
+
 /// The most statements one family may make. A family over more is split.
 pub const MAX_COMBINATIONS: usize = 4096;
 
-/// A family builder: a function of one to four [`Choice`] parameters that
+/// One statement of a family: the choices it was built for, as `Debug`
+/// writes them, and its text.
+pub type Combination = (String, String);
+
+/// A family builder: a function of one to five [`Choice`] parameters that
 /// returns a statement.
 pub trait Builder<Args> {
     /// Every statement the builder makes, or the number of combinations
     /// when that is over [`MAX_COMBINATIONS`].
-    fn every_text(&self) -> Result<Vec<String>, usize>;
+    fn every_text(&self) -> Result<Vec<Combination>, usize>;
 }
 
 macro_rules! builder_for {
@@ -167,12 +180,19 @@ macro_rules! builder_for {
         where
             F: Fn($($arg),+) -> String,
         {
-            fn every_text(&self) -> Result<Vec<String>, usize> {
+            fn every_text(&self) -> Result<Vec<Combination>, usize> {
                 let all = <($($arg,)+) as Choice>::all();
                 if all.len() > MAX_COMBINATIONS {
                     return Err(all.len());
                 }
-                Ok(all.into_iter().map(|($($value,)+)| self($($value),+)).collect())
+                Ok(all
+                    .into_iter()
+                    .map(|choices| {
+                        let label = format!("{choices:?}");
+                        let ($($value,)+) = choices;
+                        (label, self($($value),+))
+                    })
+                    .collect())
             }
         }
     };
@@ -182,19 +202,23 @@ builder_for!(A a);
 builder_for!(A a, B b);
 builder_for!(A a, B b, C c);
 builder_for!(A a, B b, C c, D d);
+builder_for!(A a, B b, C c, D d, E e);
 
 /// A family as the schema test sees it: its name and every statement it
 /// makes.
 #[derive(Debug, Clone, Copy)]
 pub struct Family {
     name: &'static str,
-    texts: fn() -> Result<Vec<String>, usize>,
+    combinations: fn() -> Result<Vec<Combination>, usize>,
 }
 
 impl Family {
     #[doc(hidden)]
-    pub const fn new(name: &'static str, texts: fn() -> Result<Vec<String>, usize>) -> Self {
-        Self { name, texts }
+    pub const fn new(
+        name: &'static str,
+        combinations: fn() -> Result<Vec<Combination>, usize>,
+    ) -> Self {
+        Self { name, combinations }
     }
 
     /// The module path and family name.
@@ -205,7 +229,14 @@ impl Family {
     /// Every statement the family makes, or the number of combinations
     /// when that is over [`MAX_COMBINATIONS`].
     pub fn texts(&self) -> Result<Vec<String>, usize> {
-        (self.texts)()
+        let made = self.combinations()?;
+        Ok(made.into_iter().map(|(_, text)| text).collect())
+    }
+
+    /// [`Family::texts`], each with the choices it was built for, so a test
+    /// can tell which statement of a family a choice was left out of.
+    pub fn combinations(&self) -> Result<Vec<Combination>, usize> {
+        (self.combinations)()
     }
 }
 

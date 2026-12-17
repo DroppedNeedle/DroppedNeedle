@@ -12,12 +12,12 @@ use super::models::{
     AlbumView, ArtistGapAlbum, ArtistGapQuery, ArtistGapResponse, ArtistListScope, ArtistListSort,
     ArtistPage, ArtistQuery, ArtistView, CursorQuery, DecadeShelf, DecadesResponse, FormatMode,
     GenreView, GenresResponse, HeldTracks, LetterBucket, LetterIndex, LetterKey,
-    LibraryAlbumStatus, LibraryMembershipRequest, LibraryMembershipResponse, LibraryStatusTrack,
-    ListOrder, ListPageQuery, LyricLine, LyricsView, ManagementHoldView, PageQuery, PlayStatView,
-    RatingMode, RecentQuery, ResolveTracksRequest, ResolveTracksResponse, ResolvedTrack, StatsView,
-    SuggestionReason, SuggestionTrack, SuggestionsQuery, SuggestionsResponse, TrackListPage,
-    TrackListSort, TrackPage, TrackQuery, TrackView, TracksMode, UnlinkedCopies,
-    UnlinkedCopiesQuery,
+    LibraryAlbumStatus, LibraryMembershipRequest, LibraryMembershipResponse, LibraryPlace,
+    LibraryStatusTrack, ListOrder, ListPageQuery, LyricLine, LyricsView, ManagementHoldView,
+    PageQuery, PlayStatView, RatingMode, RecentQuery, ResolveTracksRequest, ResolveTracksResponse,
+    ResolvedTrack, StatsView, SuggestionReason, SuggestionTrack, SuggestionsQuery,
+    SuggestionsResponse, TrackListPage, TrackListSort, TrackPage, TrackQuery, TrackView,
+    TracksMode, UnlinkedCopies, UnlinkedCopiesQuery,
 };
 use super::rules::{AlbumRuleGroup, ArtistRuleGroup, TrackRuleGroup, validate_cursor_clock};
 use super::sql;
@@ -26,6 +26,8 @@ use super::stores::{
     ArtistRulesFilter, ArtistScope, ArtistSort, KeyedPage, RatingBound, StoreError, TrackFilter,
     TrackRecord, TrackRulesFilter, TrackSort, UpgradePolicy,
 };
+use super::view::LibraryView;
+use super::view::marks::{list_places, nearest, owned_places, place_of};
 use crate::artwork::KnownMissing;
 use droppedneedle_kernel::db::fold_text;
 use droppedneedle_providers::musicbrainz::is_valid_mbid;
@@ -208,13 +210,11 @@ fn favorites_of(favorites: Option<bool>, user_id: &str) -> Option<String> {
     favorites.unwrap_or(false).then(|| user_id.to_owned())
 }
 
-/// The cursor tag of a list: its order, and whether it lists favourites.
-fn list_order(order: String, favorites: bool) -> String {
-    if favorites {
-        format!("{order}/favorites")
-    } else {
-        order
-    }
+/// The cursor tag of a list: its order, whether it lists favourites, and
+/// which part of the library when not the caller's own.
+fn list_order(order: String, favorites: bool, view: &LibraryView) -> String {
+    let favorites = if favorites { "/favorites" } else { "" };
+    format!("{order}{favorites}{}", view.kind().tag())
 }
 
 fn album_sort(sort: Option<AlbumListSort>, favorites: bool) -> AlbumSort {
@@ -409,17 +409,21 @@ fn next_cursor(
     })
 }
 
-/// A page of albums with the caller's favorite flags.
+/// A page of a list of albums, marked for the caller.
 async fn album_page(
     deps: &LibraryDeps,
-    user_id: &str,
+    view: &LibraryView,
     order: String,
     after: &After,
     page: KeyedPage<AlbumRecord>,
 ) -> Result<AlbumPage, LibraryFailure> {
     Ok(AlbumPage {
         server_plays: None,
-        items: album_views(deps, user_id, page.items).await?,
+        items: {
+            let ids = page.items.iter().map(|album| album.id.as_str());
+            let places = list_places(deps, view, ids).await?;
+            album_views(deps, view.user_id(), page.items, &places).await?
+        },
         total: page.total,
         next: next_cursor(order, after, None, page.next),
     })
@@ -530,12 +534,13 @@ fn check_year_range(
     Ok((from, to))
 }
 
-/// Album records as the pages show them: the caller's favorite flags and
-/// how many tracks each album's edition has.
+/// Album records as the pages show them: the caller's favorite flags, how
+/// many tracks each album's edition has and its place in `places`.
 async fn album_views(
     deps: &LibraryDeps,
     user_id: &str,
     records: Vec<AlbumRecord>,
+    places: &HashMap<String, LibraryPlace>,
 ) -> Result<Vec<AlbumView>, LibraryFailure> {
     let ids: Vec<String> = records.iter().map(|record| record.id.clone()).collect();
     let favorites = favorites_for(deps, user_id, "album", &ids).await?;
@@ -547,12 +552,24 @@ async fn album_views(
             let favorite = favorites.contains(&record.id);
             let art_missing = missing.contains(&record.id);
             let expected = tracks.get(&record.id).and_then(|tracks| tracks.expected);
+            let place = place_of(places, &record.id, record.track_count > 0);
             AlbumView {
                 expected_track_count: expected,
-                ..AlbumView::from((record, favorite, art_missing))
+                ..AlbumView::from((record, favorite, art_missing, place))
             }
         })
         .collect())
+}
+
+/// [`album_views`] for albums opened by id, each place read.
+async fn marked_albums(
+    deps: &LibraryDeps,
+    view: &LibraryView,
+    records: Vec<AlbumRecord>,
+) -> Result<Vec<AlbumView>, LibraryFailure> {
+    let ids = records.iter().map(|record| record.id.as_str());
+    let places = deps.catalog.album_places(view, ids).await?;
+    album_views(deps, view.user_id(), records, &places).await
 }
 
 /// Subset of the stored `Release` JSON needed for a short edition label.
@@ -684,11 +701,24 @@ async fn favorites_for(
 }
 
 /// Track records as the caller sees them, in order: each with whether the
-/// caller favorited it and whether its album's cover is known missing.
+/// caller favorited it, whether its album's cover is known missing and
+/// where that album stands in their library.
 pub(crate) async fn track_views(
+    deps: &LibraryDeps,
+    view: &LibraryView,
+    records: Vec<TrackRecord>,
+) -> Result<Vec<TrackView>, LibraryFailure> {
+    let albums = records.iter().map(|record| record.album_id.as_str());
+    let places = deps.catalog.album_places(view, albums).await?;
+    placed_tracks(deps, view.user_id(), records, &places).await
+}
+
+/// [`track_views`] with the places already known.
+async fn placed_tracks(
     deps: &LibraryDeps,
     user_id: &str,
     records: Vec<TrackRecord>,
+    places: &HashMap<String, LibraryPlace>,
 ) -> Result<Vec<TrackView>, LibraryFailure> {
     let ids: Vec<String> = records.iter().map(|record| record.id.clone()).collect();
     let favorites = favorites_for(deps, user_id, "track", &ids).await?;
@@ -698,7 +728,8 @@ pub(crate) async fn track_views(
         .map(|record| {
             let favorite = favorites.contains(&record.id);
             let art_missing = missing.contains(&record.album_id);
-            TrackView::from((record, favorite, art_missing))
+            let place = place_of(places, &record.album_id, true);
+            TrackView::from((record, favorite, art_missing, place))
         })
         .collect())
 }
@@ -720,9 +751,14 @@ async fn album_record(deps: &LibraryDeps, id: &str) -> Result<AlbumRecord, Libra
 /// The catalog artist an id names now, as [`album_record`] does for albums,
 /// or the artist linked to it when the id is a MusicBrainz artist id, so a
 /// provider artist page can ask by the id it holds. Unknown ids are 404.
-async fn artist_record(deps: &LibraryDeps, id: &str) -> Result<ArtistRecord, LibraryFailure> {
+/// Its counts are the view's.
+async fn artist_record(
+    deps: &LibraryDeps,
+    view: &LibraryView,
+    id: &str,
+) -> Result<ArtistRecord, LibraryFailure> {
     if let Some(current) = deps.catalog.current_artist(id).await?
-        && let Some(record) = deps.catalog.get_artist(&current).await?
+        && let Some(record) = deps.catalog.get_artist(view, &current).await?
     {
         return Ok(record);
     }
@@ -732,7 +768,7 @@ async fn artist_record(deps: &LibraryDeps, id: &str) -> Result<ArtistRecord, Lib
         .await?
         .ok_or(LibraryFailure::NotFound)?;
     deps.catalog
-        .get_artist(&linked)
+        .get_artist(view, &linked)
         .await?
         .ok_or(LibraryFailure::NotFound)
 }
@@ -766,16 +802,16 @@ fn album_filter(query: &AlbumQuery, user_id: &str) -> Result<AlbumFilter, Librar
     })
 }
 
-/// One page of catalog albums.
+/// One page of the view's albums.
 pub async fn list_albums(
     deps: &LibraryDeps,
-    user_id: &str,
+    view: &LibraryView,
     paging: &ListPageQuery,
     query: &AlbumQuery,
     server_plays_admin: Option<&droppedneedle_auth::Admin>,
 ) -> Result<AlbumPage, LibraryFailure> {
     let (limit, _) = page(paging.limit, None, 50, 200)?;
-    let mut filter = album_filter(query, user_id)?;
+    let mut filter = album_filter(query, view.user_id())?;
     let missing = if query.missing_tracks == Some(true) {
         let missing = deps.catalog.missing_albums().await?;
         filter.missing_album_ids = Some(missing.ids_json.clone());
@@ -804,6 +840,7 @@ pub async fn list_albums(
     let order = list_order(
         format!("albums/{sort:?}/{descending}{mode}{rule_tag}"),
         favorites,
+        view,
     );
     let after = start(
         paging,
@@ -813,9 +850,9 @@ pub async fn list_albums(
     )?;
     let page = deps
         .catalog
-        .list_albums(&filter, sort, descending, limit, &after)
+        .list_albums(view, &filter, sort, descending, limit, &after)
         .await?;
-    let mut page = album_page(deps, user_id, order, &after, page).await?;
+    let mut page = album_page(deps, view, order, &after, page).await?;
     if let Some(admin) = server_plays_admin {
         let ids = page.items.iter().map(|album| album.id.clone()).collect();
         page.server_plays = Some(super::play_totals::album_totals(deps, admin, ids).await?);
@@ -832,10 +869,10 @@ pub async fn list_albums(
 /// album artist, else no letters.
 pub async fn album_letters(
     deps: &LibraryDeps,
-    user_id: &str,
+    view: &LibraryView,
     query: &AlbumQuery,
 ) -> Result<LetterIndex, LibraryFailure> {
-    let mut filter = album_filter(query, user_id)?;
+    let mut filter = album_filter(query, view.user_id())?;
     let sort = album_sort(query.sort, filter.favorites_of.is_some());
     if !matches!(sort, AlbumSort::Name | AlbumSort::Artist) {
         return Ok(letter_index(Vec::new(), false));
@@ -843,7 +880,7 @@ pub async fn album_letters(
     if query.missing_tracks == Some(true) {
         filter.missing_album_ids = Some(deps.catalog.missing_albums().await?.ids_json.clone());
     }
-    let counts = deps.catalog.album_letters(&filter, sort).await?;
+    let counts = deps.catalog.album_letters(view, &filter, sort).await?;
     Ok(letter_index(counts, descending(query.order, false)))
 }
 
@@ -851,7 +888,7 @@ pub async fn album_letters(
 /// are 404.
 pub async fn get_album(
     deps: &LibraryDeps,
-    user_id: &str,
+    view: &LibraryView,
     id: &str,
 ) -> Result<AlbumDetailView, LibraryFailure> {
     let record = album_record(deps, id).await?;
@@ -861,7 +898,7 @@ pub async fn get_album(
         .album_page_state(&record.id)
         .await?
         .ok_or(LibraryFailure::NotFound)?;
-    let mut album = album_views(deps, user_id, vec![record])
+    let mut album = marked_albums(deps, view, vec![record])
         .await?
         .pop()
         .ok_or(LibraryFailure::NotFound)?;
@@ -885,7 +922,7 @@ pub async fn get_album(
 /// One page of an album's streamable tracks. Unknown albums are 404.
 pub async fn album_tracks(
     deps: &LibraryDeps,
-    user_id: &str,
+    view: &LibraryView,
     album_id: &str,
     query: &PageQuery,
 ) -> Result<TrackPage, LibraryFailure> {
@@ -893,7 +930,7 @@ pub async fn album_tracks(
     let album = album_record(deps, album_id).await?;
     let (records, total) = deps.catalog.album_tracks(&album.id, limit, offset).await?;
     Ok(TrackPage {
-        items: track_views(deps, user_id, records).await?,
+        items: track_views(deps, view, records).await?,
         total,
         offset,
         limit,
@@ -908,7 +945,7 @@ pub async fn album_tracks(
 /// files, then one a person chose, then the oldest.
 pub async fn album_match(
     deps: &LibraryDeps,
-    user_id: &str,
+    view: &LibraryView,
     mbid: &str,
     query: &PageQuery,
 ) -> Result<TrackPage, LibraryFailure> {
@@ -921,20 +958,20 @@ pub async fn album_match(
             .map(|record| record.id)
             .ok_or(LibraryFailure::NotFound)?
     };
-    album_tracks(deps, user_id, &id, query).await
+    album_tracks(deps, view, &id, query).await
 }
 
 /// Other local albums sharing the album's release group. Unknown albums
 /// are 404; unidentified or sibling-free albums read as an empty page.
 pub async fn album_copies(
     deps: &LibraryDeps,
-    user_id: &str,
+    view: &LibraryView,
     album_id: &str,
 ) -> Result<AlbumPage, LibraryFailure> {
     let album = album_record(deps, album_id).await?;
     let records = deps.catalog.album_copies(&album.id).await?;
     let total = records.len() as u64;
-    let mut items = album_views(deps, user_id, records).await?;
+    let mut items = marked_albums(deps, view, records).await?;
     attach_copy_hints(deps, &mut items).await?;
     Ok(AlbumPage {
         server_plays: None,
@@ -982,9 +1019,10 @@ fn artist_bounds(query: &ArtistQuery, user_id: &str) -> Result<ArtistBounds, Lib
 /// no letters.
 pub async fn artist_letters(
     deps: &LibraryDeps,
-    user_id: &str,
+    view: &LibraryView,
     query: &ArtistQuery,
 ) -> Result<LetterIndex, LibraryFailure> {
+    let user_id = view.user_id();
     let bounds = artist_bounds(query, user_id)?;
     let favorites_of = favorites_of(query.favorites, user_id);
     if artist_sort(query.sort, favorites_of.is_some()) != ArtistSort::Name {
@@ -993,6 +1031,7 @@ pub async fn artist_letters(
     let counts = deps
         .catalog
         .artist_letters(
+            view,
             artist_scope(query.scope),
             clean_q(query.q.as_deref()).as_deref(),
             favorites_of.as_deref(),
@@ -1002,17 +1041,18 @@ pub async fn artist_letters(
     Ok(letter_index(counts, descending(query.order, false)))
 }
 
-/// One page of catalog artists, with the caller's play figures when asked
-/// for or sorted by them.
+/// One page of the view's artists, with the caller's play figures when
+/// asked for or sorted by them.
 pub async fn list_artists(
     deps: &LibraryDeps,
-    user_id: &str,
+    view: &LibraryView,
     paging: &ListPageQuery,
     query: &ArtistQuery,
     include_play_stats: bool,
     server_plays_admin: Option<&droppedneedle_auth::Admin>,
 ) -> Result<ArtistPage, LibraryFailure> {
     let (limit, _) = page(paging.limit, None, 50, 200)?;
+    let user_id = view.user_id();
     let q = clean_q(query.q.as_deref());
     let scope = artist_scope(query.scope);
     let favorites_of = favorites_of(query.favorites, user_id);
@@ -1043,6 +1083,7 @@ pub async fn list_artists(
     let order = list_order(
         format!("artists/{scope:?}/{sort:?}/{descending}{kept}{rule_tag}"),
         favorites,
+        view,
     );
     let keys = if favorites || bounds.rules.is_some() {
         sql::favorite_artist_keys(sort, descending)
@@ -1053,6 +1094,7 @@ pub async fn list_artists(
     let (page, album_artist_total, contributor_total) = deps
         .catalog
         .artist_list(
+            view,
             scope,
             q.as_deref(),
             favorites_of.as_deref(),
@@ -1061,7 +1103,6 @@ pub async fn list_artists(
             limit,
             &after,
             &bounds,
-            user_id,
         )
         .await?;
     let ids: Vec<String> = page.items.iter().map(|record| record.id.clone()).collect();
@@ -1100,12 +1141,17 @@ pub async fn list_artists(
 /// ids are 404.
 pub async fn get_artist(
     deps: &LibraryDeps,
-    user_id: &str,
+    view: &LibraryView,
     id: &str,
 ) -> Result<ArtistView, LibraryFailure> {
-    let record = artist_record(deps, id).await?;
-    let favorites =
-        favorites_for(deps, user_id, "artist", std::slice::from_ref(&record.id)).await?;
+    let record = artist_record(deps, view, id).await?;
+    let favorites = favorites_for(
+        deps,
+        view.user_id(),
+        "artist",
+        std::slice::from_ref(&record.id),
+    )
+    .await?;
     let favorite = favorites.contains(&record.id);
     let art_missing = artists_missing_art(deps, std::slice::from_ref(&record))
         .await?
@@ -1116,7 +1162,7 @@ pub async fn get_artist(
 /// One page of albums led by the artist. Unknown artists are 404.
 pub async fn artist_albums(
     deps: &LibraryDeps,
-    user_id: &str,
+    view: &LibraryView,
     artist_id: &str,
     query: &CursorQuery,
 ) -> Result<AlbumPage, LibraryFailure> {
@@ -1128,16 +1174,19 @@ pub async fn artist_albums(
         sql::title_keys().len(),
         false,
     )?;
-    let artist = artist_record(deps, artist_id).await?;
-    let page = deps.catalog.led_albums(&artist.id, limit, &after).await?;
-    album_page(deps, user_id, order, &after, page).await
+    let artist = artist_record(deps, view, artist_id).await?;
+    let page = deps
+        .catalog
+        .led_albums(view, &artist.id, limit, &after)
+        .await?;
+    album_page(deps, view, order, &after, page).await
 }
 
 /// One page of albums where the artist appears without leading.
 /// Unknown artists are 404.
 pub async fn artist_appearances(
     deps: &LibraryDeps,
-    user_id: &str,
+    view: &LibraryView,
     artist_id: &str,
     query: &CursorQuery,
 ) -> Result<AlbumPage, LibraryFailure> {
@@ -1149,12 +1198,12 @@ pub async fn artist_appearances(
         sql::title_keys().len(),
         false,
     )?;
-    let artist = artist_record(deps, artist_id).await?;
+    let artist = artist_record(deps, view, artist_id).await?;
     let page = deps
         .catalog
-        .artist_appearances(&artist.id, limit, &after)
+        .artist_appearances(view, &artist.id, limit, &after)
         .await?;
-    album_page(deps, user_id, order, &after, page).await
+    album_page(deps, view, order, &after, page).await
 }
 
 /// Cached missing release groups for one library artist, read strictly from
@@ -1170,7 +1219,8 @@ pub async fn artist_gap(
     use crate::discover::listening::{AlbumFacts, AlbumRow, gate};
 
     let limit = u64::try_from(query.limit.unwrap_or(6).clamp(1, 12)).unwrap_or(6);
-    let artist = artist_record(deps, artist_id).await?;
+    // Only its identity is read here, never its counts.
+    let artist = artist_record(deps, &LibraryView::everything(), artist_id).await?;
     let Some(mbid) = artist
         .artist_mbid
         .as_deref()
@@ -1250,6 +1300,7 @@ pub async fn artist_gap(
                 cover_url,
                 art_missing,
                 requested: row.requested,
+                place: LibraryPlace::NotHeld,
             }
         })
         .collect();
@@ -1293,10 +1344,10 @@ fn track_filter(
 /// artist or album, else no letters.
 pub async fn track_letters(
     deps: &LibraryDeps,
-    user_id: &str,
+    view: &LibraryView,
     query: &TrackQuery,
 ) -> Result<LetterIndex, LibraryFailure> {
-    let filter = track_filter(query, user_id, deps.clock.now_ms())?;
+    let filter = track_filter(query, view.user_id(), deps.clock.now_ms())?;
     let sort = track_sort(query.sort, filter.favorites_of.is_some());
     if !matches!(
         sort,
@@ -1304,20 +1355,21 @@ pub async fn track_letters(
     ) {
         return Ok(letter_index(Vec::new(), false));
     }
-    let counts = deps.catalog.track_letters(&filter, sort).await?;
+    let counts = deps.catalog.track_letters(view, &filter, sort).await?;
     Ok(letter_index(counts, descending(query.order, false)))
 }
 
-/// One page of streamable tracks.
+/// One page of the view's streamable tracks.
 pub async fn list_tracks(
     deps: &LibraryDeps,
-    user_id: &str,
+    view: &LibraryView,
     paging: &ListPageQuery,
     query: &TrackQuery,
     include_play_stats: bool,
     server_plays_admin: Option<&droppedneedle_auth::Admin>,
 ) -> Result<TrackListPage, LibraryFailure> {
     let (limit, _) = page(paging.limit, None, 50, 500)?;
+    let user_id = view.user_id();
     let now_ms = deps.clock.now_ms();
     let mut filter = track_filter(query, user_id, now_ms)?;
     let favorites = filter.favorites_of.is_some();
@@ -1333,7 +1385,11 @@ pub async fn list_tracks(
         .as_ref()
         .map(|rules| format!("/rg:{}", rules.group.canonical_hash()))
         .unwrap_or_default();
-    let order = list_order(format!("tracks/{sort:?}/{descending}{rule_tag}"), favorites);
+    let order = list_order(
+        format!("tracks/{sort:?}/{descending}{rule_tag}"),
+        favorites,
+        view,
+    );
     let uses_clock = filter.rules.as_ref().is_some_and(|r| r.group.uses_clock());
     let (after, snapshot_at, pinned_at) = start_with_clock(
         paging,
@@ -1348,11 +1404,11 @@ pub async fn list_tracks(
     }
     let page = deps
         .catalog
-        .list_tracks(&filter, sort, descending, limit, &after)
+        .list_tracks(view, &filter, sort, descending, limit, &after)
         .await?;
     let ids: Vec<String> = page.items.iter().map(|record| record.id.clone()).collect();
-    let favorites = favorites_for(deps, user_id, "track", &ids).await?;
-    let missing = track_albums_missing_art(deps, &page.items).await?;
+    let albums = page.items.iter().map(|record| record.album_id.as_str());
+    let places = list_places(deps, view, albums).await?;
     let server_plays = if let Some(admin) = server_plays_admin {
         Some(super::play_totals::track_totals(deps, admin, ids.clone()).await?)
     } else {
@@ -1366,15 +1422,7 @@ pub async fn list_tracks(
     Ok(TrackListPage {
         server_plays,
         play_stats,
-        items: page
-            .items
-            .into_iter()
-            .map(|record| {
-                let favorite = favorites.contains(&record.id);
-                let art_missing = missing.contains(&record.album_id);
-                TrackView::from((record, favorite, art_missing))
-            })
-            .collect(),
+        items: placed_tracks(deps, user_id, page.items, &places).await?,
         total: page.total,
         next: next_cursor(order, &after, pinned_at, page.next),
     })
@@ -1385,7 +1433,7 @@ pub async fn list_tracks(
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn list_smart_tracks(
     deps: &LibraryDeps,
-    user_id: &str,
+    view: &LibraryView,
     rule_group: &TrackRuleGroup,
     now_ms: i64,
     sort: TrackSort,
@@ -1395,14 +1443,14 @@ pub(crate) async fn list_smart_tracks(
 ) -> Result<TrackListPage, LibraryFailure> {
     let filter = TrackFilter {
         rules: Some(TrackRulesFilter {
-            user_id: user_id.to_owned(),
+            user_id: view.user_id().to_owned(),
             group: rule_group.clone(),
             now_ms,
         }),
         ..Default::default()
     };
     let rule_tag = format!("/rg:{}", rule_group.canonical_hash());
-    let order = list_order(format!("tracks/{sort:?}/{descending}{rule_tag}"), false);
+    let order = format!("tracks/{sort:?}/{descending}{rule_tag}");
     let paging = ListPageQuery {
         limit: Some(limit as i64),
         after,
@@ -1416,25 +1464,25 @@ pub(crate) async fn list_smart_tracks(
     )?;
     let page = deps
         .catalog
-        .list_tracks(&filter, sort, descending, limit, &after)
+        .list_tracks(view, &filter, sort, descending, limit, &after)
         .await?;
     Ok(TrackListPage {
         server_plays: None,
         play_stats: None,
-        items: track_views(deps, user_id, page.items).await?,
+        items: track_views(deps, view, page.items).await?,
         total: page.total,
         next: next_cursor(order, &after, None, page.next),
     })
 }
 
-/// Library totals plus the caller's favorite counts, lossless track count,
-/// caller play count, the review queue, unidentified albums and the last
-/// finished scan.
-pub async fn stats(deps: &LibraryDeps, user_id: &str) -> Result<StatsView, LibraryFailure> {
-    let record = deps.catalog.stats().await?;
+/// The caller's library totals, favorite counts, lossless track count and
+/// play count, then the server's review queue, unidentified albums and last
+/// finished scan, which are work on the one set of files.
+pub async fn stats(deps: &LibraryDeps, view: &LibraryView) -> Result<StatsView, LibraryFailure> {
+    let record = deps.catalog.stats(view).await?;
     let extras = deps.catalog.stats_extras().await?;
-    let (albums, artists, tracks) = deps.catalog.favorite_counts(user_id).await?;
-    let your_plays = deps.catalog.user_play_count(user_id).await?;
+    let (albums, artists, tracks) = deps.catalog.favorite_counts(view).await?;
+    let your_plays = deps.catalog.user_play_count(view.user_id()).await?;
     let lossless_tracks = record
         .format_breakdown
         .iter()
@@ -1465,23 +1513,25 @@ pub async fn stats(deps: &LibraryDeps, user_id: &str) -> Result<StatsView, Libra
 /// Newest albums first, capped.
 pub async fn recently_added(
     deps: &LibraryDeps,
-    user_id: &str,
+    view: &LibraryView,
     query: &RecentQuery,
 ) -> Result<AlbumPage, LibraryFailure> {
     let (limit, _) = page(query.limit, None, 20, 50)?;
-    let records = deps.catalog.recently_added(limit).await?;
-    let total = records.len() as u64;
-    Ok(AlbumPage {
-        server_plays: None,
-        items: album_views(deps, user_id, records).await?,
-        total,
+    let items = deps.catalog.recently_added(view, limit).await?;
+    let page = KeyedPage {
+        total: items.len() as u64,
+        items,
         next: None,
-    })
+    };
+    album_page(deps, view, String::new(), &After::default(), page).await
 }
 
-/// How many albums each primary format has, over the whole album list.
-pub async fn album_format_counts(deps: &LibraryDeps) -> Result<AlbumFormatCounts, LibraryFailure> {
-    let counts = deps.catalog.album_format_counts().await?;
+/// How many albums each primary format has, over the view's album list.
+pub async fn album_format_counts(
+    deps: &LibraryDeps,
+    view: &LibraryView,
+) -> Result<AlbumFormatCounts, LibraryFailure> {
+    let counts = deps.catalog.album_format_counts(view).await?;
     Ok(AlbumFormatCounts {
         items: counts
             .into_iter()
@@ -1493,9 +1543,12 @@ pub async fn album_format_counts(deps: &LibraryDeps) -> Result<AlbumFormatCounts
     })
 }
 
-/// Local library genres by descending track count, name tiebreak.
-pub async fn genres(deps: &LibraryDeps) -> Result<GenresResponse, LibraryFailure> {
-    let records = deps.catalog.genres().await?;
+/// The view's genres by descending track count, name tiebreak.
+pub async fn genres(
+    deps: &LibraryDeps,
+    view: &LibraryView,
+) -> Result<GenresResponse, LibraryFailure> {
+    let records = deps.catalog.genres(view).await?;
     Ok(GenresResponse {
         items: records
             .into_iter()
@@ -1510,8 +1563,11 @@ pub async fn genres(deps: &LibraryDeps) -> Result<GenresResponse, LibraryFailure
 
 /// Decade shelves, oldest first. Only decades the shelf filter accepts
 /// are listed, so a `0` year tag never shows a card that opens empty.
-pub async fn decades(deps: &LibraryDeps) -> Result<DecadesResponse, LibraryFailure> {
-    let records = deps.catalog.decades().await?;
+pub async fn decades(
+    deps: &LibraryDeps,
+    view: &LibraryView,
+) -> Result<DecadesResponse, LibraryFailure> {
+    let records = deps.catalog.decades(view).await?;
     Ok(DecadesResponse {
         items: records
             .iter()
@@ -1530,13 +1586,14 @@ pub async fn decades(deps: &LibraryDeps) -> Result<DecadesResponse, LibraryFailu
 /// random Surprise, and optional Same era, reading the chosen rows once.
 pub(crate) async fn deal_suggestions(
     catalog: &super::store::LocalCatalog,
+    view: &LibraryView,
     limit: u64,
     decade: Option<i64>,
 ) -> Result<Vec<(TrackRecord, SuggestionReason)>, StoreError> {
     use crate::discover::queue::select::Shuffler;
     use SuggestionReason::{Recent, Rediscover, SameEra, Surprise};
 
-    let mut raw = catalog.suggestion_pools(limit, decade).await?;
+    let mut raw = catalog.suggestion_pools(view, limit, decade).await?;
     let mut shuffler = Shuffler::random();
     shuffler.shuffle(&mut raw[0]);
     shuffler.shuffle(&mut raw[1]);
@@ -1563,10 +1620,12 @@ pub(crate) async fn deal_suggestions(
 /// Reason-tagged track suggestions, pools interleaved.
 pub async fn suggestions(
     deps: &LibraryDeps,
+    view: &LibraryView,
     query: &SuggestionsQuery,
 ) -> Result<SuggestionsResponse, LibraryFailure> {
     let (limit, _) = page(query.limit, None, 12, 40)?;
-    let picked = deal_suggestions(&deps.catalog, limit, check_decade(query.decade)?).await?;
+    let decade = check_decade(query.decade)?;
+    let picked = deal_suggestions(&deps.catalog, view, limit, decade).await?;
     let (records, reasons): (Vec<_>, Vec<_>) = picked.into_iter().unzip();
     let missing = track_albums_missing_art(deps, &records).await?;
     let items = records.into_iter().zip(reasons).map(|(r, reason)| {
@@ -1621,6 +1680,7 @@ const RESOLVE_MAX_ITEMS: usize = 200;
 /// Ids are trimmed, lowercased and de-duplicated before the cap applies.
 pub async fn membership(
     deps: &LibraryDeps,
+    view: &LibraryView,
     request: &LibraryMembershipRequest,
 ) -> Result<LibraryMembershipResponse, LibraryFailure> {
     let mut seen = HashSet::new();
@@ -1638,6 +1698,7 @@ pub async fn membership(
     if ids.is_empty() {
         return Ok(LibraryMembershipResponse {
             owned_ids: Vec::new(),
+            places: Vec::new(),
             requested_ids: Vec::new(),
             held_tracks: Vec::new(),
         });
@@ -1653,21 +1714,23 @@ pub async fn membership(
     };
     let owned = deps.catalog.owned_albums(&ids).await?;
     let requested = deps.catalog.requested_albums(&ids).await?;
-    let held_tracks = held_tracks(deps, &ids).await?;
+    let owners = deps.catalog.group_owners(&ids).await?;
+    let owned_ids = keep(owned);
+    let places = owned_places(deps, view, &owned_ids, &owners).await?;
     Ok(LibraryMembershipResponse {
-        owned_ids: keep(owned),
+        owned_ids,
+        places,
         requested_ids: keep(requested),
-        held_tracks,
+        held_tracks: held_tracks(deps, owners).await?,
     })
 }
 
-/// What the library holds of each of `groups` (lowercase release groups)
-/// it owns, over every album that owns it, as [`group_tracks`] adds them.
+/// What the library holds of each release group (lowercase) among `owners`,
+/// over every album that owns it, as [`group_tracks`] adds them.
 async fn held_tracks(
     deps: &LibraryDeps,
-    groups: &[String],
+    owners: Vec<(String, String)>,
 ) -> Result<Vec<HeldTracks>, LibraryFailure> {
-    let owners = deps.catalog.group_owners(groups).await?;
     let mut albums: Vec<String> = owners.iter().map(|(album, _)| album.clone()).collect();
     albums.sort_unstable();
     albums.dedup();
@@ -1733,7 +1796,7 @@ fn below_cutoff(tier: &str, policy: &UpgradePolicy) -> bool {
 /// cutoff. An album the library lacks answers `in_library: false`.
 pub async fn album_status(
     deps: &LibraryDeps,
-    user_id: &str,
+    view: &LibraryView,
     identifier: &str,
 ) -> Result<LibraryAlbumStatus, LibraryFailure> {
     let identifier = identifier.trim();
@@ -1748,9 +1811,6 @@ pub async fn album_status(
     } else {
         deps.catalog.album_tracks_batch(&album_ids).await?
     };
-    let ids: Vec<String> = records.iter().map(|record| record.id.clone()).collect();
-    let favorites = favorites_for(deps, user_id, "track", &ids).await?;
-    let missing = track_albums_missing_art(deps, &records).await?;
     let policy = UpgradePolicy::read(&deps.upgrade_policy);
     // The first listed album with tracks: the copy playback opens.
     let album_id = album_ids
@@ -1758,21 +1818,21 @@ pub async fn album_status(
         .find(|id| records.iter().any(|record| &record.album_id == *id))
         .or_else(|| album_ids.first())
         .cloned();
-    let tracks: Vec<LibraryStatusTrack> = records
+    let tracks: Vec<LibraryStatusTrack> = track_views(deps, view, records)
+        .await?
         .into_iter()
-        .map(|record| {
-            let tier = tier_for(&record.format, record.bit_rate, record.bit_depth);
-            let favorite = favorites.contains(&record.id);
-            let art_missing = missing.contains(&record.album_id);
+        .map(|track| {
+            let tier = tier_for(&track.format, track.bit_rate, track.bit_depth);
             LibraryStatusTrack {
-                track: TrackView::from((record, favorite, art_missing)),
                 current_tier: tier.to_owned(),
                 below_cutoff: below_cutoff(tier, &policy),
+                track,
             }
         })
         .collect();
     Ok(LibraryAlbumStatus {
         in_library: !tracks.is_empty(),
+        place: nearest(tracks.iter().map(|status| status.track.place)),
         album_id,
         track_count: tracks.len() as u64,
         tracks,

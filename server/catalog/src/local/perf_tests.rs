@@ -24,7 +24,25 @@ use local::stores::{
     After, AlbumFilter, AlbumRecord, AlbumSort, ArtistBounds, ArtistRecord, ArtistScope,
     ArtistSort, TrackFilter, TrackRecord, TrackSort,
 };
+use local::view::LibraryView;
+use local::view::sql::{ViewLead, ViewRule, ViewTally};
 use rusqlite::types::Value;
+
+/// Every album the server holds, as the player apps read it.
+fn everything() -> LibraryView {
+    LibraryView::everything()
+}
+
+/// Every album the server holds, asked for by `user`.
+fn server_of(user: &str) -> LibraryView {
+    let caller = droppedneedle_auth::Principal::acting_for(
+        user,
+        droppedneedle_auth::Role::User,
+        droppedneedle_auth::LibrarySetting::WHOLE,
+        None,
+    );
+    LibraryView::of(&caller, local::models::LibraryViewKind::Server).expect("anyone may ask")
+}
 
 static PERF_SEQ: AtomicU64 = AtomicU64::new(0);
 
@@ -393,7 +411,14 @@ async fn walk_albums(
     loop {
         let page = fixture
             .catalog
-            .list_albums(&AlbumFilter::default(), sort, descending, limit, &after)
+            .list_albums(
+                &everything(),
+                &AlbumFilter::default(),
+                sort,
+                descending,
+                limit,
+                &after,
+            )
             .await
             .expect("lists");
         assert!(page.items.len() as u64 <= limit);
@@ -442,7 +467,14 @@ async fn album_pages_match_the_fixture() {
         for (filter, kept) in &filters {
             let page = fixture
                 .catalog
-                .list_albums(filter, sort, descending, 50, &After::default())
+                .list_albums(
+                    &everything(),
+                    filter,
+                    sort,
+                    descending,
+                    50,
+                    &After::default(),
+                )
                 .await
                 .expect("lists");
             let want: Vec<&str> = order.into_iter().filter(|id| kept.contains(id)).collect();
@@ -465,6 +497,7 @@ async fn album_pages_match_the_fixture() {
     let page = fixture
         .catalog
         .list_albums(
+            &everything(),
             &AlbumFilter::default(),
             AlbumSort::Name,
             false,
@@ -816,6 +849,7 @@ async fn walk_artists(
         let (page, led, contributors) = fixture
             .catalog
             .artist_list(
+                &server_of("u-load"),
                 scope,
                 q,
                 None,
@@ -824,7 +858,6 @@ async fn walk_artists(
                 limit,
                 &after,
                 &ArtistBounds::default(),
-                "u-load",
             )
             .await
             .expect("lists");
@@ -912,6 +945,7 @@ async fn artist_pages_match_the_fixture() {
         let (page, led, contributors) = fixture
             .catalog
             .artist_list(
+                &server_of("u-load"),
                 ArtistScope::All,
                 Some(q),
                 None,
@@ -920,7 +954,6 @@ async fn artist_pages_match_the_fixture() {
                 50,
                 &After::default(),
                 &ArtistBounds::default(),
-                "u-load",
             )
             .await
             .expect("lists");
@@ -933,6 +966,7 @@ async fn artist_pages_match_the_fixture() {
     let (page, ..) = fixture
         .catalog
         .artist_list(
+            &server_of("u-load"),
             ArtistScope::All,
             None,
             None,
@@ -941,7 +975,6 @@ async fn artist_pages_match_the_fixture() {
             50,
             &After::default(),
             &ArtistBounds::default(),
-            "u-load",
         )
         .await
         .expect("lists");
@@ -958,7 +991,11 @@ async fn artist_pages_match_the_fixture() {
         ("ax", None),
         ("nope", None),
     ] {
-        let got = fixture.catalog.get_artist(id).await.expect("reads");
+        let got = fixture
+            .catalog
+            .get_artist(&everything(), id)
+            .await
+            .expect("reads");
         assert_eq!(
             got.map(|artist| format!("{artist:?}")).as_deref(),
             want,
@@ -1038,7 +1075,14 @@ async fn first_tracks(
 ) -> (Vec<TrackRecord>, u64) {
     let page = fixture
         .catalog
-        .list_tracks(filter, sort, descending, limit, &After::default())
+        .list_tracks(
+            &everything(),
+            filter,
+            sort,
+            descending,
+            limit,
+            &After::default(),
+        )
         .await
         .expect("lists");
     (page.items, page.total)
@@ -1061,7 +1105,14 @@ async fn walk_tracks(
     loop {
         let page = fixture
             .catalog
-            .list_tracks(&TrackFilter::default(), sort, descending, limit, &after)
+            .list_tracks(
+                &everything(),
+                &TrackFilter::default(),
+                sort,
+                descending,
+                limit,
+                &after,
+            )
             .await
             .expect("lists");
         assert_eq!(page.total, 7);
@@ -1335,7 +1386,11 @@ async fn track_search_matches_the_fixture() {
 async fn stats_maintained_totals_track_mutations() {
     let fixture = seed_small().await;
     async fn check(fixture: &Fixture, step: &str) {
-        let stats = fixture.catalog.stats().await.expect("stats read");
+        let stats = fixture
+            .catalog
+            .stats(&everything())
+            .await
+            .expect("stats read");
         let ground = ground_totals(fixture.db()).await;
         assert_eq!(
             (
@@ -1428,7 +1483,11 @@ async fn stats_maintained_totals_track_mutations() {
     )
     .await;
     check(&fixture, "delete with extinction").await;
-    let stats = fixture.catalog.stats().await.expect("stats read");
+    let stats = fixture
+        .catalog
+        .stats(&everything())
+        .await
+        .expect("stats read");
     assert!(!stats.format_breakdown.contains_key("ogg"));
 
     // ALAC (.m4a with bit_depth) and lossy AAC (.m4a without bit_depth) key
@@ -1448,7 +1507,11 @@ async fn stats_maintained_totals_track_mutations() {
     )
     .await;
     check(&fixture, "insert alac and aac").await;
-    let stats = fixture.catalog.stats().await.expect("stats read");
+    let stats = fixture
+        .catalog
+        .stats(&everything())
+        .await
+        .expect("stats read");
     assert_eq!(stats.format_breakdown.get("alac"), Some(&1));
     assert_eq!(stats.format_breakdown.get("m4a"), Some(&1));
 
@@ -1459,7 +1522,11 @@ async fn stats_maintained_totals_track_mutations() {
     )
     .await;
     check(&fixture, "m4a to alac").await;
-    let stats = fixture.catalog.stats().await.expect("stats read");
+    let stats = fixture
+        .catalog
+        .stats(&everything())
+        .await
+        .expect("stats read");
     assert_eq!(stats.format_breakdown.get("alac"), Some(&2));
     assert!(!stats.format_breakdown.contains_key("m4a"));
 
@@ -1472,7 +1539,11 @@ async fn stats_maintained_totals_track_mutations() {
     )
     .await;
     check(&fixture, "alac delete and m4a demote").await;
-    let stats = fixture.catalog.stats().await.expect("stats read");
+    let stats = fixture
+        .catalog
+        .stats(&everything())
+        .await
+        .expect("stats read");
     assert!(!stats.format_breakdown.contains_key("alac"));
     assert_eq!(stats.format_breakdown.get("m4a"), Some(&1));
 }
@@ -1593,7 +1664,7 @@ async fn song_search_plans_avoid_track_scans() {
 async fn assert_hot_plans(db: &Db, analyzed: bool) {
     let plan = explain(
         db,
-        &sql::artist_credit_counts(ListLen::new(2)),
+        &sql::artist_credit_counts(ListLen::new(2), ViewRule::Everything),
         &[ExplainBind::Text(Some("a1")), ExplainBind::Text(Some("a2"))],
     )
     .await;
@@ -1626,8 +1697,8 @@ async fn assert_hot_plans(db: &Db, analyzed: bool) {
     // the first does.
     let mut lists = Vec::new();
     for after in [false, true] {
-        lists.push(sql::led_album_page(after));
-        lists.push(sql::appearance_page(after));
+        lists.push(sql::led_album_page(ViewRule::Everything, after));
+        lists.push(sql::appearance_page(ViewRule::Everything, after));
         for descending in [false, true] {
             for sort in [
                 AlbumSort::Name,
@@ -2036,7 +2107,7 @@ async fn assert_hot_plans(db: &Db, analyzed: bool) {
 
     // An artist's appearances start from the artist's credits.
     for after in [false, true] {
-        let plan = explain_unbound(db, &sql::appearance_page(after)).await;
+        let plan = explain_unbound(db, &sql::appearance_page(ViewRule::Everything, after)).await;
         assert!(
             !plan
                 .iter()
@@ -2686,7 +2757,10 @@ async fn assert_filter_plans(db: &Db) {
             sql::album_page(AlbumSort::Name, false, true),
         ),
         ("album count", sql::ALBUM_COUNT.text().to_owned()),
-        ("led albums", sql::led_album_page(false)),
+        (
+            "led albums",
+            sql::led_album_page(ViewRule::Everything, false),
+        ),
         ("led album count", sql::LED_ALBUM_COUNT.text().to_owned()),
     ] {
         let plan = explain_unbound(db, &text).await;
@@ -3755,10 +3829,10 @@ async fn suggestions_deal_fresh_recent_and_rediscover_picks_inside_their_windows
     .into_iter()
     .collect();
 
-    let first = local::services::deal_suggestions(&fixture.catalog, 16, None)
+    let first = local::services::deal_suggestions(&fixture.catalog, &everything(), 16, None)
         .await
         .expect("first suggestions");
-    let second = local::services::deal_suggestions(&fixture.catalog, 16, None)
+    let second = local::services::deal_suggestions(&fixture.catalog, &everything(), 16, None)
         .await
         .expect("second suggestions");
 
@@ -3806,9 +3880,10 @@ async fn suggestions_deal_fresh_recent_and_rediscover_picks_inside_their_windows
         "refresh must draw different Rediscover picks"
     );
 
-    let with_decade = local::services::deal_suggestions(&fixture.catalog, 16, Some(1990))
-        .await
-        .expect("decade suggestions");
+    let with_decade =
+        local::services::deal_suggestions(&fixture.catalog, &everything(), 16, Some(1990))
+            .await
+            .expect("decade suggestions");
     check("decade", &with_decade).await;
     let era: Vec<_> = with_decade
         .iter()
@@ -5566,7 +5641,11 @@ async fn perf_100k_endpoints_hold_p95() {
             break;
         }
     }
-    let stats = fixture.catalog.stats().await.expect("stats read");
+    let stats = fixture
+        .catalog
+        .stats(&everything())
+        .await
+        .expect("stats read");
     assert_eq!(stats.total_tracks, 100007);
     // Owned albums only: the small fixture's Empty Halls has no files.
     assert_eq!(stats.total_albums, 10004);
@@ -5737,13 +5816,14 @@ async fn perf_100k_endpoints_hold_p95() {
         report.push(format!("{name}: p50 {p50:.2} ms, p95 {p95:.2} ms"));
     }
     eprintln!("100k catalog p95:\n{}", report.join("\n"));
+    let views_over = time_views(&fixture, &deep).await;
     // A cold read is paid once per catalog revision, so it is held to the
     // 100 ms budget of a whole page rather than the 10 ms of a warm read.
     let budgets = endpoints
         .iter_mut()
         .map(|endpoint| (endpoint, 10.0))
         .chain(cold.iter_mut().map(|endpoint| (endpoint, 100.0)));
-    let mut over = Vec::new();
+    let mut over = views_over;
     for ((name, samples), budget) in budgets {
         let p95 = percentile(samples, 95.0);
         if p95 >= budget {
@@ -5760,6 +5840,401 @@ async fn perf_100k_endpoints_hold_p95() {
             report.join("\n")
         );
     }
+}
+
+/// One person of the view timings: their account, their library setting,
+/// the albums their rows name (added, or for a whole library removed), and
+/// the leads they must pick: a page of tracks by title, a page of one rare
+/// genre (1 in 60 tracks), of one common genre (1 in 7), and their totals.
+struct Person {
+    name: &'static str,
+    mode: droppedneedle_auth::LibraryMode,
+    albums: Vec<usize>,
+    title: ViewLead,
+    rare: &'static str,
+    common: ViewLead,
+    totals: (ViewTally, bool),
+}
+
+fn people() -> Vec<Person> {
+    use droppedneedle_auth::LibraryMode::{Own, Whole};
+    let every = |step: usize, count: usize| (0..count).map(|n| n * step).collect::<Vec<_>>();
+    let mut own_1001 = every(10, 1000);
+    own_1001.push(5);
+    vec![
+        Person {
+            name: "whole_less_30",
+            mode: Whole,
+            albums: every(333, 30),
+            title: ViewLead::Walk,
+            rare: "seeded",
+            common: ViewLead::Walk,
+            totals: (ViewTally::Removed, true),
+        },
+        Person {
+            name: "own_10",
+            mode: Own,
+            albums: every(1000, 10),
+            title: ViewLead::Members,
+            rare: "members",
+            common: ViewLead::Members,
+            totals: (ViewTally::Members, false),
+        },
+        Person {
+            name: "own_300",
+            mode: Own,
+            albums: every(33, 300),
+            title: ViewLead::Walk,
+            rare: "seeded",
+            common: ViewLead::Members,
+            totals: (ViewTally::Members, false),
+        },
+        Person {
+            name: "own_1000",
+            mode: Own,
+            albums: every(10, 1000),
+            title: ViewLead::Walk,
+            rare: "seeded",
+            common: ViewLead::Walk,
+            totals: (ViewTally::Members, false),
+        },
+        Person {
+            name: "own_1001",
+            mode: Own,
+            albums: own_1001,
+            title: ViewLead::Walk,
+            rare: "seeded",
+            common: ViewLead::Walk,
+            totals: (ViewTally::Members, false),
+        },
+        Person {
+            name: "own_10000",
+            mode: Own,
+            albums: every(1, 10000),
+            title: ViewLead::Walk,
+            rare: "seeded",
+            common: ViewLead::Walk,
+            totals: (ViewTally::RestAlbums, true),
+        },
+    ]
+}
+
+/// Time the library pages for each of [`people`] against the same reads
+/// with no view, after checking every person picks the leads they must.
+/// Budgets (design 2.3): a page of 50 rows, first or deep, 10 ms p95; a
+/// genre's page the greater of 15 ms and a third over its read with no
+/// view; a total counted again after a catalog change at most 1.6 times
+/// its count with no view. Answers the rows over budget.
+async fn time_views(fixture: &Fixture, deep: &(After, After, After)) -> Vec<String> {
+    use super::rules::TrackRuleGroup;
+    use super::rules::eval::by_genre;
+    use super::rules::plan::{SmartPlan, plan_track_rules};
+    use super::view::Walked;
+
+    // Genres: one in 60 tracks, one in 7, from the album they are on.
+    let mut genres = Vec::new();
+    for album in 0..10000 {
+        for (every, name) in [(60, "perf rare"), (7, "perf common")] {
+            if album % every == 0 {
+                for track in album * 10..album * 10 + 10 {
+                    genres.push(format!(
+                        "('p-t{track:06}', {}, '{name}', '{name}', 'local')",
+                        every / 60
+                    ));
+                }
+            }
+        }
+    }
+    for chunk in genres.chunks(5000) {
+        write_batch(
+            fixture,
+            "perf genres",
+            format!(
+                "INSERT INTO local_track_genres (local_track_id, position, name, folded_name, \
+                 source) VALUES {};",
+                chunk.join(", ")
+            ),
+        )
+        .await;
+    }
+    let people = people();
+    let mut rows = String::new();
+    for person in &people {
+        let (mode, state) = match person.mode {
+            droppedneedle_auth::LibraryMode::Whole => ("whole", "removed"),
+            droppedneedle_auth::LibraryMode::Own => ("own", "added"),
+        };
+        write_batch(
+            fixture,
+            "perf people",
+            format!(
+                "INSERT INTO auth_users (id, display_name, role, created_at, library_mode) \
+                 VALUES ('p-{}', 'P', 'user', 0, '{mode}');",
+                person.name
+            ),
+        )
+        .await;
+        for chunk in person.albums.chunks(2000) {
+            rows.clear();
+            for (n, album) in chunk.iter().enumerate() {
+                if n > 0 {
+                    rows.push_str(", ");
+                }
+                rows.push_str(&format!(
+                    "('p-{}', 'p-al{album:05}', '{state}', {})",
+                    person.name,
+                    1000 + album
+                ));
+            }
+            write_batch(
+                fixture,
+                "perf rows",
+                format!(
+                    "INSERT INTO library_user_albums (user_id, local_album_id, state, \
+                     changed_at) VALUES {rows};"
+                ),
+            )
+            .await;
+        }
+    }
+    let catalog = &fixture.catalog;
+    catalog.forget_totals();
+    let view_of = |name: &str, mode| {
+        let caller = droppedneedle_auth::Principal::acting_for(
+            format!("p-{name}"),
+            droppedneedle_auth::Role::User,
+            droppedneedle_auth::LibrarySetting::from_stored(mode, false),
+            None,
+        );
+        LibraryView::mine(&caller)
+    };
+    // Every person picks the leads they must.
+    for person in &people {
+        let view = view_of(person.name, person.mode);
+        let seen = catalog.seen(&view).await.expect("the view reads");
+        let page = |kept| Walked {
+            reach: 48,
+            indexed: true,
+            kept,
+        };
+        assert_eq!(
+            seen.track_page(page(1.0), false).0,
+            person.title,
+            "{} title",
+            person.name
+        );
+        let (common, _) = seen.track_page(page(super::view::FILTER_KEEPS), false);
+        assert_eq!(common, person.common, "{} common genre", person.name);
+        assert_eq!(seen.totals(), person.totals, "{} totals", person.name);
+        let held = seen.clone();
+        let rare = catalog
+            .read("perf.rare", move |conn| {
+                let plan = plan_track_rules(conn, "", &TrackRuleGroup::NONE, false, 0)?;
+                let page = page(super::view::FILTER_KEEPS);
+                Ok(
+                    match by_genre(conn, &held, plan, Some("perf rare"), page, false)? {
+                        (SmartPlan::Seeded { .. }, _) => "seeded",
+                        (_, ViewLead::Members) => "members",
+                        _ => "walk",
+                    },
+                )
+            })
+            .await
+            .expect("the plan reads");
+        assert_eq!(rare, person.rare, "{} rare genre", person.name);
+    }
+    let reads = [
+        "tracks_title",
+        "tracks_title_deep",
+        "albums_name",
+        "albums_name_deep",
+        "artists_name",
+        "tracks_rare_genre",
+        "tracks_common_genre",
+        "albums_letters",
+        "stats",
+        "tracks_total_cold",
+        "genres_cold",
+        "genres",
+    ];
+    let first = After::default();
+    let read_one = async |view: &LibraryView, name: &str| {
+        let genre = |name: &str| TrackFilter {
+            genre: Some(name.to_owned()),
+            ..TrackFilter::default()
+        };
+        match name {
+            "tracks_title" => {
+                catalog
+                    .list_tracks(
+                        view,
+                        &TrackFilter::default(),
+                        TrackSort::Title,
+                        false,
+                        48,
+                        &first,
+                    )
+                    .await
+                    .expect("lists");
+            }
+            "tracks_title_deep" => {
+                catalog
+                    .list_tracks(
+                        view,
+                        &TrackFilter::default(),
+                        TrackSort::Title,
+                        false,
+                        48,
+                        &deep.1,
+                    )
+                    .await
+                    .expect("lists");
+            }
+            "albums_name" => {
+                catalog
+                    .list_albums(
+                        view,
+                        &AlbumFilter::default(),
+                        AlbumSort::Name,
+                        false,
+                        50,
+                        &first,
+                    )
+                    .await
+                    .expect("lists");
+            }
+            "albums_name_deep" => {
+                catalog
+                    .list_albums(
+                        view,
+                        &AlbumFilter::default(),
+                        AlbumSort::Name,
+                        false,
+                        50,
+                        &deep.0,
+                    )
+                    .await
+                    .expect("lists");
+            }
+            "artists_name" => {
+                catalog
+                    .artist_list(
+                        view,
+                        ArtistScope::All,
+                        None,
+                        None,
+                        ArtistSort::Name,
+                        false,
+                        50,
+                        &first,
+                        &ArtistBounds::default(),
+                    )
+                    .await
+                    .expect("lists");
+            }
+            "tracks_rare_genre" => {
+                catalog
+                    .list_tracks(
+                        view,
+                        &genre("perf rare"),
+                        TrackSort::Title,
+                        false,
+                        48,
+                        &first,
+                    )
+                    .await
+                    .expect("lists");
+            }
+            "tracks_common_genre" => {
+                catalog
+                    .list_tracks(
+                        view,
+                        &genre("perf common"),
+                        TrackSort::Title,
+                        false,
+                        48,
+                        &first,
+                    )
+                    .await
+                    .expect("lists");
+            }
+            "albums_letters" => {
+                catalog
+                    .album_letters(view, &AlbumFilter::default(), AlbumSort::Name)
+                    .await
+                    .expect("letters");
+            }
+            "stats" => {
+                catalog.stats(view).await.expect("stats");
+            }
+            "tracks_total_cold" => {
+                catalog.forget_totals();
+                catalog
+                    .list_tracks(
+                        view,
+                        &TrackFilter::default(),
+                        TrackSort::Title,
+                        false,
+                        1,
+                        &first,
+                    )
+                    .await
+                    .expect("lists");
+            }
+            "genres_cold" => {
+                catalog.forget_totals();
+                catalog.genres(view).await.expect("genres");
+            }
+            "genres" => {
+                catalog.genres(view).await.expect("genres");
+            }
+            other => panic!("no read {other}"),
+        }
+    };
+    let mut callers = vec![("no_view", everything())];
+    callers.extend(
+        people
+            .iter()
+            .map(|person| (person.name, view_of(person.name, person.mode))),
+    );
+    let mut timed: HashMap<(&str, &str), (f64, f64)> = HashMap::new();
+    for (who, view) in &callers {
+        for name in reads {
+            let mut samples = Vec::new();
+            for round in 0..53 {
+                let tick = std::time::Instant::now();
+                read_one(view, name).await;
+                if round >= 3 {
+                    samples.push(tick.elapsed().as_secs_f64() * 1000.0);
+                }
+            }
+            let p50 = percentile(&mut samples, 50.0);
+            let p95 = percentile(&mut samples, 95.0);
+            timed.insert((*who, name), (p50, p95));
+        }
+    }
+    let mut report = Vec::new();
+    let mut over = Vec::new();
+    for name in reads {
+        let (_, today) = timed[&("no_view", name)];
+        let budget = match name {
+            "tracks_rare_genre" | "tracks_common_genre" => (today * 1.3).max(15.0),
+            "tracks_total_cold" | "genres_cold" => (today * 1.6).max(10.0),
+            "genres" | "stats" | "albums_letters" => today.max(10.0),
+            _ => 10.0,
+        };
+        for (who, _) in &callers {
+            let (p50, p95) = timed[&(*who, name)];
+            report.push(format!("{name} {who}: p50 {p50:.2} ms, p95 {p95:.2} ms"));
+            if *who != "no_view" && p95 >= budget {
+                over.push(format!(
+                    "{name} {who}: p95 {p95:.2} ms, budget {budget:.2} ms"
+                ));
+            }
+        }
+    }
+    eprintln!("100k views:\n{}", report.join("\n"));
+    over
 }
 
 /// One read of a timed endpoint: a song search page, or a library read.
@@ -5816,27 +6291,29 @@ async fn read_endpoint(catalog: &LocalCatalog, name: &str, deep: &(After, After,
     };
     let unbounded = ArtistBounds::default();
     // The caller is the listener the 100k plays seed, for the order by plays.
+    let listener = server_of("p-u1");
     let artists = |scope, sort| {
         catalog.artist_list(
-            scope, None, None, sort, true, 48, &first, &unbounded, "p-u1",
+            &listener, scope, None, None, sort, true, 48, &first, &unbounded,
         )
     };
     match name {
         "library_albums" | "local_albums" => {
             catalog
-                .list_albums(&albums, AlbumSort::Name, false, 50, &first)
+                .list_albums(&everything(), &albums, AlbumSort::Name, false, 50, &first)
                 .await
                 .expect("lists");
         }
         "library_albums_deep_9000" => {
             catalog
-                .list_albums(&albums, AlbumSort::Name, false, 50, &deep.0)
+                .list_albums(&everything(), &albums, AlbumSort::Name, false, 50, &deep.0)
                 .await
                 .expect("lists");
         }
         "library_artists" => {
             catalog
                 .artist_list(
+                    &server_of("u-load"),
                     ArtistScope::All,
                     None,
                     None,
@@ -5845,7 +6322,6 @@ async fn read_endpoint(catalog: &LocalCatalog, name: &str, deep: &(After, After,
                     50,
                     &first,
                     &ArtistBounds::default(),
-                    "u-load",
                 )
                 .await
                 .expect("lists");
@@ -5872,31 +6348,45 @@ async fn read_endpoint(catalog: &LocalCatalog, name: &str, deep: &(After, After,
         }
         "library_tracks" => {
             catalog
-                .list_tracks(&tracks, TrackSort::Title, false, 48, &first)
+                .list_tracks(&everything(), &tracks, TrackSort::Title, false, 48, &first)
                 .await
                 .expect("lists");
         }
         "library_tracks_deep_99500" => {
             catalog
-                .list_tracks(&tracks, TrackSort::Title, false, 48, &deep.1)
+                .list_tracks(&everything(), &tracks, TrackSort::Title, false, 48, &deep.1)
                 .await
                 .expect("lists");
         }
         "library_tracks_by_artist" => {
             catalog
-                .list_tracks(&tracks, TrackSort::Artist, false, 48, &first)
+                .list_tracks(&everything(), &tracks, TrackSort::Artist, false, 48, &first)
                 .await
                 .expect("lists");
         }
         "library_tracks_by_artist_deep_99500" => {
             catalog
-                .list_tracks(&tracks, TrackSort::Artist, false, 48, &deep.2)
+                .list_tracks(
+                    &everything(),
+                    &tracks,
+                    TrackSort::Artist,
+                    false,
+                    48,
+                    &deep.2,
+                )
                 .await
                 .expect("lists");
         }
         "library_tracks_random" => {
             catalog
-                .list_tracks(&tracks, TrackSort::Random, false, 48, &random)
+                .list_tracks(
+                    &everything(),
+                    &tracks,
+                    TrackSort::Random,
+                    false,
+                    48,
+                    &random,
+                )
                 .await
                 .expect("lists");
         }
@@ -5906,7 +6396,7 @@ async fn read_endpoint(catalog: &LocalCatalog, name: &str, deep: &(After, After,
                 ..After::default()
             };
             let page = catalog
-                .list_albums(&albums, AlbumSort::Name, false, 50, &at)
+                .list_albums(&everything(), &albums, AlbumSort::Name, false, 50, &at)
                 .await
                 .expect("lists");
             assert_eq!(page.items.len(), 50, "{name}");
@@ -5918,6 +6408,7 @@ async fn read_endpoint(catalog: &LocalCatalog, name: &str, deep: &(After, After,
             };
             let (page, ..) = catalog
                 .artist_list(
+                    &server_of("u-load"),
                     ArtistScope::All,
                     None,
                     None,
@@ -5926,7 +6417,6 @@ async fn read_endpoint(catalog: &LocalCatalog, name: &str, deep: &(After, After,
                     48,
                     &at,
                     &unbounded,
-                    "u-load",
                 )
                 .await
                 .expect("lists");
@@ -5939,6 +6429,7 @@ async fn read_endpoint(catalog: &LocalCatalog, name: &str, deep: &(After, After,
             };
             let (page, ..) = catalog
                 .artist_list(
+                    &server_of("p-u1"),
                     ArtistScope::AlbumArtists,
                     None,
                     None,
@@ -5947,7 +6438,6 @@ async fn read_endpoint(catalog: &LocalCatalog, name: &str, deep: &(After, After,
                     48,
                     &at,
                     &unbounded,
-                    "p-u1",
                 )
                 .await
                 .expect("lists");
@@ -5964,20 +6454,20 @@ async fn read_endpoint(catalog: &LocalCatalog, name: &str, deep: &(After, After,
                 ..After::default()
             };
             let page = catalog
-                .list_tracks(&tracks, sort, false, 48, &at)
+                .list_tracks(&everything(), &tracks, sort, false, 48, &at)
                 .await
                 .expect("lists");
             assert_eq!(page.items.len(), 48, "{name}");
         }
         "library_albums_letters" => {
             catalog
-                .album_letters(&albums, AlbumSort::Name)
+                .album_letters(&everything(), &albums, AlbumSort::Name)
                 .await
                 .expect("letters");
         }
         "library_artists_letters" => {
             catalog
-                .artist_letters(ArtistScope::All, None, None, &unbounded)
+                .artist_letters(&everything(), ArtistScope::All, None, None, &unbounded)
                 .await
                 .expect("letters");
         }
@@ -5987,17 +6477,26 @@ async fn read_endpoint(catalog: &LocalCatalog, name: &str, deep: &(After, After,
             } else {
                 TrackSort::Artist
             };
-            let letters = catalog.track_letters(&tracks, sort).await.expect("letters");
+            let letters = catalog
+                .track_letters(&everything(), &tracks, sort)
+                .await
+                .expect("letters");
             assert_eq!(letters.iter().sum::<u64>(), 100007, "{name}");
         }
         "library_stats" => {
-            catalog.stats().await.expect("stats read");
+            catalog.stats(&everything()).await.expect("stats read");
         }
         "library_recently_added" => {
-            catalog.recently_added(20).await.expect("recent");
+            catalog
+                .recently_added(&everything(), 20)
+                .await
+                .expect("recent");
         }
         "library_albums_formats" => {
-            catalog.album_format_counts().await.expect("format counts");
+            catalog
+                .album_format_counts(&everything())
+                .await
+                .expect("format counts");
         }
         "library_albums_in_a_format"
         | "library_albums_without_a_format"
@@ -6025,7 +6524,7 @@ async fn read_endpoint(catalog: &LocalCatalog, name: &str, deep: &(After, After,
                 },
             };
             catalog
-                .list_albums(&filter, AlbumSort::Name, false, 50, &first)
+                .list_albums(&everything(), &filter, AlbumSort::Name, false, 50, &first)
                 .await
                 .expect("lists");
         }
@@ -6038,7 +6537,7 @@ async fn read_endpoint(catalog: &LocalCatalog, name: &str, deep: &(After, After,
                 ..Default::default()
             };
             let page = catalog
-                .list_albums(&filter, AlbumSort::Name, false, 50, &first)
+                .list_albums(&everything(), &filter, AlbumSort::Name, false, 50, &first)
                 .await
                 .expect("lists");
             assert_eq!(page.items.len(), 50, "{name}");
@@ -6052,6 +6551,7 @@ async fn read_endpoint(catalog: &LocalCatalog, name: &str, deep: &(After, After,
             };
             catalog
                 .artist_list(
+                    &server_of("u-load"),
                     ArtistScope::All,
                     None,
                     None,
@@ -6063,7 +6563,6 @@ async fn read_endpoint(catalog: &LocalCatalog, name: &str, deep: &(After, After,
                         min_tracks: Some(min),
                         ..ArtistBounds::default()
                     },
-                    "u-load",
                 )
                 .await
                 .expect("lists");
@@ -6071,6 +6570,7 @@ async fn read_endpoint(catalog: &LocalCatalog, name: &str, deep: &(After, After,
         "library_album_artists_min_tracks_by_album_count" => {
             catalog
                 .artist_list(
+                    &server_of("u-load"),
                     ArtistScope::AlbumArtists,
                     None,
                     None,
@@ -6082,7 +6582,6 @@ async fn read_endpoint(catalog: &LocalCatalog, name: &str, deep: &(After, After,
                         min_tracks: Some(5),
                         ..ArtistBounds::default()
                     },
-                    "u-load",
                 )
                 .await
                 .expect("lists");
@@ -6090,6 +6589,7 @@ async fn read_endpoint(catalog: &LocalCatalog, name: &str, deep: &(After, After,
         "library_contributors_min_tracks" => {
             catalog
                 .artist_list(
+                    &server_of("u-load"),
                     ArtistScope::Contributors,
                     None,
                     None,
@@ -6101,18 +6601,31 @@ async fn read_endpoint(catalog: &LocalCatalog, name: &str, deep: &(After, After,
                         min_tracks: Some(2),
                         ..ArtistBounds::default()
                     },
-                    "u-load",
                 )
                 .await
                 .expect("lists");
         }
         "local_search_miss" => {
             catalog
-                .list_albums(&miss_albums, AlbumSort::Name, false, 20, &first)
+                .list_albums(
+                    &everything(),
+                    &miss_albums,
+                    AlbumSort::Name,
+                    false,
+                    20,
+                    &first,
+                )
                 .await
                 .expect("lists");
             catalog
-                .list_tracks(&miss_tracks, TrackSort::Title, false, 20, &first)
+                .list_tracks(
+                    &everything(),
+                    &miss_tracks,
+                    TrackSort::Title,
+                    false,
+                    20,
+                    &first,
+                )
                 .await
                 .expect("lists");
         }
@@ -6443,6 +6956,7 @@ async fn smart_track_rules_plans_seed_narrow_and_cap_broad_rules() {
                     descending: false,
                     after_cursor: false,
                 },
+                ViewRule::Everything,
             );
             let plan = explain_unbound(fixture.db(), &page_sql).await;
             assert!(
@@ -6462,8 +6976,11 @@ async fn smart_track_rules_plans_seed_narrow_and_cap_broad_rules() {
             );
         }
     }
-    let count_plan =
-        explain_unbound(fixture.db(), &smart_track_seeded_count_like(MatchMode::All)).await;
+    let count_plan = explain_unbound(
+        fixture.db(),
+        &smart_track_seeded_count_like(MatchMode::All, ViewRule::Everything),
+    )
+    .await;
     assert!(
         count_plan
             .iter()
@@ -6613,6 +7130,7 @@ async fn smart_track_rules_plans_seed_narrow_and_cap_broad_rules() {
     let page = fixture
         .catalog
         .list_tracks(
+            &everything(),
             &TrackFilter {
                 rules: Some(TrackRulesFilter {
                     user_id: "u-smart".to_owned(),
@@ -6666,6 +7184,7 @@ async fn smart_album_and_artist_rule_plans_use_indexes_materialize_genre_and_cap
                     descending: false,
                     after_cursor: false,
                 },
+                ViewRule::Everything,
             );
             let plan = explain_unbound(fixture.db(), &page_sql).await;
             assert!(
@@ -6695,8 +7214,11 @@ async fn smart_album_and_artist_rule_plans_use_indexes_materialize_genre_and_cap
             );
         }
     }
-    let album_count_plan =
-        explain_unbound(fixture.db(), &smart_album_seeded_count(MatchMode::All)).await;
+    let album_count_plan = explain_unbound(
+        fixture.db(),
+        &smart_album_seeded_count(MatchMode::All, ViewRule::Everything),
+    )
+    .await;
     assert!(
         album_count_plan
             .iter()
@@ -6712,6 +7234,7 @@ async fn smart_album_and_artist_rule_plans_use_indexes_materialize_genre_and_cap
                 descending: false,
                 after_cursor: false,
             },
+            ViewLead::Everything,
         ),
     )
     .await;
@@ -6819,6 +7342,7 @@ async fn smart_album_and_artist_rule_plans_use_indexes_materialize_genre_and_cap
     let page = fixture
         .catalog
         .list_albums(
+            &everything(),
             &AlbumFilter {
                 rules: Some(AlbumRulesFilter {
                     user_id: "u-alb".to_owned(),
@@ -6980,8 +7504,9 @@ async fn smart_track_listening_history_plans_use_covering_indexes_without_temp_g
                 descending: false,
                 after_cursor: false,
             },
+            ViewRule::Everything,
         ),
-        smart_track_seeded_count_like(MatchMode::All),
+        smart_track_seeded_count_like(MatchMode::All, ViewRule::Everything),
     ] {
         let lines = explain_unbound(fixture.db(), &sql_text).await;
         assert!(

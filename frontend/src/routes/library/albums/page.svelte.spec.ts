@@ -49,6 +49,7 @@ function album(
 		cover_available: false,
 		art_missing: true,
 		favorite: false,
+		place: 'yours',
 		date_added: 1,
 		contribution_id: null,
 		contribution_state: null,

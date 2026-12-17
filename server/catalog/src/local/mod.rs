@@ -33,6 +33,7 @@ pub(crate) mod sql;
 pub mod sqlite;
 pub mod store;
 pub mod stores;
+pub mod view;
 
 use std::sync::Arc;
 

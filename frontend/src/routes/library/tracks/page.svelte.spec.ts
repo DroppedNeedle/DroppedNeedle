@@ -41,7 +41,8 @@ function track(id: string, title: string, artist: string): TrackPage['items'][nu
 		date_added: 1,
 		cover_available: false,
 		art_missing: false,
-		favorite: false
+		favorite: false,
+		place: 'yours'
 	};
 }
 

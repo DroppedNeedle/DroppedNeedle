@@ -15,6 +15,7 @@ use super::models::{TrackCopies, TrackCopy};
 use super::services::{LibraryFailure, track_views};
 use super::store::{LocalCatalog, rows};
 use super::stores::StoreError;
+use super::view::LibraryView;
 
 impl LocalCatalog {
     /// The playable copies of the recording live track `track_id` is
@@ -56,7 +57,7 @@ impl LocalCatalog {
 /// answers no recording and no copies.
 pub async fn track_copies(
     deps: &LibraryDeps,
-    user_id: &str,
+    view: &LibraryView,
     id: &str,
 ) -> Result<TrackCopies, LibraryFailure> {
     let track = deps
@@ -64,7 +65,7 @@ pub async fn track_copies(
         .get_track(id)
         .await?
         .ok_or(LibraryFailure::NotFound)?;
-    let (found, sharing) = deps.catalog.track_copies(user_id, &track.id).await?;
+    let (found, sharing) = deps.catalog.track_copies(view.user_id(), &track.id).await?;
     let Some(recording_mbid) = found.first().map(|copy| copy.recording_mbid.clone()) else {
         return Ok(TrackCopies {
             recording_mbid: None,
@@ -78,7 +79,7 @@ pub async fn track_copies(
         .iter()
         .filter_map(|copy| Some((records.remove(&copy.track_id)?, copy.this_copy)))
         .unzip();
-    let views = track_views(deps, user_id, records).await?;
+    let views = track_views(deps, view, records).await?;
     Ok(TrackCopies {
         recording_mbid: Some(recording_mbid),
         copies: views

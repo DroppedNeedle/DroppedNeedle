@@ -18,6 +18,7 @@ use super::models::UnlinkedCopy;
 use super::sql;
 use super::store::{LocalCatalog, first, rows, texts, track_row, unsigned};
 use super::stores::{ArtistRecord, StatsExtras, StoreError, TrackRecord};
+use super::view::LibraryView;
 
 /// Most ids bound into one `IN (...)` list.
 const MAX_BINDS: usize = 500;
@@ -110,6 +111,15 @@ impl LocalCatalog {
         groups: &[String],
     ) -> Result<Vec<(String, String)>, StoreError> {
         self.owners(Owners::Group, &lowered(groups)).await
+    }
+
+    /// `(album id, lowercase release)` for every owned album identified as
+    /// one of `releases`.
+    pub(crate) async fn release_owners(
+        &self,
+        releases: &[String],
+    ) -> Result<Vec<(String, String)>, StoreError> {
+        self.owners(Owners::Release, releases).await
     }
 
     /// The one live local album each identifier names. Identifiers that
@@ -298,10 +308,15 @@ impl LocalCatalog {
         Ok(found.into_iter().collect())
     }
 
-    /// Live artists by id with their counts, in `ids` order; unknown ids
-    /// drop out.
-    pub async fn artists_by_ids(&self, ids: &[String]) -> Result<Vec<ArtistRecord>, StoreError> {
-        self.hydrate_artists(ids).await
+    /// Live artists by id with their counts over the view, in `ids` order;
+    /// unknown ids drop out.
+    pub async fn artists_by_ids(
+        &self,
+        view: &LibraryView,
+        ids: &[String],
+    ) -> Result<Vec<ArtistRecord>, StoreError> {
+        let seen = self.seen(view).await?;
+        self.hydrate_artists(&seen, ids).await
     }
 
     /// The release groups among `groups`, as the catalog spells them, that

@@ -5429,7 +5429,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Genres present in the local library, most tracks first. */
+        /** Genres present in the library, most tracks first. */
         get: operations["list_genres"];
         put?: never;
         post?: never;
@@ -6129,7 +6129,10 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Newest albums first, capped. */
+        /**
+         * The caller's newest albums first, capped: by import for a whole library,
+         *     by when each joined it for a library of their own.
+         */
         get: operations["list_recently_added"];
         put?: never;
         post?: never;
@@ -6766,7 +6769,10 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Library totals plus the caller's favorite counts. */
+        /**
+         * The caller's library totals and favorite counts, with the server's
+         *     review and identification counts.
+         */
         get: operations["get_stats"];
         put?: never;
         post?: never;
@@ -12671,6 +12677,16 @@ export interface components {
             total: number;
         };
         /**
+         * @description Where one asked album stands in the caller's library. Over several
+         *     copies, the nearest to theirs.
+         */
+        AlbumPlace: {
+            /** @description The asked id, lowercase. */
+            id: string;
+            /** @description Where it stands. */
+            place: components["schemas"]["LibraryPlace"];
+        };
+        /**
          * @description Which of an album's tracks an album preview answers.
          * @enum {string}
          */
@@ -12954,6 +12970,11 @@ export interface components {
             identity_state: string;
             /** @description True for compilations and various-artists sets. */
             is_compilation: boolean;
+            /**
+             * @description Where the album stands in the caller's library; `not_held` for one
+             *     with no streamable track.
+             */
+            place: components["schemas"]["LibraryPlace"];
             /** @description Linked MusicBrainz release group, when identified. */
             release_group_mbid?: string | null;
             /** @description Linked MusicBrainz release, when an exact release is known. */
@@ -13580,6 +13601,8 @@ export interface components {
             cover_url?: string | null;
             /** @description First release date string, when known. */
             first_release_date?: string | null;
+            /** @description Always `not_held`: these are the albums the server lacks. */
+            place: components["schemas"]["LibraryPlace"];
             /** @description Release-group primary type (e.g. `Album`, `EP`), when known. */
             primary_type?: string | null;
             /** @description MusicBrainz release-group id. */
@@ -20623,8 +20646,16 @@ export interface components {
              *     local album does.
              */
             album_id?: string | null;
-            /** @description True when at least one streamable track is held. */
+            /**
+             * @description True when the server holds at least one streamable track, whoever's
+             *     library the album is in: `place` says whether it is in the caller's.
+             */
             in_library: boolean;
+            /**
+             * @description Where the album stands in the caller's library. Over several copies,
+             *     the nearest to theirs.
+             */
+            place: components["schemas"]["LibraryPlace"];
             /**
              * Format: int64
              * @description Held streamable tracks.
@@ -21262,9 +21293,19 @@ export interface components {
             held_tracks: components["schemas"]["HeldTracks"][];
             /** @description Asked ids the library holds with at least one streamable track. */
             owned_ids: string[];
+            /**
+             * @description Where each of `owned_ids` stands in the caller's library, in the same
+             *     order. An asked id not here is not held.
+             */
+            places: components["schemas"]["AlbumPlace"][];
             /** @description Asked ids with an open acquisition request. */
             requested_ids: string[];
         };
+        /**
+         * @description Which albums a person's library shows.
+         * @enum {string}
+         */
+        LibraryMode: "whole" | "own";
         /** @description One path-policy rule inside a root. */
         LibraryPathRule: {
             /**
@@ -21283,6 +21324,11 @@ export interface components {
              */
             relative_path: string;
         };
+        /**
+         * @description Where an album stands in the caller's library.
+         * @enum {string}
+         */
+        LibraryPlace: "yours" | "waiting" | "on_server" | "not_held";
         /**
          * @description Apply preview: how many catalog files a reconcile of the chosen
          *     scopes would revisit.
@@ -21619,6 +21665,11 @@ export interface components {
              */
             current_tier: string;
         };
+        /**
+         * @description Which part of the server's albums a list shows.
+         * @enum {string}
+         */
+        LibraryViewKind: "mine" | "server" | "not_mine" | "nobody";
         /** @description One monitored Lidarr artist annotated for the requesting user. */
         LidarrArtistCandidate: {
             /** @description True when the user already follows this MBID. */
@@ -25027,6 +25078,8 @@ export interface components {
                 genre?: string | null;
                 /** @description Local track id. */
                 id: string;
+                /** @description Where the owning album stands in the caller's library. */
+                place: components["schemas"]["LibraryPlace"];
                 /** @description Linked MusicBrainz recording, when identified. */
                 recording_mbid?: string | null;
                 /** @description Linked release group of the owning album, when identified. */
@@ -26818,7 +26871,15 @@ export interface components {
          * @description Own profile. Identity only; connected services and library stats belong
          *     to the connections and library routes.
          */
-        ProfileResponse: components["schemas"]["UserResponse"];
+        ProfileResponse: components["schemas"]["UserResponse"] & {
+            /**
+             * @description Whether an album the caller adds from the server waits for an
+             *     administrator. Never for a trusted person or an administrator.
+             */
+            adds_need_approval: boolean;
+            /** @description Which albums the caller's library shows. */
+            library_mode: components["schemas"]["LibraryMode"];
+        };
         /**
          * @description A service a connect-a-service card points at.
          * @enum {string}
@@ -32194,6 +32255,8 @@ export interface components {
             genre?: string | null;
             /** @description Local track id. */
             id: string;
+            /** @description Where the owning album stands in the caller's library. */
+            place: components["schemas"]["LibraryPlace"];
             /** @description Linked MusicBrainz recording, when identified. */
             recording_mbid?: string | null;
             /** @description Linked release group of the owning album, when identified. */
@@ -43873,6 +43936,11 @@ export interface operations {
                  */
                 seed?: number;
                 /**
+                 * @description Which part of the library to list, default `mine`. `nobody` is for
+                 *     administrators.
+                 */
+                view?: components["schemas"]["LibraryViewKind"];
+                /**
                  * @description Only copies whose accepted edition has tracks no file holds, read
                  *     from the release documents on file.
                  */
@@ -43984,7 +44052,10 @@ export interface operations {
     };
     album_format_counts: {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description Default `mine`. `nobody` is for administrators. */
+                view?: components["schemas"]["LibraryViewKind"];
+            };
             header?: never;
             path?: never;
             cookie?: never;
@@ -44009,11 +44080,25 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorEnvelope"];
                 };
             };
+            /** @description Not an administrator */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
         };
     };
     album_letters: {
         parameters: {
             query?: {
+                /**
+                 * @description Which part of the library to list, default `mine`. `nobody` is for
+                 *     administrators.
+                 */
+                view?: components["schemas"]["LibraryViewKind"];
                 /**
                  * @description Only copies whose accepted edition has tracks no file holds, read
                  *     from the release documents on file.
@@ -44104,6 +44189,15 @@ export interface operations {
             };
             /** @description Not authenticated */
             401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Not an administrator */
+            403: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -46922,6 +47016,11 @@ export interface operations {
                  *     `offset` to read one shuffle by position. Not with `after`.
                  */
                 seed?: number;
+                /**
+                 * @description Which part of the library to list, default `mine`. `nobody` is for
+                 *     administrators.
+                 */
+                view?: components["schemas"]["LibraryViewKind"];
                 /** @description Default `name`. */
                 sort?: components["schemas"]["ArtistListSort"];
                 /** @description Default `asc`. */
@@ -47244,6 +47343,11 @@ export interface operations {
     artist_letters: {
         parameters: {
             query?: {
+                /**
+                 * @description Which part of the library to list, default `mine`. `nobody` is for
+                 *     administrators.
+                 */
+                view?: components["schemas"]["LibraryViewKind"];
                 /** @description Default `name`. */
                 sort?: components["schemas"]["ArtistListSort"];
                 /** @description Default `asc`. */
@@ -47302,6 +47406,15 @@ export interface operations {
             };
             /** @description Not authenticated */
             401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Not an administrator */
+            403: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -48780,7 +48893,10 @@ export interface operations {
     };
     list_decades: {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description Default `mine`. `nobody` is for administrators. */
+                view?: components["schemas"]["LibraryViewKind"];
+            };
             header?: never;
             path?: never;
             cookie?: never;
@@ -48798,6 +48914,15 @@ export interface operations {
             };
             /** @description Not authenticated */
             401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Not an administrator */
+            403: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -48918,7 +49043,10 @@ export interface operations {
     };
     list_genres: {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description Default `mine`. `nobody` is for administrators. */
+                view?: components["schemas"]["LibraryViewKind"];
+            };
             header?: never;
             path?: never;
             cookie?: never;
@@ -48936,6 +49064,15 @@ export interface operations {
             };
             /** @description Not authenticated */
             401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Not an administrator */
+            403: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -53309,6 +53446,11 @@ export interface operations {
                  *     `offset` to read one shuffle by position. Not with `after`.
                  */
                 seed?: number;
+                /**
+                 * @description Which part of the library to list, default `mine`. `nobody` is for
+                 *     administrators.
+                 */
+                view?: components["schemas"]["LibraryViewKind"];
                 /** @description Default `title`. */
                 sort?: components["schemas"]["TrackListSort"];
                 /** @description Default `asc`. */
@@ -53402,6 +53544,11 @@ export interface operations {
     track_letters: {
         parameters: {
             query?: {
+                /**
+                 * @description Which part of the library to list, default `mine`. `nobody` is for
+                 *     administrators.
+                 */
+                view?: components["schemas"]["LibraryViewKind"];
                 /** @description Default `title`. */
                 sort?: components["schemas"]["TrackListSort"];
                 /** @description Default `asc`. */
@@ -53467,6 +53614,15 @@ export interface operations {
             };
             /** @description Not authenticated */
             401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Not an administrator */
+            403: {
                 headers: {
                     [name: string]: unknown;
                 };

@@ -3,7 +3,8 @@
 //! Probes positive favourite/rating arms (`LIMIT 5001`, `SEED_CAP = 5,000`) and
 //! dispatches static `sql!` queries from [`super::sql`] over a single
 //! WAL read snapshot per request. Personal rule groups never touch shared
-//! `LocalCatalog::totals`.
+//! `LocalCatalog::totals`. A list a person's view narrows runs here too, with
+//! no rules when the request has none.
 
 use rusqlite::Connection;
 use rusqlite::types::Value;
@@ -19,11 +20,12 @@ use super::sql::{
 };
 use crate::local::sql as base_sql;
 use crate::local::sqlite::{Start, key_of, name_filter, rating_values, split_page};
-use crate::local::store::{LocalCatalog, count, int, rows, scalar, unsigned};
+use crate::local::store::{LocalCatalog, count, int, scalar, unsigned};
 use crate::local::stores::{
     After, ArtistBounds, ArtistKeyedListing, ArtistRulesFilter, ArtistScope, ArtistSort, KeyedPage,
     LETTERS, StoreError,
 };
+use crate::local::view::{Seen, ViewScope, every_row, one_past};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum ArtistSeedArm {
@@ -193,6 +195,28 @@ pub(crate) fn plan_artist_rules(
         RuleMatch::All => plan_all(conn, user_id, compiled, effective_favorites),
         RuleMatch::Any => plan_any(conn, user_id, compiled, effective_favorites),
     }
+}
+
+/// The plan of an artist list in `seen`. A narrowed one never seeds: its
+/// artists are already counted from the view's albums, a table of their own
+/// the rules read row by row.
+fn plan_seen(
+    conn: &Connection,
+    seen: &Seen,
+    user_id: &str,
+    group: &ArtistRuleGroup,
+    effective_favorites: bool,
+) -> rusqlite::Result<ArtistSmartPlan> {
+    if seen.is_everything() {
+        return plan_artist_rules(conn, user_id, group, effective_favorites);
+    }
+    Ok(ArtistSmartPlan::Catalog {
+        mode: match group.mode {
+            RuleMatch::All => MatchMode::All,
+            RuleMatch::Any => MatchMode::Any,
+        },
+        residual_json: encode_residuals(&compile_artist_rules(group)),
+    })
 }
 
 fn plan_all(
@@ -389,8 +413,10 @@ fn build_walk_binds(
     values
 }
 
+#[allow(clippy::too_many_arguments)]
 fn scope_count_on_conn(
     conn: &Connection,
+    seen: &Seen,
     plan: &ArtistSmartPlan,
     scope: WebArtistScope,
     user_id: &str,
@@ -423,14 +449,16 @@ fn scope_count_on_conn(
             values.extend(rating_values(bounds.rating.as_ref()));
             values.extend(effective_fav_binds(user_id, effective_favorites));
             values.extend(residual_pred_binds(user_id));
-            let text = artists_sql::smart_artist_catalog_scope_count(scope, *mode);
-            scalar::<i64>(conn, &text, &values).map(unsigned)
+            let text = artists_sql::smart_artist_catalog_scope_count(scope, *mode, seen.artists());
+            seen.scalar::<i64>(conn, &text, &values).map(unsigned)
         }
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn totals_on_conn(
     conn: &Connection,
+    seen: &Seen,
     plan: &ArtistSmartPlan,
     scope: WebArtistScope,
     user_id: &str,
@@ -446,6 +474,7 @@ fn totals_on_conn(
     if bounds.min_tracks.is_some() {
         let led = scope_count_on_conn(
             conn,
+            seen,
             plan,
             WebArtistScope::AlbumArtists,
             user_id,
@@ -455,6 +484,7 @@ fn totals_on_conn(
         )?;
         let contributors = scope_count_on_conn(
             conn,
+            seen,
             plan,
             WebArtistScope::Contributors,
             user_id,
@@ -465,6 +495,7 @@ fn totals_on_conn(
         let total = match scope {
             WebArtistScope::All => scope_count_on_conn(
                 conn,
+                seen,
                 plan,
                 WebArtistScope::All,
                 user_id,
@@ -490,7 +521,7 @@ fn totals_on_conn(
             values.extend(rating_values(bounds.rating.as_ref()));
             values.extend(residual_pred_binds(user_id));
             let text = artists_sql::smart_artist_seeded_totals(*mode);
-            rows(conn, &text, &values, SmartArtistTotalsRow::read)?
+            seen.rows(conn, &text, &values, SmartArtistTotalsRow::read)?
                 .into_iter()
                 .next()
         }
@@ -503,8 +534,8 @@ fn totals_on_conn(
             values.extend(rating_values(bounds.rating.as_ref()));
             values.extend(effective_fav_binds(user_id, effective_favorites));
             values.extend(residual_pred_binds(user_id));
-            let text = artists_sql::smart_artist_catalog_totals(*mode);
-            rows(conn, &text, &values, SmartArtistTotalsRow::read)?
+            let text = artists_sql::smart_artist_catalog_totals(*mode, seen.artists());
+            seen.rows(conn, &text, &values, SmartArtistTotalsRow::read)?
                 .into_iter()
                 .next()
         }
@@ -520,12 +551,102 @@ fn totals_on_conn(
     Ok((total, led, contributors))
 }
 
+/// One artist list's filter as a total reads it.
+#[derive(Clone)]
+struct Counted {
+    scope: WebArtistScope,
+    user_id: String,
+    group: ArtistRuleGroup,
+    effective_favorites: bool,
+    q_values: Vec<Value>,
+    bounds: ArtistBounds,
+}
+
+impl Counted {
+    /// The list's filter as caller `user_id`'s totals read it, and whether
+    /// hearts or ratings make them theirs alone.
+    fn of(
+        user_id: &str,
+        scope: ArtistScope,
+        q: Option<&str>,
+        effective_favorites: bool,
+        bounds: &ArtistBounds,
+    ) -> (Self, bool) {
+        let rules = bounds.rules.clone().unwrap_or_else(|| ArtistRulesFilter {
+            user_id: user_id.to_owned(),
+            group: ArtistRuleGroup::NONE,
+        });
+        let personal = effective_favorites || bounds.rating.is_some() || rules.group.is_personal();
+        let counted = Self {
+            scope: WebArtistScope::from_scope(scope),
+            user_id: rules.user_id,
+            group: rules.group,
+            effective_favorites,
+            q_values: name_filter(q),
+            bounds: bounds.clone(),
+        };
+        (counted, personal)
+    }
+
+    /// The key of a total, which names no user.
+    fn key(&self, list: &str, q: Option<&str>) -> String {
+        format!(
+            "{list} {:?} q={q:?} min_tracks={:?} below={} rules={}",
+            self.scope,
+            self.bounds.min_tracks,
+            self.bounds.below,
+            self.group.canonical_json(),
+        )
+    }
+
+    fn plan(&self, conn: &Connection, seen: &Seen) -> rusqlite::Result<ArtistSmartPlan> {
+        let favorites = self.effective_favorites;
+        plan_seen(conn, seen, &self.user_id, &self.group, favorites)
+    }
+
+    /// The artists in scope, album artists and contributors of the view.
+    fn totals(
+        &self,
+        conn: &Connection,
+        seen: &Seen,
+        plan: &ArtistSmartPlan,
+    ) -> rusqlite::Result<(u64, u64, u64)> {
+        totals_on_conn(
+            conn,
+            seen,
+            plan,
+            self.scope,
+            &self.user_id,
+            self.effective_favorites,
+            &self.q_values,
+            &self.bounds,
+        )
+    }
+
+    fn walk_binds(&self, plan: &ArtistSmartPlan, listener: &str, sort: ArtistSort) -> Vec<Value> {
+        build_walk_binds(
+            plan,
+            self.scope,
+            &self.user_id,
+            listener,
+            sort,
+            self.effective_favorites,
+            &self.q_values,
+            &self.bounds,
+        )
+    }
+}
+
 impl LocalCatalog {
-    /// One page of artists filtered by a smart [`ArtistRuleGroup`], plus all
-    /// three scope tab totals (`total`, `album_artist_total`, `contributor_total`).
+    /// One page of the view's artists, filtered by the bounds' smart
+    /// [`ArtistRuleGroup`] when they have one, plus all three scope tab
+    /// totals (`total`, `album_artist_total`, `contributor_total`), for
+    /// caller `user_id`.
     #[allow(clippy::too_many_arguments)]
     pub(crate) async fn list_smart_artists(
         &self,
+        view: &ViewScope,
+        user_id: &str,
         scope: ArtistScope,
         q: Option<&str>,
         favorites_of: Option<&str>,
@@ -534,53 +655,52 @@ impl LocalCatalog {
         limit: u64,
         after: &After,
         bounds: &ArtistBounds,
-        rules: &ArtistRulesFilter,
-        play_user_id: &str,
     ) -> Result<ArtistKeyedListing, StoreError> {
-        let web_scope = WebArtistScope::from_scope(scope);
         let effective_favorites = favorites_of.is_some() || sort == ArtistSort::Favorited;
-        let personal = effective_favorites || bounds.rating.is_some() || rules.group.is_personal();
+        let (counted, personal) = Counted::of(user_id, scope, q, effective_favorites, bounds);
         let keys = base_sql::favorite_artist_keys(sort, descending);
         let width = keys.len();
-        let q_values = name_filter(q);
-        let q_values_page = q_values.clone();
-        let user_id = rules.user_id.clone();
-        let play_user = play_user_id.to_owned();
-        let group = rules.group.clone();
-        let bounds_page = bounds.clone();
+        let reach = after.offset.saturating_add(limit);
+        let listener = user_id.to_owned();
         let after_owned = after.clone();
+        let view = view.clone();
+        let read = counted.clone();
 
-        // Share one WAL read snapshot across seed probes, offset key lookup,
-        // page id read, and personal scope tab totals so they agree.
-        let (ids, next, inline_totals) = self
+        // Share one WAL read snapshot across the person's head, seed
+        // probes, offset key lookup, page id read, and personal scope tab
+        // totals so they agree.
+        let (ids, next, inline_totals, seen) = self
             .read("library.artists.smart_list", move |conn| {
-                let plan = plan_artist_rules(conn, &user_id, &group, effective_favorites)?;
+                let seen = view.seen(conn)?;
+                if seen.is_empty() {
+                    return Ok((Vec::new(), None, Some((0, 0, 0)), seen));
+                }
+                let plan = read.plan(conn, &seen)?;
                 let Some((seeded, mode)) = plan.active_dispatch() else {
-                    return Ok((Vec::new(), None, Some((0, 0, 0))));
+                    return Ok((Vec::new(), None, Some((0, 0, 0)), seen));
                 };
-                let walk = build_walk_binds(
-                    &plan,
-                    web_scope,
-                    &user_id,
-                    &play_user,
-                    sort,
-                    effective_favorites,
-                    &q_values_page,
-                    &bounds_page,
-                );
+                let scope = read.scope;
+                let tally = seen.artists();
+                let by_name = sort == ArtistSort::Name && seen.artists_by_name(reach);
+                let walk = read.walk_binds(&plan, &listener, sort);
                 let start = if let Some(key) = &after_owned.key {
                     Start::After(key.clone())
                 } else if after_owned.offset == 0 {
                     Start::Top
                 } else {
                     let key_sql = if seeded {
-                        artists_sql::smart_artist_seeded_key_at(web_scope, mode, sort, descending)
+                        artists_sql::smart_artist_seeded_key_at(scope, mode, sort, descending)
+                    } else if by_name {
+                        let rule = tally.rule();
+                        artists_sql::smart_artist_by_name_key_at(scope, mode, descending, rule)
                     } else {
-                        artists_sql::smart_artist_catalog_key_at(web_scope, mode, sort, descending)
+                        artists_sql::smart_artist_catalog_key_at(
+                            scope, mode, sort, descending, tally,
+                        )
                     };
                     let mut key_binds = walk.clone();
                     key_binds.extend([count(1), count(after_owned.offset - 1)]);
-                    rows(conn, &key_sql, &key_binds, |row| key_of(row, width))?
+                    seen.rows(conn, &key_sql, &key_binds, |row| key_of(row, width))?
                         .into_iter()
                         .next()
                         .map_or(Start::PastEnd, Start::After)
@@ -597,13 +717,15 @@ impl LocalCatalog {
                         if let Start::After(key) = &start {
                             page_binds.extend(base_sql::after_values(&keys, key));
                         }
-                        page_binds.push(count(limit.saturating_add(1)));
+                        page_binds.push(one_past(limit));
                         let page_sql = if seeded {
-                            artists_sql::smart_artist_seeded_page(web_scope, sort, shape)
+                            artists_sql::smart_artist_seeded_page(scope, sort, shape)
+                        } else if by_name {
+                            artists_sql::smart_artist_by_name_page(scope, shape, tally.rule())
                         } else {
-                            artists_sql::smart_artist_catalog_page(web_scope, sort, shape)
+                            artists_sql::smart_artist_catalog_page(scope, sort, shape, tally)
                         };
-                        let keyed = rows(conn, &page_sql, &page_binds, |row| {
+                        let keyed = seen.rows(conn, &page_sql, &page_binds, |row| {
                             let key = key_of(row, width)?;
                             let id: String = row.get(width - 1)?;
                             Ok((id, key))
@@ -612,118 +734,95 @@ impl LocalCatalog {
                     }
                 };
                 let inline_totals = if personal {
-                    Some(totals_on_conn(
-                        conn,
-                        &plan,
-                        web_scope,
-                        &user_id,
-                        effective_favorites,
-                        &q_values_page,
-                        &bounds_page,
-                    )?)
+                    Some(read.totals(conn, &seen, &plan)?)
                 } else {
                     None
                 };
-                Ok((ids, next, inline_totals))
+                Ok((ids, next, inline_totals, seen))
             })
             .await?;
 
-        let items = self.hydrate_artists(&ids).await?;
-
-        let (total, led, contributors) = if let Some(totals) = inline_totals {
-            totals
-        } else {
-            let cache_key = format!(
-                "smart artists {scope:?} q={q:?} min_tracks={:?} below={} rules={}",
-                bounds.min_tracks,
-                bounds.below,
-                rules.group.canonical_json(),
-            );
-            let user_id = rules.user_id.clone();
-            let group = rules.group.clone();
-            let bounds_owned = bounds.clone();
-            let totals = self
-                .list_totals(
-                    cache_key,
-                    false,
-                    "library.artists.smart_count",
-                    move |conn| {
-                        let plan = plan_artist_rules(conn, &user_id, &group, false)?;
-                        let (total, led, contributors) = totals_on_conn(
-                            conn,
-                            &plan,
-                            web_scope,
-                            &user_id,
-                            false,
-                            &q_values,
-                            &bounds_owned,
-                        )?;
-                        Ok(vec![total, led, contributors])
-                    },
-                )
-                .await?;
-            match totals.as_slice() {
-                [total, led, contributors] => (*total, *led, *contributors),
-                _ => (0, 0, 0),
-            }
+        let items = self.hydrate_artists(&seen, &ids).await?;
+        let (total, led, contributors) = match inline_totals {
+            Some(totals) => totals,
+            None => self.artist_tab_totals(&seen, counted, q).await?,
         };
-
         Ok((KeyedPage { items, total, next }, led, contributors))
     }
 
-    /// Letter index counts for artists filtered by a smart [`ArtistRuleGroup`].
+    /// The three scope totals of one filter over the view, remembered.
+    async fn artist_tab_totals(
+        &self,
+        seen: &Seen,
+        counted: Counted,
+        q: Option<&str>,
+    ) -> Result<(u64, u64, u64), StoreError> {
+        let key = counted.key("smart artists", q);
+        let totals = self
+            .seen_artist_totals(
+                seen,
+                &key,
+                false,
+                "library.artists.smart_count",
+                move |conn, seen| {
+                    let plan = counted.plan(conn, seen)?;
+                    let (total, led, contributors) = counted.totals(conn, seen, &plan)?;
+                    Ok(vec![total, led, contributors])
+                },
+            )
+            .await?;
+        Ok(match totals.as_slice() {
+            [total, led, contributors] => (*total, *led, *contributors),
+            _ => (0, 0, 0),
+        })
+    }
+
+    /// How many artists the view keeps: the list's total with no filter.
+    pub(crate) async fn seen_artist_count(&self, seen: &Seen) -> Result<u64, StoreError> {
+        if seen.is_empty() {
+            return Ok(0);
+        }
+        let bounds = ArtistBounds::default();
+        let (counted, _) = Counted::of("", ArtistScope::All, None, false, &bounds);
+        let (total, ..) = self.artist_tab_totals(seen, counted, None).await?;
+        Ok(total)
+    }
+
+    /// Letter index counts for the artists [`Self::list_smart_artists`] lists.
     pub(crate) async fn smart_artist_letters(
         &self,
+        view: &ViewScope,
+        user_id: &str,
         scope: ArtistScope,
         q: Option<&str>,
         favorites_of: Option<&str>,
         bounds: &ArtistBounds,
-        rules: &ArtistRulesFilter,
     ) -> Result<Vec<u64>, StoreError> {
-        let web_scope = WebArtistScope::from_scope(scope);
-        let effective_favorites = favorites_of.is_some();
-        let personal = effective_favorites || bounds.rating.is_some() || rules.group.is_personal();
-        let cache_key = if personal {
-            String::new()
-        } else {
-            format!(
-                "smart artist letters {scope:?} q={q:?} min_tracks={:?} below={} rules={}",
-                bounds.min_tracks,
-                bounds.below,
-                rules.group.canonical_json(),
-            )
-        };
-        let q_values = name_filter(q);
-        let user_id = rules.user_id.clone();
-        let group = rules.group.clone();
-        let bounds_owned = bounds.clone();
+        let (counted, personal) = Counted::of(user_id, scope, q, favorites_of.is_some(), bounds);
+        let seen = self.seen_in(view).await?;
+        if seen.is_empty() {
+            return Ok(vec![0; LETTERS]);
+        }
+        let key = counted.key("smart artist letters", q);
         // Share one WAL read snapshot across seed probes and letter counts.
-        self.list_totals(
-            cache_key,
+        self.seen_artist_totals(
+            &seen,
+            &key,
             personal,
             "library.artists.smart_letters",
-            move |conn| {
-                let plan = plan_artist_rules(conn, &user_id, &group, effective_favorites)?;
+            move |conn, seen| {
+                let plan = counted.plan(conn, seen)?;
                 let Some((seeded, mode)) = plan.active_dispatch() else {
                     return Ok(vec![0; LETTERS]);
                 };
-                let mut values = build_walk_binds(
-                    &plan,
-                    web_scope,
-                    &user_id,
-                    &user_id,
-                    ArtistSort::Name,
-                    effective_favorites,
-                    &q_values,
-                    &bounds_owned,
-                );
-                values.push(Value::Integer(-1));
-                let sql_text = if seeded {
-                    artists_sql::smart_artist_seeded_letters(web_scope, mode)
+                let mut values = counted.walk_binds(&plan, &counted.user_id, ArtistSort::Name);
+                values.push(every_row());
+                let text = if seeded {
+                    artists_sql::smart_artist_seeded_letters(counted.scope, mode)
                 } else {
-                    artists_sql::smart_artist_catalog_letters(web_scope, mode)
+                    artists_sql::smart_artist_catalog_letters(counted.scope, mode, seen.artists())
                 };
-                rows(conn, &sql_text, &values, SmartArtistLetterCount::read)
+                seen.rows(conn, &text, &values, SmartArtistLetterCount::read)
                     .map(|list| fold_letter_counts(list.into_iter().map(|r| (r.letter, r.counted))))
             },
         )

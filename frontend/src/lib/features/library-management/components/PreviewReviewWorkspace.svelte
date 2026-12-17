@@ -471,6 +471,7 @@
 				guess_contradicted: false,
 				is_compilation: false,
 				favorite: false,
+				place: 'on_server',
 				cover_available: album.has_cover,
 				art_missing: !album.has_cover,
 				format: null,

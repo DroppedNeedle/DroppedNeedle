@@ -201,6 +201,7 @@ describe('buildDiscoveryQueueFromLocal', () => {
 		cover_available: true,
 		art_missing: false,
 		favorite: false,
+		place: 'yours',
 		row_revision: 1
 	};
 

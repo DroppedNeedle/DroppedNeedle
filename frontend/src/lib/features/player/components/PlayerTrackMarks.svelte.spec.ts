@@ -65,7 +65,8 @@ const favorites = (hearted: boolean): TrackPage => ({
 					date_added: 1,
 					cover_available: true,
 					art_missing: false,
-					favorite: true
+					favorite: true,
+					place: 'yours'
 				}
 			]
 		: []

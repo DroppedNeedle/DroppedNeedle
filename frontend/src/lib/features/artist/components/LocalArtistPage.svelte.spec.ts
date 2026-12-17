@@ -40,6 +40,7 @@ const album: RouteData<'GET /api/v3/library/albums/{id}'> = {
 	cover_available: false,
 	art_missing: false,
 	favorite: false,
+	place: 'yours',
 	date_added: 1,
 	listing_revision: 1,
 	row_revision: 1,

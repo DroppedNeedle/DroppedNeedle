@@ -22,6 +22,9 @@
 //! - List methods page ids first, then aggregate over the page only; the
 //!   read models (trigram FTS index, maintained format totals) keep
 //!   text search and stats off full scans.
+//! - Each list takes the caller's [`LibraryView`]. Where it narrows nothing
+//!   the statements here run as they are; where it does, the rule lists
+//!   answer (`rules/*/eval.rs`), whose statements take the view.
 //! - Track text search runs through the trigram FTS index: every word of 3
 //!   or more characters must appear in the title, artist or album (any
 //!   column, any order), so "midnight radio" finds a "Radio" track by a
@@ -31,8 +34,8 @@
 use std::collections::{HashMap, HashSet};
 
 use droppedneedle_kernel::db::statement::ListLen;
+use rusqlite::Row;
 use rusqlite::types::Value;
-use rusqlite::{OptionalExtension as _, Row};
 
 use super::sql;
 use super::sql::ArtistWalk;
@@ -43,9 +46,10 @@ use super::store::{
 use super::stores::{
     After, AlbumFilter, AlbumPageState, AlbumRecord, AlbumSort, ArtistBounds, ArtistGapListing,
     ArtistGapRecord, ArtistKeyedListing, ArtistListing, ArtistRecord, ArtistScope, ArtistSort,
-    DecadeRecord, GenreRecord, KeyedPage, LETTERS, ManagementHoldRecord, RatingBound, StatsRecord,
-    StoreError, TrackFilter, TrackRecord, TrackSort,
+    KeyedPage, LETTERS, ManagementHoldRecord, RatingBound, StoreError, TrackFilter, TrackRecord,
+    TrackSort,
 };
+use super::view::{LibraryView, Seen};
 
 /// Escape the LIKE metacharacters in a folded filter, then wrap for
 /// substring matching; a dash matches any dash.
@@ -272,7 +276,7 @@ fn artist_bound_values(bounds: &ArtistBounds, scope: ArtistScope) -> Vec<Value> 
 /// The track list's text and scope values: the search's binds, or the
 /// LIKE pattern four times, then the album, artist and genre binds of
 /// [`sql::TRACK_SCOPE`].
-fn track_filter_values(
+pub(crate) fn track_filter_values(
     search: Option<&TextSearch>,
     pattern: Option<&str>,
     filter: &TrackFilter,
@@ -442,11 +446,15 @@ impl LocalCatalog {
     /// favourites or stars narrow it.
     pub async fn album_letters(
         &self,
+        view: &LibraryView,
         filter: &AlbumFilter,
         sort: AlbumSort,
     ) -> Result<Vec<u64>, StoreError> {
-        if let Some(rules) = &filter.rules {
-            return self.smart_album_letters(filter, rules, sort).await;
+        let scope = self.view_scope(view).await?;
+        if scope.narrows() || filter.rules.is_some() {
+            return self
+                .smart_album_letters(&scope, view.user_id(), filter, sort)
+                .await;
         }
         let favorites = filter.favorites_of.is_some();
         let mut values: Vec<Value> = favorites_value(filter.favorites_of.as_deref(), false)
@@ -468,15 +476,18 @@ impl LocalCatalog {
     /// revision.
     pub async fn list_albums(
         &self,
+        view: &LibraryView,
         filter: &AlbumFilter,
         sort: AlbumSort,
         descending: bool,
         limit: u64,
         after: &After,
     ) -> Result<KeyedPage<AlbumRecord>, StoreError> {
-        if let Some(rules) = &filter.rules {
+        let scope = self.view_scope(view).await?;
+        if scope.narrows() || filter.rules.is_some() {
+            let user_id = view.user_id();
             return self
-                .list_smart_albums(filter, rules, sort, descending, limit, after)
+                .list_smart_albums(&scope, user_id, filter, sort, descending, limit, after)
                 .await;
         }
         let keys = sql::album_keys(sort, descending);
@@ -518,8 +529,15 @@ impl LocalCatalog {
                 // Page the keys first: filtering and ordering touch albums
                 // only, so the track aggregation below runs over the page,
                 // never the catalog.
-                self.album_key_page("library.albums.list", text, values, keys.len(), limit)
-                    .await?
+                self.album_key_page(
+                    "library.albums.list",
+                    &Seen::everything(),
+                    text,
+                    values,
+                    keys.len(),
+                    limit,
+                )
+                .await?
             }
         };
         let total = self
@@ -551,17 +569,19 @@ impl LocalCatalog {
 
     /// One page of albums by a statement that selects their sort keys, the
     /// id last, one row past `limit`.
-    async fn album_key_page(
+    pub(crate) async fn album_key_page(
         &self,
         name: &'static str,
+        seen: &Seen,
         text: String,
         values: Vec<Value>,
         width: usize,
         limit: u64,
     ) -> Result<(Vec<AlbumRecord>, Option<Vec<Value>>), StoreError> {
+        let seen = seen.clone();
         let keyed = self
             .read(name, move |conn| {
-                rows(conn, &text, &values, |row| {
+                seen.rows(conn, &text, &values, |row| {
                     let key = key_of(row, width)?;
                     let id: String = row.get(width - 1)?;
                     Ok((id, key))
@@ -728,7 +748,7 @@ impl LocalCatalog {
                 )
             })
             .await?;
-        let artists = self.hydrate_artists(&ids).await?;
+        let artists = self.hydrate_artists(&Seen::everything(), &ids).await?;
         let (total, led, contributors) = self
             .artist_totals(scope, q, None, ArtistBounds::default())
             .await?;
@@ -740,11 +760,12 @@ impl LocalCatalog {
     /// everyone's artists, are remembered per catalog revision.
     /// `favorites_of` narrows the page and its totals to that user's
     /// favourites; `min_tracks` to artists holding at least that many
-    /// indexed tracks, credited or on albums they lead. `user_id` is the
-    /// caller, whose plays the order by plays counts.
+    /// indexed tracks, credited or on albums they lead. The order by plays
+    /// counts the plays of the view's person.
     #[allow(clippy::too_many_arguments)]
     pub async fn artist_list(
         &self,
+        view: &LibraryView,
         scope: ArtistScope,
         q: Option<&str>,
         favorites_of: Option<&str>,
@@ -753,23 +774,47 @@ impl LocalCatalog {
         limit: u64,
         after: &After,
         bounds: &ArtistBounds,
-        user_id: &str,
     ) -> Result<ArtistKeyedListing, StoreError> {
-        if let Some(rules) = &bounds.rules {
-            return self
+        let user_id = view.user_id();
+        let view = self.view_scope(view).await?;
+        if view.narrows() || bounds.rules.is_some() {
+            // Most first, the plain list's cursor holds the negated count.
+            // A narrowed one speaks the same cursor, so a scroll goes on
+            // when a person's first removal narrows their library.
+            let negated = descending
+                && bounds.rules.is_none()
+                && favorites_of.is_none()
+                && matches!(sort, ArtistSort::AlbumCount | ArtistSort::AppearanceCount);
+            let turned = |key: &Option<Vec<Value>>| {
+                let mut key = key.clone();
+                if negated
+                    && let Some(Value::Integer(count)) =
+                        key.as_mut().and_then(|key| key.first_mut())
+                {
+                    *count = -*count;
+                }
+                key
+            };
+            let after = After {
+                key: turned(&after.key),
+                ..after.clone()
+            };
+            let (mut page, led, contributors) = self
                 .list_smart_artists(
+                    &view,
+                    user_id,
                     scope,
                     q,
                     favorites_of,
                     sort,
                     descending,
                     limit,
-                    after,
+                    &after,
                     bounds,
-                    rules,
-                    user_id,
                 )
-                .await;
+                .await?;
+            page.next = turned(&page.next);
+            return Ok((page, led, contributors));
         }
         let keys = if favorites_of.is_some() {
             sql::favorite_artist_keys(sort, descending)
@@ -831,7 +876,7 @@ impl LocalCatalog {
                 split_page(keyed, limit)
             }
         };
-        let items = self.hydrate_artists(&ids).await?;
+        let items = self.hydrate_artists(&Seen::everything(), &ids).await?;
         let (total, led, contributors) = self
             .artist_totals(scope, q, favorites_of, bounds.clone())
             .await?;
@@ -843,14 +888,17 @@ impl LocalCatalog {
     /// or stars narrow it.
     pub async fn artist_letters(
         &self,
+        view: &LibraryView,
         scope: ArtistScope,
         q: Option<&str>,
         favorites_of: Option<&str>,
         bounds: &ArtistBounds,
     ) -> Result<Vec<u64>, StoreError> {
-        if let Some(rules) = &bounds.rules {
+        let user_id = view.user_id();
+        let view = self.view_scope(view).await?;
+        if view.narrows() || bounds.rules.is_some() {
             return self
-                .smart_artist_letters(scope, q, favorites_of, bounds, rules)
+                .smart_artist_letters(&view, user_id, scope, q, favorites_of, bounds)
                 .await;
         }
         let mut values: Vec<Value> = favorites_value(favorites_of, false).into_iter().collect();
@@ -941,10 +989,11 @@ impl LocalCatalog {
         }
     }
 
-    /// Artist rows with their counts for `ids`, in `ids` order; unknown ids
-    /// drop out.
+    /// Artist rows with their counts over the view for `ids`, in `ids`
+    /// order; unknown ids drop out.
     pub(crate) async fn hydrate_artists(
         &self,
+        seen: &Seen,
         ids: &[String],
     ) -> Result<Vec<ArtistRecord>, StoreError> {
         if ids.is_empty() {
@@ -961,7 +1010,7 @@ impl LocalCatalog {
                 )
             })
             .await?;
-        let artists = self.with_counts(artists).await?;
+        let artists = self.with_counts(seen, artists).await?;
         let mut by_id: HashMap<String, ArtistRecord> = artists
             .into_iter()
             .map(|artist| (artist.id.clone(), artist))
@@ -969,16 +1018,17 @@ impl LocalCatalog {
         Ok(ids.iter().filter_map(|id| by_id.remove(id)).collect())
     }
 
-    /// `artists` with their album and credit counts filled in.
+    /// `artists` with their album and credit counts over the view filled in.
     async fn with_counts(
         &self,
+        seen: &Seen,
         mut artists: Vec<ArtistRecord>,
     ) -> Result<Vec<ArtistRecord>, StoreError> {
         let ids: Vec<String> = artists.iter().map(|artist| artist.id.clone()).collect();
         if ids.is_empty() {
             return Ok(artists);
         }
-        let (album_counts, credit_counts) = self.artist_counts(&ids).await?;
+        let (album_counts, credit_counts) = self.artist_counts(seen, &ids).await?;
         for artist in &mut artists {
             (artist.album_count, artist.led_track_count) =
                 album_counts.get(&artist.id).copied().unwrap_or_default();
@@ -992,19 +1042,22 @@ impl LocalCatalog {
         Ok(artists)
     }
 
-    /// Batched artist aggregates for one id set: owned albums led per id
-    /// and their tracks, plus [`Credits`] per id. Ids with no rows are absent from the maps
-    /// and read as zero.
+    /// Batched artist aggregates over the view for one id set: owned albums
+    /// led per id and their tracks, plus [`Credits`] per id. Ids with no rows
+    /// are absent from the maps and read as zero.
     async fn artist_counts(
         &self,
+        seen: &Seen,
         ids: &[String],
     ) -> Result<(HashMap<String, (u64, u64)>, HashMap<String, Credits>), StoreError> {
         let len = ListLen::new(ids.len());
         let mut values = texts(ids);
         values.extend(texts(ids));
+        let rule = seen.rule();
+        let held = seen.clone();
         let albums = self
             .read("library.artists.list", move |conn| {
-                rows(conn, &sql::artist_album_counts(len), &values, |row| {
+                held.rows(conn, &sql::artist_album_counts(len, rule), &values, |row| {
                     Ok((
                         row.get::<_, String>(0)?,
                         (unsigned(row.get(1)?), unsigned(row.get(2)?)),
@@ -1013,11 +1066,12 @@ impl LocalCatalog {
             })
             .await?;
         let values = texts(ids);
+        let held = seen.clone();
         let credits = self
             .read("library.artists.list", move |conn| {
-                rows(
+                held.rows(
                     conn,
-                    &sql::artist_credit_counts(ListLen::new(values.len())),
+                    &sql::artist_credit_counts(len, rule),
                     &values,
                     |row| {
                         Ok((
@@ -1035,8 +1089,13 @@ impl LocalCatalog {
         Ok((albums.into_iter().collect(), credits.into_iter().collect()))
     }
 
-    /// One artist by id. None is absence, never failure.
-    pub async fn get_artist(&self, id: &str) -> Result<Option<ArtistRecord>, StoreError> {
+    /// One artist by id, counted over the view. None is absence, never
+    /// failure: an artist with no album in the view still answers, at zero.
+    pub async fn get_artist(
+        &self,
+        view: &LibraryView,
+        id: &str,
+    ) -> Result<Option<ArtistRecord>, StoreError> {
         let values = vec![Value::Text(id.to_owned())];
         let found = self
             .read("library.artists.get", move |conn| {
@@ -1046,74 +1105,8 @@ impl LocalCatalog {
         let Some(found) = found else {
             return Ok(None);
         };
-        Ok(self.with_counts(vec![found]).await?.pop())
-    }
-
-    /// One page of live albums led by the artist, name order, plus total.
-    pub async fn led_albums(
-        &self,
-        artist_id: &str,
-        limit: u64,
-        after: &After,
-    ) -> Result<KeyedPage<AlbumRecord>, StoreError> {
-        let keys = sql::title_keys();
-        let artist = Value::Text(artist_id.to_owned());
-        let mut values = vec![artist.clone(), artist.clone()];
-        if let Some(key) = &after.key {
-            values.extend(sql::after_values(&keys, key));
-        }
-        values.push(count(limit.saturating_add(1)));
-        let text = sql::led_album_page(after.key.is_some());
-        let (items, next) = self
-            .album_key_page("library.artists.albums", text, values, keys.len(), limit)
-            .await?;
-        let total: i64 = self
-            .read("library.artists.albums.count", move |conn| {
-                scalar(conn, sql::LED_ALBUM_COUNT.text(), &[artist])
-            })
-            .await?;
-        Ok(KeyedPage {
-            items,
-            total: unsigned(total),
-            next,
-        })
-    }
-
-    /// One page of albums where the artist appears without leading, name
-    /// order, plus total.
-    pub async fn artist_appearances(
-        &self,
-        artist_id: &str,
-        limit: u64,
-        after: &After,
-    ) -> Result<KeyedPage<AlbumRecord>, StoreError> {
-        let keys = sql::title_keys();
-        let artist = Value::Text(artist_id.to_owned());
-        let mut values = vec![artist.clone()];
-        if let Some(key) = &after.key {
-            values.extend(sql::after_values(&keys, key));
-        }
-        values.push(count(limit.saturating_add(1)));
-        let text = sql::appearance_page(after.key.is_some());
-        let (items, next) = self
-            .album_key_page(
-                "library.artists.appearances",
-                text,
-                values,
-                keys.len(),
-                limit,
-            )
-            .await?;
-        let total: i64 = self
-            .read("library.artists.appearances.count", move |conn| {
-                scalar(conn, sql::APPEARANCE_COUNT.text(), &[artist])
-            })
-            .await?;
-        Ok(KeyedPage {
-            items,
-            total: unsigned(total),
-            next,
-        })
+        let seen = self.seen(view).await?;
+        Ok(self.with_counts(&seen, vec![found]).await?.pop())
     }
 
     /// The track list's filter binds and its short words on the FTS index
@@ -1162,11 +1155,15 @@ impl LocalCatalog {
     /// favourites or stars narrow it.
     pub async fn track_letters(
         &self,
+        view: &LibraryView,
         filter: &TrackFilter,
         sort: TrackSort,
     ) -> Result<Vec<u64>, StoreError> {
-        if let Some(rules) = &filter.rules {
-            return self.smart_track_letters(filter, rules, sort).await;
+        let scope = self.view_scope(view).await?;
+        if scope.narrows() || filter.rules.is_some() {
+            return self
+                .smart_track_letters(&scope, view.user_id(), filter, sort)
+                .await;
         }
         let Some((short, filter_values)) = self.track_filter(filter).await? else {
             return Ok(vec![0; LETTERS]);
@@ -1195,15 +1192,18 @@ impl LocalCatalog {
     /// count when unfiltered, else remembered per catalog revision.
     pub async fn list_tracks(
         &self,
+        view: &LibraryView,
         filter: &TrackFilter,
         sort: TrackSort,
         descending: bool,
         limit: u64,
         after: &After,
     ) -> Result<KeyedPage<TrackRecord>, StoreError> {
-        if let Some(rules) = &filter.rules {
+        let scope = self.view_scope(view).await?;
+        if scope.narrows() || filter.rules.is_some() {
+            let user_id = view.user_id();
             return self
-                .list_smart_tracks(filter, rules, sort, descending, limit, after)
+                .list_smart_tracks(&scope, user_id, filter, sort, descending, limit, after)
                 .await;
         }
         let Some((short, filter_values)) = self.track_filter(filter).await? else {
@@ -1327,35 +1327,6 @@ impl LocalCatalog {
         .await
     }
 
-    /// Library totals.
-    pub async fn stats(&self) -> Result<StatsRecord, StoreError> {
-        // Track totals come from the maintained per-format rows
-        // (`catalog_track_format_stats`); the zero-count rows they keep stay out of
-        // the breakdown, matching GROUP BY exactly.
-        let (albums, artists, tracks, total_size_bytes): (i64, i64, i64, i64) = self
-            .read("library.stats", |conn| {
-                let mut statement = conn.prepare_cached(sql::STATS.text())?;
-                statement.query_row([], |row| {
-                    Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
-                })
-            })
-            .await?;
-        let formats = self
-            .read("library.stats.formats", |conn| {
-                rows(conn, sql::STATS_FORMATS.text(), &[], |row| {
-                    Ok((row.get::<_, String>(0)?, unsigned(row.get(1)?)))
-                })
-            })
-            .await?;
-        Ok(StatsRecord {
-            total_albums: unsigned(albums),
-            total_artists: unsigned(artists),
-            total_tracks: unsigned(tracks),
-            total_size_bytes,
-            format_breakdown: formats.into_iter().collect(),
-        })
-    }
-
     /// Playable tracks and the folders holding at least one, across every
     /// library folder. A track is playable while its file is indexed.
     /// Counting the folders groups every indexed track and player apps poll
@@ -1382,85 +1353,6 @@ impl LocalCatalog {
         }
     }
 
-    /// Newest owned albums first, capped: the ids from the creation index,
-    /// then the projection for those albums only.
-    pub async fn recently_added(&self, limit: u64) -> Result<Vec<AlbumRecord>, StoreError> {
-        let values = vec![count(limit)];
-        let ids: Vec<String> = self
-            .read("library.albums.recent", move |conn| {
-                rows(conn, sql::RECENT_ALBUM_IDS.text(), &values, |row| {
-                    row.get(0)
-                })
-            })
-            .await?;
-        let mut albums = self.albums_by_id(&ids).await?;
-        Ok(ids.iter().filter_map(|id| albums.remove(id)).collect())
-    }
-
-    /// How many albums with files each primary format has, most first,
-    /// remembered per catalog revision: counting them walks every album.
-    pub async fn album_format_counts(&self) -> Result<Vec<(String, u64)>, StoreError> {
-        self.format_totals(|conn| {
-            rows(conn, sql::ALBUM_FORMAT_COUNTS.text(), &[], |row| {
-                Ok((row.get(0)?, unsigned(row.get(1)?)))
-            })
-        })
-        .await
-    }
-
-    /// Genres by descending track count, name tiebreak, remembered per
-    /// catalog revision.
-    pub async fn genres(&self) -> Result<Vec<GenreRecord>, StoreError> {
-        self.genres_cached(|conn| {
-            rows(conn, sql::GENRES.text(), &[], |row| {
-                Ok(GenreRecord {
-                    name: row.get("name")?,
-                    folded_name: row.get("folded_name")?,
-                    track_count: unsigned(row.get("track_count")?),
-                    album_count: unsigned(row.get("album_count")?),
-                })
-            })
-        })
-        .await
-    }
-
-    /// Decade shelves of owned albums, ascending, each paired with one
-    /// representative cover album (local art first, else a release-group link).
-    /// Albums without a year sit outside.
-    pub async fn decades(&self) -> Result<Vec<DecadeRecord>, StoreError> {
-        self.read("library.decades", |conn| {
-            // Read decade counts and per-decade representative covers on one
-            // snapshot so the tiles agree with the counts.
-            let counts = rows(conn, sql::DECADES.text(), &[], |row| {
-                Ok((
-                    row.get::<_, i64>("decade")?,
-                    unsigned(row.get("album_count")?),
-                ))
-            })?;
-            let mut local_cover = conn.prepare_cached(sql::DECADE_COVER_LOCAL.text())?;
-            let mut group_cover = conn.prepare_cached(sql::DECADE_COVER_GROUP.text())?;
-            let mut decades = Vec::with_capacity(counts.len());
-            for (decade, album_count) in counts {
-                let end = decade.saturating_add(10);
-                let mut cover_album_id: Option<String> = local_cover
-                    .query_row([decade, end], |row| row.get(0))
-                    .optional()?;
-                if cover_album_id.is_none() {
-                    cover_album_id = group_cover
-                        .query_row([decade, end], |row| row.get(0))
-                        .optional()?;
-                }
-                decades.push(DecadeRecord {
-                    decade,
-                    album_count,
-                    cover_album_id,
-                });
-            }
-            Ok(decades)
-        })
-        .await
-    }
-
     /// Maintained exact count of indexed tracks (`catalog_track_format_stats`).
     pub(crate) async fn live_track_count(&self) -> Result<u64, StoreError> {
         let total: i64 = self
@@ -1469,42 +1361,6 @@ impl LocalCatalog {
             })
             .await?;
         Ok(unsigned(total))
-    }
-
-    /// Candidate track ids for suggestions: import-order windows of
-    /// `(live tracks / 10).clamp(50, 500)` for Recent and Rediscover, plus
-    /// `limit` random draws for Surprise and optional Same era.
-    pub(crate) async fn suggestion_pools(
-        &self,
-        limit: u64,
-        decade: Option<i64>,
-    ) -> Result<[Vec<String>; 4], StoreError> {
-        use super::player::{OrderKey, TrackOrder, TrackQuery};
-
-        let window = (self.live_track_count().await? / 10).clamp(50, 500);
-        let open = TrackQuery::default();
-        let added = |desc| TrackOrder::By(OrderKey::Added, desc);
-        let draw = async |q: &TrackQuery, order, n| {
-            let ids = self.track_ids(q, None, order, n, 0).await?;
-            Ok::<_, StoreError>(ids.unwrap_or_default())
-        };
-        let era = match decade {
-            Some(y) => {
-                let q = TrackQuery {
-                    year_from: Some(y),
-                    year_to: Some(y + 9),
-                    ..open.clone()
-                };
-                draw(&q, TrackOrder::Random, limit).await?
-            }
-            None => Vec::new(),
-        };
-        Ok([
-            draw(&open, added(true), window).await?,
-            draw(&open, added(false), window).await?,
-            draw(&open, TrackOrder::Random, limit).await?,
-            era,
-        ])
     }
 
     /// Live tracks by id, read once through [`sql::TRACKS_IN`].
@@ -1552,28 +1408,6 @@ impl LocalCatalog {
             })
             .await?;
         Ok(found.into_iter().collect())
-    }
-
-    /// Favorite counts for the caller: albums, artists, tracks.
-    pub async fn favorite_counts(&self, user_id: &str) -> Result<(u64, u64, u64), StoreError> {
-        let values = vec![Value::Text(user_id.to_owned())];
-        let kinds = self
-            .read("library.favorites.counts", move |conn| {
-                rows(conn, sql::FAVORITE_COUNTS.text(), &values, |row| {
-                    Ok((row.get::<_, String>(0)?, unsigned(row.get(1)?)))
-                })
-            })
-            .await?;
-        let (mut albums, mut artists, mut tracks) = (0, 0, 0);
-        for (kind, total) in kinds {
-            match kind.as_str() {
-                "album" => albums = total,
-                "artist" => artists = total,
-                "track" => tracks = total,
-                _ => {}
-            }
-        }
-        Ok((albums, artists, tracks))
     }
 
     /// Total plays recorded by `user_id` in listening history, answered via

@@ -6,6 +6,9 @@
 //! positive seed exists or every positive seed exceeds `SEED_CAP`).
 //! `SMART_ALBUM_SEEDED_*` and `ALBUM_SEED_PROBE` stay out of `ALBUM_WALKS`
 //! in `persist_schema.rs`.
+//!
+//! They also serve the lists a person's view narrows: `Catalog` takes a
+//! [`ViewLead`], `Seeded` a [`ViewRule`] on the seeds.
 
 use super::super::sql::MatchMode;
 use crate::local::sql::{
@@ -13,6 +16,7 @@ use crate::local::sql::{
     key_columns, order_by,
 };
 use crate::local::stores::AlbumSort;
+use crate::local::view::sql::{ViewLead, ViewRule};
 
 droppedneedle_kernel::sql_choice! {
     /// Positive seed arm for capped album-driver probing (`LIMIT 5001`).
@@ -278,11 +282,12 @@ fn seeded_from(sort: AlbumSort) -> String {
     format!("FROM seed CROSS JOIN local_albums a ON a.id = seed.album_id{fav}{seed}{plays}")
 }
 
-fn catalog_from(sort: AlbumSort) -> String {
-    let base = if sort == AlbumSort::Favorited {
-        FAVORITE_ALBUMS
+/// What a catalog statement reads, and the view's part of its `WHERE`.
+fn catalog_from(sort: AlbumSort, lead: ViewLead) -> (String, String) {
+    let (base, view) = if sort == AlbumSort::Favorited {
+        (FAVORITE_ALBUMS, lead.rule().on("a.id"))
     } else {
-        "local_albums a"
+        lead.albums()
     };
     let seed = if sort == AlbumSort::Random {
         SHUFFLE_SEED
@@ -290,7 +295,7 @@ fn catalog_from(sort: AlbumSort) -> String {
         ""
     };
     let plays = album_server_plays_join(sort);
-    format!("FROM {base}{seed}{plays}")
+    (format!("FROM {base}{seed}{plays}"), view)
 }
 
 fn catalog_fav_pred(sort: AlbumSort) -> &'static str {
@@ -301,76 +306,88 @@ fn catalog_fav_pred(sort: AlbumSort) -> &'static str {
     }
 }
 
-fn seeded_walk_inner(mode: MatchMode, sort: AlbumSort, descending: bool) -> String {
-    let keys = album_keys(sort, descending);
-    let residual = residual_clause(mode);
-    format!(
-        "SELECT {} {} WHERE {ALBUM_FILTER}{residual} ORDER BY {} LIMIT ?",
-        key_columns(&keys),
-        seeded_from(sort),
-        order_by(&keys),
-    )
-}
-
-fn catalog_walk_inner(mode: MatchMode, sort: AlbumSort, descending: bool) -> String {
-    let keys = album_keys(sort, descending);
-    let fav = catalog_fav_pred(sort);
-    let residual = residual_clause(mode);
-    format!(
-        "SELECT {} {} WHERE {ALBUM_FILTER}{fav}{residual} ORDER BY {} LIMIT ?",
-        key_columns(&keys),
-        catalog_from(sort),
-        order_by(&keys),
-    )
-}
-
-pub(crate) fn smart_album_seeded_page(sort: AlbumSort, shape: SmartAlbumShape) -> String {
+fn seeded_walk_inner(sort: AlbumSort, shape: SmartAlbumShape, rule: ViewRule) -> String {
     let keys = album_keys(sort, shape.descending);
     let residual = residual_clause(shape.mode);
     format!(
-        "{ALBUM_SEED_WITH}SELECT {} {} WHERE {ALBUM_FILTER}{residual}{} ORDER BY {} LIMIT ?",
+        "SELECT {} {} WHERE {ALBUM_FILTER}{residual}{}{} ORDER BY {} LIMIT ?",
         key_columns(&keys),
         seeded_from(sort),
+        rule.on("a.id"),
         after(&keys, shape.after_cursor),
         order_by(&keys),
     )
+}
+
+fn catalog_walk_inner(sort: AlbumSort, shape: SmartAlbumShape, lead: ViewLead) -> String {
+    let keys = album_keys(sort, shape.descending);
+    let (from, view) = catalog_from(sort, lead);
+    let fav = catalog_fav_pred(sort);
+    let residual = residual_clause(shape.mode);
+    format!(
+        "SELECT {} {from} WHERE {ALBUM_FILTER}{fav}{residual}{view}{} ORDER BY {} LIMIT ?",
+        key_columns(&keys),
+        after(&keys, shape.after_cursor),
+        order_by(&keys),
+    )
+}
+
+/// A walk from the top, for a key at a position or the letters.
+fn top(mode: MatchMode, descending: bool) -> SmartAlbumShape {
+    SmartAlbumShape {
+        mode,
+        descending,
+        after_cursor: false,
+    }
+}
+
+pub(crate) fn smart_album_seeded_page(
+    sort: AlbumSort,
+    shape: SmartAlbumShape,
+    rule: ViewRule,
+) -> String {
+    format!("{ALBUM_SEED_WITH}{}", seeded_walk_inner(sort, shape, rule))
 }
 
 pub(crate) fn smart_album_seeded_key_at(
     mode: MatchMode,
     sort: AlbumSort,
     descending: bool,
+    rule: ViewRule,
 ) -> String {
     format!(
         "{ALBUM_SEED_WITH}{}",
-        key_at(seeded_walk_inner(mode, sort, descending))
+        key_at(seeded_walk_inner(sort, top(mode, descending), rule))
     )
 }
 
-pub(crate) fn smart_album_seeded_letters(mode: MatchMode, sort: AlbumSort) -> String {
-    let walk = seeded_walk_inner(mode, sort, false);
+pub(crate) fn smart_album_seeded_letters(
+    mode: MatchMode,
+    sort: AlbumSort,
+    rule: ViewRule,
+) -> String {
+    let walk = seeded_walk_inner(sort, top(mode, false), rule);
     format!(
         "{ALBUM_SEED_WITH}SELECT {LETTER_BUCKET} AS letter, COUNT(*) AS counted FROM ({walk}) GROUP BY letter"
     )
 }
 
-pub(crate) fn smart_album_seeded_count(mode: MatchMode) -> String {
+pub(crate) fn smart_album_seeded_count(mode: MatchMode, rule: ViewRule) -> String {
     let residual = residual_clause(mode);
     format!(
-        "{ALBUM_SEED_WITH}SELECT COUNT(*) FROM seed CROSS JOIN local_albums a ON a.id = seed.album_id WHERE {ALBUM_FILTER}{residual}"
+        "{ALBUM_SEED_WITH}SELECT COUNT(*) FROM seed CROSS JOIN local_albums a ON a.id = seed.album_id WHERE {ALBUM_FILTER}{residual}{}",
+        rule.on("a.id")
     )
 }
 
-pub(crate) fn smart_album_catalog_page(sort: AlbumSort, shape: SmartAlbumShape) -> String {
-    let keys = album_keys(sort, shape.descending);
-    let fav = catalog_fav_pred(sort);
-    let residual = residual_clause(shape.mode);
+pub(crate) fn smart_album_catalog_page(
+    sort: AlbumSort,
+    shape: SmartAlbumShape,
+    lead: ViewLead,
+) -> String {
     format!(
-        "{ALBUM_CATALOG_WITH}SELECT {} {} WHERE {ALBUM_FILTER}{fav}{residual}{} ORDER BY {} LIMIT ?",
-        key_columns(&keys),
-        catalog_from(sort),
-        after(&keys, shape.after_cursor),
-        order_by(&keys),
+        "{ALBUM_CATALOG_WITH}{}",
+        catalog_walk_inner(sort, shape, lead)
     )
 }
 
@@ -378,23 +395,29 @@ pub(crate) fn smart_album_catalog_key_at(
     mode: MatchMode,
     sort: AlbumSort,
     descending: bool,
+    lead: ViewLead,
 ) -> String {
     format!(
         "{ALBUM_CATALOG_WITH}{}",
-        key_at(catalog_walk_inner(mode, sort, descending))
+        key_at(catalog_walk_inner(sort, top(mode, descending), lead))
     )
 }
 
-pub(crate) fn smart_album_catalog_letters(mode: MatchMode, sort: AlbumSort) -> String {
-    let walk = catalog_walk_inner(mode, sort, false);
+pub(crate) fn smart_album_catalog_letters(
+    mode: MatchMode,
+    sort: AlbumSort,
+    lead: ViewLead,
+) -> String {
+    let walk = catalog_walk_inner(sort, top(mode, false), lead);
     format!(
         "{ALBUM_CATALOG_WITH}SELECT {LETTER_BUCKET} AS letter, COUNT(*) AS counted FROM ({walk}) GROUP BY letter"
     )
 }
 
-pub(crate) fn smart_album_catalog_count(mode: MatchMode) -> String {
+pub(crate) fn smart_album_catalog_count(mode: MatchMode, lead: ViewLead) -> String {
     let residual = residual_clause(mode);
+    let (from, view) = lead.albums();
     format!(
-        "{ALBUM_CATALOG_WITH}SELECT COUNT(*) FROM local_albums a WHERE {ALBUM_FILTER}{EFFECTIVE_ALBUM_FAV_PRED}{residual}"
+        "{ALBUM_CATALOG_WITH}SELECT COUNT(*) FROM {from} WHERE {ALBUM_FILTER}{EFFECTIVE_ALBUM_FAV_PRED}{residual}{view}"
     )
 }

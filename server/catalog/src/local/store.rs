@@ -20,7 +20,7 @@ use rusqlite::{Connection, OptionalExtension as _, Row};
 use tokio::sync::watch;
 
 use super::sql;
-use super::stores::{AlbumRecord, ArtistRecord, GenreRecord, StoreError, TrackRecord};
+use super::stores::{AlbumRecord, ArtistRecord, StoreError, TrackRecord};
 
 /// The local catalog. `Clone` is cheap; clones share the database and the
 /// remembered totals.
@@ -161,20 +161,33 @@ impl MissingKey {
 /// pass that catches up, before it answers the kept list.
 const WAIT_FOR_NEWER: std::time::Duration = std::time::Duration::from_secs(2);
 
-/// List totals counted at one catalog revision, by list and filter. Every
-/// catalog write moves the revision, which drops them all.
+/// What is remembered at one catalog revision, by list, filter and view.
+/// Every catalog write moves the revision, which drops it all.
 #[derive(Debug, Default)]
 struct Totals {
     revision: i64,
     counted: HashMap<String, Vec<u64>>,
-    /// The album counts per primary format, once counted at the revision.
-    formats: Option<Vec<(String, u64)>>,
-    /// The library's genres, once counted at the revision.
-    genres: Option<Vec<GenreRecord>>,
+    tallies: HashMap<String, Vec<Tally>>,
 }
 
 /// Most totals remembered at one revision; past this they are dropped.
 const TOTALS_CAP: usize = 256;
+
+/// Most tallies (genres, formats) remembered at one revision, each a few
+/// hundred names at most: three for each of some twenty people.
+const TALLIES_CAP: usize = 64;
+
+/// One named group of a grouped count: a genre's tracks and albums, a
+/// format's albums, a file format's tracks and bytes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Tally {
+    /// What the group is told apart by.
+    pub(crate) key: String,
+    /// The name it shows.
+    pub(crate) name: String,
+    pub(crate) first: u64,
+    pub(crate) second: u64,
+}
 
 impl LocalCatalog {
     /// Reads over `db`.
@@ -325,18 +338,49 @@ impl LocalCatalog {
     where
         F: FnOnce(&Connection) -> rusqlite::Result<Vec<u64>> + Send + 'static,
     {
+        self.memoised(key, name, |memo| &mut memo.counted, TOTALS_CAP, count)
+            .await
+    }
+
+    /// The tallies `key` names, remembered as [`LocalCatalog::totals`].
+    pub(crate) async fn tallies<F>(
+        &self,
+        key: String,
+        name: &'static str,
+        count: F,
+    ) -> Result<Vec<Tally>, StoreError>
+    where
+        F: FnOnce(&Connection) -> rusqlite::Result<Vec<Tally>> + Send + 'static,
+    {
+        self.memoised(key, name, |memo| &mut memo.tallies, TALLIES_CAP, count)
+            .await
+    }
+
+    /// One slot of the memo at the catalog revision now, `cap` keys wide.
+    async fn memoised<T, F>(
+        &self,
+        key: String,
+        name: &'static str,
+        slot: fn(&mut Totals) -> &mut HashMap<String, T>,
+        cap: usize,
+        count: F,
+    ) -> Result<T, StoreError>
+    where
+        T: Clone + Send + 'static,
+        F: FnOnce(&Connection) -> rusqlite::Result<T> + Send + 'static,
+    {
         let revision: i64 = self
             .read("library.catalog.revision", |conn| {
                 scalar(conn, sql::CATALOG_REVISION.text(), &[])
             })
             .await?;
         {
-            let memo = self
+            let mut memo = self
                 .totals
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
             if memo.revision == revision
-                && let Some(counted) = memo.counted.get(&key)
+                && let Some(counted) = slot(&mut memo).get(&key)
             {
                 return Ok(counted.clone());
             }
@@ -346,15 +390,20 @@ impl LocalCatalog {
             .totals
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if revision < memo.revision {
+            return Ok(counted);
+        }
         if memo.revision != revision {
             *memo = Totals {
                 revision,
                 ..Totals::default()
             };
-        } else if memo.counted.len() >= TOTALS_CAP {
-            memo.counted.clear();
         }
-        memo.counted.insert(key, counted.clone());
+        let kept = slot(&mut memo);
+        if kept.len() >= cap {
+            kept.clear();
+        }
+        kept.insert(key, counted.clone());
         Ok(counted)
     }
 
@@ -373,86 +422,6 @@ impl LocalCatalog {
     #[cfg(test)]
     pub(crate) fn forget_missing(&self) {
         self.missing.send_modify(|state| state.last = None);
-    }
-
-    /// The album counts per primary format at the catalog revision now:
-    /// remembered from an earlier ask, else counted by `count`.
-    pub(crate) async fn format_totals<F>(&self, count: F) -> Result<Vec<(String, u64)>, StoreError>
-    where
-        F: FnOnce(&Connection) -> rusqlite::Result<Vec<(String, u64)>> + Send + 'static,
-    {
-        let revision: i64 = self
-            .read("library.catalog.revision", |conn| {
-                scalar(conn, sql::CATALOG_REVISION.text(), &[])
-            })
-            .await?;
-        {
-            let memo = self
-                .totals
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
-            if memo.revision == revision
-                && let Some(formats) = &memo.formats
-            {
-                return Ok(formats.clone());
-            }
-        }
-        let counted = self.read("library.albums.formats", count).await?;
-        let mut memo = self
-            .totals
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        if revision < memo.revision {
-            return Ok(counted);
-        }
-        if memo.revision != revision {
-            *memo = Totals {
-                revision,
-                ..Totals::default()
-            };
-        }
-        memo.formats = Some(counted.clone());
-        Ok(counted)
-    }
-
-    /// The library's genres at the catalog revision now: remembered from an
-    /// earlier ask, else counted by `count`.
-    pub(crate) async fn genres_cached<F>(&self, count: F) -> Result<Vec<GenreRecord>, StoreError>
-    where
-        F: FnOnce(&Connection) -> rusqlite::Result<Vec<GenreRecord>> + Send + 'static,
-    {
-        let revision: i64 = self
-            .read("library.catalog.revision", |conn| {
-                scalar(conn, sql::CATALOG_REVISION.text(), &[])
-            })
-            .await?;
-        {
-            let memo = self
-                .totals
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
-            if memo.revision == revision
-                && let Some(genres) = &memo.genres
-            {
-                return Ok(genres.clone());
-            }
-        }
-        let counted = self.read("library.genres", count).await?;
-        let mut memo = self
-            .totals
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        if revision < memo.revision {
-            return Ok(counted);
-        }
-        if memo.revision != revision {
-            *memo = Totals {
-                revision,
-                ..Totals::default()
-            };
-        }
-        memo.genres = Some(counted.clone());
-        Ok(counted)
     }
 
     /// One pooled read named `name`. A busy database answers

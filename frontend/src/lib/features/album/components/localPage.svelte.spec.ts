@@ -42,6 +42,7 @@ const album: RouteData<'GET /api/v3/library/albums/{id}'> = {
 	cover_available: false,
 	art_missing: false,
 	favorite: false,
+	place: 'yours',
 	date_added: 1,
 	row_revision: 3,
 	listing_revision: 1,
@@ -73,7 +74,8 @@ const track: RouteData<'GET /api/v3/library/albums/{id}/tracks'>['items'][number
 	date_added: 1,
 	cover_available: false,
 	art_missing: false,
-	favorite: false
+	favorite: false,
+	place: 'yours'
 };
 
 const appearance: RouteData<'GET /api/v3/me/appearance'> = {
@@ -444,6 +446,7 @@ describe('removing a local-only album', () => {
 		api.use({
 			[statusRoute]: {
 				in_library: true,
+				place: 'yours',
 				album_id: album.id,
 				track_count: 1,
 				tracks: []

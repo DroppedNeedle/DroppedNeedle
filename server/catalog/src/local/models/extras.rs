@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 use utoipa::{IntoParams, ToSchema};
 
 use super::super::stores::TrackRecord;
-use super::TrackView;
+use super::{LibraryPlace, TrackView};
 
 /// Library totals. Track and size totals count streamable tracks only.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
@@ -98,6 +98,8 @@ pub struct ArtistGapAlbum {
     pub art_missing: bool,
     /// Whether an open acquisition request already covers this release group.
     pub requested: bool,
+    /// Always `not_held`: these are the albums the server lacks.
+    pub place: LibraryPlace,
 }
 
 /// Cached missing discography rows for one library artist, read strictly from
@@ -311,11 +313,24 @@ pub struct LibraryMembershipRequest {
 pub struct LibraryMembershipResponse {
     /// Asked ids the library holds with at least one streamable track.
     pub owned_ids: Vec<String>,
+    /// Where each of `owned_ids` stands in the caller's library, in the same
+    /// order. An asked id not here is not held.
+    pub places: Vec<AlbumPlace>,
     /// Asked ids with an open acquisition request.
     pub requested_ids: Vec<String>,
     /// For each asked release group the library owns, how many of its
     /// tracks the library holds and how many its edition has.
     pub held_tracks: Vec<HeldTracks>,
+}
+
+/// Where one asked album stands in the caller's library. Over several
+/// copies, the nearest to theirs.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct AlbumPlace {
+    /// The asked id, lowercase.
+    pub id: String,
+    /// Where it stands.
+    pub place: LibraryPlace,
 }
 
 /// How much of one release group the library holds, over every album that
@@ -377,8 +392,12 @@ pub struct LibraryStatusTrack {
 /// Unknown albums answer with `in_library` false, never 404.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
 pub struct LibraryAlbumStatus {
-    /// True when at least one streamable track is held.
+    /// True when the server holds at least one streamable track, whoever's
+    /// library the album is in: `place` says whether it is in the caller's.
     pub in_library: bool,
+    /// Where the album stands in the caller's library. Over several copies,
+    /// the nearest to theirs.
+    pub place: LibraryPlace,
     /// The local album the id names or that holds the tracks; null when no
     /// local album does.
     pub album_id: Option<String>,

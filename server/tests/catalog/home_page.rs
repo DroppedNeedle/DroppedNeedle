@@ -29,6 +29,7 @@ use droppedneedle_catalog::discover::page::{DiscoverPages, PageInputs};
 use droppedneedle_catalog::discover::queue::store::QueueDb;
 use droppedneedle_catalog::local::store::LocalCatalog;
 use droppedneedle_catalog::local::stores::{After, AlbumFilter, AlbumSort};
+use droppedneedle_catalog::local::view::LibraryView;
 use droppedneedle_kernel::clock::{Clock, SystemClock};
 use droppedneedle_kernel::db::{DbError, Lane};
 use droppedneedle_kernel::test_support::ManualClock;
@@ -890,7 +891,14 @@ async fn home_latest_releases_orders_by_original_date_and_respects_toggle() {
     let catalog = LocalCatalog::new(db.clone());
     let filter = AlbumFilter::default();
     let first = catalog
-        .list_albums(&filter, AlbumSort::Year, true, 2, &After::default())
+        .list_albums(
+            &LibraryView::everything(),
+            &filter,
+            AlbumSort::Year,
+            true,
+            2,
+            &After::default(),
+        )
         .await
         .expect("newest albums");
     let after = After {
@@ -898,7 +906,14 @@ async fn home_latest_releases_orders_by_original_date_and_respects_toggle() {
         ..After::default()
     };
     let rest = catalog
-        .list_albums(&filter, AlbumSort::Year, true, 20, &after)
+        .list_albums(
+            &LibraryView::everything(),
+            &filter,
+            AlbumSort::Year,
+            true,
+            20,
+            &after,
+        )
         .await
         .expect("continue original-date order");
     let titles: Vec<_> = first
@@ -916,7 +931,14 @@ async fn home_latest_releases_orders_by_original_date_and_respects_toggle() {
     assert_eq!(titles.last(), Some(&"Untagged Year"));
 
     let oldest_first = catalog
-        .list_albums(&filter, AlbumSort::Year, false, 2, &After::default())
+        .list_albums(
+            &LibraryView::everything(),
+            &filter,
+            AlbumSort::Year,
+            false,
+            2,
+            &After::default(),
+        )
         .await
         .expect("oldest albums first page");
     let oldest_after = After {
@@ -924,7 +946,14 @@ async fn home_latest_releases_orders_by_original_date_and_respects_toggle() {
         ..After::default()
     };
     let oldest_rest = catalog
-        .list_albums(&filter, AlbumSort::Year, false, 20, &oldest_after)
+        .list_albums(
+            &LibraryView::everything(),
+            &filter,
+            AlbumSort::Year,
+            false,
+            20,
+            &oldest_after,
+        )
         .await
         .expect("continue oldest original-date order");
     let oldest_titles: Vec<_> = oldest_first
@@ -941,7 +970,10 @@ async fn home_latest_releases_orders_by_original_date_and_respects_toggle() {
     );
     assert_eq!(oldest_titles.last(), Some(&"Untagged Year"));
 
-    let decades = catalog.decades().await.expect("decades");
+    let decades = catalog
+        .decades(&LibraryView::everything())
+        .await
+        .expect("decades");
     assert_eq!((decades[0].decade, decades[0].album_count), (1970, 1));
     assert!(!decades.iter().any(|shelf| shelf.decade == 2010));
     let filter = AlbumFilter {
@@ -949,7 +981,14 @@ async fn home_latest_releases_orders_by_original_date_and_respects_toggle() {
         ..AlbumFilter::default()
     };
     let decade = catalog
-        .list_albums(&filter, AlbumSort::Year, false, 20, &After::default())
+        .list_albums(
+            &LibraryView::everything(),
+            &filter,
+            AlbumSort::Year,
+            false,
+            20,
+            &After::default(),
+        )
         .await
         .expect("1970s albums");
     assert_eq!(decade.total, 1);

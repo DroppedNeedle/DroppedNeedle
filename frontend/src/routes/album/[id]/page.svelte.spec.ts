@@ -95,7 +95,8 @@ function localTrack(i: number, albumIdOfFile: string): LocalTrack {
 		format: 'flac',
 		cover_available: false,
 		art_missing: false,
-		favorite: false
+		favorite: false,
+		place: 'yours' as const
 	};
 }
 
@@ -105,6 +106,7 @@ function notHeld(id: string): Status {
 	return {
 		album_id: id === localAlbumId ? id : null,
 		in_library: false,
+		place: 'not_held',
 		track_count: 0,
 		tracks: []
 	};
@@ -120,6 +122,7 @@ function localAlbum(): RouteData<'GET /api/v3/library/albums/{id}'> {
 		cover_available: false,
 		art_missing: false,
 		favorite: false,
+		place: 'yours',
 		identity_state: 'matched',
 		guess_contradicted: guessContradicted,
 		is_compilation: false,
@@ -423,7 +426,7 @@ describe('popular track flames', () => {
 		];
 		status = (id) =>
 			id === albumId
-				? { album_id: localAlbumId, in_library: true, track_count: 2, tracks: [] }
+				? { album_id: localAlbumId, in_library: true, place: 'yours', track_count: 2, tracks: [] }
 				: notHeld(id);
 		const deluxePlan: Plan = {
 			album_id: localAlbumId,
@@ -499,7 +502,13 @@ describe('popular track flames', () => {
 describe('album download', () => {
 	it('offers a restricted user no Download', async () => {
 		downloadAllowed = false;
-		status = (id) => ({ album_id: id, in_library: true, track_count: 4, tracks: [] });
+		status = (id) => ({
+			album_id: id,
+			in_library: true,
+			place: 'yours',
+			track_count: 4,
+			tracks: []
+		});
 		signIn('user');
 		await renderPage();
 
@@ -608,7 +617,7 @@ describe('share links on a matched album', () => {
 	function mayShare(): void {
 		status = (id) =>
 			id === albumId
-				? { album_id: localAlbumId, in_library: true, track_count: 4, tracks: [] }
+				? { album_id: localAlbumId, in_library: true, place: 'yours', track_count: 4, tracks: [] }
 				: notHeld(id);
 		api.use({
 			'GET /api/v3/me/shares': { can_share: true, max_days: 365, shares: [] },
@@ -684,7 +693,7 @@ describe('matched album edition controls', () => {
 	function holdLocalCopy(): void {
 		status = (id) =>
 			id === albumId
-				? { album_id: localAlbumId, in_library: true, track_count: 0, tracks: [] }
+				? { album_id: localAlbumId, in_library: true, place: 'yours', track_count: 0, tracks: [] }
 				: notHeld(id);
 	}
 
@@ -742,7 +751,8 @@ describe('choosing the edition to request', () => {
 			'GET /api/v3/downloads/tasks': { items: [], page: 1, page_size: 100 },
 			'GET /api/v3/albums/{album_id}/basic': ({ params }) => ({
 				...basic(params.album_id),
-				in_library: false
+				in_library: false,
+				place: 'not_held'
 			}),
 			[requestRoute]: {
 				success: true,
@@ -871,7 +881,13 @@ describe('choosing the edition to request', () => {
 		// The copy was removed: the status names it but holds no files.
 		status = (id) =>
 			id === albumId
-				? { album_id: localAlbumId, in_library: false, track_count: 0, tracks: [] }
+				? {
+						album_id: localAlbumId,
+						in_library: false,
+						place: 'not_held',
+						track_count: 0,
+						tracks: []
+					}
 				: notHeld(id);
 		api.use({
 			'GET /api/v3/library/albums/{id}': ({ params }) =>
@@ -880,7 +896,8 @@ describe('choosing the edition to request', () => {
 					: apiError(404, 'NOT_FOUND', 'Unknown album'),
 			'GET /api/v3/albums/{album_id}/basic': ({ params }) => ({
 				...basic(params.album_id),
-				in_library: false
+				in_library: false,
+				place: 'not_held'
 			})
 		});
 		plan = {
@@ -980,7 +997,13 @@ describe('a copy the library holds under the same name', () => {
 	});
 
 	it('shows no note on an album the library holds', async () => {
-		status = (id) => ({ album_id: id, in_library: true, track_count: 4, tracks: [] });
+		status = (id) => ({
+			album_id: id,
+			in_library: true,
+			place: 'yours',
+			track_count: 4,
+			tracks: []
+		});
 		await renderPage();
 
 		await expect.element(page.getByText('In Library').first()).toBeVisible();
@@ -998,6 +1021,7 @@ describe('the page agrees with the edition', () => {
 				? {
 						album_id: localAlbumId,
 						in_library: true,
+						place: 'yours',
 						track_count: 4,
 						tracks: songs.map((_, i) => ({
 							...localTrack(i, localAlbumId),
@@ -1303,6 +1327,7 @@ describe('empty copies and forgetting an empty album', () => {
 		status = (id) => ({
 			album_id: id === albumId ? liveCopyId : id,
 			in_library: true,
+			place: 'yours',
 			track_count: 4,
 			tracks: []
 		});
@@ -1356,6 +1381,7 @@ describe('empty copies and forgetting an empty album', () => {
 		status = (id) => ({
 			album_id: id === localAlbumId ? localAlbumId : liveCopyId,
 			in_library: id !== localAlbumId,
+			place: 'not_held',
 			track_count: id === localAlbumId ? 0 : 4,
 			tracks: []
 		});
@@ -1418,6 +1444,7 @@ describe('empty copies and forgetting an empty album', () => {
 		status = () => ({
 			album_id: localAlbumId,
 			in_library: false,
+			place: 'not_held',
 			track_count: 0,
 			tracks: []
 		});
@@ -1466,6 +1493,7 @@ describe('empty copies and forgetting an empty album', () => {
 		status = () => ({
 			album_id: localAlbumId,
 			in_library: false,
+			place: 'not_held',
 			track_count: 0,
 			tracks: []
 		});
@@ -1653,6 +1681,7 @@ describe('per-copy album switcher and admin merge', () => {
 				return {
 					album_id: copy2Id,
 					in_library: true,
+					place: 'yours',
 					track_count: 1,
 					tracks: [{ ...copy2Track, below_cutoff: false, current_tier: 'lossless' }]
 				};
@@ -1660,6 +1689,7 @@ describe('per-copy album switcher and admin merge', () => {
 			return {
 				album_id: copy1Id,
 				in_library: true,
+				place: 'yours',
 				track_count: 1,
 				tracks: [{ ...copy1Track, below_cutoff: false, current_tier: 'lossless' }]
 			};

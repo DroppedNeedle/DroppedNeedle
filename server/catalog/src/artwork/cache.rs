@@ -41,6 +41,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use droppedneedle_kernel::clock::Clock;
 
 use crate::local::store::LocalCatalog;
+use crate::local::view::LibraryView;
 
 /// Least time between two full passes over the key records.
 const FULL_CLEAN_EVERY: Duration = Duration::from_secs(3600);
@@ -1117,7 +1118,11 @@ impl ArtworkCache {
         let _working = ClearOnDrop(&auto.working);
         auto.worked_out_at
             .store(self.clock.now_ms(), Ordering::Release);
-        let albums = auto.albums.stats().await.map(|stats| stats.total_albums);
+        let albums = auto
+            .albums
+            .stats(&LibraryView::everything())
+            .await
+            .map(|stats| stats.total_albums);
         let volume = auto.volume.clone();
         let free = blocking(move || {
             droppedneedle_library::adapters::free_bytes_for(&volume)

@@ -3,7 +3,9 @@
 //!
 //! Counts are streamable-only throughout: tracks whose file is missing or
 //! excluded never inflate album, artist, genre, or library totals. Favorite
-//! flags and counts reflect the caller only.
+//! flags and counts reflect the caller only, and so do the lists, counts and
+//! totals: they show the caller's library unless `view` asks for another
+//! part.
 
 mod extras;
 mod lists;
@@ -21,6 +23,20 @@ use super::stores::{AlbumRecord, ArtistRecord, TrackRecord};
 /// `linked` when an identity row exists, else `local_only`.
 fn identity_state(linked: bool) -> String {
     if linked { "linked" } else { "local_only" }.to_owned()
+}
+
+/// Where an album stands in the caller's library.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum LibraryPlace {
+    /// In their library.
+    Yours,
+    /// Asked for, waiting for an administrator.
+    Waiting,
+    /// On the server, not in their library.
+    OnServer,
+    /// Not on the server.
+    NotHeld,
 }
 
 /// One catalog album.
@@ -82,6 +98,9 @@ pub struct AlbumView {
     pub date_added: Option<f64>,
     /// True when the caller favorited this album.
     pub favorite: bool,
+    /// Where the album stands in the caller's library; `not_held` for one
+    /// with no streamable track.
+    pub place: LibraryPlace,
     /// The album's open MusicBrainz contribution, if any.
     pub contribution_id: Option<String>,
     /// That contribution's state: `draft`, `ready`, `seeded`, `verifying`
@@ -96,10 +115,12 @@ pub struct AlbumView {
     pub edition_label: Option<String>,
 }
 
-/// A library album with whether the caller favorited it and whether its
-/// cover is known missing.
-impl From<(AlbumRecord, bool, bool)> for AlbumView {
-    fn from((album, favorite, art_missing): (AlbumRecord, bool, bool)) -> Self {
+/// A library album with whether the caller favorited it, whether its cover
+/// is known missing, and where it stands in their library.
+impl From<(AlbumRecord, bool, bool, LibraryPlace)> for AlbumView {
+    fn from(
+        (album, favorite, art_missing, place): (AlbumRecord, bool, bool, LibraryPlace),
+    ) -> Self {
         Self {
             id: album.id,
             title: album.title,
@@ -123,6 +144,7 @@ impl From<(AlbumRecord, bool, bool)> for AlbumView {
             art_missing,
             date_added: album.date_added,
             favorite,
+            place,
             contribution_id: album.contribution_id,
             contribution_state: album.contribution_state,
             sample_track_title: None,
@@ -328,14 +350,18 @@ pub struct TrackView {
     pub art_missing: bool,
     /// True when the caller favorited this track.
     pub favorite: bool,
+    /// Where the owning album stands in the caller's library.
+    pub place: LibraryPlace,
     /// The track row's revision, which its removal echoes.
     pub row_revision: i64,
 }
 
-/// A library track with whether the caller favorited it and whether its
-/// album's cover is known missing.
-impl From<(TrackRecord, bool, bool)> for TrackView {
-    fn from((track, favorite, art_missing): (TrackRecord, bool, bool)) -> Self {
+/// A library track with whether the caller favorited it, whether its album's
+/// cover is known missing, and where that album stands in their library.
+impl From<(TrackRecord, bool, bool, LibraryPlace)> for TrackView {
+    fn from(
+        (track, favorite, art_missing, place): (TrackRecord, bool, bool, LibraryPlace),
+    ) -> Self {
         Self {
             id: track.id,
             title: track.title,
@@ -364,6 +390,7 @@ impl From<(TrackRecord, bool, bool)> for TrackView {
             cover_available: track.cover_available,
             art_missing,
             favorite,
+            place,
             row_revision: track.row_revision,
         }
     }

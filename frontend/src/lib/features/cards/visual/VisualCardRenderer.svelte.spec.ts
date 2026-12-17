@@ -25,6 +25,7 @@ const kindOfBlue: Albums['items'][number] = {
 	art_missing: true,
 	cover_available: false,
 	favorite: false,
+	place: 'yours',
 	guess_contradicted: false,
 	identity_state: 'linked',
 	is_compilation: false,

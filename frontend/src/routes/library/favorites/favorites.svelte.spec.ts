@@ -64,6 +64,7 @@ function makeAlbum(id: string, title: string): AlbumPage['items'][number] {
 		cover_available: false,
 		art_missing: true,
 		favorite: true,
+		place: 'yours',
 		date_added: 1,
 		contribution_id: null,
 		contribution_state: null
@@ -112,7 +113,8 @@ function makeTrack(id: string, title: string): TrackPage['items'][number] {
 		date_added: 1,
 		cover_available: false,
 		art_missing: true,
-		favorite: true
+		favorite: true,
+		place: 'yours'
 	};
 }
 
