@@ -674,6 +674,10 @@ const SHIPPED: &[(&str, &str)] = &[
         "0225_identify_backlog_and_root_top_indexes.sql",
         "a2e3e163bbb365501e57f1017047591b144810864fa11bc7a4810a80a11c1d51",
     ),
+    (
+        "0226_identify_claim_order_index.sql",
+        "bc7ac8b58da251b6919c9c650a8fbe22342ce9c4f4b833009087959e20aa52de",
+    ),
 ];
 
 /// 0224 adds `approved_by` and its partial index on `auth_tokens`: existing
@@ -9404,6 +9408,13 @@ fn scan_lookups_reach_albums_and_moves_by_key() {
             Regex::new(r"sqlite_autoindex_local_tracks_2 \(root_id=\?\)$").unwrap(),
         ),
         (
+            "droppedneedle_library::identify::sql::NEXT_CLAIMABLE_JOB",
+            Regex::new(
+                r"MULTI-INDEX OR|^SCAN library_identify_jobs|FOR LAST \d+ TERMS OF ORDER BY",
+            )
+            .unwrap(),
+        ),
+        (
             "droppedneedle_library::scan::sql::CURRENT_INVENTORY_COUNT",
             Regex::new(r"^(?:SCAN i\b|SEARCH i USING (?:COVERING )?INDEX \w+ \(run_id=\?\)$)")
                 .unwrap(),
@@ -11611,99 +11622,108 @@ fn download_tasks_cleared_at_upgrade_keeps_tasks_shown() {
     assert_eq!(revisions(&connection), (before.0 + 2, before.1 + 2));
 }
 
-/// 0203 adds only an index over a scan's inventory by scope, on the
-/// columns the discovery count joins.
+/// Migrations that only add, drop or rebuild indexes change nothing else.
+/// Each row names the indexes a migration takes away and the indexes it
+/// leaves new or rebuilt, with their key columns (`<expr>` for an
+/// expression); the schema before and after it must differ by exactly
+/// those. 0203 indexes a scan's inventory by scope; 0225 counts the day's
+/// backlog looks by creation time and reads a root's tracks at most one
+/// folder deep; 0226 rebuilds the claim index in claim order.
 #[test]
-fn scan_inventory_scope_upgrade_adds_one_index() {
-    let at = MIGRATIONS
-        .iter()
-        .position(|migration| migration.version == 203)
-        .expect("migration 0203 must be registered");
-    let connection = migrate(
-        Connection::open_in_memory().unwrap(),
-        &Chain::new(&MIGRATIONS[..at], None),
-    )
-    .unwrap();
-    let before = schema_rows(&connection);
-    let connection = migrate(connection, &Chain::new(&MIGRATIONS[..=at], None)).unwrap();
-    assert_eq!(scalar(&connection, "PRAGMA user_version"), 203);
-    let mut after = schema_rows(&connection);
-    after.retain(|row| !before.contains(row));
-    assert_eq!(
-        after
-            .iter()
-            .map(|(kind, name, table, _)| (kind.as_str(), name.as_str(), table.as_str()))
-            .collect::<Vec<_>>(),
-        [(
-            "index",
-            "idx_scan_inventory_scope",
-            "library_scan_inventory"
-        )]
-    );
-    let columns = texts(
-        &connection,
-        "SELECT name FROM pragma_index_info(?1) ORDER BY seqno",
-        ["idx_scan_inventory_scope"],
-    );
-    assert_eq!(
-        columns,
-        [
-            "run_id",
-            "root_id",
-            "scope_relative_path",
-            "discovery_generation"
-        ]
-    );
-}
-
-/// 0225 adds only two partial indexes: the day's backlog looks counted by
-/// creation time, and a root's tracks at most one folder deep.
-#[test]
-fn identify_backlog_and_root_top_upgrade_adds_two_indexes() {
-    let at = MIGRATIONS
-        .iter()
-        .position(|migration| migration.version == 225)
-        .expect("migration 0225 must be registered");
-    let connection = migrate(
-        Connection::open_in_memory().unwrap(),
-        &Chain::new(&MIGRATIONS[..at], None),
-    )
-    .unwrap();
-    let before = schema_rows(&connection);
-    let connection = migrate(connection, &Chain::new(&MIGRATIONS[..=at], None)).unwrap();
-    assert_eq!(scalar(&connection, "PRAGMA user_version"), 225);
-    let mut after = schema_rows(&connection);
-    after.retain(|row| !before.contains(row));
-    assert_eq!(
-        after
-            .iter()
-            .map(|(kind, name, table, _)| (kind.as_str(), name.as_str(), table.as_str()))
-            .collect::<Vec<_>>(),
-        [
-            (
-                "index",
-                "idx_identify_jobs_historical_created",
-                "library_identify_jobs"
-            ),
-            ("index", "idx_local_tracks_root_top", "local_tracks"),
-        ]
-    );
-    for (index, columns) in [
-        ("idx_identify_jobs_historical_created", &["created_at"][..]),
+fn index_only_upgrades_change_only_their_indexes() {
+    type Index<'a> = (&'a str, &'a str, &'a [&'a str]);
+    let cases: [(i64, &[(&str, &str)], &[Index]); 3] = [
         (
-            "idx_local_tracks_root_top",
-            &["root_id", "relative_path"][..],
+            203,
+            &[],
+            &[(
+                "idx_scan_inventory_scope",
+                "library_scan_inventory",
+                &[
+                    "run_id",
+                    "root_id",
+                    "scope_relative_path",
+                    "discovery_generation",
+                ],
+            )],
         ),
-    ] {
-        assert_eq!(
-            texts(
-                &connection,
-                "SELECT name FROM pragma_index_info(?1) ORDER BY seqno",
-                [index],
-            ),
-            columns,
-            "{index}"
-        );
+        (
+            225,
+            &[],
+            &[
+                (
+                    "idx_identify_jobs_historical_created",
+                    "library_identify_jobs",
+                    &["created_at"],
+                ),
+                (
+                    "idx_local_tracks_root_top",
+                    "local_tracks",
+                    &["root_id", "relative_path"],
+                ),
+            ],
+        ),
+        (
+            226,
+            &[("idx_identify_jobs_claim", "library_identify_jobs")],
+            &[(
+                "idx_identify_jobs_claim",
+                "library_identify_jobs",
+                &["state", "priority", "created_at", "not_before_at"],
+            )],
+        ),
+    ];
+    for (version, dropped, created) in cases {
+        let at = MIGRATIONS
+            .iter()
+            .position(|migration| migration.version == version)
+            .unwrap_or_else(|| panic!("migration {version} must be registered"));
+        let connection = migrate(
+            Connection::open_in_memory().unwrap(),
+            &Chain::new(&MIGRATIONS[..at], None),
+        )
+        .unwrap();
+        let before = schema_rows(&connection);
+        let connection = migrate(connection, &Chain::new(&MIGRATIONS[..=at], None)).unwrap();
+        assert_eq!(scalar(&connection, "PRAGMA user_version"), version);
+        let after = schema_rows(&connection);
+        let index = |(kind, name, table, _): &(String, String, String, Option<String>)| {
+            assert_eq!(kind, "index", "{version} changes {name}");
+            (name.clone(), table.clone())
+        };
+        let gone: Vec<_> = before
+            .iter()
+            .filter(|row| !after.contains(row))
+            .map(index)
+            .collect();
+        let new: Vec<_> = after
+            .iter()
+            .filter(|row| !before.contains(row))
+            .map(index)
+            .collect();
+        let owned = |name: &str, table: &str| (name.to_owned(), table.to_owned());
+        let dropped: Vec<_> = dropped
+            .iter()
+            .map(|(name, table)| owned(name, table))
+            .collect();
+        let created_names: Vec<_> = created
+            .iter()
+            .map(|(name, table, _)| owned(name, table))
+            .collect();
+        assert_eq!(gone, dropped, "{version} takes away");
+        assert_eq!(new, created_names, "{version} leaves");
+        for (index, _, columns) in created {
+            assert_eq!(
+                texts(
+                    &connection,
+                    "SELECT COALESCE(name, '<expr>') FROM pragma_index_xinfo(?1) \
+                     WHERE key = 1 ORDER BY seqno",
+                    [index],
+                ),
+                *columns,
+                "{version} {index}"
+            );
+        }
     }
 }
 

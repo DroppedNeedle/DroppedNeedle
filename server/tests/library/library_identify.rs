@@ -773,6 +773,51 @@ fn queue_claims_by_priority() {
         .expect("claim");
     assert_eq!(first.id, "job-auto");
     assert_eq!(first.priority, PRIORITY_NEW_OR_CHANGED);
+
+    // Across live states the claim takes priority, then age, then insert
+    // order: a due deferred job and a running job whose lease lapsed
+    // compete with queued ones, and a deferred job not yet due waits. The
+    // deferred and queued jobs share an age, so insert order decides
+    // between states too.
+    let now = 120_000;
+    for (id, state, not_before, created) in [
+        ("job-deferred", "deferred", now - 1, 25),
+        ("job-waits", "deferred", now + 1, 10),
+        ("job-queued", "queued", 0, 25),
+        ("job-tie-b", "queued", 0, 40),
+        ("job-tie-a", "queued", 0, 40),
+    ] {
+        rig.db
+            .execute(
+                "INSERT INTO library_identify_jobs (id, local_album_id, kind, priority, state, \
+                 not_before_at, input_revision, idempotency_key, created_at, updated_at) \
+                 VALUES (?1, 'album-a', 'automatic', ?2, ?3, ?4, 'r', ?1, ?5, ?5)",
+                params![id, PRIORITY_NEW_OR_CHANGED, state, not_before, created],
+            )
+            .unwrap();
+    }
+    rig.db
+        .execute(
+            "UPDATE library_identify_jobs SET created_at = 30 WHERE id = 'job-auto'",
+            [],
+        )
+        .unwrap();
+    let order: Vec<String> =
+        std::iter::from_fn(|| rig.store.claim(now, LEASE_SECONDS * 1000).unwrap())
+            .map(|job| job.id)
+            .collect();
+    assert_eq!(
+        order,
+        [
+            "job-deferred",
+            "job-queued",
+            "job-auto",
+            "job-tie-b",
+            "job-tie-a",
+            "job-manual",
+            "job-backlog",
+        ]
+    );
 }
 
 #[test]
