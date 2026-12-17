@@ -697,7 +697,7 @@ impl DownloadWorker {
 
     /// Blocklist a failed release by source identity, scoped to the album
     /// for retry-clearing, with the outcome that failed it.
-    async fn quarantine_failed(
+    pub(super) async fn quarantine_failed(
         &self,
         task: &TaskRow,
         attempt: &AttemptRow,

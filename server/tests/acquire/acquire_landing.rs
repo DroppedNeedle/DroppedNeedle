@@ -352,6 +352,21 @@ async fn finished_downloads_land_in_the_library_or_wait_for_review() {
     );
     assert!(outcomes.len() > 1, "failed over: {outcomes:?}");
     assert!(outcomes.iter().all(|outcome| outcome == "held"));
+    // Every copy landed short is blocklisted, the last one too: nothing
+    // replaces it, but the retry of the task must not fetch it again.
+    let blocked: Vec<String> = acquire.db.db().column(
+        "SELECT reason_code FROM download_quarantine WHERE release_group_mbid = ?1",
+        [BAD_GROUP],
+    );
+    assert_eq!(
+        blocked.len(),
+        outcomes.len(),
+        "one block per copy: {blocked:?}"
+    );
+    assert!(
+        blocked.iter().all(|code| code == "tracks_missing"),
+        "{blocked:?}"
+    );
     // Every hold and decision stores a reason this version knows, and the
     // task's outcome is that hold, typed: the sentence comes from it.
     let codes: Vec<String> = acquire.db.db().column(
@@ -370,6 +385,102 @@ async fn finished_downloads_land_in_the_library_or_wait_for_review() {
         task.outcome_code
     );
     assert!(!acquire.flows.library.contains(BAD_GROUP).await);
+}
+
+/// The retry of a task whose last copy landed short takes the other
+/// release on offer, not the blocklisted one again.
+#[tokio::test]
+async fn the_retry_of_a_copy_that_landed_short_takes_another_release() {
+    let db = AcquireDb::scratch().expect("scratch db");
+    db.add_user("u-ada", "Ada", "user").await.expect("user");
+    let dir = db.path().parent().expect("scratch dir").to_path_buf();
+    let config = Arc::new(
+        ConfigStore::scratch(&dir, Crypto::from_key_bytes(&[7u8; 32]).expect("key"))
+            .expect("config"),
+    );
+    let clock = Arc::new(droppedneedle_kernel::test_support::ManualClock::at(
+        1_700_000_000_000,
+    ));
+    let platform = TestPlatform::on(db.db(), &dir)
+        .clock(Arc::clone(&clock) as Arc<dyn droppedneedle_kernel::clock::Clock>)
+        .settings(config)
+        .build()
+        .await;
+    save_policy(&platform.settings, |policy| {
+        policy.max_failover_attempts = 1;
+        policy.auto_retry_base_interval_minutes = 1;
+    });
+    let (library, _) = library_at(&platform);
+    let music = dir.join("music");
+    std::fs::create_dir_all(&music).expect("music root");
+    library
+        .scans
+        .add_root(
+            Some("music".to_owned()),
+            music.to_string_lossy().into_owned(),
+            EffectivePolicy::Automatic,
+        )
+        .expect("root adds");
+    let downloads = dir.join("downloads");
+    // Two of the album's three songs: each import takes its files away, so
+    // they are laid down again before every pass.
+    let lay_files = || {
+        vec![
+            land_file(
+                &downloads.join("short"),
+                "01 - Mysterons.flac",
+                "flac_full_01.flac",
+                "Mysterons",
+                1,
+            ),
+            land_file(
+                &downloads.join("short"),
+                "02 - Sour Times.flac",
+                "flac_full_02.flac",
+                "Sour Times",
+                2,
+            ),
+        ]
+    };
+    let files = lay_files();
+    let lengths = [length_ms(&files[0]), length_ms(&files[1]), None];
+    let releases: Arc<dyn ReleaseSource> = Arc::new(Releases(vec![release(
+        GOOD_RELEASE,
+        GOOD_GROUP,
+        &["Mysterons", "Sour Times", "Glory Box"],
+        &lengths,
+    )]));
+    let (acquire, fixed) = acquire_serving(
+        &platform,
+        &library,
+        Arc::new(LibraryLanding::new(&library, every_priority(releases))),
+    );
+    // Every search offers both releases; both land the same two songs.
+    fixed.offer(&["rel-a", "rel-b"]);
+    fixed.serve(&downloads, &files);
+    acquire
+        .journal
+        .run("test.seed", |store| {
+            store.insert_task(&new_task("t-short", GOOD_GROUP), 1.0)
+        })
+        .await
+        .expect("task");
+
+    // With one attempt each, the task settles on the first copy and its
+    // automatic retry starts a new task, which has no list of tried
+    // releases of its own.
+    for pass in 1..10 {
+        lay_files();
+        acquire.worker.run_once(pass).await;
+        acquire.worker.wait_for_landings().await;
+        clock.advance(30 * 60_000);
+    }
+    let tried: Vec<String> = acquire.db.db().column(
+        "SELECT json_extract(handle_json, '$.release_identity') FROM download_attempts \
+         ORDER BY rowid",
+        [],
+    );
+    assert_eq!(tried, ["rel-a", "rel-b"], "each release is fetched once");
 }
 
 /// A download the import checks turn down blocklists its source with the

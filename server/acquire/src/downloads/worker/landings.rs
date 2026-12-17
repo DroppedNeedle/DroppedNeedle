@@ -479,13 +479,20 @@ impl DownloadWorker {
                     .await;
             }
             LandingResult::Imported { complete: false } | LandingResult::Held { .. } => {
-                if origin == Origin::Poll
-                    && report.files_unheld == 0
-                    && self.can_fail_over(task).await
-                {
-                    // A release that finished but did not deliver what
-                    // was asked is blocklisted before the failover, so the
-                    // next candidate is a different source; held rows stay.
+                // A release that finished but did not deliver what was asked
+                // is blocklisted, so the next candidate is a different source
+                // and a retry does not fetch it again; held rows stay.
+                let blocklist = origin == Origin::Poll && report.files_unheld == 0;
+                let failovers_left = if blocklist {
+                    self.failovers_left(task).await
+                } else {
+                    None
+                };
+                let outcome = TaskOutcome::new(
+                    Reason::TracksMissing,
+                    "the download did not deliver every requested track",
+                );
+                if failovers_left == Some(true) {
                     self.forget_landing(&attempt.id);
                     self.fail_over(
                         now,
@@ -493,17 +500,29 @@ impl DownloadWorker {
                         attempt,
                         source,
                         handle,
-                        TaskOutcome::new(
-                            Reason::TracksMissing,
-                            "the download did not deliver every requested track",
-                        ),
+                        outcome,
                         Some(QuarantineReason::VerifyFailed),
                     )
                     .await;
                     return;
                 }
-                self.settle_short(task, attempt, &report.result, report.files_unheld > 0, now)
+                let settled = self
+                    .settle_short(task, attempt, &report.result, report.files_unheld > 0, now)
                     .await;
+                // The last failover is spent: nothing replaces this release,
+                // but the retry of a short task must not pick it again. A
+                // walk that could not be read blocklists nothing.
+                if failovers_left == Some(false) && settled {
+                    self.quarantine_failed(
+                        task,
+                        attempt,
+                        handle,
+                        QuarantineReason::VerifyFailed,
+                        outcome,
+                        now,
+                    )
+                    .await;
+                }
             }
             LandingResult::Rejected(rejection) => match (rejection.disposition, origin) {
                 (Disposition::Permanent, Origin::Poll) => {
@@ -566,7 +585,8 @@ impl DownloadWorker {
 
     /// Settle a landing that held files or landed short, with no candidate
     /// left: tracks imported by this or an earlier landing make it partial,
-    /// held files alone make it a failure held for review.
+    /// held files alone make it a failure held for review. Answers whether
+    /// the settle was saved.
     async fn settle_short(
         &self,
         task: &TaskRow,
@@ -574,7 +594,7 @@ impl DownloadWorker {
         result: &LandingResult,
         preserve_attempt: bool,
         now: f64,
-    ) {
+    ) -> bool {
         let held = match result {
             LandingResult::Held { code, .. } => {
                 Some((*code, format!("Held for review: {}", code.message())))
@@ -611,9 +631,11 @@ impl DownloadWorker {
                 Ok(status)
             })
             .await;
-        if let Some(status) = settled {
-            self.announce_settled(task, status).await;
-        }
+        let Some(status) = settled else {
+            return false;
+        };
+        self.announce_settled(task, status).await;
+        true
     }
 
     /// Fail a landed task; a reimport of a partial task stays partial.
@@ -635,17 +657,14 @@ impl DownloadWorker {
             .await;
     }
 
-    /// Whether another candidate may still be tried for this task.
-    async fn can_fail_over(&self, task: &TaskRow) -> bool {
-        let Some(attempts) = self.attempts(&task.id).await else {
-            return false;
-        };
+    /// Whether another candidate may still be tried for this task, or `None`
+    /// while the attempts or the settings cannot be read.
+    async fn failovers_left(&self, task: &TaskRow) -> Option<bool> {
+        let attempts = self.attempts(&task.id).await?;
         // While the settings do not read no other candidate is tried. Passes
         // are skipped then, so no poll landing reaches this in practice.
-        let Some(config) = self.settings.config() else {
-            return false;
-        };
-        handled_count(&attempts, None) < config.max_failover_attempts
+        let config = self.settings.config()?;
+        Some(handled_count(&attempts, None) < config.max_failover_attempts)
     }
 
     async fn waits(&self, task_id: &str, attempt_id: &str) -> u32 {
