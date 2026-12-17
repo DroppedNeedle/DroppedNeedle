@@ -32,7 +32,6 @@ use rusqlite::Connection;
 use crate::clock::Clock;
 
 use super::{
-    analyze::AnalyzeService,
     backup::{BackupError, BackupKind, BackupService},
     checkpoint::{ACTIVE_HIGH_WATER_BYTES, ACTIVE_LOW_WATER_BYTES, CheckpointService},
     error::DbError,
@@ -180,15 +179,12 @@ pub async fn open_runtime(config: &DbConfig) -> Result<DbRuntime, DbError> {
         Arc::clone(&config.clock),
     )
     .with_water(high_water, low_water);
-    // Cloned before the statistics service is attached: the relief thread
-    // shares the policy, the hold and the latest record, and owns nothing
-    // that keeps the lane or the read pools alive. A `Db` there would keep
-    // both alive from the watch it belongs to, and a runtime dropped
-    // without shutdown would leak the watch's threads.
+    // The relief thread shares the policy, the hold and the latest record,
+    // and owns nothing that keeps the lane or the read pools alive. A `Db`
+    // there would keep both alive from the watch it belongs to, and a
+    // runtime dropped without shutdown would leak the watch's threads.
     let relief = checkpoint.clone();
     let oldest = reads.clone();
-    let checkpoint =
-        checkpoint.with_analyze(AnalyzeService::new(db.clone(), Arc::clone(&config.clock)));
     let mut watch = lane.watch(move || ReliefPass {
         error: relief.run_relief().error,
         oldest_read: oldest.oldest(),

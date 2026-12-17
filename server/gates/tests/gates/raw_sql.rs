@@ -25,6 +25,13 @@ const ALLOWED_LITERALS: &[AllowedLiteral] = &[
               table is never in the schema, so there is nothing to prepare it against",
     },
     AllowedLiteral {
+        path: "kernel/src/db/analyze.rs",
+        starts_with: "DELETE FROM sqlite_stat1 WHERE tbl = ?1 AND idx IS NULL",
+        whole: true,
+        why: "drops a table's stale whole-table statistics row; SQLite creates `sqlite_stat1` \
+              at the first ANALYZE, so the schema it would be prepared against has none",
+    },
+    AllowedLiteral {
         path: "compat/src/jellyfin/router.rs",
         starts_with: "DELETE",
         whole: true,

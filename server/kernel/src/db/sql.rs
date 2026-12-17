@@ -11,10 +11,19 @@ crate::sql! {
     pub(super) STATS_PRESENT = "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'sqlite_stat1')";
     /// The streamable track count the statistics are measured against.
     pub(super) INDEXED_TRACKS = "SELECT COALESCE(SUM(indexed_tracks), 0) FROM catalog_track_format_stats";
-    /// Every table to analyze: no SQLite, virtual or full-text shadow tables.
-    pub(super) ANALYZED_TABLES = "SELECT name FROM sqlite_schema WHERE type = 'table' \
-             AND name NOT LIKE 'sqlite_%' AND sql NOT LIKE 'CREATE VIRTUAL TABLE%' \
-             AND name NOT LIKE '%\\_fts\\_%' ESCAPE '\\' ORDER BY name";
+    /// Every table planner statistics measure (no SQLite, virtual or
+    /// full-text shadow tables), one row per index, or one row with no
+    /// index for a table that has none, in table order.
+    pub(super) ANALYZE_UNITS = "SELECT t.name AS table_name, l.wr AS without_rowid, \
+             i.name AS index_name, COALESCE(i.partial, 0) AS partial, \
+             COALESCE(i.origin, '') AS origin FROM sqlite_schema t \
+             JOIN pragma_table_list(t.name) l ON l.schema = 'main' \
+             LEFT JOIN pragma_index_list(t.name) i \
+             WHERE t.type = 'table' AND t.name NOT LIKE 'sqlite_%' \
+             AND t.sql NOT LIKE 'CREATE VIRTUAL TABLE%' \
+             AND t.name NOT LIKE '%\\_fts\\_%' ESCAPE '\\' ORDER BY t.name, i.name";
+    /// One row per page of the named b-tree, read in tree order.
+    pub(super) BTREE_PAGES = "SELECT pageno FROM dbstat WHERE name = ?1";
     /// Forget the last planner statistics run, so the next check takes
     /// them again: a migration may have added indexes or rebuilt tables,
     /// whose statistics SQLite then holds none of.
@@ -53,5 +62,13 @@ crate::sql! {
     pub(super) row LastAnalyze for [LAST_ANALYZE] {
         analyzed_at: Millis,
         indexed_tracks: i64,
+    }
+    /// One table and one of its indexes, for planning a statistics pass.
+    pub(super) row AnalyzeUnit for [ANALYZE_UNITS] {
+        table_name: String,
+        without_rowid: bool,
+        index_name: Option<String>,
+        partial: bool,
+        origin: String,
     }
 }

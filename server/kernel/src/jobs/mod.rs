@@ -17,6 +17,7 @@
 //! Always-on loops spawned at boot:
 //!
 //! - [`checkpoint::JOB_NAME`]: WAL checkpoint passes.
+//! - [`planner_stats::JOB_NAME`]: planner statistics passes.
 //! - [`presence::JOB_NAME`]: now-playing presence polling.
 //! - [`personal_mix::JOB_NAME`]: daily personal-mix rebuilds.
 //! - [`playlist_sync::JOB_NAME`]: Navidrome playlist file sync.
@@ -41,6 +42,7 @@ pub mod discovery_demand;
 pub mod events_kick;
 pub mod events_watcher;
 pub mod personal_mix;
+pub mod planner_stats;
 pub mod playlist_export;
 pub mod playlist_sync;
 pub mod plugin_ticks;
@@ -63,6 +65,7 @@ pub use tokio_util::sync::CancellationToken;
 /// Always-on loops the boot path spawns, in spawn order.
 pub const BOOT_JOBS: &[&str] = &[
     checkpoint::JOB_NAME,
+    planner_stats::JOB_NAME,
     presence::JOB_NAME,
     personal_mix::JOB_NAME,
     playlist_sync::JOB_NAME,

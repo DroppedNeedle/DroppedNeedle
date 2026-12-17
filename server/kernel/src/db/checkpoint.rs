@@ -222,7 +222,6 @@ pub struct CheckpointService {
     /// The read pools' counts. Never the pools themselves or the handle
     /// that owns them: this service is cloned into the relief thread.
     reads: ReadActivity,
-    analyze: Option<super::analyze::AnalyzeService>,
     /// Cached `PRAGMA page_size` (immutable for an open database), 0 until
     /// read on the first successful pass.
     page_size: Arc<AtomicI64>,
@@ -260,7 +259,6 @@ impl CheckpointService {
             last_truncate: Arc::new(Mutex::new(None)),
             hold,
             reads,
-            analyze: None,
             page_size: Arc::new(AtomicI64::new(0)),
             connection: Arc::new(Mutex::new(None)),
         }
@@ -273,19 +271,6 @@ impl CheckpointService {
             high_water, low_water,
         )));
         self
-    }
-
-    /// Refresh planner statistics from the checkpoint loop (see
-    /// [`super::analyze`]).
-    #[must_use]
-    pub fn with_analyze(mut self, analyze: super::analyze::AnalyzeService) -> Self {
-        self.analyze = Some(analyze);
-        self
-    }
-
-    /// The statistics refresher the checkpoint loop drives, when wired.
-    pub fn analyze(&self) -> Option<&super::analyze::AnalyzeService> {
-        self.analyze.as_ref()
     }
 
     /// True while bulk writes are held. Nothing else ever is.

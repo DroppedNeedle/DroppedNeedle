@@ -11,10 +11,11 @@
 //! [`JobQueue`] beside the supervisor, areas take it to enqueue, and each
 //! registered kind's handler gets a supervised runner at boot.
 //!
-//! Every loop runs on its real backend: checkpoint passes, the now-playing
-//! feed and its upstream session pollers, the media servers' MBID warmups,
-//! the Navidrome playlist export, events settings reads, the concerts
-//! sweep, library precache and the personal mix.
+//! Every loop runs on its real backend: checkpoint passes, planner
+//! statistics, the now-playing feed and its upstream session pollers, the
+//! media servers' MBID warmups, the Navidrome playlist export, events
+//! settings reads, the concerts sweep, library precache and the personal
+//! mix.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicI64, Ordering};
@@ -23,14 +24,15 @@ use std::time::Duration;
 use tokio::sync::watch;
 
 use droppedneedle_catalog::concerts::ConcertsSweep;
-use droppedneedle_kernel::db::CheckpointService;
 use droppedneedle_kernel::db::cache::CacheError;
+use droppedneedle_kernel::db::{AnalyzeService, CheckpointService};
 use droppedneedle_kernel::jobs::cache_sync::CacheSyncStatus;
 use droppedneedle_kernel::jobs::checkpoint;
 use droppedneedle_kernel::jobs::discovery_demand::{self, DemandTick};
 use droppedneedle_kernel::jobs::events_kick::{self, EventsKick, FnKick, KickOutcome};
 use droppedneedle_kernel::jobs::events_watcher::{self, PollTimeSource};
 use droppedneedle_kernel::jobs::personal_mix::{self, PersonalMixer};
+use droppedneedle_kernel::jobs::planner_stats;
 use droppedneedle_kernel::jobs::playlist_export::M3uPlaylistExporter;
 use droppedneedle_kernel::jobs::playlist_sync;
 use droppedneedle_kernel::jobs::precache::{self, PrecacheLimits};
@@ -256,6 +258,7 @@ pub fn catalog_precache(
 pub struct JobsSetup {
     supervisor: Supervisor,
     checkpoint: CheckpointService,
+    analyze: AnalyzeService,
     playlist: ProdPlaylistSync,
     presence: (RegistryFeed, RemoteSessionPollers),
     warmups: Warmups,
@@ -364,6 +367,7 @@ impl JobsSetup {
         Self {
             supervisor: platform.supervisor.clone(),
             checkpoint,
+            analyze: AnalyzeService::new(platform.db.clone(), platform.clock.clone()),
             playlist: PlaylistSyncState {
                 connection: config.live::<NavidromeConnection>(),
                 exporter: M3uPlaylistExporter::new(platform.db.clone()),
@@ -446,6 +450,12 @@ impl JobsSetup {
             checkpoint::default_schedule(),
         )
         .map_err(already_running(checkpoint::JOB_NAME))?;
+        planner_stats::spawn_on(
+            &self.supervisor,
+            self.analyze.clone(),
+            planner_stats::default_schedule(),
+        )
+        .map_err(already_running(planner_stats::JOB_NAME))?;
         presence::spawn_on(
             &self.supervisor,
             self.presence.0.clone(),
