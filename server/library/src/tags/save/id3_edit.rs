@@ -39,9 +39,10 @@ pub(super) enum Id3Edit {
         owner: String,
         value: Option<String>,
     },
-    /// The one `USLT` frame: its text, or none to remove it.
+    /// The one `USLT` frame: its language, description and text, or none
+    /// to remove it.
     Lyrics {
-        text: Option<String>,
+        frame: Option<([u8; 3], String, String)>,
     },
     /// Every frame with this id after the save, as raw payloads (none
     /// removes them).
@@ -224,7 +225,10 @@ pub(super) fn resolve_fields(
                 value: values.into_iter().next(),
             }),
             Id3Target::Lyrics => push(Id3Edit::Lyrics {
-                text: (!edit.values.is_empty()).then(|| edit.values.join("\n")),
+                frame: (!edit.values.is_empty()).then(|| {
+                    let (language, description) = lyrics_home(tag);
+                    (language, description, edit.values.join("\n"))
+                }),
             }),
             Id3Target::Pair(id, slot) => {
                 let index = match pairs.iter().position(|(known, _, _)| *known == id) {
@@ -464,16 +468,16 @@ pub(super) fn apply(
                     ));
                 }
             }
-            Id3Edit::Lyrics { text } => {
+            Id3Edit::Lyrics { frame } => {
                 // By id: the frame may be one put back raw.
                 let _ = native
                     .remove(&FrameId::Valid(std::borrow::Cow::Borrowed("USLT")))
                     .count();
-                if let Some(text) = text {
+                if let Some((language, description, text)) = frame {
                     native.insert(Frame::UnsynchronizedText(UnsynchronizedTextFrame::new(
                         TextEncoding::UTF8,
-                        *b"XXX",
-                        "",
+                        *language,
+                        description.clone(),
                         text.clone(),
                     )));
                 }
@@ -682,6 +686,27 @@ fn repair_id3_text(native: &mut Id3v2Tag, truth: Option<&DeepId3>) {
         }
         true
     });
+}
+
+/// The language and description new lyrics go out with: those of the one
+/// `USLT` the tag holds. lofty writes only a language of three letters, so
+/// any other goes out as `XXX` (unknown), as lyrics for a tag with none do.
+fn lyrics_home(tag: Option<&DeepId3>) -> ([u8; 3], String) {
+    let mut held = tag
+        .into_iter()
+        .flat_map(|tag| &tag.frames)
+        .filter(|frame| frame.id == "USLT");
+    let (language, description) = match (held.next(), held.next()) {
+        (Some(frame), None) => decode_lang_text(&frame.payload)
+            .map(|(language, description, _)| (language, description))
+            .unwrap_or_default(),
+        _ => Default::default(),
+    };
+    if language.iter().all(u8::is_ascii_alphabetic) {
+        (language, description)
+    } else {
+        (*b"XXX", description)
+    }
 }
 
 /// `frame` carrying `status` as its status flags.

@@ -125,9 +125,10 @@ impl TagFormat for Id3 {
         a.key() == b.key()
     }
 
-    /// A text, user text or `UFID` edit whose frame already holds its
-    /// values (or that removes a frame the tag lacks) changes nothing;
-    /// dropping it keeps the frame's status flags.
+    /// A text, user text, `UFID` or lyrics edit whose frame already holds
+    /// its values (or that removes a frame the tag lacks) changes nothing;
+    /// dropping it keeps the frame's status flags, and lyrics their
+    /// language.
     fn unchanged(tag: &DeepId3, edit: &Id3Edit) -> bool {
         match edit {
             Id3Edit::Text { id, values } => {
@@ -177,7 +178,12 @@ impl TagFormat for Id3 {
                     _ => false,
                 }
             }
-            Id3Edit::Lyrics { .. } | Id3Edit::Raw { .. } => false,
+            Id3Edit::Lyrics { frame } => match (id3_read(tag, TagField::Lyrics), frame) {
+                (FieldRead::Absent, None) => true,
+                (FieldRead::Values(held), Some((_, _, text))) => held == [text.as_str()],
+                _ => false,
+            },
+            Id3Edit::Raw { .. } => false,
         }
     }
 
@@ -846,7 +852,7 @@ fn verify_id3(
         && edits.iter().all(|edit| match edit {
             Id3Edit::Text { values, .. } | Id3Edit::User { values, .. } => values.is_empty(),
             Id3Edit::Ufid { value, .. } => value.is_none(),
-            Id3Edit::Lyrics { text } => text.is_none(),
+            Id3Edit::Lyrics { frame } => frame.is_none(),
             Id3Edit::Raw { payloads, .. } => payloads.is_empty(),
         });
     match (had_tag, before, after) {
@@ -948,11 +954,11 @@ fn verify_id3(
                     landed.len() == 1 && landed[0].payload == payload
                 }
             },
-            Id3Edit::Lyrics { text } => match text {
+            Id3Edit::Lyrics { frame } => match frame {
                 None => landed.is_empty(),
-                Some(text) => {
+                Some(frame) => {
                     landed.len() == 1
-                        && decode_uslt(&landed[0].payload).ok().as_deref() == Some(text.as_str())
+                        && decode_lang_text(&landed[0].payload).ok().as_ref() == Some(frame)
                 }
             },
             Id3Edit::Raw { id, payloads } => {

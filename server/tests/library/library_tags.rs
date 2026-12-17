@@ -4551,6 +4551,81 @@ fn title_save_keeps_frames_lofty_rewrites() {
     }
 }
 
+/// Lyrics written back as they are (an undo or a restore replays every
+/// field) leave their `USLT` byte for byte. New text keeps the language
+/// and description of the frame it replaces; a language that is not three
+/// letters cannot be written, and a file with no lyrics names none, so
+/// both go out as `XXX`.
+#[test]
+fn lyrics_keep_their_language() {
+    let uslt = |lang: &[u8], desc: &str, text: &str| {
+        let mut payload = vec![0];
+        payload.extend_from_slice(lang);
+        payload.extend_from_slice(format!("{desc}\0{text}").as_bytes());
+        payload
+    };
+    // The frame's language, description and text, whatever its encoding.
+    let held = |path: &Path| -> Vec<(Vec<u8>, String, String)> {
+        id3_frames(path)
+            .1
+            .into_iter()
+            .filter(|(id, _)| id == "USLT")
+            .map(|(_, payload)| {
+                let mut body = vec![payload[0]];
+                body.extend_from_slice(&payload[4..]);
+                let mut strings = id3_strings(&body).into_iter();
+                (
+                    payload[1..4].to_vec(),
+                    strings.next().unwrap_or_default(),
+                    strings.next().unwrap_or_default(),
+                )
+            })
+            .collect()
+    };
+    let lyrics = |text: &str| [TagEdit::new(TagField::Lyrics, texts(&[text]))];
+    for major in [3, 4] {
+        let name = |what: &str| format!("lyrics-{what}-{major}");
+        for (what, lang, kept) in [("eng", b"eng", b"eng"), ("no-lang", b"\0\0\0", b"XXX")] {
+            let frames = [
+                ("TIT2", latin1(&["Song"])),
+                ("USLT", uslt(lang, "words", "One\nTwo")),
+            ];
+            let (_dir, path) = raw_id3_mp3(&name(what), major, &frames);
+            let (_, before) = id3_view(&path);
+
+            tags::save_tags(&path, &lyrics("One\nTwo")).unwrap();
+            assert_eq!(id3_view(&path).1, before, "{what} v2.{major}: same text");
+
+            tags::save_tags(&path, &lyrics("Three")).unwrap();
+            assert_eq!(
+                held(&path),
+                [(kept.to_vec(), "words".to_owned(), "Three".to_owned())],
+                "{what} v2.{major}: new text"
+            );
+        }
+
+        // An empty frame reads as no lyrics: a restore's removal leaves it.
+        let frames = [
+            ("TIT2", latin1(&["Song"])),
+            ("USLT", uslt(b"eng", "words", "")),
+        ];
+        let (_dir, path) = raw_id3_mp3(&name("empty"), major, &frames);
+        let (_, before) = id3_view(&path);
+        tags::save_tags(&path, &[TagEdit::new(TagField::Lyrics, Vec::new())]).unwrap();
+        assert_eq!(id3_view(&path).1, before, "v2.{major}: empty lyrics");
+
+        let (_dir, path) = raw_id3_mp3(&name("none"), major, &[("TIT2", latin1(&["Song"]))]);
+        tags::save_tags(&path, &lyrics("New")).unwrap();
+        assert_eq!(
+            held(&path),
+            [(b"XXX".to_vec(), String::new(), "New".to_owned())],
+            "v2.{major}: no lyrics before"
+        );
+        tags::save_tags(&path, &[TagEdit::new(TagField::Lyrics, Vec::new())]).unwrap();
+        assert!(held(&path).is_empty(), "v2.{major}: removed");
+    }
+}
+
 /// Status flags no longer block a save, so the `ETCO` from #671 (flags
 /// `0x2000`) imports instead of refusing. Frames the save leaves alone
 /// keep their payload and their status flags, raw and text frames alike;
