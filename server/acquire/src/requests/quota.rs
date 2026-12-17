@@ -351,7 +351,11 @@ impl QuotaLedger {
 
     /// One account's role, or `None` when the account does not exist.
     pub async fn role_of(&self, user_id: &str) -> Result<Option<Role>, RequestsError> {
-        self.requests.role_of(user_id).await
+        Ok(self
+            .requests
+            .account_of(user_id)
+            .await?
+            .map(|account| account.role()))
     }
 
     /// Whole-library indexed bytes.

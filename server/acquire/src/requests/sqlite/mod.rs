@@ -24,6 +24,7 @@ pub use editions::EditionStore;
 pub use mixes::PersonalMixStore;
 pub(crate) use requests::HistoryOrder;
 pub use requests::RequestStore;
+pub(crate) use requests::row_key;
 pub use wanted::{WantedStore, WatchChange, WatchCheck};
 pub(crate) use wanted::{rearm_after_removal, stop_after_removal};
 

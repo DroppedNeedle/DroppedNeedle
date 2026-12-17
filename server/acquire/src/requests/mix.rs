@@ -27,7 +27,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use futures_util::future::BoxFuture;
-use rusqlite::{OptionalExtension, params_from_iter};
+use rusqlite::params_from_iter;
 
 use super::RequestsState;
 use super::error::RequestsError;
@@ -492,7 +492,7 @@ impl PersonalMixBuilder {
         }
         self.match_library_files(&mut mix).await?;
 
-        let Some((role, name)) = self.owner_of(user_id).await? else {
+        let Some(owner) = self.requests.store.account_of(user_id).await? else {
             return Ok(MixOutcome::skipped(SkipReason::UserNotFound, None));
         };
         let playlist_id = self
@@ -500,9 +500,9 @@ impl PersonalMixBuilder {
             .await?;
         let requested = if feedback.is_some()
             && self.prefs.prefs(user_id).await.auto_request_personal_mix
-            && self.granted(user_id, role).await?
+            && self.granted(user_id, owner.role()).await?
         {
-            self.request_missing(user_id, role, name, &mix).await
+            self.request_missing(&owner, &mix).await
         } else {
             0
         };
@@ -926,15 +926,8 @@ impl PersonalMixBuilder {
     /// holds nothing the user hid, under the standing grant. A quota or
     /// storage refusal ends the walk: every further ask would be refused the
     /// same way.
-    async fn request_missing(
-        &self,
-        user_id: &str,
-        role: Role,
-        name: Option<String>,
-        mix: &[MixTrack],
-    ) -> u32 {
+    async fn request_missing(&self, principal: &Principal, mix: &[MixTrack]) -> u32 {
         let service = RequestsService::new(&self.requests);
-        let principal = Principal::acting_for(user_id, role, name);
         let mut requested = 0u32;
         let mut seen: HashSet<&str> = HashSet::new();
         for track in mix {
@@ -955,11 +948,14 @@ impl PersonalMixBuilder {
                 auto_download_artist: false,
                 made_from: Some(MadeFrom::WeeklyMix),
             };
-            match service.request_album_granted(&principal, &intake).await {
+            match service.request_album_granted(principal, &intake).await {
                 Ok(response) if response.task_id.is_some() => requested += 1,
                 Ok(_) => {}
                 Err(RequestsError::QuotaExceeded { .. } | RequestsError::StorageFull { .. }) => {
-                    tracing::info!(user_id, "personal mix: request quota reached; stopping");
+                    tracing::info!(
+                        user_id = principal.user_id(),
+                        "personal mix: request quota reached; stopping"
+                    );
                     break;
                 }
                 Err(error) => {
@@ -969,28 +965,6 @@ impl PersonalMixBuilder {
             }
         }
         requested
-    }
-
-    /// The mix owner's role and the name their requests show.
-    async fn owner_of(
-        &self,
-        user_id: &str,
-    ) -> Result<Option<(Role, Option<String>)>, RequestsError> {
-        let user_id = user_id.to_owned();
-        let row: Option<(String, Option<String>)> = self
-            .requests
-            .library
-            .db()
-            .read("mix.owner", move |conn| {
-                conn.query_row(super::sql::MIX_OWNER.text(), [user_id], |row| {
-                    Ok((row.get(0)?, row.get(1)?))
-                })
-                .optional()
-                .map_err(DbError::from)
-            })
-            .await
-            .map_err(|error| RequestsError::internal(&error))?;
-        Ok(row.map(|(role, name)| (Role::from_stored(&role), name)))
     }
 }
 

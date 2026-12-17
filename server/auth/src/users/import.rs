@@ -16,7 +16,8 @@ use super::super::federated::users::{
 };
 use super::error::UsersError;
 use super::models::{
-    ImportCandidateListResponse, ImportCandidateView, ImportUsersResponse, UserRecord,
+    ImportCandidateListResponse, ImportCandidateView, ImportUsersResponse, LibrarySetting,
+    UserRecord,
 };
 use super::roles::{Admin, Role};
 use super::services::{self, MAX_DISPLAY_NAME_LEN, store_internal, user_response as render_user};
@@ -216,6 +217,7 @@ async fn import_one(
             role: Role::User,
             created_at: clock_now(deps),
             last_login_at: None,
+            library: LibrarySetting::WHOLE,
         };
         match deps.users.insert(user.clone()).await {
             Ok(()) => {

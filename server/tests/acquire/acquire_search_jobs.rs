@@ -258,6 +258,7 @@ async fn manual_search_ranks_folders_and_fetches_the_picked_one() {
     mock.script_responses(vec![halfway, complete]);
 
     let Rig {
+        db,
         journal,
         staging,
         settings,
@@ -339,6 +340,15 @@ async fn manual_search_ranks_folders_and_fetches_the_picked_one() {
         .pick(&owner, &job_id, 1, false)
         .await
         .expect("pick starts a download");
+    let waits: (String, String, bool) = db.db().row(
+        "SELECT user_id, request_key, approved FROM acquire_album_waits",
+        [],
+    );
+    assert_eq!(
+        waits,
+        ("u1".to_owned(), GROUP.to_owned(), false),
+        "the searcher waits for the album they picked"
+    );
     assert!(matches!(
         jobs.pick(&owner, &job_id, 0, false).await,
         Err(SearchJobError::Conflict(_))
@@ -424,11 +434,43 @@ async fn manual_search_ranks_folders_and_fetches_the_picked_one() {
         reason.action(),
         "Check that your download clients and indexers are running, then search again."
     );
+    // u1 and u3 are on a cancelled request for it, which the watch starts
+    // again. The watch is u2's, who stopped it and asked for nothing since.
+    db.add_user("u3", "W", "user").await.expect("user seeds");
+    db.write("test.waits", |tx| {
+        tx.execute_batch(
+            "DELETE FROM acquire_album_waits;
+             INSERT INTO request_history (musicbrainz_id_lower, musicbrainz_id, artist_name,
+                 album_title, requested_at, status, user_id, request_kind)
+             SELECT release_group_mbid, release_group_mbid, 'A', 'B', 1, 'cancelled', 'u1',
+                 'album' FROM search_jobs WHERE album_title = 'Protection';
+             INSERT INTO request_history_requesters (user_id, musicbrainz_id_lower,
+                 requested_at)
+             SELECT u.id, h.musicbrainz_id_lower, 1 FROM request_history h
+                 JOIN auth_users u ON u.id IN ('u1', 'u3');
+             INSERT INTO wanted_watches (release_group_mbid_lower, release_group_mbid, user_id,
+                 artist_name, album_title, kind, state, created_at, next_check_at)
+             SELECT musicbrainz_id_lower, musicbrainz_id, 'u2', 'A', 'B', 'missing', 'stopped',
+                 1, 1 FROM request_history;",
+        )?;
+        Ok(())
+    })
+    .await
+    .expect("earlier asks cleared");
     let watch_state = jobs
         .dismiss(&owner, &down_job_id)
         .await
         .expect("failed search can be dismissed to watchlist");
     assert_eq!(watch_state, "watching");
+    let waits: Vec<String> = db.db().column(
+        "SELECT user_id FROM acquire_album_waits ORDER BY user_id",
+        [],
+    );
+    assert_eq!(
+        waits,
+        ["u1", "u3"],
+        "who keeps watching waits, and who is on the request; not the watch's owner"
+    );
     drop(staging);
 }
 
@@ -692,6 +734,15 @@ async fn an_admin_picks_for_another_users_parked_download() {
         .expect("task exists");
     assert_eq!(task.user_id, "u1", "the download stays the requester's");
     assert_eq!(task.candidate_index, Some(0));
+    let waits: (String, bool, i64) = rig.db.db().row(
+        "SELECT user_id, approved, asked_at FROM acquire_album_waits",
+        [],
+    );
+    assert_eq!(
+        waits,
+        ("u1".to_owned(), true, 1_000_000),
+        "an admin's pick approves the album for the requester, as of their own ask"
+    );
     drop(rig.staging);
 }
 
@@ -729,6 +780,14 @@ async fn an_admin_cancels_another_users_parked_download() {
         "another plain user cannot cancel it"
     );
 
+    // Its plan no longer reads, which must not keep the search open.
+    rig.db
+        .write("test.damage", |tx| {
+            tx.execute("UPDATE download_tasks SET plan_json = 'not a plan'", [])?;
+            Ok(())
+        })
+        .await
+        .expect("plan damaged");
     let admin = test_principal("admin-1", Role::Admin, "sess-admin", SessionKind::Standard);
     rig.jobs
         .cancel(&admin, &job_id)
@@ -1748,6 +1807,11 @@ async fn pick_is_refused_while_the_album_downloads() {
                 username: Some("complete".to_owned()),
                 candidate_index: 0,
                 quality_waived: false,
+                picker: droppedneedle_acquire::downloads::queue_rows::Viewer {
+                    user_id: "u1".to_owned(),
+                    admin: false,
+                },
+                searched_at: 1_000.0,
             },
         )
         .await

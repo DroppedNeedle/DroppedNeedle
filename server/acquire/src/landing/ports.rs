@@ -106,6 +106,10 @@ pub struct ImportRequest {
     /// The user the removal of replaced tracks is recorded for; `None` for
     /// work that belongs to no user.
     pub actor: Option<String>,
+    /// The people whose libraries the album joins once the files land: an
+    /// upload's uploader, or whoever a held import is for. A download's
+    /// requesters land when its task settles.
+    pub holders: Vec<droppedneedle_library::holdings::Holder>,
     /// Files that came with the album and are none of its music; the
     /// library files those its patterns name beside the music.
     pub sidecars: Vec<droppedneedle_library::import::SidecarSource>,

@@ -1,0 +1,176 @@
+//! The statements of each person's library (`library_user_albums`), and
+//! the one read rule every library list applies to it.
+//!
+//! A person sees an album by one rule, given as named binds so a list
+//! statement can carry it whatever its own numbering:
+//! - `:view_user`: the person;
+//! - `:view_whole`: 1 when they see the whole library, else 0;
+//! - `:view_open`: 1 when their asks read as theirs (they see the whole
+//!   library, or their adds do not wait), else 0.
+//!
+//! An `added` row shows the album and a `removed` row hides it; an `asked`
+//! row shows it only while asks are open; with no row, a whole library
+//! shows it. So a promotion, approval turned off, or a switch to the whole
+//! library shows waiting asks at once with no write, and a later
+//! restriction makes them wait again.
+
+use droppedneedle_auth::LibraryMode;
+
+/// The read rule on one album id column, `$table.$column`.
+#[doc(hidden)]
+#[macro_export]
+macro_rules! view_sees_album {
+    ($table:literal, $column:literal) => {
+        concat!(
+            "COALESCE((SELECT CASE vm.state WHEN 'added' THEN 1 WHEN 'removed' THEN 0 \
+             ELSE :view_open END FROM library_user_albums vm \
+             WHERE vm.user_id = :view_user AND vm.local_album_id = ",
+            $table,
+            ".",
+            $column,
+            "), :view_whole) = 1"
+        )
+    };
+}
+
+/// An album the person sees: one the server holds ([`crate::owned_album!`])
+/// that their library shows.
+#[macro_export]
+macro_rules! visible_album {
+    ($album:literal) => {
+        concat!(
+            $crate::owned_album!($album),
+            " AND ",
+            $crate::view_sees_album!($album, "id")
+        )
+    };
+}
+
+/// Whether the person's library shows track `$track`'s album. Only that:
+/// it says nothing of whether the track is live, which the caller's own
+/// rule decides.
+#[macro_export]
+macro_rules! view_sees_track {
+    ($track:literal) => {
+        $crate::view_sees_album!($track, "local_album_id")
+    };
+}
+
+/// The rows of `library_user_albums` alias `$m` that make an album one of
+/// the person's own: added, or asked while their asks are open.
+#[macro_export]
+macro_rules! member_rows {
+    ($m:literal) => {
+        concat!(
+            $m,
+            ".user_id = :view_user AND (",
+            $m,
+            ".state = 'added' OR (",
+            $m,
+            ".state = 'asked' AND :view_open = 1))"
+        )
+    };
+}
+
+/// An album no account's library shows: every whole-library account
+/// removed it, and no own-library account added it (or asked for it while
+/// its asks are open). Whether asks are open mirrors
+/// `Principal::adds_wait` and changes with it.
+#[macro_export]
+macro_rules! in_nobodys_library {
+    ($album:literal) => {
+        concat!(
+            "NOT EXISTS (SELECT 1 FROM auth_users nu WHERE nu.library_mode = 'whole' \
+             AND NOT EXISTS (SELECT 1 FROM library_user_albums nr \
+             WHERE nr.user_id = nu.id AND nr.local_album_id = ",
+            $album,
+            ".id AND nr.state = 'removed')) \
+             AND NOT EXISTS (SELECT 1 FROM library_user_albums nm \
+             JOIN auth_users nu ON nu.id = nm.user_id \
+             WHERE nm.local_album_id = ",
+            $album,
+            ".id AND nu.library_mode = 'own' AND (nm.state = 'added' \
+             OR (nm.state = 'asked' AND NOT (nu.adds_need_approval = 1 AND nu.role = 'user'))))"
+        )
+    };
+}
+
+droppedneedle_kernel::sql! {
+    /// One account as work done for it reads it: its role, the name its
+    /// requests show and its library setting.
+    fragment ACCOUNT_COLUMNS = "id, role, COALESCE(username_display, username) AS name, \
+         library_mode, adds_need_approval";
+    /// One account by id.
+    pub(super) ACCOUNT = "SELECT " + ACCOUNT_COLUMNS + " FROM auth_users WHERE id = ?1";
+    /// The accounts with ids `?1` (a JSON list).
+    pub(super) ACCOUNTS = "SELECT " + ACCOUNT_COLUMNS + " FROM auth_users \
+         WHERE id IN (SELECT value FROM json_each(?1))";
+    pub(super) row Account for [ACCOUNT, ACCOUNTS] {
+        id: String,
+        role: String,
+        name: Option<String>,
+        library_mode: LibraryMode,
+        adds_need_approval: bool,
+    }
+    /// Person `?1`'s next change stamp from `?2` (ms): never below their
+    /// latest one, so their stamp only grows.
+    fragment NEXT_STAMP = "MAX(?2, COALESCE((SELECT MAX(s.changed_at) FROM library_user_albums s \
+         WHERE s.user_id = ?1), 0) + 1)";
+    /// Album `?3` lands in person `?1`'s library as `?4` at `?2`: an ask
+    /// becomes theirs when `?4` is `added`, an album they removed before
+    /// they asked (`?5`, ms) comes back, and one they removed since stays
+    /// out. An album already theirs stays as it is.
+    pub(super) LAND = "INSERT INTO library_user_albums (user_id, local_album_id, state, \
+         changed_at) VALUES (?1, ?3, ?4, " + NEXT_STAMP + ") \
+         ON CONFLICT (user_id, local_album_id) DO UPDATE SET state = excluded.state, \
+         changed_at = excluded.changed_at \
+         WHERE library_user_albums.state <> 'added' \
+         AND library_user_albums.state <> excluded.state \
+         AND NOT (library_user_albums.state = 'removed' AND library_user_albums.changed_at > ?5)";
+    /// The albums tracks `?1` (a JSON list) are on.
+    pub(super) ALBUMS_OF_TRACKS = "SELECT DISTINCT local_album_id FROM local_tracks \
+         WHERE id IN (SELECT value FROM json_each(?1))";
+    /// The albums of tracks `?3` (a JSON list) join person `?1`'s library
+    /// as `?4` at `?2`, where they have no row: never over a removal.
+    pub(super) ADD_TRACK_ALBUMS = "INSERT INTO library_user_albums (user_id, local_album_id, \
+         state, changed_at) SELECT DISTINCT ?1, t.local_album_id, ?4, " + NEXT_STAMP + " \
+         FROM local_tracks t WHERE t.id IN (SELECT value FROM json_each(?3)) \
+         ON CONFLICT DO NOTHING";
+    /// Copy the `?3` rows of album `?1` onto album `?2`, where the person
+    /// has no row there, only a removal older than theirs, or, for an
+    /// `added`, only an ask.
+    pub(super) FOLLOW_ALBUM = "INSERT INTO library_user_albums (user_id, local_album_id, state, \
+         changed_at) SELECT m.user_id, ?2, m.state, m.changed_at FROM library_user_albums m \
+         WHERE m.local_album_id = ?1 AND m.state = ?3 \
+         ON CONFLICT (user_id, local_album_id) DO UPDATE SET state = excluded.state, \
+         changed_at = excluded.changed_at \
+         WHERE (library_user_albums.state = 'removed' \
+         AND library_user_albums.changed_at < excluded.changed_at) \
+         OR (library_user_albums.state = 'asked' AND excluded.state = 'added')";
+    /// Drop album `?1`'s asks: they moved onto the album that took its place.
+    pub(super) DROP_ALBUM_ASKS = "DELETE FROM library_user_albums \
+         WHERE local_album_id = ?1 AND state = 'asked'";
+    /// Everyone who added the album of track `?1` gains the album of track
+    /// `?2`, where they have no row there.
+    pub(super) FOLLOW_CONTINUATION = "INSERT INTO library_user_albums (user_id, local_album_id, \
+         state, changed_at) SELECT m.user_id, n.local_album_id, 'added', m.changed_at \
+         FROM local_tracks o JOIN local_tracks n ON n.id = ?2 \
+         JOIN library_user_albums m ON m.local_album_id = o.local_album_id AND m.state = 'added' \
+         WHERE o.id = ?1 AND n.local_album_id <> o.local_album_id \
+         ON CONFLICT DO NOTHING";
+    /// The head of person `:view_user`'s library: how many albums they
+    /// removed, how many are their own, and their latest change stamp
+    /// (0 with no row). A list read with it agrees on one snapshot. The
+    /// stamp moves only on a person's own writes: songs moving, merges,
+    /// continuations and dropped asks keep it, and bump `catalog_revision`
+    /// instead, so a memo keyed by the stamp also keys the revision.
+    pub HEAD = "SELECT COALESCE(SUM(m.state = 'removed'), 0) AS removed, \
+         COALESCE(SUM(m.state = 'added' OR (m.state = 'asked' AND :view_open = 1)), 0) AS members, \
+         COALESCE(MAX(m.changed_at), 0) AS stamp \
+         FROM library_user_albums m WHERE m.user_id = :view_user";
+    pub row Head for [HEAD] {
+        removed: i64,
+        members: i64,
+        stamp: i64,
+    }
+}

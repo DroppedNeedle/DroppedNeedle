@@ -261,6 +261,11 @@ pub struct Adoption {
     /// back unchanged.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub set_aside: bool,
+    /// The people whose libraries the album the file lands on joins: an
+    /// upload's uploader, or whoever a held import is for. A download's
+    /// requesters land when its task settles instead.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub holders: Vec<crate::holdings::Holder>,
     /// What the placement read of the joined copy's folder. The commit
     /// refuses the bundle when the copy has moved since; a resumed commit
     /// has none and finishes.
@@ -335,6 +340,9 @@ impl Adoption {
             join: journaled.and_then(|adopt| adopt.join.clone()).or(join),
             track: journaled.and_then(|adopt| adopt.track.clone()).or(track),
             set_aside: journaled.is_some_and(|adopt| adopt.set_aside) || set_aside,
+            holders: journaled
+                .map(|adopt| adopt.holders.clone())
+                .unwrap_or_default(),
             copy_seal: None,
         }
     }

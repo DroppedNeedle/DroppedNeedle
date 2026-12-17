@@ -16,6 +16,7 @@ use super::sql;
 use crate::db::{AcquireDb, ms_from_secs_f64 as ms, secs_f64_from_ms as secs};
 use crate::held::store::{EntryOrigin, GroupKey, HeldRows, NewEntry, NewFile};
 use crate::reason::Reason;
+use droppedneedle_library::holdings::Holder;
 use serde::Serialize;
 use utoipa::ToSchema;
 
@@ -157,6 +158,20 @@ fn write_error(error: DbError) -> StoreError {
 }
 
 impl JobRecord {
+    /// The uploader, whose library the album joins once the files land. An
+    /// upload is a curator's, so it never waits for approval; the import
+    /// folder's albums belong to nobody.
+    pub(crate) fn uploader(&self) -> Vec<Holder> {
+        match (&self.user_id, self.source) {
+            (Some(user_id), DropJobSource::Upload) => vec![Holder {
+                user_id: user_id.clone(),
+                approval: false,
+                asked_at: (self.created_at * 1000.0).round() as i64,
+            }],
+            _ => Vec::new(),
+        }
+    }
+
     /// One row of [`sql::JOB_ROW`], without its items.
     fn from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Self> {
         Ok(Self {

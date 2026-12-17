@@ -86,6 +86,7 @@ use super::{
     tokens::hash_token,
 };
 use crate::sqlite::{ApiKeys, Sessions};
+use crate::users::models::LibrarySetting;
 use crate::users::roles::Principal;
 use droppedneedle_kernel::clock::Clock;
 use droppedneedle_kernel::config::TrustedProxies;
@@ -224,6 +225,7 @@ pub async fn require_session(
             key.user_id,
             key.username,
             key.username_display,
+            LibrarySetting::from_stored(key.library_mode, false),
             key.id,
             extracted.transport,
         ));
@@ -274,6 +276,7 @@ pub async fn require_session(
         valid.username,
         valid.username_display,
         valid.role,
+        valid.library,
         record.id,
         record.kind,
         transport,

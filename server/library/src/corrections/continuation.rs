@@ -853,6 +853,7 @@ fn sweep(
         })?
         .collect::<rusqlite::Result<_>>()?;
     retarget_references(tx, "track", old, new)?;
+    crate::holdings::follow_continuation(tx, old, new)?;
     let playback_events = retargeter.retarget_track_in_tx(tx, old, new)?;
 
     let entries = strings(

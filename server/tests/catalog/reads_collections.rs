@@ -810,6 +810,83 @@ async fn editors_change_songs_and_only_songs() {
             ],
         })
     );
+
+    // Songs put in a person's own list join the owner's library, a
+    // collaborator's included; one from an album they removed leaves it
+    // out. Taking a song back out of the list keeps its album.
+    let db = rig.runtime.db();
+    db.write(
+        droppedneedle_kernel::db::Lane::Foreground,
+        "seed removal",
+        |tx| {
+            tx.execute(
+                "INSERT INTO library_user_albums (user_id, local_album_id, state, changed_at) \
+                 VALUES ('u-ada', 'alb-x', 'removed', 1)",
+                [],
+            )?;
+            Ok::<_, droppedneedle_kernel::db::DbError>(())
+        },
+    )
+    .await
+    .unwrap();
+    let local = |file: &str| {
+        json!({"track_name": "Song", "artist_name": "Copies", "album_name": "Any",
+            "source_type": "local", "track_source_id": file})
+    };
+    let mut entries = Vec::new();
+    for (list, file) in [
+        (id.as_str(), "trk-x"),
+        (id.as_str(), "trk-y"),
+        ("pl-5", "trk-d"),
+    ] {
+        let (status, body) = call(
+            &app,
+            Method::POST,
+            &format!("/api/v3/playlists/{list}/tracks"),
+            Some(ADA),
+            Some(json!({"tracks": [local(file)]})),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{list} {file}: {body}");
+        entries.push(
+            body["tracks"][0]["id"]
+                .as_str()
+                .unwrap_or_default()
+                .to_owned(),
+        );
+    }
+    let holdings = || async {
+        db.read("holdings", |conn| {
+            let mut statement = conn.prepare(
+                "SELECT user_id || ' ' || local_album_id || ' ' || state \
+                 FROM library_user_albums ORDER BY user_id, local_album_id",
+            )?;
+            let rows = statement.query_map([], |row| row.get(0))?;
+            Ok::<Vec<String>, droppedneedle_kernel::db::DbError>(rows.collect::<Result<_, _>>()?)
+        })
+        .await
+        .unwrap()
+    };
+    let held = [
+        "u-ada alb-x removed",
+        "u-ada alb-y added",
+        "u-bob alb-d added",
+    ];
+    assert_eq!(holdings().await, held);
+    let (status, body) = call(
+        &app,
+        Method::DELETE,
+        &format!("{tracks}/{}", entries[1]),
+        Some(ADA),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(
+        holdings().await,
+        held,
+        "the album stays once its song leaves"
+    );
 }
 
 /// The store itself refuses a write to another user's playlist: Bob's
@@ -1757,12 +1834,18 @@ async fn remote_playlist_import_lands_in_the_users_playlists() {
 /// owns the playlist, with no one opening it first: what apps read, as
 /// they never resolve sources themselves (#788). A playlist whose only
 /// such entry names a source it does not list (a YouTube radio save) is
-/// found too.
+/// found too. The albums join each owner's library, and an approved Spotify
+/// sync approves only the songs it took: one added to the same list by hand
+/// waits for an admin.
 #[tokio::test]
 async fn a_landing_links_every_playlist_without_a_visit() {
     use droppedneedle_catalog::collections::service::CollectionsService;
+    use droppedneedle_catalog::collections::store::playlists::{
+        NewEntry, PlaylistStore, SourceAlbum, SourceEntry, SourcePlace, Written,
+    };
     const GROUP: &str = "0a0b0c0d-0001-4000-8000-000000000001";
     const MISSING: &str = "0a0b0c0d-0001-4000-8000-000000000002";
+    const SYNCED: &str = "0a0b0c0d-0001-4000-8000-000000000003";
     let rig = Rig::open().await;
     let app = rig.app();
     let entry = |name: &str, album_id: &str, track_number: i32| {
@@ -1781,7 +1864,13 @@ async fn a_landing_links_every_playlist_without_a_visit() {
             ADA,
             json!([entry("Opener", GROUP, 1), entry("Opener", MISSING, 1)]),
         ),
-        (BOB, json!([radio_save("Second Song", GROUP, 2)])),
+        (
+            BOB,
+            json!([
+                radio_save("Second Song", GROUP, 2),
+                entry("Harbour", SYNCED, 1)
+            ]),
+        ),
     ] {
         let (_, created) = call(
             &app,
@@ -1811,8 +1900,139 @@ async fn a_landing_links_every_playlist_without_a_visit() {
     };
     assert_eq!(pass().await, 0, "nothing to link before the album lands");
 
+    // Both owners keep their own library and their adds wait for an admin,
+    // who approved the Spotify sync of both lists. Ada's takes a song she
+    // had already added by hand under the same name; Bob's takes one on the
+    // album his own "Harbour" is on.
+    let ids: Vec<String> = playlists
+        .iter()
+        .map(|(_, one)| one.rsplit('/').next().unwrap_or_default().to_owned())
+        .collect();
+    let (adas, bobs) = (ids[0].clone(), ids[1].clone());
+    rig.runtime
+        .db()
+        .write(
+            droppedneedle_kernel::db::Lane::Foreground,
+            "seed restricted owners",
+            move |tx| {
+                tx.execute(
+                    "UPDATE auth_users SET library_mode = 'own', adds_need_approval = 1 \
+                     WHERE id IN ('u-ada', 'u-bob')",
+                    [],
+                )?;
+                for id in ids {
+                    tx.execute(
+                        "INSERT INTO acquire_playlist_syncs (playlist_id, enabled, enabled_at, \
+                         next_check_at, grant_state) VALUES (?1, 1, 1, 1, 'approved')",
+                        [id],
+                    )?;
+                }
+                let mut sql = format!(
+                    "INSERT INTO local_artists (id, display_name, folded_name, kind, created_at, \
+                     updated_at) VALUES ('art-s', 'Aurora', 'aurora', 'group', 1, 1); \
+                     INSERT INTO local_albums (id, root_id, grouping_key, title, title_folded, \
+                     album_artist_id, grouping_source, created_at, updated_at) VALUES \
+                     ('alb-s', 'r1', 'gs', 'S', 's', 'art-s', 'automatic', 1, 1), \
+                     ('alb-i', 'r1', 'gi', 'I', 'i', 'art-s', 'automatic', 1, 1), \
+                     ('alb-h', 'r1', 'gh', 'H', 'h', 'art-s', 'automatic', 1, 1), \
+                     ('alb-o', 'r1', 'go', 'O', 'o', 'art-s', 'automatic', 1, 1); \
+                     INSERT INTO local_album_external_identities (local_album_id, provider, \
+                     release_group_mbid, decision_source, selected_at) VALUES \
+                     ('alb-s', 'musicbrainz', '{SYNCED}', 'automatic', 1);"
+                );
+                for (id, album, title, number) in [
+                    ("trk-s1", "alb-s", "Harbour", 1),
+                    ("trk-s2", "alb-s", "Lanterns", 2),
+                    ("trk-i", "alb-i", "Inlet", 1),
+                    ("trk-h", "alb-h", "Hollow", 1),
+                    ("trk-o", "alb-o", "Outro", 1),
+                ] {
+                    sql.push_str(&format!(
+                        "INSERT INTO local_tracks (id, local_album_id, root_id, file_path, \
+                         relative_path, path_hash, file_size_bytes, file_mtime_ns, \
+                         stat_revision, title, title_folded, album_title, album_title_folded, \
+                         disc_number, track_number, file_format, availability, ingest_source, \
+                         imported_at, membership_source) VALUES ('{id}', '{album}', 'r1', \
+                         '/m/{id}.flac', '{id}.flac', 'h-{id}', 1, 1, 's-{id}', '{title}', \
+                         '{title}', 'T', 't', 1, {number}, 'flac', 'indexed', 'scan', 1, \
+                         'automatic');"
+                    ));
+                }
+                tx.execute_batch(&sql)?;
+                Ok::<_, droppedneedle_kernel::db::DbError>(())
+            },
+        )
+        .await
+        .unwrap();
+    let store = PlaylistStore::new(CollectionsDb::new(
+        rig.runtime.db().clone(),
+        std::sync::Arc::new(droppedneedle_kernel::clock::SystemClock),
+    ));
+    // A song the sync takes: waiting for its album, or with its file known.
+    let take = |owner: &'static str, list: String, title: &str, album: &str, file: Option<&str>| {
+        let song = SourceEntry {
+            song_id: format!("sp-{title}"),
+            album: SourceAlbum::default(),
+            entry: NewEntry {
+                track_name: title.to_owned(),
+                artist_name: "Aurora".to_owned(),
+                album_name: "First Light".to_owned(),
+                album_id: Some(album.to_owned()),
+                source_type: file.map_or("", |_| "local").to_owned(),
+                track_source_id: file.map(str::to_owned),
+                library_file_id: file.map(str::to_owned),
+                ..NewEntry::default()
+            },
+        };
+        let store = store.clone();
+        async move {
+            match store
+                .owned_by(owner)
+                .append_from_source(&list, vec![song], SourcePlace::End)
+                .await
+                .unwrap()
+            {
+                Written::Done(taken) => (taken.added.len(), taken.seeded),
+                Written::Missing => panic!("the list is {owner}'s"),
+            }
+        }
+    };
+    assert_eq!(
+        take("u-ada", adas, "Opener", GROUP, None).await,
+        (0, 1),
+        "paired with the entry she added"
+    );
+    assert_eq!(
+        take("u-bob", bobs.clone(), "Lanterns", SYNCED, None).await,
+        (1, 0)
+    );
     rig.seed_owned_album(GROUP).await;
-    assert_eq!(pass().await, 2);
+    assert_eq!(pass().await, 4);
+    let holding = || async {
+        rig.runtime
+            .db()
+            .read("holding", |conn| {
+                let mut statement = conn.prepare(
+                    "SELECT user_id || ' ' || local_album_id || ' ' || state \
+                     FROM library_user_albums ORDER BY user_id, local_album_id",
+                )?;
+                let rows = statement.query_map([], |row| row.get(0))?;
+                Ok::<Vec<String>, droppedneedle_kernel::db::DbError>(
+                    rows.collect::<Result<_, _>>()?,
+                )
+            })
+            .await
+            .unwrap()
+    };
+    assert_eq!(
+        holding().await,
+        [
+            "u-ada alb-a asked",
+            "u-bob alb-a asked",
+            "u-bob alb-s added"
+        ],
+        "linked: the sync's own song is approved, hand-added ones wait"
+    );
     let mut files = Vec::new();
     for (user, one) in &playlists {
         let (_, detail) = call(&app, Method::GET, one, Some(*user), None).await;
@@ -1822,10 +2042,61 @@ async fn a_landing_links_every_playlist_without_a_visit() {
     }
     assert_eq!(
         files,
-        [Some("trk-a1".to_owned()), None, Some("trk-a2".to_owned())],
-        "both owners' entries for the album, and only those"
+        [
+            Some("trk-a1".to_owned()),
+            None,
+            Some("trk-a2".to_owned()),
+            Some("trk-s1".to_owned()),
+            Some("trk-s2".to_owned()),
+        ],
+        "both owners' entries for the albums, and only those"
     );
     assert_eq!(pass().await, 0, "a second pass finds nothing left to link");
+
+    // The same holds for songs whose file is known as they are written.
+    let (status, body) = call(
+        &app,
+        Method::POST,
+        &format!("{}/tracks", playlists[1].1),
+        Some(BOB),
+        Some(
+            json!({"tracks": [{"track_name": "Hollow", "artist_name": "Aurora",
+                "album_name": "H", "source_type": "local", "track_source_id": "trk-h"}]}),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(
+        take("u-bob", bobs.clone(), "Inlet", MISSING, Some("trk-i")).await,
+        (1, 0)
+    );
+    assert_eq!(
+        holding().await,
+        [
+            "u-ada alb-a asked",
+            "u-bob alb-a asked",
+            "u-bob alb-h asked",
+            "u-bob alb-i added",
+            "u-bob alb-s added",
+        ],
+        "inserted: the sync's own song is approved, a hand-added one waits"
+    );
+
+    // With the sync turned off its approval covers nothing more.
+    rig.runtime
+        .db()
+        .write(
+            droppedneedle_kernel::db::Lane::Foreground,
+            "sync off",
+            |tx| {
+                tx.execute("UPDATE acquire_playlist_syncs SET enabled = 0", [])?;
+                Ok::<_, droppedneedle_kernel::db::DbError>(())
+            },
+        )
+        .await
+        .unwrap();
+    take("u-bob", bobs, "Outro", MISSING, Some("trk-o")).await;
+    assert!(holding().await.contains(&"u-bob alb-o asked".to_owned()));
 }
 
 /// An imported entry with no source yet links to the library's copy once

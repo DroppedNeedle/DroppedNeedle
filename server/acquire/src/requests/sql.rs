@@ -55,16 +55,70 @@ droppedneedle_kernel::sql! {
            AND status IN ('pending', 'queued', 'downloading', 'awaiting_approval', \
                           'failed', 'incomplete') \
          RETURNING musicbrainz_id_lower, request_kind, user_id, track_release_group_mbid";
-    /// What a settled task says about its album: `(download_type,
-    /// release_group_mbid)`.
-    pub(crate) TASK_ALBUM = "SELECT download_type, release_group_mbid FROM download_tasks \
-         WHERE id = ?1";
-    /// Stop the wanted watches of the album rows linked to task `?1` that
-    /// read cancelled: a cancelled request is not downloaded again.
-    pub(crate) STOP_CANCELLED_WATCHES = "UPDATE wanted_watches SET state = 'stopped' \
-         WHERE state = 'watching' AND release_group_mbid_lower IN ( \
-           SELECT musicbrainz_id_lower FROM request_history \
-           WHERE download_task_id = ?1 AND request_kind = 'album' AND status = 'cancelled')";
+    /// The albums the files of download task `?1` were placed on.
+    pub(crate) TASK_PLACED_ALBUMS = "SELECT DISTINCT local_album_id FROM local_tracks \
+         WHERE download_task_id = ?1";
+    /// User `?2` asks for `?1` at `?4` (ms), approved as `?3` says. Asking
+    /// again keeps an approval, and the latest ask counts.
+    pub(crate) ASK = ASK_VALUES + KEEP_ASK + ", asked_at = MAX(asked_at, excluded.asked_at)";
+    /// Someone else acts for user `?2`, who waits for `?1` as of `?4` (ms)
+    /// unless they wait already; `?3` as in [`ASK`].
+    pub(crate) ASK_FOR = ASK_VALUES + KEEP_ASK;
+    fragment ASK_VALUES = "INSERT INTO acquire_album_waits (request_key, user_id, approved, \
+         asked_at) VALUES (?1, ?2, ?3, ?4)";
+    /// A wait for people on request `?1`, each as of their own ask, the
+    /// request's owner approved when `?2`.
+    fragment LISTENERS_ASK = "INSERT INTO acquire_album_waits (request_key, user_id, approved, \
+         asked_at) SELECT h.musicbrainz_id_lower, r.user_id, ?2 AND r.user_id IS h.user_id, \
+         r.requested_at FROM request_history h JOIN request_history_requesters r \
+           ON r.musicbrainz_id_lower = h.musicbrainz_id_lower \
+         WHERE h.musicbrainz_id_lower = ?1";
+    /// Someone who already waits keeps the time they asked at.
+    fragment KEEP_ASK = " ON CONFLICT (request_key, user_id) DO UPDATE SET \
+         approved = MAX(approved, excluded.approved)";
+    /// Everyone on request `?1`, while it follows download `?3` when one is
+    /// given.
+    pub(crate) ASK_FOR_LISTENERS = LISTENERS_ASK
+        + " AND (?3 IS NULL OR h.download_task_id = ?3)" + KEEP_ASK;
+    /// The owner of request `?1`.
+    pub(crate) APPROVE_OWNER = LISTENERS_ASK + " AND r.user_id = h.user_id" + KEEP_ASK;
+    /// Who waits for `?1`.
+    pub(crate) WAITS = "SELECT user_id, approved, asked_at FROM acquire_album_waits \
+         WHERE request_key = ?1";
+    pub(crate) row WaitRow for [WAITS] {
+        user_id: String,
+        approved: bool,
+        asked_at: i64,
+    }
+    /// Nobody waits for `?1` any more.
+    pub(crate) END_WAITS = "DELETE FROM acquire_album_waits WHERE request_key = ?1";
+    /// User `?2` no longer waits for `?1`.
+    pub(crate) END_WAIT = (ONE_WAIT);
+    fragment ONE_WAIT = "DELETE FROM acquire_album_waits \
+         WHERE request_key = ?1 AND user_id = ?2";
+    /// The person waiting is on a request for the key that is under way or
+    /// waits for an admin.
+    fragment WAITER_HAS_REQUEST = "EXISTS (SELECT 1 FROM request_history h \
+         JOIN request_history_requesters r ON r.musicbrainz_id_lower = h.musicbrainz_id_lower \
+         WHERE h.musicbrainz_id_lower = acquire_album_waits.request_key \
+           AND r.user_id = acquire_album_waits.user_id \
+           AND h.status IN ('pending', 'queued', 'downloading', 'awaiting_approval'))";
+    /// As [`END_WAIT`], unless a request of theirs is still under way.
+    pub(crate) END_UNREQUESTED_WAIT = ONE_WAIT + " AND NOT " + WAITER_HAS_REQUEST;
+    /// The same for the owners of the stopped watches of user `?2`, or of
+    /// everyone's when `?1`.
+    pub(crate) END_STOPPED_WATCH_WAITS = "DELETE FROM acquire_album_waits \
+         WHERE (request_key, user_id) IN (SELECT release_group_mbid_lower, user_id \
+           FROM wanted_watches WHERE state = 'stopped' AND (?1 OR user_id = ?2)) \
+         AND NOT " + WAITER_HAS_REQUEST;
+    /// Nobody on request `?1` waits for it any more.
+    pub(crate) END_ROW_WAITS = "DELETE FROM acquire_album_waits \
+         WHERE request_key = ?1 AND EXISTS (SELECT 1 FROM request_history_requesters r \
+           WHERE r.user_id = acquire_album_waits.user_id AND r.musicbrainz_id_lower = ?1)";
+    /// Retry `?2` of a pick that names no album takes over the wait kept
+    /// under download `?1`.
+    pub(crate) WAIT_FOLLOWS_RETRY = "UPDATE acquire_album_waits \
+         SET request_key = 'task:' || ?2 WHERE request_key = 'task:' || ?1";
     /// The release date the stopped wanted watch of album `?1` holds; no
     /// row when the album has no stopped watch.
     pub(crate) STOPPED_WATCH_DATE = "SELECT first_release_date FROM wanted_watches \
@@ -267,8 +321,6 @@ droppedneedle_kernel::sql! {
            AND rh.dispatch_authorized = 1 \
            AND MAX(COALESCE(rh.reviewed_at, 0), rh.requested_at) < ?1 \
          ORDER BY rh.requested_at ASC, rh.musicbrainz_id_lower";
-    /// One account's role.
-    pub(crate) ROLE_OF = "SELECT role FROM auth_users WHERE id = ?1";
     /// Widen row `?1`'s monitoring flags, never narrowing them.
     pub(crate) WIDEN_MONITORING = "UPDATE request_history SET monitor_artist = 1, \
          auto_download_artist = ?2 WHERE musicbrainz_id_lower = ?1 AND monitor_artist = 0";
@@ -518,9 +570,6 @@ droppedneedle_kernel::sql! {
          WHERE t.download_task_id = d.id AND d.user_id = ?1 AND t.availability = 'indexed'";
     /// Owned tracks of several release groups, by recording.
     family MIX_LIBRARY_FILES = mix_library_files;
-    /// A mix owner's role and the name their requests show.
-    pub(crate) MIX_OWNER = "SELECT role, COALESCE(username_display, username) FROM auth_users \
-         WHERE id = ?1";
     /// Users with a live ListenBrainz link.
     pub(crate) LISTENBRAINZ_USERS = "SELECT user_id FROM user_connections \
          WHERE service = 'listenbrainz' AND enabled = 1 ORDER BY user_id";

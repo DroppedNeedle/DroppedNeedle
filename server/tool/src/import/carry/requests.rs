@@ -9,6 +9,9 @@
 //! - settles an album request whose album the library already holds as
 //!   imported, as acquire's request sweep would, so it never downloads
 //!   again;
+//! - has everyone on a request still to be met, a failed one too, and the
+//!   owner of each album still watched for wait for it, so it lands for
+//!   them once it arrives;
 //! - moves a request that starts again past the downloads its owner
 //!   started for it in v2. Recovery reads a download no older than its
 //!   request as the one made for it and follows it, and a download v2
@@ -41,6 +44,14 @@ pub(crate) fn apply(conn: &Connection, dry_run: bool) -> Result<SectionResult, C
     if !present.iter().any(|column| column.name == "status") {
         return Ok(result);
     }
+    let mut owned = 0;
+    if !dry_run {
+        owned = conn.execute(
+            sql::SETTLE_UNFINISHED_OWNED.text(),
+            params![Millis(now_ms())],
+        )? as u64;
+        conn.execute(sql::WAIT_FOR_UNSETTLED.text(), [])?;
+    }
     let waiting = count(conn, sql::UNFINISHED_BUNDLED, STATUS_AWAITING_APPROVAL)?;
     let starting = count(conn, sql::UNFINISHED_BUNDLED, STATUS_PENDING)?;
     result.rows = waiting + starting;
@@ -59,10 +70,6 @@ pub(crate) fn apply(conn: &Connection, dry_run: bool) -> Result<SectionResult, C
         );
         return Ok(result);
     }
-    let owned = conn.execute(
-        sql::SETTLE_UNFINISHED_OWNED.text(),
-        params![Millis(now_ms())],
-    )? as u64;
     let waiting = count(conn, sql::UNFINISHED_LANDED, STATUS_AWAITING_APPROVAL)?;
     let starting = count(conn, sql::UNFINISHED_LANDED, STATUS_PENDING)?;
     let moved = conn.execute(sql::START_UNFINISHED_AFRESH.text(), [])? as u64;

@@ -30,6 +30,52 @@ pub struct UserRecord {
     pub created_at: i64,
     /// Last login time, unix seconds.
     pub last_login_at: Option<i64>,
+    /// The account's library setting.
+    pub library: LibrarySetting,
+}
+
+/// Which albums a person's library shows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum LibraryMode {
+    /// Every album the server holds, except those the person removed.
+    Whole,
+    /// Only the albums the person added.
+    Own,
+}
+
+droppedneedle_kernel::spelled!(LibraryMode {
+    Whole => "whole",
+    Own => "own",
+});
+
+/// An account's library setting, read with its role wherever a principal
+/// is made.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LibrarySetting {
+    /// Which albums the library shows.
+    pub mode: LibraryMode,
+    /// Whether the account's adds wait for an admin; only a `user` role
+    /// keeps it (see [`super::roles::Principal::adds_wait`]).
+    pub adds_need_approval: bool,
+}
+
+impl LibrarySetting {
+    /// The setting of an account made before libraries were per person:
+    /// the whole library, adds never waiting.
+    pub const WHOLE: Self = Self {
+        mode: LibraryMode::Whole,
+        adds_need_approval: false,
+    };
+
+    /// The setting as stored in `auth_users.library_mode` and
+    /// `auth_users.adds_need_approval`.
+    pub fn from_stored(mode: LibraryMode, adds_need_approval: bool) -> Self {
+        Self {
+            mode,
+            adds_need_approval,
+        }
+    }
 }
 
 /// A local-password credential row (the `local` auth provider).

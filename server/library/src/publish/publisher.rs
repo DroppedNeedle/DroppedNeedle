@@ -308,9 +308,18 @@ pub(super) fn commit_bundle(
     // placements (bumping row_revision once) and adopt new tracks.
     let mut moved_albums: Vec<(&str, &str)> = Vec::new();
     let mut synced_album_tracks: Vec<crate::scan::sqlite_store::PublishedAlbumTrack> = Vec::new();
+    // Adopted tracks by the people whose libraries their albums join.
+    let mut held_for: Vec<(&[crate::holdings::Holder], Vec<String>)> = Vec::new();
     for (track, written) in commit.tracks.iter().zip(&written) {
         if let Some(adoption) = &track.adopt {
             let joined = adopt_track(conn, track, adoption)?;
+            if !adoption.holders.is_empty() {
+                let holders = adoption.holders.as_slice();
+                match held_for.iter_mut().find(|(those, _)| *those == holders) {
+                    Some((_, tracks)) => tracks.push(track.track_id.clone()),
+                    None => held_for.push((holders, vec![track.track_id.clone()])),
+                }
+            }
             if let Some(identity) = &track.identity {
                 imported.push(crate::identity::ImportedFile {
                     track_id: &track.track_id,
@@ -388,6 +397,9 @@ pub(super) fn commit_bundle(
                 track.placed_stat
             ],
         )?;
+    }
+    for (holders, tracks) in held_for {
+        crate::holdings::land_tracks(conn, &tracks, holders, crate::clock::ms(now))?;
     }
     if !synced_album_tracks.is_empty() {
         crate::scan::sqlite_store::sync_published_album_groupings(conn, &synced_album_tracks, now)?;

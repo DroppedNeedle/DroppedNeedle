@@ -16,7 +16,7 @@ use axum::{
 use droppedneedle_auth::session::middleware::require_session;
 use droppedneedle_auth::session::store::SessionKind;
 use droppedneedle_auth::users::{self, Role, import, models, stores::DirectoryUser};
-use droppedneedle_auth::{Admin, Principal};
+use droppedneedle_auth::{Admin, LibrarySetting, Principal};
 use droppedneedle_kernel::extract::ValidJson;
 use droppedneedle_kernel::runtime_config::secret_sections::LastFmSettings;
 use droppedneedle_kernel::runtime_config::sections::SecuritySettings;
@@ -229,6 +229,7 @@ async fn first_local_password_is_set_once() {
         role: Role::User,
         created_at: TEST_NOW,
         last_login_at: None,
+        library: LibrarySetting::WHOLE,
     };
     rig.deps.users.insert(user.clone()).await.unwrap();
     let app = || test_app(&rig, Some(principal_for(&user, "sess-sso")));
@@ -277,6 +278,7 @@ async fn the_user_directory_names_people_and_nothing_else() {
         role: Role::User,
         created_at: TEST_NOW,
         last_login_at: None,
+        library: LibrarySetting::WHOLE,
     };
     rig.deps
         .users
@@ -346,6 +348,7 @@ async fn an_admin_names_an_account_and_the_directory_lists_it() {
             role: Role::User,
             created_at: TEST_NOW,
             last_login_at: None,
+            library: LibrarySetting::WHOLE,
         })
         .await
         .unwrap();
@@ -784,6 +787,7 @@ async fn password_min_length_follows_security_settings_and_leaves_login_open() {
         role: Role::User,
         created_at: TEST_NOW,
         last_login_at: None,
+        library: LibrarySetting::WHOLE,
     };
     app.state()
         .auth

@@ -239,6 +239,7 @@ impl LibraryLanding {
                 })
                 .collect(),
             actor: request.actor,
+            holders: request.holders,
             require_tag_write: request.require_tag_write,
         };
         let join = request.join;

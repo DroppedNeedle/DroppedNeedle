@@ -1533,13 +1533,17 @@ pub(crate) fn retarget_references(
 }
 
 /// Move people's favorites, with their kept names, and ratings of one item
-/// onto another. Returns how many favorites and ratings left the old item.
+/// onto another, and for an album the libraries holding it. Returns how
+/// many favorites and ratings left the old item.
 pub(crate) fn retarget_marks(
     tx: &Connection,
     item_kind: &str,
     retired_id: &str,
     surviving_id: &str,
 ) -> rusqlite::Result<(u64, u64)> {
+    if item_kind == "album" {
+        crate::holdings::follow_album(tx, retired_id, surviving_id)?;
+    }
     // Copy, then delete: favorite names reference the favorite's key
     // without ON UPDATE, so the key cannot change in place. Deleting the
     // old favorite cascades to its name.

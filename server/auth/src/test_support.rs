@@ -10,6 +10,7 @@ use crate::session::extract::Transport;
 use crate::session::rate_limit::{BoundedMap, RateLimiter};
 use crate::session::store::{SessionRecord, SessionStoreError};
 use crate::sqlite::Sessions;
+use crate::users::models::LibrarySetting;
 use crate::users::roles::{Principal, Role, SessionKind};
 
 /// Every `sql.rs` of this crate, one line each, for the schema test.
@@ -31,10 +32,18 @@ impl Principal {
             None,
             None,
             role,
+            LibrarySetting::WHOLE,
             session_id.to_owned(),
             session_kind,
             Transport::Bearer,
         )
+    }
+
+    /// The same test principal with another library setting.
+    #[must_use]
+    pub fn with_library(mut self, library: LibrarySetting) -> Self {
+        self.library = library;
+        self
     }
 
     /// The same test principal shown under `username_display`.

@@ -379,15 +379,18 @@ impl DiscoveryBatches {
         self.detail_of(head).await
     }
 
-    /// Withdraw the batch owner's ask for one album: the owner detaches
-    /// when others share the request, and it is cancelled when it was
-    /// only theirs. True when the owner's ask is gone.
-    async fn withdraw(&self, owner_id: &str, mbid: &str) -> Result<bool, RequestsError> {
-        // Act as the owner with plain rights, whoever removes the batch.
-        let owner = Principal::acting_for(owner_id, Role::User, None);
+    /// Withdraw the batch owner's ask for one album, acting as `owner`
+    /// (`None` when the account is gone, which leaves no ask to withdraw):
+    /// the owner detaches when others share the request, and it is
+    /// cancelled when it was only theirs. True when the owner's ask is
+    /// gone.
+    async fn withdraw(&self, owner: Option<&Principal>, mbid: &str) -> Result<bool, RequestsError> {
+        let Some(owner) = owner else {
+            return Ok(false);
+        };
         let ids = [mbid.to_owned()];
         RequestsService::new(&self.requests)
-            .cancel_batch(&owner, &ids, RequestKind::Album)
+            .cancel_batch(owner, &ids, RequestKind::Album)
             .await
             .map(|outcome| outcome.cancelled > 0)
     }
@@ -448,6 +451,13 @@ impl DiscoveryBatches {
             waiting_reason: None,
         };
         let mut failed_items: Vec<String> = Vec::new();
+        // Act as the owner with plain rights, whoever removes the batch.
+        let acting = self
+            .requests
+            .store
+            .account_of(&owner)
+            .await?
+            .map(|account| Principal::acting_for(&owner, Role::User, account.library(), None));
         if remove_albums {
             // Recycling is for admins: anyone else's landed albums stay.
             let admin = Admin::try_from(caller.clone()).ok();
@@ -474,7 +484,7 @@ impl DiscoveryBatches {
                 {
                     // Withdraw the owner's ask only, even when an admin
                     // removes the batch: others may share the request.
-                    self.withdraw(&owner, mbid).await.map(|withdrawn| {
+                    self.withdraw(acting.as_ref(), mbid).await.map(|withdrawn| {
                         if withdrawn {
                             Step::Cancelled
                         } else {

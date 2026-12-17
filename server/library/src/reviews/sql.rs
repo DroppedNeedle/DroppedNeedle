@@ -47,7 +47,6 @@ droppedneedle_kernel::sql! {
              VALUES (?1, ?2)";
     pub(super) REVIEW_EXCLUSION_COUNT = "SELECT COUNT(*) FROM library_review_exclusions WHERE review_id = ?1";
     pub(super) CLEAR_REVIEW_EXCLUSIONS = "DELETE FROM library_review_exclusions WHERE review_id = ?1";
-    pub(super) REQUESTER = "SELECT role, username_display FROM auth_users WHERE id = ?1";
     /// How many reviews a listing's filter holds.
     pub(super) REVIEW_COUNT = "SELECT COUNT(*) " + REVIEW_LISTING;
     pub(super) REVIEW_COUNT_BY_REASON = "SELECT r.reason_code AS bucket, COUNT(*) AS total " + REVIEW_LISTING + " GROUP BY r.reason_code \
@@ -123,10 +122,6 @@ droppedneedle_kernel::sql! {
         local_album_id: String,
         state: ReviewState,
         row_revision: i64,
-    }
-    pub(super) row RequesterRow for [REQUESTER] {
-        role: String,
-        username_display: Option<String>,
     }
     pub(super) row ReviewCount for [REVIEW_COUNT_BY_REASON, REVIEW_COUNT_BY_STATE] {
         bucket: String,

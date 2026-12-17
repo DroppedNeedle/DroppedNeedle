@@ -12,6 +12,7 @@ use crate::federated::users::{
     NewFederatedUser, ProviderBinding, ROLE_ADMIN, ROLE_USER, StoredUser,
 };
 use crate::times::secs_to_ms;
+use crate::users::models::LibraryMode;
 use droppedneedle_kernel::db::statement::Statement;
 use droppedneedle_kernel::db::{DbError, Lane};
 use droppedneedle_kernel::ids::IdGenerator;
@@ -210,6 +211,8 @@ impl FederatedUsers {
                         None::<i64>,
                         row.username,
                         row.username_display,
+                        LibraryMode::Whole,
+                        false,
                     ],
                 )
                 .map_err(op_error)?;

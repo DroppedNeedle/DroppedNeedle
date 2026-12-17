@@ -3,7 +3,7 @@
 pub(super) use crate::common::Probe;
 pub(super) use crate::common::library::TestSql as _;
 pub(super) use crate::common::library::{
-    ScriptedContrib, ScriptedIdentify, library_asking, library_with,
+    ScriptedContrib, ScriptedIdentify, libraries_holding, library_asking, library_with,
 };
 pub(super) use crate::common::{ScratchDir, TestApp, closed_outbound, track_file};
 pub(super) use axum::http::StatusCode;
@@ -2177,6 +2177,18 @@ pub(super) fn indexed_at(library: &LibrarySetup, relative: &str) -> String {
         .track_at("music", relative)
         .unwrap()
         .expect("track indexed")
+}
+
+/// People with these ids, so their library rows have accounts.
+pub(super) fn people(ids: &[&str]) -> String {
+    ids.iter()
+        .map(|id| {
+            format!(
+                "INSERT OR IGNORE INTO auth_users (id, display_name, role, created_at) \
+                 VALUES ('{id}', '{id}', 'user', 1);"
+            )
+        })
+        .collect()
 }
 
 /// What people made on one track: plays, stars, playlist entries,

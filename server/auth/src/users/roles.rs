@@ -16,6 +16,7 @@ use utoipa::ToSchema;
 
 use super::super::session::extract::Transport;
 use super::error::UsersError;
+use super::models::{LibraryMode, LibrarySetting};
 use droppedneedle_kernel::error::ApiError;
 
 /// Session kind, re-exported from the session module so services and
@@ -96,6 +97,7 @@ pub struct Principal {
     username: Option<String>,
     pub(crate) username_display: Option<String>,
     role: Role,
+    pub(crate) library: LibrarySetting,
     session_id: String,
     session_kind: SessionKind,
     transport: Transport,
@@ -106,11 +108,13 @@ pub struct Principal {
 impl Principal {
     /// The principal of a request the session gate admitted. Only the gate
     /// calls this, after every one of its checks passed.
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn from_session(
         user_id: String,
         username: Option<String>,
         username_display: Option<String>,
         role: Role,
+        library: LibrarySetting,
         session_id: String,
         session_kind: SessionKind,
         transport: Transport,
@@ -120,6 +124,7 @@ impl Principal {
             username,
             username_display,
             role,
+            library,
             session_id,
             session_kind,
             transport,
@@ -135,6 +140,7 @@ impl Principal {
         user_id: String,
         username: Option<String>,
         username_display: Option<String>,
+        library: LibrarySetting,
         api_key_id: String,
         transport: Transport,
     ) -> Self {
@@ -143,6 +149,7 @@ impl Principal {
             username,
             username_display,
             role: Role::Admin,
+            library,
             session_id: String::new(),
             session_kind: SessionKind::Companion,
             transport,
@@ -158,10 +165,13 @@ impl Principal {
     /// and `user_id` and `username_display` come from the stored row the work
     /// belongs to, never from request data. The result is never put in a
     /// request. It has no session: it cannot create credentials, and
-    /// `User`, `Curator` and `Admin` refuse it whatever its role.
+    /// `User`, `Curator` and `Admin` refuse it whatever its role. The
+    /// library setting comes from the same row, so work done for a person
+    /// sees their library, never the whole one by default.
     pub fn acting_for(
         user_id: impl Into<String>,
         role: Role,
+        library: LibrarySetting,
         username_display: Option<String>,
     ) -> Self {
         Self {
@@ -169,6 +179,7 @@ impl Principal {
             username: None,
             username_display,
             role,
+            library,
             session_id: String::new(),
             session_kind: SessionKind::Companion,
             transport: Transport::Bearer,
@@ -198,6 +209,23 @@ impl Principal {
     /// and quota skips read it; access is proven by an extractor.
     pub fn role(&self) -> Role {
         self.role
+    }
+
+    /// The account's library setting, read with the role.
+    pub fn library(&self) -> LibrarySetting {
+        self.library
+    }
+
+    /// Which albums this person's library shows, read with the role.
+    pub fn library_mode(&self) -> LibraryMode {
+        self.library.mode
+    }
+
+    /// Whether this person's adds wait for an admin: the account's switch,
+    /// which only a `user` role keeps. Trusted and admin never wait, and a
+    /// demotion brings the switch back.
+    pub fn adds_wait(&self) -> bool {
+        self.library.adds_need_approval && self.role == Role::User
     }
 
     /// Whether this is a signed-in admin, the test [`Admin`] makes, without
@@ -395,7 +423,7 @@ mod tests {
         let standard = Principal::for_tests("u", Role::Admin, "s", SessionKind::Standard);
         assert!(standard.require_standard_session().is_ok());
         assert!(
-            Principal::acting_for("u", Role::Admin, None)
+            Principal::acting_for("u", Role::Admin, LibrarySetting::WHOLE, None)
                 .require_standard_session()
                 .is_err()
         );
@@ -460,7 +488,14 @@ mod tests {
 
         // A principal for work done for a user, put in a request by
         // mistake, signs nobody in.
-        let acting = || Some(Principal::acting_for("u", Role::Admin, None));
+        let acting = || {
+            Some(Principal::acting_for(
+                "u",
+                Role::Admin,
+                LibrarySetting::WHOLE,
+                None,
+            ))
+        };
         assert_eq!(answer::<User>(acting()).await, unauthorized);
         assert_eq!(answer::<Curator>(acting()).await, unauthorized);
         assert_eq!(answer::<Admin>(acting()).await, unauthorized);
@@ -468,7 +503,7 @@ mod tests {
 
     #[test]
     fn work_done_for_a_user_never_proves_a_role() {
-        let acting = Principal::acting_for("u", Role::Admin, None);
+        let acting = Principal::acting_for("u", Role::Admin, LibrarySetting::WHOLE, None);
         assert_eq!(
             Admin::try_from(acting.clone()).err(),
             Some(RoleRequired::Admin)

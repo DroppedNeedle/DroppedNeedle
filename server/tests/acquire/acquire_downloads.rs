@@ -1403,6 +1403,7 @@ async fn held_files_the_library_could_not_take_are_retried_by_themselves() {
     let tracks = held_release().tracks;
     let (clock, db, acquire, music, held_dir) =
         (&rig.clock, &rig.db, &rig.acquire, &rig.music, &rig.held_dir);
+    let uploaded = clock.now_ms() - MINUTE;
     held_copy(held_dir, "taken.flac", "flac_full_01.flac", "Mysterons", 1);
     held_copy(held_dir, "weak.flac", "flac_full_02.flac", "Sour Times", 2);
     held_copy(held_dir, "free.flac", "flac_full_02.flac", "Sour Times", 2);
@@ -1443,6 +1444,27 @@ async fn held_files_the_library_could_not_take_are_retried_by_themselves() {
     )
     .await;
 
+    // Ada's library is why the upgrade behind the fresh hold ran; she did
+    // not ask for the album. She did hand over the other one.
+    db.write("test.owners", move |tx| {
+        tx.execute_batch(&format!(
+            "INSERT INTO download_tasks (id, user_id, release_group_mbid, artist_name, \
+             album_title, status, origin, retry_count, created_at, updated_at) VALUES \
+             ('t-fresh', 'u-ada', '{HELD_GROUP}', 'Portishead', 'Dummy', 'completed', \
+              'upgrade', 0, 1, 1); \
+             UPDATE acquire_held_files SET source_task_id = 't-fresh' WHERE entry_id = {fresh}; \
+             UPDATE acquire_held_entries SET origin = 'upload', created_at = {uploaded} \
+             WHERE id = {waiting};"
+        ))?;
+        Ok(())
+    })
+    .await
+    .expect("owners");
+    let holding = || -> Vec<(String, String)> {
+        db.db()
+            .rows("SELECT user_id, state FROM library_user_albums", [])
+    };
+
     let start = clock.now_ms();
     acquire.held.tend().await;
     assert_eq!(
@@ -1450,6 +1472,7 @@ async fn held_files_the_library_could_not_take_are_retried_by_themselves() {
         "imported",
         "a fresh hold whose place is free goes in at the first pass"
     );
+    assert!(holding().is_empty(), "an upgrade lands nobody");
     assert!(album.join("0102 Sour Times.flac").is_file());
     assert_eq!(retry_of(db, fresh), ("resolved".to_owned(), 0, None));
     assert_eq!(
@@ -1494,10 +1517,27 @@ async fn held_files_the_library_could_not_take_are_retried_by_themselves() {
         "the next gap is fifteen minutes"
     );
 
+    // She took the album out after she uploaded the file that waits.
+    db.write("test.removed", move |tx| {
+        tx.execute(
+            "INSERT INTO library_user_albums (user_id, local_album_id, state, changed_at) \
+             SELECT 'u-ada', local_album_id, 'removed', ?1 FROM local_tracks \
+             WHERE availability = 'indexed'",
+            [uploaded + 1],
+        )?;
+        Ok(())
+    })
+    .await
+    .expect("removed");
     std::fs::remove_file(&taken).expect("place freed");
     clock.advance(15 * MINUTE);
     acquire.held.tend().await;
     assert_eq!(held_file(db, "taken.flac").0, "imported");
+    assert_eq!(
+        holding(),
+        [("u-ada".to_owned(), "removed".to_owned())],
+        "the retried upload does not bring back what she removed since"
+    );
     assert!(taken.is_file(), "the held file took its place");
     assert!(!held_dir.join("taken.flac").exists());
     assert_eq!(

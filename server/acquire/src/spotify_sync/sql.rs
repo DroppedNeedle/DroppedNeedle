@@ -107,12 +107,4 @@ droppedneedle_kernel::sql! {
     /// Ask an admin for playlist `?1`'s grant at `?2`, when it has none.
     pub(super) ASK_GRANT_IF_NONE = "UPDATE acquire_playlist_syncs SET grant_state = 'pending', \
          grant_requested_at = ?2 WHERE playlist_id = ?1 AND grant_state IS NULL";
-    /// The role and request name of user `?1`.
-    pub(super) OWNER = "SELECT role, COALESCE(username_display, username) AS name \
-         FROM auth_users WHERE id = ?1";
-    /// A playlist owner's role and the name their requests show.
-    pub(super) row OwnerColumns for [OWNER] {
-        role: String,
-        name: Option<String>,
-    }
 }

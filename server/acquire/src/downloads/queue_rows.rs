@@ -20,10 +20,12 @@ use super::sql;
 use super::state::TaskStatus;
 use super::store::{DownloadStore, NewTask, StoreError, TaskRow};
 use crate::db::{ms_from_secs_f64 as ms, secs_f64_from_ms};
+use crate::dispatch::DispatchOrigin;
 use crate::edition::EditionMode;
 use crate::held::store::{FileState, HeldRows};
 use crate::reason::Reason;
-use crate::requests::settle::{clear_request_release, relink};
+use crate::requests::settle::{clear_request_release, land_library_copy, relink};
+use crate::requests::waits;
 
 /// Tasks asked about held files per statement while clearing, well under
 /// SQLite's limit on bound values.
@@ -179,9 +181,9 @@ impl DownloadStore<'_> {
     /// Stop one task. A live task is cancelled (its attempts go to cleanup
     /// with a discard disposition). A failed or short task is marked
     /// cancelled so the retry sweep skips it, and files kept for "Retry
-    /// import" go to cleanup. Either way the owner's
-    /// wanted watch on the album stops too, so it cannot start the task
-    /// again (issue #255: one action, no hidden second switch).
+    /// import" go to cleanup. Either way the owner no longer waits for the
+    /// album, and their wanted watch on it stops too, so it cannot start the
+    /// task again (issue #255: one action, no hidden second switch).
     pub fn stop_task(&self, task: &TaskRow, now: f64) -> Result<Stopped, StoreError> {
         let outcome = match task.status {
             TaskStatus::Queued | TaskStatus::Downloading | TaskStatus::Processing => {
@@ -204,11 +206,14 @@ impl DownloadStore<'_> {
             }
             TaskStatus::Completed | TaskStatus::Cancelled => Stopped::AlreadySettled,
         };
-        if outcome != Stopped::AlreadySettled && !task.release_group_mbid.is_empty() {
-            self.conn.execute(
-                sql::STOP_WATCH.text(),
-                params![task.release_group_mbid, task.user_id],
-            )?;
+        if outcome != Stopped::AlreadySettled {
+            waits::end_for_owner(self, task)?;
+            if !task.release_group_mbid.is_empty() {
+                self.conn.execute(
+                    sql::STOP_WATCH.text(),
+                    params![task.release_group_mbid, task.user_id],
+                )?;
+            }
         }
         Ok(outcome)
     }
@@ -256,14 +261,25 @@ impl DownloadStore<'_> {
     /// another download or the library already has its album. With a live
     /// download, the requests that followed `task` follow that one, as a
     /// new ask for the album would (a cancelled task's rows too: only a
-    /// person's retry asks for that). Answers whether the task stopped; a
-    /// task already cancelled stays as it is.
+    /// person's retry asks for that). An album the library holds lands for
+    /// the people waiting for it. Answers whether the task stopped; a task
+    /// already cancelled stays as it is.
     pub fn stop_retries(
         &self,
         task: &TaskRow,
         why: &RetryStop,
         now: f64,
     ) -> Result<bool, StoreError> {
+        // An upgrade means the library holds the album, and it may place
+        // nothing: that copy lands now rather than waiting for it.
+        let held = match why {
+            RetryStop::InLibrary => true,
+            RetryStop::Downloading(live) => {
+                let live = self.get_task(live)?;
+                live.is_some_and(|live| live.origin == DispatchOrigin::Upgrade)
+                    || self.retry_already_held(task)?
+            }
+        };
         let (outcome, log) = match why {
             RetryStop::Downloading(live) => {
                 relink(self.conn, &task.id, live)?;
@@ -281,6 +297,9 @@ impl DownloadStore<'_> {
             sql::STOP_RETRIES_BECAUSE.text(),
             params![task.id, ms(now), outcome.code(), log],
         )?;
+        if held && let Some(key) = task.request_key() {
+            land_library_copy(self.conn, &key, &task.release_group_mbid, ms(now))?;
+        }
         Ok(changed > 0)
     }
 
@@ -320,6 +339,7 @@ impl DownloadStore<'_> {
         self.set_task_details(&successor.id, &details, now)?;
         self.set_task_plan(&successor.id, &plan, now)?;
         relink(self.conn, &source.id, &successor.id)?;
+        waits::follow_retry(self.conn, &source.id, &successor.id)?;
         if drop_edition_pin {
             clear_request_release(self.conn, &successor.id)?;
         }

@@ -17,7 +17,7 @@ droppedneedle_kernel::sql! {
     /// One job (`?1`), in the order `StoredJobRow` reads it.
     pub(super) JOB_BY_ID = "SELECT id, user_id, artist_name, album_title, year, \
              release_group_mbid, status, candidates_blob, error_message, \
-             completed_at, updated_at \
+             created_at, completed_at, updated_at \
              FROM search_jobs WHERE id = ?1";
     /// One job row as stored.
     pub(super) row StoredJobRow for [JOB_BY_ID] {
@@ -30,6 +30,7 @@ droppedneedle_kernel::sql! {
         status: JobStatus,
         candidates_blob: String,
         error_message: Option<String>,
+        created_at: Millis,
         completed_at: Option<Millis>,
         updated_at: Millis,
     }

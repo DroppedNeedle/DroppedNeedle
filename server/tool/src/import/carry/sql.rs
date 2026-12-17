@@ -382,6 +382,19 @@ droppedneedle_kernel::sql! {
              SET status = 'imported', completed_at = ?1, generation = rh.generation + 1 \
              WHERE rh.request_kind = 'album' AND rh.status IN ('pending', 'awaiting_approval') \
              AND " + CARRIED_UNFINISHED + " AND EXISTS (" + (owns_group!("= rh.musicbrainz_id_lower")) + ")";
+    /// Everyone on a carried request still to be met, and the owner of each
+    /// album still watched for, waits as of their own ask, as migration 0229
+    /// has them do.
+    pub(super) WAIT_FOR_UNSETTLED = "INSERT INTO main.acquire_album_waits (request_key, user_id, \
+             approved, asked_at) \
+             SELECT r.musicbrainz_id_lower, r.user_id, 0, r.requested_at \
+             FROM bundle.\"request\" b \
+             JOIN main.request_history h ON h.musicbrainz_id_lower = b.musicbrainz_id_lower \
+             JOIN main.request_history_requesters r ON r.musicbrainz_id_lower = h.musicbrainz_id_lower \
+             WHERE h.status NOT IN ('imported', 'cancelled', 'rejected') \
+             UNION ALL SELECT w.release_group_mbid_lower, w.user_id, 0, w.created_at \
+             FROM main.wanted_watches w WHERE w.state = 'watching' \
+             ON CONFLICT DO NOTHING";
     /// The downloads `rh`'s owner started for its album or song, matched as
     /// acquire's startup recovery matches them (`TASK_SINCE`). Recovery
     /// follows the newest one started in or after the second the request

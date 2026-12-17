@@ -72,13 +72,13 @@ fn schema_rows(connection: &Connection) -> Vec<(String, String, String, Option<S
 fn fresh_migrate_marks_version_and_seeds() {
     let connection = migrated();
     assert_eq!(scalar(&connection, "PRAGMA user_version"), latest_version());
-    assert_eq!(table_names(&connection).len(), 231);
+    assert_eq!(table_names(&connection).len(), 233);
     assert_eq!(
         scalar(
             &connection,
             "SELECT COUNT(*) FROM sqlite_master WHERE type = 'trigger'"
         ),
-        109
+        110
     );
 
     let catalog: (i64, i64) = connection
@@ -686,7 +686,226 @@ const SHIPPED: &[(&str, &str)] = &[
         "0228_drop_identification_pause_switch.sql",
         "7cc65e9ccaad205c3bdd7c37fb138f49ff66e209087b8214b4d0fd7dafc106f7",
     ),
+    (
+        "0229_per_user_libraries.sql",
+        "60da45d12fbb7d11872a96c3466b8e1b910bc2add36d17f8357de3e3d4d08854",
+    ),
 ];
+
+/// 0229 gives every account the whole library with adds never waiting, has
+/// everyone on a request still to be met and each watching watch's owner
+/// wait for it as of their own ask (`acquire_album_waits`), and adds each
+/// person's library (`library_user_albums`) empty, with its three
+/// indexes and the trigger that carries `added` rows along with a song
+/// moving to another album.
+/// The trigger never writes over a removal and never carries an ask; rows
+/// go with their account and their album; a bad mode, flag or state is
+/// refused.
+#[test]
+fn per_user_libraries_upgrade_keeps_everyone_whole_and_follows_songs() {
+    let dir = ScratchDir::new("per-user-libraries-upgrade");
+    let path = dir.join("app.db");
+    let at = MIGRATIONS
+        .iter()
+        .position(|migration| migration.version == 229)
+        .expect("migration 229");
+    let connection = migrate(
+        Connection::open(&path).unwrap(),
+        &Chain::new(&MIGRATIONS[..at], None),
+    )
+    .unwrap();
+    let album = |id: &str| {
+        format!(
+            "INSERT INTO local_albums (id, root_id, grouping_key, title, title_folded,
+                 album_artist_id, grouping_source, created_at, updated_at)
+             VALUES ('{id}', 'r', '{id}', 'A', 'a', '00000000-0000-4000-8000-000000000002',
+                 'automatic', 1, 1);"
+        )
+    };
+    let track = |id: &str, album: &str| {
+        format!(
+            "INSERT INTO local_tracks (id, local_album_id, root_id, file_path,
+                 relative_path, path_hash, file_size_bytes, file_mtime_ns,
+                 stat_revision, title, title_folded, album_title, album_title_folded,
+                 file_format, ingest_source, imported_at, membership_source)
+             VALUES ('{id}', '{album}', 'r', '/m/{id}', '{id}', '{id}', 1, 1, '1:1', 'T', 't',
+                 'A', 'a', 'flac', 'scan', 1, 'automatic');"
+        )
+    };
+    connection
+        .execute_batch(&format!(
+            "INSERT INTO auth_users (id, display_name, created_at) VALUES ('u1', 'One', 1);
+             INSERT INTO auth_users (id, display_name, role, created_at)
+                 VALUES ('u2', 'Two', 'admin', 1);
+             {} {} {} {} {}
+             INSERT INTO catalog_playlists (id, name, created_at, updated_at, user_id, is_public)
+                 VALUES ('p1', 'Road Trip', 1, 1, 'u1', 0);
+             INSERT INTO catalog_playlist_tracks (id, playlist_id, position, track_name,
+                 artist_name, album_name, source_type, created_at, library_file_id)
+                 VALUES ('e1', 'p1', 0, 'T', 'A', 'L', 'local', 1, 't1');
+             INSERT INTO request_history (musicbrainz_id_lower, musicbrainz_id, artist_name,
+                 album_title, requested_at, status, user_id)
+                 VALUES ('rg', 'rg', 'A', 'L', 1, 'imported', 'u1');
+             INSERT INTO request_history_requesters (user_id, musicbrainz_id_lower,
+                 requested_at) VALUES ('u1', 'rg', 1), ('u2', 'rg', 2);
+             INSERT INTO request_history (musicbrainz_id_lower, musicbrainz_id, artist_name,
+                 album_title, requested_at, status, user_id)
+                 SELECT 'rg-' || value, 'rg', 'A', 'L', 1, value, 'u1' FROM json_each('[\"pending\",
+                 \"queued\", \"downloading\", \"awaiting_approval\", \"failed\", \"incomplete\",
+                 \"cancelling\", \"cancelled\", \"rejected\"]');
+             INSERT INTO request_history_requesters (user_id, musicbrainz_id_lower,
+                 requested_at) SELECT 'u1', musicbrainz_id_lower, 3 FROM request_history
+                 WHERE musicbrainz_id_lower <> 'rg';
+             INSERT INTO request_history_requesters (user_id, musicbrainz_id_lower,
+                 requested_at) VALUES ('u2', 'rg-failed', 4);
+             INSERT INTO wanted_watches (release_group_mbid_lower, release_group_mbid, user_id,
+                 artist_name, album_title, kind, state, created_at, next_check_at) VALUES
+                 ('rg-failed', 'rg', 'u1', 'A', 'L', 'missing', 'watching', 9, 9),
+                 ('rg-watched', 'rg', 'u2', 'A', 'L', 'missing', 'watching', 5, 9),
+                 ('rg-stopped', 'rg', 'u2', 'A', 'L', 'missing', 'stopped', 5, 9);
+             INSERT INTO download_tasks (id, user_id, release_group_mbid, artist_name,
+                 album_title, created_at, updated_at) VALUES ('task', 'u1', 'rg', 'A', 'L', 1, 1);",
+            album("a"),
+            album("b"),
+            album("c"),
+            track("t1", "a"),
+            track("t2", "a"),
+        ))
+        .unwrap();
+    let tracks = table_rows(&connection, "local_tracks", "rowid, *");
+    let before = schema_rows(&connection);
+    drop(connection);
+
+    migrate_file(&path, &Chain::new(&MIGRATIONS[..=at], None)).unwrap();
+    let connection = Connection::open(&path).unwrap();
+    assert_eq!(scalar(&connection, "PRAGMA user_version"), 229);
+    let after = schema_rows(&connection);
+    let changed = |rows: &[(String, String, String, Option<String>)],
+                   others: &[(String, String, String, Option<String>)]| {
+        rows.iter()
+            .filter(|row| !others.contains(row))
+            .map(|(kind, name, _, _)| format!("{kind} {name}"))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        changed(&before, &after),
+        ["table auth_users"],
+        "only the table gaining columns changes"
+    );
+    assert_eq!(
+        changed(&after, &before),
+        [
+            "index idx_acquire_album_waits_user",
+            "index idx_library_user_albums_album",
+            "index idx_library_user_albums_asked",
+            "index idx_library_user_albums_changed",
+            "table acquire_album_waits",
+            "table auth_users",
+            "table library_user_albums",
+            "trigger trg_library_user_albums_follow_tracks",
+        ]
+    );
+    assert_eq!(table_rows(&connection, "local_tracks", "rowid, *"), tracks);
+    assert_eq!(
+        texts(
+            &connection,
+            "SELECT id || ' ' || library_mode || ' ' || adds_need_approval FROM auth_users \
+             ORDER BY id",
+            [],
+        ),
+        ["u1 whole 0", "u2 whole 0"],
+        "everyone keeps the whole library"
+    );
+    assert_eq!(
+        texts(
+            &connection,
+            "SELECT request_key || ' ' || user_id || ' ' || approved || ' ' || asked_at \
+             FROM acquire_album_waits ORDER BY 1",
+            [],
+        ),
+        [
+            "rg-awaiting_approval u1 0 3",
+            "rg-cancelling u1 0 3",
+            "rg-downloading u1 0 3",
+            "rg-failed u1 0 3",
+            "rg-failed u2 0 4",
+            "rg-incomplete u1 0 3",
+            "rg-pending u1 0 3",
+            "rg-queued u1 0 3",
+            "rg-watched u2 0 5",
+        ],
+        "nobody waits for an imported, cancelled or rejected request"
+    );
+    assert_eq!(
+        scalar(&connection, "SELECT COUNT(*) FROM library_user_albums"),
+        0,
+        "nothing is filled in, not even from a request or a playlist"
+    );
+
+    let rows = |connection: &Connection| {
+        texts(
+            connection,
+            "SELECT user_id || ' ' || local_album_id || ' ' || state || ' ' || changed_at \
+             FROM library_user_albums ORDER BY user_id, local_album_id",
+            [],
+        )
+    };
+    connection
+        .execute_batch(
+            "PRAGMA foreign_keys = ON;
+             INSERT INTO library_user_albums (user_id, local_album_id, state, changed_at)
+             VALUES ('u1', 'a', 'added', 5), ('u2', 'a', 'asked', 6), ('u1', 'b', 'removed', 7);
+             INSERT INTO acquire_album_waits (request_key, user_id, approved,
+                 asked_at) VALUES ('rg', 'u1', 0, 5), ('rg', 'u2', 1, 6);
+             UPDATE local_tracks SET local_album_id = 'b' WHERE id = 't1';
+             UPDATE local_tracks SET local_album_id = 'c' WHERE id = 't2';
+             UPDATE local_tracks SET title = 'Other' WHERE id = 't2';",
+        )
+        .unwrap();
+    assert_eq!(
+        rows(&connection),
+        [
+            "u1 a added 5",
+            "u1 b removed 7",
+            "u1 c added 5",
+            "u2 a asked 6"
+        ],
+        "only added follows a song, never over a removal"
+    );
+
+    connection
+        .execute_batch(
+            "DELETE FROM local_tracks WHERE id = 't2';
+             DELETE FROM local_albums WHERE id = 'c';
+             DELETE FROM auth_users WHERE id = 'u2';",
+        )
+        .unwrap();
+    assert_eq!(
+        rows(&connection),
+        ["u1 a added 5", "u1 b removed 7"],
+        "rows go with their album and their account"
+    );
+    assert_eq!(
+        texts(
+            &connection,
+            "SELECT DISTINCT user_id FROM acquire_album_waits",
+            []
+        ),
+        ["u1"]
+    );
+    for refused in [
+        "UPDATE auth_users SET library_mode = 'mine' WHERE id = 'u1'",
+        "UPDATE auth_users SET adds_need_approval = 2 WHERE id = 'u1'",
+        "UPDATE acquire_album_waits SET approved = 2",
+        "UPDATE acquire_album_waits SET request_key = ''",
+        "INSERT INTO library_user_albums (user_id, local_album_id, state, changed_at) \
+         VALUES ('u1', 'c', 'kept', 1)",
+        "INSERT INTO library_user_albums (user_id, local_album_id, state, changed_at) \
+         VALUES ('u1', 'gone', 'added', 1)",
+    ] {
+        assert!(connection.execute(refused, []).is_err(), "{refused}");
+    }
+}
 
 /// 0224 adds `approved_by` and its partial index on `auth_tokens`: existing
 /// sessions keep `approved_by = NULL`, the CHECK constraint rejects setting
@@ -7735,6 +7954,7 @@ fn discover_app_playlists_upgrade_reads_everyone_as_on() {
 /// changes in the same commit, on purpose.
 #[rustfmt::skip]
 const FOREIGN_KEYS: &[(&str, &str, &str, &str)] = &[
+    ("acquire_album_waits", "user_id", "auth_users", "CASCADE"),
     ("acquire_discovery_batch_items", "batch_id", "acquire_discovery_batches", "CASCADE"),
     ("acquire_discovery_batches", "user_id", "auth_users", "CASCADE"),
     ("acquire_edition_acquires", "task_id", "download_tasks", "CASCADE"),
@@ -7942,6 +8162,8 @@ const FOREIGN_KEYS: &[(&str, &str, &str, &str)] = &[
     ("library_track_management_state", "local_track_id", "local_tracks", "RESTRICT"),
     ("library_track_recordings", "local_track_id", "local_tracks", "CASCADE"),
     ("library_user_album_plays", "local_album_id", "local_albums", "CASCADE"),
+    ("library_user_albums", "local_album_id", "local_albums", "CASCADE"),
+    ("library_user_albums", "user_id", "auth_users", "CASCADE"),
     ("local_album_aliases", "local_album_id", "local_albums", "RESTRICT"),
     ("local_album_artists", "local_album_id", "local_albums", "RESTRICT"),
     ("local_album_artists", "local_artist_id", "local_artists", "RESTRICT"),
@@ -8379,7 +8601,8 @@ fn state_columns() -> Vec<StateColumn> {
     use droppedneedle_acquire::spotify_sync::models::{SyncFailure, SyncHold};
     use droppedneedle_auth::federated::password_import::HashScheme;
     use droppedneedle_auth::session::store::SessionKind;
-    use droppedneedle_auth::users::models::ApiKeyScope;
+    use droppedneedle_auth::users::models::{ApiKeyScope, LibraryMode};
+    use droppedneedle_library::holdings::HoldingState;
     use droppedneedle_auth::users::roles::Role;
     use droppedneedle_catalog::collections::models::{AlbumPick, FiledKind, SourceAlbumKind};
     use droppedneedle_catalog::collections::rotation::RotationIdea;
@@ -8559,6 +8782,7 @@ fn state_columns() -> Vec<StateColumn> {
         state("auth_api_keys", "scope", &ApiKeyScope::ALL, ApiKeyScope::as_str),
         state("auth_providers", "hash_scheme", &HashScheme::ALL, |scheme| scheme.as_tag()),
         state("auth_tokens", "session_kind", &SessionKind::ALL, SessionKind::as_str),
+        state("auth_users", "library_mode", &LibraryMode::ALL, LibraryMode::as_str),
         state("auth_users", "role", &Role::ALL, Role::as_str),
         // library
         state("library_album_match_state", "state", &MatchFlagState::ALL, MatchFlagState::as_str),
@@ -8612,6 +8836,7 @@ fn state_columns() -> Vec<StateColumn> {
         state("library_scan_runs", "resume_phase", &ScanPhase::ALL, ScanPhase::as_str),
         state("library_scan_runs", "state", &ScanState::ALL, ScanState::as_str),
         state("library_scan_runs", "trigger", &ScanTrigger::ALL, ScanTrigger::as_str),
+        state("library_user_albums", "state", &HoldingState::ALL, HoldingState::as_str),
         state("local_album_aliases", "kind", &AlbumAliasKind::ALL, AlbumAliasKind::as_str),
         state("local_album_artwork", "source", &ArtworkSource::ALL, ArtworkSource::as_str),
         state("local_album_external_identities", "decision_source", &DecisionSource::ALL, DecisionSource::as_str),
@@ -9416,6 +9641,81 @@ const PLAYLIST_TRACK_WALKS: &[&str] = &[
     "droppedneedle_catalog::collections::sql::PLAYLISTS_TO_LINK",
     "droppedneedle_library::removal::sql::CLEAR_PLAYLIST_ALBUM_COVERS",
 ];
+
+/// Every statement that links a playlist entry to a library file
+/// (`catalog_playlist_tracks.library_file_id`), with how the linked album
+/// reaches the owner's library. A song in a person's own playlist puts its
+/// album in their library, so each linking path says how it does that.
+const PLAYLIST_FILE_LINKS: &[(&str, &str)] = &[
+    (
+        "droppedneedle_catalog::collections::sql::INSERT_ENTRY",
+        "insert_entries, insert_source_entries and rewrite_entries hand the entries they \
+         inserted to hold_listed_albums (holdings::from_playlist)",
+    ),
+    (
+        "droppedneedle_catalog::collections::sql::LINK_LIBRARY_COPY",
+        "link_library_copies hands the entries it linked to hold_listed_albums",
+    ),
+    (
+        "droppedneedle_library::corrections::sql::REPOINT_PLAYLIST_ROWS",
+        "a continuation moves a link to the track that took its place, and \
+         follow_continuation gives the old album's holders the new one",
+    ),
+];
+
+/// Every registered statement, read whole (fragments and macros
+/// expanded), that sets `catalog_playlist_tracks.library_file_id` to a
+/// file is listed in [`PLAYLIST_FILE_LINKS`], so a new linking path fails
+/// until it says how the album lands. Clearing a link (`= NULL`) is not
+/// linking.
+#[test]
+fn every_playlist_file_link_is_listed() {
+    let writes = Regex::new(
+        r"(?i)\b(?:INSERT(?:\s+OR\s+\w+)?\s+INTO|REPLACE\s+INTO|UPDATE(?:\s+OR\s+\w+)?)\s+(?:main\s*\.\s*)?catalog_playlist_tracks\b",
+    )
+    .unwrap();
+    let inserted = Regex::new(r"(?i)\b(?:INSERT|REPLACE)\b[^(]*\(([^)]*)\)").unwrap();
+    let assigned =
+        Regex::new(r"(?i)(?:\bSET|,)\s*(?:\w+\.)?library_file_id\s*=\s*([^\s,)]+)").unwrap();
+    let mut found = std::collections::BTreeSet::new();
+    for (_, list) in REGISTRIES {
+        for file in list() {
+            if !matches!(file.schema, Schema::App) {
+                continue;
+            }
+            for declared in file.declared {
+                let (name, texts) = match declared {
+                    Declared::Statement(one) => (one.name(), vec![one.text().to_owned()]),
+                    Declared::Family(family) => (family.name(), family.texts().unwrap_or_default()),
+                    Declared::Fragment(_) | Declared::Row(_) => continue,
+                };
+                for text in texts {
+                    if !writes.is_match(&text) {
+                        continue;
+                    }
+                    let links = inserted
+                        .captures(&text)
+                        .is_some_and(|columns| columns[1].contains("library_file_id"))
+                        || assigned
+                            .captures_iter(&text)
+                            .any(|value| !value[1].eq_ignore_ascii_case("NULL"));
+                    if links {
+                        found.insert(name.to_owned());
+                    }
+                }
+            }
+        }
+    }
+    let listed: std::collections::BTreeSet<String> = PLAYLIST_FILE_LINKS
+        .iter()
+        .map(|(name, _)| (*name).to_owned())
+        .collect();
+    assert_eq!(
+        found, listed,
+        "a statement that links a playlist entry to a library file must put the album in \
+         the owner's library and be listed in PLAYLIST_FILE_LINKS"
+    );
+}
 
 /// Before the first ANALYZE (a fresh install) the planner has no
 /// statistics, and an index led by `availability` can look as good as a

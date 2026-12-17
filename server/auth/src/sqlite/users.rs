@@ -11,7 +11,7 @@ use crate::federated::users::ProviderBinding;
 use crate::session::login::{LocalCredential as LoginCredential, LoginError};
 use crate::session::store::SessionRecord;
 use crate::times::{ms_to_secs, secs_to_ms};
-use crate::users::models::{LocalCredential, UserDirectoryEntry, UserRecord};
+use crate::users::models::{LibrarySetting, LocalCredential, UserDirectoryEntry, UserRecord};
 use crate::users::roles::Role;
 use crate::users::stores::{RoleChange, StoreError, UserDeletion};
 use droppedneedle_kernel::db::statement::{ListLen, Statement};
@@ -41,6 +41,7 @@ fn map_user(row: &rusqlite::Row<'_>) -> rusqlite::Result<UserRecord> {
         last_login_at: row.last_login_at.map(|at| ms_to_secs(at.0)),
         username: row.username,
         username_display: row.username_display,
+        library: LibrarySetting::from_stored(row.library_mode, row.adds_need_approval),
     })
 }
 
@@ -664,6 +665,8 @@ impl Users {
                 user.last_login_at.map(secs_to_ms),
                 user.username,
                 user.username_display,
+                user.library.mode,
+                user.library.adds_need_approval,
             ],
         )
         .map_err(op_error)?;

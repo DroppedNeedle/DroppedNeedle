@@ -25,7 +25,9 @@ use super::state::{AttemptDisposition, AttemptState, TaskStatus};
 use crate::db::{ms_from_secs_f64 as ms, secs_f64_from_ms as secs};
 use crate::dispatch::DispatchOrigin;
 use crate::reason::Reason;
+use crate::requests::models::RequestKind;
 use crate::requests::settle::{Fulfilled, on_task_settled};
+use crate::requests::sqlite::row_key;
 
 /// Journal failures: the database's own, or a lifecycle write the journal
 /// refuses. A write closure over the journal fails with this type, so a
@@ -147,6 +149,22 @@ fn unknown_value(column: &str, value: String) -> rusqlite::Error {
 }
 
 impl TaskRow {
+    /// The key people wait for this download under: the stored key of a
+    /// request for what it fetches, or the download itself when a search
+    /// pick names no album. `None` for a song with no recording.
+    pub(crate) fn request_key(&self) -> Option<String> {
+        if self.download_type == "track" {
+            let recording = self.recording_mbid.as_deref().filter(|id| !id.is_empty())?;
+            return Some(row_key(RequestKind::Track, recording));
+        }
+        let key = row_key(RequestKind::Album, &self.release_group_mbid);
+        Some(if key.is_empty() {
+            format!("task:{}", self.id)
+        } else {
+            key
+        })
+    }
+
     /// Decode one `download_tasks` row: the one mapper for the table.
     pub(crate) fn from_row(row: &Row<'_>) -> rusqlite::Result<Self> {
         let status_text: String = row.get("status")?;
@@ -480,9 +498,10 @@ impl<'conn> DownloadStore<'conn> {
     }
 
     /// Settle the requests linked to `task_id`, which settled as `status`
-    /// at `now` (epoch seconds). The journal's own terminal writes call
-    /// this; the status sweep calls it for a task whose requests did not
-    /// follow it.
+    /// at `now` (epoch seconds), and land what it placed for whoever waits
+    /// for it (see [`on_task_settled`]). The journal's own terminal
+    /// writes call this; the status sweep calls it for a task whose
+    /// requests did not follow it.
     pub fn settle_requests(
         &self,
         task_id: &str,
@@ -490,7 +509,10 @@ impl<'conn> DownloadStore<'conn> {
         now: f64,
     ) -> Result<(), StoreError> {
         let at_ms = (now * 1000.0).round() as i64;
-        let moved = on_task_settled(self.conn, task_id, status, at_ms)?;
+        let Some(task) = self.get_task(task_id)? else {
+            return Ok(());
+        };
+        let moved = on_task_settled(self.conn, &task, status, at_ms)?;
         self.fulfilled.borrow_mut().extend(moved);
         Ok(())
     }

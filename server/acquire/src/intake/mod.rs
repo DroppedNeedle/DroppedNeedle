@@ -128,6 +128,9 @@ pub struct IntakeBatch {
     /// The user the work is done for; replaced tracks are recorded as
     /// theirs. `None` for work that belongs to no user.
     pub owner: Option<String>,
+    /// The people whose libraries the album joins once the files land
+    /// (see [`crate::landing::ports::ImportRequest::holders`]).
+    pub holders: Vec<droppedneedle_library::holdings::Holder>,
     /// Files that came with the album and are none of its music (covers,
     /// cue sheets, logs). The library files those its patterns name beside
     /// the music it places.

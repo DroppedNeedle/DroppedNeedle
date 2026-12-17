@@ -2151,11 +2151,26 @@ async fn bulk_import_takes_only_the_files_it_may() {
 /// An import a restart cut off after the library took the file: once the
 /// library's writes settle, the prune marks that file imported and gives
 /// the entry back with the file that did not go in. Nothing is placed a
-/// second time.
+/// second time. Ada, whose adds wait for an admin, pressed it herself, so
+/// the album waits as her ask; an admin's press of the other file
+/// approves it.
 #[tokio::test]
 async fn a_held_import_cut_off_by_a_restart_never_places_its_file_twice() {
     let db = AcquireDb::scratch().expect("scratch db");
     db.add_user("u-ada", "Ada", "user").await.expect("user");
+    db.add_user("u-admin", "Admin", "admin")
+        .await
+        .expect("admin");
+    db.write("test.restricted", |tx| {
+        tx.execute(
+            "UPDATE auth_users SET library_mode = 'own', adds_need_approval = 1 \
+             WHERE id = 'u-ada'",
+            [],
+        )?;
+        Ok(())
+    })
+    .await
+    .expect("restricted");
     let dir = db.path().parent().expect("scratch dir").to_path_buf();
     let config = Arc::new(
         ConfigStore::scratch(&dir, Crypto::from_key_bytes(&[7u8; 32]).expect("key"))
@@ -2208,13 +2223,26 @@ async fn a_held_import_cut_off_by_a_restart_never_places_its_file_twice() {
                  'download', ?1, ?2, 'held', 1, 9999999999999)",
                 rusqlite::params![format!("album:{GOOD_GROUP}"), GOOD_GROUP],
             )?;
+            // Ada picked the album in a search, so she waits for it.
+            tx.execute(
+                "INSERT INTO download_tasks (id, user_id, release_group_mbid, artist_name, \
+                 album_title, status, origin, retry_count, created_at, updated_at) VALUES \
+                 ('t-picked', 'u-ada', ?1, 'Portishead', 'Dummy', 'completed', 'user', 0, 1, 1)",
+                [GOOD_GROUP],
+            )?;
+            tx.execute(
+                "INSERT INTO acquire_album_waits (request_key, user_id, \
+                 approved, asked_at) VALUES (?1, 'u-ada', 0, 1)",
+                [GOOD_GROUP],
+            )?;
             let mut ids = Vec::new();
             for (name, track) in [("first.flac", &tracks[0]), ("second.flac", &tracks[1])] {
                 tx.execute(
                     "INSERT INTO acquire_held_files (entry_id, root, path, original_name, \
                      release_mbid, release_track_mbid, recording_mbid, disc_number, \
-                     track_number, reason, source, state, created_at) VALUES (1, 'held', ?1, \
-                     ?1, ?2, ?3, ?4, 1, ?5, 'weak_match', 'soulseek', 'held', 1)",
+                     track_number, reason, source, state, created_at, source_task_id) \
+                     VALUES (1, 'held', ?1, ?1, ?2, ?3, ?4, 1, ?5, 'weak_match', 'soulseek', \
+                     'held', 1, 't-picked')",
                     rusqlite::params![
                         name,
                         GOOD_RELEASE,
@@ -2240,6 +2268,14 @@ async fn a_held_import_cut_off_by_a_restart_never_places_its_file_twice() {
         .expect("imported");
     let placed = music.join("Portishead/Dummy/0101 Mysterons.flac");
     assert!(placed.is_file(), "the file went in");
+    let holding = |db: &AcquireDb| -> String {
+        db.db().one(
+            "SELECT group_concat(user_id || ' ' || state) FROM (SELECT user_id, state \
+             FROM library_user_albums ORDER BY user_id)",
+            [],
+        )
+    };
+    assert_eq!(holding(&acquire.db), "u-ada asked", "her own press waits");
 
     // The server stopped after the library took the file and before the
     // held list recorded it: the entry is still claimed, the file still
@@ -2285,6 +2321,21 @@ async fn a_held_import_cut_off_by_a_restart_never_places_its_file_twice() {
     );
     assert_eq!(copies, 1, "placed once");
     assert!(files_under(&music.join(".recycle"), "flac").is_empty());
+
+    let admin = HeldViewer {
+        user_id: "u-admin".to_owned(),
+        admin: true,
+    };
+    acquire
+        .held
+        .import(&admin, 1, Some(vec![seeded[1]]), "u-admin")
+        .await
+        .expect("imported by an admin");
+    assert_eq!(
+        holding(&acquire.db),
+        "u-ada added,u-admin added",
+        "an admin's press approves the album for everyone it lands for"
+    );
 }
 
 /// AcoustID that says when a call arrives and answers (unreachable) only
@@ -3657,6 +3708,7 @@ async fn the_orphan_sweep_keeps_folders_still_needed() {
                 }],
                 extras: Vec::new(),
                 actor: Some("u-ada".to_owned()),
+                holders: Vec::new(),
                 sidecars: Vec::new(),
                 require_tag_write: false,
             })
@@ -5167,7 +5219,14 @@ async fn a_song_comes_from_any_edition_of_its_album() {
     let failed = rig.task("t-foreign").await;
     rig.acquire
         .worker
-        .retry_now(&failed, false)
+        .retry_now(
+            &failed,
+            false,
+            &droppedneedle_acquire::downloads::queue_rows::Viewer {
+                user_id: failed.user_id.clone(),
+                admin: false,
+            },
+        )
         .await
         .expect("a hand retry starts");
     let left: Vec<String> = rig.acquire.db.db().column(
@@ -5488,6 +5547,7 @@ fn import_alone(
             }],
             extras: Vec::new(),
             actor: None,
+            holders: Vec::new(),
             require_tag_write: false,
         })
         .expect("imported")
@@ -6200,55 +6260,86 @@ async fn a_joined_import_recovers_joined() {
 
 // The release track a file is fetched for is already held by another
 // file of the copy: the new file joins the copy unplaced, and the holder
-// keeps its place.
+// keeps its place, whether the import goes straight through or stops
+// before its catalog commit and recovery finishes it. Either way the album
+// lands in the library of the person it was for (a held import of a
+// download carries them).
 #[tokio::test]
 async fn a_held_release_track_is_not_given_away() {
     use droppedneedle_acquire::landing::ports::{
         ImportFile, ImportOrigin, ImportRequest, LandingLibrary,
     };
-    let lengths = fixture_lengths();
-    let e = editions(1, &lengths);
-    let rig = join_rig(vec![e.old.clone(), e.new.clone()]).await;
-    rig.plant(&copy_rel(1, MYSTERONS), 0, &e.old);
-    rig.plant(&copy_rel(1, "bonus.flac"), 1, &e.old);
-    rig.scan().await;
-    let holder = rig.track_at(&copy_rel(1, "bonus.flac"));
-    let album = rig.album_of(&holder);
-    rig.set_edition(&album, &e.group, &e.new.id, "manual");
-    rig.place(&holder, &e.new, 1, "manual");
-    let port = LibraryLanding::new(
-        &rig.library,
-        every_priority(Arc::new(Releases(vec![e.new.clone()]))),
-    );
-    let file = rig.landed("t-held", &e.new, 1, FIXTURES[1]);
-    port.import(ImportRequest {
-        task_id: "t-held".to_owned(),
-        origin: ImportOrigin::Download,
-        staging: None,
-        read_beneath: None,
-        release: e.new.clone(),
-        join: Some(droppedneedle_library::import::ImportJoin {
-            album_id: album.clone(),
-            release_mbid: e.new.id.clone(),
-            replaced: Vec::new(),
-        }),
-        files: vec![ImportFile {
-            path: file,
-            track: 1,
-            replaces: Vec::new(),
-            set_aside: false,
-        }],
-        extras: Vec::new(),
-        actor: Some("u-ada".to_owned()),
-        sidecars: Vec::new(),
-        require_tag_write: false,
-    })
-    .await
-    .expect("import publishes");
-    let (track, on, _, locked, _) = rig.row_at(&copy_rel(1, SOUR_TIMES));
-    assert_eq!((on.as_str(), locked), (album.as_str(), 1));
-    assert_eq!(rig.identity(&track), None);
-    assert_eq!(rig.identity(&holder), Some(placed_on(&e.new, 1)));
+    use droppedneedle_library::publish::CrashPoint;
+    for crash in [None, Some(CrashPoint::BeforeCatalogCommit)] {
+        let lengths = fixture_lengths();
+        let e = editions(1, &lengths);
+        let rig = join_rig(vec![e.old.clone(), e.new.clone()]).await;
+        rig.plant(&copy_rel(1, MYSTERONS), 0, &e.old);
+        rig.plant(&copy_rel(1, "bonus.flac"), 1, &e.old);
+        rig.scan().await;
+        let holder = rig.track_at(&copy_rel(1, "bonus.flac"));
+        let album = rig.album_of(&holder);
+        rig.set_edition(&album, &e.group, &e.new.id, "manual");
+        rig.place(&holder, &e.new, 1, "manual");
+        let port = LibraryLanding::new(
+            &rig.library,
+            every_priority(Arc::new(Releases(vec![e.new.clone()]))),
+        );
+        let file = rig.landed("t-held", &e.new, 1, FIXTURES[1]);
+        rig.library.publishing.arm_publish_crash(crash);
+        let imported = port
+            .import(ImportRequest {
+                task_id: "t-held".to_owned(),
+                origin: ImportOrigin::Download,
+                staging: None,
+                read_beneath: None,
+                release: e.new.clone(),
+                join: Some(droppedneedle_library::import::ImportJoin {
+                    album_id: album.clone(),
+                    release_mbid: e.new.id.clone(),
+                    replaced: Vec::new(),
+                }),
+                files: vec![ImportFile {
+                    path: file,
+                    track: 1,
+                    replaces: Vec::new(),
+                    set_aside: false,
+                }],
+                extras: Vec::new(),
+                actor: Some("u-ada".to_owned()),
+                holders: vec![droppedneedle_library::holdings::Holder {
+                    user_id: "u-ada".to_owned(),
+                    approval: false,
+                    asked_at: 1,
+                }],
+                sidecars: Vec::new(),
+                require_tag_write: false,
+            })
+            .await;
+        if crash.is_some() {
+            assert!(imported.is_err(), "stopped before its commit");
+            rig.library.publishing.arm_publish_crash(None);
+            rig.library
+                .publishing
+                .publish_tick()
+                .expect("recovery runs");
+        } else {
+            imported.expect("import publishes");
+        }
+        let (track, on, _, locked, _) = rig.row_at(&copy_rel(1, SOUR_TIMES));
+        assert_eq!((on.as_str(), locked), (album.as_str(), 1), "{crash:?}");
+        assert_eq!(rig.identity(&track), None, "{crash:?}");
+        assert_eq!(
+            rig.identity(&holder),
+            Some(placed_on(&e.new, 1)),
+            "{crash:?}"
+        );
+        let holders: String = rig.scalar(&format!(
+            "SELECT group_concat(user_id || ' ' || state) FROM library_user_albums \
+             WHERE local_album_id = '{album}'"
+        ));
+        assert_eq!(holders, "u-ada added", "{crash:?}");
+    }
 }
 
 /// One copy of scenario `s` on OLD's files whose edition a person set to
@@ -8568,6 +8659,7 @@ impl IntakeCase {
             },
             gate: row.gate,
             owner: Some("u-ada".to_owned()),
+            holders: Vec::new(),
             sidecars: Vec::new(),
         };
         let library = self.rig.acquire.landing.library().clone();
@@ -9811,6 +9903,7 @@ async fn usenet_cleanup_defers_while_publish_bundle_is_unsettled() {
             }],
             extras: Vec::new(),
             actor: Some("u-ada".to_owned()),
+            holders: Vec::new(),
             sidecars: Vec::new(),
             require_tag_write: false,
         })
@@ -12461,6 +12554,7 @@ async fn pinned_sibling_retags_under_fill_missing_management_profile() {
                 }],
                 extras: Vec::new(),
                 actor: None,
+                holders: Vec::new(),
                 require_tag_write: false,
             })
         })

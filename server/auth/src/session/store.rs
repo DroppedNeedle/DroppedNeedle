@@ -5,6 +5,7 @@
 use serde::Serialize;
 use thiserror::Error;
 
+use crate::users::models::LibrarySetting;
 use crate::users::roles::Role;
 
 /// Session kind, v2 `session_kind` values kept verbatim.
@@ -88,6 +89,8 @@ pub struct ValidSession {
     pub username_display: Option<String>,
     /// The owner's role. An unknown stored value reads as `user`.
     pub role: Role,
+    /// The owner's library setting.
+    pub library: LibrarySetting,
 }
 
 /// Storage failure. Transports map `Busy` to a 503 with `Retry-After` and

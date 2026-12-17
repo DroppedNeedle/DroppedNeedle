@@ -10,7 +10,7 @@ use super::models::{SyncFailure, SyncHold};
 use super::{KIND, SyncJob, sql, sync_key};
 use crate::imports::jobs as imports;
 use crate::requests::ledger::ApprovalState;
-use droppedneedle_auth::users::roles::Role;
+use droppedneedle_auth::Principal;
 use droppedneedle_kernel::clock::Clock;
 use droppedneedle_kernel::db::{Db, DbError, Lane};
 use droppedneedle_kernel::jobs::queue::{JobCtx, JobError, JobQueue, State};
@@ -363,17 +363,13 @@ impl SyncStore {
             .await
     }
 
-    /// User `user_id`'s role and the name their requests show, read fresh
-    /// so a promotion or demotion counts at once; none when the account
-    /// is gone.
-    pub async fn owner(&self, user_id: &str) -> Result<Option<(Role, Option<String>)>, DbError> {
+    /// User `user_id`'s account, read fresh so a promotion, a demotion or
+    /// a library change counts at once; none when the account is gone.
+    pub async fn owner(&self, user_id: &str) -> Result<Option<Principal>, DbError> {
         let user_id = user_id.to_owned();
         self.db
             .read("spotify_sync.owner", move |conn| {
-                Ok(conn
-                    .query_row(sql::OWNER.text(), params![user_id], sql::OwnerColumns::read)
-                    .optional()?
-                    .map(|row| (Role::from_stored(&row.role), row.name)))
+                Ok(droppedneedle_library::holdings::account(conn, &user_id)?)
             })
             .await
     }

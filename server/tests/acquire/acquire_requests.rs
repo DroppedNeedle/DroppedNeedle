@@ -908,7 +908,14 @@ async fn cancel_and_retry_respect_owner_and_approval() {
 
     let source = journal.read_task(&first).await.unwrap().unwrap();
     let successor = worker
-        .retry_now(&source, false)
+        .retry_now(
+            &source,
+            false,
+            &droppedneedle_acquire::downloads::queue_rows::Viewer {
+                user_id: source.user_id.clone(),
+                admin: false,
+            },
+        )
         .await
         .expect("a hand retry starts");
     let row = state.store.get(RequestKind::Album, MBID_A).await.unwrap();

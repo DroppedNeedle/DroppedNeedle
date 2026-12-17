@@ -266,6 +266,7 @@ impl Rig {
                     .collect(),
                 extras: Vec::new(),
                 actor: None,
+                holders: Vec::new(),
                 sidecars: vec![SidecarSource {
                     path: album_dir.join("cover.jpg"),
                     rel: "cover.jpg".to_owned(),

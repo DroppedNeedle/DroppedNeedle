@@ -15,8 +15,9 @@ use super::models::{
     AppPasswordCreate, AppPasswordCreatedResponse, AppPasswordListResponse, AppPasswordRecord,
     AppPasswordView, CreateApiKeyRequest, CreateApiKeyResponse, DeviceSessionMint,
     DeviceSessionResponse, LastFmConnection, LastFmSessionResponse, LastFmTokenResponse,
-    LocalCredential, PasswordReset, ProfileResponse, RecoveryCode, RecoveryCodeResponse,
-    SessionListResponse, SessionView, UserDirectoryResponse, UserRecord, UserResponse,
+    LibrarySetting, LocalCredential, PasswordReset, ProfileResponse, RecoveryCode,
+    RecoveryCodeResponse, SessionListResponse, SessionView, UserDirectoryResponse, UserRecord,
+    UserResponse,
 };
 use super::roles::{Admin, Principal, Role};
 use super::stores::{LastFmError, LastFmKeys, RoleChange, StoreError, UserDeletion};
@@ -763,6 +764,7 @@ async fn create_local_user(
         role,
         created_at: now,
         last_login_at: None,
+        library: LibrarySetting::WHOLE,
     };
     // One transaction for the account and its password: a crash between
     // two writes would leave a passwordless account (fatal for first setup).

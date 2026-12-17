@@ -249,6 +249,16 @@ async fn dropped_album_lands_and_the_unknown_folder_waits_for_review() {
                  'album')",
                 [GROUP],
             )?;
+            tx.execute(
+                "INSERT INTO request_history_requesters (user_id, musicbrainz_id_lower, \
+                 requested_at) VALUES ('u-asker', ?1, 1700000000000)",
+                [GROUP],
+            )?;
+            tx.execute(
+                "INSERT INTO acquire_album_waits (request_key, user_id, approved, asked_at) \
+                 VALUES (?1, 'u-asker', 0, 1700000000000)",
+                [GROUP],
+            )?;
             Ok(())
         })
         .await
@@ -301,6 +311,16 @@ async fn dropped_album_lands_and_the_unknown_folder_waits_for_review() {
     assert_eq!(
         request, "imported",
         "the complete album resolves the request"
+    );
+    let holders: String = acquire.db.db().one(
+        "SELECT group_concat(user_id || ' ' || state, ', ') FROM (SELECT m.user_id, m.state \
+         FROM library_user_albums m WHERE m.local_album_id = (SELECT local_album_id \
+         FROM local_tracks WHERE ingest_source = 'drop' LIMIT 1) ORDER BY m.user_id)",
+        [],
+    );
+    assert_eq!(
+        holders, "u-asker added, u-curator added",
+        "the album joins the uploader's library and the asker's"
     );
 
     let odd = job
@@ -1163,7 +1183,7 @@ async fn a_deferred_upload_match_leaves_its_files_as_they_were() {
 
 /// An automatic upload held at a gate, the library switched off or an
 /// AcoustID outage, lands nothing while it lasts and is placed by the held
-/// loop by itself once the gate clears.
+/// loop by itself once the gate clears, in its uploader's library.
 #[tokio::test]
 async fn a_held_upload_is_placed_once_its_gate_clears() {
     use droppedneedle_kernel::runtime_config::secret_sections::TypedLibrary;
@@ -1260,6 +1280,14 @@ async fn a_held_upload_is_placed_once_its_gate_clears() {
             files_under(&music).len(),
             1,
             "{case}: the held loop placed it"
+        );
+        let holders: String = acquire.db.db().one(
+            "SELECT group_concat(user_id || ' ' || state) FROM library_user_albums",
+            [],
+        );
+        assert_eq!(
+            holders, "u-curator added",
+            "{case}: it lands in the uploader's library"
         );
     }
 }

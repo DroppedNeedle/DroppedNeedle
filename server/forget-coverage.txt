@@ -61,6 +61,7 @@ catalog_rotation_prefs kept: whether they want lists on rotation, a person's set
 catalog_rating_sharing kept: their choice to share ratings across copies
 catalog_recording_ratings kept: ratings of songs, kept like catalog_user_ratings
 library_album_looks_wrong kept: albums they marked as looking wrong
+library_user_albums kept: the person's library (albums added, asked for or removed)
 catalog_new_release_seen_marks kept: when they last looked at new releases, for the unseen count
 catalog_event_seen_marks kept: when they last looked at concerts, for the unseen count
 catalog_event_cities kept: the cities they asked for concerts in
@@ -83,6 +84,7 @@ download_tasks kept: their downloads
 drop_import_jobs kept: their uploads
 search_jobs kept: their manual album searches
 wanted_watches kept: albums they are waiting for
+acquire_album_waits kept: what they asked for that is still to land
 user_quotas kept: their request quota
 
 # Account, sign-in, links and settings.

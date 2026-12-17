@@ -21,7 +21,6 @@ use crate::imports::spotify::ImportedTrack;
 use crate::imports::spotify_client::{SpotifyError, TokenRefresher};
 use crate::imports::spotify_store::source_entry;
 use crate::imports::{LIKED_SONGS_REF, spotify_oauth::SpotifyConnection};
-use droppedneedle_auth::Principal;
 
 /// How long after a pass the next one is due, before its spread.
 const PASS_INTERVAL: Duration = Duration::from_secs(3600);
@@ -297,7 +296,7 @@ impl SpotifySync {
                 taken.added.len()
             }
         };
-        let (role, name) = match self.store.owner(&owner).await {
+        let principal = match self.store.owner(&owner).await {
             Ok(Some(found)) => found,
             Ok(None) => return Ended::Idle,
             Err(DbError::Busy { .. }) => return Ended::Busy,
@@ -307,8 +306,9 @@ impl SpotifySync {
             }
         };
         // Albums are looked for either way; only a grant files requests.
-        let granted = self.holds_grant(playlist_id, role, row.grant).await;
-        let principal = Principal::acting_for(owner.clone(), role, name);
+        let granted = self
+            .holds_grant(playlist_id, principal.role(), row.grant)
+            .await;
         let walked = match self
             .walk(job, playlist_id, &principal, row.whole_albums, granted)
             .await

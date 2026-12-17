@@ -5,6 +5,7 @@
 pub mod favorites;
 pub mod folders;
 pub mod follows;
+mod listed;
 pub mod play_marks;
 pub mod playlists;
 pub mod ratings;

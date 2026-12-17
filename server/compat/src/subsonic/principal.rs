@@ -6,6 +6,7 @@
 
 use crate::subsonic::auth::Credentials;
 use crate::subsonic::error::SubsonicError;
+use droppedneedle_auth::LibrarySetting;
 use droppedneedle_auth::compat_auth::prod::CompatPasswords;
 use droppedneedle_auth::compat_auth::subsonic::{SubsonicDenied, SubsonicParams, authenticate};
 use droppedneedle_auth::users::UsersDeps;
@@ -23,6 +24,8 @@ pub struct CompatProfile {
     pub display_name: String,
     /// `user`, `trusted` or `admin`.
     pub role: String,
+    /// The account's library setting, read with the role.
+    pub library: LibrarySetting,
 }
 
 /// Profile for a user id, or `None` when the account is gone.
@@ -38,6 +41,7 @@ async fn profile(users: &UsersDeps, user_id: &str) -> Option<CompatProfile> {
         username,
         display_name: row.display_name,
         role: row.role.as_str().to_owned(),
+        library: row.library,
     })
 }
 

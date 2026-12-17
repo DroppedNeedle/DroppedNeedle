@@ -123,10 +123,10 @@ droppedneedle_kernel::sql! {
     pub(crate) KNOWN_RELEASES = "SELECT rg_mbid_lower FROM artist_known_releases \
          WHERE artist_mbid_lower = ?1";
     /// Followers of artist `?1` with auto-download on:
-    /// `(user id, role, verdict, name)`. The name is the login a person's
-    /// own asks show.
+    /// `(user id, role, verdict, name, library mode, adds wait)`. The name
+    /// is the login a person's own asks show.
     pub(crate) AUTO_FOLLOWERS = "SELECT f.user_id, u.role, a.state, \
-         COALESCE(u.username_display, u.username) \
+         COALESCE(u.username_display, u.username), u.library_mode, u.adds_need_approval \
          FROM acquire_followed_artists f \
          JOIN auth_users u ON u.id = f.user_id \
          LEFT JOIN auto_download_approvals a \

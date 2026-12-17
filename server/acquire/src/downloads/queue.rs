@@ -158,16 +158,17 @@ impl DownloadQueue {
         drop_edition_pin: bool,
     ) -> Result<String, QueueError> {
         let row = self.owned(viewer, task_id).await?;
-        self.retry_task(&row.task, drop_edition_pin).await
+        self.retry_task(&row.task, drop_edition_pin, viewer).await
     }
 
     async fn retry_task(
         &self,
         task: &TaskRow,
         drop_edition_pin: bool,
+        presser: &Viewer,
     ) -> Result<String, QueueError> {
         self.worker
-            .retry_now(task, drop_edition_pin)
+            .retry_now(task, drop_edition_pin, presser)
             .await
             .map_err(|error| match error {
                 RetryError::Conflict(message) => QueueError::Conflict(message.to_owned()),
@@ -237,7 +238,8 @@ impl DownloadQueue {
     /// Retry each of the viewer's failed downloads that will not retry by
     /// itself (auto-retry off or attempts spent),
     /// once per album or track: older failures superseded by a newer task
-    /// for the same target are skipped, and so are failures Clear hid.
+    /// for the same target are skipped, and so are failures Clear hid. An
+    /// admin pressing it decides on no one album, so it approves none.
     pub async fn retry_all_failed(&self, viewer: &Viewer) -> Result<i64, QueueError> {
         let policy = self
             .worker
@@ -245,6 +247,10 @@ impl DownloadQueue {
             .ok_or_else(|| QueueError::Conflict(SETTINGS_UNREADABLE.to_owned()))?
             .retry;
         let (tasks, held) = self.unsettled(viewer).await?;
+        let presser = Viewer {
+            admin: false,
+            ..viewer.clone()
+        };
         let mut retried = 0;
         for task in tasks {
             // Held files wait for a person's decision; downloading the
@@ -256,7 +262,7 @@ impl DownloadQueue {
             {
                 continue;
             }
-            match self.retry_task(&task, false).await {
+            match self.retry_task(&task, false, &presser).await {
                 Ok(_) => retried += 1,
                 Err(QueueError::Conflict(message)) => {
                     tracing::info!(task_id = %task.id, %message, "bulk retry skipped a task");

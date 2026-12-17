@@ -151,6 +151,7 @@ impl RequestsService {
         let principal = Principal::acting_for(
             release.follower.user_id.clone(),
             release.follower.role,
+            release.follower.library,
             release.follower.name.clone(),
         );
         let owner = principal.user_id();
@@ -221,6 +222,8 @@ impl RequestsService {
                 Some(principal.username_display().to_owned()),
                 now,
                 None,
+                // The follower's auto-download approval stands in for one.
+                true,
             )
             .await?;
         if !existing.waits_for_quota() || existing.user_id.as_deref() == Some(principal.user_id()) {
@@ -261,8 +264,8 @@ impl RequestsService {
                 }
             }
         }
-        for (record, role) in self.store.waiting_for_quota().await? {
-            let (Some(owner), Some(role)) = (record.user_id.clone(), role) else {
+        for (record, account) in self.store.waiting_for_quota().await? {
+            let (Some(owner), Some(account)) = (record.user_id.clone(), account) else {
                 tracing::info!(key = %record.key, "waiting request has no owner; cancelling it");
                 if let Err(error) = self
                     .store
@@ -279,7 +282,12 @@ impl RequestsService {
                 }
                 continue;
             };
-            let principal = Principal::acting_for(owner, role, record.requested_by_name.clone());
+            let principal = Principal::acting_for(
+                owner,
+                account.role(),
+                account.library(),
+                record.requested_by_name.clone(),
+            );
             match self.start_one(&record, &principal, now).await {
                 Ok(Some(task_id)) if record.origin == DispatchOrigin::Follow => {
                     started.push((record, task_id));
@@ -502,6 +510,7 @@ impl RequestsService {
                     follow,
                     asked.as_deref(),
                     body.made_from,
+                    granted,
                 )
                 .await;
         }
@@ -545,8 +554,15 @@ impl RequestsService {
             BeginOutcome::Existing(winner)
                 if winner.status.is_active() || winner.status == RequestStatus::Cancelling =>
             {
-                self.attach_album(principal, &winner, follow, asked.as_deref(), body.made_from)
-                    .await
+                self.attach_album(
+                    principal,
+                    &winner,
+                    follow,
+                    asked.as_deref(),
+                    body.made_from,
+                    granted,
+                )
+                .await
             }
             BeginOutcome::Existing(_) => Ok(IntakeResponse {
                 success: false,
@@ -574,13 +590,15 @@ impl RequestsService {
         }
     }
 
-    /// Join `principal` to the live song row `existing`. A person's own ask
-    /// marks it to download first and wakes the worker.
+    /// Join `principal` to the live song row `existing`, `granted` when a
+    /// standing grant covers the ask. A person's own ask marks it to
+    /// download first and wakes the worker.
     async fn join_track(
         &self,
         principal: &Principal,
         existing: &RequestRecord,
         direct_at: Option<i64>,
+        granted: bool,
         now: u64,
     ) -> Result<TrackIntakeResponse, RequestsError> {
         let name = Some(principal.username_display().to_owned());
@@ -588,7 +606,7 @@ impl RequestsService {
         let kind = RequestKind::Track;
         if self
             .store
-            .attach_requester(kind, &existing.key, user, name, now, direct_at)
+            .attach_requester(kind, &existing.key, user, name, now, direct_at, granted)
             .await?
         {
             self.dispatch.journal().wake_worker();
@@ -632,7 +650,9 @@ impl RequestsService {
         if let Some(existing) = self.store.get(RequestKind::Track, &mbid).await?
             && (existing.status.is_active() || existing.status == RequestStatus::Cancelling)
         {
-            return self.join_track(principal, &existing, direct_at, now).await;
+            return self
+                .join_track(principal, &existing, direct_at, granted, now)
+                .await;
         }
         if self.library_holds(&mbid).await? {
             return Err(RequestsError::AlreadyInLibrary);
@@ -671,7 +691,8 @@ impl RequestsService {
             BeginOutcome::Existing(winner)
                 if winner.status.is_active() || winner.status == RequestStatus::Cancelling =>
             {
-                self.join_track(principal, &winner, direct_at, now).await
+                self.join_track(principal, &winner, direct_at, granted, now)
+                    .await
             }
             BeginOutcome::Existing(_) => Ok(TrackIntakeResponse {
                 status: RequestStatus::Queued,
@@ -791,6 +812,7 @@ impl RequestsService {
                         now,
                         follow_for(mbid),
                         None,
+                        false,
                     )
                     .await?;
             }
@@ -904,6 +926,7 @@ impl RequestsService {
                     now,
                     follow_for(mbid),
                     None,
+                    false,
                 )
                 .await?;
         }
@@ -1091,6 +1114,7 @@ impl RequestsService {
         follow: Option<FollowAsk>,
         asked: Option<&str>,
         made_from: Option<MadeFrom>,
+        granted: bool,
     ) -> Result<IntakeResponse, RequestsError> {
         self.store
             .attach_following(
@@ -1100,6 +1124,7 @@ impl RequestsService {
                 self.now_epoch(),
                 follow,
                 made_from,
+                granted,
             )
             .await?;
         let switch = self.edition_switch(principal, existing, asked).await?;
