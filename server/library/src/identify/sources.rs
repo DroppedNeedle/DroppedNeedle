@@ -2203,21 +2203,32 @@ impl AcoustIdFingerprints {
 /// A file to print: caller id, the folder it is read beneath, its path.
 type PrintJob = (String, PathBuf, PathBuf);
 
+/// Files one batch prints at once. The CPU pool has a worker per core but
+/// one; an album's files all landing on it at once took every one of them.
+const PRINTS_AT_ONCE: usize = 4;
+
 impl AcoustIdFingerprints {
-    /// Chromaprint each file on the CPU pool: (id, print, seconds).
+    /// Chromaprint each file on the CPU pool, [`PRINTS_AT_ONCE`] of them at
+    /// a time: (id, print, seconds).
     async fn print(&self, jobs: Vec<PrintJob>) -> Vec<(String, String, u32)> {
-        let printed = futures_util::future::join_all(jobs.into_iter().map(|(id, root, path)| {
-            let pool = self.pool.clone();
-            async move {
-                let result = pool
-                    .run(move || {
-                        crate::tags::generate_fingerprint(crate::tags::TrackFile::new(&root, &path))
-                    })
-                    .await;
-                (id, result)
-            }
-        }))
-        .await;
+        use futures_util::StreamExt as _;
+        let printed: Vec<_> =
+            futures_util::stream::iter(jobs.into_iter().map(|(id, root, path)| {
+                let pool = self.pool.clone();
+                async move {
+                    let result = pool
+                        .run(move || {
+                            crate::tags::generate_fingerprint(crate::tags::TrackFile::new(
+                                &root, &path,
+                            ))
+                        })
+                        .await;
+                    (id, result)
+                }
+            }))
+            .buffered(PRINTS_AT_ONCE)
+            .collect()
+            .await;
         let mut prints = Vec::new();
         for (id, result) in printed {
             match result {
