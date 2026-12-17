@@ -477,6 +477,15 @@ impl Queue {
         self.queue.keys.contains(uuid)
     }
 
+    /// `current` when it names `uuid`, even after the item left the
+    /// queue: a cancelled item winds down under it for a while.
+    #[must_use]
+    pub fn naming(&self, uuid: &QueueUuid) -> Option<&CurrentItem> {
+        self.current
+            .as_ref()
+            .filter(|current| current.uuid == uuid.as_str())
+    }
+
     /// The item Deemix is downloading. One that has already left the
     /// queue (it names a cancelled item for a few seconds after the
     /// cancel) counts as nothing current.
