@@ -45,5 +45,4 @@ impl QueueSettings {
 
 /// What a person who asks for Discover while its settings cannot be read
 /// is told.
-pub const SETTINGS_UNREADABLE: &str =
-    "Discover's settings cannot be read. Save Settings > Storage and cache, Retention again to resume Discover.";
+pub const SETTINGS_UNREADABLE: &str = "Discover's settings cannot be read. Save Settings > Storage and cache, Retention again to resume Discover.";
