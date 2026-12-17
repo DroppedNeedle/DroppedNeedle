@@ -2365,9 +2365,28 @@ async fn grouping_lock_compilation_prepass_and_detach_sticky_rescan() {
         "Double Set",
     );
 
-    // 3. Incremental compilation: first scan sees 2 tracks.
+    // 3. Incremental compilation: first scan sees 2 tracks, one in a disc
+    // folder, and a third with an album artist in that disc folder.
     let i1 = plant("inc-comp", "01.flac", "Inc 1", "Delta", "Incremental Mix");
-    let i2 = plant("inc-comp", "02.flac", "Inc 2", "Echo", "Incremental Mix");
+    let i2 = plant(
+        "inc-comp/CD 1",
+        "02.flac",
+        "Inc 2",
+        "Echo",
+        "Incremental Mix",
+    );
+    let i4 = plant(
+        "inc-comp/CD 1",
+        "04.flac",
+        "Inc 4",
+        "Golf",
+        "Incremental Mix",
+    );
+    save_tags(
+        &managed.music.join(&i4),
+        &[TagEdit::new(TagField::AlbumArtist, vec!["Golf".to_owned()])],
+    )
+    .expect("tag album artist");
 
     // 4. Separate album for grouping-lock & detach-sticky checks.
     let lock_rel = plant(
@@ -2409,8 +2428,25 @@ async fn grouping_lock_compilation_prepass_and_detach_sticky_rescan() {
     assert_eq!(disc_num, 2);
 
     // Add 3rd track to inc-comp on Scan 2: DB-aware pre-pass combines DB tracks
-    // with incoming track and infers Various Artists.
+    // with incoming track and infers Various Artists. It reaches i2 in the
+    // disc folder, and leaves out i4, whose row is locked, though the window
+    // reads i4 again with its album artist.
     let _ = (i1, i2);
+    let ti4 = store.track_at("music", &i4).unwrap().expect("i4");
+    db.execute(
+        "UPDATE local_tracks SET membership_source = 'manual', membership_locked = 1 \
+         WHERE id = ?1",
+        params![ti4],
+    )
+    .expect("lock i4");
+    save_tags(
+        &managed.music.join(&i4),
+        &[TagEdit::new(
+            TagField::Title,
+            vec!["Inc 4 again".to_owned()],
+        )],
+    )
+    .expect("retag i4");
     let i3 = plant("inc-comp", "03.flac", "Inc 3", "Foxtrot", "Incremental Mix");
     rescan(&managed.library).await;
     let ti3 = store.track_at("music", &i3).unwrap().expect("i3");

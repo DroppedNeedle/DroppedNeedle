@@ -368,23 +368,32 @@ droppedneedle_kernel::sql! {
          COALESCE(a.grouping_locked, 0) = 1 AS album_grouping_locked, \
          COALESCE(t.album_artist_name_folded, '') AS album_artist_folded \
          FROM local_tracks t LEFT JOIN local_albums a ON a.id = t.local_album_id WHERE t.id = ?1";
-    pub(super) DIRECTORY_TRACKS_BELOW = "SELECT t.relative_path, t.tag_album_title, \
+    /// A track's folder depth: the slashes in its path, so a file directly
+    /// in the root is at 0 and one in `Artist/Album/` at 2. Migration 0227's
+    /// `idx_local_tracks_root_depth` repeats this text word for word: change
+    /// one and the planner walks the whole root.
+    fragment DEPTH_T = "(length(t.relative_path) - length(replace(t.relative_path, '/', '')))";
+    /// The root's (`?1`) indexed tracks at depth `?2`, as the compilation
+    /// pre-pass weighs them.
+    fragment FILES_AT_DEPTH = "SELECT t.relative_path, t.tag_album_title, \
          t.tag_album_artist_name, t.artist_name, t.embedded_release_mbid, \
          t.embedded_release_group_mbid, t.membership_locked = 1 AS locked, \
          COALESCE(a.grouping_locked, 0) = 1 AS album_grouping_locked \
          FROM local_tracks t LEFT JOIN local_albums a ON a.id = t.local_album_id \
-         WHERE t.root_id = ?1 AND t.availability = 'indexed' \
-         AND t.relative_path >= ?2 AND t.relative_path < ?3";
-    /// The root's (`?1`) indexed tracks at most one folder deep. Migration
-    /// 0225's partial index `idx_local_tracks_root_top` repeats the `instr`
-    /// term word for word: change one and the planner walks the whole root.
-    pub(super) DIRECTORY_TRACKS_ROOT = "SELECT t.relative_path, t.tag_album_title, \
-         t.tag_album_artist_name, t.artist_name, t.embedded_release_mbid, \
-         t.embedded_release_group_mbid, t.membership_locked = 1 AS locked, \
-         COALESCE(a.grouping_locked, 0) = 1 AS album_grouping_locked \
-         FROM local_tracks t LEFT JOIN local_albums a ON a.id = t.local_album_id \
-         WHERE t.root_id = ?1 AND +t.availability = 'indexed' \
-         AND instr(substr(t.relative_path, instr(t.relative_path, '/') + 1), '/') = 0";
+         WHERE t.root_id = ?1 AND " + DEPTH_T + " = ?2 AND +t.availability = 'indexed'";
+    /// [`FILES_AT_DEPTH`] in a folder: paths from `?3` (`folder/`) up to `?4`
+    /// (`folder0`).
+    pub(super) FOLDER_FILES = FILES_AT_DEPTH + " AND t.relative_path >= ?3 AND t.relative_path < ?4";
+    /// [`FILES_AT_DEPTH`] in the whole root: no path bound, so no path is cut off.
+    pub(super) ROOT_FILES = FILES_AT_DEPTH;
+    /// The paths at depth `?2` of root `?1`, every availability, read from the
+    /// index alone: the pre-pass takes the disc folders among them.
+    fragment PATHS_AT_DEPTH = "SELECT t.relative_path FROM local_tracks t \
+         WHERE t.root_id = ?1 AND " + DEPTH_T + " = ?2";
+    /// [`PATHS_AT_DEPTH`] in a folder, from `?3` (`folder/`) up to `?4` (`folder0`).
+    pub(super) FOLDER_PATHS = PATHS_AT_DEPTH + " AND t.relative_path >= ?3 AND t.relative_path < ?4";
+    /// [`PATHS_AT_DEPTH`] in the whole root.
+    pub(super) ROOT_PATHS = PATHS_AT_DEPTH;
     pub(super) TRACK_EXISTS = "SELECT EXISTS(SELECT 1 FROM local_tracks WHERE id = ?1)";
     pub(super) WRITE_TRACK_ROW = "INSERT INTO local_tracks (id, local_album_id, root_id, file_path, relative_path, \
          path_hash, file_size_bytes, file_mtime_ns, stat_revision, stat_revision_kind, \
@@ -1218,7 +1227,7 @@ droppedneedle_kernel::sql! {
     /// Mark one listed path (`?2` under root `?1`) missing at `?3`, only while run `?4` still walked past it.
     pub(super) MARK_WALKED_PAST_MISSING = "UPDATE local_tracks AS t SET availability = 'missing', missing_at = ?3 \
      WHERE t.root_id = ?1 AND t.relative_path = ?2 AND t.availability = 'indexed' AND " + (walked_past!("?4"));
-    /// Whether run `?1` lifts the hold aliased `h`: the run completed and walked a folder covering it to the end, refused no folder covering it or inside it, held back no folder equal to or inside it (nor any ancestor unless `h` itself was confirmed for this run), and either the admin confirmed `h` for this run or no file under it went missing in the run from an album that holds no indexed file and is not merged into another. `?2` is now, for a run with no start.
+    /// Whether run `?1` lifts the hold aliased `h`: the run completed and walked a folder covering it to the end, refused no folder covering it or inside it, held back no folder equal to or inside it (nor any ancestor unless `h` itself was confirmed for this run), and either the admin confirmed `h` for this run or no file under it went missing in the run from an album that holds no indexed file and is not merged into another. `?2` is now, for a run with no start. `+t.root_id` keeps the missing-track read on the run's missing tracks: before the new depth index has statistics the planner would walk the whole root by it, once per held folder.
     pub(super) fragment HOLD_LIFTS = "EXISTS (SELECT 1 FROM library_scan_runs r \
        JOIN library_scan_run_scopes s ON s.run_id = r.id \
        WHERE r.id = ?1 AND r.state = 'completed' AND s.root_id = h.root_id \
@@ -1234,7 +1243,7 @@ droppedneedle_kernel::sql! {
        WHERE c.run_id = ?1 AND c.root_id = h.root_id AND c.relative_path = h.relative_path) \
        OR NOT EXISTS (SELECT 1 FROM local_tracks t \
          JOIN local_albums a ON a.id = t.local_album_id \
-         WHERE t.availability = 'missing' AND t.root_id = h.root_id \
+         WHERE t.availability = 'missing' AND +t.root_id = h.root_id \
          AND t.missing_at >= (SELECT COALESCE(started_at, ?2) \
            FROM library_scan_runs WHERE id = ?1) \
          AND " + (covers!("h.relative_path", "t.relative_path")) + " AND a.retired_into_album_id IS NULL \
@@ -1420,7 +1429,7 @@ droppedneedle_kernel::sql! {
         album_grouping_locked: bool,
         album_artist_folded: String,
     }
-    pub(super) row DirectoryTrackRow for [DIRECTORY_TRACKS_BELOW, DIRECTORY_TRACKS_ROOT] {
+    pub(super) row DirectoryTrackRow for [FOLDER_FILES, ROOT_FILES] {
         relative_path: String,
         tag_album_title: Option<String>,
         tag_album_artist_name: Option<String>,

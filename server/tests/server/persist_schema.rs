@@ -678,6 +678,10 @@ const SHIPPED: &[(&str, &str)] = &[
         "0226_identify_claim_order_index.sql",
         "bc7ac8b58da251b6919c9c650a8fbe22342ce9c4f4b833009087959e20aa52de",
     ),
+    (
+        "0227_local_tracks_root_depth_index.sql",
+        "6ecffae7b9ec88dc0d117fecf81ba829a948cfeb5215d9edbd197f90a5d44aaf",
+    ),
 ];
 
 /// 0224 adds `approved_by` and its partial index on `auth_tokens`: existing
@@ -9369,8 +9373,10 @@ fn registered_statements_reach_tracks_by_key() {
 /// The discovery count seeks each scope's current files instead of walking
 /// every inventory row of the run: inside the write it ran past the budget
 /// on a 500,000-file library (#900). An index window's already-handled
-/// check and a root's top-level tracks are reached by key, so splitting a
-/// window that ran out of time makes it cheaper.
+/// check is reached by key and the compilation pre-pass reads a folder by
+/// depth, so splitting a window that ran out of time makes it cheaper.
+/// Lifting a held folder reads only the tracks that went missing in the
+/// run, never the whole root once per held folder.
 #[test]
 fn scan_lookups_reach_albums_and_moves_by_key() {
     let dir = crate::common::ScratchDir::new("scan-plans");
@@ -9404,8 +9410,28 @@ fn scan_lookups_reach_albums_and_moves_by_key() {
                 .unwrap(),
         ),
         (
-            "droppedneedle_library::scan::sql::DIRECTORY_TRACKS_ROOT",
-            Regex::new(r"sqlite_autoindex_local_tracks_2 \(root_id=\?\)$").unwrap(),
+            "droppedneedle_library::scan::sql::FOLDER_FILES",
+            Regex::new(
+                r"^SCAN t\b|^SEARCH t USING (?:COVERING )?INDEX \w+ \((?:root_id=\?|root_id=\? AND <expr>=\?|root_id=\? AND relative_path.*)\)$",
+            )
+            .unwrap(),
+        ),
+        (
+            "droppedneedle_library::scan::sql::FOLDER_PATHS",
+            Regex::new(
+                r"^SCAN t\b|^SEARCH t USING (?:COVERING )?INDEX \w+ \((?:root_id=\?|root_id=\? AND <expr>=\?|root_id=\? AND relative_path.*)\)$",
+            )
+            .unwrap(),
+        ),
+        (
+            "droppedneedle_library::scan::sql::ROOT_FILES",
+            Regex::new(r"^SCAN t\b|^SEARCH t USING (?:COVERING )?INDEX \w+ \(root_id=\?\)$")
+                .unwrap(),
+        ),
+        (
+            "droppedneedle_library::scan::sql::ROOT_PATHS",
+            Regex::new(r"^SCAN t\b|^SEARCH t USING (?:COVERING )?INDEX \w+ \(root_id=\?\)$")
+                .unwrap(),
         ),
         (
             "droppedneedle_library::identify::sql::NEXT_CLAIMABLE_JOB",
@@ -9429,22 +9455,45 @@ fn scan_lookups_reach_albums_and_moves_by_key() {
         })
         .collect();
     let mut wrong = Vec::new();
-    for (name, walk) in &walks {
-        let Some(text) = texts.get(name) else {
-            wrong.push(format!("{name}: not registered"));
-            continue;
-        };
-        let mut statement = app
-            .prepare(&format!("EXPLAIN QUERY PLAN {text}"))
-            .expect("registered statement prepares");
-        let mut rows = statement.raw_query();
-        while let Some(row) = rows.next().expect("plan row reads") {
-            let detail: String = row.get(3).expect("plan detail reads");
-            if walk.is_match(&detail) {
-                wrong.push(format!("{name}: {detail}"));
+    let mut check = |walks: &[(&str, Regex)]| {
+        for (name, walk) in walks {
+            let Some(text) = texts.get(name) else {
+                wrong.push(format!("{name}: not registered"));
+                continue;
+            };
+            let mut statement = app
+                .prepare(&format!("EXPLAIN QUERY PLAN {text}"))
+                .expect("registered statement prepares");
+            let mut rows = statement.raw_query();
+            while let Some(row) = rows.next().expect("plan row reads") {
+                let detail: String = row.get(3).expect("plan detail reads");
+                if walk.is_match(&detail) {
+                    wrong.push(format!("{name}: {detail}"));
+                }
             }
         }
-    }
+    };
+    check(&walks);
+    // After an upgrade the analyze pass reaches a new index one step at a
+    // time: until then the other indexes have statistics and it has none.
+    // The hold-lift check must still read only the tracks the run lost.
+    app.execute_batch(
+        "ANALYZE library_scan_held_scopes; \
+         INSERT INTO sqlite_stat1 VALUES \
+         ('local_tracks', 'idx_local_tracks_availability', '300000 150000 1000 1'); \
+         ANALYZE sqlite_schema;",
+    )
+    .expect("statistics load");
+    let hold_walk = || {
+        Regex::new(r"^SCAN t\b|^SEARCH t USING (?:COVERING )?INDEX \w+ \(root_id=\?\)$").unwrap()
+    };
+    check(&[
+        (
+            "droppedneedle_library::scan::sql::SETTLED_HOLD_KEYS",
+            hold_walk(),
+        ),
+        ("droppedneedle_library::scan::sql::ROWS_LET_GO", hold_walk()),
+    ]);
     assert!(
         wrong.is_empty(),
         "scan lookups that walk:\n{}",
@@ -11625,14 +11674,18 @@ fn download_tasks_cleared_at_upgrade_keeps_tasks_shown() {
 /// Migrations that only add, drop or rebuild indexes change nothing else.
 /// Each row names the indexes a migration takes away and the indexes it
 /// leaves new or rebuilt, with their key columns (`<expr>` for an
-/// expression); the schema before and after it must differ by exactly
-/// those. 0203 indexes a scan's inventory by scope; 0225 counts the day's
-/// backlog looks by creation time and reads a root's tracks at most one
-/// folder deep; 0226 rebuilds the claim index in claim order.
+/// expression) and whether each is partial (none is unique); the schema
+/// before and after it must differ by exactly those. 0203 indexes a scan's
+/// inventory by scope; 0225 counts the day's backlog looks by creation time
+/// and reads a root's tracks at most one folder deep; 0226 rebuilds the
+/// claim index in claim order; 0227 reads a root's tracks by folder depth
+/// in place of 0225's root-top index.
 #[test]
 fn index_only_upgrades_change_only_their_indexes() {
-    type Index<'a> = (&'a str, &'a str, &'a [&'a str]);
-    let cases: [(i64, &[(&str, &str)], &[Index]); 3] = [
+    type Index<'a> = (&'a str, &'a str, &'a [&'a str], bool);
+    /// A migration, the indexes it takes away, and the ones it creates.
+    type Case<'a> = (i64, &'a [(&'a str, &'a str)], &'a [Index<'a>]);
+    let cases: [Case; 4] = [
         (
             203,
             &[],
@@ -11645,6 +11698,7 @@ fn index_only_upgrades_change_only_their_indexes() {
                     "scope_relative_path",
                     "discovery_generation",
                 ],
+                false,
             )],
         ),
         (
@@ -11655,11 +11709,13 @@ fn index_only_upgrades_change_only_their_indexes() {
                     "idx_identify_jobs_historical_created",
                     "library_identify_jobs",
                     &["created_at"],
+                    true,
                 ),
                 (
                     "idx_local_tracks_root_top",
                     "local_tracks",
                     &["root_id", "relative_path"],
+                    true,
                 ),
             ],
         ),
@@ -11670,6 +11726,17 @@ fn index_only_upgrades_change_only_their_indexes() {
                 "idx_identify_jobs_claim",
                 "library_identify_jobs",
                 &["state", "priority", "created_at", "not_before_at"],
+                false,
+            )],
+        ),
+        (
+            227,
+            &[("idx_local_tracks_root_top", "local_tracks")],
+            &[(
+                "idx_local_tracks_root_depth",
+                "local_tracks",
+                &["root_id", "<expr>", "relative_path"],
+                false,
             )],
         ),
     ];
@@ -11708,11 +11775,11 @@ fn index_only_upgrades_change_only_their_indexes() {
             .collect();
         let created_names: Vec<_> = created
             .iter()
-            .map(|(name, table, _)| owned(name, table))
+            .map(|(name, table, _, _)| owned(name, table))
             .collect();
         assert_eq!(gone, dropped, "{version} takes away");
         assert_eq!(new, created_names, "{version} leaves");
-        for (index, _, columns) in created {
+        for (index, table, columns, partial) in created {
             assert_eq!(
                 texts(
                     &connection,
@@ -11722,6 +11789,17 @@ fn index_only_upgrades_change_only_their_indexes() {
                 ),
                 *columns,
                 "{version} {index}"
+            );
+            assert_eq!(
+                connection
+                    .query_row(
+                        "SELECT \"unique\", partial FROM pragma_index_list(?1) WHERE name = ?2",
+                        [table, index],
+                        |row| Ok((row.get::<_, bool>(0)?, row.get::<_, bool>(1)?)),
+                    )
+                    .unwrap(),
+                (false, *partial),
+                "{version} {index} unique, partial"
             );
         }
     }

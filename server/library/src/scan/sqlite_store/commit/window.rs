@@ -173,12 +173,17 @@ fn fenced_paths(tx: &Connection, run_id: &str) -> rusqlite::Result<HashSet<(Stri
 /// A file at a fenced path (`fenced_paths`) is left as it is: no row is
 /// written for it, its inventory row ends `skipped`, and it counts as
 /// inspected only, neither indexed nor errored. The next scan reads it
-/// again.
+/// again. `inferred_compilations` are the folders the compilation pre-pass
+/// read before the write.
 fn write_window(
     tx: &rusqlite::Transaction<'_>,
     window: &IndexWindow,
     isolate: bool,
+    inferred_compilations: &HashSet<(String, String)>,
 ) -> rusqlite::Result<WindowOutcome> {
+    // The write reads the fences itself and is the only authority on them:
+    // a publish may fence a path after the pre-pass read, and its row must
+    // not be written over. The pre-pass's own copy only shaped a guess.
     let fenced = if window.items.is_empty()
         && window.edition_fills.is_empty()
         && window.length_fills.is_empty()
@@ -188,11 +193,6 @@ fn write_window(
         fenced_paths(tx, &window.run_id)?
     };
     let is_fenced = |root: &str, path: &str| fenced.contains(&(root.to_owned(), path.to_owned()));
-    let inferred_compilations = if window.items.is_empty() {
-        HashSet::new()
-    } else {
-        infer_compilation_directories(tx, &window.items, &fenced)?
-    };
     let mut outcome = WindowOutcome::default();
     let mut indexed: Vec<(String, String, String)> = Vec::new();
     let mut failed: Vec<(String, String, InventoryState)> = window
@@ -454,16 +454,27 @@ fn write_window(
 /// Commit one window: all rows in one bulk turn, or, when that fails on
 /// a row, row by row so one bad file costs that file only. A turn the
 /// database was too busy for is tried again until the run is asked to
-/// stop.
+/// stop. The compilation pre-pass reads first, on a read connection, so
+/// the write reads no folder; one snapshot serves every folder of the
+/// window, the state the write then builds on. A publish into a folder
+/// between the two lands the same as a publish just after the write.
 pub(in crate::scan::sqlite_store) fn commit_window(
     db: &Db,
     stop: &RunStop,
     window: &IndexWindow,
 ) -> Result<WindowOutcome, ScanStoreError> {
+    let inferred = if window.items.is_empty() {
+        HashSet::new()
+    } else {
+        db.read_long("scan_window_compilations", stop.flag(), |conn| {
+            let fenced = fenced_paths(conn, &window.run_id)?;
+            Ok::<_, ScanStoreError>(infer_compilation_directories(conn, &window.items, &fenced)?)
+        })?
+    };
     let write = |isolate: bool, name: &'static str| {
         retry_busy(stop, name, || {
             db.write_blocking(Lane::Bulk, name, |tx| {
-                Ok::<_, ScanStoreError>(write_window(tx, window, isolate)?)
+                Ok::<_, ScanStoreError>(write_window(tx, window, isolate, &inferred)?)
             })
         })
     };
