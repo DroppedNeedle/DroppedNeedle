@@ -12,7 +12,7 @@ use droppedneedle_acquire::deemix::client::DeemixClient;
 use droppedneedle_acquire::deemix::session::DeemixSession;
 use droppedneedle_acquire::deemix::source::{DeemixParts, DeemixSource};
 use droppedneedle_acquire::downloads::journal::Journal;
-use droppedneedle_acquire::downloads::state::AttemptState;
+use droppedneedle_acquire::downloads::state::{AttemptDisposition, AttemptState};
 use droppedneedle_acquire::downloads::store::{NewTask, TrackAlbumColumns};
 use droppedneedle_acquire::downloads::{DownloadSource, SourceError, SourceHandle, SourceTag};
 use droppedneedle_acquire::downloads::{ExpectedTrack, TaskPlan, TrackAlbum, TrackPosition};
@@ -257,6 +257,20 @@ impl Rig {
             .expect("attempt journals");
     }
 
+    /// Move the attempt `attempt_id` to `state` with `disposition`, as the
+    /// worker settles it.
+    async fn settle(&self, attempt_id: &str, state: AttemptState, disposition: AttemptDisposition) {
+        let id = attempt_id.to_owned();
+        self.journal
+            .run("test.settle", move |store| {
+                let revision = store.get_attempt(&id)?.expect("the attempt").row_revision;
+                store.transition_attempt(&id, revision, state, 2.0, Some(disposition), None, true)
+            })
+            .await
+            .expect("attempt settles")
+            .expect("at its revision");
+    }
+
     async fn enqueue(&self, task_id: &str) -> Result<SourceHandle, SourceError> {
         self.source.enqueue(task_id, 0).await
     }
@@ -318,6 +332,10 @@ fn item(uuid: &str, status: &str, files: &[&str], errors: &[&str]) -> Value {
         "extrasPath": "/downloads//Radiohead - In Rainbows",
         "files": files, "errors": errors,
     })
+}
+
+fn as_str(files: &[String]) -> Vec<&str> {
+    files.iter().map(String::as_str).collect()
 }
 
 fn queue_of(items: &[Value], current: Option<Value>) -> Value {
@@ -713,6 +731,134 @@ async fn landed_files_are_mapped_and_kept_for_a_retry_import() {
     rig.queue(recorded("deemix/getQueue_empty.json"));
     let again = rig.source.landed(&handle).await.expect("stored files");
     assert_eq!(again.files, landed.files);
+}
+
+/// A discarded attempt removes the files it landed, by their stored paths
+/// and only while each is still the file its landing stamped, then the
+/// album folders left holding only Deemix's cover and error list. While
+/// the attempt keeps its files, and on an abort, nothing is removed. A
+/// path another attempt still needs, one Deemix lists for another item, a
+/// file written over since, and anything Deemix did not list for the
+/// attempt stay, and so does their folder.
+#[tokio::test]
+async fn a_discard_removes_the_files_its_attempt_landed() {
+    let rig = rig().await;
+    let write = |rel: &str| {
+        let path = rig.mount.join(rel);
+        std::fs::create_dir_all(path.parent().expect("a folder")).expect("folder");
+        std::fs::write(&path, rel).expect("file");
+        path
+    };
+    let listed = |rels: &[&str]| -> Vec<String> {
+        rels.iter()
+            .map(|rel| format!("/downloads//{rel}"))
+            .collect()
+    };
+    let rainbows = ["In Rainbows/CD 1/01 - a.mp3", "In Rainbows/CD 2/01 - b.mp3"];
+    for rel in rainbows
+        .iter()
+        .chain(&["In Rainbows/cover.jpg", "In Rainbows/errors.txt"])
+    {
+        write(rel);
+    }
+    let kid_a = [
+        "Second Album/01 - x.mp3",
+        "Second Album/02 - y.mp3",
+        "Second Album/03 - z.mp3",
+        "Second Album/04 - w.mp3",
+    ];
+    for rel in kid_a
+        .iter()
+        .chain(&["Second Album/cover.jpg", "Second Album/notes.txt"])
+    {
+        write(rel);
+    }
+    let files = listed(&rainbows);
+    let kid_a_files = listed(&kid_a);
+    rig.queue(queue_of(
+        &[
+            item("album_14880659_1", "completed", &as_str(&files), &[]),
+            item("album_7_1", "completed", &as_str(&kid_a_files), &[]),
+            item("album_9_1", "downloading", &[&kid_a_files[3]], &[]),
+        ],
+        None,
+    ));
+    rig.album_task("t1", plan(in_rainbows(), None)).await;
+    rig.album_task("t2", plan(in_rainbows(), None)).await;
+    rig.album_task("t3", plan(in_rainbows(), None)).await;
+    let handle = |job: &str| SourceHandle {
+        job_name: job.to_owned(),
+        ..SourceHandle::new(SourceTag::Deezer)
+    };
+    let (mine, kid_a_job) = (handle("album_14880659_1:t1:0"), handle("album_7_1:t2:0"));
+    rig.journal_attempt("a1", "t1", &mine).await;
+    rig.journal_attempt("a2", "t2", &kid_a_job).await;
+    rig.source.landed(&mine).await.expect("files listed");
+    rig.source.landed(&kid_a_job).await.expect("files listed");
+
+    // Kept for a retry: the item leaves Deemix, its files stay.
+    rig.settle("a1", AttemptState::Preserved, AttemptDisposition::Preserve)
+        .await;
+    assert!(rig.source.discard(&mine).await.expect("discard answers"));
+    assert!(rig.source.abort(&mine).await.expect("abort answers"));
+    assert!(rig.mount.join(rainbows[0]).exists());
+
+    rig.settle(
+        "a1",
+        AttemptState::CleanupPending,
+        AttemptDisposition::Discard,
+    )
+    .await;
+    assert!(rig.source.discard(&mine).await.expect("discard answers"));
+    assert!(
+        !rig.mount.join("In Rainbows").exists(),
+        "the album folder went"
+    );
+    assert!(rig.mount.exists());
+    assert!(
+        rig.source
+            .discard(&mine)
+            .await
+            .expect("a second discard answers")
+    );
+
+    // Another attempt still needs y, and z was written over since.
+    let y = rig.mount.join(kid_a[1]);
+    let kept = handle("album_8_1:t3:0");
+    rig.journal_attempt_in("a3", "t3", &kept, AttemptState::Preserved)
+        .await;
+    let stored = vec![y.clone()];
+    rig.journal
+        .run("test.paths", move |store| {
+            store.store_paths(&SourceTag::Deezer, "album_8_1:t3:0", &stored, 2.0)
+        })
+        .await
+        .expect("paths store");
+    let z = rig.mount.join(kid_a[2]);
+    std::fs::remove_file(&z).expect("z goes");
+    write(kid_a[2]);
+    rig.settle(
+        "a2",
+        AttemptState::CleanupPending,
+        AttemptDisposition::Discard,
+    )
+    .await;
+    assert!(
+        rig.source
+            .discard(&kid_a_job)
+            .await
+            .expect("discard answers")
+    );
+    assert!(!rig.mount.join(kid_a[0]).exists());
+    for stays in [
+        y,
+        z,
+        rig.mount.join(kid_a[3]),
+        rig.mount.join("Second Album/cover.jpg"),
+        rig.mount.join("Second Album/notes.txt"),
+    ] {
+        assert!(stays.exists(), "{} stays", stays.display());
+    }
 }
 
 /// An album Deezer has no file for at the bitrate asked is added one step

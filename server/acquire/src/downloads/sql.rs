@@ -306,6 +306,36 @@ droppedneedle_kernel::sql! {
     pub(super) SET_STORED_PATHS = "UPDATE download_attempts \
              SET materialized_paths_json = ?3, updated_at = ?4 \
              WHERE source = ?1 AND job_name = ?2";
+    /// Store the stamps (`?3`, a JSON object of path to identity) of the
+    /// files on the attempt with source `?1` and job name `?2`.
+    pub(super) SET_STORED_STAMPS = "UPDATE download_attempts \
+             SET materialized_fingerprints_json = ?3, updated_at = ?4 \
+             WHERE source = ?1 AND job_name = ?2";
+    /// One Deezer attempt's state, disposition, landed paths and their
+    /// stamps, by job name `?1`.
+    pub(super) DEEZER_OWN_FILES = "SELECT state, disposition, \
+             materialized_paths_json AS paths_json, \
+             materialized_fingerprints_json AS stamps_json \
+             FROM download_attempts WHERE source = 'deezer' AND job_name = ?1 LIMIT 1";
+    /// One attempt `DEEZER_OWN_FILES` reads.
+    pub(super) row DeezerOwnFilesRow for [DEEZER_OWN_FILES] {
+        state: String,
+        disposition: String,
+        paths_json: String,
+        stamps_json: String,
+    }
+    /// The landed paths of every other Deezer attempt (job name not `?1`)
+    /// that still needs its files: live, kept or waiting on an operator,
+    /// or owed cleanup while its task is landing. Read by state on
+    /// `idx_download_attempts_cleanup`: the unary `+` keeps SQLite off the
+    /// source index, a range over every Deezer attempt ever made.
+    pub(super) DEEZER_KEPT_FILES = "SELECT a.materialized_paths_json \
+             FROM download_attempts a LEFT JOIN download_tasks t ON t.id = a.task_id \
+             WHERE a.state IN ('acquiring', 'in_use', 'preserved', 'needs_attention', \
+                               'cleanup_pending') \
+               AND +a.source = 'deezer' AND a.job_name != ?1 \
+               AND a.materialized_paths_json != '[]' \
+               AND (a.state != 'cleanup_pending' OR t.status = 'processing')";
     /// Point a live attempt (`?4`) at a new client job (`?1`, its handle
     /// `?2`) behind its revision (`?5`), which bumps.
     pub(super) REWRITE_HANDLE = "UPDATE download_attempts \

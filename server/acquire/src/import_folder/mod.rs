@@ -407,7 +407,7 @@ pub(crate) fn remove_imported_files(folder: &Path, rels: &[String], placed: &Has
         };
         match confine::hash_beneath(&folders, &path) {
             Ok(hashed) if placed.contains(&hashed.sha256) => {
-                match confine::remove_beneath_if_unchanged(&folders, &path, &hashed) {
+                match confine::remove_beneath_if_unchanged(&folders, &path, &hashed.identity) {
                     Ok(true) => {}
                     Ok(false) => {
                         tracing::info!(
