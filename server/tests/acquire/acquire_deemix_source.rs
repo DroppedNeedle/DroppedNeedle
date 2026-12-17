@@ -904,6 +904,98 @@ async fn a_discard_removes_the_files_its_attempt_landed() {
     }
 }
 
+/// A download given up before it landed leaves the tracks Deemix finished.
+/// While Deemix still downloads the item, the discard stops it, keeps the
+/// finished tracks on the attempt and waits, adding any it finishes while
+/// it winds down; once Deemix no longer names the item, the next discard
+/// removes them and the folder. A finished item
+/// that never landed has its listed files removed the same way.
+#[tokio::test]
+async fn a_download_given_up_before_it_landed_leaves_nothing_behind() {
+    let rig = rig().await;
+    let write = |rel: &str| {
+        let path = rig.mount.join(rel);
+        std::fs::create_dir_all(path.parent().expect("a folder")).expect("folder");
+        std::fs::write(&path, rel).expect("file");
+    };
+    let finished = ["Long Album/01 - a.mp3", "Long Album/02 - b.mp3"];
+    for rel in finished {
+        write(rel);
+    }
+    let listed: Vec<String> = finished
+        .iter()
+        .map(|rel| format!("/downloads//{rel}"))
+        .collect();
+    rig.album_task("t1", plan(in_rainbows(), None)).await;
+    let handle = SourceHandle {
+        job_name: "album_14880659_1:t1:0".to_owned(),
+        ..SourceHandle::new(SourceTag::Deezer)
+    };
+    rig.journal_attempt("a1", "t1", &handle).await;
+    rig.settle(
+        "a1",
+        AttemptState::CleanupPending,
+        AttemptDisposition::Discard,
+    )
+    .await;
+    rig.queue(queue_of(
+        &[item("album_14880659_1", "downloading", &[], &[])],
+        Some(current("album_14880659_1", &as_str(&listed))),
+    ));
+    let waits = |result: Result<bool, SourceError>| {
+        assert!(
+            matches!(result, Err(SourceError::LocalFault(_))),
+            "{result:?}"
+        );
+    };
+    waits(rig.source.discard(&handle).await);
+    assert_eq!(rig.calls("/api/removeFromQueue"), 1, "Deemix was stopped");
+    assert!(rig.mount.join(finished[0]).exists());
+
+    // Cancelled, it winds down: one more track finishes, then its cover
+    // and error list.
+    write("Long Album/03 - c.mp3");
+    write("Long Album/cover.jpg");
+    write("Long Album/errors.txt");
+    let mut winding = listed.clone();
+    winding.push("/downloads//Long Album/03 - c.mp3".to_owned());
+    rig.queue(queue_of(
+        &[],
+        Some(current("album_14880659_1", &as_str(&winding))),
+    ));
+    waits(rig.source.discard(&handle).await);
+    assert!(rig.mount.join(finished[1]).exists());
+
+    rig.queue(queue_of(&[], None));
+    assert!(rig.source.discard(&handle).await.expect("discard answers"));
+    assert!(!rig.mount.join("Long Album").exists(), "the folder went");
+
+    write("Short Album/01 - c.mp3");
+    rig.album_task("t2", plan(in_rainbows(), None)).await;
+    let short = SourceHandle {
+        job_name: "album_7_1:t2:0".to_owned(),
+        ..SourceHandle::new(SourceTag::Deezer)
+    };
+    rig.journal_attempt("a2", "t2", &short).await;
+    rig.settle(
+        "a2",
+        AttemptState::CleanupPending,
+        AttemptDisposition::Discard,
+    )
+    .await;
+    rig.queue(queue_of(
+        &[item(
+            "album_7_1",
+            "completed",
+            &["/downloads//Short Album/01 - c.mp3"],
+            &[],
+        )],
+        None,
+    ));
+    assert!(rig.source.discard(&short).await.expect("discard answers"));
+    assert!(!rig.mount.join("Short Album").exists());
+}
+
 /// An album Deezer has no file for at the bitrate asked is added one step
 /// lower inside the same attempt: the attempt now names the new item and
 /// no fail-over is spent.

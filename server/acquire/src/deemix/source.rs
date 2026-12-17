@@ -1503,20 +1503,7 @@ impl DeemixSource {
             Some(paths) => paths,
             None => {
                 let paths = self.map_files(&uuid).await?;
-                let (mount, listed) = (self.parts.downloads_mount.clone(), paths.clone());
-                let stamps =
-                    tokio::task::spawn_blocking(move || super::cleanup::stamp(&mount, &listed))
-                        .await
-                        .map_err(|error| SourceError::LocalFault(error.to_string()))?;
-                let (job, kept) = (handle.job_name.clone(), paths.clone());
-                let now = journal.db().now_unix_f64();
-                journal
-                    .run("deemix.store_paths", move |store| {
-                        store.store_paths(&SourceTag::Deezer, &job, &kept, now)?;
-                        store.store_stamps(&SourceTag::Deezer, &job, &stamps, now)
-                    })
-                    .await
-                    .map_err(local)?;
+                self.store_files(&handle.job_name, paths.clone()).await?;
                 paths
             }
         };
@@ -1524,6 +1511,26 @@ impl DeemixSource {
             mounts: vec![self.parts.downloads_mount.clone().into()],
             files: paths.into_iter().map(Reported::path).collect(),
         })
+    }
+
+    /// Store `paths` on the attempt `job_name` with their stamps. The
+    /// caller holds the files lock and has checked the folder.
+    async fn store_files(&self, job_name: &str, paths: Vec<PathBuf>) -> Result<(), SourceError> {
+        let (mount, listed) = (self.parts.downloads_mount.clone(), paths.clone());
+        let stamps = tokio::task::spawn_blocking(move || super::cleanup::stamp(&mount, &listed))
+            .await
+            .map_err(|error| SourceError::LocalFault(error.to_string()))?;
+        let job = job_name.to_owned();
+        let journal = &self.parts.journal;
+        let now = journal.db().now_unix_f64();
+        journal
+            .run("deemix.store_paths", move |store| {
+                store.store_paths(&SourceTag::Deezer, &job, &paths, now)?;
+                store.store_stamps(&SourceTag::Deezer, &job, &stamps, now)
+            })
+            .await
+            .map_err(local)?;
+        Ok(())
     }
 
     /// The files Deemix lists for the item, mapped under the downloads
@@ -1601,6 +1608,45 @@ impl DeemixSource {
         Ok(paths)
     }
 
+    /// Store and stamp the files a download given up before it landed
+    /// left: those Deemix lists for the item, or, while it is still
+    /// downloading or winding down, those finished so far, added to on
+    /// each pass. True while Deemix still names the item as the one it
+    /// downloads.
+    async fn note_unlanded(&self, uuid: &QueueUuid, job_name: &str) -> Result<bool, SourceError> {
+        let _files = self.parts.memory.1.lock().await;
+        let stored = self
+            .parts
+            .journal
+            .read_stored_paths(&SourceTag::Deezer, job_name)
+            .await
+            .map_err(local)?;
+        let queue = self.queue_now().await.map_err(|e| self.failed(&e))?;
+        let current = queue.naming(uuid);
+        let listed: Vec<&ItemFile> = match (current, &stored) {
+            (Some(current), _) => current.progress.iter().flat_map(|p| &p.files).collect(),
+            (None, None) => queue
+                .item(uuid)
+                .into_iter()
+                .flat_map(|item| item.files.iter().flatten())
+                .collect(),
+            (None, Some(_)) => return Ok(false),
+        };
+        let mut paths = stored.unwrap_or_default();
+        let before = paths.len();
+        for path in self.local_files(uuid.as_str(), listed.into_iter()).await? {
+            if !paths.contains(&path) {
+                paths.push(path);
+            }
+        }
+        if paths.len() > before {
+            // An unreadable folder stores nothing, so a later pass stamps them.
+            self.mount().await.map_err(SourceError::LocalFault)?;
+            self.store_files(job_name, paths).await?;
+        }
+        Ok(current.is_some())
+    }
+
     /// Take the item out of Deemix's queue, unless another task holds it
     /// or it was adopted. A discard first removes the files the attempt
     /// landed (see [`super::cleanup`]).
@@ -1614,6 +1660,14 @@ impl DeemixSource {
             return Ok(false);
         }
         if discard {
+            if self.note_unlanded(&uuid, &handle.job_name).await? {
+                // Stop it first: its files go on a later pass, once Deemix
+                // no longer names it.
+                self.remove(&uuid).await?;
+                return Err(SourceError::LocalFault(
+                    "Deemix is still stopping this download.".to_owned(),
+                ));
+            }
             self.remove_landed(&uuid, &handle.job_name).await?;
         }
         self.remove(&uuid).await?;
