@@ -427,12 +427,29 @@ droppedneedle_kernel::sql! {
     pub(super) STORE_STATE = "SELECT " + STAMP + " FROM local_albums a WHERE a.id = ?1";
     pub(super) ENQUEUE = "SELECT " + JOB_COLUMNS + " FROM library_identify_jobs \
                              WHERE idempotency_key = ?1 AND state IN ('queued','running','deferred')";
-    pub(super) NEXT_CLAIMABLE_JOB = "SELECT " + JOB_COLUMNS + " FROM library_identify_jobs \
-                                 WHERE ((state IN ('queued','deferred') AND not_before_at <= ?1) \
-                                 OR (state = 'running' AND lease_expires_at <= ?1)) \
-                                 AND NOT EXISTS (SELECT 1 FROM library_work_control \
-                                     WHERE queue_kind = 'identification' AND state = 'paused') \
-                                 ORDER BY priority, created_at, rowid LIMIT 1";
+    /// One claim walk's columns and table, ahead of its state's terms.
+    fragment CLAIM_ARM = JOB_COLUMNS + ", created_at, rowid AS seq \
+     FROM library_identify_jobs WHERE ";
+    /// The next due job in claim order (priority, then age, then rowid):
+    /// a queued or deferred job past `not_before_at`, or a running one
+    /// whose lease lapsed. Each live state is one walk of
+    /// `idx_identify_jobs_claim` in that order, stopping at its first due
+    /// job; the best of the three wins. For the rowid, a walk sorts the
+    /// due jobs that share its first due job's priority and creation time
+    /// (one offer writes all its jobs with one time). The deferred walk
+    /// also steps past, in the index alone, the deferred jobs not yet due
+    /// that sort ahead of its first due one (at worst every one).
+    /// Nothing is claimed while identification is paused.
+    pub(super) NEXT_CLAIMABLE_JOB = "SELECT " + JOB_COLUMNS + " FROM ( \
+     SELECT * FROM (SELECT " + CLAIM_ARM + "state = 'queued' AND not_before_at <= ?1 \
+      ORDER BY priority, created_at, rowid LIMIT 1) \
+     UNION ALL SELECT * FROM (SELECT " + CLAIM_ARM + "state = 'deferred' AND not_before_at <= ?1 \
+      ORDER BY priority, created_at, rowid LIMIT 1) \
+     UNION ALL SELECT * FROM (SELECT " + CLAIM_ARM + "state = 'running' AND lease_expires_at <= ?1 \
+      ORDER BY priority, created_at, rowid LIMIT 1)) \
+     WHERE NOT EXISTS (SELECT 1 FROM library_work_control \
+      WHERE queue_kind = 'identification' AND state = 'paused') \
+     ORDER BY priority, created_at, seq LIMIT 1";
     /// Job `j` ran out of deferrals on an outage and is due again: it is
     /// in Attention with code `?1`, `?3` or `?5`, landed at or before that
     /// code's cutoff (`?2`, `?4`, `?6`), and is its album's newest job with
