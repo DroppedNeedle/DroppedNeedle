@@ -87,7 +87,7 @@ impl From<ImportsError> for ApiError {
             ImportsError::ReconnectNeeded => ApiError::new(
                 StatusCode::CONFLICT,
                 SPOTIFY_RECONNECT_NEEDED,
-                "Reconnect Spotify on your Profile to import Liked Songs.",
+                "Reconnect Spotify in Profile > Linked accounts to import Liked Songs.",
             ),
             ImportsError::NotConfigured { message } => {
                 ApiError::new(StatusCode::BAD_REQUEST, IMPORT_NOT_CONFIGURED, message)

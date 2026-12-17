@@ -33,9 +33,9 @@ Any signed-in user can see other users' display names, and nothing else about th
 
 ## Sessions
 
-Sessions last 30 days and end with the account if an admin deletes it. "Sign out everywhere" on Profile > Sessions signs every browser and device out of your account; an admin can do it for anyone from Settings > Users. App passwords are separate and keep working. More in [Signing out everywhere](reverse-proxy-and-security.md#signing-out-everywhere).
+Sessions last 30 days and end with the account if an admin deletes it. "Sign out everywhere" on Profile > Account > Signed in signs every browser and device out of your account; an admin can do it for anyone from Settings > Users. App passwords are separate and keep working. More in [Signing out everywhere](reverse-proxy-and-security.md#signing-out-everywhere).
 
-Some apps on a TV, console or computer show a short code to link the device instead of asking for a password. Open the link they show (or scan their QR code), or go to `/connect/device` on your DroppedNeedle address and type the code. Check the code and the device name match what the device shows, then tap Allow. Only allow a device you started signing in yourself and have in front of you. The device then appears under Profile > Sessions, where you can revoke it. If an app is allowed to approve codes from a signed-in phone, revoking or signing out that phone also signs out any devices it approved.
+Some apps on a TV, console or computer show a short code to link the device instead of asking for a password. Open the link they show (or scan their QR code), or go to `/connect/device` on your DroppedNeedle address and type the code. Check the code and the device name match what the device shows, then tap Allow. Only allow a device you started signing in yourself and have in front of you. The device then appears under Profile > Account > Signed in, where you can revoke it. If an app is allowed to approve codes from a signed-in phone, revoking or signing out that phone also signs out any devices it approved.
 
 ## Forgotten passwords and recovery
 
@@ -150,7 +150,7 @@ TOKEN=$(jq -nc '{username: "alice", password: $ENV.DN_PASSWORD, transport: "bear
 unset DN_PASSWORD
 ```
 
-A token lasts 30 days from when it was issued, and there is no refresh. After that the script signs in again, or a new device token is minted. The server keeps only a hash of each token, so a lost token cannot be shown again. Every token shows in Profile > Sessions, and "Sign out everywhere" ends them all. Apps registered for the DroppedNeedle API can also request a device session using [browser sign-in](app-connect.md). Apps registered for Subsonic or Jellyfin receive an app password valid only on those compatibility APIs.
+A token lasts 30 days from when it was issued, and there is no refresh. After that the script signs in again, or a new device token is minted. The server keeps only a hash of each token, so a lost token cannot be shown again. Every token shows in Profile > Account > Signed in, and "Sign out everywhere" ends them all. Apps registered for the DroppedNeedle API can also request a device session using [browser sign-in](app-connect.md). Apps registered for Subsonic or Jellyfin receive an app password valid only on those compatibility APIs.
 
 ### Wrapped API
 
@@ -164,6 +164,6 @@ The service sends the key in an `X-Wrapped-API-Key` header and needs no account.
 | `GET /api/v3/wrapped/user/{user_id}` | One user's year so far: their top 10 artists, songs, albums and genres, how many songs they loved (counted up to 100) and an estimate of their listens |
 | `GET /api/v3/wrapped/server` | A leaderboard of those estimates for every user with data, and ListenBrainz's top artist and album across all its listeners this year |
 
-The numbers come from each user's own ListenBrainz account, linked under Profile > Scrobbling & Discovery. A user with no ListenBrainz link, or an id that matches no user, gets an empty answer (`has_data` false), not an error, and so does everyone while "ListenBrainz recommendations" is off under Settings > Services > ListenBrainz. The listen estimate adds up the top artists only, not every play.
+The numbers come from each user's own ListenBrainz account, linked under Profile > Scrobbling. A user with no ListenBrainz link, or an id that matches no user, gets an empty answer (`has_data` false), not an error, and so does everyone while "ListenBrainz recommendations" is off under Settings > Services > ListenBrainz. The listen estimate adds up the top artists only, not every play.
 
 Anyone with the key can read every user's name and email address, so keep it like a password. Generating and saving a new key shuts the old one out at once.

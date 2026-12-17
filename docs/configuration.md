@@ -143,9 +143,11 @@ Settings holds what applies to everyone on the server and is for admins. What ap
 | Plugins | Settings > Plugins |
 | App version, update check, release notes, supporting development | Settings > About |
 | Your Home layout | Customise on Home ([Arranging Home](discovery.md#arranging-home)) |
-| Scrobbling and discovery accounts | Profile > Scrobbling & Discovery |
-| Discover page sections, the weekly set's day | Profile > Discover |
-| Sidebar | Profile > Sidebar |
+| Scrobbling accounts, Now Playing and your listening history | Profile > Scrobbling |
+| Your own Navidrome, Jellyfin and Plex logins, Spotify | Profile > Linked accounts |
+| App-passwords, addresses for music apps, share links | Profile > Apps and sharing |
+| Discover page sections, the weekly set's day, Your Weekly Mix, playlists in your apps, lists on rotation | Profile > Home and Discover |
+| Sidebar | Profile > Appearance > Sidebar |
 | Theme, popular track flames on album pages and your own CSS (kept on your account, along with desktop sidebar expanded state) | Profile > Appearance |
 
 The setup guide (Settings > Health > Setup guide, and once by itself after the first account is made) only suggests. It asks nine fixed names on the container network, each at its usual port: `slskd:5030`, `sabnzbd:8080`, `nzbget:6789`, `prowlarr:9696`, `lidarr:8686`, `jellyfin:8096`, `navidrome:4533`, `plex:32400` and `deemix:6595`. The names are looked up through the container's own DNS, so a service shows only when it is on a network the DroppedNeedle container shares. Each gets one request with no key or password, and only to a private or local address. It also looks at the folders mounted into the container and one level inside them, reading folder listings only. Its "Set up" fills in the same form Settings shows, and only that form's Save changes anything. If SABnzbd answers but refuses the name, add `sabnzbd` to its host whitelist (Config > Special in SABnzbd).

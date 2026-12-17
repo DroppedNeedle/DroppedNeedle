@@ -43,11 +43,11 @@ impl From<PlaylistSyncError> for ApiError {
             ),
             PlaylistSyncError::NotLinked => conflict(
                 SPOTIFY_NOT_LINKED,
-                "Spotify isn't connected. Connect it on your Profile.",
+                "Spotify isn't connected. Connect it in Profile > Linked accounts.",
             ),
             PlaylistSyncError::ReconnectNeeded => conflict(
                 SPOTIFY_RECONNECT_NEEDED,
-                "Reconnect Spotify on your Profile to sync Liked Songs.",
+                "Reconnect Spotify in Profile > Linked accounts to sync Liked Songs.",
             ),
             PlaylistSyncError::SpotifyOff => {
                 conflict(SPOTIFY_OFF, "Spotify is turned off on this server.")

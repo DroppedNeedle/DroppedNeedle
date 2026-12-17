@@ -190,7 +190,7 @@ and the callback addresses and settings to change first are under
 - **Other people's public playlists in music apps.** In v2 Subsonic and
   Jellyfin apps listed them next to your own. In v3 apps list your own
   playlists only, for every user, until you turn on the switch under
-  Profile > Connect Apps. An app that saved a public playlist's id can still
+  Profile > Apps and sharing. An app that saved a public playlist's id can still
   open it, and the web UI lists what it did before.
 
 ## Moved

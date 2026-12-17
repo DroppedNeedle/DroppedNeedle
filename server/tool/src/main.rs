@@ -1338,7 +1338,7 @@ fn run_list_admins() -> Result<(), String> {
     if names.is_empty() {
         return Err(
             "No admin account has a username, so no recovery code can be made for one. An admin \
-             who can still sign in sets one on their Profile page; then run this again."
+             who can still sign in sets one in Profile > Account; then run this again."
                 .to_owned(),
         );
     }
