@@ -43,9 +43,6 @@ droppedneedle_kernel::sql! {
              priority, created_at, rowid LIMIT 1";
     pub(super) PENDING_REVIEW_COUNT = "SELECT COUNT(*) FROM library_identify_reviews WHERE state = 'pending'";
     pub(super) REJECTED_REVIEW_COUNT = "SELECT COUNT(*) FROM library_identify_reviews WHERE state = 'rejected'";
-    pub(super) MATCHED_JOB_COUNT = "SELECT COUNT(*) FROM library_identify_jobs j WHERE j.state = 'succeeded' \
-         AND NOT EXISTS (SELECT 1 FROM library_identify_reviews r \
-             WHERE r.local_album_id = j.local_album_id AND r.state = 'pending')";
     pub(super) FAILED_JOBS = "SELECT j.id, j.updated_at FROM library_identify_jobs j \
              WHERE j.state IN ('failed','attention') \
              AND NOT (j.state = 'failed' \

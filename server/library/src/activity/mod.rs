@@ -27,15 +27,6 @@ use super::scans::store_error;
 use super::service::ServiceError;
 use super::wiring::ScanCoordinator;
 
-/// Answer to a pause or resume of identification.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct IdentificationControlAnswer {
-    /// `running`, `pausing` (paused with a job still finishing) or
-    /// `paused`.
-    pub state: &'static str,
-    pub row_revision: u64,
-}
-
 /// The activity feed and the identification pause switch.
 #[derive(Clone)]
 pub struct Activity {
@@ -105,23 +96,22 @@ impl Activity {
 
     /// Pause (`paused = true`) or resume identification. A job already
     /// running finishes; nothing new starts until resume. `expected` is
-    /// the switch revision the caller last saw. Blocking.
+    /// the switch revision the caller last saw. Returns the new revision.
+    /// The write touches only the switch and the stream revision, three
+    /// key lookups; it never counts the queue. Blocking.
     pub fn set_identification_paused(
         &self,
         paused: bool,
         user_id: &str,
         expected: Option<u64>,
-    ) -> Result<IdentificationControlAnswer, ServiceError> {
+    ) -> Result<u64, ServiceError> {
         let now = self.clock.now_secs();
-        let (revision, snapshot) = self
+        let revision = self
             .scan_store
             .db()
             .write_blocking(Lane::Foreground, "identification_pause", |tx| {
                 let requested_by = paused.then_some(user_id);
-                let revision =
-                    store::set_identification_paused(tx, paused, requested_by, now, expected)?;
-                let snapshot = store::identification_snapshot(tx, now)?;
-                Ok::<_, ControlError>((revision, snapshot))
+                store::set_identification_paused(tx, paused, requested_by, now, expected)
             })
             .map_err(|error| match error {
                 ControlError::Stale => ServiceError::Conflict {
@@ -136,15 +126,7 @@ impl Activity {
         if !paused {
             self.wakeups.notify("identification");
         }
-        let state = match (snapshot.paused, snapshot.running > 0) {
-            (true, true) => "pausing",
-            (true, false) => "paused",
-            (false, _) => "running",
-        };
-        Ok(IdentificationControlAnswer {
-            state,
-            row_revision: revision,
-        })
+        Ok(revision)
     }
 }
 

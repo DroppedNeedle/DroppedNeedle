@@ -173,7 +173,6 @@ pub struct ActivityItem {
     #[schema(required = true)]
     pub started_at: Option<f64>,
     pub waiting_count: u64,
-    pub identified_count: u64,
     pub kept_local_count: u64,
     pub needs_review_count: u64,
     pub failed_count: u64,
@@ -210,7 +209,6 @@ impl ActivityItem {
             updated_at: 0.0,
             started_at: None,
             waiting_count: 0,
-            identified_count: 0,
             kept_local_count: 0,
             needs_review_count: 0,
             failed_count: 0,
@@ -565,15 +563,12 @@ pub fn build(inputs: FeedInputs<'_>) -> LibraryActivity {
     let band = ident.active_priority.map(priority_band);
     if waiting > 0 || ident.foreground_operations > 0 || failure_id.is_some() {
         let state = identification_state(ident, true);
-        let total = ident.completed() + waiting;
+        // The queue keeps no run total, so the card counts what waits.
         let mut item = ActivityItem::new(ActivityKind::Identification, state, IDENTIFY_LABEL);
-        item.processed = ident.completed();
-        item.total = (total > 0).then_some(total);
-        item.indeterminate = total == 0;
+        item.indeterminate = true;
         item.updated_at = updated_at;
         item.started_at = ident.started_at;
         item.waiting_count = waiting;
-        item.identified_count = ident.identified;
         item.kept_local_count = ident.kept_local;
         item.needs_review_count = ident.needs_review;
         item.failed_count = ident.failed + ident.attention;

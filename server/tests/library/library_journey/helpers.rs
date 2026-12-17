@@ -117,7 +117,6 @@ impl Rig {
             .await
             .expect("pause joins")
             .expect("identification paused")
-            .row_revision
     }
 
     /// Let identification run again; the loop wakes at once. Returns the
@@ -140,7 +139,6 @@ impl Rig {
         .await
         .expect("resume joins")
         .expect("identification resumed")
-        .row_revision
     }
 
     /// Queue the album for identification again, as the owner. No route

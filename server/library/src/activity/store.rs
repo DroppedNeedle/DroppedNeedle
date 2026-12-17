@@ -111,12 +111,9 @@ pub struct IdentificationSnapshot {
     pub running: u64,
     /// Jobs waiting out a backoff after a failed attempt.
     pub backing_off: u64,
-    pub succeeded: u64,
     pub failed: u64,
     /// Jobs that ran out of retries or need a person to look.
     pub attention: u64,
-    /// Finished jobs whose album was identified without a review.
-    pub identified: u64,
     pub needs_review: u64,
     /// Reviews settled by keeping the album's own tags.
     pub kept_local: u64,
@@ -140,11 +137,6 @@ impl IdentificationSnapshot {
     /// Jobs still to finish: queued, running, or backing off.
     pub fn waiting(&self) -> u64 {
         self.queued + self.running + self.backing_off
-    }
-
-    /// Jobs that finished one way or another.
-    pub fn completed(&self) -> u64 {
-        self.succeeded + self.failed + self.attention
     }
 }
 
@@ -238,7 +230,8 @@ pub fn identification_snapshot(
                 JobState::Queued => snapshot.queued = total,
                 JobState::Running => snapshot.running = total,
                 JobState::Deferred => snapshot.backing_off = total,
-                JobState::Succeeded => snapshot.succeeded = total,
+                // Settled history: the card shows no all-time totals.
+                JobState::Succeeded => {}
                 JobState::Failed => snapshot.failed = total,
                 JobState::Attention => snapshot.attention = total,
             }
@@ -262,7 +255,6 @@ pub fn identification_snapshot(
         .optional()?;
     snapshot.needs_review = count(conn, crate::activity::sql::PENDING_REVIEW_COUNT.text())?;
     snapshot.kept_local = count(conn, crate::activity::sql::REJECTED_REVIEW_COUNT.text())?;
-    snapshot.identified = count(conn, crate::activity::sql::MATCHED_JOB_COUNT.text())?;
     // A failure the album's own later success settled needs nobody's
     // attention, and a job that ended because its album changed is no
     // failure at all.
