@@ -69,7 +69,7 @@ It takes `enforce`, `report-only` or `off`.
 
 ## Signing out everywhere
 
-Profile > Sessions lists the browsers and devices signed in to your account. "Sign out everywhere" signs out all of them, the one you are using too, and takes you to the sign-in page. App passwords for Subsonic and Jellyfin apps are separate: they keep working, and you revoke them under Profile > Connect Apps. An admin can do the same for any account from its row in Settings > Users.
+Profile > Account > Signed in lists the browsers and devices signed in to your account. "Sign out everywhere" signs out all of them, the one you are using too, and takes you to the sign-in page. App passwords for Subsonic and Jellyfin apps are separate: they keep working, and you revoke them under Profile > Apps and sharing > App-passwords. An admin can do the same for any account from its row in Settings > Users.
 
 ## Backups
 

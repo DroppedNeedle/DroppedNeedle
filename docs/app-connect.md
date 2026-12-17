@@ -27,7 +27,7 @@ An instance can register up to eight apps with four return addresses each. Remov
 
 The person confirms every time, even when already signed in. A private return scheme can be claimed by another app on the same phone. Only tap Allow after starting sign-in in the intended app. App authors can use a platform-verified HTTPS return address to bind the callback to their app. Browser sign-ins need a normal browser session: a device token cannot allow them or create an app-password. Device-code sign-ins also require a browser session unless **Approve codes in the app** is switched on for that app.
 
-Signing in again with the same account, app and device name replaces that device's credential. Removing an app or a return address stops new sign-ins. To end existing access, revoke app passwords under Profile > Connect Apps and device sessions under Profile > Sessions.
+Signing in again with the same account, app and device name replaces that device's credential. Removing an app or a return address stops new sign-ins. To end existing access, revoke app passwords under Profile > Apps and sharing > App-passwords and device sessions under Profile > Account > Signed in.
 
 ## For app authors
 
@@ -102,7 +102,7 @@ To turn it on, the admin chooses the device-session access type and switches on 
 2. Send `client_id` and an optional device `name` as form data to `POST /api/v3/auth/app-connect/device`. Show `user_code` and `verification_uri`. An app with a browser can open `verification_uri_complete`, and a TV can show it as a QR code. The link only fills in the short code: the person still signs in and approves the named device. Keep `device_code` private. A refusal is a 400 with `{"error": ...}`: `invalid_client` when the app is not allowed, or `temporarily_unavailable` when too many sign-ins are waiting (start again shortly). A 409 means the server has no HTTPS public address for the address the app used.
 3. Poll `POST /api/v3/auth/app-connect/token` with the form fields `grant_type=urn:ietf:params:oauth:grant-type:device_code`, `client_id` and `device_code`. Wait at least `interval` seconds between polls and add five seconds after `slow_down`. Keep waiting on `authorization_pending`. Stop on `access_denied`, `expired_token` or `invalid_grant`. A successful poll returns the usual revocable `device_session`. Trust a verification link only when it points at the same HTTPS server the app is connected to.
 
-Starts, code attempts and polls are rate limited. A code expires after five minutes and trades once. A server restart clears approvals that are still waiting. The person who approved can revoke the device under Profile > Sessions.
+Starts, code attempts and polls are rate limited. A code expires after five minutes and trades once. A server restart clears approvals that are still waiting. The person who approved can revoke the device under Profile > Account > Signed in.
 
 ### Approving codes from inside the app
 

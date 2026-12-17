@@ -48,9 +48,13 @@ automatically.
 - **Settings forms**: use `createSettingsSection`
   (`src/lib/ui/settingsSection.svelte.ts`) for draft, dirty tracking, save,
   test, `SECRET_MASK` mask-means-keep, and unsaved-changes guard - never
-  hand-roll settings form state. A Settings page is folded `SettingsRow`s
-  with one save bar (`createSettingsPage`, `SettingsPageBar`): every section
-  made inside it joins that bar; outside a page it keeps its own `SaveBar`.
+  hand-roll settings form state. Settings pages and Profile sections are
+  folded `SettingsRow`s (`rowsPage.svelte.ts`). A Settings page has one save
+  bar (`createSettingsPage`, `SettingsPageBar`): every section made inside it
+  joins that bar. A Profile section is folded rows with no page bar
+  (`createProfileSection`): a choice saves at once, typed text has its own
+  Save in its row, and a save over a record other rows share sends only its
+  own change. Outside both, a form keeps its own `SaveBar`.
   A form over a record other pages also edit passes `split`: its save reads
   the record again and sends only its own changes. A new setting goes on the
   Settings page that already holds what it changes when it affects everyone,
@@ -87,8 +91,9 @@ automatically.
   - Discover tabs: `DISCOVER_PAGES` in
     `lib/features/discover/state/discoverPages.ts`.
   - Discover & Home sections: `server/catalog/src/discover/sections.rs`.
-  - Settings pages and the block each row is: `lib/features/settings/state/settingsPages.ts`,
-    the only source of links into Settings.
+  - Settings pages, Profile sections and the block each row is, one set of
+    ids across both: `lib/features/settings/state/settingsPages.ts`, the only
+    source of links into Settings and Profile (`settingsHref`, `profileHref`).
 - **Bundle discipline**: keep heavy on-demand editors (`@codemirror`,
   `BoardEditor`, Card Studio, `marked`, `dompurify`) lazy-loaded off initial
   route chunks (`frontend/scripts/home-budget.mjs` enforces Home's budget).

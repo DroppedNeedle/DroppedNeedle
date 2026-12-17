@@ -55,7 +55,7 @@ The lists show in your Subsonic and Jellyfin apps like your other playlists, mar
 
 ## Turning them off
 
-Turn off **Lists on rotation** in Profile, under Scrobbling & Discovery. That deletes the lists. Turning it back on makes a fresh set within a minute or so.
+Turn off **Lists on rotation** under Profile > Home and Discover. That deletes the lists. Turning it back on makes a fresh set within a minute or so.
 
 ## Smart playlists (web only)
 
