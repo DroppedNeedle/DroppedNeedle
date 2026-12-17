@@ -1547,14 +1547,12 @@ impl<'conn> DownloadStore<'conn> {
         Ok(removed as i64)
     }
 
-    /// Lift the album's blocklist entries for another edition: a song may
-    /// be taken from any edition of its album.
-    pub fn delete_edition_refusals_for_album(
-        &self,
-        release_group_mbid: &str,
-    ) -> Result<i64, StoreError> {
+    /// Lift the album's blocklist entries for another edition (a song may
+    /// be taken from any edition of its album) and for a quality outside the
+    /// range (the person may have widened it).
+    pub fn delete_refusals_for_album(&self, release_group_mbid: &str) -> Result<i64, StoreError> {
         let removed = self.conn.execute(
-            sql::DELETE_EDITION_REFUSALS_FOR_ALBUM.text(),
+            sql::DELETE_REFUSALS_FOR_ALBUM.text(),
             rusqlite::params![release_group_mbid],
         )?;
         Ok(removed as i64)

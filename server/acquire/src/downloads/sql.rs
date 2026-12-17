@@ -468,9 +468,11 @@ droppedneedle_kernel::sql! {
     pub(super) DELETE_QUARANTINE_FOR_ALBUM = "DELETE FROM download_quarantine \
              WHERE release_group_mbid = ?1";
     /// The album's (`?1`) sources blocklisted as another edition, which a
-    /// song may now be taken from.
-    pub(super) DELETE_EDITION_REFUSALS_FOR_ALBUM = "DELETE FROM download_quarantine \
-             WHERE lower(release_group_mbid) = lower(?1) AND reason_code = 'not_pinned_edition'";
+    /// song may now be taken from, or for a quality outside the range,
+    /// which a person may have widened since.
+    pub(super) DELETE_REFUSALS_FOR_ALBUM = "DELETE FROM download_quarantine \
+             WHERE lower(release_group_mbid) = lower(?1) \
+               AND reason_code IN ('not_pinned_edition', 'quality_rejected')";
     /// Retryable tasks: failed or partial, under the retry ceiling (`?1`),
     /// not hidden by Clear, with no newer task, hidden or not, for the same
     /// ask. `RETRY_ANCHOR` picks one task by the same rule.
