@@ -412,14 +412,19 @@ impl Seen {
 
     /// Whether a page of artists by name is cheaper read in name order,
     /// testing each, than from [`Seen::artists`]'s counts: those read each
-    /// counted album three times over, a walk about three rows an artist.
+    /// counted album three times over (plus every kept artist when subtracting
+    /// a complement), while a walk stops once `reach` artists pass.
     pub(crate) fn artists_by_name(&self, reach: u64) -> bool {
-        let counted = match self.totals().0 {
+        let (tally, less) = self.totals();
+        let base = match tally {
             ViewTally::Nobody => return false,
             ViewTally::RestAlbums => self.size.albums * 2.0 - self.rows,
-            _ => self.rows,
+            _ => self.rows * 3.0,
         };
-        let walk = (reach as f64 / self.share().max(f64::EPSILON)).min(self.size.artists);
+        let counted = if less { base + self.size.artists } else { base };
+        let per_artist = (self.size.albums / self.size.artists.max(1.0)).max(1.0);
+        let artist_share = 1.0 - (1.0 - self.share()).powf(per_artist);
+        let walk = (reach as f64 / artist_share.max(f64::EPSILON)).min(self.size.artists);
         !self.is_everything() && walk < counted
     }
 

@@ -2564,20 +2564,43 @@ pub(crate) fn artist_rows(ids: ListLen) -> String {
 
 /// Owned albums of the view led per artist id and their indexed tracks,
 /// whoever is credited on them, one grouped pass over `ids` leaders (bound
-/// twice).
+/// twice). `Everything` keeps today's statement text byte for byte; narrowed
+/// rules avoid `UNION` deduplication sorts by making the `local_album_artists`
+/// arm disjoint from primary leaders.
 pub(crate) fn artist_album_counts(ids: ListLen, rule: ViewRule) -> String {
     let ids = marks(ids);
+    if rule == ViewRule::Everything {
+        return format!(
+            "SELECT owned.artist_id AS id, COUNT(*) AS total, \
+             SUM((SELECT COUNT(*) FROM local_tracks t WHERE {})) AS tracks \
+             FROM ( \
+                 SELECT la.album_artist_id AS artist_id, la.id AS album_id \
+                 FROM local_albums la WHERE la.album_artist_id IN ({ids}) AND {}{} \
+                 UNION \
+                 SELECT laa.local_artist_id AS artist_id, lb.id AS album_id \
+                 FROM local_album_artists laa \
+                 JOIN local_albums lb ON lb.id = laa.local_album_id \
+                 WHERE laa.local_artist_id IN ({ids}) AND {}{} \
+             ) owned GROUP BY 1",
+            album_track!("t", "owned.album_id"),
+            owned_album!("la"),
+            rule.on("la.id"),
+            owned_album!("lb"),
+            rule.on("lb.id"),
+        );
+    }
     format!(
         "SELECT owned.artist_id AS id, COUNT(*) AS total, \
          SUM((SELECT COUNT(*) FROM local_tracks t WHERE {})) AS tracks \
          FROM ( \
              SELECT la.album_artist_id AS artist_id, la.id AS album_id \
              FROM local_albums la WHERE la.album_artist_id IN ({ids}) AND {}{} \
-             UNION \
-             SELECT laa.local_artist_id AS artist_id, lb.id AS album_id \
+             UNION ALL \
+             SELECT DISTINCT laa.local_artist_id AS artist_id, lb.id AS album_id \
              FROM local_album_artists laa \
              JOIN local_albums lb ON lb.id = laa.local_album_id \
-             WHERE laa.local_artist_id IN ({ids}) AND {}{} \
+             WHERE laa.local_artist_id IN ({ids}) AND lb.album_artist_id != laa.local_artist_id \
+             AND {}{} \
          ) owned GROUP BY 1",
         album_track!("t", "owned.album_id"),
         owned_album!("la"),
