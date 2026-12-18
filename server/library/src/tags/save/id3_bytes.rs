@@ -134,8 +134,9 @@ pub(super) struct DeepId3 {
     pub(super) minor: u8,
     pub(super) frames: Vec<Id3FrameTruth>,
     /// Text/`TXXX` frame keys that appeared multiple times with conflicting
-    /// decoded values, case-colliding `TXXX` descriptions, or differing
-    /// frame status flags (allowed only when the key itself is replaced by an edit).
+    /// decoded values or differing frame status flags; a case-colliding
+    /// `TXXX` description conflicts only when its values or status differ
+    /// (allowed only when the key itself is replaced by an edit).
     pub(super) conflicting_text_keys: std::collections::HashSet<String>,
 }
 
@@ -279,10 +280,11 @@ pub(super) fn parse_id3_deep(data: &[u8]) -> Result<Option<DeepId3>, Refusal> {
     }
     // Classify duplicate text ids and TXXX descriptions (matching TXXX
     // descriptions ASCII-case-insensitively, matching lofty and `id3_edit`):
-    // exact-identical duplicates (same spelling, values, and frame status) can
-    // be deduplicated losslessly before upgrade/verify, while conflicting
-    // duplicates are allowed only when the key itself is replaced by an edit
-    // and refused otherwise.
+    // duplicates with equal values and frame status can be deduplicated
+    // losslessly before upgrade/verify, while conflicting duplicates are
+    // allowed only when the key itself is replaced by an edit and refused
+    // otherwise. A case-colliding TXXX description conflicts only when its
+    // values or status differ.
     let mut seen_text: std::collections::HashMap<String, (String, Vec<String>, FrameStatus)> =
         std::collections::HashMap::new();
     let mut conflicting_text_keys = std::collections::HashSet::new();
@@ -299,10 +301,8 @@ pub(super) fn parse_id3_deep(data: &[u8]) -> Result<Option<DeepId3>, Refusal> {
                 None => {
                     seen_text.insert(norm_key, (exact_key, text.values.clone(), frame.status));
                 }
-                Some((prev_exact, prev_values, prev_status))
-                    if prev_exact == &exact_key
-                        && prev_values == &text.values
-                        && prev_status == &frame.status => {}
+                Some((_, prev_values, prev_status))
+                    if prev_values == &text.values && prev_status == &frame.status => {}
                 Some((prev_exact, _, _)) => {
                     conflicting_text_keys.insert(prev_exact.clone());
                     conflicting_text_keys.insert(exact_key);
