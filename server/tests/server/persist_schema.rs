@@ -78,7 +78,7 @@ fn fresh_migrate_marks_version_and_seeds() {
             &connection,
             "SELECT COUNT(*) FROM sqlite_master WHERE type = 'trigger'"
         ),
-        110
+        109
     );
 
     let catalog: (i64, i64) = connection
@@ -704,6 +704,10 @@ const SHIPPED: &[(&str, &str)] = &[
         "0229_per_user_libraries.sql",
         "60da45d12fbb7d11872a96c3466b8e1b910bc2add36d17f8357de3e3d4d08854",
     ),
+    (
+        "0230_holdings_write_perf.sql",
+        "dbac190fba177400a94422babdb9e87f30025533a3b91868a2d3785c5ee524d1",
+    ),
 ];
 
 /// 0229 gives every account the whole library with adds never waiting, has
@@ -919,6 +923,93 @@ fn per_user_libraries_upgrade_keeps_everyone_whole_and_follows_songs() {
     ] {
         assert!(connection.execute(refused, []).is_err(), "{refused}");
     }
+}
+
+/// 0230 drops the per-track holdings follow trigger (replaced by
+/// statement-level calls in library code) and widens
+/// `idx_library_user_albums_album` to `(local_album_id, state, user_id,
+/// changed_at)` so album moves and merges read only the covering index.
+#[test]
+fn holdings_write_perf_upgrade_drops_trigger_and_widens_album_index() {
+    let dir = ScratchDir::new("holdings-write-perf-upgrade");
+    let path = dir.join("app.db");
+    let at = MIGRATIONS
+        .iter()
+        .position(|migration| migration.version == 230)
+        .expect("migration 230");
+    let connection = migrate(
+        Connection::open(&path).unwrap(),
+        &Chain::new(&MIGRATIONS[..at], None),
+    )
+    .unwrap();
+    connection
+        .execute_batch(
+            "INSERT INTO auth_users (id, display_name, username, role, created_at)
+             VALUES ('u1', 'One', 'one', 'user', 1);
+             INSERT INTO local_artists (id, display_name, folded_name, kind, created_at, updated_at)
+             VALUES ('ar1', 'Art', 'art', 'person', 1, 1);
+             INSERT INTO local_albums (id, root_id, grouping_key, title, title_folded,
+                album_artist_name, album_artist_name_folded, album_artist_id, grouping_source,
+                created_at, updated_at)
+             VALUES ('a', 'r1', 'a', 'A', 'a', 'Art', 'art', 'ar1', 'automatic', 1, 1),
+                    ('b', 'r1', 'b', 'B', 'b', 'Art', 'art', 'ar1', 'automatic', 1, 1);
+             INSERT INTO library_user_albums (user_id, local_album_id, state, changed_at)
+             VALUES ('u1', 'a', 'added', 5);",
+        )
+        .unwrap();
+    let connection = migrate(connection, &Chain::new(&MIGRATIONS[..=at], None)).unwrap();
+
+    assert_eq!(scalar(&connection, "PRAGMA user_version"), 230);
+    assert!(
+        texts(
+            &connection,
+            "SELECT name FROM sqlite_master WHERE type = 'trigger' AND name = 'trg_library_user_albums_follow_tracks'",
+            [],
+        )
+        .is_empty(),
+        "0230 must drop trg_library_user_albums_follow_tracks"
+    );
+    let cols = texts(
+        &connection,
+        "SELECT name FROM pragma_index_info('idx_library_user_albums_album') ORDER BY seqno",
+        [],
+    );
+    assert_eq!(
+        cols,
+        ["local_album_id", "state", "user_id", "changed_at"],
+        "idx_library_user_albums_album must cover changed_at"
+    );
+    let follow_sql = droppedneedle_library::test_support::statement_files()
+        .into_iter()
+        .flat_map(|file| file.declared)
+        .find_map(|declared| match declared {
+            Declared::Statement(one)
+                if one.name() == "droppedneedle_library::holdings::sql::FOLLOW_MOVED_ALBUM" =>
+            {
+                Some(one.text().to_owned())
+            }
+            _ => None,
+        })
+        .expect("FOLLOW_MOVED_ALBUM must be registered");
+    let plan: Vec<String> = connection
+        .prepare(&format!("EXPLAIN QUERY PLAN {follow_sql}"))
+        .unwrap()
+        .query_map(rusqlite::params!["a", "b"], |row| row.get::<_, String>(3))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    assert!(
+        plan.iter()
+            .any(|line| line.contains("COVERING INDEX idx_library_user_albums_album")),
+        "FOLLOW_MOVED_ALBUM must use covering index: {plan:?}"
+    );
+    let kept = texts(
+        &connection,
+        "SELECT user_id || ' ' || local_album_id || ' ' || state || ' ' || changed_at
+         FROM library_user_albums",
+        [],
+    );
+    assert_eq!(kept, ["u1 a added 5"]);
 }
 
 /// 0224 adds `approved_by` and its partial index on `auth_tokens`: existing
@@ -9728,6 +9819,103 @@ fn every_playlist_file_link_is_listed() {
         found, listed,
         "a statement that links a playlist entry to a library file must put the album in \
          the owner's library and be listed in PLAYLIST_FILE_LINKS"
+    );
+}
+
+/// Every registered SQL statement that changes `local_tracks.local_album_id`
+/// on existing rows, with how each person's `added` albums follow the moved
+/// songs. Migration 0230 dropped the per-track trigger in favour of
+/// statement-level calls, so any new mover fails until it calls
+/// `holdings::follow_moved_albums` or `holdings::follow_album` and is listed
+/// here.
+const TRACK_ALBUM_MOVES: &[(&str, &str)] = &[
+    (
+        "droppedneedle_library::corrections::sql::LOCK_TRACKS_TO_ALBUM",
+        "membership::regroup retires emptied sources via follow_album and calls \
+         follow_moved_albums for live sources",
+    ),
+    (
+        "droppedneedle_library::corrections::sql::MOVE_ALBUM_TRACKS",
+        "retag_merge::merge_album calls retire -> retarget_references -> follow_album",
+    ),
+    (
+        "droppedneedle_library::corrections::sql::SET_TRACK_ALBUM",
+        "reset::reset calls follow_moved_albums for every destination album that took tracks",
+    ),
+    (
+        "droppedneedle_library::identity::sql::MOVE_TRACK_TO",
+        "fold::undo_fold calls follow_moved_albums for (target, source)",
+    ),
+    (
+        "droppedneedle_library::identity::sql::RESTORE_MEMBERSHIP",
+        "copies::undo_copy_join calls follow_moved_albums for (survivor, copy)",
+    ),
+    (
+        "droppedneedle_library::repairs::sql::MOVE_TRACKS_TO_ALBUM",
+        "repairs::hygiene calls retire -> retarget_references -> follow_album",
+    ),
+    (
+        "droppedneedle_library::scan::sql::MOVE_ALBUM_TRACKS",
+        "scan::follow_regrouped calls retarget_references -> follow_album",
+    ),
+    (
+        "droppedneedle_library::scan::sql::WRITE_TRACK_ROW",
+        "scan::write_window and scan::adopt_file call follow_moved_albums when moved_from is set",
+    ),
+];
+
+/// Every registered statement, read whole (fragments and macros expanded),
+/// that updates `local_tracks.local_album_id` on existing rows (via `UPDATE`
+/// or `INSERT ... ON CONFLICT DO UPDATE`) is listed in [`TRACK_ALBUM_MOVES`],
+/// so a new track-moving path fails until it carries each person's `added`
+/// albums along.
+#[test]
+fn every_track_album_move_is_listed() {
+    let update_tracks = Regex::new(
+        r#"(?is)\bUPDATE(?:\s+OR\s+\w+)?\s+(?:main\s*\.\s*)?(?:"local_tracks"|`local_tracks`|\[local_tracks\]|\blocal_tracks\b).*\bSET\b"#,
+    )
+    .unwrap();
+    let upsert_tracks = Regex::new(
+        r#"(?is)\bINSERT(?:\s+OR\s+\w+)?\s+INTO\s+(?:main\s*\.\s*)?(?:"local_tracks"|`local_tracks`|\[local_tracks\]|\blocal_tracks\b).*\bDO\s+UPDATE\s+SET\b"#,
+    )
+    .unwrap();
+    let assigned = Regex::new(
+        r#"(?is)(?:\bSET|,)\s*(?:(?:"local_album_id"|`local_album_id`|\[local_album_id\]|\blocal_album_id\b)\s*=|\([^)=]*(?:"local_album_id"|`local_album_id`|\[local_album_id\]|\blocal_album_id\b)[^)=]*\)\s*=)"#,
+    )
+    .unwrap();
+    let mut found = std::collections::BTreeSet::new();
+    for (_, list) in REGISTRIES {
+        for file in list() {
+            if !matches!(file.schema, Schema::App) {
+                continue;
+            }
+            for declared in file.declared {
+                let (name, texts) = match declared {
+                    Declared::Statement(one) => (one.name(), vec![one.text().to_owned()]),
+                    Declared::Family(family) => (
+                        family.name(),
+                        family.texts().expect("statement family texts must build"),
+                    ),
+                    Declared::Fragment(_) | Declared::Row(_) => continue,
+                };
+                for text in texts {
+                    if (update_tracks.is_match(&text) || upsert_tracks.is_match(&text))
+                        && assigned.is_match(&text)
+                    {
+                        found.insert(name.to_owned());
+                    }
+                }
+            }
+        }
+    }
+    let listed: std::collections::BTreeSet<String> = TRACK_ALBUM_MOVES
+        .iter()
+        .map(|(name, _)| (*name).to_owned())
+        .collect();
+    assert_eq!(
+        found, listed,
+        "a statement that updates local_tracks.local_album_id must carry per-user holdings \
+         and be listed in TRACK_ALBUM_MOVES"
     );
 }
 

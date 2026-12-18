@@ -159,6 +159,9 @@ pub fn undo_fold(
         tx.prepare_cached(sql::MOVE_TRACK_TO.text())?
             .execute(params![source, track_id])?;
     }
+    if !folded.moved_track_ids.is_empty() {
+        crate::holdings::follow_moved_albums(tx, [(target.as_str(), source)])?;
+    }
     if folded.identity.release_group_mbid.is_some() {
         restore_album_row(tx, source, &folded.identity, now)?;
     }

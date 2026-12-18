@@ -120,12 +120,12 @@
 # both tables too; the rating-writer gate in source_gates.rs lists every
 # file allowed to.
 #
-# Each person's library (library_user_albums) is kept by library code
-# (holdings/) and one trigger. trg_library_user_albums_follow_tracks gives
-# a song's new album to everyone who added the album it left, inside the
-# transaction of every track album move on local_tracks, whichever area
-# makes it. The holdings-writer gate in source_gates.rs lists every file
-# allowed to call the writers.
+# Each person's library (library_user_albums) is kept solely by library
+# code (holdings/). Every path that changes local_tracks.local_album_id
+# carries `added` rows once per (old_album, new_album) pair through
+# follow_moved_albums or follow_album. The holdings-writer and
+# track-album-move gates in source_gates.rs and persist_schema.rs list
+# every file and statement allowed to do either.
 #
 # Add a table here in the commit that creates it and remove it in the
 # commit that drops it: the schema tests fail when this list and the

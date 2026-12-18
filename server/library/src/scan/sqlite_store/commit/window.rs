@@ -208,6 +208,7 @@ fn write_window(
     // management looks at them soon, to see who changed it.
     let mut changed: Vec<String> = Vec::new();
     let mut emptied: Vec<String> = Vec::new();
+    let mut moved_albums: Vec<(String, String)> = Vec::new();
     // Albums a retag renamed without moving a file.
     let mut renamed: Vec<String> = Vec::new();
     let mut other_music: BTreeMap<String, Vec<OtherMusic>> = BTreeMap::new();
@@ -286,12 +287,15 @@ fn write_window(
                 if renamed_by_retag {
                     renamed.push(album_id.clone());
                 }
+                if let Some(left) = moved_from {
+                    moved_albums.push((left.clone(), album_id.clone()));
+                    emptied.push(left);
+                }
                 if offer {
                     offered.push(album_id);
                 }
                 relooked.extend(first_hints);
                 stuck_read.extend(first_isrcs);
-                emptied.extend(moved_from);
                 outcome.committed += 1;
             }
             Err(error) if isolate => {
@@ -323,6 +327,10 @@ fn write_window(
         record_new_copies(tx, &album_id, &copies, window.now)?;
         changed.push(album_id);
     }
+    // Carry each person's `added` rows in file order before emptied albums may
+    // be dropped below, skipping only consecutive duplicates.
+    moved_albums.dedup();
+    crate::holdings::follow_moved_albums(tx, moved_albums)?;
     emptied.sort();
     emptied.dedup();
     for album_id in emptied {

@@ -1051,7 +1051,11 @@ pub(crate) fn adopt_file(
     item: &CommitIndexedItem,
     adopted: &Adopted<'_>,
 ) -> rusqlite::Result<AdoptedFile> {
-    write_item(tx, None, item, Some(adopted), false).map(|written| AdoptedFile {
+    let written = write_item(tx, None, item, Some(adopted), false)?;
+    if let Some(old) = written.moved_from.as_deref() {
+        crate::holdings::follow_moved_albums(tx, [(old, written.album_id.as_str())])?;
+    }
+    Ok(AdoptedFile {
         track_id: written.track_id,
         album_id: written.album_id,
     })

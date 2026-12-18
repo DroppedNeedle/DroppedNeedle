@@ -517,6 +517,30 @@ const HOLDINGS_CALLERS: &[Place] = &[
         "a missing track continues into a new one, and its album's holders follow (follow_moved_albums)",
     ),
     place(
+        "library/src/corrections/membership.rs",
+        "manual split or move leaves the source album live, and its holders follow onto the destination (follow_moved_albums)",
+    ),
+    place(
+        "library/src/corrections/reset.rs",
+        "resetting track grouping moves tracks onto other albums, and their holders follow (follow_moved_albums)",
+    ),
+    place(
+        "library/src/identity/fold.rs",
+        "undoing a legacy fold moves tracks back to their original album, and the survivor's holders follow (follow_moved_albums)",
+    ),
+    place(
+        "library/src/identity/copies.rs",
+        "undoing a same-edition copy join moves tracks back to the copy, and the survivor's holders follow (follow_moved_albums)",
+    ),
+    place(
+        "library/src/scan/sqlite_store/commit/window.rs",
+        "scan regrouping moves tracks between albums, and their old albums' holders follow once per pair (follow_moved_albums)",
+    ),
+    place(
+        "library/src/scan/sqlite_store/commit/track.rs",
+        "adopting a file onto an existing track row that changes album carries its old album's holders (follow_moved_albums)",
+    ),
+    place(
         "library/src/publish/publisher.rs",
         "the adopt step lands an upload's or a held import's holders on the albums the bundle's files joined (land)",
     ),
@@ -530,12 +554,12 @@ const HOLDINGS_CALLERS: &[Place] = &[
     ),
 ];
 
-/// Only the holdings module writes `library_user_albums` (the migration's
-/// trigger aside), and only the files in [`HOLDINGS_CALLERS`] call its
-/// writers, by path or by import. Unit test files seed rows as they need,
-/// as `raw_sql.rs` lets them. A new caller fails until it is listed, and an
-/// entry nothing matches any more fails until it is removed. A glob import,
-/// a module alias or a re-export of the writers would slip past it.
+/// Only the holdings module writes `library_user_albums`, and only the
+/// files in [`HOLDINGS_CALLERS`] call its writers, by path or by import.
+/// Unit test files seed rows as they need, as `raw_sql.rs` lets them. A
+/// new caller fails until it is listed, and an entry nothing matches any
+/// more fails until it is removed. A glob import, a module alias or a
+/// re-export of the writers would slip past it.
 #[test]
 fn only_listed_code_writes_libraries() {
     let table = writes_to("library_user_albums");
@@ -594,6 +618,287 @@ fn only_listed_code_writes_libraries() {
     );
 }
 
+/// Every file allowed to hold SQL that updates `local_tracks.local_album_id`
+/// on existing rows, each with how it carries each person's `added` albums
+/// along. Paired with `every_track_album_move_is_listed` in
+/// `persist_schema.rs`, which checks every registered statement by name.
+const TRACK_ALBUM_MOVE_FILES: &[Place] = &[
+    place(
+        "library/src/scan/sql.rs",
+        "WRITE_TRACK_ROW (follow_moved_albums in window.rs and track.rs) and MOVE_ALBUM_TRACKS (follow_album via retarget_references in follow.rs)",
+    ),
+    place(
+        "library/src/corrections/sql.rs",
+        "LOCK_TRACKS_TO_ALBUM (membership.rs), SET_TRACK_ALBUM (reset.rs), and MOVE_ALBUM_TRACKS (follow_album via retire in retag_merge.rs)",
+    ),
+    place(
+        "library/src/identity/sql.rs",
+        "MOVE_TRACK_TO (fold.rs) and RESTORE_MEMBERSHIP (copies.rs), both calling follow_moved_albums",
+    ),
+    place(
+        "library/src/repairs/sql.rs",
+        "MOVE_TRACKS_TO_ALBUM (follow_album via retire in hygiene.rs)",
+    ),
+];
+
+/// Every registered statement (and family builder) that updates
+/// `local_tracks.local_album_id`, paired with the one `sql.rs` file that
+/// defines it and the one caller file allowed to invoke it (at most once).
+/// `scope` limits the search where an unrelated crate defines a symbol with
+/// the same name on another table (for example `acquire`'s `SET_TRACK_ALBUM`
+/// on `download_tasks`).
+struct TrackAlbumMover {
+    scope: &'static str,
+    symbol: &'static str,
+    defined_in: &'static str,
+    caller: Option<&'static str>,
+}
+
+const TRACK_ALBUM_MOVERS: &[TrackAlbumMover] = &[
+    TrackAlbumMover {
+        scope: "",
+        symbol: "WRITE_TRACK_ROW",
+        defined_in: "library/src/scan/sql.rs",
+        caller: Some("library/src/scan/sqlite_store/commit/track.rs"),
+    },
+    TrackAlbumMover {
+        scope: "library/src/scan/",
+        symbol: "MOVE_ALBUM_TRACKS",
+        defined_in: "library/src/scan/sql.rs",
+        caller: Some("library/src/scan/sqlite_store/commit/follow.rs"),
+    },
+    TrackAlbumMover {
+        scope: "library/src/corrections/",
+        symbol: "MOVE_ALBUM_TRACKS",
+        defined_in: "library/src/corrections/sql.rs",
+        caller: Some("library/src/corrections/retag_merge.rs"),
+    },
+    TrackAlbumMover {
+        scope: "",
+        symbol: "LOCK_TRACKS_TO_ALBUM",
+        defined_in: "library/src/corrections/sql.rs",
+        caller: None,
+    },
+    TrackAlbumMover {
+        scope: "",
+        symbol: "lock_tracks_to_album",
+        defined_in: "library/src/corrections/sql.rs",
+        caller: Some("library/src/corrections/membership.rs"),
+    },
+    TrackAlbumMover {
+        scope: "library/",
+        symbol: "SET_TRACK_ALBUM",
+        defined_in: "library/src/corrections/sql.rs",
+        caller: Some("library/src/corrections/reset.rs"),
+    },
+    TrackAlbumMover {
+        scope: "",
+        symbol: "MOVE_TRACK_TO",
+        defined_in: "library/src/identity/sql.rs",
+        caller: Some("library/src/identity/fold.rs"),
+    },
+    TrackAlbumMover {
+        scope: "",
+        symbol: "RESTORE_MEMBERSHIP",
+        defined_in: "library/src/identity/sql.rs",
+        caller: Some("library/src/identity/copies.rs"),
+    },
+    TrackAlbumMover {
+        scope: "",
+        symbol: "MOVE_TRACKS_TO_ALBUM",
+        defined_in: "library/src/repairs/sql.rs",
+        caller: None,
+    },
+    TrackAlbumMover {
+        scope: "",
+        symbol: "move_tracks_to_album",
+        defined_in: "library/src/repairs/sql.rs",
+        caller: Some("library/src/repairs/hygiene.rs"),
+    },
+];
+
+/// Strip `--` line comments and `/* ... */` block comments from SQL text.
+fn strip_sql_comments(sql: &str) -> String {
+    let block = Regex::new(r"(?s)/\*.*?\*/").unwrap();
+    let line = Regex::new(r"(?m)--[^\n]*").unwrap();
+    let without_block = block.replace_all(sql, " ");
+    line.replace_all(&without_block, " ").into_owned()
+}
+
+/// Only the files in [`TRACK_ALBUM_MOVE_FILES`] update
+/// `local_tracks.local_album_id` on existing rows, each listed mover symbol
+/// (and family builder) is invoked only in its one listed caller file, and
+/// no migration other than `0229_per_user_libraries.sql` moves tracks or
+/// recreates a `library_user_albums` trigger on `local_tracks`.
+#[test]
+fn only_listed_code_moves_track_albums() {
+    let update_tracks = Regex::new(
+        r#"(?is)\bUPDATE(?:\s+OR\s+\w+)?\s+(?:main\s*\.\s*)?(?:\\?"local_tracks\\?"|`local_tracks`|\[local_tracks\]|\blocal_tracks\b)[^;]*\bSET\b[^;]*"#,
+    )
+    .unwrap();
+    let upsert_tracks = Regex::new(
+        r#"(?is)\bINSERT(?:\s+OR\s+\w+)?\s+INTO\s+(?:main\s*\.\s*)?(?:\\?"local_tracks\\?"|`local_tracks`|\[local_tracks\]|\blocal_tracks\b)[^;]*\bDO\s+UPDATE\s+SET\b[^;]*"#,
+    )
+    .unwrap();
+    let assigned = Regex::new(
+        r#"(?is)(?:\bSET|,)(?:\s|\\|\n)*(?:(?:\\?"local_album_id\\?"|`local_album_id`|\[local_album_id\]|\blocal_album_id\b)(?:\s|\\|\n)*=|\([^)=]*(?:\\?"local_album_id\\?"|`local_album_id`|\[local_album_id\]|\blocal_album_id\b)[^)=]*\)(?:\s|\\|\n)*=)"#,
+    )
+    .unwrap();
+    let sources = workspace_sources();
+    let mut used = vec![false; TRACK_ALBUM_MOVE_FILES.len()];
+    let mut wrong = Vec::new();
+    for source in &sources {
+        if source.is_unit_test_file() {
+            continue;
+        }
+        let code = source.shipping_code();
+        let line_of = |at: usize| code[..at].matches('\n').count() + 1;
+        for found in update_tracks
+            .find_iter(&code)
+            .chain(upsert_tracks.find_iter(&code))
+        {
+            if !assigned.is_match(found.as_str()) {
+                continue;
+            }
+            match TRACK_ALBUM_MOVE_FILES
+                .iter()
+                .position(|place| source.path == place.path)
+            {
+                Some(at) => used[at] = true,
+                None => wrong.push(format!(
+                    "{}:{}: updates local_tracks.local_album_id outside TRACK_ALBUM_MOVE_FILES",
+                    source.path,
+                    line_of(found.start()),
+                )),
+            }
+        }
+    }
+    for (place, used) in TRACK_ALBUM_MOVE_FILES.iter().zip(used) {
+        if !used {
+            wrong.push(format!(
+                "{}: listed in TRACK_ALBUM_MOVE_FILES, but nothing there updates local_tracks.local_album_id; remove the entry ({})",
+                place.path, place.why
+            ));
+        }
+    }
+
+    // Check that each mover statement and family builder is only called from
+    // its one listed caller file (and at most once there).
+    for mover in TRACK_ALBUM_MOVERS {
+        let pattern = Regex::new(&format!(r"\b{}\b", regex::escape(mover.symbol))).unwrap();
+        let mut caller_hits = 0usize;
+        for source in &sources {
+            if source.is_unit_test_file() || !source.path.starts_with(mover.scope) {
+                continue;
+            }
+            if source.path == mover.defined_in {
+                continue;
+            }
+            let code = source.shipping_code();
+            let count = pattern.find_iter(&code).count();
+            if count == 0 {
+                continue;
+            }
+            if mover.caller == Some(source.path.as_str()) {
+                caller_hits += count;
+                if count > 1 {
+                    wrong.push(format!(
+                        "{}: invokes {} {count} times; review each call site and keep one per listed caller",
+                        source.path, mover.symbol
+                    ));
+                }
+            } else {
+                wrong.push(format!(
+                    "{}: references track-album mover {} outside its listed caller ({:?})",
+                    source.path, mover.symbol, mover.caller
+                ));
+            }
+        }
+        if let Some(caller) = mover.caller
+            && caller_hits == 0
+        {
+            wrong.push(format!(
+                "{caller}: listed as caller of {}, but never invokes it; remove stale entry",
+                mover.symbol
+            ));
+        }
+    }
+    // `MOVE_ALBUM_TRACKS` is scoped to scan/ and corrections/ above; make sure
+    // no shipping file outside those two folders mentions it either.
+    let move_album_tracks = Regex::new(r"\bMOVE_ALBUM_TRACKS\b").unwrap();
+    for source in &sources {
+        if source.is_unit_test_file()
+            || source.path.starts_with("library/src/scan/")
+            || source.path.starts_with("library/src/corrections/")
+        {
+            continue;
+        }
+        let code = source.shipping_code();
+        if move_album_tracks.is_match(&code) {
+            wrong.push(format!(
+                "{}: references MOVE_ALBUM_TRACKS outside scan/ and corrections/",
+                source.path
+            ));
+        }
+    }
+
+    // Also guard `server/migrations/`: no migration other than the immutable
+    // `0229_per_user_libraries.sql` may move `local_tracks.local_album_id` or
+    // recreate a trigger on `local_tracks` that writes `library_user_albums`.
+    let trigger_on_tracks = Regex::new(
+        r#"(?is)\bCREATE\s+(?:TEMP(?:ORARY)?\s+)?TRIGGER\b.*?\bON\s+(?:main\s*\.\s*)?(?:"local_tracks"|`local_tracks`|\[local_tracks\]|\blocal_tracks\b).*?\bBEGIN\b.*?\bEND\s*;"#,
+    )
+    .unwrap();
+    let writes_holdings = Regex::new(
+        r#"(?is)\b(?:INSERT(?:\s+OR\s+\w+)?\s+INTO|UPDATE(?:\s+OR\s+\w+)?|DELETE\s+FROM)\s+(?:main\s*\.\s*)?(?:"library_user_albums"|`library_user_albums`|\[library_user_albums\]|\blibrary_user_albums\b)|\btrg_library_user_albums_follow_tracks\b"#,
+    )
+    .unwrap();
+    let migrations_dir = server_dir().join("migrations");
+    let mut migration_files: Vec<_> = std::fs::read_dir(&migrations_dir)
+        .expect("server/migrations readable")
+        .filter_map(|entry| {
+            let path = entry.expect("migration dir entry").path();
+            (path.extension().and_then(|e| e.to_str()) == Some("sql")).then_some(path)
+        })
+        .collect();
+    migration_files.sort();
+    for path in migration_files {
+        let name = path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .expect("utf-8 migration filename");
+        if name == "0229_per_user_libraries.sql" {
+            continue;
+        }
+        let raw = std::fs::read_to_string(&path).expect("migration readable");
+        let sql = strip_sql_comments(&raw);
+        for found in update_tracks
+            .find_iter(&sql)
+            .chain(upsert_tracks.find_iter(&sql))
+        {
+            if assigned.is_match(found.as_str()) {
+                wrong.push(format!(
+                    "migrations/{name}: updates local_tracks.local_album_id; review holdings carry before landing"
+                ));
+            }
+        }
+        for found in trigger_on_tracks.find_iter(&sql) {
+            if writes_holdings.is_match(found.as_str()) {
+                wrong.push(format!(
+                    "migrations/{name}: creates a local_tracks trigger writing library_user_albums; migration 0230 replaced that trigger with statement-level calls"
+                ));
+            }
+        }
+    }
+
+    assert!(
+        wrong.is_empty(),
+        "every update of local_tracks.local_album_id must carry per-user holdings \
+         and be listed in TRACK_ALBUM_MOVE_FILES / TRACK_ALBUM_MOVERS:\n{}",
+        wrong.join("\n")
+    );
+}
+
 /// What the identity module may use from the rest of the library crate,
 /// each with its reason. Anything else it needs moves into the module, so
 /// the commands never reach back into the areas that call them.
@@ -614,6 +919,10 @@ const IDENTITY_USES: &[(&str, &str)] = &[
     (
         "corrections::release_join",
         "joins a replaced file to the one that took its place; reads identity rows, writes none",
+    ),
+    (
+        "holdings::follow_moved_albums",
+        "carries an album's holders back when an undo moves its tracks",
     ),
     (
         "management::automatic::queue",

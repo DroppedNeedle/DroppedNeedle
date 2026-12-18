@@ -384,6 +384,9 @@ pub fn undo_copy_join(
         tx.prepare_cached(sql::RESTORE_MEMBERSHIP.text())?
             .execute(params![copy, held.track_id, source, true])?;
     }
+    if !joined.memberships.is_empty() {
+        crate::holdings::follow_moved_albums(tx, [(survivor.as_str(), copy)])?;
+    }
     if joined.identity.release_group_mbid.is_some() {
         restore_album_row(tx, copy, &joined.identity, now)?;
     }

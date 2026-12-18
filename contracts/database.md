@@ -128,20 +128,25 @@ triggers/read models, `metadata-cache.db`, Discover facts, Forget, or
   that continued into a new row keeps its map row (never listed or
   played), and a continuation onto another recording lands as a direct
   rating (`COPY_RATINGS_TO_ITEM`, no converge).
-- Each person's library (`library_user_albums`) is the second hybrid. Code
-  writes it only through `library/src/holdings/` (`state_for` decides
-  `added` or `asked`). The holdings-writer gate in `source_gates.rs` lists
-  every caller, the playlist file-link gate in `persist_schema.rs` every
-  statement linking a playlist entry to a file, and
-  `trg_library_user_albums_follow_tracks` copies `added` rows when a track
-  changes album. Automatic writes only fill missing rows, so nothing
-  brings back a `removed`, except a merge (`follow_album`): the retired
-  album's row replaces the survivor's older `removed`, and its `added` the
-  survivor's `asked`. That turns an ask into an add, and an Undo of the
-  merge leaves it added. `removed` never spreads. Accepted over-carry: a
-  manual move, split or continuation into a live album gives the source's
-  `added` holders the whole destination, restricted people included. A
-  rebuild of `local_tracks` recreates this trigger.
+- Each person's library (`library_user_albums`) is written only by library
+  code through `library/src/holdings/` (`state_for` decides `added` or
+  `asked`). The holdings-writer gate in `source_gates.rs` lists every
+  caller, the playlist file-link gate in `persist_schema.rs` every
+  statement linking a playlist entry to a file, and the track-album-move
+  gates (`only_listed_code_moves_track_albums` in `source_gates.rs` and
+  `every_track_album_move_is_listed` in `persist_schema.rs`) every
+  statement that changes `local_tracks.local_album_id`. Non-merge movers
+  (scan regrouping, split/move, reset grouping, continuation, fold/copy
+  undo) call `holdings::follow_moved_albums` once per deduplicated
+  `(old_album, new_album)` pair; merges call `holdings::follow_album`
+  through `retarget_references`. Automatic writes only fill missing rows,
+  so nothing brings back a `removed`, except a merge (`follow_album`): the
+  retired album's row replaces the survivor's older `removed`, and its
+  `added` the survivor's `asked`. That turns an ask into an add, and an
+  Undo of the merge leaves it added. `removed` never spreads. Accepted
+  over-carry: a manual move, split or continuation into a live album gives
+  the source's `added` holders the whole destination, restricted people
+  included.
 - `acquire_album_waits` is the only record of who a landing is for: one row
   per person and request key, written by that person's ask and never by a
   retry or a wanted dispatch (`acquire/src/requests/waits.rs`). A whole
