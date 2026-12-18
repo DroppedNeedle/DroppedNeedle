@@ -36,7 +36,7 @@ getrandom = "0.4"
 hex = "0.4"
 ipnet = "2"
 libc = "0.2"
-lofty = "0.25"
+lofty = "0.26"
 md5 = "0.7"
 reqwest = { version = "0.12", default-features = false, features = ["multipart", "rustls-tls"] }
 ring = "0.17"
