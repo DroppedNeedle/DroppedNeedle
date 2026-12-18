@@ -520,19 +520,50 @@ fn encode_sources(sources: Option<&Vec<String>>) -> Option<String> {
     sources.map(|list| serde_json::Value::from(list.clone()).to_string())
 }
 
-/// A title as linking compares it: folded, typographic apostrophes read as
-/// plain ones, and dashes and brackets as spaces, so "Opener - Live" keys
-/// as "Opener (Live)" does.
+/// A title as linking compares it: folded, marks stores use for an
+/// apostrophe read as plain ones, and dashes, brackets and punctuation as
+/// spaces, so "Opener - Live" keys as "Opener (Live)" does and "Opener?"
+/// as "Opener".
 fn title_key(title: &str) -> String {
-    let spaced: String = fold_text(title)
+    // Before folding, which reads a spacing acute as a space.
+    let marked: String = title
+        .chars()
+        .map(|character| match character {
+            '\u{00b4}' | '\u{02bb}' | '`' => '\'',
+            other => other,
+        })
+        .collect();
+    let spaced: String = fold_text(&marked)
         .chars()
         .map(|character| match character {
             '\u{2018}' | '\u{2019}' | '\u{02bc}' => '\'',
             '-' | '\u{2010}'..='\u{2015}' | '\u{2212}' | '(' | ')' | '[' | ']' => ' ',
+            '?' | '!' | '.' | ',' | ';' | ':' | '|' => ' ',
             other => other,
         })
         .collect();
     spaced.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// A [`title_key`] without a closing note that names no other recording:
+/// a remaster, with or without its year, or a bonus track. A note such as
+/// "acoustic" or "live" stays, as that is another recording.
+fn reissue_bare(key: &str) -> String {
+    let mut words: Vec<&str> = key.split(' ').collect();
+    let year = |word: &str| word.len() == 4 && word.bytes().all(|byte| byte.is_ascii_digit());
+    let remaster = |word: &str| matches!(word, "remaster" | "remastered");
+    if words.len() > 2 && year(words[words.len() - 1]) && remaster(words[words.len() - 2]) {
+        words.pop();
+    }
+    if words.len() > 1 && remaster(words[words.len() - 1]) {
+        words.pop();
+        if words.len() > 1 && year(words[words.len() - 1]) {
+            words.pop();
+        }
+    } else if words.len() > 2 && words.ends_with(&["bonus", "track"]) {
+        words.truncate(words.len() - 2);
+    }
+    words.join(" ")
 }
 
 /// [`title_key`] for a title at an entry's own place on its album, where
@@ -620,7 +651,8 @@ fn titles_agree_at_place(entry: &str, track: &str) -> bool {
 /// The library track each entry links to: the one at its disc and track
 /// number whose title agrees, else one titled the same elsewhere on the
 /// album, as another edition orders it, else the one at its place whose
-/// title agrees past credits and symbols. `candidates` are grouped by
+/// title agrees past credits and symbols, else one elsewhere titled the
+/// same past a remaster or bonus-track note. `candidates` are grouped by
 /// entry, the preferred copy's tracks first.
 fn library_links(candidates: &[sql::LibraryCopyCandidate]) -> Vec<(String, String)> {
     candidates
@@ -638,9 +670,16 @@ fn library_links(candidates: &[sql::LibraryCopyCandidate]) -> Vec<(String, Strin
                     .iter()
                     .find(|copy| title_key(&copy.entry_title) == title_key(&copy.track_title))
             };
+            let same_bare_title = || {
+                copies.iter().find(|copy| {
+                    reissue_bare(&title_key(&copy.entry_title))
+                        == reissue_bare(&title_key(&copy.track_title))
+                })
+            };
             at_place(titles_agree)
                 .or_else(same_title)
                 .or_else(|| at_place(titles_agree_at_place))
+                .or_else(same_bare_title)
                 .map(|copy| (copy.entry_id.clone(), copy.track_id.clone()))
         })
         .collect()
@@ -2511,6 +2550,27 @@ mod tests {
             library_links(&loose_only),
             [("entry".to_owned(), "t2".to_owned())]
         );
+        // Elsewhere on the album, a remaster or bonus-track note is let go;
+        // another recording's note is not.
+        for (entry, linked) in [
+            ("Opener - Bonus Track", Some("t5")),
+            ("Opener (2026 Remastered)", Some("t5")),
+            ("Opener - Remastered 2011", Some("t5")),
+            ("Opener - Acoustic Version", None),
+        ] {
+            let elsewhere = [
+                candidate((entry, 12), ("t5", "Opener", 5)),
+                candidate((entry, 12), ("t9", "Opener (Live)", 9)),
+            ];
+            assert_eq!(
+                library_links(&elsewhere),
+                linked
+                    .map(|track| ("entry".to_owned(), track.to_owned()))
+                    .into_iter()
+                    .collect::<Vec<_>>(),
+                "{entry:?}"
+            );
+        }
     }
 
     #[test]
@@ -2525,6 +2585,13 @@ mod tests {
             ("Song 2011 Remaster", "Song"),
             ("Song (feat. X)", "Song"),
             ("Song (feat. X)", "Song (feat. X) - Remaster"),
+            ("What Did We Do", "What Did We Do?"),
+            ("Move On!", "Move on"),
+            ("Ka Pua U'i", "Ka Pua U\u{02bb}i"),
+            ("It\u{00b4}s Raining", "It's Raining"),
+            ("the countdown\u{2026}", "the countdown"),
+            ("Oh, Happy Day", "Oh Happy Day"),
+            ("Opener (SOUND | SPIRIT)", "Opener (SOUND SPIRIT)"),
         ] {
             assert!(titles_agree(entry, track), "{entry:?} / {track:?}");
         }
