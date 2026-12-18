@@ -514,11 +514,11 @@ const HOLDINGS_CALLERS: &[Place] = &[
     ),
     place(
         "library/src/corrections/continuation.rs",
-        "a missing track continues into a new one, and its album's holders follow (follow_continuation)",
+        "a missing track continues into a new one, and its album's holders follow (follow_moved_albums)",
     ),
     place(
         "library/src/publish/publisher.rs",
-        "the adopt step lands an upload's or a held import's holders on the albums the bundle's files joined (land_tracks)",
+        "the adopt step lands an upload's or a held import's holders on the albums the bundle's files joined (land)",
     ),
     place(
         "acquire/src/requests/settle.rs",
@@ -540,7 +540,7 @@ const HOLDINGS_CALLERS: &[Place] = &[
 fn only_listed_code_writes_libraries() {
     let table = writes_to("library_user_albums");
     let call = Regex::new(
-        r"holdings::(?:\{[^}]*\b)?(?:land|land_tracks|from_playlist|follow_album|follow_continuation)\b",
+        r"holdings::(?:\{[^}]*\b)?(?:land|from_playlist|follow_album|follow_moved_albums)\b",
     )
     .unwrap();
     let mut used = vec![false; HOLDINGS_CALLERS.len()];

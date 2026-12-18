@@ -312,24 +312,32 @@ droppedneedle_kernel::sql! {
         library_file_id: Option<String>,
         has_source: bool,
     }
-    /// The library files of entries `?2` (a JSON list) of playlist `?1`,
-    /// when it is its owner's own list, one the app did not make: the albums
-    /// they are on join the owner's library. A song counts as approved only
-    /// when the playlist's Spotify sync is on and an admin approved it, and
-    /// the song is one the source gave, written with its source song in one
-    /// write. A song added by hand never is, not even one a sync later
-    /// paired with a source song by its name.
-    pub(super) OWN_LIST_FILES = "SELECT p.user_id AS owner_id, e.library_file_id AS track_id, \
+    /// The owner of playlist `?1`, when it is a person's own list (not one
+    /// the app made).
+    pub(super) OWN_LIST_OWNER = "SELECT p.user_id FROM catalog_playlists p \
+         WHERE p.id = ?1 AND p.user_id IS NOT NULL AND NOT "
+        + (made_by_app!("p"));
+    /// The library files of entries `?2` (a JSON list) of playlist `?1`.
+    /// Used when the playlist owner's adds do not wait for approval, so the
+    /// per-entry sync grant check is skipped.
+    pub(super) LIST_ENTRY_FILES = "SELECT e.library_file_id FROM catalog_playlist_tracks e \
+         WHERE e.playlist_id = ?1 AND e.id IN (SELECT value FROM json_each(?2)) \
+         AND e.library_file_id IS NOT NULL";
+    /// The library files of entries `?2` (a JSON list) of playlist `?1`, with
+    /// whether each song counts as approved by a Spotify sync grant. A song
+    /// counts as approved only when the playlist's Spotify sync is on and an
+    /// admin approved it, and the song is one the source gave, written with
+    /// its source song in one write. A song added by hand never is, not even
+    /// one a sync later paired with a source song by its name.
+    pub(super) OWN_LIST_FILES = "SELECT e.library_file_id AS track_id, \
          (EXISTS (SELECT 1 FROM acquire_playlist_syncs g \
-          WHERE g.playlist_id = p.id AND g.grant_state = 'approved' AND g.enabled = 1) \
+          WHERE g.playlist_id = ?1 AND g.grant_state = 'approved' AND g.enabled = 1) \
           AND EXISTS (SELECT 1 FROM catalog_playlist_source_songs s \
           WHERE s.entry_id = e.id AND s.seen_at = e.created_at)) AS approved \
-         FROM catalog_playlists p JOIN catalog_playlist_tracks e ON e.playlist_id = p.id \
-         WHERE p.id = ?1 AND e.id IN (SELECT value FROM json_each(?2)) \
-         AND e.library_file_id IS NOT NULL AND p.user_id IS NOT NULL AND NOT "
-        + (made_by_app!("p"));
+         FROM catalog_playlist_tracks e \
+         WHERE e.playlist_id = ?1 AND e.id IN (SELECT value FROM json_each(?2)) \
+         AND e.library_file_id IS NOT NULL";
     pub(super) row OwnListFile for [OWN_LIST_FILES] {
-        owner_id: String,
         track_id: String,
         approved: bool,
     }

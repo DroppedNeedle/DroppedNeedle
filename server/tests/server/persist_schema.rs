@@ -9673,7 +9673,7 @@ const PLAYLIST_FILE_LINKS: &[(&str, &str)] = &[
     (
         "droppedneedle_library::corrections::sql::REPOINT_PLAYLIST_ROWS",
         "a continuation moves a link to the track that took its place, and \
-         follow_continuation gives the old album's holders the new one",
+         follow_moved_albums gives the old album's holders the new one",
     ),
 ];
 

@@ -1034,16 +1034,25 @@ pub(crate) fn adoptable_track_id(
     Ok((!taken).then_some(stable))
 }
 
+/// The track row and album row an adopted file landed on.
+pub(crate) struct AdoptedFile {
+    pub track_id: String,
+    pub album_id: String,
+}
+
 /// Index one file an import just published, inside the publisher's
 /// catalog transaction: the same rows a scan writes for a new file, so
 /// the next scan finds nothing to change. A new row takes the id the plan
 /// pinned; a row still at the path keeps its own, which the caller
 /// checks. A file with a joined album goes there, not where its tags
-/// point. Returns the track id.
+/// point. Returns the track id and the album id it landed on.
 pub(crate) fn adopt_file(
     tx: &Connection,
     item: &CommitIndexedItem,
     adopted: &Adopted<'_>,
-) -> rusqlite::Result<String> {
-    write_item(tx, None, item, Some(adopted), false).map(|written| written.track_id)
+) -> rusqlite::Result<AdoptedFile> {
+    write_item(tx, None, item, Some(adopted), false).map(|written| AdoptedFile {
+        track_id: written.track_id,
+        album_id: written.album_id,
+    })
 }
