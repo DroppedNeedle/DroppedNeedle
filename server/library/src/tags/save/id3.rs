@@ -48,9 +48,10 @@ impl TagFormat for Id3 {
     /// A v2.3 tag that is mixed or receives multi-valued text/`TXXX` edits
     /// becomes the ID3v2.4 tag it is saved as: edits resolve to v2.4 homes,
     /// and the verify expects version 2.4.
-    /// Exact-identical duplicate text frames and exact byte-identical raw
-    /// frames, pictures included, are deduplicated losslessly before upgrade
-    /// so upgrade, apply, and verify all see the single surviving frame.
+    /// Duplicate text frames with equal values and status (`TXXX` descriptions
+    /// compared case-insensitively) and exact byte-identical raw frames,
+    /// pictures included, are deduplicated losslessly before upgrade so
+    /// upgrade, apply, and verify all see the single surviving frame.
     fn prepare(tag: DeepId3) -> Result<DeepId3, Refusal> {
         Self::prepare_for_edits(tag, &[])
     }
@@ -253,13 +254,14 @@ impl Id3 {
     }
 }
 
-/// Deduplicate exact-identical text frames (non-conflicting, matching status)
-/// and exact byte-identical raw frames (matching status), pictures included,
-/// keeping the last copy of each duplicate so surviving frame order matches
-/// lofty's `FrameList::insert` (for example, interleaved `[A, B, A]` pictures
-/// keep `[B, A]`). `verify_id3` then proves zero information loss. Two
-/// pictures that differ only in text encoding are not byte-identical and
-/// stay two.
+/// Deduplicate non-conflicting text frames with matching status (the `TXXX`
+/// dedup key folds the description to upper case, so equal-value case
+/// variants merge) and exact byte-identical raw frames (matching status),
+/// pictures included, keeping the last copy of each duplicate so surviving
+/// frame order matches lofty's `FrameList::insert` (for example, interleaved
+/// `[A, B, A]` pictures keep `[B, A]`). `verify_id3` then proves zero
+/// information loss. Two pictures that differ only in text encoding are not
+/// byte-identical and stay two.
 fn dedup_identical_frames(tag: &mut DeepId3) {
     let mut keep = vec![false; tag.frames.len()];
     {
@@ -268,12 +270,19 @@ fn dedup_identical_frames(tag: &mut DeepId3) {
         let mut seen_raw: std::collections::HashSet<(&str, &[u8], FrameStatus)> =
             std::collections::HashSet::new();
         for (index, frame) in tag.frames.iter().enumerate().rev() {
-            keep[index] = if frame.text.is_some() {
+            keep[index] = if let Some(text) = &frame.text {
                 let key = frame_key(frame);
                 if tag.conflicting_text_keys.contains(&key) {
                     true
                 } else {
-                    seen_text.insert((key, frame.status))
+                    // The writer treats case-variant `TXXX` descriptions as
+                    // one key, so the dedup key folds them; the conflict check
+                    // above stays exact.
+                    let dedup_key = match &text.desc {
+                        Some(desc) => format!("TXXX:{}", desc.to_ascii_uppercase()),
+                        None => key,
+                    };
+                    seen_text.insert((dedup_key, frame.status))
                 }
             } else {
                 seen_raw.insert((frame.id.as_str(), frame.payload.as_slice(), frame.status))
