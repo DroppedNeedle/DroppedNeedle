@@ -2363,7 +2363,9 @@ impl OwnedPlaylists<'_> {
     /// the copy a lookup by its group opens comes first. An entry the album
     /// pass did not link whose exact recording the library holds on another
     /// album links to that holder, picked first by album age then by track
-    /// id (see [`library_copy_by_recording`]). Group links win. Answers how
+    /// id (see [`library_copy_by_recording`]). Group links win. A song of
+    /// the user's Spotify Liked Songs becomes their favorite as it links,
+    /// once: one they unfavorite later stays so. Answers how
     /// many entries that linked; none when the playlist is not the user's.
     /// Opening a playlist runs this, and so does an import once its rows
     /// are written (an importer that stores rows with no source should
@@ -2414,6 +2416,10 @@ impl OwnedPlaylists<'_> {
                 if !linked.is_empty() {
                     touch(tx, &playlist_id, &user_id, now)?;
                     hold_listed_albums(tx, &playlist_id, &linked, now)?;
+                    let mut favorite = tx.prepare_cached(sql::FAVORITE_LIKED_LINK.text())?;
+                    for entry_id in &linked {
+                        favorite.execute(params![playlist_id, entry_id, now])?;
+                    }
                 }
                 Ok(linked.len())
             })
