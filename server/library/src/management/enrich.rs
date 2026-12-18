@@ -79,7 +79,7 @@ droppedneedle_kernel::spelled!(Source {
 
 /// The sources one plan may ask live. It reads every other source from
 /// local caches only and lists one it finds uncached as deferred.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct LiveSources(u8);
 
 impl LiveSources {
@@ -100,6 +100,11 @@ impl LiveSources {
 
     pub fn without(self, source: Source) -> Self {
         Self(self.0 & !(1 << source as u8))
+    }
+
+    /// The sources `self` leaves out.
+    pub fn others(self) -> Self {
+        Self(!self.0)
     }
 
     /// How a plan reads `source`.
@@ -619,6 +624,10 @@ pub struct AlbumExtras {
     /// Library tracks whose AcoustID lookup/fingerprinting was deferred in
     /// local-only preview mode (recorded in `deferred_sources` without blocking).
     pub acoustid_deferred: std::collections::HashSet<String>,
+    /// The sources this plan did not ask, only read from local caches. One
+    /// it finds uncached is deferred, not unanswered: it is listed in
+    /// `deferred_sources` without a warning that it could not be reached.
+    pub unasked: LiveSources,
 }
 
 /// What planning gathered for one file.
@@ -676,6 +685,7 @@ pub fn gather(
         credits: parts.credits,
         names: parts.names,
         automatic,
+        unasked: live.others(),
         ..AlbumExtras::default()
     };
     let release = &*release;
@@ -776,6 +786,51 @@ fn source_genres(answer: Option<GenreAnswer>) -> super::genre::SourceGenres {
         Some(GenreAnswer::Off) => SourceGenres::Off,
         None => SourceGenres::Unanswered,
     }
+}
+
+/// The warning a file carries when LRCLIB was asked and did not answer.
+pub const LRCLIB_UNANSWERED: &str = "LRCLIB could not be reached, so no lyrics were looked up.";
+
+/// The warning a file carries when the cover was asked for and did not
+/// come.
+pub const COVER_UNANSWERED: &str =
+    "The cover could not be fetched right now, so the embedded art is left as it is.";
+
+/// The warning a file carries when a genre source was asked and did not
+/// answer. `kept`: the file keeps the genres it has.
+pub fn genres_unanswered(source: &str, kept: bool) -> String {
+    if kept {
+        format!("{source} genres could not be read, so the file keeps its genres.")
+    } else {
+        format!("{source} genres could not be read; the genres come from the other sources.")
+    }
+}
+
+/// How the warning for a ReplayGain value that was not written begins when
+/// a reason is known.
+const REPLAYGAIN_NOT_WRITTEN: &str = "ReplayGain was not written: ";
+
+/// The warning a file carries when ReplayGain was asked for and could not
+/// be measured (`note` says why, when it is known).
+pub fn replaygain_unmeasured(note: Option<&str>) -> String {
+    match note {
+        Some(note) => format!("{REPLAYGAIN_NOT_WRITTEN}{note}"),
+        None => "ReplayGain could not be measured for this file, so it was not written.".to_owned(),
+    }
+}
+
+/// Whether `warning` says a source that was asked did not answer. An
+/// apply that looks such a source up again lets a file carry it
+/// (`fill_in.rs`).
+pub fn is_unanswered_warning(warning: &str) -> bool {
+    warning == LRCLIB_UNANSWERED
+        || warning == COVER_UNANSWERED
+        || warning == replaygain_unmeasured(None)
+        || warning.starts_with(REPLAYGAIN_NOT_WRITTEN)
+        || ["ListenBrainz", "Last.fm"].into_iter().any(|source| {
+            warning == genres_unanswered(source, true)
+                || warning == genres_unanswered(source, false)
+        })
 }
 
 /// What LRCLIB said about one file's lyrics.
@@ -919,4 +974,24 @@ pub fn normalize_lrc(text: &str) -> String {
     let lines: Vec<&str> = text.lines().map(str::trim_end).collect();
     let body = lines.join("\n");
     format!("{}\n", body.trim())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Apply tells an unanswered source from any other change by the
+    /// warning's text, so every text the planner can word it with has to
+    /// be recognised.
+    #[test]
+    fn every_unanswered_warning_is_recognised() {
+        assert!(is_unanswered_warning(&replaygain_unmeasured(None)));
+        assert!(is_unanswered_warning(&replaygain_unmeasured(Some(
+            "The album has more than 500 files, too many to measure."
+        ))));
+        assert!(is_unanswered_warning(&genres_unanswered("Last.fm", true)));
+        assert!(is_unanswered_warning(LRCLIB_UNANSWERED));
+        assert!(is_unanswered_warning(COVER_UNANSWERED));
+        assert!(!is_unanswered_warning("Something else changed."));
+    }
 }

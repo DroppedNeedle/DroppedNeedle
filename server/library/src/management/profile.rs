@@ -964,15 +964,20 @@ pub fn plan_tags(
         }
         let projection = super::genre::project(&genre_settings, release, &extras.genres, &existing);
         for source in &projection.deferred {
+            // A plan that did not ask the source only lists it as deferred.
+            if *source == "listenbrainz"
+                && extras.unasked.contains(super::enrich::Source::Listenbrainz)
+            {
+                continue;
+            }
             let name = match *source {
                 "listenbrainz" => "ListenBrainz",
                 _ => "Last.fm",
             };
-            warnings.push(if projection.preserved_existing {
-                format!("{name} genres could not be read, so the file keeps its genres.")
-            } else {
-                format!("{name} genres could not be read; the genres come from the other sources.")
-            });
+            warnings.push(super::enrich::genres_unanswered(
+                name,
+                projection.preserved_existing,
+            ));
         }
         deferred = projection
             .deferred
@@ -1006,6 +1011,8 @@ pub fn plan_tags(
         profile,
         file_extras.and_then(|extra| extra.replaygain.as_ref()),
         replaygain_note,
+        extras.unasked.contains(super::enrich::Source::Replaygain)
+            && extras.replaygain_deferred.contains(track_id),
         &mut desired,
         &mut warnings,
     )?);
@@ -1190,10 +1197,14 @@ pub fn plan_tags(
             if extras.automatic {
                 return Err(credits_unavailable());
             }
-            warnings.push(
-                "MusicBrainz credits could not be read, so the file keeps its credits and work."
-                    .to_owned(),
-            );
+            // A plan that did not ask MusicBrainz only lists it as deferred.
+            if !extras.unasked.contains(super::enrich::Source::Musicbrainz) {
+                warnings.push(
+                    "MusicBrainz credits could not be read, so the file keeps its credits and \
+                     work."
+                        .to_owned(),
+                );
+            }
         }
         if names_missing && extras.names == super::enrich::Credits::Ready {
             // Fetched just now or within the week, yet without an artist
@@ -1213,10 +1224,13 @@ pub fn plan_tags(
             if extras.automatic {
                 return Err(names_unavailable());
             }
-            warnings.push(
-                "MusicBrainz artist names could not be read, so the file keeps its artist tags."
-                    .to_owned(),
-            );
+            if !extras.unasked.contains(super::enrich::Source::Musicbrainz) {
+                warnings.push(
+                    "MusicBrainz artist names could not be read, so the file keeps its artist \
+                     tags."
+                        .to_owned(),
+                );
+            }
         }
         let mut protected: BTreeSet<String> =
             preserved.iter().map(|name| (*name).to_owned()).collect();
@@ -1691,11 +1705,14 @@ fn preserved_native(name: &str) -> Vec<String> {
 /// Put measured ReplayGain into the file's fields as the profile's mode
 /// says: preserve never writes, fill-missing writes absent fields only,
 /// replace writes them all. Album values follow `album_aware`. Returns the
-/// fields this section answers for when it runs.
+/// fields this section answers for when it runs. `unasked`: the plan did not
+/// ask for the measuring and left this file for apply, so nothing is missing
+/// yet that the file should warn about.
 fn replaygain(
     profile: &LibraryManagementProfile,
     measured: Option<&super::enrich::ReplayGainValues>,
     note: Option<&str>,
+    unasked: bool,
     desired: &mut BTreeMap<String, Vec<String>>,
     warnings: &mut Vec<String>,
 ) -> Result<&'static [TagField], ItemReason> {
@@ -1739,12 +1756,13 @@ fn replaygain(
         if settings.required {
             return Err(reasons::metadata_unavailable("ReplayGain"));
         }
-        warnings.push(match note {
-            Some(note) => format!("ReplayGain was not written: {note}"),
-            None => {
-                "ReplayGain could not be measured for this file, so it was not written.".to_owned()
-            }
-        });
+        match note {
+            Some(note) => warnings.push(super::enrich::replaygain_unmeasured(Some(note))),
+            // A file whose measuring this plan did not ask for and left for
+            // apply is only listed as deferred.
+            None if unasked => {}
+            None => warnings.push(super::enrich::replaygain_unmeasured(None)),
+        }
     }
     Ok(fields)
 }
@@ -2143,7 +2161,10 @@ pub(crate) fn sidecar_patterns(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::management::enrich::{AlbumExtras, Credits, LyricsAnswer};
+    use crate::management::enrich::{
+        AlbumExtras, Credits, LiveSources, LyricsAnswer, Source, genres_unanswered,
+        replaygain_unmeasured,
+    };
     use crate::management::planner::Overrides;
     use crate::matching::model::{RecordingRelations, ReleaseRelations, RoleCredit, WorkCredit};
     use droppedneedle_kernel::runtime_config::sections::{
@@ -2396,6 +2417,16 @@ mod tests {
         let plan = plan_credits(&pinned, &bare, 0, &unavailable).expect("planned");
         assert_eq!(value(&plan, "composer"), old("composer"));
         assert_eq!(plan.warnings.len(), 1, "{:?}", plan.warnings);
+        // A plan that did not ask MusicBrainz leaves the credits alone the
+        // same way, without saying it could not read them.
+        let unasked = AlbumExtras {
+            credits: Credits::Unavailable,
+            unasked: LiveSources::of([Source::Musicbrainz]),
+            ..AlbumExtras::default()
+        };
+        let plan = plan_credits(&pinned, &bare, 0, &unasked).expect("planned");
+        assert_eq!(value(&plan, "composer"), old("composer"));
+        assert!(plan.warnings.is_empty(), "{:?}", plan.warnings);
         let automatic = AlbumExtras {
             credits: Credits::Unavailable,
             automatic: true,
@@ -3293,10 +3324,19 @@ mod tests {
             "custom": {},
         }))
         .expect("document");
-        let plan = |pinned: &PinnedProfile, release: &Release, names: Credits, automatic: bool| {
+        let plan = |pinned: &PinnedProfile,
+                    release: &Release,
+                    names: Credits,
+                    automatic: bool,
+                    unasked: bool| {
             let extras = AlbumExtras {
                 names,
                 automatic,
+                unasked: if unasked {
+                    LiveSources::of([Source::Musicbrainz])
+                } else {
+                    LiveSources::default()
+                },
                 ..AlbumExtras::default()
             };
             plan_tags(
@@ -3328,7 +3368,7 @@ mod tests {
         let kept = vec![owned(&["Old"]); 6];
 
         // Not fetched: the artist fields stay; the title is still written.
-        let missing = plan(&canonical, &bare, Credits::Unavailable, false).expect("planned");
+        let missing = plan(&canonical, &bare, Credits::Unavailable, false, false).expect("planned");
         assert_eq!(artist_fields(&missing), kept);
         assert_eq!(value(&missing, "title"), owned(&["andata"]));
         assert_eq!(
@@ -3338,13 +3378,17 @@ mod tests {
                     .to_owned()
             ]
         );
-        let reason = plan(&canonical, &bare, Credits::Unavailable, true)
+        // A plan that did not ask MusicBrainz keeps the same tags and says nothing.
+        let unasked = plan(&canonical, &bare, Credits::Unavailable, false, true).expect("planned");
+        assert_eq!(artist_fields(&unasked), kept);
+        assert!(unasked.warnings.is_empty(), "{:?}", unasked.warnings);
+        let reason = plan(&canonical, &bare, Credits::Unavailable, true, false)
             .err()
             .expect("an automatic run waits");
         assert_eq!(reason.code, "METADATA_UNAVAILABLE");
 
         // Fetched: the MusicBrainz names are written.
-        let written = plan(&canonical, &named, Credits::Ready, true).expect("planned");
+        let written = plan(&canonical, &named, Credits::Ready, true, false).expect("planned");
         assert_eq!(value(&written, "artist"), owned(&["坂本龍一"]));
         assert_eq!(
             value(&written, "artist_sort"),
@@ -3366,7 +3410,7 @@ mod tests {
         if let Some(names) = moved.artist_names.as_mut() {
             names.artists.remove("7493b80f-de18-4f9c-a7bd-08d1ea5adcff");
         }
-        let changed = plan(&canonical, &moved, Credits::Ready, true).expect("not blocked");
+        let changed = plan(&canonical, &moved, Credits::Ready, true, false).expect("not blocked");
         assert_eq!(value(&changed, "artist"), owned(&["坂本龍一"]));
         assert_eq!(value(&changed, "album_artist"), owned(&["Old"]));
         assert_eq!(
@@ -3380,7 +3424,7 @@ mod tests {
 
         // The defaults: credited names, no names part needed.
         let credited = profile(ArtistStandardization::Credited);
-        let default = plan(&credited, &bare, Credits::NotAsked, true).expect("planned");
+        let default = plan(&credited, &bare, Credits::NotAsked, true, false).expect("planned");
         assert_eq!(value(&default, "artist"), owned(&["Ryuichi Sakamoto"]));
         assert_eq!(
             value(&default, "album_artist_sort"),
@@ -3388,7 +3432,7 @@ mod tests {
         );
         assert_eq!(
             default.desired,
-            plan(&credited, &named, Credits::NotAsked, true)
+            plan(&credited, &named, Credits::NotAsked, true, false)
                 .expect("planned")
                 .desired
         );
@@ -3947,6 +3991,92 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// A genre source the plan did not ask is deferred without a warning;
+    /// one it asked and did not hear from warns as well.
+    #[test]
+    fn an_unasked_genre_source_defers_without_a_warning() {
+        use crate::management::genre::{RemoteGenres, SourceGenres};
+        use droppedneedle_kernel::runtime_config::sections::{GenreMode, GenreSource};
+
+        let mut stored = settings::initial_settings();
+        for profile in &mut stored.profiles {
+            profile.metadata.enabled = false;
+            profile.genres.enabled = true;
+            profile.genres.mode = GenreMode::Replace;
+            profile.genres.sources = vec![GenreSource::Listenbrainz];
+        }
+        let pinned = pin(&stored, settings::EVERYTHING_PROFILE_ID, None).expect("pinned");
+        let scripts = CompiledScripts::new(&pinned);
+        let track = ReleaseTrack {
+            title: "Track".to_owned(),
+            disc: 1,
+            position: 1,
+            ..ReleaseTrack::default()
+        };
+        let release = Release {
+            tracks: vec![track.clone()],
+            ..Release::default()
+        };
+        let doc = TagDocument::empty();
+        let plan_with = |unasked: LiveSources, rg_deferred: bool| {
+            let extras = AlbumExtras {
+                genres: RemoteGenres {
+                    listenbrainz: SourceGenres::Unanswered,
+                },
+                unasked,
+                replaygain_deferred: if rg_deferred {
+                    ["track".to_owned()].into_iter().collect()
+                } else {
+                    Default::default()
+                },
+                ..AlbumExtras::default()
+            };
+            plan_tags(
+                &pinned,
+                &scripts,
+                &FileInput {
+                    release: &release,
+                    track: &track,
+                    doc: &doc,
+                    format: "flac",
+                    id3v23: false,
+                    writable: true,
+                    overrides: &Overrides::default(),
+                    extras: &extras,
+                    track_id: "track",
+                    lyrics: &LyricsAnswer::Off,
+                },
+            )
+            .expect("planned")
+        };
+        let not_asked = plan_with(LiveSources::ALL, true);
+        let asked_but_silent = plan_with(LiveSources::default(), false);
+        let not_deferred = plan_with(LiveSources::ALL, false);
+        assert_eq!(not_asked.deferred, vec!["listenbrainz".to_owned()]);
+        assert!(not_asked.warnings.is_empty(), "{:?}", not_asked.warnings);
+        assert_eq!(asked_but_silent.deferred, vec!["listenbrainz".to_owned()]);
+        assert!(
+            asked_but_silent
+                .warnings
+                .contains(&genres_unanswered("ListenBrainz", false)),
+            "{:?}",
+            asked_but_silent.warnings
+        );
+        // The profile also writes ReplayGain: unmeasured and left for apply, it is not a warning either.
+        assert!(
+            asked_but_silent
+                .warnings
+                .contains(&replaygain_unmeasured(None))
+        );
+        // Not asked but also not left for apply (no value, no note): nothing will
+        // measure it, so the file still says so.
+        assert!(
+            not_deferred.warnings.contains(&replaygain_unmeasured(None)),
+            "{:?}",
+            not_deferred.warnings
+        );
     }
 
     /// Merge on a constrained format with `write_primary_only_for_constrained_formats`

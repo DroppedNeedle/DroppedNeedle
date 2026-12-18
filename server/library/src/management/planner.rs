@@ -1464,10 +1464,14 @@ fn plan_file(
             return Err(reasons::metadata_unavailable("lyrics"));
         }
     }
-    if lyrics_settings.enabled && lyrics == super::enrich::LyricsAnswer::Deferred {
+    // A plan that did not ask LRCLIB only lists it as deferred.
+    if lyrics_settings.enabled
+        && lyrics == super::enrich::LyricsAnswer::Deferred
+        && !extras.unasked.contains(super::enrich::Source::Lrclib)
+    {
         item.facts
             .warnings
-            .push("LRCLIB could not be reached, so no lyrics were looked up.".to_owned());
+            .push(super::enrich::LRCLIB_UNANSWERED.to_owned());
     }
     item.diff.generated = outputs
         .iter()
@@ -1807,10 +1811,15 @@ fn plan_pictures(
 
     if ctx.pinned.profile.artwork.embedded_enabled && doc.pictures.is_some() {
         match prepared_cover {
-            PreparedCover::None if extras.cover_deferred => item.facts.warnings.push(
-                "The cover could not be fetched right now, so the embedded art is left as it is."
-                    .to_owned(),
-            ),
+            // A plan that did not ask for the cover only lists it as deferred.
+            PreparedCover::None
+                if extras.cover_deferred
+                    && !extras.unasked.contains(super::enrich::Source::Cover) =>
+            {
+                item.facts
+                    .warnings
+                    .push(super::enrich::COVER_UNANSWERED.to_owned());
+            }
             PreparedCover::Unreadable => {
                 item.facts
                     .warnings

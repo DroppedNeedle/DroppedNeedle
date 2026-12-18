@@ -247,8 +247,9 @@ pub(super) enum RecordMode {
 }
 
 /// Whether a planned file is left exactly as it is: eligible with no
-/// warning (an outside source that could not be read plans with one), no
-/// source left unread, no reason, nothing to change and nothing to move.
+/// warning (an outside source that was asked and did not answer plans with
+/// one), no source left unread (asked or not), no reason, nothing to change
+/// and nothing to move.
 fn plans_no_change(item: &PlannedItem, file: &FileAt<'_>) -> bool {
     item.eligibility == Eligibility::Eligible
         && item.diff.deferred_sources.is_empty()

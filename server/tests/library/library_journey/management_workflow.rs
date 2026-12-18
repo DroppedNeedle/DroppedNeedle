@@ -139,6 +139,7 @@ async fn preview_local_cache_only_marks_will_fetch_on_apply_without_network() {
     use droppedneedle_kernel::runtime_config::sections::{
         FieldMode, GenreSource, ManagedField, ReplayGainMode,
     };
+    use droppedneedle_library::management::enrich::{COVER_UNANSWERED, LRCLIB_UNANSWERED};
     use droppedneedle_library::management::models::{Selection, SelectionKind};
     use droppedneedle_library::management::service::PreviewRequest;
     use droppedneedle_library::management::settings as lm;
@@ -219,8 +220,38 @@ async fn preview_local_cache_only_marks_will_fetch_on_apply_without_network() {
             "expected '{expected}' in will_fetch_on_apply, got {deferred:?}"
         );
     }
+    // Nothing was asked, so nothing is reported as unreachable (the missing
+    // AcoustID key is the one real warning here).
+    let reviewed = management
+        .items(&handle.job_id, -1, 50, &Default::default())
+        .expect("items")
+        .items;
+    for source in ["listenbrainz", "lrclib", "cover"] {
+        assert!(
+            reviewed[0]
+                .diff
+                .deferred_sources
+                .iter()
+                .any(|s| s == source),
+            "{source} stays deferred: {:?}",
+            reviewed[0].diff.deferred_sources
+        );
+    }
+    let unexplained: Vec<_> = reviewed[0]
+        .facts
+        .warnings
+        .iter()
+        .filter(|warning| !warning.starts_with("AcoustID"))
+        .collect();
+    assert!(unexplained.is_empty(), "{unexplained:?}");
 
-    // 2. Explicit fetch_online: true DOES perform live enrichment calls.
+    // 2. Explicit fetch_online: true DOES perform live enrichment calls, and
+    // a source asked that does not answer is reported as such.
+    enrichment
+        .down
+        .lock()
+        .expect("down")
+        .extend(["listenbrainz_genres", "lyrics", "front_cover"]);
     let live_handle = management
         .create_preview(
             PreviewRequest {
@@ -254,7 +285,23 @@ async fn preview_local_cache_only_marks_will_fetch_on_apply_without_network() {
         !enrichment.live_calls.lock().expect("live_calls").is_empty(),
         "fetch_online=true should invoke live enrichment"
     );
-    let _ = live_handle;
+    let asked = management
+        .items(&live_handle.job_id, -1, 50, &Default::default())
+        .expect("items")
+        .items;
+    let warnings = &asked[0].facts.warnings;
+    for expected in [LRCLIB_UNANSWERED, COVER_UNANSWERED] {
+        assert!(
+            warnings.iter().any(|warning| warning == expected),
+            "{expected}: {warnings:?}"
+        );
+    }
+    assert!(
+        warnings
+            .iter()
+            .any(|warning| warning.starts_with("ListenBrainz genres could not be read")),
+        "{warnings:?}"
+    );
 }
 
 #[tokio::test]
@@ -2481,7 +2528,8 @@ fn has_cover(folder: &std::path::Path) -> bool {
 /// the genres and cover it waited for and never asks MusicBrainz; writes
 /// the reviewed plan as shown when the genres would change the path or the
 /// cover would replace one the file holds; says what a lookup that failed
-/// left out; and writes nothing when Stop is pressed during the lookups.
+/// left out, keeping the lookups that did answer; and writes nothing when
+/// Stop is pressed during the lookups.
 #[tokio::test]
 async fn applying_a_cache_only_preview_fills_in_only_what_it_waited_for() {
     use droppedneedle_kernel::runtime_config::sections::{LibraryManagement, NamingScript};
@@ -2549,10 +2597,12 @@ async fn applying_a_cache_only_preview_fills_in_only_what_it_waited_for() {
     let (stop_album, stop_tracks) = managed.add_album("Stopped Album", 1).await;
     let (kept_album, kept_tracks) = managed.add_album("Kept Cover Album", 1).await;
     let (down_album, down_tracks) = managed.add_album("Unanswered Album", 1).await;
+    let (partial_album, partial_tracks) = managed.add_album("Partly Answered Album", 1).await;
     for (track, genre) in [
         (&tracks[0], true),
         (&path_tracks[0], true),
         (&down_tracks[0], false),
+        (&partial_tracks[0], true),
     ] {
         let edits = [TagEdit::verbatim(TagField::Genre, Vec::new())];
         save_tags_with_pictures(
@@ -2658,6 +2708,21 @@ async fn applying_a_cache_only_preview_fills_in_only_what_it_waited_for() {
     assert_eq!(applied.job.state.as_str(), "succeeded");
     let written = managed.path(&down_tracks[0]);
     assert!(written.ends_with(reviewed[0].dest_rel.as_deref().expect("dest")));
+    assert!(left_out(&handle.job_id).contains(&"Not added: cover.".into()));
+
+    // 4b. The archive still does not answer but ListenBrainz does: the
+    // genres are added and only the cover is left out.
+    let (handle, _) = cache_only(&managed, &partial_album, default_rules).await;
+    let applied = management_apply(&managed.library, &handle).await;
+    assert_eq!(applied.job.state.as_str(), "succeeded");
+    let written = managed.path(&partial_tracks[0]);
+    assert!(
+        genres(&written)
+            .iter()
+            .any(|genre| genre.eq_ignore_ascii_case("shoegaze")),
+        "{:?}",
+        genres(&written)
+    );
     assert!(left_out(&handle.job_id).contains(&"Not added: cover.".into()));
 
     // 5. Stop pressed during the lookups: nothing of the album is written.
