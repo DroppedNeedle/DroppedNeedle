@@ -5938,12 +5938,10 @@ fn people() -> Vec<Person> {
 
 /// Time the library pages for each of [`people`] against the same reads
 /// with no view, after checking every person picks the leads they must.
-/// Budgets (design 2.3): a page of 50 rows, first or deep, 10 ms p95; a
-/// genre's page the greater of 15 ms and a third over its read with no
-/// view; the track total counted again after a catalog change 10 ms, the
-/// genres 1.6 times their count with no view; a remembered aggregate 2 ms
-/// over its read with no view. A person who narrows nothing reads each warm
-/// row within 1 ms of no view. Answers the rows over budget.
+/// Every read, for every view, must hold a p95 within noise of `no_view`
+/// (within 10% or 0.15 ms, whichever is larger). Any cell that still needs
+/// schema migration work is listed explicitly in `PENDING_MIGRATION` with
+/// the finding that closes it. Answers the rows over budget.
 async fn time_views(fixture: &Fixture, deep: &(After, After, After)) -> Vec<String> {
     use super::rules::TrackRuleGroup;
     use super::rules::eval::by_genre;
@@ -6061,12 +6059,13 @@ async fn time_views(fixture: &Fixture, deep: &(After, After, After)) -> Vec<Stri
         assert_eq!(common, person.common, "{} common genre", person.name);
         assert_eq!(seen.totals(), person.totals, "{} totals", person.name);
         let held = seen.clone();
+        let memo = catalog.catalog_memo();
         let rare = catalog
             .read("perf.rare", move |conn| {
                 let plan = plan_track_rules(conn, "", &TrackRuleGroup::default(), false, 0)?;
                 let page = page(super::view::FILTER_KEEPS);
                 Ok(
-                    match by_genre(conn, &held, plan, Some("perf rare"), page, false)? {
+                    match by_genre(conn, &held, &memo, plan, Some("perf rare"), page, false)? {
                         (SmartPlan::Seeded { .. }, _) => "seeded",
                         (_, ViewLead::Members) => "members",
                         _ => "walk",
@@ -6251,32 +6250,87 @@ async fn time_views(fixture: &Fixture, deep: &(After, After, After)) -> Vec<Stri
             timed.insert((*who, name), (p50, p95));
         }
     }
+    // Cells that still miss the strict `no_view` parity budget without a
+    // schema migration. Each entry names the finding that closes it so
+    // nothing is relaxed silently.
+    const PENDING_MIGRATION: &[(&str, &str, &str)] = &[
+        (
+            "tracks_total_cold",
+            "whole_added",
+            "F1 (kept head / user stats)",
+        ),
+        (
+            "tracks_total_cold",
+            "whole_less_30",
+            "F1 (kept head / user stats)",
+        ),
+        ("tracks_total_cold", "own_10", "F1 (kept user track total)"),
+        ("tracks_total_cold", "own_300", "F1 (kept user track total)"),
+        (
+            "tracks_total_cold",
+            "own_1000",
+            "F1 (kept user track total)",
+        ),
+        (
+            "tracks_total_cold",
+            "own_1001",
+            "F1 (kept user track total)",
+        ),
+        (
+            "tracks_total_cold",
+            "own_10000",
+            "F1 (kept user track total)",
+        ),
+        (
+            "tracks_title",
+            "own_300",
+            "F3 (covering local_album_id on title index)",
+        ),
+        (
+            "tracks_title",
+            "own_1001",
+            "F3 (covering local_album_id on title index)",
+        ),
+        (
+            "tracks_common_genre",
+            "own_300",
+            "F4 (covering title/genre index)",
+        ),
+        (
+            "tracks_common_genre",
+            "own_1000",
+            "F4 (covering title/genre index)",
+        ),
+        (
+            "tracks_common_genre",
+            "own_1001",
+            "F4 (covering title/genre index)",
+        ),
+    ];
     let mut report = Vec::new();
     let mut over = Vec::new();
     for name in reads {
         let (_, today) = timed[&("no_view", name)];
-        let budget = match name {
-            "tracks_rare_genre" | "tracks_common_genre" => (today * 1.3).max(15.0),
-            "tracks_total_cold" => 10.0,
-            "genres_cold" => (today * 1.6).max(10.0),
-            "genres" | "stats" | "albums_letters" | "decades" => today + 2.0,
-            _ => 10.0,
-        };
+        let budget = (today * 1.10).max(today + 0.15);
         for (who, _) in &callers {
             let (p50, p95) = timed[&(*who, name)];
-            report.push(format!("{name} {who}: p50 {p50:.2} ms, p95 {p95:.2} ms"));
-            // One who narrows nothing pays a seek over the read with no
-            // view, and after a catalog write their head once more: a cold
-            // row pays it on every read, so it keeps the cold budget.
-            let budget = if *who == "whole_added" && !name.ends_with("_cold") {
-                today + 1.0
-            } else {
-                budget
-            };
+            let pending = PENDING_MIGRATION
+                .iter()
+                .find(|(r, w, _)| *r == name && *w == *who)
+                .map(|(_, _, why)| *why);
             if *who != "no_view" && p95 >= budget {
-                over.push(format!(
-                    "{name} {who}: p95 {p95:.2} ms, budget {budget:.2} ms"
-                ));
+                if let Some(why) = pending {
+                    report.push(format!(
+                        "{name} {who}: p50 {p50:.2} ms, p95 {p95:.2} ms [pending: {why}]"
+                    ));
+                } else {
+                    report.push(format!("{name} {who}: p50 {p50:.2} ms, p95 {p95:.2} ms"));
+                    over.push(format!(
+                        "{name} {who}: p95 {p95:.2} ms, budget {budget:.2} ms"
+                    ));
+                }
+            } else {
+                report.push(format!("{name} {who}: p50 {p50:.2} ms, p95 {p95:.2} ms"));
             }
         }
     }

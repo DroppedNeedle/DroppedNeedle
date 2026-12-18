@@ -23,7 +23,7 @@ use crate::local::sql::{
     order_by, track_keys, track_play_sort_join, track_words,
 };
 use crate::local::stores::TrackSort;
-use crate::local::view::sql::{ViewLead, ViewRule};
+use crate::local::view::sql::{ViewLead, ViewRule, hydrate_track_page};
 
 droppedneedle_kernel::sql_choice! {
     /// Whether residual rules require every rule to match or any rule to match.
@@ -434,6 +434,17 @@ fn catalog_fav_pred(sort: TrackSort) -> &'static str {
 fn seeded_page(sort: TrackSort, shape: SmartTrackShape, rule: ViewRule, text: &str) -> String {
     let keys = track_keys(sort, shape.descending);
     let residual = residual_clause(shape.mode);
+    if rule != ViewRule::Everything {
+        let inner = format!(
+            "SELECT {} {} WHERE {text}{TRACK_SCOPE}{residual}{}{} ORDER BY {} LIMIT ?",
+            key_columns(&keys),
+            seeded_from(sort, false),
+            rule.on("t.local_album_id"),
+            after(&keys, shape.after_cursor),
+            order_by(&keys),
+        );
+        return format!("{TRACK_SEED_WITH}{}", hydrate_track_page(&keys, &inner));
+    }
     format!(
         "{TRACK_SEED_WITH}SELECT {TRACK_COLUMNS}, {} {} WHERE {text}{TRACK_SCOPE}{residual}{}{} ORDER BY {} LIMIT ?",
         key_columns(&keys),
@@ -445,13 +456,11 @@ fn seeded_page(sort: TrackSort, shape: SmartTrackShape, rule: ViewRule, text: &s
 }
 
 fn catalog_page(sort: TrackSort, shape: SmartTrackShape, lead: ViewLead, text: &str) -> String {
-    if lead != ViewLead::Everything {
-        return format!(
-            "{TRACK_CATALOG_WITH}{}",
-            catalog_walk_inner(shape, sort, lead, text)
-        );
-    }
     let keys = track_keys(sort, shape.descending);
+    if lead != ViewLead::Everything {
+        let inner = catalog_walk_inner(shape, sort, lead, text);
+        return format!("{TRACK_CATALOG_WITH}{}", hydrate_track_page(&keys, &inner));
+    }
     let (from, _) = catalog_from(sort, true, lead);
     let fav = catalog_fav_pred(sort);
     let residual = residual_clause(shape.mode);
@@ -612,7 +621,8 @@ pub(crate) fn smart_track_catalog_page_like(
     shape: SmartTrackShape,
     lead: ViewLead,
 ) -> String {
-    catalog_page(sort, shape, lead, TRACK_LIKE)
+    let text = catalog_like(lead);
+    catalog_page(sort, shape, lead, &text)
 }
 
 pub(crate) fn smart_track_catalog_page_words(
@@ -621,7 +631,11 @@ pub(crate) fn smart_track_catalog_page_words(
     shape: SmartTrackShape,
     lead: ViewLead,
 ) -> String {
-    catalog_page(sort, shape, lead, &track_words(short))
+    let text = match lead {
+        ViewLead::Everything => track_words(short),
+        _ => live_track_words(LIVE_TRACK_WALK, short),
+    };
+    catalog_page(sort, shape, lead, &text)
 }
 
 pub(crate) fn smart_track_catalog_key_at_like(

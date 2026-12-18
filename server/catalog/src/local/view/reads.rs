@@ -157,8 +157,13 @@ impl LocalCatalog {
     /// The view's totals, each the number its list shows.
     pub async fn stats(&self, view: &LibraryView) -> Result<StatsRecord, StoreError> {
         let seen = self.seen(view).await?;
+        self.stats_in(&seen).await
+    }
+
+    /// [`Self::stats`] using an already-resolved [`Seen`] snapshot.
+    pub(crate) async fn stats_in(&self, seen: &Seen) -> Result<StatsRecord, StoreError> {
         if !seen.is_everything() {
-            return self.seen_stats(&seen).await;
+            return self.seen_stats(seen).await;
         }
         // Track totals come from the maintained per-format rows
         // (`catalog_track_format_stats`); the zero-count rows they keep stay out of
@@ -470,8 +475,18 @@ impl LocalCatalog {
     /// The caller's favourites in their view: albums, artists, tracks.
     pub async fn favorite_counts(&self, view: &LibraryView) -> Result<(u64, u64, u64), StoreError> {
         let seen = self.seen(view).await?;
-        let values = vec![Value::Text(view.user_id().to_owned()); 3];
+        self.favorite_counts_in(view.user_id(), &seen).await
+    }
+
+    /// [`Self::favorite_counts`] using an already-resolved [`Seen`] snapshot.
+    pub(crate) async fn favorite_counts_in(
+        &self,
+        user_id: &str,
+        seen: &Seen,
+    ) -> Result<(u64, u64, u64), StoreError> {
+        let values = vec![Value::Text(user_id.to_owned()); 3];
         let text = sql::view_favorite_counts(seen.rule());
+        let seen = seen.clone();
         let kinds = self
             .read("library.favorites.counts", move |conn| {
                 seen.rows(conn, &text, &values, |row| {

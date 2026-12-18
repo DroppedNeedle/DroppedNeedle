@@ -21,11 +21,15 @@ use super::sql::{
 use super::{SmartPlaylistSort, TrackRuleGroup};
 use crate::local::sql as base_sql;
 use crate::local::sqlite::{Start, first_total, key_of, split_page};
-use crate::local::store::{LocalCatalog, count, rows, scalar, text, track_row, unsigned};
+use crate::local::store::{
+    CatalogMemo, LocalCatalog, count, rows, scalar, text, track_row, unsigned,
+};
 use crate::local::stores::{
     After, KeyedPage, LETTERS, StoreError, TrackFilter, TrackRecord, TrackRulesFilter, TrackSort,
 };
-use crate::local::view::sql::ViewLead;
+use crate::local::view::sql::{
+    ViewCountLead, ViewLead, ViewNarrowRule, ViewPageLead, ViewPageShape, ViewTrackSort,
+};
 use crate::local::view::{FILTER_KEEPS, Seen, ViewScope, Walked, every_row, one_past};
 
 fn seeded_cte_binds(user_id: &str, seed: &SeedBinds, residual_json: &str) -> Vec<Value> {
@@ -65,15 +69,18 @@ pub(crate) fn effective_fav_binds(user_id: &str, effective_favorites: bool) -> [
     [v.clone(), v]
 }
 
-fn toolbar_unfiltered(filter: &TrackFilter, effective_favorites: bool) -> bool {
+fn toolbar_unfiltered_except_genre(filter: &TrackFilter, effective_favorites: bool) -> bool {
     filter.q.is_none()
         && filter.album_id.is_none()
         && filter.artist_id.is_none()
-        && filter.genre.is_none()
         && filter.formats.is_empty()
         && filter.lossless.is_none()
         && filter.rating.is_none()
         && !effective_favorites
+}
+
+fn toolbar_unfiltered(filter: &TrackFilter, effective_favorites: bool) -> bool {
+    filter.genre.is_none() && toolbar_unfiltered_except_genre(filter, effective_favorites)
 }
 
 /// The binds of a track walk over `plan`, in its statement's order, before
@@ -158,6 +165,7 @@ fn kept(filter: &TrackFilter, rules: &TrackRuleGroup, effective_favorites: bool)
 pub(crate) fn by_genre(
     conn: &Connection,
     seen: &Seen,
+    memo: &CatalogMemo,
     plan: SmartPlan,
     genre: Option<&str>,
     walked: Walked,
@@ -177,18 +185,32 @@ pub(crate) fn by_genre(
         return Ok((plan, lead));
     };
     let arm = SeedArm::Genre(genre.to_owned());
-    // A genre's probe names no user.
-    let tracks = probe_arm(conn, "", &arm)?;
+    // A genre's probe names no user; reuse the warm genres memo or per-genre
+    // probe cache at this revision when present.
+    let tracks = match seen.revision() {
+        Some(revision) => match memo.genre_tracks(revision, genre) {
+            Some(tracks) => tracks,
+            None => {
+                let tracks = probe_arm(conn, "", &arm)?;
+                memo.keep_genre_tracks(revision, genre, tracks);
+                tracks
+            }
+        },
+        None => probe_arm(conn, "", &arm)?,
+    };
     if tracks == 0 {
         return Ok((SmartPlan::Empty, lead));
     }
-    if tracks > SEED_CAP {
-        return Ok((plan, lead));
-    }
-    let kept = seen.share_of_tracks(tracks);
+    // A capped probe (`SEED_CAP + 1`) only tells us the genre is common; a
+    // warm genres memo gives the exact count above `SEED_CAP` too.
+    let kept = if tracks == SEED_CAP + 1 {
+        walked.kept
+    } else {
+        seen.share_of_tracks(tracks)
+    };
     let (lead, cost) = seen.track_page(Walked { kept, ..walked }, covered);
     // Seeds are read by key and sorted, as the rows of a lead from albums.
-    if tracks as f64 * 2.0 >= cost {
+    if tracks > SEED_CAP || tracks as f64 * 2.0 >= cost {
         return Ok((plan, lead));
     }
     let seeded = SmartPlan::Seeded {
@@ -258,7 +280,9 @@ struct Counted {
     genre: Option<String>,
     effective_favorites: bool,
     unfiltered_toolbar: bool,
+    genre_only_toolbar: bool,
     filter_values: Vec<Value>,
+    memo: CatalogMemo,
 }
 
 impl Counted {
@@ -276,7 +300,7 @@ impl Counted {
             return Ok(plan);
         }
         let genre = self.genre.as_deref();
-        Ok(by_genre(conn, seen, plan, genre, Walked::WHOLE, true)?.0)
+        Ok(by_genre(conn, seen, &self.memo, plan, genre, Walked::WHOLE, true)?.0)
     }
 
     /// How many tracks of `lead`'s albums match.
@@ -336,6 +360,14 @@ impl Counted {
                         return Ok(unsigned(live_total).saturating_sub(unsigned(comp_count)));
                     }
                 }
+                if self.unfiltered_toolbar
+                    && self.short.is_none()
+                    && self.group.rules.is_empty()
+                    && let Some(count_lead) = ViewCountLead::from_lead(lead)
+                {
+                    let text = crate::local::view::sql::view_track_count(count_lead);
+                    return seen.scalar::<i64>(conn, &text, &[]).map(unsigned);
+                }
                 let mut values = vec![Value::Text(residual_json.clone())];
                 values.extend(self.filter_values.iter().cloned());
                 values.extend(effective_fav_binds(user_id, self.effective_favorites));
@@ -389,13 +421,6 @@ pub(crate) fn fold_letter_counts(rows: impl IntoIterator<Item = (i64, i64)>) -> 
     counts
 }
 
-/// A page as its statement answers it: whole rows, or a narrowed walk's
-/// ids, read by key once the page is known.
-enum PageRows {
-    Tracks(Vec<TrackRecord>),
-    Ids(Vec<String>),
-}
-
 impl LocalCatalog {
     /// One page of streamable tracks the view keeps, filtered by the
     /// filter's smart [`TrackRuleGroup`] when it has one, for caller
@@ -433,10 +458,10 @@ impl LocalCatalog {
         // Share one WAL read snapshot across the person's head, artist
         // resolution, seed probes, offset key lookup, page read, and
         // personal count so they agree.
-        let (page, next, inline_total, seen) = self
+        let (items, next, inline_total, seen) = self
             .read("library.tracks.smart_list", move |conn| {
                 let seen = scope.seen(conn)?;
-                let nothing = |seen| Ok((PageRows::Ids(Vec::new()), None, Some(0), seen));
+                let nothing = |seen| Ok((Vec::new(), None, Some(0), seen));
                 if seen.is_empty() {
                     return nothing(seen);
                 }
@@ -446,60 +471,117 @@ impl LocalCatalog {
                 let (plan, lead) = if favorites {
                     (plan, seen.track_page(walked, covered).0)
                 } else {
-                    by_genre(conn, &seen, plan, read.genre.as_deref(), walked, covered)?
+                    by_genre(
+                        conn,
+                        &seen,
+                        &read.memo,
+                        plan,
+                        read.genre.as_deref(),
+                        walked,
+                        covered,
+                    )?
                 };
                 let Some((seeded, mode)) = plan.active_dispatch() else {
                     return nothing(seen);
                 };
-                let walk = build_walk_binds(
-                    &plan,
-                    user_id,
-                    sort,
-                    after_owned.seed,
-                    favorites,
-                    &read.filter_values,
-                );
                 let short = read.short;
+                let lean_sort =
+                    if !seen.is_everything() && read.group.rules.is_empty() && short.is_none() {
+                        ViewTrackSort::from_sort(sort)
+                    } else {
+                        None
+                    };
+                let walk = || {
+                    build_walk_binds(
+                        &plan,
+                        user_id,
+                        sort,
+                        after_owned.seed,
+                        favorites,
+                        &read.filter_values,
+                    )
+                };
                 let start = if let Some(key) = &after_owned.key {
                     Start::After(key.clone())
                 } else if after_owned.offset == 0 {
                     Start::Top
                 } else {
                     let key_sql = smart_key_at_sql(seeded, mode, short, sort, descending, lead);
-                    let mut key_binds = walk.clone();
+                    let mut key_binds = walk();
                     key_binds.extend([count(1), count(after_owned.offset - 1)]);
                     seen.rows(conn, &key_sql, &key_binds, |row| key_of(row, width))?
                         .into_iter()
                         .next()
                         .map_or(Start::PastEnd, Start::After)
                 };
-                let (page, next) = match start {
-                    Start::PastEnd => (PageRows::Ids(Vec::new()), None),
+                let (items, next) = match start {
+                    Start::PastEnd => (Vec::new(), None),
                     Start::Top | Start::After(_) => {
-                        let shape = SmartTrackShape {
-                            mode,
+                        let after_cursor = matches!(start, Start::After(_));
+                        let page_shape = ViewPageShape {
                             descending,
-                            after_cursor: matches!(start, Start::After(_)),
+                            after_cursor,
                         };
-                        let mut page_binds = walk;
-                        if let Start::After(key) = &start {
-                            page_binds.extend(base_sql::after_values(&keys, key));
-                        }
-                        page_binds.push(one_past(limit));
-                        let page_sql = smart_page_sql(seeded, short, sort, shape, lead);
-                        if seeded || lead == ViewLead::Everything {
-                            let keyed = seen.rows(conn, &page_sql, &page_binds, |row| {
-                                Ok((track_row(row)?, key_of(row, width)?))
-                            })?;
-                            let (tracks, next) = split_page(keyed, limit);
-                            (PageRows::Tracks(tracks), next)
+                        let lean_page = lean_sort.and_then(|lean_sort| {
+                            if !seeded && read.unfiltered_toolbar {
+                                let lean_lead = ViewPageLead::from_lead(lead)?;
+                                Some((
+                                    crate::local::view::sql::view_track_page(
+                                        lean_sort, page_shape, lean_lead,
+                                    ),
+                                    Vec::new(),
+                                ))
+                            } else if read.genre_only_toolbar
+                                && let Some(genre) = &read.genre
+                            {
+                                if seeded {
+                                    let rule = ViewNarrowRule::from_rule(lead.rule())?;
+                                    Some((
+                                        crate::local::view::sql::view_genre_seeded_track_page(
+                                            lean_sort, page_shape, rule,
+                                        ),
+                                        vec![Value::Text(genre.clone())],
+                                    ))
+                                } else {
+                                    let lean_lead = ViewPageLead::from_lead(lead)?;
+                                    Some((
+                                        crate::local::view::sql::view_genre_track_walk(
+                                            lean_sort, page_shape, lean_lead,
+                                        ),
+                                        vec![
+                                            Value::Text(genre.clone()),
+                                            Value::Text(genre.clone()),
+                                        ],
+                                    ))
+                                }
+                            } else {
+                                None
+                            }
+                        });
+                        let (page_sql, page_binds) = if let Some((sql_text, mut binds)) = lean_page
+                        {
+                            if let Start::After(key) = &start {
+                                binds.extend(base_sql::after_values(&keys, key));
+                            }
+                            binds.push(one_past(limit));
+                            (sql_text, binds)
                         } else {
-                            let keyed = seen.rows(conn, &page_sql, &page_binds, |row| {
-                                Ok((row.get::<_, String>(width - 1)?, key_of(row, width)?))
-                            })?;
-                            let (ids, next) = split_page(keyed, limit);
-                            (PageRows::Ids(ids), next)
-                        }
+                            let shape = SmartTrackShape {
+                                mode,
+                                descending,
+                                after_cursor,
+                            };
+                            let mut binds = walk();
+                            if let Start::After(key) = &start {
+                                binds.extend(base_sql::after_values(&keys, key));
+                            }
+                            binds.push(one_past(limit));
+                            (smart_page_sql(seeded, short, sort, shape, lead), binds)
+                        };
+                        let keyed = seen.rows(conn, &page_sql, &page_binds, |row| {
+                            Ok((track_row(row)?, key_of(row, width)?))
+                        })?;
+                        split_page(keyed, limit)
                     }
                 };
                 let inline_total = if personal {
@@ -509,17 +591,10 @@ impl LocalCatalog {
                 } else {
                     None
                 };
-                Ok((page, next, inline_total, seen))
+                Ok((items, next, inline_total, seen))
             })
             .await?;
 
-        let items = match page {
-            PageRows::Tracks(tracks) => tracks,
-            PageRows::Ids(ids) => {
-                let mut tracks = self.tracks_for_ids(&ids).await?;
-                ids.iter().filter_map(|id| tracks.remove(id)).collect()
-            }
-        };
         let total = if let Some(total) = inline_total {
             total
         } else {
@@ -598,7 +673,10 @@ impl LocalCatalog {
                     .map(|name| droppedneedle_kernel::db::fold_text(name.trim())),
                 effective_favorites,
                 unfiltered_toolbar: toolbar_unfiltered(filter, effective_favorites),
+                genre_only_toolbar: filter.genre.is_some()
+                    && toolbar_unfiltered_except_genre(filter, effective_favorites),
                 filter_values,
+                memo: self.catalog_memo(),
             },
             personal,
         )))

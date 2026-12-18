@@ -22,13 +22,18 @@ use droppedneedle_auth::LibraryMode;
 macro_rules! view_sees_album {
     ($table:literal, $column:literal) => {
         concat!(
-            "COALESCE((SELECT CASE vm.state WHEN 'added' THEN 1 WHEN 'removed' THEN 0 \
-             ELSE :view_open END FROM library_user_albums vm \
+            "CASE WHEN :view_whole = 0 THEN EXISTS (SELECT 1 FROM library_user_albums vm \
              WHERE vm.user_id = :view_user AND vm.local_album_id = ",
             $table,
             ".",
             $column,
-            "), :view_whole) = 1"
+            " AND (vm.state = 'added' OR (vm.state = 'asked' AND :view_open = 1))) \
+             ELSE NOT EXISTS (SELECT 1 FROM library_user_albums vm \
+             WHERE vm.user_id = :view_user AND vm.local_album_id = ",
+            $table,
+            ".",
+            $column,
+            " AND (vm.state = 'removed' OR (vm.state = 'asked' AND :view_open = 0))) END"
         )
     };
 }
