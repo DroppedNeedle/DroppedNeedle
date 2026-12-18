@@ -15,6 +15,12 @@
 	import StatusChip from '$lib/ui/StatusChip.svelte';
 	import ToggleRow from '$lib/ui/ToggleRow.svelte';
 
+	// The server has no Broadcast or Other section: it lists those primary
+	// types under Albums, so the modal treats them as album-like.
+	const ALBUM_LIKE_TYPES = ['Album', 'Broadcast', 'Other'];
+	const isAlbumLike = (type: string | null | undefined) =>
+		type == null || ALBUM_LIKE_TYPES.includes(type);
+
 	let submitting = $state(false);
 	let submitProgress = $state<{ done: number; total: number } | null>(null);
 	let includeAlbums = $state(true);
@@ -62,7 +68,7 @@
 
 	let filteredReleases = $derived.by(() => {
 		const types = new Set<string>(); // eslint-disable-line svelte/prefer-svelte-reactivity
-		if (includeAlbums) types.add('Album');
+		if (includeAlbums) ALBUM_LIKE_TYPES.forEach((type) => types.add(type));
 		if (includeEPs) types.add('EP');
 		if (includeSingles) types.add('Single');
 		return discographyDownloadStore.releases.filter(
@@ -79,7 +85,7 @@
 	let totalReleases = $derived(discographyDownloadStore.releases.length);
 
 	let albumCount = $derived(
-		discographyDownloadStore.releases.filter((r) => (r.type ?? 'Album') === 'Album').length
+		discographyDownloadStore.releases.filter((r) => isAlbumLike(r.type)).length
 	);
 	let epCount = $derived(discographyDownloadStore.releases.filter((r) => r.type === 'EP').length);
 	let singleCount = $derived(

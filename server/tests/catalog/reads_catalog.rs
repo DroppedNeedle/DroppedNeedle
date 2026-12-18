@@ -23,6 +23,7 @@ use droppedneedle_catalog::metadata::{
 };
 use droppedneedle_catalog::search::{self, SearchDeps, service::SearchService};
 use droppedneedle_kernel::runtime_config::secret_sections::AdvancedSettings;
+use droppedneedle_kernel::runtime_config::sections::UserPreferences;
 use droppedneedle_providers::Providers;
 use serde_json::{Value, json};
 use std::path::Path;
@@ -30,6 +31,7 @@ use tower::ServiceExt as _;
 
 use crate::common::TestApp;
 use crate::common::auth::{AuthRig, test_principal, with_test_principal};
+use crate::common::bundles::TestCatalogSettings;
 
 const TOKEN: &str = "dn-catalog-test-token-000000000001";
 /// The test user: the rig's id for `ada`.
@@ -448,6 +450,15 @@ async fn app_seeded(
     mb_url: String,
     extra: &[String],
 ) -> (axum::Router, (AuthRig, TestApp)) {
+    app_seeded_with_settings(fixtures, test_settings(mb_url), extra).await
+}
+
+/// As [`app_seeded`], with the catalog settings the test needs.
+async fn app_seeded_with_settings(
+    fixtures: &Fixtures,
+    settings: TestCatalogSettings,
+    extra: &[String],
+) -> (axum::Router, (AuthRig, TestApp)) {
     let (app_db, dir) = crate::common::migrated_file("reads-catalog");
     seed_library(&app_db);
     for statement in extra {
@@ -473,7 +484,7 @@ async fn app_seeded(
     let http = droppedneedle_kernel::http_client::HttpClientFactory::new().unwrap();
     let upstream = Upstream::new(
         Arc::new(fixtures.providers(&http)),
-        Arc::new(test_settings(mb_url)),
+        Arc::new(settings),
         crate::common::listening_store(&rig.platform),
     );
     let catalog = catalog_on(upstream, &dir);
@@ -735,6 +746,125 @@ async fn discography_filters_flags_and_pages() {
         fixtures.hits("/mb/ws/2/release-group"),
         1,
         "one browse serves all three"
+    );
+}
+
+/// The recorded release-group payload plus one `Broadcast` and one `Other`
+/// group, both without a secondary type, so the primary-type preference
+/// alone decides them.
+fn release_groups_with_broadcast_and_other() -> Value {
+    let mut payload: Value =
+        serde_json::from_str(&fixture("mb_artist_release_groups.json")).unwrap();
+    let groups = payload["release-groups"].as_array_mut().unwrap();
+    for (id, title, primary, date) in [
+        (
+            "6b1c7d8a-0000-4000-8000-000000000001",
+            "From the Basement",
+            "Broadcast",
+            "2003-06-09",
+        ),
+        (
+            "6b1c7d8a-0000-4000-8000-000000000002",
+            "Untitled Sessions",
+            "Other",
+            "2004-02-03",
+        ),
+    ] {
+        groups.push(json!({
+            "id": id,
+            "title": title,
+            "primary-type": primary,
+            "secondary-types": [],
+            "secondary-type-ids": [],
+            "first-release-date": date,
+            "disambiguation": "",
+            "artist-credit": [{
+                "name": "Radiohead",
+                "joinphrase": "",
+                "artist": {"id": ARTIST, "name": "Radiohead", "sort-name": "Radiohead"}
+            }]
+        }));
+    }
+    let count = groups.len();
+    payload["release-group-count"] = json!(count);
+    payload
+}
+
+/// The shared routes with the artist's release-group browse replaced by
+/// `groups`.
+fn routes_with_release_groups(groups: Value) -> Vec<Route> {
+    let path = "/mb/ws/2/release-group".to_owned();
+    let mut routes: Vec<Route> = routes()
+        .into_iter()
+        .filter(|route| !(route.path == path && route.param == Some(("artist", ARTIST))))
+        .collect();
+    routes.push(Route {
+        path,
+        param: Some(("artist", ARTIST)),
+        status: 200,
+        body: groups.to_string(),
+    });
+    routes
+}
+
+/// Broadcast and Other are selectable primary types with no section of
+/// their own: once the preference filter keeps them, they render under
+/// albums with their real MusicBrainz type.
+#[tokio::test]
+async fn discography_places_broadcast_and_other_in_albums() {
+    let fixtures = Fixtures::start_with(routes_with_release_groups(
+        release_groups_with_broadcast_and_other(),
+    ))
+    .await;
+    let mut settings = test_settings(format!("{}/mb/ws/2", fixtures.base));
+    settings.preferences = UserPreferences {
+        primary_types: ["album", "ep", "single", "broadcast", "other"]
+            .iter()
+            .map(ToString::to_string)
+            .collect(),
+        secondary_types: vec!["studio".to_owned()],
+    };
+    let (app, _auth) = app_seeded_with_settings(&fixtures, settings, &[]).await;
+
+    let body = get(&app, &format!("/api/v3/artists/{ARTIST}/releases?limit=10")).await;
+    assert_eq!(
+        titles(&body["albums"]),
+        [
+            "Untitled Sessions",
+            "From the Basement",
+            "Kid A",
+            "OK Computer"
+        ],
+        "Broadcast and Other are album-like, newest first"
+    );
+    assert_eq!(body["albums"][0]["type"], "Other", "the real type is kept");
+    assert_eq!(
+        body["albums"][1]["type"], "Broadcast",
+        "the real type is kept"
+    );
+    assert_eq!(titles(&body["eps"]), ["My Iron Lung"]);
+    assert_eq!(titles(&body["singles"]), ["Creep"]);
+    assert_eq!(body["source_total_count"], 6);
+    assert_eq!(body["returned_count"], 6);
+}
+
+/// The default preferences keep only Album, EP and Single, so the same
+/// payload drops Broadcast and Other before any section is chosen.
+#[tokio::test]
+async fn discography_keeps_broadcast_and_other_out_by_default() {
+    let fixtures = Fixtures::start_with(routes_with_release_groups(
+        release_groups_with_broadcast_and_other(),
+    ))
+    .await;
+    let (app, _auth) = app(&fixtures).await;
+
+    let body = get(&app, &format!("/api/v3/artists/{ARTIST}/releases?limit=10")).await;
+    assert_eq!(titles(&body["albums"]), ["Kid A", "OK Computer"]);
+    assert_eq!(titles(&body["eps"]), ["My Iron Lung"]);
+    assert_eq!(titles(&body["singles"]), ["Creep"]);
+    assert_eq!(
+        body["source_total_count"], 4,
+        "Broadcast and Other are not selected by default"
     );
 }
 
