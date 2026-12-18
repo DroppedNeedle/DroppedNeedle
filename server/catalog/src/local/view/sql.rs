@@ -88,9 +88,10 @@ impl ViewLead {
     /// end of the `WHERE`. The caller keeps its own owned-album test.
     pub(crate) fn albums(self) -> (&'static str, String) {
         match self {
-            Self::Everything | Self::Walk | Self::Rest | Self::RestAlbums | Self::Nobody => {
+            Self::Everything | Self::Walk | Self::Rest | Self::Nobody => {
                 ("local_albums a", self.rule().on("a.id"))
             }
+            Self::RestAlbums => (REST_ALBUMS, self.rule().on("a.id")),
             Self::Members => (
                 PERSONS_ALBUMS,
                 concat!(" AND ", member_rows!("mine")).to_owned(),
@@ -296,10 +297,12 @@ impl ViewNarrowRule {
 }
 
 droppedneedle_kernel::sql_choice! {
-    /// Narrowed leads that count unfiltered tracks via a covering index only.
+    /// Narrowed leads that count unfiltered tracks via `local_albums.indexed_track_count`.
     pub(crate) enum ViewCountLead {
         /// The person's own albums.
         Members,
+        /// Every album the person does not see.
+        RestAlbums,
         /// The albums a whole-library person removed.
         Removed,
     }
@@ -309,6 +312,7 @@ impl ViewCountLead {
     pub(crate) fn from_lead(lead: ViewLead) -> Option<Self> {
         match lead {
             ViewLead::Members => Some(Self::Members),
+            ViewLead::RestAlbums => Some(Self::RestAlbums),
             ViewLead::Removed => Some(Self::Removed),
             _ => None,
         }
@@ -317,6 +321,7 @@ impl ViewCountLead {
     fn lead(self) -> ViewLead {
         match self {
             Self::Members => ViewLead::Members,
+            Self::RestAlbums => ViewLead::RestAlbums,
             Self::Removed => ViewLead::Removed,
         }
     }
@@ -524,6 +529,16 @@ droppedneedle_kernel::sql! {
     fragment ALBUMS_TRACKS = "local_albums va \
         CROSS JOIN local_tracks t INDEXED BY idx_local_tracks_album_availability \
         ON t.local_album_id = va.id";
+    /// Albums outside an own library, found by merge-subtracting the covering
+    /// album PK index against the person's PK-ordered holdings before any heap
+    /// fetch (`:view_whole = 0` keeps the right arm empty for whole binds).
+    fragment REST_ALBUMS = (concat!(
+        "(SELECT a0.id FROM local_albums a0 INDEXED BY sqlite_autoindex_local_albums_1 \
+         EXCEPT SELECT vm.local_album_id FROM library_user_albums vm \
+         WHERE :view_whole = 0 AND ",
+        member_rows!("vm"),
+        ") rest CROSS JOIN local_albums a ON a.id = rest.id"
+    ));
     /// Tracks of albums outside an own library, found by merge-subtracting the
     /// covering album PK index against the person's PK-ordered holdings before
     /// any heap fetch (`:view_whole = 0` keeps the right arm empty for whole
@@ -567,7 +582,7 @@ droppedneedle_kernel::sql! {
     family VIEW_GENRE_SEEDED_TRACK_PAGE = view_genre_seeded_track_page;
     /// Lean single-genre catalog-walk narrowed track page: single-query subquery hydration.
     family VIEW_GENRE_TRACK_WALK = view_genre_track_walk;
-    /// Lean unfiltered narrowed track count using a covering index only.
+    /// Lean unfiltered narrowed track count summing `local_albums.indexed_track_count`.
     family VIEW_TRACK_COUNT = view_track_count;
     /// Lean unfiltered narrowed artist page in name order: skips smart CTEs and filter binds.
     family VIEW_ARTIST_BY_NAME_PAGE = view_artist_by_name_page;
@@ -731,11 +746,14 @@ pub(crate) fn view_genre_track_walk(
     hydrate_track_page(&keys, &inner)
 }
 
-/// Lean unfiltered narrowed track count over `Members` or `Removed`, reading
-/// only covering indexes (never fetching `local_tracks` table rows).
+/// Lean unfiltered narrowed track count over `Members`, `RestAlbums`, or
+/// `Removed`, summing trigger-kept `local_albums.indexed_track_count`.
 pub(crate) fn view_track_count(lead: ViewCountLead) -> String {
-    let (from, view) = lead.lead().tracks();
-    format!("SELECT COUNT(*) FROM {from} WHERE {LIVE_TRACK_WALK}{view}")
+    let (from, view) = lead.lead().albums();
+    format!(
+        "SELECT COALESCE(SUM(a.indexed_track_count), 0) FROM {from} WHERE {}{view}",
+        owned_album!("a"),
+    )
 }
 
 /// Lean unfiltered narrowed artist page in name order: walks

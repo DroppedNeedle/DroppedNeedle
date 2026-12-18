@@ -3508,14 +3508,16 @@ async fn assert_album_summary(db: &Db, step: &str) {
         db,
         "SELECT id FROM local_albums a WHERE has_indexed_track IS NOT EXISTS \
          (SELECT 1 FROM local_tracks t WHERE t.local_album_id = a.id \
-          AND t.availability = 'indexed')",
+          AND t.availability = 'indexed') \
+         OR indexed_track_count != (SELECT COUNT(*) FROM local_tracks t \
+          WHERE t.local_album_id = a.id AND t.availability = 'indexed')",
         Vec::new(),
         |row| row.get(0),
     )
     .await;
     assert!(
         wrong.is_empty(),
-        "{step}: has_indexed_track wrong on {wrong:?}"
+        "{step}: has_indexed_track or indexed_track_count wrong on {wrong:?}"
     );
 }
 
@@ -3577,14 +3579,17 @@ fn marked(user: &str, tracks: &str, played: bool, at: i64) -> String {
     )
 }
 
-/// Every album's kept `primary_format` equals `album_primary_format!`'s
-/// rule worked out from its tracks.
+/// Every album's kept `primary_format`, `indexed_track_count`, and
+/// `has_indexed_track` equal the values worked out from its indexed tracks.
 async fn assert_primary_formats(db: &Db, step: &str) {
     let wrong: Vec<String> = fetch(
         db,
         concat!(
             "SELECT a.id FROM local_albums a WHERE a.primary_format IS NOT ",
-            sql::album_primary_format!("a")
+            sql::album_primary_format!("a"),
+            " OR a.indexed_track_count IS NOT (SELECT COUNT(*) FROM local_tracks t \
+                WHERE t.local_album_id = a.id AND t.availability = 'indexed') \
+              OR a.has_indexed_track IS NOT (a.indexed_track_count > 0)"
         ),
         Vec::new(),
         |row| row.get(0),
@@ -3592,7 +3597,7 @@ async fn assert_primary_formats(db: &Db, step: &str) {
     .await;
     assert!(
         wrong.is_empty(),
-        "{step}: primary_format wrong on {wrong:?}"
+        "{step}: primary_format/indexed_track_count/has_indexed_track wrong on {wrong:?}"
     );
 }
 
