@@ -116,6 +116,7 @@ pub static MIGRATIONS: &[Migration<'static>] = &[
     migration!(228, "0228_drop_identification_pause_switch.sql"),
     migration!(229, "0229_per_user_libraries.sql"),
     migration!(230, "0230_holdings_write_perf.sql"),
+    migration!(231, "0231_notification_targets.sql"),
 ];
 
 /// The stamp of a database made by the migration chain the baseline

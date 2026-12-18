@@ -45,6 +45,9 @@ use crate::imports::spotify_store::{
 };
 use crate::landing::LandingService;
 use crate::landing::ports::LandingLibrary;
+use crate::notifications::http::NotificationRoutes;
+use crate::notifications::jobs::Courier;
+use crate::notifications::store::NotificationStore;
 use crate::playlist_requests::PlaylistRequests;
 use crate::probes::{DeemixChecks, DeemixFolders, LiveProbes, ProbeCache};
 use crate::readiness::{SourceNotices, SourceReadiness};
@@ -282,6 +285,10 @@ pub struct AcquireSetup {
     pub spotify_sync_jobs: Arc<SpotifySyncJobs>,
     /// The setup guide's look at the mounted folders.
     pub setup_folders: Arc<SetupFolders>,
+    /// Sends people's notices; its jobs are registered on the jobs table.
+    pub notice_courier: Arc<Courier>,
+    /// A person's notice settings and test send.
+    pub notifications: NotificationRoutes,
 }
 
 /// The drop-import service over the landing's library port, a staging
@@ -875,6 +882,16 @@ impl AcquireSetup {
         let health = ports.providers.health.clone();
         let resolver = Arc::new(AlbumResolver::new(&ports.providers, config_store.live()));
         let spotify_client = SpotifyClient::new(&ports.providers);
+        let notice_targets = NotificationStore::new(db.clone(), users.crypto.clone());
+        let notice_courier = Courier::new(
+            notice_targets.clone(),
+            config_store.live(),
+            ports.providers.ntfy.clone(),
+            ports.providers.discord.clone(),
+            platform.clock.clone(),
+        );
+        let notifications =
+            NotificationRoutes::new(notice_targets, notice_courier.clone(), config_store.live());
         let core = core(
             &stores,
             ids.clone(),
@@ -1081,6 +1098,8 @@ impl AcquireSetup {
             spotify_sync,
             spotify_sync_jobs,
             setup_folders,
+            notice_courier,
+            notifications,
         })
     }
 

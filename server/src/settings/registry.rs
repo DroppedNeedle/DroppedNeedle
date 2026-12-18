@@ -19,8 +19,8 @@ use droppedneedle_kernel::extract::ValidJson;
 use droppedneedle_kernel::mount::{Routes, routes};
 use droppedneedle_kernel::runtime_config::secret_sections::{
     AdvancedSettings, EventsSettings, JellyfinConnection, LastFmSettings, NavidromeConnection,
-    OidcConnection, PlexConnection, ProwlarrConnection, SlskdConnection, WrappedSettings,
-    YouTubeConnection,
+    NotificationSettings, OidcConnection, PlexConnection, ProwlarrConnection, SlskdConnection,
+    WrappedSettings, YouTubeConnection,
 };
 use droppedneedle_kernel::runtime_config::sections::{
     AppConnect, Backups, ConnectApps, CustomCards, DeemixConnection, EditionPreferences,
@@ -163,13 +163,17 @@ macro_rules! section_routes {
             }
         )*
 
-        /// Every registry route, each in the group its row names.
+        /// Every registry route, each in the group its row names. Each row
+        /// is mounted in a closure of its own, so a debug build's frame here
+        /// stays one row's size however many rows the table has.
         pub fn routes() -> Routes<SettingsSetup> {
-            Routes::new()
-                $(
-                    .$read(routes!($get))
-                    .$write(routes!($put))
-                )*
+            let routes = Routes::new();
+            $(
+                let routes = (|routes: Routes<SettingsSetup>| {
+                    routes.$read(routes!($get)).$write(routes!($put))
+                })(routes);
+            )*
+            routes
         }
 
         /// The key of every section the registry serves.
@@ -331,6 +335,12 @@ section_routes! {
             => "Navidrome connection";
         put put_navidrome: "Save the Navidrome connection (a masked password keeps the stored one)."
             => "Saved connection";
+    }
+    secret NotificationSettings at "/api/v3/settings/notifications", read admin, write admin {
+        get get_notifications: "Read the notices switch and the ntfy server (token masked unless\nunset)."
+            => "Notification settings";
+        put put_notifications: "Save the notices switch and the ntfy server (a masked token keeps the\nstored one)."
+            => "Saved settings";
     }
     secret OidcConnection at "/api/v3/settings/oidc", read admin, write admin {
         get get_oidc: "Read the OIDC connection (secret masked unless unset)."

@@ -1119,7 +1119,12 @@ async fn wanted_watches_stop_resume_remove_and_clear() {
     assert_eq!(resumed["state"], "watching", "{case}");
     state
         .store
-        .settle_in_library(MBID_A, WatchOutcome::InLibrary, 1_700_000_100)
+        .settle_in_library(
+            MBID_A,
+            WatchOutcome::InLibrary,
+            1_700_000_100,
+            crate::common::bundles::quiet_ticks(),
+        )
         .await
         .unwrap();
     assert_eq!(
@@ -1186,7 +1191,12 @@ async fn wanted_watches_stop_resume_remove_and_clear() {
     }
     state
         .store
-        .settle_in_library(MBID_C, WatchOutcome::InLibrary, 1_700_000_100)
+        .settle_in_library(
+            MBID_C,
+            WatchOutcome::InLibrary,
+            1_700_000_100,
+            crate::common::bundles::quiet_ticks(),
+        )
         .await
         .unwrap();
     let clear = "/api/v3/requests/wanted/clear-finished";
