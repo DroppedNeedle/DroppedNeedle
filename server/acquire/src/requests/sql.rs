@@ -108,8 +108,12 @@ droppedneedle_kernel::sql! {
     /// The same for the owners of the stopped watches of user `?2`, or of
     /// everyone's when `?1`.
     pub(crate) END_STOPPED_WATCH_WAITS = "DELETE FROM acquire_album_waits \
-         WHERE (request_key, user_id) IN (SELECT release_group_mbid_lower, user_id \
+         WHERE request_key IN (SELECT release_group_mbid_lower \
            FROM wanted_watches WHERE state = 'stopped' AND (?1 OR user_id = ?2)) \
+         AND EXISTS (SELECT 1 FROM wanted_watches w \
+           WHERE w.release_group_mbid_lower = acquire_album_waits.request_key \
+             AND w.user_id = acquire_album_waits.user_id \
+             AND w.state = 'stopped' AND (?1 OR w.user_id = ?2)) \
          AND NOT " + WAITER_HAS_REQUEST;
     /// Nobody on request `?1` waits for it any more.
     pub(crate) END_ROW_WAITS = "DELETE FROM acquire_album_waits \
