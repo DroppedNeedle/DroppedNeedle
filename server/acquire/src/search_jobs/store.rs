@@ -682,17 +682,27 @@ impl JobStore {
                         at,
                     )
                     .map_err(store_error)?;
-                if picked.quality_waived {
+                let loaded_plan = if picked.quality_waived {
                     let mut plan = store.task_plan(&task_id).map_err(store_error)?;
                     plan.quality_waived = true;
                     store
                         .set_task_plan(&task_id, &plan, at)
                         .map_err(store_error)?;
-                }
+                    Some(plan)
+                } else {
+                    None
+                };
                 if let Some(task) = store.get_task(&task_id).map_err(store_error)? {
                     let since = ms(task.created_at.min(picked.searched_at));
-                    waits::ask_for_owner(&store, &task, &picked.picker, ms(at), since)
-                        .map_err(store_error)?;
+                    waits::ask_for_owner(
+                        &store,
+                        &task,
+                        loaded_plan.as_ref(),
+                        &picked.picker,
+                        ms(at),
+                        since,
+                    )
+                    .map_err(store_error)?;
                 }
                 tx.execute(
                     sql::SET_JOB_STATUS.text(),

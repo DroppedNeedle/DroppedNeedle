@@ -25,9 +25,7 @@ use super::state::{AttemptDisposition, AttemptState, TaskStatus};
 use crate::db::{ms_from_secs_f64 as ms, secs_f64_from_ms as secs};
 use crate::dispatch::DispatchOrigin;
 use crate::reason::Reason;
-use crate::requests::models::RequestKind;
-use crate::requests::settle::{Fulfilled, on_task_settled};
-use crate::requests::sqlite::row_key;
+use crate::requests::settle::{Fulfilled, SettledTask, on_task_settled, task_request_key};
 
 /// Journal failures: the database's own, or a lifecycle write the journal
 /// refuses. A write closure over the journal fails with this type, so a
@@ -153,16 +151,12 @@ impl TaskRow {
     /// request for what it fetches, or the download itself when a search
     /// pick names no album. `None` for a song with no recording.
     pub(crate) fn request_key(&self) -> Option<String> {
-        if self.download_type == "track" {
-            let recording = self.recording_mbid.as_deref().filter(|id| !id.is_empty())?;
-            return Some(row_key(RequestKind::Track, recording));
-        }
-        let key = row_key(RequestKind::Album, &self.release_group_mbid);
-        Some(if key.is_empty() {
-            format!("task:{}", self.id)
-        } else {
-            key
-        })
+        task_request_key(
+            &self.id,
+            &self.download_type,
+            &self.release_group_mbid,
+            self.recording_mbid.as_deref(),
+        )
     }
 
     /// Decode one `download_tasks` row: the one mapper for the table.
@@ -509,9 +503,15 @@ impl<'conn> DownloadStore<'conn> {
         now: f64,
     ) -> Result<(), StoreError> {
         let at_ms = (now * 1000.0).round() as i64;
-        let Some(task) = self.get_task(task_id)? else {
+        let Some(row) = self
+            .conn
+            .prepare_cached(sql::TASK_SETTLE_KEY.text())?
+            .query_row([task_id], sql::TaskSettleKey::read)
+            .optional()?
+        else {
             return Ok(());
         };
+        let task = SettledTask::from_key(task_id, &row);
         let moved = on_task_settled(self.conn, &task, status, at_ms)?;
         self.fulfilled.borrow_mut().extend(moved);
         Ok(())

@@ -16,6 +16,7 @@ use super::ledger::RequestStatus;
 use super::sql;
 use crate::db::ms_from_secs_f64 as ms;
 use crate::dispatch::DispatchOrigin;
+use crate::downloads::plan::TaskPlan;
 use crate::downloads::queue_rows::Viewer;
 use crate::downloads::store::{DownloadStore, StoreError, TaskRow};
 
@@ -113,21 +114,23 @@ pub(crate) fn ask_again(
     if let Some(key) = task.request_key() {
         ask_for_listeners(store.conn(), &key, false, Some(&task.id))?;
     }
-    ask_for_owner(store, task, presser, at_ms, ms(task.created_at))
+    ask_for_owner(store, task, None, presser, at_ms, ms(task.created_at))
 }
 
 /// `presser` picked a copy for download `task`, or retried it, at `at_ms`:
 /// its owner asks for what it fetches, approved when an admin pressed, and
-/// as of `since_ms` when someone else did.
+/// as of `since_ms` when someone else did. Pass `loaded_plan` when the
+/// caller already loaded the task's plan to avoid reading it twice.
 pub(crate) fn ask_for_owner(
     store: &DownloadStore<'_>,
     task: &TaskRow,
+    loaded_plan: Option<&TaskPlan>,
     presser: &Viewer,
     at_ms: i64,
     since_ms: i64,
 ) -> Result<(), StoreError> {
     if let Some(key) = task.request_key()
-        && owner_asked(store, task)?
+        && owner_asked(store, task, loaded_plan)?
     {
         let (conn, owner) = (store.conn(), &task.user_id);
         let (by, approved) = (&presser.user_id, presser.admin);
@@ -140,7 +143,7 @@ pub(crate) fn ask_for_owner(
 /// request of theirs is still under way.
 pub(crate) fn end_for_owner(store: &DownloadStore<'_>, task: &TaskRow) -> Result<(), StoreError> {
     if let Some(key) = task.request_key()
-        && owner_asked(store, task)?
+        && owner_asked(store, task, None)?
     {
         end_unrequested(store.conn(), &key, &task.user_id)?;
     }
@@ -151,12 +154,19 @@ pub(crate) fn end_for_owner(store: &DownloadStore<'_>, task: &TaskRow) -> Result
 /// an edition fill. A retried edition fill reads as a plain retry, so its
 /// plan tells. A plan that does not read answers no, so a download stuck
 /// on one can still be stopped, and its wait is left as it is.
-fn owner_asked(store: &DownloadStore<'_>, task: &TaskRow) -> Result<bool, StoreError> {
+fn owner_asked(
+    store: &DownloadStore<'_>,
+    task: &TaskRow,
+    loaded_plan: Option<&TaskPlan>,
+) -> Result<bool, StoreError> {
     if matches!(
         task.origin,
         DispatchOrigin::Upgrade | DispatchOrigin::Edition
     ) {
         return Ok(false);
+    }
+    if let Some(plan) = loaded_plan {
+        return Ok(plan.planned_album.is_none() && plan.album_wanted.is_empty());
     }
     let plan = match store.task_plan(&task.id) {
         Err(error @ StoreError::Plan { .. }) => {

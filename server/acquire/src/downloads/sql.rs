@@ -10,6 +10,15 @@ droppedneedle_kernel::sql! {
     pub(super) fragment TASK_ROW = "SELECT * FROM download_tasks";
     /// One task by id (`?1`).
     pub(super) TASK_BY_ID = TASK_ROW + " WHERE id = ?1";
+    /// The three columns needed to settle a finished task's album waits (`?1`).
+    pub(super) TASK_SETTLE_KEY = "SELECT download_type, release_group_mbid, recording_mbid \
+             FROM download_tasks WHERE id = ?1";
+    /// The settle-key columns of one task.
+    pub(crate) row TaskSettleKey for [TASK_SETTLE_KEY] {
+        download_type: String,
+        release_group_mbid: String,
+        recording_mbid: Option<String>,
+    }
     /// Queued tasks in the worker's order: songs a person asked for first,
     /// by when they asked, then everything else oldest first. Only the
     /// request a task serves counts.

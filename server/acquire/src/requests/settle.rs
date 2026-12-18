@@ -23,8 +23,10 @@ use rusqlite::{Connection, OptionalExtension, params};
 use super::ledger::{RequestStatus, WatchOutcome};
 use super::models::RequestKind;
 use super::sql;
+use super::sqlite::row_key;
 use super::waits;
 use crate::downloads::journal::Journal;
+use crate::downloads::sql::TaskSettleKey;
 use crate::downloads::state::TaskStatus;
 use crate::downloads::store::{StoreError, TaskRow};
 use crate::flows::seams::{FlowEvent, TickSink};
@@ -93,24 +95,91 @@ fn waiting(conn: &Connection, key: &str) -> rusqlite::Result<Vec<Holder>> {
         .collect()
 }
 
-/// Land `albums` for everyone waiting for `key`. With `whole` their waits
+/// The key people wait for a download under: the stored key of a request for
+/// what it fetches, or the download itself when a search pick names no album.
+/// `None` for a song with no recording.
+pub(crate) fn task_request_key(
+    id: &str,
+    download_type: &str,
+    release_group_mbid: &str,
+    recording_mbid: Option<&str>,
+) -> Option<String> {
+    if download_type == "track" {
+        let recording = recording_mbid.filter(|id| !id.is_empty())?;
+        return Some(row_key(RequestKind::Track, recording));
+    }
+    let key = row_key(RequestKind::Album, release_group_mbid);
+    Some(if key.is_empty() {
+        format!("task:{id}")
+    } else {
+        key
+    })
+}
+
+/// The fields of a finished download needed to settle its requests and waits.
+pub(crate) struct SettledTask<'a> {
+    pub id: &'a str,
+    pub download_type: &'a str,
+    pub release_group_mbid: &'a str,
+    pub recording_mbid: Option<&'a str>,
+}
+
+impl<'a> SettledTask<'a> {
+    pub(crate) fn from_key(id: &'a str, row: &'a TaskSettleKey) -> Self {
+        Self {
+            id,
+            download_type: &row.download_type,
+            release_group_mbid: &row.release_group_mbid,
+            recording_mbid: row.recording_mbid.as_deref(),
+        }
+    }
+
+    fn request_key(&self) -> Option<String> {
+        task_request_key(
+            self.id,
+            self.download_type,
+            self.release_group_mbid,
+            self.recording_mbid,
+        )
+    }
+}
+
+/// Land `albums` for `holders` waiting on `key`. With `whole` their waits
 /// end here; with no album to land on they keep waiting.
 fn land(
     conn: &Connection,
     key: &str,
     albums: &[String],
+    holders: &[Holder],
     whole: bool,
     at_ms: i64,
 ) -> rusqlite::Result<()> {
-    if albums.is_empty() {
+    if albums.is_empty() || holders.is_empty() {
         return Ok(());
     }
-    holdings::land(conn, albums, &waiting(conn, key)?, at_ms)?;
+    holdings::land(conn, albums, holders, at_ms)?;
     if whole {
         conn.prepare_cached(sql::END_WAITS.text())?
             .execute(params![key])?;
     }
     Ok(())
+}
+
+/// Land the copy the library shows for `group` for `holders` waiting on `key`
+/// and end their waits.
+fn land_copy(
+    conn: &Connection,
+    key: &str,
+    group: &str,
+    holders: &[Holder],
+    at_ms: i64,
+) -> rusqlite::Result<()> {
+    let group = group.trim();
+    if group.is_empty() || holders.is_empty() {
+        return Ok(());
+    }
+    let copy = copy_for_group(conn, group)?.map(|copy| copy.album_id);
+    land(conn, key, copy.as_slice(), holders, true, at_ms)
 }
 
 /// The library holds what `key` asks for: the copy of album
@@ -125,8 +194,8 @@ pub(crate) fn land_library_copy(
     if group.is_empty() {
         return Ok(());
     }
-    let copy = copy_for_group(conn, group)?.map(|copy| copy.album_id);
-    land(conn, key, copy.as_slice(), true, at_ms)
+    let holders = waiting(conn, key)?;
+    land_copy(conn, key, group, &holders, at_ms)
 }
 
 /// Who a held import at `at_ms` is for: the person who pressed it
@@ -142,12 +211,16 @@ pub(crate) async fn held_import_holders(
     task: Option<&TaskRow>,
     at_ms: i64,
 ) -> Result<Vec<Holder>, StoreError> {
-    let key = task.and_then(TaskRow::request_key).unwrap_or_default();
-    let mut found = journal
-        .read("held.holders", move |store| {
-            Ok(waiting(store.conn(), &key)?)
-        })
-        .await?;
+    let mut found = match task.and_then(TaskRow::request_key) {
+        Some(key) => {
+            journal
+                .read("held.holders", move |store| {
+                    Ok(waiting(store.conn(), &key)?)
+                })
+                .await?
+        }
+        None => Vec::new(),
+    };
     let pressed = presser.map(|(user_id, _)| (user_id, at_ms));
     for (user_id, asked_at) in owner.into_iter().chain(pressed) {
         match found.iter_mut().find(|holder| holder.user_id == user_id) {
@@ -179,7 +252,7 @@ pub(crate) async fn held_import_holders(
 /// that reached the library.
 pub(crate) fn on_task_settled(
     conn: &Connection,
-    task: &TaskRow,
+    task: &SettledTask<'_>,
     outcome: TaskStatus,
     at_ms: i64,
 ) -> rusqlite::Result<Vec<Fulfilled>> {
@@ -193,14 +266,17 @@ pub(crate) fn on_task_settled(
     )?;
     let completed = outcome == TaskStatus::Completed;
     if let Some(key) = task.request_key() {
-        let placed: Vec<String> = conn
-            .prepare_cached(sql::TASK_PLACED_ALBUMS.text())?
-            .query_map(params![task.id], |row| row.get(0))?
-            .collect::<rusqlite::Result<_>>()?;
-        if completed && placed.is_empty() {
-            land_library_copy(conn, &key, &task.release_group_mbid, at_ms)?;
-        } else {
-            land(conn, &key, &placed, completed, at_ms)?;
+        let holders = waiting(conn, &key)?;
+        if !holders.is_empty() {
+            let placed: Vec<String> = conn
+                .prepare_cached(sql::TASK_PLACED_ALBUMS.text())?
+                .query_map(params![task.id], |row| row.get(0))?
+                .collect::<rusqlite::Result<_>>()?;
+            if completed && placed.is_empty() {
+                land_copy(conn, &key, task.release_group_mbid, &holders, at_ms)?;
+            } else {
+                land(conn, &key, &placed, &holders, completed, at_ms)?;
+            }
         }
         if outcome == TaskStatus::Cancelled && !rows.is_empty() {
             waits::end_request(conn, &key)?;
