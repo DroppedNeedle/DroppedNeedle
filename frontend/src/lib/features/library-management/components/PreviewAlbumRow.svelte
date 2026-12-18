@@ -17,7 +17,8 @@
 		isTagLayoutOnlyChange,
 		managementAudioFormat,
 		managementPlanTitle,
-		managementReasonLabel
+		managementReasonLabel,
+		managementSidecars
 	} from './LibraryManagementDisplay';
 
 	interface Props {
@@ -118,6 +119,7 @@
 		let tagMutations = 0;
 		let tagLayouts = 0;
 		let lyricsFiles = 0;
+		let sidecarFiles = 0;
 		let embeddedArtCount = 0;
 		let hasExternalArt = false;
 		let replacesCover = false;
@@ -133,6 +135,7 @@
 			) {
 				lyricsFiles += 1;
 			}
+			sidecarFiles += managementSidecars(item).length;
 			const art = itemArtworkSummary(item);
 			if (art.hasEmbed) embeddedArtCount += 1;
 			if (art.hasExternal) hasExternalArt = true;
@@ -149,8 +152,13 @@
 		if (embeddedArtCount > 0) ops.push(`ART ${embeddedArtCount}`);
 		else if (hasExternalArt && !replacesCover) ops.push('COVER');
 		if (lyricsFiles > 0) ops.push(`LYRICS ${lyricsFiles}`);
+		if (sidecarFiles > 0) ops.push(`SIDECARS ${sidecarFiles}`);
+		// Only an album the server filed under Organized has nothing to write. Under
+		// Ready the row may be missing a change it cannot name, so it stays silent.
 		return {
-			ops: ops.join(' · ') || (replacesCover ? '' : 'NO FILE CHANGES'),
+			ops:
+				ops.join(' · ') ||
+				(album.bucket === 'organized' && !replacesCover ? 'NO FILE CHANGES' : ''),
 			warnings,
 			replacesCover
 		};

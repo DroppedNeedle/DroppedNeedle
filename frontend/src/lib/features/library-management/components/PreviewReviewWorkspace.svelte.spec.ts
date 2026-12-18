@@ -446,7 +446,7 @@ describe('PreviewReviewWorkspace', () => {
 		expect(h.onDiscard).toHaveBeenCalled();
 	});
 
-	it('names a cover, a tag repair and a lyrics file instead of saying nothing changes', async () => {
+	it('names a cover, a tag repair, a lyrics file and a sidecar instead of saying nothing changes', async () => {
 		const coverAlbum = {
 			...worthAlbum,
 			items: [
@@ -515,21 +515,72 @@ describe('PreviewReviewWorkspace', () => {
 				}
 			]
 		};
+		const sidecarAlbum = {
+			...worthAlbum,
+			bundle_ordinal: 4,
+			local_album_id: 'album-sidecar',
+			title: 'Hail to the Thief',
+			has_cover: false,
+			items: [
+				{
+					...routineAlbum.items[0],
+					ordinal: 0,
+					item_id: 'item-sidecar',
+					local_album_id: 'album-sidecar',
+					source_relative_path: 'Radiohead/Hail to the Thief/01 2 + 2 = 5.flac',
+					destination_relative_path: 'Radiohead/Hail to the Thief/01 2 + 2 = 5.flac',
+					diff: {
+						tags_changed: false,
+						path_changed: false,
+						field_mutations: [],
+						sidecars: [
+							{
+								source_relative_path: 'Radiohead/Hail to the Thief/folder.jpg',
+								destination_relative_path: 'Radiohead/Hail to the Thief/cover.jpg'
+							}
+						]
+					},
+					will_fetch_on_apply: []
+				}
+			]
+		};
+		// The server filed this album under Ready for a reason the row cannot name.
+		const unnamedAlbum = {
+			...worthAlbum,
+			bundle_ordinal: 5,
+			local_album_id: 'album-unnamed',
+			title: 'Pablo Honey',
+			has_cover: false,
+			items: [
+				{
+					...routineAlbum.items[0],
+					ordinal: 0,
+					item_id: 'item-unnamed',
+					local_album_id: 'album-unnamed',
+					source_relative_path: 'Radiohead/Pablo Honey/01 You.flac',
+					destination_relative_path: 'Radiohead/Pablo Honey/01 You.flac',
+					diff: { tags_changed: false, path_changed: false, field_mutations: [] },
+					will_fetch_on_apply: []
+				}
+			]
+		};
 		h.albumsPages.data = {
 			pages: [
 				{
-					items: [coverAlbum, layoutAlbum, lyricsAlbum],
-					total: 3,
+					items: [coverAlbum, layoutAlbum, lyricsAlbum, sidecarAlbum, unnamedAlbum],
+					total: 5,
 					next_cursor: null
 				}
 			]
 		};
-		await render(PreviewReviewWorkspace, { jobId: 'prev-1' });
+		const { unmount } = await render(PreviewReviewWorkspace, { jobId: 'prev-1' });
 		await expect.element(page.getByText('Replaces cover')).toBeVisible();
 		await expect.element(page.getByText('TAG LAYOUT 1', { exact: true })).toBeVisible();
 		// An embedded cover is sent as a tag change too, and is not a repair.
 		await expect.element(page.getByText(/TAG LAYOUT 1 ·/)).not.toBeInTheDocument();
 		await expect.element(page.getByText('LYRICS 1', { exact: true })).toBeVisible();
+		await expect.element(page.getByText('SIDECARS 1', { exact: true })).toBeVisible();
+		await expect.element(page.getByText('Pablo Honey', { exact: true })).toBeVisible();
 		await expect.element(page.getByText('NO FILE CHANGES')).not.toBeInTheDocument();
 
 		await page.getByRole('button', { name: 'Toggle OK Computer tracks' }).click();
@@ -542,6 +593,20 @@ describe('PreviewReviewWorkspace', () => {
 			.element(page.getByText('Only how the tags are stored changes. Every value stays the same.'))
 			.toBeVisible();
 		await expect.element(page.getByText('No tag changes for this file.')).not.toBeInTheDocument();
+
+		// Only an album the server filed under Organized says nothing changes.
+		unmount();
+		h.albumsPages.data = {
+			pages: [
+				{
+					items: [{ ...unnamedAlbum, bucket: 'organized' as const }],
+					total: 1,
+					next_cursor: null
+				}
+			]
+		};
+		await render(PreviewReviewWorkspace, { jobId: 'prev-1', initialBucket: 'organized' });
+		await expect.element(page.getByText('NO FILE CHANGES')).toBeVisible();
 	});
 
 	it('skips BUNDLE_BLOCKED and triggers override_external_edit replan for TAKEN_OVER needs_call albums', async () => {
