@@ -306,6 +306,20 @@ fn sqlite_is_built_without_memory_counters() {
     );
 }
 
+/// SQLite is built without `SQLITE_ENABLE_STAT4` (`.cargo/config.toml`).
+/// With STAT4 enabled, once `ANALYZE` populates `sqlite_stat4`, SQLite expires
+/// and re-prepares cached statements on every bind against a non-unique
+/// indexed column, recompiling table triggers on every execution.
+#[test]
+fn sqlite_is_built_without_stat4() {
+    let connection = Connection::open_in_memory().unwrap();
+    let options = texts(&connection, "PRAGMA compile_options", []);
+    assert!(
+        !options.iter().any(|option| option == "ENABLE_STAT4"),
+        "{options:?}"
+    );
+}
+
 /// The SHA-256 of every file in `server/migrations/`. A file on `main` is
 /// never edited, renumbered or removed: a schema change is a new file, and
 /// a new file adds its line here.

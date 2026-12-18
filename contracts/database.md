@@ -13,9 +13,11 @@ triggers/read models, `metadata-cache.db`, Discover facts, Forget, or
   pragmas, connection hooks, `ATTACH`/`VACUUM`, leaked values inside `db/`, and
   `Lane::Bulk` inside `db/` and scan (whose writes may wait out a WAL hold).
 - `rusqlite` is the only SQLite library (`source_gates.rs` enforces it).
-- SQLite builds with `SQLITE_DEFAULT_MEMSTATUS=0` (`.cargo/config.toml` and
-  `Dockerfile`; verified by `persist_schema.rs`) to avoid a global mutex per
-  allocation.
+- SQLite builds with `SQLITE_DEFAULT_MEMSTATUS=0` and without
+  `SQLITE_ENABLE_STAT4` (`.cargo/config.toml` and `Dockerfile`; verified by
+  `persist_schema.rs`) to avoid a global mutex per allocation and to keep
+  `ANALYZE` on `sqlite_stat1` without forcing cached statements to re-prepare
+  on every non-unique indexed bind.
 - One server process per data directory: boot takes an exclusive lock
   (`DataLock::server`) so a second server refuses to start. A server started on
   v2 data holds only `DataLock::server_only` until Continue takes the shared
