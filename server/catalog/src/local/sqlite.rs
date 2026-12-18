@@ -375,10 +375,11 @@ fn favorites_value(favorites_of: Option<&str>, sort_needs_it: bool) -> Option<Va
 }
 
 impl LocalCatalog {
-    /// [`Self::totals`], except over one user's favourites: a heart does not
+    /// [`Self::totals_at`], except over one user's favourites: a heart does not
     /// move the catalog revision, so those totals are counted every time.
-    pub(crate) async fn list_totals<F>(
+    async fn list_totals_at<F>(
         &self,
+        revision: Option<i64>,
         key: String,
         favorites: bool,
         name: &'static str,
@@ -390,7 +391,7 @@ impl LocalCatalog {
         if favorites {
             self.read(name, count).await
         } else {
-            self.totals(key, name, count).await
+            self.totals_at(revision, key, name, count).await
         }
     }
 
@@ -427,15 +428,16 @@ impl LocalCatalog {
     /// How many rows each letter files ([`LETTERS`] counts) for the letters
     /// statement `text` over `values`, remembered per catalog revision
     /// under `key` unless the list is one person's.
-    async fn letters(
+    async fn letters_at(
         &self,
+        revision: Option<i64>,
         key: String,
         personal: bool,
         name: &'static str,
         text: String,
         values: Vec<Value>,
     ) -> Result<Vec<u64>, StoreError> {
-        self.list_totals(key, personal, name, move |conn| {
+        self.list_totals_at(revision, key, personal, name, move |conn| {
             rows(conn, &text, &values, sql::LetterCount::read).map(letter_counts)
         })
         .await
@@ -463,7 +465,8 @@ impl LocalCatalog {
         values.extend(album_filter_values(filter));
         values.push(Value::Integer(-1));
         // The rule list's `total_key` shares this key; see there.
-        self.letters(
+        self.letters_at(
+            scope.revision(),
             format!("album letters {sort:?} {filter:?}"),
             favorites || filter.rating.is_some() || filter.missing_album_ids.is_some(),
             "library.albums.letters",
@@ -543,7 +546,8 @@ impl LocalCatalog {
         };
         // The rule list's `total_key` shares this key; see there.
         let total = self
-            .list_totals(
+            .list_totals_at(
+                scope.revision(),
                 format!("albums {filter:?}"),
                 favorites_of.is_some()
                     || filter.rating.is_some()
@@ -752,7 +756,7 @@ impl LocalCatalog {
             .await?;
         let artists = self.hydrate_artists(&Seen::everything(), &ids).await?;
         let (total, led, contributors) = self
-            .artist_totals(scope, q, None, ArtistBounds::default())
+            .artist_totals(None, scope, q, None, ArtistBounds::default())
             .await?;
         Ok((artists, total, led, contributors))
     }
@@ -880,7 +884,7 @@ impl LocalCatalog {
         };
         let items = self.hydrate_artists(&Seen::everything(), &ids).await?;
         let (total, led, contributors) = self
-            .artist_totals(scope, q, favorites_of, bounds.clone())
+            .artist_totals(view.revision(), scope, q, favorites_of, bounds.clone())
             .await?;
         Ok((KeyedPage { items, total, next }, led, contributors))
     }
@@ -912,7 +916,8 @@ impl LocalCatalog {
             min_tracks: bounds.min_tracks.is_some(),
             rated: bounds.rating.is_some(),
         };
-        self.letters(
+        self.letters_at(
+            view.revision(),
             format!("artist letters {scope:?} {q:?} {bounds:?}"),
             walk.favorites || walk.rated,
             "library.artists.letters",
@@ -927,6 +932,7 @@ impl LocalCatalog {
     /// everyone's artists are remembered per catalog revision.
     async fn artist_totals(
         &self,
+        revision: Option<i64>,
         scope: ArtistScope,
         q: Option<&str>,
         favorites_of: Option<&str>,
@@ -942,7 +948,8 @@ impl LocalCatalog {
         let uncached = favorites || bounds.rating.is_some();
         let (min_tracks, rated) = (bounds.min_tracks.is_some(), bounds.rating.is_some());
         let totals = self
-            .list_totals(
+            .list_totals_at(
+                revision,
                 format!("artists {scope:?} {q:?} {bounds:?}"),
                 uncached,
                 "library.artists.count",
@@ -1091,6 +1098,19 @@ impl LocalCatalog {
         Ok((albums.into_iter().collect(), credits.into_iter().collect()))
     }
 
+    /// One live artist row by id, without its per-view counts. None is absence,
+    /// never failure.
+    pub(crate) async fn artist_identity(
+        &self,
+        id: &str,
+    ) -> Result<Option<ArtistRecord>, StoreError> {
+        let values = vec![Value::Text(id.to_owned())];
+        self.read("library.artists.get", move |conn| {
+            first(conn, sql::ARTIST_BY_ID.text(), &values, artist_row)
+        })
+        .await
+    }
+
     /// One artist by id, counted over the view. None is absence, never
     /// failure: an artist with no album in the view still answers, at zero.
     pub async fn get_artist(
@@ -1098,13 +1118,7 @@ impl LocalCatalog {
         view: &LibraryView,
         id: &str,
     ) -> Result<Option<ArtistRecord>, StoreError> {
-        let values = vec![Value::Text(id.to_owned())];
-        let found = self
-            .read("library.artists.get", move |conn| {
-                first(conn, sql::ARTIST_BY_ID.text(), &values, artist_row)
-            })
-            .await?;
-        let Some(found) = found else {
+        let Some(found) = self.artist_identity(id).await? else {
             return Ok(None);
         };
         let seen = self.seen(view).await?;
@@ -1181,7 +1195,8 @@ impl LocalCatalog {
             None => sql::track_letters_like(sort, favorites),
         };
         // The rule list's `total_key` shares this key; see there.
-        self.letters(
+        self.letters_at(
+            scope.revision(),
             format!("track letters {sort:?} {filter:?}"),
             favorites || filter.rating.is_some(),
             "library.tracks.letters",
@@ -1290,7 +1305,8 @@ impl LocalCatalog {
             count_values.extend(filter_values);
             // The rule list's `total_key` shares this key; see there.
             let totals = self
-                .list_totals(
+                .list_totals_at(
+                    scope.revision(),
                     format!("tracks {filter:?}"),
                     uncached,
                     "library.tracks.count",

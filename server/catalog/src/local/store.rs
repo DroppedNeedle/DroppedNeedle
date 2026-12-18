@@ -248,6 +248,54 @@ pub(crate) struct Tally {
     pub(crate) second: u64,
 }
 
+/// Shared handle to the per-revision memo, passed into read closures so a
+/// single WAL snapshot can recall or populate cached counts without an extra
+/// pooled read.
+#[derive(Clone, Debug)]
+pub(crate) struct CatalogMemo(Arc<Mutex<Totals>>);
+
+impl CatalogMemo {
+    /// Remembered counted vector under `key` at `revision`.
+    pub(crate) fn recall_counted(&self, revision: i64, key: &str) -> Option<Vec<u64>> {
+        lock(&self.0).recall(revision, |memo| &mut memo.counted, key)
+    }
+
+    /// Remember `value` under `key` at `revision`.
+    pub(crate) fn keep_counted(&self, revision: i64, key: String, value: Vec<u64>) {
+        lock(&self.0).keep(revision, |memo| &mut memo.counted, TOTALS_CAP, key, value);
+    }
+
+    /// Live track count of `folded_genre` at `revision`, from the warm genres
+    /// tally if remembered, else from a previous per-genre probe at `revision`.
+    pub(crate) fn genre_tracks(&self, revision: i64, folded_genre: &str) -> Option<u64> {
+        let memo = lock(&self.0);
+        if memo.revision != revision {
+            return None;
+        }
+        if let Some(genres) = memo.tallies.get("library.genres") {
+            return Some(
+                genres
+                    .iter()
+                    .find(|tally| tally.key == folded_genre)
+                    .map_or(0, |tally| tally.first),
+            );
+        }
+        let key = format!("genre.tracks {folded_genre}");
+        memo.counted
+            .get(&key)
+            .and_then(|counts| counts.first().copied())
+    }
+
+    /// Remember a per-genre track probe at `revision`.
+    pub(crate) fn keep_genre_tracks(&self, revision: i64, folded_genre: &str, tracks: u64) {
+        self.keep_counted(
+            revision,
+            format!("genre.tracks {folded_genre}"),
+            vec![tracks],
+        );
+    }
+}
+
 impl LocalCatalog {
     /// Reads over `db`.
     pub fn new(db: Db) -> Self {
@@ -386,6 +434,11 @@ impl LocalCatalog {
         &self.db
     }
 
+    /// Shared handle to the per-revision memo.
+    pub(crate) fn catalog_memo(&self) -> CatalogMemo {
+        CatalogMemo(Arc::clone(&self.totals))
+    }
+
     /// The totals `key` names at the catalog revision now: remembered from
     /// an earlier page, else counted by `count` in a read named `name`.
     pub(crate) async fn totals<F>(
@@ -397,13 +450,36 @@ impl LocalCatalog {
     where
         F: FnOnce(&Connection) -> rusqlite::Result<Vec<u64>> + Send + 'static,
     {
-        self.memoised(key, name, |memo| &mut memo.counted, TOTALS_CAP, count)
-            .await
+        self.totals_at(None, key, name, count).await
+    }
+
+    /// [`LocalCatalog::totals`], reusing `revision` when the caller already
+    /// read `catalog_revision` in this request.
+    pub(crate) async fn totals_at<F>(
+        &self,
+        revision: Option<i64>,
+        key: String,
+        name: &'static str,
+        count: F,
+    ) -> Result<Vec<u64>, StoreError>
+    where
+        F: FnOnce(&Connection) -> rusqlite::Result<Vec<u64>> + Send + 'static,
+    {
+        self.memoised_at(
+            revision,
+            key,
+            name,
+            |memo| &mut memo.counted,
+            TOTALS_CAP,
+            count,
+        )
+        .await
     }
 
     /// The tallies `key` names, remembered as [`LocalCatalog::totals`].
-    pub(crate) async fn tallies<F>(
+    pub(crate) async fn tallies_at<F>(
         &self,
+        revision: Option<i64>,
         key: String,
         name: &'static str,
         count: F,
@@ -411,13 +487,22 @@ impl LocalCatalog {
     where
         F: FnOnce(&Connection) -> rusqlite::Result<Vec<Tally>> + Send + 'static,
     {
-        self.memoised(key, name, |memo| &mut memo.tallies, TALLIES_CAP, count)
-            .await
+        self.memoised_at(
+            revision,
+            key,
+            name,
+            |memo| &mut memo.tallies,
+            TALLIES_CAP,
+            count,
+        )
+        .await
     }
 
-    /// One slot of the memo at the catalog revision now, `cap` keys wide.
-    async fn memoised<T, F>(
+    /// One slot of the memo at `revision` (or the catalog revision now when
+    /// absent), `cap` keys wide.
+    async fn memoised_at<T, F>(
         &self,
+        revision: Option<i64>,
         key: String,
         name: &'static str,
         slot: fn(&mut Totals) -> &mut HashMap<String, T>,
@@ -428,45 +513,21 @@ impl LocalCatalog {
         T: Clone + Send + 'static,
         F: FnOnce(&Connection) -> rusqlite::Result<T> + Send + 'static,
     {
-        let revision: i64 = self
-            .read("library.catalog.revision", |conn| {
-                scalar(conn, sql::CATALOG_REVISION.text(), &[])
-            })
-            .await?;
+        let revision = match revision {
+            Some(revision) => revision,
+            None => {
+                self.read("library.catalog.revision", |conn| {
+                    scalar(conn, sql::CATALOG_REVISION.text(), &[])
+                })
+                .await?
+            }
+        };
         if let Some(counted) = self.memo().recall(revision, slot, &key) {
             return Ok(counted);
         }
         let counted = self.read(name, count).await?;
         self.memo().keep(revision, slot, cap, key, counted.clone());
         Ok(counted)
-    }
-
-    /// [`LocalCatalog::totals`] with a key read in the same snapshot as the
-    /// count: `key` reads it, and `count` runs only where nothing is
-    /// remembered under it.
-    pub(crate) async fn totals_in_snapshot<K, F>(
-        &self,
-        name: &'static str,
-        key: K,
-        count: F,
-    ) -> Result<Vec<u64>, StoreError>
-    where
-        K: FnOnce(&Connection) -> rusqlite::Result<String> + Send + 'static,
-        F: FnOnce(&Connection) -> rusqlite::Result<Vec<u64>> + Send + 'static,
-    {
-        let memo = Arc::clone(&self.totals);
-        let slot: fn(&mut Totals) -> &mut HashMap<String, Vec<u64>> = |memo| &mut memo.counted;
-        self.read(name, move |conn| {
-            let revision: i64 = scalar(conn, sql::CATALOG_REVISION.text(), &[])?;
-            let key = key(conn)?;
-            if let Some(counted) = lock(&memo).recall(revision, slot, &key) {
-                return Ok(counted);
-            }
-            let counted = count(conn)?;
-            lock(&memo).keep(revision, slot, TOTALS_CAP, key, counted.clone());
-            Ok(counted)
-        })
-        .await
     }
 
     fn memo(&self) -> std::sync::MutexGuard<'_, Totals> {

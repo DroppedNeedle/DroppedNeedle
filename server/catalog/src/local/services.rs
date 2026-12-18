@@ -718,6 +718,18 @@ async fn album_record(deps: &LibraryDeps, id: &str) -> Result<AlbumRecord, Libra
         .ok_or(LibraryFailure::NotFound)
 }
 
+/// Resolve a local artist id, alias, retired id or MusicBrainz artist id to
+/// its live local artist id without loading its counts. Unknown ids are 404.
+async fn resolve_artist_id(deps: &LibraryDeps, id: &str) -> Result<String, LibraryFailure> {
+    if let Some(current) = deps.catalog.current_artist(id).await? {
+        return Ok(current);
+    }
+    deps.catalog
+        .artist_for_mbid(id)
+        .await?
+        .ok_or(LibraryFailure::NotFound)
+}
+
 /// The catalog artist an id names now, as [`album_record`] does for albums,
 /// or the artist linked to it when the id is a MusicBrainz artist id, so a
 /// provider artist page can ask by the id it holds. Unknown ids are 404.
@@ -727,18 +739,9 @@ async fn artist_record(
     view: &LibraryView,
     id: &str,
 ) -> Result<ArtistRecord, LibraryFailure> {
-    if let Some(current) = deps.catalog.current_artist(id).await?
-        && let Some(record) = deps.catalog.get_artist(view, &current).await?
-    {
-        return Ok(record);
-    }
-    let linked = deps
-        .catalog
-        .artist_for_mbid(id)
-        .await?
-        .ok_or(LibraryFailure::NotFound)?;
+    let current = resolve_artist_id(deps, id).await?;
     deps.catalog
-        .get_artist(view, &linked)
+        .get_artist(view, &current)
         .await?
         .ok_or(LibraryFailure::NotFound)
 }
@@ -1144,10 +1147,10 @@ pub async fn artist_albums(
         sql::title_keys().len(),
         false,
     )?;
-    let artist = artist_record(deps, view, artist_id).await?;
+    let artist_id = resolve_artist_id(deps, artist_id).await?;
     let page = deps
         .catalog
-        .led_albums(view, &artist.id, limit, &after)
+        .led_albums(view, &artist_id, limit, &after)
         .await?;
     album_page(deps, view, order, &after, page).await
 }
@@ -1168,10 +1171,10 @@ pub async fn artist_appearances(
         sql::title_keys().len(),
         false,
     )?;
-    let artist = artist_record(deps, view, artist_id).await?;
+    let artist_id = resolve_artist_id(deps, artist_id).await?;
     let page = deps
         .catalog
-        .artist_appearances(view, &artist.id, limit, &after)
+        .artist_appearances(view, &artist_id, limit, &after)
         .await?;
     album_page(deps, view, order, &after, page).await
 }
@@ -1190,7 +1193,12 @@ pub async fn artist_gap(
 
     let limit = u64::try_from(query.limit.unwrap_or(6).clamp(1, 12)).unwrap_or(6);
     // Only its identity is read here, never its counts.
-    let artist = artist_record(deps, &LibraryView::everything(), artist_id).await?;
+    let current = resolve_artist_id(deps, artist_id).await?;
+    let artist = deps
+        .catalog
+        .artist_identity(&current)
+        .await?
+        .ok_or(LibraryFailure::NotFound)?;
     let Some(mbid) = artist
         .artist_mbid
         .as_deref()
@@ -1449,9 +1457,13 @@ pub(crate) async fn list_smart_tracks(
 /// play count, then the server's review queue, unidentified albums and last
 /// finished scan, which are work on the one set of files.
 pub async fn stats(deps: &LibraryDeps, view: &LibraryView) -> Result<StatsView, LibraryFailure> {
-    let record = deps.catalog.stats(view).await?;
+    let seen = deps.catalog.seen(view).await?;
+    let record = deps.catalog.stats_in(&seen).await?;
     let extras = deps.catalog.stats_extras().await?;
-    let (albums, artists, tracks) = deps.catalog.favorite_counts(view).await?;
+    let (albums, artists, tracks) = deps
+        .catalog
+        .favorite_counts_in(view.user_id(), &seen)
+        .await?;
     let your_plays = deps.catalog.user_play_count(view.user_id()).await?;
     let lossless_tracks = record
         .format_breakdown

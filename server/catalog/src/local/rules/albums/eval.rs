@@ -28,7 +28,7 @@ use crate::local::store::{LocalCatalog, count, scalar, unsigned};
 use crate::local::stores::{
     After, AlbumFilter, AlbumRecord, AlbumRulesFilter, AlbumSort, KeyedPage, LETTERS, StoreError,
 };
-use crate::local::view::sql::ViewLead;
+use crate::local::view::sql::{ViewAlbumSort, ViewLead, ViewPageLead, ViewPageShape};
 use crate::local::view::{FILTER_KEEPS, Seen, ViewScope, Walked, every_row, one_past};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -581,7 +581,23 @@ struct Counted {
     user_id: String,
     group: AlbumRuleGroup,
     effective_favorites: bool,
+    unfiltered_toolbar: bool,
     filter_values: Vec<Value>,
+}
+
+fn album_toolbar_unfiltered(filter: &AlbumFilter, effective_favorites: bool) -> bool {
+    filter.q.is_none()
+        && filter.artist_id.is_none()
+        && filter.decade.is_none()
+        && filter.genre.is_none()
+        && filter.year_from.is_none()
+        && filter.year_to.is_none()
+        && filter.lossless.is_none()
+        && filter.formats.is_empty()
+        && filter.min_tracks.is_none()
+        && filter.rating.is_none()
+        && filter.missing_album_ids.is_none()
+        && !effective_favorites
 }
 
 impl Counted {
@@ -602,6 +618,7 @@ impl Counted {
             user_id: rules.user_id,
             group: rules.group,
             effective_favorites,
+            unfiltered_toolbar: album_toolbar_unfiltered(filter, effective_favorites),
             filter_values: album_filter_values(filter),
         };
         (counted, personal)
@@ -756,14 +773,25 @@ impl LocalCatalog {
                     return Ok((Vec::new(), None, Some(0), seen));
                 };
                 let (lead, _) = seen.album_page(walked);
-                let walk = build_walk_binds(
-                    &plan,
-                    &read.user_id,
-                    sort,
-                    after_owned.seed,
-                    read.effective_favorites,
-                    &read.filter_values,
-                );
+                let lean = if !seeded
+                    && !seen.is_everything()
+                    && read.group.rules.is_empty()
+                    && read.unfiltered_toolbar
+                {
+                    ViewAlbumSort::from_sort(sort).zip(ViewPageLead::from_lead(lead))
+                } else {
+                    None
+                };
+                let walk = || {
+                    build_walk_binds(
+                        &plan,
+                        &read.user_id,
+                        sort,
+                        after_owned.seed,
+                        read.effective_favorites,
+                        &read.filter_values,
+                    )
+                };
                 let start = if let Some(key) = &after_owned.key {
                     Start::After(key.clone())
                 } else if after_owned.offset == 0 {
@@ -775,7 +803,7 @@ impl LocalCatalog {
                     } else {
                         albums_sql::smart_album_catalog_key_at(mode, sort, descending, lead)
                     };
-                    let mut key_binds = walk.clone();
+                    let mut key_binds = walk();
                     key_binds.extend([count(1), count(after_owned.offset - 1)]);
                     seen.rows(conn, &key_sql, &key_binds, |row| key_of(row, width))?
                         .into_iter()
@@ -785,20 +813,40 @@ impl LocalCatalog {
                 let (ids, next) = match start {
                     Start::PastEnd => (Vec::new(), None),
                     Start::Top | Start::After(_) => {
-                        let shape = SmartAlbumShape {
-                            mode,
-                            descending,
-                            after_cursor: matches!(start, Start::After(_)),
-                        };
-                        let mut page_binds = walk;
-                        if let Start::After(key) = &start {
-                            page_binds.extend(base_sql::after_values(&keys, key));
-                        }
-                        page_binds.push(one_past(limit));
-                        let page_sql = if seeded {
-                            albums_sql::smart_album_seeded_page(sort, shape, lead.rule())
+                        let after_cursor = matches!(start, Start::After(_));
+                        let (page_sql, page_binds) = if let Some((lean_sort, lean_lead)) = lean {
+                            let mut binds = Vec::new();
+                            if let Start::After(key) = &start {
+                                binds.extend(base_sql::after_values(&keys, key));
+                            }
+                            binds.push(one_past(limit));
+                            let shape = ViewPageShape {
+                                descending,
+                                after_cursor,
+                            };
+                            (
+                                crate::local::view::sql::view_album_page(
+                                    lean_sort, shape, lean_lead,
+                                ),
+                                binds,
+                            )
                         } else {
-                            albums_sql::smart_album_catalog_page(sort, shape, lead)
+                            let shape = SmartAlbumShape {
+                                mode,
+                                descending,
+                                after_cursor,
+                            };
+                            let mut binds = walk();
+                            if let Start::After(key) = &start {
+                                binds.extend(base_sql::after_values(&keys, key));
+                            }
+                            binds.push(one_past(limit));
+                            let sql_text = if seeded {
+                                albums_sql::smart_album_seeded_page(sort, shape, lead.rule())
+                            } else {
+                                albums_sql::smart_album_catalog_page(sort, shape, lead)
+                            };
+                            (sql_text, binds)
                         };
                         let keyed = seen.rows(conn, &page_sql, &page_binds, |row| {
                             let key = key_of(row, width)?;
