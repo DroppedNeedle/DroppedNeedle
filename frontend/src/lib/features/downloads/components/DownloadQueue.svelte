@@ -38,7 +38,7 @@
 	const isAdmin = $derived(authStore.isAdmin);
 	const quarantineQuery = getQuarantineQuery(() => isAdmin);
 	// Every download and upload whose files wait for a decision, one entry each.
-	const heldQuery = getHeldEntriesQuery();
+	const heldQuery = getHeldEntriesQuery(() => ({ all: isAdmin }));
 	const held = $derived(heldQuery.data?.entries ?? []);
 	const heldTaskIds = $derived(
 		new Set(

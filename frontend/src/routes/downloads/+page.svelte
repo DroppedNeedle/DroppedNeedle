@@ -28,7 +28,7 @@
 	// Files kept for a decision stay reachable while no download source is on;
 	// with one on, the queue lists them.
 	const heldQuery = getHeldEntriesQuery(
-		() => ({}),
+		() => ({ all: isAdmin }),
 		() => loaded && !configured
 	);
 	const held = $derived(heldQuery.data?.entries ?? []);
