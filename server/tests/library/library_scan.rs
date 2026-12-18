@@ -5999,6 +5999,62 @@ async fn albums_a_retag_joins_are_not_followed() {
         assert_eq!(retag_pairs(&rig), vec![], "{name}");
         assert_eq!(match_of(&rig, &one), matched("rel-1", "manual"), "{name}");
     }
+
+    // Chained moves in one window carry `added` holdings in file order,
+    // even when the middle album's id sorts below the first album's.
+    {
+        let mut rig = RegroupRig::new("scan-chained-holdings");
+        let anchor_1 = vec!["a/91.flac".to_owned()];
+        let anchor_2 = vec!["a/92.flac".to_owned()];
+        let anchor_3 = vec!["a/93.flac".to_owned()];
+        let (one_title, two_title, three_title) = ("One", "Two", "Three");
+        rig.tag(&anchor_1, one_title);
+        rig.tag(&anchor_2, two_title);
+        rig.tag(&anchor_3, three_title);
+        rig.scan().await;
+        let id_one = rig.album_of("a/91.flac");
+        let id_two = rig.album_of("a/92.flac");
+        let id_c = rig.album_of("a/93.flac");
+        // Put the larger id on 01.flac (A) and the smaller on 02.flac (B),
+        // so B's id sorts below A's while 01.flac still moves before 02.flac.
+        let (id_a, title_a, id_b, title_b) = if id_one > id_two {
+            (id_one, one_title, id_two, two_title)
+        } else {
+            (id_two, two_title, id_one, one_title)
+        };
+        assert!(id_b < id_a);
+        let f1 = vec!["a/01.flac".to_owned()];
+        let f2 = vec!["a/02.flac".to_owned()];
+        rig.tag(&f1, title_a);
+        rig.tag(&f2, title_b);
+        rig.scan().await;
+        assert_eq!(rig.album_of("a/01.flac"), id_a);
+        assert_eq!(rig.album_of("a/02.flac"), id_b);
+        rig.run(&format!(
+            "{PERSON} DELETE FROM library_user_albums; \
+             INSERT INTO library_user_albums (user_id, local_album_id, state, changed_at) \
+             VALUES ('u1', '{id_a}', 'added', 1);"
+        ));
+
+        // One window moves 01.flac A -> B and 02.flac B -> C.
+        rig.tag(&f1, title_b);
+        rig.tag(&f2, three_title);
+        rig.scan().await;
+
+        assert_eq!(rig.album_of("a/01.flac"), id_b);
+        assert_eq!(rig.album_of("a/02.flac"), id_c);
+        for (label, album) in [("B", &id_b), ("C", &id_c)] {
+            assert_eq!(
+                rig.text(&format!(
+                    "SELECT state FROM library_user_albums \
+                     WHERE user_id = 'u1' AND local_album_id = '{album}'"
+                ))
+                .as_deref(),
+                Some("added"),
+                "chained scan move must carry added holding onto {label}"
+            );
+        }
+    }
 }
 
 /// A user for rows that must name a person.

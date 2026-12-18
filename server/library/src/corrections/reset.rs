@@ -74,6 +74,13 @@ pub(super) fn reset(
             params![album.id, dest, moved_tracks_json],
         )?;
     }
+    crate::holdings::follow_moved_albums(
+        tx,
+        landing
+            .iter()
+            .filter(|(dest, (ids, _))| *dest != &album.id && !ids.is_empty())
+            .map(|(dest, _)| (album.id.as_str(), dest.as_str())),
+    )?;
 
     let mut retired = Vec::new();
     let mut scattered = None;

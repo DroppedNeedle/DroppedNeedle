@@ -11,10 +11,9 @@
 //! it. One rule, [`state_for`], decides whether an album lands as theirs
 //! or waits for an admin. Explicit writes ([`land`]) write over an ask,
 //! and over a removal older than the ask that brought the album. Automatic
-//! ones ([`from_playlist`], [`follow_moved_albums`], and the migration's
-//! trigger when songs move to another album row) only fill a person's
-//! missing rows, so they never bring back a removal. [`follow_album`] is
-//! the one exception: a retired album's row wins over the survivor's
+//! ones ([`from_playlist`] and [`follow_moved_albums`]) only fill a
+//! person's missing rows, so they never bring back a removal. [`follow_album`]
+//! is the one exception: a retired album's row wins over the survivor's
 //! older removal, and its `added` over the survivor's `asked`, as the
 //! newer and the more explicit row. A removal never spreads: removing one
 //! album never hides another.
