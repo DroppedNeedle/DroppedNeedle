@@ -2551,6 +2551,7 @@ async fn a_query_asks_musicbrainz_once_per_endpoint() {
 const ITUNES_LOOKUP: &str = "http://127.0.0.1:9/itunes/lookup";
 const SPOTIFY_TOKEN: &str = "http://127.0.0.1:9/spotify-accounts/api/token";
 const SPOTIFY_API: &str = "http://127.0.0.1:9/spotify";
+const SPOTIFY_LINKS: &str = "http://127.0.0.1:9/spotify-links";
 const YOUTUBE_OEMBED: &str = "http://127.0.0.1:9/youtube-oembed";
 
 /// A full search for `query` on `app`, with the answer's body.
@@ -2764,10 +2765,23 @@ async fn an_apple_music_link_shows_only_close_matches() {
 }
 
 /// A Spotify link is read with the server's Spotify app, no one's sign-in:
-/// an app token, then the track's ISRC.
+/// an app token, then the track's ISRC. A short link is that track once
+/// its one hop's page names it.
 #[tokio::test]
 async fn a_spotify_link_is_read_with_the_servers_app() {
     let wire = Arc::new(ScriptedWire::new());
+    wire.answer(
+        &format!("{SPOTIFY_LINKS}/ShortCode1"),
+        307,
+        &[("location", "https://spotify.app.link/ShortCode1?_p=x")],
+        Vec::new(),
+    );
+    wire.answer(
+        "https://spotify.app.link/ShortCode1",
+        200,
+        &[],
+        r#"<a href="https://open.spotify.com/track/1a2B3c4D5e6F7g8H9i0JkL?si=x">"#,
+    );
     wire.on(
         droppedneedle_providers::executor::Method::Post,
         SPOTIFY_TOKEN,
@@ -2815,13 +2829,15 @@ async fn a_spotify_link_is_read_with_the_servers_app() {
     .await;
 
     let body = search_for(
-        app,
+        app.clone(),
         "https://open.spotify.com/track/1a2B3c4D5e6F7g8H9i0JkL?si=x",
     )
     .await;
     assert_eq!(body["link"], "read", "{body}");
     assert_eq!(body["tracks"][0]["musicbrainz_id"], "rec-opener");
     assert_eq!(musicbrainz_queries(&wire), vec!["isrc:QZAAA2600001"]);
+    let body = search_for(app, "Opener https://spotify.link/ShortCode1").await;
+    assert_eq!(body["tracks"][0]["musicbrainz_id"], "rec-opener", "{body}");
     let sent = wire.sent();
     let token = sent
         .iter()

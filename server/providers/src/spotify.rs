@@ -22,7 +22,10 @@ use crate::RequestPriority;
 use crate::cache::CacheKey;
 use crate::client::{decode, parse_base, unusable_base};
 use crate::error::ProviderError;
-use crate::executor::{Answer, Backoff, Executor, Request, Spec, Url, standard_classify};
+use crate::executor::{
+    Answer, Backoff, Executor, RedirectRule, Redirects, Request, Spec, Url, never_foreign,
+    standard_classify,
+};
 
 pub mod models;
 
@@ -37,6 +40,12 @@ pub const SOURCE: &str = "spotify";
 pub const API_BASE: &str = "https://api.spotify.com/v1";
 /// Spotify accounts origin: the authorize page and the token grants.
 pub const ACCOUNTS_BASE: &str = "https://accounts.spotify.com";
+/// Spotify's short-link origin (`spotify.link`), which song links follow.
+pub const LINKS_BASE: &str = "https://spotify.link";
+/// The one host a short link may send its reader on to.
+const APP_LINK_HOST: &str = "spotify.app.link";
+/// Largest short-link page read; the page is about 8 KiB.
+const MAX_LINK_PAGE_BYTES: usize = 64 * 1024;
 /// OAuth scopes the import asks for. `user-library-read` reads Liked
 /// Songs.
 pub const SCOPES: &str =
@@ -154,6 +163,46 @@ impl From<TokenAnswer> for TokenGrant {
     }
 }
 
+/// A short link's one hop: to `spotify.app.link` over https on the default
+/// port, or on the short link's own origin. Credentials are never followed.
+static LINK_HOPS: RedirectRule = RedirectRule {
+    max_hops: 1,
+    next: link_hop,
+    foreign: never_foreign,
+};
+
+fn link_hop(from: &Url, to: &Url) -> Option<Url> {
+    if !to.username().is_empty() || to.password().is_some() {
+        return None;
+    }
+    let app_link = to.scheme() == "https"
+        && to.port().is_none()
+        && to
+            .domain()
+            .is_some_and(|host| host.eq_ignore_ascii_case(APP_LINK_HOST));
+    let mut next = to.clone();
+    next.set_fragment(None);
+    (app_link || to.origin() == from.origin()).then_some(next)
+}
+
+/// The Spotify track a short link's page sends the browser to: the id of
+/// every `https://open.spotify.com/track/` address on it, when they all
+/// name the same 22-character id.
+fn page_track(page: &[u8]) -> Option<String> {
+    const TRACK: &str = "https://open.spotify.com/track/";
+    let page = String::from_utf8_lossy(page);
+    let mut ids = page.match_indices(TRACK).map(|(at, _)| {
+        let id: String = page[at + TRACK.len()..]
+            .chars()
+            .take_while(char::is_ascii_alphanumeric)
+            .collect();
+        (id.len() == 22).then_some(id)
+    });
+    let first = ids.next()??;
+    ids.all(|id| id.as_deref() == Some(first.as_str()))
+        .then_some(first)
+}
+
 /// How long before its expiry an app token is replaced.
 const APP_TOKEN_MARGIN: Duration = Duration::from_secs(60);
 
@@ -172,6 +221,7 @@ pub struct SpotifyClient {
     accounts: Executor,
     api_base: Option<Url>,
     accounts_base: Option<Url>,
+    links_base: Option<Url>,
     app_token: Arc<Mutex<Option<AppToken>>>,
 }
 
@@ -185,20 +235,23 @@ impl std::fmt::Debug for SpotifyClient {
 }
 
 impl SpotifyClient {
-    /// Calls through `executor` to the Web API at `api_base`, and through
-    /// `accounts` to the accounts host at `accounts_base`.
+    /// Calls through `executor` to the Web API at `api_base` and the short
+    /// links at `links_base`, and through `accounts` to the accounts host
+    /// at `accounts_base`.
     #[must_use]
     pub fn new(
         executor: Executor,
         accounts: Executor,
         api_base: &str,
         accounts_base: &str,
+        links_base: &str,
     ) -> Self {
         Self {
             executor,
             accounts,
             api_base: parse_base(api_base, SOURCE),
             accounts_base: parse_base(accounts_base, SOURCE),
+            links_base: parse_base(links_base, SOURCE),
             app_token: Arc::new(Mutex::new(None)),
         }
     }
@@ -340,6 +393,38 @@ impl SpotifyClient {
             }
         }
         read
+    }
+
+    /// The track Spotify short link `code` (`spotify.link/{code}`) leads
+    /// to, read from the page it answers with after at most one hop
+    /// ([`LINK_HOPS`]); `None` when it leads nowhere else or to anything
+    /// but one track. Nothing past that page is fetched.
+    ///
+    /// Checked on 2026-12-18: a short link answers a 307 to
+    /// `spotify.app.link/{code}`, whose page sends the browser to
+    /// `https://open.spotify.com/track/{id}`.
+    ///
+    /// # Errors
+    ///
+    /// The typed failure of the call.
+    pub async fn short_link(
+        &self,
+        code: &str,
+        priority: RequestPriority,
+    ) -> Result<Option<String>, ProviderError> {
+        let base = self
+            .links_base
+            .as_ref()
+            .ok_or_else(|| unusable_base(SOURCE))?;
+        let request = Request::get(base, &[code], &[])
+            .map_err(|_| unusable_base(SOURCE))?
+            .max_body(MAX_LINK_PAGE_BYTES)
+            .redirects(Redirects::Follow(&LINK_HOPS));
+        match self.executor.send(request, priority).await {
+            Ok(reply) => Ok(page_track(reply.bytes())),
+            Err(ProviderError::NotFound { .. } | ProviderError::Redirect { .. }) => Ok(None),
+            Err(error) => Err(error),
+        }
     }
 
     /// One Basic-auth grant on the accounts host.
@@ -598,5 +683,84 @@ mod tests {
             })
             .collect();
         assert_eq!(bearers, ["Bearer first", "Bearer second"]);
+    }
+
+    /// A short link is read from the page its one hop to
+    /// `spotify.app.link` answers, and counts only when that page names one
+    /// track. A hop anywhere else is never taken.
+    #[tokio::test]
+    async fn a_short_link_is_read_from_its_one_hop() {
+        let wire = Arc::new(ScriptedWire::new());
+        let page = |ids: &[&str]| {
+            ids.iter()
+                .map(|id| format!(r#"<a href="https://open.spotify.com/track/{id}?si=x">"#))
+                .collect::<String>()
+        };
+        for (code, to) in [
+            ("Track1", "https://spotify.app.link/Track1?_p=x"),
+            ("Two1", "https://spotify.app.link/Two1"),
+            ("Away1", "https://spotify.app.link.example.test/Away1"),
+        ] {
+            wire.answer(
+                &format!("http://fake/links/{code}"),
+                307,
+                &[("location", to)],
+                Vec::new(),
+            );
+        }
+        let one = "1a2B3c4D5e6F7g8H9i0JkL";
+        wire.answer(
+            "https://spotify.app.link/Track1",
+            200,
+            &[],
+            page(&[one, one]),
+        );
+        wire.answer(
+            "https://spotify.app.link/Two1",
+            200,
+            &[],
+            page(&[one, "2a2B3c4D5e6F7g8H9i0JkL"]),
+        );
+        wire.answer(
+            "http://fake/links/Album1",
+            200,
+            &[],
+            "https://open.spotify.com/album/x",
+        );
+        let providers = Providers::unpaced_at(
+            wire.clone(),
+            ProviderEndpoints {
+                spotify_links: "http://fake/links".to_owned(),
+                ..ProviderEndpoints::closed()
+            },
+        );
+        let read = |code| {
+            providers
+                .spotify
+                .short_link(code, RequestPriority::UserInitiated)
+        };
+
+        assert_eq!(read("Track1").await.ok().flatten().as_deref(), Some(one));
+        assert_eq!(
+            read("Two1").await.ok(),
+            Some(None),
+            "two tracks name nothing"
+        );
+        assert_eq!(
+            read("Album1").await.ok(),
+            Some(None),
+            "no track on the page"
+        );
+        assert_eq!(
+            read("Away1").await.ok(),
+            Some(None),
+            "a foreign hop is refused"
+        );
+        assert!(
+            wire.sent()
+                .iter()
+                .all(|sent| sent.url.host_str() != Some("spotify.app.link.example.test")),
+            "the foreign hop was not fetched"
+        );
     }
 }

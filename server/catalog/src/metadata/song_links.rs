@@ -10,8 +10,9 @@
 //! guess. A song whose ISRC MusicBrainz files under nothing is looked for by
 //! name too, as many are listed without their ISRCs. Spotify is read with the
 //! server's Spotify app, without anyone's sign-in, and YouTube only while it
-//! is switched on. Ids must match each service's pattern, and logs carry
-//! `service:id`, never the link.
+//! is switched on. A Spotify short link takes one hop to `spotify.app.link`
+//! and counts only when that page names one Spotify track. Ids must match
+//! each service's pattern, and logs carry `service:id`, never the link.
 
 use std::fmt;
 use std::time::Duration;
@@ -46,6 +47,8 @@ pub enum SongLink {
     Spotify(String),
     /// A YouTube video.
     YouTube(String),
+    /// A Spotify short link's code (`spotify.link/{code}`).
+    SpotifyShort(String),
 }
 
 impl fmt::Display for SongLink {
@@ -54,6 +57,7 @@ impl fmt::Display for SongLink {
             Self::AppleMusic { id, country } => write!(f, "apple:{country}:{id}"),
             Self::Spotify(id) => write!(f, "spotify:{id}"),
             Self::YouTube(id) => write!(f, "youtube:{id}"),
+            Self::SpotifyShort(code) => write!(f, "spotify-short:{code}"),
         }
     }
 }
@@ -91,6 +95,7 @@ fn parse_word(word: &str) -> Option<SongLink> {
         }
         ("www.youtube.com" | "youtube.com" | "m.youtube.com", ["shorts", id])
         | ("youtu.be", [id]) => youtube_id(id).map(SongLink::YouTube),
+        ("spotify.link", [code]) => short_code(code).map(SongLink::SpotifyShort),
         ("song.link", ["s", id]) => spotify_id(id).map(SongLink::Spotify),
         // shortcut: song.link's Apple ids carry no store, so the US one is
         // asked; read the store once song.link links name one.
@@ -105,6 +110,12 @@ fn apple(country: &str, id: &str) -> Option<SongLink> {
         id: store_id(id)?,
         country: country_ok.then(|| country.to_ascii_lowercase())?,
     })
+}
+
+/// A short link's code: 1 to 40 letters and digits.
+fn short_code(code: &str) -> Option<String> {
+    (!code.is_empty() && code.len() <= 40 && code.bytes().all(|b| b.is_ascii_alphanumeric()))
+        .then(|| code.to_owned())
 }
 
 /// An Apple Music store id: digits only.
@@ -283,7 +294,9 @@ impl Catalog {
         let started = tokio::time::Instant::now();
         let settings = self.upstream().settings();
         let spotify = match link {
-            SongLink::Spotify(_) => Some(settings.spotify_app().ok_or(LinkUnread::NeedsSpotify)?),
+            SongLink::Spotify(_) | SongLink::SpotifyShort(_) => {
+                Some(settings.spotify_app().ok_or(LinkUnread::NeedsSpotify)?)
+            }
             SongLink::YouTube(_) if !settings.youtube_on() => return Err(LinkUnread::Unreadable),
             _ => None,
         };
@@ -388,14 +401,24 @@ impl Catalog {
                     artist: song.artist_name,
                     duration_secs: song.track_time_millis.map(|ms| ms / 1000),
                 }),
-            SongLink::Spotify(id) => {
+            SongLink::Spotify(_) | SongLink::SpotifyShort(_) => {
                 let Some(app) = spotify else {
                     return Ok(None);
+                };
+                let id = match link {
+                    SongLink::SpotifyShort(code) => {
+                        match upstream.spotify().short_link(code, priority).await? {
+                            Some(id) => id,
+                            None => return Ok(None),
+                        }
+                    }
+                    SongLink::Spotify(id) => id.clone(),
+                    _ => return Ok(None),
                 };
                 let read = upstream.spotify().app_track(
                     &app.client_id,
                     app.client_secret.expose(),
-                    id,
+                    &id,
                     priority,
                 );
                 match read.await {
@@ -474,12 +497,18 @@ mod tests {
                 "https://www.youtube.com/shorts/hTWKbfoikeg",
                 Some(SongLink::YouTube("hTWKbfoikeg".to_owned())),
             ),
+            (
+                "https://spotify.link/hRkBrwub9xb",
+                Some(SongLink::SpotifyShort("hRkBrwub9xb".to_owned())),
+            ),
             // Not songs, not supported services, or not well formed.
             ("https://www.deezer.com/track/13791930", None),
             ("https://link.deezer.com/s/31Wq4dKe1ARDAb5TeNIGh", None),
             ("https://song.link/d/13791930", None),
             ("https://www.youtube.com/watch?v=short", None),
             ("https://www.youtube.com/channel/hTWKbfoikeg", None),
+            ("https://spotify.link/a/b", None),
+            ("https://spotify.link.example.test/hRkBrwub9xb", None),
             (
                 "https://music.apple.com/us/album/nevermind/1440783617",
                 None,
