@@ -123,41 +123,32 @@ pub(super) fn follow_regrouped(
         return Ok(None);
     }
     let followed = savepoint(tx, "follow_album", || {
-        tx.execute(
-            crate::scan::sql::COPY_ALBUM_GROUPING.text(),
-            params![album_id, target],
-        )?;
-        tx.execute(
-            crate::scan::sql::MOVE_ALBUM_TRACKS.text(),
-            params![album_id, target],
-        )?;
-        tx.execute(
-            crate::scan::sql::DROP_ALBUM_CREDITS.text(),
-            params![album_id],
-        )?;
-        tx.execute(
-            crate::scan::sql::MOVE_ALBUM_CREDITS.text(),
-            params![album_id, target],
-        )?;
+        tx.prepare_cached(crate::scan::sql::COPY_ALBUM_GROUPING.text())?
+            .execute(params![album_id, target])?;
+        tx.prepare_cached(crate::scan::sql::MOVE_ALBUM_TRACKS.text())?
+            .execute(params![album_id, target])?;
+        tx.prepare_cached(crate::scan::sql::DROP_ALBUM_CREDITS.text())?
+            .execute(params![album_id])?;
+        tx.prepare_cached(crate::scan::sql::MOVE_ALBUM_CREDITS.text())?
+            .execute(params![album_id, target])?;
         mark_stale(tx, album_id)?;
-        tx.execute(crate::scan::sql::DROP_ALBUM_ARTWORK.text(), params![target])?;
-        tx.execute(crate::scan::sql::DROP_ALBUM_JOBS.text(), params![target])?;
+        tx.prepare_cached(crate::scan::sql::DROP_ALBUM_ARTWORK.text())?
+            .execute(params![target])?;
+        tx.prepare_cached(crate::scan::sql::DROP_ALBUM_JOBS.text())?
+            .execute(params![target])?;
         settle_followed_match(tx, target, album_id, now)?;
         // What people made of the new row since an earlier window of this
         // run created it. Every play filed under the new row names one of
         // the tracks moved above, or no track, so each lands on the kept
         // row. Written by track all the same: a play must never be parted
         // from its track should the new row ever hold another album's.
-        tx.execute(
-            crate::scan::sql::MOVE_ALBUM_PLAYS.text(),
-            params![album_id, target],
-        )?;
+        tx.prepare_cached(crate::scan::sql::MOVE_ALBUM_PLAYS.text())?
+            .execute(params![album_id, target])?;
         retarget_references(tx, "album", target, album_id)?;
-        tx.execute(
-            crate::scan::sql::MOVE_ALBUM_PLAYLIST_TRACKS.text(),
-            params![album_id, target],
-        )?;
-        tx.execute(crate::scan::sql::DROP_ALBUM.text(), params![target])?;
+        tx.prepare_cached(crate::scan::sql::MOVE_ALBUM_PLAYLIST_TRACKS.text())?
+            .execute(params![album_id, target])?;
+        tx.prepare_cached(crate::scan::sql::DROP_ALBUM.text())?
+            .execute(params![target])?;
         stamp_if_retagged_by_hand(tx, album_id, album_id, now)
     })?;
     match followed {
@@ -322,15 +313,12 @@ pub(super) fn drop_if_empty(tx: &Connection, album_id: &str) -> rusqlite::Result
         return Ok(());
     }
     let dropped = savepoint(tx, "drop_album", || {
-        tx.execute(
-            crate::scan::sql::DROP_ALBUM_CREDITS.text(),
-            params![album_id],
-        )?;
-        tx.execute(
-            crate::scan::sql::DROP_ALBUM_ARTWORK.text(),
-            params![album_id],
-        )?;
-        tx.execute(crate::scan::sql::DROP_ALBUM.text(), params![album_id])
+        tx.prepare_cached(crate::scan::sql::DROP_ALBUM_CREDITS.text())?
+            .execute(params![album_id])?;
+        tx.prepare_cached(crate::scan::sql::DROP_ALBUM_ARTWORK.text())?
+            .execute(params![album_id])?;
+        tx.prepare_cached(crate::scan::sql::DROP_ALBUM.text())?
+            .execute(params![album_id])
     })?;
     if let Err(error) = dropped {
         tracing::debug!(%error, album_id, "emptied album still referenced; kept");
