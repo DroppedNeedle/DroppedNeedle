@@ -11,7 +11,7 @@
 //! it. One rule, [`state_for`], decides whether an album lands as theirs
 //! or waits for an admin. Explicit writes ([`land`]) write over an ask,
 //! and over a removal older than the ask that brought the album. Automatic
-//! ones ([`from_playlist`], [`follow_continuation`], and the migration's
+//! ones ([`from_playlist`], [`follow_moved_albums`], and the migration's
 //! trigger when songs move to another album row) only fill a person's
 //! missing rows, so they never bring back a removal. [`follow_album`] is
 //! the one exception: a retired album's row wins over the survivor's
@@ -25,8 +25,6 @@
 //! [`sql::HEAD`]).
 
 pub mod sql;
-
-use std::collections::HashMap;
 
 use droppedneedle_auth::{LibraryMode, LibrarySetting, Principal, Role};
 use rusqlite::{Connection, OptionalExtension, params};
@@ -101,7 +99,10 @@ fn json_ids(ids: &[String]) -> rusqlite::Result<String> {
 
 /// Music was placed on `albums`: each holder gains them under
 /// [`state_for`]. Keyed on where the files went, so a partial landing, a
-/// late identification and a replayed commit land the same albums.
+/// late identification and a replayed commit land the same albums. Reads
+/// each holder's account by primary key inside the write loop (one PK seek
+/// per holder, measured faster than passing a JSON id list or scanning
+/// `auth_users`).
 pub fn land(
     tx: &Connection,
     albums: &[String],
@@ -111,21 +112,12 @@ pub fn land(
     if albums.is_empty() || holders.is_empty() {
         return Ok(());
     }
-    let ids: Vec<String> = holders
-        .iter()
-        .map(|holder| holder.user_id.clone())
-        .collect();
-    let accounts: HashMap<String, Principal> = tx
-        .prepare_cached(sql::ACCOUNTS.text())?
-        .query_map(params![json_ids(&ids)?], sql::Account::read)?
-        .map(|row| row.map(|row| (row.id.clone(), acting(row))))
-        .collect::<rusqlite::Result<_>>()?;
     let mut write = tx.prepare_cached(sql::LAND.text())?;
     for holder in holders {
-        let Some(person) = accounts.get(&holder.user_id) else {
+        let Some(person) = account(tx, &holder.user_id)? else {
             continue;
         };
-        let state = state_for(person, holder.approval);
+        let state = state_for(&person, holder.approval);
         for album in albums {
             write.execute(params![holder.user_id, at, album, state, holder.asked_at])?;
         }
@@ -133,27 +125,12 @@ pub fn land(
     Ok(())
 }
 
-/// Files `track_ids` were placed: the albums they went to land for
-/// `holders`, as [`land`] does, in one read.
-pub fn land_tracks(
-    tx: &Connection,
-    track_ids: &[String],
-    holders: &[Holder],
-    at: i64,
-) -> rusqlite::Result<()> {
-    let albums: Vec<String> = tx
-        .prepare_cached(sql::ALBUMS_OF_TRACKS.text())?
-        .query_map(params![json_ids(track_ids)?], |row| row.get(0))?
-        .collect::<rusqlite::Result<_>>()?;
-    land(tx, &albums, holders, at)
-}
-
 /// Songs `track_ids` went into a playlist of `owner`'s own: their albums
 /// join the owner's library under [`state_for`], where the owner has no
 /// row. Sticky: a song leaving the playlist later takes nothing out.
 pub fn from_playlist(
     tx: &Connection,
-    owner: &str,
+    owner: &Principal,
     track_ids: &[String],
     approval: bool,
     at: i64,
@@ -161,15 +138,12 @@ pub fn from_playlist(
     if track_ids.is_empty() {
         return Ok(());
     }
-    let Some(person) = account(tx, owner)? else {
-        return Ok(());
-    };
     tx.prepare_cached(sql::ADD_TRACK_ALBUMS.text())?
         .execute(params![
-            owner,
+            owner.user_id(),
             at,
             json_ids(track_ids)?,
-            state_for(&person, approval)
+            state_for(owner, approval)
         ])?;
     Ok(())
 }
@@ -180,19 +154,34 @@ pub fn from_playlist(
 /// older than theirs, or, for an `added`, only an ask. Removals stay
 /// behind.
 pub fn follow_album(tx: &Connection, retired: &str, survivor: &str) -> rusqlite::Result<()> {
-    let mut follow = tx.prepare_cached(sql::FOLLOW_ALBUM.text())?;
-    for state in [HoldingState::Added, HoldingState::Asked] {
-        follow.execute(params![retired, survivor, state])?;
-    }
+    tx.prepare_cached(sql::FOLLOW_ALBUM.text())?
+        .execute(params![retired, survivor])?;
     tx.prepare_cached(sql::DROP_ALBUM_ASKS.text())?
         .execute(params![retired])?;
     Ok(())
 }
 
-/// Missing track `old` continued into track `new`: everyone who added the
-/// old track's album gains the new track's album.
-pub fn follow_continuation(tx: &Connection, old: &str, new: &str) -> rusqlite::Result<()> {
-    tx.prepare_cached(sql::FOLLOW_CONTINUATION.text())?
-        .execute(params![old, new])?;
+/// Songs moved or continued from one album onto another: for each distinct
+/// `(old_album, new_album)` pair, everyone who added `old_album` gains
+/// `new_album` where they have no row there. Only `added` travels.
+pub fn follow_moved_albums<S, T>(
+    tx: &Connection,
+    pairs: impl IntoIterator<Item = (S, T)>,
+) -> rusqlite::Result<()>
+where
+    S: AsRef<str>,
+    T: AsRef<str>,
+{
+    let mut iter = pairs.into_iter().peekable();
+    if iter.peek().is_none() {
+        return Ok(());
+    }
+    let mut follow = tx.prepare_cached(sql::FOLLOW_MOVED_ALBUM.text())?;
+    for (old, new) in iter {
+        let (old, new) = (old.as_ref(), new.as_ref());
+        if old != new {
+            follow.execute(params![old, new])?;
+        }
+    }
     Ok(())
 }

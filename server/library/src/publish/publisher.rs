@@ -308,16 +308,20 @@ pub(super) fn commit_bundle(
     // placements (bumping row_revision once) and adopt new tracks.
     let mut moved_albums: Vec<(&str, &str)> = Vec::new();
     let mut synced_album_tracks: Vec<crate::scan::sqlite_store::PublishedAlbumTrack> = Vec::new();
-    // Adopted tracks by the people whose libraries their albums join.
+    // Adopted albums by the people whose libraries they join.
     let mut held_for: Vec<(&[crate::holdings::Holder], Vec<String>)> = Vec::new();
     for (track, written) in commit.tracks.iter().zip(&written) {
         if let Some(adoption) = &track.adopt {
-            let joined = adopt_track(conn, track, adoption)?;
+            let (joined, album_id) = adopt_track(conn, track, adoption)?;
             if !adoption.holders.is_empty() {
                 let holders = adoption.holders.as_slice();
                 match held_for.iter_mut().find(|(those, _)| *those == holders) {
-                    Some((_, tracks)) => tracks.push(track.track_id.clone()),
-                    None => held_for.push((holders, vec![track.track_id.clone()])),
+                    Some((_, albums)) => {
+                        if !albums.contains(&album_id) {
+                            albums.push(album_id);
+                        }
+                    }
+                    None => held_for.push((holders, vec![album_id])),
                 }
             }
             if let Some(identity) = &track.identity {
@@ -398,8 +402,8 @@ pub(super) fn commit_bundle(
             ],
         )?;
     }
-    for (holders, tracks) in held_for {
-        crate::holdings::land_tracks(conn, &tracks, holders, crate::clock::ms(now))?;
+    for (holders, albums) in held_for {
+        crate::holdings::land(conn, &albums, holders, crate::clock::ms(now))?;
     }
     if !synced_album_tracks.is_empty() {
         crate::scan::sqlite_store::sync_published_album_groupings(conn, &synced_album_tracks, now)?;
@@ -735,7 +739,7 @@ fn adopt_track(
     conn: &Connection,
     track: &TrackCommit,
     adoption: &super::planner::Adoption,
-) -> Result<Option<JoinedAlbum>, PublishError> {
+) -> Result<(Option<JoinedAlbum>, String), PublishError> {
     use crate::scan::sqlite_store::Adopted;
 
     let joined = match &adoption.join {
@@ -784,11 +788,11 @@ fn adopt_track(
             album_id: joined.as_ref().map(|joined| joined.album_id.as_str()),
         },
     )?;
-    if adopted != track.track_id {
+    if adopted.track_id != track.track_id {
         return Err(PublishError::Catalog(
             format!(
-                "imported file took track {adopted}, not the planned {}",
-                track.track_id
+                "imported file took track {}, not the planned {}",
+                adopted.track_id, track.track_id
             )
             .into(),
         ));
@@ -796,7 +800,7 @@ fn adopt_track(
     if joined.is_some() {
         conn.execute(
             crate::publish::sql::LOCK_TRACK_MEMBERSHIP.text(),
-            rusqlite::params![adopted],
+            rusqlite::params![adopted.track_id],
         )?;
     }
     // Provenance, as v2 recorded it: how the file came in, and which
@@ -804,13 +808,13 @@ fn adopt_track(
     conn.execute(
         crate::publish::sql::SET_TRACK_INGEST.text(),
         rusqlite::params![
-            adopted,
+            adopted.track_id,
             adoption.download_task_id,
             adoption.source_path,
             adoption.ingest_source
         ],
     )?;
-    Ok(joined)
+    Ok((joined, adopted.album_id))
 }
 
 /// Read each adopted file of a commit before its transaction: what the

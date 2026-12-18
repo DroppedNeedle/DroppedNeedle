@@ -102,10 +102,7 @@ droppedneedle_kernel::sql! {
          library_mode, adds_need_approval";
     /// One account by id.
     pub(super) ACCOUNT = "SELECT " + ACCOUNT_COLUMNS + " FROM auth_users WHERE id = ?1";
-    /// The accounts with ids `?1` (a JSON list).
-    pub(super) ACCOUNTS = "SELECT " + ACCOUNT_COLUMNS + " FROM auth_users \
-         WHERE id IN (SELECT value FROM json_each(?1))";
-    pub(super) row Account for [ACCOUNT, ACCOUNTS] {
+    pub(super) row Account for [ACCOUNT] {
         id: String,
         role: String,
         name: Option<String>,
@@ -127,21 +124,18 @@ droppedneedle_kernel::sql! {
          WHERE library_user_albums.state <> 'added' \
          AND library_user_albums.state <> excluded.state \
          AND NOT (library_user_albums.state = 'removed' AND library_user_albums.changed_at > ?5)";
-    /// The albums tracks `?1` (a JSON list) are on.
-    pub(super) ALBUMS_OF_TRACKS = "SELECT DISTINCT local_album_id FROM local_tracks \
-         WHERE id IN (SELECT value FROM json_each(?1))";
     /// The albums of tracks `?3` (a JSON list) join person `?1`'s library
     /// as `?4` at `?2`, where they have no row: never over a removal.
     pub(super) ADD_TRACK_ALBUMS = "INSERT INTO library_user_albums (user_id, local_album_id, \
          state, changed_at) SELECT DISTINCT ?1, t.local_album_id, ?4, " + NEXT_STAMP + " \
          FROM local_tracks t WHERE t.id IN (SELECT value FROM json_each(?3)) \
          ON CONFLICT DO NOTHING";
-    /// Copy the `?3` rows of album `?1` onto album `?2`, where the person
-    /// has no row there, only a removal older than theirs, or, for an
-    /// `added`, only an ask.
+    /// Copy the `added` and `asked` rows of album `?1` onto album `?2`, where
+    /// the person has no row there, only a removal older than theirs, or, for
+    /// an `added`, only an ask.
     pub(super) FOLLOW_ALBUM = "INSERT INTO library_user_albums (user_id, local_album_id, state, \
          changed_at) SELECT m.user_id, ?2, m.state, m.changed_at FROM library_user_albums m \
-         WHERE m.local_album_id = ?1 AND m.state = ?3 \
+         WHERE m.local_album_id = ?1 AND m.state IN ('added', 'asked') \
          ON CONFLICT (user_id, local_album_id) DO UPDATE SET state = excluded.state, \
          changed_at = excluded.changed_at \
          WHERE (library_user_albums.state = 'removed' \
@@ -150,13 +144,12 @@ droppedneedle_kernel::sql! {
     /// Drop album `?1`'s asks: they moved onto the album that took its place.
     pub(super) DROP_ALBUM_ASKS = "DELETE FROM library_user_albums \
          WHERE local_album_id = ?1 AND state = 'asked'";
-    /// Everyone who added the album of track `?1` gains the album of track
-    /// `?2`, where they have no row there.
-    pub(super) FOLLOW_CONTINUATION = "INSERT INTO library_user_albums (user_id, local_album_id, \
-         state, changed_at) SELECT m.user_id, n.local_album_id, 'added', m.changed_at \
-         FROM local_tracks o JOIN local_tracks n ON n.id = ?2 \
-         JOIN library_user_albums m ON m.local_album_id = o.local_album_id AND m.state = 'added' \
-         WHERE o.id = ?1 AND n.local_album_id <> o.local_album_id \
+    /// Everyone who added album `?1` gains album `?2`, where they have no
+    /// row there.
+    pub(super) FOLLOW_MOVED_ALBUM = "INSERT INTO library_user_albums (user_id, local_album_id, \
+         state, changed_at) SELECT m.user_id, ?2, 'added', m.changed_at \
+         FROM library_user_albums m \
+         WHERE m.local_album_id = ?1 AND m.state = 'added' \
          ON CONFLICT DO NOTHING";
     /// The head of person `:view_user`'s library: how many albums they
     /// removed, how many are their own, and their latest change stamp

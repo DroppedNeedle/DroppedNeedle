@@ -1105,9 +1105,13 @@ pub(super) fn commit(
                 album_id: None,
             },
         )?;
-        if adopted != track_id {
+        if adopted.track_id != track_id {
             return Err(PublishError::Catalog(
-                format!("the file put back took track {adopted}, not {track_id}").into(),
+                format!(
+                    "the file put back took track {}, not {track_id}",
+                    adopted.track_id
+                )
+                .into(),
             ));
         }
     }
