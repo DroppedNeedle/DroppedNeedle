@@ -1,9 +1,9 @@
 <!--
 	Albums the library holds more than once: every release group two or more
-	albums own, unmatched albums beside same-named ones, marked when two
-	copies share a release, the copies name different releases, or one has
-	fewer tracks. Each copy opens its album page. Nothing here deletes or
-	merges.
+	albums own, unmatched albums beside same-named ones, and one recording on
+	two albums, marked when two copies share a release, the copies name
+	different releases, one has fewer tracks, or they share a recording. Each
+	copy opens its album page. Nothing here deletes or merges.
 -->
 <script lang="ts">
 	import { CopyCheck, GitMerge } from 'lucide-svelte';
@@ -39,7 +39,8 @@
 	const classLabels: Record<DuplicateClass, string> = {
 		same_release: 'Same release',
 		different_releases: 'Different releases',
-		incomplete_copy: 'Fewer tracks'
+		incomplete_copy: 'Fewer tracks',
+		repeated_recording: 'Repeated recording'
 	};
 
 	const sourceLabels: Record<DuplicateDecisionSource, string> = {
@@ -51,7 +52,7 @@
 
 	function classTone(kind: DuplicateClass): 'warning' | 'info' | 'neutral' {
 		if (kind === 'incomplete_copy') return 'warning';
-		return kind === 'different_releases' ? 'info' : 'neutral';
+		return kind === 'different_releases' || kind === 'repeated_recording' ? 'info' : 'neutral';
 	}
 
 	function mostTracks(group: DuplicateGroup): number {
@@ -66,6 +67,7 @@
 	function evidenceLine(copy: DuplicateCopy): string {
 		if (copy.evidence === 'file_tags') return 'Grouped by its tags';
 		if (copy.evidence === 'same_names') return 'Same title and artist';
+		if (copy.evidence === 'recording') return 'Shares the recording';
 		return copy.decision_source ? `Matched, ${sourceLabels[copy.decision_source]}` : 'Matched';
 	}
 

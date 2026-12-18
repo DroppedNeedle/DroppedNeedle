@@ -54,8 +54,8 @@ pub struct DuplicateCopyView {
     pub release_mbid: Option<String>,
     /// Who set that match.
     pub decision_source: Option<DecisionSource>,
-    /// How the copy names its group: its match row, its files' tags, or
-    /// its title and album artist.
+    /// How the copy names its group: its match row, its files' tags, its
+    /// title and album artist, or the recording it holds.
     pub evidence: DuplicateEvidence,
     /// Its match is a guess its files contradict.
     pub doubted: bool,
@@ -82,15 +82,16 @@ impl From<&DuplicateCopy> for DuplicateCopyView {
 /// Albums the library lists more than once.
 #[derive(Debug, Serialize, ToSchema)]
 pub struct DuplicateGroupView {
-    /// The release group the copies share, or `local:<album id>` for
-    /// same-named albums that own none.
+    /// The release group the copies share, `local:<album id>` for
+    /// same-named albums that own none, or `recording:<recording mbid>`
+    /// for albums that hold one recording.
     pub id: String,
-    /// The first copy's title, to name the group by.
+    /// The group's title: the first copy's, or the recording's.
     pub title: String,
-    /// The first copy's artist.
+    /// The group's artist, read like the title.
     pub artist: String,
     /// What the copies show: a shared release, different releases, a copy
-    /// with fewer tracks. Empty when none applies.
+    /// with fewer tracks, a shared recording. Empty when none applies.
     pub classes: Vec<DuplicateClass>,
     pub copies: Vec<DuplicateCopyView>,
 }
