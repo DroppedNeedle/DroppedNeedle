@@ -23,13 +23,15 @@ use super::super::{
 };
 use super::sql::{self as albums_sql, AlbumSeedProbe, SmartAlbumLetterCount, SmartAlbumShape};
 use crate::local::sql as base_sql;
-use crate::local::sqlite::{Start, album_filter_values, first_total, key_of, split_page};
-use crate::local::store::{LocalCatalog, count, scalar, unsigned};
+use crate::local::sqlite::{
+    Start, album_filter_values, albums_by_id_on_conn, first_total, key_of, split_page,
+};
+use crate::local::store::{CatalogMemo, count, scalar, unsigned};
 use crate::local::stores::{
-    After, AlbumFilter, AlbumRecord, AlbumRulesFilter, AlbumSort, KeyedPage, LETTERS, StoreError,
+    After, AlbumFilter, AlbumRecord, AlbumRulesFilter, AlbumSort, KeyedPage, LETTERS,
 };
 use crate::local::view::sql::{ViewAlbumSort, ViewLead, ViewPageLead, ViewPageShape};
-use crate::local::view::{FILTER_KEEPS, Seen, ViewScope, Walked, every_row, one_past};
+use crate::local::view::{FILTER_KEEPS, Seen, Walked, every_row, one_past};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum AlbumSeedArm {
@@ -679,6 +681,22 @@ impl Counted {
         lead: ViewLead,
         sort: AlbumSort,
     ) -> rusqlite::Result<Vec<u64>> {
+        if lead == ViewLead::Everything && self.group.rules.is_empty() {
+            let mut values: Vec<Value> = if self.effective_favorites {
+                vec![Value::Text(self.user_id.clone())]
+            } else {
+                Vec::new()
+            };
+            values.extend(self.filter_values.iter().cloned());
+            values.push(every_row());
+            return crate::local::view::album_letters_everything(
+                conn,
+                sort,
+                self.effective_favorites,
+                &values,
+            )
+            .map(|list| fold_letter_counts(list.into_iter().map(|r| (r.letter, r.counted))));
+        }
         let plan = self.plan(conn)?;
         let Some((seeded, mode)) = plan.active_dispatch() else {
             return Ok(vec![0; LETTERS]);
@@ -737,198 +755,170 @@ fn total_key(
     )
 }
 
-impl LocalCatalog {
-    /// One page of owned albums the view keeps, filtered by the filter's
-    /// smart [`AlbumRuleGroup`] when it has one, for caller `user_id`.
-    #[allow(clippy::too_many_arguments)]
-    pub(crate) async fn list_smart_albums(
-        &self,
-        scope: &ViewScope,
-        user_id: &str,
-        filter: &AlbumFilter,
-        sort: AlbumSort,
-        descending: bool,
-        limit: u64,
-        after: &After,
-    ) -> Result<KeyedPage<AlbumRecord>, StoreError> {
-        let (counted, personal) = Counted::of(user_id, filter, sort);
-        let keys = base_sql::album_keys(sort, descending);
-        let width = keys.len();
-        let walked = walked(filter, &counted, sort, after.offset.saturating_add(limit));
-        let after_owned = after.clone();
-        let scope = scope.clone();
-        let read = counted.clone();
-
-        // Share one WAL read snapshot across the person's head, artist
-        // resolution, seed probes, offset key lookup, page key read, and
-        // personal total so they agree.
-        let (ids, next, inline_total, seen) = self
-            .read("library.albums.smart_list", move |conn| {
-                let seen = scope.seen(conn)?;
-                if seen.is_empty() {
-                    return Ok((Vec::new(), None, Some(0), seen));
-                }
-                let plan = read.plan(conn)?;
-                let Some((seeded, mode)) = plan.active_dispatch() else {
-                    return Ok((Vec::new(), None, Some(0), seen));
-                };
-                let (lead, _) = seen.album_page(walked);
-                let lean = if !seeded
-                    && !seen.is_everything()
-                    && read.group.rules.is_empty()
-                    && read.unfiltered_toolbar
-                {
-                    ViewAlbumSort::from_sort(sort).zip(ViewPageLead::from_lead(lead))
-                } else {
-                    None
-                };
-                let walk = || {
-                    build_walk_binds(
-                        &plan,
-                        &read.user_id,
-                        sort,
-                        after_owned.seed,
-                        read.effective_favorites,
-                        &read.filter_values,
-                    )
-                };
-                let start = if let Some(key) = &after_owned.key {
-                    Start::After(key.clone())
-                } else if after_owned.offset == 0 {
-                    Start::Top
-                } else {
-                    let key_sql = if seeded {
-                        let rule = lead.rule();
-                        albums_sql::smart_album_seeded_key_at(mode, sort, descending, rule)
-                    } else {
-                        albums_sql::smart_album_catalog_key_at(mode, sort, descending, lead)
-                    };
-                    let mut key_binds = walk();
-                    key_binds.extend([count(1), count(after_owned.offset - 1)]);
-                    seen.rows(conn, &key_sql, &key_binds, |row| key_of(row, width))?
-                        .into_iter()
-                        .next()
-                        .map_or(Start::PastEnd, Start::After)
-                };
-                let (ids, next) = match start {
-                    Start::PastEnd => (Vec::new(), None),
-                    Start::Top | Start::After(_) => {
-                        let after_cursor = matches!(start, Start::After(_));
-                        let (page_sql, page_binds) = if let Some((lean_sort, lean_lead)) = lean {
-                            let mut binds = Vec::new();
-                            if let Start::After(key) = &start {
-                                binds.extend(base_sql::after_values(&keys, key));
-                            }
-                            binds.push(one_past(limit));
-                            let shape = ViewPageShape {
-                                descending,
-                                after_cursor,
-                            };
-                            (
-                                crate::local::view::sql::view_album_page(
-                                    lean_sort, shape, lean_lead,
-                                ),
-                                binds,
-                            )
-                        } else {
-                            let shape = SmartAlbumShape {
-                                mode,
-                                descending,
-                                after_cursor,
-                            };
-                            let mut binds = walk();
-                            if let Start::After(key) = &start {
-                                binds.extend(base_sql::after_values(&keys, key));
-                            }
-                            binds.push(one_past(limit));
-                            let sql_text = if seeded {
-                                albums_sql::smart_album_seeded_page(sort, shape, lead.rule())
-                            } else {
-                                albums_sql::smart_album_catalog_page(sort, shape, lead)
-                            };
-                            (sql_text, binds)
-                        };
-                        let keyed = seen.rows(conn, &page_sql, &page_binds, |row| {
-                            let key = key_of(row, width)?;
-                            let id: String = row.get(width - 1)?;
-                            Ok((id, key))
-                        })?;
-                        split_page(keyed, limit)
-                    }
-                };
-                let inline_total = if personal {
-                    Some(seen.total(conn, |conn, seen, lead| {
-                        read.count_planned(conn, seen, lead, plan.clone())
-                    })?)
-                } else {
-                    None
-                };
-                Ok((ids, next, inline_total, seen))
-            })
-            .await?;
-
-        let mut albums = self.albums_by_id(&ids).await?;
-        let items = ids.iter().filter_map(|id| albums.remove(id)).collect();
-        let total = match inline_total {
-            Some(total) => total,
-            None => self.album_total(&seen, filter, counted).await?,
-        };
-        Ok(KeyedPage { items, total, next })
+/// One page of owned albums the view keeps inside an already-open WAL snapshot,
+/// filtered by the filter's smart [`AlbumRuleGroup`] when present.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn list_smart_albums_on_conn(
+    conn: &Connection,
+    seen: &Seen,
+    memo: &CatalogMemo,
+    user_id: &str,
+    filter: &AlbumFilter,
+    sort: AlbumSort,
+    descending: bool,
+    limit: u64,
+    after: &After,
+) -> rusqlite::Result<KeyedPage<AlbumRecord>> {
+    if seen.is_empty() {
+        return Ok(KeyedPage {
+            items: Vec::new(),
+            total: 0,
+            next: None,
+        });
     }
-
-    /// How many albums of the view `filter` keeps, remembered.
-    async fn album_total(
-        &self,
-        seen: &Seen,
-        filter: &AlbumFilter,
-        counted: Counted,
-    ) -> Result<u64, StoreError> {
-        let key = total_key("albums", filter, &counted.group, None);
-        let totals = self
-            .seen_totals(
-                seen,
-                &key,
-                false,
-                "library.albums.smart_count",
-                move |conn, seen, lead| Ok(vec![counted.count(conn, seen, lead)?]),
-            )
-            .await?;
-        Ok(first_total(&totals))
-    }
-
-    /// How many albums the view keeps: the list's total with no filter.
-    pub(crate) async fn seen_album_count(&self, seen: &Seen) -> Result<u64, StoreError> {
-        if seen.is_empty() {
-            return Ok(0);
-        }
-        let filter = AlbumFilter::default();
-        let (counted, _) = Counted::of("", &filter, AlbumSort::Name);
-        self.album_total(seen, &filter, counted).await
-    }
-
-    /// Letter index counts for the albums [`Self::list_smart_albums`] lists.
-    pub(crate) async fn smart_album_letters(
-        &self,
-        scope: &ViewScope,
-        user_id: &str,
-        filter: &AlbumFilter,
-        sort: AlbumSort,
-    ) -> Result<Vec<u64>, StoreError> {
-        let (counted, personal) = Counted::of(user_id, filter, sort);
-        let seen = self.seen_in(scope).await?;
-        if seen.is_empty() {
-            return Ok(vec![0; LETTERS]);
-        }
-        let key = total_key("album letters", filter, &counted.group, Some(sort));
-        // Share one WAL read snapshot across artist resolution, seed probes,
-        // and letter counts so they agree.
-        self.seen_totals(
-            &seen,
-            &key,
-            personal,
-            "library.albums.smart_letters",
-            move |conn, seen, lead| counted.letters(conn, seen, lead, sort),
+    let (read, personal) = Counted::of(user_id, filter, sort);
+    let keys = base_sql::album_keys(sort, descending);
+    let width = keys.len();
+    let walked = walked(filter, &read, sort, after.offset.saturating_add(limit));
+    let plan = read.plan(conn)?;
+    let Some((seeded, mode)) = plan.active_dispatch() else {
+        return Ok(KeyedPage {
+            items: Vec::new(),
+            total: 0,
+            next: None,
+        });
+    };
+    let (lead, _) = seen.album_page(walked);
+    let lean = if !seeded
+        && !seen.is_everything()
+        && read.group.rules.is_empty()
+        && read.unfiltered_toolbar
+    {
+        ViewAlbumSort::from_sort(sort).zip(ViewPageLead::from_lead(lead))
+    } else {
+        None
+    };
+    let walk = || {
+        build_walk_binds(
+            &plan,
+            &read.user_id,
+            sort,
+            after.seed,
+            read.effective_favorites,
+            &read.filter_values,
         )
-        .await
+    };
+    let start = if let Some(key) = &after.key {
+        Start::After(key.clone())
+    } else if after.offset == 0 {
+        Start::Top
+    } else {
+        let key_sql = if seeded {
+            let rule = lead.rule();
+            albums_sql::smart_album_seeded_key_at(mode, sort, descending, rule)
+        } else {
+            albums_sql::smart_album_catalog_key_at(mode, sort, descending, lead)
+        };
+        let mut key_binds = walk();
+        key_binds.extend([count(1), count(after.offset - 1)]);
+        seen.rows(conn, &key_sql, &key_binds, |row| key_of(row, width))?
+            .into_iter()
+            .next()
+            .map_or(Start::PastEnd, Start::After)
+    };
+    let (ids, next) = match start {
+        Start::PastEnd => (Vec::new(), None),
+        Start::Top | Start::After(_) => {
+            let after_cursor = matches!(start, Start::After(_));
+            let (page_sql, page_binds) = if let Some((lean_sort, lean_lead)) = lean {
+                let mut binds = Vec::new();
+                if let Start::After(key) = &start {
+                    binds.extend(base_sql::after_values(&keys, key));
+                }
+                binds.push(one_past(limit));
+                let shape = ViewPageShape {
+                    descending,
+                    after_cursor,
+                };
+                (
+                    crate::local::view::sql::view_album_page(lean_sort, shape, lean_lead),
+                    binds,
+                )
+            } else {
+                let shape = SmartAlbumShape {
+                    mode,
+                    descending,
+                    after_cursor,
+                };
+                let mut binds = walk();
+                if let Start::After(key) = &start {
+                    binds.extend(base_sql::after_values(&keys, key));
+                }
+                binds.push(one_past(limit));
+                let sql_text = if seeded {
+                    albums_sql::smart_album_seeded_page(sort, shape, lead.rule())
+                } else {
+                    albums_sql::smart_album_catalog_page(sort, shape, lead)
+                };
+                (sql_text, binds)
+            };
+            let keyed = seen.rows(conn, &page_sql, &page_binds, |row| {
+                let key = key_of(row, width)?;
+                let id: String = row.get(width - 1)?;
+                Ok((id, key))
+            })?;
+            split_page(keyed, limit)
+        }
+    };
+    let items = albums_by_id_on_conn(conn, &ids)?;
+    let total = if personal {
+        seen.total(conn, |conn, seen, lead| {
+            read.count_planned(conn, seen, lead, plan.clone())
+        })?
+    } else {
+        let key = total_key("albums", filter, &read.group, None);
+        let totals = seen.totals_on_conn(conn, memo, &key, false, |conn, seen, lead| {
+            Ok(vec![read.count(conn, seen, lead)?])
+        })?;
+        first_total(&totals)
+    };
+    Ok(KeyedPage { items, total, next })
+}
+
+/// How many albums the view keeps inside an already-open WAL snapshot.
+pub(crate) fn seen_album_count_on_conn(
+    conn: &Connection,
+    seen: &Seen,
+    memo: &CatalogMemo,
+) -> rusqlite::Result<u64> {
+    if seen.is_empty() {
+        return Ok(0);
     }
+    let filter = AlbumFilter::default();
+    let (counted, _) = Counted::of("", &filter, AlbumSort::Name);
+    let key = total_key("albums", &filter, &counted.group, None);
+    let totals = seen.totals_on_conn(conn, memo, &key, false, |conn, seen, lead| {
+        Ok(vec![counted.count(conn, seen, lead)?])
+    })?;
+    Ok(first_total(&totals))
+}
+
+/// Letter index counts for the albums [`list_smart_albums_on_conn`] lists,
+/// inside an already-open WAL snapshot.
+pub(crate) fn smart_album_letters_on_conn(
+    conn: &Connection,
+    seen: &Seen,
+    memo: &CatalogMemo,
+    user_id: &str,
+    filter: &AlbumFilter,
+    sort: AlbumSort,
+) -> rusqlite::Result<Vec<u64>> {
+    if seen.is_empty() {
+        return Ok(vec![0; LETTERS]);
+    }
+    let (counted, personal) = Counted::of(user_id, filter, sort);
+    let key = total_key("album letters", filter, &counted.group, Some(sort));
+    seen.totals_on_conn(conn, memo, &key, personal, |conn, seen, lead| {
+        counted.letters(conn, seen, lead, sort)
+    })
 }

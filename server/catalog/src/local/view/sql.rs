@@ -17,10 +17,10 @@ use droppedneedle_library::{in_nobodys_library, member_rows, view_sees_album, vi
 
 use crate::local::rules::artists::sql::WebArtistScope;
 use crate::local::sql::{
-    ALBUM_FORMAT_COUNTS, ALBUM_RELEASE_KEY, ALBUM_RELEASE_YEAR, DECADES, FAVORITE_ALBUMS,
-    FAVORITE_ARTISTS, FAVORITE_TRACKS, GENRES, LIVE_TRACK, LIVE_TRACK_WALK, OrderKey,
-    TRACK_COLUMNS, TRACK_LOOKUPS, after, album_keys, appearance_page, favorite_artist_keys,
-    key_columns, led_album_page, musicbrainz, order_by, owned_album, track_codec, track_keys,
+    ALBUM_FORMAT_COUNTS, ALBUM_RELEASE_KEY, ALBUM_RELEASE_YEAR, APPEARANCE_FILTER, DECADES,
+    FAVORITE_ALBUMS, FAVORITE_ARTISTS, FAVORITE_TRACKS, GENRES, LIVE_TRACK, LIVE_TRACK_WALK,
+    OrderKey, TRACK_COLUMNS, TRACK_LOOKUPS, after, album_keys, favorite_artist_keys, key_columns,
+    musicbrainz, order_by, owned_album, track_codec, track_keys,
 };
 use crate::local::stores::{AlbumSort, ArtistSort, TrackSort};
 
@@ -906,10 +906,22 @@ pub(crate) fn view_favorite_counts(rule: ViewRule) -> String {
 
 /// How many albums [`led_album_page`] lists for the rule.
 pub(crate) fn view_led_album_count(rule: ViewRule) -> String {
-    format!("SELECT COUNT(*) FROM ({})", led_album_page(rule, false))
+    format!(
+        "SELECT COUNT(*) FROM ( \
+         SELECT la.id AS id FROM local_albums la WHERE la.album_artist_id = ? \
+         UNION \
+         SELECT laa.local_album_id AS id FROM local_album_artists laa \
+         WHERE laa.local_artist_id = ?) owned \
+         JOIN local_albums a ON a.id = owned.id WHERE {}{}",
+        owned_album!("a"),
+        rule.on("a.id"),
+    )
 }
 
 /// How many albums [`appearance_page`] lists for the rule.
 pub(crate) fn view_appearance_count(rule: ViewRule) -> String {
-    format!("SELECT COUNT(*) FROM ({})", appearance_page(rule, false))
+    format!(
+        "SELECT COUNT(*) FROM local_albums a WHERE {APPEARANCE_FILTER}{}",
+        rule.on("a.id"),
+    )
 }
