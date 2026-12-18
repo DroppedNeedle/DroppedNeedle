@@ -32,24 +32,12 @@ use rusqlite::types::Value;
 use rusqlite::{Connection, Row, Statement};
 
 use self::sql::{
-    ArtistTally, RandomPick, ViewLead, ViewPageLead, ViewRule, ViewTally, ViewWalkMode,
+    ArtistTally, RandomPick, ViewLead, ViewPageLead, ViewRule, ViewTally, ViewWalkRule,
 };
 use super::models::{LibraryPlace, LibraryViewKind};
-use super::sql::{CATALOG_REVISION, LetterCount, STATS};
+use super::sql::{CATALOG_REVISION, STATS};
 use super::store::{CatalogMemo, LocalCatalog, Tally, count, rows, scalar, unsigned};
-use super::stores::{AlbumSort, StoreError};
-
-/// Album letter counts over the whole catalog for `ViewLead::Everything`
-/// (kept inside `local::view` so only listed readers invoke `sql::album_letters`).
-pub(crate) fn album_letters_everything(
-    conn: &Connection,
-    sort: AlbumSort,
-    favorites: bool,
-    values: &[Value],
-) -> rusqlite::Result<Vec<LetterCount>> {
-    let text = super::sql::album_letters(sort, favorites);
-    rows(conn, &text, values, LetterCount::read)
-}
+use super::stores::StoreError;
 
 /// Which part of the library one request reads, for whom.
 #[derive(Debug, Clone)]
@@ -80,6 +68,11 @@ impl LibraryView {
     /// Every album the server holds, marked for the caller.
     pub fn server(caller: &Principal) -> Self {
         Self::asked(caller, LibraryViewKind::Server)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn nobody_for_test(caller: &Principal) -> Self {
+        Self::asked(caller, LibraryViewKind::Nobody)
     }
 
     fn asked(caller: &Principal, kind: LibraryViewKind) -> Self {
@@ -118,9 +111,9 @@ impl LibraryView {
 /// How much the server holds, for the estimates: a little old is as good.
 #[derive(Debug, Clone, Copy, Default)]
 pub(crate) struct Size {
-    albums: f64,
-    tracks: f64,
-    artists: f64,
+    pub(super) albums: f64,
+    pub(super) tracks: f64,
+    pub(super) artists: f64,
 }
 
 /// Whether a request's view narrows its lists.
@@ -166,12 +159,23 @@ impl Walked {
 /// than expected.
 pub(crate) const FILTER_KEEPS: f64 = 0.1;
 
+/// Maximum removed-album count for whole-library Bloom-filter (`NOT IN`) walks
+/// and single-statement few-removal offset lookups.
+const WHOLE_NOT_IN_MAX: f64 = 500.0;
+
+/// Maximum held-album count for own-library Bloom-filter (`IN`) walks.
+const OWN_IN_MAX: f64 = 600.0;
+
+/// Maximum album count for small `Members`/`Removed` sets that skip `STATS`
+/// on totals-only reads and materialize directly in `favorite_counts`.
+const SMALL_SET_MAX: f64 = 50.0;
+
 /// A view in one snapshot.
 #[derive(Debug, Clone)]
 pub(crate) struct Seen {
     view: LibraryView,
     rule: ViewRule,
-    size: Size,
+    size: Option<Size>,
     /// The person's rows a list can start from: an own library's albums,
     /// or the albums a whole library had removed.
     rows: f64,
@@ -192,7 +196,7 @@ impl Seen {
         Self {
             view: LibraryView::everything(),
             rule: ViewRule::Everything,
-            size: Size::default(),
+            size: None,
             rows: 0.0,
             stamp: 0,
             empty: false,
@@ -204,38 +208,7 @@ impl Seen {
     /// (not `revision` or catalog `size`), skipping `CATALOG_REVISION` and
     /// `STATS`.
     pub(crate) fn rule_in(conn: &Connection, view: &LibraryView) -> rusqlite::Result<Self> {
-        if view.kind == LibraryViewKind::Server {
-            return Ok(Self::everything());
-        }
-        let mut seen = Self {
-            view: view.clone(),
-            ..Self::everything()
-        };
-        if view.kind == LibraryViewKind::Nobody {
-            let any: bool = seen.scalar(conn, sql::ANY_IN_NOBODYS.text(), &[])?;
-            seen.rule = ViewRule::Nobody;
-            seen.empty = !any;
-            return Ok(seen);
-        }
-        let head = seen.head(conn)?;
-        let (removed, members, stamp) =
-            (unsigned(head.removed), unsigned(head.members), head.stamp);
-        let driving = if view.whole { removed } else { members };
-        let mine = view.kind == LibraryViewKind::Mine;
-        if driving == 0 {
-            if mine == view.whole {
-                return Ok(Self::everything());
-            }
-            seen.empty = true;
-        }
-        seen.rule = if mine {
-            ViewRule::Mine
-        } else {
-            ViewRule::NotMine
-        };
-        seen.rows = driving as f64;
-        seen.stamp = stamp;
-        Ok(seen)
+        Self::resolve(conn, view, None)
     }
 
     /// Read `view` in `conn`'s snapshot, recalling the person's head and the
@@ -245,43 +218,88 @@ impl Seen {
         view: &LibraryView,
         memo: &CatalogMemo,
     ) -> rusqlite::Result<Self> {
+        Self::read_in_mode(conn, view, memo, true)
+    }
+
+    /// Like [`Self::read_in`] for totals-only endpoints (`genres`,
+    /// `album_format_counts`, `decades`, letter indexes, unfiltered track
+    /// lists): skips `STATS` when `view.whole` is true or when an own-library
+    /// caller holds at most [`SMALL_SET_MAX`] albums, because `Members` always
+    /// wins there without checking catalog size.
+    pub(crate) fn read_totals_in(
+        conn: &Connection,
+        view: &LibraryView,
+        memo: &CatalogMemo,
+    ) -> rusqlite::Result<Self> {
+        Self::read_in_mode(conn, view, memo, false)
+    }
+
+    fn read_in_mode(
+        conn: &Connection,
+        view: &LibraryView,
+        memo: &CatalogMemo,
+        always_size: bool,
+    ) -> rusqlite::Result<Self> {
         if view.kind == LibraryViewKind::Server {
             return Ok(Self::everything());
         }
         let revision: i64 = scalar(conn, CATALOG_REVISION.text(), &[])?;
+        let mut seen = Self::resolve(conn, view, Some(revision))?;
+        if seen.is_everything() {
+            return Ok(seen);
+        }
+        let skip_size = !always_size
+            && (seen.rule == ViewRule::Nobody
+                || view.whole
+                || (seen.rule == ViewRule::Mine && seen.rows <= SMALL_SET_MAX));
+        if !skip_size {
+            seen.size = Some(read_size_on_conn(conn, memo, revision)?);
+        }
+        Ok(seen)
+    }
+
+    /// Which albums `view` keeps in `conn`'s snapshot, from the person's
+    /// head: the one place that decides it, for every reader.
+    fn resolve(
+        conn: &Connection,
+        view: &LibraryView,
+        revision: Option<i64>,
+    ) -> rusqlite::Result<Self> {
+        if view.kind == LibraryViewKind::Server {
+            return Ok(Self::everything_at(revision));
+        }
         let mut seen = Self {
             view: view.clone(),
-            revision: Some(revision),
-            ..Self::everything()
+            ..Self::everything_at(revision)
         };
         if view.kind == LibraryViewKind::Nobody {
             let any: bool = seen.scalar(conn, sql::ANY_IN_NOBODYS.text(), &[])?;
             seen.rule = ViewRule::Nobody;
             seen.empty = !any;
-            seen.size = read_size_on_conn(conn, memo, revision)?;
             return Ok(seen);
         }
         let head = seen.head(conn)?;
-        let (removed, members, stamp) =
-            (unsigned(head.removed), unsigned(head.members), head.stamp);
-        let driving = if view.whole { removed } else { members };
+        let driving = unsigned(if view.whole {
+            head.removed
+        } else {
+            head.members
+        });
         let mine = view.kind == LibraryViewKind::Mine;
         // With no row to go by, a whole library lacks nothing and an own
         // one holds nothing.
         if driving == 0 {
             if mine == view.whole {
-                return Ok(Self::everything_at(Some(revision)));
+                return Ok(Self::everything_at(revision));
             }
             seen.empty = true;
         }
-        seen.size = read_size_on_conn(conn, memo, revision)?;
         seen.rule = if mine {
             ViewRule::Mine
         } else {
             ViewRule::NotMine
         };
         seen.rows = driving as f64;
-        seen.stamp = stamp;
+        seen.stamp = head.stamp;
         Ok(seen)
     }
 
@@ -328,64 +346,98 @@ impl Seen {
         self.share() >= 0.5
     }
 
-    /// Server-wide owned album count from the snapshot's cached `STATS`.
-    pub(crate) fn size_albums(&self) -> u64 {
-        self.size.albums as u64
+    fn size_or_default(&self) -> Size {
+        self.size.unwrap_or_default()
     }
 
-    /// Server-wide artist count from the snapshot's cached `STATS`.
-    pub(crate) fn size_artists(&self) -> u64 {
-        self.size.artists as u64
+    /// Server-wide owned album count from the snapshot's cached `STATS`, when loaded.
+    pub(crate) fn size_albums(&self) -> Option<u64> {
+        self.size.map(|s| s.albums as u64)
+    }
+
+    /// Mode-split rule for this view. Uses the few-removal partial-index
+    /// `NOT IN` Bloom filter when `prefer_in` is true below [`WHOLE_NOT_IN_MAX`],
+    /// and direct correlated `LIMIT 1` PK probes otherwise.
+    pub(crate) fn walk_rule(&self, prefer_in: bool) -> ViewWalkRule {
+        match self.rule {
+            ViewRule::Everything => ViewWalkRule::Everything,
+            ViewRule::Mine if prefer_in && self.view.whole && self.rows <= WHOLE_NOT_IN_MAX => {
+                ViewWalkRule::WalkWholeNotIn
+            }
+            ViewRule::Mine if self.view.whole => ViewWalkRule::WalkWhole,
+            ViewRule::Mine => ViewWalkRule::WalkOwn,
+            ViewRule::NotMine if self.view.whole => ViewWalkRule::NotMineWhole,
+            ViewRule::NotMine => ViewWalkRule::NotMineOwn,
+            ViewRule::Nobody => ViewWalkRule::Nobody,
+        }
     }
 
     /// Map a [`ViewLead`] to the lean [`ViewPageLead`] specialized for this
-    /// person's library mode and set size (Bloom filter for small sets, direct
-    /// `EXISTS`/`NOT EXISTS` for larger sets).
+    /// person's library mode and set size.
     pub(crate) fn page_lead(&self, lead: ViewLead) -> Option<ViewPageLead> {
         match lead {
-            ViewLead::Walk if self.view.whole && self.rows <= 500.0 => {
-                Some(ViewPageLead::WalkWholeNotIn)
-            }
-            ViewLead::Walk if self.view.whole => Some(ViewPageLead::WalkWhole),
-            ViewLead::Walk if self.rows <= 600.0 => Some(ViewPageLead::WalkOwnIn),
-            ViewLead::Walk => Some(ViewPageLead::WalkOwn),
+            ViewLead::Walk => match self.walk_rule(true) {
+                ViewWalkRule::WalkWholeNotIn => Some(ViewPageLead::WalkWholeNotIn),
+                ViewWalkRule::WalkWhole => Some(ViewPageLead::WalkWhole),
+                ViewWalkRule::WalkOwn if self.rows <= OWN_IN_MAX => Some(ViewPageLead::WalkOwnIn),
+                ViewWalkRule::WalkOwn => Some(ViewPageLead::WalkOwn),
+                _ => None,
+            },
             ViewLead::Members => Some(ViewPageLead::Members),
-            ViewLead::Rest => Some(ViewPageLead::Rest),
+            ViewLead::Rest if !self.view.whole => Some(ViewPageLead::RestOwn),
+            ViewLead::Rest => None,
             ViewLead::Removed => Some(ViewPageLead::Removed),
             ViewLead::Everything | ViewLead::RestAlbums | ViewLead::Nobody => None,
         }
     }
 
-    /// Library mode for over-fetched `Mine` pages, or none for `NotMine`/`Nobody`.
-    pub(crate) fn walk_mode(&self) -> Option<ViewWalkMode> {
-        if self.rule != ViewRule::Mine {
+    /// Small-set driving lead (`Members` or `Removed`, `<= SMALL_SET_MAX`
+    /// albums) for `VIEW_FAVORITE_COUNTS_SMALL`, or `None` when per-favorite
+    /// probes win.
+    pub(crate) fn favorite_counts_small_lead(&self) -> Option<sql::ViewOffsetLead> {
+        if self.rows > SMALL_SET_MAX {
             return None;
         }
-        Some(if self.view.whole {
-            ViewWalkMode::WalkWhole
+        if self.rule == ViewRule::Mine && !self.view.whole {
+            Some(sql::ViewOffsetLead::Members)
+        } else if self.rule == ViewRule::NotMine && self.view.whole {
+            Some(sql::ViewOffsetLead::Removed)
         } else {
-            ViewWalkMode::WalkOwn
-        })
+            None
+        }
+    }
+
+    /// Whether this view is a whole-library person with at most
+    /// [`WHOLE_NOT_IN_MAX`] removed albums, eligible for single-statement
+    /// few-removal offset lookups and in-memory hidden-id checks.
+    pub(crate) fn is_few_removed(&self) -> bool {
+        self.rule == ViewRule::Mine && self.view.whole && self.rows <= WHOLE_NOT_IN_MAX
     }
 
     /// The share of the server's tracks that `tracks` of them are.
     pub(crate) fn share_of_tracks(&self, tracks: u64) -> f64 {
-        (tracks as f64 / self.size.tracks.max(1.0)).min(1.0)
+        (tracks as f64 / self.size_or_default().tracks.max(1.0)).min(1.0)
     }
 
     /// About how many tracks the view holds.
     pub(crate) fn about_tracks(&self) -> u64 {
-        (self.size.tracks * self.share()) as u64
+        (self.size_or_default().tracks * self.share()) as u64
     }
 
-    /// How to pick among one decade's tracks at random: from the year's
-    /// index, or from the person's own albums where those hold fewer.
-    pub(crate) fn era_pick(&self) -> RandomPick {
-        let decade = self.size.tracks * FILTER_KEEPS;
-        if self.rows_are_kept() && self.rows * self.per_album() < decade {
-            RandomPick::MembersOfYears
+    /// How to pick one decade's random tracks from the person's driving rows
+    /// (`MembersOfYears` for own `Mine`, `RemovedOfYears` for whole `NotMine`),
+    /// or none when the year index reads fewer rows.
+    pub(crate) fn era_pick(&self) -> Option<RandomPick> {
+        let decade = self.size_or_default().tracks * 0.25;
+        if self.rows * self.per_album() >= decade {
+            return None;
+        }
+        if self.rule == ViewRule::Mine && !self.view.whole {
+            Some(RandomPick::MembersOfYears)
+        } else if self.rule == ViewRule::NotMine && self.view.whole {
+            Some(RandomPick::RemovedOfYears)
         } else {
-            RandomPick::Years
+            None
         }
     }
 
@@ -393,7 +445,16 @@ impl Seen {
     /// they see most of the server: drawing from all of it and keeping what
     /// is theirs then reads fewer rows.
     pub(crate) fn sampled_pick(&self) -> Option<RandomPick> {
-        (self.rows_are_kept() && self.share() < 0.5).then_some(RandomPick::Members)
+        if self.share() >= 0.5 {
+            return None;
+        }
+        if self.rule == ViewRule::Mine && !self.view.whole {
+            Some(RandomPick::Members)
+        } else if self.rule == ViewRule::NotMine && self.view.whole {
+            Some(RandomPick::Removed)
+        } else {
+            None
+        }
     }
 
     /// Whether the view holds no album at all.
@@ -408,8 +469,8 @@ impl Seen {
     }
 
     /// The share of the server's albums the view keeps.
-    fn share(&self) -> f64 {
-        let rows = (self.rows / self.size.albums.max(1.0)).min(1.0);
+    pub(crate) fn share(&self) -> f64 {
+        let rows = (self.rows / self.size_or_default().albums.max(1.0)).min(1.0);
         if self.rows_are_kept() {
             rows
         } else {
@@ -419,13 +480,22 @@ impl Seen {
 
     /// Tracks on an album, on average.
     fn per_album(&self) -> f64 {
-        (self.size.tracks / self.size.albums.max(1.0)).max(1.0)
+        let size = self.size_or_default();
+        (size.tracks / size.albums.max(1.0)).max(1.0)
     }
 
     /// The lead that reads the fewest rows for a page of albums, and that
-    /// many.
-    pub(crate) fn album_page(&self, walked: Walked) -> (ViewLead, f64) {
-        self.page(walked, self.size.albums, 1.0, 1.0)
+    /// many. When `covered` is true (the sort index holds `a.id`, as for
+    /// `Year` and `DateAdded`) and the filter keeps most rows, a walk checks
+    /// `a.id` on the index before touching table rows, avoiding the random PK
+    /// lookups and temp sort of `Members`.
+    pub(crate) fn album_page(&self, walked: Walked, covered: bool) -> (ViewLead, f64) {
+        let weight = if walked.indexed && covered && walked.kept >= 0.5 {
+            0.35
+        } else {
+            1.0
+        };
+        self.page(walked, self.size_or_default().albums, 1.0, weight)
     }
 
     /// [`Seen::album_page`] for a page of tracks. `covered` says the
@@ -433,7 +503,12 @@ impl Seen {
     /// row to test the view.
     pub(crate) fn track_page(&self, walked: Walked, covered: bool) -> (ViewLead, f64) {
         let weight = if covered { 1.0 } else { 2.0 };
-        self.page(walked, self.size.tracks, self.per_album(), weight)
+        self.page(
+            walked,
+            self.size_or_default().tracks,
+            self.per_album(),
+            weight,
+        )
     }
 
     /// The cost pick. Walking the order reads rows until the page is full:
@@ -441,6 +516,7 @@ impl Seen {
     /// row with no index to stop on. Starting from albums reads all their
     /// rows and sorts them, taken as twice the reading.
     fn page(&self, walked: Walked, all: f64, per_album: f64, weight: f64) -> (ViewLead, f64) {
+        let size = self.size_or_default();
         let walk = if walked.indexed {
             (walked.reach as f64 / (self.share() * walked.kept).max(f64::EPSILON)).min(all)
         } else {
@@ -456,13 +532,14 @@ impl Seen {
         };
         match self.rule {
             ViewRule::Everything => (ViewLead::Everything, walk),
-            ViewRule::Nobody => (ViewLead::Nobody, self.size.albums),
+            ViewRule::Nobody => (ViewLead::Nobody, size.albums),
             ViewRule::Mine if self.view.whole => (ViewLead::Walk, walk),
+            ViewRule::Mine if self.size.is_none() => (ViewLead::Members, from_rows),
             ViewRule::Mine => cheaper(ViewLead::Members, from_rows, ViewLead::Walk),
             ViewRule::NotMine if self.view.whole => (ViewLead::Removed, from_rows),
             ViewRule::NotMine => {
-                let rest = (self.size.albums - self.rows).max(0.0);
-                let from_albums = self.size.albums + rest * per_album * 2.0;
+                let rest = (size.albums - self.rows).max(0.0);
+                let from_albums = size.albums + rest * per_album * 2.0;
                 cheaper(ViewLead::RestAlbums, from_albums, ViewLead::Rest)
             }
         }
@@ -471,7 +548,9 @@ impl Seen {
     /// How a total is counted: over some albums, or with `true` as
     /// everyone's less theirs, whichever reads fewer albums.
     pub(crate) fn totals(&self) -> (ViewTally, bool) {
-        let few = self.rows * 2.0 <= self.size.albums;
+        let few = self
+            .size
+            .map_or(self.rows <= SMALL_SET_MAX, |s| self.rows * 2.0 <= s.albums);
         match self.rule {
             ViewRule::Everything => (ViewTally::Everything, false),
             ViewRule::Nobody => (ViewTally::Nobody, false),
@@ -495,16 +574,17 @@ impl Seen {
     /// counted album three times over (plus every kept artist when subtracting
     /// a complement), while a walk stops once `reach` artists pass.
     pub(crate) fn artists_by_name(&self, reach: u64) -> bool {
+        let size = self.size_or_default();
         let (tally, less) = self.totals();
         let base = match tally {
             ViewTally::Nobody => return false,
-            ViewTally::RestAlbums => self.size.albums * 2.0 - self.rows,
+            ViewTally::RestAlbums => size.albums * 2.0 - self.rows,
             _ => self.rows * 3.0,
         };
-        let counted = if less { base + self.size.artists } else { base };
-        let per_artist = (self.size.albums / self.size.artists.max(1.0)).max(1.0);
+        let counted = if less { base + size.artists } else { base };
+        let per_artist = (size.albums / size.artists.max(1.0)).max(1.0);
         let artist_share = 1.0 - (1.0 - self.share()).powf(per_artist);
-        let walk = (reach as f64 / artist_share.max(f64::EPSILON)).min(self.size.artists);
+        let walk = (reach as f64 / artist_share.max(f64::EPSILON)).min(size.artists);
         !self.is_everything() && walk < counted
     }
 
@@ -625,7 +705,11 @@ impl Seen {
                 return Ok(cached);
             }
             let text = statement(tally);
-            let value = self.rows(conn, &text, &[], map)?;
+            let value = if tally == ViewTally::Everything {
+                rows(conn, &text, &[], map)?
+            } else {
+                self.rows(conn, &text, &[], map)?
+            };
             if let Some(k) = remembered {
                 memo.keep_tallies(revision, k, value.clone());
             }
@@ -642,7 +726,7 @@ impl Seen {
     /// The key a total over `rule`'s albums is remembered under, or none
     /// where it cannot be: what is in nobody's library moves with every
     /// account. Everyone's totals keep `key` as it is.
-    fn remembered_as(&self, rule: ViewRule, key: &str) -> Option<String> {
+    pub(super) fn remembered_as(&self, rule: ViewRule, key: &str) -> Option<String> {
         match rule {
             ViewRule::Everything => Some(key.to_owned()),
             ViewRule::Nobody => None,
@@ -729,7 +813,7 @@ impl Seen {
 }
 
 /// Recall or read how much the server holds at `revision`, once per revision.
-fn read_size_on_conn(
+pub(super) fn read_size_on_conn(
     conn: &Connection,
     memo: &CatalogMemo,
     revision: i64,
@@ -847,22 +931,51 @@ pub(crate) fn album_places_on_conn(
     let list = serde_json::to_string(ids).map_err(|error| {
         rusqlite::Error::ToSqlConversionFailure(Box::new(std::io::Error::other(error.to_string())))
     })?;
-    asked
-        .rows(
-            conn,
-            sql::ALBUM_PLACES.text(),
-            &[Value::Text(list)],
-            |row| {
-                let row = sql::AlbumPlaceRow::read(row)?;
-                let place = match (row.seen, row.asked) {
-                    (true, _) => LibraryPlace::Yours,
-                    (false, true) => LibraryPlace::Waiting,
-                    (false, false) => LibraryPlace::OnServer,
-                };
-                Ok((row.album_id, place))
-            },
-        )
-        .map(|places| places.into_iter().collect())
+    album_places_raw(conn, &asked, &list)
+}
+
+/// Run [`sql::ALBUM_PLACES`] directly for a caller whose [`Seen`] already
+/// checked `HEAD`, avoiding redundant head lookups per decade or batch.
+pub(super) fn album_places_known_on_conn(
+    conn: &Connection,
+    seen: &Seen,
+    ids: &[String],
+) -> rusqlite::Result<HashMap<String, LibraryPlace>> {
+    if ids.is_empty() {
+        return Ok(HashMap::new());
+    }
+    if seen.is_everything() {
+        return Ok(ids
+            .iter()
+            .map(|id| (id.clone(), LibraryPlace::Yours))
+            .collect());
+    }
+    let list = serde_json::to_string(ids).map_err(|error| {
+        rusqlite::Error::ToSqlConversionFailure(Box::new(std::io::Error::other(error.to_string())))
+    })?;
+    album_places_raw(conn, seen, &list)
+}
+
+fn album_places_raw(
+    conn: &Connection,
+    seen: &Seen,
+    list: &str,
+) -> rusqlite::Result<HashMap<String, LibraryPlace>> {
+    seen.rows(
+        conn,
+        sql::ALBUM_PLACES.text(),
+        &[Value::Text(list.to_owned())],
+        |row| {
+            let row = sql::AlbumPlaceRow::read(row)?;
+            let place = match (row.seen, row.asked) {
+                (true, _) => LibraryPlace::Yours,
+                (false, true) => LibraryPlace::Waiting,
+                (false, false) => LibraryPlace::OnServer,
+            };
+            Ok((row.album_id, place))
+        },
+    )
+    .map(|places| places.into_iter().collect())
 }
 
 /// Recall or compute a catalog-wide memoized total vector inside an already-open
@@ -895,21 +1008,35 @@ where
 
 /// Subtract `counted` (left-out tallies) from `all`, dropping empty buckets
 /// and keeping descending-first, ascending-name order.
-fn subtract_tallies(all: Vec<Tally>, counted: Vec<Tally>) -> Vec<Tally> {
-    let mut left_out: HashMap<String, Tally> = counted
-        .into_iter()
-        .map(|tally| (tally.key.clone(), tally))
-        .collect();
-    let mut kept: Vec<Tally> = all
-        .into_iter()
-        .filter_map(|mut tally| {
-            if let Some(out) = left_out.remove(&tally.key) {
-                tally.first = tally.first.saturating_sub(out.first);
-                tally.second = tally.second.saturating_sub(out.second);
-            }
-            (tally.first > 0).then_some(tally)
-        })
-        .collect();
+pub(super) fn subtract_tallies(all: Vec<Tally>, counted: Vec<Tally>) -> Vec<Tally> {
+    if counted.is_empty() {
+        return all;
+    }
+    let mut kept: Vec<Tally> = if counted.len() <= 8 {
+        all.into_iter()
+            .filter_map(|mut tally| {
+                if let Some(out) = counted.iter().find(|out| out.key == tally.key) {
+                    tally.first = tally.first.saturating_sub(out.first);
+                    tally.second = tally.second.saturating_sub(out.second);
+                }
+                (tally.first > 0).then_some(tally)
+            })
+            .collect()
+    } else {
+        let mut left_out: HashMap<String, Tally> = counted
+            .into_iter()
+            .map(|tally| (tally.key.clone(), tally))
+            .collect();
+        all.into_iter()
+            .filter_map(|mut tally| {
+                if let Some(out) = left_out.remove(&tally.key) {
+                    tally.first = tally.first.saturating_sub(out.first);
+                    tally.second = tally.second.saturating_sub(out.second);
+                }
+                (tally.first > 0).then_some(tally)
+            })
+            .collect()
+    };
     kept.sort_by(|a, b| b.first.cmp(&a.first).then_with(|| a.name.cmp(&b.name)));
     kept
 }

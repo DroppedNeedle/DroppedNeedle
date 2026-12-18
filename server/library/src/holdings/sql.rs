@@ -56,7 +56,8 @@ macro_rules! view_sees_row {
 }
 
 /// The own-library (`:view_whole = 0`) half of [`view_sees_album!`] as a
-/// direct `EXISTS` subquery without the dead `CASE` branch.
+/// direct `EXISTS` subquery without the dead `CASE` branch. `LIMIT 1` keeps
+/// SQLite from rewriting `EXISTS` into a materialized `IN` list after ANALYZE.
 #[doc(hidden)]
 #[macro_export]
 macro_rules! view_own_sees_album {
@@ -67,7 +68,7 @@ macro_rules! view_own_sees_album {
             $table,
             ".",
             $column,
-            " AND (vm.state = 'added' OR (vm.state = 'asked' AND :view_open = 1)))"
+            " AND (vm.state = 'added' OR (vm.state = 'asked' AND :view_open = 1)) LIMIT 1)"
         )
     };
 }
@@ -89,26 +90,42 @@ macro_rules! view_own_in_album {
     };
 }
 
-/// The whole-library (`:view_whole = 1`) half of [`view_sees_album!`] as a
-/// direct `NOT EXISTS` subquery without the dead `CASE` branch.
+/// The whole-library (`:view_whole = 1`) hidden-album test as a direct
+/// `EXISTS` subquery (`LIMIT 1` keeps SQLite on a correlated PK probe after
+/// ANALYZE). Used positively for `NotMine` whole views and negated by
+/// [`view_whole_sees_album!`].
 #[doc(hidden)]
 #[macro_export]
-macro_rules! view_whole_sees_album {
+macro_rules! view_whole_hides_album {
     ($table:literal, $column:literal) => {
         concat!(
-            "NOT EXISTS (SELECT 1 FROM library_user_albums vm \
+            "EXISTS (SELECT 1 FROM library_user_albums vm \
              WHERE vm.user_id = :view_user AND vm.local_album_id = ",
             $table,
             ".",
             $column,
-            " AND (vm.state = 'removed' OR (vm.state = 'asked' AND :view_open = 0)))"
+            " AND (vm.state = 'removed' OR (vm.state = 'asked' AND :view_open = 0)) LIMIT 1)"
         )
     };
 }
 
 /// The whole-library (`:view_whole = 1`) half of [`view_sees_album!`] as a
+/// direct `NOT EXISTS` subquery without the dead `CASE` branch. `LIMIT 1`
+/// keeps SQLite on a correlated PK probe after ANALYZE.
+#[doc(hidden)]
+#[macro_export]
+macro_rules! view_whole_sees_album {
+    ($table:literal, $column:literal) => {
+        concat!("NOT ", $crate::view_whole_hides_album!($table, $column))
+    };
+}
+
+/// The whole-library (`:view_whole = 1`) half of [`view_sees_album!`] as a
 /// `NOT IN` list subquery (safe because `local_album_id` is `NOT NULL` PK)
-/// so SQLite builds a Bloom filter when the person has few removals.
+/// so SQLite builds a Bloom filter when the person has few removals. Splits
+/// `removed` and `asked` into two arms so each hits its partial index
+/// (`idx_library_user_albums_removed` / `idx_library_user_albums_asked`)
+/// without scanning `added` rows.
 #[doc(hidden)]
 #[macro_export]
 macro_rules! view_whole_not_in_album {
@@ -118,8 +135,9 @@ macro_rules! view_whole_not_in_album {
             ".",
             $column,
             " NOT IN (SELECT vm.local_album_id FROM library_user_albums vm \
-             WHERE vm.user_id = :view_user \
-             AND (vm.state = 'removed' OR (vm.state = 'asked' AND :view_open = 0)))"
+             WHERE vm.user_id = :view_user AND vm.state = 'removed' \
+             UNION ALL SELECT vm.local_album_id FROM library_user_albums vm \
+             WHERE :view_open = 0 AND vm.user_id = :view_user AND vm.state = 'asked')"
         )
     };
 }

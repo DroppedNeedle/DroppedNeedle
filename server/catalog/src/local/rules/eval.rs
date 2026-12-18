@@ -6,6 +6,7 @@
 //! view narrows runs here too, with no rules when the request has none.
 
 use std::collections::{HashMap, HashSet};
+use std::marker::PhantomData;
 
 use droppedneedle_kernel::db::statement::ListLen;
 use rusqlite::Connection;
@@ -28,7 +29,8 @@ use crate::local::stores::{
     After, KeyedPage, LETTERS, StoreError, TrackFilter, TrackRecord, TrackRulesFilter, TrackSort,
 };
 use crate::local::view::sql::{
-    ViewCountLead, ViewLead, ViewNarrowRule, ViewOffsetLead, ViewPageShape, ViewTrackSort,
+    ViewCountLead, ViewFavTrackSort, ViewFewRemoved, ViewLead, ViewOffsetLead, ViewPageShape,
+    ViewRule, ViewTrackSort,
 };
 use crate::local::view::{FILTER_KEEPS, Seen, Walked, every_row, one_past};
 
@@ -69,18 +71,83 @@ pub(crate) fn effective_fav_binds(user_id: &str, effective_favorites: bool) -> [
     [v.clone(), v]
 }
 
-fn toolbar_unfiltered_except_genre(filter: &TrackFilter, effective_favorites: bool) -> bool {
-    filter.q.is_none()
-        && filter.album_id.is_none()
-        && filter.artist_id.is_none()
-        && filter.formats.is_empty()
-        && filter.lossless.is_none()
-        && filter.rating.is_none()
-        && !effective_favorites
+/// Which toolbar filters of a list are set, one bit per field `F`. Each
+/// list builds it from its whole filter, so the fast paths that need some
+/// filters unset read one list, and a new filter field fails to compile
+/// until it is placed in it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Toolbar<F>(u32, PhantomData<F>);
+
+impl<F: Copy + Into<u32>> Toolbar<F> {
+    pub(crate) fn of(fields: impl IntoIterator<Item = (F, bool)>) -> Self {
+        let bits = fields
+            .into_iter()
+            .filter(|(_, set)| *set)
+            .fold(0, |bits, (field, _)| bits | field.into());
+        Self(bits, PhantomData)
+    }
+
+    /// Whether no filter is set.
+    pub(crate) fn is_empty(self) -> bool {
+        self.0 == 0
+    }
+
+    /// Whether `field` is the one filter set.
+    pub(crate) fn only(self, field: F) -> bool {
+        self.0 == field.into()
+    }
+
+    /// Whether any of `fields` is set.
+    pub(crate) fn any(self, fields: &[F]) -> bool {
+        fields.iter().any(|field| self.0 & (*field).into() != 0)
+    }
 }
 
-fn toolbar_unfiltered(filter: &TrackFilter, effective_favorites: bool) -> bool {
-    filter.genre.is_none() && toolbar_unfiltered_except_genre(filter, effective_favorites)
+/// A track list's toolbar filters.
+#[derive(Debug, Clone, Copy)]
+enum TrackField {
+    Q,
+    Album,
+    Artist,
+    Genre,
+    Formats,
+    Lossless,
+    Rating,
+    Favorites,
+}
+
+impl From<TrackField> for u32 {
+    fn from(field: TrackField) -> Self {
+        1 << field as u32
+    }
+}
+
+/// The toolbar filters `filter` sets, `favorites` standing for its hearts.
+fn track_toolbar(filter: &TrackFilter, favorites: bool) -> Toolbar<TrackField> {
+    // `without_formats` only reads `formats`, `favorites_of` is in
+    // `favorites`, and the rules are their own plan.
+    let TrackFilter {
+        q,
+        album_id,
+        artist_id,
+        genre,
+        formats,
+        without_formats: _,
+        lossless,
+        rating,
+        favorites_of: _,
+        rules: _,
+    } = filter;
+    Toolbar::of([
+        (TrackField::Q, q.is_some()),
+        (TrackField::Album, album_id.is_some()),
+        (TrackField::Artist, artist_id.is_some()),
+        (TrackField::Genre, genre.is_some()),
+        (TrackField::Formats, !formats.is_empty()),
+        (TrackField::Lossless, lossless.is_some()),
+        (TrackField::Rating, rating.is_some()),
+        (TrackField::Favorites, favorites),
+    ])
 }
 
 /// The binds of a track walk over `plan`, in its statement's order, before
@@ -139,23 +206,72 @@ fn order_index(sort: TrackSort) -> (bool, bool) {
     }
 }
 
-/// The share of the tracks `filter`'s own fields and its rules keep.
-fn kept(filter: &TrackFilter, rules: &TrackRuleGroup, effective_favorites: bool) -> f64 {
-    let narrow = filter.q.is_some()
-        || filter.album_id.is_some()
-        || filter.artist_id.is_some()
-        || filter.rating.is_some()
-        || effective_favorites;
-    let broad = filter.genre.is_some()
-        || !filter.formats.is_empty()
-        || filter.lossless.is_some()
-        || !rules.rules.is_empty();
-    match (narrow, broad) {
-        // One album's or one artist's tracks: the walk reads them all.
-        (true, _) => 0.0,
-        (false, true) => FILTER_KEEPS,
-        (false, false) => 1.0,
+/// The share of the tracks `filter`'s own fields and its rules keep. For
+/// format-only filters, reads the warm `library.stats.formats` memo share (or
+/// 0.5 when cold) so common codecs like FLAC keep the sort-index walk instead
+/// of sorting every member track.
+fn kept(
+    filter: &TrackFilter,
+    toolbar: Toolbar<TrackField>,
+    rules: &TrackRuleGroup,
+    seen: &Seen,
+    memo: &CatalogMemo,
+) -> f64 {
+    use TrackField::{Album, Artist, Favorites, Formats, Genre, Lossless, Q, Rating};
+    let narrow = toolbar.any(&[Q, Album, Artist, Rating, Favorites]);
+    let other_broad = toolbar.any(&[Genre, Lossless]) || !rules.rules.is_empty();
+    let format_only = !narrow && !other_broad && toolbar.any(&[Formats]);
+    if narrow {
+        0.0
+    } else if format_only {
+        seen.revision()
+            .and_then(|rev| memo.recall_tallies(rev, "library.stats.formats"))
+            .and_then(|tallies| {
+                let total: u64 = tallies.iter().map(|t| t.first).sum();
+                if total == 0 {
+                    return None;
+                }
+                let matched: u64 = tallies
+                    .iter()
+                    .filter(|t| {
+                        filter
+                            .formats
+                            .iter()
+                            .any(|f| f.eq_ignore_ascii_case(&t.key))
+                    })
+                    .map(|t| t.first)
+                    .sum();
+                let kept_count = if filter.without_formats {
+                    total.saturating_sub(matched)
+                } else {
+                    matched
+                };
+                Some((kept_count as f64 / total as f64).clamp(0.01, 1.0))
+            })
+            .unwrap_or(0.5)
+    } else if other_broad {
+        FILTER_KEEPS
+    } else {
+        1.0
     }
+}
+
+/// Number of indexed tracks carrying `genre` (capped at `SEED_CAP + 1`),
+/// remembered per catalog revision in `memo`.
+pub(crate) fn genre_track_count(
+    conn: &Connection,
+    memo: &CatalogMemo,
+    genre: &str,
+) -> rusqlite::Result<u64> {
+    // A genre's probe names no user; read `conn`'s own snapshot revision so
+    // a carried revision can never mix with a newer connection.
+    let revision: i64 = scalar(conn, base_sql::CATALOG_REVISION.text(), &[])?;
+    if let Some(tracks) = memo.genre_tracks(revision, genre) {
+        return Ok(tracks);
+    }
+    let tracks = probe_arm(conn, "", &SeedArm::Genre(genre.to_owned()))?;
+    memo.keep_genre_tracks(revision, genre, tracks);
+    Ok(tracks)
 }
 
 /// How a narrowed list reads, and where it starts: the plan, seeded by the
@@ -185,17 +301,7 @@ pub(crate) fn by_genre(
         return Ok((plan, lead));
     };
     let arm = SeedArm::Genre(genre.to_owned());
-    // A genre's probe names no user; read `conn`'s own snapshot revision so
-    // a carried revision can never mix with a newer connection.
-    let revision: i64 = scalar(conn, base_sql::CATALOG_REVISION.text(), &[])?;
-    let tracks = match memo.genre_tracks(revision, genre) {
-        Some(tracks) => tracks,
-        None => {
-            let tracks = probe_arm(conn, "", &arm)?;
-            memo.keep_genre_tracks(revision, genre, tracks);
-            tracks
-        }
-    };
+    let tracks = genre_track_count(conn, memo, genre)?;
     if tracks == 0 {
         return Ok((SmartPlan::Empty, lead));
     }
@@ -277,8 +383,7 @@ struct Counted {
     short: Option<ListLen>,
     genre: Option<String>,
     effective_favorites: bool,
-    unfiltered_toolbar: bool,
-    genre_only_toolbar: bool,
+    toolbar: Toolbar<TrackField>,
     filter_values: Vec<Value>,
     memo: CatalogMemo,
 }
@@ -338,8 +443,11 @@ impl Counted {
                 residual_json,
                 complement,
             } => {
-                if lead == ViewLead::Everything && self.unfiltered_toolbar && self.short.is_none() {
+                if lead == ViewLead::Everything && self.toolbar.is_empty() && self.short.is_none() {
                     // No rule and no filter: the maintained count of every track.
+                    // Matches `no_view`'s `TRACK_TOTAL` (which includes indexed
+                    // tracks on retired albums, though albums are emptied before
+                    // retirement).
                     if self.group.rules.is_empty() {
                         return scalar::<i64>(conn, base_sql::TRACK_TOTAL.text(), &[])
                             .map(unsigned);
@@ -358,7 +466,7 @@ impl Counted {
                         return Ok(unsigned(live_total).saturating_sub(unsigned(comp_count)));
                     }
                 }
-                if self.unfiltered_toolbar
+                if self.toolbar.is_empty()
                     && self.short.is_none()
                     && self.group.rules.is_empty()
                     && let Some(count_lead) = ViewCountLead::from_lead(lead)
@@ -400,6 +508,16 @@ impl Counted {
                 None => base_sql::track_letters_like(sort, self.effective_favorites),
             };
             return rows(conn, &text, &values, base_sql::LetterCount::read)
+                .map(|list| fold_letter_counts(list.into_iter().map(|r| (r.letter, r.counted))));
+        }
+        if self.toolbar.is_empty()
+            && self.group.rules.is_empty()
+            && let Some(count_lead) = crate::local::view::sql::ViewCountLead::from_lead(lead)
+            && let Some(letter_sort) = crate::local::view::sql::ViewTrackLetterSort::from_sort(sort)
+        {
+            let text = crate::local::view::sql::view_track_letters(letter_sort, count_lead);
+            return seen
+                .rows(conn, &text, &[], base_sql::LetterCount::read)
                 .map(|list| fold_letter_counts(list.into_iter().map(|r| (r.letter, r.counted))));
         }
         let plan = self.plan(conn, seen, lead)?;
@@ -447,17 +565,93 @@ pub(crate) fn list_smart_tracks_on_conn(
     let (read, personal) = Counted::from_parts(user_id, filter, sort, short, filter_values, memo);
     let keys = base_sql::track_keys(sort, descending);
     let width = keys.len();
+    let user_id = &read.user_id;
+    let favorites = read.effective_favorites;
+    // Lean favorites path: skips `plan_track_rules` probe, 7-way seed UNION,
+    // and full `TRACK_SCOPE` when only the favorites filter is active.
+    if !seen.is_everything()
+        && read.group.rules.is_empty()
+        && read.toolbar.only(TrackField::Favorites)
+        && after.offset == 0
+        && let Some(fav_sort) = ViewFavTrackSort::from_sort(sort)
+    {
+        let after_cursor = after.key.is_some();
+        let shape = ViewPageShape {
+            descending,
+            after_cursor,
+        };
+        let rule = seen.walk_rule(false);
+        let mut binds = vec![Value::Text(user_id.clone())];
+        if let Some(key) = &after.key {
+            binds.extend(base_sql::after_values(&keys, key));
+        }
+        binds.push(one_past(limit));
+        let page_sql = crate::local::view::sql::view_favorite_track_page(fav_sort, shape, rule);
+        let keyed = seen.rows(conn, &page_sql, &binds, |row| {
+            Ok((track_row(row)?, key_of(row, width)?))
+        })?;
+        let (items, next) = split_page(keyed, limit);
+        let total = if !after_cursor && next.is_none() {
+            items.len() as u64
+        } else {
+            let count_sql = crate::local::view::sql::view_favorite_track_count(rule);
+            unsigned(seen.scalar::<i64>(conn, &count_sql, &[Value::Text(user_id.clone())])?)
+        };
+        return Ok(KeyedPage { items, total, next });
+    }
+    // Lean FTS word-search path: drives straight from `local_tracks_fts` with
+    // a mode-split view predicate on both the page and the total, never
+    // `CROSS JOIN`ing from `library_user_albums`.
+    if !seen.is_everything()
+        && read.group.rules.is_empty()
+        && !favorites
+        && after.offset == 0
+        && let Some(short_len) = short
+        && let Some(lean_sort) = ViewTrackSort::from_sort(sort)
+    {
+        let after_cursor = after.key.is_some();
+        let shape = ViewPageShape {
+            descending,
+            after_cursor,
+        };
+        let rule = seen.walk_rule(false);
+        let mut binds = read.filter_values.clone();
+        if let Some(key) = &after.key {
+            binds.extend(base_sql::after_values(&keys, key));
+        }
+        binds.push(one_past(limit));
+        let page_sql =
+            crate::local::view::sql::view_track_words_page(short_len, lean_sort, shape, rule);
+        let keyed = seen.rows(conn, &page_sql, &binds, |row| {
+            Ok((track_row(row)?, key_of(row, width)?))
+        })?;
+        let (items, next) = split_page(keyed, limit);
+        let key = total_key("tracks", filter, &read.group, None);
+        let total = if !after_cursor && next.is_none() {
+            items.len() as u64
+        } else {
+            let count_sql = crate::local::view::sql::view_track_words_count(short_len, rule);
+            let totals =
+                seen.artist_totals_on_conn(conn, &read.memo, &key, personal, |conn, seen| {
+                    Ok(vec![unsigned(seen.scalar::<i64>(
+                        conn,
+                        &count_sql,
+                        &read.filter_values,
+                    )?)])
+                })?;
+            first_total(&totals)
+        };
+        return Ok(KeyedPage { items, total, next });
+    }
     let (indexed, covered) = order_index(sort);
     let walked = Walked {
         reach: after.offset.saturating_add(limit),
         indexed,
-        kept: kept(filter, &read.group, read.effective_favorites),
+        kept: kept(filter, read.toolbar, &read.group, seen, &read.memo),
     };
     let key = total_key("tracks", filter, &read.group, None);
-    let user_id = &read.user_id;
-    let favorites = read.effective_favorites;
     let plan = plan_track_rules(conn, user_id, &read.group, favorites, read.now_ms)?;
-    let (plan, lead) = if favorites {
+    let (plan, raw_lead) = if favorites {
         (plan, seen.track_page(walked, covered).0)
     } else {
         by_genre(
@@ -469,6 +663,18 @@ pub(crate) fn list_smart_tracks_on_conn(
             walked,
             covered,
         )?
+    };
+    // Narrow indexed predicates on `local_tracks` (FTS, single album, single
+    // artist) must keep `local_tracks` first so SQLite uses their index
+    // instead of `CROSS JOIN`ing from `library_user_albums`.
+    let lead = if short.is_some() || filter.album_id.is_some() || filter.artist_id.is_some() {
+        match seen.rule() {
+            ViewRule::Mine => ViewLead::Walk,
+            ViewRule::NotMine => ViewLead::Rest,
+            _ => raw_lead,
+        }
+    } else {
+        raw_lead
     };
     let Some((seeded, mode)) = plan.active_dispatch() else {
         return Ok(KeyedPage {
@@ -492,12 +698,39 @@ pub(crate) fn list_smart_tracks_on_conn(
             &read.filter_values,
         )
     };
+    // When paging by offset, compute total first so offsets past the end skip
+    // scanning/sorting completely (and reuse that total below).
+    let total = if after.key.is_none() && after.offset > 0 {
+        let computed = if personal {
+            seen.total(conn, |conn, seen, lead| {
+                read.count_planned(conn, seen, lead, &plan)
+            })?
+        } else {
+            let totals =
+                seen.totals_on_conn(conn, &read.memo, &key, false, |conn, seen, lead| {
+                    Ok(vec![read.count(conn, seen, lead)?])
+                })?;
+            first_total(&totals)
+        };
+        if after.offset >= computed {
+            return Ok(KeyedPage {
+                items: Vec::new(),
+                total: computed,
+                next: None,
+            });
+        }
+        Some(computed)
+    } else {
+        None
+    };
     // Album-driven offset pages (`Members|Removed`) sort once with LIMIT/OFFSET
     // instead of sorting twice (once for key_at, once for the page).
+    // Whole-library few-removal offset pages run a single covering-index CTE
+    // statement with zero filter binds over the offset walk.
     let (items, next) = if after.key.is_none()
         && after.offset > 0
         && !seeded
-        && read.unfiltered_toolbar
+        && read.toolbar.is_empty()
         && let Some(lean_sort) = lean_sort
         && let Some(offset_lead) = ViewOffsetLead::from_lead(lead)
     {
@@ -508,13 +741,30 @@ pub(crate) fn list_smart_tracks_on_conn(
             Ok((track_row(row)?, key_of(row, width)?))
         })?;
         split_page(keyed, limit)
+    } else if after.key.is_none()
+        && after.offset >= 64
+        && !seeded
+        && read.toolbar.is_empty()
+        && seen.is_few_removed()
+        && let Some(lean_sort) = lean_sort
+    {
+        let page_sql = crate::local::view::sql::view_track_few_removed_offset_page(
+            lean_sort,
+            descending,
+            ViewFewRemoved::WalkWholeNotIn,
+        );
+        let page_binds = [count(after.offset), one_past(limit)];
+        let keyed = seen.rows(conn, &page_sql, &page_binds, |row| {
+            Ok((track_row(row)?, key_of(row, width)?))
+        })?;
+        split_page(keyed, limit)
     } else {
         let start = if let Some(key) = &after.key {
             Start::After(key.clone())
         } else if after.offset == 0 {
             Start::Top
         } else if !seeded
-            && read.unfiltered_toolbar
+            && read.toolbar.is_empty()
             && let Some(lean_sort) = lean_sort
             && let Some(lean_lead) = seen.page_lead(lead)
         {
@@ -543,7 +793,7 @@ pub(crate) fn list_smart_tracks_on_conn(
                     after_cursor,
                 };
                 let lean_page = lean_sort.and_then(|lean_sort| {
-                    if !seeded && read.unfiltered_toolbar {
+                    if !seeded && read.toolbar.is_empty() {
                         let lean_lead = seen.page_lead(lead)?;
                         Some((
                             crate::local::view::sql::view_track_page(
@@ -551,11 +801,31 @@ pub(crate) fn list_smart_tracks_on_conn(
                             ),
                             Vec::new(),
                         ))
-                    } else if read.genre_only_toolbar
+                    } else if !seeded && read.toolbar.only(TrackField::Formats) {
+                        let lean_lead = seen.page_lead(lead)?;
+                        let wrapped = format!(
+                            ",{},",
+                            filter
+                                .formats
+                                .iter()
+                                .map(|f| f.trim().to_ascii_lowercase())
+                                .collect::<Vec<_>>()
+                                .join(",")
+                        );
+                        Some((
+                            crate::local::view::sql::view_track_format_page(
+                                lean_sort,
+                                page_shape,
+                                lean_lead,
+                                filter.without_formats,
+                            ),
+                            vec![Value::Text(wrapped)],
+                        ))
+                    } else if read.toolbar.only(TrackField::Genre)
                         && let Some(genre) = &read.genre
                     {
                         if seeded {
-                            let rule = ViewNarrowRule::from_rule(lead.rule())?;
+                            let rule = seen.walk_rule(false);
                             Some((
                                 crate::local::view::sql::view_genre_seeded_track_page(
                                     lean_sort, page_shape, rule,
@@ -601,15 +871,18 @@ pub(crate) fn list_smart_tracks_on_conn(
             }
         }
     };
-    let total = if personal {
-        seen.total(conn, |conn, seen, lead| {
+    let total = match total {
+        Some(total) => total,
+        None if personal => seen.total(conn, |conn, seen, lead| {
             read.count_planned(conn, seen, lead, &plan)
-        })?
-    } else {
-        let totals = seen.totals_on_conn(conn, &read.memo, &key, false, |conn, seen, lead| {
-            Ok(vec![read.count(conn, seen, lead)?])
-        })?;
-        first_total(&totals)
+        })?,
+        None => {
+            let totals =
+                seen.totals_on_conn(conn, &read.memo, &key, false, |conn, seen, lead| {
+                    Ok(vec![read.count(conn, seen, lead)?])
+                })?;
+            first_total(&totals)
+        }
     };
     Ok(KeyedPage { items, total, next })
 }
@@ -665,9 +938,7 @@ impl Counted {
                     .as_deref()
                     .map(|name| droppedneedle_kernel::db::fold_text(name.trim())),
                 effective_favorites,
-                unfiltered_toolbar: toolbar_unfiltered(filter, effective_favorites),
-                genre_only_toolbar: filter.genre.is_some()
-                    && toolbar_unfiltered_except_genre(filter, effective_favorites),
+                toolbar: track_toolbar(filter, effective_favorites),
                 filter_values,
                 memo: memo.clone(),
             },

@@ -1155,6 +1155,110 @@ mod views {
                     }
                 }
             }
+            // Offsets (few-removal single-statement, Members offset, and key_at)
+            // plus cursor continuation across all 8 track sorts (including
+            // mixed-direction desc album/artist) and album name order.
+            for view in ["mine", "not_mine"] {
+                for sort_q in [
+                    "sort=title&order=asc",
+                    "sort=title&order=desc",
+                    "sort=date_added&order=asc",
+                    "sort=date_added&order=desc",
+                    "sort=album&order=asc",
+                    "sort=album&order=desc",
+                    "sort=artist&order=asc",
+                    "sort=artist&order=desc",
+                ] {
+                    let base = format!("/api/v3/library/tracks?view={view}&{sort_q}");
+                    let (full, total) = walk(as_who(who), &base).await;
+                    let full_ids = ids(&full);
+                    assert_eq!(full_ids.len() as u64, total, "{who:?} {base}");
+                    let len = full_ids.len();
+                    for off in [1, 63, 64, 65, 100, 333, 1000, 3000, len, len + 5] {
+                        let page =
+                            read(as_who(who)(), &format!("{base}&limit=7&offset={off}")).await;
+                        let page_ids = ids(page["items"].as_array().unwrap());
+                        let want_end = (off + 7).min(len);
+                        let want = if off >= len {
+                            &[][..]
+                        } else {
+                            &full_ids[off..want_end]
+                        };
+                        assert_eq!(page_ids, want, "{who:?} {base} offset={off}");
+                        if let Some(next) = page["next"].as_str() {
+                            let next_page =
+                                read(as_who(who)(), &format!("{base}&limit=7&after={next}")).await;
+                            let next_end = (want_end + 7).min(len);
+                            assert_eq!(
+                                ids(next_page["items"].as_array().unwrap()),
+                                &full_ids[want_end..next_end],
+                                "{who:?} {base} after offset={off}"
+                            );
+                        }
+                    }
+                }
+                // Album few-removal offset path and cursor continuation.
+                let album_base = format!("/api/v3/library/albums?view={view}");
+                let (all_albums, _) = walk(as_who(who), &album_base).await;
+                let all_album_ids = ids(&all_albums);
+                for off in [
+                    1,
+                    64,
+                    333,
+                    1000,
+                    all_album_ids.len(),
+                    all_album_ids.len() + 5,
+                    100000,
+                ] {
+                    let page =
+                        read(as_who(who)(), &format!("{album_base}&limit=5&offset={off}")).await;
+                    let end = (off + 5).min(all_album_ids.len());
+                    let want = if off >= all_album_ids.len() {
+                        &[][..]
+                    } else {
+                        &all_album_ids[off..end]
+                    };
+                    assert_eq!(
+                        ids(page["items"].as_array().unwrap()),
+                        want,
+                        "{who:?} {album_base} offset={off}"
+                    );
+                }
+                // Top-K descending count-ordered artists across scopes, small
+                // limits (exercising `all_read = false` + `beats_edge`), and page 2.
+                for scope_q in ["", "&scope=album_artists", "&scope=contributors"] {
+                    for sort_q in [
+                        "sort=album_count&order=desc",
+                        "sort=appearance_count&order=desc",
+                    ] {
+                        let base = format!("/api/v3/library/artists?view={view}&{sort_q}{scope_q}");
+                        let (full, _) = walk(as_who(who), &base).await;
+                        let full_ids = ids(&full);
+                        for lim in [1usize, 3, 10] {
+                            let p1 = read(as_who(who)(), &format!("{base}&limit={lim}")).await;
+                            let end1 = lim.min(full_ids.len());
+                            assert_eq!(
+                                ids(p1["items"].as_array().unwrap()),
+                                &full_ids[..end1],
+                                "{who:?} {base} lim={lim} p1"
+                            );
+                            if let Some(next) = p1["next"].as_str() {
+                                let p2 = read(
+                                    as_who(who)(),
+                                    &format!("{base}&limit={lim}&after={next}"),
+                                )
+                                .await;
+                                let end2 = (end1 + lim).min(full_ids.len());
+                                assert_eq!(
+                                    ids(p2["items"].as_array().unwrap()),
+                                    &full_ids[end1..end2],
+                                    "{who:?} {base} lim={lim} p2"
+                                );
+                            }
+                        }
+                    }
+                }
+            }
             // An artist's own page and album lists count the person's albums.
             let mine: Vec<&Album> = albums.iter().filter(|a| who.sees(a.i)).collect();
             let led27 = mine.iter().filter(|a| a.artist == 27).count() as u64;

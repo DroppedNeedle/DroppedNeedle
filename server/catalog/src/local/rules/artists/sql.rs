@@ -16,11 +16,11 @@
 
 use super::super::sql::MatchMode;
 use crate::local::sql::{
-    ARTIST_TOTAL_COLUMNS, LETTER_BUCKET, after, artist_min_appearances, artist_min_led_tracks,
-    favorite_artist_keys, key_at, key_columns, order_by, rated_within,
+    ARTIST_TOTAL_COLUMNS, LETTER_BUCKET, after, artist_led_tracks_over, artist_min_appearances,
+    artist_min_led_tracks, favorite_artist_keys, key_at, key_columns, order_by, rated_within,
 };
 use crate::local::stores::{ArtistScope, ArtistSort};
-use crate::local::view::sql::{ArtistTally, ViewRule, appears, leads};
+use crate::local::view::sql::{ArtistTally, ViewRule, ViewWalkRule};
 
 droppedneedle_kernel::sql_choice! {
     /// Artist scopes served on `/api/v3/library/artists`.
@@ -213,6 +213,21 @@ fn min_tracks_pred(scope: WebArtistScope, rule: ViewRule) -> String {
     format!(" AND (? IS NULL OR ({reaches}) = ?)")
 }
 
+fn tally_min_tracks_pred(scope: WebArtistScope, tally: ArtistTally) -> String {
+    if tally.has_inline_tracks() {
+        return match scope {
+            WebArtistScope::AlbumArtists => " AND (? IS NULL OR (s.led_tracks > ?) = ?)".to_owned(),
+            WebArtistScope::Contributors => {
+                " AND (? IS NULL OR (s.appear_tracks > ?) = ?)".to_owned()
+            }
+            WebArtistScope::All => {
+                " AND (? IS NULL OR (s.led_tracks > ? OR s.appear_tracks > ?) = ?)".to_owned()
+            }
+        };
+    }
+    min_tracks_pred(scope, tally.rule())
+}
+
 fn residual_clause(mode: MatchMode) -> String {
     match mode {
         MatchMode::All => format!(
@@ -321,7 +336,7 @@ fn catalog_walk_inner(
 ) -> String {
     let keys = favorite_artist_keys(sort, shape.descending);
     let sf = scope_filter(scope);
-    let mt = min_tracks_pred(scope, tally.rule());
+    let mt = tally_min_tracks_pred(scope, tally);
     let fav_where = catalog_fav_where(sort);
     let fav_pred = catalog_fav_pred(sort);
     let residual = residual_clause(shape.mode);
@@ -454,7 +469,7 @@ pub(crate) fn smart_artist_catalog_scope_count(
     tally: ArtistTally,
 ) -> String {
     let sf = scope_filter(scope);
-    let mt = min_tracks_pred(scope, tally.rule());
+    let mt = tally_min_tracks_pred(scope, tally);
     let residual = residual_clause(mode);
     format!(
         "{ARTIST_CATALOG_WITH}{}SELECT COUNT(*) FROM {} \
@@ -474,22 +489,66 @@ pub(crate) fn smart_artist_catalog_totals(mode: MatchMode, tally: ArtistTally) -
     )
 }
 
+/// Whether an artist leads more than `?` indexed tracks in the albums the
+/// mode-split `rule` keeps.
+fn artist_min_led_tracks_walk(artist_id: &str, rule: ViewWalkRule) -> String {
+    if rule == ViewWalkRule::Everything {
+        return artist_min_led_tracks(artist_id, ViewRule::Everything);
+    }
+    artist_led_tracks_over(artist_id, &rule.on("mla", "id"), &rule.on("mlb", "id"))
+}
+
+/// Whether a contributor, over the artist id column `artist_id`, reaches a
+/// number of appearances in the mode-split [`ViewWalkRule`] form.
+fn artist_min_appearances_walk(artist_id: &str, rule: ViewWalkRule) -> String {
+    format!(
+        "(SELECT COALESCE(SUM(map.indexed_tracks), 0) \
+         FROM library_artist_album_credits map WHERE map.local_artist_id = {artist_id} \
+         AND map.live = 1 AND map.appearance = 1{}) > ?",
+        rule.on("map", "local_album_id"),
+    )
+}
+
+fn min_tracks_pred_walk(scope: WebArtistScope, rule: ViewWalkRule) -> String {
+    let led = || {
+        format!(
+            "(s.album_count > 0 AND {})",
+            artist_min_led_tracks_walk("s.local_artist_id", rule)
+        )
+    };
+    let appearances = || {
+        format!(
+            "(s.appearance_count > 0 AND {})",
+            artist_min_appearances_walk("s.local_artist_id", rule)
+        )
+    };
+    let reaches = match scope {
+        WebArtistScope::AlbumArtists => led(),
+        WebArtistScope::Contributors => appearances(),
+        WebArtistScope::All => format!("{} OR {}", led(), appearances()),
+    };
+    format!(" AND (? IS NULL OR ({reaches}) = ?)")
+}
+
 /// The name order with each artist tested for an album of the view in the
-/// scope: led, appeared on, or either. The binds of the catalog page by
-/// name.
-fn by_name_walk(scope: WebArtistScope, shape: SmartArtistShape, rule: ViewRule) -> String {
+/// scope: led, appeared on, or either. Uses the mode-split [`ViewWalkRule`]
+/// and guards led/appearance probes by `s.album_count > 0` /
+/// `s.appearance_count > 0` so artists with zero server-wide credits skip them.
+fn by_name_walk(scope: WebArtistScope, shape: SmartArtistShape, rule: ViewWalkRule) -> String {
     let keys = favorite_artist_keys(ArtistSort::Name, shape.descending);
-    let mt = min_tracks_pred(scope, rule);
+    let mt = min_tracks_pred_walk(scope, rule);
     let residual = residual_clause(shape.mode);
+    let led_view = || format!("(s.album_count > 0 AND {})", rule.leads());
+    let app_view = || format!("(s.appearance_count > 0 AND {})", rule.appears());
     let in_view = match scope {
-        WebArtistScope::AlbumArtists => leads(rule),
-        WebArtistScope::Contributors => appears(rule),
-        WebArtistScope::All => format!("({} OR {})", leads(rule), appears(rule)),
+        WebArtistScope::AlbumArtists => led_view(),
+        WebArtistScope::Contributors => app_view(),
+        WebArtistScope::All => format!("({} OR {})", led_view(), app_view()),
     };
     format!(
-        "SELECT {} FROM local_artists r \
+        "SELECT {} FROM local_artists r INDEXED BY idx_local_artists_folded \
          CROSS JOIN library_artist_counts s ON s.local_artist_id = r.id \
-         WHERE (? IS NULL OR s.folded_name LIKE ? ESCAPE '\\'){mt}{ARTIST_RATED_PRED}{EFFECTIVE_ARTIST_FAV_PRED}{residual} \
+         WHERE (? IS NULL OR r.folded_name LIKE ? ESCAPE '\\'){mt}{ARTIST_RATED_PRED}{EFFECTIVE_ARTIST_FAV_PRED}{residual} \
          AND {in_view}{} ORDER BY {} LIMIT ?",
         key_columns(&keys),
         after(&keys, shape.after_cursor),
@@ -500,7 +559,7 @@ fn by_name_walk(scope: WebArtistScope, shape: SmartArtistShape, rule: ViewRule) 
 pub(crate) fn smart_artist_by_name_page(
     scope: WebArtistScope,
     shape: SmartArtistShape,
-    rule: ViewRule,
+    rule: ViewWalkRule,
 ) -> String {
     format!("{ARTIST_CATALOG_WITH}{}", by_name_walk(scope, shape, rule))
 }
@@ -509,7 +568,7 @@ pub(crate) fn smart_artist_by_name_key_at(
     scope: WebArtistScope,
     mode: MatchMode,
     descending: bool,
-    rule: ViewRule,
+    rule: ViewWalkRule,
 ) -> String {
     format!(
         "{ARTIST_CATALOG_WITH}{}",

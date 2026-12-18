@@ -507,7 +507,7 @@ impl LocalCatalog {
         let filter = filter.clone();
         let memo = self.catalog_memo();
         self.read("library.albums.letters", move |conn| {
-            let seen = Seen::read_in(conn, &view, &memo)?;
+            let seen = Seen::read_totals_in(conn, &view, &memo)?;
             if !seen.is_everything() || filter.rules.is_some() {
                 return smart_album_letters_on_conn(
                     conn,
@@ -532,8 +532,13 @@ impl LocalCatalog {
                 format!("album letters {sort:?} {filter:?}"),
                 favorites || filter.rating.is_some() || filter.missing_album_ids.is_some(),
                 |conn| {
-                    super::view::album_letters_everything(conn, sort, favorites, &values)
-                        .map(letter_counts)
+                    rows(
+                        conn,
+                        &sql::album_letters(sort, favorites),
+                        &values,
+                        sql::LetterCount::read,
+                    )
+                    .map(letter_counts)
                 },
             )
         })
@@ -768,7 +773,7 @@ impl LocalCatalog {
                 &page_values,
                 |row| row.get(0),
             )?;
-            let artists = hydrate_artists_on_conn(conn, &Seen::everything(), &ids)?;
+            let artists = hydrate_artists_on_conn(conn, &Seen::everything(), &ids, false)?;
             let (total, led, contributors) = artist_totals_on_conn(
                 conn,
                 &memo,
@@ -900,7 +905,7 @@ impl LocalCatalog {
                     split_page(keyed, limit)
                 }
             };
-            let items = hydrate_artists_on_conn(conn, &Seen::everything(), &ids)?;
+            let items = hydrate_artists_on_conn(conn, &Seen::everything(), &ids, false)?;
             let (total, led, contributors) = artist_totals_on_conn(
                 conn,
                 &memo,
@@ -983,7 +988,7 @@ impl LocalCatalog {
         let wanted = ids.to_vec();
         let held = seen.clone();
         self.read("library.artists.list", move |conn| {
-            hydrate_artists_on_conn(conn, &held, &wanted)
+            hydrate_artists_on_conn(conn, &held, &wanted, false)
         })
         .await
     }
@@ -1017,7 +1022,7 @@ impl LocalCatalog {
             };
             let seen = Seen::rule_in(conn, &view)?;
             let mut artists = vec![found];
-            fill_artist_counts_on_conn(conn, &seen, &mut artists)?;
+            fill_artist_counts_on_conn(conn, &seen, &mut artists, false)?;
             Ok(artists.pop())
         })
         .await
@@ -1080,7 +1085,7 @@ impl LocalCatalog {
         let filter = filter.clone();
         let memo = self.catalog_memo();
         self.read("library.tracks.letters", move |conn| {
-            let seen = Seen::read_in(conn, &view, &memo)?;
+            let seen = Seen::read_totals_in(conn, &view, &memo)?;
             if !seen.is_everything() || filter.rules.is_some() {
                 return smart_track_letters_on_conn(
                     conn,
@@ -1140,7 +1145,11 @@ impl LocalCatalog {
         let after = after.clone();
         let memo = self.catalog_memo();
         self.read("library.tracks.list", move |conn| {
-            let seen = Seen::read_in(conn, &view, &memo)?;
+            let seen = if filter.genre.is_some() {
+                Seen::read_in(conn, &view, &memo)?
+            } else {
+                Seen::read_totals_in(conn, &view, &memo)?
+            };
             if !seen.is_everything() || filter.rules.is_some() {
                 return list_smart_tracks_on_conn(
                     conn,
@@ -1530,10 +1539,13 @@ impl LocalCatalog {
 
 /// Hydrate `ids` into artist records with their per-view counts on an open
 /// read connection, preserving `ids` order and dropping unknown ids.
+/// `skip_album_counts` omits the led-album pass when the page query already
+/// proved none of `ids` leads any owned album in the catalog.
 pub(crate) fn hydrate_artists_on_conn(
     conn: &rusqlite::Connection,
     seen: &Seen,
     ids: &[String],
+    skip_album_counts: bool,
 ) -> rusqlite::Result<Vec<ArtistRecord>> {
     if ids.is_empty() {
         return Ok(Vec::new());
@@ -1545,7 +1557,7 @@ pub(crate) fn hydrate_artists_on_conn(
         &values,
         artist_row,
     )?;
-    fill_artist_counts_on_conn(conn, seen, &mut artists)?;
+    fill_artist_counts_on_conn(conn, seen, &mut artists, skip_album_counts)?;
     let mut by_id: HashMap<String, ArtistRecord> = artists
         .into_iter()
         .map(|artist| (artist.id.clone(), artist))
@@ -1559,6 +1571,7 @@ fn fill_artist_counts_on_conn(
     conn: &rusqlite::Connection,
     seen: &Seen,
     artists: &mut [ArtistRecord],
+    skip_album_counts: bool,
 ) -> rusqlite::Result<()> {
     if artists.is_empty() {
         return Ok(());
@@ -1568,12 +1581,14 @@ fn fill_artist_counts_on_conn(
         .iter()
         .map(|artist| Value::Text(artist.id.clone()))
         .collect();
-    let mut album_values = Vec::with_capacity(ids.len() * 2);
-    album_values.extend(ids.iter().cloned());
-    album_values.extend(ids.iter().cloned());
-    let rule = seen.rule();
-    let album_counts: HashMap<String, (u64, u64)> = seen
-        .rows(
+    let rule = seen.walk_rule(artists.len() > 1);
+    let album_counts: HashMap<String, (u64, u64)> = if skip_album_counts {
+        HashMap::new()
+    } else {
+        let mut album_values = Vec::with_capacity(ids.len() * 2);
+        album_values.extend(ids.iter().cloned());
+        album_values.extend(ids.iter().cloned());
+        seen.rows(
             conn,
             &sql::artist_album_counts(len, rule),
             &album_values,
@@ -1585,7 +1600,8 @@ fn fill_artist_counts_on_conn(
             },
         )?
         .into_iter()
-        .collect();
+        .collect()
+    };
     let credit_counts: HashMap<String, Credits> = seen
         .rows(conn, &sql::artist_credit_counts(len, rule), &ids, |row| {
             Ok((

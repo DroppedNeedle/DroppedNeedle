@@ -3,11 +3,16 @@
 //! an artist's albums, suggestions and favourite counts. The lists take the
 //! view as a slot of the statements they already run (`rules/*/eval.rs`).
 
+use std::collections::HashSet;
+
 use rusqlite::Connection;
 use rusqlite::types::Value;
 
-use super::sql::{RandomPick, ViewRule, ViewTrackSort};
-use super::{FILTER_KEEPS, LibraryView, Seen, Walked, album_places_on_conn, sql};
+use super::sql::{ViewEmptiedLead, ViewRule, ViewTally, ViewTrackSort};
+use super::{
+    FILTER_KEEPS, LibraryView, Seen, Walked, album_places_known_on_conn, album_places_on_conn,
+    read_size_on_conn, sql, subtract_tallies,
+};
 use crate::local::models::LibraryPlace;
 use crate::local::player::{TrackOrder, TrackQuery};
 use crate::local::rules::albums::eval::seen_album_count_on_conn;
@@ -32,6 +37,102 @@ fn stats_on_conn(
     memo: &CatalogMemo,
 ) -> rusqlite::Result<StatsRecord> {
     if !seen.is_everything() {
+        if seen.is_empty() {
+            return Ok(StatsRecord {
+                total_albums: 0,
+                total_artists: 0,
+                total_tracks: 0,
+                total_size_bytes: 0,
+                format_breakdown: Default::default(),
+            });
+        }
+        let delta_lead = match seen.totals() {
+            (ViewTally::Removed, true) => Some(ViewEmptiedLead::Removed),
+            (ViewTally::RestAlbums, true) => Some(ViewEmptiedLead::RestAlbums),
+            _ => None,
+        };
+        if let Some(lead) = delta_lead {
+            let revision = match seen.revision() {
+                Some(rev) => rev,
+                None => scalar(conn, base_sql::CATALOG_REVISION.text(), &[])?,
+            };
+            let counts_key = seen.remembered_as(seen.rule(), "library.stats.counts");
+            let formats_key = seen.remembered_as(seen.rule(), "library.stats.view_formats");
+            let cached = counts_key
+                .as_deref()
+                .and_then(|k| memo.recall_counted(revision, k))
+                .zip(
+                    formats_key
+                        .as_deref()
+                        .and_then(|k| memo.recall_tallies(revision, k)),
+                );
+            let (total_albums, total_artists, formats) = match cached {
+                Some((counts, formats)) if counts.len() == 2 => (counts[0], counts[1], formats),
+                _ => {
+                    let base_size = read_size_on_conn(conn, memo, revision)?;
+                    let all_formats = match memo.recall_tallies(revision, "library.stats.formats") {
+                        Some(cached) => cached,
+                        None => {
+                            let text = sql::view_track_formats(ViewTally::Everything);
+                            let loaded = seen.rows(conn, &text, &[], |row| {
+                                let format: String = row.get(0)?;
+                                Ok(Tally {
+                                    key: format.clone(),
+                                    name: format,
+                                    first: unsigned(row.get(1)?),
+                                    second: unsigned(row.get(2)?),
+                                })
+                            })?;
+                            memo.keep_tallies(
+                                revision,
+                                "library.stats.formats".to_owned(),
+                                loaded.clone(),
+                            );
+                            loaded
+                        }
+                    };
+                    let delta_sql = sql::view_stats_delta(lead);
+                    let mut removed_albums = 0_u64;
+                    let mut emptied_artists = 0_u64;
+                    let mut removed_formats = Vec::new();
+                    for row in seen.rows(conn, &delta_sql, &[], sql::StatsDeltaRow::read)? {
+                        match row.format {
+                            None => {
+                                removed_albums = unsigned(row.first);
+                                emptied_artists = unsigned(row.second);
+                            }
+                            Some(format) => removed_formats.push(Tally {
+                                key: format.clone(),
+                                name: format,
+                                first: unsigned(row.first),
+                                second: unsigned(row.second),
+                            }),
+                        }
+                    }
+                    let total_albums = (base_size.albums as u64).saturating_sub(removed_albums);
+                    let total_artists = (base_size.artists as u64).saturating_sub(emptied_artists);
+                    let formats = subtract_tallies(all_formats, removed_formats);
+                    if let Some(k) = counts_key {
+                        memo.keep_counted(revision, k, vec![total_albums, total_artists]);
+                    }
+                    if let Some(k) = formats_key {
+                        memo.keep_tallies(revision, k, formats.clone());
+                    }
+                    (total_albums, total_artists, formats)
+                }
+            };
+            let bytes: u64 = formats.iter().map(|format| format.second).sum();
+            return Ok(StatsRecord {
+                total_albums,
+                total_artists,
+                total_tracks: formats.iter().map(|format| format.first).sum(),
+                total_size_bytes: i64::try_from(bytes).unwrap_or(i64::MAX),
+                format_breakdown: formats
+                    .into_iter()
+                    .map(|format| (format.name, format.first))
+                    .collect(),
+            });
+        }
         let formats = seen.tallies_on_conn(
             conn,
             memo,
@@ -89,7 +190,11 @@ fn favorite_counts_on_conn(
         return Ok((0, 0, 0));
     }
     let values = vec![Value::Text(user_id.to_owned()); 3];
-    let text = sql::view_favorite_counts(seen.rule());
+    let text = if let Some(small) = seen.favorite_counts_small_lead() {
+        sql::view_favorite_counts_small(small)
+    } else {
+        sql::view_favorite_counts(seen.walk_rule(seen.is_few_removed()))
+    };
     let kinds = seen.rows(conn, &text, &values, |row| {
         Ok((row.get::<_, String>(0)?, unsigned(row.get(1)?)))
     })?;
@@ -157,6 +262,7 @@ fn seen_suggestion_pools_on_conn(
         );
         held.rows(conn, &text, &walk, |row| row.get(1))
     };
+    let random_rule = held.walk_rule(false);
     let random = |pick, span: &[Value]| {
         let mut values = span.to_vec();
         values.push(count(limit));
@@ -166,9 +272,12 @@ fn seen_suggestion_pools_on_conn(
     let era = match decade {
         Some(from) => {
             let span = [Value::Integer(from), Value::Integer(from + 9)];
-            if era_pick == RandomPick::Years && held.high_share() {
-                let cap = limit.saturating_mul(4).max(32);
-                let text = sql::view_random_tracks(RandomPick::YearsSampled);
+            if let Some(pick) = era_pick {
+                random(pick, &span)?
+            } else {
+                let cap = (((limit as f64) / held.share().max(0.05)) * 4.0).ceil() as u64;
+                let cap = cap.clamp(limit.saturating_mul(4).max(32), 2000);
+                let text = sql::view_random_year_tracks(true, random_rule);
                 let picked = held.rows(
                     conn,
                     &text,
@@ -178,10 +287,14 @@ fn seen_suggestion_pools_on_conn(
                 if (picked.len() as u64) >= limit {
                     picked
                 } else {
-                    random(RandomPick::Years, &span)?
+                    let full = sql::view_random_year_tracks(false, random_rule);
+                    held.rows(
+                        conn,
+                        &full,
+                        &[span[0].clone(), span[1].clone(), count(limit)],
+                        |row| row.get(0),
+                    )?
                 }
-            } else {
-                random(era_pick, &span)?
             }
         }
         None => Vec::new(),
@@ -202,7 +315,7 @@ impl LocalCatalog {
         let view = view.clone();
         let memo = self.catalog_memo();
         self.read("library.stats", move |conn| {
-            let seen = Seen::read_in(conn, &view, &memo)?;
+            let seen = Seen::read_totals_in(conn, &view, &memo)?;
             stats_on_conn(conn, &seen, &memo)
         })
         .await
@@ -216,7 +329,7 @@ impl LocalCatalog {
         let view = view.clone();
         let memo = self.catalog_memo();
         self.read("library.stats", move |conn| {
-            let seen = Seen::read_in(conn, &view, &memo)?;
+            let seen = Seen::read_totals_in(conn, &view, &memo)?;
             let record = stats_on_conn(conn, &seen, &memo)?;
             let favorites = favorite_counts_on_conn(conn, view.user_id(), &seen)?;
             Ok((record, favorites))
@@ -263,7 +376,7 @@ impl LocalCatalog {
         let memo = self.catalog_memo();
         let formats = self
             .read("library.albums.formats", move |conn| {
-                let seen = Seen::read_in(conn, &view, &memo)?;
+                let seen = Seen::read_totals_in(conn, &view, &memo)?;
                 seen.tallies_on_conn(
                     conn,
                     &memo,
@@ -294,7 +407,7 @@ impl LocalCatalog {
         let memo = self.catalog_memo();
         let genres = self
             .read("library.genres", move |conn| {
-                let seen = Seen::read_in(conn, &view, &memo)?;
+                let seen = Seen::read_totals_in(conn, &view, &memo)?;
                 seen.tallies_on_conn(conn, &memo, "library.genres", sql::view_genres, |row| {
                     Ok(Tally {
                         key: row.get("folded_name")?,
@@ -324,7 +437,7 @@ impl LocalCatalog {
         let view = view.clone();
         let memo = self.catalog_memo();
         self.read("library.decades", move |conn| {
-            let seen = Seen::read_in(conn, &view, &memo)?;
+            let seen = Seen::read_totals_in(conn, &view, &memo)?;
             if seen.is_everything() {
                 let counts = rows(conn, base_sql::DECADES.text(), &[], |row| {
                     Ok((
@@ -334,7 +447,7 @@ impl LocalCatalog {
                 })?;
                 let covers = [base_sql::DECADE_COVER_LOCAL, base_sql::DECADE_COVER_GROUP]
                     .map(|one| one.text().to_owned());
-                return decade_covers(conn, &Seen::everything(), counts, &covers);
+                return decade_covers(conn, &Seen::everything(), counts, &covers, None);
             }
             let counted =
                 seen.tallies_on_conn(conn, &memo, "library.decades", sql::view_decades, |row| {
@@ -354,13 +467,22 @@ impl LocalCatalog {
                 return Ok(Vec::new());
             }
             counts.sort_unstable();
-            let (cover, _) = seen.album_page(Walked {
-                reach: 1,
-                indexed: true,
-                kept: FILTER_KEEPS,
-            });
+            let (cover, _) = seen.album_page(
+                Walked {
+                    reach: 1,
+                    indexed: true,
+                    kept: FILTER_KEEPS,
+                },
+                false,
+            );
             let covers = [false, true].map(|linked| sql::view_decade_cover(cover, linked));
-            decade_covers(conn, &seen, counts, &covers)
+            let fast_base =
+                (cover == sql::ViewLead::Walk && seen.rule() == ViewRule::Mine && seen.is_whole())
+                    .then(|| {
+                        [base_sql::DECADE_COVER_LOCAL, base_sql::DECADE_COVER_GROUP]
+                            .map(|one| one.text().to_owned())
+                    });
+            decade_covers(conn, &seen, counts, &covers, fast_base.as_ref())
         })
         .await
     }
@@ -596,13 +718,29 @@ fn artist_album_page_on_conn(
 }
 
 /// Each decade of `counts` with its cover: the first album the local
-/// statement of `covers` finds, else the linked one's.
+/// statement of `covers` finds, else the linked one's. When `fast_base` is
+/// given (high-share whole `Walk` views), probes the unweighted catalog cover
+/// first and checks the single winner against the view (in memory from the
+/// small hidden-id set when few albums are removed, or via `ALBUM_PLACES`
+/// without re-reading `HEAD`) before falling back.
 fn decade_covers(
     conn: &rusqlite::Connection,
     seen: &Seen,
     counts: Vec<(i64, u64)>,
     covers: &[String; 2],
+    fast_base: Option<&[String; 2]>,
 ) -> rusqlite::Result<Vec<DecadeRecord>> {
+    let hidden: Option<HashSet<String>> = if fast_base.is_some() && seen.is_few_removed() {
+        Some(
+            seen.rows(conn, sql::VIEW_HIDDEN_ALBUM_IDS.text(), &[], |row| {
+                row.get::<_, String>(0)
+            })?
+            .into_iter()
+            .collect(),
+        )
+    } else {
+        None
+    };
     let mut decades = Vec::with_capacity(counts.len());
     for (decade, album_count) in counts {
         let span = [
@@ -610,12 +748,37 @@ fn decade_covers(
             Value::Integer(decade.saturating_add(10)),
         ];
         let mut cover_album_id = None;
-        for text in covers {
-            if cover_album_id.is_none() {
-                cover_album_id = seen
-                    .rows(conn, text, &span, |row| row.get::<_, String>(0))?
-                    .pop();
+        for (slot, text) in covers.iter().enumerate() {
+            if cover_album_id.is_some() {
+                break;
             }
+            if let Some(base) = fast_base {
+                let candidate =
+                    rows(conn, &base[slot], &span, |row| row.get::<_, String>(0))?.pop();
+                match candidate {
+                    None => continue,
+                    Some(id) => {
+                        let visible = match &hidden {
+                            Some(set) => !set.contains(&id),
+                            None => {
+                                let places = album_places_known_on_conn(
+                                    conn,
+                                    seen,
+                                    std::slice::from_ref(&id),
+                                )?;
+                                places.get(&id) == Some(&LibraryPlace::Yours)
+                            }
+                        };
+                        if visible {
+                            cover_album_id = Some(id);
+                            continue;
+                        }
+                    }
+                }
+            }
+            cover_album_id = seen
+                .rows(conn, text, &span, |row| row.get::<_, String>(0))?
+                .pop();
         }
         decades.push(DecadeRecord {
             decade,

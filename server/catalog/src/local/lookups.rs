@@ -322,7 +322,7 @@ impl LocalCatalog {
         let wanted = ids.to_vec();
         self.read("library.artists.list", move |conn| {
             let seen = super::view::Seen::rule_in(conn, &view)?;
-            super::sqlite::hydrate_artists_on_conn(conn, &seen, &wanted)
+            super::sqlite::hydrate_artists_on_conn(conn, &seen, &wanted, false)
         })
         .await
     }
