@@ -9542,15 +9542,20 @@ const VIEW_ALBUM_WALKS: &[&str] = &[
     "droppedneedle_catalog::local::rules::artists::sql::SMART_ARTIST_CATALOG_LETTERS [RestAlbums|LessRestAlbums|Nobody]",
     "droppedneedle_catalog::local::rules::artists::sql::SMART_ARTIST_CATALOG_SCOPE_COUNT [RestAlbums|LessRestAlbums|Nobody]",
     "droppedneedle_catalog::local::rules::artists::sql::SMART_ARTIST_CATALOG_TOTALS [RestAlbums|LessRestAlbums|Nobody]",
+    "droppedneedle_catalog::local::view::sql::VIEW_ALBUM_PAGE [Walk|Rest]",
     "droppedneedle_catalog::local::view::sql::VIEW_ALBUM_FORMATS [Everything|RestAlbums|Nobody]",
     "droppedneedle_catalog::local::view::sql::VIEW_GENRES [RestAlbums|Nobody]",
     "droppedneedle_catalog::local::view::sql::VIEW_TRACK_FORMATS [RestAlbums|Nobody]",
     "droppedneedle_catalog::local::view::sql::VIEW_RECENT_ALBUM_IDS",
 ];
 
-/// The genres' `Everything` combination, which is `GENRES`.
-const VIEW_TRACK_WALKS: &[&str] =
-    &["droppedneedle_catalog::local::view::sql::VIEW_GENRES [Everything]"];
+/// The genres' `Everything` combination, which is `GENRES`, plus the lean
+/// narrowed track walks (`Walk|Rest`) that stop at a full page on their sort index.
+const VIEW_TRACK_WALKS: &[&str] = &[
+    "droppedneedle_catalog::local::view::sql::VIEW_GENRES [Everything]",
+    "droppedneedle_catalog::local::view::sql::VIEW_TRACK_PAGE [Walk|Rest]",
+    "droppedneedle_catalog::local::view::sql::VIEW_GENRE_TRACK_WALK [Walk|Rest]",
+];
 
 /// Statements allowed to walk a guarded table, for one reason. An entry
 /// `NAME [A|B]` allows only the combinations of family `NAME` whose label
@@ -14486,7 +14491,8 @@ fn sentinel_sees_only_its_album(kept: &[(String, String, String)]) {
              release_group_mbid, decision_source, selected_at) \
              VALUES ('{id}', 'musicbrainz', '{id}-group', 'automatic', 1); \
              INSERT INTO local_track_genres (local_track_id, position, name, folded_name, source) \
-             VALUES ('{id}-t', 0, '{id} genre', '{id} genre', 'local');"
+             VALUES ('{id}-t', 0, '{id} genre', '{id} genre', 'local'), \
+             ('{id}-t', 1, 'common genre', 'common genre', 'local');"
         )
     };
     db.execute_batch(&format!(
@@ -14563,6 +14569,9 @@ fn sentinel_sees_only_its_album(kept: &[(String, String, String)]) {
                 }
                 Some("VIEW_DECADE_COVER") => {
                     Some(rusqlite::types::Value::Integer(1990 + 10 * nth as i64))
+                }
+                Some("VIEW_GENRE_SEEDED_TRACK_PAGE") if nth == 0 => {
+                    Some(rusqlite::types::Value::Text("common genre".to_owned()))
                 }
                 _ => None,
             };
@@ -14649,7 +14658,9 @@ fn sentinel_sees_only_its_album(kept: &[(String, String, String)]) {
     );
     let silent: Vec<&str> = answered
         .into_iter()
-        .filter(|(name, found)| !found && !name.contains("SEEDED"))
+        .filter(|(name, found)| {
+            !found && (!name.contains("SEEDED") || name.ends_with("::VIEW_GENRE_SEEDED_TRACK_PAGE"))
+        })
         .map(|(name, _)| name)
         .collect();
     assert!(
@@ -14657,4 +14668,53 @@ fn sentinel_sees_only_its_album(kept: &[(String, String, String)]) {
         "families that answered nothing for their one album:\n{}",
         silent.join("\n")
     );
+
+    // `view_sees_row!` (LEFT JOIN form) and `view_sees_album!` (EXISTS form)
+    // must agree across every holding state (including absent) x mode x open.
+    db.execute_batch(
+        "SAVEPOINT rule_grid;
+         INSERT INTO auth_users (id, display_name, created_at) VALUES
+             ('grid-added', 'G', 1), ('grid-asked', 'G', 1),
+             ('grid-removed', 'G', 1), ('grid-none', 'G', 1);
+         INSERT INTO library_user_albums (user_id, local_album_id, state, changed_at) VALUES
+             ('grid-added', 'ruby', 'added', 1),
+             ('grid-asked', 'ruby', 'asked', 1),
+             ('grid-removed', 'ruby', 'removed', 1);",
+    )
+    .expect("grid seed");
+    let grid_sql = concat!(
+        "SELECT (",
+        droppedneedle_library::view_sees_album!("a", "id"),
+        ") AS by_album, (",
+        droppedneedle_library::view_sees_row!("vm"),
+        ") AS by_row \
+         FROM local_albums a \
+         LEFT JOIN library_user_albums vm \
+           ON vm.user_id = :view_user AND vm.local_album_id = a.id \
+         WHERE a.id = 'ruby'"
+    );
+    let mut grid_stmt = db.prepare(grid_sql).expect("grid prepares");
+    for user in ["grid-added", "grid-asked", "grid-removed", "grid-none"] {
+        for whole in [0_i64, 1] {
+            for open in [0_i64, 1] {
+                let (by_album, by_row): (bool, bool) = grid_stmt
+                    .query_row(
+                        rusqlite::named_params! {
+                            ":view_user": user,
+                            ":view_whole": whole,
+                            ":view_open": open,
+                        },
+                        |row| Ok((row.get(0)?, row.get(1)?)),
+                    )
+                    .expect("grid row");
+                assert_eq!(
+                    by_album, by_row,
+                    "view_sees_album! vs view_sees_row! disagree for {user} whole={whole} open={open}"
+                );
+            }
+        }
+    }
+    drop(grid_stmt);
+    db.execute_batch("ROLLBACK TO rule_grid; RELEASE rule_grid")
+        .expect("grid rollback");
 }

@@ -772,37 +772,38 @@ impl LocalCatalog {
             return Ok(HashMap::new());
         }
         // Whole-library accounts that have removed nothing see every album on
-        // the server as theirs (including any open asks).
-        if view.whole {
-            let nothing_removed = if view.user_id.is_empty() {
-                true
-            } else {
-                let asked = Seen {
-                    view: view.clone(),
-                    ..Seen::everything()
-                };
-                let memo = self.catalog_memo();
-                self.read("library.view.head", move |conn| {
-                    let revision: i64 = scalar(conn, CATALOG_REVISION.text(), &[])?;
-                    let (removed, ..) = read_head_on_conn(conn, &asked, &memo, revision)?;
-                    Ok(removed == 0)
-                })
-                .await?
-            };
-            if nothing_removed {
-                return Ok(ids
-                    .into_iter()
-                    .map(|id| (id.to_owned(), LibraryPlace::Yours))
-                    .collect());
-            }
+        // the server as theirs (including any open asks); empty user_id is
+        // `LibraryView::everything()`.
+        if view.whole && view.user_id.is_empty() {
+            return Ok(ids
+                .into_iter()
+                .map(|id| (id.to_owned(), LibraryPlace::Yours))
+                .collect());
         }
+        let check_whole = view.whole;
+        let owned_ids: Vec<String> = if check_whole {
+            ids.iter().map(|id| (*id).to_owned()).collect()
+        } else {
+            Vec::new()
+        };
         let list =
             serde_json::to_string(&ids).map_err(|error| StoreError::Internal(error.to_string()))?;
         let asked = Seen {
             view: view.clone(),
             ..Seen::everything()
         };
+        let memo = self.catalog_memo();
         self.read("library.view.places", move |conn| {
+            if check_whole {
+                let revision: i64 = scalar(conn, CATALOG_REVISION.text(), &[])?;
+                let (removed, ..) = read_head_on_conn(conn, &asked, &memo, revision)?;
+                if removed == 0 {
+                    return Ok(owned_ids
+                        .into_iter()
+                        .map(|id| (id, LibraryPlace::Yours))
+                        .collect());
+                }
+            }
             asked.rows(
                 conn,
                 sql::ALBUM_PLACES.text(),

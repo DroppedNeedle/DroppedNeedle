@@ -13,7 +13,7 @@
 
 #![allow(unused_parens)]
 
-use droppedneedle_library::{in_nobodys_library, member_rows, view_sees_album};
+use droppedneedle_library::{in_nobodys_library, member_rows, view_sees_album, view_sees_row};
 
 use crate::local::sql::{
     ALBUM_FORMAT_COUNTS, ALBUM_RELEASE_KEY, ALBUM_RELEASE_YEAR, DECADES, FAVORITE_ALBUMS,
@@ -534,13 +534,14 @@ droppedneedle_kernel::sql! {
          WHERE m.user_id = u.id AND m.state = 'removed'))";
     /// Where each of a JSON list of albums (`?`) stands for the person:
     /// whether their library shows it, and whether they asked for it.
-    pub(super) ALBUM_PLACES = "SELECT q.value AS album_id, \
-         COALESCE(CASE vm.state WHEN 'added' THEN 1 WHEN 'removed' THEN 0 \
-         WHEN 'asked' THEN :view_open END, :view_whole) = 1 AS seen, \
-         COALESCE(vm.state = 'asked', 0) AS asked \
+    pub(super) ALBUM_PLACES = (concat!(
+        "SELECT q.value AS album_id, ",
+        view_sees_row!("vm"),
+        " AS seen, COALESCE(vm.state = 'asked', 0) AS asked \
          FROM json_each(?) q \
          LEFT JOIN library_user_albums vm \
-         ON vm.user_id = :view_user AND vm.local_album_id = q.value";
+         ON vm.user_id = :view_user AND vm.local_album_id = q.value"
+    ));
     pub(super) row AlbumPlaceRow for [ALBUM_PLACES] {
         album_id: String,
         seen: bool,
@@ -591,30 +592,29 @@ droppedneedle_kernel::sql! {
     family VIEW_APPEARANCE_COUNT = view_appearance_count;
 }
 
-/// Lean unfiltered narrowed album page: sort-index range on page 1 walks so
-/// SQLite keeps the sort index instead of scanning and sorting.
+/// Lean unfiltered narrowed album page: pins the sort index on `Walk|Rest`
+/// so SQLite keeps the early-exit index walk with or without planner stats.
 pub(crate) fn view_album_page(
     sort: ViewAlbumSort,
     shape: ViewPageShape,
     lead: ViewPageLead,
 ) -> String {
     let keys = album_keys(sort.sort(), shape.descending);
-    let (from, view) = lead.lead().albums();
-    // Keeps SQLite 3.54 on the sort index for page 1 walks until covering sort indexes land.
-    let range = if lead.is_walk() && !shape.after_cursor {
+    let (base_from, view) = lead.lead().albums();
+    let from = if lead.is_walk() {
         match sort {
-            ViewAlbumSort::Name => " AND a.title_folded >= ''",
-            ViewAlbumSort::DateAdded => " AND a.created_at >= -9223372036854775808",
+            ViewAlbumSort::Name => "local_albums a INDEXED BY idx_local_albums_ownership",
+            ViewAlbumSort::DateAdded => "local_albums a INDEXED BY idx_local_albums_created",
             ViewAlbumSort::Year if shape.descending => {
-                " AND COALESCE(a.release_sort_date, '') >= ''"
+                "local_albums a INDEXED BY idx_local_albums_release_sort_newest"
             }
-            ViewAlbumSort::Year => " AND COALESCE(a.release_sort_date, '~') >= ''",
+            ViewAlbumSort::Year => "local_albums a INDEXED BY idx_local_albums_release_sort_oldest",
         }
     } else {
-        ""
+        base_from
     };
     format!(
-        "SELECT {} FROM {from} WHERE {}{range}{view}{} ORDER BY {} LIMIT ?",
+        "SELECT {} FROM {from} WHERE {}{view}{} ORDER BY {} LIMIT ?",
         key_columns(&keys),
         owned_album!("a"),
         after(&keys, shape.after_cursor),
@@ -622,16 +622,16 @@ pub(crate) fn view_album_page(
     )
 }
 
-/// Sort-index range predicate on page 1 walks so SQLite stays on the sort index.
-fn track_walk_range(sort: ViewTrackSort, lead: ViewPageLead, after_cursor: bool) -> &'static str {
-    if !lead.is_walk() || after_cursor {
-        return "";
+/// Sort index for narrowed track catalog walks (`Walk|Rest`).
+fn track_walk_from(sort: ViewTrackSort, lead: ViewPageLead) -> &'static str {
+    if !lead.is_walk() {
+        return lead.lead().tracks().0;
     }
     match sort {
-        ViewTrackSort::Title => " AND t.title_folded >= ''",
-        ViewTrackSort::DateAdded => " AND t.imported_at >= -9223372036854775808",
-        ViewTrackSort::Album => " AND t.album_title_folded >= ''",
-        ViewTrackSort::Artist => " AND COALESCE(t.artist_name_folded, '') >= ''",
+        ViewTrackSort::Title => "local_tracks t INDEXED BY idx_local_tracks_availability_title",
+        ViewTrackSort::DateAdded => "local_tracks t INDEXED BY idx_local_tracks_recent",
+        ViewTrackSort::Album => "local_tracks t INDEXED BY idx_local_tracks_album_order_folded",
+        ViewTrackSort::Artist => "local_tracks t INDEXED BY idx_local_tracks_artist_order",
     }
 }
 
@@ -643,10 +643,10 @@ pub(crate) fn view_track_page(
     lead: ViewPageLead,
 ) -> String {
     let keys = track_keys(sort.sort(), shape.descending);
-    let (from, view) = lead.lead().tracks();
-    let range = track_walk_range(sort, lead, shape.after_cursor);
+    let (_, view) = lead.lead().tracks();
+    let from = track_walk_from(sort, lead);
     let inner = format!(
-        "SELECT {} FROM {from} WHERE {LIVE_TRACK_WALK}{range}{view}{} ORDER BY {} LIMIT ?",
+        "SELECT {} FROM {from} WHERE {LIVE_TRACK_WALK}{view}{} ORDER BY {} LIMIT ?",
         key_columns(&keys),
         after(&keys, shape.after_cursor),
         order_by(&keys),
@@ -683,10 +683,10 @@ pub(crate) fn view_genre_track_walk(
     lead: ViewPageLead,
 ) -> String {
     let keys = track_keys(sort.sort(), shape.descending);
-    let (from, view) = lead.lead().tracks();
-    let range = track_walk_range(sort, lead, shape.after_cursor);
+    let (_, view) = lead.lead().tracks();
+    let from = track_walk_from(sort, lead);
     let inner = format!(
-        "SELECT {} FROM {from} WHERE {LIVE_TRACK_WALK}{range} \
+        "SELECT {} FROM {from} WHERE {LIVE_TRACK_WALK} \
          AND (? IS NULL OR EXISTS (SELECT 1 FROM local_track_genres g \
          WHERE g.local_track_id = t.id AND g.folded_name = ?)){view}{} ORDER BY {} LIMIT ?",
         key_columns(&keys),

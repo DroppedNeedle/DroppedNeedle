@@ -6251,59 +6251,87 @@ async fn time_views(fixture: &Fixture, deep: &(After, After, After)) -> Vec<Stri
         }
     }
     // Cells that still miss the strict `no_view` parity budget without a
-    // schema migration. Each entry names the finding that closes it so
-    // nothing is relaxed silently.
-    const PENDING_MIGRATION: &[(&str, &str, &str)] = &[
+    // schema migration. Each entry keeps a hard ceiling (measured p95 + small
+    // margin, never looser than round 1) and names the finding that closes it;
+    // any listed cell that now meets the strict budget fails so this list can
+    // only shrink.
+    const PENDING_MIGRATION: &[(&str, &str, f64, &str)] = &[
         (
             "tracks_total_cold",
             "whole_added",
+            2.0,
             "F1 (kept head / user stats)",
         ),
         (
             "tracks_total_cold",
             "whole_less_30",
+            1.5,
             "F1 (kept head / user stats)",
         ),
-        ("tracks_total_cold", "own_10", "F1 (kept user track total)"),
-        ("tracks_total_cold", "own_300", "F1 (kept user track total)"),
+        (
+            "tracks_total_cold",
+            "own_10",
+            1.5,
+            "F1 (kept user track total)",
+        ),
+        (
+            "tracks_total_cold",
+            "own_300",
+            2.0,
+            "F1 (kept user track total)",
+        ),
         (
             "tracks_total_cold",
             "own_1000",
+            2.5,
             "F1 (kept user track total)",
         ),
         (
             "tracks_total_cold",
             "own_1001",
+            2.5,
             "F1 (kept user track total)",
         ),
         (
             "tracks_total_cold",
             "own_10000",
+            7.5,
             "F1 (kept user track total)",
         ),
         (
             "tracks_title",
             "own_300",
+            1.5,
+            "F3 (covering local_album_id on title index)",
+        ),
+        (
+            "tracks_title",
+            "own_1000",
+            1.2,
             "F3 (covering local_album_id on title index)",
         ),
         (
             "tracks_title",
             "own_1001",
+            1.2,
             "F3 (covering local_album_id on title index)",
         ),
         (
             "tracks_common_genre",
             "own_300",
+            3.5,
             "F4 (covering title/genre index)",
         ),
         (
             "tracks_common_genre",
             "own_1000",
+            2.0,
             "F4 (covering title/genre index)",
         ),
         (
             "tracks_common_genre",
             "own_1001",
+            2.0,
             "F4 (covering title/genre index)",
         ),
     ];
@@ -6316,18 +6344,38 @@ async fn time_views(fixture: &Fixture, deep: &(After, After, After)) -> Vec<Stri
             let (p50, p95) = timed[&(*who, name)];
             let pending = PENDING_MIGRATION
                 .iter()
-                .find(|(r, w, _)| *r == name && *w == *who)
-                .map(|(_, _, why)| *why);
-            if *who != "no_view" && p95 >= budget {
-                if let Some(why) = pending {
-                    report.push(format!(
-                        "{name} {who}: p50 {p50:.2} ms, p95 {p95:.2} ms [pending: {why}]"
-                    ));
-                } else {
-                    report.push(format!("{name} {who}: p50 {p50:.2} ms, p95 {p95:.2} ms"));
-                    over.push(format!(
-                        "{name} {who}: p95 {p95:.2} ms, budget {budget:.2} ms"
-                    ));
+                .find(|(r, w, _, _)| *r == name && *w == *who)
+                .map(|(_, _, ceiling, why)| (*ceiling, *why));
+            if *who != "no_view" {
+                match pending {
+                    Some((_ceiling, why)) if p95 < budget => {
+                        report.push(format!("{name} {who}: p50 {p50:.2} ms, p95 {p95:.2} ms"));
+                        over.push(format!(
+                            "{name} {who}: pending entry now meets strict budget ({p95:.2} ms < {budget:.2} ms); remove it ({why})"
+                        ));
+                    }
+                    Some((ceiling, why)) if p95 >= ceiling => {
+                        report.push(format!(
+                            "{name} {who}: p50 {p50:.2} ms, p95 {p95:.2} ms [pending <= {ceiling:.2} ms: {why}]"
+                        ));
+                        over.push(format!(
+                            "{name} {who}: p95 {p95:.2} ms exceeds pending ceiling {ceiling:.2} ms ({why})"
+                        ));
+                    }
+                    Some((ceiling, why)) => {
+                        report.push(format!(
+                            "{name} {who}: p50 {p50:.2} ms, p95 {p95:.2} ms [pending <= {ceiling:.2} ms: {why}]"
+                        ));
+                    }
+                    None if p95 >= budget => {
+                        report.push(format!("{name} {who}: p50 {p50:.2} ms, p95 {p95:.2} ms"));
+                        over.push(format!(
+                            "{name} {who}: p95 {p95:.2} ms, budget {budget:.2} ms"
+                        ));
+                    }
+                    None => {
+                        report.push(format!("{name} {who}: p50 {p50:.2} ms, p95 {p95:.2} ms"));
+                    }
                 }
             } else {
                 report.push(format!("{name} {who}: p50 {p50:.2} ms, p95 {p95:.2} ms"));
