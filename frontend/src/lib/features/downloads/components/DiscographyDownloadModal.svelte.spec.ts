@@ -300,6 +300,79 @@ describe('DiscographyDownloadModal full discography and batch chunking', () => {
 		await expect.element(page.getByRole('button', { name: 'Download 1 Album' })).toBeEnabled();
 	});
 
+	const TYPED_RELEASES: DiscographyRelease[] = [
+		{ id: '20adbe5e-0000-4000-8000-000000000011', title: 'Mezzanine', type: 'Album', year: 1998 },
+		{
+			id: '20adbe5e-0000-4000-8000-000000000012',
+			title: 'From the Basement',
+			type: 'Broadcast',
+			year: 2003
+		},
+		{
+			id: '20adbe5e-0000-4000-8000-000000000013',
+			title: 'Untitled Sessions',
+			type: 'Other',
+			year: 2004
+		},
+		{ id: '20adbe5e-0000-4000-8000-000000000014', title: 'Ritual Spirit', type: 'EP', year: 2016 },
+		{ id: '20adbe5e-0000-4000-8000-000000000015', title: 'Teardrop', type: 'Single', year: 1998 }
+	];
+
+	it('counts Broadcast and Other as albums and requests them with Albums', async () => {
+		const api = fakeApi({
+			'GET /api/v3/artists/{artist_mbid}/follow-status': {
+				artist_mbid: ARTIST,
+				followed: false,
+				auto_download: false,
+				auto_download_state: 'none'
+			},
+			'POST /api/v3/requests/batches': BATCH_OK
+		});
+
+		discographyDownloadStore.show('Massive Attack', ARTIST, TYPED_RELEASES);
+		await renderWithQuery(DiscographyDownloadModal, {}, { client: queryClient });
+
+		await expect.element(page.getByRole('checkbox', { name: 'Albums (3)' })).toBeChecked();
+		await expect.element(page.getByRole('checkbox', { name: 'EPs (1)' })).toBeChecked();
+		await expect.element(page.getByRole('checkbox', { name: 'Singles (1)' })).toBeChecked();
+		await expect.element(page.getByRole('button', { name: 'Download 5 Albums' })).toBeEnabled();
+
+		await page.getByRole('checkbox', { name: 'Albums (3)' }).click();
+		await expect.element(page.getByRole('button', { name: 'Download 2 Albums' })).toBeEnabled();
+
+		await page.getByRole('checkbox', { name: 'Albums (3)' }).click();
+		await page.getByRole('button', { name: 'Download 5 Albums' }).click();
+
+		await expect.poll(() => api.calls('POST /api/v3/requests/batches').length).toBe(1);
+		const items = (
+			api.calls('POST /api/v3/requests/batches')[0]?.body as {
+				items: { musicbrainz_id: string }[];
+			}
+		).items;
+		expect(items.map((item) => item.musicbrainz_id)).toEqual(TYPED_RELEASES.map((r) => r.id));
+	});
+
+	it('selects Broadcast and Other with Albums when opened from an album tab', async () => {
+		fakeApi({
+			'GET /api/v3/artists/{artist_mbid}/follow-status': {
+				artist_mbid: ARTIST,
+				followed: false,
+				auto_download: false,
+				auto_download_state: 'none'
+			}
+		});
+
+		discographyDownloadStore.show('Massive Attack', ARTIST, TYPED_RELEASES, {
+			initialKind: 'Album'
+		});
+		await renderWithQuery(DiscographyDownloadModal, {}, { client: queryClient });
+
+		await expect.element(page.getByRole('checkbox', { name: 'Albums (3)' })).toBeChecked();
+		await expect.element(page.getByRole('checkbox', { name: 'EPs (1)' })).not.toBeChecked();
+		await expect.element(page.getByRole('checkbox', { name: 'Singles (1)' })).not.toBeChecked();
+		await expect.element(page.getByRole('button', { name: 'Download 3 Albums' })).toBeEnabled();
+	});
+
 	it('shows loading state then populates releases with a warming notice', async () => {
 		fakeApi({
 			'GET /api/v3/artists/{artist_mbid}/follow-status': {

@@ -187,10 +187,13 @@ pub struct ReleaseGroupList {
 
 /// A discography split into the three sections the pages show, each
 /// newest first, filtered by the release-type preferences and flagged
-/// against the library.
+/// against the library. `albums` is the album-like section: every kept
+/// primary type but EP and Single lands there, Broadcast and Other
+/// included.
 #[derive(Debug, Clone, Default)]
 pub struct Discography {
-    /// Albums.
+    /// Albums, and every other kept primary type but EP and Single
+    /// (Broadcast, Other).
     pub albums: Vec<ReleaseItem>,
     /// EPs.
     pub eps: Vec<ReleaseItem>,
@@ -1091,7 +1094,8 @@ impl Catalog {
 
     /// Split a release-group list into sections, filtered by the
     /// release-type preferences and flagged against the library and the
-    /// request list.
+    /// request list. Only EP and Single have a section of their own; every
+    /// other kept primary type is album-like.
     pub(super) async fn discography(&self, list: &ReleaseGroupList) -> Discography {
         let preferences = self.upstream().settings().preferences();
         let primary = mapping::type_set(&preferences.primary_types);
@@ -1133,10 +1137,13 @@ impl Catalog {
                 .map(str::to_lowercase)
                 .as_deref()
             {
-                Some("album") => sections.albums.push(release),
                 Some("ep") => sections.eps.push(release),
                 Some("single") => sections.singles.push(release),
-                _ => {}
+                // Everything else the preference filter kept is album-like:
+                // Album, and Broadcast/Other (both selectable in Settings),
+                // which have no section of their own. The item keeps its real
+                // MusicBrainz type.
+                _ => sections.albums.push(release),
             }
         }
         for section in [
