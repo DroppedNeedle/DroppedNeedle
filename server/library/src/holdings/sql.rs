@@ -16,7 +16,8 @@
 
 use droppedneedle_auth::LibraryMode;
 
-/// The read rule on one album id column, `$table.$column`.
+/// The read rule on one album id column, `$table.$column`. Must stay
+/// equivalent to [`view_sees_row!`] below.
 #[doc(hidden)]
 #[macro_export]
 macro_rules! view_sees_album {
@@ -34,6 +35,22 @@ macro_rules! view_sees_album {
             ".",
             $column,
             " AND (vm.state = 'removed' OR (vm.state = 'asked' AND :view_open = 0))) END"
+        )
+    };
+}
+
+/// The same read rule as [`view_sees_album!`] evaluated over an already
+/// `LEFT JOIN`ed `library_user_albums` row `$m` (`ON $m.user_id = :view_user
+/// AND $m.local_album_id = ...`). Both forms must stay equivalent.
+#[doc(hidden)]
+#[macro_export]
+macro_rules! view_sees_row {
+    ($m:literal) => {
+        concat!(
+            "COALESCE(CASE ",
+            $m,
+            ".state WHEN 'added' THEN 1 WHEN 'removed' THEN 0 \
+             WHEN 'asked' THEN :view_open END, :view_whole) = 1"
         )
     };
 }

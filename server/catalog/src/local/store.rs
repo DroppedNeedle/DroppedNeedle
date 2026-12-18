@@ -168,6 +168,7 @@ struct Totals {
     revision: i64,
     counted: HashMap<String, Vec<u64>>,
     tallies: HashMap<String, Vec<Tally>>,
+    genre_probes: HashMap<String, u64>,
 }
 
 impl Totals {
@@ -236,6 +237,10 @@ const TOTALS_CAP: usize = 256;
 /// hundred names at most: three for each of some twenty people.
 const TALLIES_CAP: usize = 64;
 
+/// Most per-genre track probes remembered at one revision, isolated from the
+/// shared totals slot so genre filters never evict everyone's totals.
+const GENRE_PROBES_CAP: usize = 64;
+
 /// One named group of a grouped count: a genre's tracks and albums, a
 /// format's albums, a file format's tracks and bytes.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -280,19 +285,29 @@ impl CatalogMemo {
                     .map_or(0, |tally| tally.first),
             );
         }
-        let key = format!("genre.tracks {folded_genre}");
-        memo.counted
-            .get(&key)
-            .and_then(|counts| counts.first().copied())
+        memo.genre_probes.get(folded_genre).copied()
     }
 
-    /// Remember a per-genre track probe at `revision`.
+    /// Remember a per-genre track probe at `revision` in its own bounded slot,
+    /// skipping storage when the full `library.genres` tally is already warm.
     pub(crate) fn keep_genre_tracks(&self, revision: i64, folded_genre: &str, tracks: u64) {
-        self.keep_counted(
-            revision,
-            format!("genre.tracks {folded_genre}"),
-            vec![tracks],
-        );
+        let mut memo = lock(&self.0);
+        if revision < memo.revision {
+            return;
+        }
+        if memo.revision != revision {
+            *memo = Totals {
+                revision,
+                ..Totals::default()
+            };
+        }
+        if memo.tallies.contains_key("library.genres") {
+            return;
+        }
+        if memo.genre_probes.len() >= GENRE_PROBES_CAP {
+            memo.genre_probes.clear();
+        }
+        memo.genre_probes.insert(folded_genre.to_owned(), tracks);
     }
 }
 

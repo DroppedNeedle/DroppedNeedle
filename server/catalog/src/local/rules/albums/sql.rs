@@ -286,6 +286,11 @@ fn seeded_from(sort: AlbumSort) -> String {
 fn catalog_from(sort: AlbumSort, lead: ViewLead) -> (String, String) {
     let (base, view) = if sort == AlbumSort::Favorited {
         (FAVORITE_ALBUMS, lead.rule().on("a.id"))
+    } else if sort == AlbumSort::Name && matches!(lead, ViewLead::Walk | ViewLead::Rest) {
+        (
+            "local_albums a INDEXED BY idx_local_albums_ownership",
+            lead.rule().on("a.id"),
+        )
     } else {
         lead.albums()
     };
@@ -324,17 +329,8 @@ fn catalog_walk_inner(sort: AlbumSort, shape: SmartAlbumShape, lead: ViewLead) -
     let (from, view) = catalog_from(sort, lead);
     let fav = catalog_fav_pred(sort);
     let residual = residual_clause(shape.mode);
-    // Keeps SQLite 3.54 on the title index for page 1 until a covering album title index lands.
-    let title_range = if sort == AlbumSort::Name
-        && !shape.after_cursor
-        && matches!(lead, ViewLead::Walk | ViewLead::Rest)
-    {
-        " AND a.title_folded >= ''"
-    } else {
-        ""
-    };
     format!(
-        "SELECT {} {from} WHERE {ALBUM_FILTER}{fav}{residual}{view}{title_range}{} ORDER BY {} LIMIT ?",
+        "SELECT {} {from} WHERE {ALBUM_FILTER}{fav}{residual}{view}{} ORDER BY {} LIMIT ?",
         key_columns(&keys),
         after(&keys, shape.after_cursor),
         order_by(&keys),

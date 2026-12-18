@@ -185,18 +185,16 @@ pub(crate) fn by_genre(
         return Ok((plan, lead));
     };
     let arm = SeedArm::Genre(genre.to_owned());
-    // A genre's probe names no user; reuse the warm genres memo or per-genre
-    // probe cache at this revision when present.
-    let tracks = match seen.revision() {
-        Some(revision) => match memo.genre_tracks(revision, genre) {
-            Some(tracks) => tracks,
-            None => {
-                let tracks = probe_arm(conn, "", &arm)?;
-                memo.keep_genre_tracks(revision, genre, tracks);
-                tracks
-            }
-        },
-        None => probe_arm(conn, "", &arm)?,
+    // A genre's probe names no user; read `conn`'s own snapshot revision so
+    // a carried revision can never mix with a newer connection.
+    let revision: i64 = scalar(conn, base_sql::CATALOG_REVISION.text(), &[])?;
+    let tracks = match memo.genre_tracks(revision, genre) {
+        Some(tracks) => tracks,
+        None => {
+            let tracks = probe_arm(conn, "", &arm)?;
+            memo.keep_genre_tracks(revision, genre, tracks);
+            tracks
+        }
     };
     if tracks == 0 {
         return Ok((SmartPlan::Empty, lead));
