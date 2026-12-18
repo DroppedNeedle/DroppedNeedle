@@ -55,22 +55,26 @@ impl LibraryView {
         if kind == LibraryViewKind::Nobody {
             Admin::try_from(caller.clone())?;
         }
-        let whole = caller.library_mode() == LibraryMode::Whole;
-        Ok(Self {
-            kind,
-            user_id: caller.user_id().to_owned(),
-            whole,
-            open: whole || !caller.adds_wait(),
-        })
+        Ok(Self::asked(caller, kind))
     }
 
     /// The caller's own library.
     pub fn mine(caller: &Principal) -> Self {
+        Self::asked(caller, LibraryViewKind::Mine)
+    }
+
+    /// Every album the server holds, marked for the caller.
+    pub fn server(caller: &Principal) -> Self {
+        Self::asked(caller, LibraryViewKind::Server)
+    }
+
+    fn asked(caller: &Principal, kind: LibraryViewKind) -> Self {
+        let whole = caller.library_mode() == LibraryMode::Whole;
         Self {
-            kind: LibraryViewKind::Mine,
+            kind,
             user_id: caller.user_id().to_owned(),
-            whole: caller.library_mode() == LibraryMode::Whole,
-            open: caller.library_mode() == LibraryMode::Whole || !caller.adds_wait(),
+            whole,
+            open: whole || !caller.adds_wait(),
         }
     }
 
@@ -197,15 +201,7 @@ impl Seen {
             seen.empty = !any;
             return Ok(seen);
         }
-        let head = seen
-            .rows(
-                conn,
-                holdings::sql::HEAD.text(),
-                &[],
-                holdings::sql::Head::read,
-            )?
-            .pop()
-            .ok_or(rusqlite::Error::QueryReturnedNoRows)?;
+        let head = seen.head(conn)?;
         let driving = if view.whole {
             head.removed
         } else {
@@ -228,6 +224,18 @@ impl Seen {
         seen.rows = driving as f64;
         seen.stamp = head.stamp;
         Ok(seen)
+    }
+
+    /// The person's head in `conn`'s snapshot.
+    fn head(&self, conn: &Connection) -> rusqlite::Result<holdings::sql::Head> {
+        self.rows(
+            conn,
+            holdings::sql::HEAD.text(),
+            &[],
+            holdings::sql::Head::read,
+        )?
+        .pop()
+        .ok_or(rusqlite::Error::QueryReturnedNoRows)
     }
 
     /// The albums the view keeps, as a rule.
@@ -399,20 +407,26 @@ impl Seen {
     /// where it cannot be: what is in nobody's library moves with every
     /// account. Everyone's totals keep `key` as it is.
     fn remembered_as(&self, rule: ViewRule, key: &str) -> Option<String> {
+        match rule {
+            ViewRule::Everything => Some(key.to_owned()),
+            ViewRule::Nobody => None,
+            ViewRule::Mine | ViewRule::NotMine => {
+                Some(format!("{} {rule:?} {key}", self.generation(self.stamp)))
+            }
+        }
+    }
+
+    /// What a person's memo keys start with at `stamp`: a later stamp or
+    /// another setting starts a new generation, and the memo drops the
+    /// older ones.
+    fn generation(&self, stamp: i64) -> String {
         let LibraryView {
             user_id,
             whole,
             open,
             ..
         } = &self.view;
-        match rule {
-            ViewRule::Everything => Some(key.to_owned()),
-            ViewRule::Nobody => None,
-            ViewRule::Mine | ViewRule::NotMine => Some(format!(
-                "u:{user_id}:{whole}:{open}:{} {rule:?} {key}",
-                self.stamp
-            )),
-        }
+        format!("u:{user_id}:{stamp}:{whole}:{open}")
     }
 
     /// Bind the rule's values by name and `values` to every other
@@ -483,18 +497,39 @@ impl LocalCatalog {
         if view.kind == LibraryViewKind::Server {
             return Ok(ViewScope::Everything);
         }
-        if view.whole && view.kind == LibraryViewKind::Mine {
-            let asked = view.clone();
-            let seen = self
-                .read("library.view.head", move |conn| {
-                    Seen::read(conn, &asked, Size::default())
-                })
-                .await?;
-            if seen.is_everything() {
-                return Ok(ViewScope::Everything);
-            }
+        if view.whole && view.kind == LibraryViewKind::Mine && self.removed(view).await? == 0 {
+            return Ok(ViewScope::Everything);
         }
         Ok(ViewScope::Narrowed(view.clone(), self.size().await?))
+    }
+
+    /// How many albums `view`'s person removed, from their head remembered
+    /// under their latest stamp at the catalog revision: a person who
+    /// changed nothing since costs one seek, not a count of their rows.
+    async fn removed(&self, view: &LibraryView) -> Result<u64, StoreError> {
+        let asked = Seen {
+            view: view.clone(),
+            ..Seen::everything()
+        };
+        let keyed = asked.clone();
+        let head = self
+            .totals_in_snapshot(
+                "library.view.head",
+                move |conn| {
+                    let stamp: Option<i64> = keyed.scalar(conn, sql::LATEST_STAMP.text(), &[])?;
+                    Ok(keyed.generation(stamp.unwrap_or(0)) + " head")
+                },
+                move |conn| {
+                    let head = asked.head(conn)?;
+                    Ok([head.removed, head.members, head.stamp]
+                        .map(super::store::unsigned)
+                        .to_vec())
+                },
+            )
+            .await?;
+        head.first()
+            .copied()
+            .ok_or_else(|| StoreError::Internal("library.view.head kept no head".to_owned()))
     }
 
     /// `view` for reads that share no snapshot with its head: each applies

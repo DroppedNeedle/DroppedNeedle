@@ -899,6 +899,122 @@ fn only_listed_code_moves_track_albums() {
     );
 }
 
+/// The library reads in `catalog/src/local/sql.rs` that answer for everyone
+/// and take no view. Only `catalog::local` can name them (`pub(super)`);
+/// inside it, only the files in [`EVERYONES_READERS`] may.
+const EVERYONES_READS: &[&str] = &[
+    "ALBUM_COUNT",
+    "FAVORITE_ALBUM_COUNT",
+    "ARTIST_TOTALS",
+    "FAVORITE_ARTIST_TOTALS",
+    "TRACK_COUNT_LIKE",
+    "FAVORITE_TRACK_COUNT_LIKE",
+    "TRACK_TOTAL",
+    "STATS",
+    "STATS_FORMATS",
+    "RECENT_ALBUM_IDS",
+    "DECADES",
+    "DECADE_COVER_LOCAL",
+    "DECADE_COVER_GROUP",
+    "GENRES",
+    "ALBUM_FORMAT_COUNTS",
+    "LED_ALBUM_COUNT",
+    "APPEARANCE_COUNT",
+    "album_page",
+    "album_key_at",
+    "album_letters",
+    "favorite_album_page",
+    "artist_page_shapes",
+    "artist_key_at",
+    "artist_letters",
+    "artist_scope_count",
+    "favorite_artist_page_shapes",
+    "favorite_artist_scope_count",
+    "track_page_like",
+    "track_page_words",
+    "track_key_at_like",
+    "track_key_at_words",
+    "track_letters_like",
+    "track_letters_words",
+    "track_count_words",
+    "favorite_track_page_like",
+    "favorite_track_page_words",
+    "favorite_track_count_words",
+];
+
+/// The files that may name [`EVERYONES_READS`], each running them only
+/// where the reader's view narrows nothing.
+const EVERYONES_READERS: &[Place] = &[
+    place(
+        "catalog/src/local/sqlite.rs",
+        "the library lists, on their `ViewScope::Everything` branch",
+    ),
+    place(
+        "catalog/src/local/view/",
+        "the server's size, and each aggregate's `Everything` lead",
+    ),
+    place(
+        "catalog/src/local/rules/eval.rs",
+        "a rule's track total over everything, the `ViewLead::Everything` arm",
+    ),
+    place(
+        "catalog/src/local/player.rs",
+        "the player apps, which read the whole server until they take the view",
+    ),
+];
+
+/// Inside `catalog/src/`, only [`EVERYONES_READERS`] name a read in
+/// [`EVERYONES_READS`], by path or by import, so a new caller cannot skip
+/// the reader's view. The leak check in `persist_schema` exempts those
+/// reads on that ground.
+#[test]
+fn only_listed_code_reads_everyones_library() {
+    let call = Regex::new(&format!(
+        r"sql::(?:\{{[^}}]*\b)?(?:{})\b",
+        EVERYONES_READS.join("|")
+    ))
+    .unwrap();
+    let mut used = vec![false; EVERYONES_READERS.len()];
+    let mut wrong = Vec::new();
+    for source in workspace_sources() {
+        if !source.path.starts_with("catalog/src/")
+            || source.path == "catalog/src/local/sql.rs"
+            || source.is_unit_test_file()
+        {
+            continue;
+        }
+        let code = source.shipping_code();
+        for found in call.find_iter(&code) {
+            match EVERYONES_READERS
+                .iter()
+                .position(|place| source.path.starts_with(place.path))
+            {
+                Some(at) => used[at] = true,
+                None => wrong.push(format!(
+                    "{}:{}: {}",
+                    source.path,
+                    code[..found.start()].matches('\n').count() + 1,
+                    found.as_str()
+                )),
+            }
+        }
+    }
+    for (place, used) in EVERYONES_READERS.iter().zip(used) {
+        if !used {
+            wrong.push(format!(
+                "{}: allowed to read everyone's library, but nothing there does; remove the entry ({})",
+                place.path, place.why
+            ));
+        }
+    }
+    assert!(
+        wrong.is_empty(),
+        "a read of everyone's library skips the reader's view; read through \
+         catalog::local::view, or review the caller and list it in EVERYONES_READERS:\n{}",
+        wrong.join("\n")
+    );
+}
+
 /// What the identity module may use from the rest of the library crate,
 /// each with its reason. Anything else it needs moves into the module, so
 /// the commands never reach back into the areas that call them.

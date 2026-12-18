@@ -462,6 +462,7 @@ impl LocalCatalog {
             .collect();
         values.extend(album_filter_values(filter));
         values.push(Value::Integer(-1));
+        // The rule list's `total_key` shares this key; see there.
         self.letters(
             format!("album letters {sort:?} {filter:?}"),
             favorites || filter.rating.is_some() || filter.missing_album_ids.is_some(),
@@ -540,6 +541,7 @@ impl LocalCatalog {
                 .await?
             }
         };
+        // The rule list's `total_key` shares this key; see there.
         let total = self
             .list_totals(
                 format!("albums {filter:?}"),
@@ -1178,6 +1180,7 @@ impl LocalCatalog {
             Some(short) => sql::track_letters_words(short, sort, favorites),
             None => sql::track_letters_like(sort, favorites),
         };
+        // The rule list's `total_key` shares this key; see there.
         self.letters(
             format!("track letters {sort:?} {filter:?}"),
             favorites || filter.rating.is_some(),
@@ -1285,6 +1288,7 @@ impl LocalCatalog {
             let uncached = favorites || filter.rating.is_some();
             let mut count_values: Vec<Value> = favorites_of.map(Value::Text).into_iter().collect();
             count_values.extend(filter_values);
+            // The rule list's `total_key` shares this key; see there.
             let totals = self
                 .list_totals(
                     format!("tracks {filter:?}"),

@@ -591,7 +591,7 @@ impl Counted {
     fn of(user_id: &str, filter: &AlbumFilter, sort: AlbumSort) -> (Self, bool) {
         let rules = filter.rules.clone().unwrap_or_else(|| AlbumRulesFilter {
             user_id: user_id.to_owned(),
-            group: AlbumRuleGroup::NONE,
+            group: AlbumRuleGroup::default(),
         });
         let effective_favorites = filter.favorites_of.is_some() || sort == AlbumSort::Favorited;
         let personal = effective_favorites
@@ -687,7 +687,10 @@ impl Counted {
 
 /// The key an album total is remembered under. With no rules it is the
 /// plain list's, so a narrowed list takes its part from the total
-/// everyone's list already counted.
+/// everyone's list already counted. Whichever fills it answers for both:
+/// `ALBUM_COUNT` and the letters there must count every filter as
+/// `smart_album_catalog_count` and its letters do with the `Everything`
+/// lead.
 fn total_key(
     list: &str,
     filter: &AlbumFilter,

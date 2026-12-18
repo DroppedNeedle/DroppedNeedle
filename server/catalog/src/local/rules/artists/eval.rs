@@ -574,7 +574,7 @@ impl Counted {
     ) -> (Self, bool) {
         let rules = bounds.rules.clone().unwrap_or_else(|| ArtistRulesFilter {
             user_id: user_id.to_owned(),
-            group: ArtistRuleGroup::NONE,
+            group: ArtistRuleGroup::default(),
         });
         let personal = effective_favorites || bounds.rating.is_some() || rules.group.is_personal();
         let counted = Self {

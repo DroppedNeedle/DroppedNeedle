@@ -76,7 +76,9 @@ fn toolbar_unfiltered(filter: &TrackFilter, effective_favorites: bool) -> bool {
         && !effective_favorites
 }
 
-fn build_walk_binds(
+/// The binds of a track walk over `plan`, in its statement's order, before
+/// its page.
+pub(crate) fn build_walk_binds(
     plan: &SmartPlan,
     user_id: &str,
     sort: TrackSort,
@@ -579,7 +581,7 @@ impl LocalCatalog {
         };
         let rules = filter.rules.clone().unwrap_or_else(|| TrackRulesFilter {
             user_id: user_id.to_owned(),
-            group: TrackRuleGroup::NONE,
+            group: TrackRuleGroup::default(),
             now_ms: 0,
         });
         let effective_favorites = filter.favorites_of.is_some() || sort == TrackSort::Favorited;
@@ -714,7 +716,10 @@ pub(crate) fn evaluate_smart_playlist_summary(
 /// artist and genre rules reuse one total safely across people, and what
 /// one person's view keeps is told apart by the view's own key. With no
 /// rules it is the plain list's, so a narrowed list takes its part from
-/// the total everyone's list already counted.
+/// the total everyone's list already counted. Whichever fills it answers
+/// for both: `TRACK_COUNT_LIKE`, `track_count_words` and the letters there
+/// must count every filter as the catalog statements here do with the
+/// `Everything` lead.
 fn total_key(
     list: &str,
     filter: &TrackFilter,

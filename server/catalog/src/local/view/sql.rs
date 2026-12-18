@@ -13,12 +13,12 @@
 
 #![allow(unused_parens)]
 
-use droppedneedle_library::{in_nobodys_library, member_rows, view_sees_album, view_sees_track};
+use droppedneedle_library::{in_nobodys_library, member_rows, view_sees_album};
 
 use crate::local::sql::{
-    ALBUM_FORMAT_COUNTS, ALBUM_RELEASE_KEY, ALBUM_RELEASE_YEAR, FAVORITE_ALBUMS, FAVORITE_ARTISTS,
-    FAVORITE_TRACKS, GENRES, LIVE_TRACK, LIVE_TRACK_WALK, appearance_page, led_album_page,
-    musicbrainz, owned_album, track_codec,
+    ALBUM_FORMAT_COUNTS, ALBUM_RELEASE_KEY, ALBUM_RELEASE_YEAR, DECADES, FAVORITE_ALBUMS,
+    FAVORITE_ARTISTS, FAVORITE_TRACKS, GENRES, LIVE_TRACK, LIVE_TRACK_WALK, appearance_page,
+    led_album_page, musicbrainz, owned_album, track_codec,
 };
 
 droppedneedle_kernel::sql_choice! {
@@ -328,6 +328,12 @@ droppedneedle_kernel::sql! {
         ON t.local_album_id = va.id";
     /// The rows of a whole library's removed albums.
     fragment REMOVED_ROWS = " AND mine.user_id = :view_user AND mine.state = 'removed'";
+    /// Person `:view_user`'s latest change stamp, or none with no row: one
+    /// seek on their latest change. It moves with every write of theirs
+    /// (`NEXT_STAMP`); a write that changes their rows without it moves
+    /// `catalog_revision`, so the two key what their head counts.
+    pub(super) LATEST_STAMP = "SELECT MAX(m.changed_at) FROM library_user_albums m \
+         WHERE m.user_id = :view_user";
     /// Whether an album can be in nobody's library at all: none is while a
     /// whole-library account has removed nothing.
     pub(super) ANY_IN_NOBODYS = "SELECT NOT EXISTS (SELECT 1 FROM auth_users u \
@@ -369,21 +375,10 @@ droppedneedle_kernel::sql! {
         "SELECT a.id FROM local_albums a WHERE ", owned_album!("a"), " AND ",
         view_sees_album!("a", "id"), " ORDER BY a.created_at DESC, a.id DESC LIMIT ?"
     ));
-    /// The person's favourites per kind their library shows, as the
-    /// Favourites lists do.
-    pub(crate) VIEW_FAVORITE_COUNTS = "SELECT 'album' AS kind, COUNT(*) AS total FROM "
-        + FAVORITE_ALBUMS + " WHERE " + (owned_album!("a")) + " AND "
-        + (view_sees_album!("a", "id")) + " UNION ALL SELECT 'track', COUNT(*) FROM "
-        + FAVORITE_TRACKS + " WHERE " + LIVE_TRACK + " AND " + (view_sees_track!("t"))
-        + " UNION ALL SELECT 'artist', COUNT(*) FROM " + FAVORITE_ARTISTS
-        + " WHERE r.retired_into_artist_id IS NULL AND (EXISTS (SELECT 1 FROM local_albums la \
-         WHERE la.album_artist_id = r.id AND " + (owned_album!("la")) + " AND "
-        + (view_sees_album!("la", "id")) + ") OR EXISTS (SELECT 1 FROM local_album_artists laa \
-         JOIN local_albums lb ON lb.id = laa.local_album_id WHERE laa.local_artist_id = r.id AND "
-        + (owned_album!("lb")) + " AND " + (view_sees_album!("lb", "id"))
-        + ") OR EXISTS (SELECT 1 FROM library_artist_album_credits pa \
-         WHERE pa.local_artist_id = r.id AND pa.appearance = 1 AND "
-        + (view_sees_album!("pa", "local_album_id")) + "))";
+    /// The person's (bound three times) favourites per kind, counted as
+    /// their Favourites lists count them: listed albums, streamable tracks
+    /// and listed artists, each the rule keeps.
+    family VIEW_FAVORITE_COUNTS = view_favorite_counts;
     /// Streamable tracks picked at random, of any year or of some.
     family VIEW_RANDOM_TRACKS = view_random_tracks;
     /// How many listed albums an artist leads: that page's binds, -1 last.
@@ -437,8 +432,11 @@ pub(crate) fn view_track_formats(tally: ViewTally) -> String {
 }
 
 /// Owned albums per decade, as `DECADES`.
-pub(crate) fn view_decades(lead: ViewLead) -> String {
-    let (from, clause) = lead.albums();
+pub(crate) fn view_decades(tally: ViewTally) -> String {
+    if tally == ViewTally::Everything {
+        return DECADES.text().to_owned();
+    }
+    let (from, clause) = tally.lead().albums();
     format!(
         "SELECT ({ALBUM_RELEASE_YEAR} / 10 * 10) AS decade, COUNT(*) AS album_count FROM {from} \
          WHERE {} AND {ALBUM_RELEASE_KEY} > ''{clause} GROUP BY decade ORDER BY decade ASC",
@@ -486,6 +484,23 @@ pub(crate) fn view_random_tracks(pick: RandomPick) -> String {
     };
     format!(
         "SELECT t.id FROM {from} WHERE {LIVE_TRACK_WALK}{clause}{years} ORDER BY random() LIMIT ?"
+    )
+}
+
+/// [`VIEW_FAVORITE_COUNTS`] for the rule.
+pub(crate) fn view_favorite_counts(rule: ViewRule) -> String {
+    let artists = match rule {
+        ViewRule::Everything => String::new(),
+        _ => format!(" WHERE ({} OR {})", leads(rule), appears(rule)),
+    };
+    format!(
+        "SELECT 'album' AS kind, COUNT(*) AS total FROM {FAVORITE_ALBUMS} WHERE {}{} \
+         UNION ALL SELECT 'track', COUNT(*) FROM {FAVORITE_TRACKS} WHERE {LIVE_TRACK}{} \
+         UNION ALL SELECT 'artist', COUNT(*) FROM {FAVORITE_ARTISTS} \
+         CROSS JOIN library_artist_counts s ON s.local_artist_id = r.id{artists}",
+        owned_album!("a"),
+        rule.on("a.id"),
+        rule.on("t.local_album_id"),
     )
 }
 
