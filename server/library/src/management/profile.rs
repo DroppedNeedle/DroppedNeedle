@@ -15,7 +15,7 @@ use crate::tags::{TagEdit, TagField, picard, save};
 use droppedneedle_kernel::runtime_config::sections::{
     FieldMode, GenreMode, LibraryManagement, LibraryManagementProfile,
     LibraryManagementRootAssignment, LibraryManagementRootOverrides, MultiDiscNamingMode,
-    TaggingScript,
+    PathCompatibilitySettings, TaggingScript,
 };
 
 /// Freeze the profile a manual preview runs with: the stored profile with
@@ -217,6 +217,17 @@ pub fn pin_assignment(
         overrides: assignment.overrides.clone(),
         root_profiles: BTreeMap::new(),
     })
+}
+
+/// The path settings a library folder's profile cleans names with, or the
+/// defaults when the folder's assignment cannot be pinned.
+pub fn root_path_compatibility(
+    stored: &LibraryManagement,
+    root_id: &str,
+) -> PathCompatibilitySettings {
+    pin_assignment(stored, &root_assignment(stored, root_id))
+        .map(|pinned| pinned.profile.organization.compatibility)
+        .unwrap_or_default()
 }
 
 /// The revisions `profile` had before a default-only migration: the same
@@ -4541,6 +4552,35 @@ mod tests {
         assert_eq!(
             render(&live_release, 2),
             "Demos/Johnny Cash/At Folsom Prison/01 - Folsom Prison Blues.flac"
+        );
+    }
+
+    #[test]
+    fn root_path_compatibility_reads_the_folder_profile_and_falls_back() {
+        let mut stored = settings::initial_settings();
+        let default_id = stored.default_profile_id.clone();
+        let default = stored
+            .profiles
+            .iter_mut()
+            .find(|profile| profile.id == default_id)
+            .expect("default profile");
+        default.organization.compatibility.separator_replacement = "-".to_owned();
+        assert_eq!(
+            root_path_compatibility(&stored, "music").separator_replacement,
+            "-"
+        );
+
+        stored
+            .root_assignments
+            .push(LibraryManagementRootAssignment {
+                root_id: "broken".to_owned(),
+                profile_id: Some("missing-profile".to_owned()),
+                enabled: true,
+                ..LibraryManagementRootAssignment::default()
+            });
+        assert_eq!(
+            root_path_compatibility(&stored, "broken"),
+            PathCompatibilitySettings::default()
         );
     }
 }

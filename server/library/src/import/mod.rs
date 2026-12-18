@@ -83,6 +83,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use droppedneedle_kernel::db::{CancelFlag, Db, Lane};
+use droppedneedle_kernel::runtime_config::sections::PathCompatibilitySettings;
 
 use super::identify::stores::StoreError;
 use super::matching::Release;
@@ -650,6 +651,7 @@ impl Imports {
                     &ctx,
                     &open.sandbox,
                     &folders,
+                    &|root_id: &str| self.root_path_compatibility(root_id),
                     &mut root,
                     &mut placements,
                 )?;
@@ -732,6 +734,7 @@ impl Imports {
                         &ctx,
                         &open.sandbox,
                         &folders,
+                        &|root_id: &str| self.root_path_compatibility(root_id),
                         &mut root,
                         &mut placements,
                     )?;
@@ -1027,6 +1030,16 @@ impl Imports {
         ))
     }
 
+    /// The path settings a folder's management profile cleans names with;
+    /// the defaults when the settings or the folder's profile cannot be read.
+    fn root_path_compatibility(&self, root_id: &str) -> PathCompatibilitySettings {
+        self.settings
+            .management
+            .read()
+            .map(|stored| super::management::profile::root_path_compatibility(&stored, root_id))
+            .unwrap_or_default()
+    }
+
     /// Pick the initial library root and rendered relative destinations for an
     /// import.
     ///
@@ -1044,12 +1057,21 @@ impl Imports {
     ) -> Result<(LibraryRoot, Vec<String>), ImportError> {
         let fault = |message: String| ImportError::LocalFault(message);
         let render_logged = |root: &LibraryRoot| {
+            let compat = self.root_path_compatibility(&root.id);
             prepared
                 .sources
                 .iter()
                 .zip(prepared.formats.iter().zip(&prepared.headers))
                 .map(|((_, track, _), (format, header))| {
-                    render_dest_name(ctx.script, ctx.release, root, track, *format, header)
+                    render_dest_name(
+                        ctx.script,
+                        ctx.release,
+                        root,
+                        track,
+                        *format,
+                        header,
+                        &compat,
+                    )
                 })
                 .collect::<Result<Vec<String>, ImportError>>()
                 .inspect_err(|error| {
@@ -2644,14 +2666,22 @@ fn render_dest_name(
     track: &super::matching::ReleaseTrack,
     format: AudioFormat,
     header: &HeaderInfo,
+    compat: &PathCompatibilitySettings,
 ) -> Result<String, ImportError> {
     let named = super::matching::ReleaseTrack {
         disc: track.disc.max(1),
         ..track.clone()
     };
-    naming::render(
+    naming::render_with(
         script,
-        &naming::variables(release, &named, format.as_str(), header),
+        &naming::variables_with_extension_case(
+            release,
+            &named,
+            format.as_str(),
+            header,
+            compat.extension_case,
+        ),
+        compat,
         &root.path.to_string_lossy(),
     )
     .map_err(|error| ImportError::NamingScript(error.to_string()))
@@ -2749,6 +2779,7 @@ fn finalize_root_and_policies(
     ctx: &ImportPlanContext<'_>,
     sandbox: &super::publish::Sandbox,
     folders: &[Option<(String, String)>],
+    compat_for: &dyn Fn(&str) -> PathCompatibilitySettings,
     root: &mut LibraryRoot,
     placements: &mut [Placement],
 ) -> Result<PathBuf, ImportError> {
@@ -2770,6 +2801,7 @@ fn finalize_root_and_policies(
             .resolve(copy_root)
             .filter(|other| !ctx.left_out.contains(&other.id))
             .and_then(|other| {
+                let compat = compat_for(&other.id);
                 let dests = placements
                     .iter()
                     .zip(folders)
@@ -2781,6 +2813,7 @@ fn finalize_root_and_policies(
                             &placement.track,
                             placement.format,
                             &placement.header,
+                            &compat,
                         )
                         .ok()?;
                         Some(beside_copy(other, &rendered, folder).unwrap_or(rendered))

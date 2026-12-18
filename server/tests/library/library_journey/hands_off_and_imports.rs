@@ -7030,3 +7030,108 @@ async fn raw_header_undo_and_restore_ignore_unreadable_live_tags() {
         .unwrap();
     assert_eq!(std::fs::read(&disk).expect("read"), orig);
 }
+
+/// An import that does not run through single-pass management still cleans
+/// the naming script's output with the folder profile's path settings, so
+/// automatic management does not move the files a second time for a
+/// different replacement character or extension case.
+#[tokio::test]
+async fn an_import_cleans_names_with_the_default_profile_path_settings() {
+    use droppedneedle_kernel::runtime_config::secret_sections::TypedLibrary;
+    use droppedneedle_kernel::runtime_config::sections::ExtensionCase;
+    use droppedneedle_library::import::{DownloadImport, ImportOrigin, ImportSource};
+    use droppedneedle_library::management::settings as lm;
+    use droppedneedle_library::matching::model::{CreditedArtist, ReleaseMedium};
+
+    let (scratch, library, music) = bare_library("lib-import-path-settings").await;
+    std::fs::create_dir_all(&music).expect("music folder");
+    add_music_root(&library, &music).await;
+    library
+        .scan_store
+        .db()
+        .run_sql(
+            "INSERT INTO auth_users (id, display_name, role, created_at) \
+             VALUES ('admin', 'Admin', 'admin', 0)",
+        )
+        .expect("admin row");
+    let mut settings = lm::initial_settings();
+    let default_id = settings.default_profile_id.clone();
+    let default = settings
+        .profiles
+        .iter_mut()
+        .find(|profile| profile.id == default_id)
+        .expect("default profile");
+    default.organization.compatibility.separator_replacement = "-".to_owned();
+    default.organization.compatibility.extension_case = ExtensionCase::Upper;
+    library
+        .settings
+        .store()
+        .save_blocking(settings)
+        .expect("settings saved");
+    library
+        .settings
+        .store()
+        .update_secret_blocking::<TypedLibrary, String, _>(move |stored| {
+            let mut library = stored.into_inner();
+            library.naming_script = "{albumartist}/{album}/{title}.{ext}".to_owned();
+            Ok(library)
+        })
+        .expect("import script saved");
+
+    let release = Release {
+        id: "98500000-0000-4000-8000-00000000000d".to_owned(),
+        release_group_id: "98500000-0000-4000-8000-00000000000e".to_owned(),
+        title: "Why: Waste Time?".to_owned(),
+        artists: vec![CreditedArtist {
+            id: "98500000-0000-4000-8000-00000000000a".to_owned(),
+            name: "Alpha".to_owned(),
+            sort_name: None,
+            join: String::new(),
+            disambiguation: None,
+        }],
+        media: vec![ReleaseMedium {
+            position: 1,
+            format: Some("CD".to_owned()),
+            track_count: 1,
+            ..ReleaseMedium::default()
+        }],
+        tracks: vec![ReleaseTrack {
+            id: "98500000-0000-4000-8000-00000000000b".to_owned(),
+            recording_id: "98500000-0000-4000-8000-00000000000c".to_owned(),
+            title: "Together?".to_owned(),
+            disc: 1,
+            position: 1,
+            absolute_position: 1,
+            ..ReleaseTrack::default()
+        }],
+        ..Release::default()
+    };
+    let source = scratch.to_path_buf().join("incoming/01.flac");
+    std::fs::create_dir_all(source.parent().expect("parent")).expect("mkdir");
+    std::fs::copy(fixtures_dir().join("flac_full_02.flac"), &source).expect("download planted");
+    let imported = library
+        .imports
+        .import_download(&DownloadImport {
+            task_id: "task-985".to_owned(),
+            origin: ImportOrigin::Download,
+            staging: None,
+            release,
+            files: vec![ImportSource {
+                path: source,
+                track: 0,
+                replaces: Vec::new(),
+                set_aside: false,
+            }],
+            extras: Vec::new(),
+            actor: None,
+            holders: Vec::new(),
+            require_tag_write: false,
+        })
+        .expect("imported");
+    let placed = imported.paths[0]
+        .strip_prefix(&music)
+        .expect("under the root")
+        .to_string_lossy()
+        .into_owned();
+    assert_eq!(placed, "Alpha/Why- Waste Time-/Together-.FLAC");
+}
