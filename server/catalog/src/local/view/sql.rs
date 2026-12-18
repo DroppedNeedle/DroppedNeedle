@@ -521,12 +521,6 @@ droppedneedle_kernel::sql! {
         ON t.local_album_id = va.id";
     /// The rows of a whole library's removed albums.
     fragment REMOVED_ROWS = " AND mine.user_id = :view_user AND mine.state = 'removed'";
-    /// Person `:view_user`'s latest change stamp, or none with no row: one
-    /// seek on their latest change. It moves with every write of theirs
-    /// (`NEXT_STAMP`); a write that changes their rows without it moves
-    /// `catalog_revision`, so the two key what their head counts.
-    pub(super) LATEST_STAMP = "SELECT MAX(m.changed_at) FROM library_user_albums m \
-         WHERE m.user_id = :view_user";
     /// Whether an album can be in nobody's library at all: none is while a
     /// whole-library account has removed nothing.
     pub(super) ANY_IN_NOBODYS = "SELECT NOT EXISTS (SELECT 1 FROM auth_users u \

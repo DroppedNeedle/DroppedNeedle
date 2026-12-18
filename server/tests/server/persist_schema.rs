@@ -72,13 +72,13 @@ fn schema_rows(connection: &Connection) -> Vec<(String, String, String, Option<S
 fn fresh_migrate_marks_version_and_seeds() {
     let connection = migrated();
     assert_eq!(scalar(&connection, "PRAGMA user_version"), latest_version());
-    assert_eq!(table_names(&connection).len(), 233);
+    assert_eq!(table_names(&connection).len(), 234);
     assert_eq!(
         scalar(
             &connection,
             "SELECT COUNT(*) FROM sqlite_master WHERE type = 'trigger'"
         ),
-        109
+        112
     );
 
     let catalog: (i64, i64) = connection
@@ -708,7 +708,237 @@ const SHIPPED: &[(&str, &str)] = &[
         "0230_holdings_write_perf.sql",
         "dbac190fba177400a94422babdb9e87f30025533a3b91868a2d3785c5ee524d1",
     ),
+    (
+        "0231_library_user_stats.sql",
+        "c9b5a3a5a7418e8f8d9c703ad8d5b022eb0548ac3370648e44496e212605a7db",
+    ),
 ];
+
+/// 0231 adds `library_user_stats`, backfills it from `library_user_albums`,
+/// and keeps its counts equal to recomputed source values (with a monotonic
+/// change revision) after inserts, state/stamp updates, no-op updates,
+/// deletes, album cascades, and account cascades.
+#[test]
+fn library_user_stats_upgrade_and_triggers_match_holdings() {
+    let dir = ScratchDir::new("library-user-stats-upgrade");
+    let path = dir.join("app.db");
+    let at = MIGRATIONS
+        .iter()
+        .position(|migration| migration.version == 231)
+        .expect("migration 231");
+    let connection = migrate(
+        Connection::open(&path).unwrap(),
+        &Chain::new(&MIGRATIONS[..at], None),
+    )
+    .unwrap();
+    let album = |id: &str| {
+        format!(
+            "INSERT INTO local_albums (id, root_id, grouping_key, title, title_folded,
+                 album_artist_id, grouping_source, created_at, updated_at)
+             VALUES ('{id}', 'r', '{id}', 'A', 'a', '00000000-0000-4000-8000-000000000002',
+                 'automatic', 1, 1);"
+        )
+    };
+    let track = |id: &str, album_id: &str| {
+        format!(
+            "INSERT INTO local_tracks (id, local_album_id, root_id, file_path,
+                 relative_path, path_hash, file_size_bytes, file_mtime_ns,
+                 stat_revision, title, title_folded, album_title, album_title_folded,
+                 file_format, availability, ingest_source, imported_at, membership_source)
+             VALUES ('{id}', '{album_id}', 'r', '/m/{id}.flac', '{id}.flac', 'h-{id}',
+                 1000, 1, '1:1', '{id}', '{id}', 'A', 'a', 'flac', 'indexed',
+                 'scan', 1, 'automatic');"
+        )
+    };
+    connection
+        .execute_batch(&format!(
+            "INSERT INTO auth_users (id, display_name, created_at, library_mode, adds_need_approval) VALUES
+                 ('u1', 'One', 1, 'whole', 0),
+                 ('u2', 'Two', 1, 'own', 1),
+                 ('u3', 'Three', 1, 'own', 0),
+                 ('u4', 'Four', 1, 'own', 0);
+             {} {} {} {} {} {} {}
+             INSERT INTO library_user_albums (user_id, local_album_id, state, changed_at) VALUES
+                 ('u1', 'a1', 'added', 100),
+                 ('u1', 'a2', 'asked', 200),
+                 ('u1', 'a3', 'removed', 150),
+                 ('u2', 'a1', 'added', 50);",
+            album("a1"),
+            album("a2"),
+            album("a3"),
+            album("a4"),
+            album("a5"),
+            track("t4", "a4"),
+            track("t5", "a5"),
+        ))
+        .unwrap();
+    let before_schema = schema_rows(&connection);
+    drop(connection);
+
+    migrate_file(&path, &Chain::new(&MIGRATIONS[..=at], None)).unwrap();
+    let connection = Connection::open(&path).unwrap();
+    assert_eq!(scalar(&connection, "PRAGMA user_version"), 231);
+    let after_schema = schema_rows(&connection);
+    let changed = |rows: &[(String, String, String, Option<String>)],
+                   others: &[(String, String, String, Option<String>)]| {
+        rows.iter()
+            .filter(|row| !others.contains(row))
+            .map(|(kind, name, _, _)| format!("{kind} {name}"))
+            .collect::<Vec<_>>()
+    };
+    assert!(
+        changed(&before_schema, &after_schema).is_empty(),
+        "0231 changes no existing schema object"
+    );
+    assert_eq!(
+        changed(&after_schema, &before_schema),
+        [
+            "index idx_library_user_albums_removed",
+            "table library_user_stats",
+            "trigger trg_library_user_stats_delete",
+            "trigger trg_library_user_stats_insert",
+            "trigger trg_library_user_stats_update",
+        ]
+    );
+
+    let revision_of = |conn: &Connection, user_id: &str| -> Option<i64> {
+        conn.query_row(
+            "SELECT revision FROM library_user_stats WHERE user_id = ?1",
+            [user_id],
+            |row| row.get(0),
+        )
+        .ok()
+    };
+    let check_parity = |conn: &Connection, step: &str| {
+        let query_counts = |sql: &str| -> Vec<(String, i64, i64, i64)> {
+            let mut statement = conn.prepare(sql).unwrap();
+            statement
+                .query_map([], |row| {
+                    Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
+                })
+                .unwrap()
+                .map(Result::unwrap)
+                .collect()
+        };
+        assert_eq!(
+            query_counts(
+                "SELECT user_id, added_rows, asked_rows, removed_rows
+                 FROM library_user_stats
+                 WHERE added_rows + asked_rows + removed_rows > 0 ORDER BY user_id",
+            ),
+            query_counts(
+                "SELECT user_id,
+                        COALESCE(SUM(state = 'added'), 0),
+                        COALESCE(SUM(state = 'asked'), 0),
+                        COALESCE(SUM(state = 'removed'), 0)
+                 FROM library_user_albums GROUP BY user_id ORDER BY user_id",
+            ),
+            "library_user_stats parity after {step}"
+        );
+        assert_eq!(
+            scalar(
+                conn,
+                "SELECT COUNT(*) FROM library_user_stats s
+                 WHERE s.added_rows = 0 AND s.asked_rows = 0 AND s.removed_rows = 0
+                   AND EXISTS (SELECT 1 FROM library_user_albums a WHERE a.user_id = s.user_id)",
+            ),
+            0,
+            "zero-count stats match empty holdings after {step}"
+        );
+    };
+
+    check_parity(&connection, "backfill");
+    assert_eq!(revision_of(&connection, "u1"), Some(1));
+    assert_eq!(revision_of(&connection, "u3"), None);
+
+    // Real holdings writers: single-row LAND, set-based LAND_MANY (verified
+    // identical to looping single-row LAND across added/asked/old-removed/new-removed),
+    // from_playlist, follow_moved_albums, follow_album, and account cascade delete.
+    connection.execute("PRAGMA foreign_keys = ON", []).unwrap();
+    connection
+        .execute_batch(
+            "INSERT INTO library_user_albums (user_id, local_album_id, state, changed_at) VALUES
+                 ('u3', 'a1', 'added', 100),
+                 ('u3', 'a2', 'asked', 100),
+                 ('u3', 'a3', 'removed', 100),
+                 ('u3', 'a4', 'removed', 500),
+                 ('u4', 'a1', 'added', 100),
+                 ('u4', 'a2', 'asked', 100),
+                 ('u4', 'a3', 'removed', 100),
+                 ('u4', 'a4', 'removed', 500);",
+        )
+        .unwrap();
+    let batch = ["a1", "a2", "a3", "a4", "a5"].map(str::to_owned);
+    let u3_holder = [Holder {
+        user_id: "u3".to_owned(),
+        approval: true,
+        asked_at: 300,
+    }];
+    let u4_holder = [Holder {
+        user_id: "u4".to_owned(),
+        approval: true,
+        asked_at: 300,
+    }];
+    // Single-row loop on u3 vs set-based LAND_MANY on u4.
+    let u3_rev = revision_of(&connection, "u3").unwrap();
+    for album_id in &batch {
+        holdings::land(&connection, std::slice::from_ref(album_id), &u3_holder, 600).unwrap();
+    }
+    holdings::land(&connection, &batch, &u4_holder, 600).unwrap();
+    assert!(revision_of(&connection, "u3").unwrap() > u3_rev);
+    let states_of = |uid: &str| {
+        texts(
+            &connection,
+            "SELECT local_album_id || ' ' || state FROM library_user_albums
+             WHERE user_id = ?1 ORDER BY local_album_id",
+            [uid],
+        )
+    };
+    assert_eq!(
+        states_of("u4"),
+        states_of("u3"),
+        "set-based LAND_MANY writes the exact same album states as single-row LAND"
+    );
+    check_parity(&connection, "land single and batch");
+
+    let u2 = Principal::acting_for(
+        "u2".to_owned(),
+        Role::User,
+        LibrarySetting::from_stored(LibraryMode::Own, true),
+        None,
+    );
+    holdings::from_playlist(
+        &connection,
+        &u2,
+        &["t4".to_owned(), "t5".to_owned()],
+        false,
+        700,
+    )
+    .unwrap();
+    check_parity(&connection, "from_playlist");
+
+    holdings::follow_moved_albums(&connection, [("a1", "a5")]).unwrap();
+    check_parity(&connection, "follow_moved_albums");
+
+    holdings::follow_album(&connection, "a4", "a5").unwrap();
+    check_parity(&connection, "follow_album");
+
+    let u2_rev = revision_of(&connection, "u2").unwrap();
+    connection
+        .execute(
+            "DELETE FROM library_user_albums WHERE user_id = 'u2' AND local_album_id = 'a1'",
+            [],
+        )
+        .unwrap();
+    assert_eq!(revision_of(&connection, "u2").unwrap(), u2_rev + 1);
+    check_parity(&connection, "delete");
+
+    connection
+        .execute("DELETE FROM auth_users WHERE id = 'u1'", [])
+        .unwrap();
+    assert_eq!(revision_of(&connection, "u1"), None);
+    check_parity(&connection, "account cascade delete");
+}
 
 /// 0229 gives every account the whole library with adds never waiting, has
 /// everyone on a request still to be met and each watching watch's owner
@@ -2983,6 +3213,14 @@ fn migrations_stamp_their_own_version_in_order() {
             "{} is out of order",
             migration.name
         );
+        if last != 0 {
+            assert_eq!(
+                migration.version,
+                last + 1,
+                "{} skips a migration number after {last}",
+                migration.name
+            );
+        }
         last = migration.version;
         assert_eq!(
             migration.name.split('_').next(),
@@ -8269,6 +8507,7 @@ const FOREIGN_KEYS: &[(&str, &str, &str, &str)] = &[
     ("library_user_album_plays", "local_album_id", "local_albums", "CASCADE"),
     ("library_user_albums", "local_album_id", "local_albums", "CASCADE"),
     ("library_user_albums", "user_id", "auth_users", "CASCADE"),
+    ("library_user_stats", "user_id", "auth_users", "CASCADE"),
     ("local_album_aliases", "local_album_id", "local_albums", "RESTRICT"),
     ("local_album_artists", "local_album_id", "local_albums", "RESTRICT"),
     ("local_album_artists", "local_artist_id", "local_artists", "RESTRICT"),

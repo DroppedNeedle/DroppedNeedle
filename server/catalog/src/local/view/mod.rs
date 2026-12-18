@@ -227,7 +227,9 @@ impl Seen {
             seen.size = read_size_on_conn(conn, memo, revision)?;
             return Ok(seen);
         }
-        let (removed, members, stamp) = read_head_on_conn(conn, &seen, memo, revision)?;
+        let head = seen.head(conn)?;
+        let (removed, members, stamp) =
+            (unsigned(head.removed), unsigned(head.members), head.stamp);
         let driving = if view.whole { removed } else { members };
         let mine = view.kind == LibraryViewKind::Mine;
         // With no row to go by, a whole library lacks nothing and an own
@@ -254,16 +256,21 @@ impl Seen {
         self.revision
     }
 
-    /// The person's head in `conn`'s snapshot.
+    /// The person's head in `conn`'s snapshot (zeros when they have no row).
     fn head(&self, conn: &Connection) -> rusqlite::Result<holdings::sql::Head> {
-        self.rows(
-            conn,
-            holdings::sql::HEAD.text(),
-            &[],
-            holdings::sql::Head::read,
-        )?
-        .pop()
-        .ok_or(rusqlite::Error::QueryReturnedNoRows)
+        Ok(self
+            .rows(
+                conn,
+                holdings::sql::HEAD.text(),
+                &[],
+                holdings::sql::Head::read,
+            )?
+            .pop()
+            .unwrap_or(holdings::sql::Head {
+                removed: 0,
+                members: 0,
+                stamp: 0,
+            }))
     }
 
     /// The albums the view keeps, as a rule.
@@ -520,34 +527,6 @@ impl Seen {
     }
 }
 
-/// Recall or read the person's head `(removed, members, stamp)` at `revision`,
-/// keyed by their latest change stamp and library setting so unchanged users
-/// pay one index seek instead of scanning their rows.
-fn read_head_on_conn(
-    conn: &Connection,
-    asked: &Seen,
-    memo: &CatalogMemo,
-    revision: i64,
-) -> rusqlite::Result<(u64, u64, i64)> {
-    let latest: Option<i64> = asked.scalar(conn, sql::LATEST_STAMP.text(), &[])?;
-    let stamp = latest.unwrap_or(0);
-    let key = asked.generation(stamp) + " head";
-    if let Some(counted) = memo.recall_counted(revision, &key)
-        && let [removed, members, kept_stamp] = counted.as_slice()
-    {
-        return Ok((
-            *removed,
-            *members,
-            i64::try_from(*kept_stamp).unwrap_or(stamp),
-        ));
-    }
-    let head = asked.head(conn)?;
-    let removed = unsigned(head.removed);
-    let members = unsigned(head.members);
-    memo.keep_counted(revision, key, vec![removed, members, unsigned(head.stamp)]);
-    Ok((removed, members, head.stamp))
-}
-
 /// Recall or read how much the server holds at `revision`, once per revision.
 fn read_size_on_conn(
     conn: &Connection,
@@ -792,17 +771,12 @@ impl LocalCatalog {
             view: view.clone(),
             ..Seen::everything()
         };
-        let memo = self.catalog_memo();
         self.read("library.view.places", move |conn| {
-            if check_whole {
-                let revision: i64 = scalar(conn, CATALOG_REVISION.text(), &[])?;
-                let (removed, ..) = read_head_on_conn(conn, &asked, &memo, revision)?;
-                if removed == 0 {
-                    return Ok(owned_ids
-                        .into_iter()
-                        .map(|id| (id, LibraryPlace::Yours))
-                        .collect());
-                }
+            if check_whole && asked.head(conn)?.removed == 0 {
+                return Ok(owned_ids
+                    .into_iter()
+                    .map(|id| (id, LibraryPlace::Yours))
+                    .collect());
             }
             asked.rows(
                 conn,

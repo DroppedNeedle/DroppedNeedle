@@ -146,7 +146,11 @@ triggers/read models, `metadata-cache.db`, Discover facts, Forget, or
   Undo of the merge leaves it added. `removed` never spreads. Accepted
   over-carry: a manual move, split or continuation into a live album gives
   the source's `added` holders the whole destination, restricted people
-  included.
+  included. Per-person row counts and monotonic change revisions live in
+  `library_user_stats`, kept by three triggers on `library_user_albums`
+  (`trg_library_user_stats_insert`, `_update`, `_delete`); a rebuild of
+  `library_user_albums` must recreate those triggers and re-backfill
+  `library_user_stats`.
 - `acquire_album_waits` is the only record of who a landing is for: one row
   per person and request key, written by that person's ask and never by a
   retry or a wanted dispatch (`acquire/src/requests/waits.rs`). A whole
