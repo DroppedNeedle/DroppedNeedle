@@ -285,7 +285,10 @@ impl SpotifyImportService {
         };
         let playlists = listed
             .into_iter()
-            .filter(|playlist| playlist.owner.id == spotify_user_id || playlist.collaborative)
+            .filter(|playlist| {
+                playlist.owner.id.as_deref() == Some(spotify_user_id.as_str())
+                    || playlist.collaborative
+            })
             .map(|playlist| SpotifyPlaylistItem {
                 track_count: playlist_track_count(&playlist),
                 cover_url: best_image_url(playlist.images.as_deref(), 250),

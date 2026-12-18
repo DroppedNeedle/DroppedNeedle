@@ -3,9 +3,11 @@
 //!
 //! Tolerant of unknown fields. Identity is required: a token answer
 //! without its `access_token`, a profile without its `id`, a playlist
-//! without its `id` or its owner's `id`, and a playlist entry's track
-//! without its `id` key fail decoding, and so does the page they are in.
-//! A local file's track carries `"id": null`, which decodes and is skipped.
+//! without its `id`, and a playlist entry's track without its `id` key
+//! fail decoding, and so does the page they are in. A local file's track
+//! carries `"id": null`, which decodes and is skipped. A playlist whose
+//! owner is gone carries an owner with `"id": null`, which decodes as no
+//! owner; an owner without its `id` key fails like the others.
 //! A page without its `items` list fails too, so a changed answer never
 //! reads as an empty playlist. Other fields default to empty or no value.
 //!
@@ -107,8 +109,9 @@ pub struct SimplifiedPlaylist {
 /// A playlist's owner.
 #[derive(Debug, Deserialize)]
 pub struct Owner {
-    /// Spotify user id.
-    pub id: String,
+    /// Spotify user id. The key is required; an owner that is gone sends null.
+    #[serde(deserialize_with = "nullable")]
+    pub id: Option<String>,
     /// Display name, null for some accounts.
     #[serde(default)]
     pub display_name: Option<String>,
@@ -303,4 +306,29 @@ pub struct ExternalIds {
 /// A value that may be null but whose key must be present.
 fn nullable<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<String>, D::Error> {
     Option::<String>::deserialize(deserializer)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    /// An owner whose `id` is null reads as no owner, while an owner without
+    /// the `id` key fails to decode, so a changed answer never reads as one.
+    #[test]
+    fn owner_id_may_be_null_but_not_missing() {
+        let gone: Owner = serde_json::from_value(json!({"id": null, "display_name": null}))
+            .expect("a null owner id decodes");
+        assert_eq!(gone.id, None);
+        assert_eq!(gone.display_name, None);
+
+        let named: Owner =
+            serde_json::from_value(json!({"id": "someone"})).expect("an owner id decodes");
+        assert_eq!(named.id.as_deref(), Some("someone"));
+
+        assert!(
+            serde_json::from_value::<Owner>(json!({"display_name": "Someone"})).is_err(),
+            "an owner without its id key must fail"
+        );
+    }
 }
