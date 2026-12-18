@@ -19,12 +19,15 @@ use super::sql::{
     SmartArtistTotalsRow, WebArtistScope,
 };
 use crate::local::sql as base_sql;
-use crate::local::sqlite::{Start, key_of, name_filter, rating_values, split_page};
+use crate::local::sqlite::{
+    Start, hydrate_artists_on_conn, key_of, name_filter, rating_values, split_page,
+};
 use crate::local::store::{LocalCatalog, count, int, scalar, unsigned};
 use crate::local::stores::{
     After, ArtistBounds, ArtistKeyedListing, ArtistRulesFilter, ArtistScope, ArtistSort, KeyedPage,
     LETTERS, StoreError,
 };
+use crate::local::view::sql::{self as view_sql, ViewNarrowRule, ViewPageShape};
 use crate::local::view::{Seen, ViewScope, every_row, one_past};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -661,15 +664,24 @@ impl LocalCatalog {
         let keys = base_sql::favorite_artist_keys(sort, descending);
         let width = keys.len();
         let reach = after.offset.saturating_add(limit);
+        let lean_by_name = sort == ArtistSort::Name
+            && q.is_none()
+            && !effective_favorites
+            && bounds.min_tracks.is_none()
+            && bounds.rating.is_none()
+            && bounds
+                .rules
+                .as_ref()
+                .is_none_or(|r| r.group.rules.is_empty());
         let listener = user_id.to_owned();
         let after_owned = after.clone();
         let view = view.clone();
         let read = counted.clone();
 
         // Share one WAL read snapshot across the person's head, seed
-        // probes, offset key lookup, page id read, and personal scope tab
-        // totals so they agree.
-        let (ids, next, inline_totals, seen) = self
+        // probes, offset key lookup, page id read, row hydration, and
+        // personal scope tab totals so they agree.
+        let (items, next, inline_totals, seen) = self
             .read("library.artists.smart_list", move |conn| {
                 let seen = view.seen(conn)?;
                 if seen.is_empty() {
@@ -708,22 +720,47 @@ impl LocalCatalog {
                 let (ids, next) = match start {
                     Start::PastEnd => (Vec::new(), None),
                     Start::Top | Start::After(_) => {
-                        let shape = SmartArtistShape {
-                            mode,
-                            descending,
-                            after_cursor: matches!(start, Start::After(_)),
-                        };
-                        let mut page_binds = walk;
-                        if let Start::After(key) = &start {
-                            page_binds.extend(base_sql::after_values(&keys, key));
-                        }
-                        page_binds.push(one_past(limit));
-                        let page_sql = if seeded {
-                            artists_sql::smart_artist_seeded_page(scope, sort, shape)
-                        } else if by_name {
-                            artists_sql::smart_artist_by_name_page(scope, shape, tally.rule())
+                        let after_cursor = matches!(start, Start::After(_));
+                        let (page_sql, page_binds) = if let (true, true, Some(narrow_rule)) = (
+                            by_name && !seeded,
+                            lean_by_name,
+                            ViewNarrowRule::from_rule(tally.rule()),
+                        ) {
+                            let mut binds = Vec::new();
+                            if let Start::After(key) = &start {
+                                binds.extend(base_sql::after_values(&keys, key));
+                            }
+                            binds.push(one_past(limit));
+                            (
+                                view_sql::view_artist_by_name_page(
+                                    scope,
+                                    ViewPageShape {
+                                        descending,
+                                        after_cursor,
+                                    },
+                                    narrow_rule,
+                                ),
+                                binds,
+                            )
                         } else {
-                            artists_sql::smart_artist_catalog_page(scope, sort, shape, tally)
+                            let shape = SmartArtistShape {
+                                mode,
+                                descending,
+                                after_cursor,
+                            };
+                            let mut binds = walk;
+                            if let Start::After(key) = &start {
+                                binds.extend(base_sql::after_values(&keys, key));
+                            }
+                            binds.push(one_past(limit));
+                            let sql = if seeded {
+                                artists_sql::smart_artist_seeded_page(scope, sort, shape)
+                            } else if by_name {
+                                artists_sql::smart_artist_by_name_page(scope, shape, tally.rule())
+                            } else {
+                                artists_sql::smart_artist_catalog_page(scope, sort, shape, tally)
+                            };
+                            (sql, binds)
                         };
                         let keyed = seen.rows(conn, &page_sql, &page_binds, |row| {
                             let key = key_of(row, width)?;
@@ -733,16 +770,16 @@ impl LocalCatalog {
                         split_page(keyed, limit)
                     }
                 };
+                let items = hydrate_artists_on_conn(conn, &seen, &ids)?;
                 let inline_totals = if personal {
                     Some(read.totals(conn, &seen, &plan)?)
                 } else {
                     None
                 };
-                Ok((ids, next, inline_totals, seen))
+                Ok((items, next, inline_totals, seen))
             })
             .await?;
 
-        let items = self.hydrate_artists(&seen, &ids).await?;
         let (total, led, contributors) = match inline_totals {
             Some(totals) => totals,
             None => self.artist_tab_totals(&seen, counted, q).await?,

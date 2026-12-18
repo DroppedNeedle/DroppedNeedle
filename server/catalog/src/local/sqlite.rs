@@ -999,7 +999,8 @@ impl LocalCatalog {
     }
 
     /// Artist rows with their counts over the view for `ids`, in `ids`
-    /// order; unknown ids drop out.
+    /// order; unknown ids drop out. Runs artist lookup and both count passes
+    /// in one pooled read snapshot.
     pub(crate) async fn hydrate_artists(
         &self,
         seen: &Seen,
@@ -1008,23 +1009,12 @@ impl LocalCatalog {
         if ids.is_empty() {
             return Ok(Vec::new());
         }
-        let values = texts(ids);
-        let artists = self
-            .read("library.artists.list", move |conn| {
-                rows(
-                    conn,
-                    &sql::artist_rows(ListLen::new(values.len())),
-                    &values,
-                    artist_row,
-                )
-            })
-            .await?;
-        let artists = self.with_counts(seen, artists).await?;
-        let mut by_id: HashMap<String, ArtistRecord> = artists
-            .into_iter()
-            .map(|artist| (artist.id.clone(), artist))
-            .collect();
-        Ok(ids.iter().filter_map(|id| by_id.remove(id)).collect())
+        let wanted = ids.to_vec();
+        let held = seen.clone();
+        self.read("library.artists.list", move |conn| {
+            hydrate_artists_on_conn(conn, &held, &wanted)
+        })
+        .await
     }
 
     /// `artists` with their album and credit counts over the view filled in.
@@ -1033,69 +1023,15 @@ impl LocalCatalog {
         seen: &Seen,
         mut artists: Vec<ArtistRecord>,
     ) -> Result<Vec<ArtistRecord>, StoreError> {
-        let ids: Vec<String> = artists.iter().map(|artist| artist.id.clone()).collect();
-        if ids.is_empty() {
+        if artists.is_empty() {
             return Ok(artists);
         }
-        let (album_counts, credit_counts) = self.artist_counts(seen, &ids).await?;
-        for artist in &mut artists {
-            (artist.album_count, artist.led_track_count) =
-                album_counts.get(&artist.id).copied().unwrap_or_default();
-            let credits: Credits = credit_counts.get(&artist.id).copied().unwrap_or_default();
-            (
-                artist.track_count,
-                artist.appearance_album_count,
-                artist.appearance_track_count,
-            ) = credits;
-        }
-        Ok(artists)
-    }
-
-    /// Batched artist aggregates over the view for one id set: owned albums
-    /// led per id and their tracks, plus [`Credits`] per id. Ids with no rows
-    /// are absent from the maps and read as zero.
-    async fn artist_counts(
-        &self,
-        seen: &Seen,
-        ids: &[String],
-    ) -> Result<(HashMap<String, (u64, u64)>, HashMap<String, Credits>), StoreError> {
-        let len = ListLen::new(ids.len());
-        let mut values = texts(ids);
-        values.extend(texts(ids));
-        let rule = seen.rule();
         let held = seen.clone();
-        let albums = self
-            .read("library.artists.list", move |conn| {
-                held.rows(conn, &sql::artist_album_counts(len, rule), &values, |row| {
-                    Ok((
-                        row.get::<_, String>(0)?,
-                        (unsigned(row.get(1)?), unsigned(row.get(2)?)),
-                    ))
-                })
-            })
-            .await?;
-        let values = texts(ids);
-        let held = seen.clone();
-        let credits = self
-            .read("library.artists.list", move |conn| {
-                held.rows(
-                    conn,
-                    &sql::artist_credit_counts(len, rule),
-                    &values,
-                    |row| {
-                        Ok((
-                            row.get::<_, String>(0)?,
-                            (
-                                unsigned(row.get(1)?),
-                                unsigned(row.get(2)?),
-                                unsigned(row.get(3)?),
-                            ),
-                        ))
-                    },
-                )
-            })
-            .await?;
-        Ok((albums.into_iter().collect(), credits.into_iter().collect()))
+        self.read("library.artists.list", move |conn| {
+            fill_artist_counts_on_conn(conn, &held, &mut artists)?;
+            Ok(artists)
+        })
+        .await
     }
 
     /// One live artist row by id, without its per-view counts. None is absence,
@@ -1553,4 +1489,88 @@ impl LocalCatalog {
         }
         Ok(by_release)
     }
+}
+
+/// Hydrate `ids` into artist records with their per-view counts on an open
+/// read connection, preserving `ids` order and dropping unknown ids.
+pub(crate) fn hydrate_artists_on_conn(
+    conn: &rusqlite::Connection,
+    seen: &Seen,
+    ids: &[String],
+) -> rusqlite::Result<Vec<ArtistRecord>> {
+    if ids.is_empty() {
+        return Ok(Vec::new());
+    }
+    let values = texts(ids);
+    let mut artists = rows(
+        conn,
+        &sql::artist_rows(ListLen::new(values.len())),
+        &values,
+        artist_row,
+    )?;
+    fill_artist_counts_on_conn(conn, seen, &mut artists)?;
+    let mut by_id: HashMap<String, ArtistRecord> = artists
+        .into_iter()
+        .map(|artist| (artist.id.clone(), artist))
+        .collect();
+    Ok(ids.iter().filter_map(|id| by_id.remove(id)).collect())
+}
+
+/// Fill album and credit counts over `seen` for every artist in `artists`,
+/// sharing one connection snapshot across both batched passes.
+fn fill_artist_counts_on_conn(
+    conn: &rusqlite::Connection,
+    seen: &Seen,
+    artists: &mut [ArtistRecord],
+) -> rusqlite::Result<()> {
+    if artists.is_empty() {
+        return Ok(());
+    }
+    let len = ListLen::new(artists.len());
+    let ids: Vec<Value> = artists
+        .iter()
+        .map(|artist| Value::Text(artist.id.clone()))
+        .collect();
+    let mut album_values = Vec::with_capacity(ids.len() * 2);
+    album_values.extend(ids.iter().cloned());
+    album_values.extend(ids.iter().cloned());
+    let rule = seen.rule();
+    let album_counts: HashMap<String, (u64, u64)> = seen
+        .rows(
+            conn,
+            &sql::artist_album_counts(len, rule),
+            &album_values,
+            |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    (unsigned(row.get(1)?), unsigned(row.get(2)?)),
+                ))
+            },
+        )?
+        .into_iter()
+        .collect();
+    let credit_counts: HashMap<String, Credits> = seen
+        .rows(conn, &sql::artist_credit_counts(len, rule), &ids, |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                (
+                    unsigned(row.get(1)?),
+                    unsigned(row.get(2)?),
+                    unsigned(row.get(3)?),
+                ),
+            ))
+        })?
+        .into_iter()
+        .collect();
+    for artist in artists {
+        (artist.album_count, artist.led_track_count) =
+            album_counts.get(&artist.id).copied().unwrap_or_default();
+        let credits: Credits = credit_counts.get(&artist.id).copied().unwrap_or_default();
+        (
+            artist.track_count,
+            artist.appearance_album_count,
+            artist.appearance_track_count,
+        ) = credits;
+    }
+    Ok(())
 }

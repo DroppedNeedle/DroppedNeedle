@@ -15,13 +15,14 @@
 
 use droppedneedle_library::{in_nobodys_library, member_rows, view_sees_album, view_sees_row};
 
+use crate::local::rules::artists::sql::WebArtistScope;
 use crate::local::sql::{
     ALBUM_FORMAT_COUNTS, ALBUM_RELEASE_KEY, ALBUM_RELEASE_YEAR, DECADES, FAVORITE_ALBUMS,
     FAVORITE_ARTISTS, FAVORITE_TRACKS, GENRES, LIVE_TRACK, LIVE_TRACK_WALK, OrderKey,
-    TRACK_COLUMNS, TRACK_LOOKUPS, after, album_keys, appearance_page, key_columns, led_album_page,
-    musicbrainz, order_by, owned_album, track_codec, track_keys,
+    TRACK_COLUMNS, TRACK_LOOKUPS, after, album_keys, appearance_page, favorite_artist_keys,
+    key_columns, led_album_page, musicbrainz, order_by, owned_album, track_codec, track_keys,
 };
-use crate::local::stores::{AlbumSort, TrackSort};
+use crate::local::stores::{AlbumSort, ArtistSort, TrackSort};
 
 droppedneedle_kernel::sql_choice! {
     /// Which albums a statement keeps.
@@ -105,7 +106,11 @@ impl ViewLead {
             Self::Everything | Self::Walk | Self::Rest => {
                 ("local_tracks t", self.rule().on("t.local_album_id"))
             }
-            Self::RestAlbums | Self::Nobody => (
+            Self::RestAlbums => (
+                REST_ALBUMS_TRACKS,
+                format!(" AND {}{}", owned_album!("va"), self.rule().on("va.id")),
+            ),
+            Self::Nobody => (
                 ALBUMS_TRACKS,
                 format!(" AND {}{}", owned_album!("va"), self.rule().on("va.id")),
             ),
@@ -487,7 +492,7 @@ pub(crate) fn leads(rule: ViewRule) -> String {
         "(EXISTS (SELECT 1 FROM local_albums la WHERE la.album_artist_id = r.id AND {}{}) \
          OR EXISTS (SELECT 1 FROM local_album_artists laa \
          JOIN local_albums lb ON lb.id = laa.local_album_id \
-         WHERE laa.local_artist_id = r.id AND {}{}))",
+         WHERE laa.local_artist_id = r.id AND lb.album_artist_id != r.id AND {}{}))",
         owned_album!("la"),
         rule.on("la.id"),
         owned_album!("lb"),
@@ -519,6 +524,19 @@ droppedneedle_kernel::sql! {
     fragment ALBUMS_TRACKS = "local_albums va \
         CROSS JOIN local_tracks t INDEXED BY idx_local_tracks_album_availability \
         ON t.local_album_id = va.id";
+    /// Tracks of albums outside an own library, found by merge-subtracting the
+    /// covering album PK index against the person's PK-ordered holdings before
+    /// any heap fetch (`:view_whole = 0` keeps the right arm empty for whole
+    /// binds).
+    fragment REST_ALBUMS_TRACKS = (concat!(
+        "(SELECT a0.id FROM local_albums a0 INDEXED BY sqlite_autoindex_local_albums_1 \
+         EXCEPT SELECT vm.local_album_id FROM library_user_albums vm \
+         WHERE :view_whole = 0 AND ",
+        member_rows!("vm"),
+        ") rest CROSS JOIN local_albums va ON va.id = rest.id \
+         CROSS JOIN local_tracks t INDEXED BY idx_local_tracks_album_availability \
+         ON t.local_album_id = va.id"
+    ));
     /// The rows of a whole library's removed albums.
     fragment REMOVED_ROWS = " AND mine.user_id = :view_user AND mine.state = 'removed'";
     /// Whether an album can be in nobody's library at all: none is while a
@@ -551,6 +569,8 @@ droppedneedle_kernel::sql! {
     family VIEW_GENRE_TRACK_WALK = view_genre_track_walk;
     /// Lean unfiltered narrowed track count using a covering index only.
     family VIEW_TRACK_COUNT = view_track_count;
+    /// Lean unfiltered narrowed artist page in name order: skips smart CTEs and filter binds.
+    family VIEW_ARTIST_BY_NAME_PAGE = view_artist_by_name_page;
     /// Albums per primary format, most first.
     family VIEW_ALBUM_FORMATS = view_album_formats;
     /// Genres by track count, name tiebreak.
@@ -718,6 +738,31 @@ pub(crate) fn view_track_count(lead: ViewCountLead) -> String {
     format!("SELECT COUNT(*) FROM {from} WHERE {LIVE_TRACK_WALK}{view}")
 }
 
+/// Lean unfiltered narrowed artist page in name order: walks
+/// `idx_local_artists_folded` without smart CTEs, residual rules, or unused
+/// filter binds.
+pub(crate) fn view_artist_by_name_page(
+    scope: WebArtistScope,
+    shape: ViewPageShape,
+    rule: ViewNarrowRule,
+) -> String {
+    let keys = favorite_artist_keys(ArtistSort::Name, shape.descending);
+    let rule = rule.rule();
+    let in_view = match scope {
+        WebArtistScope::AlbumArtists => leads(rule),
+        WebArtistScope::Contributors => appears(rule),
+        WebArtistScope::All => format!("({} OR {})", leads(rule), appears(rule)),
+    };
+    format!(
+        "SELECT {} FROM local_artists r INDEXED BY idx_local_artists_folded \
+         CROSS JOIN library_artist_counts s ON s.local_artist_id = r.id \
+         WHERE {in_view}{} ORDER BY {} LIMIT ?",
+        key_columns(&keys),
+        after(&keys, shape.after_cursor),
+        order_by(&keys),
+    )
+}
+
 /// Albums per primary format, as `ALBUM_FORMAT_COUNTS`.
 pub(crate) fn view_album_formats(tally: ViewTally) -> String {
     if tally == ViewTally::Everything {
@@ -737,11 +782,17 @@ pub(crate) fn view_genres(tally: ViewTally) -> String {
         return GENRES.text().to_owned();
     }
     let (from, clause) = tally.lead().tracks();
+    // `RestAlbums` and `Nobody` already filter `va` through `owned_album!`,
+    // which excludes retired albums, so `t.availability = 'indexed'` suffices.
+    let live = match tally {
+        ViewTally::RestAlbums | ViewTally::Nobody => "t.availability = 'indexed'",
+        ViewTally::Everything | ViewTally::Members | ViewTally::Removed => LIVE_TRACK_WALK,
+    };
     format!(
         "SELECT g.folded_name AS folded_name, MIN(g.name) AS name, COUNT(*) AS track_count, \
          COUNT(DISTINCT t.local_album_id) AS album_count \
          FROM {from} CROSS JOIN local_track_genres g ON g.local_track_id = t.id \
-         WHERE {LIVE_TRACK_WALK}{clause} GROUP BY g.folded_name ORDER BY track_count DESC, name ASC"
+         WHERE {live}{clause} GROUP BY g.folded_name ORDER BY track_count DESC, name ASC"
     )
 }
 
