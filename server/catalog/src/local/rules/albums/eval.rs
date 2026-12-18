@@ -30,7 +30,7 @@ use crate::local::store::{CatalogMemo, count, scalar, unsigned};
 use crate::local::stores::{
     After, AlbumFilter, AlbumRecord, AlbumRulesFilter, AlbumSort, KeyedPage, LETTERS,
 };
-use crate::local::view::sql::{ViewAlbumSort, ViewLead, ViewPageLead, ViewPageShape};
+use crate::local::view::sql::{ViewAlbumSort, ViewCountLead, ViewLead, ViewPageShape};
 use crate::local::view::{FILTER_KEEPS, Seen, Walked, every_row, one_past};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -587,7 +587,10 @@ struct Counted {
     filter_values: Vec<Value>,
 }
 
-fn album_toolbar_unfiltered(filter: &AlbumFilter, effective_favorites: bool) -> bool {
+fn album_toolbar_unfiltered_except_formats(
+    filter: &AlbumFilter,
+    effective_favorites: bool,
+) -> bool {
     filter.q.is_none()
         && filter.artist_id.is_none()
         && filter.decade.is_none()
@@ -595,11 +598,15 @@ fn album_toolbar_unfiltered(filter: &AlbumFilter, effective_favorites: bool) -> 
         && filter.year_from.is_none()
         && filter.year_to.is_none()
         && filter.lossless.is_none()
-        && filter.formats.is_empty()
         && filter.min_tracks.is_none()
         && filter.rating.is_none()
         && filter.missing_album_ids.is_none()
         && !effective_favorites
+}
+
+fn album_toolbar_unfiltered(filter: &AlbumFilter, effective_favorites: bool) -> bool {
+    filter.formats.is_empty()
+        && album_toolbar_unfiltered_except_formats(filter, effective_favorites)
 }
 
 impl Counted {
@@ -663,6 +670,15 @@ impl Counted {
                 mode,
                 residual_json,
             } => {
+                if self.unfiltered_toolbar && self.group.rules.is_empty() {
+                    if lead == ViewLead::Everything && !seen.is_everything() {
+                        return Ok(seen.size_albums());
+                    }
+                    if let Some(count_lead) = ViewCountLead::from_lead(lead) {
+                        let text = crate::local::view::sql::view_album_count(count_lead);
+                        return seen.scalar::<i64>(conn, &text, &[]).map(unsigned);
+                    }
+                }
                 let mut values = vec![Value::Text(residual_json)];
                 values.extend(self.filter_values.iter().cloned());
                 values.extend(effective_fav_binds(user_id, self.effective_favorites));
@@ -794,7 +810,29 @@ pub(crate) fn list_smart_albums_on_conn(
         && read.group.rules.is_empty()
         && read.unfiltered_toolbar
     {
-        ViewAlbumSort::from_sort(sort).zip(ViewPageLead::from_lead(lead))
+        ViewAlbumSort::from_sort(sort).zip(seen.page_lead(lead))
+    } else {
+        None
+    };
+    let lean_format = if !seeded
+        && !seen.is_everything()
+        && read.group.rules.is_empty()
+        && sort == AlbumSort::Name
+        && !filter.formats.is_empty()
+        && album_toolbar_unfiltered_except_formats(filter, read.effective_favorites)
+    {
+        seen.page_lead(lead)
+    } else {
+        None
+    };
+    let lean_artist = if !seeded
+        && !seen.is_everything()
+        && read.group.rules.is_empty()
+        && read.unfiltered_toolbar
+        && sort == AlbumSort::Artist
+        && seen.high_share()
+    {
+        seen.walk_mode()
     } else {
         None
     };
@@ -830,44 +868,81 @@ pub(crate) fn list_smart_albums_on_conn(
         Start::PastEnd => (Vec::new(), None),
         Start::Top | Start::After(_) => {
             let after_cursor = matches!(start, Start::After(_));
-            let (page_sql, page_binds) = if let Some((lean_sort, lean_lead)) = lean {
+            let shape = ViewPageShape {
+                descending,
+                after_cursor,
+            };
+            let overfetched = if let Some(walk_mode) = lean_artist {
+                let cap = limit.saturating_add(1).saturating_mul(2).max(limit + 64);
                 let mut binds = Vec::new();
                 if let Start::After(key) = &start {
                     binds.extend(base_sql::after_values(&keys, key));
                 }
+                binds.push(count(cap));
                 binds.push(one_past(limit));
-                let shape = ViewPageShape {
-                    descending,
-                    after_cursor,
-                };
-                (
-                    crate::local::view::sql::view_album_page(lean_sort, shape, lean_lead),
-                    binds,
-                )
+                let sql_text = crate::local::view::sql::view_album_artist_page(shape, walk_mode);
+                let keyed = seen.rows(conn, &sql_text, &binds, |row| {
+                    let key = key_of(row, width)?;
+                    let id: String = row.get(width - 1)?;
+                    Ok((id, key))
+                })?;
+                (keyed.len() as u64 > limit).then(|| split_page(keyed, limit))
             } else {
-                let shape = SmartAlbumShape {
-                    mode,
-                    descending,
-                    after_cursor,
-                };
-                let mut binds = walk();
-                if let Start::After(key) = &start {
-                    binds.extend(base_sql::after_values(&keys, key));
-                }
-                binds.push(one_past(limit));
-                let sql_text = if seeded {
-                    albums_sql::smart_album_seeded_page(sort, shape, lead.rule())
-                } else {
-                    albums_sql::smart_album_catalog_page(sort, shape, lead)
-                };
-                (sql_text, binds)
+                None
             };
-            let keyed = seen.rows(conn, &page_sql, &page_binds, |row| {
-                let key = key_of(row, width)?;
-                let id: String = row.get(width - 1)?;
-                Ok((id, key))
-            })?;
-            split_page(keyed, limit)
+            if let Some(page) = overfetched {
+                page
+            } else {
+                let (page_sql, page_binds) = if let Some((lean_sort, lean_lead)) = lean {
+                    let mut binds = Vec::new();
+                    if let Start::After(key) = &start {
+                        binds.extend(base_sql::after_values(&keys, key));
+                    }
+                    binds.push(one_past(limit));
+                    (
+                        crate::local::view::sql::view_album_page(lean_sort, shape, lean_lead),
+                        binds,
+                    )
+                } else if let Some(lean_lead) = lean_format {
+                    let wrapped = format!(",{},", filter.formats.join(","));
+                    let mut binds = vec![Value::Text(wrapped)];
+                    if let Start::After(key) = &start {
+                        binds.extend(base_sql::after_values(&keys, key));
+                    }
+                    binds.push(one_past(limit));
+                    (
+                        crate::local::view::sql::view_album_format_page(
+                            shape,
+                            lean_lead,
+                            filter.without_formats,
+                        ),
+                        binds,
+                    )
+                } else {
+                    let smart_shape = SmartAlbumShape {
+                        mode,
+                        descending,
+                        after_cursor,
+                    };
+                    let mut binds = walk();
+                    if let Start::After(key) = &start {
+                        binds.extend(base_sql::after_values(&keys, key));
+                    }
+                    binds.push(one_past(limit));
+                    let sql_text = if seeded {
+                        albums_sql::smart_album_seeded_page(sort, smart_shape, lead.rule())
+                    } else {
+                        albums_sql::smart_album_catalog_page(sort, smart_shape, lead)
+                    };
+                    (sql_text, binds)
+                };
+                let keyed = seen.rows(conn, &page_sql, &page_binds, |row| {
+                    let key = key_of(row, width)?;
+                    let id: String = row.get(width - 1)?;
+                    Ok((id, key))
+                })?;
+                split_page(keyed, limit)
+            }
         }
     };
     let items = albums_by_id_on_conn(conn, &ids)?;

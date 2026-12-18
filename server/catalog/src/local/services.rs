@@ -27,9 +27,7 @@ use super::stores::{
     TrackRecord, TrackRulesFilter, TrackSort, UpgradePolicy,
 };
 use super::view::LibraryView;
-use super::view::marks::{
-    list_places, marked_albums, nearest, owned_places, place_of, placed_tracks,
-};
+use super::view::marks::{marked_albums, nearest, owned_places, place_of};
 use crate::artwork::KnownMissing;
 use droppedneedle_kernel::db::fold_text;
 use droppedneedle_providers::musicbrainz::is_valid_mbid;
@@ -421,11 +419,7 @@ async fn album_page(
 ) -> Result<AlbumPage, LibraryFailure> {
     Ok(AlbumPage {
         server_plays: None,
-        items: {
-            let ids = page.items.iter().map(|album| album.id.as_str());
-            let places = list_places(deps, view, ids).await?;
-            album_views(deps, view.user_id(), page.items, &places).await?
-        },
+        items: album_views_for(deps, view, page.items, true).await?,
         total: page.total,
         next: next_cursor(order, after, None, page.next),
     })
@@ -537,15 +531,22 @@ fn check_year_range(
 }
 
 /// Album records as the pages show them: the caller's favorite flags, how
-/// many tracks each album's edition has and its place in `places`.
-pub(super) async fn album_views(
+/// Album records as the caller sees them, in order: each with whether the
+/// caller favorited it, whether its cover is known missing, how many tracks
+/// each album's edition has and its place in `view` (all `Yours` when
+/// `mine_list` is true on a `Mine` view; otherwise read in the same snapshot
+/// as favorites).
+pub(super) async fn album_views_for(
     deps: &LibraryDeps,
-    user_id: &str,
+    view: &LibraryView,
     records: Vec<AlbumRecord>,
-    places: &HashMap<String, LibraryPlace>,
+    mine_list: bool,
 ) -> Result<Vec<AlbumView>, LibraryFailure> {
     let ids: Vec<String> = records.iter().map(|record| record.id.clone()).collect();
-    let favorites = favorites_for(deps, user_id, "album", &ids).await?;
+    let (favorites, places) = deps
+        .catalog
+        .filter_favorites_and_places(view, "album", &ids, &ids, mine_list)
+        .await?;
     let missing = albums_missing_art(deps, &records).await?;
     let tracks = edition_tracks::album_tracks(&deps.catalog, &deps.releases, &ids).await?;
     Ok(records
@@ -554,7 +555,7 @@ pub(super) async fn album_views(
             let favorite = favorites.contains(&record.id);
             let art_missing = missing.contains(&record.id);
             let expected = tracks.get(&record.id).and_then(|tracks| tracks.expected);
-            let place = place_of(places, &record.id, record.track_count > 0);
+            let place = place_of(&places, &record.id, record.track_count > 0);
             AlbumView {
                 expected_track_count: expected,
                 ..AlbumView::from((record, favorite, art_missing, place))
@@ -699,9 +700,35 @@ pub(crate) async fn track_views(
     view: &LibraryView,
     records: Vec<TrackRecord>,
 ) -> Result<Vec<TrackView>, LibraryFailure> {
-    let albums = records.iter().map(|record| record.album_id.as_str());
-    let places = deps.catalog.album_places(view, albums).await?;
-    placed_tracks(deps, view.user_id(), records, &places).await
+    track_views_for(deps, view, records, false).await
+}
+
+/// [`track_views`] sharing one pooled snapshot for favorites and album places.
+async fn track_views_for(
+    deps: &LibraryDeps,
+    view: &LibraryView,
+    records: Vec<TrackRecord>,
+    mine_list: bool,
+) -> Result<Vec<TrackView>, LibraryFailure> {
+    let ids: Vec<String> = records.iter().map(|record| record.id.clone()).collect();
+    let album_ids: Vec<String> = records
+        .iter()
+        .map(|record| record.album_id.clone())
+        .collect();
+    let (favorites, places) = deps
+        .catalog
+        .filter_favorites_and_places(view, "track", &ids, &album_ids, mine_list)
+        .await?;
+    let missing = track_albums_missing_art(deps, &records).await?;
+    Ok(records
+        .into_iter()
+        .map(|record| {
+            let favorite = favorites.contains(&record.id);
+            let art_missing = missing.contains(&record.album_id);
+            let place = place_of(&places, &record.album_id, true);
+            TrackView::from((record, favorite, art_missing, place))
+        })
+        .collect())
 }
 
 /// The catalog album an id names now. A merged or retired album's old id
@@ -1385,8 +1412,6 @@ pub async fn list_tracks(
         .list_tracks(view, &filter, sort, descending, limit, &after)
         .await?;
     let ids: Vec<String> = page.items.iter().map(|record| record.id.clone()).collect();
-    let albums = page.items.iter().map(|record| record.album_id.as_str());
-    let places = list_places(deps, view, albums).await?;
     let server_plays = if let Some(admin) = server_plays_admin {
         Some(super::play_totals::track_totals(deps, admin, ids.clone()).await?)
     } else {
@@ -1400,7 +1425,7 @@ pub async fn list_tracks(
     Ok(TrackListPage {
         server_plays,
         play_stats,
-        items: placed_tracks(deps, user_id, page.items, &places).await?,
+        items: track_views_for(deps, view, page.items, true).await?,
         total: page.total,
         next: next_cursor(order, &after, pinned_at, page.next),
     })
@@ -1444,12 +1469,10 @@ pub(crate) async fn list_smart_tracks(
         .catalog
         .list_tracks(view, &filter, sort, descending, limit, &after)
         .await?;
-    let albums = page.items.iter().map(|record| record.album_id.as_str());
-    let places = list_places(deps, view, albums).await?;
     Ok(TrackListPage {
         server_plays: None,
         play_stats: None,
-        items: placed_tracks(deps, view.user_id(), page.items, &places).await?,
+        items: track_views_for(deps, view, page.items, true).await?,
         total: page.total,
         next: next_cursor(order, &after, None, page.next),
     })

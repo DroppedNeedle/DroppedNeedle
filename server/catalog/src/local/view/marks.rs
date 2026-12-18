@@ -6,26 +6,9 @@ use std::collections::{HashMap, HashSet};
 
 use super::LibraryView;
 use crate::local::LibraryDeps;
-use crate::local::models::{AlbumPlace, AlbumView, LibraryPlace, LibraryViewKind, TrackView};
-use crate::local::services::{
-    LibraryFailure, album_views, favorites_for, track_albums_missing_art,
-};
-use crate::local::stores::{AlbumRecord, TrackRecord};
-
-/// Where each of a list's albums stands for the caller: theirs, when the
-/// list is their own library, else read.
-pub(crate) async fn list_places<'a>(
-    deps: &LibraryDeps,
-    view: &LibraryView,
-    albums: impl Iterator<Item = &'a str>,
-) -> Result<HashMap<String, LibraryPlace>, LibraryFailure> {
-    if view.kind() == LibraryViewKind::Mine {
-        return Ok(albums
-            .map(|id| (id.to_owned(), LibraryPlace::Yours))
-            .collect());
-    }
-    Ok(deps.catalog.album_places(view, albums).await?)
-}
+use crate::local::models::{AlbumPlace, AlbumView, LibraryPlace};
+use crate::local::services::{LibraryFailure, album_views_for};
+use crate::local::stores::AlbumRecord;
 
 /// The place of album `id` among `places`, or of one the server holds no
 /// streamable track of.
@@ -91,35 +74,12 @@ pub(crate) async fn owned_places(
         .collect())
 }
 
-/// [`album_views`] for albums opened by id, each place read.
+/// [`album_views_for`] for albums opened by id, each place read in the same
+/// snapshot as its favorites.
 pub(crate) async fn marked_albums(
     deps: &LibraryDeps,
     view: &LibraryView,
     records: Vec<AlbumRecord>,
 ) -> Result<Vec<AlbumView>, LibraryFailure> {
-    let ids = records.iter().map(|record| record.id.as_str());
-    let places = deps.catalog.album_places(view, ids).await?;
-    album_views(deps, view.user_id(), records, &places).await
-}
-
-/// [`track_views`](crate::local::services::track_views) with the places
-/// already known.
-pub(crate) async fn placed_tracks(
-    deps: &LibraryDeps,
-    user_id: &str,
-    records: Vec<TrackRecord>,
-    places: &HashMap<String, LibraryPlace>,
-) -> Result<Vec<TrackView>, LibraryFailure> {
-    let ids: Vec<String> = records.iter().map(|record| record.id.clone()).collect();
-    let favorites = favorites_for(deps, user_id, "track", &ids).await?;
-    let missing = track_albums_missing_art(deps, &records).await?;
-    Ok(records
-        .into_iter()
-        .map(|record| {
-            let favorite = favorites.contains(&record.id);
-            let art_missing = missing.contains(&record.album_id);
-            let place = place_of(places, &record.album_id, true);
-            TrackView::from((record, favorite, art_missing, place))
-        })
-        .collect())
+    album_views_for(deps, view, records, false).await
 }

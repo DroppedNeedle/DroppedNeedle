@@ -28,7 +28,7 @@ use crate::local::stores::{
     After, KeyedPage, LETTERS, StoreError, TrackFilter, TrackRecord, TrackRulesFilter, TrackSort,
 };
 use crate::local::view::sql::{
-    ViewCountLead, ViewLead, ViewNarrowRule, ViewPageLead, ViewPageShape, ViewTrackSort,
+    ViewCountLead, ViewLead, ViewNarrowRule, ViewOffsetLead, ViewPageShape, ViewTrackSort,
 };
 use crate::local::view::{FILTER_KEEPS, Seen, Walked, every_row, one_past};
 
@@ -492,81 +492,113 @@ pub(crate) fn list_smart_tracks_on_conn(
             &read.filter_values,
         )
     };
-    let start = if let Some(key) = &after.key {
-        Start::After(key.clone())
-    } else if after.offset == 0 {
-        Start::Top
+    // Album-driven offset pages (`Members|Removed`) sort once with LIMIT/OFFSET
+    // instead of sorting twice (once for key_at, once for the page).
+    let (items, next) = if after.key.is_none()
+        && after.offset > 0
+        && !seeded
+        && read.unfiltered_toolbar
+        && let Some(lean_sort) = lean_sort
+        && let Some(offset_lead) = ViewOffsetLead::from_lead(lead)
+    {
+        let page_sql =
+            crate::local::view::sql::view_track_offset_page(lean_sort, descending, offset_lead);
+        let page_binds = [one_past(limit), count(after.offset)];
+        let keyed = seen.rows(conn, &page_sql, &page_binds, |row| {
+            Ok((track_row(row)?, key_of(row, width)?))
+        })?;
+        split_page(keyed, limit)
     } else {
-        let key_sql = smart_key_at_sql(seeded, mode, short, sort, descending, lead);
-        let mut key_binds = walk();
-        key_binds.extend([count(1), count(after.offset - 1)]);
-        seen.rows(conn, &key_sql, &key_binds, |row| key_of(row, width))?
-            .into_iter()
-            .next()
-            .map_or(Start::PastEnd, Start::After)
-    };
-    let (items, next) = match start {
-        Start::PastEnd => (Vec::new(), None),
-        Start::Top | Start::After(_) => {
-            let after_cursor = matches!(start, Start::After(_));
-            let page_shape = ViewPageShape {
-                descending,
-                after_cursor,
-            };
-            let lean_page = lean_sort.and_then(|lean_sort| {
-                if !seeded && read.unfiltered_toolbar {
-                    let lean_lead = ViewPageLead::from_lead(lead)?;
-                    Some((
-                        crate::local::view::sql::view_track_page(lean_sort, page_shape, lean_lead),
-                        Vec::new(),
-                    ))
-                } else if read.genre_only_toolbar
-                    && let Some(genre) = &read.genre
-                {
-                    if seeded {
-                        let rule = ViewNarrowRule::from_rule(lead.rule())?;
-                        Some((
-                            crate::local::view::sql::view_genre_seeded_track_page(
-                                lean_sort, page_shape, rule,
-                            ),
-                            vec![Value::Text(genre.clone())],
-                        ))
-                    } else {
-                        let lean_lead = ViewPageLead::from_lead(lead)?;
-                        Some((
-                            crate::local::view::sql::view_genre_track_walk(
-                                lean_sort, page_shape, lean_lead,
-                            ),
-                            vec![Value::Text(genre.clone())],
-                        ))
-                    }
-                } else {
-                    None
-                }
-            });
-            let (page_sql, page_binds) = if let Some((sql_text, mut binds)) = lean_page {
-                if let Start::After(key) = &start {
-                    binds.extend(base_sql::after_values(&keys, key));
-                }
-                binds.push(one_past(limit));
-                (sql_text, binds)
-            } else {
-                let shape = SmartTrackShape {
-                    mode,
+        let start = if let Some(key) = &after.key {
+            Start::After(key.clone())
+        } else if after.offset == 0 {
+            Start::Top
+        } else if !seeded
+            && read.unfiltered_toolbar
+            && let Some(lean_sort) = lean_sort
+            && let Some(lean_lead) = seen.page_lead(lead)
+        {
+            let key_sql =
+                crate::local::view::sql::view_track_key_at(lean_sort, descending, lean_lead);
+            let key_binds = [count(1), count(after.offset - 1)];
+            seen.rows(conn, &key_sql, &key_binds, |row| key_of(row, width))?
+                .into_iter()
+                .next()
+                .map_or(Start::PastEnd, Start::After)
+        } else {
+            let key_sql = smart_key_at_sql(seeded, mode, short, sort, descending, lead);
+            let mut key_binds = walk();
+            key_binds.extend([count(1), count(after.offset - 1)]);
+            seen.rows(conn, &key_sql, &key_binds, |row| key_of(row, width))?
+                .into_iter()
+                .next()
+                .map_or(Start::PastEnd, Start::After)
+        };
+        match start {
+            Start::PastEnd => (Vec::new(), None),
+            Start::Top | Start::After(_) => {
+                let after_cursor = matches!(start, Start::After(_));
+                let page_shape = ViewPageShape {
                     descending,
                     after_cursor,
                 };
-                let mut binds = walk();
-                if let Start::After(key) = &start {
-                    binds.extend(base_sql::after_values(&keys, key));
-                }
-                binds.push(one_past(limit));
-                (smart_page_sql(seeded, short, sort, shape, lead), binds)
-            };
-            let keyed = seen.rows(conn, &page_sql, &page_binds, |row| {
-                Ok((track_row(row)?, key_of(row, width)?))
-            })?;
-            split_page(keyed, limit)
+                let lean_page = lean_sort.and_then(|lean_sort| {
+                    if !seeded && read.unfiltered_toolbar {
+                        let lean_lead = seen.page_lead(lead)?;
+                        Some((
+                            crate::local::view::sql::view_track_page(
+                                lean_sort, page_shape, lean_lead,
+                            ),
+                            Vec::new(),
+                        ))
+                    } else if read.genre_only_toolbar
+                        && let Some(genre) = &read.genre
+                    {
+                        if seeded {
+                            let rule = ViewNarrowRule::from_rule(lead.rule())?;
+                            Some((
+                                crate::local::view::sql::view_genre_seeded_track_page(
+                                    lean_sort, page_shape, rule,
+                                ),
+                                vec![Value::Text(genre.clone())],
+                            ))
+                        } else {
+                            let lean_lead = seen.page_lead(lead)?;
+                            Some((
+                                crate::local::view::sql::view_genre_track_walk(
+                                    lean_sort, page_shape, lean_lead,
+                                ),
+                                vec![Value::Text(genre.clone())],
+                            ))
+                        }
+                    } else {
+                        None
+                    }
+                });
+                let (page_sql, page_binds) = if let Some((sql_text, mut binds)) = lean_page {
+                    if let Start::After(key) = &start {
+                        binds.extend(base_sql::after_values(&keys, key));
+                    }
+                    binds.push(one_past(limit));
+                    (sql_text, binds)
+                } else {
+                    let shape = SmartTrackShape {
+                        mode,
+                        descending,
+                        after_cursor,
+                    };
+                    let mut binds = walk();
+                    if let Start::After(key) = &start {
+                        binds.extend(base_sql::after_values(&keys, key));
+                    }
+                    binds.push(one_past(limit));
+                    (smart_page_sql(seeded, short, sort, shape, lead), binds)
+                };
+                let keyed = seen.rows(conn, &page_sql, &page_binds, |row| {
+                    Ok((track_row(row)?, key_of(row, width)?))
+                })?;
+                split_page(keyed, limit)
+            }
         }
     };
     let total = if personal {

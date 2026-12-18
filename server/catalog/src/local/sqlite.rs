@@ -1296,14 +1296,11 @@ impl LocalCatalog {
         if ids.is_empty() {
             return Ok(HashMap::new());
         }
-        let values = texts(ids);
-        let list = sql::tracks_in(ListLen::new(values.len()));
-        let tracks = self
-            .read("library.tracks.by_ids", move |c| {
-                rows(c, &list, &values, track_row)
-            })
-            .await?;
-        Ok(tracks.into_iter().map(|t| (t.id.clone(), t)).collect())
+        let owned = ids.to_vec();
+        self.read("library.tracks.by_ids", move |conn| {
+            tracks_for_ids_on_conn(conn, &owned)
+        })
+        .await
     }
 
     /// Which of the ids the user favorited, for one kind
@@ -1333,6 +1330,77 @@ impl LocalCatalog {
             })
             .await?;
         Ok(found.into_iter().collect())
+    }
+
+    /// Favorites for `favorite_ids` and library places for `album_ids` in one
+    /// pooled WAL snapshot. When `mine_list` is true and `view` is the caller's
+    /// own library, every album is already `LibraryPlace::Yours` so no place
+    /// query runs.
+    pub(crate) async fn filter_favorites_and_places(
+        &self,
+        view: &LibraryView,
+        kind: &str,
+        favorite_ids: &[String],
+        album_ids: &[String],
+        mine_list: bool,
+    ) -> Result<
+        (
+            HashSet<String>,
+            HashMap<String, crate::local::models::LibraryPlace>,
+        ),
+        StoreError,
+    > {
+        use crate::local::models::{LibraryPlace, LibraryViewKind};
+
+        let mut unique_albums = album_ids.to_vec();
+        unique_albums.sort_unstable();
+        unique_albums.dedup();
+        let all_yours = mine_list && view.kind() == LibraryViewKind::Mine;
+        if favorite_ids.is_empty() && (unique_albums.is_empty() || all_yours) {
+            let places = unique_albums
+                .into_iter()
+                .map(|id| (id, LibraryPlace::Yours))
+                .collect();
+            return Ok((HashSet::new(), places));
+        }
+        if all_yours {
+            let favorites = self
+                .filter_favorites(view.user_id(), kind, favorite_ids)
+                .await?;
+            let places = unique_albums
+                .into_iter()
+                .map(|id| (id, LibraryPlace::Yours))
+                .collect();
+            return Ok((favorites, places));
+        }
+        let mut values = if favorite_ids.is_empty() {
+            Vec::new()
+        } else {
+            let mut v = vec![
+                Value::Text(view.user_id().to_owned()),
+                Value::Text(kind.to_owned()),
+            ];
+            v.extend(texts(favorite_ids));
+            v
+        };
+        let view = view.clone();
+        self.read("library.favorites.filter", move |conn| {
+            let favorites: HashSet<String> = if values.is_empty() {
+                HashSet::new()
+            } else {
+                let found = rows(
+                    conn,
+                    &sql::favorites_in(ListLen::new(values.len() - 2)),
+                    &values,
+                    |row| row.get::<_, String>(0),
+                )?;
+                values.clear();
+                found.into_iter().collect()
+            };
+            let places = super::view::album_places_on_conn(conn, &view, &unique_albums)?;
+            Ok((favorites, places))
+        })
+        .await
     }
 
     /// Total plays recorded by `user_id` in listening history, answered via
@@ -1542,4 +1610,18 @@ fn fill_artist_counts_on_conn(
         ) = credits;
     }
     Ok(())
+}
+
+/// Live tracks by id inside an already-open WAL snapshot.
+pub(crate) fn tracks_for_ids_on_conn(
+    conn: &Connection,
+    ids: &[String],
+) -> rusqlite::Result<HashMap<String, TrackRecord>> {
+    if ids.is_empty() {
+        return Ok(HashMap::new());
+    }
+    let values = texts(ids);
+    let list = sql::tracks_in(ListLen::new(values.len()));
+    let tracks = rows(conn, &list, &values, track_row)?;
+    Ok(tracks.into_iter().map(|t| (t.id.clone(), t)).collect())
 }

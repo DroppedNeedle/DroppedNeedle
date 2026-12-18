@@ -13,7 +13,10 @@
 
 #![allow(unused_parens)]
 
-use droppedneedle_library::{in_nobodys_library, member_rows, view_sees_album, view_sees_row};
+use droppedneedle_library::{
+    in_nobodys_library, member_rows, view_own_in_album, view_own_sees_album, view_sees_album,
+    view_sees_row, view_whole_not_in_album, view_whole_sees_album,
+};
 
 use crate::local::rules::artists::sql::WebArtistScope;
 use crate::local::sql::{
@@ -155,11 +158,18 @@ impl ViewTally {
 }
 
 droppedneedle_kernel::sql_choice! {
-    /// Narrowed leads that read unfiltered pages through an index (never a
-    /// full table scan).
+    /// Narrowed leads that read lean pages through an index (never a full
+    /// table scan), splitting `Walk` by library mode and set size so SQLite
+    /// uses direct `EXISTS`/`NOT EXISTS` or a Bloom-filtered `IN`/`NOT IN`.
     pub(crate) enum ViewPageLead {
-        /// Walk the sort index, keeping what the person sees.
-        Walk,
+        /// Walk the sort index for an own library (`EXISTS`).
+        WalkOwn,
+        /// Walk the sort index for a small/medium own library (`IN` Bloom filter).
+        WalkOwnIn,
+        /// Walk the sort index for a whole library (`NOT EXISTS`).
+        WalkWhole,
+        /// Walk the sort index for a whole library with few removals (`NOT IN` Bloom filter).
+        WalkWholeNotIn,
         /// Start from the person's own albums.
         Members,
         /// Walk the sort index, keeping what the person does not see.
@@ -170,28 +180,115 @@ droppedneedle_kernel::sql_choice! {
 }
 
 impl ViewPageLead {
-    /// Convert a [`ViewLead`] when it is one of the indexed lean-page leads.
+    fn is_walk(self) -> bool {
+        matches!(
+            self,
+            Self::WalkOwn | Self::WalkOwnIn | Self::WalkWhole | Self::WalkWholeNotIn | Self::Rest
+        )
+    }
+
+    fn albums(self) -> (&'static str, String) {
+        match self {
+            Self::WalkOwn => (
+                "local_albums a",
+                concat!(" AND ", view_own_sees_album!("a", "id")).to_owned(),
+            ),
+            Self::WalkOwnIn => (
+                "local_albums a",
+                concat!(" AND ", view_own_in_album!("a", "id")).to_owned(),
+            ),
+            Self::WalkWhole => (
+                "local_albums a",
+                concat!(" AND ", view_whole_sees_album!("a", "id")).to_owned(),
+            ),
+            Self::WalkWholeNotIn => (
+                "local_albums a",
+                concat!(" AND ", view_whole_not_in_album!("a", "id")).to_owned(),
+            ),
+            Self::Members => ViewLead::Members.albums(),
+            Self::Rest => ViewLead::Rest.albums(),
+            Self::Removed => ViewLead::Removed.albums(),
+        }
+    }
+
+    fn tracks(self) -> (&'static str, String) {
+        match self {
+            Self::WalkOwn => (
+                "local_tracks t",
+                concat!(" AND ", view_own_sees_album!("t", "local_album_id")).to_owned(),
+            ),
+            Self::WalkOwnIn => (
+                "local_tracks t",
+                concat!(" AND ", view_own_in_album!("t", "local_album_id")).to_owned(),
+            ),
+            Self::WalkWhole => (
+                "local_tracks t",
+                concat!(" AND ", view_whole_sees_album!("t", "local_album_id")).to_owned(),
+            ),
+            Self::WalkWholeNotIn => (
+                "local_tracks t",
+                concat!(" AND ", view_whole_not_in_album!("t", "local_album_id")).to_owned(),
+            ),
+            Self::Members => ViewLead::Members.tracks(),
+            Self::Rest => ViewLead::Rest.tracks(),
+            Self::Removed => ViewLead::Removed.tracks(),
+        }
+    }
+}
+
+droppedneedle_kernel::sql_choice! {
+    /// Library mode for over-fetched artist-sort album pages.
+    pub(crate) enum ViewWalkMode {
+        /// Own library (`EXISTS`).
+        WalkOwn,
+        /// Whole library (`NOT EXISTS`).
+        WalkWhole,
+    }
+}
+
+droppedneedle_kernel::sql_choice! {
+    /// Album-driven leads that can serve a track offset page in one sort pass.
+    pub(crate) enum ViewOffsetLead {
+        /// The person's own albums.
+        Members,
+        /// The albums a whole-library person removed.
+        Removed,
+    }
+}
+
+impl ViewOffsetLead {
     pub(crate) fn from_lead(lead: ViewLead) -> Option<Self> {
         match lead {
-            ViewLead::Walk => Some(Self::Walk),
             ViewLead::Members => Some(Self::Members),
-            ViewLead::Rest => Some(Self::Rest),
             ViewLead::Removed => Some(Self::Removed),
-            ViewLead::Everything | ViewLead::RestAlbums | ViewLead::Nobody => None,
+            _ => None,
         }
     }
 
     fn lead(self) -> ViewLead {
         match self {
-            Self::Walk => ViewLead::Walk,
             Self::Members => ViewLead::Members,
-            Self::Rest => ViewLead::Rest,
             Self::Removed => ViewLead::Removed,
         }
     }
+}
 
-    fn is_walk(self) -> bool {
-        matches!(self, Self::Walk | Self::Rest)
+droppedneedle_kernel::sql_choice! {
+    /// Left-out album leads for counting emptied artists in [`LocalCatalog::stats`].
+    pub(crate) enum ViewEmptiedLead {
+        /// The albums a whole-library person removed.
+        Removed,
+        /// Every album an own library does not see.
+        RestAlbums,
+    }
+}
+
+impl ViewEmptiedLead {
+    fn lead(self) -> ViewLead {
+        match self {
+            Self::Removed => ViewLead::Removed,
+            Self::RestAlbums => ViewLead::RestAlbums,
+        }
     }
 }
 
@@ -356,8 +453,10 @@ droppedneedle_kernel::sql_choice! {
         Members,
         /// A track of theirs from some years.
         MembersOfYears,
-        /// A track from some years, in the view.
+        /// A track from some years, in the view (full decade scan).
         Years,
+        /// Over-fetch from some years then keep what the view shows (high share).
+        YearsSampled,
     }
 }
 
@@ -576,8 +675,21 @@ droppedneedle_kernel::sql! {
     }
     /// Lean unfiltered narrowed album page: keys only, no smart CTEs or filter binds.
     family VIEW_ALBUM_PAGE = view_album_page;
+    /// Lean unfiltered narrowed album page in Artist order, over-fetching top rows
+    /// before checking the view so high-share views avoid 10k probes.
+    family VIEW_ALBUM_ARTIST_PAGE = view_album_artist_page;
+    /// Lean format-filtered narrowed album page in Name order.
+    family VIEW_ALBUM_FORMAT_PAGE = view_album_format_page;
+    /// Lean unfiltered narrowed album count.
+    family VIEW_ALBUM_COUNT = view_album_count;
+    /// Artists emptied by a view's left-out albums, for fast stats_cold counts.
+    family VIEW_EMPTIED_ARTIST_COUNT = view_emptied_artist_count;
     /// Lean unfiltered narrowed track page: single-query subquery hydration.
     family VIEW_TRACK_PAGE = view_track_page;
+    /// Lean unfiltered narrowed track offset key lookup (no smart CTEs).
+    family VIEW_TRACK_KEY_AT = view_track_key_at;
+    /// Single-pass offset track page for album-driven `Members|Removed` leads.
+    family VIEW_TRACK_OFFSET_PAGE = view_track_offset_page;
     /// Lean single-genre seeded narrowed track page: single-query subquery hydration.
     family VIEW_GENRE_SEEDED_TRACK_PAGE = view_genre_seeded_track_page;
     /// Lean single-genre catalog-walk narrowed track page: single-query subquery hydration.
@@ -621,7 +733,7 @@ droppedneedle_kernel::sql! {
     family VIEW_APPEARANCE_COUNT = view_appearance_count;
 }
 
-/// Lean unfiltered narrowed album page: pins the sort index on `Walk|Rest`
+/// Lean unfiltered narrowed album page: pins the sort index on walk leads
 /// so SQLite keeps the early-exit index walk with or without planner stats.
 pub(crate) fn view_album_page(
     sort: ViewAlbumSort,
@@ -629,7 +741,7 @@ pub(crate) fn view_album_page(
     lead: ViewPageLead,
 ) -> String {
     let keys = album_keys(sort.sort(), shape.descending);
-    let (base_from, view) = lead.lead().albums();
+    let (base_from, view) = lead.albums();
     let from = if lead.is_walk() {
         match sort {
             ViewAlbumSort::Name => "local_albums a INDEXED BY idx_local_albums_ownership",
@@ -651,10 +763,99 @@ pub(crate) fn view_album_page(
     )
 }
 
-/// Sort index for narrowed track catalog walks (`Walk|Rest`).
+/// Lean unfiltered narrowed album page in Artist order for high-share views:
+/// finds the top `LIMIT ?` albums without view probes, then filters only those
+/// winners by the view and returns `LIMIT ?`.
+pub(crate) fn view_album_artist_page(shape: ViewPageShape, mode: ViewWalkMode) -> String {
+    let keys = album_keys(AlbumSort::Artist, shape.descending);
+    let dir = if shape.descending { "DESC" } else { "ASC" };
+    let pred = match mode {
+        ViewWalkMode::WalkOwn => view_own_sees_album!("p", "k2"),
+        ViewWalkMode::WalkWhole => view_whole_sees_album!("p", "k2"),
+    };
+    format!(
+        "SELECT p.k0, p.k1, p.k2 FROM ( \
+             SELECT COALESCE(a.album_artist_name_folded, '') AS k0, a.title_folded AS k1, \
+             a.id AS k2 FROM local_albums a WHERE {}{} ORDER BY {} LIMIT ? \
+         ) p WHERE {pred} ORDER BY p.k0 {dir}, p.k1 {dir}, p.k2 {dir} LIMIT ?",
+        owned_album!("a"),
+        after(&keys, shape.after_cursor),
+        order_by(&keys),
+    )
+}
+
+/// Lean format-filtered narrowed album page in Name order (`without = false`
+/// keeps formats in the JSON list; `without = true` excludes them).
+pub(crate) fn view_album_format_page(
+    shape: ViewPageShape,
+    lead: ViewPageLead,
+    without: bool,
+) -> String {
+    let keys = album_keys(AlbumSort::Name, shape.descending);
+    let (base_from, view) = lead.albums();
+    let from = if lead.is_walk() {
+        "local_albums a INDEXED BY idx_local_albums_ownership"
+    } else {
+        base_from
+    };
+    let fmt = if without {
+        " AND instr(?, ',' || LOWER(COALESCE(a.primary_format, '')) || ',') = 0"
+    } else {
+        " AND instr(?, ',' || LOWER(COALESCE(a.primary_format, '')) || ',') > 0"
+    };
+    format!(
+        "SELECT {} FROM {from} WHERE {}{fmt}{view}{} ORDER BY {} LIMIT ?",
+        key_columns(&keys),
+        owned_album!("a"),
+        after(&keys, shape.after_cursor),
+        order_by(&keys),
+    )
+}
+
+/// Lean unfiltered narrowed album count over `Members`, `RestAlbums`, or `Removed`.
+pub(crate) fn view_album_count(lead: ViewCountLead) -> String {
+    let (from, view) = lead.lead().albums();
+    format!(
+        "SELECT COUNT(*) FROM {from} WHERE {}{view}",
+        owned_album!("a")
+    )
+}
+
+/// Count of artists in `library_artist_counts` whose albums and appearances
+/// are completely covered by `lead`'s left-out albums.
+pub(crate) fn view_emptied_artist_count(lead: ViewEmptiedLead) -> String {
+    let (from, clause) = lead.lead().albums();
+    format!(
+        "WITH view_albums(id, leader) AS MATERIALIZED ( \
+             SELECT a.id, a.album_artist_id FROM {from} WHERE {}{clause} \
+         ), view_counts(artist_id, album_count, appearance_count) AS ( \
+             SELECT artist_id, SUM(led), SUM(appears) FROM ( \
+                 SELECT va.leader AS artist_id, 1 AS led, 0 AS appears FROM view_albums va \
+                 UNION ALL \
+                 SELECT laa.local_artist_id, 1, 0 FROM view_albums va \
+                 CROSS JOIN local_album_artists laa ON laa.local_album_id = va.id \
+                 WHERE laa.local_artist_id != va.leader \
+                 AND NOT EXISTS (SELECT 1 FROM local_album_artists lae \
+                     WHERE lae.local_album_id = laa.local_album_id \
+                     AND lae.local_artist_id = laa.local_artist_id \
+                     AND lae.position < laa.position) \
+                 UNION ALL \
+                 SELECT p.local_artist_id, 0, 1 FROM view_albums va \
+                 CROSS JOIN library_artist_album_credits p ON p.local_album_id = va.id \
+                 WHERE +p.appearance = 1 \
+             ) GROUP BY artist_id \
+         ) \
+         SELECT COUNT(*) AS total FROM view_counts v \
+         CROSS JOIN library_artist_counts c ON c.local_artist_id = v.artist_id \
+         WHERE c.album_count <= v.album_count AND c.appearance_count <= v.appearance_count",
+        owned_album!("a"),
+    )
+}
+
+/// Sort index for narrowed track catalog walks.
 fn track_walk_from(sort: ViewTrackSort, lead: ViewPageLead) -> &'static str {
     if !lead.is_walk() {
-        return lead.lead().tracks().0;
+        return lead.tracks().0;
     }
     match sort {
         ViewTrackSort::Title => "local_tracks t INDEXED BY idx_local_tracks_availability_title",
@@ -672,12 +873,45 @@ pub(crate) fn view_track_page(
     lead: ViewPageLead,
 ) -> String {
     let keys = track_keys(sort.sort(), shape.descending);
-    let (_, view) = lead.lead().tracks();
+    let (_, view) = lead.tracks();
     let from = track_walk_from(sort, lead);
     let inner = format!(
         "SELECT {} FROM {from} WHERE {LIVE_TRACK_WALK}{view}{} ORDER BY {} LIMIT ?",
         key_columns(&keys),
         after(&keys, shape.after_cursor),
+        order_by(&keys),
+    );
+    hydrate_track_page(&keys, &inner)
+}
+
+/// Lean unfiltered narrowed track key-at-offset lookup (no smart CTEs).
+pub(crate) fn view_track_key_at(
+    sort: ViewTrackSort,
+    descending: bool,
+    lead: ViewPageLead,
+) -> String {
+    let keys = track_keys(sort.sort(), descending);
+    let (_, view) = lead.tracks();
+    let from = track_walk_from(sort, lead);
+    format!(
+        "SELECT {} FROM {from} WHERE {LIVE_TRACK_WALK}{view} ORDER BY {} LIMIT ? OFFSET ?",
+        key_columns(&keys),
+        order_by(&keys),
+    )
+}
+
+/// Single-pass offset track page for `Members` or `Removed`: sorts the
+/// person's tracks once with `LIMIT ? OFFSET ?` and hydrates only the page.
+pub(crate) fn view_track_offset_page(
+    sort: ViewTrackSort,
+    descending: bool,
+    lead: ViewOffsetLead,
+) -> String {
+    let keys = track_keys(sort.sort(), descending);
+    let (from, view) = lead.lead().tracks();
+    let inner = format!(
+        "SELECT {} FROM {from} WHERE {LIVE_TRACK_WALK}{view} ORDER BY {} LIMIT ? OFFSET ?",
+        key_columns(&keys),
         order_by(&keys),
     );
     hydrate_track_page(&keys, &inner)
@@ -716,7 +950,7 @@ pub(crate) fn view_genre_track_walk(
     lead: ViewPageLead,
 ) -> String {
     let keys = track_keys(sort.sort(), shape.descending);
-    let (_, view) = lead.lead().tracks();
+    let (_, view) = lead.tracks();
     let inner = if lead.is_walk() {
         let from = track_walk_from(sort, lead);
         format!(
@@ -845,9 +1079,10 @@ pub(crate) fn view_decades(tally: ViewTally) -> String {
 }
 
 /// The decade `[?, ?)`'s newest album with a folder image or an embedded
-/// picture, or with `linked` one with a release group.
+/// picture, or with `linked` one with a release group. On `Walk`, gates the
+/// view check behind `EXISTS (art)` so albums without art never probe
+/// `library_user_albums`.
 pub(crate) fn view_decade_cover(lead: ViewLead, linked: bool) -> String {
-    let (from, clause) = lead.albums();
     let art = if linked {
         concat!(
             "SELECT 1 FROM local_album_external_identities ae WHERE ae.local_album_id = a.id AND ",
@@ -858,6 +1093,17 @@ pub(crate) fn view_decade_cover(lead: ViewLead, linked: bool) -> String {
         "SELECT 1 FROM local_album_artwork w \
          WHERE w.local_album_id = a.id AND w.source IN ('folder', 'embedded')"
     };
+    if lead == ViewLead::Walk {
+        return format!(
+            "SELECT a.id FROM local_albums a WHERE {} \
+             AND {ALBUM_RELEASE_KEY} >= printf('%04d', ?) AND {ALBUM_RELEASE_KEY} < printf('%04d', ?) \
+             AND CASE WHEN EXISTS ({art}) THEN {} ELSE 0 END \
+             ORDER BY {ALBUM_RELEASE_KEY} DESC, a.created_at DESC, a.id DESC LIMIT 1",
+            owned_album!("a"),
+            view_sees_album!("a", "id"),
+        );
+    }
+    let (from, clause) = lead.albums();
     format!(
         "SELECT a.id FROM {from} WHERE {} \
          AND {ALBUM_RELEASE_KEY} >= printf('%04d', ?) AND {ALBUM_RELEASE_KEY} < printf('%04d', ?) \
@@ -868,8 +1114,19 @@ pub(crate) fn view_decade_cover(lead: ViewLead, linked: bool) -> String {
 }
 
 /// Tracks at random: of some years, from the first to the last (bound
-/// first), then the limit.
+/// first), then the limit (or over-fetch cap and limit for `YearsSampled`).
 pub(crate) fn view_random_tracks(pick: RandomPick) -> String {
+    if pick == RandomPick::YearsSampled {
+        return format!(
+            "SELECT p.id FROM ( \
+                 SELECT t.id, t.local_album_id \
+                 FROM local_tracks t INDEXED BY idx_local_tracks_year_id \
+                 WHERE {LIVE_TRACK_WALK} AND t.year BETWEEN ? AND ? \
+                 ORDER BY random() LIMIT ? \
+             ) p WHERE {} LIMIT ?",
+            view_sees_album!("p", "local_album_id"),
+        );
+    }
     let (from, clause) = match pick {
         RandomPick::Members | RandomPick::MembersOfYears => ViewLead::Members.tracks(),
         // The years' own index: the view keeps most of them.
@@ -877,10 +1134,12 @@ pub(crate) fn view_random_tracks(pick: RandomPick) -> String {
             "local_tracks t INDEXED BY idx_local_tracks_year_id",
             ViewRule::Mine.on("t.local_album_id"),
         ),
+        RandomPick::YearsSampled => unreachable!(),
     };
     let years = match pick {
         RandomPick::Members => "",
         RandomPick::MembersOfYears | RandomPick::Years => " AND t.year BETWEEN ? AND ?",
+        RandomPick::YearsSampled => unreachable!(),
     };
     format!(
         "SELECT t.id FROM {from} WHERE {LIVE_TRACK_WALK}{clause}{years} ORDER BY random() LIMIT ?"

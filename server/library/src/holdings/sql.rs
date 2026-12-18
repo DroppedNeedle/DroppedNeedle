@@ -55,6 +55,75 @@ macro_rules! view_sees_row {
     };
 }
 
+/// The own-library (`:view_whole = 0`) half of [`view_sees_album!`] as a
+/// direct `EXISTS` subquery without the dead `CASE` branch.
+#[doc(hidden)]
+#[macro_export]
+macro_rules! view_own_sees_album {
+    ($table:literal, $column:literal) => {
+        concat!(
+            "EXISTS (SELECT 1 FROM library_user_albums vm \
+             WHERE vm.user_id = :view_user AND vm.local_album_id = ",
+            $table,
+            ".",
+            $column,
+            " AND (vm.state = 'added' OR (vm.state = 'asked' AND :view_open = 1)))"
+        )
+    };
+}
+
+/// The own-library (`:view_whole = 0`) half of [`view_sees_album!`] as an
+/// `IN` list subquery so SQLite builds a Bloom filter for small/medium sets.
+#[doc(hidden)]
+#[macro_export]
+macro_rules! view_own_in_album {
+    ($table:literal, $column:literal) => {
+        concat!(
+            $table,
+            ".",
+            $column,
+            " IN (SELECT vm.local_album_id FROM library_user_albums vm \
+             WHERE vm.user_id = :view_user \
+             AND (vm.state = 'added' OR (vm.state = 'asked' AND :view_open = 1)))"
+        )
+    };
+}
+
+/// The whole-library (`:view_whole = 1`) half of [`view_sees_album!`] as a
+/// direct `NOT EXISTS` subquery without the dead `CASE` branch.
+#[doc(hidden)]
+#[macro_export]
+macro_rules! view_whole_sees_album {
+    ($table:literal, $column:literal) => {
+        concat!(
+            "NOT EXISTS (SELECT 1 FROM library_user_albums vm \
+             WHERE vm.user_id = :view_user AND vm.local_album_id = ",
+            $table,
+            ".",
+            $column,
+            " AND (vm.state = 'removed' OR (vm.state = 'asked' AND :view_open = 0)))"
+        )
+    };
+}
+
+/// The whole-library (`:view_whole = 1`) half of [`view_sees_album!`] as a
+/// `NOT IN` list subquery (safe because `local_album_id` is `NOT NULL` PK)
+/// so SQLite builds a Bloom filter when the person has few removals.
+#[doc(hidden)]
+#[macro_export]
+macro_rules! view_whole_not_in_album {
+    ($table:literal, $column:literal) => {
+        concat!(
+            $table,
+            ".",
+            $column,
+            " NOT IN (SELECT vm.local_album_id FROM library_user_albums vm \
+             WHERE vm.user_id = :view_user \
+             AND (vm.state = 'removed' OR (vm.state = 'asked' AND :view_open = 0)))"
+        )
+    };
+}
+
 /// An album the person sees: one the server holds ([`crate::owned_album!`])
 /// that their library shows.
 #[macro_export]
