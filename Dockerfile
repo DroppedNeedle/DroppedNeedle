@@ -73,7 +73,7 @@ RUN rustup toolchain install && cargo --version
 RUN cargo install cargo-chef --version 0.1.78 --locked
 
 # The same SQLite the tests run: see .cargo/config.toml.
-ENV LIBSQLITE3_FLAGS=-DSQLITE_DEFAULT_MEMSTATUS=0
+ENV LIBSQLITE3_FLAGS="-DSQLITE_DEFAULT_MEMSTATUS=0 -USQLITE_ENABLE_STAT4"
 
 # The recipe is the manifests and the lock file with every source stripped,
 # so the layer that compiles third-party crates is keyed on nothing else.

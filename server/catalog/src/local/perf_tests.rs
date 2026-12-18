@@ -1491,7 +1491,7 @@ async fn hot_plans_avoid_scans_and_sorts() {
     // Without planner statistics (a fresh database). The 100k acceptance
     // test below re-checks the same plans with statistics: on this tiny
     // fixture ANALYZE rightly prefers scanning a few rows.
-    assert_hot_plans(fixture.db()).await;
+    assert_hot_plans(fixture.db(), false).await;
 }
 
 /// Decade counts and per-decade representative covers walk
@@ -1590,7 +1590,7 @@ async fn song_search_plans_avoid_track_scans() {
     }
 }
 
-async fn assert_hot_plans(db: &Db) {
+async fn assert_hot_plans(db: &Db, analyzed: bool) {
     let plan = explain(
         db,
         &sql::artist_credit_counts(ListLen::new(2)),
@@ -2136,9 +2136,13 @@ async fn assert_hot_plans(db: &Db) {
         "owned_isrcs_in seeks idx_local_track_isrcs_isrc: {plan:?}"
     );
     assert!(
-        plan.iter().any(
-            |line| line.contains("SEARCH t USING INDEX sqlite_autoindex_local_tracks_1 (id=?)")
-        ),
+        plan.iter().any(|line| {
+            line.contains("SEARCH t USING INDEX sqlite_autoindex_local_tracks_1 (id=?)")
+                || (analyzed
+                    && line.contains(
+                        "SEARCH t USING COVERING INDEX idx_local_tracks_id_availability_album (id=?)",
+                    ))
+        }),
         "owned_isrcs_in reaches local_tracks by key: {plan:?}"
     );
     assert!(
@@ -2290,9 +2294,13 @@ async fn assert_hot_plans(db: &Db) {
     // would pick.
     let plan = explain_unbound(db, local::copies::sql::TRACK_COPIES.text()).await;
     assert!(
-        plan.iter().any(
-            |line| line.contains("SEARCH t USING INDEX sqlite_autoindex_local_tracks_1 (id=?)")
-        ) && plan.iter().any(|line| line
+        plan.iter().any(|line| {
+            line.contains("SEARCH t USING INDEX sqlite_autoindex_local_tracks_1 (id=?)")
+                || (analyzed
+                    && line.contains(
+                        "SEARCH t USING COVERING INDEX idx_local_tracks_id_availability_album (id=?)",
+                    ))
+        }) && plan.iter().any(|line| line
             .contains("SEARCH c USING COVERING INDEX idx_library_track_recordings_recording"))
             && !plan.iter().any(|line| line.contains("SCAN ")
                 || line.contains("idx_local_tracks_album_order_folded")),
@@ -2350,10 +2358,13 @@ async fn assert_hot_plans(db: &Db) {
     assert!(
         plan.iter().any(|line| line
             .contains("SEARCH m USING COVERING INDEX idx_library_track_recordings_recording"))
-            && plan
-                .iter()
-                .any(|line| line
-                    .contains("SEARCH t USING INDEX sqlite_autoindex_local_tracks_1 (id=?)"))
+            && plan.iter().any(|line| {
+                line.contains("SEARCH t USING INDEX sqlite_autoindex_local_tracks_1 (id=?)")
+                    || (analyzed
+                        && line.contains(
+                            "SEARCH t USING COVERING INDEX idx_local_tracks_id_availability_album (id=?)",
+                        ))
+            })
             && !plan.iter().any(|line| line.contains("SCAN ")
                 || line.contains("idx_local_tracks_album_order_folded")),
         "a recording's copies reach each track by key: {plan:?}"
@@ -2401,7 +2412,13 @@ async fn assert_hot_plans(db: &Db) {
                 && plan
                     .iter()
                     .filter(|line| line.starts_with("SCAN "))
-                    .all(|line| line.starts_with("SCAN (subquery-")),
+                    .all(|line| {
+                        line.starts_with("SCAN (subquery-")
+                            || (analyzed
+                                && line.strip_prefix("SCAN ").is_some_and(|cte| {
+                                    plan.iter().any(|c| c == &format!("CO-ROUTINE {cte}"))
+                                }))
+                    }),
             "{name} reaches recordings by key and scans no table: {plan:?}"
         );
     }
@@ -5152,8 +5169,12 @@ async fn perf_100k_owned_reads_hold_p95() {
     let fixture = seed_small().await;
     seed_100k(&fixture).await;
     let db = fixture.db().clone();
+    // A whole ANALYZE, then a schema change so every pooled connection
+    // reloads the statistics before it plans again.
     db.write(Lane::Foreground, "analyze", |tx| {
-        tx.execute_batch("ANALYZE")?;
+        tx.execute_batch(
+            "ANALYZE; CREATE TABLE perf_reload_statistics (x); DROP TABLE perf_reload_statistics",
+        )?;
         Ok::<_, DbError>(())
     })
     .await
@@ -5254,8 +5275,12 @@ async fn perf_100k_artist_songs_hold_the_page_budget() {
     )
     .await;
     let db = fixture.db().clone();
+    // A whole ANALYZE, then a schema change so every pooled connection
+    // reloads the statistics before it plans again.
     db.write(Lane::Foreground, "analyze", |tx| {
-        tx.execute_batch("ANALYZE")?;
+        tx.execute_batch(
+            "ANALYZE; CREATE TABLE perf_reload_statistics (x); DROP TABLE perf_reload_statistics",
+        )?;
         Ok::<_, DbError>(())
     })
     .await
@@ -5518,6 +5543,15 @@ async fn perf_100k_endpoints_hold_p95() {
     seed_100k_editions(&fixture).await;
     seed_100k_guests(&fixture).await;
     seed_100k_plays(&fixture).await;
+    // Production runs ANALYZE once the catalog crosses MIN_TRACKS; bump the
+    // schema cookie so pooled readers reload the statistics before planning.
+    write_batch(
+        &fixture,
+        "perf endpoint statistics",
+        "ANALYZE; CREATE TABLE perf_reload_statistics (x); DROP TABLE perf_reload_statistics"
+            .to_owned(),
+    )
+    .await;
     // Settle the store like production: the seed leaves megabytes of WAL
     // no steady-state server carries, and the bench seeds checkpoint too.
     let checkpoint = fixture.runtime.checkpoint().clone();
@@ -6099,6 +6133,16 @@ async fn perf_100k_player_pages_hold_p95() {
     seed_100k(&fixture).await;
     seed_100k_plays(&fixture).await;
     seed_100k_marks(&fixture).await;
+    // Seed artwork for the 10k albums so ANALYZE sees a realistic artwork table
+    // instead of the small fixture's 2 rows (which causes SQLite to SCAN w).
+    write_batch(
+        &fixture,
+        "perf 100k artwork",
+        "INSERT OR IGNORE INTO local_album_artwork (local_album_id, source, updated_at) \
+         SELECT id, 'folder', 1000 FROM local_albums WHERE id LIKE 'p-al%'"
+            .to_owned(),
+    )
+    .await;
     // Production statistics: the maintenance ANALYZE, then the hot plans
     // must still walk their indexes.
     droppedneedle_kernel::db::AnalyzeService::new(
@@ -6108,7 +6152,7 @@ async fn perf_100k_player_pages_hold_p95() {
     .run()
     .await
     .expect("analyze runs");
-    assert_hot_plans(fixture.db()).await;
+    assert_hot_plans(fixture.db(), true).await;
     assert_history_plans(fixture.db(), "100k with statistics").await;
     let player = fixture.catalog.clone();
     let listener = TrackQuery {

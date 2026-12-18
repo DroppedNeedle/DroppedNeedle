@@ -3,7 +3,10 @@
 //! Without `sqlite_stat1` the planner guesses, and it guesses badly on the
 //! low-cardinality indexes the catalog has (`availability`, `kind`): it walks
 //! them for full-table filters, which made text-search counts three times
-//! slower. This follows Navidrome: `ANALYZE` in small steps on the
+//! slower. SQLite is built without `SQLITE_ENABLE_STAT4` (`.cargo/config.toml`)
+//! so `ANALYZE` populates `sqlite_stat1` only and never forces `prepare_cached`
+//! statements to re-prepare on every bind. This follows Navidrome: `ANALYZE`
+//! in small steps on the
 //! background writer lane so other writes interleave (with a bounded
 //! `analysis_limit` sample, skipping the FTS shadow tables), never
 //! `PRAGMA optimize`.

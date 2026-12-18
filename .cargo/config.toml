@@ -2,7 +2,13 @@
 # SQLite's memory counters take one process-wide mutex on every allocation,
 # so parallel test threads queue on it: four threads migrating took 4.4 s
 # each with the counters on and 1.0 s with them off. Nothing here reads them,
-# and SQLite's docs recommend this setting. It sits at the repo root so every
-# command run inside the repo shares one SQLite build. The Dockerfile sets the
-# same flag, so tests run the SQLite that ships.
-LIBSQLITE3_FLAGS = "-DSQLITE_DEFAULT_MEMSTATUS=0"
+# and SQLite's docs recommend this setting.
+#
+# libsqlite3-sys also turns on SQLITE_ENABLE_STAT4 by default. Once ANALYZE
+# runs in production, STAT4 marks any cached statement with a non-unique
+# indexed equality bind expired on every execute, re-parsing and recompiling
+# its triggers on every call (21,700 reprepares across 21,700 calls in a
+# mixed 100k workload). Undefining STAT4 keeps sqlite_stat1 while stopping
+# the re-prepare churn. Both flags sit at the repo root so every command
+# shares one SQLite build, and the Dockerfile sets the same flags.
+LIBSQLITE3_FLAGS = "-DSQLITE_DEFAULT_MEMSTATUS=0 -USQLITE_ENABLE_STAT4"
