@@ -577,8 +577,24 @@ droppedneedle_kernel::sql! {
          WHERE s.playlist_id = ?1 AND s.followed_up_at IS NULL \
          AND (s.look_again_at IS NULL OR s.look_again_at <= ?2) \
          AND (?3 = 0 OR e.album_id IS NULL) ORDER BY e.position";
+    /// [`OPEN_SOURCE_SONGS`]' columns for the songs of playlist `?1` a sync
+    /// followed up under their album, not asked for by themselves, whose
+    /// entry has an album but still does not play, due by `?2`.
+    pub(super) ALBUM_COVERED_SOURCE_SONGS = "SELECT s.source_song_id AS song_id, \
+         e.id AS entry_id, e.track_name AS track_name, e.artist_name AS artist_name, \
+         e.album_name AS album_name, e.album_id AS album_id, \
+         e.recording_mbid AS recording_mbid, e.isrc AS isrc, e.duration_ms AS duration_ms, \
+         0 AS playable, s.album_source_id AS album_source_id, s.album_title AS album_title, \
+         s.album_artist AS album_artist, s.album_kind AS album_kind, \
+         s.album_tracks AS album_tracks, s.album_pick AS album_pick, s.looks AS looks \
+         FROM catalog_playlist_source_songs s JOIN catalog_playlist_tracks e ON e.id = s.entry_id \
+         WHERE s.playlist_id = ?1 AND s.followed_up_at IS NOT NULL \
+         AND s.filed_kind IS NOT 'track' AND e.album_id IS NOT NULL \
+         AND e.library_file_id IS NULL AND e.source_type = '' \
+         AND COALESCE(e.available_sources, '[]') IN ('[]', '') \
+         AND (s.look_again_at IS NULL OR s.look_again_at <= ?2) ORDER BY e.position";
     /// One song a sync still has to follow up.
-    pub(super) row OpenSourceSongColumns for [OPEN_SOURCE_SONGS] {
+    pub(super) row OpenSourceSongColumns for [OPEN_SOURCE_SONGS, ALBUM_COVERED_SOURCE_SONGS] {
         song_id: String,
         entry_id: String,
         track_name: String,
@@ -690,10 +706,12 @@ droppedneedle_kernel::sql! {
          SET followed_up_at = ?3 WHERE playlist_id = ?1 AND source_song_id = ?2 \
          AND followed_up_at IS NULL";
     /// A sync filed a request of kind `?4` for MusicBrainz id `?5` that
-    /// covers playlist `?1`'s source song `?2`, at `?3`.
+    /// covers playlist `?1`'s source song `?2`, at `?3`. A song filed by
+    /// itself is never filed again; one its album covered can be.
     pub(super) FILE_SOURCE_SONG = "UPDATE catalog_playlist_source_songs \
          SET followed_up_at = ?3, filed_kind = ?4, filed_key = ?5 \
-         WHERE playlist_id = ?1 AND source_song_id = ?2 AND followed_up_at IS NULL";
+         WHERE playlist_id = ?1 AND source_song_id = ?2 \
+         AND (followed_up_at IS NULL OR (?4 = 'track' AND filed_kind IS NOT 'track'))";
     /// Nothing proved playlist `?1`'s source song `?2`'s album: look again
     /// at `?3`.
     pub(super) LOOK_AGAIN_SOURCE_SONG = "UPDATE catalog_playlist_source_songs \

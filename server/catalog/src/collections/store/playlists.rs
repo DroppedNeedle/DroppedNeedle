@@ -646,6 +646,40 @@ fn library_links(candidates: &[sql::LibraryCopyCandidate]) -> Vec<(String, Strin
         .collect()
 }
 
+/// A sync's source songs as `statement` reads them with `params`.
+fn source_songs(
+    conn: &Connection,
+    statement: droppedneedle_kernel::db::statement::Statement,
+    params: impl rusqlite::Params,
+) -> rusqlite::Result<Vec<OpenSourceSong>> {
+    conn.prepare_cached(statement.text())?
+        .query_map(params, |row| {
+            let row = sql::OpenSourceSongColumns::read(row)?;
+            Ok(OpenSourceSong {
+                song_id: row.song_id,
+                entry_id: row.entry_id,
+                track_name: row.track_name,
+                artist_name: row.artist_name,
+                album_name: row.album_name,
+                album_id: row.album_id,
+                recording_mbid: row.recording_mbid,
+                isrc: row.isrc,
+                duration_ms: row.duration_ms,
+                playable: row.playable,
+                album: SourceAlbum {
+                    source_id: row.album_source_id,
+                    title: row.album_title,
+                    artist: row.album_artist,
+                    kind: row.album_kind,
+                    tracks: row.album_tracks,
+                },
+                pick: row.album_pick,
+                looks: row.looks,
+            })
+        })?
+        .collect()
+}
+
 /// The caller's playlist's unlinked entries and their candidate library
 /// tracks.
 fn library_copy_candidates(
@@ -1149,37 +1183,33 @@ impl PlaylistStore {
         let playlist_id = playlist_id.to_owned();
         self.db
             .read("playlists.open_source_songs", move |conn| {
-                let rows = conn
-                    .prepare_cached(sql::OPEN_SOURCE_SONGS.text())?
-                    .query_map(
-                        params![playlist_id, now, albumless_only],
-                        sql::OpenSourceSongColumns::read,
-                    )?
-                    .map(|row| {
-                        row.map(|row| OpenSourceSong {
-                            song_id: row.song_id,
-                            entry_id: row.entry_id,
-                            track_name: row.track_name,
-                            artist_name: row.artist_name,
-                            album_name: row.album_name,
-                            album_id: row.album_id,
-                            recording_mbid: row.recording_mbid,
-                            isrc: row.isrc,
-                            duration_ms: row.duration_ms,
-                            playable: row.playable,
-                            album: SourceAlbum {
-                                source_id: row.album_source_id,
-                                title: row.album_title,
-                                artist: row.album_artist,
-                                kind: row.album_kind,
-                                tracks: row.album_tracks,
-                            },
-                            pick: row.album_pick,
-                            looks: row.looks,
-                        })
-                    })
-                    .collect::<rusqlite::Result<Vec<_>>>()?;
-                Ok(rows)
+                Ok(source_songs(
+                    conn,
+                    sql::OPEN_SOURCE_SONGS,
+                    params![playlist_id, now, albumless_only],
+                )?)
+            })
+            .await
+    }
+
+    /// The songs of `playlist_id` a sync followed up under their album
+    /// without asking for them by themselves, whose entry has an album but
+    /// still does not play, and whose next look is due by `now`: songs an
+    /// album request or an album the library held covered, in playlist
+    /// order.
+    pub async fn album_covered_source_songs(
+        &self,
+        playlist_id: &str,
+        now: i64,
+    ) -> Result<Vec<OpenSourceSong>, StoreError> {
+        let playlist_id = playlist_id.to_owned();
+        self.db
+            .read("playlists.album_covered_source_songs", move |conn| {
+                Ok(source_songs(
+                    conn,
+                    sql::ALBUM_COVERED_SOURCE_SONGS,
+                    params![playlist_id, now],
+                )?)
             })
             .await
     }

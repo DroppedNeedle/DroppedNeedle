@@ -12,6 +12,9 @@
 //! asked for before, however that request ended, is followed up and not
 //! asked again: the sync keeps its own record of what it followed up, so a
 //! rejected request the ledger later prunes is never filed again.
+//! The one exception is a song its album covered when the library then
+//! holds that album without it (another edition, or a one-song album an
+//! earlier request left): it is asked for by itself, once.
 //!
 //! A pass files requests covering at most [`PASS_SONGS`] songs (an album
 //! request counts every open song of that album on the list), looks at
@@ -100,6 +103,17 @@ fn group_of(song: &OpenSourceSong) -> Option<String> {
         .filter(|group| is_valid_mbid(group))
 }
 
+/// Whether the library holds `song`: it plays, or a library track carries
+/// its ISRC or recording (`owned`, from [`SpotifySync::owned_songs`]).
+fn held(song: &OpenSourceSong, owned: &HashSet<String>) -> bool {
+    song.playable
+        || song.isrc.as_ref().is_some_and(|isrc| owned.contains(isrc))
+        || song
+            .recording_mbid
+            .as_ref()
+            .is_some_and(|id| owned.contains(&id.to_ascii_lowercase()))
+}
+
 /// Spotify's filing of `song`'s album, as the compilation rule reads it.
 fn spotify_filing(song: &OpenSourceSong) -> SpotifyAlbum {
     SpotifyAlbum {
@@ -167,6 +181,10 @@ impl SpotifySync {
             .await?;
         let mut walked = Walked::default();
         if open.is_empty() {
+            if granted {
+                self.follow_landed(job, playlist_id, owner, now, 0, &mut walked)
+                    .await?;
+            }
             return Ok(walked);
         }
         let mut placed = self.playlists.placed_albums(playlist_id).await?;
@@ -196,13 +214,7 @@ impl SpotifySync {
                 if followed.contains(&song.song_id) {
                     continue;
                 }
-                let in_library = song.playable
-                    || song.isrc.as_ref().is_some_and(|isrc| owned.contains(isrc))
-                    || song
-                        .recording_mbid
-                        .as_ref()
-                        .is_some_and(|id| owned.contains(&id.to_ascii_lowercase()));
-                if in_library {
+                if held(song, &owned) {
                     // Followed up under the grant; without it nothing is
                     // looked for either.
                     if granted {
@@ -401,10 +413,112 @@ impl SpotifySync {
             // With MusicBrainz down the rest of the songs wait for the
             // next pass.
             if stop || musicbrainz_down {
-                break;
+                return Ok(walked);
             }
         }
+        if granted {
+            self.follow_landed(job, playlist_id, owner, now, checks, &mut walked)
+                .await?;
+        }
         Ok(walked)
+    }
+
+    /// Ask by themselves for the songs their album covered that the
+    /// library now holds without them: another edition of it, or a
+    /// one-song album an earlier request left. Each is filed as a song, so
+    /// it is asked for once; one MusicBrainz does not put on that album is
+    /// looked at again on the look schedule. Spends what is left of the
+    /// pass's budgets, `checks` of its reads already made.
+    async fn follow_landed(
+        &self,
+        job: &JobCtx,
+        playlist_id: &str,
+        owner: &Principal,
+        now: i64,
+        mut checks: usize,
+        walked: &mut Walked,
+    ) -> Result<(), WalkStop> {
+        let covered = self
+            .playlists
+            .album_covered_source_songs(playlist_id, now)
+            .await?;
+        if covered.is_empty() {
+            return Ok(());
+        }
+        let groups: Vec<String> = covered.iter().filter_map(group_of).collect();
+        let landed = match self.library.owned_albums(&groups).await {
+            Ok(landed) => landed,
+            Err(LibraryStoreError::Busy(_)) => return Err(WalkStop::Busy),
+            Err(LibraryStoreError::Internal(cause)) => return Err(WalkStop::Failed(cause)),
+        };
+        // An album asked for again (an upgrade, say) still covers its songs.
+        let asked = self
+            .requests
+            .store
+            .states_of(RequestKind::Album, &groups)
+            .await
+            .map_err(stop_of)?;
+        let owned = self.owned_songs(&covered).await?;
+        for song in &covered {
+            if walked.requested >= PASS_SONGS || checks >= PASS_CHECKS || job.token().is_cancelled()
+            {
+                break;
+            }
+            let Some(group) = group_of(song).filter(|group| {
+                landed.contains(group)
+                    && !asked
+                        .get(group)
+                        .is_some_and(|(status, _)| status.is_active())
+            }) else {
+                continue;
+            };
+            if held(song, &owned) {
+                continue;
+            }
+            checks += 1;
+            let look_again = next_look(now, song.looks + 1);
+            let Some(recording) = self.recording_of(&group, song).await else {
+                self.playlists
+                    .look_again(playlist_id, &song.song_id, look_again)
+                    .await?;
+                continue;
+            };
+            match self
+                .file_recording(owner, &group, &song.album_name, song, &recording)
+                .await
+            {
+                Ok(filed) => {
+                    // Asked for before or not, a song is filed by itself once.
+                    self.playlists
+                        .mark_filed(
+                            playlist_id,
+                            vec![song.song_id.clone()],
+                            (FiledKind::Track, &recording),
+                            now,
+                        )
+                        .await?;
+                    if matches!(filed, Filed::Now(..)) {
+                        walked.requested += 1;
+                    }
+                }
+                Err(RequestsError::QuotaExceeded { .. }) => {
+                    walked.hold = Some(SyncHold::Quota);
+                    break;
+                }
+                Err(RequestsError::StorageFull { .. }) => {
+                    walked.hold = Some(SyncHold::Storage);
+                    break;
+                }
+                Err(RequestsError::Busy { .. }) => return Err(WalkStop::Busy),
+                Err(error) => {
+                    tracing::warn!(?error, "spotify sync song on a held album not filed");
+                    self.playlists
+                        .look_again(playlist_id, &song.song_id, look_again)
+                        .await?;
+                }
+            }
+        }
+        Ok(())
     }
 
     /// Whether `song`, on Spotify's album `group`, was asked for before
@@ -680,14 +794,28 @@ impl SpotifySync {
         let Some(recording) = self.recording_of(group, song).await else {
             return Ok(Filed::NoRecording);
         };
+        self.file_recording(owner, group, album_name, song, &recording)
+            .await
+    }
+
+    /// Ask for `song` alone as `recording` on album `group`, titled
+    /// `album_name`, unless it was asked for before or the library holds it.
+    async fn file_recording(
+        &self,
+        owner: &Principal,
+        group: &str,
+        album_name: &str,
+        song: &OpenSourceSong,
+        recording: &str,
+    ) -> Result<Filed, RequestsError> {
         if self
-            .asked_before(RequestKind::Track, &recording, song)
+            .asked_before(RequestKind::Track, recording, song)
             .await?
         {
             return Ok(Filed::Before);
         }
         let intake = TrackIntake {
-            recording_mbid: recording.clone(),
+            recording_mbid: recording.to_owned(),
             artist_name: first_artist(&song.artist_name),
             track_title: song.track_name.clone(),
             album_title: Some(album_name.to_owned()).filter(|name| !name.trim().is_empty()),
@@ -700,7 +828,7 @@ impl SpotifySync {
             .request_track(owner, &intake, TrackAsk::GrantedImport)
             .await
         {
-            Ok(_) => Ok(Filed::Now(FiledKind::Track, recording)),
+            Ok(_) => Ok(Filed::Now(FiledKind::Track, recording.to_owned())),
             Err(RequestsError::AlreadyInLibrary) => Ok(Filed::Before),
             Err(error) => Err(error),
         }
