@@ -712,14 +712,101 @@ const SHIPPED: &[(&str, &str)] = &[
         "0231_library_user_stats.sql",
         "c9b5a3a5a7418e8f8d9c703ad8d5b022eb0548ac3370648e44496e212605a7db",
     ),
+    (
+        "0232_album_indexed_track_count.sql",
+        "efacb7ed38fe135b628ef19432cd0c584856c96d62da8fd1b8973b76b56b7cb0",
+    ),
 ];
 
-/// 0231 adds `library_user_stats`, backfills it from `library_user_albums`,
-/// and keeps its counts equal to recomputed source values (with a monotonic
-/// change revision) after inserts, state/stamp updates, no-op updates,
-/// deletes, album cascades, and account cascades.
+/// 0232 adds `local_albums.indexed_track_count`, backfills it from indexed
+/// tracks, and keeps it and `has_indexed_track` equal to recomputed source
+/// counts inside `trg_user_album_plays_track_{insert,delete,update}` with zero
+/// new tables or triggers.
+#[test]
+fn album_indexed_track_count_upgrade_and_triggers_match_tracks() {
+    let dir = ScratchDir::new("album-indexed-track-count-upgrade");
+    let path = dir.join("app.db");
+    let at = MIGRATIONS
+        .iter()
+        .position(|migration| migration.version == 232)
+        .expect("migration 232");
+    let connection = migrate(
+        Connection::open(&path).unwrap(),
+        &Chain::new(&MIGRATIONS[..at], None),
+    )
+    .unwrap();
+    let album = |id: &str| {
+        format!(
+            "INSERT INTO local_albums (id, root_id, grouping_key, title, title_folded,
+                 album_artist_id, grouping_source, created_at, updated_at)
+             VALUES ('{id}', 'r', '{id}', 'A', 'a', '00000000-0000-4000-8000-000000000002',
+                 'automatic', 1, 1);"
+        )
+    };
+    let track = |id: &str, album_id: &str, availability: &str| {
+        format!(
+            "INSERT INTO local_tracks (id, local_album_id, root_id, file_path,
+                 relative_path, path_hash, file_size_bytes, file_mtime_ns,
+                 stat_revision, title, title_folded, album_title, album_title_folded,
+                 file_format, availability, ingest_source, imported_at, membership_source)
+             VALUES ('{id}', '{album_id}', 'r', '/m/{id}.flac', '{id}.flac', 'h-{id}',
+                 1000, 1, '1:1', '{id}', '{id}', 'A', 'a', 'flac', '{availability}',
+                 'scan', 1, 'automatic');"
+        )
+    };
+    connection
+        .execute_batch(&format!(
+            "{} {} {} {} {} {} {}
+             UPDATE local_albums SET has_indexed_track = 1 WHERE id = 'a3';",
+            album("a1"),
+            album("a2"),
+            album("a3"),
+            track("t1", "a1", "indexed"),
+            track("t2", "a1", "indexed"),
+            track("t3", "a1", "missing"),
+            track("t4", "a2", "indexed"),
+        ))
+        .unwrap();
+    let before_schema = schema_rows(&connection);
+    drop(connection);
+
+    migrate_file(&path, &Chain::new(&MIGRATIONS[..=at], None)).unwrap();
+    let connection = Connection::open(&path).unwrap();
+    assert_eq!(scalar(&connection, "PRAGMA user_version"), 232);
+    let after_schema = schema_rows(&connection);
+    let object_names = |rows: &[(String, String, String, Option<String>)]| -> Vec<String> {
+        rows.iter()
+            .map(|(kind, name, _, _)| format!("{kind} {name}"))
+            .collect()
+    };
+    assert_eq!(
+        object_names(&after_schema),
+        object_names(&before_schema),
+        "0232 adds no new tables, indexes, or triggers"
+    );
+    let mismatches: i64 = scalar(
+        &connection,
+        "SELECT COUNT(*) FROM local_albums a
+         WHERE a.indexed_track_count IS NOT (
+             SELECT COUNT(*) FROM local_tracks t
+             WHERE t.local_album_id = a.id AND t.availability = 'indexed'
+         ) OR a.has_indexed_track IS NOT (a.indexed_track_count > 0)",
+    );
+    assert_eq!(
+        mismatches, 0,
+        "0232 backfill sets indexed_track_count and re-derives has_indexed_track"
+    );
+}
+
+/// 0231 adds `idx_library_user_albums_removed` and `library_user_stats`,
+/// backfills it from `library_user_albums`, keeps its revision advancing,
+/// and stays in exact parity across real `holdings` writers (including
+/// set-based `LAND_MANY` matching single-row `LAND`).
 #[test]
 fn library_user_stats_upgrade_and_triggers_match_holdings() {
+    use droppedneedle_auth::{LibraryMode, LibrarySetting, Principal, Role};
+    use droppedneedle_library::holdings::{self, Holder};
+
     let dir = ScratchDir::new("library-user-stats-upgrade");
     let path = dir.join("app.db");
     let at = MIGRATIONS
@@ -9783,7 +9870,10 @@ const VIEW_ALBUM_WALKS: &[&str] = &[
     "droppedneedle_catalog::local::rules::artists::sql::SMART_ARTIST_CATALOG_TOTALS [RestAlbums|LessRestAlbums|Nobody]",
     "droppedneedle_catalog::local::view::sql::VIEW_ALBUM_PAGE [Walk|Rest]",
     "droppedneedle_catalog::local::view::sql::VIEW_ALBUM_FORMATS [Everything|RestAlbums|Nobody]",
+    "droppedneedle_catalog::local::view::sql::VIEW_DECADE_COVER [RestAlbums]",
+    "droppedneedle_catalog::local::view::sql::VIEW_DECADES [RestAlbums]",
     "droppedneedle_catalog::local::view::sql::VIEW_GENRES [RestAlbums|Nobody]",
+    "droppedneedle_catalog::local::view::sql::VIEW_TRACK_COUNT [RestAlbums]",
     "droppedneedle_catalog::local::view::sql::VIEW_TRACK_FORMATS [RestAlbums|Nobody]",
     "droppedneedle_catalog::local::view::sql::VIEW_RECENT_ALBUM_IDS",
 ];

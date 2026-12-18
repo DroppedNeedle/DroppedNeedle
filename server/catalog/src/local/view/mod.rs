@@ -443,6 +443,88 @@ impl Seen {
         }
     }
 
+    /// Totals over the view inside an already-open WAL snapshot, recalling
+    /// from `memo` or computing and storing on `conn` in one pooled read.
+    pub(crate) fn totals_on_conn<F>(
+        &self,
+        conn: &Connection,
+        memo: &CatalogMemo,
+        key: &str,
+        personal: bool,
+        count: F,
+    ) -> rusqlite::Result<Vec<u64>>
+    where
+        F: Fn(&Connection, &Self, ViewLead) -> rusqlite::Result<Vec<u64>>,
+    {
+        let revision = match self.revision {
+            Some(rev) => rev,
+            None => scalar(conn, CATALOG_REVISION.text(), &[])?,
+        };
+        let recall_or = |lead: ViewLead| -> rusqlite::Result<Vec<u64>> {
+            let remembered = self.remembered_as(lead.rule(), key).filter(|_| !personal);
+            if let Some(ref k) = remembered
+                && let Some(cached) = memo.recall_counted(revision, k)
+            {
+                return Ok(cached);
+            }
+            let value = count(conn, self, lead)?;
+            if let Some(k) = remembered {
+                memo.keep_counted(revision, k, value.clone());
+            }
+            Ok(value)
+        };
+        let (tally, less) = self.totals();
+        let counted = recall_or(tally.lead())?;
+        if !less {
+            return Ok(counted);
+        }
+        let all = recall_or(ViewLead::Everything)?;
+        Ok(all
+            .into_iter()
+            .zip(counted)
+            .map(|(all, left_out)| all.saturating_sub(left_out))
+            .collect())
+    }
+
+    /// Named tallies over the view inside an already-open WAL snapshot,
+    /// recalling from `memo` or computing and storing on `conn` in one read.
+    pub(crate) fn tallies_on_conn(
+        &self,
+        conn: &Connection,
+        memo: &CatalogMemo,
+        name: &'static str,
+        statement: fn(ViewTally) -> String,
+        map: fn(&Row<'_>) -> rusqlite::Result<Tally>,
+    ) -> rusqlite::Result<Vec<Tally>> {
+        if self.is_empty() {
+            return Ok(Vec::new());
+        }
+        let revision = match self.revision {
+            Some(rev) => rev,
+            None => scalar(conn, CATALOG_REVISION.text(), &[])?,
+        };
+        let recall_or = |tally: ViewTally| -> rusqlite::Result<Vec<Tally>> {
+            let remembered = self.remembered_as(tally.lead().rule(), name);
+            if let Some(ref k) = remembered
+                && let Some(cached) = memo.recall_tallies(revision, k)
+            {
+                return Ok(cached);
+            }
+            let text = statement(tally);
+            let value = self.rows(conn, &text, &[], map)?;
+            if let Some(k) = remembered {
+                memo.keep_tallies(revision, k, value.clone());
+            }
+            Ok(value)
+        };
+        let (tally, less) = self.totals();
+        let counted = recall_or(tally)?;
+        if !less {
+            return Ok(counted);
+        }
+        Ok(subtract_tallies(recall_or(ViewTally::Everything)?, counted))
+    }
+
     /// The key a total over `rule`'s albums is remembered under, or none
     /// where it cannot be: what is in nobody's library moves with every
     /// account. Everyone's totals keep `key` as it is.
@@ -709,37 +791,26 @@ impl LocalCatalog {
         if seen.is_empty() {
             return Ok(Vec::new());
         }
+        let memo = self.catalog_memo();
         let (tally, less) = seen.totals();
-        let of = async |tally: ViewTally| {
-            let text = statement(tally);
-            let held = seen.clone();
-            let count = move |conn: &Connection| held.rows(conn, &text, &[], map);
-            match seen.remembered_as(tally.lead().rule(), name) {
-                Some(key) => self.tallies_at(seen.revision(), key, name, count).await,
-                None => self.read(name, count).await,
-            }
-        };
-        let counted = of(tally).await?;
-        if !less {
-            return Ok(counted);
-        }
-        let mut left_out: HashMap<String, Tally> = counted
-            .into_iter()
-            .map(|tally| (tally.key.clone(), tally))
-            .collect();
-        let mut kept: Vec<Tally> = of(ViewTally::Everything)
-            .await?
-            .into_iter()
-            .filter_map(|mut tally| {
-                if let Some(out) = left_out.remove(&tally.key) {
-                    tally.first = tally.first.saturating_sub(out.first);
-                    tally.second = tally.second.saturating_sub(out.second);
+        if let Some(revision) = seen.revision() {
+            let cached_counted = seen
+                .remembered_as(tally.lead().rule(), name)
+                .and_then(|key| memo.recall_tallies(revision, &key));
+            if let Some(counted) = cached_counted {
+                if !less {
+                    return Ok(counted);
                 }
-                (tally.first > 0).then_some(tally)
-            })
-            .collect();
-        kept.sort_by(|a, b| b.first.cmp(&a.first).then_with(|| a.name.cmp(&b.name)));
-        Ok(kept)
+                if let Some(all) = memo.recall_tallies(revision, name) {
+                    return Ok(subtract_tallies(all, counted));
+                }
+            }
+        }
+        let held = seen.clone();
+        self.read(name, move |conn| {
+            held.tallies_on_conn(conn, &memo, name, statement, map)
+        })
+        .await
     }
 
     /// Where each of `albums`, all on the server, stands for the person.
@@ -801,6 +872,27 @@ impl LocalCatalog {
         .await
         .map(|places| places.into_iter().collect())
     }
+}
+
+/// Subtract `counted` (left-out tallies) from `all`, dropping empty buckets
+/// and keeping descending-first, ascending-name order.
+fn subtract_tallies(all: Vec<Tally>, counted: Vec<Tally>) -> Vec<Tally> {
+    let mut left_out: HashMap<String, Tally> = counted
+        .into_iter()
+        .map(|tally| (tally.key.clone(), tally))
+        .collect();
+    let mut kept: Vec<Tally> = all
+        .into_iter()
+        .filter_map(|mut tally| {
+            if let Some(out) = left_out.remove(&tally.key) {
+                tally.first = tally.first.saturating_sub(out.first);
+                tally.second = tally.second.saturating_sub(out.second);
+            }
+            (tally.first > 0).then_some(tally)
+        })
+        .collect();
+    kept.sort_by(|a, b| b.first.cmp(&a.first).then_with(|| a.name.cmp(&b.name)));
+    kept
 }
 
 /// A page bound for a statement that counts every row.

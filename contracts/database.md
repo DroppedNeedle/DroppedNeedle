@@ -150,7 +150,11 @@ triggers/read models, `metadata-cache.db`, Discover facts, Forget, or
   `library_user_stats`, kept by three triggers on `library_user_albums`
   (`trg_library_user_stats_insert`, `_update`, `_delete`); a rebuild of
   `library_user_albums` must recreate those triggers and re-backfill
-  `library_user_stats`.
+  `library_user_stats`. Each album's indexed track count lives on
+  `local_albums.indexed_track_count`, maintained alongside `has_indexed_track`
+  inside `trg_user_album_plays_track_{insert,delete,update}` via split
+  `UPDATE`s so `idx_local_albums_owned_leader` and `local_albums` triggers
+  stay untouched on tracks 2..N.
 - `acquire_album_waits` is the only record of who a landing is for: one row
   per person and request key, written by that person's ask and never by a
   retry or a wanted dispatch (`acquire/src/requests/waits.rs`). A whole

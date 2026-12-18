@@ -451,17 +451,19 @@ impl LocalCatalog {
         };
         let after_owned = after.clone();
         let scope = scope.clone();
-        let read = counted.clone();
+        let key = total_key("tracks", filter, &counted.group, None);
+        let read = counted;
 
         // Share one WAL read snapshot across the person's head, artist
-        // resolution, seed probes, offset key lookup, page read, and
-        // personal count so they agree.
-        let (items, next, inline_total, seen) = self
+        // resolution, seed probes, offset key lookup, page read, and total
+        // (recalled from memo or computed inline) so cold counts take one
+        // pooled read.
+        let (items, next, total) = self
             .read("library.tracks.smart_list", move |conn| {
                 let seen = scope.seen(conn)?;
-                let nothing = |seen| Ok((Vec::new(), None, Some(0), seen));
+                let nothing = || Ok((Vec::new(), None, 0));
                 if seen.is_empty() {
-                    return nothing(seen);
+                    return nothing();
                 }
                 let user_id = &read.user_id;
                 let favorites = read.effective_favorites;
@@ -480,7 +482,7 @@ impl LocalCatalog {
                     )?
                 };
                 let Some((seeded, mode)) = plan.active_dispatch() else {
-                    return nothing(seen);
+                    return nothing();
                 };
                 let short = read.short;
                 let lean_sort =
@@ -579,32 +581,20 @@ impl LocalCatalog {
                         split_page(keyed, limit)
                     }
                 };
-                let inline_total = if personal {
-                    Some(seen.total(conn, |conn, seen, lead| {
+                let total = if personal {
+                    seen.total(conn, |conn, seen, lead| {
                         read.count_planned(conn, seen, lead, &plan)
-                    })?)
+                    })?
                 } else {
-                    None
+                    let totals =
+                        seen.totals_on_conn(conn, &read.memo, &key, false, |conn, seen, lead| {
+                            Ok(vec![read.count(conn, seen, lead)?])
+                        })?;
+                    first_total(&totals)
                 };
-                Ok((items, next, inline_total, seen))
+                Ok((items, next, total))
             })
             .await?;
-
-        let total = if let Some(total) = inline_total {
-            total
-        } else {
-            let key = total_key("tracks", filter, &counted.group, None);
-            let totals = self
-                .seen_totals(
-                    &seen,
-                    &key,
-                    false,
-                    "library.tracks.smart_count",
-                    move |conn, seen, lead| Ok(vec![counted.count(conn, seen, lead)?]),
-                )
-                .await?;
-            first_total(&totals)
-        };
 
         Ok(KeyedPage { items, total, next })
     }

@@ -270,6 +270,16 @@ impl CatalogMemo {
         lock(&self.0).keep(revision, |memo| &mut memo.counted, TOTALS_CAP, key, value);
     }
 
+    /// Remembered tallies under `key` at `revision`.
+    pub(crate) fn recall_tallies(&self, revision: i64, key: &str) -> Option<Vec<Tally>> {
+        lock(&self.0).recall(revision, |memo| &mut memo.tallies, key)
+    }
+
+    /// Remember `value` tallies under `key` at `revision`.
+    pub(crate) fn keep_tallies(&self, revision: i64, key: String, value: Vec<Tally>) {
+        lock(&self.0).keep(revision, |memo| &mut memo.tallies, TALLIES_CAP, key, value);
+    }
+
     /// Live track count of `folded_genre` at `revision`, from the warm genres
     /// tally if remembered, else from a previous per-genre probe at `revision`.
     pub(crate) fn genre_tracks(&self, revision: i64, folded_genre: &str) -> Option<u64> {
@@ -486,28 +496,6 @@ impl LocalCatalog {
             name,
             |memo| &mut memo.counted,
             TOTALS_CAP,
-            count,
-        )
-        .await
-    }
-
-    /// The tallies `key` names, remembered as [`LocalCatalog::totals`].
-    pub(crate) async fn tallies_at<F>(
-        &self,
-        revision: Option<i64>,
-        key: String,
-        name: &'static str,
-        count: F,
-    ) -> Result<Vec<Tally>, StoreError>
-    where
-        F: FnOnce(&Connection) -> rusqlite::Result<Vec<Tally>> + Send + 'static,
-    {
-        self.memoised_at(
-            revision,
-            key,
-            name,
-            |memo| &mut memo.tallies,
-            TALLIES_CAP,
             count,
         )
         .await

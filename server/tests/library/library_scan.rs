@@ -13508,6 +13508,18 @@ async fn confirm_held_scope_marks_vanished_tracks_missing_and_lifts_hold() {
         ),
         5
     );
+    assert_eq!(
+        query(
+            &library,
+            "SELECT COUNT(*) FROM local_albums a
+             WHERE a.indexed_track_count != (
+                 SELECT COUNT(*) FROM local_tracks t
+                 WHERE t.local_album_id = a.id AND t.availability = 'indexed'
+             )"
+        ),
+        0,
+        "indexed_track_count matches real COUNT(*) after partial removal"
+    );
     // Hold clears on that same run without needing an extra scan.
     let (_, after_held) = library.scans.held_scopes().expect("held scopes after");
     assert!(after_held.is_empty(), "hold lifted: {after_held:?}");
@@ -13543,6 +13555,18 @@ async fn confirm_held_scope_marks_vanished_tracks_missing_and_lifts_hold() {
         ),
         0,
         "has_indexed_track trigger updates to 0 once all tracks are missing"
+    );
+    assert_eq!(
+        query(
+            &library,
+            "SELECT COUNT(*) FROM local_albums a
+             WHERE a.indexed_track_count != (
+                 SELECT COUNT(*) FROM local_tracks t
+                 WHERE t.local_album_id = a.id AND t.availability = 'indexed'
+             )"
+        ),
+        0,
+        "indexed_track_count matches real COUNT(*) once all tracks are missing"
     );
     assert!(library.scans.held_scopes().expect("empty").1.is_empty());
 }
