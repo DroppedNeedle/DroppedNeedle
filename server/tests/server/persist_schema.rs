@@ -14809,7 +14809,7 @@ fn sentinel_sees_only_its_album(kept: &[(String, String, String)]) {
                 Some("VIEW_DECADE_COVER") => {
                     Some(rusqlite::types::Value::Integer(1990 + 10 * nth as i64))
                 }
-                Some("VIEW_GENRE_SEEDED_TRACK_PAGE") if nth == 0 => {
+                Some("VIEW_GENRE_SEEDED_TRACK_PAGE" | "VIEW_GENRE_TRACK_WALK") if nth == 0 => {
                     Some(rusqlite::types::Value::Text("common genre".to_owned()))
                 }
                 _ => None,

@@ -546,10 +546,7 @@ impl LocalCatalog {
                                         crate::local::view::sql::view_genre_track_walk(
                                             lean_sort, page_shape, lean_lead,
                                         ),
-                                        vec![
-                                            Value::Text(genre.clone()),
-                                            Value::Text(genre.clone()),
-                                        ],
+                                        vec![Value::Text(genre.clone())],
                                     ))
                                 }
                             } else {
