@@ -2057,6 +2057,158 @@ fn unconfirmed_automatic_widening_returns_activation_confirmation_required() {
     assert_eq!(api_error.code(), ACTIVATION_CONFIRMATION_REQUIRED);
 }
 
+/// A service whose stored Library Management settings hold an automatic
+/// assignment for `root-gone`, a folder the library no longer has. The
+/// library has one folder, `root-music`, which also has an automatic
+/// assignment when `live_automatic` is set.
+fn service_with_an_assignment_for_a_removed_folder(
+    tag: &str,
+    live_automatic: bool,
+) -> (
+    common::ScratchDir,
+    droppedneedle_library::management::settings::service::LibraryManagementService,
+) {
+    use droppedneedle_kernel::runtime_config::secret_sections::{
+        IdentificationPolicy, LibraryRoot, TypedLibrary,
+    };
+    use droppedneedle_kernel::runtime_config::sections::LibraryManagementRootAssignment;
+    use droppedneedle_kernel::runtime_config::{ConfigStore, Crypto};
+    use droppedneedle_library::management::settings::service::LibraryManagementService;
+    use std::sync::Arc;
+
+    let dir = common::ScratchDir::new(tag);
+    let music_dir = dir.join("music");
+    std::fs::create_dir_all(&music_dir).expect("music dir");
+    let library = TypedLibrary {
+        library_roots: vec![LibraryRoot {
+            id: "root-music".to_owned(),
+            label: "Music".to_owned(),
+            path: music_dir.to_string_lossy().into_owned(),
+            policy: IdentificationPolicy::Automatic,
+            rules: Vec::new(),
+        }],
+        ..TypedLibrary::default()
+    };
+    let automatic = |root_id: &str| LibraryManagementRootAssignment {
+        root_id: root_id.to_owned(),
+        enabled: true,
+        automatic_acquisitions: true,
+        ..LibraryManagementRootAssignment::default()
+    };
+    let mut management = initial_settings();
+    management.root_assignments = vec![automatic("root-gone")];
+    if live_automatic {
+        management.root_assignments.push(automatic("root-music"));
+    }
+    std::fs::write(
+        dir.join("config.json"),
+        serde_json::json!({
+            "library_settings": library,
+            "library_management": management
+        })
+        .to_string(),
+    )
+    .expect("config writes");
+    let store = Arc::new(
+        ConfigStore::scratch(&dir, Crypto::from_key_bytes(&[9u8; 32]).expect("key"))
+            .expect("store opens"),
+    );
+    (dir, LibraryManagementService::new(store))
+}
+
+#[test]
+fn a_save_drops_the_assignment_of_a_removed_folder() {
+    use droppedneedle_kernel::runtime_config::sections::LibraryManagementRootAssignment;
+    use droppedneedle_kernel::runtime_config::settings_error::SettingsError;
+
+    let (_dir, service) =
+        service_with_an_assignment_for_a_removed_folder("management-gone-save", false);
+    let read = service.get_settings().expect("settings read");
+    assert_eq!(read.settings.root_assignments.len(), 1);
+
+    // An assignment for an unknown folder that is new is still refused.
+    let mut unknown = read.settings.clone();
+    unknown
+        .root_assignments
+        .push(LibraryManagementRootAssignment {
+            root_id: "root-never-seen".to_owned(),
+            ..LibraryManagementRootAssignment::default()
+        });
+    for outcome in [
+        service
+            .preview_impact(unknown.clone(), Some(&read.settings_revision))
+            .map(|_| ()),
+        service
+            .save_settings(unknown, &read.settings_revision)
+            .map(|_| ()),
+    ] {
+        match outcome {
+            Err(SettingsError::InvalidInput { message }) => {
+                assert!(message.contains("unknown root"), "{message}");
+            }
+            other => panic!("expected the unknown-root refusal, got {other:?}"),
+        }
+    }
+
+    // A rule change saves although a removed folder still had an assignment,
+    // and the save drops it.
+    let mut proposed = read.settings.clone();
+    let other_profile = proposed.profiles[0].id.clone();
+    assert_ne!(proposed.default_profile_id, other_profile);
+    proposed.default_profile_id = other_profile.clone();
+    let saved = service
+        .save_settings(proposed, &read.settings_revision)
+        .expect("a rule change saves");
+    assert!(saved.settings.root_assignments.is_empty());
+    let reread = service.get_settings().expect("settings read again");
+    assert!(reread.settings.root_assignments.is_empty());
+    assert_eq!(reread.settings.default_profile_id, other_profile);
+}
+
+#[test]
+fn checks_skip_the_assignment_of_a_removed_folder_and_keep_it() {
+    use droppedneedle_library::management::settings::ActivationHealth;
+
+    let (_dir, service) =
+        service_with_an_assignment_for_a_removed_folder("management-gone-check", true);
+    let read = service.get_settings().expect("settings read");
+    assert_eq!(read.settings.root_assignments.len(), 2);
+
+    // The folder that is there is still reported; the removed one is not.
+    assert_eq!(
+        service.activation_health().expect("health reads"),
+        ActivationHealth {
+            stale_root_ids: vec!["root-music".to_owned()],
+            ..ActivationHealth::default()
+        }
+    );
+
+    // A widening edit to the default rule set, which both folders follow, is
+    // judged without the removed folder: it asks for a dry run of the folder
+    // that is there only.
+    let mut proposed = read.settings.clone();
+    let default_id = proposed.default_profile_id.clone();
+    let default_profile = proposed
+        .profiles
+        .iter_mut()
+        .find(|profile| profile.id == default_id)
+        .expect("the default profile exists");
+    let compatibility = &mut default_profile.organization.compatibility;
+    compatibility.replace_spaces_with_underscores = !compatibility.replace_spaces_with_underscores;
+    let impact = service
+        .preview_impact(proposed, Some(&read.settings_revision))
+        .expect("the impact preview skips the removed folder");
+    assert!(!impact.stale);
+    assert_eq!(impact.current_settings_revision, read.settings_revision);
+    assert!(impact.preview_required, "{impact:?}");
+    assert_eq!(impact.affected_root_ids, ["root-music"], "{impact:?}");
+
+    // Nothing was dropped: only a save does that.
+    let reread = service.get_settings().expect("settings read again");
+    assert_eq!(reread.settings.root_assignments.len(), 2);
+    assert_eq!(reread.settings_revision, read.settings_revision);
+}
+
 #[test]
 fn path_rule_multi_disc_template_preserves_revision_and_round_trips_in_bundle() {
     use droppedneedle_kernel::runtime_config::sections::PathRule;
