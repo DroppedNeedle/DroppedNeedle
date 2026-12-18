@@ -9868,10 +9868,14 @@ const VIEW_ALBUM_WALKS: &[&str] = &[
     "droppedneedle_catalog::local::rules::artists::sql::SMART_ARTIST_CATALOG_LETTERS [RestAlbums|LessRestAlbums|Nobody]",
     "droppedneedle_catalog::local::rules::artists::sql::SMART_ARTIST_CATALOG_SCOPE_COUNT [RestAlbums|LessRestAlbums|Nobody]",
     "droppedneedle_catalog::local::rules::artists::sql::SMART_ARTIST_CATALOG_TOTALS [RestAlbums|LessRestAlbums|Nobody]",
-    "droppedneedle_catalog::local::view::sql::VIEW_ALBUM_PAGE [Walk|Rest]",
+    "droppedneedle_catalog::local::view::sql::VIEW_ALBUM_ARTIST_PAGE [WalkOwn|WalkWhole]",
+    "droppedneedle_catalog::local::view::sql::VIEW_ALBUM_COUNT [RestAlbums]",
+    "droppedneedle_catalog::local::view::sql::VIEW_ALBUM_FORMAT_PAGE [WalkOwn|WalkOwnIn|WalkWhole|WalkWholeNotIn|Rest]",
+    "droppedneedle_catalog::local::view::sql::VIEW_ALBUM_PAGE [WalkOwn|WalkOwnIn|WalkWhole|WalkWholeNotIn|Rest]",
     "droppedneedle_catalog::local::view::sql::VIEW_ALBUM_FORMATS [Everything|RestAlbums|Nobody]",
     "droppedneedle_catalog::local::view::sql::VIEW_DECADE_COVER [RestAlbums]",
     "droppedneedle_catalog::local::view::sql::VIEW_DECADES [RestAlbums]",
+    "droppedneedle_catalog::local::view::sql::VIEW_EMPTIED_ARTIST_COUNT [RestAlbums]",
     "droppedneedle_catalog::local::view::sql::VIEW_GENRES [RestAlbums|Nobody]",
     "droppedneedle_catalog::local::view::sql::VIEW_TRACK_COUNT [RestAlbums]",
     "droppedneedle_catalog::local::view::sql::VIEW_TRACK_FORMATS [RestAlbums|Nobody]",
@@ -9879,11 +9883,12 @@ const VIEW_ALBUM_WALKS: &[&str] = &[
 ];
 
 /// The genres' `Everything` combination, which is `GENRES`, plus the lean
-/// narrowed track walks (`Walk|Rest`) that stop at a full page on their sort index.
+/// narrowed track walks (`Walk*|Rest`) that stop at a full page on their sort index.
 const VIEW_TRACK_WALKS: &[&str] = &[
     "droppedneedle_catalog::local::view::sql::VIEW_GENRES [Everything]",
-    "droppedneedle_catalog::local::view::sql::VIEW_TRACK_PAGE [Walk|Rest]",
-    "droppedneedle_catalog::local::view::sql::VIEW_GENRE_TRACK_WALK [Walk|Rest]",
+    "droppedneedle_catalog::local::view::sql::VIEW_TRACK_KEY_AT [WalkOwn|WalkOwnIn|WalkWhole|WalkWholeNotIn|Rest]",
+    "droppedneedle_catalog::local::view::sql::VIEW_TRACK_PAGE [WalkOwn|WalkOwnIn|WalkWhole|WalkWholeNotIn|Rest]",
+    "droppedneedle_catalog::local::view::sql::VIEW_GENRE_TRACK_WALK [WalkOwn|WalkOwnIn|WalkWhole|WalkWholeNotIn|Rest]",
 ];
 
 /// Statements allowed to walk a guarded table, for one reason. An entry
@@ -14766,9 +14771,11 @@ fn label_keeps(label: &str) -> Option<(&'static str, bool, bool)> {
     let kept = label_items(label)
         .into_iter()
         .filter_map(|item| match item {
-            "Mine" | "Walk" | "Years" => Some(("Mine", true, true)),
-            "Members" | "MembersOfYears" | "LessRestAlbums" => Some(("Mine", true, false)),
-            "LessRemoved" => Some(("Mine", false, true)),
+            "Mine" | "Walk" | "Years" | "YearsSampled" => Some(("Mine", true, true)),
+            "Members" | "MembersOfYears" | "LessRestAlbums" | "WalkOwn" | "WalkOwnIn" => {
+                Some(("Mine", true, false))
+            }
+            "LessRemoved" | "WalkWhole" | "WalkWholeNotIn" => Some(("Mine", false, true)),
             "NotMine" | "Rest" | "RestAlbums" => Some(("NotMine", true, true)),
             "LessMembers" => Some(("NotMine", true, false)),
             "Removed" => Some(("NotMine", false, true)),
@@ -14902,6 +14909,9 @@ fn sentinel_sees_only_its_album(kept: &[(String, String, String)]) {
                 Some("VIEW_GENRE_SEEDED_TRACK_PAGE" | "VIEW_GENRE_TRACK_WALK") if nth == 0 => {
                     Some(rusqlite::types::Value::Text("common genre".to_owned()))
                 }
+                Some("VIEW_ALBUM_FORMAT_PAGE") if nth == 0 => {
+                    Some(rusqlite::types::Value::Text(",flac,".to_owned()))
+                }
                 _ => None,
             };
             let mut at = 0;
@@ -14998,8 +15008,9 @@ fn sentinel_sees_only_its_album(kept: &[(String, String, String)]) {
         silent.join("\n")
     );
 
-    // `view_sees_row!` (LEFT JOIN form) and `view_sees_album!` (EXISTS form)
-    // must agree across every holding state (including absent) x mode x open.
+    // All read-rule macro variants (`view_sees_row!`, `view_own_sees_album!`,
+    // `view_own_in_album!`, `view_whole_sees_album!`, `view_whole_not_in_album!`)
+    // must agree with `view_sees_album!` across every holding state x mode x open.
     db.execute_batch(
         "SAVEPOINT rule_grid;
          INSERT INTO auth_users (id, display_name, created_at) VALUES
@@ -15016,7 +15027,15 @@ fn sentinel_sees_only_its_album(kept: &[(String, String, String)]) {
         droppedneedle_library::view_sees_album!("a", "id"),
         ") AS by_album, (",
         droppedneedle_library::view_sees_row!("vm"),
-        ") AS by_row \
+        ") AS by_row, (",
+        droppedneedle_library::view_own_sees_album!("a", "id"),
+        ") AS own_exists, (",
+        droppedneedle_library::view_own_in_album!("a", "id"),
+        ") AS own_in, (",
+        droppedneedle_library::view_whole_sees_album!("a", "id"),
+        ") AS whole_exists, (",
+        droppedneedle_library::view_whole_not_in_album!("a", "id"),
+        ") AS whole_not_in \
          FROM local_albums a \
          LEFT JOIN library_user_albums vm \
            ON vm.user_id = :view_user AND vm.local_album_id = a.id \
@@ -15026,20 +15045,55 @@ fn sentinel_sees_only_its_album(kept: &[(String, String, String)]) {
     for user in ["grid-added", "grid-asked", "grid-removed", "grid-none"] {
         for whole in [0_i64, 1] {
             for open in [0_i64, 1] {
-                let (by_album, by_row): (bool, bool) = grid_stmt
+                let (by_album, by_row, own_ex, own_in, whole_ex, whole_ni): (
+                    bool,
+                    bool,
+                    bool,
+                    bool,
+                    bool,
+                    bool,
+                ) = grid_stmt
                     .query_row(
                         rusqlite::named_params! {
                             ":view_user": user,
                             ":view_whole": whole,
                             ":view_open": open,
                         },
-                        |row| Ok((row.get(0)?, row.get(1)?)),
+                        |row| {
+                            Ok((
+                                row.get(0)?,
+                                row.get(1)?,
+                                row.get(2)?,
+                                row.get(3)?,
+                                row.get(4)?,
+                                row.get(5)?,
+                            ))
+                        },
                     )
                     .expect("grid row");
                 assert_eq!(
                     by_album, by_row,
                     "view_sees_album! vs view_sees_row! disagree for {user} whole={whole} open={open}"
                 );
+                if whole == 0 {
+                    assert_eq!(
+                        by_album, own_ex,
+                        "view_own_sees_album! disagrees for {user} open={open}"
+                    );
+                    assert_eq!(
+                        by_album, own_in,
+                        "view_own_in_album! disagrees for {user} open={open}"
+                    );
+                } else {
+                    assert_eq!(
+                        by_album, whole_ex,
+                        "view_whole_sees_album! disagrees for {user} open={open}"
+                    );
+                    assert_eq!(
+                        by_album, whole_ni,
+                        "view_whole_not_in_album! disagrees for {user} open={open}"
+                    );
+                }
             }
         }
     }

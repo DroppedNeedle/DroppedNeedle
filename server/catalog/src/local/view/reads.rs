@@ -6,8 +6,8 @@
 use rusqlite::Connection;
 use rusqlite::types::Value;
 
-use super::sql::ViewRule;
-use super::{FILTER_KEEPS, LibraryView, Seen, Walked, sql};
+use super::sql::{RandomPick, ViewRule, ViewTrackSort};
+use super::{FILTER_KEEPS, LibraryView, Seen, Walked, album_places_on_conn, sql};
 use crate::local::models::LibraryPlace;
 use crate::local::player::{TrackOrder, TrackQuery};
 use crate::local::rules::albums::eval::seen_album_count_on_conn;
@@ -16,7 +16,9 @@ use crate::local::rules::eval::build_walk_binds;
 use crate::local::rules::plan::SmartPlan;
 use crate::local::rules::sql::{MatchMode, smart_track_catalog_key_at_like};
 use crate::local::sql as base_sql;
-use crate::local::sqlite::{albums_by_id_on_conn, key_of, split_page, track_filter_values};
+use crate::local::sqlite::{
+    albums_by_id_on_conn, key_of, split_page, track_filter_values, tracks_for_ids_on_conn,
+};
 use crate::local::store::{CatalogMemo, LocalCatalog, Tally, count, rows, scalar, unsigned};
 use crate::local::stores::{
     After, AlbumRecord, DecadeRecord, GenreRecord, KeyedPage, StatsRecord, StoreError, TrackFilter,
@@ -103,109 +105,98 @@ fn favorite_counts_on_conn(
     Ok((albums, artists, tracks))
 }
 
-impl LocalCatalog {
-    /// [`Self::suggestion_pools`] for a view that narrows the library.
-    pub(crate) async fn seen_suggestion_pools(
-        &self,
-        view: &LibraryView,
-        seen: Seen,
-        limit: u64,
-        decade: Option<i64>,
-    ) -> Result<[Vec<String>; 4], StoreError> {
-        if seen.is_empty() {
-            return Ok(Default::default());
-        }
-        let window = seen.about_tracks() / 10;
-        let window = window.clamp(50, 500);
-        let era_pick = seen.era_pick();
-        let surprise_pick = seen.sampled_pick();
-        let held = seen.clone();
-        let [recent, rediscover, surprise, era] = self
-            .read("library.suggestions", move |conn| {
-                // The list's keys in import order, its rows unread: no rule,
-                // no filter, then the window from the top.
-                let everything = SmartPlan::Catalog {
-                    mode: MatchMode::All,
-                    residual_json: "[]".to_owned(),
-                    complement: None,
-                };
-                let mut walk = build_walk_binds(
-                    &everything,
-                    held.view.user_id(),
-                    TrackSort::DateAdded,
-                    0,
-                    false,
-                    &track_filter_values(None, None, &TrackFilter::default(), None),
-                );
-                walk.extend([count(window), count(0)]);
-                let (added, _) = held.track_page(
-                    Walked {
-                        reach: window,
-                        indexed: true,
-                        kept: 1.0,
-                    },
-                    false,
-                );
-                let pool = |descending| {
-                    let text = smart_track_catalog_key_at_like(
-                        MatchMode::All,
-                        TrackSort::DateAdded,
-                        descending,
-                        added,
-                    );
-                    held.rows(conn, &text, &walk, |row| row.get(1))
-                };
-                let random = |pick, span: &[Value]| {
-                    let mut values = span.to_vec();
-                    values.push(count(limit));
-                    let text = sql::view_random_tracks(pick);
-                    held.rows(conn, &text, &values, |row| row.get(0))
-                };
-                let era = match decade {
-                    Some(from) => {
-                        random(era_pick, &[Value::Integer(from), Value::Integer(from + 9)])?
-                    }
-                    None => Vec::new(),
-                };
-                let surprise = match surprise_pick {
-                    Some(pick) => random(pick, &[])?,
-                    None => Vec::new(),
-                };
-                Ok([pool(true)?, pool(false)?, surprise, era])
-            })
-            .await?;
-        if surprise_pick.is_some() {
-            return Ok([recent, rediscover, surprise, era]);
-        }
-        // Most of the server is in view: draw from all of it and keep what
-        // is, rather than shuffle every track.
-        let drawn = self
-            .track_ids(
-                &TrackQuery::default(),
-                None,
-                TrackOrder::Random,
-                limit.saturating_mul(4),
-                0,
-            )
-            .await?
-            .unwrap_or_default();
-        let tracks = self.tracks_for_ids(&drawn).await?;
-        let places = self
-            .album_places(view, tracks.values().map(|track| track.album_id.as_str()))
-            .await?;
-        let surprise = drawn
-            .into_iter()
-            .filter(|id| {
-                tracks
-                    .get(id)
-                    .and_then(|track| places.get(&track.album_id))
-                    .is_some_and(|place| *place == LibraryPlace::Yours)
-            })
-            .take(usize::try_from(limit).unwrap_or(usize::MAX))
-            .collect();
-        Ok([recent, rediscover, surprise, era])
+/// Narrowed suggestion pools read inside an already-open WAL snapshot. Returns
+/// the pools plus whether the caller still needs to draw `surprise` by sampling
+/// from the whole server (high-share views).
+fn seen_suggestion_pools_on_conn(
+    conn: &Connection,
+    held: &Seen,
+    limit: u64,
+    decade: Option<i64>,
+) -> rusqlite::Result<([Vec<String>; 4], bool)> {
+    if held.is_empty() {
+        return Ok((Default::default(), false));
     }
+    let window = (held.about_tracks() / 10).clamp(50, 500);
+    let era_pick = held.era_pick();
+    let surprise_pick = held.sampled_pick();
+    // The list's keys in import order, its rows unread: use the
+    // lean key-at statement where available, skipping smart CTEs.
+    let (added, _) = held.track_page(
+        Walked {
+            reach: window,
+            indexed: true,
+            kept: 1.0,
+        },
+        false,
+    );
+    let pool = |descending| {
+        if let Some(lean_lead) = held.page_lead(added) {
+            let text = sql::view_track_key_at(ViewTrackSort::DateAdded, descending, lean_lead);
+            return held.rows(conn, &text, &[count(window), count(0)], |row| row.get(1));
+        }
+        let everything = SmartPlan::Catalog {
+            mode: MatchMode::All,
+            residual_json: "[]".to_owned(),
+            complement: None,
+        };
+        let mut walk = build_walk_binds(
+            &everything,
+            held.view.user_id(),
+            TrackSort::DateAdded,
+            0,
+            false,
+            &track_filter_values(None, None, &TrackFilter::default(), None),
+        );
+        walk.extend([count(window), count(0)]);
+        let text = smart_track_catalog_key_at_like(
+            MatchMode::All,
+            TrackSort::DateAdded,
+            descending,
+            added,
+        );
+        held.rows(conn, &text, &walk, |row| row.get(1))
+    };
+    let random = |pick, span: &[Value]| {
+        let mut values = span.to_vec();
+        values.push(count(limit));
+        let text = sql::view_random_tracks(pick);
+        held.rows(conn, &text, &values, |row| row.get(0))
+    };
+    let era = match decade {
+        Some(from) => {
+            let span = [Value::Integer(from), Value::Integer(from + 9)];
+            if era_pick == RandomPick::Years && held.high_share() {
+                let cap = limit.saturating_mul(4).max(32);
+                let text = sql::view_random_tracks(RandomPick::YearsSampled);
+                let picked = held.rows(
+                    conn,
+                    &text,
+                    &[span[0].clone(), span[1].clone(), count(cap), count(limit)],
+                    |row| row.get(0),
+                )?;
+                if (picked.len() as u64) >= limit {
+                    picked
+                } else {
+                    random(RandomPick::Years, &span)?
+                }
+            } else {
+                random(era_pick, &span)?
+            }
+        }
+        None => Vec::new(),
+    };
+    let surprise = match surprise_pick {
+        Some(pick) => random(pick, &[])?,
+        None => Vec::new(),
+    };
+    Ok((
+        [pool(true)?, pool(false)?, surprise, era],
+        surprise_pick.is_none(),
+    ))
+}
 
+impl LocalCatalog {
     /// The view's totals, each the number its list shows, in one WAL snapshot.
     pub async fn stats(&self, view: &LibraryView) -> Result<StatsRecord, StoreError> {
         let view = view.clone();
@@ -475,20 +466,64 @@ impl LocalCatalog {
 
         let view_owned = view.clone();
         let memo = self.catalog_memo();
-        let (seen, live_tracks) = self
+        let narrowed = self
             .read("library.tracks.count", move |conn| {
                 let seen = Seen::read_in(conn, &view_owned, &memo)?;
-                let live_tracks = if seen.is_everything() {
-                    unsigned(scalar::<i64>(conn, base_sql::TRACK_TOTAL.text(), &[])?)
+                if seen.is_everything() {
+                    let live_tracks =
+                        unsigned(scalar::<i64>(conn, base_sql::TRACK_TOTAL.text(), &[])?);
+                    Ok(Err(live_tracks))
                 } else {
-                    0
-                };
-                Ok((seen, live_tracks))
+                    Ok(Ok(seen_suggestion_pools_on_conn(
+                        conn, &seen, limit, decade,
+                    )?))
+                }
             })
             .await?;
-        if !seen.is_everything() {
-            return self.seen_suggestion_pools(view, seen, limit, decade).await;
-        }
+        let live_tracks = match narrowed {
+            Ok(([recent, rediscover, surprise, era], false)) => {
+                return Ok([recent, rediscover, surprise, era]);
+            }
+            Ok(([recent, rediscover, _, era], true)) => {
+                // Most of the server is in view: draw from all of it and keep
+                // what is, rather than shuffle every track.
+                let drawn = self
+                    .track_ids(
+                        &TrackQuery::default(),
+                        None,
+                        TrackOrder::Random,
+                        limit.saturating_mul(4),
+                        0,
+                    )
+                    .await?
+                    .unwrap_or_default();
+                let view_for_surprise = view.clone();
+                let surprise = self
+                    .read("library.tracks.by_ids", move |conn| {
+                        let tracks = tracks_for_ids_on_conn(conn, &drawn)?;
+                        let mut album_ids: Vec<String> = tracks
+                            .values()
+                            .map(|track| track.album_id.clone())
+                            .collect();
+                        album_ids.sort_unstable();
+                        album_ids.dedup();
+                        let places = album_places_on_conn(conn, &view_for_surprise, &album_ids)?;
+                        Ok(drawn
+                            .into_iter()
+                            .filter(|id| {
+                                tracks
+                                    .get(id)
+                                    .and_then(|track| places.get(&track.album_id))
+                                    .is_some_and(|place| *place == LibraryPlace::Yours)
+                            })
+                            .take(usize::try_from(limit).unwrap_or(usize::MAX))
+                            .collect())
+                    })
+                    .await?;
+                return Ok([recent, rediscover, surprise, era]);
+            }
+            Err(live_tracks) => live_tracks,
+        };
         let window = (live_tracks / 10).clamp(50, 500);
         let open = TrackQuery::default();
         let added = |desc| TrackOrder::By(OrderKey::Added, desc);

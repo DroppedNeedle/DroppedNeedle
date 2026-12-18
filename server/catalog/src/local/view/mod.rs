@@ -31,7 +31,9 @@ use droppedneedle_library::holdings;
 use rusqlite::types::Value;
 use rusqlite::{Connection, Row, Statement};
 
-use self::sql::{ArtistTally, RandomPick, ViewLead, ViewRule, ViewTally};
+use self::sql::{
+    ArtistTally, RandomPick, ViewLead, ViewPageLead, ViewRule, ViewTally, ViewWalkMode,
+};
 use super::models::{LibraryPlace, LibraryViewKind};
 use super::sql::{CATALOG_REVISION, LetterCount, STATS};
 use super::store::{CatalogMemo, LocalCatalog, Tally, count, rows, scalar, unsigned};
@@ -318,6 +320,52 @@ impl Seen {
     /// Whether the person sees the whole library, less what they removed.
     pub(crate) fn is_whole(&self) -> bool {
         self.view.whole
+    }
+
+    /// Whether the view keeps at least half the server's albums (so over-fetch
+    /// and filter reads fewer rows than probing every candidate).
+    pub(crate) fn high_share(&self) -> bool {
+        self.share() >= 0.5
+    }
+
+    /// Server-wide owned album count from the snapshot's cached `STATS`.
+    pub(crate) fn size_albums(&self) -> u64 {
+        self.size.albums as u64
+    }
+
+    /// Server-wide artist count from the snapshot's cached `STATS`.
+    pub(crate) fn size_artists(&self) -> u64 {
+        self.size.artists as u64
+    }
+
+    /// Map a [`ViewLead`] to the lean [`ViewPageLead`] specialized for this
+    /// person's library mode and set size (Bloom filter for small sets, direct
+    /// `EXISTS`/`NOT EXISTS` for larger sets).
+    pub(crate) fn page_lead(&self, lead: ViewLead) -> Option<ViewPageLead> {
+        match lead {
+            ViewLead::Walk if self.view.whole && self.rows <= 500.0 => {
+                Some(ViewPageLead::WalkWholeNotIn)
+            }
+            ViewLead::Walk if self.view.whole => Some(ViewPageLead::WalkWhole),
+            ViewLead::Walk if self.rows <= 600.0 => Some(ViewPageLead::WalkOwnIn),
+            ViewLead::Walk => Some(ViewPageLead::WalkOwn),
+            ViewLead::Members => Some(ViewPageLead::Members),
+            ViewLead::Rest => Some(ViewPageLead::Rest),
+            ViewLead::Removed => Some(ViewPageLead::Removed),
+            ViewLead::Everything | ViewLead::RestAlbums | ViewLead::Nobody => None,
+        }
+    }
+
+    /// Library mode for over-fetched `Mine` pages, or none for `NotMine`/`Nobody`.
+    pub(crate) fn walk_mode(&self) -> Option<ViewWalkMode> {
+        if self.rule != ViewRule::Mine {
+            return None;
+        }
+        Some(if self.view.whole {
+            ViewWalkMode::WalkWhole
+        } else {
+            ViewWalkMode::WalkOwn
+        })
     }
 
     /// The share of the server's tracks that `tracks` of them are.
@@ -747,7 +795,7 @@ impl LocalCatalog {
         view: &LibraryView,
         albums: impl IntoIterator<Item = &str>,
     ) -> Result<HashMap<String, LibraryPlace>, StoreError> {
-        let mut ids: Vec<&str> = albums.into_iter().collect();
+        let mut ids: Vec<String> = albums.into_iter().map(str::to_owned).collect();
         ids.sort_unstable();
         ids.dedup();
         if ids.is_empty() {
@@ -759,46 +807,62 @@ impl LocalCatalog {
         if view.whole && view.user_id.is_empty() {
             return Ok(ids
                 .into_iter()
-                .map(|id| (id.to_owned(), LibraryPlace::Yours))
+                .map(|id| (id, LibraryPlace::Yours))
                 .collect());
         }
-        let check_whole = view.whole;
-        let owned_ids: Vec<String> = if check_whole {
-            ids.iter().map(|id| (*id).to_owned()).collect()
-        } else {
-            Vec::new()
-        };
-        let list =
-            serde_json::to_string(&ids).map_err(|error| StoreError::Internal(error.to_string()))?;
-        let asked = Seen {
-            view: view.clone(),
-            ..Seen::everything()
-        };
+        let view = view.clone();
         self.read("library.view.places", move |conn| {
-            if check_whole && asked.head(conn)?.removed == 0 {
-                return Ok(owned_ids
-                    .into_iter()
-                    .map(|id| (id, LibraryPlace::Yours))
-                    .collect());
-            }
-            asked.rows(
-                conn,
-                sql::ALBUM_PLACES.text(),
-                &[Value::Text(list)],
-                |row| {
-                    let row = sql::AlbumPlaceRow::read(row)?;
-                    let place = match (row.seen, row.asked) {
-                        (true, _) => LibraryPlace::Yours,
-                        (false, true) => LibraryPlace::Waiting,
-                        (false, false) => LibraryPlace::OnServer,
-                    };
-                    Ok((row.album_id, place))
-                },
-            )
+            album_places_on_conn(conn, &view, &ids)
         })
         .await
-        .map(|places| places.into_iter().collect())
     }
+}
+
+/// Where each of `ids` (sorted, deduplicated) stands for `view` inside an
+/// already-open WAL snapshot.
+pub(crate) fn album_places_on_conn(
+    conn: &Connection,
+    view: &LibraryView,
+    ids: &[String],
+) -> rusqlite::Result<HashMap<String, LibraryPlace>> {
+    if ids.is_empty() {
+        return Ok(HashMap::new());
+    }
+    if view.whole && view.user_id.is_empty() {
+        return Ok(ids
+            .iter()
+            .map(|id| (id.clone(), LibraryPlace::Yours))
+            .collect());
+    }
+    let asked = Seen {
+        view: view.clone(),
+        ..Seen::everything()
+    };
+    if view.whole && asked.head(conn)?.removed == 0 {
+        return Ok(ids
+            .iter()
+            .map(|id| (id.clone(), LibraryPlace::Yours))
+            .collect());
+    }
+    let list = serde_json::to_string(ids).map_err(|error| {
+        rusqlite::Error::ToSqlConversionFailure(Box::new(std::io::Error::other(error.to_string())))
+    })?;
+    asked
+        .rows(
+            conn,
+            sql::ALBUM_PLACES.text(),
+            &[Value::Text(list)],
+            |row| {
+                let row = sql::AlbumPlaceRow::read(row)?;
+                let place = match (row.seen, row.asked) {
+                    (true, _) => LibraryPlace::Yours,
+                    (false, true) => LibraryPlace::Waiting,
+                    (false, false) => LibraryPlace::OnServer,
+                };
+                Ok((row.album_id, place))
+            },
+        )
+        .map(|places| places.into_iter().collect())
 }
 
 /// Recall or compute a catalog-wide memoized total vector inside an already-open

@@ -27,7 +27,9 @@ use crate::local::stores::{
     After, ArtistBounds, ArtistKeyedListing, ArtistRulesFilter, ArtistScope, ArtistSort, KeyedPage,
     LETTERS,
 };
-use crate::local::view::sql::{self as view_sql, ViewNarrowRule, ViewPageShape};
+use crate::local::view::sql::{
+    self as view_sql, ArtistTally, ViewEmptiedLead, ViewNarrowRule, ViewPageShape,
+};
 use crate::local::view::{Seen, every_row, one_past};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -797,6 +799,20 @@ pub(crate) fn seen_artist_count_on_conn(
 ) -> rusqlite::Result<u64> {
     if seen.is_empty() {
         return Ok(0);
+    }
+    let emptied_lead = match seen.artists() {
+        ArtistTally::LessRemoved => Some(ViewEmptiedLead::Removed),
+        ArtistTally::LessRestAlbums => Some(ViewEmptiedLead::RestAlbums),
+        _ => None,
+    };
+    if let Some(lead) = emptied_lead {
+        let totals =
+            seen.artist_totals_on_conn(conn, memo, "stats artist count", false, |conn, seen| {
+                let sql = view_sql::view_emptied_artist_count(lead);
+                let emptied = unsigned(seen.scalar::<i64>(conn, &sql, &[])?);
+                Ok(vec![seen.size_artists().saturating_sub(emptied)])
+            })?;
+        return Ok(totals.first().copied().unwrap_or(0));
     }
     let bounds = ArtistBounds::default();
     let (counted, _) = Counted::of("", ArtistScope::All, None, false, &bounds);
