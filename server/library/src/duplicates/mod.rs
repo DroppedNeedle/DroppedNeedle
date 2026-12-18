@@ -1,9 +1,10 @@
 //! Albums the library holds more than once: every release group two or
 //! more albums own, marked when two copies name one release, when the
 //! copies name different releases, or when a copy has fewer indexed tracks
-//! than another. An album that owns no group is listed beside albums with
-//! its title and album artist. Read-only: nothing here writes, plans a
-//! write or asks a provider.
+//! than another, and every recording two or more albums hold, marked
+//! repeated. An album that owns no group is listed beside albums with its
+//! title and album artist. Read-only: nothing here writes, plans a write or
+//! asks a provider.
 
 use std::collections::BTreeMap;
 
@@ -24,6 +25,8 @@ pub enum DuplicateClass {
     DifferentReleases,
     /// A copy has fewer indexed tracks than another.
     IncompleteCopy,
+    /// Two or more copies hold the group's recording.
+    RepeatedRecording,
 }
 
 /// How one copy names its group.
@@ -37,6 +40,8 @@ pub enum DuplicateEvidence {
     /// It owns no group, and its title and album artist match an album in
     /// the group.
     SameNames,
+    /// It holds the group's recording.
+    Recording,
 }
 
 /// One album in a duplicate group.
@@ -65,13 +70,17 @@ pub struct DuplicateCopy {
 /// Albums the library lists more than once, with their copies.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DuplicateGroup {
-    /// The release group the copies share, or `local:<album id>` for
-    /// same-named albums that own none.
+    /// The release group the copies share, `local:<album id>` for
+    /// same-named albums that own none, or `recording:<recording mbid>`
+    /// for albums that hold one recording.
     pub id: String,
-    /// The first copy's title, to name the group by.
+    /// The group's title: the recording's for a repeated recording, else
+    /// the first copy's.
     pub title: String,
-    /// The first copy's artist.
+    /// The group's artist, read like the title.
     pub artist: String,
+    /// Whether the group is one recording on more than one album.
+    pub(crate) repeated: bool,
     pub classes: Vec<DuplicateClass>,
     pub copies: Vec<DuplicateCopy>,
 }
@@ -132,7 +141,9 @@ fn fold(rows: Vec<sql::DuplicateAlbumRow>, limit: usize) -> DuplicatePage {
             cover_available: row.cover_available,
             release_mbid: row.release_mbid,
             decision_source: row.decision_source,
-            evidence: if row.by_names {
+            evidence: if row.repeated {
+                DuplicateEvidence::Recording
+            } else if row.by_names {
                 DuplicateEvidence::SameNames
             } else if row.stored_match {
                 DuplicateEvidence::StoredMatch
@@ -141,19 +152,22 @@ fn fold(rows: Vec<sql::DuplicateAlbumRow>, limit: usize) -> DuplicatePage {
             },
             doubted: row.doubted,
         };
+        let title = row.group_title.unwrap_or_else(|| copy.title.clone());
+        let artist = row.group_artist.unwrap_or_else(|| copy.artist.clone());
         match groups.last_mut() {
             Some(group) if group.id == row.group_id => group.copies.push(copy),
             _ => groups.push(DuplicateGroup {
                 id: row.group_id.clone(),
-                title: copy.title.clone(),
-                artist: copy.artist.clone(),
+                title,
+                artist,
+                repeated: row.repeated,
                 classes: Vec::new(),
                 copies: vec![copy],
             }),
         }
     }
     for group in &mut groups {
-        group.classes = classes(&group.copies);
+        group.classes = classes(&group.copies, group.repeated);
     }
     let more = groups.len() > limit;
     groups.truncate(limit);
@@ -180,14 +194,17 @@ fn formats(raw: Option<String>) -> Vec<String> {
 }
 
 /// Every reason the copies make the group a duplicate.
-fn classes(copies: &[DuplicateCopy]) -> Vec<DuplicateClass> {
+fn classes(copies: &[DuplicateCopy], repeated: bool) -> Vec<DuplicateClass> {
+    let mut classes = Vec::new();
+    if repeated {
+        classes.push(DuplicateClass::RepeatedRecording);
+    }
     let mut releases: BTreeMap<&str, u32> = BTreeMap::new();
     for copy in copies {
         if let Some(release) = copy.release_mbid.as_deref() {
             *releases.entry(release).or_default() += 1;
         }
     }
-    let mut classes = Vec::new();
     if releases.values().any(|copies| *copies > 1) {
         classes.push(DuplicateClass::SameRelease);
     }

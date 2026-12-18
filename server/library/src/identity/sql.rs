@@ -381,6 +381,46 @@ macro_rules! all_owners {
     };
 }
 
+/// Every album that holds a recording on proof, with the recording and the
+/// track's title and artist: [`holds_recording!`]'s rule read album by
+/// album, so the whole set costs one pass over the matched files. Only
+/// whole-library reads use it. A track's match row names the recording on
+/// an album whose match is accepted, or a file with no match row is tagged
+/// with it. A guess holds nothing, and a value that is not one well-formed
+/// MBID names nothing.
+#[macro_export]
+macro_rules! all_recordings {
+    () => {
+        concat!(
+            "SELECT hab.id AS album_id, lower(trim(hai.recording_mbid)) AS recording_mbid, \
+             hat.title AS track_title, COALESCE(hat.artist_name, '') AS track_artist \
+             FROM local_track_external_identities hai \
+             JOIN local_tracks hat ON hat.id = hai.local_track_id \
+             JOIN local_albums hab ON hab.id = hat.local_album_id \
+             JOIN local_album_external_identities hae \
+             ON hae.local_album_id = hat.local_album_id AND hae.provider = 'musicbrainz' \
+             WHERE hai.provider = 'musicbrainz' \
+             AND lower(trim(hai.recording_mbid)) GLOB '",
+            $crate::mbid_shape!(),
+            "' AND +hat.availability = 'indexed' \
+             AND +hab.retired_into_album_id IS NULL AND +hab.has_indexed_track = 1 \
+             AND ",
+            $crate::accepted!("hae"),
+            " UNION ALL SELECT hab.id, lower(trim(hat.embedded_recording_mbid)), hat.title, \
+             COALESCE(hat.artist_name, '') \
+             FROM local_tracks hat \
+             JOIN local_albums hab ON hab.id = hat.local_album_id \
+             WHERE hat.embedded_recording_mbid IS NOT NULL \
+             AND lower(trim(hat.embedded_recording_mbid)) GLOB '",
+            $crate::mbid_shape!(),
+            "' AND +hat.availability = 'indexed' \
+             AND +hab.retired_into_album_id IS NULL AND +hab.has_indexed_track = 1 \
+             AND NOT EXISTS (SELECT 1 FROM local_track_external_identities hx \
+             WHERE hx.local_track_id = hat.id AND hx.provider = 'musicbrainz')"
+        )
+    };
+}
+
 /// An album that is live and has at least one indexed track, over an album
 /// alias. The web UI's lists, their counts, Check albums, Copies,
 /// membership, search, Discover and follows all read this one rule. Every
