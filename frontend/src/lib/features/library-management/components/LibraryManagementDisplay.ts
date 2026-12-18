@@ -521,6 +521,29 @@ export function sharedWarnings(perAlbum: string[][]): string[] {
 	return first.filter((warning) => rest.every((list) => list.includes(warning)));
 }
 
+// What an apply of a cache-only preview looks up again, by the source a plan lists as deferred.
+const LOOKED_UP_ON_APPLY: ReadonlyArray<readonly [source: string, noun: string]> = [
+	['listenbrainz', 'genres'],
+	['lrclib', 'lyrics'],
+	['cover', 'covers']
+];
+
+/**
+ * The one line a cache-only preview says about what it did not look up: the genres, lyrics and
+ * covers it found uncached are looked up when it is applied. `null` when it deferred none of them.
+ */
+export function lookedUpOnApplySentence(
+	deferredSources: Record<string, number> | null | undefined
+): string | null {
+	const nouns = LOOKED_UP_ON_APPLY.filter(([source]) => (deferredSources?.[source] ?? 0) > 0).map(
+		([, noun]) => noun
+	);
+	if (nouns.length === 0) return null;
+	const list =
+		nouns.length === 1 ? nouns[0] : `${nouns.slice(0, -1).join(', ')} and ${nouns.at(-1)}`;
+	return `${list.charAt(0).toUpperCase()}${list.slice(1)} not cached yet are looked up when you organize.`;
+}
+
 /** A file a plan writes beside an album's tracks. */
 export interface ManagementGeneratedFile {
 	kind: string;

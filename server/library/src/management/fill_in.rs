@@ -9,7 +9,8 @@
 //! file is still the one reviewed (its bytes, match, overrides and album),
 //! lands on the same paths with the same sidecars, gains no warning (an ID3
 //! version upgrade included) and no output that replaces a file, and every
-//! other field keeps its reviewed before and after. A file may lose the
+//! other field keeps its reviewed before and after. The one warning it may
+//! gain is that a source asked now did not answer. A file may lose the
 //! warnings its waiting gave it. Otherwise the reviewed plan is written
 //! exactly as stored. The items are replaced in one transaction before any
 //! file is touched, so History and Undo read them, and the album's result
@@ -20,7 +21,7 @@ use std::time::Duration;
 
 use droppedneedle_kernel::db::{CancelFlag, Lane};
 
-use super::enrich::{LiveSources, Source};
+use super::enrich::{LiveSources, Source, is_unanswered_warning};
 use super::models::{
     DesiredField, Eligibility, FieldMutation, JobIntent, JobMode, ManagementError, Origin,
     PinnedProfile, PlannedItem, album_will_fetch_on_apply,
@@ -487,6 +488,13 @@ fn differs(
         .map(|stat| stat.ctime_ns)
         .max();
     for (old, new) in reviewed.iter().zip(filled) {
+        // The preview did not ask the sources it deferred, so it said
+        // nothing about them. A source asked now that does not answer says
+        // so, and the file carries that warning (and no other new one).
+        let gains_only_unanswered =
+            new.facts.warnings.iter().all(|warning| {
+                old.facts.warnings.contains(warning) || is_unanswered_warning(warning)
+            });
         if old.track_id != new.track_id
             || old.album_id != new.album_id
             || old.album_revision != new.album_revision
@@ -497,16 +505,14 @@ fn differs(
             // A file loses the warnings its deferred sources gave it.
             || !(old.eligibility == new.eligibility
                 || (old.eligibility == Eligibility::Warning
-                    && new.eligibility == Eligibility::Eligible))
+                    && new.eligibility == Eligibility::Eligible)
+                || (old.eligibility == Eligibility::Eligible
+                    && new.eligibility == Eligibility::Warning
+                    && gains_only_unanswered))
         {
             return Some("a file is planned differently");
         }
-        if new
-            .facts
-            .warnings
-            .iter()
-            .any(|warning| !old.facts.warnings.contains(warning))
-        {
+        if !gains_only_unanswered {
             return Some("a file gains a warning");
         }
         let facts = |item: &PlannedItem| super::models::ItemFacts {

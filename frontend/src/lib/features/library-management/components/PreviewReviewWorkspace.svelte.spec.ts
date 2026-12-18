@@ -98,7 +98,8 @@ const h = vi.hoisted(() => ({
 				organized_album_count: 10,
 				ready_bundle_count: 2,
 				needs_call_bundle_count: 1,
-				organized_bundle_count: 10
+				organized_bundle_count: 10,
+				deferred_sources: {} as Record<string, number>
 			}
 		},
 		isPending: false,
@@ -201,7 +202,8 @@ beforeEach(() => {
 			organized_album_count: 10,
 			ready_bundle_count: 2,
 			needs_call_bundle_count: 1,
-			organized_bundle_count: 10
+			organized_bundle_count: 10,
+			deferred_sources: {}
 		}
 	};
 	h.albumsPages.data = {
@@ -712,5 +714,41 @@ describe('PreviewReviewWorkspace', () => {
 		await render(PreviewReviewWorkspace, { jobId: 'prev-1' });
 
 		await expect.element(page.getByText(/2 albums · 2 files/)).toBeVisible();
+	});
+
+	it('says once that a cache-only review looks up genres, lyrics and covers when organizing', async () => {
+		h.preview.data = {
+			...h.preview.data,
+			summary: {
+				...h.preview.data.summary,
+				deferred_sources: { listenbrainz: 2, lrclib: 2, cover: 1, musicbrainz: 2 }
+			}
+		};
+		await render(PreviewReviewWorkspace, { jobId: 'prev-1' });
+
+		await expect
+			.element(
+				page.getByText('Genres, lyrics and covers not cached yet are looked up when you organize.')
+			)
+			.toBeVisible();
+	});
+
+	it('keeps that line off a review that deferred nothing an apply looks up, and off an undo preview', async () => {
+		const line = /looked up when you organize/;
+		h.preview.data = {
+			...h.preview.data,
+			summary: { ...h.preview.data.summary, deferred_sources: { musicbrainz: 3, acoustid: 1 } }
+		};
+		await render(PreviewReviewWorkspace, { jobId: 'prev-1' });
+		await expect.element(page.getByRole('tab', { name: /Ready/ })).toBeVisible();
+		await expect.element(page.getByText(line)).not.toBeInTheDocument();
+
+		h.preview.data = {
+			...h.preview.data,
+			mode: 'undo',
+			summary: { ...h.preview.data.summary, deferred_sources: { lrclib: 3 } }
+		};
+		await render(PreviewReviewWorkspace, { jobId: 'prev-1' });
+		await expect.element(page.getByText(line)).not.toBeInTheDocument();
 	});
 });
