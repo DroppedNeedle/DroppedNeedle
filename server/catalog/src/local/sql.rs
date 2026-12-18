@@ -130,7 +130,7 @@ macro_rules! owned_artist {
     };
 }
 
-pub(crate) use droppedneedle_library::owned_album;
+pub(crate) use droppedneedle_library::{owned_album, owned_album_indexed};
 pub(crate) use {live_album, musicbrainz, owned_artist, track_codec};
 
 /// A track an album's track count counts, over a track alias and the
@@ -810,9 +810,11 @@ droppedneedle_kernel::sql! {
         + " WHERE r.id = ? AND r.retired_into_artist_id IS NULL";
 
     /// Library totals: owned albums, every credited artist, and the
-    /// maintained track totals.
+    /// maintained track totals. Uses `owned_album_indexed!` so SQLite
+    /// counts the covering partial index `idx_local_albums_owned_leader`
+    /// instead of scanning `local_albums`.
     pub(super) STATS = "SELECT (SELECT COUNT(*) FROM local_albums a WHERE "
-        + (owned_album!("a")) + ") AS albums, \
+        + (owned_album_indexed!("a")) + ") AS albums, \
         (SELECT COUNT(*) FROM library_artist_counts) AS artists, \
         (SELECT COALESCE(SUM(indexed_tracks), 0) \
          FROM catalog_track_format_stats) AS tracks, \

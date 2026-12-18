@@ -398,6 +398,21 @@ macro_rules! owned_album {
     };
 }
 
+/// Same rule as [`owned_album!`] without the unary `+` index barrier, for
+/// queries that should read a partial covering index on live albums with
+/// indexed tracks directly.
+#[macro_export]
+macro_rules! owned_album_indexed {
+    ($album:literal) => {
+        concat!(
+            $album,
+            ".retired_into_album_id IS NULL AND ",
+            $album,
+            ".has_indexed_track = 1"
+        )
+    };
+}
+
 /// The `asked(g)` table an [`owns_group!`] list form reads,
 /// one bound lowered group per row, ready to go before its `SELECT`.
 pub fn asked_groups(len: droppedneedle_kernel::db::statement::ListLen) -> String {
