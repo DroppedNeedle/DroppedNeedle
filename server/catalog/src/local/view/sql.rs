@@ -670,7 +670,11 @@ pub(crate) fn view_genre_seeded_track_page(
 }
 
 /// Lean single-genre catalog-walk narrowed track page: skips smart CTEs and
-/// unused toolbar filters, then hydrates only the `LIMIT` winners.
+/// unused toolbar filters, then hydrates only the `LIMIT` winners. For
+/// `Members|Removed`, scans covering `idx_local_tracks_album_order` and tests
+/// `local_track_genres` before joining `local_tracks` so non-matching tracks
+/// never fetch wide heap rows; `LIMIT 1` keeps the correlated PK probe without
+/// a post-ANALYZE Bloom filter.
 pub(crate) fn view_genre_track_walk(
     sort: ViewTrackSort,
     shape: ViewPageShape,
@@ -678,15 +682,32 @@ pub(crate) fn view_genre_track_walk(
 ) -> String {
     let keys = track_keys(sort.sort(), shape.descending);
     let (_, view) = lead.lead().tracks();
-    let from = track_walk_from(sort, lead);
-    let inner = format!(
-        "SELECT {} FROM {from} WHERE {LIVE_TRACK_WALK} \
-         AND (? IS NULL OR EXISTS (SELECT 1 FROM local_track_genres g \
-         WHERE g.local_track_id = t.id AND g.folded_name = ?)){view}{} ORDER BY {} LIMIT ?",
-        key_columns(&keys),
-        after(&keys, shape.after_cursor),
-        order_by(&keys),
-    );
+    let inner = if lead.is_walk() {
+        let from = track_walk_from(sort, lead);
+        format!(
+            "SELECT {} FROM {from} WHERE {LIVE_TRACK_WALK} \
+             AND EXISTS (SELECT 1 FROM local_track_genres g \
+             WHERE g.local_track_id = t.id AND g.folded_name = ? LIMIT 1){view}{} \
+             ORDER BY {} LIMIT ?",
+            key_columns(&keys),
+            after(&keys, shape.after_cursor),
+            order_by(&keys),
+        )
+    } else {
+        format!(
+            "SELECT {} FROM library_user_albums mine \
+             CROSS JOIN local_tracks tid INDEXED BY idx_local_tracks_album_order \
+             ON tid.local_album_id = mine.local_album_id \
+             CROSS JOIN local_tracks t ON t.id = tid.id \
+             WHERE +{LIVE_TRACK_WALK}{view} \
+             AND EXISTS (SELECT 1 FROM local_track_genres g \
+             WHERE g.local_track_id = tid.id AND g.folded_name = ? LIMIT 1){} \
+             ORDER BY {} LIMIT ?",
+            key_columns(&keys),
+            after(&keys, shape.after_cursor),
+            order_by(&keys),
+        )
+    };
     hydrate_track_page(&keys, &inner)
 }
 
