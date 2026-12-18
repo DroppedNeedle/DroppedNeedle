@@ -15,7 +15,6 @@ use std::path::Path;
 use std::sync::OnceLock;
 
 use lofty::file::AudioFile as _;
-use symphonia::core::audio::GenericAudioBufferRef;
 use symphonia::core::codecs::CodecParameters;
 use symphonia::core::codecs::audio::well_known::CODEC_ID_ALAC;
 use symphonia::core::codecs::audio::{AudioCodecParameters, AudioDecoderOptions};
@@ -43,11 +42,8 @@ pub struct AudioInfo {
     pub bit_depth: Option<u8>,
 }
 
-/// Interleaved s16 PCM plus the stream layout it was decoded with.
-pub(crate) struct DecodedPcm {
-    pub samples: Vec<i16>,
-    pub sample_rate: u32,
-    pub channels: u32,
+/// How a streamed s16 decode ended.
+pub(crate) struct DecodedS16 {
     /// True when a mid-stream error was tolerated.
     pub partial: bool,
 }
@@ -361,14 +357,18 @@ pub fn decode_stream(
     Ok(end)
 }
 
-/// Decode to interleaved s16, stopping after `max_seconds` of audio when
-/// set. Tolerates mid-stream errors with the partial flag; a
+/// Decode to interleaved s16 one packet at a time, handing each block to
+/// `sink` with the sample rate and channel count the stream was opened
+/// with. Stops after `max_seconds` of audio when set, cutting the last
+/// block there, or when `sink` answers false. Nothing larger than one
+/// packet is held. Tolerates mid-stream errors with the partial flag; a
 /// decode that yields nothing at all is a hard error.
-pub(crate) fn decode_pcm_s16(
+pub(crate) fn decode_s16_stream(
     at: TrackFile<'_>,
     format: AudioFormat,
     max_seconds: Option<f64>,
-) -> Result<DecodedPcm, TagsError> {
+    mut sink: impl FnMut(u32, u32, &[i16]) -> bool,
+) -> Result<DecodedS16, TagsError> {
     let path = at.path();
     let opened = open_reader(at, format).map_err(|error| match error {
         TagsError::Probe { reason, .. } => TagsError::Decode {
@@ -385,9 +385,12 @@ pub(crate) fn decode_pcm_s16(
             reason: error.to_string(),
         })?;
     let mut reader = opened.reader;
-    let sample_cap =
-        max_seconds.map(|seconds| (seconds * f64::from(opened.sample_rate)).ceil() as usize);
-    let mut samples = Vec::new();
+    let sample_cap = max_seconds.map(|seconds| {
+        (seconds * f64::from(opened.sample_rate)).ceil() as usize * opened.channels as usize
+    });
+    let mut block: Vec<i16> = Vec::new();
+    let mut delivered = 0usize;
+    let mut any = false;
     let mut partial = false;
     loop {
         let packet = match reader.next_packet() {
@@ -403,7 +406,12 @@ pub(crate) fn decode_pcm_s16(
             continue;
         }
         match decoder.decode(&packet) {
-            Ok(decoded) => append_interleaved(&mut samples, &decoded),
+            Ok(decoded) => {
+                let channels = decoded.spec().channels().count();
+                block.clear();
+                block.resize(decoded.frames() * channels, 0);
+                decoded.copy_to_slice_interleaved(&mut block);
+            }
             Err(SymphoniaError::DecodeError(_)) | Err(SymphoniaError::ResetRequired) => {
                 partial = true;
                 continue;
@@ -413,32 +421,25 @@ pub(crate) fn decode_pcm_s16(
                 break;
             }
         }
-        if sample_cap.is_some_and(|cap| samples.len() / opened.channels as usize >= cap) {
+        any |= !block.is_empty();
+        let take = sample_cap.map_or(block.len(), |cap| {
+            block.len().min(cap.saturating_sub(delivered))
+        });
+        delivered += take;
+        if take > 0 && !sink(opened.sample_rate, opened.channels, &block[..take]) {
+            break;
+        }
+        if sample_cap.is_some_and(|cap| delivered >= cap) {
             break;
         }
     }
-    if samples.is_empty() {
+    if !any {
         return Err(TagsError::Decode {
             path: path.display().to_string(),
             reason: "decoder produced no samples".to_owned(),
         });
     }
-    if let Some(cap) = sample_cap {
-        samples.truncate(cap * opened.channels as usize);
-    }
-    Ok(DecodedPcm {
-        samples,
-        sample_rate: opened.sample_rate,
-        channels: opened.channels,
-        partial,
-    })
-}
-
-fn append_interleaved(out: &mut Vec<i16>, decoded: &GenericAudioBufferRef) {
-    let channels = decoded.spec().channels().count();
-    let mut chunk = vec![0i16; decoded.frames() * channels];
-    decoded.copy_to_slice_interleaved(&mut chunk);
-    out.extend_from_slice(&chunk);
+    Ok(DecodedS16 { partial })
 }
 
 /// Container-average bitrate. Packet-byte tallying is not available:
