@@ -41,7 +41,7 @@ fn server_of(user: &str) -> LibraryView {
         droppedneedle_auth::LibrarySetting::WHOLE,
         None,
     );
-    LibraryView::of(&caller, local::models::LibraryViewKind::Server).expect("anyone may ask")
+    LibraryView::server(&caller)
 }
 
 static PERF_SEQ: AtomicU64 = AtomicU64::new(0);
@@ -5843,12 +5843,12 @@ async fn perf_100k_endpoints_hold_p95() {
 }
 
 /// One person of the view timings: their account, their library setting,
-/// the albums their rows name (added, or for a whole library removed), and
-/// the leads they must pick: a page of tracks by title, a page of one rare
+/// the albums their rows name and as what, and the leads they must pick: a page of tracks by title, a page of one rare
 /// genre (1 in 60 tracks), of one common genre (1 in 7), and their totals.
 struct Person {
     name: &'static str,
     mode: droppedneedle_auth::LibraryMode,
+    state: &'static str,
     albums: Vec<usize>,
     title: ViewLead,
     rare: &'static str,
@@ -5862,9 +5862,21 @@ fn people() -> Vec<Person> {
     let mut own_1001 = every(10, 1000);
     own_1001.push(5);
     vec![
+        // Narrows nothing: every list runs as it does with no view.
+        Person {
+            name: "whole_added",
+            mode: Whole,
+            state: "added",
+            albums: every(1, 10000),
+            title: ViewLead::Everything,
+            rare: "",
+            common: ViewLead::Everything,
+            totals: (ViewTally::Everything, false),
+        },
         Person {
             name: "whole_less_30",
             mode: Whole,
+            state: "removed",
             albums: every(333, 30),
             title: ViewLead::Walk,
             rare: "seeded",
@@ -5874,6 +5886,7 @@ fn people() -> Vec<Person> {
         Person {
             name: "own_10",
             mode: Own,
+            state: "added",
             albums: every(1000, 10),
             title: ViewLead::Members,
             rare: "members",
@@ -5883,6 +5896,7 @@ fn people() -> Vec<Person> {
         Person {
             name: "own_300",
             mode: Own,
+            state: "added",
             albums: every(33, 300),
             title: ViewLead::Walk,
             rare: "seeded",
@@ -5892,6 +5906,7 @@ fn people() -> Vec<Person> {
         Person {
             name: "own_1000",
             mode: Own,
+            state: "added",
             albums: every(10, 1000),
             title: ViewLead::Walk,
             rare: "seeded",
@@ -5901,6 +5916,7 @@ fn people() -> Vec<Person> {
         Person {
             name: "own_1001",
             mode: Own,
+            state: "added",
             albums: own_1001,
             title: ViewLead::Walk,
             rare: "seeded",
@@ -5910,6 +5926,7 @@ fn people() -> Vec<Person> {
         Person {
             name: "own_10000",
             mode: Own,
+            state: "added",
             albums: every(1, 10000),
             title: ViewLead::Walk,
             rare: "seeded",
@@ -5923,8 +5940,10 @@ fn people() -> Vec<Person> {
 /// with no view, after checking every person picks the leads they must.
 /// Budgets (design 2.3): a page of 50 rows, first or deep, 10 ms p95; a
 /// genre's page the greater of 15 ms and a third over its read with no
-/// view; a total counted again after a catalog change at most 1.6 times
-/// its count with no view. Answers the rows over budget.
+/// view; the track total counted again after a catalog change 10 ms, the
+/// genres 1.6 times their count with no view; a remembered aggregate 2 ms
+/// over its read with no view. A person who narrows nothing reads each warm
+/// row within 1 ms of no view. Answers the rows over budget.
 async fn time_views(fixture: &Fixture, deep: &(After, After, After)) -> Vec<String> {
     use super::rules::TrackRuleGroup;
     use super::rules::eval::by_genre;
@@ -5960,10 +5979,11 @@ async fn time_views(fixture: &Fixture, deep: &(After, After, After)) -> Vec<Stri
     let people = people();
     let mut rows = String::new();
     for person in &people {
-        let (mode, state) = match person.mode {
-            droppedneedle_auth::LibraryMode::Whole => ("whole", "removed"),
-            droppedneedle_auth::LibraryMode::Own => ("own", "added"),
+        let mode = match person.mode {
+            droppedneedle_auth::LibraryMode::Whole => "whole",
+            droppedneedle_auth::LibraryMode::Own => "own",
         };
+        let state = person.state;
         write_batch(
             fixture,
             "perf people",
@@ -6011,6 +6031,20 @@ async fn time_views(fixture: &Fixture, deep: &(After, After, After)) -> Vec<Stri
     // Every person picks the leads they must.
     for person in &people {
         let view = view_of(person.name, person.mode);
+        let narrows = catalog
+            .view_scope(&view)
+            .await
+            .expect("the view reads")
+            .narrows();
+        assert_eq!(
+            narrows,
+            person.title != ViewLead::Everything,
+            "{} narrows",
+            person.name
+        );
+        if !narrows {
+            continue;
+        }
         let seen = catalog.seen(&view).await.expect("the view reads");
         let page = |kept| Walked {
             reach: 48,
@@ -6029,7 +6063,7 @@ async fn time_views(fixture: &Fixture, deep: &(After, After, After)) -> Vec<Stri
         let held = seen.clone();
         let rare = catalog
             .read("perf.rare", move |conn| {
-                let plan = plan_track_rules(conn, "", &TrackRuleGroup::NONE, false, 0)?;
+                let plan = plan_track_rules(conn, "", &TrackRuleGroup::default(), false, 0)?;
                 let page = page(super::view::FILTER_KEEPS);
                 Ok(
                     match by_genre(conn, &held, plan, Some("perf rare"), page, false)? {
@@ -6056,6 +6090,7 @@ async fn time_views(fixture: &Fixture, deep: &(After, After, After)) -> Vec<Stri
         "tracks_total_cold",
         "genres_cold",
         "genres",
+        "decades",
     ];
     let first = After::default();
     let read_one = async |view: &LibraryView, name: &str| {
@@ -6188,6 +6223,9 @@ async fn time_views(fixture: &Fixture, deep: &(After, After, After)) -> Vec<Stri
             "genres" => {
                 catalog.genres(view).await.expect("genres");
             }
+            "decades" => {
+                catalog.decades(view).await.expect("decades");
+            }
             other => panic!("no read {other}"),
         }
     };
@@ -6219,13 +6257,22 @@ async fn time_views(fixture: &Fixture, deep: &(After, After, After)) -> Vec<Stri
         let (_, today) = timed[&("no_view", name)];
         let budget = match name {
             "tracks_rare_genre" | "tracks_common_genre" => (today * 1.3).max(15.0),
-            "tracks_total_cold" | "genres_cold" => (today * 1.6).max(10.0),
-            "genres" | "stats" | "albums_letters" => today.max(10.0),
+            "tracks_total_cold" => 10.0,
+            "genres_cold" => (today * 1.6).max(10.0),
+            "genres" | "stats" | "albums_letters" | "decades" => today + 2.0,
             _ => 10.0,
         };
         for (who, _) in &callers {
             let (p50, p95) = timed[&(*who, name)];
             report.push(format!("{name} {who}: p50 {p50:.2} ms, p95 {p95:.2} ms"));
+            // One who narrows nothing pays a seek over the read with no
+            // view, and after a catalog write their head once more: a cold
+            // row pays it on every read, so it keeps the cold budget.
+            let budget = if *who == "whole_added" && !name.ends_with("_cold") {
+                today + 1.0
+            } else {
+                budget
+            };
             if *who != "no_view" && p95 >= budget {
                 over.push(format!(
                     "{name} {who}: p95 {p95:.2} ms, budget {budget:.2} ms"

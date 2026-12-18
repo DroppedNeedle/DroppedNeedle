@@ -26873,8 +26873,9 @@ export interface components {
          */
         ProfileResponse: components["schemas"]["UserResponse"] & {
             /**
-             * @description Whether an album the caller adds from the server waits for an
-             *     administrator. Never for a trusted person or an administrator.
+             * @description The account's switch for whether an album it adds from the server
+             *     waits for an administrator, as stored. A trusted person's and an
+             *     administrator's adds never wait, whatever it says.
              */
             adds_need_approval: boolean;
             /** @description Which albums the caller's library shows. */

@@ -170,6 +170,65 @@ struct Totals {
     tallies: HashMap<String, Vec<Tally>>,
 }
 
+impl Totals {
+    /// What `slot` remembers under `key` at `revision`.
+    fn recall<T: Clone>(
+        &mut self,
+        revision: i64,
+        slot: fn(&mut Self) -> &mut HashMap<String, T>,
+        key: &str,
+    ) -> Option<T> {
+        if self.revision != revision {
+            return None;
+        }
+        slot(self).get(key).cloned()
+    }
+
+    /// Remember `value` under `key` at `revision`, unless a later revision
+    /// is already kept. A person's key (`u:<user>:<generation> ...`) drops
+    /// that person's keys of other generations, which nothing reads again.
+    /// At `cap` the personal keys go first; everyone's stay until the
+    /// revision moves, unless they alone fill the slot.
+    fn keep<T>(
+        &mut self,
+        revision: i64,
+        slot: fn(&mut Self) -> &mut HashMap<String, T>,
+        cap: usize,
+        key: String,
+        value: T,
+    ) {
+        if revision < self.revision {
+            return;
+        }
+        if self.revision != revision {
+            *self = Self {
+                revision,
+                ..Self::default()
+            };
+        }
+        let kept = slot(self);
+        if let Some((person, generation)) = personal(&key) {
+            kept.retain(|other, _| {
+                personal(other).is_none_or(|(of, at)| of != person || at == generation)
+            });
+        }
+        if kept.len() >= cap {
+            kept.retain(|other, _| personal(other).is_none());
+            if kept.len() >= cap {
+                kept.clear();
+            }
+        }
+        kept.insert(key, value);
+    }
+}
+
+/// The person and the generation a personal memo key is kept under.
+fn personal(key: &str) -> Option<(&str, &str)> {
+    let generation = key.strip_prefix("u:")?.split(' ').next()?;
+    let (person, _) = generation.split_once(':')?;
+    Some((person, generation))
+}
+
 /// Most totals remembered at one revision; past this they are dropped.
 const TOTALS_CAP: usize = 256;
 
@@ -374,47 +433,51 @@ impl LocalCatalog {
                 scalar(conn, sql::CATALOG_REVISION.text(), &[])
             })
             .await?;
-        {
-            let mut memo = self
-                .totals
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
-            if memo.revision == revision
-                && let Some(counted) = slot(&mut memo).get(&key)
-            {
-                return Ok(counted.clone());
-            }
-        }
-        let counted = self.read(name, count).await?;
-        let mut memo = self
-            .totals
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        if revision < memo.revision {
+        if let Some(counted) = self.memo().recall(revision, slot, &key) {
             return Ok(counted);
         }
-        if memo.revision != revision {
-            *memo = Totals {
-                revision,
-                ..Totals::default()
-            };
-        }
-        let kept = slot(&mut memo);
-        if kept.len() >= cap {
-            kept.clear();
-        }
-        kept.insert(key, counted.clone());
+        let counted = self.read(name, count).await?;
+        self.memo().keep(revision, slot, cap, key, counted.clone());
         Ok(counted)
+    }
+
+    /// [`LocalCatalog::totals`] with a key read in the same snapshot as the
+    /// count: `key` reads it, and `count` runs only where nothing is
+    /// remembered under it.
+    pub(crate) async fn totals_in_snapshot<K, F>(
+        &self,
+        name: &'static str,
+        key: K,
+        count: F,
+    ) -> Result<Vec<u64>, StoreError>
+    where
+        K: FnOnce(&Connection) -> rusqlite::Result<String> + Send + 'static,
+        F: FnOnce(&Connection) -> rusqlite::Result<Vec<u64>> + Send + 'static,
+    {
+        let memo = Arc::clone(&self.totals);
+        let slot: fn(&mut Totals) -> &mut HashMap<String, Vec<u64>> = |memo| &mut memo.counted;
+        self.read(name, move |conn| {
+            let revision: i64 = scalar(conn, sql::CATALOG_REVISION.text(), &[])?;
+            let key = key(conn)?;
+            if let Some(counted) = lock(&memo).recall(revision, slot, &key) {
+                return Ok(counted);
+            }
+            let counted = count(conn)?;
+            lock(&memo).keep(revision, slot, TOTALS_CAP, key, counted.clone());
+            Ok(counted)
+        })
+        .await
+    }
+
+    fn memo(&self) -> std::sync::MutexGuard<'_, Totals> {
+        lock(&self.totals)
     }
 
     /// Drop every remembered total, as a catalog write does: the timings
     /// read the counts cold this way.
     #[cfg(test)]
     pub(crate) fn forget_totals(&self) {
-        *self
-            .totals
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Totals::default();
+        *self.memo() = Totals::default();
     }
 
     /// Drop the missing-tracks counts, as a catalog write does: the timings
@@ -454,6 +517,11 @@ impl LocalCatalog {
         .map_err(|error| StoreError::Internal(format!("{name} task failed: {error}")))?
         .map_err(|error| StoreError::db(name, error))
     }
+}
+
+/// The memo, kept usable after a panic elsewhere: it holds only counts.
+fn lock(memo: &Mutex<Totals>) -> std::sync::MutexGuard<'_, Totals> {
+    memo.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
 /// Every row of `text` over `values`, mapped.
@@ -596,4 +664,30 @@ pub(crate) fn artist_row(row: &Row<'_>) -> rusqlite::Result<ArtistRecord> {
         date_added: row.get("date_added")?,
         disambiguation: row.get("disambiguation")?,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// People changing their libraries never push everyone's totals out:
+    /// a person keeps one generation, and the cap drops personal keys
+    /// first.
+    #[test]
+    fn personal_keys_never_clear_everyones() {
+        let slot: fn(&mut Totals) -> &mut HashMap<String, Vec<u64>> = |memo| &mut memo.counted;
+        let mut memo = Totals::default();
+        memo.keep(1, slot, TOTALS_CAP, "genres".to_owned(), vec![7]);
+        for stamp in 0..TOTALS_CAP * 2 {
+            let key = format!("u:ann:{stamp}:true:true Mine genres");
+            memo.keep(1, slot, TOTALS_CAP, key, vec![1]);
+            assert_eq!(memo.counted.len(), 2, "ann keeps one generation");
+        }
+        for person in 0..TOTALS_CAP * 2 {
+            let key = format!("u:p{person}:1:false:true Mine genres");
+            memo.keep(1, slot, TOTALS_CAP, key, vec![1]);
+        }
+        assert_eq!(memo.recall(1, slot, "genres"), Some(vec![7]));
+        assert_eq!(memo.recall(2, slot, "genres"), None, "a write drops it");
+    }
 }

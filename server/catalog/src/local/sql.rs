@@ -376,7 +376,7 @@ droppedneedle_kernel::sql! {
     }
     /// How many albums with files each primary format has, most first,
     /// from the kept `primary_format` (`album_primary_format!`'s rule).
-    pub(crate) ALBUM_FORMAT_COUNTS = (concat!(
+    pub(super) ALBUM_FORMAT_COUNTS = (concat!(
         "SELECT a.primary_format AS format, COUNT(*) FROM local_albums a WHERE ",
         owned_album!("a"),
         " AND a.primary_format IS NOT NULL GROUP BY 1 ORDER BY 2 DESC, 1"
@@ -401,7 +401,7 @@ droppedneedle_kernel::sql! {
     /// The album projection for a page of ids.
     family ALBUM_ROWS = album_rows;
     /// The album list's total.
-    pub(crate) ALBUM_COUNT = "SELECT COUNT(*) FROM local_albums a WHERE " + ALBUM_FILTER;
+    pub(super) ALBUM_COUNT = "SELECT COUNT(*) FROM local_albums a WHERE " + ALBUM_FILTER;
     /// One user's (bound) favourite albums `a`, read from the favourites
     /// `fav` first: a handful of hearts never walks the whole catalog.
     pub(crate) fragment FAVORITE_ALBUMS = "catalog_user_favorites fav CROSS JOIN local_albums a \
@@ -411,7 +411,7 @@ droppedneedle_kernel::sql! {
     family FAVORITE_ALBUM_PAGE = favorite_album_page;
     /// How many of the album list a user favorited: the user, then the
     /// filter.
-    pub(crate) FAVORITE_ALBUM_COUNT = "SELECT COUNT(*) FROM " + FAVORITE_ALBUMS + " WHERE "
+    pub(super) FAVORITE_ALBUM_COUNT = "SELECT COUNT(*) FROM " + FAVORITE_ALBUMS + " WHERE "
         + ALBUM_FILTER;
     /// One live album by id.
     pub(crate) ALBUM_BY_ID = "SELECT " + ALBUM_COLUMNS + " " + ALBUM_JOINS
@@ -461,7 +461,7 @@ droppedneedle_kernel::sql! {
     /// A page of the listed albums an artist leads, by title.
     family LED_ALBUM_PAGE = led_album_page;
     /// How many listed albums an artist leads, from the trigger-kept counts.
-    pub(crate) LED_ALBUM_COUNT = "SELECT COALESCE((SELECT album_count \
+    pub(super) LED_ALBUM_COUNT = "SELECT COALESCE((SELECT album_count \
         FROM library_artist_counts WHERE local_artist_id = ?), 0)";
     /// Live albums an artist appears on without leading, from the kept
     /// artist-album credit pairs (`idx_artist_album_credits_appearances`).
@@ -471,21 +471,21 @@ droppedneedle_kernel::sql! {
     /// A page of an artist's appearances, by title.
     family APPEARANCE_PAGE = appearance_page;
     /// How many albums an artist appears on, from the trigger-kept counts.
-    pub(crate) APPEARANCE_COUNT = "SELECT COALESCE((SELECT appearance_count \
+    pub(super) APPEARANCE_COUNT = "SELECT COALESCE((SELECT appearance_count \
         FROM library_artist_counts WHERE local_artist_id = ?), 0)";
     /// The newest owned albums' ids, walking the creation index.
-    pub(crate) RECENT_ALBUM_IDS = "SELECT a.id FROM local_albums a WHERE "
+    pub(super) RECENT_ALBUM_IDS = "SELECT a.id FROM local_albums a WHERE "
         + (owned_album!("a")) + " ORDER BY a.created_at DESC, a.id DESC LIMIT ?";
     /// Owned albums per decade, oldest first, walking
     /// `idx_local_albums_release_sort_newest` for dated rows.
-    pub(crate) DECADES = "SELECT (" + ALBUM_RELEASE_YEAR + " / 10 * 10) AS decade, \
+    pub(super) DECADES = "SELECT (" + ALBUM_RELEASE_YEAR + " / 10 * 10) AS decade, \
         COUNT(*) AS album_count FROM local_albums a \
         WHERE a.retired_into_album_id IS NULL AND a.has_indexed_track = 1 \
         AND " + ALBUM_RELEASE_KEY + " > '' \
         GROUP BY decade ORDER BY decade ASC";
     /// Newest owned album in `[?1, ?2)` carrying local artwork, walking
     /// `idx_local_albums_release_sort_newest` and stopping at the first match.
-    pub(crate) DECADE_COVER_LOCAL = "SELECT a.id FROM local_albums a \
+    pub(super) DECADE_COVER_LOCAL = "SELECT a.id FROM local_albums a \
         WHERE a.retired_into_album_id IS NULL AND a.has_indexed_track = 1 \
         AND " + ALBUM_RELEASE_KEY + " >= printf('%04d', ?1) \
         AND " + ALBUM_RELEASE_KEY + " < printf('%04d', ?2) \
@@ -497,7 +497,7 @@ droppedneedle_kernel::sql! {
         LIMIT 1";
     /// Newest owned album in `[?1, ?2)` linked to a MusicBrainz release group,
     /// walking `idx_local_albums_release_sort_newest` and stopping at the first match.
-    pub(crate) DECADE_COVER_GROUP = "SELECT a.id FROM local_albums a \
+    pub(super) DECADE_COVER_GROUP = "SELECT a.id FROM local_albums a \
         WHERE a.retired_into_album_id IS NULL AND a.has_indexed_track = 1 \
         AND " + ALBUM_RELEASE_KEY + " >= printf('%04d', ?1) \
         AND " + ALBUM_RELEASE_KEY + " < printf('%04d', ?2) \
@@ -616,7 +616,7 @@ droppedneedle_kernel::sql! {
     /// How many tracks each letter files on the FTS index.
     family TRACK_LETTERS_WORDS = track_letters_words;
     /// The track list's total on the substring match.
-    pub(crate) TRACK_COUNT_LIKE = "SELECT COUNT(*) FROM local_tracks t WHERE " + TRACK_LIKE
+    pub(super) TRACK_COUNT_LIKE = "SELECT COUNT(*) FROM local_tracks t WHERE " + TRACK_LIKE
         + TRACK_SCOPE;
     /// The track list's total on the FTS index.
     family TRACK_COUNT_WORDS = track_count_words;
@@ -631,12 +631,12 @@ droppedneedle_kernel::sql! {
     /// first.
     family FAVORITE_TRACK_PAGE_WORDS = favorite_track_page_words;
     /// How many of the track list a user favorited on the substring match.
-    pub(crate) FAVORITE_TRACK_COUNT_LIKE = "SELECT COUNT(*) FROM " + FAVORITE_TRACKS + " WHERE "
+    pub(super) FAVORITE_TRACK_COUNT_LIKE = "SELECT COUNT(*) FROM " + FAVORITE_TRACKS + " WHERE "
         + TRACK_LIKE + TRACK_SCOPE;
     /// How many of the track list a user favorited on the FTS index.
     family FAVORITE_TRACK_COUNT_WORDS = favorite_track_count_words;
     /// Every indexed track, from the maintained per-format totals.
-    pub(crate) TRACK_TOTAL = "SELECT COALESCE(SUM(indexed_tracks), 0) \
+    pub(super) TRACK_TOTAL = "SELECT COALESCE(SUM(indexed_tracks), 0) \
         FROM catalog_track_format_stats";
     /// One live track by the id it has now.
     pub(crate) TRACK_BY_ID = "SELECT " + TRACK_COLUMNS + " " + TRACK_JOINS
@@ -675,7 +675,7 @@ droppedneedle_kernel::sql! {
     /// indexed tracks and art of its own.
     family ARTIST_ART_IN = artist_art_in;
     /// Genres by track count, name tiebreak.
-    pub(crate) GENRES = "SELECT g.folded_name AS folded_name, MIN(g.name) AS name, \
+    pub(super) GENRES = "SELECT g.folded_name AS folded_name, MIN(g.name) AS name, \
         COUNT(*) AS track_count, COUNT(DISTINCT t.local_album_id) AS album_count \
         FROM local_track_genres g \
         JOIN local_tracks t ON t.id = g.local_track_id AND " + LIVE_TRACK + " \
@@ -770,7 +770,7 @@ droppedneedle_kernel::sql! {
         AND (? IS NULL OR r.folded_name LIKE ? ESCAPE '\\')";
     /// The artist list's totals: credited, leading and contributing artists
     /// matching the name filter (bound twice).
-    pub(crate) ARTIST_TOTALS = ARTIST_TOTAL_COLUMNS
+    pub(super) ARTIST_TOTALS = ARTIST_TOTAL_COLUMNS
         + "FROM library_artist_counts s WHERE (? IS NULL OR s.folded_name LIKE ? ESCAPE '\\')";
     /// One user's (bound) favourite artists `r`, read from the favourites
     /// `fav` first.
@@ -778,7 +778,7 @@ droppedneedle_kernel::sql! {
         ON r.id = fav.item_id AND fav.item_kind = 'artist' AND fav.user_id = ?";
     /// The artist list's totals among a user's favourites: the user, then
     /// the name filter.
-    pub(crate) FAVORITE_ARTIST_TOTALS = ARTIST_TOTAL_COLUMNS
+    pub(super) FAVORITE_ARTIST_TOTALS = ARTIST_TOTAL_COLUMNS
         + "FROM catalog_user_favorites fav \
          CROSS JOIN library_artist_counts s ON s.local_artist_id = fav.item_id \
          WHERE fav.item_kind = 'artist' AND fav.user_id = ? \
@@ -811,7 +811,7 @@ droppedneedle_kernel::sql! {
 
     /// Library totals: owned albums, every credited artist, and the
     /// maintained track totals.
-    pub(crate) STATS = "SELECT (SELECT COUNT(*) FROM local_albums a WHERE "
+    pub(super) STATS = "SELECT (SELECT COUNT(*) FROM local_albums a WHERE "
         + (owned_album!("a")) + ") AS albums, \
         (SELECT COUNT(*) FROM library_artist_counts) AS artists, \
         (SELECT COALESCE(SUM(indexed_tracks), 0) \
@@ -825,7 +825,7 @@ droppedneedle_kernel::sql! {
         (SELECT COUNT(*) AS tracks FROM local_tracks WHERE availability = 'indexed' \
          GROUP BY root_id, rtrim(relative_path, replace(relative_path, '/', '')))";
     /// Indexed tracks per format, the zero rows left out as GROUP BY would.
-    pub(crate) STATS_FORMATS = "SELECT file_format AS format, indexed_tracks AS total \
+    pub(super) STATS_FORMATS = "SELECT file_format AS format, indexed_tracks AS total \
         FROM catalog_track_format_stats WHERE indexed_tracks > 0";
     /// Review, Check albums, local-only and last-scan totals; `to_check`
     /// counts each album once, whichever of the three lists it is on. Local-only
@@ -856,12 +856,6 @@ droppedneedle_kernel::sql! {
 
     /// Which of a page of ids a user favorited, for one kind.
     family FAVORITES_IN = favorites_in;
-    /// A user's favorite counts per kind; albums count while they are
-    /// listed, as the Favourites list shows them.
-    pub(crate) FAVORITE_COUNTS = "SELECT f.item_kind AS kind, COUNT(*) AS total \
-        FROM catalog_user_favorites f WHERE f.user_id = ? \
-        AND (f.item_kind <> 'album' OR EXISTS (SELECT 1 FROM local_albums a \
-        WHERE a.id = f.item_id AND " + (owned_album!("a")) + ")) GROUP BY f.item_kind";
     /// Total plays recorded by one user, via the covering user-played index.
     pub(crate) USER_PLAY_COUNT = "SELECT COUNT(*) FROM library_play_history WHERE user_id = ?1";
     /// Whether artist `?1` (lowercased MusicBrainz id) already has a kept
@@ -1662,12 +1656,12 @@ pub(crate) fn album_keys(sort: AlbumSort, descending: bool) -> Vec<OrderKey> {
 /// track aggregation runs over the page, never the catalog. A random page
 /// binds the seed first, then the filter, the cursor and the limit; the
 /// favourites order binds the user first.
-pub(crate) fn album_page(sort: AlbumSort, descending: bool, after_cursor: bool) -> String {
+pub(super) fn album_page(sort: AlbumSort, descending: bool, after_cursor: bool) -> String {
     album_list_page(sort, descending, after_cursor, false)
 }
 
 /// [`album_page`] over one user's favourites, the user bound first.
-pub(crate) fn favorite_album_page(sort: AlbumSort, descending: bool, after_cursor: bool) -> String {
+pub(super) fn favorite_album_page(sort: AlbumSort, descending: bool, after_cursor: bool) -> String {
     album_list_page(sort, descending, after_cursor, true)
 }
 
@@ -1717,13 +1711,13 @@ fn letters(walk: &str) -> String {
 /// The key of the album at a position in [`album_page`]'s order, over one
 /// user's favourites when `favorites`: that page's binds from the top, then
 /// 1 and the position.
-pub(crate) fn album_key_at(sort: AlbumSort, descending: bool, favorites: bool) -> String {
+pub(super) fn album_key_at(sort: AlbumSort, descending: bool, favorites: bool) -> String {
     key_at(album_list_page(sort, descending, false, favorites))
 }
 
 /// How many albums each letter files in `sort` order, over one user's
 /// favourites when `favorites`: the first page's binds, the limit -1.
-pub(crate) fn album_letters(sort: AlbumSort, favorites: bool) -> String {
+pub(super) fn album_letters(sort: AlbumSort, favorites: bool) -> String {
     letters(&album_list_page(sort, false, false, favorites))
 }
 
@@ -1871,7 +1865,7 @@ fn track_walk(text: &str, sort: TrackSort, descending: bool, favorites: bool) ->
 /// The key of the track at a position in [`track_page_like`]'s order, over
 /// one user's favourites when `favorites`: that page's binds from the top,
 /// then 1 and the position.
-pub(crate) fn track_key_at_like(sort: TrackSort, descending: bool, favorites: bool) -> String {
+pub(super) fn track_key_at_like(sort: TrackSort, descending: bool, favorites: bool) -> String {
     key_at(track_walk(
         &format!("{LIVE_TRACK_WALK}{TRACK_TEXT_LIKE}"),
         sort,
@@ -1881,7 +1875,7 @@ pub(crate) fn track_key_at_like(sort: TrackSort, descending: bool, favorites: bo
 }
 
 /// [`track_key_at_like`] on the FTS index with `short` short words.
-pub(crate) fn track_key_at_words(
+pub(super) fn track_key_at_words(
     short: ListLen,
     sort: TrackSort,
     descending: bool,
@@ -1898,7 +1892,7 @@ pub(crate) fn track_key_at_words(
 /// How many tracks each letter files in `sort` order on the substring
 /// match, over one user's favourites when `favorites`: the first page's
 /// binds, the limit -1.
-pub(crate) fn track_letters_like(sort: TrackSort, favorites: bool) -> String {
+pub(super) fn track_letters_like(sort: TrackSort, favorites: bool) -> String {
     letters(&track_walk(
         &format!("{LIVE_TRACK_WALK}{TRACK_TEXT_LIKE}"),
         sort,
@@ -1908,7 +1902,7 @@ pub(crate) fn track_letters_like(sort: TrackSort, favorites: bool) -> String {
 }
 
 /// [`track_letters_like`] on the FTS index with `short` short words.
-pub(crate) fn track_letters_words(short: ListLen, sort: TrackSort, favorites: bool) -> String {
+pub(super) fn track_letters_words(short: ListLen, sort: TrackSort, favorites: bool) -> String {
     letters(&track_walk(
         &live_track_words(LIVE_TRACK_WALK, short),
         sort,
@@ -1920,12 +1914,12 @@ pub(crate) fn track_letters_words(short: ListLen, sort: TrackSort, favorites: bo
 /// A page of the track list on the substring match: the user of the
 /// favourites order, the seed of a random order, the filter, the cursor,
 /// the limit.
-pub(crate) fn track_page_like(sort: TrackSort, descending: bool, after_cursor: bool) -> String {
+pub(super) fn track_page_like(sort: TrackSort, descending: bool, after_cursor: bool) -> String {
     track_list_like(sort, descending, after_cursor, false)
 }
 
 /// [`track_page_like`] over one user's favourites, the user bound first.
-pub(crate) fn favorite_track_page_like(
+pub(super) fn favorite_track_page_like(
     sort: TrackSort,
     descending: bool,
     after_cursor: bool,
@@ -1950,7 +1944,7 @@ fn track_list_like(
 }
 
 /// A page of the track list on the FTS index with `short` short words.
-pub(crate) fn track_page_words(
+pub(super) fn track_page_words(
     short: ListLen,
     sort: TrackSort,
     descending: bool,
@@ -1960,7 +1954,7 @@ pub(crate) fn track_page_words(
 }
 
 /// [`track_page_words`] over one user's favourites, the user bound first.
-pub(crate) fn favorite_track_page_words(
+pub(super) fn favorite_track_page_words(
     short: ListLen,
     sort: TrackSort,
     descending: bool,
@@ -1988,7 +1982,7 @@ fn track_list_words(
 }
 
 /// The track list's total on the FTS index with `short` short words.
-pub(crate) fn track_count_words(short: ListLen) -> String {
+pub(super) fn track_count_words(short: ListLen) -> String {
     format!(
         "SELECT COUNT(*) FROM local_tracks t WHERE {}{TRACK_SCOPE}",
         track_words(short)
@@ -1996,7 +1990,7 @@ pub(crate) fn track_count_words(short: ListLen) -> String {
 }
 
 /// [`track_count_words`] over one user's favourites, the user bound first.
-pub(crate) fn favorite_track_count_words(short: ListLen) -> String {
+pub(super) fn favorite_track_count_words(short: ListLen) -> String {
     format!(
         "SELECT COUNT(*) FROM {FAVORITE_TRACKS} WHERE {}{TRACK_SCOPE}",
         track_words(short)
@@ -2310,7 +2304,7 @@ droppedneedle_kernel::sql_choice! {
 }
 
 /// [`artist_page`] over one [`ArtistPageShape`]: the family's builder.
-pub(crate) fn artist_page_shapes(
+pub(super) fn artist_page_shapes(
     scope: ArtistScope,
     sort: ArtistSort,
     descending: bool,
@@ -2328,7 +2322,7 @@ pub(crate) fn artist_page_shapes(
 
 /// [`favorite_artist_page`] over one [`ArtistPageShape`]: the family's
 /// builder.
-pub(crate) fn favorite_artist_page_shapes(
+pub(super) fn favorite_artist_page_shapes(
     scope: ArtistScope,
     sort: ArtistSort,
     descending: bool,
@@ -2367,7 +2361,7 @@ fn artist_walk(scope: ArtistScope, sort: ArtistSort, descending: bool, walk: Art
 
 /// The key of the artist at a position in a scope's order: the first
 /// page's binds, then 1 and the position.
-pub(crate) fn artist_key_at(
+pub(super) fn artist_key_at(
     scope: ArtistScope,
     sort: ArtistSort,
     descending: bool,
@@ -2378,7 +2372,7 @@ pub(crate) fn artist_key_at(
 
 /// How many artists of a scope each letter files by name: the first page's
 /// binds, the limit -1.
-pub(crate) fn artist_letters(scope: ArtistScope, walk: ArtistWalk) -> String {
+pub(super) fn artist_letters(scope: ArtistScope, walk: ArtistWalk) -> String {
     letters(&artist_walk(scope, ArtistSort::Name, false, walk))
 }
 
@@ -2504,7 +2498,7 @@ fn counts_scope_filter(scope: ArtistScope) -> Option<&'static str> {
 /// How many artists of one scope match the name filter (bound twice) and,
 /// with `min_tracks`, hold the scope's minimum tracks as
 /// [`min_tracks_test`] binds it.
-pub(crate) fn artist_scope_count(scope: ArtistScope, min_tracks: bool, rated: bool) -> String {
+pub(super) fn artist_scope_count(scope: ArtistScope, min_tracks: bool, rated: bool) -> String {
     if let Some(filter) = counts_scope_filter(scope) {
         format!(
             "SELECT COUNT(*) FROM library_artist_counts s \
@@ -2522,7 +2516,7 @@ pub(crate) fn artist_scope_count(scope: ArtistScope, min_tracks: bool, rated: bo
 
 /// [`artist_scope_count`] among one user's favourites, the user bound
 /// first.
-pub(crate) fn favorite_artist_scope_count(
+pub(super) fn favorite_artist_scope_count(
     scope: ArtistScope,
     min_tracks: bool,
     rated: bool,

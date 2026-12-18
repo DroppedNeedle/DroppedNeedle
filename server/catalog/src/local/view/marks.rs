@@ -6,8 +6,11 @@ use std::collections::{HashMap, HashSet};
 
 use super::LibraryView;
 use crate::local::LibraryDeps;
-use crate::local::models::{AlbumPlace, LibraryPlace, LibraryViewKind};
-use crate::local::services::LibraryFailure;
+use crate::local::models::{AlbumPlace, AlbumView, LibraryPlace, LibraryViewKind, TrackView};
+use crate::local::services::{
+    LibraryFailure, album_views, favorites_for, track_albums_missing_art,
+};
+use crate::local::stores::{AlbumRecord, TrackRecord};
 
 /// Where each of a list's albums stands for the caller: theirs, when the
 /// list is their own library, else read.
@@ -84,6 +87,39 @@ pub(crate) async fn owned_places(
         .map(|id| AlbumPlace {
             id: id.clone(),
             place: nearest(copies.remove(id.as_str()).unwrap_or_default()),
+        })
+        .collect())
+}
+
+/// [`album_views`] for albums opened by id, each place read.
+pub(crate) async fn marked_albums(
+    deps: &LibraryDeps,
+    view: &LibraryView,
+    records: Vec<AlbumRecord>,
+) -> Result<Vec<AlbumView>, LibraryFailure> {
+    let ids = records.iter().map(|record| record.id.as_str());
+    let places = deps.catalog.album_places(view, ids).await?;
+    album_views(deps, view.user_id(), records, &places).await
+}
+
+/// [`track_views`](crate::local::services::track_views) with the places
+/// already known.
+pub(crate) async fn placed_tracks(
+    deps: &LibraryDeps,
+    user_id: &str,
+    records: Vec<TrackRecord>,
+    places: &HashMap<String, LibraryPlace>,
+) -> Result<Vec<TrackView>, LibraryFailure> {
+    let ids: Vec<String> = records.iter().map(|record| record.id.clone()).collect();
+    let favorites = favorites_for(deps, user_id, "track", &ids).await?;
+    let missing = track_albums_missing_art(deps, &records).await?;
+    Ok(records
+        .into_iter()
+        .map(|record| {
+            let favorite = favorites.contains(&record.id);
+            let art_missing = missing.contains(&record.album_id);
+            let place = place_of(places, &record.album_id, true);
+            TrackView::from((record, favorite, art_missing, place))
         })
         .collect())
 }

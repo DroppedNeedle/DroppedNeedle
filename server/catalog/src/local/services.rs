@@ -27,7 +27,9 @@ use super::stores::{
     TrackRecord, TrackRulesFilter, TrackSort, UpgradePolicy,
 };
 use super::view::LibraryView;
-use super::view::marks::{list_places, nearest, owned_places, place_of};
+use super::view::marks::{
+    list_places, marked_albums, nearest, owned_places, place_of, placed_tracks,
+};
 use crate::artwork::KnownMissing;
 use droppedneedle_kernel::db::fold_text;
 use droppedneedle_providers::musicbrainz::is_valid_mbid;
@@ -122,7 +124,7 @@ async fn albums_missing_art(
 }
 
 /// [`albums_without_art`] for the albums of track records, by album id.
-async fn track_albums_missing_art(
+pub(super) async fn track_albums_missing_art(
     deps: &LibraryDeps,
     records: &[TrackRecord],
 ) -> Result<HashSet<String>, LibraryFailure> {
@@ -536,7 +538,7 @@ fn check_year_range(
 
 /// Album records as the pages show them: the caller's favorite flags, how
 /// many tracks each album's edition has and its place in `places`.
-async fn album_views(
+pub(super) async fn album_views(
     deps: &LibraryDeps,
     user_id: &str,
     records: Vec<AlbumRecord>,
@@ -559,17 +561,6 @@ async fn album_views(
             }
         })
         .collect())
-}
-
-/// [`album_views`] for albums opened by id, each place read.
-async fn marked_albums(
-    deps: &LibraryDeps,
-    view: &LibraryView,
-    records: Vec<AlbumRecord>,
-) -> Result<Vec<AlbumView>, LibraryFailure> {
-    let ids = records.iter().map(|record| record.id.as_str());
-    let places = deps.catalog.album_places(view, ids).await?;
-    album_views(deps, view.user_id(), records, &places).await
 }
 
 /// Subset of the stored `Release` JSON needed for a short edition label.
@@ -685,7 +676,7 @@ async fn page_play_stats(
 }
 
 /// Favorite flags for one page of ids. Empty pages skip the store call.
-async fn favorites_for(
+pub(super) async fn favorites_for(
     deps: &LibraryDeps,
     user_id: &str,
     kind: &str,
@@ -711,27 +702,6 @@ pub(crate) async fn track_views(
     let albums = records.iter().map(|record| record.album_id.as_str());
     let places = deps.catalog.album_places(view, albums).await?;
     placed_tracks(deps, view.user_id(), records, &places).await
-}
-
-/// [`track_views`] with the places already known.
-async fn placed_tracks(
-    deps: &LibraryDeps,
-    user_id: &str,
-    records: Vec<TrackRecord>,
-    places: &HashMap<String, LibraryPlace>,
-) -> Result<Vec<TrackView>, LibraryFailure> {
-    let ids: Vec<String> = records.iter().map(|record| record.id.clone()).collect();
-    let favorites = favorites_for(deps, user_id, "track", &ids).await?;
-    let missing = track_albums_missing_art(deps, &records).await?;
-    Ok(records
-        .into_iter()
-        .map(|record| {
-            let favorite = favorites.contains(&record.id);
-            let art_missing = missing.contains(&record.album_id);
-            let place = place_of(places, &record.album_id, true);
-            TrackView::from((record, favorite, art_missing, place))
-        })
-        .collect())
 }
 
 /// The catalog album an id names now. A merged or retired album's old id

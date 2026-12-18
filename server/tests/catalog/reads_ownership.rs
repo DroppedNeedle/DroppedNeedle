@@ -702,7 +702,8 @@ mod views {
             }
             sql.push_str(&format!(
                 "INSERT INTO catalog_user_favorites (user_id, item_kind, item_id, created_at) \
-                 VALUES ('{user}', 'artist', 'v-ar27', 1), ('{user}', 'artist', 'v-ar00', 2); \
+                 VALUES ('{user}', 'artist', 'v-ar27', 1), ('{user}', 'artist', 'v-ar00', 2), \
+                 ('{user}', 'artist', 'v-ar-gone', 3), ('{user}', 'track', 'v-t-gone', 3); \
                  INSERT INTO catalog_user_ratings (user_id, item_kind, item_id, rating, \
                  rated_at) VALUES ('{user}', 'artist', 'v-ar01', 4, 1);"
             ));
@@ -937,6 +938,11 @@ mod views {
         for (query, keeps) in &picks {
             for view in ["mine", "server", "not_mine"] {
                 for who in Who::ALL {
+                    // Everyone's list is the same for all; one person's marks
+                    // on it are enough.
+                    if view == "server" && !matches!(who, Who::Few) {
+                        continue;
+                    }
                     let kept = |a: &Album| {
                         keeps(a)
                             && match view {
@@ -1244,6 +1250,19 @@ mod views {
                 .count() as u64;
             assert_eq!(stats["favorite_albums"], hearts, "{who:?} stats");
             assert_eq!(stats["favorite_tracks"], hearts, "{who:?} stats");
+            // Each favourite count is what that Favourites list totals.
+            for kind in ["albums", "tracks", "artists"] {
+                let listed = read(
+                    as_who(who)(),
+                    &format!("/api/v3/library/{kind}?favorites=true&limit=1"),
+                )
+                .await;
+                assert_eq!(
+                    stats[format!("favorite_{kind}").as_str()],
+                    listed["total"],
+                    "{who:?} favourite {kind}"
+                );
+            }
             let flac = mine
                 .iter()
                 .filter(|a| a.format == "flac")

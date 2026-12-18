@@ -111,10 +111,11 @@ impl SmartPlaylistSort {
 }
 
 /// How rules in a group combine.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum RuleMatch {
     /// Every rule in the group must match.
+    #[default]
     All,
     /// At least one rule in the group must match.
     Any,
@@ -286,7 +287,7 @@ pub enum ArtistRule {
 }
 
 /// A validated compound filter over library tracks.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct TrackRuleGroup {
     /// Whether all rules or any rule must match.
@@ -296,16 +297,8 @@ pub struct TrackRuleGroup {
     pub rules: Vec<TrackRule>,
 }
 
-impl TrackRuleGroup {
-    /// The group that keeps every track: a list with no rules.
-    pub(crate) const NONE: Self = Self {
-        mode: RuleMatch::All,
-        rules: Vec::new(),
-    };
-}
-
 /// A validated compound filter over library albums.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct AlbumRuleGroup {
     /// Whether all rules or any rule must match.
@@ -315,16 +308,8 @@ pub struct AlbumRuleGroup {
     pub rules: Vec<AlbumRule>,
 }
 
-impl AlbumRuleGroup {
-    /// The group that keeps every album: a list with no rules.
-    pub(crate) const NONE: Self = Self {
-        mode: RuleMatch::All,
-        rules: Vec::new(),
-    };
-}
-
 /// A validated compound filter over library artists.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ArtistRuleGroup {
     /// Whether all rules or any rule must match.
@@ -332,14 +317,6 @@ pub struct ArtistRuleGroup {
     pub mode: RuleMatch,
     /// Between 1 and 8 rules.
     pub rules: Vec<ArtistRule>,
-}
-
-impl ArtistRuleGroup {
-    /// The group that keeps every artist: a list with no rules.
-    pub(crate) const NONE: Self = Self {
-        mode: RuleMatch::All,
-        rules: Vec::new(),
-    };
 }
 
 fn check_rule_group_query_len(raw: &str) -> Result<(), String> {

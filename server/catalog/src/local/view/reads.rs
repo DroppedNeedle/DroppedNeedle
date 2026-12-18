@@ -9,6 +9,8 @@ use super::sql::ViewRule;
 use super::{FILTER_KEEPS, LibraryView, Seen, Walked, every_row, sql};
 use crate::local::models::LibraryPlace;
 use crate::local::player::{TrackOrder, TrackQuery};
+use crate::local::rules::eval::build_walk_binds;
+use crate::local::rules::plan::SmartPlan;
 use crate::local::rules::sql::{MatchMode, smart_track_catalog_key_at_like};
 use crate::local::sql as base_sql;
 use crate::local::sqlite::track_filter_values;
@@ -70,14 +72,19 @@ impl LocalCatalog {
             .read("library.suggestions", move |conn| {
                 // The list's keys in import order, its rows unread: no rule,
                 // no filter, then the window from the top.
-                let mut walk = vec![Value::Text("[]".to_owned())];
-                walk.extend(track_filter_values(
-                    None,
-                    None,
-                    &TrackFilter::default(),
-                    None,
-                ));
-                walk.extend(std::iter::repeat_n(Value::Null, 10));
+                let everything = SmartPlan::Catalog {
+                    mode: MatchMode::All,
+                    residual_json: "[]".to_owned(),
+                    complement: None,
+                };
+                let mut walk = build_walk_binds(
+                    &everything,
+                    held.view.user_id(),
+                    TrackSort::DateAdded,
+                    0,
+                    false,
+                    &track_filter_values(None, None, &TrackFilter::default(), None),
+                );
                 walk.extend([count(window), count(0)]);
                 let (added, _) = held.track_page(
                     Walked {
@@ -265,64 +272,54 @@ impl LocalCatalog {
     /// release-group link). Albums without a year sit outside.
     pub async fn decades(&self, view: &LibraryView) -> Result<Vec<DecadeRecord>, StoreError> {
         let scope = self.view_scope(view).await?;
-        self.read("library.decades", move |conn| {
-            // Read the person's head, decade counts and per-decade
-            // representative covers on one snapshot so the tiles agree with
-            // the counts.
-            let seen = scope.seen(conn)?;
-            if seen.is_empty() {
-                return Ok(Vec::new());
-            }
-            let everyones = seen.is_everything();
-            // A cover is the first of its decade's albums.
-            let (cover, _) = seen.album_page(Walked {
-                reach: 1,
-                indexed: true,
-                kept: FILTER_KEEPS,
-            });
-            let texts = if everyones {
-                [
-                    base_sql::DECADES,
-                    base_sql::DECADE_COVER_LOCAL,
-                    base_sql::DECADE_COVER_GROUP,
-                ]
-                .map(|one| one.text().to_owned())
-            } else {
-                let all = seen.album_page(Walked::WHOLE).0;
-                [
-                    sql::view_decades(all),
-                    sql::view_decade_cover(cover, false),
-                    sql::view_decade_cover(cover, true),
-                ]
-            };
-            let [counts, local_cover, group_cover] = texts;
-            let counts = seen.rows(conn, &counts, &[], |row| {
-                Ok((
-                    row.get::<_, i64>("decade")?,
-                    unsigned(row.get("album_count")?),
-                ))
-            })?;
-            let mut decades = Vec::with_capacity(counts.len());
-            for (decade, album_count) in counts {
-                let span = [
-                    Value::Integer(decade),
-                    Value::Integer(decade.saturating_add(10)),
-                ];
-                let mut cover_album_id = None;
-                for text in [&local_cover, &group_cover] {
-                    if cover_album_id.is_none() {
-                        cover_album_id = seen
-                            .rows(conn, text, &span, |row| row.get::<_, String>(0))?
-                            .pop();
-                    }
-                }
-                decades.push(DecadeRecord {
-                    decade,
-                    album_count,
-                    cover_album_id,
-                });
-            }
-            Ok(decades)
+        if !scope.narrows() {
+            return self
+                .read("library.decades", |conn| {
+                    // The counts and covers on one snapshot, so the tiles
+                    // agree with the counts.
+                    let counts = rows(conn, base_sql::DECADES.text(), &[], |row| {
+                        Ok((
+                            row.get::<_, i64>("decade")?,
+                            unsigned(row.get("album_count")?),
+                        ))
+                    })?;
+                    let covers = [base_sql::DECADE_COVER_LOCAL, base_sql::DECADE_COVER_GROUP]
+                        .map(|one| one.text().to_owned());
+                    decade_covers(conn, &Seen::everything(), counts, &covers)
+                })
+                .await;
+        }
+        // A view's counts are remembered like its other tallies; its covers
+        // are read after, so a decade emptied between the two shows none.
+        let seen = self.seen_in(&scope).await?;
+        let counted = self
+            .seen_tallies(&seen, "library.decades", sql::view_decades, |row| {
+                let decade: i64 = row.get("decade")?;
+                Ok(Tally {
+                    key: decade.to_string(),
+                    name: String::new(),
+                    first: unsigned(row.get("album_count")?),
+                    second: 0,
+                })
+            })
+            .await?;
+        let mut counts: Vec<(i64, u64)> = counted
+            .into_iter()
+            .filter_map(|tally| Some((tally.key.parse().ok()?, tally.first)))
+            .collect();
+        if counts.is_empty() {
+            return Ok(Vec::new());
+        }
+        counts.sort_unstable();
+        // A cover is the first of its decade's albums.
+        let (cover, _) = seen.album_page(Walked {
+            reach: 1,
+            indexed: true,
+            kept: FILTER_KEEPS,
+        });
+        let covers = [false, true].map(|linked| sql::view_decade_cover(cover, linked));
+        self.read("library.decades.covers", move |conn| {
+            decade_covers(conn, &seen, counts, &covers)
         })
         .await
     }
@@ -473,15 +470,11 @@ impl LocalCatalog {
     /// The caller's favourites in their view: albums, artists, tracks.
     pub async fn favorite_counts(&self, view: &LibraryView) -> Result<(u64, u64, u64), StoreError> {
         let seen = self.seen(view).await?;
-        let user = Value::Text(view.user_id().to_owned());
-        let (statement, values) = if seen.is_everything() {
-            (base_sql::FAVORITE_COUNTS, vec![user])
-        } else {
-            (sql::VIEW_FAVORITE_COUNTS, vec![user; 3])
-        };
+        let values = vec![Value::Text(view.user_id().to_owned()); 3];
+        let text = sql::view_favorite_counts(seen.rule());
         let kinds = self
             .read("library.favorites.counts", move |conn| {
-                seen.rows(conn, statement.text(), &values, |row| {
+                seen.rows(conn, &text, &values, |row| {
                     Ok((row.get::<_, String>(0)?, unsigned(row.get(1)?)))
                 })
             })
@@ -497,4 +490,35 @@ impl LocalCatalog {
         }
         Ok((albums, artists, tracks))
     }
+}
+
+/// Each decade of `counts` with its cover: the first album the local
+/// statement of `covers` finds, else the linked one's.
+fn decade_covers(
+    conn: &rusqlite::Connection,
+    seen: &Seen,
+    counts: Vec<(i64, u64)>,
+    covers: &[String; 2],
+) -> rusqlite::Result<Vec<DecadeRecord>> {
+    let mut decades = Vec::with_capacity(counts.len());
+    for (decade, album_count) in counts {
+        let span = [
+            Value::Integer(decade),
+            Value::Integer(decade.saturating_add(10)),
+        ];
+        let mut cover_album_id = None;
+        for text in covers {
+            if cover_album_id.is_none() {
+                cover_album_id = seen
+                    .rows(conn, text, &span, |row| row.get::<_, String>(0))?
+                    .pop();
+            }
+        }
+        decades.push(DecadeRecord {
+            decade,
+            album_count,
+            cover_album_id,
+        });
+    }
+    Ok(decades)
 }

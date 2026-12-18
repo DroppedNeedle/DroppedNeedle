@@ -78890,7 +78890,7 @@
             "properties": {
               "adds_need_approval": {
                 "type": "boolean",
-                "description": "Whether an album the caller adds from the server waits for an\nadministrator. Never for a trusted person or an administrator."
+                "description": "The account's switch for whether an album it adds from the server\nwaits for an administrator, as stored. A trusted person's and an\nadministrator's adds never wait, whatever it says."
               },
               "library_mode": {
                 "$ref": "#/components/schemas/LibraryMode",

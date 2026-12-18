@@ -267,7 +267,7 @@ pub async fn get_profile(
     Ok(ProfileResponse {
         user: user_response(deps, &user).await?,
         library_mode: caller.library_mode(),
-        adds_need_approval: caller.adds_wait(),
+        adds_need_approval: caller.library().adds_need_approval,
     })
 }
 

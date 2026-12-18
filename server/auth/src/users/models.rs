@@ -210,8 +210,9 @@ pub struct ProfileResponse {
     pub user: UserResponse,
     /// Which albums the caller's library shows.
     pub library_mode: LibraryMode,
-    /// Whether an album the caller adds from the server waits for an
-    /// administrator. Never for a trusted person or an administrator.
+    /// The account's switch for whether an album it adds from the server
+    /// waits for an administrator, as stored. A trusted person's and an
+    /// administrator's adds never wait, whatever it says.
     pub adds_need_approval: bool,
 }
 
