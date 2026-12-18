@@ -256,6 +256,7 @@ impl ProviderEndpoints {
             github_api: "http://127.0.0.1:9/github".to_owned(),
             github_codeload: "http://127.0.0.1:9/codeload".to_owned(),
             spotify_api: "http://127.0.0.1:9/spotify".to_owned(),
+            spotify_links: "http://127.0.0.1:9/spotify-links".to_owned(),
             spotify_accounts: "http://127.0.0.1:9/spotify-accounts".to_owned(),
             spotify_cover_cdn: None,
             plex_tv: "http://127.0.0.1:9/plex".to_owned(),

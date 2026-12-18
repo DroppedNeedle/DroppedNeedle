@@ -145,6 +145,9 @@ pub struct ProviderEndpoints {
     pub github_codeload: String,
     /// Spotify Web API root.
     pub spotify_api: String,
+    /// Spotify's short-link origin (`spotify.link`), which song links
+    /// follow one hop.
+    pub spotify_links: String,
     /// Spotify accounts origin: the authorize page and the token grants.
     pub spotify_accounts: String,
     /// A playlist cover origin allowed beside Spotify's CDN: the tests'
@@ -353,6 +356,7 @@ impl Providers {
             executor(&spotify::ACCOUNTS_SPEC, spotify::SOURCE),
             &endpoints.spotify_api,
             &endpoints.spotify_accounts,
+            &endpoints.spotify_links,
         );
         let plextv =
             plextv::PlexTvClient::new(executor(&plextv::SPEC, plextv::SOURCE), &endpoints.plex_tv);
