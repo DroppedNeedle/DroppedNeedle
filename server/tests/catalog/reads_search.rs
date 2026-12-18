@@ -2825,9 +2825,10 @@ async fn a_spotify_link_is_read_with_the_servers_app() {
     );
 }
 
-/// A link whose service does not hold the song is unreadable, and one
-/// MusicBrainz has nothing for is no match. Neither falls back to a text
-/// search.
+/// A link whose service does not hold the song is unreadable. A song
+/// whose ISRC MusicBrainz files under nothing is looked for by title and
+/// artist, and shows when a close match turns up; when none does, it is no
+/// match. None of them falls back to a text search.
 #[tokio::test]
 async fn a_link_that_finds_nothing_says_why() {
     let wire = Arc::new(ScriptedWire::new());
@@ -2844,11 +2845,35 @@ async fn a_link_that_finds_nothing_says_why() {
         include_str!("../fixtures/deezer/track.json"),
     );
     wire.answer(
-        &format!("{MUSICBRAINZ}/recording"),
+        &format!("{DEEZER}/track/2"),
         200,
         &[],
-        search_answer("recordings", Vec::new()),
+        r#"{"id": 2, "title": "Opener", "title_short": "Opener", "isrc": "QZAAA2600002",
+            "duration": 248, "artist": {"id": 7, "name": "Aurora"}}"#,
     );
+    // Each link's ISRC finds nothing; by name, the first link's song runs
+    // too long to count, and the second's matches.
+    let none = search_answer("recordings", Vec::new());
+    let named = |title: &str, artist: &str| {
+        search_answer(
+            "recordings",
+            vec![recording_hit(
+                "rec-named",
+                title,
+                artist,
+                100,
+                &[("rel-named", title, "Official", "rg-named")],
+            )],
+        )
+    };
+    for answer in [
+        none.clone(),
+        named("Smells Like Teen Spirit", "Nirvana"),
+        none,
+        named("Opener", "Aurora"),
+    ] {
+        wire.answer(&format!("{MUSICBRAINZ}/recording"), 200, &[], answer);
+    }
     let (app_db, _dir) = crate::common::migrated_file("reads-search-link-nothing");
     let (app, _held) = app_on(
         app_db,
@@ -2862,10 +2887,27 @@ async fn a_link_that_finds_nothing_says_why() {
     assert!(body["tracks"].as_array().unwrap().is_empty());
     assert!(musicbrainz_queries(&wire).is_empty());
 
-    let body = search_for(app, "https://www.deezer.com/track/13791930").await;
+    let body = search_for(app.clone(), "https://www.deezer.com/track/13791930").await;
     assert_eq!(body["link"], "no_match", "{body}");
     assert!(body["tracks"].as_array().unwrap().is_empty());
-    assert_eq!(musicbrainz_queries(&wire), vec!["isrc:USGF19942501"]);
+    assert_eq!(
+        musicbrainz_queries(&wire),
+        vec![
+            "isrc:USGF19942501",
+            r#"recording:"Smells Like Teen Spirit" AND artist:"Nirvana""#
+        ]
+    );
+
+    let body = search_for(app, "https://www.deezer.com/track/2").await;
+    assert_eq!(body["link"], "read", "{body}");
+    assert_eq!(body["top_track"]["musicbrainz_id"], "rec-named", "{body}");
+    assert_eq!(
+        musicbrainz_queries(&wire)[2..],
+        [
+            "isrc:QZAAA2600002",
+            r#"recording:"Opener" AND artist:"Aurora""#
+        ]
+    );
 }
 
 /// What a link's service said is kept a day, so the same link again asks
