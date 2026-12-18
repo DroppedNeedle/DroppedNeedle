@@ -57,7 +57,7 @@ use super::player::{
     TrackKey, TrackSequence, TrackShape,
 };
 use super::stores::{AlbumSort, ArtistScope, ArtistSort, TrackSort};
-use super::view::sql::ViewRule;
+use super::view::sql::{ViewRule, ViewWalkRule};
 use droppedneedle_library::identity::asked_groups;
 use droppedneedle_library::{
     album_can_forget, all_owners, copy_of_group, match_flag_state, named_group_guess,
@@ -204,29 +204,75 @@ macro_rules! album_min_tracks {
     };
 }
 
+/// Whether credit `$laa` of `local_album_artists` is its artist's first on
+/// the album (`$lae` names the inner row), so an artist credited twice
+/// leads the album once. Every count of the albums an artist leads uses it.
+macro_rules! first_co_credit {
+    ($laa:literal, $lae:literal) => {
+        concat!(
+            "NOT EXISTS (SELECT 1 FROM local_album_artists ",
+            $lae,
+            " WHERE ",
+            $lae,
+            ".local_album_id = ",
+            $laa,
+            ".local_album_id AND ",
+            $lae,
+            ".local_artist_id = ",
+            $laa,
+            ".local_artist_id AND ",
+            $lae,
+            ".position < ",
+            $laa,
+            ".position)"
+        )
+    };
+}
+
+/// The owned albums artist `artist_id` leads, as its first album artist or
+/// at its first other credit, once each, as `mla.{column}` / `mlb.{column}`
+/// rows. `on_mla` and `on_mlb` keep the view's albums on each arm.
+fn artist_led_albums(artist_id: &str, column: &str, on_mla: &str, on_mlb: &str) -> String {
+    format!(
+        "SELECT mla.{column} FROM local_albums mla \
+         INDEXED BY idx_local_albums_artist_id WHERE mla.album_artist_id = {artist_id} AND {}{on_mla} \
+         UNION ALL SELECT mlb.{column} FROM local_album_artists mlaa \
+         INDEXED BY idx_local_album_artists_reverse \
+         JOIN local_albums mlb ON mlb.id = mlaa.local_album_id \
+         WHERE mlaa.local_artist_id = {artist_id} AND mlb.album_artist_id != {artist_id} AND {}{on_mlb} \
+         AND {}",
+        owned_album!("mla"),
+        owned_album!("mlb"),
+        first_co_credit!("mlaa", "mlae"),
+    )
+}
+
+/// Whether artist `artist_id` leads more than `?` indexed tracks on
+/// [`artist_led_albums`], summing the trigger-kept `indexed_track_count`
+/// without touching `local_tracks`.
+pub(crate) fn artist_led_tracks_over(artist_id: &str, on_mla: &str, on_mlb: &str) -> String {
+    format!(
+        "(SELECT COALESCE(SUM(owned.tracks), 0) FROM ( {}) owned) > ?",
+        artist_led_albums(artist_id, "indexed_track_count AS tracks", on_mla, on_mlb),
+    )
+}
+
 /// Whether an album artist, over the artist id column `artist_id`, reaches
 /// a number of tracks: the [`album_track!`]s of the distinct owned albums
 /// of the view it leads (primary or co-credited), the count its card shows.
-/// It asks for the track at the number's place, so it reads that many at
-/// most. Binds the number less one.
+/// Narrowed rules sum the trigger-kept `indexed_track_count` inline without
+/// touching `local_tracks`; `Everything` keeps the baseline statement text.
+/// Binds the number less one.
 pub(crate) fn artist_min_led_tracks(artist_id: &str, rule: ViewRule) -> String {
+    let (on_mla, on_mlb) = (rule.on("mla.id"), rule.on("mlb.id"));
+    if rule != ViewRule::Everything {
+        return artist_led_tracks_over(artist_id, &on_mla, &on_mlb);
+    }
     format!(
-        "EXISTS (SELECT 1 FROM (SELECT mla.id AS album_id FROM local_albums mla \
-         INDEXED BY idx_local_albums_artist_id WHERE mla.album_artist_id = {artist_id} AND {}{} \
-         UNION ALL SELECT mlb.id AS album_id FROM local_album_artists mlaa \
-         INDEXED BY idx_local_album_artists_reverse \
-         JOIN local_albums mlb ON mlb.id = mlaa.local_album_id \
-         WHERE mlaa.local_artist_id = {artist_id} AND mlb.album_artist_id != {artist_id} AND {}{} \
-         AND NOT EXISTS (SELECT 1 FROM local_album_artists mlae \
-         WHERE mlae.local_album_id = mlaa.local_album_id \
-         AND mlae.local_artist_id = mlaa.local_artist_id \
-         AND mlae.position < mlaa.position)) owned \
+        "EXISTS (SELECT 1 FROM ({}) owned \
          JOIN local_tracks ml INDEXED BY idx_local_tracks_album_availability ON {} \
          LIMIT 1 OFFSET ?)",
-        owned_album!("mla"),
-        rule.on("mla.id"),
-        owned_album!("mlb"),
-        rule.on("mlb.id"),
+        artist_led_albums(artist_id, "id AS album_id", &on_mla, &on_mlb),
         album_track!("ml", "owned.album_id"),
     )
 }
@@ -261,7 +307,7 @@ macro_rules! rated_within {
 
 #[cfg(test)]
 pub(crate) use album_primary_format;
-pub(crate) use {album_track, rated_within};
+pub(crate) use {album_track, first_co_credit, rated_within};
 
 droppedneedle_kernel::sql! {
     /// Original date from the album's tags, including year or month precision.
@@ -2567,55 +2613,67 @@ pub(crate) fn artist_rows(ids: ListLen) -> String {
 /// twice). Making the `local_album_artists` arm disjoint from primary leaders
 /// avoids `UNION` deduplication sorts across all rows; narrowed rules also
 /// read the trigger-kept `indexed_track_count` inline.
-pub(crate) fn artist_album_counts(ids: ListLen, rule: ViewRule) -> String {
+pub(crate) fn artist_album_counts(ids: ListLen, rule: ViewWalkRule) -> String {
     let ids = marks(ids);
-    let (tracks_sum, la_tracks, lb_tracks) = if rule == ViewRule::Everything {
-        (
-            format!(
-                "SUM((SELECT COUNT(*) FROM local_tracks t WHERE {}))",
-                album_track!("t", "owned.album_id")
-            ),
-            "",
-            "",
-        )
-    } else {
-        (
-            "SUM(owned.tracks)".to_owned(),
-            ", la.indexed_track_count AS tracks",
-            ", lb.indexed_track_count AS tracks",
-        )
-    };
+    if rule == ViewWalkRule::Everything {
+        let tracks_sum = format!(
+            "SUM((SELECT COUNT(*) FROM local_tracks t WHERE {}))",
+            album_track!("t", "owned.album_id")
+        );
+        return format!(
+            "SELECT owned.artist_id AS id, COUNT(*) AS total, {tracks_sum} AS tracks \
+             FROM ( \
+                 SELECT la.album_artist_id AS artist_id, la.id AS album_id \
+                 FROM local_albums la WHERE la.album_artist_id IN ({ids}) AND {} \
+                 UNION ALL \
+                 SELECT DISTINCT laa.local_artist_id AS artist_id, lb.id AS album_id \
+                 FROM local_album_artists laa \
+                 JOIN local_albums lb ON lb.id = laa.local_album_id \
+                 WHERE laa.local_artist_id IN ({ids}) AND lb.album_artist_id != laa.local_artist_id \
+                 AND {} \
+             ) owned GROUP BY 1",
+            owned_album!("la"),
+            owned_album!("lb"),
+        );
+    }
+    let rule_la = rule.on("la", "id");
+    let rule_lb = rule.on("lb", "id");
     format!(
-        "SELECT owned.artist_id AS id, COUNT(*) AS total, {tracks_sum} AS tracks \
+        "SELECT artist_id AS id, SUM(total) AS total, SUM(tracks) AS tracks \
          FROM ( \
-             SELECT la.album_artist_id AS artist_id, la.id AS album_id{la_tracks} \
-             FROM local_albums la WHERE la.album_artist_id IN ({ids}) AND {}{} \
+             SELECT la.album_artist_id AS artist_id, COUNT(*) AS total, \
+                    SUM(la.indexed_track_count) AS tracks \
+             FROM local_albums la \
+             WHERE la.album_artist_id IN ({ids}) AND {}{rule_la} \
+             GROUP BY la.album_artist_id \
              UNION ALL \
-             SELECT DISTINCT laa.local_artist_id AS artist_id, lb.id AS album_id{lb_tracks} \
-             FROM local_album_artists laa \
-             JOIN local_albums lb ON lb.id = laa.local_album_id \
-             WHERE laa.local_artist_id IN ({ids}) AND lb.album_artist_id != laa.local_artist_id \
-             AND {}{} \
-         ) owned GROUP BY 1",
-        owned_album!("la"),
-        rule.on("la.id"),
+             SELECT co.artist_id, COUNT(*) AS total, SUM(co.tracks) AS tracks \
+             FROM ( \
+                 SELECT DISTINCT laa.local_artist_id AS artist_id, lb.id AS album_id, \
+                        lb.indexed_track_count AS tracks \
+                 FROM local_album_artists laa \
+                 JOIN local_albums lb ON lb.id = laa.local_album_id \
+                 WHERE laa.local_artist_id IN ({ids}) AND lb.album_artist_id != laa.local_artist_id \
+                 AND {}{rule_lb} \
+             ) co GROUP BY co.artist_id \
+         ) GROUP BY 1",
+        owned_album_indexed!("la"),
         owned_album!("lb"),
-        rule.on("lb.id"),
     )
 }
 
 /// Indexed credited tracks, appearance albums and appearance tracks per
 /// artist id, from the kept artist and album pairs of the view's live
 /// albums. An appearance is on an album led by someone else.
-pub(crate) fn artist_credit_counts(ids: ListLen, rule: ViewRule) -> String {
+pub(crate) fn artist_credit_counts(ids: ListLen, rule: ViewWalkRule) -> String {
+    let p_where = rule.on("p", "local_album_id");
     format!(
         "SELECT p.local_artist_id AS id, SUM(p.indexed_tracks) AS tracks, \
          SUM(p.appearance) AS appearances, \
          SUM(p.appearance * p.indexed_tracks) AS appearance_tracks \
          FROM library_artist_album_credits p \
-         WHERE p.local_artist_id IN ({}) AND p.live = 1{} GROUP BY 1",
+         WHERE p.local_artist_id IN ({}) AND p.live = 1{p_where} GROUP BY 1",
         marks(ids),
-        rule.on("p.local_album_id"),
     )
 }
 

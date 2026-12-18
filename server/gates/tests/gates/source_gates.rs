@@ -958,6 +958,10 @@ const EVERYONES_READERS: &[Place] = &[
         "a rule's track total over everything, the `ViewLead::Everything` arm",
     ),
     place(
+        "catalog/src/local/rules/albums/eval.rs",
+        "an album rule's count and letters over everything, the `ViewLead::Everything` arm",
+    ),
+    place(
         "catalog/src/local/player.rs",
         "the player apps, which read the whole server until they take the view",
     ),

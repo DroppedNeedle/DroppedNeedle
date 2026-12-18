@@ -9868,16 +9868,23 @@ const VIEW_ALBUM_WALKS: &[&str] = &[
     "droppedneedle_catalog::local::rules::artists::sql::SMART_ARTIST_CATALOG_LETTERS [RestAlbums|LessRestAlbums|Nobody]",
     "droppedneedle_catalog::local::rules::artists::sql::SMART_ARTIST_CATALOG_SCOPE_COUNT [RestAlbums|LessRestAlbums|Nobody]",
     "droppedneedle_catalog::local::rules::artists::sql::SMART_ARTIST_CATALOG_TOTALS [RestAlbums|LessRestAlbums|Nobody]",
-    "droppedneedle_catalog::local::view::sql::VIEW_ALBUM_ARTIST_PAGE [WalkOwn|WalkWhole]",
     "droppedneedle_catalog::local::view::sql::VIEW_ALBUM_COUNT [RestAlbums]",
-    "droppedneedle_catalog::local::view::sql::VIEW_ALBUM_FORMAT_PAGE [WalkOwn|WalkOwnIn|WalkWhole|WalkWholeNotIn|Rest]",
-    "droppedneedle_catalog::local::view::sql::VIEW_ALBUM_PAGE [WalkOwn|WalkOwnIn|WalkWhole|WalkWholeNotIn|Rest]",
+    "droppedneedle_catalog::local::view::sql::VIEW_ALBUM_LETTERS [RestAlbums]",
+    "droppedneedle_catalog::local::view::sql::VIEW_ALBUM_FEW_REMOVED_OFFSET_PAGE [WalkWholeNotIn]",
+    "droppedneedle_catalog::local::view::sql::VIEW_ALBUM_FILTERED_COUNT [WalkOwn|WalkOwnIn|WalkWhole|WalkWholeNotIn|RestOwn]",
+    "droppedneedle_catalog::local::view::sql::VIEW_ALBUM_FILTERED_PAGE [WalkOwn|WalkOwnIn|WalkWhole|WalkWholeNotIn|RestOwn]",
+    "droppedneedle_catalog::local::view::sql::VIEW_ALBUM_FORMAT_PAGE [WalkOwn|WalkOwnIn|WalkWhole|WalkWholeNotIn|RestOwn]",
+    "droppedneedle_catalog::local::view::sql::VIEW_ALBUM_Q_PAGE [WalkOwn|WalkOwnIn|WalkWhole|WalkWholeNotIn|RestOwn]",
     "droppedneedle_catalog::local::view::sql::VIEW_ALBUM_FORMATS [Everything|RestAlbums|Nobody]",
+    "droppedneedle_catalog::local::view::sql::VIEW_ALBUM_OVERFETCH_PAGE [Everything|WalkOwn|WalkOwnIn|WalkWhole|WalkWholeNotIn|NotMineOwn|NotMineWhole|NotMine|Nobody]",
+    "droppedneedle_catalog::local::view::sql::VIEW_ALBUM_PAGE [WalkOwn|WalkOwnIn|WalkWhole|WalkWholeNotIn|RestOwn]",
+    "droppedneedle_catalog::local::view::sql::VIEW_ARTIST_COUNT_PAGE [LessRestAlbums]",
     "droppedneedle_catalog::local::view::sql::VIEW_DECADE_COVER [RestAlbums]",
     "droppedneedle_catalog::local::view::sql::VIEW_DECADES [RestAlbums]",
-    "droppedneedle_catalog::local::view::sql::VIEW_EMPTIED_ARTIST_COUNT [RestAlbums]",
     "droppedneedle_catalog::local::view::sql::VIEW_GENRES [RestAlbums|Nobody]",
+    "droppedneedle_catalog::local::view::sql::VIEW_STATS_DELTA [RestAlbums]",
     "droppedneedle_catalog::local::view::sql::VIEW_TRACK_COUNT [RestAlbums]",
+    "droppedneedle_catalog::local::view::sql::VIEW_TRACK_LETTERS [RestAlbums]",
     "droppedneedle_catalog::local::view::sql::VIEW_TRACK_FORMATS [RestAlbums|Nobody]",
     "droppedneedle_catalog::local::view::sql::VIEW_RECENT_ALBUM_IDS",
 ];
@@ -9886,9 +9893,11 @@ const VIEW_ALBUM_WALKS: &[&str] = &[
 /// narrowed track walks (`Walk*|Rest`) that stop at a full page on their sort index.
 const VIEW_TRACK_WALKS: &[&str] = &[
     "droppedneedle_catalog::local::view::sql::VIEW_GENRES [Everything]",
-    "droppedneedle_catalog::local::view::sql::VIEW_TRACK_KEY_AT [WalkOwn|WalkOwnIn|WalkWhole|WalkWholeNotIn|Rest]",
-    "droppedneedle_catalog::local::view::sql::VIEW_TRACK_PAGE [WalkOwn|WalkOwnIn|WalkWhole|WalkWholeNotIn|Rest]",
-    "droppedneedle_catalog::local::view::sql::VIEW_GENRE_TRACK_WALK [WalkOwn|WalkOwnIn|WalkWhole|WalkWholeNotIn|Rest]",
+    "droppedneedle_catalog::local::view::sql::VIEW_TRACK_FEW_REMOVED_OFFSET_PAGE [WalkWholeNotIn]",
+    "droppedneedle_catalog::local::view::sql::VIEW_TRACK_FORMAT_PAGE [WalkOwn|WalkOwnIn|WalkWhole|WalkWholeNotIn|RestOwn]",
+    "droppedneedle_catalog::local::view::sql::VIEW_TRACK_KEY_AT [WalkOwn|WalkOwnIn|WalkWhole|WalkWholeNotIn|RestOwn]",
+    "droppedneedle_catalog::local::view::sql::VIEW_TRACK_PAGE [WalkOwn|WalkOwnIn|WalkWhole|WalkWholeNotIn|RestOwn]",
+    "droppedneedle_catalog::local::view::sql::VIEW_GENRE_TRACK_WALK [WalkOwn|WalkOwnIn|WalkWhole|WalkWholeNotIn|RestOwn]",
 ];
 
 /// Statements allowed to walk a guarded table, for one reason. An entry
@@ -14771,14 +14780,14 @@ fn label_keeps(label: &str) -> Option<(&'static str, bool, bool)> {
     let kept = label_items(label)
         .into_iter()
         .filter_map(|item| match item {
-            "Mine" | "Walk" | "Years" | "YearsSampled" => Some(("Mine", true, true)),
+            "Mine" | "Walk" => Some(("Mine", true, true)),
             "Members" | "MembersOfYears" | "LessRestAlbums" | "WalkOwn" | "WalkOwnIn" => {
                 Some(("Mine", true, false))
             }
             "LessRemoved" | "WalkWhole" | "WalkWholeNotIn" => Some(("Mine", false, true)),
             "NotMine" | "Rest" | "RestAlbums" => Some(("NotMine", true, true)),
-            "LessMembers" => Some(("NotMine", true, false)),
-            "Removed" => Some(("NotMine", false, true)),
+            "LessMembers" | "NotMineOwn" | "RestOwn" => Some(("NotMine", true, false)),
+            "Removed" | "RemovedOfYears" | "NotMineWhole" => Some(("NotMine", false, true)),
             "Nobody" => Some(("Nobody", false, false)),
             _ => None,
         })
@@ -14833,7 +14842,14 @@ fn sentinel_sees_only_its_album(kept: &[(String, String, String)]) {
     };
     db.execute_batch(&format!(
         "{}{}{}{} INSERT INTO auth_users (id, display_name, role, created_at, library_mode) \
-         VALUES ('own', 'O', 'user', 1, 'own'), ('whole', 'W', 'user', 1, 'whole');",
+         VALUES ('own', 'O', 'user', 1, 'own'), ('whole', 'W', 'user', 1, 'whole'); \
+         INSERT INTO catalog_user_favorites (user_id, item_kind, item_id, created_at) VALUES \
+         ('own', 'album', 'ruby', 1), ('own', 'album', 'jade', 2), \
+         ('own', 'track', 'ruby-t', 1), ('own', 'track', 'jade-t', 2), \
+         ('own', 'artist', 'ruby-artist', 1), ('own', 'artist', 'jade-artist', 2), \
+         ('whole', 'album', 'ruby', 1), ('whole', 'album', 'jade', 2), \
+         ('whole', 'track', 'ruby-t', 1), ('whole', 'track', 'jade-t', 2), \
+         ('whole', 'artist', 'ruby-artist', 1), ('whole', 'artist', 'jade-artist', 2);",
         album("ruby"),
         album("jade"),
         album("jade2"),
@@ -14903,14 +14919,45 @@ fn sentinel_sees_only_its_album(kept: &[(String, String, String)]) {
                 Some("APPEARANCE_PAGE") => {
                     Some(rusqlite::types::Value::Text(format!("{shown}-guest")))
                 }
-                Some("VIEW_DECADE_COVER") => {
+                Some("VIEW_DECADE_COVER" | "VIEW_RANDOM_YEAR_TRACKS") => {
                     Some(rusqlite::types::Value::Integer(1990 + 10 * nth as i64))
                 }
                 Some("VIEW_GENRE_SEEDED_TRACK_PAGE" | "VIEW_GENRE_TRACK_WALK") if nth == 0 => {
                     Some(rusqlite::types::Value::Text("common genre".to_owned()))
                 }
-                Some("VIEW_ALBUM_FORMAT_PAGE") if nth == 0 => {
-                    Some(rusqlite::types::Value::Text(",flac,".to_owned()))
+                Some("VIEW_ALBUM_FORMAT_PAGE" | "VIEW_TRACK_FORMAT_PAGE") if nth == 0 => {
+                    let val = if text.contains("!= ?") {
+                        "opus"
+                    } else if text.contains("= 0") {
+                        ",opus,"
+                    } else if text.contains("instr(") {
+                        ",flac,"
+                    } else {
+                        "flac"
+                    };
+                    Some(rusqlite::types::Value::Text(val.to_owned()))
+                }
+                Some("VIEW_ALBUM_MISSING_PAGE" | "VIEW_ALBUM_MISSING_COUNT") if nth == 0 => Some(
+                    rusqlite::types::Value::Text(format!(r#"["{shown}","{hidden}"]"#)),
+                ),
+                Some("VIEW_ALBUM_Q_PAGE") if nth < 2 => {
+                    Some(rusqlite::types::Value::Text("%".to_owned()))
+                }
+                Some("VIEW_ARTIST_MIN_TRACKS_PAGE") => Some(rusqlite::types::Value::Integer(0)),
+                Some(
+                    "VIEW_FAVORITE_COUNTS"
+                    | "VIEW_FAVORITE_COUNTS_SMALL"
+                    | "VIEW_FAVORITE_ALBUM_PAGE"
+                    | "VIEW_FAVORITE_ALBUM_COUNT"
+                    | "VIEW_FAVORITE_TRACK_PAGE"
+                    | "VIEW_FAVORITE_TRACK_COUNT"
+                    | "VIEW_FAVORITE_ARTIST_PAGE"
+                    | "VIEW_FAVORITE_ARTIST_TOTALS",
+                ) if nth == 0
+                    || name.ends_with("::VIEW_FAVORITE_COUNTS")
+                    || name.ends_with("::VIEW_FAVORITE_COUNTS_SMALL") =>
+                {
+                    Some(rusqlite::types::Value::Text((*user).to_owned()))
                 }
                 _ => None,
             };

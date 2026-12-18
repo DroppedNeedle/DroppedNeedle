@@ -28,7 +28,8 @@ use crate::local::stores::{
     LETTERS,
 };
 use crate::local::view::sql::{
-    self as view_sql, ArtistTally, ViewEmptiedLead, ViewNarrowRule, ViewPageShape,
+    self as view_sql, ArtistTally, ViewArtistCountLead, ViewArtistCountSort, ViewFavArtistSort,
+    ViewPageShape,
 };
 use crate::local::view::{Seen, every_row, one_past};
 
@@ -675,9 +676,69 @@ pub(crate) fn list_smart_artists_on_conn(
     let (read, personal) = Counted::of(user_id, scope, q, effective_favorites, bounds);
     let keys = base_sql::favorite_artist_keys(sort, descending);
     let width = keys.len();
-    let reach = after.offset.saturating_add(limit);
-    let lean_by_name = sort == ArtistSort::Name
+    // Lean favorites path: checks only the user's favorited artists with a
+    // mode-split rule instead of materializing `ArtistTally`.
+    if !seen.is_everything()
+        && effective_favorites
         && q.is_none()
+        && bounds.is_empty()
+        && after.offset == 0
+        && let Some(fav_sort) = ViewFavArtistSort::from_sort(sort)
+    {
+        let after_cursor = after.key.is_some();
+        let shape = ViewPageShape {
+            descending,
+            after_cursor,
+        };
+        let rule = seen.walk_rule(false);
+        let mut binds = vec![Value::Text(read.user_id.clone())];
+        if let Some(key) = &after.key {
+            binds.extend(base_sql::after_values(&keys, key));
+        }
+        binds.push(one_past(limit));
+        let page_sql = view_sql::view_favorite_artist_page(read.scope, fav_sort, shape, rule);
+        let keyed = seen.rows(conn, &page_sql, &binds, |row| {
+            let key = key_of(row, width)?;
+            let id: String = row.get(width - 1)?;
+            Ok((id, key))
+        })?;
+        let (ids, next) = split_page(keyed, limit);
+        let items = hydrate_artists_on_conn(conn, seen, &ids, false)?;
+        let (all, led, contributors) = if after.key.is_none()
+            && after.offset == 0
+            && next.is_none()
+            && read.scope == WebArtistScope::All
+        {
+            let led = items.iter().filter(|a| a.album_count > 0).count() as u64;
+            let contributors = items
+                .iter()
+                .filter(|a| a.appearance_album_count > 0)
+                .count() as u64;
+            (items.len() as u64, led, contributors)
+        } else {
+            let totals_sql = view_sql::view_favorite_artist_totals(rule);
+            let row = seen
+                .rows(
+                    conn,
+                    &totals_sql,
+                    &[Value::Text(read.user_id)],
+                    view_sql::FavoriteArtistTotalsRow::read,
+                )?
+                .into_iter()
+                .next();
+            row.map_or((0, 0, 0), |r| {
+                (unsigned(r.total), unsigned(r.led), unsigned(r.contributors))
+            })
+        };
+        let total = match read.scope {
+            WebArtistScope::All => all,
+            WebArtistScope::AlbumArtists => led,
+            WebArtistScope::Contributors => contributors,
+        };
+        return Ok((KeyedPage { items, total, next }, led, contributors));
+    }
+    let reach = after.offset.saturating_add(limit);
+    let unfiltered = q.is_none()
         && !effective_favorites
         && bounds.min_tracks.is_none()
         && bounds.rating.is_none()
@@ -685,6 +746,7 @@ pub(crate) fn list_smart_artists_on_conn(
             .rules
             .as_ref()
             .is_none_or(|r| r.group.rules.is_empty());
+    let lean_by_name = sort == ArtistSort::Name && unfiltered;
     let plan = read.plan(conn, seen)?;
     let Some((seeded, mode)) = plan.active_dispatch() else {
         return Ok((
@@ -700,7 +762,15 @@ pub(crate) fn list_smart_artists_on_conn(
     let web_scope = read.scope;
     let tally = seen.artists();
     let by_name = sort == ArtistSort::Name && seen.artists_by_name(reach);
-    let walk = read.walk_binds(&plan, user_id, sort);
+    let lean_min_tracks = !seeded
+        && by_name
+        && !bounds.below
+        && q.is_none()
+        && !effective_favorites
+        && bounds.rating.is_none()
+        && read.group.rules.is_empty()
+        && bounds.min_tracks.is_some_and(|n| n >= 1);
+    let walk = || read.walk_binds(&plan, user_id, sort);
     let start = if let Some(key) = &after.key {
         Start::After(key.clone())
     } else if after.offset == 0 {
@@ -709,72 +779,197 @@ pub(crate) fn list_smart_artists_on_conn(
         let key_sql = if seeded {
             artists_sql::smart_artist_seeded_key_at(web_scope, mode, sort, descending)
         } else if by_name {
-            let rule = tally.rule();
+            let rule = seen.walk_rule(true);
             artists_sql::smart_artist_by_name_key_at(web_scope, mode, descending, rule)
         } else {
             artists_sql::smart_artist_catalog_key_at(web_scope, mode, sort, descending, tally)
         };
-        let mut key_binds = walk.clone();
+        let mut key_binds = walk();
         key_binds.extend([count(1), count(after.offset - 1)]);
         seen.rows(conn, &key_sql, &key_binds, |row| key_of(row, width))?
             .into_iter()
             .next()
             .map_or(Start::PastEnd, Start::After)
     };
-    let (ids, next) = match start {
-        Start::PastEnd => (Vec::new(), None),
+    let (ids, next, skip_album_counts) = match start {
+        Start::PastEnd => (Vec::new(), None, false),
         Start::Top | Start::After(_) => {
             let after_cursor = matches!(start, Start::After(_));
-            let (page_sql, page_binds) = if let (true, true, Some(narrow_rule)) = (
-                by_name && !seeded,
-                lean_by_name,
-                ViewNarrowRule::from_rule(tally.rule()),
-            ) {
-                let mut binds = Vec::new();
-                if let Start::After(key) = &start {
-                    binds.extend(base_sql::after_values(&keys, key));
+            let fast_count_page = if !seeded
+                && unfiltered
+                && descending
+                && let Some(count_sort) = match sort {
+                    ArtistSort::AlbumCount => Some(ViewArtistCountSort::AlbumCount),
+                    ArtistSort::AppearanceCount => Some(ViewArtistCountSort::AppearanceCount),
+                    _ => None,
                 }
-                binds.push(one_past(limit));
-                (
-                    view_sql::view_artist_by_name_page(
+                && let Some(count_lead) = match tally {
+                    ArtistTally::LessRemoved => Some(ViewArtistCountLead::LessRemoved),
+                    ArtistTally::LessRestAlbums => Some(ViewArtistCountLead::LessRestAlbums),
+                    _ => None,
+                } {
+                let cap = limit.saturating_add(1).saturating_add(8);
+                let mut binds = Vec::with_capacity(4);
+                let cursor_ok = match &start {
+                    Start::Top => true,
+                    Start::After(key) => match key.as_slice() {
+                        [Value::Integer(cnt), Value::Text(name), Value::Text(id)] => {
+                            binds.push(Value::Integer(-cnt));
+                            binds.push(Value::Text(name.clone()));
+                            binds.push(Value::Text(id.clone()));
+                            true
+                        }
+                        _ => false,
+                    },
+                    Start::PastEnd => false,
+                };
+                if cursor_ok {
+                    binds.push(count(cap));
+                    let sql = view_sql::view_artist_count_page(
                         web_scope,
-                        ViewPageShape {
-                            descending,
-                            after_cursor,
-                        },
-                        narrow_rule,
-                    ),
-                    binds,
-                )
-            } else {
-                let shape = SmartArtistShape {
-                    mode,
-                    descending,
-                    after_cursor,
-                };
-                let mut binds = walk;
-                if let Start::After(key) = &start {
-                    binds.extend(base_sql::after_values(&keys, key));
-                }
-                binds.push(one_past(limit));
-                let sql = if seeded {
-                    artists_sql::smart_artist_seeded_page(web_scope, sort, shape)
-                } else if by_name {
-                    artists_sql::smart_artist_by_name_page(web_scope, shape, tally.rule())
+                        count_sort,
+                        after_cursor,
+                        count_lead,
+                    );
+                    let mut last_top: Option<(usize, i64)> = None;
+                    let mut seen_idx = 0usize;
+                    let mut candidates: Vec<(i64, String, String, bool)> =
+                        seen.rows(conn, &sql, &binds, |row| {
+                            let is_top: bool = row.get(0)?;
+                            let k0: i64 = row.get(1)?;
+                            let k1: String = row.get(2)?;
+                            let k2: String = row.get(3)?;
+                            let has_led: bool = row.get(5)?;
+                            if is_top {
+                                last_top = Some((seen_idx, row.get::<_, i64>(4)?));
+                            }
+                            seen_idx += 1;
+                            Ok((k0, k1, k2, has_led))
+                        })?;
+                    let want = usize::try_from(limit).unwrap_or(usize::MAX);
+                    if candidates.len() > want
+                        && let Some((edge_idx, edge_k0)) = last_top
+                    {
+                        let edge_k1 = candidates[edge_idx].1.clone();
+                        let edge_k2 = candidates[edge_idx].2.clone();
+                        candidates.sort_unstable_by(|a, b| {
+                            b.0.cmp(&a.0)
+                                .then_with(|| a.1.cmp(&b.1))
+                                .then_with(|| a.2.cmp(&b.2))
+                        });
+                        let cut = &candidates[want];
+                        let beats_edge = cut.0 > edge_k0
+                            || (cut.0 == edge_k0
+                                && (cut.1 < edge_k1 || (cut.1 == edge_k1 && cut.2 <= edge_k2)));
+                        if beats_edge {
+                            candidates.truncate(want + 1);
+                            let skip_album_counts =
+                                !candidates.iter().take(want).any(|candidate| candidate.3);
+                            let keyed = candidates
+                                .into_iter()
+                                .map(|(k0, k1, k2, _)| {
+                                    let key = vec![
+                                        Value::Integer(k0),
+                                        Value::Text(k1),
+                                        Value::Text(k2.clone()),
+                                    ];
+                                    (k2, key)
+                                })
+                                .collect();
+                            let (ids, next) = split_page(keyed, limit);
+                            Some((ids, next, skip_album_counts))
+                        } else {
+                            None
+                        }
+                    } else {
+                        None
+                    }
                 } else {
-                    artists_sql::smart_artist_catalog_page(web_scope, sort, shape, tally)
-                };
-                (sql, binds)
+                    None
+                }
+            } else {
+                None
             };
-            let keyed = seen.rows(conn, &page_sql, &page_binds, |row| {
-                let key = key_of(row, width)?;
-                let id: String = row.get(width - 1)?;
-                Ok((id, key))
-            })?;
-            split_page(keyed, limit)
+            if let Some(page) = fast_count_page {
+                page
+            } else {
+                let (page_sql, page_binds) = if by_name && !seeded && lean_by_name {
+                    let walk_rule = seen.walk_rule(true);
+                    let mut binds = Vec::new();
+                    if let Start::After(key) = &start {
+                        binds.extend(base_sql::after_values(&keys, key));
+                    }
+                    binds.push(one_past(limit));
+                    (
+                        view_sql::view_artist_by_name_page(
+                            web_scope,
+                            ViewPageShape {
+                                descending,
+                                after_cursor,
+                            },
+                            walk_rule,
+                        ),
+                        binds,
+                    )
+                } else if lean_min_tracks {
+                    let place = i64::from(bounds.min_tracks.unwrap_or(1).saturating_sub(1));
+                    let walk_rule = seen.walk_rule(true);
+                    let repeats = match web_scope {
+                        WebArtistScope::AlbumArtists => 2,
+                        WebArtistScope::Contributors => 1,
+                        WebArtistScope::All => 3,
+                    };
+                    let mut binds = vec![Value::Integer(place); repeats];
+                    if let Start::After(key) = &start {
+                        binds.extend(base_sql::after_values(&keys, key));
+                    }
+                    binds.push(one_past(limit));
+                    (
+                        view_sql::view_artist_min_tracks_page(
+                            web_scope,
+                            ViewPageShape {
+                                descending,
+                                after_cursor,
+                            },
+                            walk_rule,
+                        ),
+                        binds,
+                    )
+                } else {
+                    let shape = SmartArtistShape {
+                        mode,
+                        descending,
+                        after_cursor,
+                    };
+                    let mut binds = walk();
+                    if let Start::After(key) = &start {
+                        binds.extend(base_sql::after_values(&keys, key));
+                    }
+                    binds.push(one_past(limit));
+                    let sql = if seeded {
+                        artists_sql::smart_artist_seeded_page(web_scope, sort, shape)
+                    } else if by_name {
+                        artists_sql::smart_artist_by_name_page(
+                            web_scope,
+                            shape,
+                            seen.walk_rule(true),
+                        )
+                    } else {
+                        artists_sql::smart_artist_catalog_page(web_scope, sort, shape, tally)
+                    };
+                    (sql, binds)
+                };
+                let keyed = seen.rows(conn, &page_sql, &page_binds, |row| {
+                    let key = key_of(row, width)?;
+                    let id: String = row.get(width - 1)?;
+                    Ok((id, key))
+                })?;
+                let (ids, next) = split_page(keyed, limit);
+                (ids, next, false)
+            }
         }
     };
-    let items = hydrate_artists_on_conn(conn, seen, &ids)?;
+    let items = hydrate_artists_on_conn(conn, seen, &ids, skip_album_counts)?;
     let (total, led, contributors) = if personal {
         read.totals(conn, seen, &plan)?
     } else {
@@ -799,20 +994,6 @@ pub(crate) fn seen_artist_count_on_conn(
 ) -> rusqlite::Result<u64> {
     if seen.is_empty() {
         return Ok(0);
-    }
-    let emptied_lead = match seen.artists() {
-        ArtistTally::LessRemoved => Some(ViewEmptiedLead::Removed),
-        ArtistTally::LessRestAlbums => Some(ViewEmptiedLead::RestAlbums),
-        _ => None,
-    };
-    if let Some(lead) = emptied_lead {
-        let totals =
-            seen.artist_totals_on_conn(conn, memo, "stats artist count", false, |conn, seen| {
-                let sql = view_sql::view_emptied_artist_count(lead);
-                let emptied = unsigned(seen.scalar::<i64>(conn, &sql, &[])?);
-                Ok(vec![seen.size_artists().saturating_sub(emptied)])
-            })?;
-        return Ok(totals.first().copied().unwrap_or(0));
     }
     let bounds = ArtistBounds::default();
     let (counted, _) = Counted::of("", ArtistScope::All, None, false, &bounds);
@@ -843,7 +1024,23 @@ pub(crate) fn smart_artist_letters_on_conn(
     }
     let (counted, personal) = Counted::of(user_id, scope, q, favorites_of.is_some(), bounds);
     let key = counted.key("smart artist letters", q);
+    let unfiltered = q.is_none()
+        && favorites_of.is_none()
+        && bounds.min_tracks.is_none()
+        && bounds.rating.is_none();
     seen.artist_totals_on_conn(conn, memo, &key, personal, |conn, seen| {
+        if unfiltered
+            && let Some(offset_lead) = match seen.artists() {
+                ArtistTally::Members => Some(crate::local::view::sql::ViewOffsetLead::Members),
+                ArtistTally::Removed => Some(crate::local::view::sql::ViewOffsetLead::Removed),
+                _ => None,
+            }
+        {
+            let text = crate::local::view::sql::view_artist_letters(counted.scope, offset_lead);
+            return seen
+                .rows(conn, &text, &[], SmartArtistLetterCount::read)
+                .map(|list| fold_letter_counts(list.into_iter().map(|r| (r.letter, r.counted))));
+        }
         let plan = counted.plan(conn, seen)?;
         let Some((seeded, mode)) = plan.active_dispatch() else {
             return Ok(vec![0; LETTERS]);
