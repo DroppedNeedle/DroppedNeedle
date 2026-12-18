@@ -25,7 +25,8 @@ use std::sync::Arc;
 use uuid::Uuid;
 
 use super::activation::{
-    ActivationHealth, activation_health, activation_is_current_for_root, validate_root_assignments,
+    ActivationHealth, activation_health, activation_is_current_for_root,
+    drop_gone_root_assignments, validate_root_assignments,
 };
 use super::bundle::{
     PROFILE_BUNDLE_MIME_TYPE, PortableScript, export_profile_bundle, materialize_profile_bundle,
@@ -267,9 +268,20 @@ impl LibraryManagementService {
         expected_settings_revision: Option<&str>,
     ) -> Result<ChangeImpact, SettingsError> {
         let current = self.load()?;
-        let candidate = self.normalized_candidate(&current, proposed)?;
-        validate_root_assignments(&candidate, &self.library()?)?;
-        Ok(classify(&current, &candidate, expected_settings_revision))
+        let mut candidate = self.normalized_candidate(&current, proposed)?;
+        let library = self.library()?;
+        validate_root_assignments(&candidate, &current, &library)?;
+        // Judged as a save would be: the assignments of removed folders
+        // are left out of both sides, so they never ask for a dry run.
+        // Nothing is stored; the stored revision stays the one reported.
+        let mut stored = current.clone();
+        drop_gone_root_assignments(&mut stored, &current, &library);
+        drop_gone_root_assignments(&mut candidate, &current, &library);
+        let mut impact = classify(&stored, &candidate, None);
+        impact.current_settings_revision = settings_revision(&current);
+        impact.stale = expected_settings_revision
+            .is_some_and(|expected| expected != impact.current_settings_revision);
+        Ok(impact)
     }
 
     /// Save a full candidate under CAS. A change that gives an automatic
@@ -297,7 +309,7 @@ impl LibraryManagementService {
         let seeded = self.seeded()?;
         let revision = self.require_current(&seeded, expected_settings_revision)?;
         let candidate = self.normalized_candidate(&seeded, proposed)?;
-        self.check_candidate(&seeded, &revision, &candidate)?;
+        self.check_candidate(&seeded, &revision, &candidate, &self.library()?)?;
         self.store
             .save_blocking(candidate.clone())
             .map_err(|error| self.config(error))?;
@@ -329,7 +341,7 @@ impl LibraryManagementService {
         let current = self.load()?;
         self.require_current(&current, expected_settings_revision)?;
         let candidate = self.normalized_candidate(&current, proposed)?;
-        validate_root_assignments(&candidate, &self.library()?)?;
+        validate_root_assignments(&candidate, &current, &self.library()?)?;
         let assignment = candidate
             .root_assignments
             .iter()
@@ -374,15 +386,18 @@ impl LibraryManagementService {
         self.save_candidate(&current, &current_revision, candidate)
     }
 
-    /// Validate a normalized candidate, refuse new automatic write scope
-    /// without a current confirmed dry run, and save it.
+    /// Drop the assignments of removed folders, validate a normalized
+    /// candidate, refuse new automatic write scope without a current
+    /// confirmed dry run, and save it.
     fn save_candidate(
         &self,
         current: &LibraryManagement,
         current_revision: &str,
-        candidate: LibraryManagement,
+        mut candidate: LibraryManagement,
     ) -> Result<LibraryManagementSettingsResponse, SettingsError> {
-        self.check_candidate(current, current_revision, &candidate)?;
+        let library = self.library()?;
+        drop_gone_root_assignments(&mut candidate, current, &library);
+        self.check_candidate(current, current_revision, &candidate, &library)?;
         self.commit(current_revision, candidate.clone())?;
         self.wake_blocked_previews();
         Ok(Self::response(candidate))
@@ -424,10 +439,10 @@ impl LibraryManagementService {
         current: &LibraryManagement,
         current_revision: &str,
         candidate: &LibraryManagement,
+        library: &TypedLibrary,
     ) -> Result<(), SettingsError> {
-        let library = self.library()?;
-        let policy_revision = validate_root_assignments(candidate, &library)?;
-        let root_revisions: BTreeMap<String, String> = crate::policy::normalize(&library)
+        let policy_revision = validate_root_assignments(candidate, current, library)?;
+        let root_revisions: BTreeMap<String, String> = crate::policy::normalize(library)
             .map(|normalized| {
                 normalized
                     .library_roots

@@ -273,10 +273,14 @@ pub struct ActivationHealth {
 
 /// Validate every root assignment against the library policy: the
 /// policy resolves, every assignment names a known root, and every
-/// active root is an available writable directory. Returns the resolved
-/// policy revision.
+/// active root is an available writable directory. An assignment `stored`
+/// already holds for a folder that was removed is skipped, since it does
+/// nothing and only a save drops it (see [`drop_gone_root_assignments`]);
+/// one that names an unknown folder for the first time is refused.
+/// Returns the resolved policy revision.
 pub fn validate_root_assignments(
     settings: &LibraryManagement,
+    stored: &LibraryManagement,
     library: &TypedLibrary,
 ) -> Result<String, SettingsError> {
     let resolved = crate::policy::resolve(library)?;
@@ -288,6 +292,9 @@ pub fn validate_root_assignments(
         .collect();
     for assignment in &settings.root_assignments {
         let Some(root) = roots.get(assignment.root_id.as_str()) else {
+            if holds_assignment(stored, &assignment.root_id) {
+                continue;
+            }
             return Err(invalid(
                 "A Library Management assignment references an unknown root.",
             ));
@@ -331,6 +338,36 @@ pub fn validate_root_assignments(
     Ok(resolved.policy_revision)
 }
 
+fn holds_assignment(settings: &LibraryManagement, root_id: &str) -> bool {
+    settings
+        .root_assignments
+        .iter()
+        .any(|assignment| assignment.root_id == root_id)
+}
+
+/// Drop from `candidate` the assignments of folders the library no longer
+/// has, so a save leaves no leftover behind a removed folder. Only
+/// assignments `stored` already holds go: a new one that names an unknown
+/// folder stays, and [`validate_root_assignments`] refuses it. A folder
+/// restored later starts without automatic organizing. A library policy
+/// that does not normalize drops nothing; validation reports it.
+pub fn drop_gone_root_assignments(
+    candidate: &mut LibraryManagement,
+    stored: &LibraryManagement,
+    library: &TypedLibrary,
+) {
+    let Ok(normalized) = crate::policy::normalize(library) else {
+        return;
+    };
+    candidate.root_assignments.retain(|assignment| {
+        normalized
+            .library_roots
+            .iter()
+            .any(|root| root.id == assignment.root_id)
+            || !holds_assignment(stored, &assignment.root_id)
+    });
+}
+
 /// Compute activation health for the active automatic roots. One broken
 /// assignment must not hide the others: roots whose effective profile
 /// cannot resolve land in blocked; roots that resolve but no longer
@@ -339,13 +376,22 @@ pub fn validate_root_assignments(
 /// the policy error as the reason.
 pub fn activation_health(settings: &LibraryManagement, library: &TypedLibrary) -> ActivationHealth {
     let mut health = ActivationHealth::default();
-    let policy_revision = match validate_root_assignments(settings, library) {
+    let normalized = crate::policy::normalize(library).ok();
+    // The folder is gone: nothing to check until a save drops it.
+    let gone = |root_id: &str| {
+        normalized
+            .as_ref()
+            .is_some_and(|known| !known.library_roots.iter().any(|root| root.id == root_id))
+    };
+    let policy_revision = match validate_root_assignments(settings, settings, library) {
         Ok(revision) => revision,
         Err(error) => {
             let blocked: Vec<String> = settings
                 .root_assignments
                 .iter()
-                .filter(|assignment| active_automatic(Some(assignment)))
+                .filter(|assignment| {
+                    active_automatic(Some(assignment)) && !gone(&assignment.root_id)
+                })
                 .map(|assignment| assignment.root_id.clone())
                 .collect();
             if !blocked.is_empty() {
@@ -359,17 +405,13 @@ pub fn activation_health(settings: &LibraryManagement, library: &TypedLibrary) -
             return health;
         }
     };
-    let root_revisions: BTreeMap<String, String> = crate::policy::normalize(library)
-        .map(|normalized| {
-            normalized
-                .library_roots
-                .iter()
-                .map(|root| (root.id.clone(), crate::policy::root_revision(root)))
-                .collect()
-        })
-        .unwrap_or_default();
+    let root_revisions: BTreeMap<String, String> = normalized
+        .iter()
+        .flat_map(|known| &known.library_roots)
+        .map(|root| (root.id.clone(), crate::policy::root_revision(root)))
+        .collect();
     for assignment in &settings.root_assignments {
-        if !active_automatic(Some(assignment)) {
+        if !active_automatic(Some(assignment)) || gone(&assignment.root_id) {
             continue;
         }
         let pinned = pin_profile(settings, assignment)
