@@ -128,4 +128,64 @@ describe('DuplicateAlbums', () => {
 			.element(page.getByRole('link', { name: 'Merge copies...' }))
 			.not.toBeInTheDocument();
 	});
+
+	it('lists a repeated recording as its own group with album links and no Merge', async () => {
+		signIn('admin');
+		fakeApi({
+			'GET /api/v3/library/duplicates': {
+				items: [
+					{
+						id: 'recording:rec-732',
+						title: 'Song',
+						artist: 'Aurora',
+						classes: ['repeated_recording'],
+						copies: [
+							{
+								album_id: 'album-1',
+								title: 'First Pressing',
+								artist: 'Aurora',
+								cover_available: false,
+								decision_source: null,
+								doubted: false,
+								evidence: 'recording',
+								formats: ['flac'],
+								release_mbid: null,
+								total_size_bytes: 30_000_000,
+								track_count: 1
+							},
+							{
+								album_id: 'album-2',
+								title: 'Second Pressing',
+								artist: 'Aurora',
+								cover_available: false,
+								decision_source: null,
+								doubted: false,
+								evidence: 'recording',
+								formats: ['flac'],
+								release_mbid: null,
+								total_size_bytes: 30_000_000,
+								track_count: 1
+							}
+						]
+					}
+				],
+				next_cursor: null,
+				total: 1
+			}
+		});
+
+		await renderWithQuery(DuplicateAlbums, {});
+
+		await expect.element(page.getByText('Repeated recording')).toBeVisible();
+		await expect
+			.element(page.getByRole('link', { name: 'Open First Pressing' }))
+			.toHaveAttribute('href', '/album/album-1');
+		await expect
+			.element(page.getByRole('link', { name: 'Open Second Pressing' }))
+			.toHaveAttribute('href', '/album/album-2');
+		await expect.element(page.getByText('Shares the recording').first()).toBeVisible();
+		await expect
+			.element(page.getByRole('link', { name: 'Merge copies...' }))
+			.not.toBeInTheDocument();
+	});
 });

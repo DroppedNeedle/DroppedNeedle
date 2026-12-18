@@ -58838,7 +58838,8 @@
         "enum": [
           "same_release",
           "different_releases",
-          "incomplete_copy"
+          "incomplete_copy",
+          "repeated_recording"
         ]
       },
       "DuplicateCopyView": {
@@ -58884,7 +58885,7 @@
           },
           "evidence": {
             "$ref": "#/components/schemas/DuplicateEvidence",
-            "description": "How the copy names its group: its match row, its files' tags, or\nits title and album artist."
+            "description": "How the copy names its group: its match row, its files' tags, its\ntitle and album artist, or the recording it holds."
           },
           "formats": {
             "type": "array",
@@ -58936,7 +58937,8 @@
         "enum": [
           "stored_match",
           "file_tags",
-          "same_names"
+          "same_names",
+          "recording"
         ]
       },
       "DuplicateEvidenceKind": {
@@ -58962,14 +58964,14 @@
         "properties": {
           "artist": {
             "type": "string",
-            "description": "The first copy's artist."
+            "description": "The group's artist, read like the title."
           },
           "classes": {
             "type": "array",
             "items": {
               "$ref": "#/components/schemas/DuplicateClass"
             },
-            "description": "What the copies show: a shared release, different releases, a copy\nwith fewer tracks. Empty when none applies."
+            "description": "What the copies show: a shared release, different releases, a copy\nwith fewer tracks, a shared recording. Empty when none applies."
           },
           "copies": {
             "type": "array",
@@ -58979,11 +58981,11 @@
           },
           "id": {
             "type": "string",
-            "description": "The release group the copies share, or `local:<album id>` for\nsame-named albums that own none."
+            "description": "The release group the copies share, `local:<album id>` for\nsame-named albums that own none, or `recording:<recording mbid>`\nfor albums that hold one recording."
           },
           "title": {
             "type": "string",
-            "description": "The first copy's title, to name the group by."
+            "description": "The group's title: the first copy's, or the recording's."
           }
         }
       },
@@ -73113,14 +73115,14 @@
               "properties": {
                 "artist": {
                   "type": "string",
-                  "description": "The first copy's artist."
+                  "description": "The group's artist, read like the title."
                 },
                 "classes": {
                   "type": "array",
                   "items": {
                     "$ref": "#/components/schemas/DuplicateClass"
                   },
-                  "description": "What the copies show: a shared release, different releases, a copy\nwith fewer tracks. Empty when none applies."
+                  "description": "What the copies show: a shared release, different releases, a copy\nwith fewer tracks, a shared recording. Empty when none applies."
                 },
                 "copies": {
                   "type": "array",
@@ -73130,11 +73132,11 @@
                 },
                 "id": {
                   "type": "string",
-                  "description": "The release group the copies share, or `local:<album id>` for\nsame-named albums that own none."
+                  "description": "The release group the copies share, `local:<album id>` for\nsame-named albums that own none, or `recording:<recording mbid>`\nfor albums that hold one recording."
                 },
                 "title": {
                   "type": "string",
-                  "description": "The first copy's title, to name the group by."
+                  "description": "The group's title: the first copy's, or the recording's."
                 }
               }
             }

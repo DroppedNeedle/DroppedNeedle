@@ -2,8 +2,9 @@
 //! is listed with only the albums that own it, a guess its files contradict
 //! counts only under the group its tags name, a copy's release counts only
 //! under its own group, a copy with fewer tracks marks the group, an album
-//! that owns no group joins the group of an album with its names, and the
-//! list pages by cursor. The page is a curator's.
+//! that owns no group joins the group of an album with its names, one
+//! recording on two albums is its own group, and the list pages by cursor.
+//! The page is a curator's.
 
 use axum::http::StatusCode;
 use serde_json::Value;
@@ -15,6 +16,7 @@ const G2: &str = "0a0b0c0d-0001-4000-8000-000000000002";
 const G3: &str = "0a0b0c0d-0001-4000-8000-000000000003";
 const R1: &str = "0a0b0c0d-0002-4000-8000-000000000001";
 const R3: &str = "0a0b0c0d-0002-4000-8000-000000000003";
+const REC: &str = "0a0b0c0d-0004-4000-8000-000000000001";
 
 /// Album `id` titled `title` with `tracks` indexed files whose tags name
 /// `tag`, its match row `(group, release)` (`release` may be absent) and its
@@ -183,4 +185,226 @@ async fn duplicates_list_every_owned_group_and_page_by_cursor() {
         .call("GET", path, &[("authorization", user.as_str())], None)
         .await;
     assert_eq!(status, StatusCode::FORBIDDEN, "a plain user is refused");
+}
+
+#[tokio::test]
+async fn duplicates_list_repeated_recordings_across_albums() {
+    let app = TestApp::start("library-duplicates-recordings").await;
+    let admin = app.login_admin().await;
+    let music = app.config.root_app_dir.join("music");
+    std::fs::create_dir_all(&music).expect("music dir");
+    app.add_library_folder("r1", &music).await;
+
+    let seed = "INSERT INTO local_artists (id, display_name, folded_name, kind, created_at, \
+                updated_at) VALUES ('a1', 'Aurora', 'aurora', 'group', 1000, 1000);"
+        .to_owned()
+        + &album("al1", "Title al1", 1000, 2, None, None, None)
+        + &album("al2", "Title al2", 1100, 2, None, None, None)
+        + &format!(
+            "UPDATE local_tracks SET embedded_recording_mbid = '{REC}' \
+             WHERE local_album_id IN ('al1', 'al2') AND track_number = 1;"
+        );
+    app.seed(&seed).await;
+
+    let (status, body) = app
+        .call(
+            "GET",
+            "/api/v3/library/duplicates?limit=10",
+            &[("authorization", admin.as_str())],
+            None,
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let items = body["items"].as_array().expect("items");
+    assert_eq!(items.len(), 1, "one group holds both albums: {body}");
+    let group = &items[0];
+    assert_eq!(group["id"], format!("recording:{REC}"), "{group}");
+    assert_eq!(group["title"], "Song 1", "{group}");
+    assert_eq!(group["artist"], "Aurora", "{group}");
+    assert_eq!(
+        group["classes"],
+        serde_json::json!(["repeated_recording"]),
+        "{group}"
+    );
+    assert_eq!(copy_ids(group), ["al1", "al2"], "{group}");
+    for copy in group["copies"].as_array().expect("copies") {
+        assert_eq!(copy["evidence"], "recording", "{copy}");
+        assert_eq!(copy["release_mbid"], Value::Null, "{copy}");
+        assert_eq!(copy["doubted"], false, "{copy}");
+    }
+}
+
+#[tokio::test]
+async fn duplicates_list_repeated_recordings_by_stored_track_identity() {
+    let app = TestApp::start("library-duplicates-recordings-stored").await;
+    let admin = app.login_admin().await;
+    let music = app.config.root_app_dir.join("music");
+    std::fs::create_dir_all(&music).expect("music dir");
+    app.add_library_folder("r1", &music).await;
+
+    // Two accepted albums on different release groups, each naming the same
+    // recording for its first file.
+    let seed = "INSERT INTO local_artists (id, display_name, folded_name, kind, created_at, \
+                updated_at) VALUES ('a1', 'Aurora', 'aurora', 'group', 1000, 1000);"
+        .to_owned()
+        + &album(
+            "al1",
+            "Title al1",
+            1000,
+            2,
+            None,
+            Some((G1, Some(R1))),
+            None,
+        )
+        + &album(
+            "al2",
+            "Title al2",
+            1100,
+            2,
+            None,
+            Some((G2, Some(R3))),
+            None,
+        )
+        + &format!(
+            "INSERT INTO local_track_external_identities (local_track_id, provider, \
+             recording_mbid, release_mbid, release_track_mbid, decision_source, selected_at) \
+             VALUES ('al1-1', 'musicbrainz', '{REC}', 'rel-1', NULL, 'automatic', 1000), \
+             ('al2-1', 'musicbrainz', '{REC}', 'rel-2', NULL, 'automatic', 1000);"
+        );
+    app.seed(&seed).await;
+
+    let (status, body) = app
+        .call(
+            "GET",
+            "/api/v3/library/duplicates?limit=10",
+            &[("authorization", admin.as_str())],
+            None,
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let items = body["items"].as_array().expect("items");
+    assert_eq!(items.len(), 1, "one group holds both albums: {body}");
+    let group = &items[0];
+    assert_eq!(group["id"], format!("recording:{REC}"), "{group}");
+    assert_eq!(copy_ids(group), ["al1", "al2"], "{group}");
+    assert_eq!(
+        group["classes"],
+        serde_json::json!(["repeated_recording"]),
+        "{group}"
+    );
+    for copy in group["copies"].as_array().expect("copies") {
+        assert_eq!(copy["evidence"], "recording", "{copy}");
+    }
+}
+
+#[tokio::test]
+async fn duplicates_leave_malformed_recordings_out() {
+    let app = TestApp::start("library-duplicates-recordings-malformed").await;
+    let admin = app.login_admin().await;
+    let music = app.config.root_app_dir.join("music");
+    std::fs::create_dir_all(&music).expect("music dir");
+    app.add_library_folder("r1", &music).await;
+
+    // al1 and al2 are tagged with a blank and a garbage recording id; al3 and
+    // al4 carry the same on accepted stored track identities. None names a
+    // well-formed MBID, so none holds a recording.
+    let seed = "INSERT INTO local_artists (id, display_name, folded_name, kind, created_at, \
+                updated_at) VALUES ('a1', 'Aurora', 'aurora', 'group', 1000, 1000);"
+        .to_owned()
+        + &album("al1", "Title al1", 1000, 2, None, None, None)
+        + &album("al2", "Title al2", 1100, 2, None, None, None)
+        + &album(
+            "al3",
+            "Title al3",
+            1200,
+            2,
+            None,
+            Some((G1, Some(R1))),
+            None,
+        )
+        + &album(
+            "al4",
+            "Title al4",
+            1300,
+            2,
+            None,
+            Some((G2, Some(R3))),
+            None,
+        )
+        + "UPDATE local_tracks SET embedded_recording_mbid = '' \
+           WHERE local_album_id = 'al1' AND track_number = 1; \
+           UPDATE local_tracks SET embedded_recording_mbid = 'not-an-mbid' \
+           WHERE local_album_id = 'al2' AND track_number = 1; \
+           INSERT INTO local_track_external_identities (local_track_id, provider, \
+           recording_mbid, release_mbid, release_track_mbid, decision_source, selected_at) \
+           VALUES ('al3-1', 'musicbrainz', 'not-an-mbid', 'rel-3', NULL, 'automatic', 1000), \
+           ('al4-1', 'musicbrainz', '', 'rel-4', NULL, 'automatic', 1000);";
+    app.seed(&seed).await;
+
+    let (status, body) = app
+        .call(
+            "GET",
+            "/api/v3/library/duplicates?limit=10",
+            &[("authorization", admin.as_str())],
+            None,
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["items"], serde_json::json!([]), "{body}");
+}
+
+#[tokio::test]
+async fn duplicates_leave_one_album_holding_a_recording_out() {
+    let app = TestApp::start("library-duplicates-recording-one").await;
+    let admin = app.login_admin().await;
+    let music = app.config.root_app_dir.join("music");
+    std::fs::create_dir_all(&music).expect("music dir");
+    app.add_library_folder("r1", &music).await;
+
+    let seed = "INSERT INTO local_artists (id, display_name, folded_name, kind, created_at, \
+                updated_at) VALUES ('a1', 'Aurora', 'aurora', 'group', 1000, 1000);"
+        .to_owned()
+        + &album("al1", "Title al1", 1000, 2, None, None, None)
+        + "UPDATE local_tracks SET embedded_recording_mbid = '0a0b0c0d-0004-4000-8000-000000000001' \
+           WHERE local_album_id = 'al1' AND track_number = 1;";
+    app.seed(&seed).await;
+
+    let (status, body) = app
+        .call(
+            "GET",
+            "/api/v3/library/duplicates?limit=10",
+            &[("authorization", admin.as_str())],
+            None,
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["items"], serde_json::json!([]), "{body}");
+}
+
+#[tokio::test]
+async fn duplicates_leave_one_album_holding_a_recording_twice_out() {
+    let app = TestApp::start("library-duplicates-recording-twice").await;
+    let admin = app.login_admin().await;
+    let music = app.config.root_app_dir.join("music");
+    std::fs::create_dir_all(&music).expect("music dir");
+    app.add_library_folder("r1", &music).await;
+
+    let seed = "INSERT INTO local_artists (id, display_name, folded_name, kind, created_at, \
+                updated_at) VALUES ('a1', 'Aurora', 'aurora', 'group', 1000, 1000);"
+        .to_owned()
+        + &album("al1", "Title al1", 1000, 2, None, None, None)
+        + "UPDATE local_tracks SET embedded_recording_mbid = '0a0b0c0d-0004-4000-8000-000000000001' \
+           WHERE local_album_id = 'al1';";
+    app.seed(&seed).await;
+
+    let (status, body) = app
+        .call(
+            "GET",
+            "/api/v3/library/duplicates?limit=10",
+            &[("authorization", admin.as_str())],
+            None,
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["items"], serde_json::json!([]), "{body}");
 }

@@ -17764,7 +17764,7 @@ export interface components {
          * @description What a group's copies show. A group lists every one that applies.
          * @enum {string}
          */
-        DuplicateClass: "same_release" | "different_releases" | "incomplete_copy";
+        DuplicateClass: "same_release" | "different_releases" | "incomplete_copy" | "repeated_recording";
         /** @description One album in a duplicate group. */
         DuplicateCopyView: {
             /** @description The local album id; its page opens on it. */
@@ -17780,8 +17780,8 @@ export interface components {
             /** @description Its match is a guess its files contradict. */
             doubted: boolean;
             /**
-             * @description How the copy names its group: its match row, its files' tags, or
-             *     its title and album artist.
+             * @description How the copy names its group: its match row, its files' tags, its
+             *     title and album artist, or the recording it holds.
              */
             evidence: components["schemas"]["DuplicateEvidence"];
             /** @description The distinct file formats of its indexed tracks, sorted. */
@@ -17808,7 +17808,7 @@ export interface components {
          * @description How one copy names its group.
          * @enum {string}
          */
-        DuplicateEvidence: "stored_match" | "file_tags" | "same_names";
+        DuplicateEvidence: "stored_match" | "file_tags" | "same_names" | "recording";
         /**
          * @description Duplicate evidence kinds, ordered weakest-last:
          *     exact_discogs_url < release_group < barcode < similar.
@@ -17817,20 +17817,21 @@ export interface components {
         DuplicateEvidenceKind: "exact_discogs_url" | "release_group" | "barcode" | "similar";
         /** @description Albums the library lists more than once. */
         DuplicateGroupView: {
-            /** @description The first copy's artist. */
+            /** @description The group's artist, read like the title. */
             artist: string;
             /**
              * @description What the copies show: a shared release, different releases, a copy
-             *     with fewer tracks. Empty when none applies.
+             *     with fewer tracks, a shared recording. Empty when none applies.
              */
             classes: components["schemas"]["DuplicateClass"][];
             copies: components["schemas"]["DuplicateCopyView"][];
             /**
-             * @description The release group the copies share, or `local:<album id>` for
-             *     same-named albums that own none.
+             * @description The release group the copies share, `local:<album id>` for
+             *     same-named albums that own none, or `recording:<recording mbid>`
+             *     for albums that hold one recording.
              */
             id: string;
-            /** @description The first copy's title, to name the group by. */
+            /** @description The group's title: the first copy's, or the recording's. */
             title: string;
         };
         /**
@@ -24369,20 +24370,21 @@ export interface components {
         /** @description One page of a list. */
         Page_DuplicateGroupView: {
             items: {
-                /** @description The first copy's artist. */
+                /** @description The group's artist, read like the title. */
                 artist: string;
                 /**
                  * @description What the copies show: a shared release, different releases, a copy
-                 *     with fewer tracks. Empty when none applies.
+                 *     with fewer tracks, a shared recording. Empty when none applies.
                  */
                 classes: components["schemas"]["DuplicateClass"][];
                 copies: components["schemas"]["DuplicateCopyView"][];
                 /**
-                 * @description The release group the copies share, or `local:<album id>` for
-                 *     same-named albums that own none.
+                 * @description The release group the copies share, `local:<album id>` for
+                 *     same-named albums that own none, or `recording:<recording mbid>`
+                 *     for albums that hold one recording.
                  */
                 id: string;
-                /** @description The first copy's title, to name the group by. */
+                /** @description The group's title: the first copy's, or the recording's. */
                 title: string;
             }[];
             /** @description Pass back as `cursor` for the next page; null on the last. */
