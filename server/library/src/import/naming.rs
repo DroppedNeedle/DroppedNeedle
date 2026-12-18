@@ -1,8 +1,8 @@
 //! Where an imported file goes: the library's import naming script,
 //! rendered by the one script language (`management::script`) over the
 //! variables Library Management names files with, built from the tags the
-//! import writes. The same release and script give the same path here and
-//! in a management preview with default path settings.
+//! import writes. The same release, script and path settings give the same
+//! path here and in a management preview.
 
 use droppedneedle_kernel::runtime_config::sections::{ExtensionCase, PathCompatibilitySettings};
 use droppedneedle_kernel::runtime_config::settings_error::SettingsError;
@@ -70,16 +70,16 @@ pub fn variables_with_extension_case(
 }
 
 /// The relative path `script` gives a file under the root at `root`,
-/// cleaned with Library Management's default path settings. The file name
-/// must be a name followed by `.{ext}`: a file without its audio
-/// extension could be neither placed nor scanned.
-pub fn render(script: &str, variables: &Variables, root: &str) -> Result<String, ScriptFault> {
-    let path = render_path(
-        script,
-        variables,
-        &PathCompatibilitySettings::default(),
-        root,
-    )?;
+/// cleaned with `compat`. The file name must be a name followed by
+/// `.{ext}`: a file without its audio extension could be neither placed
+/// nor scanned.
+pub fn render_with(
+    script: &str,
+    variables: &Variables,
+    compat: &PathCompatibilitySettings,
+    root: &str,
+) -> Result<String, ScriptFault> {
+    let path = render_path(script, variables, compat, root)?;
     let ext = variables.get("ext").map(Value::text).unwrap_or_default();
     let file_name = path.rsplit('/').next().unwrap_or_default();
     let named = file_name
@@ -97,6 +97,17 @@ pub fn render(script: &str, variables: &Variables, root: &str) -> Result<String,
         });
     }
     Ok(path)
+}
+
+/// [`render_with`] under Library Management's default path settings, for
+/// callers with no folder: script preview, presets and tests.
+pub fn render(script: &str, variables: &Variables, root: &str) -> Result<String, ScriptFault> {
+    render_with(
+        script,
+        variables,
+        &PathCompatibilitySettings::default(),
+        root,
+    )
 }
 
 /// The built-in example albums scripts and path rules are shown against.
