@@ -315,8 +315,16 @@ impl LocalCatalog {
         view: &LibraryView,
         ids: &[String],
     ) -> Result<Vec<ArtistRecord>, StoreError> {
-        let seen = self.seen(view).await?;
-        self.hydrate_artists(&seen, ids).await
+        if ids.is_empty() {
+            return Ok(Vec::new());
+        }
+        let view = view.clone();
+        let wanted = ids.to_vec();
+        self.read("library.artists.list", move |conn| {
+            let seen = super::view::Seen::rule_in(conn, &view)?;
+            super::sqlite::hydrate_artists_on_conn(conn, &seen, &wanted)
+        })
+        .await
     }
 
     /// The release groups among `groups`, as the catalog spells them, that

@@ -1444,10 +1444,12 @@ pub(crate) async fn list_smart_tracks(
         .catalog
         .list_tracks(view, &filter, sort, descending, limit, &after)
         .await?;
+    let albums = page.items.iter().map(|record| record.album_id.as_str());
+    let places = list_places(deps, view, albums).await?;
     Ok(TrackListPage {
         server_plays: None,
         play_stats: None,
-        items: track_views(deps, view, page.items).await?,
+        items: placed_tracks(deps, view.user_id(), page.items, &places).await?,
         total: page.total,
         next: next_cursor(order, &after, None, page.next),
     })
@@ -1457,13 +1459,8 @@ pub(crate) async fn list_smart_tracks(
 /// play count, then the server's review queue, unidentified albums and last
 /// finished scan, which are work on the one set of files.
 pub async fn stats(deps: &LibraryDeps, view: &LibraryView) -> Result<StatsView, LibraryFailure> {
-    let seen = deps.catalog.seen(view).await?;
-    let record = deps.catalog.stats_in(&seen).await?;
+    let (record, (albums, artists, tracks)) = deps.catalog.stats_and_favorites(view).await?;
     let extras = deps.catalog.stats_extras().await?;
-    let (albums, artists, tracks) = deps
-        .catalog
-        .favorite_counts_in(view.user_id(), &seen)
-        .await?;
     let your_plays = deps.catalog.user_play_count(view.user_id()).await?;
     let lossless_tracks = record
         .format_breakdown

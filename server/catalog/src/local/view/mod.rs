@@ -33,9 +33,21 @@ use rusqlite::{Connection, Row, Statement};
 
 use self::sql::{ArtistTally, RandomPick, ViewLead, ViewRule, ViewTally};
 use super::models::{LibraryPlace, LibraryViewKind};
-use super::sql::{CATALOG_REVISION, STATS};
-use super::store::{CatalogMemo, LocalCatalog, Tally, count, scalar, unsigned};
-use super::stores::StoreError;
+use super::sql::{CATALOG_REVISION, LetterCount, STATS};
+use super::store::{CatalogMemo, LocalCatalog, Tally, count, rows, scalar, unsigned};
+use super::stores::{AlbumSort, StoreError};
+
+/// Album letter counts over the whole catalog for `ViewLead::Everything`
+/// (kept inside `local::view` so only listed readers invoke `sql::album_letters`).
+pub(crate) fn album_letters_everything(
+    conn: &Connection,
+    sort: AlbumSort,
+    favorites: bool,
+    values: &[Value],
+) -> rusqlite::Result<Vec<LetterCount>> {
+    let text = super::sql::album_letters(sort, favorites);
+    rows(conn, &text, values, LetterCount::read)
+}
 
 /// Which part of the library one request reads, for whom.
 #[derive(Debug, Clone)]
@@ -110,38 +122,20 @@ pub(crate) struct Size {
 }
 
 /// Whether a request's view narrows its lists.
+#[cfg(test)]
 #[derive(Debug, Clone)]
 pub(crate) enum ViewScope {
-    /// It does not: every list is the one with no view. Carries the catalog
-    /// revision when the head check already read it.
-    Everything(Option<i64>),
-    /// It does: each list reads the person's head beside its rows via the
-    /// shared memo, or reuses the `Seen` already read during scope detection.
-    Narrowed(LibraryView, CatalogMemo, Option<Seen>),
+    /// It does not: every list is the one with no view.
+    Everything,
+    /// It does.
+    Narrowed,
 }
 
+#[cfg(test)]
 impl ViewScope {
     /// Whether the view narrows the lists.
     pub(crate) fn narrows(&self) -> bool {
-        matches!(self, Self::Narrowed(..))
-    }
-
-    /// The catalog revision already read when resolving this scope, if any.
-    pub(crate) fn revision(&self) -> Option<i64> {
-        match self {
-            Self::Everything(revision) => *revision,
-            Self::Narrowed(_, _, seen) => seen.as_ref().and_then(Seen::revision),
-        }
-    }
-
-    /// The view as `conn`'s snapshot has it. Read in the closure of the
-    /// list it serves: the lead it picks and the key its totals are kept
-    /// under must be those of the rows the list reads.
-    pub(crate) fn seen(&self, conn: &Connection) -> rusqlite::Result<Seen> {
-        match self {
-            Self::Everything(revision) => Ok(Seen::everything_at(*revision)),
-            Self::Narrowed(view, memo, _) => Seen::read_in(conn, view, memo),
-        }
+        matches!(self, Self::Narrowed)
     }
 }
 
@@ -204,9 +198,47 @@ impl Seen {
         }
     }
 
+    /// Lightweight view check for reads that only need `rule()` / `is_empty()`
+    /// (not `revision` or catalog `size`), skipping `CATALOG_REVISION` and
+    /// `STATS`.
+    pub(crate) fn rule_in(conn: &Connection, view: &LibraryView) -> rusqlite::Result<Self> {
+        if view.kind == LibraryViewKind::Server {
+            return Ok(Self::everything());
+        }
+        let mut seen = Self {
+            view: view.clone(),
+            ..Self::everything()
+        };
+        if view.kind == LibraryViewKind::Nobody {
+            let any: bool = seen.scalar(conn, sql::ANY_IN_NOBODYS.text(), &[])?;
+            seen.rule = ViewRule::Nobody;
+            seen.empty = !any;
+            return Ok(seen);
+        }
+        let head = seen.head(conn)?;
+        let (removed, members, stamp) =
+            (unsigned(head.removed), unsigned(head.members), head.stamp);
+        let driving = if view.whole { removed } else { members };
+        let mine = view.kind == LibraryViewKind::Mine;
+        if driving == 0 {
+            if mine == view.whole {
+                return Ok(Self::everything());
+            }
+            seen.empty = true;
+        }
+        seen.rule = if mine {
+            ViewRule::Mine
+        } else {
+            ViewRule::NotMine
+        };
+        seen.rows = driving as f64;
+        seen.stamp = stamp;
+        Ok(seen)
+    }
+
     /// Read `view` in `conn`'s snapshot, recalling the person's head and the
     /// catalog size from `memo` at the snapshot's `catalog_revision`.
-    fn read_in(
+    pub(crate) fn read_in(
         conn: &Connection,
         view: &LibraryView,
         memo: &CatalogMemo,
@@ -486,6 +518,40 @@ impl Seen {
             .collect())
     }
 
+    /// Totals of the view's artists inside an already-open WAL snapshot,
+    /// recalling from `memo` or computing and storing on `conn`.
+    pub(crate) fn artist_totals_on_conn<F>(
+        &self,
+        conn: &Connection,
+        memo: &CatalogMemo,
+        key: &str,
+        personal: bool,
+        count: F,
+    ) -> rusqlite::Result<Vec<u64>>
+    where
+        F: FnOnce(&Connection, &Self) -> rusqlite::Result<Vec<u64>>,
+    {
+        let remembered = self.remembered_as(self.rule, key).filter(|_| !personal);
+        let revision = if remembered.is_some() {
+            match self.revision {
+                Some(rev) => Some(rev),
+                None => Some(scalar(conn, CATALOG_REVISION.text(), &[])?),
+            }
+        } else {
+            None
+        };
+        if let (Some(rev), Some(k)) = (revision, &remembered)
+            && let Some(cached) = memo.recall_counted(rev, k)
+        {
+            return Ok(cached);
+        }
+        let value = count(conn, self)?;
+        if let (Some(rev), Some(k)) = (revision, remembered) {
+            memo.keep_counted(rev, k, value.clone());
+        }
+        Ok(value)
+    }
+
     /// Named tallies over the view inside an already-open WAL snapshot,
     /// recalling from `memo` or computing and storing on `conn` in one read.
     pub(crate) fn tallies_on_conn(
@@ -643,32 +709,25 @@ fn read_size_on_conn(
 }
 
 impl LocalCatalog {
-    /// Whether `view` narrows what a list shows. A removal that lands after
-    /// this read shows from the next request on, as one made after it.
+    /// Whether `view` narrows what a list shows.
+    #[cfg(test)]
     pub(crate) async fn view_scope(&self, view: &LibraryView) -> Result<ViewScope, StoreError> {
         if view.kind == LibraryViewKind::Server {
-            return Ok(ViewScope::Everything(None));
+            return Ok(ViewScope::Everything);
         }
-        let memo = self.catalog_memo();
         if !view.whole || view.kind != LibraryViewKind::Mine {
-            return Ok(ViewScope::Narrowed(view.clone(), memo, None));
+            return Ok(ViewScope::Narrowed);
         }
-        let view_owned = view.clone();
-        let memo_read = memo.clone();
-        let seen = self
-            .read("library.view.head", move |conn| {
-                Seen::read_in(conn, &view_owned, &memo_read)
-            })
-            .await?;
-        if seen.is_everything() {
-            Ok(ViewScope::Everything(seen.revision()))
+        let seen = self.seen(view).await?;
+        Ok(if seen.is_everything() {
+            ViewScope::Everything
         } else {
-            Ok(ViewScope::Narrowed(view.clone(), memo, Some(seen)))
-        }
+            ViewScope::Narrowed
+        })
     }
 
-    /// `view` for reads that share no snapshot with its head: each applies
-    /// the rule to the rows it meets.
+    /// `view` in a read of its own, for tests inspecting lead choices.
+    #[cfg(test)]
     pub(crate) async fn seen(&self, view: &LibraryView) -> Result<Seen, StoreError> {
         if view.kind == LibraryViewKind::Server {
             return Ok(Seen::everything());
@@ -677,138 +736,6 @@ impl LocalCatalog {
         let memo = self.catalog_memo();
         self.read("library.view.head", move |conn| {
             Seen::read_in(conn, &view, &memo)
-        })
-        .await
-    }
-
-    /// `scope` in a read of its own, reusing the head already read when
-    /// `scope` carries it, or none at all where nothing narrows.
-    pub(crate) async fn seen_in(&self, scope: &ViewScope) -> Result<Seen, StoreError> {
-        match scope {
-            ViewScope::Everything(revision) => Ok(Seen::everything_at(*revision)),
-            ViewScope::Narrowed(_, _, Some(seen)) => Ok(seen.clone()),
-            ViewScope::Narrowed(view, memo, None) => {
-                let view = view.clone();
-                let memo = memo.clone();
-                self.read("library.view.head", move |conn| {
-                    Seen::read_in(conn, &view, &memo)
-                })
-                .await
-            }
-        }
-    }
-
-    /// Totals over the view, remembered under its key unless `personal`
-    /// (hearts and ratings do not move the revision): `count` runs for the
-    /// view's lead, and where the view leaves out the fewer albums its
-    /// totals are everyone's, remembered for all, less theirs. The count
-    /// may come from a later snapshot than its key; the write that made it
-    /// later also moves the key, so nothing reads it for long.
-    pub(crate) async fn seen_totals<F>(
-        &self,
-        seen: &Seen,
-        key: &str,
-        personal: bool,
-        name: &'static str,
-        count: F,
-    ) -> Result<Vec<u64>, StoreError>
-    where
-        F: Fn(&Connection, &Seen, ViewLead) -> rusqlite::Result<Vec<u64>> + Clone + Send + 'static,
-    {
-        let (tally, less) = seen.totals();
-        let counted = self
-            .totals_of(seen, tally.lead(), key, personal, name, count.clone())
-            .await?;
-        if !less {
-            return Ok(counted);
-        }
-        let all = self
-            .totals_of(seen, ViewLead::Everything, key, personal, name, count)
-            .await?;
-        Ok(all
-            .into_iter()
-            .zip(counted)
-            .map(|(all, left_out)| all.saturating_sub(left_out))
-            .collect())
-    }
-
-    async fn totals_of<F>(
-        &self,
-        seen: &Seen,
-        lead: ViewLead,
-        key: &str,
-        personal: bool,
-        name: &'static str,
-        count: F,
-    ) -> Result<Vec<u64>, StoreError>
-    where
-        F: Fn(&Connection, &Seen, ViewLead) -> rusqlite::Result<Vec<u64>> + Send + 'static,
-    {
-        let key = seen.remembered_as(lead.rule(), key).filter(|_| !personal);
-        let revision = seen.revision();
-        let seen = seen.clone();
-        let count = move |conn: &Connection| count(conn, &seen, lead);
-        match key {
-            Some(key) => self.totals_at(revision, key, name, count).await,
-            None => self.read(name, count).await,
-        }
-    }
-
-    /// Totals of the view's artists, remembered under its key unless
-    /// `personal`. An artist can be on both sides of a view, so these never
-    /// add up to everyone's: `count` reads the view's own
-    /// [`Seen::artists`].
-    pub(crate) async fn seen_artist_totals<F>(
-        &self,
-        seen: &Seen,
-        key: &str,
-        personal: bool,
-        name: &'static str,
-        count: F,
-    ) -> Result<Vec<u64>, StoreError>
-    where
-        F: FnOnce(&Connection, &Seen) -> rusqlite::Result<Vec<u64>> + Send + 'static,
-    {
-        let key = seen.remembered_as(seen.rule, key).filter(|_| !personal);
-        let revision = seen.revision();
-        let seen = seen.clone();
-        let count = move |conn: &Connection| count(conn, &seen);
-        match key {
-            Some(key) => self.totals_at(revision, key, name, count).await,
-            None => self.read(name, count).await,
-        }
-    }
-
-    /// Named tallies over the view, remembered and taken away as
-    /// [`LocalCatalog::seen_totals`] does, in the order `rank` gives.
-    pub(crate) async fn seen_tallies(
-        &self,
-        seen: &Seen,
-        name: &'static str,
-        statement: fn(ViewTally) -> String,
-        map: fn(&Row<'_>) -> rusqlite::Result<Tally>,
-    ) -> Result<Vec<Tally>, StoreError> {
-        if seen.is_empty() {
-            return Ok(Vec::new());
-        }
-        let memo = self.catalog_memo();
-        let (tally, less) = seen.totals();
-        if let Some(revision) = seen.revision() {
-            let cached_counted = seen
-                .remembered_as(tally.lead().rule(), name)
-                .and_then(|key| memo.recall_tallies(revision, &key));
-            if let Some(counted) = cached_counted {
-                if !less {
-                    return Ok(counted);
-                }
-                if let Some(all) = memo.recall_tallies(revision, name) {
-                    return Ok(subtract_tallies(all, counted));
-                }
-            }
-        }
-        let held = seen.clone();
-        self.read(name, move |conn| {
-            held.tallies_on_conn(conn, &memo, name, statement, map)
         })
         .await
     }
@@ -872,6 +799,34 @@ impl LocalCatalog {
         .await
         .map(|places| places.into_iter().collect())
     }
+}
+
+/// Recall or compute a catalog-wide memoized total vector inside an already-open
+/// WAL snapshot (no second pooled read).
+pub(crate) fn cached_counted_on_conn<F>(
+    conn: &Connection,
+    memo: &CatalogMemo,
+    revision: Option<i64>,
+    key: String,
+    personal: bool,
+    count: F,
+) -> rusqlite::Result<Vec<u64>>
+where
+    F: FnOnce(&Connection) -> rusqlite::Result<Vec<u64>>,
+{
+    if personal {
+        return count(conn);
+    }
+    let rev = match revision {
+        Some(rev) => rev,
+        None => scalar(conn, CATALOG_REVISION.text(), &[])?,
+    };
+    if let Some(cached) = memo.recall_counted(rev, &key) {
+        return Ok(cached);
+    }
+    let value = count(conn)?;
+    memo.keep_counted(rev, key, value.clone());
+    Ok(value)
 }
 
 /// Subtract `counted` (left-out tallies) from `all`, dropping empty buckets
