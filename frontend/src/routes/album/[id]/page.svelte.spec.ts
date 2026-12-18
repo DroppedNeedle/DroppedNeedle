@@ -1381,7 +1381,7 @@ describe('empty copies and forgetting an empty album', () => {
 		status = (id) => ({
 			album_id: id === localAlbumId ? localAlbumId : liveCopyId,
 			in_library: id !== localAlbumId,
-			place: 'not_held',
+			place: id !== localAlbumId ? 'yours' : 'not_held',
 			track_count: id === localAlbumId ? 0 : 4,
 			tracks: []
 		});
