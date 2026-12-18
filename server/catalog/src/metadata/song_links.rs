@@ -10,7 +10,8 @@
 //! than a guess. Spotify is read with the server's Spotify app, without
 //! anyone's sign-in, and YouTube only while it is switched on. A Deezer
 //! short link is followed one hop and counts only when it lands on a
-//! Deezer track. Ids must match each service's pattern, and logs carry
+//! Deezer track; a Spotify short link takes one hop to `spotify.app.link`
+//! and counts only when that page names one Spotify track. Ids must match each service's pattern, and logs carry
 //! `service:id`, never the link.
 
 use std::fmt;
@@ -50,6 +51,8 @@ pub enum SongLink {
     YouTube(String),
     /// A Deezer short link's code (`link.deezer.com/s/{code}`).
     DeezerShort(String),
+    /// A Spotify short link's code (`spotify.link/{code}`).
+    SpotifyShort(String),
 }
 
 impl fmt::Display for SongLink {
@@ -60,6 +63,7 @@ impl fmt::Display for SongLink {
             Self::Spotify(id) => write!(f, "spotify:{id}"),
             Self::YouTube(id) => write!(f, "youtube:{id}"),
             Self::DeezerShort(code) => write!(f, "deezer-short:{code}"),
+            Self::SpotifyShort(code) => write!(f, "spotify-short:{code}"),
         }
     }
 }
@@ -100,12 +104,8 @@ fn parse_word(word: &str) -> Option<SongLink> {
         }
         ("www.youtube.com" | "youtube.com" | "m.youtube.com", ["shorts", id])
         | ("youtu.be", [id]) => youtube_id(id).map(SongLink::YouTube),
-        ("link.deezer.com", ["s", code]) => {
-            let ok = !code.is_empty()
-                && code.len() <= 40
-                && code.bytes().all(|b| b.is_ascii_alphanumeric());
-            ok.then(|| SongLink::DeezerShort((*code).to_owned()))
-        }
+        ("link.deezer.com", ["s", code]) => short_code(code).map(SongLink::DeezerShort),
+        ("spotify.link", [code]) => short_code(code).map(SongLink::SpotifyShort),
         ("song.link", ["s", id]) => spotify_id(id).map(SongLink::Spotify),
         ("song.link", ["d", id]) => store_id(id).map(SongLink::Deezer),
         // shortcut: song.link's Apple ids carry no store, so the US one is
@@ -121,6 +121,12 @@ fn apple(country: &str, id: &str) -> Option<SongLink> {
         id: store_id(id)?,
         country: country_ok.then(|| country.to_ascii_lowercase())?,
     })
+}
+
+/// A short link's code: 1 to 40 letters and digits.
+fn short_code(code: &str) -> Option<String> {
+    (!code.is_empty() && code.len() <= 40 && code.bytes().all(|b| b.is_ascii_alphanumeric()))
+        .then(|| code.to_owned())
 }
 
 /// A Deezer or Apple id: digits only.
@@ -298,7 +304,9 @@ impl Catalog {
         let started = tokio::time::Instant::now();
         let settings = self.upstream().settings();
         let spotify = match link {
-            SongLink::Spotify(_) => Some(settings.spotify_app().ok_or(LinkUnread::NeedsSpotify)?),
+            SongLink::Spotify(_) | SongLink::SpotifyShort(_) => {
+                Some(settings.spotify_app().ok_or(LinkUnread::NeedsSpotify)?)
+            }
             SongLink::YouTube(_) if !settings.youtube_on() => return Err(LinkUnread::Unreadable),
             _ => None,
         };
@@ -401,14 +409,24 @@ impl Catalog {
                     artist: song.artist_name,
                     duration_secs: song.track_time_millis.map(|ms| ms / 1000),
                 }),
-            SongLink::Spotify(id) => {
+            SongLink::Spotify(_) | SongLink::SpotifyShort(_) => {
                 let Some(app) = spotify else {
                     return Ok(None);
+                };
+                let id = match link {
+                    SongLink::SpotifyShort(code) => {
+                        match upstream.spotify().short_link(code, priority).await? {
+                            Some(id) => id,
+                            None => return Ok(None),
+                        }
+                    }
+                    SongLink::Spotify(id) => id.clone(),
+                    _ => return Ok(None),
                 };
                 let read = upstream.spotify().app_track(
                     &app.client_id,
                     app.client_secret.expose(),
-                    id,
+                    &id,
                     priority,
                 );
                 match read.await {
@@ -522,10 +540,16 @@ mod tests {
                 "https://link.deezer.com/s/31Wq4dKe1ARDAb5TeNIGh",
                 Some(SongLink::DeezerShort("31Wq4dKe1ARDAb5TeNIGh".to_owned())),
             ),
+            (
+                "https://spotify.link/hRkBrwub9xb",
+                Some(SongLink::SpotifyShort("hRkBrwub9xb".to_owned())),
+            ),
             // Not songs, not these services, or not well formed.
             ("https://www.youtube.com/watch?v=short", None),
             ("https://www.youtube.com/channel/hTWKbfoikeg", None),
             ("https://link.deezer.com/s/../track", None),
+            ("https://spotify.link/a/b", None),
+            ("https://spotify.link.example.test/hRkBrwub9xb", None),
             (
                 "https://music.apple.com/us/album/nevermind/1440783617",
                 None,

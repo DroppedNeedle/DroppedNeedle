@@ -390,6 +390,7 @@ pub fn outbound_at(origin: &str) -> droppedneedle::bootstrap::Outbound {
         pwned_passwords: at("pwned/range/"),
         plex_tv: at("plex"),
         spotify_api: at("spotify"),
+        spotify_links: at("spotify-links"),
         spotify_accounts: at("spotify-accounts"),
         spotify_cover_cdn: Some(at("spotify-cdn")),
         ticketmaster: at("ticketmaster"),

@@ -1814,6 +1814,7 @@ mod tests {
             github_api: unused.clone(),
             github_codeload: unused.clone(),
             spotify_api: unused.clone(),
+            spotify_links: unused.clone(),
             spotify_accounts: unused.clone(),
             spotify_cover_cdn: None,
             deezer_images: unused.clone(),
