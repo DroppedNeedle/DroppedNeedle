@@ -2124,6 +2124,13 @@ async fn assert_hot_plans(db: &Db, analyzed: bool) {
             statement.name()
         );
     }
+    let stats_plan = explain(db, sql::STATS.text(), &[]).await;
+    assert!(
+        stats_plan
+            .iter()
+            .any(|line| line.contains("COVERING INDEX idx_local_albums_owned_leader")),
+        "STATS counts owned albums from covering index: {stats_plan:?}"
+    );
     let plan = explain(
         db,
         sql::TRACK_MISS.text(),
