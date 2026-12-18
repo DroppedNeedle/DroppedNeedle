@@ -53,26 +53,25 @@ pub(super) fn reset(
             return Err(CorrectionError::NotFound(reasons::TRACK_NOT_FOUND));
         };
         if dest != track.album_id {
-            tx.execute(
-                crate::corrections::sql::SET_TRACK_ALBUM.text(),
-                params![track.id, dest],
-            )?;
+            tx.prepare_cached(crate::corrections::sql::SET_TRACK_ALBUM.text())?
+                .execute(params![track.id, dest])?;
         }
         let entry = landing.entry(dest).or_insert_with(|| (Vec::new(), false));
         entry.0.push(track.id.clone());
         entry.1 |= created;
     }
 
-    for (dest, (ids, _)) in &landing {
-        if dest == &album.id || ids.is_empty() {
-            continue;
+    {
+        let mut move_playlist =
+            tx.prepare_cached(crate::corrections::sql::MOVE_TRACK_PLAYLIST_ALBUM_ROWS.text())?;
+        for (dest, (ids, _)) in &landing {
+            if dest == &album.id || ids.is_empty() {
+                continue;
+            }
+            let moved_tracks_json = serde_json::to_string(ids)
+                .map_err(|error| rusqlite::Error::ToSqlConversionFailure(Box::new(error)))?;
+            move_playlist.execute(params![album.id, dest, moved_tracks_json])?;
         }
-        let moved_tracks_json = serde_json::to_string(ids)
-            .map_err(|error| rusqlite::Error::ToSqlConversionFailure(Box::new(error)))?;
-        tx.execute(
-            crate::corrections::sql::MOVE_TRACK_PLAYLIST_ALBUM_ROWS.text(),
-            params![album.id, dest, moved_tracks_json],
-        )?;
     }
     crate::holdings::follow_moved_albums(
         tx,
@@ -100,15 +99,11 @@ pub(super) fn reset(
             retired.push((album.id.clone(), Some(successor)));
         }
     } else {
-        let locked: bool = tx.query_row(
-            crate::corrections::sql::ALBUM_HAS_LOCKED_MEMBER.text(),
-            params![album.id],
-            |row| row.get(0),
-        )?;
-        tx.execute(
-            crate::corrections::sql::RESET_ALBUM_GROUPING.text(),
-            params![album.id, locked, crate::clock::ms(now)],
-        )?;
+        let locked: bool = tx
+            .prepare_cached(crate::corrections::sql::ALBUM_HAS_LOCKED_MEMBER.text())?
+            .query_row(params![album.id], |row| row.get(0))?;
+        tx.prepare_cached(crate::corrections::sql::RESET_ALBUM_GROUPING.text())?
+            .execute(params![album.id, locked, crate::clock::ms(now)])?;
     }
 
     // The editions the landing albums hold decide what the reset does to

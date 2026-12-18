@@ -1528,7 +1528,9 @@ pub(crate) fn retarget_references(
         _ => crate::identify::sql::RETARGET_TRACK_PLAYS,
     };
     let (favorites, ratings) = retarget_marks(tx, item_kind, retired_id, surviving_id)?;
-    let plays = tx.execute(plays.text(), params![surviving_id, retired_id])? as u64;
+    let plays = tx
+        .prepare_cached(plays.text())?
+        .execute(params![surviving_id, retired_id])? as u64;
     Ok(favorites + ratings + plays)
 }
 
@@ -1547,27 +1549,19 @@ pub(crate) fn retarget_marks(
     // Copy, then delete: favorite names reference the favorite's key
     // without ON UPDATE, so the key cannot change in place. Deleting the
     // old favorite cascades to its name.
-    tx.execute(
-        crate::identify::sql::COPY_FAVORITES_TO_ITEM.text(),
-        params![surviving_id, item_kind, retired_id],
-    )?;
-    tx.execute(
-        crate::identify::sql::COPY_FAVORITE_NAMES_TO_ITEM.text(),
-        params![surviving_id, item_kind, retired_id],
-    )?;
-    let favorites = tx.execute(
-        crate::identify::sql::DROP_ITEM_FAVORITES.text(),
-        params![item_kind, retired_id],
-    )?;
+    tx.prepare_cached(crate::identify::sql::COPY_FAVORITES_TO_ITEM.text())?
+        .execute(params![surviving_id, item_kind, retired_id])?;
+    tx.prepare_cached(crate::identify::sql::COPY_FAVORITE_NAMES_TO_ITEM.text())?
+        .execute(params![surviving_id, item_kind, retired_id])?;
+    let favorites = tx
+        .prepare_cached(crate::identify::sql::DROP_ITEM_FAVORITES.text())?
+        .execute(params![item_kind, retired_id])?;
     // A person who rated both keeps the survivor's rating.
-    tx.execute(
-        crate::identify::sql::COPY_RATINGS_TO_ITEM.text(),
-        params![surviving_id, item_kind, retired_id],
-    )?;
-    let ratings = tx.execute(
-        crate::identify::sql::DROP_ITEM_RATINGS.text(),
-        params![item_kind, retired_id],
-    )?;
+    tx.prepare_cached(crate::identify::sql::COPY_RATINGS_TO_ITEM.text())?
+        .execute(params![surviving_id, item_kind, retired_id])?;
+    let ratings = tx
+        .prepare_cached(crate::identify::sql::DROP_ITEM_RATINGS.text())?
+        .execute(params![item_kind, retired_id])?;
     Ok((favorites as u64, ratings as u64))
 }
 

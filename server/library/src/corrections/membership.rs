@@ -313,64 +313,41 @@ pub(crate) fn retire(
     successor: &str,
     now: f64,
 ) -> rusqlite::Result<()> {
-    tx.execute(
-        crate::corrections::sql::RETIRE_ALBUM.text(),
-        params![album_id, successor, crate::clock::ms(now)],
-    )?;
-    tx.execute(
-        crate::corrections::sql::REPOINT_RETIRED_ALBUMS.text(),
-        params![album_id, successor],
-    )?;
-    tx.execute(
-        crate::corrections::sql::DROP_OPEN_RETAG_PAIRS.text(),
-        params![album_id],
-    )?;
-    tx.execute(
-        crate::corrections::sql::REPOINT_ALBUM_ALIASES.text(),
-        params![album_id, successor],
-    )?;
-    tx.execute(
-        crate::corrections::sql::ADD_MERGED_ALBUM_ALIAS.text(),
-        params![
+    let now_ms = crate::clock::ms(now);
+    tx.prepare_cached(crate::corrections::sql::RETIRE_ALBUM.text())?
+        .execute(params![album_id, successor, now_ms])?;
+    tx.prepare_cached(crate::corrections::sql::REPOINT_RETIRED_ALBUMS.text())?
+        .execute(params![album_id, successor])?;
+    tx.prepare_cached(crate::corrections::sql::DROP_OPEN_RETAG_PAIRS.text())?
+        .execute(params![album_id])?;
+    tx.prepare_cached(crate::corrections::sql::REPOINT_ALBUM_ALIASES.text())?
+        .execute(params![album_id, successor])?;
+    tx.prepare_cached(crate::corrections::sql::ADD_MERGED_ALBUM_ALIAS.text())?
+        .execute(params![
             album_id,
             successor,
-            crate::clock::ms(now),
+            now_ms,
             AlbumAliasKind::MergedAlbum
-        ],
-    )?;
+        ])?;
     retarget_references(tx, "album", album_id, successor)?;
-    tx.execute(
-        crate::corrections::sql::MOVE_ALBUM_PLAYLIST_ROWS.text(),
-        params![album_id, successor],
-    )?;
+    tx.prepare_cached(crate::corrections::sql::MOVE_ALBUM_PLAYLIST_ROWS.text())?
+        .execute(params![album_id, successor])?;
     // What a curator set on the old album carries over, unless the
     // receiving album has its own: an exclusion from file organizing, and
     // album field overrides. So does the app's own step back from it.
     takeover::copy_mark(tx, album_id, successor)?;
-    tx.execute(
-        crate::corrections::sql::DROP_ALBUM_TAKEOVER.text(),
-        params![album_id],
-    )?;
-    tx.execute(
-        crate::corrections::sql::COPY_EXCLUSION.text(),
-        params![album_id, successor],
-    )?;
-    tx.execute(
-        crate::corrections::sql::DROP_EXCLUSION.text(),
-        params![album_id],
-    )?;
-    tx.execute(
-        crate::corrections::sql::REPOINT_ALBUM_OVERRIDES.text(),
-        params![album_id, successor, crate::clock::ms(now)],
-    )?;
-    tx.execute(
-        crate::corrections::sql::REJECT_PENDING_REVIEWS.text(),
-        params![album_id, crate::clock::ms(now)],
-    )?;
-    tx.execute(
-        crate::corrections::sql::DROP_WAITING_JOBS.text(),
-        params![album_id],
-    )?;
+    tx.prepare_cached(crate::corrections::sql::DROP_ALBUM_TAKEOVER.text())?
+        .execute(params![album_id])?;
+    tx.prepare_cached(crate::corrections::sql::COPY_EXCLUSION.text())?
+        .execute(params![album_id, successor])?;
+    tx.prepare_cached(crate::corrections::sql::DROP_EXCLUSION.text())?
+        .execute(params![album_id])?;
+    tx.prepare_cached(crate::corrections::sql::REPOINT_ALBUM_OVERRIDES.text())?
+        .execute(params![album_id, successor, now_ms])?;
+    tx.prepare_cached(crate::corrections::sql::REJECT_PENDING_REVIEWS.text())?
+        .execute(params![album_id, now_ms])?;
+    tx.prepare_cached(crate::corrections::sql::DROP_WAITING_JOBS.text())?
+        .execute(params![album_id])?;
     // Its reviews and queued jobs went: open review screens refetch.
     bump_identification_stream(tx)
 }
@@ -392,11 +369,9 @@ fn lock_to(tx: &Transaction<'_>, album_id: &str, tracks: &[String]) -> rusqlite:
 pub(super) fn offer(tx: &Transaction<'_>, albums: &[String], now: f64) -> rusqlite::Result<()> {
     let now_ms = crate::clock::ms(now);
     for album in albums {
-        let live: bool = tx.query_row(
-            crate::corrections::sql::OFFER.text(),
-            params![album],
-            |row| row.get(0),
-        )?;
+        let live: bool = tx
+            .prepare_cached(crate::corrections::sql::OFFER.text())?
+            .query_row(params![album], |row| row.get(0))?;
         if live {
             offer_album(tx, album, now_ms)?;
         }
@@ -523,22 +498,22 @@ pub(super) fn regroup(
     let now_ms = crate::clock::ms(now);
     let moved_tracks_json = serde_json::to_string(&track_ids)
         .map_err(|error| rusqlite::Error::ToSqlConversionFailure(Box::new(error)))?;
-    for album in &live_sources {
-        tx.execute(
-            crate::corrections::sql::MOVE_TRACK_PLAYLIST_ALBUM_ROWS.text(),
-            params![album, &dest.id, &moved_tracks_json],
-        )?;
-        tx.execute(
-            crate::corrections::sql::REGROUP.text(),
-            params![album, now_ms],
-        )?;
+    if !live_sources.is_empty() {
+        let mut move_playlist =
+            tx.prepare_cached(crate::corrections::sql::MOVE_TRACK_PLAYLIST_ALBUM_ROWS.text())?;
+        let mut regroup_album = tx.prepare_cached(crate::corrections::sql::REGROUP.text())?;
+        for album in &live_sources {
+            move_playlist.execute(params![album, &dest.id, &moved_tracks_json])?;
+            regroup_album.execute(params![album, now_ms])?;
+        }
     }
     let dest_sql = if kind == MembershipKind::Merge {
         crate::corrections::sql::TOUCH_ALBUM.text()
     } else {
         crate::corrections::sql::REGROUP.text()
     };
-    tx.execute(dest_sql, params![&dest.id, now_ms])?;
+    tx.prepare_cached(dest_sql)?
+        .execute(params![&dest.id, now_ms])?;
     let settled = edition::settle(
         tx,
         &Settle {

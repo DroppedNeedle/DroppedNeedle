@@ -389,9 +389,8 @@ pub(super) fn commit_bundle(
             }
             moved_albums.push((&track.track_id, &track.root_id));
         }
-        conn.execute(
-            crate::publish::sql::COMMIT_BUNDLE.text(),
-            rusqlite::params![
+        conn.prepare_cached(crate::publish::sql::COMMIT_BUNDLE.text())?
+            .execute(rusqlite::params![
                 track.track_id,
                 track.root_id,
                 track.fingerprint,
@@ -399,8 +398,7 @@ pub(super) fn commit_bundle(
                 crate::clock::ms(now),
                 written,
                 track.placed_stat
-            ],
-        )?;
+            ])?;
     }
     for (holders, albums) in held_for {
         crate::holdings::land(conn, &albums, holders, crate::clock::ms(now))?;
@@ -411,11 +409,12 @@ pub(super) fn commit_bundle(
     // Pass 3: update album root_id after every track in the bundle has
     // moved, so cross-root album moves always see all sibling tracks in the
     // new root.
-    for (track_id, root_id) in moved_albums {
-        conn.execute(
-            crate::publish::sql::MOVE_ALBUM_ROOT.text(),
-            rusqlite::params![track_id, root_id],
-        )?;
+    if !moved_albums.is_empty() {
+        let mut move_album_root =
+            conn.prepare_cached(crate::publish::sql::MOVE_ALBUM_ROOT.text())?;
+        for (track_id, root_id) in moved_albums {
+            move_album_root.execute(rusqlite::params![track_id, root_id])?;
+        }
     }
     for (album, (release, files)) in &placing {
         crate::edition::choice::place_imported(tx, album, release, files, now, retargeter)?;
@@ -798,22 +797,18 @@ fn adopt_track(
         ));
     }
     if joined.is_some() {
-        conn.execute(
-            crate::publish::sql::LOCK_TRACK_MEMBERSHIP.text(),
-            rusqlite::params![adopted.track_id],
-        )?;
+        conn.prepare_cached(crate::publish::sql::LOCK_TRACK_MEMBERSHIP.text())?
+            .execute(rusqlite::params![adopted.track_id])?;
     }
     // Provenance, as v2 recorded it: how the file came in, and which
     // download (if any) brought it.
-    conn.execute(
-        crate::publish::sql::SET_TRACK_INGEST.text(),
-        rusqlite::params![
+    conn.prepare_cached(crate::publish::sql::SET_TRACK_INGEST.text())?
+        .execute(rusqlite::params![
             adopted.track_id,
             adoption.download_task_id,
             adoption.source_path,
             adoption.ingest_source
-        ],
-    )?;
+        ])?;
     Ok((joined, adopted.album_id))
 }
 

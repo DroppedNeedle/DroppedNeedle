@@ -2317,24 +2317,26 @@ impl OwnedPlaylists<'_> {
                     seed_source_songs(tx, &playlist_id, &songs, now)?
                 };
                 let mut new = Vec::with_capacity(candidates.len());
-                for song in candidates {
-                    let seen = tx
-                        .query_row(
-                            sql::SOURCE_SONG_SEEN.text(),
-                            params![playlist_id, song.song_id],
-                            |_| Ok(()),
-                        )
-                        .optional()?;
-                    if seen.is_none() {
-                        new.push(song);
-                    } else if tx.execute(
-                        sql::FILL_SOURCE_ISRC.text(),
-                        params![playlist_id, song.song_id, song.entry.isrc],
-                    )? > 0
-                    {
-                        // A song taken before its ISRC was kept: look for
-                        // its album again now that it can be proven.
-                        tx.execute(sql::LOOK_NOW.text(), params![playlist_id, song.song_id])?;
+                {
+                    let mut song_seen = tx.prepare_cached(sql::SOURCE_SONG_SEEN.text())?;
+                    let mut fill_isrc = tx.prepare_cached(sql::FILL_SOURCE_ISRC.text())?;
+                    let mut look_now = tx.prepare_cached(sql::LOOK_NOW.text())?;
+                    for song in candidates {
+                        let seen = song_seen
+                            .query_row(params![playlist_id, song.song_id], |_| Ok(()))
+                            .optional()?;
+                        if seen.is_none() {
+                            new.push(song);
+                        } else if fill_isrc.execute(params![
+                            playlist_id,
+                            song.song_id,
+                            song.entry.isrc
+                        ])? > 0
+                        {
+                            // A song taken before its ISRC was kept: look for
+                            // its album again now that it can be proven.
+                            look_now.execute(params![playlist_id, song.song_id])?;
+                        }
                     }
                 }
                 if new.is_empty() {
@@ -2401,13 +2403,12 @@ impl OwnedPlaylists<'_> {
             .db
             .write("playlists.link_library_copies", move |tx| {
                 let mut linked = Vec::new();
-                for (entry_id, track_id) in links {
-                    if tx.execute(
-                        sql::LINK_LIBRARY_COPY.text(),
-                        params![user_id, playlist_id, entry_id, track_id],
-                    )? > 0
-                    {
-                        linked.push(entry_id);
+                {
+                    let mut link = tx.prepare_cached(sql::LINK_LIBRARY_COPY.text())?;
+                    for (entry_id, track_id) in links {
+                        if link.execute(params![user_id, playlist_id, entry_id, track_id])? > 0 {
+                            linked.push(entry_id);
+                        }
                     }
                 }
                 if !linked.is_empty() {

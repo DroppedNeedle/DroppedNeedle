@@ -123,11 +123,9 @@ pub(crate) fn merge_retagged(
     if chosen_matches_differ(tx, old, new)? {
         return refused(RetagPairReason::ChosenMatchesDiffer);
     }
-    let custom: bool = tx.query_row(
-        crate::corrections::sql::ALBUM_HAS_CUSTOM_EDITION.text(),
-        params![old],
-        |row| row.get(0),
-    )?;
+    let custom: bool = tx
+        .prepare_cached(crate::corrections::sql::ALBUM_HAS_CUSTOM_EDITION.text())?
+        .query_row(params![old], |row| row.get(0))?;
     if custom {
         return refused(RetagPairReason::CustomEdition);
     }
@@ -149,30 +147,25 @@ pub(crate) fn merge_retagged(
         };
         settle_merged_match(tx, old, new, now)?;
         drop_edition(tx, old)?;
-        tx.execute(
-            crate::corrections::sql::DROP_AUTOMATIC_QUEUE_ROW.text(),
-            params![old],
-        )?;
+        tx.prepare_cached(crate::corrections::sql::DROP_AUTOMATIC_QUEUE_ROW.text())?
+            .execute(params![old])?;
         // A joined copy's files sit in another folder than the album's
         // own, which a later scan would file apart again: they are locked
         // to it, as an import's joined files are.
         if kept.is_some() {
-            tx.execute(
-                crate::corrections::sql::LOCK_ALBUM_FILES.text(),
-                params![old],
-            )?;
+            tx.prepare_cached(crate::corrections::sql::LOCK_ALBUM_FILES.text())?
+                .execute(params![old])?;
         }
         let joins_files = !crate::identity::reads::indexed_track_ids(tx, old)?.is_empty();
-        tx.execute(
-            crate::corrections::sql::MOVE_ALBUM_TRACKS.text(),
-            params![old, new],
-        )?;
+        tx.prepare_cached(crate::corrections::sql::MOVE_ALBUM_TRACKS.text())?
+            .execute(params![old, new])?;
         if joins_files {
             crate::identity::forget_choice_undo(tx, new)?;
             crate::identity::forget_automatic_undo(tx, new)?;
         }
         if new_chosen {
-            tx.execute(crate::corrections::sql::DROP_EXCLUSION.text(), params![old])?;
+            tx.prepare_cached(crate::corrections::sql::DROP_EXCLUSION.text())?
+                .execute(params![old])?;
         }
         retire(tx, old, new, now)?;
         let stamped =
@@ -217,11 +210,9 @@ pub(crate) fn merge_retagged(
         if matches!(cause, JoinCause::SameRelease | JoinCause::SameEditionCopies) {
             return Ok(MergeOutcome::Merged { offered: false });
         }
-        let automatic: bool = tx.query_row(
-            crate::corrections::sql::ALBUM_IS_AUTOMATIC.text(),
-            params![new],
-            |row| row.get(0),
-        )?;
+        let automatic: bool = tx
+            .prepare_cached(crate::corrections::sql::ALBUM_IS_AUTOMATIC.text())?
+            .query_row(params![new], |row| row.get(0))?;
         let offered = automatic && offer_album(tx, new, (now * 1000.0) as i64)?;
         Ok(MergeOutcome::Merged { offered })
     })?;
@@ -239,11 +230,8 @@ pub(crate) fn merge_retagged(
 /// item of a job that is queued, running, paused, or ready and not past
 /// its expiry. An album field override is not.
 pub(crate) fn live_work(conn: &Connection, album_id: &str, now: f64) -> rusqlite::Result<bool> {
-    conn.query_row(
-        crate::corrections::sql::LIVE_WORK_ON_ALBUM.text(),
-        params![album_id, crate::clock::ms(now)],
-        |row| row.get(0),
-    )
+    conn.prepare_cached(crate::corrections::sql::LIVE_WORK_ON_ALBUM.text())?
+        .query_row(params![album_id, crate::clock::ms(now)], |row| row.get(0))
 }
 
 /// Whether the app has a record of the bytes of any file on the album,
