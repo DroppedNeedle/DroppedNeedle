@@ -637,3 +637,49 @@ describe('why a source was turned down', () => {
 		await expect.element(page.getByRole('button', { name: /^Quarantine/ })).not.toBeInTheDocument();
 	});
 });
+
+describe("an admin seeing another user's album-version hold", () => {
+	const RECORDING = '6d0b7a1e-0000-4000-8000-0000000001081';
+
+	it('asks for every held entry and offers Get it from the album', async () => {
+		authStore.setUser(
+			toAuthUser({
+				id: 'admin-1',
+				display_name: 'Admin',
+				role: 'admin',
+				email: null,
+				avatar_url: null,
+				username: 'admin',
+				username_display: 'Admin'
+			})
+		);
+		const albumOnly: HeldEntry = {
+			...download,
+			id: 3,
+			recording_mbid: RECORDING,
+			artist_name: 'Thylacine',
+			album_title: 'Singles',
+			files: [
+				file(5, {
+					reason: 'album_version_only',
+					reason_text: 'Only the album version was found.',
+					reason_action: 'Choose Get it from the album on the request.',
+					recording_mbid: RECORDING,
+					actions: ['get_from_album']
+				})
+			]
+		};
+		const api = fakeApi({
+			'GET /api/v3/downloads/tasks': { items: [], page: 1, page_size: 100 },
+			'GET /api/v3/held': { entries: [albumOnly] },
+			'GET /api/v3/downloads/quarantine': { items: [], next_cursor: null, total: null }
+		});
+
+		await renderWithQuery(DownloadQueue, {});
+
+		await expect.element(page.getByRole('button', { name: 'Get it from the album' })).toBeVisible();
+		await expect.poll(() => api.calls('GET /api/v3/held').length).toBe(1);
+		const [call] = api.calls('GET /api/v3/held');
+		expect(call?.query.get('all')).toBe('true');
+	});
+});
