@@ -33,6 +33,8 @@
 	import MoveFolderModal from '$lib/features/playlists/components/MoveFolderModal.svelte';
 	import {
 		createDeletePlaylistFolderMutation,
+		createMovePlaylistToFolderMutation,
+		createUpdatePlaylistFolderMutation,
 		getPlaylistFoldersQuery,
 		type PlaylistFolderV3
 	} from '$lib/features/playlists/queries/folders.svelte';
@@ -40,8 +42,10 @@
 		childFolders,
 		filedAway,
 		filedIn,
+		holds,
 		trail
 	} from '$lib/features/playlists/state/folderTree';
+	import { filingSource, filingTarget } from '$lib/features/playlists/state/filingDrag';
 	import ConfirmDialog from '$lib/ui/ConfirmDialog.svelte';
 	import PlaylistRowSkeleton from '$lib/features/playlists/components/PlaylistRowSkeleton.svelte';
 	import RedactedPlaylistRow from '$lib/features/playlists/components/RedactedPlaylistRow.svelte';
@@ -104,6 +108,60 @@
 
 	let deleting = $state<{ id: string; name: string } | null>(null);
 	let deleteOpen = $state(false);
+
+	// What a mouse is dragging to file, and where it sits now (null: the top).
+	type Dragged = { kind: 'playlist' | 'folder'; id: string; name: string; at: string | null };
+	let dragged = $state<Dragged | null>(null);
+	const movePlaylist = createMovePlaylistToFolderMutation();
+	const moveFolder = createUpdatePlaylistFolderMutation();
+
+	const dragPlaylist = (playlist: PlaylistSummary) =>
+		filingSource(
+			() => {
+				const at = placements.find((p) => p.playlist_id === playlist.id)?.folder_id ?? null;
+				dragged = { kind: 'playlist', id: playlist.id, name: playlist.name, at };
+			},
+			() => (dragged = null)
+		);
+	const dragFolder = (folder: PlaylistFolderV3) =>
+		filingSource(
+			() =>
+				(dragged = {
+					kind: 'folder',
+					id: folder.id,
+					name: folder.name,
+					at: folder.parent_id ?? null
+				}),
+			() => (dragged = null)
+		);
+
+	// A folder never goes into itself or a folder it holds, as in Move folder.
+	function takes(target: string | null): boolean {
+		if (!dragged || dragged.at === target) return false;
+		return dragged.kind === 'playlist' || target === null || !holds(folders, dragged.id, target);
+	}
+
+	const dropInto = (target: string | null, label: string) =>
+		filingTarget(
+			() => takes(target),
+			() => void fileInto(target, label)
+		);
+
+	async function fileInto(target: string | null, label: string) {
+		const item = dragged;
+		dragged = null;
+		if (!item) return;
+		try {
+			if (item.kind === 'playlist') {
+				await movePlaylist.mutateAsync({ playlistId: item.id, folderId: target });
+			} else {
+				await moveFolder.mutateAsync({ id: item.id, parentId: target });
+			}
+			toastStore.show({ message: `Moved "${item.name}" to ${label}`, type: 'success' });
+		} catch (_e) {
+			toastStore.show({ message: `Couldn't move "${item.name}"`, type: 'error' });
+		}
+	}
 
 	// An open folder needs the folders read too, or the page would show the top.
 	let loading = $derived(query.isLoading || (openId !== null && foldersQuery.isPending));
@@ -258,13 +316,13 @@
 			</div>
 		{:else if openFolder}
 			<nav aria-label="Folder" class="pl-trail">
-				<a href={folderHref(null)}>Your playlists</a>
+				<a href={folderHref(null)} {@attach dropInto(null, 'the top level')}>Your playlists</a>
 				{#each path as step (step.id)}
 					<ChevronRight class="size-3.5 shrink-0" aria-hidden="true" />
 					{#if step.id === openFolder.id}
 						<span aria-current="page">{step.name}</span>
 					{:else}
-						<a href={folderHref(step.id)}>{step.name}</a>
+						<a href={folderHref(step.id)} {@attach dropInto(step.id, step.name)}>{step.name}</a>
 					{/if}
 				{/each}
 			</nav>
@@ -282,10 +340,10 @@
 						{@render folderRow(folder)}
 					{/each}
 					{#each filedHere as playlist (playlist.id)}
-						<PlaylistRow {playlist} />
+						<PlaylistRow {playlist} source={dragPlaylist(playlist)} />
 					{/each}
 					{#if shownFolders.length === 0 && filedHere.length === 0}
-						<p class="pl-none">Nothing here yet. File a playlist from its menu.</p>
+						<p class="pl-none">Nothing here yet. Drag a playlist here, or file it from its menu.</p>
 					{/if}
 				</div>
 			</section>
@@ -358,7 +416,7 @@
 							{@render folderRow(folder)}
 						{/each}
 						{#each shownPlaylists as playlist (playlist.id)}
-							<PlaylistRow {playlist} />
+							<PlaylistRow {playlist} source={dragPlaylist(playlist)} />
 						{:else}
 							{#if searching}
 								<p class="pl-none">No playlist matches "{search.trim()}"</p>
@@ -383,7 +441,7 @@
 					</SectionHead>
 					<div class="pl-rows">
 						{#each sharedAtTop as playlist (playlist.id)}
-							<PlaylistRow {playlist} />
+							<PlaylistRow {playlist} source={dragPlaylist(playlist)} />
 						{/each}
 						{#each redactedPlaylists as playlist (playlist.id)}
 							<RedactedPlaylistRow {playlist} ondelete={handleDelete} />
@@ -427,6 +485,8 @@
 			deleting = { id: folder.id, name: folder.name };
 			deleteOpen = true;
 		}}
+		source={dragFolder(folder)}
+		target={dropInto(folder.id, folder.name)}
 	/>
 {/snippet}
 
@@ -479,6 +539,10 @@
 	}
 	.pl-trail a:hover {
 		text-decoration-thickness: 2px;
+	}
+	.pl-trail a:global([data-drop-over]) {
+		outline: 2px solid var(--dn-focus);
+		outline-offset: 2px;
 	}
 	.pl-trail [aria-current] {
 		color: var(--color-base-content);
