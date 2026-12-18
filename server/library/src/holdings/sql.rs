@@ -135,17 +135,24 @@ droppedneedle_kernel::sql! {
     /// latest one, so their stamp only grows.
     fragment NEXT_STAMP = "MAX(?2, COALESCE((SELECT MAX(s.changed_at) FROM library_user_albums s \
          WHERE s.user_id = ?1), 0) + 1)";
-    /// Album `?3` lands in person `?1`'s library as `?4` at `?2`: an ask
-    /// becomes theirs when `?4` is `added`, an album they removed before
-    /// they asked (`?5`, ms) comes back, and one they removed since stays
-    /// out. An album already theirs stays as it is.
-    pub(super) LAND = "INSERT INTO library_user_albums (user_id, local_album_id, state, \
-         changed_at) VALUES (?1, ?3, ?4, " + NEXT_STAMP + ") \
-         ON CONFLICT (user_id, local_album_id) DO UPDATE SET state = excluded.state, \
-         changed_at = excluded.changed_at \
+    /// Shared conflict rule for [`LAND`] and [`LAND_MANY`]: an ask becomes
+    /// theirs when `?4` is `added`, an album they removed before they asked
+    /// (`?5`, ms) comes back, and one they removed since stays out. An album
+    /// already theirs stays as it is.
+    fragment LAND_CONFLICT = "ON CONFLICT (user_id, local_album_id) DO UPDATE \
+         SET state = excluded.state, changed_at = excluded.changed_at \
          WHERE library_user_albums.state <> 'added' \
          AND library_user_albums.state <> excluded.state \
          AND NOT (library_user_albums.state = 'removed' AND library_user_albums.changed_at > ?5)";
+    /// Album `?3` lands in person `?1`'s library as `?4` at `?2`.
+    pub(super) LAND = "INSERT INTO library_user_albums (user_id, local_album_id, state, \
+         changed_at) VALUES (?1, ?3, ?4, " + NEXT_STAMP + ") " + LAND_CONFLICT;
+    /// Albums `?3` (a JSON list) land in person `?1`'s library as `?4` at `?2`
+    /// in one set-based statement, opening a single statement journal per
+    /// holder instead of one per album.
+    pub(super) LAND_MANY = "INSERT INTO library_user_albums (user_id, local_album_id, state, \
+         changed_at) SELECT DISTINCT ?1, j.value, ?4, " + NEXT_STAMP + " \
+         FROM json_each(?3) j WHERE j.value IS NOT NULL " + LAND_CONFLICT;
     /// The albums of tracks `?3` (a JSON list) join person `?1`'s library
     /// as `?4` at `?2`, where they have no row: never over a removal.
     pub(super) ADD_TRACK_ALBUMS = "INSERT INTO library_user_albums (user_id, local_album_id, \
@@ -174,15 +181,16 @@ droppedneedle_kernel::sql! {
          WHERE m.local_album_id = ?1 AND m.state = 'added' \
          ON CONFLICT DO NOTHING";
     /// The head of person `:view_user`'s library: how many albums they
-    /// removed, how many are their own, and their latest change stamp
-    /// (0 with no row). A list read with it agrees on one snapshot. The
-    /// stamp moves only on a person's own writes: songs moving, merges,
-    /// continuations and dropped asks keep it, and bump `catalog_revision`
-    /// instead, so a memo keyed by the stamp also keys the revision.
-    pub HEAD = "SELECT COALESCE(SUM(m.state = 'removed'), 0) AS removed, \
-         COALESCE(SUM(m.state = 'added' OR (m.state = 'asked' AND :view_open = 1)), 0) AS members, \
-         COALESCE(MAX(m.changed_at), 0) AS stamp \
-         FROM library_user_albums m WHERE m.user_id = :view_user";
+    /// removed, how many are their own, and their monotonic change revision
+    /// (no row before their first holding). Read from the trigger-kept
+    /// `library_user_stats` table by primary key so a list read with it
+    /// agrees on one snapshot in O(1). The revision advances on every
+    /// non-no-op holding mutation, and a memo keyed by it also keys
+    /// `catalog_revision`.
+    pub HEAD = "SELECT s.removed_rows AS removed, \
+         s.added_rows + CASE WHEN :view_open = 1 THEN s.asked_rows ELSE 0 END AS members, \
+         s.revision AS stamp \
+         FROM library_user_stats s WHERE s.user_id = :view_user";
     pub row Head for [HEAD] {
         removed: i64,
         members: i64,

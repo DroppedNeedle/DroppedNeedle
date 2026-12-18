@@ -62,6 +62,7 @@ catalog_rating_sharing kept: their choice to share ratings across copies
 catalog_recording_ratings kept: ratings of songs, kept like catalog_user_ratings
 library_album_looks_wrong kept: albums they marked as looking wrong
 library_user_albums kept: the person's library (albums added, asked for or removed)
+library_user_stats kept: counts and change revision of the person's library, derived from library_user_albums
 catalog_new_release_seen_marks kept: when they last looked at new releases, for the unseen count
 catalog_event_seen_marks kept: when they last looked at concerts, for the unseen count
 catalog_event_cities kept: the cities they asked for concerts in

@@ -6251,90 +6251,80 @@ async fn time_views(fixture: &Fixture, deep: &(After, After, After)) -> Vec<Stri
         }
     }
     // Cells that still miss the strict `no_view` parity budget without a
-    // schema migration. Each entry keeps a hard ceiling (measured p95 + small
-    // margin, never looser than round 1) and names the finding that closes it;
-    // any listed cell that now meets the strict budget fails so this list can
-    // only shrink.
+    // schema migration. Each entry keeps a hard ceiling expressed as a ratio
+    // of the same run's `no_view` p95 (clamped above `budget`) and names the
+    // finding that closes it; any listed cell that now meets the strict budget,
+    // or any entry that matches no measured cell, fails so this list can only
+    // shrink and never rot.
     const PENDING_MIGRATION: &[(&str, &str, f64, &str)] = &[
         (
             "tracks_total_cold",
-            "whole_added",
-            2.0,
-            "F1 (kept head / user stats)",
-        ),
-        (
-            "tracks_total_cold",
             "whole_less_30",
-            1.5,
-            "F1 (kept head / user stats)",
+            8.0,
+            "F1 (cold catalog size + held-back Part A2)",
         ),
         (
             "tracks_total_cold",
             "own_10",
-            1.5,
-            "F1 (kept user track total)",
+            8.0,
+            "F1 (held-back Part A2 user track total)",
         ),
         (
             "tracks_total_cold",
             "own_300",
-            2.0,
-            "F1 (kept user track total)",
+            10.0,
+            "F1 (held-back Part A2 user track total)",
         ),
         (
             "tracks_total_cold",
             "own_1000",
-            2.5,
-            "F1 (kept user track total)",
+            18.0,
+            "F1 (held-back Part A2 user track total)",
         ),
         (
             "tracks_total_cold",
             "own_1001",
-            2.5,
-            "F1 (kept user track total)",
+            18.0,
+            "F1 (held-back Part A2 user track total)",
         ),
         (
             "tracks_total_cold",
             "own_10000",
-            7.5,
-            "F1 (kept user track total)",
+            35.0,
+            "F1 (held-back Part A2 user track total)",
         ),
         (
             "tracks_title",
             "own_300",
-            1.5,
-            "F3 (covering local_album_id on title index)",
+            3.2,
+            "F3 (held-back Part B covering track title index)",
         ),
         (
             "tracks_title",
             "own_1000",
-            1.2,
-            "F3 (covering local_album_id on title index)",
-        ),
-        (
-            "tracks_title",
-            "own_1001",
-            1.2,
-            "F3 (covering local_album_id on title index)",
+            2.2,
+            "F3 (held-back Part B covering track title index)",
         ),
         (
             "tracks_common_genre",
             "own_300",
-            3.5,
-            "F4 (covering title/genre index)",
+            4.6,
+            "F4 (held-back Part C library_genre_tracks)",
         ),
         (
             "tracks_common_genre",
             "own_1000",
-            2.0,
-            "F4 (covering title/genre index)",
+            2.8,
+            "F4 (held-back Part C library_genre_tracks)",
         ),
         (
             "tracks_common_genre",
             "own_1001",
-            2.0,
-            "F4 (covering title/genre index)",
+            2.8,
+            "F4 (held-back Part C library_genre_tracks)",
         ),
     ];
+    let mut matched_pending = vec![false; PENDING_MIGRATION.len()];
     let mut report = Vec::new();
     let mut over = Vec::new();
     for name in reads {
@@ -6344,27 +6334,31 @@ async fn time_views(fixture: &Fixture, deep: &(After, After, After)) -> Vec<Stri
             let (p50, p95) = timed[&(*who, name)];
             let pending = PENDING_MIGRATION
                 .iter()
-                .find(|(r, w, _, _)| *r == name && *w == *who)
-                .map(|(_, _, ceiling, why)| (*ceiling, *why));
+                .enumerate()
+                .find(|(_, (r, w, _, _))| *r == name && *w == *who)
+                .map(|(index, (_, _, ratio, why))| {
+                    matched_pending[index] = true;
+                    ((today * *ratio).max(budget), *ratio, *why)
+                });
             if *who != "no_view" {
                 match pending {
-                    Some((_ceiling, why)) if p95 < budget => {
+                    Some((_ceiling, _ratio, why)) if p95 < budget => {
                         report.push(format!("{name} {who}: p50 {p50:.2} ms, p95 {p95:.2} ms"));
                         over.push(format!(
                             "{name} {who}: pending entry now meets strict budget ({p95:.2} ms < {budget:.2} ms); remove it ({why})"
                         ));
                     }
-                    Some((ceiling, why)) if p95 >= ceiling => {
+                    Some((ceiling, ratio, why)) if p95 >= ceiling => {
                         report.push(format!(
-                            "{name} {who}: p50 {p50:.2} ms, p95 {p95:.2} ms [pending <= {ceiling:.2} ms: {why}]"
+                            "{name} {who}: p50 {p50:.2} ms, p95 {p95:.2} ms [pending <= {ceiling:.2} ms ({ratio:.1}x): {why}]"
                         ));
                         over.push(format!(
-                            "{name} {who}: p95 {p95:.2} ms exceeds pending ceiling {ceiling:.2} ms ({why})"
+                            "{name} {who}: p95 {p95:.2} ms exceeds pending ceiling {ceiling:.2} ms ({ratio:.1}x, {why})"
                         ));
                     }
-                    Some((ceiling, why)) => {
+                    Some((ceiling, ratio, why)) => {
                         report.push(format!(
-                            "{name} {who}: p50 {p50:.2} ms, p95 {p95:.2} ms [pending <= {ceiling:.2} ms: {why}]"
+                            "{name} {who}: p50 {p50:.2} ms, p95 {p95:.2} ms [pending <= {ceiling:.2} ms ({ratio:.1}x): {why}]"
                         ));
                     }
                     None if p95 >= budget => {
@@ -6380,6 +6374,13 @@ async fn time_views(fixture: &Fixture, deep: &(After, After, After)) -> Vec<Stri
             } else {
                 report.push(format!("{name} {who}: p50 {p50:.2} ms, p95 {p95:.2} ms"));
             }
+        }
+    }
+    for (index, (read, who, _, why)) in PENDING_MIGRATION.iter().enumerate() {
+        if !matched_pending[index] {
+            over.push(format!(
+                "{read} {who}: PENDING_MIGRATION entry matched no measured cell ({why})"
+            ));
         }
     }
     eprintln!("100k views:\n{}", report.join("\n"));

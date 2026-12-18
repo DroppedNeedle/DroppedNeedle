@@ -21,7 +21,11 @@
 //! The read rule every library list applies lives beside the statements
 //! ([`crate::visible_album!`], [`crate::view_sees_track!`],
 //! [`crate::member_rows!`], [`crate::in_nobodys_library!`] and
-//! [`sql::HEAD`]).
+//! [`sql::HEAD`]). Per-person holding counts and monotonic change
+//! revisions are kept in `library_user_stats` by three triggers on
+//! `library_user_albums` so [`sql::HEAD`] reads one primary-key row;
+//! rebuilding `library_user_albums` must recreate those triggers and
+//! re-backfill `library_user_stats`.
 
 pub mod sql;
 
@@ -111,15 +115,32 @@ pub fn land(
     if albums.is_empty() || holders.is_empty() {
         return Ok(());
     }
-    let mut write = tx.prepare_cached(sql::LAND.text())?;
+    if albums.len() == 1 {
+        let album = &albums[0];
+        let mut write = tx.prepare_cached(sql::LAND.text())?;
+        for holder in holders {
+            let Some(person) = account(tx, &holder.user_id)? else {
+                continue;
+            };
+            let state = state_for(&person, holder.approval);
+            write.execute(params![holder.user_id, at, album, state, holder.asked_at])?;
+        }
+        return Ok(());
+    }
+    let album_list = json_ids(albums)?;
+    let mut write = tx.prepare_cached(sql::LAND_MANY.text())?;
     for holder in holders {
         let Some(person) = account(tx, &holder.user_id)? else {
             continue;
         };
         let state = state_for(&person, holder.approval);
-        for album in albums {
-            write.execute(params![holder.user_id, at, album, state, holder.asked_at])?;
-        }
+        write.execute(params![
+            holder.user_id,
+            at,
+            album_list,
+            state,
+            holder.asked_at
+        ])?;
     }
     Ok(())
 }

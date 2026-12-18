@@ -125,7 +125,11 @@
 # carries `added` rows once per (old_album, new_album) pair through
 # follow_moved_albums or follow_album. The holdings-writer and
 # track-album-move gates in source_gates.rs and persist_schema.rs list
-# every file and statement allowed to do either.
+# every file and statement allowed to do either. Per-person counts and
+# monotonic change revisions live in library_user_stats, kept by
+# trg_library_user_stats_{insert,update,delete} on library_user_albums;
+# rebuilding library_user_albums must recreate those triggers and
+# re-backfill library_user_stats.
 #
 # Add a table here in the commit that creates it and remove it in the
 # commit that drops it: the schema tests fail when this list and the
@@ -358,6 +362,7 @@ library_track_management_identity
 library_track_management_state
 library_track_recordings
 library_user_albums
+library_user_stats
 local_album_aliases
 local_album_artists
 local_album_artwork
