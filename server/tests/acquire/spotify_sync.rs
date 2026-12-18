@@ -1136,7 +1136,7 @@ async fn a_trusted_sync_asks_for_each_album_once(rig: &Rig, admin: &Login) {
     let mut twin = song(901);
     twin["album"] = song(1)["album"].clone();
     rig.spotify
-        .set_playlist("sp-albums", "v1", vec![song(1), twin, song(3)]);
+        .set_playlist("sp-albums", "v1", vec![song(1), twin.clone(), song(3)]);
     let playlist_id = rig.import(&tess, "sp-albums", 3).await;
     let (status, body) = rig
         .call(
@@ -1153,12 +1153,66 @@ async fn a_trusted_sync_asks_for_each_album_once(rig: &Rig, admin: &Login) {
             rig.checked_at(&playlist_id).map(|_| ())
         })
         .await;
-    let asked = vec![sync_group(1), sync_group(3)];
+    let mut asked = vec![sync_group(1), sync_group(3)];
     assert_eq!(
         requests_of(&rig.app, &tess),
         (asked.clone(), 0),
         "one ask an album"
     );
+
+    // Album 1 lands as an edition without songs 1 and 901, and the library
+    // already holds album 61 without song 61: each is then asked for by
+    // itself, once. Song 901 is not on album 1 in MusicBrainz, so it waits.
+    let mut held = format!(
+        "UPDATE request_history SET status = 'imported' WHERE musicbrainz_id_lower = '{}';",
+        sync_group(1)
+    );
+    for n in [1, 61] {
+        held.push_str(&format!(
+            "INSERT INTO local_albums (id, root_id, grouping_key, title, title_folded, \
+             album_artist_id, grouping_source, created_at, updated_at) VALUES ('alb-ed-{n}', \
+             'r', 'g-ed-{n}', 'Album {n}', 'album {n}', '00000000-0000-4000-8000-000000000002', \
+             'automatic', 1, 1); \
+             INSERT INTO local_tracks (id, local_album_id, root_id, file_path, relative_path, \
+             path_hash, file_size_bytes, file_mtime_ns, stat_revision, title, title_folded, \
+             album_title, album_title_folded, file_format, ingest_source, imported_at, \
+             membership_source) VALUES ('trk-ed-{n}', 'alb-ed-{n}', 'r', '/m/ed-{n}', 'ed-{n}', \
+             'h-ed-{n}', 1, 1, '1:1', 'Other Song', 'other song', 'Album {n}', 'album {n}', \
+             'flac', 'scan', 1, 'automatic'); \
+             INSERT INTO local_album_external_identities (local_album_id, provider, \
+             release_group_mbid, decision_source, selected_at) VALUES ('alb-ed-{n}', \
+             'musicbrainz', '{}', 'manual', 1);",
+            sync_group(n)
+        ));
+    }
+    rig.app.seed(held).await;
+    rig.spotify.set_playlist(
+        "sp-albums",
+        "v1b",
+        vec![song(1), twin.clone(), song(3), song(61)],
+    );
+    rig.pass(&tess, "sp-albums", &playlist_id).await;
+    asked.extend([1, 61].map(|n| format!("track:{}", sync_recording(n))));
+    assert_eq!(
+        requests_of(&rig.app, &tess),
+        (asked.clone(), 0),
+        "songs on a held album are asked for by themselves"
+    );
+    rig.spotify
+        .set_playlist("sp-albums", "v1c", vec![song(1), twin, song(3), song(61)]);
+    rig.pass(&tess, "sp-albums", &playlist_id).await;
+    assert_eq!(
+        requests_of(&rig.app, &tess),
+        (asked.clone(), 0),
+        "and only once"
+    );
+    rig.app
+        .seed(
+            "DELETE FROM local_album_external_identities WHERE local_album_id LIKE 'alb-ed-%'; \
+             DELETE FROM local_tracks WHERE id LIKE 'trk-ed-%'; \
+             DELETE FROM local_albums WHERE id LIKE 'alb-ed-%';",
+        )
+        .await;
 
     set_role(rig, admin, &tess, "user").await;
     rig.spotify
