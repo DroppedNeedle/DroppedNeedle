@@ -20,9 +20,13 @@
 //! stamp. Where the albums a view leaves out are the fewer, its totals are
 //! everyone's less theirs, so everyone's are counted once for all.
 
+pub(crate) mod albums;
+pub(crate) mod artists;
 pub(crate) mod marks;
 mod reads;
 pub(crate) mod sql;
+pub(crate) mod tallies;
+pub(crate) mod tracks;
 
 use std::collections::HashMap;
 
