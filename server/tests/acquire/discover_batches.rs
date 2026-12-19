@@ -238,7 +238,11 @@ async fn batch_files_requests_and_removal_cancels_only_its_own() {
         "neither album goes to the recycle bin"
     );
     assert!(
-        batches.list("u-root").await.expect("root's list").is_empty(),
+        batches
+            .list("u-root")
+            .await
+            .expect("root's list")
+            .is_empty(),
         "no removal was tried, so nothing is left to retry"
     );
 }
