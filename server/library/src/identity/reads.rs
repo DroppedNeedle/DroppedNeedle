@@ -299,23 +299,10 @@ pub fn group_owned(conn: &Connection, release_group_mbid: &str) -> rusqlite::Res
         })
 }
 
-/// Whether an indexed track is `recording_mbid`, in any case, on proof: an
-/// accepted match names it, or a file with no match row is tagged with it.
-/// A guessed match holds nothing, so a wrong guess never stands in for the
-/// song. An empty id is held by nothing.
-pub fn recording_held(conn: &Connection, recording_mbid: &str) -> rusqlite::Result<bool> {
-    if recording_mbid.is_empty() {
-        return Ok(false);
-    }
-    conn.prepare_cached(sql::RECORDING_HELD.text())?.query_row(
-        params![recording_mbid.to_ascii_lowercase(), PROVIDER],
-        |row| row.get(0),
-    )
-}
-
-/// The oldest live album holding `recording_mbid` (any case) on proof, as
-/// [`recording_held`] reads it: the album an ask for that song joins when
-/// the server holds it. `None` when none does.
+/// The oldest live album holding `recording_mbid` (any case) on proof (an
+/// accepted match names it, or a file with no match row is tagged with it;
+/// a guess holds nothing): the album an ask for that song joins when the
+/// server holds it. `None` when none does, or for an empty id.
 pub fn recording_album(
     conn: &Connection,
     recording_mbid: &str,

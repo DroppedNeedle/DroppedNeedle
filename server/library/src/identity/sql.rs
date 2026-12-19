@@ -735,14 +735,10 @@ droppedneedle_kernel::sql! {
              WHERE b.id = (" + (copy_of_group!("= ?1")) + ") AND b.has_indexed_track = 1";
     /// Whether any album owns release group `?1` (lowered).
     pub(super) GROUP_OWNED = "SELECT EXISTS (" + (owns_group!("= ?1")) + ")";
-    /// Whether an indexed track is recording `?1` (lowered) on proof: its
+    /// The oldest live album holding recording `?1` (lowered) on proof: its
     /// match row (provider `?2`) names it on an album whose match is
     /// accepted, or it has no match row and its file's own tags name it. A
     /// guess's recording holds nothing.
-    pub(super) RECORDING_HELD = "SELECT EXISTS (SELECT 1 FROM ("
-        + (holds_recording!("= ?1", "?2")) + "))";
-    /// The oldest live album holding recording `?1` (lowered) on proof, as
-    /// [`RECORDING_HELD`] reads it (provider `?2`).
     pub(super) RECORDING_ALBUM = "SELECT r.album_id FROM ("
         + (holds_recording!("= ?1", "?2")) + ") r JOIN local_albums ra ON ra.id = r.album_id \
          WHERE " + (owned_album!("ra")) + " ORDER BY r.album_created_at, r.album_id LIMIT 1";
