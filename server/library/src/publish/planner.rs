@@ -508,6 +508,9 @@ pub const ALBUM_REMOVED: droppedneedle_kernel::jobs::queue::JobKind =
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct AlbumRemoved {
     pub release_group_mbid: String,
+    /// The album row removed, whose holders wait for a replacement.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub local_album_id: Option<String>,
     /// Stop the album's wanted watch; otherwise a fulfilled watch looks
     /// for a replacement again.
     pub stop_wanted: bool,
@@ -517,6 +520,9 @@ pub struct AlbumRemoved {
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct AlbumRemovedJob {
     pub release_group_mbid: String,
+    /// The album row removed (none in a job queued before it was kept).
+    #[serde(default)]
+    pub local_album_id: Option<String>,
     pub stop_wanted: bool,
     /// When the removal committed, unix seconds. The clean-up touches only
     /// rows stamped at or before it, so a request made since is left alone.
@@ -536,6 +542,7 @@ impl AlbumRemovedJob {
     ) -> Result<(), droppedneedle_kernel::jobs::queue::JobError> {
         let job = Self {
             release_group_mbid: removed.release_group_mbid.clone(),
+            local_album_id: removed.local_album_id.clone(),
             stop_wanted: removed.stop_wanted,
             removed_at,
         };

@@ -1281,12 +1281,13 @@ impl RequestStore {
             .map_err(|error| lane_error("requests.set_dispatch_authorized", error))
     }
 
-    /// Drop a row outright; its listeners and hides go with it (admin
-    /// history-clear).
+    /// Drop a row outright; its listeners, their waits and hides go with
+    /// it (admin history-clear).
     pub async fn delete(&self, kind: RequestKind, key: &str) -> Result<bool, RequestsError> {
         let stored = row_key(kind, key);
         self.db
             .write("requests.delete", move |tx| {
+                tx.execute(sql::END_ROW_WAITS.text(), params![stored])?;
                 let changed = tx.execute(sql::DELETE_ROW.text(), params![stored])?;
                 Ok(changed > 0)
             })
@@ -1294,7 +1295,8 @@ impl RequestStore {
             .map_err(|error| lane_error("requests.delete", error))
     }
 
-    /// Hide a row from one user's own history (non-admin history-clear).
+    /// Hide a row from one user's own history (non-admin history-clear):
+    /// they no longer wait for it.
     pub async fn dismiss(
         &self,
         kind: RequestKind,
@@ -1315,6 +1317,7 @@ impl RequestStore {
                     sql::DISMISS_ROW.text(),
                     params![user_id, stored, ms_from_secs(now)],
                 )?;
+                waits::end(tx, &stored, &user_id)?;
                 Ok(true)
             })
             .await
@@ -1424,12 +1427,14 @@ impl RequestStore {
 
     /// Delete terminal requests settled before `cutoff` (epoch seconds),
     /// keeping any a live wanted watch still points at; their requester
-    /// and dismissal rows go with them. Returns the requests deleted.
+    /// and dismissal rows and the waits of the people on them go with
+    /// them. Returns the requests deleted.
     pub async fn prune_terminal(&self, cutoff: u64) -> Result<u64, RequestsError> {
         self.db
             .write_background("requests.prune", move |tx| {
-                let deleted =
-                    tx.execute(sql::PRUNE_TERMINAL.text(), params![ms_from_secs(cutoff)])?;
+                let cutoff = ms_from_secs(cutoff);
+                tx.execute(sql::END_PRUNED_WAITS.text(), params![cutoff])?;
+                let deleted = tx.execute(sql::PRUNE_TERMINAL.text(), params![cutoff])?;
                 Ok(u64::try_from(deleted).unwrap_or(0))
             })
             .await

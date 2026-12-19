@@ -176,7 +176,8 @@ async fn clean_up(
             let wanted_changed = if removed.stop_wanted {
                 stop_after_removal(tx, group, removed.removed_at)?
             } else {
-                rearm_after_removal(tx, group, removed.removed_at, now)?
+                let album = removed.local_album_id.as_deref();
+                rearm_after_removal(tx, group, album, removed.removed_at, now)?
             };
             // An entry left in use still holds copies: the job stays open
             // to run again for them.

@@ -3,18 +3,18 @@
 //! stored key: an album's id, `track:<recording>` for a song, or
 //! `task:<download>` for a search pick that names no album.
 //!
-//! Only a person's ask writes a wait. Whatever lands the key reads the
-//! waits, and nothing else, to know whose library it goes to
-//! ([`super::settle`]), so it does not matter whose download brought it.
-//! A failed or replaced request ends no wait; a cancel, a rejection or
-//! leaving does. Stopping a download or a watch ends the person's wait too,
-//! unless a request of theirs for the key is still under way.
+//! Only a person's ask writes a wait, and only their own press sets its
+//! time: anyone else's act leaves them waiting as of their own last ask.
+//! Whatever lands the key reads the waits, and nothing else, to know whose
+//! library it goes to ([`super::settle`]), so it does not matter whose
+//! download brought it. A failed or replaced request ends no wait; a
+//! cancel, a rejection, leaving, hiding the request or its row going does.
+//! Stopping a download or a watch ends the person's wait too, unless a
+//! request of theirs for the key is still under way.
 
-use rusqlite::{Connection, OptionalExtension, params};
+use rusqlite::{Connection, params};
 
-use super::ledger::RequestStatus;
 use super::sql;
-use crate::db::ms_from_secs_f64 as ms;
 use crate::dispatch::DispatchOrigin;
 use crate::downloads::plan::TaskPlan;
 use crate::downloads::queue_rows::Viewer;
@@ -34,8 +34,16 @@ pub(crate) fn ask(
     Ok(())
 }
 
+/// The ask time of someone whose own ask is not on record: before every
+/// removal, so what lands for them never brings back an album they took
+/// out.
+pub(crate) const NO_OWN_ASK: i64 = 0;
+
 /// Someone else acted for user `user_id`, who then waits for `key` as of
-/// their own ask: the one they wait on, else `since_ms`.
+/// their own ask: the one they wait on, else their ask on the request for
+/// `key`, else `since_ms`, a time they asked at themselves or
+/// [`NO_OWN_ASK`]. Nobody else's act brings back the owner of a cancelled
+/// request for `key`.
 pub(crate) fn ask_for(
     conn: &Connection,
     key: &str,
@@ -50,7 +58,7 @@ pub(crate) fn ask_for(
 
 /// `presser` asked at `at_ms` on behalf of `user_id`, themselves or
 /// another: only a person's own press moves their ask time. Someone who did
-/// not press and does not wait yet waits as of `since_ms`.
+/// not press waits as [`ask_for`] has it.
 pub(crate) fn ask_by(
     conn: &Connection,
     key: &str,
@@ -69,15 +77,26 @@ pub(crate) fn ask_by(
 
 /// Album `key` is watched for again. A request for it that was cancelled
 /// starts again with the watch's download, so whoever is still on it waits
-/// again. A rejected one does not start again.
+/// again, but its owner, whose cancel it was: they come back only by their
+/// own press. A rejected one does not start again.
 pub(crate) fn ask_for_cancelled(conn: &Connection, key: &str) -> rusqlite::Result<()> {
-    let status: Option<RequestStatus> = conn
-        .prepare_cached(sql::ROW_STATUS.text())?
-        .query_row(params![key], |row| row.get(0))
-        .optional()?;
-    if status == Some(RequestStatus::Cancelled) {
-        ask_for_listeners(conn, key, false, None)?;
-    }
+    conn.prepare_cached(sql::ASK_FOR_CANCELLED.text())?
+        .execute(params![key, false])?;
+    Ok(())
+}
+
+/// Album row `album` was removed for a replacement fetched under `key`:
+/// everyone whose own library held it waits for the replacement, an added
+/// album approved and an ask still asking, as of their own change. A whole
+/// library needs no wait: it shows the replacement anyway. A removal that
+/// kept no album row carries nobody.
+pub(crate) fn carry_holders(
+    conn: &Connection,
+    key: &str,
+    album: Option<&str>,
+) -> rusqlite::Result<()> {
+    conn.prepare_cached(sql::CARRY_HOLDERS.text())?
+        .execute(params![key, album])?;
     Ok(())
 }
 
@@ -104,7 +123,8 @@ pub(crate) fn approve(conn: &Connection, key: &str) -> rusqlite::Result<()> {
 }
 
 /// `presser` pressed Retry on download `task` at `at_ms`: whoever is on a
-/// request that follows it waits again, and its owner asks for it.
+/// request that follows it waits again, and its owner asks for it. Nobody
+/// waits as of the download's own time.
 pub(crate) fn ask_again(
     store: &DownloadStore<'_>,
     task: &TaskRow,
@@ -114,7 +134,7 @@ pub(crate) fn ask_again(
     if let Some(key) = task.request_key() {
         ask_for_listeners(store.conn(), &key, false, Some(&task.id))?;
     }
-    ask_for_owner(store, task, None, presser, at_ms, ms(task.created_at))
+    ask_for_owner(store, task, None, presser, at_ms, NO_OWN_ASK)
 }
 
 /// `presser` picked a copy for download `task`, or retried it, at `at_ms`:
