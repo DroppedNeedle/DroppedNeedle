@@ -333,18 +333,7 @@ pub(super) async fn login_user(
         .provider_names(user_id)
         .await
         .map_err(|error| AuthRouteError::from(store_failure(&error)))?;
-    Ok(UserResponse {
-        id: user.id,
-        username: user.username,
-        username_display: user.username_display,
-        display_name: user.display_name,
-        email: user.email,
-        avatar_url: user.avatar_url,
-        role: user.role,
-        providers,
-        created_at: user.created_at,
-        last_login_at: user.last_login_at,
-    })
+    Ok(crate::users::services::response_of(&user, providers))
 }
 
 /// Calling `User-Agent`, when the client sent one.

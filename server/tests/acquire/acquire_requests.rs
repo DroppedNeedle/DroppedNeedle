@@ -523,13 +523,106 @@ async fn an_album_dispatches_once_however_it_is_asked() {
     assert_eq!(dispatch.take_calls().await.len(), 2, "{case}");
 }
 
-// A song the library already holds is not downloaded again: the ask
-// answers 409 ALREADY_IN_LIBRARY and files no row and no download. A
-// song held only under a guessed match is still asked for: a wrong guess
-// never stands in for it.
+/// What `who` holds of album `album`: their row's state, if any.
+fn holding(db: &AcquireDb, who: Who, album: &str) -> Option<String> {
+    db.db()
+        .column::<String>(
+            "SELECT state FROM library_user_albums WHERE user_id = ?1 AND local_album_id = ?2",
+            [who.0, album],
+        )
+        .pop()
+}
+
+/// Album "al1" accepted on group `MBID_A`, release "rel-1", its two files
+/// placed on the first two of `tracks` tracks of the edition on file.
+async fn place_al1_on_its_edition(db: &AcquireDb, tracks: u32) {
+    db.write("test.al1_edition", |tx| {
+        tx.execute_batch(&format!(
+            "DELETE FROM library_album_match_state;
+             DELETE FROM local_track_external_identities;
+             DELETE FROM local_album_external_identities;
+             INSERT INTO local_album_external_identities (local_album_id, release_group_mbid, \
+               release_mbid, decision_source, selected_at) \
+               VALUES ('al1', '{MBID_A}', 'rel-1', 'automatic', 0);
+             INSERT INTO local_track_external_identities (local_track_id, recording_mbid, \
+               release_mbid, release_track_mbid, decision_source, selected_at) \
+               VALUES ('t1', '{MBID_B}', 'rel-1', 'rel-1-1', 'automatic', 0), \
+               ('t3', '{MBID_C}', 'rel-1', 'rel-1-2', 'automatic', 0);"
+        ))?;
+        Ok(())
+    })
+    .await
+    .unwrap();
+    let release = droppedneedle_library::matching::model::Release {
+        id: "rel-1".into(),
+        release_group_id: MBID_A.into(),
+        title: "T".into(),
+        tracks: (1..=tracks)
+            .map(
+                |position| droppedneedle_library::matching::model::ReleaseTrack {
+                    id: format!("rel-1-{position}"),
+                    recording_id: format!("rec-{position}"),
+                    title: format!("Song {position}"),
+                    disc: 1,
+                    position,
+                    absolute_position: position,
+                    ..Default::default()
+                },
+            )
+            .collect(),
+        ..Default::default()
+    };
+    droppedneedle_library::identify::sqlite::SqliteIdentifyStore::new(
+        db.db().clone(),
+        Arc::new(droppedneedle_kernel::test_support::ManualClock::at(1)),
+    )
+    .save_release(&release, droppedneedle_kernel::db::Lane::Foreground)
+    .expect("edition on file");
+}
+
+/// [`call`] as Ada with her own library, whose adds wait for an admin.
+async fn call_restricted(
+    state: &RequestsState,
+    method: Method,
+    uri: &str,
+    body: Option<Value>,
+) -> (StatusCode, Value) {
+    let principal = test_principal(ADA.0, ADA.1, "sess-test", SessionKind::Standard)
+        .with_username_display(ADA.2)
+        .with_library(droppedneedle_auth::LibrarySetting::from_stored(
+            droppedneedle_auth::LibraryMode::Own,
+            true,
+        ));
+    call_on(
+        with_test_principal(router(state), principal),
+        method,
+        uri,
+        None,
+        body,
+    )
+    .await
+}
+
+// The held door: an ask for what the server holds joins the asker's
+// library and downloads nothing, before any quota. A song held on proof is
+// held; a guessed match holds nothing. An album is held only on a copy
+// proven complete: one short of its edition, or one nothing can be proven
+// about, is asked for and downloads. A person's Add adds what is here,
+// asking for the rest of a short copy; whose adds wait gets an ask, which
+// an admin decides on their "Add from the server" card.
 #[tokio::test]
-async fn a_song_the_library_holds_files_nothing() {
-    let (state, db, dispatch) = setup().await;
+#[allow(clippy::too_many_lines)]
+async fn asks_for_what_the_server_holds_join_the_library() {
+    let (base, db, dispatch) = setup().await;
+    let state = rebuilt(
+        &base,
+        &db,
+        QuotaPolicy {
+            request_count: 1,
+            ..QuotaPolicy::default()
+        },
+        &dispatch,
+    );
     seed_edition_album(&db).await;
     db.write("test.seed_recording", |tx| {
         tx.execute(
@@ -574,9 +667,9 @@ async fn a_song_the_library_holds_files_nothing() {
         Some(json!({"recording_mbid": MBID_B, "artist_name": "A", "track_title": "T"})),
     )
     .await;
-    assert_eq!(status, StatusCode::CONFLICT, "{body}");
-    assert_eq!(body["error"]["code"], "ALREADY_IN_LIBRARY");
-    assert_eq!(body["error"]["message"], "Already in your library.");
+    assert_eq!(status, StatusCode::ACCEPTED, "{body}");
+    assert_eq!(body["status"], "imported");
+    assert_eq!(body["place"], "yours");
     assert!(
         state
             .store
@@ -586,10 +679,161 @@ async fn a_song_the_library_holds_files_nothing() {
             .is_none()
     );
     assert!(dispatch.take_calls().await.is_empty());
+    assert_eq!(holding(&db, TRUSTED, "al1").as_deref(), Some("added"));
+
+    // Ada spends her one request; a copy proven complete still joins her
+    // library, as one ask and in a batch, with no row and no download.
+    assert_eq!(ask(&state, ADA, MBID_C).await.0, StatusCode::ACCEPTED);
+    assert_eq!(
+        ask(&state, ADA, MBID_B).await.0,
+        StatusCode::TOO_MANY_REQUESTS
+    );
+    place_al1_on_its_edition(&db, 2).await;
+    let (status, body) = ask(&state, ADA, MBID_A).await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{body}");
+    assert_eq!(
+        (body["status"].as_str(), body["place"].as_str()),
+        (Some("imported"), Some("yours"))
+    );
+    let (status, body) = call(
+        &state,
+        Method::POST,
+        "/api/v3/requests/batches",
+        Some(BOB),
+        Some(
+            json!({"items": [{"musicbrainz_id": MBID_A, "artist_name": "A", "album_title": "T"}]}),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{body}");
+    assert_eq!(
+        (body["status"].as_str(), body["added"].as_u64()),
+        (Some("added"), Some(1))
+    );
+    assert!(
+        state
+            .store
+            .get(RequestKind::Album, MBID_A)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert!(dispatch.take_calls().await.is_empty());
+    assert_eq!(holding(&db, BOB, "al1").as_deref(), Some("added"));
+
+    // A copy short of its edition is asked for and downloads the rest.
+    place_al1_on_its_edition(&db, 3).await;
+    let (status, body) = ask(&state, TRUSTED, MBID_A).await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{body}");
+    assert_eq!(body["place"], Value::Null);
+    assert_eq!(dispatch.take_calls().await.len(), 1);
+
+    // Ada's adds wait now. She takes the album out; her Add of it, short of
+    // its edition, files only the ask for the album, and an album nothing
+    // proves anything of waits on her card.
+    db.write("test.restrict_ada", |tx| {
+        tx.execute_batch(
+            "UPDATE auth_users SET library_mode = 'own', adds_need_approval = 1 \
+             WHERE id = 'u-ada';
+             UPDATE local_albums SET album_artist_name = 'A' WHERE id = 'al1';
+             INSERT INTO local_albums (id, root_id, grouping_key, title, title_folded, \
+               album_artist_id, grouping_source, created_at, updated_at) \
+               VALUES ('al2', 'r1', 'g2', 'Two', 'two', 'ar1', 'automatic', 0, 0);
+             INSERT INTO local_tracks (id, local_album_id, root_id, file_path, relative_path, \
+               path_hash, file_size_bytes, file_mtime_ns, stat_revision, title, title_folded, \
+               album_title, album_title_folded, file_format, ingest_source, imported_at, \
+               membership_source) VALUES ('t9', 'al2', 'r1', '/m/9.flac', '9.flac', 'h9', 1, \
+               0, 's', 'N', 'n', 'Two', 'two', 'flac', 'scan', 0, 'automatic');",
+        )?;
+        Ok(())
+    })
+    .await
+    .unwrap();
+    let adds = "/api/v3/me/library/albums";
+    let (status, _) = call_restricted(
+        &state,
+        Method::DELETE,
+        adds,
+        Some(json!({"album_ids": ["al1"]})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let (status, body) = call_restricted(
+        &state,
+        Method::POST,
+        adds,
+        Some(json!({"album_ids": ["al1", "al2", "nope"]})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(
+        body["albums"],
+        json!([
+            {"id": "al1", "place": "waiting", "local_album_id": "al1"},
+            {"id": "al2", "place": "waiting", "local_album_id": "al2"},
+            {"id": "nope", "place": "not_held", "local_album_id": null},
+        ])
+    );
+    assert_eq!(
+        holding(&db, ADA, "al1").as_deref(),
+        Some("removed"),
+        "only the ask is filed"
+    );
+    assert_eq!(holding(&db, ADA, "al2").as_deref(), Some("asked"));
+    assert!(dispatch.take_calls().await.is_empty(), "nothing downloads");
+    let (_, cards) = call(
+        &state,
+        Method::GET,
+        "/api/v3/requests/approvals/batches",
+        Some(ADMIN),
+        None,
+    )
+    .await;
+    let card = &cards["library_adds"][0];
+    assert_eq!(
+        (card["id"].as_str(), card["waiting"].as_u64()),
+        (Some("adds:u-ada"), Some(1))
+    );
+    assert_eq!(card["items"][0]["album_id"], "al2");
+    let decide = "/api/v3/requests/approvals/library-adds/u-ada/decide";
+    let (status, body) = call(
+        &state,
+        Method::POST,
+        decide,
+        Some(ADMIN),
+        Some(json!({"approve_ids": ["al2", "al1"], "reject_ids": []})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body, json!({"approved": 1, "rejected": 0, "skipped": 1}));
+    assert_eq!(holding(&db, ADA, "al2").as_deref(), Some("added"));
+
+    // Remove, then Add again, asks again while her adds wait.
+    let ids = json!({"album_ids": ["al2"]});
+    let (status, _) = call_restricted(&state, Method::DELETE, adds, Some(ids.clone())).await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    assert_eq!(holding(&db, ADA, "al2").as_deref(), Some("removed"));
+    let (_, body) = call_restricted(&state, Method::POST, adds, Some(ids.clone())).await;
+    assert_eq!(body["albums"][0]["place"], "waiting");
+    let (_, body) = call(
+        &state,
+        Method::POST,
+        decide,
+        Some(ADMIN),
+        Some(json!({"reject_ids": ["al2"]})),
+    )
+    .await;
+    assert_eq!(body["rejected"], 1);
+    assert_eq!(
+        holding(&db, ADA, "al2"),
+        None,
+        "a declined ask can be asked again"
+    );
 }
 
 /// A song the library gains after its download failed is not fetched
-/// again: retrying it answers 409 ALREADY_IN_LIBRARY and starts nothing.
+/// again: retrying it answers 409 ALREADY_IN_LIBRARY, starts nothing, and
+/// lands the song's album for whoever waits on the row.
 #[tokio::test]
 async fn retrying_a_song_the_library_now_holds_starts_nothing() {
     let (state, db, dispatch) = setup().await;
@@ -644,6 +888,7 @@ async fn retrying_a_song_the_library_now_holds_starts_nothing() {
         .unwrap()
         .unwrap();
     assert_eq!(row.status.as_str(), "failed");
+    assert_eq!(holding(&db, TRUSTED, "al1").as_deref(), Some("added"));
 }
 
 /// Each asker's row matching `filter`, with where they asked.
@@ -1424,6 +1669,53 @@ async fn standing_grants_wait_for_an_admin_and_follow_the_role() {
     );
     let again = builder.build_for_user("u-ada", false).await.unwrap();
     assert_eq!(again.skipped, Some(SkipReason::Fresh), "{case}");
+
+    // The server comes to hold Ada's pick. Once her adds wait, her mix holds
+    // only what she may play: the held pick is left out, not asked for,
+    // until the album is hers.
+    db.write("test.mix_held", |tx| {
+        tx.execute_batch(&format!(
+            "UPDATE auth_users SET library_mode = 'own', adds_need_approval = 1 \
+             WHERE id = 'u-ada';
+             INSERT INTO local_artists (id, display_name, folded_name, kind, created_at, \
+               updated_at) VALUES ('ar-mix', 'M', 'm', 'person', 0, 0);
+             INSERT INTO local_albums (id, root_id, grouping_key, title, title_folded, \
+               album_artist_id, grouping_source, created_at, updated_at) \
+               VALUES ('al-mix', 'r1', 'g-mix', 'Song A LP', 'song a lp', 'ar-mix', \
+               'automatic', 0, 0);
+             INSERT INTO local_tracks (id, local_album_id, root_id, file_path, relative_path, \
+               path_hash, file_size_bytes, file_mtime_ns, stat_revision, title, title_folded, \
+               album_title, album_title_folded, file_format, ingest_source, imported_at, \
+               membership_source, embedded_release_group_mbid, embedded_recording_mbid) \
+               VALUES ('t-mix', 'al-mix', 'r1', '/m/mix.flac', 'mix.flac', 'h-mix', 1, 0, 's', \
+               'Song A', 'song a', 'Song A LP', 'song a lp', 'flac', 'scan', 0, 'automatic', \
+               '{MBID_A}', '{MIX_REC_A}');"
+        ))?;
+        Ok(())
+    })
+    .await
+    .expect("held pick");
+    let held = builder.build_for_user("u-ada", true).await.unwrap();
+    assert_eq!(
+        (held.requested_albums, held.skipped),
+        (0, Some(SkipReason::NoTracks)),
+        "{case}: a held pick she may not play is left out"
+    );
+    db.write("test.mix_added", |tx| {
+        tx.execute_batch(
+            "INSERT INTO library_user_albums (user_id, local_album_id, state, changed_at) \
+             VALUES ('u-ada', 'al-mix', 'added', 1)",
+        )?;
+        Ok(())
+    })
+    .await
+    .expect("added");
+    let added = builder.build_for_user("u-ada", true).await.unwrap();
+    assert_eq!(
+        (added.track_count, added.requested_albums),
+        (1, 0),
+        "{case}: once hers, it plays from her library"
+    );
 
     // A trusted user holds the grant by role, so the toggle files no approval
     // row and the build requests straight away. Demoted to user, the grant is

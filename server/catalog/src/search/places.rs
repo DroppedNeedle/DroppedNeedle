@@ -84,6 +84,15 @@ pub(super) async fn mark(
         .await?
     };
     for row in &mut rows {
+        if row.in_library {
+            row.local_album_id = album_of(row).or_else(|| {
+                let (_, by_group, _) = places.as_ref()?;
+                (row.kind == SearchKind::Album)
+                    .then(|| mbid(row).and_then(|mbid| by_group.get(&mbid)))
+                    .flatten()
+                    .map(|held| held.local_id.clone())
+            });
+        }
         row.place = match (&places, row.in_library) {
             (_, false) => LibraryPlace::NotHeld,
             (None, true) => LibraryPlace::Yours,

@@ -7,9 +7,14 @@ export type AuthProviders = components['schemas']['AuthProvidersBody'];
 /** User payload returned by every endpoint that establishes a session. */
 export type AuthSessionUser = components['schemas']['UserResponse'];
 
-/** A login answer's user: the native UserResponse, or the leaner federated
- * view a Plex sign-in poll returns. */
-export type SessionUserLike = AuthSessionUser | components['schemas']['FederatedUserView'];
+/** A login answer's user: the native UserResponse every sign-in answers,
+ * or the lean profile part of it the specs sign in with. */
+export type SessionUserLike =
+	| AuthSessionUser
+	| Pick<
+			AuthSessionUser,
+			'id' | 'display_name' | 'role' | 'email' | 'avatar_url' | 'username' | 'username_display'
+	  >;
 
 export type LocalLoginVars = components['schemas']['LoginBody'];
 

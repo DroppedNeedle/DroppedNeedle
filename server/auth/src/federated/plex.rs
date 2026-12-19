@@ -669,7 +669,7 @@ mod tests {
             let clock: Arc<dyn droppedneedle_kernel::clock::Clock> = Arc::new(SystemClock);
             let ids: Arc<dyn droppedneedle_kernel::ids::IdGenerator> = Arc::new(UuidGenerator);
             let auth_db = AuthDb::new(&db, Arc::clone(&clock));
-            let users = FederatedUsers::new(&auth_db, crypto, Arc::clone(&ids));
+            let users = FederatedUsers::new(&auth_db, crypto, Arc::clone(&ids), store.live());
             let sessions = Sessions::new(&auth_db, ids);
 
             let limiters = LimiterSet::new();

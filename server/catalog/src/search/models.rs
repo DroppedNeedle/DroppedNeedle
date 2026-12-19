@@ -68,6 +68,10 @@ pub struct SearchResultItem {
     pub in_library: bool,
     /// Where it stands in the caller's library.
     pub place: LibraryPlace,
+    /// The album the server holds for an album or song hit, to Add: the
+    /// hit's own album, or for a MusicBrainz album hit the copy of its
+    /// release group, where the caller's library narrows.
+    pub local_album_id: Option<String>,
     /// True when an acquisition request is open for this album or song.
     pub requested: bool,
     /// Match score, 0-100. MusicBrainz hits carry MusicBrainz's relevance;
@@ -215,6 +219,8 @@ pub struct SuggestResult {
     pub in_library: bool,
     /// Where it stands in the caller's library.
     pub place: LibraryPlace,
+    /// The album the server holds for an album or song hit, to Add.
+    pub local_album_id: Option<String>,
     /// True when an acquisition request is open for this album.
     pub requested: bool,
     /// MusicBrainz disambiguation comment.

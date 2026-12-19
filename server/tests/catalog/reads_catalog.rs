@@ -856,7 +856,8 @@ async fn owned_releases_list_every_held_group_whatever_its_type() {
                 "primary_type": "Album",
                 "secondary_types": ["Live"],
                 "year": 2001,
-                "place": "yours"
+                "place": "yours",
+                "local_album_id": "album-bootleg"
             },
             {
                 "id": OK_COMPUTER,
@@ -864,7 +865,8 @@ async fn owned_releases_list_every_held_group_whatever_its_type() {
                 "primary_type": "Album",
                 "secondary_types": [],
                 "year": 1997,
-                "place": "yours"
+                "place": "yours",
+                "local_album_id": "album-okc"
             }
         ]),
         "every held group, newest first, the filtered one included"

@@ -461,6 +461,7 @@ async fn scopes_and_csrf_exemption() {
         ("GET", "/api/v3/me/connections"),
         ("GET", "/api/v3/remotes/jellyfin/connection"),
         ("GET", "/api/v3/settings/security"),
+        ("PUT", "/api/v3/settings/new-accounts"),
         ("GET", "/api/v3/settings/oidc"),
         ("GET", "/api/v3/settings/jellyfin"),
         ("GET", "/api/v3/settings/plex"),
@@ -758,6 +759,7 @@ fn openapi_routes_align_with_api_key_scope_policy() {
                 || path.starts_with("/api/v3/plugins")
                 || path.starts_with("/api/v3/admin/users")
                 || path.starts_with("/api/v3/settings/security")
+                || path.starts_with("/api/v3/settings/new-accounts")
                 || path.starts_with("/api/v3/settings/oidc")
                 || path.starts_with("/api/v3/settings/jellyfin")
                 || path.starts_with("/api/v3/settings/plex")
@@ -786,6 +788,17 @@ fn openapi_routes_align_with_api_key_scope_policy() {
                 );
             }
         }
+    }
+    // An admin's changes to people's libraries sit under the users prefix.
+    for path in [
+        "/api/v3/admin/users/{id}/library",
+        "/api/v3/admin/users/library/albums",
+        "/api/v3/admin/users/library/albums/{album_id}",
+    ] {
+        assert!(
+            checked_sensitive.contains(path),
+            "{path} is denied to API keys"
+        );
     }
     assert!(
         checked_sensitive.len() >= 15,

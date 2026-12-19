@@ -4,6 +4,7 @@
 //! thin. Nothing here touches HTTP types.
 
 use base64::{Engine as _, engine::general_purpose::STANDARD as B64};
+use droppedneedle_kernel::events::{LibraryChangeReason, LibraryChanged, UserNotice, new_event_id};
 
 use super::super::federated::password_import::HashScheme;
 use super::super::passwords::{SlotError, StoredPassword, Verdict};
@@ -239,7 +240,7 @@ pub(crate) async fn user_response(
 }
 
 /// The answer for `user` bound to `providers`.
-fn response_of(user: &UserRecord, providers: Vec<String>) -> UserResponse {
+pub(crate) fn response_of(user: &UserRecord, providers: Vec<String>) -> UserResponse {
     UserResponse {
         id: user.id.clone(),
         username: user.username.clone(),
@@ -251,6 +252,8 @@ fn response_of(user: &UserRecord, providers: Vec<String>) -> UserResponse {
         providers,
         created_at: user.created_at,
         last_login_at: user.last_login_at,
+        library_mode: user.library.mode,
+        adds_need_approval: user.library.adds_need_approval,
     }
 }
 
@@ -266,8 +269,6 @@ pub async fn get_profile(
     let user = own_user(deps, caller).await?;
     Ok(ProfileResponse {
         user: user_response(deps, &user).await?,
-        library_mode: caller.library_mode(),
-        adds_need_approval: caller.library().adds_need_approval,
     })
 }
 
@@ -753,6 +754,18 @@ async fn create_local_user(
             message: "Display name is too long".to_owned(),
         });
     }
+    // The first admin sees the whole library, so a scanned folder is never
+    // hidden from everyone; anyone else starts as the defaults say, and
+    // defaults that do not read refuse the account.
+    let library = if setup.is_some() {
+        LibrarySetting::WHOLE
+    } else {
+        let defaults = deps
+            .new_accounts
+            .read()
+            .ok_or_else(|| UsersError::internal(&"new account defaults unreadable"))?;
+        LibrarySetting::from_stored(defaults.library_mode, defaults.adds_need_approval)
+    };
     let hash = hash_password(deps, password).await?;
     let user_id = deps.ids.new_id();
     let now = clock_now(deps);
@@ -766,7 +779,7 @@ async fn create_local_user(
         role,
         created_at: now,
         last_login_at: None,
-        library: LibrarySetting::WHOLE,
+        library,
     };
     // One transaction for the account and its password: a crash between
     // two writes would leave a passwordless account (fatal for first setup).
@@ -842,7 +855,19 @@ pub async fn admin_set_role(
         .await
         .map_err(store_internal)?
     {
-        RoleChange::Changed => {}
+        // A new role can change whether the person's adds wait and what
+        // they may play.
+        RoleChange::Changed => deps.events.notify(
+            user_id,
+            UserNotice::LibraryChanged(LibraryChanged {
+                event_id: new_event_id(),
+                reason: LibraryChangeReason::SettingChanged,
+                added: 0,
+                declined: 0,
+                album_id: None,
+                album_title: None,
+            }),
+        ),
         RoleChange::NotFound => return Err(UsersError::NotFound),
         RoleChange::LastAdmin => {
             return Err(UsersError::Conflict {

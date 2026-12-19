@@ -63,6 +63,9 @@ pub struct ReleaseRow {
     pub in_library: bool,
     /// Where the album stands in the reader's library.
     pub place: LibraryPlace,
+    /// The copy the server holds, to Add, where the reader's library
+    /// narrows; a library that narrows nothing has every held album.
+    pub local_album_id: Option<String>,
 }
 
 /// `YYYY-MM-DD` of `unix_secs` in UTC; the epoch's day outside -9999..=9999.
@@ -144,6 +147,7 @@ fn release_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<ReleaseRow> {
         first_release_date: row.get(5)?,
         in_library: row.get(6)?,
         place: LibraryPlace::NotHeld,
+        local_album_id: None,
     })
 }
 
@@ -248,7 +252,9 @@ impl FollowStore {
                     ..Marks::default()
                 };
                 for row in rows.iter_mut().filter(|row| row.in_library) {
-                    row.place = match marks.album(Some(&row.release_group_mbid)) {
+                    let held = marks.album(Some(&row.release_group_mbid));
+                    row.local_album_id = held.map(|held| held.local_id.clone());
+                    row.place = match held {
                         _ if seen.is_everything() => LibraryPlace::Yours,
                         Some(held) => held.place,
                         None => LibraryPlace::NotHeld,

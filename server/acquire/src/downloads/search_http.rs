@@ -55,10 +55,14 @@ pub struct SearchAlbumRequest {
 /// What starting a search did.
 #[derive(Debug, Clone, Serialize, ToSchema)]
 pub struct SearchAlbumResponse {
-    /// `searching`, or `already_in_library` when nothing was searched.
+    /// `searching`, or `already_in_library` when nothing was searched: the
+    /// server already held the album and it joined the caller's library.
     pub status: String,
     /// The job to follow, while searching.
     pub job_id: Option<String>,
+    /// Where the album stands in the caller's library when the server
+    /// already held it (`yours`, or `waiting` for an admin).
+    pub place: Option<droppedneedle_catalog::local::models::LibraryPlace>,
 }
 
 /// One manual search and what it found.
@@ -192,10 +196,12 @@ pub async fn search_album_handler(
         StartOutcome::Searching(job_id) => SearchAlbumResponse {
             status: "searching".to_owned(),
             job_id: Some(job_id),
+            place: None,
         },
-        StartOutcome::AlreadyInLibrary => SearchAlbumResponse {
+        StartOutcome::AlreadyInLibrary(place) => SearchAlbumResponse {
             status: "already_in_library".to_owned(),
             job_id: None,
+            place: Some(place),
         },
     }))
 }

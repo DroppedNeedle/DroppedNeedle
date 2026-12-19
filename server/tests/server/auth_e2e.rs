@@ -902,6 +902,19 @@ async fn journey_b_admin_user_lifecycle() {
     let admin_auth = bearer(admin_token.as_str());
     let admin_headers = [("authorization", admin_auth.as_str())];
 
+    // The first admin sees the whole library; a new account starts as the
+    // install's defaults say.
+    assert_eq!(admin["library_mode"], json!("whole"));
+    let (status, body, _) = call(
+        e2e.router(),
+        "PUT",
+        "/api/v3/settings/new-accounts",
+        &admin_headers,
+        Some(json!({"library_mode": "own", "adds_need_approval": true})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+
     // Admin creates a plain user.
     let (status, body, _) = call(
         e2e.router(),
@@ -913,6 +926,10 @@ async fn journey_b_admin_user_lifecycle() {
     .await;
     assert_eq!(status, StatusCode::CREATED, "{body}");
     assert_eq!(body["role"], json!("user"));
+    assert_eq!(
+        (&body["library_mode"], &body["adds_need_approval"]),
+        (&json!("own"), &json!(true))
+    );
     let molly_id = body["id"].as_str().expect("user id").to_owned();
     assert_ne!(molly_id, admin_id);
 

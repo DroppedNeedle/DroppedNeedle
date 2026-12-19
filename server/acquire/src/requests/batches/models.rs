@@ -92,7 +92,8 @@ pub struct DiscoveryBatchItemStatus {
     /// Artist name.
     #[serde(default)]
     pub artist_name: String,
-    /// What the batch did with the album.
+    /// What the batch did with the album. `skipped_in_library`: the server
+    /// held it, so it joined the asker's library instead.
     pub outcome: BatchOutcome,
     /// Request state, when requested.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -188,11 +189,59 @@ pub struct ApprovalCard {
     pub items: Vec<ApprovalCardItem>,
 }
 
+/// One album a person asked to add from the server.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, ToSchema)]
+pub struct LibraryAddsItem {
+    /// Local album id: what a decision names.
+    pub album_id: String,
+    /// Album title.
+    pub title: String,
+    /// Album artist name.
+    pub artist_name: String,
+    /// The album's cover route.
+    pub cover_url: String,
+    /// When they asked (RFC 3339).
+    pub asked_at: String,
+}
+
+/// One person's asks to add albums the server holds ("Add from the
+/// server"): approving adds them at once, nothing downloads. Only for
+/// people whose adds wait now.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, ToSchema)]
+pub struct LibraryAddsCard {
+    /// `adds:` and the person's account id.
+    pub id: String,
+    /// The person.
+    pub user_id: String,
+    /// Their name.
+    pub requester_name: String,
+    /// Their oldest waiting ask (RFC 3339).
+    pub created_at: String,
+    /// Albums waiting.
+    pub waiting: u32,
+    /// Every waiting album, oldest ask first.
+    pub items: Vec<LibraryAddsItem>,
+}
+
 /// The approval cards, oldest first.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, ToSchema)]
 pub struct ApprovalCardListResponse {
     /// Cards with an album still waiting.
     pub cards: Vec<ApprovalCard>,
+    /// One card per person with asks to add albums from the server.
+    pub library_adds: Vec<LibraryAddsCard>,
+}
+
+/// One decision on a person's "Add from the server" card. Only the albums
+/// named are decided; any other ask on the card keeps waiting.
+#[derive(Debug, Clone, Deserialize, ToSchema)]
+pub struct LibraryAddsDecision {
+    /// Album ids to add to their library.
+    #[serde(default)]
+    pub approve_ids: Vec<String>,
+    /// Album ids to decline: they go back on the server to ask for again.
+    #[serde(default)]
+    pub reject_ids: Vec<String>,
 }
 
 /// One decision on a card: the albums to approve. Every other album

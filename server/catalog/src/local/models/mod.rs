@@ -8,9 +8,11 @@
 //! part.
 
 mod extras;
+mod holdings;
 mod lists;
 
 pub use extras::*;
+pub use holdings::*;
 pub use lists::*;
 
 use std::collections::HashMap;
@@ -41,6 +43,13 @@ pub enum LibraryPlace {
     #[default]
     NotHeld,
 }
+
+droppedneedle_kernel::spelled!(LibraryPlace {
+    Yours => "yours",
+    Waiting => "waiting",
+    OnServer => "on_server",
+    NotHeld => "not_held",
+});
 
 /// One catalog album.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]

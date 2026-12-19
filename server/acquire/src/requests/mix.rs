@@ -27,13 +27,15 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use futures_util::future::BoxFuture;
-use rusqlite::params_from_iter;
+use rusqlite::{params, params_from_iter};
 
 use super::RequestsState;
 use super::error::RequestsError;
 use super::ledger::ApprovalState;
 use super::models::AlbumIntake;
 use super::service::RequestsService;
+use super::sql;
+use super::sqlite::read;
 
 use droppedneedle_auth::{Principal, Role};
 use droppedneedle_catalog::collections::store::playlists::{NewEntry, PlaylistStore, Written};
@@ -495,6 +497,12 @@ impl PersonalMixBuilder {
         let Some(owner) = self.requests.store.account_of(user_id).await? else {
             return Ok(MixOutcome::skipped(SkipReason::UserNotFound, None));
         };
+        if owner.restricted() {
+            self.keep_playable(&owner, &mut mix).await?;
+            if mix.is_empty() {
+                return Ok(MixOutcome::skipped(SkipReason::NoTracks, existing));
+            }
+        }
         let playlist_id = self
             .write_playlist(existing, user_id, &source_ref, &mix)
             .await?;
@@ -858,6 +866,40 @@ impl PersonalMixBuilder {
                 track.disc_number = disc.and_then(|d| i32::try_from(d).ok()).unwrap_or(1);
             }
         }
+        Ok(())
+    }
+
+    /// Leave out the picks the server holds that `owner`, whose library is
+    /// restricted, does not have: a held pick stays only on a file whose
+    /// album is `added` for them, so their mix plays in full and adds
+    /// nothing (an album they have not been approved for is one Discover
+    /// offers with Ask). Picks the server lacks stay, to be asked for.
+    async fn keep_playable(
+        &self,
+        owner: &Principal,
+        mix: &mut Vec<MixTrack>,
+    ) -> Result<(), RequestsError> {
+        let files: Vec<&String> = mix
+            .iter()
+            .filter_map(|track| track.library_file_id.as_ref())
+            .collect();
+        let files =
+            serde_json::to_string(&files).map_err(|error| RequestsError::internal(&error))?;
+        let user = owner.user_id().to_owned();
+        let theirs: HashSet<String> =
+            read(&self.requests.library, "mix.files_added", move |conn| {
+                conn.prepare_cached(sql::FILES_ADDED_FOR.text())?
+                    .query_map(params![user, files], |row| row.get(0))?
+                    .collect()
+            })
+            .await?;
+        mix.retain(|track| {
+            !track.in_library
+                || track
+                    .library_file_id
+                    .as_ref()
+                    .is_some_and(|file| theirs.contains(file))
+        });
         Ok(())
     }
 

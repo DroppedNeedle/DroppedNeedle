@@ -552,6 +552,14 @@ const HOLDINGS_CALLERS: &[Place] = &[
         "catalog/src/collections/store/listed.rs",
         "songs go into a person's own playlist, and their albums join the owner's library (from_playlist)",
     ),
+    place(
+        "acquire/src/requests/service/held_add.rs",
+        "a person adds or removes albums the server holds, an ask the server holds whole joins their library, and an admin decides their asks (add, remove, decide)",
+    ),
+    place(
+        "catalog/src/local/admin_library/mod.rs",
+        "an admin adds albums to people's libraries, or switches one to an own library, which starts it (admin_add, seed_on_switch)",
+    ),
 ];
 
 /// Only the holdings module writes `library_user_albums`, and only the
@@ -564,7 +572,7 @@ const HOLDINGS_CALLERS: &[Place] = &[
 fn only_listed_code_writes_libraries() {
     let table = writes_to("library_user_albums");
     let call = Regex::new(
-        r"holdings::(?:\{[^}]*\b)?(?:land|from_playlist|follow_album|follow_moved_albums)\b",
+        r"holdings::(?:\{[^}]*\b)?(?:land|from_playlist|follow_album|follow_moved_albums|add|remove|decide|admin_add|seed_on_switch)\b",
     )
     .unwrap();
     let mut used = vec![false; HOLDINGS_CALLERS.len()];

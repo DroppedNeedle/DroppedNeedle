@@ -14412,6 +14412,35 @@ const NO_VIEW: &[(&[&str], &str)] = &[
         "a landing reads the albums its task placed",
     ),
     (
+        &[
+            "droppedneedle_acquire::requests::sql::HELD_ALBUMS",
+            "droppedneedle_acquire::requests::sql::ALBUMS_TO_ADD",
+            "droppedneedle_acquire::requests::sql::LIVE_ALBUMS",
+            "droppedneedle_acquire::requests::sql::ALBUM_TITLE",
+            "droppedneedle_acquire::requests::sql::LIBRARY_ADDS",
+            "droppedneedle_acquire::requests::sql::LIBRARY_ADDS_PEOPLE",
+        ],
+        "the held door and a person's Add read albums by id, and the Approvals card reads \
+         asks by person, whatever anyone's library shows",
+    ),
+    (
+        &[
+            "droppedneedle_acquire::requests::sql::MIX_LIBRARY_FILES",
+            "droppedneedle_acquire::requests::sql::FILES_ADDED_FOR",
+            "droppedneedle_catalog::local::sql::OWNED_GROUPS",
+        ],
+        "the Weekly Mix asks only for what the server lacks; a restricted person's picks are \
+         then kept to the albums added for them",
+    ),
+    (
+        &[
+            "droppedneedle_catalog::local::admin_library::sql::SEED_ALBUMS",
+            "droppedneedle_catalog::local::admin_library::sql::ALBUM_PEOPLE",
+            "droppedneedle_catalog::local::admin_library::sql::HELD_ALBUM_IDS",
+        ],
+        "an admin's library changes read albums by id and every account's place",
+    ),
+    (
         &["droppedneedle_catalog::artwork::"],
         "a cover or a picture is served by id",
     ),
@@ -14691,21 +14720,10 @@ const NO_VIEW: &[(&[&str], &str)] = &[
     ),
 ];
 
-/// Reads a later change makes answer for one person's view, by module or
-/// name, with the change that empties the entry.
-const NOT_SCOPED_YET: &[(&[&str], &str)] = &[(
-    &[
-        "droppedneedle_acquire::requests::sql::MIX_LIBRARY_FILES",
-        "droppedneedle_catalog::local::sql::OWNED_GROUPS",
-    ],
-    "the Weekly Mix keeps what a person may play: goes when people add albums to their own \
-         library",
-)];
-
 /// Every registered statement that reads a table in [`VIEW_TABLES`] keeps
 /// the reader's view: its text applies the rule (`:view_user`), it is the
 /// `Everything` combination of a family that takes the view, or it is
-/// listed in [`NO_VIEW`] or [`NOT_SCOPED_YET`]. Then each statement that
+/// listed in [`NO_VIEW`]. Then each statement that
 /// keeps one person's albums runs over a library with one album they see
 /// and one they do not, and must name nothing of the other.
 #[test]
@@ -14713,7 +14731,6 @@ fn every_library_read_keeps_the_readers_view() {
     let table = Regex::new(&format!(r"\b(?:{})\b", VIEW_TABLES.join("|"))).unwrap();
     let mut used: BTreeMap<&str, bool> = NO_VIEW
         .iter()
-        .chain(NOT_SCOPED_YET)
         .flat_map(|(entries, _)| entries.iter().map(|entry| (*entry, false)))
         .collect();
     let mut kept = Vec::new();

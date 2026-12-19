@@ -5,9 +5,7 @@
 //! body carries no token; Bearer mode returns the raw token once in the body and
 //! sets no cookie. Every token-mint response carries `no-store`.
 
-use crate::federated::users::StoredUser;
 use crate::session::login::TransportParam;
-use crate::users::roles::Role;
 use serde::{Deserialize, Serialize};
 use utoipa::{IntoParams, ToSchema};
 
@@ -73,39 +71,6 @@ pub struct SetupStatusBody {
     /// is kept and no account exists yet, whether this server started fresh
     /// or was upgraded with settings and no users.
     pub code_required: bool,
-}
-
-/// Authenticated user, federated view. Stored provider rows never surface;
-/// only the profile fields the SPA renders.
-#[derive(Debug, Clone, Serialize, Deserialize, ToSchema, PartialEq, Eq)]
-pub struct FederatedUserView {
-    /// User id.
-    pub id: String,
-    /// Display name from the provider.
-    pub display_name: String,
-    pub role: Role,
-    /// Lowercased email, when the provider supplies one.
-    pub email: Option<String>,
-    /// Avatar URL from the provider.
-    pub avatar_url: Option<String>,
-    /// Lowercased login identifier.
-    pub username: String,
-    /// Preferred casing for display.
-    pub username_display: String,
-}
-
-impl From<&StoredUser> for FederatedUserView {
-    fn from(user: &StoredUser) -> Self {
-        Self {
-            id: user.id.clone(),
-            display_name: user.display_name.clone(),
-            role: Role::from_stored(&user.role),
-            email: user.email.clone(),
-            avatar_url: user.avatar_url.clone(),
-            username: user.username.clone(),
-            username_display: user.username_display.clone(),
-        }
-    }
 }
 
 /// Jellyfin login body.
@@ -192,7 +157,7 @@ pub struct PlexLoginPollResult {
     pub completed: bool,
     /// Present only when completed.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub user: Option<FederatedUserView>,
+    pub user: Option<crate::users::models::UserResponse>,
     /// Present only when completed in Bearer mode.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub token: Option<String>,

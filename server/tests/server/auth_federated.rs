@@ -31,7 +31,7 @@ use droppedneedle_kernel::runtime_config::Secret;
 use droppedneedle_kernel::runtime_config::secret_sections::{
     JellyfinConnection, LastFmSettings, OidcConnection, PlexConnection,
 };
-use droppedneedle_kernel::runtime_config::sections::PublicAddress;
+use droppedneedle_kernel::runtime_config::sections::{LibraryMode, NewAccounts, PublicAddress};
 use droppedneedle_media::playback::sqlite::PlaybackStore;
 use ring::rand::SystemRandom;
 use ring::signature::{RSA_PKCS1_SHA256, RsaKeyPair, RsaPublicKeyComponents};
@@ -981,6 +981,13 @@ async fn jellyfin_sign_in_links_the_media_account_and_feeds_the_import() {
         candidates,
         HashMap::from([("jf-jane".to_owned(), true), ("jf-bob".to_owned(), false)])
     );
+    // An imported account starts as the new-account defaults say.
+    e2e.store
+        .save_blocking(NewAccounts {
+            library_mode: LibraryMode::Own,
+            adds_need_approval: true,
+        })
+        .expect("new account defaults save");
     let (status, body, _) = call(
         e2e.router(),
         "POST",
@@ -991,6 +998,12 @@ async fn jellyfin_sign_in_links_the_media_account_and_feeds_the_import() {
     .await;
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(body["total_imported"], 1);
+    let bob = &body["imported"][0];
+    assert_eq!(
+        (&bob["library_mode"], &bob["adds_need_approval"]),
+        (&json!("own"), &json!(true)),
+        "{body}"
+    );
 
     // Login and admin user import need only the sign-in switch: with
     // Use Jellyfin off, both still work.
@@ -1083,9 +1096,18 @@ async fn jellyfin_cannot_become_first_admin_while_setup_code_is_required() {
     .await;
     assert_eq!(status, StatusCode::CREATED, "{body}");
 
+    // The first sign-in after setup makes an account as the new-account
+    // defaults say.
+    e2e.store
+        .save_blocking(NewAccounts {
+            library_mode: LibraryMode::Own,
+            adds_need_approval: false,
+        })
+        .expect("new account defaults save");
     let (status, body, _) = login(app).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(body["user"]["role"], "user", "{body}");
+    assert_eq!(body["user"]["library_mode"], "own", "{body}");
 }
 
 /// A 307 would send the sign-in password again to wherever it points, so

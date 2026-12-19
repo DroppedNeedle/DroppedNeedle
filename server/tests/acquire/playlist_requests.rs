@@ -147,7 +147,8 @@ async fn seed_playlist(app: &TestApp, id: &str, owner: &str, songs: &[(&str, Opt
     app.seed(sql).await;
 }
 
-/// A matched library copy of album `group`.
+/// A matched library copy of album `group`, whole: its one file sits on
+/// the one track of its edition on file.
 async fn hold_album(app: &TestApp, group: &str) {
     app.seed(format!(
         "INSERT INTO local_artists (id, display_name, folded_name, kind, created_at, \
@@ -156,16 +157,41 @@ async fn hold_album(app: &TestApp, group: &str) {
          album_artist_id, grouping_source, created_at, updated_at) \
          VALUES ('alb-held', 'r1', 'alb-held', 'Held', 'held', 'a-held', 'automatic', 1, 1); \
          INSERT INTO local_album_external_identities (local_album_id, release_group_mbid, \
-         decision_source, selected_at) VALUES ('alb-held', '{group}', 'manual', 1); \
+         release_mbid, decision_source, selected_at) \
+         VALUES ('alb-held', '{group}', 'rel-held', 'manual', 1); \
          INSERT INTO local_tracks (id, local_album_id, root_id, file_path, relative_path, \
          path_hash, file_size_bytes, file_mtime_ns, stat_revision, disc_number, track_number, \
          title, title_folded, artist_name, artist_name_folded, album_title, album_title_folded, \
          duration_seconds, availability, file_format, ingest_source, imported_at, \
          membership_source) VALUES ('t-held', 'alb-held', 'r1', '/m/held/01.flac', \
          'held/01.flac', 'h-held', 1, 1, 's', 1, 1, 'Held Song', 'held song', 'Someone', \
-         'someone', 'Held', 'held', 200.0, 'indexed', 'flac', 'scan', 1, 'automatic');"
+         'someone', 'Held', 'held', 200.0, 'indexed', 'flac', 'scan', 1, 'automatic'); \
+         INSERT INTO local_track_external_identities (local_track_id, recording_mbid, \
+         release_mbid, release_track_mbid, decision_source, selected_at) \
+         VALUES ('t-held', 'rec-held', 'rel-held', 'rel-held-1', 'manual', 1);"
     ))
     .await;
+    let release = droppedneedle_library::matching::model::Release {
+        id: "rel-held".into(),
+        release_group_id: group.into(),
+        title: "Held".into(),
+        tracks: vec![droppedneedle_library::matching::model::ReleaseTrack {
+            id: "rel-held-1".into(),
+            recording_id: "rec-held".into(),
+            title: "Held Song".into(),
+            disc: 1,
+            position: 1,
+            absolute_position: 1,
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+    droppedneedle_library::identify::sqlite::SqliteIdentifyStore::new(
+        app.state().acquire.requests.library.db().clone(),
+        std::sync::Arc::new(droppedneedle_kernel::test_support::ManualClock::at(1)),
+    )
+    .save_release(&release, droppedneedle_kernel::db::Lane::Foreground)
+    .expect("edition on file");
 }
 
 /// A press of playlist `id` as `who`, under a fresh idempotency key.

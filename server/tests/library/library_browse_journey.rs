@@ -182,7 +182,7 @@ async fn browse_gaps_journey() {
             "owned_ids": ["rg1"],
             "requested_ids": ["rg-req"],
             "held_tracks": [{"id": "rg1", "held": 2, "expected": null}],
-            "places": [{"id": "rg1", "place": "yours"}]
+            "places": [{"id": "rg1", "place": "yours", "local_album_id": "al1"}]
         })
     );
     let too_many: Vec<String> = (0..501).map(|n| format!("id-{n}")).collect();

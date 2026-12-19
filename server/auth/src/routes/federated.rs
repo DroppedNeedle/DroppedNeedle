@@ -38,9 +38,9 @@ use droppedneedle_kernel::extract::{ValidJson, ValidQuery};
 
 use super::error::AuthRouteError;
 use super::models::{
-    AuthProvidersBody, FederatedUserView, JellyfinLoginBody, OidcAuthorizeBody, OidcCallbackQuery,
-    OidcExchangeBody, PlexConnectPollResult, PlexLinkPollResult, PlexLoginPollBody,
-    PlexLoginPollResult, PlexPinBody, PlexStartBody, TransportDto,
+    AuthProvidersBody, JellyfinLoginBody, OidcAuthorizeBody, OidcCallbackQuery, OidcExchangeBody,
+    PlexConnectPollResult, PlexLinkPollResult, PlexLoginPollBody, PlexLoginPollResult, PlexPinBody,
+    PlexStartBody, TransportDto,
 };
 use crate::federated::settings::SignInSettings;
 
@@ -504,19 +504,23 @@ pub struct PlexRouteState {
     /// The saved public addresses: a sign-in from a stated `https` one gets
     /// a `Secure` cookie. None is stated by default.
     pub stated: StatedAddresses,
+    /// Account rows, for the signed-in user's answer.
+    pub accounts: Users,
 }
 
 impl PlexRouteState {
-    /// Wire the state from the store, client, links and sessions.
+    /// Wire the state from the store, client, links, sessions and accounts.
     pub fn new(
         users: FederatedUsers,
         client: PlexTv,
         links: MediaLinks,
         sessions: Sessions,
+        accounts: Users,
         base_path: &str,
         checks: &CallerChecks,
     ) -> Self {
         Self {
+            accounts,
             journey: PlexJourney::new(users, client, links, sessions),
             base_path: base_path.to_owned(),
             trusted_proxies: checks.trusted_proxies.clone(),
@@ -653,9 +657,10 @@ pub async fn plex_poll_login_handler(
         })
         .into_response()),
         Ok(PlexPoll::Complete((user, raw_token))) => {
+            let user = login_user(&state.accounts, &user.id).await?;
             let body_value = serde_json::to_value(PlexLoginPollResult {
                 completed: true,
-                user: Some(FederatedUserView::from(&user)),
+                user: Some(user),
                 token: None,
             })
             .map_err(|cause| AuthRouteError::internal(&cause))?;

@@ -198,6 +198,18 @@ pub(crate) fn land_library_copy(
     land_copy(conn, key, group, &holders, at_ms)
 }
 
+/// The server holds what `key` asks for on album `album`: it lands for
+/// everyone waiting, and their waits end.
+pub(crate) fn land_held(
+    conn: &Connection,
+    key: &str,
+    album: &str,
+    at_ms: i64,
+) -> rusqlite::Result<()> {
+    let holders = waiting(conn, key)?;
+    land(conn, key, &[album.to_owned()], &holders, true, at_ms)
+}
+
 /// Who a held import at `at_ms` is for: the person who pressed it
 /// (`presser`, with whether they are an admin; none for the held loop's
 /// retry), an upload's `owner` as of when they uploaded it, and everyone

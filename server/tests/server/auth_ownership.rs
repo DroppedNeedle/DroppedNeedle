@@ -2090,6 +2090,54 @@ async fn caller_keyed_state_stays_with_its_caller() {
              '/music/S/one.flac', 'S/one.flac', 'h-own', 4096, 0, 's', 'One', 'one', \
              'Something', 'something', 'flac', 'scan', 0, 'automatic', 'indexed');",
         ).await;
+    // A adds the album from the server to her library: it is hers now,
+    // and stays hers through a later switch to an own library.
+    let (status, body) = call(
+        &app,
+        &ada,
+        "POST",
+        "/api/v3/me/library/albums",
+        Some(json!({"album_ids": ["own-album"]})),
+    )
+    .await;
+    ok(status, &body, "A adds the album to her library");
+    assert_eq!(
+        body["albums"],
+        json!([{"id": "own-album", "place": "yours", "local_album_id": "own-album"}])
+    );
+    // B adds it too. A's Remove and her Add again touch only her own row.
+    let albums = json!({"album_ids": ["own-album"]});
+    let path = "/api/v3/me/library/albums";
+    let (status, body) = call(&app, &bob, "POST", path, Some(albums.clone())).await;
+    ok(status, &body, "B adds the album to his library");
+    let (status, body) = call(&app, &ada, "DELETE", path, Some(albums.clone())).await;
+    ok(status, &body, "A takes the album out");
+    let holders = app
+        .seed_tx({
+            let (ada, bob) = (ada.id.clone(), bob.id.clone());
+            move |tx| {
+                tx.prepare(
+                    "SELECT user_id, state FROM library_user_albums \
+                     WHERE local_album_id = 'own-album' AND user_id IN (?1, ?2) ORDER BY 1",
+                )
+                .and_then(|mut read| {
+                    read.query_map([&ada, &bob], |row| {
+                        Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+                    })?
+                    .collect::<rusqlite::Result<Vec<_>>>()
+                })
+                .expect("rows")
+            }
+        })
+        .await;
+    let mut expected = vec![
+        (ada.id.clone(), "removed".to_owned()),
+        (bob.id.clone(), "added".to_owned()),
+    ];
+    expected.sort();
+    assert_eq!(holders, expected, "A's Remove leaves B's row alone");
+    let (status, body) = call(&app, &ada, "POST", path, Some(albums)).await;
+    ok(status, &body, "A adds the album again");
     for (kind, id, list) in [
         ("artist", "own-artist", "artists"),
         ("album", "own-album", "albums"),

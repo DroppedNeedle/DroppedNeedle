@@ -21,6 +21,10 @@
 //! 0231 triggers on the same state) and every reader of the albums a whole
 //! library hides use that one definition.
 
+// `sql!` joins one token per part, so a part built by a macro is written
+// in parentheses.
+#![allow(unused_parens)]
+
 use droppedneedle_auth::LibraryMode;
 
 /// The rows of `library_user_albums` alias `$m` a whole library hides: the
@@ -212,6 +216,30 @@ macro_rules! member_rows {
     };
 }
 
+/// Account `$account` (an `auth_users` alias) sees the album of its
+/// `library_user_albums` row `$m` (`LEFT JOIN`ed, so it may be absent): a
+/// whole library unless it removed it, else an `added` row, or an `asked`
+/// one while the account is not restricted. The per-account form of the
+/// read rule, for reads over many accounts at once.
+#[macro_export]
+macro_rules! account_sees_row {
+    ($account:literal, $m:literal) => {
+        concat!(
+            "((",
+            $account,
+            ".library_mode = 'whole' AND NOT COALESCE(",
+            $crate::hidden_from_whole!($m),
+            ", 0)) OR ",
+            $m,
+            ".state = 'added' OR (",
+            $m,
+            ".state = 'asked' AND NOT ",
+            $crate::restricted_account!($account),
+            "))"
+        )
+    };
+}
+
 /// An album no account's library shows: every whole-library account
 /// removed it, and no own-library account added it (or asked for it while
 /// its asks are open). Whether asks are open mirrors
@@ -231,8 +259,9 @@ macro_rules! in_nobodys_library {
              JOIN auth_users nu ON nu.id = nm.user_id \
              WHERE nm.local_album_id = ",
             $album,
-            ".id AND nu.library_mode = 'own' AND (nm.state = 'added' \
-             OR (nm.state = 'asked' AND NOT (nu.adds_need_approval = 1 AND nu.role = 'user'))))"
+            ".id AND nu.library_mode = 'own' AND ",
+            $crate::account_sees_row!("nu", "nm"),
+            ")"
         )
     };
 }
@@ -330,6 +359,62 @@ droppedneedle_kernel::sql! {
          FROM library_user_albums m \
          WHERE m.local_album_id = ?1 AND m.state = 'added' \
          ON CONFLICT DO NOTHING";
+    /// Person `?1` adds the albums `?3` (a JSON list) the server holds, as
+    /// `?4` at `?2`: an album they have no row for joins, and one they
+    /// removed comes back (as an ask again while their adds wait). An album
+    /// already theirs or asked for stays as it is.
+    pub(super) ADD = "INSERT INTO library_user_albums (user_id, local_album_id, state, \
+         changed_at) SELECT DISTINCT ?1, a.id, ?4, " + NEXT_STAMP + " \
+         FROM json_each(?3) j JOIN local_albums a ON a.id = j.value \
+         WHERE " + (crate::owned_album!("a")) + " \
+         ON CONFLICT (user_id, local_album_id) DO UPDATE \
+         SET state = excluded.state, changed_at = excluded.changed_at \
+         WHERE library_user_albums.state = 'removed'";
+    /// Person `?1` cancels their asks for albums `?2` (a JSON list).
+    pub(super) CANCEL_ASKS = (CANCEL_ASK_ROWS);
+    /// The same, answering the albums whose ask went: an admin's decline.
+    pub(super) DECLINE_ASKS = CANCEL_ASK_ROWS + " RETURNING local_album_id";
+    fragment CANCEL_ASK_ROWS = "DELETE FROM library_user_albums WHERE user_id = ?1 \
+         AND state = 'asked' AND local_album_id IN (SELECT value FROM json_each(?2))";
+    /// Person `?1` takes albums `?3` (a JSON list) out of their library at
+    /// `?2`: an album theirs or asked for becomes removed.
+    pub(super) REMOVE_HELD = "UPDATE library_user_albums SET state = 'removed', \
+         changed_at = " + NEXT_STAMP + " WHERE user_id = ?1 AND state IN ('added', 'asked') \
+         AND local_album_id IN (SELECT value FROM json_each(?3))";
+    /// A whole library hides albums `?3` (a JSON list) the server holds
+    /// and it has no row for, at `?2`.
+    pub(super) REMOVE_UNHELD = "INSERT INTO library_user_albums (user_id, local_album_id, \
+         state, changed_at) SELECT DISTINCT ?1, a.id, 'removed', " + NEXT_STAMP + " \
+         FROM json_each(?3) j JOIN local_albums a ON a.id = j.value \
+         WHERE " + (crate::owned_album!("a")) + " ON CONFLICT DO NOTHING";
+    /// Person `?1`'s asks for albums `?3` (a JSON list) become theirs at
+    /// `?2`; anything else named is left as it is.
+    pub(super) APPROVE_ASKS = "UPDATE library_user_albums SET state = 'added', \
+         changed_at = " + NEXT_STAMP + " WHERE user_id = ?1 AND state = 'asked' \
+         AND local_album_id IN (SELECT value FROM json_each(?3))";
+    /// Accounts `?2` (a JSON list, no repeats) gain albums `?3` (a JSON
+    /// list, no repeats) the server holds as their own at `?1`, over any
+    /// state: an admin's add. Each account's stamp is worked out once and
+    /// its albums written together. Answers the account of each row that
+    /// changed.
+    pub(super) ADMIN_ADD = "WITH s AS MATERIALIZED (SELECT u.id AS user_id, \
+           MAX(?1, COALESCE((SELECT MAX(c.changed_at) FROM library_user_albums c \
+           WHERE c.user_id = u.id), 0) + 1) AS at \
+           FROM json_each(?2) ju JOIN auth_users u ON u.id = ju.value) \
+         INSERT INTO library_user_albums (user_id, local_album_id, state, changed_at) \
+         SELECT s.user_id, a.id, 'added', s.at FROM s CROSS JOIN json_each(?3) ja \
+         JOIN local_albums a ON a.id = ja.value \
+         WHERE " + (crate::owned_album!("a")) + " \
+         ON CONFLICT (user_id, local_album_id) DO UPDATE \
+         SET state = 'added', changed_at = excluded.changed_at \
+         WHERE library_user_albums.state <> 'added' RETURNING user_id";
+    /// Albums `?3` (a JSON list) the server holds join person `?1`'s
+    /// library as `?4` at `?2`, where they have no row: never over a
+    /// removal. The start of an own library.
+    pub(super) SEED = "INSERT INTO library_user_albums (user_id, local_album_id, state, \
+         changed_at) SELECT DISTINCT ?1, a.id, ?4, " + NEXT_STAMP + " \
+         FROM json_each(?3) j JOIN local_albums a ON a.id = j.value \
+         WHERE " + (crate::owned_album!("a")) + " ON CONFLICT DO NOTHING";
     /// The head of person `:view_user`'s library: how many albums they
     /// removed, how many are their own, and their monotonic change revision
     /// (no row before their first holding). Read from the trigger-kept

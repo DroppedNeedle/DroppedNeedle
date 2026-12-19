@@ -23,7 +23,8 @@ pub struct PlaylistRequestResult {
     pub batch_id: Option<String>,
     /// Albums asked for.
     pub requested: u32,
-    /// Albums the library holds already.
+    /// Albums the server holds whole: they joined the presser's library
+    /// (or wait for approval) and download nothing.
     pub in_library: u32,
     /// Albums someone has already asked for.
     pub already_requested: u32,

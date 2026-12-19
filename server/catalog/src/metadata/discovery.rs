@@ -1575,9 +1575,14 @@ impl Catalog {
             let Some(id) = album.musicbrainz_id.as_deref().map(str::to_ascii_lowercase) else {
                 continue;
             };
-            let place = owned.get(&id).copied();
-            album.in_library = place.is_some();
-            album.place = place.unwrap_or_default();
+            let held = owned.get(&id);
+            album.in_library = held.is_some();
+            album.place = held.map_or(crate::local::models::LibraryPlace::NotHeld, |held| {
+                held.place
+            });
+            if let Some(held) = held {
+                album.local_id.get_or_insert_with(|| held.local_id.clone());
+            }
             album.requested = !album.in_library && requested.contains(&id);
             album.cover_url = mapping::release_group_cover_url(&id);
         }

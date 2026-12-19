@@ -24,9 +24,9 @@ use droppedneedle_kernel::runtime_config::secret_sections::{
 };
 use droppedneedle_kernel::runtime_config::sections::{
     AppConnect, Backups, ConnectApps, CustomCards, DeemixConnection, EditionPreferences,
-    FilesystemWatcher, GetIt, ImportFolder, ListenBrainzSettings, LyricsSettings, Personalization,
-    PlainSection, PublicAddress, SecuritySettings, SoundAnalysisSettings, UserPreferences,
-    WantedWatcher,
+    FilesystemWatcher, GetIt, ImportFolder, ListenBrainzSettings, LyricsSettings, NewAccounts,
+    Personalization, PlainSection, PublicAddress, SecuritySettings, SoundAnalysisSettings,
+    UserPreferences, WantedWatcher,
 };
 use droppedneedle_kernel::runtime_config::settings_error::SettingsError;
 use droppedneedle_kernel::runtime_config::{Masked, SecretSection, Section};
@@ -244,6 +244,12 @@ section_routes! {
             => "Security settings";
         put put_security: "Save the security posture settings."
             => "Saved settings";
+    }
+    plain NewAccounts at "/api/v3/settings/new-accounts", read admin, write admin {
+        get get_new_accounts: "Read what a new account starts with: its library and whether its adds\nwait for approval."
+            => "New account defaults";
+        put put_new_accounts: "Save what a new account starts with. Applies when an account is made;\nexisting accounts keep their own setting."
+            => "Saved defaults";
     }
     // Any signed-in user reads it: the Profile page shows which protocols
     // are on. Nothing in it is secret.

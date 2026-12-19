@@ -1104,14 +1104,15 @@ impl Catalog {
             .items
             .iter()
             .filter_map(|item| {
-                let place = *owned.get(&item.id.to_ascii_lowercase())?;
+                let held = owned.get(&item.id.to_ascii_lowercase())?;
                 Some(OwnedRelease {
+                    local_album_id: held.local_id.clone(),
                     id: item.id.clone(),
                     title: item.title.clone(),
                     primary_type: item.primary_type.clone(),
                     secondary_types: item.secondary_types.clone(),
                     year: mapping::year_of(item.first_release_date.as_deref()),
-                    place,
+                    place: held.place,
                 })
             })
             .collect();
@@ -1155,6 +1156,7 @@ impl Catalog {
                 year: mapping::year_of(item.first_release_date.as_deref()),
                 in_library: false,
                 place: LibraryPlace::NotHeld,
+                local_album_id: None,
                 requested: false,
             };
             match item
@@ -1201,6 +1203,7 @@ impl Catalog {
                     year: album.year,
                     in_library: true,
                     place: LibraryPlace::NotHeld,
+                    local_album_id: None,
                     requested: false,
                 })
                 .collect(),

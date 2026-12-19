@@ -2520,6 +2520,103 @@
         ]
       }
     },
+    "/api/v3/admin/users/library/albums": {
+      "post": {
+        "tags": [
+          "users"
+        ],
+        "summary": "Add albums the server holds to people's libraries: 1-100 album ids for\n1-50 accounts, in one write (50 x 100 measured about 21 ms). Over any\nstate and never waiting for approval: it brings back a person's own\nremoval, which they can undo with Remove. A whole library gains a row\ntoo, kept for a later switch to an own one. Unknown accounts are left\nout; an album the server holds no music of answers `not_held`. Each\nperson hears `library_changed`.",
+        "operationId": "add_to_libraries",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AdminLibraryAdd"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Where each album stands now",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdminLibraryAddResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "No ids, more than 100 albums or more than 50 accounts (INVALID_INPUT)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": [
+              "admin"
+            ]
+          }
+        ]
+      }
+    },
+    "/api/v3/admin/users/library/albums/{album_id}": {
+      "get": {
+        "tags": [
+          "users"
+        ],
+        "summary": "Every account with where one album stands in its library, for the\n\"Add to someone's library\" picker. With `on_server`, a whole library\nremoved the album and an own one never added it.",
+        "operationId": "album_people",
+        "parameters": [
+          {
+            "name": "album_id",
+            "in": "path",
+            "description": "Local album id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Every account and its place",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AlbumPeopleResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such album (NOT_FOUND)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": [
+              "admin"
+            ]
+          }
+        ]
+      }
+    },
     "/api/v3/admin/users/{id}": {
       "delete": {
         "tags": [
@@ -2675,6 +2772,65 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such user (NOT_FOUND)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": [
+              "admin"
+            ]
+          }
+        ]
+      }
+    },
+    "/api/v3/admin/users/{id}/library": {
+      "put": {
+        "tags": [
+          "users"
+        ],
+        "summary": "Set one account's library setting: which albums its library shows and\nwhether its adds wait for an admin. A switch from the whole library to\nan own one starts it with the albums the person's requests brought and\nthose of songs in their own playlists (as asks while their adds wait).\nThe person hears `library_changed`.",
+        "operationId": "set_account_library",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "User id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AccountLibraryUpdate"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "The setting as stored",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AccountLibrary"
                 }
               }
             }
@@ -29891,6 +30047,103 @@
         ]
       }
     },
+    "/api/v3/me/library/albums": {
+      "post": {
+        "tags": [
+          "library"
+        ],
+        "summary": "Add albums the server holds to the caller's library.\n`POST /api/v3/me/library/albums`. 1-100 album ids. Nothing downloads:\nan album joins at once, or waits for an admin when the caller's adds\nneed approval. When the server holds only part of an album, what is\nhere joins and the rest is asked for under the caller's request quota\nand approval. An id the server holds no music of answers `not_held`\nand writes nothing. Never touches files, requests, hearts, ratings or\nplays.",
+        "operationId": "add_to_library_handler",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/LibraryAlbumIds"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LibraryAddResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "No album ids, or more than 100 (INVALID_INPUT)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": [
+              "user"
+            ]
+          }
+        ]
+      },
+      "delete": {
+        "tags": [
+          "library"
+        ],
+        "summary": "Take albums out of the caller's library.\n`DELETE /api/v3/me/library/albums`. 1-100 album ids. Files never move:\nthe albums stay on the server, and Add brings them back. An ask still\nwaiting for an admin is cancelled. Ids the server holds nothing of are\nleft out.",
+        "operationId": "remove_from_library_handler",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/LibraryAlbumIds"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "Removed"
+          },
+          "400": {
+            "description": "No album ids, or more than 100 (INVALID_INPUT)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The server holds none of the albums named (NOT_FOUND)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": [
+              "user"
+            ]
+          }
+        ]
+      }
+    },
     "/api/v3/me/listening-history": {
       "get": {
         "tags": [
@@ -37340,6 +37593,65 @@
         ]
       }
     },
+    "/api/v3/requests/approvals/library-adds/{user_id}/decide": {
+      "post": {
+        "tags": [
+          "requests"
+        ],
+        "summary": "Decide one person's \"Add from the server\" card: the albums named in\n`approve_ids` join their library, those in `reject_ids` go back on the\nserver to ask for again, and any other ask on the card keeps waiting.\nNothing downloads. `POST /api/v3/requests/approvals/library-adds/{user_id}/decide`.\nAdmin only.",
+        "operationId": "decide_library_adds_handler",
+        "parameters": [
+          {
+            "name": "user_id",
+            "in": "path",
+            "description": "The asker's account id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/LibraryAddsDecision"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CardDecisionResult"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "More than 100 ids (INVALID_INPUT)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": [
+              "admin"
+            ]
+          }
+        ]
+      }
+    },
     "/api/v3/requests/approvals/{musicbrainz_id}/approve": {
       "post": {
         "tags": [
@@ -43249,6 +43561,70 @@
         ]
       }
     },
+    "/api/v3/settings/new-accounts": {
+      "get": {
+        "tags": [
+          "settings"
+        ],
+        "summary": "Read what a new account starts with: its library and whether its adds\nwait for approval.",
+        "operationId": "get_new_accounts",
+        "responses": {
+          "200": {
+            "description": "New account defaults",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NewAccounts"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": [
+              "admin"
+            ]
+          }
+        ]
+      },
+      "put": {
+        "tags": [
+          "settings"
+        ],
+        "summary": "Save what a new account starts with. Applies when an account is made;\nexisting accounts keep their own setting.",
+        "operationId": "put_new_accounts",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/NewAccounts"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Saved defaults",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NewAccounts"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": [
+              "admin"
+            ]
+          }
+        ]
+      }
+    },
     "/api/v3/settings/oidc": {
       "get": {
         "tags": [
@@ -46200,6 +46576,47 @@
           }
         }
       },
+      "AccountLibrary": {
+        "type": "object",
+        "description": "An account's library setting after a change.",
+        "required": [
+          "user_id",
+          "library_mode",
+          "adds_need_approval"
+        ],
+        "properties": {
+          "adds_need_approval": {
+            "type": "boolean",
+            "description": "Whether its adds wait for an admin, as stored."
+          },
+          "library_mode": {
+            "$ref": "#/components/schemas/LibraryMode",
+            "description": "Which albums its library shows."
+          },
+          "user_id": {
+            "type": "string",
+            "description": "The account."
+          }
+        }
+      },
+      "AccountLibraryUpdate": {
+        "type": "object",
+        "description": "An account's library setting, as an admin sets it.",
+        "required": [
+          "library_mode",
+          "adds_need_approval"
+        ],
+        "properties": {
+          "adds_need_approval": {
+            "type": "boolean",
+            "description": "Whether the account's adds from the server wait for an admin. Only a\nplain user's do; it is kept for a trusted person or an admin and\ncounts again after a demotion."
+          },
+          "library_mode": {
+            "$ref": "#/components/schemas/LibraryMode",
+            "description": "Which albums the account's library shows. A switch from the whole\nlibrary to an own one starts it with the albums the person's\nrequests brought and those of songs in their own playlists."
+          }
+        }
+      },
       "AcknowledgedWarning": {
         "type": "object",
         "description": "An address change the caller has made at the outside service, as the\npre-flight listed it.",
@@ -46769,6 +47186,46 @@
           }
         }
       },
+      "AdminLibraryAdd": {
+        "type": "object",
+        "description": "Albums an admin adds to people's libraries.",
+        "required": [
+          "album_ids",
+          "user_ids"
+        ],
+        "properties": {
+          "album_ids": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Local album ids, 1-100."
+          },
+          "user_ids": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Account ids, 1-50."
+          }
+        }
+      },
+      "AdminLibraryAddResponse": {
+        "type": "object",
+        "description": "What an admin add did: each named account and album, accounts in the\norder given, each with the albums in the order given. Unknown accounts\nare left out.",
+        "required": [
+          "added"
+        ],
+        "properties": {
+          "added": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PersonAlbumPlace"
+            },
+            "description": "Each account and album and where it stands now."
+          }
+        }
+      },
       "AdminUserCreate": {
         "type": "object",
         "description": "Admin user creation.",
@@ -46969,6 +47426,13 @@
           "in_library": {
             "type": "boolean",
             "description": "True when the library holds this album."
+          },
+          "local_album_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The copy the server holds, to link to and Add, when it holds one."
           },
           "musicbrainz_id": {
             "type": "string",
@@ -47548,6 +48012,50 @@
           }
         }
       },
+      "AlbumPeopleResponse": {
+        "type": "object",
+        "description": "Every account with where one album stands in its library, by display\nname.",
+        "required": [
+          "people"
+        ],
+        "properties": {
+          "people": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AlbumPerson"
+            },
+            "description": "The accounts."
+          }
+        }
+      },
+      "AlbumPerson": {
+        "type": "object",
+        "description": "One account as the \"Add to someone's library\" picker shows it.",
+        "required": [
+          "user_id",
+          "display_name",
+          "library_mode",
+          "place"
+        ],
+        "properties": {
+          "display_name": {
+            "type": "string",
+            "description": "Its display name."
+          },
+          "library_mode": {
+            "$ref": "#/components/schemas/LibraryMode",
+            "description": "Which albums its library shows. With `on_server`, `whole` means the\nperson removed the album, `own` that they never added it."
+          },
+          "place": {
+            "$ref": "#/components/schemas/LibraryPlace",
+            "description": "Where the album stands in that account's library."
+          },
+          "user_id": {
+            "type": "string",
+            "description": "The account."
+          }
+        }
+      },
       "AlbumPlace": {
         "type": "object",
         "description": "Where one asked album stands in the caller's library. Over several\ncopies, the nearest to theirs.",
@@ -47559,6 +48067,13 @@
           "id": {
             "type": "string",
             "description": "The asked id, lowercase."
+          },
+          "local_album_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The copy the server holds at that place, to link to and Add; absent\nwhen it holds none."
           },
           "place": {
             "$ref": "#/components/schemas/LibraryPlace",
@@ -49181,7 +49696,8 @@
         "type": "object",
         "description": "The approval cards, oldest first.",
         "required": [
-          "cards"
+          "cards",
+          "library_adds"
         ],
         "properties": {
           "cards": {
@@ -49190,6 +49706,13 @@
               "$ref": "#/components/schemas/ApprovalCard"
             },
             "description": "Cards with an album still waiting."
+          },
+          "library_adds": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/LibraryAddsCard"
+            },
+            "description": "One card per person with asks to add albums from the server."
           }
         }
       },
@@ -51510,10 +52033,17 @@
           "message",
           "requested",
           "skipped",
+          "added",
           "overflow",
           "status"
         ],
         "properties": {
+          "added": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Albums the server already held: they joined the caller's library\n(or wait for an admin) and download nothing.",
+            "minimum": 0
+          },
           "message": {
             "type": "string",
             "description": "Human outcome."
@@ -51553,6 +52083,7 @@
           "pending",
           "awaiting_approval",
           "already_requested",
+          "added",
           "failed"
         ]
       },
@@ -57702,7 +58233,7 @@
           },
           "outcome": {
             "$ref": "#/components/schemas/BatchOutcome",
-            "description": "What the batch did with the album."
+            "description": "What the batch did with the album. `skipped_in_library`: the server\nheld it, so it joined the asker's library instead."
           },
           "request_status": {
             "type": [
@@ -61277,52 +61808,6 @@
           }
         }
       },
-      "FederatedUserView": {
-        "type": "object",
-        "description": "Authenticated user, federated view. Stored provider rows never surface;\nonly the profile fields the SPA renders.",
-        "required": [
-          "id",
-          "display_name",
-          "role",
-          "username",
-          "username_display"
-        ],
-        "properties": {
-          "avatar_url": {
-            "type": [
-              "string",
-              "null"
-            ],
-            "description": "Avatar URL from the provider."
-          },
-          "display_name": {
-            "type": "string",
-            "description": "Display name from the provider."
-          },
-          "email": {
-            "type": [
-              "string",
-              "null"
-            ],
-            "description": "Lowercased email, when the provider supplies one."
-          },
-          "id": {
-            "type": "string",
-            "description": "User id."
-          },
-          "role": {
-            "$ref": "#/components/schemas/Role"
-          },
-          "username": {
-            "type": "string",
-            "description": "Lowercased login identifier."
-          },
-          "username_display": {
-            "type": "string",
-            "description": "Preferred casing for display."
-          }
-        }
-      },
       "FeedbackKind": {
         "type": "string",
         "description": "What a person said.",
@@ -63922,9 +64407,20 @@
             "type": "string",
             "description": "Canonical MBID."
           },
+          "place": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/LibraryPlace"
+              }
+            ],
+            "description": "Where the album stands in the caller's library when the server\nalready held it (`yours`, or `waiting` for an admin); absent when\nthe ask downloads."
+          },
           "status": {
             "$ref": "#/components/schemas/RequestStatus",
-            "description": "Row status after this call."
+            "description": "Row status after this call: `imported` or `awaiting_approval` when\nthe server already held the album and it joined the caller's library\ninstead of downloading."
           },
           "success": {
             "type": "boolean",
@@ -65083,6 +65579,134 @@
           }
         }
       },
+      "LibraryAddResponse": {
+        "type": "object",
+        "description": "What an Add did, one entry per album named, in the order given.",
+        "required": [
+          "albums"
+        ],
+        "properties": {
+          "albums": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AlbumPlace"
+            },
+            "description": "Each album id as given and where it stands in the caller's library\nnow: `yours`, `waiting` (an ask an admin decides), or `not_held` for\nan id the server holds no music of (nothing was written for it)."
+          }
+        }
+      },
+      "LibraryAddsCard": {
+        "type": "object",
+        "description": "One person's asks to add albums the server holds (\"Add from the\nserver\"): approving adds them at once, nothing downloads. Only for\npeople whose adds wait now.",
+        "required": [
+          "id",
+          "user_id",
+          "requester_name",
+          "created_at",
+          "waiting",
+          "items"
+        ],
+        "properties": {
+          "created_at": {
+            "type": "string",
+            "description": "Their oldest waiting ask (RFC 3339)."
+          },
+          "id": {
+            "type": "string",
+            "description": "`adds:` and the person's account id."
+          },
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/LibraryAddsItem"
+            },
+            "description": "Every waiting album, oldest ask first."
+          },
+          "requester_name": {
+            "type": "string",
+            "description": "Their name."
+          },
+          "user_id": {
+            "type": "string",
+            "description": "The person."
+          },
+          "waiting": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Albums waiting.",
+            "minimum": 0
+          }
+        }
+      },
+      "LibraryAddsDecision": {
+        "type": "object",
+        "description": "One decision on a person's \"Add from the server\" card. Only the albums\nnamed are decided; any other ask on the card keeps waiting.",
+        "properties": {
+          "approve_ids": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Album ids to add to their library."
+          },
+          "reject_ids": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Album ids to decline: they go back on the server to ask for again."
+          }
+        }
+      },
+      "LibraryAddsItem": {
+        "type": "object",
+        "description": "One album a person asked to add from the server.",
+        "required": [
+          "album_id",
+          "title",
+          "artist_name",
+          "cover_url",
+          "asked_at"
+        ],
+        "properties": {
+          "album_id": {
+            "type": "string",
+            "description": "Local album id: what a decision names."
+          },
+          "artist_name": {
+            "type": "string",
+            "description": "Album artist name."
+          },
+          "asked_at": {
+            "type": "string",
+            "description": "When they asked (RFC 3339)."
+          },
+          "cover_url": {
+            "type": "string",
+            "description": "The album's cover route."
+          },
+          "title": {
+            "type": "string",
+            "description": "Album title."
+          }
+        }
+      },
+      "LibraryAlbumIds": {
+        "type": "object",
+        "description": "Albums to add to or remove from the caller's library: 1-100 local album\nids. An id of a merged album acts on the album that took its place.",
+        "required": [
+          "album_ids"
+        ],
+        "properties": {
+          "album_ids": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Local album ids, 1-100."
+          }
+        }
+      },
       "LibraryAlbumStatus": {
         "type": "object",
         "description": "What the library holds for one album, by local id or MusicBrainz id.\nUnknown albums answer with `in_library` false, never 404.",
@@ -65120,6 +65744,61 @@
               "$ref": "#/components/schemas/LibraryStatusTrack"
             },
             "description": "Held tracks by album, disc and track."
+          }
+        }
+      },
+      "LibraryChangeReason": {
+        "type": "string",
+        "description": "Why a person's library changed by someone else's act.",
+        "enum": [
+          "asks_decided",
+          "admin_added",
+          "setting_changed"
+        ]
+      },
+      "LibraryChanged": {
+        "type": "object",
+        "description": "`library_changed`: someone else changed the user's library. One event\nper act, never one per album; the web UI refetches the library.",
+        "required": [
+          "event_id",
+          "reason",
+          "added",
+          "declined"
+        ],
+        "properties": {
+          "added": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Albums now in their library by this act.",
+            "minimum": 0
+          },
+          "album_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The album, when the act named exactly one."
+          },
+          "album_title": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "That album's title."
+          },
+          "declined": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Asks an admin declined; those albums are back on the server to ask\nfor again.",
+            "minimum": 0
+          },
+          "event_id": {
+            "type": "string",
+            "description": "Id for de-duplication."
+          },
+          "reason": {
+            "$ref": "#/components/schemas/LibraryChangeReason",
+            "description": "What happened."
           }
         }
       },
@@ -71400,6 +72079,26 @@
           }
         }
       },
+      "NewAccounts": {
+        "type": "object",
+        "description": "What a new account starts with. Read once, when an account is made, by\nevery way one is made (an admin, a federated sign-in); changing it never\ntouches existing accounts. The first admin and accounts carried from v2\nalways start with the whole library and adds that never wait.",
+        "properties": {
+          "adds_need_approval": {
+            "type": "boolean",
+            "description": "Whether a new account's adds from the server wait for an admin.\nOnly a plain user's do; trusted people and admins never wait.",
+            "default": false
+          },
+          "library_mode": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/LibraryMode"
+              }
+            ],
+            "description": "Which albums a new account's library shows.",
+            "default": "own"
+          }
+        }
+      },
       "NewRelease": {
         "type": "object",
         "description": "One release on a person's list of new releases from their artists.",
@@ -71461,6 +72160,13 @@
           "in_library": {
             "type": "boolean",
             "description": "True when the server holds the album."
+          },
+          "local_album_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The copy the server holds, to Add, when the album is on the server\nbut not the reader's."
           },
           "place": {
             "$ref": "#/components/schemas/LibraryPlace",
@@ -72746,12 +73452,17 @@
         "required": [
           "id",
           "secondary_types",
-          "place"
+          "place",
+          "local_album_id"
         ],
         "properties": {
           "id": {
             "type": "string",
             "description": "Release-group MBID."
+          },
+          "local_album_id": {
+            "type": "string",
+            "description": "The copy the server holds, to link to and Add."
           },
           "place": {
             "$ref": "#/components/schemas/LibraryPlace",
@@ -75567,6 +76278,29 @@
           }
         }
       },
+      "PersonAlbumPlace": {
+        "type": "object",
+        "description": "Where one album stands in one account's library.",
+        "required": [
+          "user_id",
+          "album_id",
+          "place"
+        ],
+        "properties": {
+          "album_id": {
+            "type": "string",
+            "description": "The album id as given."
+          },
+          "place": {
+            "$ref": "#/components/schemas/LibraryPlace",
+            "description": "Where it stands in that account's library now."
+          },
+          "user_id": {
+            "type": "string",
+            "description": "The account."
+          }
+        }
+      },
       "PersonalMixApprovalItem": {
         "type": "object",
         "description": "One pending personal-mix auto-request approval.",
@@ -76988,7 +77722,7 @@
           "in_library": {
             "type": "integer",
             "format": "int32",
-            "description": "Albums the library holds already.",
+            "description": "Albums the server holds whole: they joined the presser's library\n(or wait for approval) and download nothing.",
             "minimum": 0
           },
           "needs_approval": {
@@ -77608,6 +78342,24 @@
             ],
             "description": "Local library file id, when the track resolved locally."
           },
+          "local_album_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The live library album its file is on, when the song resolved to\nthe library: what Add names."
+          },
+          "place": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/LibraryPlace"
+              }
+            ],
+            "description": "Where that album stands in the caller's library, on a playlist's\ndetail; absent where a read did not work it out (the player apps'),\nand `not_held` for a song with no library file. A restricted\nperson's own song `waiting` does not play until approved."
+          },
           "plex_rating_key": {
             "type": [
               "string",
@@ -77791,7 +78543,7 @@
                 "type": "null"
               },
               {
-                "$ref": "#/components/schemas/FederatedUserView"
+                "$ref": "#/components/schemas/UserResponse"
               }
             ],
             "description": "Present only when completed."
@@ -78916,23 +79668,6 @@
           {
             "$ref": "#/components/schemas/UserResponse",
             "description": "The account."
-          },
-          {
-            "type": "object",
-            "required": [
-              "library_mode",
-              "adds_need_approval"
-            ],
-            "properties": {
-              "adds_need_approval": {
-                "type": "boolean",
-                "description": "The account's switch for whether an album it adds from the server\nwaits for an administrator, as stored. A trusted person's and an\nadministrator's adds never wait, whatever it says."
-              },
-              "library_mode": {
-                "$ref": "#/components/schemas/LibraryMode",
-                "description": "Which albums the caller's library shows."
-              }
-            }
           }
         ],
         "description": "Own profile. Identity only; connected services and library stats belong\nto the connections and library routes."
@@ -80898,6 +81633,13 @@
           "in_library": {
             "type": "boolean",
             "description": "True when the library holds this album."
+          },
+          "local_album_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The copy the server holds, to link to and Add, when it holds one."
           },
           "place": {
             "$ref": "#/components/schemas/LibraryPlace",
@@ -85488,9 +86230,20 @@
             ],
             "description": "The job to follow, while searching."
           },
+          "place": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/LibraryPlace"
+              }
+            ],
+            "description": "Where the album stands in the caller's library when the server\nalready held it (`yours`, or `waiting` for an admin)."
+          },
           "status": {
             "type": "string",
-            "description": "`searching`, or `already_in_library` when nothing was searched."
+            "description": "`searching`, or `already_in_library` when nothing was searched: the\nserver already held the album and it joined the caller's library."
           }
         }
       },
@@ -86023,6 +86776,13 @@
           "kind": {
             "$ref": "#/components/schemas/SearchKind",
             "description": "Result bucket."
+          },
+          "local_album_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The album the server holds for an album or song hit, to Add: the\nhit's own album, or for a MusicBrainz album hit the copy of its\nrelease group, where the caller's library narrows."
           },
           "musicbrainz_id": {
             "type": [
@@ -89181,6 +89941,26 @@
           },
           {
             "type": "object",
+            "description": "To one user: an admin decided their asks, added albums to their\nlibrary, or changed their library setting.",
+            "required": [
+              "data",
+              "event"
+            ],
+            "properties": {
+              "data": {
+                "$ref": "#/components/schemas/LibraryChanged",
+                "description": "To one user: an admin decided their asks, added albums to their\nlibrary, or changed their library setting."
+              },
+              "event": {
+                "type": "string",
+                "enum": [
+                  "library_changed"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
             "description": "To one user: an app or the web player saved their play queue.",
             "required": [
               "data",
@@ -89323,6 +90103,13 @@
           "kind": {
             "$ref": "#/components/schemas/SearchKind",
             "description": "Suggestion bucket."
+          },
+          "local_album_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The album the server holds for an album or song hit, to Add."
           },
           "musicbrainz_id": {
             "type": [
@@ -90713,9 +91500,20 @@
           "status"
         ],
         "properties": {
+          "place": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/LibraryPlace"
+              }
+            ],
+            "description": "Where the song's album stands in the caller's library when the\nserver already held the song; absent when the ask downloads."
+          },
           "status": {
             "$ref": "#/components/schemas/RequestStatus",
-            "description": "`queued` or `awaiting_approval`."
+            "description": "`queued` or `awaiting_approval`; `imported` when the server already\nheld the song and its album joined the caller's library."
           },
           "task_id": {
             "type": [
@@ -92728,9 +93526,15 @@
           "display_name",
           "role",
           "providers",
-          "created_at"
+          "created_at",
+          "library_mode",
+          "adds_need_approval"
         ],
         "properties": {
+          "adds_need_approval": {
+            "type": "boolean",
+            "description": "The account's switch for whether an album it adds from the server\nwaits for an administrator, as stored. A trusted person's and an\nadministrator's adds never wait, whatever it says."
+          },
           "avatar_url": {
             "type": [
               "string",
@@ -92765,6 +93569,10 @@
             ],
             "format": "int64",
             "description": "Last login time, unix seconds."
+          },
+          "library_mode": {
+            "$ref": "#/components/schemas/LibraryMode",
+            "description": "Which albums the account's library shows."
           },
           "providers": {
             "type": "array",

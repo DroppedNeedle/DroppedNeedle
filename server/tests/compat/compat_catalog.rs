@@ -1610,7 +1610,12 @@ async fn native_playlists_export_to_m3u_with_their_files() {
     let native = CollectionsService::new(&rig.catalog_setup.collections);
     let made = native
         .create_playlist(
-            USER_ID,
+            &crate::common::auth::test_principal(
+                USER_ID,
+                droppedneedle_auth::Role::User,
+                "s1",
+                droppedneedle_auth::session::store::SessionKind::Standard,
+            ),
             &CreatePlaylistBody {
                 name: "Export me".to_owned(),
                 source_ref: None,

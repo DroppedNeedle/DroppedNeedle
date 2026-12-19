@@ -51,6 +51,7 @@ use self::models::ReleaseItem;
 use self::upstream::Upstream;
 use crate::artwork::warm::{CoverWarm, WarmTargets};
 use crate::discover::facts::KeptFacts;
+use crate::discover::ownership::Held;
 use crate::local::models::LibraryPlace;
 use crate::local::view::LibraryView;
 
@@ -240,14 +241,15 @@ impl Catalog {
     }
 
     /// Where the album MBIDs the server holds among `mbids` stand for
-    /// `view` (every key is held), and which have an open request. A failed
+    /// `view`, each with the copy to link to and Add (every key is held),
+    /// and which have an open request. A failed
     /// read logs and reads as "not held, not requested": flags decorate a
     /// page, they never fail it.
     pub(crate) async fn album_flags(
         &self,
         view: &LibraryView,
         mbids: &[String],
-    ) -> (HashMap<String, LibraryPlace>, HashSet<String>) {
+    ) -> (HashMap<String, Held>, HashSet<String>) {
         if mbids.is_empty() {
             return (HashMap::new(), HashSet::new());
         }
@@ -280,9 +282,10 @@ impl Catalog {
         let (owned, requested) = self.album_flags(view, &ids).await;
         for item in sections.into_iter().flatten() {
             let id = item.id.to_ascii_lowercase();
-            let place = owned.get(&id).copied();
-            item.in_library = place.is_some();
-            item.place = place.unwrap_or_default();
+            let held = owned.get(&id);
+            item.in_library = held.is_some();
+            item.place = held.map_or(LibraryPlace::NotHeld, |held| held.place);
+            item.local_album_id = held.map(|held| held.local_id.clone());
             item.requested = !item.in_library && requested.contains(&id);
         }
     }

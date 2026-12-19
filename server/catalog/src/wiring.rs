@@ -178,13 +178,12 @@ impl CatalogSetup {
         )));
         let wrapped = wrapped_state(&users, settings, catalog.upstream().cache().clone(), inputs);
         let local = library_deps(
+            platform,
             catalog.local().clone(),
             catalog.clone(),
-            settings,
             enrichment.lyrics,
             library_files,
             artwork.clone(),
-            Arc::clone(&platform.clock),
         );
         // Saved links search through discover's YouTube client, so both
         // spend from one daily budget.
@@ -236,16 +235,18 @@ impl CatalogSetup {
 /// The library reads: the one local catalog, and tags and lyrics read
 /// from the files first, then the `online` lyrics while their switch is
 /// on. `covers` says which covers are known missing; the player apps'
-/// lyrics lookups are counted on `clock`.
+/// lyrics lookups are counted on the platform's clock, which also stamps an
+/// admin's library changes, and the people they change hear of them on its
+/// events.
 fn library_deps(
+    platform: &droppedneedle_kernel::platform::Platform,
     catalog: local::store::LocalCatalog,
     releases: metadata::Catalog,
-    settings: &droppedneedle_kernel::runtime_config::ConfigStore,
     online: Arc<dyn lyrics::OnlineLyricsSource>,
     files: droppedneedle_media::stream::local_files::LibraryFiles,
     covers: art::ArtworkService,
-    clock: Arc<dyn droppedneedle_kernel::clock::Clock>,
 ) -> local::LibraryDeps {
+    let clock = Arc::clone(&platform.clock);
     local::LibraryDeps {
         lyrics: Arc::new(lyrics::LyricsService::new(
             catalog.clone(),
@@ -254,10 +255,11 @@ fn library_deps(
             Arc::clone(&clock),
         )),
         catalog,
-        upgrade_policy: settings.live(),
+        upgrade_policy: platform.settings.live(),
         covers,
         releases,
         clock,
+        events: platform.events.clone(),
         smart_summaries: Arc::new(collections::smart_playlists::SmartSummaryCache::new()),
     }
 }

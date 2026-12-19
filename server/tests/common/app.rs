@@ -177,6 +177,21 @@ impl TestApp {
                 _dir: dir,
             };
             app.boot().await;
+            // The apps' accounts see the whole library, as accounts made
+            // before libraries were per person do; a test of the default
+            // saves its own.
+            app.state()
+                .settings
+                .service()
+                .save(
+                    droppedneedle_kernel::runtime_config::sections::NewAccounts {
+                        library_mode:
+                            droppedneedle_kernel::runtime_config::sections::LibraryMode::Whole,
+                        adds_need_approval: false,
+                    },
+                )
+                .await
+                .expect("new account defaults save");
             app
         })
         .await

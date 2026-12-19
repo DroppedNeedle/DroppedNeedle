@@ -85,6 +85,7 @@ fn release_items(rows: Vec<ReleaseRow>, total: usize) -> NewReleaseListResponse 
             first_release_date: row.first_release_date,
             in_library: row.in_library,
             place: row.place,
+            local_album_id: row.local_album_id,
         })
         .collect::<Vec<_>>();
     NewReleaseListResponse { items, total }

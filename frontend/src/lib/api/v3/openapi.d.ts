@@ -835,6 +835,52 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v3/admin/users/library/albums": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Add albums the server holds to people's libraries: 1-100 album ids for
+         *     1-50 accounts, in one write (50 x 100 measured about 21 ms). Over any
+         *     state and never waiting for approval: it brings back a person's own
+         *     removal, which they can undo with Remove. A whole library gains a row
+         *     too, kept for a later switch to an own one. Unknown accounts are left
+         *     out; an album the server holds no music of answers `not_held`. Each
+         *     person hears `library_changed`.
+         */
+        post: operations["add_to_libraries"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v3/admin/users/library/albums/{album_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Every account with where one album stands in its library, for the
+         *     "Add to someone's library" picker. With `on_server`, a whole library
+         *     removed the album and an own one never added it.
+         */
+        get: operations["album_people"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v3/admin/users/{id}": {
         parameters: {
             query?: never;
@@ -899,6 +945,29 @@ export interface paths {
         get?: never;
         /** Set one user's display name. */
         put: operations["admin_set_display_name"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v3/admin/users/{id}/library": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Set one account's library setting: which albums its library shows and
+         *     whether its adds wait for an admin. A switch from the whole library to
+         *     an own one starts it with the albums the person's requests brought and
+         *     those of songs in their own playlists (as asks while their adds wait).
+         *     The person hears `library_changed`.
+         */
+        put: operations["set_account_library"];
         post?: never;
         delete?: never;
         options?: never;
@@ -7329,6 +7398,39 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v3/me/library/albums": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Add albums the server holds to the caller's library.
+         *     `POST /api/v3/me/library/albums`. 1-100 album ids. Nothing downloads:
+         *     an album joins at once, or waits for an admin when the caller's adds
+         *     need approval. When the server holds only part of an album, what is
+         *     here joins and the rest is asked for under the caller's request quota
+         *     and approval. An id the server holds no music of answers `not_held`
+         *     and writes nothing. Never touches files, requests, hearts, ratings or
+         *     plays.
+         */
+        post: operations["add_to_library_handler"];
+        /**
+         * Take albums out of the caller's library.
+         *     `DELETE /api/v3/me/library/albums`. 1-100 album ids. Files never move:
+         *     the albums stay on the server, and Add brings them back. An ask still
+         *     waiting for an admin is cancelled. Ids the server holds nothing of are
+         *     left out.
+         */
+        delete: operations["remove_from_library_handler"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v3/me/listening-history": {
         parameters: {
             query?: never;
@@ -9176,6 +9278,29 @@ export interface paths {
         get: operations["approvals_count_handler"];
         put?: never;
         post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v3/requests/approvals/library-adds/{user_id}/decide": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Decide one person's "Add from the server" card: the albums named in
+         *     `approve_ids` join their library, those in `reject_ids` go back on the
+         *     server to ask for again, and any other ask on the card keeps waiting.
+         *     Nothing downloads. `POST /api/v3/requests/approvals/library-adds/{user_id}/decide`.
+         *     Admin only.
+         */
+        post: operations["decide_library_adds_handler"];
         delete?: never;
         options?: never;
         head?: never;
@@ -11278,6 +11403,30 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v3/settings/new-accounts": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Read what a new account starts with: its library and whether its adds
+         *     wait for approval.
+         */
+        get: operations["get_new_accounts"];
+        /**
+         * Save what a new account starts with. Applies when an account is made;
+         *     existing accounts keep their own setting.
+         */
+        put: operations["put_new_accounts"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v3/settings/oidc": {
         parameters: {
             query?: never;
@@ -12140,6 +12289,30 @@ export interface components {
             /** @description The recycle bin path the warning was shown for. */
             path: string;
         };
+        /** @description An account's library setting after a change. */
+        AccountLibrary: {
+            /** @description Whether its adds wait for an admin, as stored. */
+            adds_need_approval: boolean;
+            /** @description Which albums its library shows. */
+            library_mode: components["schemas"]["LibraryMode"];
+            /** @description The account. */
+            user_id: string;
+        };
+        /** @description An account's library setting, as an admin sets it. */
+        AccountLibraryUpdate: {
+            /**
+             * @description Whether the account's adds from the server wait for an admin. Only a
+             *     plain user's do; it is kept for a trusted person or an admin and
+             *     counts again after a demotion.
+             */
+            adds_need_approval: boolean;
+            /**
+             * @description Which albums the account's library shows. A switch from the whole
+             *     library to an own one starts it with the albums the person's
+             *     requests brought and those of songs in their own playlists.
+             */
+            library_mode: components["schemas"]["LibraryMode"];
+        };
         /**
          * @description An address change the caller has made at the outside service, as the
          *     pre-flight listed it.
@@ -12331,6 +12504,22 @@ export interface components {
             /** @description Owning user id. */
             user_id: string;
         };
+        /** @description Albums an admin adds to people's libraries. */
+        AdminLibraryAdd: {
+            /** @description Local album ids, 1-100. */
+            album_ids: string[];
+            /** @description Account ids, 1-50. */
+            user_ids: string[];
+        };
+        /**
+         * @description What an admin add did: each named account and album, accounts in the
+         *     order given, each with the albums in the order given. Unknown accounts
+         *     are left out.
+         */
+        AdminLibraryAddResponse: {
+            /** @description Each account and album and where it stands now. */
+            added: components["schemas"]["PersonAlbumPlace"][];
+        };
         /** @description Admin user creation. */
         AdminUserCreate: {
             /** @description Display name; defaults to the username casing. */
@@ -12433,6 +12622,8 @@ export interface components {
             disambiguation?: string | null;
             /** @description True when the library holds this album. */
             in_library: boolean;
+            /** @description The copy the server holds, to link to and Add, when it holds one. */
+            local_album_id?: string | null;
             /** @description Canonical release-group MBID. */
             musicbrainz_id: string;
             /** @description Where it stands in the caller's library. */
@@ -12680,12 +12871,39 @@ export interface components {
             total: number;
         };
         /**
+         * @description Every account with where one album stands in its library, by display
+         *     name.
+         */
+        AlbumPeopleResponse: {
+            /** @description The accounts. */
+            people: components["schemas"]["AlbumPerson"][];
+        };
+        /** @description One account as the "Add to someone's library" picker shows it. */
+        AlbumPerson: {
+            /** @description Its display name. */
+            display_name: string;
+            /**
+             * @description Which albums its library shows. With `on_server`, `whole` means the
+             *     person removed the album, `own` that they never added it.
+             */
+            library_mode: components["schemas"]["LibraryMode"];
+            /** @description Where the album stands in that account's library. */
+            place: components["schemas"]["LibraryPlace"];
+            /** @description The account. */
+            user_id: string;
+        };
+        /**
          * @description Where one asked album stands in the caller's library. Over several
          *     copies, the nearest to theirs.
          */
         AlbumPlace: {
             /** @description The asked id, lowercase. */
             id: string;
+            /**
+             * @description The copy the server holds at that place, to link to and Add; absent
+             *     when it holds none.
+             */
+            local_album_id?: string | null;
             /** @description Where it stands. */
             place: components["schemas"]["LibraryPlace"];
         };
@@ -13427,6 +13645,8 @@ export interface components {
         ApprovalCardListResponse: {
             /** @description Cards with an album still waiting. */
             cards: components["schemas"]["ApprovalCard"][];
+            /** @description One card per person with asks to add albums from the server. */
+            library_adds: components["schemas"]["LibraryAddsCard"][];
         };
         /** @description Approve a review with the curator's chosen candidate. */
         ApproveBody: {
@@ -14453,6 +14673,12 @@ export interface components {
         };
         /** @description Batch intake response. */
         BatchIntakeResponse: {
+            /**
+             * Format: int32
+             * @description Albums the server already held: they joined the caller's library
+             *     (or wait for an admin) and download nothing.
+             */
+            added: number;
             /** @description Human outcome. */
             message: string;
             /**
@@ -14479,7 +14705,7 @@ export interface components {
          * @description What a batch ask did as a whole.
          * @enum {string}
          */
-        BatchIntakeStatus: "pending" | "awaiting_approval" | "already_requested" | "failed";
+        BatchIntakeStatus: "pending" | "awaiting_approval" | "already_requested" | "added" | "failed";
         /** @description One batch row. */
         BatchItem: {
             /** @description Album title. */
@@ -17157,7 +17383,10 @@ export interface components {
             in_library?: boolean;
             /** @description MusicBrainz release-group id. */
             musicbrainz_id: string;
-            /** @description What the batch did with the album. */
+            /**
+             * @description What the batch did with the album. `skipped_in_library`: the server
+             *     held it, so it joined the asker's library instead.
+             */
             outcome: components["schemas"]["BatchOutcome"];
             /** @description Request state, when requested. */
             request_status?: string | null;
@@ -18893,25 +19122,6 @@ export interface components {
             tracks: components["schemas"]["RemotesTrackView"][];
         };
         /**
-         * @description Authenticated user, federated view. Stored provider rows never surface;
-         *     only the profile fields the SPA renders.
-         */
-        FederatedUserView: {
-            /** @description Avatar URL from the provider. */
-            avatar_url?: string | null;
-            /** @description Display name from the provider. */
-            display_name: string;
-            /** @description Lowercased email, when the provider supplies one. */
-            email?: string | null;
-            /** @description User id. */
-            id: string;
-            role: components["schemas"]["Role"];
-            /** @description Lowercased login identifier. */
-            username: string;
-            /** @description Preferred casing for display. */
-            username_display: string;
-        };
-        /**
          * @description What a person said.
          * @enum {string}
          */
@@ -20045,7 +20255,17 @@ export interface components {
             message: string;
             /** @description Canonical MBID. */
             musicbrainz_id: string;
-            /** @description Row status after this call. */
+            /**
+             * @description Where the album stands in the caller's library when the server
+             *     already held it (`yours`, or `waiting` for an admin); absent when
+             *     the ask downloads.
+             */
+            place?: null | components["schemas"]["LibraryPlace"];
+            /**
+             * @description Row status after this call: `imported` or `awaiting_approval` when
+             *     the server already held the album and it joined the caller's library
+             *     instead of downloading.
+             */
             status: components["schemas"]["RequestStatus"];
             /** @description Whether the ask was recorded. */
             success: boolean;
@@ -20658,6 +20878,68 @@ export interface components {
             };
             work_items: components["schemas"]["WorkItem"][];
         };
+        /** @description What an Add did, one entry per album named, in the order given. */
+        LibraryAddResponse: {
+            /**
+             * @description Each album id as given and where it stands in the caller's library
+             *     now: `yours`, `waiting` (an ask an admin decides), or `not_held` for
+             *     an id the server holds no music of (nothing was written for it).
+             */
+            albums: components["schemas"]["AlbumPlace"][];
+        };
+        /**
+         * @description One person's asks to add albums the server holds ("Add from the
+         *     server"): approving adds them at once, nothing downloads. Only for
+         *     people whose adds wait now.
+         */
+        LibraryAddsCard: {
+            /** @description Their oldest waiting ask (RFC 3339). */
+            created_at: string;
+            /** @description `adds:` and the person's account id. */
+            id: string;
+            /** @description Every waiting album, oldest ask first. */
+            items: components["schemas"]["LibraryAddsItem"][];
+            /** @description Their name. */
+            requester_name: string;
+            /** @description The person. */
+            user_id: string;
+            /**
+             * Format: int32
+             * @description Albums waiting.
+             */
+            waiting: number;
+        };
+        /**
+         * @description One decision on a person's "Add from the server" card. Only the albums
+         *     named are decided; any other ask on the card keeps waiting.
+         */
+        LibraryAddsDecision: {
+            /** @description Album ids to add to their library. */
+            approve_ids?: string[];
+            /** @description Album ids to decline: they go back on the server to ask for again. */
+            reject_ids?: string[];
+        };
+        /** @description One album a person asked to add from the server. */
+        LibraryAddsItem: {
+            /** @description Local album id: what a decision names. */
+            album_id: string;
+            /** @description Album artist name. */
+            artist_name: string;
+            /** @description When they asked (RFC 3339). */
+            asked_at: string;
+            /** @description The album's cover route. */
+            cover_url: string;
+            /** @description Album title. */
+            title: string;
+        };
+        /**
+         * @description Albums to add to or remove from the caller's library: 1-100 local album
+         *     ids. An id of a merged album acts on the album that took its place.
+         */
+        LibraryAlbumIds: {
+            /** @description Local album ids, 1-100. */
+            album_ids: string[];
+        };
         /**
          * @description What the library holds for one album, by local id or MusicBrainz id.
          *     Unknown albums answer with `in_library` false, never 404.
@@ -20685,6 +20967,36 @@ export interface components {
             track_count: number;
             /** @description Held tracks by album, disc and track. */
             tracks: components["schemas"]["LibraryStatusTrack"][];
+        };
+        /**
+         * @description Why a person's library changed by someone else's act.
+         * @enum {string}
+         */
+        LibraryChangeReason: "asks_decided" | "admin_added" | "setting_changed";
+        /**
+         * @description `library_changed`: someone else changed the user's library. One event
+         *     per act, never one per album; the web UI refetches the library.
+         */
+        LibraryChanged: {
+            /**
+             * Format: int32
+             * @description Albums now in their library by this act.
+             */
+            added: number;
+            /** @description The album, when the act named exactly one. */
+            album_id?: string | null;
+            /** @description That album's title. */
+            album_title?: string | null;
+            /**
+             * Format: int32
+             * @description Asks an admin declined; those albums are back on the server to ask
+             *     for again.
+             */
+            declined: number;
+            /** @description Id for de-duplication. */
+            event_id: string;
+            /** @description What happened. */
+            reason: components["schemas"]["LibraryChangeReason"];
         };
         /** @description Whether the caller may download library files. */
         LibraryDownloadAccess: {
@@ -23529,6 +23841,25 @@ export interface components {
              */
             username: string;
         };
+        /**
+         * @description What a new account starts with. Read once, when an account is made, by
+         *     every way one is made (an admin, a federated sign-in); changing it never
+         *     touches existing accounts. The first admin and accounts carried from v2
+         *     always start with the whole library and adds that never wait.
+         */
+        NewAccounts: {
+            /**
+             * @description Whether a new account's adds from the server wait for an admin.
+             *     Only a plain user's do; trusted people and admins never wait.
+             * @default false
+             */
+            adds_need_approval: boolean;
+            /**
+             * @description Which albums a new account's library shows.
+             * @default own
+             */
+            library_mode: components["schemas"]["LibraryMode"];
+        };
         /** @description One release on a person's list of new releases from their artists. */
         NewRelease: {
             /**
@@ -23554,6 +23885,11 @@ export interface components {
             first_release_date?: string | null;
             /** @description True when the server holds the album. */
             in_library: boolean;
+            /**
+             * @description The copy the server holds, to Add, when the album is on the server
+             *     but not the reader's.
+             */
+            local_album_id?: string | null;
             /**
              * @description Where the album stands in the reader's library. Only the release
              *     log lists albums that are theirs.
@@ -24191,6 +24527,8 @@ export interface components {
         OwnedRelease: {
             /** @description Release-group MBID. */
             id: string;
+            /** @description The copy the server holds, to link to and Add. */
+            local_album_id: string;
             /** @description Where it stands in the caller's library. */
             place: components["schemas"]["LibraryPlace"];
             /** @description Primary type (`Album`, `EP`, `Single`, `Other`, ...). */
@@ -25311,6 +25649,15 @@ export interface components {
              */
             share: number;
         };
+        /** @description Where one album stands in one account's library. */
+        PersonAlbumPlace: {
+            /** @description The album id as given. */
+            album_id: string;
+            /** @description Where it stands in that account's library now. */
+            place: components["schemas"]["LibraryPlace"];
+            /** @description The account. */
+            user_id: string;
+        };
         /** @description One pending personal-mix auto-request approval. */
         PersonalMixApprovalItem: {
             /**
@@ -25967,7 +26314,8 @@ export interface components {
             batch_id?: string | null;
             /**
              * Format: int32
-             * @description Albums the library holds already.
+             * @description Albums the server holds whole: they joined the presser's library
+             *     (or wait for approval) and download nothing.
              */
             in_library: number;
             /** @description True when the asks wait for an admin's approval. */
@@ -26276,6 +26624,18 @@ export interface components {
             id: string;
             /** @description Local library file id, when the track resolved locally. */
             library_file_id?: string | null;
+            /**
+             * @description The live library album its file is on, when the song resolved to
+             *     the library: what Add names.
+             */
+            local_album_id?: string | null;
+            /**
+             * @description Where that album stands in the caller's library, on a playlist's
+             *     detail; absent where a read did not work it out (the player apps'),
+             *     and `not_held` for a song with no library file. A restricted
+             *     person's own song `waiting` does not play until approved.
+             */
+            place?: null | components["schemas"]["LibraryPlace"];
             /** @description Plex rating key, when the track came from Plex. */
             plex_rating_key?: string | null;
             /** @description Zero-based position in the playlist. */
@@ -26372,7 +26732,7 @@ export interface components {
             /** @description Present only when completed in Bearer mode. */
             token?: string | null;
             /** @description Present only when completed. */
-            user?: null | components["schemas"]["FederatedUserView"];
+            user?: null | components["schemas"]["UserResponse"];
         };
         /** @description One PIN to poll. */
         PlexPinBody: {
@@ -26897,16 +27257,7 @@ export interface components {
          * @description Own profile. Identity only; connected services and library stats belong
          *     to the connections and library routes.
          */
-        ProfileResponse: components["schemas"]["UserResponse"] & {
-            /**
-             * @description The account's switch for whether an album it adds from the server
-             *     waits for an administrator, as stored. A trusted person's and an
-             *     administrator's adds never wait, whatever it says.
-             */
-            adds_need_approval: boolean;
-            /** @description Which albums the caller's library shows. */
-            library_mode: components["schemas"]["LibraryMode"];
-        };
+        ProfileResponse: components["schemas"]["UserResponse"];
         /**
          * @description A service a connect-a-service card points at.
          * @enum {string}
@@ -27852,6 +28203,8 @@ export interface components {
             id: string;
             /** @description True when the library holds this album. */
             in_library: boolean;
+            /** @description The copy the server holds, to link to and Add, when it holds one. */
+            local_album_id?: string | null;
             /** @description Where it stands in the caller's library. */
             place: components["schemas"]["LibraryPlace"];
             /** @description True when an acquisition request is open for it. */
@@ -29749,7 +30102,15 @@ export interface components {
         SearchAlbumResponse: {
             /** @description The job to follow, while searching. */
             job_id?: string | null;
-            /** @description `searching`, or `already_in_library` when nothing was searched. */
+            /**
+             * @description Where the album stands in the caller's library when the server
+             *     already held it (`yours`, or `waiting` for an admin).
+             */
+            place?: null | components["schemas"]["LibraryPlace"];
+            /**
+             * @description `searching`, or `already_in_library` when nothing was searched: the
+             *     server already held the album and it joined the caller's library.
+             */
             status: string;
         };
         /** @description One bucket drill-down page. */
@@ -29983,6 +30344,12 @@ export interface components {
             in_library: boolean;
             /** @description Result bucket. */
             kind: components["schemas"]["SearchKind"];
+            /**
+             * @description The album the server holds for an album or song hit, to Add: the
+             *     hit's own album, or for a MusicBrainz album hit the copy of its
+             *     release group, where the caller's library narrows.
+             */
+            local_album_id?: string | null;
             /**
              * @description MusicBrainz id: the hit's own for MusicBrainz hits, the match row's
              *     for library rows. Absent means unidentified, never failure.
@@ -31359,6 +31726,14 @@ export interface components {
             /** @enum {string} */
             event: "requests_decided";
         } | {
+            /**
+             * @description To one user: an admin decided their asks, added albums to their
+             *     library, or changed their library setting.
+             */
+            data: components["schemas"]["LibraryChanged"];
+            /** @enum {string} */
+            event: "library_changed";
+        } | {
             /** @description To one user: an app or the web player saved their play queue. */
             data: components["schemas"]["PlayQueueChanged"];
             /** @enum {string} */
@@ -31409,6 +31784,8 @@ export interface components {
             in_library: boolean;
             /** @description Suggestion bucket. */
             kind: components["schemas"]["SearchKind"];
+            /** @description The album the server holds for an album or song hit, to Add. */
+            local_album_id?: string | null;
             /** @description MusicBrainz id, when known. */
             musicbrainz_id?: string | null;
             /** @description Where it stands in the caller's library. */
@@ -31999,7 +32376,15 @@ export interface components {
         };
         /** @description Exact-track intake response. */
         TrackIntakeResponse: {
-            /** @description `queued` or `awaiting_approval`. */
+            /**
+             * @description Where the song's album stands in the caller's library when the
+             *     server already held the song; absent when the ask downloads.
+             */
+            place?: null | components["schemas"]["LibraryPlace"];
+            /**
+             * @description `queued` or `awaiting_approval`; `imported` when the server already
+             *     held the song and its album joined the caller's library.
+             */
             status: components["schemas"]["RequestStatus"];
             /** @description Linked download task, when dispatched. */
             task_id?: string | null;
@@ -32824,6 +33209,12 @@ export interface components {
         };
         /** @description Public account shape. */
         UserResponse: {
+            /**
+             * @description The account's switch for whether an album it adds from the server
+             *     waits for an administrator, as stored. A trusted person's and an
+             *     administrator's adds never wait, whatever it says.
+             */
+            adds_need_approval: boolean;
             /** @description Served avatar URL, when an avatar is set. */
             avatar_url?: string | null;
             /**
@@ -32842,6 +33233,8 @@ export interface components {
              * @description Last login time, unix seconds.
              */
             last_login_at?: number | null;
+            /** @description Which albums the account's library shows. */
+            library_mode: components["schemas"]["LibraryMode"];
             /** @description Bound provider names (e.g. `local`). */
             providers: string[];
             /** @description Account role. */
@@ -35953,6 +36346,71 @@ export interface operations {
             };
         };
     };
+    add_to_libraries: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AdminLibraryAdd"];
+            };
+        };
+        responses: {
+            /** @description Where each album stands now */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AdminLibraryAddResponse"];
+                };
+            };
+            /** @description No ids, more than 100 albums or more than 50 accounts (INVALID_INPUT) */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    album_people: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Local album id */
+                album_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Every account and its place */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AlbumPeopleResponse"];
+                };
+            };
+            /** @description No such album (NOT_FOUND) */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
     admin_delete_user: {
         parameters: {
             query?: never;
@@ -36052,6 +36510,42 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description No such user (NOT_FOUND) */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    set_account_library: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description User id */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AccountLibraryUpdate"];
+            };
+        };
+        responses: {
+            /** @description The setting as stored */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AccountLibrary"];
                 };
             };
             /** @description No such user (NOT_FOUND) */
@@ -54955,6 +55449,78 @@ export interface operations {
             };
         };
     };
+    add_to_library_handler: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["LibraryAlbumIds"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["LibraryAddResponse"];
+                };
+            };
+            /** @description No album ids, or more than 100 (INVALID_INPUT) */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    remove_from_library_handler: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["LibraryAlbumIds"];
+            };
+        };
+        responses: {
+            /** @description Removed */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description No album ids, or more than 100 (INVALID_INPUT) */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description The server holds none of the albums named (NOT_FOUND) */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
     get_listening_history: {
         parameters: {
             query?: never;
@@ -59921,6 +60487,41 @@ export interface operations {
             };
         };
     };
+    decide_library_adds_handler: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The asker's account id */
+                user_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["LibraryAddsDecision"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CardDecisionResult"];
+                };
+            };
+            /** @description More than 100 ids (INVALID_INPUT) */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
     approve_handler: {
         parameters: {
             query?: {
@@ -63836,6 +64437,50 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["VerifyConnectionResponse"];
+                };
+            };
+        };
+    };
+    get_new_accounts: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description New account defaults */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["NewAccounts"];
+                };
+            };
+        };
+    };
+    put_new_accounts: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["NewAccounts"];
+            };
+        };
+        responses: {
+            /** @description Saved defaults */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["NewAccounts"];
                 };
             };
         };

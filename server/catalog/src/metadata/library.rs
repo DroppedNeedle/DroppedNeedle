@@ -278,12 +278,12 @@ impl LocalCatalog {
 
     /// Where each album MBID (lowercase) the library holds among `mbids`,
     /// a release group or a release as [`Self::owned_albums`] matches them,
-    /// stands for `view`: the best place over its copies.
+    /// stands for `view`: the best place over its copies, with that copy.
     pub async fn album_places_by_mbid(
         &self,
         view: &LibraryView,
         mbids: &[String],
-    ) -> Result<HashMap<String, LibraryPlace>, StoreError> {
+    ) -> Result<HashMap<String, ownership::Held>, StoreError> {
         let ids = lowered(mbids);
         if ids.is_empty() {
             return Ok(HashMap::new());
@@ -311,7 +311,6 @@ impl LocalCatalog {
             let places = album_places_known_on_conn(conn, &seen, &albums)?;
             Ok(ownership::best_copies(copies, &places)
                 .into_iter()
-                .map(|(mbid, held)| (mbid, held.place))
                 .collect())
         })
         .await

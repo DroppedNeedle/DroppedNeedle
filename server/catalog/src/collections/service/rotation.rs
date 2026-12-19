@@ -8,6 +8,7 @@ use crate::collections::error::CollectionsError;
 use crate::collections::models::{PlaylistDetail, PlaylistSummary, RotationStatus};
 use crate::collections::rotation::{self, RotationIdea, job, store};
 use crate::collections::store::playlists::NewEntry;
+use droppedneedle_auth::Principal;
 
 /// The answer for a playlist that is not a list on rotation.
 fn not_on_rotation() -> CollectionsError {
@@ -111,9 +112,10 @@ impl CollectionsService<'_> {
     /// theirs, with the same songs, named for today.
     pub async fn copy_rotation(
         &self,
-        user_id: &str,
+        caller: &Principal,
         playlist_id: &str,
     ) -> Result<PlaylistDetail, CollectionsError> {
+        let user_id = caller.user_id();
         self.own_rotation(user_id, playlist_id).await?;
         let row = self.readable_playlist(user_id, playlist_id).await?;
         let entries = self
@@ -144,6 +146,6 @@ impl CollectionsService<'_> {
             .collect();
         let name = format!("{} ({})", row.name, short_date(self.state.db.now_ms()));
         let saved = self.create_with_entries(user_id, &name, entries).await?;
-        self.get_playlist(user_id, false, &saved.id).await
+        self.get_playlist(caller, &saved.id).await
     }
 }

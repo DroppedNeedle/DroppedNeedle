@@ -298,6 +298,11 @@ request, or a failed request whose download still exists, is not settled
 when its files arrive some other way, and an event is lost if the server
 stops between saving the change and sending it.
 
+Events and calls see the server's one set of albums, never one person's
+library: an album landing fires `import_finished` whoever's library it joins,
+and adding an album the server already holds to someone's library fires
+nothing.
+
 `scrobble` and `playback_started` fire together and reach each plugin one after
 the other, so neither is skipped for the other. They fire where scrobbling
 happens, so very short tracks and Navidrome-handled plays raise neither.

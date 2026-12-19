@@ -1,5 +1,6 @@
-//! Intake mutation handlers: album, track, batch, edition-acquire, and the
-//! per-request cancel/retry/clear verbs plus batch-cancel.
+//! Intake mutation handlers: album, track, batch, edition-acquire, the
+//! per-request cancel/retry/clear verbs plus batch-cancel, and a person's
+//! own Add and Remove of albums the server holds.
 //!
 //! Route posture: every route needs an authenticated principal; edition
 //! acquire needs a curator; approve/reject live in `views` behind admin.
@@ -12,6 +13,7 @@ use axum::{
     response::IntoResponse,
 };
 use droppedneedle_auth::{Curator, User};
+use droppedneedle_catalog::local::models::{LibraryAddResponse, LibraryAlbumIds};
 use droppedneedle_kernel::error::ApiError;
 use droppedneedle_kernel::extract::{ValidJson, ValidQuery};
 
@@ -288,4 +290,61 @@ pub async fn edition_fetch_handler(
         .edition_fetch(&album_id)
         .await?;
     Ok(Json(response))
+}
+
+/// Add albums the server holds to the caller's library.
+/// `POST /api/v3/me/library/albums`. 1-100 album ids. Nothing downloads:
+/// an album joins at once, or waits for an admin when the caller's adds
+/// need approval. When the server holds only part of an album, what is
+/// here joins and the rest is asked for under the caller's request quota
+/// and approval. An id the server holds no music of answers `not_held`
+/// and writes nothing. Never touches files, requests, hearts, ratings or
+/// plays.
+#[utoipa::path(
+    post,
+    tag = "library",
+    path = "/api/v3/me/library/albums",
+    request_body = LibraryAlbumIds,
+    responses(
+        (status = 200, body = LibraryAddResponse),
+        (status = 400, description = "No album ids, or more than 100 (INVALID_INPUT)"),
+    )
+)]
+pub async fn add_to_library_handler(
+    State(state): State<RequestsState>,
+    User(principal): User,
+    ValidJson(body): ValidJson<LibraryAlbumIds>,
+) -> Result<Json<LibraryAddResponse>, ApiError> {
+    Ok(Json(
+        RequestsService::new(&state)
+            .add_to_library(&principal, &body.album_ids)
+            .await?,
+    ))
+}
+
+/// Take albums out of the caller's library.
+/// `DELETE /api/v3/me/library/albums`. 1-100 album ids. Files never move:
+/// the albums stay on the server, and Add brings them back. An ask still
+/// waiting for an admin is cancelled. Ids the server holds nothing of are
+/// left out.
+#[utoipa::path(
+    delete,
+    tag = "library",
+    path = "/api/v3/me/library/albums",
+    request_body = LibraryAlbumIds,
+    responses(
+        (status = 204, description = "Removed"),
+        (status = 400, description = "No album ids, or more than 100 (INVALID_INPUT)"),
+        (status = 404, description = "The server holds none of the albums named (NOT_FOUND)"),
+    )
+)]
+pub async fn remove_from_library_handler(
+    State(state): State<RequestsState>,
+    User(principal): User,
+    ValidJson(body): ValidJson<LibraryAlbumIds>,
+) -> Result<StatusCode, ApiError> {
+    RequestsService::new(&state)
+        .remove_from_library(&principal, &body.album_ids)
+        .await?;
+    Ok(StatusCode::NO_CONTENT)
 }
