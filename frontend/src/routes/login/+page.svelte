@@ -301,10 +301,10 @@
 					required
 					autocomplete="username"
 				/>
+				<!-- Not required: Jellyfin allows users without a password, and the server decides. -->
 				<PasswordField
 					label="Password"
 					placeholder="Password"
-					required
 					bind:value={jfPassword}
 					bind:shown={jfShowPassword}
 				/>
