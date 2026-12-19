@@ -23,7 +23,9 @@
 //!   (presence and scrobble forwarding).
 
 use droppedneedle_auth::compat_auth::jellyfin::{JellyfinUser, PolicyFacts, effective_name};
+use droppedneedle_auth::{LibrarySetting, Role};
 use droppedneedle_catalog::local::player::AlbumArtistCredit;
+use droppedneedle_catalog::local::view::LibraryView;
 
 use super::models::UserDto;
 
@@ -36,6 +38,8 @@ pub struct Principal {
     pub id: String,
     pub name: String,
     pub role: String,
+    /// The account's library setting, read with the role.
+    pub library: LibrarySetting,
     pub token: String,
     /// When the presented app password was last used before this request,
     /// unix seconds.
@@ -50,9 +54,20 @@ impl Principal {
             id: user.id.clone(),
             name: effective_name(user).to_owned(),
             role: user.role.clone(),
+            library: user.library,
             token: token.to_owned(),
             last_used_at: user.last_used_at,
         }
+    }
+
+    /// The caller's own library, which their lists keep.
+    pub fn view(&self) -> LibraryView {
+        LibraryView::of_app(&self.id, Role::from_stored(&self.role), self.library)
+    }
+
+    /// Whether the caller may play only what their library holds approved.
+    pub fn restricted(&self) -> bool {
+        self.library.restricted(Role::from_stored(&self.role))
     }
 
     /// The full non-null user object strict clients hard-cast on (Finamp

@@ -192,7 +192,7 @@ pub async fn top_songs(
     let count = count(query.count, 10, 50)?;
     answer(
         deps.catalog
-            .artist_page_top_songs(user.user_id(), &mbid, count, query.source)
+            .artist_page_top_songs(&LibraryView::mine(&user), &mbid, count, query.source)
             .await,
     )
 }

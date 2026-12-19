@@ -230,7 +230,7 @@ impl MediaSetup {
         // clients follow a redirect only on the same host.
         let http = http_factory.same_host_redirects().clone();
         crate::stream::plugin_url::sweep_stale_spools(&app_config.temp_dir);
-        let library = LibraryFiles::new(db.clone(), library_roots);
+        let library = LibraryFiles::new(db.clone(), platform.clock.clone(), library_roots);
         let download = DownloadState::new(library.clone(), config.live());
         let resolver = remotes;
         let service = RemotesService::new(

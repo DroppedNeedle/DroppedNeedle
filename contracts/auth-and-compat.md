@@ -92,6 +92,22 @@ readiness/held-queue change. Read `AGENTS.md` first.
   `compat_jellyfin_ids` (filled by compat loop or carried from v2, never
   re-minted even on key reset; requests resolve IDs there without listing the
   catalog).
+- **Each person's library in the apps.** Every Subsonic and Jellyfin list
+  keeps the caller's own library (`LibraryView::of_app`, from the account
+  the app password proved); an item opened by id (album, song, playlist
+  entry, queue, share) reads `LibraryView::everything()`. Subsonic
+  `lastModified` is kept per change key (`subsonic/changed.rs`).
+- **Playback rule.** A restricted person (an own library whose adds wait)
+  plays a local track only when its album is `added` for them, it is in a
+  readable playlist of someone who may play it, or it is queued in their
+  live Jam: one `MAY_PLAY` read (`media/src/stream/sql.rs`), run before the
+  lease and by library downloads, never for anyone else. A refusal is
+  `StreamFault::Refused`, answered as an unknown id (native 404, Subsonic 70,
+  Jellyfin 404) and never retried as a plugin's; an id that is no local
+  track stays `NotFound`, so the apps still try a plugin. Starting a Jam,
+  adding to one, and adding to someone else's playlist refuse songs the
+  adder may not play, and on a playlist any entry with no library file
+  (`catalog/src/local/view/playable.rs`).
 - `/share/` signed share links (`compat/src/shares.rs`, `subsonic/share.rs`)
   work whenever share links are enabled (independent of OpenSubsonic toggle).
   Constant-time HMAC check runs BEFORE any DB read; every refusal returns the

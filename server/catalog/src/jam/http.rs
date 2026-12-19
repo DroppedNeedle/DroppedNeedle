@@ -284,12 +284,13 @@ pub async fn remove_jam_person(
 
 /// Add songs to the Jam. The host's go last, or next; anyone else's take
 /// their turn, or wait for the host's OK. Songs that are not in the library
-/// stay out.
+/// stay out, and someone whose library is restricted adds only songs they
+/// may play.
 #[utoipa::path(post, tag = "jam", path = "/api/v3/jam/songs",
     request_body = JamSongsAdd,
     responses(
         (status = 200, description = "What changed", body = JamChanged),
-        (status = 400, description = "None of them is in the library (INVALID_INPUT)"),
+        (status = 400, description = "None of them is in the library, or one the caller may not play (INVALID_INPUT)"),
         (status = 401, description = "Not authenticated"),
         (status = 403, description = "Only the host plays a song next"),
         (status = 404, description = "You are in no Jam"),

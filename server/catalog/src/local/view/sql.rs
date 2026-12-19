@@ -14,9 +14,10 @@
 #![allow(unused_parens)]
 
 use crate::local::sql::{
-    ALBUM_RELEASE_YEAR, OrderKey, TRACK_COLUMNS, TRACK_LOOKUPS, owned_album, owned_album_indexed,
-    rated_within,
+    ALBUM_RELEASE_YEAR, ARTIST_SONGS_FROM, ARTIST_SONGS_ORDER, OrderKey, TRACK_COLUMNS,
+    TRACK_LOOKUPS, owned_album, owned_album_indexed, rated_within,
 };
+use droppedneedle_library::holdings::sql::Keep;
 use droppedneedle_library::identity::owns_group_exists;
 use droppedneedle_library::{
     hidden_from_whole, in_nobodys_library, member_rows, view_own_in_album, view_own_sees_album,
@@ -260,14 +261,18 @@ droppedneedle_kernel::sql_choice! {
 }
 
 impl MineRule {
-    /// The rule on `table.column`, as ` AND ...` (nothing for `Everything`).
-    pub(crate) fn on(self, table: &str, column: &str) -> String {
+    /// The same rule as a list walk applies it.
+    pub(crate) fn walk(self) -> ViewWalkRule {
         match self {
             Self::Everything => ViewWalkRule::Everything,
             Self::WalkWhole => ViewWalkRule::WalkWhole,
             Self::WalkOwn => ViewWalkRule::WalkOwn,
         }
-        .on(table, column)
+    }
+
+    /// The rule on `table.column`, as ` AND ...` (nothing for `Everything`).
+    pub(crate) fn on(self, table: &str, column: &str) -> String {
+        self.walk().on(table, column)
     }
 
     /// The rule on `table.column` opening a `WHERE` (nothing for `Everything`).
@@ -715,4 +720,32 @@ droppedneedle_kernel::sql! {
         "SELECT a.id FROM local_albums a WHERE ", owned_album!("a"), " AND ",
         view_sees_album!("a", "id"), " ORDER BY a.created_at DESC, a.id DESC LIMIT ?"
     ));
+}
+
+/// What a player read keeps of the albums on column `album_id`: every one,
+/// or those the reader's library shows (as ` AND ...`).
+pub(crate) fn kept_on(keep: Keep, album_id: &str) -> String {
+    match keep {
+        Keep::Everything => String::new(),
+        Keep::Mine => ViewRule::Mine.on(album_id),
+    }
+}
+
+/// Every year an album the read keeps has, ascending.
+pub(crate) fn player_album_years(keep: Keep) -> String {
+    format!(
+        "SELECT DISTINCT a.year FROM local_albums a WHERE a.year IS NOT NULL AND {}{} \
+         ORDER BY a.year",
+        owned_album!("a"),
+        kept_on(keep, "a.id")
+    )
+}
+
+/// `ARTIST_SONGS` keeping the albums `keep` keeps: a narrowed reader's top
+/// songs take their copies from their own library.
+pub(crate) fn artist_songs(keep: Keep) -> String {
+    format!(
+        "{ARTIST_SONGS_FROM}{}{ARTIST_SONGS_ORDER}",
+        kept_on(keep, "b.id")
+    )
 }

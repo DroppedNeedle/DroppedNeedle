@@ -1075,7 +1075,11 @@ async fn deleted_create_key_prunes_after_30_day_ttl() {
     let user = rig.seed_user("ttl-ada", Role::User).await;
     let db = &rig.platform.db;
     let catalog = LocalCatalog::new(db.clone());
-    let files = LibraryFiles::new(db.clone(), SharedResolver::default());
+    let files = LibraryFiles::new(
+        db.clone(),
+        rig.platform.clock.clone(),
+        SharedResolver::default(),
+    );
     let releases = crate::common::bundles::offline_catalog(db, rig.deps.clone());
     let covers = droppedneedle_catalog::wiring::artwork(
         &rig.platform,

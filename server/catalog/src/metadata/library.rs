@@ -393,22 +393,33 @@ impl LocalCatalog {
     }
 
     /// The tracks one artist MBID is credited on, on albums that own a
-    /// release group, the artist's own albums first.
-    pub async fn artist_songs(&self, mbid: &str) -> Result<Vec<LocalArtistSong>, StoreError> {
+    /// release group and `view` keeps, the artist's own albums first.
+    pub async fn artist_songs(
+        &self,
+        view: &LibraryView,
+        mbid: &str,
+    ) -> Result<Vec<LocalArtistSong>, StoreError> {
         let values = vec![Value::Text(mbid.to_ascii_lowercase())];
+        let view = view.clone();
         self.read("catalog.library.artist_songs", move |conn| {
-            rows(conn, sql::ARTIST_SONGS.text(), &values, |row| {
-                let song = sql::ArtistSongColumns::read(row)?;
-                Ok(LocalArtistSong {
-                    title: song.title,
-                    recording_mbid: song.recording_mbid,
-                    release_group_mbid: song.release_group_mbid,
-                    album_title: song.album_title,
-                    disc_number: u32::try_from(song.disc_number.max(1)).unwrap_or(1),
-                    track_number: u32::try_from(song.track_number.max(0)).unwrap_or(0),
-                    own_album: song.own_album,
-                })
-            })
+            let seen = Seen::rule_in(conn, &view)?;
+            seen.rows(
+                conn,
+                &crate::local::view::sql::artist_songs(seen.keep()),
+                &values,
+                |row| {
+                    let song = sql::ArtistSongColumns::read(row)?;
+                    Ok(LocalArtistSong {
+                        title: song.title,
+                        recording_mbid: song.recording_mbid,
+                        release_group_mbid: song.release_group_mbid,
+                        album_title: song.album_title,
+                        disc_number: u32::try_from(song.disc_number.max(1)).unwrap_or(1),
+                        track_number: u32::try_from(song.track_number.max(0)).unwrap_or(0),
+                        own_album: song.own_album,
+                    })
+                },
+            )
         })
         .await
     }

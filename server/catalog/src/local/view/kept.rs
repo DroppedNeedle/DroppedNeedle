@@ -9,6 +9,7 @@
 
 use droppedneedle_kernel::db::{Db, DbError};
 use droppedneedle_library::holdings;
+use droppedneedle_library::holdings::sql::Keep;
 use rusqlite::types::{ToSqlOutput, Value, ValueRef};
 use rusqlite::{Connection, Row, ToSql};
 
@@ -32,6 +33,15 @@ impl Seen {
             String::new()
         } else {
             self.generation(self.stamp)
+        }
+    }
+
+    /// What a player app's read keeps for this view: everything where it
+    /// narrows nothing, else the person's own library by the read rule.
+    pub(crate) fn keep(&self) -> Keep {
+        match self.mine_rule() {
+            MineRule::Everything => Keep::Everything,
+            MineRule::WalkWhole | MineRule::WalkOwn => Keep::Mine,
         }
     }
 

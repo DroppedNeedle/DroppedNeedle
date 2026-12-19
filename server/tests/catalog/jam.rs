@@ -516,6 +516,16 @@ async fn a_jam_is_shared_with_the_people_invited_and_tells_each_change() {
     .await;
     let not_ours = (400, "Only songs in your library can go in a Jam");
     pages.refuse(&sam, adds(&["t590", "nope"]), not_ours).await;
+    // Someone whose library is restricted adds only what they may play: a
+    // song queued already, or one of an album approved into their library.
+    let restrict =
+        "UPDATE auth_users SET library_mode = 'own', adds_need_approval = 1 WHERE id = ?1";
+    app.seed_with(restrict, [sam.user_id.as_str()]).await;
+    let unplayable = (400, "Only songs you can play can go in a Jam");
+    pages.refuse(&sam, adds(&["t5"]), unplayable).await;
+    let approve = "INSERT INTO library_user_albums (user_id, local_album_id, state, changed_at) \
+         VALUES (?1, 'al', 'added', 1)";
+    app.seed_with(approve, [sam.user_id.as_str()]).await;
     let asked = pages.change(&sam, adds(&["t591", "t590", "t5"])).await;
     let track = &asked["songs"][0]["track"];
     assert_eq!(

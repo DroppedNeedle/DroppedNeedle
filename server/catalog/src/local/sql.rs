@@ -57,7 +57,9 @@ use super::player::{
     TrackKey, TrackSequence, TrackShape,
 };
 use super::stores::{AlbumSort, ArtistScope, ArtistSort, TrackSort};
-use super::view::sql::{ViewRule, ViewWalkRule};
+use super::view::artists::sql::artist_kept_scope;
+use super::view::sql::{MineRule, ViewRule, ViewWalkRule, kept_on};
+use droppedneedle_library::holdings::sql::Keep;
 use droppedneedle_library::identity::asked_groups;
 use droppedneedle_library::{
     album_can_forget, all_owners, copy_of_group, match_flag_state, named_group_guess,
@@ -1118,7 +1120,9 @@ droppedneedle_kernel::sql! {
     /// album owns its matched group, or the group its tags name. The artist's
     /// own albums come first, then the oldest. Tracks are reached from the
     /// artist's credits by key, as in [`ARTIST_APPEARS`].
-    pub(crate) ARTIST_SONGS = "SELECT title, recording_mbid, release_group_mbid, album_title, \
+    family ARTIST_SONGS = super::view::sql::artist_songs;
+    /// [`ARTIST_SONGS`] up to the album rule.
+    pub(crate) fragment ARTIST_SONGS_FROM = "SELECT title, recording_mbid, release_group_mbid, album_title, \
         disc_number, track_number, own_album FROM (SELECT t.title AS title, "
         + (recording_mbid!("ti", "t")) + " AS recording_mbid, \
         CASE WHEN EXISTS (SELECT 1 FROM (" + (owns_group!("= lower(e.release_group_mbid)"))
@@ -1139,10 +1143,11 @@ droppedneedle_kernel::sql! {
         + (musicbrainz!("e")) + " LEFT JOIN local_track_external_identities ti \
         ON ti.local_track_id = t.id AND " + (musicbrainz!("ti"))
         + " WHERE lower(ae.provider_artist_id) = ? AND " + (musicbrainz!("ae"))
-        + " AND " + (owned_album!("b")) + " AND t.availability = 'indexed') \
-        WHERE release_group_mbid IS NOT NULL \
+        + " AND " + (owned_album!("b")) + " AND t.availability = 'indexed'";
+    /// [`ARTIST_SONGS`] after the album rule.
+    pub(crate) fragment ARTIST_SONGS_ORDER = ") WHERE release_group_mbid IS NOT NULL \
         ORDER BY own_album DESC, year IS NULL, year, album_id, disc_number, track_number";
-    pub(crate) row ArtistSongColumns for [ARTIST_SONGS] {
+    pub(crate) row ArtistSongColumns for family [super::view::sql::artist_songs] {
         title: String,
         recording_mbid: Option<String>,
         release_group_mbid: String,
@@ -1273,7 +1278,7 @@ droppedneedle_kernel::sql! {
     /// Every streamable track's search key in [`PLAYER_NATURAL_PAGE`]'s
     /// order, from the same index: a deep page's checkpoints are taken
     /// from it.
-    pub(crate) PLAYER_NATURAL_KEYS = "SELECT t.search_key FROM local_tracks t \
+    pub(super) PLAYER_NATURAL_KEYS = "SELECT t.search_key FROM local_tracks t \
         WHERE t.availability = 'indexed' AND t.missing_at IS NULL \
         UNION ALL SELECT t.search_key FROM local_tracks t \
         WHERE t.availability = 'indexed' AND t.missing_at IS NOT NULL \
@@ -1281,7 +1286,7 @@ droppedneedle_kernel::sql! {
     /// [`PLAYER_NATURAL_PAGE`] from a checkpoint: the page at an offset
     /// counted from the streamable track with search key at least the
     /// bound one. Binds: that key twice, limit, offset.
-    pub(crate) PLAYER_NATURAL_PAGE_FROM = "SELECT pt.id FROM (\
+    pub(super) PLAYER_NATURAL_PAGE_FROM = "SELECT pt.id FROM (\
         SELECT t.search_key AS k FROM local_tracks t \
         WHERE t.availability = 'indexed' AND t.missing_at IS NULL AND t.search_key >= ? \
         UNION ALL SELECT t.search_key FROM local_tracks t \
@@ -1291,13 +1296,13 @@ droppedneedle_kernel::sql! {
     /// The lowest and the highest search key, as two rows; none in an
     /// empty library. The bounds over the whole integer range make each
     /// side a seek on the key, not a walk of the table.
-    pub(crate) TRACK_KEY_SPAN = "SELECT k FROM (SELECT search_key AS k FROM local_tracks \
+    pub(super) TRACK_KEY_SPAN = "SELECT k FROM (SELECT search_key AS k FROM local_tracks \
         WHERE search_key >= -9223372036854775808 ORDER BY search_key LIMIT 1) \
         UNION ALL SELECT k FROM (SELECT search_key AS k FROM local_tracks \
         WHERE search_key <= 9223372036854775807 ORDER BY search_key DESC LIMIT 1)";
     /// The streamable tracks among drawn search keys (a JSON list), in
     /// the order drawn.
-    pub(crate) PLAYER_DRAWN_TRACKS = "SELECT t.id FROM json_each(?) d \
+    pub(super) PLAYER_DRAWN_TRACKS = "SELECT t.id FROM json_each(?) d \
         CROSS JOIN local_tracks t ON t.search_key = d.value \
         WHERE t.availability = 'indexed' ORDER BY d.key";
     /// One page of player track ids in a catalog order, over the whole
@@ -1313,7 +1318,7 @@ droppedneedle_kernel::sql! {
     /// How many tracks of one album or one exact title pass the filters.
     family PLAYER_KEYED_TRACK_COUNT = player_keyed_track_count;
     /// How many of a JSON list of track ids are streamable.
-    pub(crate) PLAYER_LISTED_TRACK_COUNT = "SELECT COUNT(*) FROM json_each(?) p \
+    pub(super) PLAYER_LISTED_TRACK_COUNT = "SELECT COUNT(*) FROM json_each(?) p \
         CROSS JOIN local_tracks t WHERE t.id = p.value AND +t.availability = 'indexed'";
     /// The listener's played tracks; see [`player_track_values`]. Binds: the
     /// listener three times.
@@ -1327,8 +1332,11 @@ droppedneedle_kernel::sql! {
         + " WHERE m.user_id = ? AND m.marked_played_at IS NOT NULL";
     /// The listener's played values for some track ids.
     family PLAYER_TRACK_VALUES = player_track_values;
-    /// A play-history page of the played tracks.
+    /// A play-history page of the played tracks, over the whole library.
     family PLAYER_TRACKS_PLAYED = player_tracks_played;
+    /// A play-history page of the played tracks of one album or one exact
+    /// title.
+    family PLAYER_KEYED_TRACKS_PLAYED = player_keyed_tracks_played;
     /// A play-history page of the unplayed tracks, over the whole library.
     family PLAYER_TRACKS_UNPLAYED = player_tracks_unplayed;
     /// A play-history page of the unplayed tracks of one album or one exact
@@ -1499,8 +1507,7 @@ droppedneedle_kernel::sql! {
     /// One page of album artist ids by name or in insertion order.
     family PLAYER_ALBUM_ARTIST_PAGE = player_album_artist_page;
     /// Every year an owned album has, ascending.
-    pub(crate) PLAYER_ALBUM_YEARS = "SELECT DISTINCT a.year FROM local_albums a \
-        WHERE a.year IS NOT NULL AND " + (owned_album!("a")) + " ORDER BY a.year";
+    family PLAYER_ALBUM_YEARS = super::view::sql::player_album_years;
     /// The summed length and count of the streamable tracks crediting some
     /// artists.
     family PLAYER_ARTIST_DURATIONS = player_artist_durations;
@@ -2100,7 +2107,7 @@ pub(crate) fn tracks_in(ids: ListLen) -> String {
 /// The predicate of one artist scope, with `(LED)`, `(CREDITED)` and
 /// `(APPEARS)` spelled out. Contributors are the artists credited without
 /// leading, and those leading albums who also appear on others'.
-fn artist_scope_predicate(scope: ArtistScope) -> String {
+pub(crate) fn artist_scope_predicate(scope: ArtistScope) -> String {
     let predicate = match scope {
         ArtistScope::All => CREDITED_PREDICATE,
         ArtistScope::AlbumArtists => LED_PREDICATE,
@@ -2491,14 +2498,19 @@ fn artist_list_page(
 /// One page of artist ids in a scope at an offset, for the player apps:
 /// the name filter (bound twice), the limit, the offset. The store refuses
 /// the order by plays, whose listener this page does not bind.
-pub(crate) fn artist_offset_page(scope: ArtistScope, sort: ArtistSort, descending: bool) -> String {
+pub(crate) fn artist_offset_page(
+    scope: ArtistScope,
+    sort: ArtistSort,
+    descending: bool,
+    rule: MineRule,
+) -> String {
     format!(
         "SELECT r.id FROM {} \
          WHERE r.retired_into_artist_id IS NULL AND ({}) \
          AND (? IS NULL OR r.folded_name LIKE ? ESCAPE '\\') \
          ORDER BY {} LIMIT ? OFFSET ?",
         artist_from(sort, false),
-        artist_scope_predicate(scope),
+        artist_kept_scope(scope, rule),
         order_by(&artist_keys(ArtistScope::WithMusic, sort, descending))
     )
 }
@@ -2799,7 +2811,7 @@ fn streamable(row_check: bool) -> &'static str {
 /// three times; the folded title, the album,
 /// the album artists as a JSON list twice, the lowest and highest year, the
 /// [`PLAYER_TRACK_SCOPE`] binds when scoped, the played ids as a JSON list.
-fn player_track_filter(shape: TrackShape, key: TrackKey, row_check: bool) -> String {
+fn player_track_filter(shape: TrackShape, key: TrackKey, row_check: bool, keep: Keep) -> String {
     // One album's, one exact title's or some album artists' tracks are
     // reached through their key, never by a walk of an availability index,
     // which with no statistics yet looks as good as the key.
@@ -2857,6 +2869,7 @@ fn player_track_filter(shape: TrackShape, key: TrackKey, row_check: bool) -> Str
         PlayedFilter::Played => " AND t.id IN (SELECT value FROM json_each(?))",
         PlayedFilter::Unplayed => " AND t.id NOT IN (SELECT value FROM json_each(?))",
     });
+    text.push_str(&kept_on(keep, "t.local_album_id"));
     text
 }
 
@@ -2890,8 +2903,8 @@ fn player_track_order(sequence: TrackSequence) -> String {
 }
 
 /// One page of player track ids over the whole library.
-pub(crate) fn player_track_page(shape: TrackShape, sequence: TrackSequence) -> String {
-    track_page(shape, TrackKey::Open, sequence)
+pub(crate) fn player_track_page(shape: TrackShape, sequence: TrackSequence, keep: Keep) -> String {
+    track_page(shape, TrackKey::Open, sequence, keep)
 }
 
 /// One page of one album's player track ids.
@@ -2900,28 +2913,34 @@ pub(crate) fn player_album_track_page(
     key: AlbumKey,
     sequence: TrackSequence,
 ) -> String {
-    track_page(shape, key.into(), sequence)
+    track_page(shape, key.into(), sequence, Keep::Everything)
 }
 
 /// One page of the player track ids with an exact title.
-pub(crate) fn player_title_track_page(shape: TrackShape, sequence: TrackSequence) -> String {
-    track_page(shape, TrackKey::Title, sequence)
+pub(crate) fn player_title_track_page(
+    shape: TrackShape,
+    sequence: TrackSequence,
+    keep: Keep,
+) -> String {
+    track_page(shape, TrackKey::Title, sequence, keep)
 }
 
 /// One page of player track ids: the seed of a shuffle, the filters, limit,
 /// offset. The ids are paged over the narrow join; the rich rows are read
 /// for the page alone.
-fn track_page(shape: TrackShape, key: TrackKey, sequence: TrackSequence) -> String {
+fn track_page(shape: TrackShape, key: TrackKey, sequence: TrackSequence, keep: Keep) -> String {
     let row_check = matches!(
         sequence,
         TrackSequence::Natural | TrackSequence::YearUp | TrackSequence::YearDown
     );
     let rows = player_track_rows(shape, sequence == TrackSequence::Album);
-    let filter = player_track_filter(shape, key, row_check);
+    let filter = player_track_filter(shape, key, row_check, keep);
     let order = match sequence {
         TrackSequence::Shuffle => PLAYER_SHUFFLE_KEY,
         TrackSequence::Random => "RANDOM()",
-        TrackSequence::Natural if shape == TrackShape::OPEN && key == TrackKey::Open => {
+        TrackSequence::Natural
+            if shape == TrackShape::OPEN && key == TrackKey::Open && keep == Keep::Everything =>
+        {
             return PLAYER_NATURAL_PAGE.to_owned();
         }
         _ => {
@@ -2942,20 +2961,20 @@ fn track_page(shape: TrackShape, key: TrackKey, sequence: TrackSequence) -> Stri
 }
 
 /// How many tracks pass the filters, over the whole library.
-pub(crate) fn player_track_count(shape: TrackShape) -> String {
-    track_count(shape, TrackKey::Open)
+pub(crate) fn player_track_count(shape: TrackShape, keep: Keep) -> String {
+    track_count(shape, TrackKey::Open, keep)
 }
 
 /// How many tracks of one album or one exact title pass the filters.
-pub(crate) fn player_keyed_track_count(shape: TrackShape, key: KeyedBy) -> String {
-    track_count(shape, key.into())
+pub(crate) fn player_keyed_track_count(shape: TrackShape, key: KeyedBy, keep: Keep) -> String {
+    track_count(shape, key.into(), keep)
 }
 
-fn track_count(shape: TrackShape, key: TrackKey) -> String {
+fn track_count(shape: TrackShape, key: TrackKey, keep: Keep) -> String {
     format!(
         "SELECT COUNT(*) FROM {} WHERE {}",
         player_track_rows(shape, false),
-        player_track_filter(shape, key, false)
+        player_track_filter(shape, key, false, keep)
     )
 }
 
@@ -2972,17 +2991,18 @@ pub(crate) fn player_tracks_in(ids: ListLen) -> String {
 /// bound three times: the streamable tracks whose recording id as pages
 /// read it (the match row's, else the tags') is one of them, on an album
 /// the lists show, by album, disc and track.
-pub(crate) fn player_tracks_of_recordings(ids: ListLen) -> String {
+pub(crate) fn player_tracks_of_recordings(ids: ListLen, keep: Keep) -> String {
     let marks = marks(ids);
     format!(
         "SELECT {PLAYER_TRACK_COLUMNS} {PLAYER_TRACK_JOINS} \
-         WHERE {LIVE_TRACK} AND {} AND lower({}) IN ({marks}) \
+         WHERE {LIVE_TRACK} AND {}{} AND lower({}) IN ({marks}) \
          AND t.id IN (SELECT local_track_id FROM local_track_external_identities \
          WHERE lower(recording_mbid) IN ({marks}) UNION SELECT id FROM local_tracks \
          WHERE embedded_recording_mbid IS NOT NULL \
          AND lower(embedded_recording_mbid) IN ({marks})) \
          ORDER BY a.title_folded, a.id, t.disc_number, t.track_number, t.id",
         owned_album!("a"),
+        kept_on(keep, "a.id"),
         recording_mbid!("te", "t"),
     )
 }
@@ -3067,13 +3087,13 @@ struct History {
 impl History {
     /// Tracks, whose filters read `t` (and `a`). The values bind the
     /// listener twice, the played ids three times.
-    fn tracks(shape: TrackShape, key: TrackKey) -> Self {
+    fn tracks(shape: TrackShape, key: TrackKey, keep: Keep) -> Self {
         Self {
             values: track_values(None),
             played_ids: PLAYER_PLAYED_TRACKS.text(),
             rows: player_track_rows(shape, false),
             alias: "t",
-            filter: player_track_filter(shape, key, true),
+            filter: player_track_filter(shape, key, true, keep),
         }
     }
 
@@ -3082,7 +3102,7 @@ impl History {
     /// let a played page walk the listener's rows in order and stop at the
     /// page. `played_at` is the stored milliseconds, which order as the
     /// seconds do. The values and the played ids bind the listener once.
-    fn albums(shape: AlbumShape) -> Self {
+    fn albums(shape: AlbumShape, keep: Keep) -> Self {
         Self {
             values: "SELECT local_album_id AS id, plays, last_played_at AS played_at \
                      FROM library_user_album_plays WHERE user_id = ?"
@@ -3090,7 +3110,7 @@ impl History {
             played_ids: PLAYER_ALBUM_PLAYED_IDS.text(),
             rows: "local_albums a",
             alias: "a",
-            filter: player_album_filter(shape),
+            filter: player_album_filter(shape, keep),
         }
     }
 
@@ -3171,19 +3191,37 @@ impl History {
     }
 }
 
-/// A page of the played tracks in a play-history order.
+/// A page of the played tracks in a play-history order, over the whole
+/// library.
 pub(crate) fn player_tracks_played(
     shape: TrackShape,
-    key: TrackKey,
     order: HistoryKey,
     descending: bool,
+    keep: Keep,
 ) -> String {
-    History::tracks(shape, key).played(order, descending)
+    History::tracks(shape, TrackKey::Open, keep).played(order, descending)
+}
+
+/// A page of the played tracks of one album or one exact title in a
+/// play-history order.
+pub(crate) fn player_keyed_tracks_played(
+    shape: TrackShape,
+    key: KeyedBy,
+    order: HistoryKey,
+    descending: bool,
+    keep: Keep,
+) -> String {
+    History::tracks(shape, key.into(), keep).played(order, descending)
 }
 
 /// A page of the unplayed tracks in id order, over the whole library.
-pub(crate) fn player_tracks_unplayed(shape: TrackShape, descending: bool, listed: bool) -> String {
-    History::tracks(shape, TrackKey::Open).unplayed(descending, listed)
+pub(crate) fn player_tracks_unplayed(
+    shape: TrackShape,
+    descending: bool,
+    listed: bool,
+    keep: Keep,
+) -> String {
+    History::tracks(shape, TrackKey::Open, keep).unplayed(descending, listed)
 }
 
 /// A page of the unplayed tracks of one album or one exact title.
@@ -3192,24 +3230,29 @@ pub(crate) fn player_keyed_tracks_unplayed(
     key: KeyedBy,
     descending: bool,
     listed: bool,
+    keep: Keep,
 ) -> String {
-    History::tracks(shape, key.into()).unplayed(descending, listed)
+    History::tracks(shape, key.into(), keep).unplayed(descending, listed)
 }
 
 /// How many played tracks pass the filters.
-pub(crate) fn player_tracks_played_count(shape: TrackShape, key: TrackKey) -> String {
-    History::tracks(shape, key).played_count()
+pub(crate) fn player_tracks_played_count(shape: TrackShape, key: TrackKey, keep: Keep) -> String {
+    History::tracks(shape, key, keep).played_count()
 }
 
 /// How many unplayed tracks pass the filters, over the whole library.
-pub(crate) fn player_tracks_unplayed_count(shape: TrackShape) -> String {
-    History::tracks(shape, TrackKey::Open).unplayed_count()
+pub(crate) fn player_tracks_unplayed_count(shape: TrackShape, keep: Keep) -> String {
+    History::tracks(shape, TrackKey::Open, keep).unplayed_count()
 }
 
 /// How many unplayed tracks of one album or one exact title pass the
 /// filters.
-pub(crate) fn player_keyed_tracks_unplayed_count(shape: TrackShape, key: KeyedBy) -> String {
-    History::tracks(shape, key.into()).unplayed_count()
+pub(crate) fn player_keyed_tracks_unplayed_count(
+    shape: TrackShape,
+    key: KeyedBy,
+    keep: Keep,
+) -> String {
+    History::tracks(shape, key.into(), keep).unplayed_count()
 }
 
 /// The player album filters over `a`. Player apps see owned albums only;
@@ -3221,7 +3264,7 @@ pub(crate) fn player_keyed_tracks_unplayed_count(shape: TrackShape, key: KeyedBy
 /// artists as a JSON list twice, the [`PLAYER_ALBUM_SCOPE`] binds when scoped,
 /// the appears-on artists three times, the genre once, the played ids as a JSON
 /// list.
-fn player_album_filter(shape: AlbumShape) -> String {
+fn player_album_filter(shape: AlbumShape, keep: Keep) -> String {
     let mut text = owned_album!("a").to_owned();
     if shape.artist {
         text.push_str(
@@ -3256,6 +3299,7 @@ fn player_album_filter(shape: AlbumShape) -> String {
         PlayedFilter::Played => " AND a.id IN (SELECT value FROM json_each(?))",
         PlayedFilter::Unplayed => " AND a.id NOT IN (SELECT value FROM json_each(?))",
     });
+    text.push_str(&kept_on(keep, "a.id"));
     text
 }
 
@@ -3285,7 +3329,7 @@ fn player_album_order(sequence: AlbumSequence) -> String {
 
 /// One page of player album ids: the seed of a shuffle, the filters, limit,
 /// offset.
-pub(crate) fn player_album_page(shape: AlbumShape, sequence: AlbumSequence) -> String {
+pub(crate) fn player_album_page(shape: AlbumShape, sequence: AlbumSequence, keep: Keep) -> String {
     let seed = if sequence == AlbumSequence::Shuffle {
         SHUFFLE_SEED
     } else {
@@ -3293,16 +3337,16 @@ pub(crate) fn player_album_page(shape: AlbumShape, sequence: AlbumSequence) -> S
     };
     format!(
         "SELECT a.id FROM local_albums a{seed} WHERE {} ORDER BY {} LIMIT ? OFFSET ?",
-        player_album_filter(shape),
+        player_album_filter(shape, keep),
         player_album_order(sequence)
     )
 }
 
 /// How many albums pass the filters.
-pub(crate) fn player_album_count(shape: AlbumShape) -> String {
+pub(crate) fn player_album_count(shape: AlbumShape, keep: Keep) -> String {
     format!(
         "SELECT COUNT(*) FROM local_albums a WHERE {}",
-        player_album_filter(shape)
+        player_album_filter(shape, keep)
     )
 }
 
@@ -3329,23 +3373,33 @@ pub(crate) fn player_album_values(ids: ListLen) -> String {
 }
 
 /// A page of the played albums in a play-history order.
-pub(crate) fn player_albums_played(shape: AlbumShape, key: HistoryKey, descending: bool) -> String {
-    History::albums(shape).played(key, descending)
+pub(crate) fn player_albums_played(
+    shape: AlbumShape,
+    key: HistoryKey,
+    descending: bool,
+    keep: Keep,
+) -> String {
+    History::albums(shape, keep).played(key, descending)
 }
 
 /// A page of the unplayed albums in id order.
-pub(crate) fn player_albums_unplayed(shape: AlbumShape, descending: bool, listed: bool) -> String {
-    History::albums(shape).unplayed(descending, listed)
+pub(crate) fn player_albums_unplayed(
+    shape: AlbumShape,
+    descending: bool,
+    listed: bool,
+    keep: Keep,
+) -> String {
+    History::albums(shape, keep).unplayed(descending, listed)
 }
 
 /// How many played albums pass the filters.
-pub(crate) fn player_albums_played_count(shape: AlbumShape) -> String {
-    History::albums(shape).played_count()
+pub(crate) fn player_albums_played_count(shape: AlbumShape, keep: Keep) -> String {
+    History::albums(shape, keep).played_count()
 }
 
 /// How many unplayed albums pass the filters.
-pub(crate) fn player_albums_unplayed_count(shape: AlbumShape) -> String {
-    History::albums(shape).unplayed_count()
+pub(crate) fn player_albums_unplayed_count(shape: AlbumShape, keep: Keep) -> String {
+    History::albums(shape, keep).unplayed_count()
 }
 
 /// The albums with a streamable track the listener played most often
@@ -3526,7 +3580,7 @@ pub(crate) fn artist_tag_ids(ids: ListLen) -> String {
 
 /// One page of album artist ids: name order, or insertion order when
 /// `natural`. Binds: the folded name pattern twice, limit, offset.
-pub(crate) fn player_album_artist_page(natural: bool) -> String {
+pub(crate) fn player_album_artist_page(natural: bool, rule: MineRule) -> String {
     let order = if natural {
         "r.rowid ASC"
     } else {
@@ -3534,9 +3588,13 @@ pub(crate) fn player_album_artist_page(natural: bool) -> String {
     };
     format!(
         "SELECT r.id FROM local_artists r \
-         WHERE r.retired_into_artist_id IS NULL AND {LED_PREDICATE} \
+         WHERE r.retired_into_artist_id IS NULL AND {} \
          AND (? IS NULL OR r.folded_name LIKE ? ESCAPE '\\') \
-         ORDER BY {order} LIMIT ? OFFSET ?"
+         ORDER BY {order} LIMIT ? OFFSET ?",
+        match rule {
+            MineRule::Everything => LED_PREDICATE.to_owned(),
+            _ => rule.walk().leads(),
+        }
     )
 }
 

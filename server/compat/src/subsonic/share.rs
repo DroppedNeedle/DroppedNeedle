@@ -37,7 +37,7 @@ use super::{Ctx, Outcome, Settings};
 use crate::library::CompatError;
 use crate::setup::CompatAudio;
 use crate::shares::{MAX_SHARE_TRACKS, ShareKind, ShareRow};
-use crate::subsonic::store::SubsonicStore;
+use crate::subsonic::store::{Kept, SubsonicStore};
 use droppedneedle_auth::session::tokens::secret_eq;
 use droppedneedle_kernel::runtime_config::Crypto;
 
@@ -268,7 +268,7 @@ pub(crate) async fn songs_for(
         now.push(current(IdKind::Track, song).await?);
     }
     let found = store
-        .get_tracks_by_file_ids(&now)
+        .get_tracks_by_file_ids(Kept::Any, &now)
         .await
         .map_err(Unshareable::Store)?;
     let mut seen = HashSet::new();
@@ -331,7 +331,7 @@ async fn view(ctx: &Ctx<'_>, row: &ShareRow) -> Result<SShare, SubsonicError> {
         .map_err(|error| Ctx::store_err(error.into()))?;
     let found = ctx
         .store
-        .get_tracks_by_file_ids(&songs)
+        .get_tracks_by_file_ids(Kept::Any, &songs)
         .await
         .map_err(Ctx::store_err)?;
     Ok(SShare {
@@ -581,7 +581,7 @@ pub async fn page(
             .await
             .map_err(|error| error.to_string())?;
         let found = store
-            .get_tracks_by_file_ids(&songs)
+            .get_tracks_by_file_ids(Kept::Any, &songs)
             .await
             .map_err(|error| error.to_string())?;
         Ok::<_, String>((songs, found))

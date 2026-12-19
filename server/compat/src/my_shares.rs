@@ -24,6 +24,7 @@ use crate::shared::address::{ListenerConfig, share_address};
 use crate::shares::{MAX_SHARE_TRACKS, ShareKind, ShareRow};
 use crate::subsonic::ids::IdKind;
 use crate::subsonic::share::{Unshareable, clamp_expiry, may_share, songs_for};
+use crate::subsonic::store::Kept;
 use crate::subsonic::store::SubsonicStore;
 
 /// A new share.
@@ -102,7 +103,7 @@ impl ShareLinks {
             .collect();
         let found = self
             .store
-            .get_tracks_by_file_ids(&every)
+            .get_tracks_by_file_ids(Kept::Any, &every)
             .await
             .map_err(api_error)?;
         let base = share_address(&self.settings, &self.listener, None);

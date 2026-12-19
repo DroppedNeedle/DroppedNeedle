@@ -11,6 +11,7 @@ use crate::collections::service::import_entry;
 use crate::collections::state::CollectionsState;
 use crate::local::player::PlayerTrack;
 use crate::local::stores::StoreError as LibraryStoreError;
+use crate::local::view::LibraryView;
 
 /// Refresh `user_id`'s lists on rotation as of `now_ms`: read every idea
 /// from one snapshot, pick the live ones, and write in one transaction
@@ -127,7 +128,7 @@ pub async fn refresh(
         .collect();
     let tracks: HashMap<String, PlayerTrack> = state
         .items
-        .tracks_by_ids(&ids)
+        .tracks_by_ids(&LibraryView::everything(), &ids)
         .await
         .map_err(|error| match error {
             LibraryStoreError::Busy(operation) => StoreError::Busy(operation),

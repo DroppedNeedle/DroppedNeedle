@@ -2,19 +2,23 @@
 //! counts and the lean pages and totals read from them.
 
 use super::super::sql::{
-    REMOVED_ROWS, ViewLead, ViewOffsetLead, ViewPageShape, ViewRule, ViewTally, ViewWalkRule,
+    MineRule, REMOVED_ROWS, ViewLead, ViewOffsetLead, ViewPageShape, ViewRule, ViewTally,
+    ViewWalkRule,
 };
 use crate::local::rules::artists::sql::WebArtistScope;
 use crate::local::sql::{
-    FAVORITE_ARTISTS, after, artist_led_tracks_over, favorite_artist_keys, first_co_credit,
-    key_columns, order_by, owned_album,
+    FAVORITE_ARTISTS, after, artist_led_tracks_over, artist_scope_predicate, favorite_artist_keys,
+    first_co_credit, key_columns, order_by, owned_album,
 };
-use crate::local::stores::ArtistSort;
+use crate::local::stores::{ArtistScope, ArtistSort};
 
 droppedneedle_kernel::sql! {
     /// Lean unfiltered narrowed artist letter counts over `Members` or `Removed`
     /// without computing per-artist album/track sums.
     family VIEW_ARTIST_LETTERS = view_artist_letters;
+    /// How many artists of a scope a player app's narrowed artist list
+    /// keeps, matching the name filter (bound twice).
+    family VIEW_ARTIST_OFFSET_COUNT = view_artist_offset_count;
     /// Lean unfiltered narrowed artist page in name order: skips smart CTEs and filter binds.
     family VIEW_ARTIST_BY_NAME_PAGE = view_artist_by_name_page;
     /// Lean `min_tracks >= 1` narrowed artist page in name order: skips smart CTEs
@@ -325,8 +329,19 @@ pub(crate) fn view_counts_cte(
     )
 }
 
+/// How many artists of `scope` the list at an offset keeps under `rule`
+/// ([`crate::local::sql::artist_offset_page`]), matching the name filter.
+pub(crate) fn view_artist_offset_count(scope: ArtistScope, rule: MineRule) -> String {
+    format!(
+        "SELECT COUNT(*) FROM local_artists r \
+         WHERE r.retired_into_artist_id IS NULL AND ({}) \
+         AND (? IS NULL OR r.folded_name LIKE ? ESCAPE '\\')",
+        artist_kept_scope(scope, rule)
+    )
+}
+
 /// Whether artist `r` is in `scope` under `rule`.
-fn artist_in_view_scope(scope: WebArtistScope, rule: ViewWalkRule) -> String {
+pub(crate) fn artist_in_view_scope(scope: WebArtistScope, rule: ViewWalkRule) -> String {
     match scope {
         WebArtistScope::AlbumArtists => rule.leads(),
         WebArtistScope::Contributors => rule.appears(),
@@ -625,4 +640,12 @@ pub(crate) fn view_artist_count_page(
            AND (-(c.{count_col} - v.{count_col}), c.folded_name, c.local_artist_id) \
                > (cur.neg, cur.name, cur.id)"
     )
+}
+
+/// Artist `r` is in `scope` on the albums `rule` keeps.
+pub(crate) fn artist_kept_scope(scope: ArtistScope, rule: MineRule) -> String {
+    match rule {
+        MineRule::Everything => artist_scope_predicate(scope),
+        _ => artist_in_view_scope(WebArtistScope::from_scope(scope), rule.walk()),
+    }
 }

@@ -1993,7 +1993,7 @@ async fn a_landing_links_every_playlist_without_a_visit() {
                 .unwrap()
             {
                 Written::Done(taken) => (taken.added.len(), taken.seeded),
-                Written::Missing => panic!("the list is {owner}'s"),
+                Written::Missing | Written::Refused => panic!("the list is {owner}'s"),
             }
         }
     };

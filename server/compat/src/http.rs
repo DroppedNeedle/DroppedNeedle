@@ -947,10 +947,12 @@ async fn subsonic_dispatch(
     };
     let scoped_store = principal
         .as_ref()
-        .map(|principal| state.store.for_caller(principal.user_id()));
-    let scoped_audio = principal
-        .as_ref()
-        .map(|principal| state.audio.for_caller(principal.user_id()));
+        .map(|principal| state.store.for_caller(&principal.profile));
+    let scoped_audio = principal.as_ref().map(|principal| {
+        state
+            .audio
+            .for_caller(principal.user_id(), principal.profile.restricted())
+    });
     let conditions =
         droppedneedle_media::stream::framing::StreamConditions::from_headers(&parts.headers);
     let ctx = Ctx {

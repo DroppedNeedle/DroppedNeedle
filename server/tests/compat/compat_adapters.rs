@@ -11,7 +11,7 @@ use droppedneedle_compat::audio::GatewayAudio;
 use droppedneedle_compat::body::AudioBody;
 use droppedneedle_compat::subsonic::stream::{ServeError, serve};
 use droppedneedle_media::stream::engine::{
-    MediaBody, StreamEngine, StreamFault, StreamMedia, StreamOpen, StreamParams,
+    AudioSource, MediaBody, StreamEngine, StreamFault, StreamMedia, StreamOpen, StreamParams,
 };
 
 /// Scripted engine: scripted files, recorded opens, scripted faults.
@@ -53,6 +53,7 @@ impl StreamEngine for StubEngine {
         self.opens.lock().expect("opens lock").push(request.clone());
         match request.key.as_str() {
             "busy.mp3" => return Err(StreamFault::Capacity),
+            "refused.mp3" => return Err(StreamFault::Refused),
             "denied.mp3" => {
                 return Err(StreamFault::Forbidden {
                     message: "Playback not allowed".to_owned(),
@@ -105,12 +106,13 @@ fn opus(estimate: bool) -> StreamParams {
 #[tokio::test]
 async fn adapters_map_faults_once_and_frame_by_the_plan_run() {
     let engine = StubEngine::new();
-    let audio = adapter(&engine);
+    let audio = adapter(&engine).for_caller("u1", true);
     let original = StreamParams::original();
 
     // Each fault maps once: a full pool is 429 with Retry-After, an
-    // unknown id 404 or 70, a refusal 403 or 50, a server fault a logged
-    // 500 or code 0 with the fixed text.
+    // unknown id 404 or 70, a track the playback rule refuses the same, a
+    // refusal 403 or 50, a server fault a logged 500 or code 0 with the
+    // fixed text.
     let busy = serve(&audio, "busy.mp3", &original, None, false, None)
         .await
         .expect_err("pool full");
@@ -122,6 +124,7 @@ async fn adapters_map_faults_once_and_frame_by_the_plan_run() {
     assert_eq!(header(&busy.headers, "Retry-After").as_deref(), Some("1"));
     for (key, jellyfin, subsonic) in [
         ("missing.mp3", 404, 70),
+        ("refused.mp3", 404, 70),
         ("denied.mp3", 403, 50),
         ("broken.mp3", 500, 0),
     ] {
@@ -135,6 +138,19 @@ async fn adapters_map_faults_once_and_frame_by_the_plan_run() {
         assert_eq!(error.code, subsonic, "{key}");
         assert!(!error.message.contains("/srv/"), "{key}: {}", error.message);
     }
+    // An unknown id is tried again as a plugin's; a refused one never is,
+    // and the caller's rule reaches the engine.
+    let tried = |key: &str| -> Vec<(AudioSource, bool)> {
+        engine
+            .recorded()
+            .into_iter()
+            .filter(|open| open.key == key)
+            .map(|open| (open.source, open.restricted))
+            .collect()
+    };
+    let (local, plugin) = ((AudioSource::Local, true), (AudioSource::Plugin, true));
+    assert_eq!(tried("missing.mp3"), [local, plugin, local, plugin]);
+    assert_eq!(tried("refused.mp3"), [local, local]);
 
     // The translated parameters reach the engine unchanged.
     let before = engine.recorded().len();
@@ -213,7 +229,7 @@ async fn real_gateway_streams_the_asked_span_from_the_file() {
         ),
         false,
     ));
-    let audio = GatewayAudio::new(gateway).for_caller("u1");
+    let audio = GatewayAudio::new(gateway).for_caller("u1", false);
 
     let got = audio
         .play_jellyfin(

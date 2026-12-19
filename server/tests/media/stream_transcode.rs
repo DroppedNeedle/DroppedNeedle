@@ -592,6 +592,7 @@ async fn a_dropped_transcode_stops_ffmpeg_and_frees_both_slots() {
                 source: AudioSource::Local,
                 key: "song.flac".to_owned(),
                 user_id: "alice".to_owned(),
+                restricted: false,
                 params: StreamParams {
                     format: Some("mp3".to_owned()),
                     ..StreamParams::default()

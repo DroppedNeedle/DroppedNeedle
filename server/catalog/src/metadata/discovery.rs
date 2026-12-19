@@ -1024,7 +1024,7 @@ impl Catalog {
     /// and release groups in the background.
     pub async fn artist_page_top_songs(
         &self,
-        user_id: &str,
+        view: &LibraryView,
         mbid: &str,
         count: u32,
         source: Option<ListenSource>,
@@ -1032,14 +1032,15 @@ impl Catalog {
         let artist = checked_mbid(mbid, "artist")?;
         let mut answer = self
             .top_songs_raw(
-                user_id,
+                view.user_id(),
                 &artist,
                 count,
                 source,
                 RequestPriority::UserInitiated,
             )
             .await?;
-        self.prefer_owned_songs(&artist, &mut answer.songs).await;
+        self.prefer_owned_songs(view, &artist, &mut answer.songs)
+            .await;
         let missing_releases = self.fill_track_numbers(&mut answer.songs).await;
         let missing_songs = self.fill_song_groups(&artist, &mut answer.songs).await;
         if (!missing_releases.is_empty() || !missing_songs.is_empty())
@@ -1145,11 +1146,11 @@ impl Catalog {
         todo
     }
 
-    /// Songs the library holds show with the user's own copy: its album
-    /// and its place there, so the row shows that cover and plays the
+    /// Songs the person's library holds show with their own copy: its
+    /// album and its place there, so the row shows that cover and plays the
     /// file. A library that cannot be read changes nothing.
-    async fn prefer_owned_songs(&self, artist: &str, songs: &mut [TopSong]) {
-        match self.local().artist_songs(artist).await {
+    async fn prefer_owned_songs(&self, view: &LibraryView, artist: &str, songs: &mut [TopSong]) {
+        match self.local().artist_songs(view, artist).await {
             Ok(owned) => own_copies(songs, &owned),
             Err(error) => {
                 tracing::warn!(%error, "library songs failed; showing the songs as listed");

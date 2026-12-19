@@ -167,6 +167,18 @@ impl<R: RemoteReader, T: Transcoder> StreamEngine for Gateway<R, T> {
         request: StreamOpen,
         head_only: bool,
     ) -> Result<StreamMedia, StreamFault> {
+        if request.restricted && request.source == AudioSource::Local {
+            let allowed = self
+                .library
+                .may_play(&request.user_id, std::slice::from_ref(&request.key))
+                .await
+                .map_err(|error| StreamFault::Internal {
+                    cause: error.to_string(),
+                })?;
+            if !allowed.contains(&request.key) {
+                return Err(StreamFault::Refused);
+            }
+        }
         let lease = self
             .direct
             .acquire_owned(&request.user_id)

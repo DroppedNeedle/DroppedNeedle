@@ -365,7 +365,7 @@ pub async fn leave_playlist_handler(
         (status = 200, description = "Added tracks", body = AddTracksResponse),
         (status = 400, description = "Bad request body"),
         (status = 401, description = "Not authenticated"),
-        (status = 403, description = "Owner only"),
+        (status = 403, description = "Not the caller's to change, or a song they may not play added to someone else's playlist"),
         (status = 404, description = "Unknown playlist id"),
     )
 )]

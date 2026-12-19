@@ -3967,7 +3967,8 @@ export interface paths {
         /**
          * Add songs to the Jam. The host's go last, or next; anyone else's take
          *     their turn, or wait for the host's OK. Songs that are not in the library
-         *     stay out.
+         *     stay out, and someone whose library is restricted adds only songs they
+         *     may play.
          */
         post: operations["add_jam_songs"];
         /**
@@ -43731,7 +43732,7 @@ export interface operations {
                     "application/json": components["schemas"]["JamChanged"];
                 };
             };
-            /** @description None of them is in the library (INVALID_INPUT) */
+            /** @description None of them is in the library, or one the caller may not play (INVALID_INPUT) */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -57539,7 +57540,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorEnvelope"];
                 };
             };
-            /** @description Owner only */
+            /** @description Not the caller's to change, or a song they may not play added to someone else's playlist */
             403: {
                 headers: {
                     [name: string]: unknown;

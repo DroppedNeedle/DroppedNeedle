@@ -12,10 +12,12 @@ use axum::{
     http::{Method, Request, StatusCode, Uri},
     middleware,
 };
+use droppedneedle_auth::LibrarySetting;
 use droppedneedle_auth::session::middleware::require_session;
 use droppedneedle_auth::session::store::SessionKind;
 use droppedneedle_auth::users::models::LastFmConnection;
 use droppedneedle_auth::users::roles::Role;
+use droppedneedle_catalog::local::view::LibraryView;
 use droppedneedle_catalog::metadata::{
     self, Catalog, CatalogDeps,
     library::LocalCatalog,
@@ -34,6 +36,11 @@ use crate::common::auth::{AuthRig, test_principal, with_test_principal};
 const TOKEN: &str = "dn-catalog-test-token-000000000001";
 /// The test user: the rig's id for `ada`.
 const USER: &str = "user-ada";
+
+/// [`USER`]'s own library, which sees the whole server.
+fn user_view() -> LibraryView {
+    LibraryView::of_app(USER, Role::User, LibrarySetting::WHOLE)
+}
 
 const ARTIST: &str = "a74b1b7f-71a5-4011-9441-d0b5e4122711";
 const OK_COMPUTER: &str = "b1392450-e666-3926-a536-22c65f834433";
@@ -1991,7 +1998,8 @@ async fn a_song_nothing_places_is_asked_again_after_a_day() {
             .filter(|sent| sent.url.path().ends_with("/ws/2/recording"))
             .count()
     };
-    let page = || catalog.artist_page_top_songs(USER, ARTIST, 5, Some(ListenSource::Listenbrainz));
+    let view = user_view();
+    let page = || catalog.artist_page_top_songs(&view, ARTIST, 5, Some(ListenSource::Listenbrainz));
     // Waits until `want` searches went out and an answer is stored.
     let searched = |want: usize| {
         let cache = cache.clone();
@@ -2219,7 +2227,7 @@ async fn owned_top_songs_skip_mb_and_keep_owned_track_numbers() {
 
     // First call triggers background warming for the unowned song only.
     let first = catalog
-        .artist_page_top_songs(USER, ARTIST, 5, Some(ListenSource::Listenbrainz))
+        .artist_page_top_songs(&user_view(), ARTIST, 5, Some(ListenSource::Listenbrainz))
         .await
         .unwrap();
     assert_eq!(first.songs[0].disc_number, Some(2));
@@ -2248,7 +2256,7 @@ async fn owned_top_songs_skip_mb_and_keep_owned_track_numbers() {
 
     // Second call reads the now-cached shared release: owned song must keep disc 2 track 5!
     let second = catalog
-        .artist_page_top_songs(USER, ARTIST, 5, Some(ListenSource::Listenbrainz))
+        .artist_page_top_songs(&user_view(), ARTIST, 5, Some(ListenSource::Listenbrainz))
         .await
         .unwrap();
     assert_eq!(
@@ -2369,7 +2377,7 @@ async fn warm_song_group_falls_back_to_search_for_compilation_only_recording() {
     );
 
     catalog
-        .artist_page_top_songs(USER, ARTIST, 5, Some(ListenSource::Listenbrainz))
+        .artist_page_top_songs(&user_view(), ARTIST, 5, Some(ListenSource::Listenbrainz))
         .await
         .unwrap();
     for _ in 0..200 {
@@ -2688,7 +2696,7 @@ async fn warm_releases_and_song_groups_meter_and_stop_at_daily_budget() {
 
     // 1) Budget available: 1 release + 1 recording lookup + 1 recording search = 3 calls counted.
     catalog
-        .artist_page_top_songs(USER, ARTIST_1, 5, Some(ListenSource::Listenbrainz))
+        .artist_page_top_songs(&user_view(), ARTIST_1, 5, Some(ListenSource::Listenbrainz))
         .await
         .unwrap();
     for _ in 0..200 {
@@ -2717,7 +2725,7 @@ async fn warm_releases_and_song_groups_meter_and_stop_at_daily_budget() {
 
     // Repeat call hits cache: 0 new MB calls and 0 budget burned.
     let cached = catalog
-        .artist_page_top_songs(USER, ARTIST_1, 5, Some(ListenSource::Listenbrainz))
+        .artist_page_top_songs(&user_view(), ARTIST_1, 5, Some(ListenSource::Listenbrainz))
         .await
         .unwrap();
     assert_eq!(cached.songs[0].track_number, Some(1));
@@ -2733,7 +2741,7 @@ async fn warm_releases_and_song_groups_meter_and_stop_at_daily_budget() {
     set_mb_reads(ceiling - 1).await;
     let before = mb_calls();
     catalog
-        .artist_page_top_songs(USER, ARTIST_2, 5, Some(ListenSource::Listenbrainz))
+        .artist_page_top_songs(&user_view(), ARTIST_2, 5, Some(ListenSource::Listenbrainz))
         .await
         .unwrap();
     for _ in 0..200 {
@@ -2760,7 +2768,7 @@ async fn warm_releases_and_song_groups_meter_and_stop_at_daily_budget() {
     set_mb_reads(ceiling - 1).await;
     let before = mb_calls();
     catalog
-        .artist_page_top_songs(USER, ARTIST_3, 5, Some(ListenSource::Listenbrainz))
+        .artist_page_top_songs(&user_view(), ARTIST_3, 5, Some(ListenSource::Listenbrainz))
         .await
         .unwrap();
     for _ in 0..200 {
@@ -2784,7 +2792,7 @@ async fn warm_releases_and_song_groups_meter_and_stop_at_daily_budget() {
     // Verify no partial entry was cached while budget is still 0, then restore budget and
     // confirm a retry completes the fallback search and resolves OK_COMPUTER.
     let uncached = catalog
-        .artist_page_top_songs(USER, ARTIST_3, 5, Some(ListenSource::Listenbrainz))
+        .artist_page_top_songs(&user_view(), ARTIST_3, 5, Some(ListenSource::Listenbrainz))
         .await
         .unwrap();
     assert_eq!(
@@ -2795,7 +2803,7 @@ async fn warm_releases_and_song_groups_meter_and_stop_at_daily_budget() {
     let mut resolved = None;
     for _ in 0..200 {
         let retry = catalog
-            .artist_page_top_songs(USER, ARTIST_3, 5, Some(ListenSource::Listenbrainz))
+            .artist_page_top_songs(&user_view(), ARTIST_3, 5, Some(ListenSource::Listenbrainz))
             .await
             .unwrap();
         if retry.songs[0].release_group_mbid.is_some()
@@ -2819,7 +2827,7 @@ async fn warm_releases_and_song_groups_meter_and_stop_at_daily_budget() {
     set_mb_reads(ceiling - 1).await;
     let before = mb_calls();
     catalog
-        .artist_page_top_songs(USER, ARTIST_5, 5, Some(ListenSource::Listenbrainz))
+        .artist_page_top_songs(&user_view(), ARTIST_5, 5, Some(ListenSource::Listenbrainz))
         .await
         .unwrap();
     let mut combined_track = None;
@@ -2827,7 +2835,7 @@ async fn warm_releases_and_song_groups_meter_and_stop_at_daily_budget() {
         providers.cache.forget(&[]).await;
         if mb_reads().await >= ceiling {
             let check = catalog
-                .artist_page_top_songs(USER, ARTIST_5, 5, Some(ListenSource::Listenbrainz))
+                .artist_page_top_songs(&user_view(), ARTIST_5, 5, Some(ListenSource::Listenbrainz))
                 .await
                 .unwrap();
             if check.songs[0].track_number == Some(1) {
@@ -2857,7 +2865,7 @@ async fn warm_releases_and_song_groups_meter_and_stop_at_daily_budget() {
     // 5) Budget exhausted (room == 0): artist_page_top_songs still succeeds and sends 0 MB calls.
     let before = mb_calls();
     let page = catalog
-        .artist_page_top_songs(USER, ARTIST_4, 5, Some(ListenSource::Listenbrainz))
+        .artist_page_top_songs(&user_view(), ARTIST_4, 5, Some(ListenSource::Listenbrainz))
         .await
         .unwrap();
     assert_eq!(page.songs.len(), 1);
@@ -4343,7 +4351,10 @@ async fn co_album_artist_owns_joint_album_on_catalog_artist_page() {
     assert_eq!(albums.len(), 1);
     assert_eq!(albums[0].release_group_mbid, OK_COMPUTER);
 
-    let songs = local.artist_songs(CO_MBID).await.expect("artist_songs");
+    let songs = local
+        .artist_songs(&LibraryView::everything(), CO_MBID)
+        .await
+        .expect("artist_songs");
     assert_eq!(songs.len(), 1);
     assert_eq!(songs[0].title, "Airbag");
     assert!(

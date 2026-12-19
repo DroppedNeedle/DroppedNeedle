@@ -10,11 +10,14 @@
 //! be one). Nothing a caller sends ever becomes part of a path; ids only
 //! select catalog rows.
 
+use std::collections::HashSet;
 use std::path::{Component, Path, PathBuf};
+use std::sync::Arc;
 
 use rusqlite::{OptionalExtension as _, Row};
 
 use droppedneedle_kernel::beneath::{RootLinks, met_a_link, open_file_beneath};
+use droppedneedle_kernel::clock::Clock;
 use droppedneedle_kernel::db::{Db, DbError};
 use droppedneedle_library::scan::coordinator::{ResolverSource as _, SharedResolver};
 use droppedneedle_library::scan::roots::RootRegistry;
@@ -165,6 +168,23 @@ impl FileCatalog {
             .await
     }
 
+    /// The keys among `keys` (stream keys or track ids) that person
+    /// `user_id`, whose library is restricted, may play at `now` (ms): the
+    /// playback rule, in one read ([`sql::MAY_PLAY`]).
+    pub async fn may_play(
+        &self,
+        user_id: &str,
+        keys: &[String],
+        now: i64,
+    ) -> Result<HashSet<String>, DbError> {
+        let (user_id, keys) = (user_id.to_owned(), keys.to_vec());
+        self.db
+            .read("stream-may-play", move |conn| {
+                Ok(may_play_on(conn, &user_id, &keys, now)?)
+            })
+            .await
+    }
+
     /// The album a MusicBrainz release group opens when it has a streamable
     /// track (the one the pages show), else the oldest live album with one
     /// identified as the release. Ids compare case-insensitively.
@@ -184,6 +204,21 @@ impl FileCatalog {
             })
             .await
     }
+}
+
+/// [`FileCatalog::may_play`] in `conn`'s snapshot: for a write that adds
+/// songs for a restricted person, inside its own transaction.
+pub fn may_play_on(
+    conn: &rusqlite::Connection,
+    user_id: &str,
+    keys: &[String],
+    now: i64,
+) -> rusqlite::Result<HashSet<String>> {
+    let keys = serde_json::to_string(keys)
+        .map_err(|error| rusqlite::Error::ToSqlConversionFailure(error.into()))?;
+    conn.prepare_cached(sql::MAY_PLAY.text())?
+        .query_map(rusqlite::params![user_id, keys, now], |row| row.get(0))?
+        .collect()
 }
 
 /// `relative` joined onto `root`, refusing anything but plain components.
@@ -285,17 +320,33 @@ pub enum LocateError {
 #[derive(Clone)]
 pub struct LibraryFiles {
     catalog: FileCatalog,
+    clock: Arc<dyn Clock>,
     roots: SharedResolver,
 }
 
 impl LibraryFiles {
     /// Catalog reads over `db`, paths resolved against `roots`, which is
     /// read again on every lookup so root changes apply without a restart.
-    pub fn new(db: Db, roots: SharedResolver) -> Self {
+    /// `clock` tells which Jams are live for the playback rule.
+    pub fn new(db: Db, clock: Arc<dyn Clock>, roots: SharedResolver) -> Self {
         Self {
             catalog: FileCatalog::new(db),
+            clock,
             roots,
         }
+    }
+
+    /// The keys among `keys` that `user_id` may play now (see
+    /// [`FileCatalog::may_play`]): asked only for a person whose library
+    /// is restricted.
+    pub async fn may_play(
+        &self,
+        user_id: &str,
+        keys: &[String],
+    ) -> Result<HashSet<String>, DbError> {
+        self.catalog
+            .may_play(user_id, keys, self.clock.now_ms())
+            .await
     }
 
     /// The catalog reads.

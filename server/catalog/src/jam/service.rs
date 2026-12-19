@@ -27,6 +27,8 @@ use super::{
 };
 use crate::local::store::LocalCatalog;
 use crate::local::stores::StoreError;
+use crate::local::view::LibraryView;
+use crate::local::view::playable::unplayable;
 
 /// Who is acting on a Jam: a signed-in account or a joined guest.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -429,9 +431,19 @@ impl JamService {
                 "Only songs in your library can go in a Jam",
             ));
         }
+        let adder = match &who {
+            Who::Account(user_id) => Some(user_id.clone()),
+            Who::Guest(_) => None,
+        };
         self.change(who, "jam.add", move |jam| {
             if next {
                 jam.host_only()?;
+            }
+            if let Some(user_id) = &adder {
+                let ids: Vec<String> = tracks.iter().map(|track| track.id.clone()).collect();
+                if !unplayable(jam.conn, user_id, &ids, jam.now)?.is_empty() {
+                    return Err(JamError::Invalid("Only songs you can play can go in a Jam"));
+                }
             }
             if jam.row.guest {
                 let people = people_of(jam.conn, &jam.row)?;
@@ -685,7 +697,10 @@ impl JamService {
 
     /// The tracks with one of `ids` that the library can play.
     async fn by_id(&self, ids: &[String]) -> Result<HashMap<String, PlayQueueTrack>> {
-        let tracks = self.catalog.tracks_by_ids(ids).await?;
+        let tracks = self
+            .catalog
+            .tracks_by_ids(&LibraryView::everything(), ids)
+            .await?;
         let tracks = tracks.into_iter().map(PlayQueueTrack::from);
         Ok(tracks.map(|track| (track.id.clone(), track)).collect())
     }

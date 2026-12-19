@@ -6,10 +6,11 @@
 
 use crate::subsonic::auth::Credentials;
 use crate::subsonic::error::SubsonicError;
-use droppedneedle_auth::LibrarySetting;
 use droppedneedle_auth::compat_auth::prod::CompatPasswords;
 use droppedneedle_auth::compat_auth::subsonic::{SubsonicDenied, SubsonicParams, authenticate};
 use droppedneedle_auth::users::UsersDeps;
+use droppedneedle_auth::{LibrarySetting, Role};
+use droppedneedle_catalog::local::view::LibraryView;
 
 /// Profile facts the compat handlers read off a principal.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -43,6 +44,18 @@ async fn profile(users: &UsersDeps, user_id: &str) -> Option<CompatProfile> {
         role: row.role.as_str().to_owned(),
         library: row.library,
     })
+}
+
+impl CompatProfile {
+    /// The caller's own library, which their lists keep.
+    pub fn view(&self) -> LibraryView {
+        LibraryView::of_app(&self.user_id, Role::from_stored(&self.role), self.library)
+    }
+
+    /// Whether the caller may play only what their library holds approved.
+    pub fn restricted(&self) -> bool {
+        self.library.restricted(Role::from_stored(&self.role))
+    }
 }
 
 /// Authenticated compat caller.

@@ -22,6 +22,7 @@ use super::state::CollectionsState;
 use super::store::playlists::{insert_entries, insert_playlist};
 use crate::discover::cache::ForgetCounts;
 use crate::local::stores::StoreError as LibraryStoreError;
+use crate::local::view::LibraryView;
 use droppedneedle_kernel::db::{Db, DbError, writer::Lane};
 
 /// The source every list Discover keeps starts with.
@@ -184,7 +185,7 @@ pub async fn write(
     } else {
         let found = state
             .items
-            .tracks_by_ids(&ids)
+            .tracks_by_ids(&LibraryView::everything(), &ids)
             .await
             .map_err(|error| match error {
                 LibraryStoreError::Busy(operation) => StoreError::Busy(operation),

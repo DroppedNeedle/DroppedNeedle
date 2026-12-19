@@ -72,6 +72,7 @@ impl CompatPasswords {
             username_display: row.username_display.clone(),
             display_name: row.display_name.clone(),
             role: row.role.as_str().to_owned(),
+            library: row.library,
             last_used_at,
         }
     }

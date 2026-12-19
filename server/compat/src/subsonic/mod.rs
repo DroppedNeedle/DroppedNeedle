@@ -116,6 +116,7 @@
 pub mod advanced;
 pub mod auth;
 pub mod browse;
+mod changed;
 pub mod error;
 pub mod ids;
 mod jam;

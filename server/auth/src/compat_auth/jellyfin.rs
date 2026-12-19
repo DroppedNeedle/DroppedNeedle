@@ -42,6 +42,8 @@ pub struct JellyfinUser {
     pub display_name: String,
     /// `user`, `trusted`, or `admin`.
     pub role: String,
+    /// The account's library setting, read with the role.
+    pub library: crate::LibrarySetting,
     /// When the app password that proved this user was last used, unix
     /// seconds, as stored before this request. `None` before its first
     /// recorded use.
