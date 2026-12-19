@@ -28,12 +28,22 @@
 	import type { QueueItem, SourceType } from '$lib/features/player/playback/types';
 	import { formatDurationSec, isValidMbid } from '$lib/utils/formatting';
 	import { withBasePath } from '$lib/utils/basePath';
+	import { outsideLink } from '$lib/ui/outsideLink';
 	import AlbumImage from '$lib/media/AlbumImage.svelte';
 	import ContextMenu from '$lib/ui/ContextMenu.svelte';
 	import type { MenuItem } from '$lib/ui/ContextMenu.svelte';
 	import SourcePickerDropdown from '$lib/features/playlists/components/SourcePickerDropdown.svelte';
 	import NowPlayingIndicator from '$lib/features/player/components/NowPlayingIndicator.svelte';
-	import { Undo2, Trash2, GripVertical, Play, X, Download, Music } from 'lucide-svelte';
+	import {
+		Undo2,
+		Trash2,
+		GripVertical,
+		Play,
+		X,
+		Download,
+		Music,
+		ExternalLink
+	} from 'lucide-svelte';
 	import Button from '$lib/ui/Button.svelte';
 	import VinylRecord from '$lib/ui/VinylRecord.svelte';
 	import PaperPanel from '$lib/ui/PaperPanel.svelte';
@@ -420,6 +430,19 @@
 		}, 400);
 	}
 
+	/**
+	 * Harmony opened on a song's Spotify album, where a person can add the
+	 * album, or its ISRCs, to MusicBrainz: the song finds its album once
+	 * MusicBrainz has it.
+	 */
+	function harmonyLink(albumId: string | null | undefined): string | undefined {
+		if (!albumId) return undefined;
+		const album = `https://open.spotify.com/album/${encodeURIComponent(albumId)}`;
+		return outsideLink(
+			`https://harmony.pulsewidth.org.uk/release?url=${encodeURIComponent(album)}`
+		);
+	}
+
 	function getTrackMenuItems(track: PlaylistTrack): MenuItem[] {
 		const items = queueMenuItems(() => rowItems(track), { library: !!track.library_file_id });
 		const entry = entries.get(track.id);
@@ -436,6 +459,14 @@
 				label: 'Request just this song',
 				icon: Music,
 				onclick: () => void requestSong(track)
+			});
+		}
+		const harmony = harmonyLink(entry?.spotify_album_id);
+		if (harmony) {
+			items.push({
+				label: 'Add to MusicBrainz',
+				icon: ExternalLink,
+				onclick: () => window.open(harmony, '_blank', 'noopener,noreferrer')
 			});
 		}
 		if (isOwner && entry?.listed_on) {

@@ -1153,9 +1153,14 @@ async fn request_missing_leaves_the_syncs_songs_to_it(rig: &Rig, admin: &Login) 
     let state_of = || async {
         let (status, state) = rig.call(&tess, "GET", &state_path, None).await;
         assert_eq!(status, StatusCode::OK, "{state}");
-        let queued: Vec<String> = state["entries"]
-            .as_array()
-            .expect("entries")
+        let entries = state["entries"].as_array().expect("entries");
+        assert!(
+            entries.iter().all(
+                |entry| entry["state"] == "no_album_yet" || entry["spotify_album_id"].is_null()
+            ),
+            "only a song with no album names its Spotify album: {state}"
+        );
+        let queued: Vec<String> = entries
             .iter()
             .filter(|entry| entry["state"] == "queued")
             .filter_map(|entry| entry["entry_id"].as_str().map(str::to_owned))
@@ -1837,6 +1842,26 @@ async fn unproven_non_compilation_songs_make_no_extra_isrc_calls(rig: &Rig, admi
         vec![(None, "Unlisted Studio".to_owned(), None); 4]
     );
     assert!(requests_of(&rig.app, &tess).0.is_empty());
+    let (status, state) = rig
+        .call(
+            &tess,
+            "GET",
+            &format!("/api/v3/playlists/{playlist_id}/request-state"),
+            None,
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{state}");
+    let albums: Vec<(&Value, &Value)> = state["entries"]
+        .as_array()
+        .expect("entries")
+        .iter()
+        .map(|entry| (&entry["state"], &entry["spotify_album_id"]))
+        .collect();
+    assert_eq!(
+        albums,
+        vec![(&json!("no_album_yet"), &json!("sp-unlisted-studio")); 4],
+        "a song with no album names its Spotify album, for Harmony"
+    );
 }
 
 /// `playlist_id`'s one entry, and the path that keeps it on Spotify's album.
