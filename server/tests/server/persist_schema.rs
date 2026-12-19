@@ -14518,7 +14518,6 @@ const NO_VIEW: &[(&[&str], &str)] = &[
             "droppedneedle_catalog::local::sql::PLAYER_NATURAL_KEYS",
             "droppedneedle_catalog::local::sql::PLAYER_NATURAL_PAGE_FROM",
             "droppedneedle_catalog::local::sql::TRACK_KEY_SPAN",
-            "droppedneedle_catalog::local::sql::PLAYER_DRAWN_TRACKS",
             "droppedneedle_catalog::local::sql::PLAYER_LISTED_TRACK_COUNT",
         ],
         "everyone's library: only `catalog::local` can name it, and only the files the \
@@ -14617,7 +14616,6 @@ const NO_VIEW: &[(&[&str], &str)] = &[
             "droppedneedle_catalog::discover::engine::sql::HISTORY_ARTISTS",
             "droppedneedle_catalog::discover::home::sql::PLAYED_ALBUMS",
             "droppedneedle_catalog::discover::home::sql::RECENT_PLAYS",
-            "droppedneedle_catalog::local::sql::PLAYER_HISTORY_ALBUMS",
             "droppedneedle_catalog::year::",
         ],
         "a person's own plays, hearts, ratings and playlists, read by id; a shelf of them marks \
@@ -14808,6 +14806,7 @@ const QUIET: &[&str] = &[
     "::MIX_ARTIST_TRACKS",
     "::NEW_RELEASE_ARTISTS",
     "::PLAYER_ALBUMS_PLAYED",
+    "::PLAYER_HISTORY_ALBUMS",
     "::PLAYER_TRACKS_PLAYED",
     "::PLAYER_KEYED_TRACKS_PLAYED",
     "::PLAYER_TRACKS_OF_RECORDINGS",
@@ -14854,9 +14853,8 @@ fn label_keeps(label: &str) -> Option<(&'static str, bool, bool)> {
         .into_iter()
         .filter_map(|item| match item {
             "Mine" | "Walk" => Some(("Mine", true, true)),
-            "Members" | "MembersOfYears" | "LessRestAlbums" | "WalkOwn" | "WalkOwnIn" => {
-                Some(("Mine", true, false))
-            }
+            "Members" | "MembersOfYears" | "PlayerMembers" | "LessRestAlbums" | "WalkOwn"
+            | "WalkOwnIn" => Some(("Mine", true, false)),
             "LessRemoved" | "WalkWhole" | "WalkWholeNotIn" => Some(("Mine", false, true)),
             "NotMine" | "Rest" | "RestAlbums" => Some(("NotMine", true, true)),
             "LessMembers" | "NotMineOwn" | "RestOwn" => Some(("NotMine", true, false)),
@@ -15006,6 +15004,7 @@ fn sentinel_sees_only_its_album(kept: &[(String, String, String)]) {
                 Some("PLAYER_TITLE_TRACK_PAGE" | "PLAYER_KEYED_TRACKS_UNPLAYED") if nth == 0 => {
                     text_of(&format!("{shown} song"))
                 }
+                Some("PLAYER_DRAWN_TRACKS") => text_of("[1,2,3,4]"),
                 Some("POOL_OWNED_AMONG") => {
                     text_of(&format!(r#"["{shown}-group","{hidden}-group"]"#))
                 }

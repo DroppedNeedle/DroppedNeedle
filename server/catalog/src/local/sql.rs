@@ -1301,10 +1301,8 @@ droppedneedle_kernel::sql! {
         UNION ALL SELECT k FROM (SELECT search_key AS k FROM local_tracks \
         WHERE search_key <= 9223372036854775807 ORDER BY search_key DESC LIMIT 1)";
     /// The streamable tracks among drawn search keys (a JSON list), in
-    /// the order drawn.
-    pub(super) PLAYER_DRAWN_TRACKS = "SELECT t.id FROM json_each(?) d \
-        CROSS JOIN local_tracks t ON t.search_key = d.value \
-        WHERE t.availability = 'indexed' ORDER BY d.key";
+    /// the order drawn, keeping only albums the view shows.
+    family PLAYER_DRAWN_TRACKS = player_drawn_tracks;
     /// One page of player track ids in a catalog order, over the whole
     /// library.
     family PLAYER_TRACK_PAGE = player_track_page;
@@ -2902,6 +2900,17 @@ fn player_track_order(sequence: TrackSequence) -> String {
     }
 }
 
+/// `PLAYER_DRAWN_TRACKS`: the streamable tracks among drawn search keys (a
+/// JSON list), in the order drawn, keeping only albums `keep` shows.
+pub(crate) fn player_drawn_tracks(keep: Keep) -> String {
+    format!(
+        "SELECT t.id FROM json_each(?) d \
+         CROSS JOIN local_tracks t ON t.search_key = d.value \
+         WHERE t.availability = 'indexed'{} ORDER BY d.key",
+        kept_on(keep, "t.local_album_id"),
+    )
+}
+
 /// One page of player track ids over the whole library.
 pub(crate) fn player_track_page(shape: TrackShape, sequence: TrackSequence, keep: Keep) -> String {
     track_page(shape, TrackKey::Open, sequence, keep)
@@ -3405,7 +3414,7 @@ pub(crate) fn player_albums_unplayed_count(shape: AlbumShape, keep: Keep) -> Str
 /// The albums with a streamable track the listener played most often
 /// (`frequent`; latest play breaks ties) or most recently, then by id.
 /// Binds: the listener twice, limit, offset.
-pub(crate) fn player_history_albums(frequent: bool) -> String {
+pub(crate) fn player_history_albums(frequent: bool, keep: Keep) -> String {
     let order = if frequent {
         "h.plays DESC, h.played_at DESC"
     } else {
@@ -3413,8 +3422,9 @@ pub(crate) fn player_history_albums(frequent: bool) -> String {
     };
     format!(
         "SELECT a.id FROM ({ALBUM_PLAYS}) h CROSS JOIN local_albums a WHERE a.id = h.id \
-         AND {} ORDER BY {order}, a.id LIMIT ? OFFSET ?",
-        owned_album!("a")
+         AND {}{} ORDER BY {order}, a.id LIMIT ? OFFSET ?",
+        owned_album!("a"),
+        kept_on(keep, "a.id")
     )
 }
 

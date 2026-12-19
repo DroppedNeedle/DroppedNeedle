@@ -450,6 +450,15 @@ async fn a_jam_is_shared_with_the_people_invited_and_tells_each_change() {
     // Joining answers the whole Jam, and nobody is in two.
     let mut host = Page::open(&app, &ada).await;
     assert_eq!(host.held["revision"], json!(1), "no refusal changed it");
+    // Someone whose library is restricted starts one only with songs they
+    // may play.
+    let restrict = "UPDATE auth_users SET library_mode = ?2, adds_need_approval = 1 WHERE id = ?1";
+    let unplayable = (400, "Only songs you can play can go in a Jam");
+    app.seed_with(restrict, [kim.user_id.as_str(), "own"]).await;
+    let refused = no(&app, &kim, starts(&tracks(1..=3), &[&sam])).await;
+    assert_eq!(refused, (unplayable.0, unplayable.1.to_owned()));
+    app.seed_with(restrict, [kim.user_id.as_str(), "whole"])
+        .await;
     let other = done(&app, &kim, starts(&tracks(1..=3), &[&sam])).await;
     sam_ear.heard().await;
     let joined = done(&app, &sam, joins(&jam)).await;
@@ -518,10 +527,7 @@ async fn a_jam_is_shared_with_the_people_invited_and_tells_each_change() {
     pages.refuse(&sam, adds(&["t590", "nope"]), not_ours).await;
     // Someone whose library is restricted adds only what they may play: a
     // song queued already, or one of an album approved into their library.
-    let restrict =
-        "UPDATE auth_users SET library_mode = 'own', adds_need_approval = 1 WHERE id = ?1";
-    app.seed_with(restrict, [sam.user_id.as_str()]).await;
-    let unplayable = (400, "Only songs you can play can go in a Jam");
+    app.seed_with(restrict, [sam.user_id.as_str(), "own"]).await;
     pages.refuse(&sam, adds(&["t5"]), unplayable).await;
     let approve = "INSERT INTO library_user_albums (user_id, local_album_id, state, changed_at) \
          VALUES (?1, 'al', 'added', 1)";

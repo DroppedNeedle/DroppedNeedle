@@ -761,24 +761,23 @@ fn touch(tx: &Transaction, playlist_id: &str, user_id: &str, now: i64) -> rusqli
 }
 
 /// Whether `user_id` may change the songs of playlist `playlist_id`: as
-/// its owner, or also as an editor unless `owner_only`.
+/// its owner (`Some(true)`), or also as an editor (`Some(false)`) unless
+/// `owner_only`. `None` when the playlist is gone or they may not edit it.
 fn may_edit(
     tx: &Transaction,
     playlist_id: &str,
     user_id: &str,
     owner_only: bool,
-) -> rusqlite::Result<bool> {
+) -> rusqlite::Result<Option<bool>> {
     if owner_only {
-        return owns(tx, playlist_id, user_id);
+        return Ok(owns(tx, playlist_id, user_id)?.then_some(true));
     }
-    Ok(tx
-        .query_row(
-            sql::EDIT_GUARD.text(),
-            params![user_id, playlist_id],
-            |_| Ok(()),
-        )
-        .optional()?
-        .is_some())
+    tx.query_row(
+        sql::EDIT_GUARD.text(),
+        params![user_id, playlist_id],
+        |row| Ok(row.get::<_, i64>(0)? != 0),
+    )
+    .optional()
 }
 
 /// Bump `updated_at` of a playlist the user may edit to `now`,
@@ -790,7 +789,7 @@ fn touch_editable(
     owner_only: bool,
     now: i64,
 ) -> rusqlite::Result<bool> {
-    if !may_edit(tx, playlist_id, user_id, owner_only)? {
+    if may_edit(tx, playlist_id, user_id, owner_only)?.is_none() {
         return Ok(false);
     }
     tx.execute(sql::STAMP.text(), params![now, playlist_id])?;
@@ -1003,14 +1002,17 @@ fn merge_rewrite(
 }
 
 /// Rewrite the served entries of `playlist_id` as `entries` (see
-/// [`merge_rewrite`]), inside the caller's transaction.
+/// [`merge_rewrite`]), inside the caller's transaction. When `adder` edits
+/// someone else's playlist, the new entries pass [`refuses_entries`] first;
+/// false means they did not and nothing was written.
 fn rewrite_entries(
     tx: &Transaction,
     playlist_id: &str,
     served: &HashSet<String>,
     entries: &[NewEntry],
+    adder: Option<&str>,
     now: i64,
-) -> rusqlite::Result<()> {
+) -> rusqlite::Result<bool> {
     let current = tx
         .prepare_cached(sql::ENTRY_FILES.text())?
         .query_map(params![playlist_id], sql::EntryFile::read)?
@@ -1027,6 +1029,11 @@ fn rewrite_entries(
             Place::Kept(_) => None,
         })
         .collect();
+    if let Some(adder) = adder
+        && refuses_entries(tx, adder, &fresh, now)?
+    {
+        return Ok(false);
+    }
     let added = insert_parked(tx, playlist_id, current.len(), &fresh, now)?;
     hold_listed_albums(tx, playlist_id, &added, now)?;
     let mut added = added.into_iter();
@@ -1043,7 +1050,8 @@ fn rewrite_entries(
             Place::New(_) => added.next(),
         })
         .collect();
-    write_order(tx, &order)
+    write_order(tx, &order)?;
+    Ok(true)
 }
 
 impl PlaylistStore {
@@ -1560,14 +1568,13 @@ impl EditablePlaylists<'_> {
         self.store
             .db
             .write("playlists.insert", move |tx| {
-                if !touch_editable(tx, &playlist_id, &user_id, owner_only, now)? {
+                let Some(is_owner) = may_edit(tx, &playlist_id, &user_id, owner_only)? else {
                     return Ok(Written::Missing);
-                }
-                if refuses_entries(tx, &user_id, &entries, now)?
-                    && !owns(tx, &playlist_id, &user_id)?
-                {
+                };
+                if !is_owner && refuses_entries(tx, &user_id, &entries, now)? {
                     return Ok(Written::Refused);
                 }
+                tx.execute(sql::STAMP.text(), params![now, playlist_id])?;
                 let added = insert_entries(tx, &playlist_id, position, &entries, now)?;
                 Ok(Written::Done(added))
             })
@@ -1590,15 +1597,14 @@ impl EditablePlaylists<'_> {
         self.store
             .db
             .write("playlists.rewrite_served", move |tx| {
-                if !touch_editable(tx, &playlist_id, &user_id, owner_only, now)? {
+                let Some(is_owner) = may_edit(tx, &playlist_id, &user_id, owner_only)? else {
                     return Ok(Written::Missing);
-                }
-                if refuses_entries(tx, &user_id, &entries, now)?
-                    && !owns(tx, &playlist_id, &user_id)?
-                {
+                };
+                let adder = (!is_owner).then_some(user_id.as_str());
+                if !rewrite_entries(tx, &playlist_id, &served, &entries, adder, now)? {
                     return Ok(Written::Refused);
                 }
-                rewrite_entries(tx, &playlist_id, &served, &entries, now)?;
+                tx.execute(sql::STAMP.text(), params![now, playlist_id])?;
                 Ok(Written::Done(()))
             })
             .await
@@ -1650,7 +1656,7 @@ impl EditablePlaylists<'_> {
         self.store
             .db
             .write("playlists.move", move |tx| {
-                if !may_edit(tx, &playlist_id, &user_id, owner_only)? {
+                if may_edit(tx, &playlist_id, &user_id, owner_only)?.is_none() {
                     return Ok(Written::Missing);
                 }
                 let mut order = entry_order(tx, &playlist_id)?;
@@ -1684,7 +1690,7 @@ impl EditablePlaylists<'_> {
         self.store
             .db
             .write("playlists.update_sources", move |tx| {
-                if !may_edit(tx, &playlist_id, &user_id, owner_only)? {
+                if may_edit(tx, &playlist_id, &user_id, owner_only)?.is_none() {
                     return Ok(Written::Missing);
                 }
                 let exists = tx
@@ -2251,7 +2257,7 @@ impl OwnedPlaylists<'_> {
                 if let Some(name) = &name {
                     tx.execute(sql::RENAME.text(), params![name, playlist_id, user_id])?;
                 }
-                rewrite_entries(tx, &playlist_id, &served, &entries, now)?;
+                rewrite_entries(tx, &playlist_id, &served, &entries, None, now)?;
                 let (name, is_public, created_at) =
                     tx.query_row(sql::SAVED.text(), params![playlist_id], |row| {
                         Ok((

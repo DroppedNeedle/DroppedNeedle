@@ -811,9 +811,10 @@ impl CompatLibrary {
         Ok(self.catalog.album_artist_credits(album_ids).await?)
     }
 
-    /// Album ids from the user's play history.
+    /// Album ids from the user's play history that `view` keeps.
     pub async fn history_albums(
         &self,
+        view: &LibraryView,
         user_id: &str,
         frequent: bool,
         limit: u64,
@@ -821,7 +822,7 @@ impl CompatLibrary {
     ) -> Result<Vec<String>, CompatError> {
         Ok(self
             .catalog
-            .history_albums(user_id, frequent, limit, offset)
+            .history_albums(view, user_id, frequent, limit, offset)
             .await?)
     }
 

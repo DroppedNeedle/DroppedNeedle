@@ -43030,7 +43030,7 @@ export interface operations {
                     "application/json": components["schemas"]["JamChanged"];
                 };
             };
-            /** @description The first song is not in the library, a person nobody can ask, or a bad player or spot (INVALID_INPUT) */
+            /** @description The first song is not in the library, a song the caller may not play, a person nobody can ask, or a bad player or spot (INVALID_INPUT) */
             400: {
                 headers: {
                     [name: string]: unknown;

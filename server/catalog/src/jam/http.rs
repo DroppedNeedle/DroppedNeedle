@@ -136,7 +136,7 @@ pub async fn my_jam(
     request_body = JamStart,
     responses(
         (status = 201, description = "The whole Jam", body = JamChanged),
-        (status = 400, description = "The first song is not in the library, a person nobody can ask, or a bad player or spot (INVALID_INPUT)"),
+        (status = 400, description = "The first song is not in the library, a song the caller may not play, a person nobody can ask, or a bad player or spot (INVALID_INPUT)"),
         (status = 401, description = "Not authenticated"),
         (status = 409, description = "You are in a Jam, or it would hold too many songs or people (CONFLICT)"),
     ))]

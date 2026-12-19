@@ -68,7 +68,9 @@ pub(crate) use {made_by_app, not_app_kept, preferred_album_cover_expr};
 
 droppedneedle_kernel::sql! {
     /// The caller may read the playlist: it is theirs, it is public, or it
-    /// is shared with them.
+    /// is shared with them. The playback rule's playlist arm
+    /// (`in_others_playlist!` in media's `stream/sql.rs`) reads someone
+    /// else's playlist by the same rule; the two change together.
     fragment READABLE = "(COALESCE(p.user_id = ?1, 0) OR p.is_public != 0 \
          OR p.id IN (SELECT m.playlist_id FROM catalog_playlist_members m \
          WHERE m.user_id = ?1))";
@@ -245,8 +247,9 @@ droppedneedle_kernel::sql! {
     /// list only the app writes.
     pub(super) OWNED_GUARD = "SELECT 1 FROM catalog_playlists p WHERE p.id = ?1 \
          AND p.user_id = ?2 AND " + (not_app_kept!("p"));
-    /// Whether user `?1` may change the songs of playlist `?2`.
-    pub(super) EDIT_GUARD = "SELECT 1 FROM catalog_playlists p WHERE p.id = ?2 AND " + EDITABLE;
+    /// Whether user `?1` may change the songs of playlist `?2`, and whether
+    /// they own it (`1` = owner, `0` = collaborator).
+    pub(super) EDIT_GUARD = "SELECT p.user_id = ?1 FROM catalog_playlists p WHERE p.id = ?2 AND " + EDITABLE;
     /// Stamp playlist `?2` as changed at `?1`, milliseconds.
     pub(super) STAMP = "UPDATE catalog_playlists SET updated_at = ?1 WHERE id = ?2";
     /// Stamp user `?3`'s playlist `?2` as changed at `?1`, milliseconds,

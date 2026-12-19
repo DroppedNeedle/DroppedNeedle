@@ -24,7 +24,7 @@ use super::sql;
 use super::sqlite::TextSearch;
 use super::store::{LocalCatalog, album_row, count, first, rows, scalar, unsigned};
 use super::stores::{AlbumRecord, ArtistRecord, StoreError};
-use super::view::apps::kept_albums;
+use super::view::apps::keep_by_album;
 use super::view::{LibraryView, Seen};
 use droppedneedle_library::holdings::sql::Keep;
 
@@ -1181,10 +1181,7 @@ impl LocalCatalog {
                         &values,
                         track_row,
                     )?;
-                    if !seen.is_everything() {
-                        let kept = kept_albums(conn, &seen, tracks.iter().map(|t| &t.album_id))?;
-                        tracks.retain(|track| kept.contains(&track.album_id));
-                    }
+                    keep_by_album(conn, &seen, &mut tracks, |track| &track.album_id)?;
                     Ok(tracks)
                 })
                 .await?;
@@ -1366,13 +1363,15 @@ impl LocalCatalog {
                     .seen_count("player.tracks.count", seen, text, filters.values)
                     .await;
             }
-            let key = format!(
-                "player.tracks {:?} {:?} {:?}{}",
-                statements.shape,
-                statements.key,
-                filters.values,
-                seen.memo_key()
+            let base_key = format!(
+                "player.tracks {:?} {:?} {:?}",
+                statements.shape, statements.key, filters.values,
             );
+            let Some(key) = seen.remembered_as(seen.rule(), &base_key) else {
+                return self
+                    .seen_count("player.tracks.count", seen, text, filters.values)
+                    .await;
+            };
             return self
                 .remembered("player.tracks.count", seen, key, text, filters.values)
                 .await;
@@ -1575,10 +1574,7 @@ impl LocalCatalog {
                         &values,
                         player_album_row,
                     )?;
-                    if !seen.is_everything() {
-                        let kept = kept_albums(conn, &seen, albums.iter().map(|a| &a.record.id))?;
-                        albums.retain(|album| kept.contains(&album.record.id));
-                    }
+                    keep_by_album(conn, &seen, &mut albums, |album| &album.record.id)?;
                     Ok(albums)
                 })
                 .await?;
@@ -1755,20 +1751,15 @@ impl LocalCatalog {
             .await?
         } else {
             let filters = album_filters(query, None)?;
-            let key = format!(
-                "player.albums {:?} {:?}{}",
-                filters.shape,
-                filters.values,
-                seen.memo_key()
-            );
-            self.remembered(
-                "player.albums.count",
-                &seen,
-                key,
-                sql::player_album_count(filters.shape, seen.keep()),
-                filters.values,
-            )
-            .await?
+            let text = sql::player_album_count(filters.shape, seen.keep());
+            let base_key = format!("player.albums {:?} {:?}", filters.shape, filters.values);
+            if let Some(key) = seen.remembered_as(seen.rule(), &base_key) {
+                self.remembered("player.albums.count", &seen, key, text, filters.values)
+                    .await?
+            } else {
+                self.seen_count("player.albums.count", &seen, text, filters.values)
+                    .await?
+            }
         };
         Ok((albums, total))
     }
@@ -1837,22 +1828,23 @@ impl LocalCatalog {
         Ok(out)
     }
 
-    /// Album ids from the user's play history: most recent first, or most
-    /// played first when `frequent`. An album with no streamable track left
-    /// is not listed.
+    /// Album ids from the user's play history that `view` keeps: most
+    /// recent first, or most played first when `frequent`. An album with no
+    /// streamable track left is not listed.
     pub async fn history_albums(
         &self,
+        view: &LibraryView,
         user_id: &str,
         frequent: bool,
         limit: u64,
         offset: u64,
     ) -> Result<Vec<String>, StoreError> {
-        self.ids(
-            "player.history_albums",
-            sql::player_history_albums(frequent),
-            vec![text(user_id), text(user_id), count(limit), count(offset)],
-        )
-        .await
+        let values = vec![text(user_id), text(user_id), count(limit), count(offset)];
+        let statement = move |seen: &Seen| sql::player_history_albums(frequent, seen.keep());
+        let (ids, _) = self
+            .kept_ids("player.history_albums", view, statement, values)
+            .await?;
+        Ok(ids)
     }
 
     /// The listener's [`PlayedValues`] for some ids of one kind (`album`,
