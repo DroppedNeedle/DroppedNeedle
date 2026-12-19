@@ -31,7 +31,8 @@ rate limit, MetaBrainz/ListenBrainz budget, or background loop change. Read
   never removes/reorders/duplicates. Plain users require admin grant approval
   before requesting (still resolving albums). Each pass caps at 25 song
   requests, 25 album lookups, and 25 MB reads; waits on full quota; never
-  re-asks a followed-up song; ignores Discover feedback.
+  re-asks a followed-up song, except once by itself when the library holds
+  its album without it; ignores Discover feedback.
 
 ## Outbound HTTP, rate table and hostile servers
 
