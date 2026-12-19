@@ -9828,6 +9828,7 @@ const TRACK_WALKS: &[&str] = &[
     "droppedneedle_catalog::local::sql::PLAYABLE_COUNTS",
     "droppedneedle_catalog::local::sql::IMPORT_TRACKS",
     "droppedneedle_catalog::local::sql::PLAYER_TRACK_PAGE",
+    "droppedneedle_catalog::local::view::tracks::sql::VIEW_TRACK_MARKS",
     "droppedneedle_catalog::local::sql::PLAYER_TRACK_COUNT",
     "droppedneedle_catalog::local::sql::PLAYER_TRACKS_UNPLAYED",
     "droppedneedle_catalog::local::sql::PLAYER_TRACKS_UNPLAYED_COUNT",
@@ -14777,7 +14778,7 @@ fn every_library_read_keeps_the_readers_view() {
 }
 
 /// Reads whose rows come from a person's plays, ratings, follows, taste,
-/// picks, Discover and event feeds, or recording ids, which the sentinel
+/// picks, Discover and event feeds, recording ids or search keys, which the sentinel
 /// does not seed: each still keeps only its album whenever it answers.
 const QUIET: &[&str] = &[
     "::A_YEAR_AGO",
@@ -14810,6 +14811,7 @@ const QUIET: &[&str] = &[
     "::PLAYER_TRACKS_PLAYED",
     "::PLAYER_KEYED_TRACKS_PLAYED",
     "::PLAYER_TRACKS_OF_RECORDINGS",
+    "::VIEW_TRACKS_FROM",
 ];
 
 /// Where each bind `?` or `?N` of `text` sits, outside quoted literals,

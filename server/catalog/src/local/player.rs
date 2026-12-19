@@ -25,6 +25,7 @@ use super::sqlite::TextSearch;
 use super::store::{LocalCatalog, album_row, count, first, rows, scalar, unsigned};
 use super::stores::{AlbumRecord, ArtistRecord, StoreError};
 use super::view::apps::keep_by_album;
+use super::view::tracks::sql::CheckpointOrder;
 use super::view::{LibraryView, Seen};
 use droppedneedle_library::holdings::sql::Keep;
 
@@ -1316,29 +1317,42 @@ impl LocalCatalog {
             Paging::Catalog(sequence, seed) => {
                 let statements = filters.statements;
                 let open = statements.shape == TrackShape::OPEN && statements.key == TrackKey::Open;
-                let shortcut = if open && sequence == TrackSequence::Random && offset == 0 {
-                    self.drawn_tracks(view, limit).await?
-                } else if open && sequence == TrackSequence::Natural && offset >= NATURAL_CHECKPOINT
+                if open
+                    && sequence == TrackSequence::Random
+                    && offset == 0
+                    && let Some(found) = self.drawn_tracks(view, limit).await?
                 {
-                    self.natural_page_from(view, limit, offset, NATURAL_CHECKPOINT)
-                        .await?
-                } else {
-                    None
-                };
-                if let Some(found) = shortcut {
                     return Ok(Some(found));
                 }
                 let seed: Vec<Value> = seed
                     .map(|seed| sql::track_shuffle_values(seed).to_vec())
                     .unwrap_or_default();
-                self.kept_ids(
-                    "player.tracks",
-                    view,
-                    move |seen| statements.page(sequence, seen.keep()),
-                    joined(&[&seed, &filters.values, &page]),
-                )
-                .await
-                .map(Some)
+                let statement = move |seen: &Seen| statements.page(sequence, seen.keep());
+                let values = joined(&[&seed, &filters.values, &page]);
+                // A deep page in insertion or title order starts from a
+                // checkpoint.
+                let order = match sequence {
+                    TrackSequence::Natural => Some(CheckpointOrder::Natural),
+                    TrackSequence::Title => Some(CheckpointOrder::Title),
+                    _ => None,
+                };
+                if let Some(order) = order.filter(|_| open && offset >= NATURAL_CHECKPOINT) {
+                    return self
+                        .view_page_from(
+                            view,
+                            order,
+                            limit,
+                            offset,
+                            NATURAL_CHECKPOINT,
+                            statement,
+                            values,
+                        )
+                        .await
+                        .map(Some);
+                }
+                self.kept_ids("player.tracks", view, statement, values)
+                    .await
+                    .map(Some)
             }
         }
     }

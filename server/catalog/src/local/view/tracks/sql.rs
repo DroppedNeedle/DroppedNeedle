@@ -45,6 +45,59 @@ droppedneedle_kernel::sql! {
     /// Streamable tracks picked at random, of any year or of some.
     family VIEW_RANDOM_TRACKS = view_random_tracks;
     family VIEW_RANDOM_YEAR_TRACKS = view_random_year_tracks;
+    /// Every streamable track a narrowed view keeps, by its search key, in
+    /// a player order: the checkpoints of the person's deep pages.
+    family VIEW_TRACK_MARKS = view_track_marks;
+    /// A narrowed player page in a player order from a checkpoint's track
+    /// (its search key), at an offset counted from it.
+    family VIEW_TRACKS_FROM = view_tracks_from;
+}
+
+droppedneedle_kernel::sql_choice! {
+    /// The player orders a narrowed deep page starts from a checkpoint in.
+    pub(crate) enum CheckpointOrder {
+        /// Insertion order: by search key.
+        Natural,
+        /// By title, ids breaking ties.
+        Title,
+    }
+}
+
+impl CheckpointOrder {
+    /// The page's filter before the view and its `ORDER BY`, as the player
+    /// page in this order has them.
+    fn walk(self) -> (&'static str, &'static str) {
+        match self {
+            Self::Natural => ("+t.availability = 'indexed'", "t.search_key ASC"),
+            Self::Title => ("t.availability = 'indexed'", "t.title_folded ASC, t.id ASC"),
+        }
+    }
+}
+
+/// The search key of every streamable track `rule` keeps, in `order`.
+pub(crate) fn view_track_marks(order: CheckpointOrder, rule: ViewWalkRule) -> String {
+    let (live, by) = order.walk();
+    format!(
+        "SELECT t.search_key FROM local_tracks t WHERE {live}{} ORDER BY {by}",
+        rule.on("t", "local_album_id")
+    )
+}
+
+/// A page of the streamable tracks `rule` keeps in `order`, from the track
+/// with search key `?` on. Binds: that key, limit, offset.
+pub(crate) fn view_tracks_from(order: CheckpointOrder, rule: ViewWalkRule) -> String {
+    let (live, by) = order.walk();
+    let from = match order {
+        CheckpointOrder::Natural => "t.search_key >= ?",
+        CheckpointOrder::Title => {
+            "(t.title_folded, t.id) >= (SELECT c.title_folded, c.id FROM local_tracks c \
+             WHERE c.search_key = ?)"
+        }
+    };
+    format!(
+        "SELECT t.id FROM local_tracks t WHERE {live}{} AND {from} ORDER BY {by} LIMIT ? OFFSET ?",
+        rule.on("t", "local_album_id")
+    )
 }
 
 droppedneedle_kernel::sql_choice! {

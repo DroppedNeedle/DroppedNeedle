@@ -3769,10 +3769,17 @@ async fn a_natural_page_from_a_checkpoint_matches_the_walk() {
             .await;
             let sought = fixture
                 .catalog
-                .natural_page_from(&LibraryView::everything(), limit, offset, 3)
+                .view_page_from(
+                    &LibraryView::everything(),
+                    super::view::tracks::sql::CheckpointOrder::Natural,
+                    limit,
+                    offset,
+                    3,
+                    |_| unreachable!("everyone's page starts from a checkpoint"),
+                    Vec::new(),
+                )
                 .await
                 .expect("deep page")
-                .expect("everyone's page")
                 .0;
             assert_eq!(sought, walked, "limit {limit}, offset {offset}");
         }
