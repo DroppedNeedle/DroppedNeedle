@@ -102,6 +102,7 @@ section_list! {
         UsenetBackendSetting,
         GetIt,
         SecuritySettings,
+        NewAccounts,
         PublicAddress,
         ConnectApps,
         AppConnect,

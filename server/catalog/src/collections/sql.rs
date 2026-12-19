@@ -64,7 +64,25 @@ macro_rules! made_by_app {
     };
 }
 
-pub(crate) use {made_by_app, not_app_kept, preferred_album_cover_expr};
+/// Entry alias `$entry` of playlist `$playlist` (an id expression) is a
+/// song an approved Spotify sync took from Spotify: the one song whose
+/// album joins a restricted owner's library approved.
+macro_rules! synced_song {
+    ($playlist:literal, $entry:literal) => {
+        concat!(
+            "(EXISTS (SELECT 1 FROM acquire_playlist_syncs g WHERE g.playlist_id = ",
+            $playlist,
+            " AND g.grant_state = 'approved' AND g.enabled = 1) \
+             AND EXISTS (SELECT 1 FROM catalog_playlist_source_songs s WHERE s.entry_id = ",
+            $entry,
+            ".id AND s.seen_at = ",
+            $entry,
+            ".created_at))"
+        )
+    };
+}
+
+pub(crate) use {made_by_app, not_app_kept, preferred_album_cover_expr, synced_song};
 
 droppedneedle_kernel::sql! {
     /// The caller may read the playlist: it is theirs, it is public, or it
@@ -135,7 +153,7 @@ droppedneedle_kernel::sql! {
         + PLAYLIST_ENTRY_COVER
         + ", t.source_type, t.available_sources, \
          t.format, t.track_number, t.disc_number, t.duration_ms / 1000.0, t.created_at / 1000, \
-         t.plex_rating_key, t.library_file_id, t.recording_mbid \
+         t.plex_rating_key, t.library_file_id, t.recording_mbid, la.id \
          FROM catalog_playlist_tracks t"
         + PLAYLIST_ENTRY_ART_JOINS;
 
@@ -333,12 +351,9 @@ droppedneedle_kernel::sql! {
     /// admin approved it, and the song is one the source gave, written with
     /// its source song in one write. A song added by hand never is, not even
     /// one a sync later paired with a source song by its name.
-    pub(super) OWN_LIST_FILES = "SELECT e.library_file_id AS track_id, \
-         (EXISTS (SELECT 1 FROM acquire_playlist_syncs g \
-          WHERE g.playlist_id = ?1 AND g.grant_state = 'approved' AND g.enabled = 1) \
-          AND EXISTS (SELECT 1 FROM catalog_playlist_source_songs s \
-          WHERE s.entry_id = e.id AND s.seen_at = e.created_at)) AS approved \
-         FROM catalog_playlist_tracks e \
+    pub(super) OWN_LIST_FILES = "SELECT e.library_file_id AS track_id, "
+        + (synced_song!("?1", "e"))
+        + " AS approved FROM catalog_playlist_tracks e \
          WHERE e.playlist_id = ?1 AND e.id IN (SELECT value FROM json_each(?2)) \
          AND e.library_file_id IS NOT NULL";
     pub(super) row OwnListFile for [OWN_LIST_FILES] {

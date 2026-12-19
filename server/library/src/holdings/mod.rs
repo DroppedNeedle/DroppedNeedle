@@ -29,6 +29,8 @@
 
 pub mod sql;
 
+use std::collections::HashMap;
+
 use droppedneedle_auth::{LibraryMode, LibrarySetting, Principal, Role};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
@@ -142,7 +144,7 @@ pub fn bind_view(
 }
 
 /// JSON text of `ids`, for a statement reading them with `json_each`.
-fn json_ids(ids: &[String]) -> rusqlite::Result<String> {
+pub fn json_ids<S: Serialize>(ids: &[S]) -> rusqlite::Result<String> {
     serde_json::to_string(ids)
         .map_err(|error| rusqlite::Error::ToSqlConversionFailure(Box::new(error)))
 }
@@ -248,6 +250,137 @@ where
         let (old, new) = (old.as_ref(), new.as_ref());
         if old != new {
             follow.execute(params![old, new])?;
+        }
+    }
+    Ok(())
+}
+
+/// `person` adds `album_ids` (live albums the server holds; others are
+/// skipped) from the server, under [`state_for`]: an album with no row
+/// joins, one they removed comes back, and one already theirs or asked for
+/// stays as it is. So a removal followed by an Add asks again while their
+/// adds wait.
+pub fn add(
+    tx: &Connection,
+    person: &Principal,
+    album_ids: &[String],
+    approval: bool,
+    at: i64,
+) -> rusqlite::Result<()> {
+    if album_ids.is_empty() {
+        return Ok(());
+    }
+    tx.prepare_cached(sql::ADD.text())?.execute(params![
+        person.user_id(),
+        at,
+        json_ids(album_ids)?,
+        state_for(person, approval)
+    ])?;
+    Ok(())
+}
+
+/// `person` takes `album_ids` out of their library. Files never move. An
+/// ask they wait on is cancelled (the row goes, so the album can be asked
+/// for again); an album theirs, or an ask that reads as theirs, becomes
+/// removed; a whole library also hides albums it has no row for. An own
+/// library has nothing to hide of an album it never had.
+pub fn remove(
+    tx: &Connection,
+    person: &Principal,
+    album_ids: &[String],
+    at: i64,
+) -> rusqlite::Result<()> {
+    if album_ids.is_empty() {
+        return Ok(());
+    }
+    let ids = json_ids(album_ids)?;
+    if !asks_open(person) {
+        tx.prepare_cached(sql::CANCEL_ASKS.text())?
+            .execute(params![person.user_id(), ids])?;
+    }
+    tx.prepare_cached(sql::REMOVE_HELD.text())?
+        .execute(params![person.user_id(), at, ids])?;
+    if person.library_mode() == LibraryMode::Whole {
+        tx.prepare_cached(sql::REMOVE_UNHELD.text())?
+            .execute(params![person.user_id(), at, ids])?;
+    }
+    Ok(())
+}
+
+/// An admin decides account `user_id`'s asks: `approve` become theirs,
+/// `reject` are dropped (back on the server to ask for again). Albums not
+/// asked for, and asks not named, stay as they are. Answers how many were
+/// approved, and the albums whose ask was declined.
+pub fn decide(
+    tx: &Connection,
+    user_id: &str,
+    approve: &[String],
+    reject: &[String],
+    at: i64,
+) -> rusqlite::Result<(usize, Vec<String>)> {
+    let approved = if approve.is_empty() {
+        0
+    } else {
+        tx.prepare_cached(sql::APPROVE_ASKS.text())?
+            .execute(params![user_id, at, json_ids(approve)?])?
+    };
+    let declined = if reject.is_empty() {
+        Vec::new()
+    } else {
+        tx.prepare_cached(sql::DECLINE_ASKS.text())?
+            .query_map(params![user_id, json_ids(reject)?], |row| row.get(0))?
+            .collect::<rusqlite::Result<_>>()?
+    };
+    Ok((approved, declined))
+}
+
+/// An admin adds `album_ids` (live albums the server holds) to the
+/// libraries of `user_ids`, over any state and never waiting: an explicit,
+/// visible act each person can undo with Remove. A whole library with no
+/// row gains one too, kept for a later switch to an own library. Neither
+/// list may repeat an id. Answers how many albums changed for each account.
+pub fn admin_add(
+    tx: &Connection,
+    user_ids: &[String],
+    album_ids: &[String],
+    at: i64,
+) -> rusqlite::Result<HashMap<String, u32>> {
+    let mut changed = HashMap::new();
+    if user_ids.is_empty() || album_ids.is_empty() {
+        return Ok(changed);
+    }
+    let mut write = tx.prepare_cached(sql::ADMIN_ADD.text())?;
+    let mut rows = write.query(params![at, json_ids(user_ids)?, json_ids(album_ids)?])?;
+    while let Some(row) = rows.next()? {
+        *changed.entry(row.get::<_, String>(0)?).or_insert(0) += 1;
+    }
+    Ok(changed)
+}
+
+/// `person` moved from the whole library to an own one: `albums` (the
+/// albums their requests brought and those of songs in their own playlists,
+/// listed before the write, each with whether an approval covers it) start
+/// it, under [`state_for`], where they have no row. A removal stays.
+pub fn seed_on_switch(
+    tx: &Connection,
+    person: &Principal,
+    albums: &[(String, bool)],
+    at: i64,
+) -> rusqlite::Result<()> {
+    let mut seed = tx.prepare_cached(sql::SEED.text())?;
+    for approval in [true, false] {
+        let ids: Vec<&str> = albums
+            .iter()
+            .filter(|(_, approved)| *approved == approval)
+            .map(|(album, _)| album.as_str())
+            .collect();
+        if !ids.is_empty() {
+            seed.execute(params![
+                person.user_id(),
+                at,
+                json_ids(&ids)?,
+                state_for(person, approval)
+            ])?;
         }
     }
     Ok(())

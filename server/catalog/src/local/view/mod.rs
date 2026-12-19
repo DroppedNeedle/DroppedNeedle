@@ -925,7 +925,7 @@ impl LocalCatalog {
 
 /// Where each of `ids` (sorted, deduplicated) stands for `view` inside an
 /// already-open WAL snapshot.
-pub(crate) fn album_places_on_conn(
+pub fn album_places_on_conn(
     conn: &Connection,
     view: &LibraryView,
     ids: &[String],
@@ -953,6 +953,50 @@ pub(crate) fn album_places_on_conn(
         rusqlite::Error::ToSqlConversionFailure(Box::new(std::io::Error::other(error.to_string())))
     })?;
     album_places_raw(conn, &asked, &list)
+}
+
+/// Where the album of each of `albums` (`None` for an entry with no
+/// library file) stands for `view`, in order, inside an open snapshot, by
+/// [`album_places_on_conn`]'s reads: a whole library looks at its head
+/// once, and only a view that narrows reads the distinct albums. A view
+/// that narrows nothing builds no list.
+pub(crate) fn places_in_order(
+    conn: &Connection,
+    view: &LibraryView,
+    albums: &[Option<&str>],
+) -> rusqlite::Result<Vec<LibraryPlace>> {
+    let asked = Seen {
+        view: view.clone(),
+        ..Seen::everything()
+    };
+    let everything = view.whole && (view.user_id.is_empty() || asked.head(conn)?.removed == 0);
+    if everything {
+        return Ok(albums
+            .iter()
+            .map(|album| match album {
+                Some(_) => LibraryPlace::Yours,
+                None => LibraryPlace::NotHeld,
+            })
+            .collect());
+    }
+    let mut ids: Vec<&str> = albums.iter().flatten().copied().collect();
+    ids.sort_unstable();
+    ids.dedup();
+    let places = if ids.is_empty() {
+        HashMap::new()
+    } else {
+        let list = serde_json::to_string(&ids)
+            .map_err(|error| rusqlite::Error::ToSqlConversionFailure(Box::new(error)))?;
+        album_places_raw(conn, &asked, &list)?
+    };
+    Ok(albums
+        .iter()
+        .map(|album| {
+            album
+                .and_then(|id| places.get(id).copied())
+                .unwrap_or(LibraryPlace::NotHeld)
+        })
+        .collect())
 }
 
 /// Run [`sql::ALBUM_PLACES`] directly for a caller whose [`Seen`] already

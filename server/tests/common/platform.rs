@@ -9,6 +9,9 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use droppedneedle_kernel::runtime_config::Section as _;
+use droppedneedle_kernel::runtime_config::sections::{LibraryMode, NewAccounts};
+
 use droppedneedle_kernel::{
     clock::{Clock, SystemClock},
     config::AppConfig,
@@ -94,6 +97,16 @@ impl TestPlatform {
                 .expect("settings open on the test database"),
             ),
         };
+        // The rigs' accounts see the whole library, as accounts made before
+        // libraries were per person do; a test of the default saves its own.
+        if settings.revision(NewAccounts::KEY) == 0 {
+            settings
+                .save_blocking(NewAccounts {
+                    library_mode: LibraryMode::Whole,
+                    adds_need_approval: false,
+                })
+                .expect("new account defaults save");
+        }
         let supervisor = match self.supervisor {
             Some(supervisor) => supervisor,
             None => Supervisor::new(self.clock, CancellationToken::new()),

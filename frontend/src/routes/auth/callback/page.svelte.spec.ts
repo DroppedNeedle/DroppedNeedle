@@ -31,7 +31,9 @@ const session: RouteData<'POST /api/v3/auth/oidc/exchange'> = {
 		role: 'admin',
 		providers: ['oidc'],
 		created_at: 1_700_000_000,
-		last_login_at: 1_700_000_000
+		last_login_at: 1_700_000_000,
+		library_mode: 'whole',
+		adds_need_approval: false
 	}
 };
 

@@ -581,13 +581,14 @@ impl Catalog {
             .musicbrainz_or_library(self.group_detail(id).await, || self.local_album(id))
             .await?;
         let (owned, requested) = self.album_flags(view, &[id.to_owned()]).await;
-        let place = owned.get(&id.to_ascii_lowercase()).copied();
+        let held = owned.get(&id.to_ascii_lowercase());
         let mut basic = match answer {
             Answer::MusicBrainz(group) => self.basic_from_group(&group).await,
             Answer::Library(local) => self.basic_from_local(id, &local).await,
         };
-        basic.in_library = place.is_some();
-        basic.place = place.unwrap_or_default();
+        basic.in_library = held.is_some();
+        basic.place = held.map_or(LibraryPlace::NotHeld, |held| held.place);
+        basic.local_album_id = held.map(|held| held.local_id.clone());
         basic.requested = !basic.in_library && requested.contains(&id.to_ascii_lowercase());
         Ok(basic)
     }
@@ -605,6 +606,7 @@ impl Catalog {
             disambiguation: group.disambiguation.clone(),
             in_library: false,
             place: LibraryPlace::NotHeld,
+            local_album_id: None,
             requested: false,
             cover_url: mapping::release_group_cover_url(&group.mbid),
             album_thumb_url: self
@@ -642,6 +644,7 @@ impl Catalog {
             disambiguation: None,
             in_library: false,
             place: LibraryPlace::NotHeld,
+            local_album_id: None,
             requested: false,
             cover_url: mapping::release_group_cover_url(id),
             album_thumb_url: self

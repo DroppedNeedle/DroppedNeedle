@@ -14,7 +14,7 @@ use droppedneedle_kernel::db::statement::ListLen;
 
 use super::sqlite::HistoryOrder;
 use droppedneedle_library::identity::asked_groups;
-use droppedneedle_library::{owned_album, owns_group, recording_mbid};
+use droppedneedle_library::{owned_album, owns_group, recording_mbid, restricted_account};
 
 droppedneedle_kernel::sql_choice! {
     /// Keep owner-only history indexable without broadening member access.
@@ -36,6 +36,75 @@ impl HistoryFilter {
 }
 
 droppedneedle_kernel::sql! {
+    /// The albums of `?1` (a JSON list of album ids) the server holds music
+    /// of.
+    pub(crate) HELD_ALBUMS = "SELECT a.id FROM json_each(?1) j \
+         JOIN local_albums a ON a.id = j.value WHERE " + (owned_album!("a"));
+    /// The live album each of album ids `?1` (a JSON list) names, itself
+    /// or the album it was merged into, while the server holds music of
+    /// it: the id asked, then the album's title, album artist and release
+    /// group. An id the server holds nothing of has no row.
+    pub(crate) ALBUMS_TO_ADD = "SELECT j.value AS asked, a.id AS album_id, a.title, \
+         COALESCE(a.album_artist_name, '') AS artist_name, \
+         (SELECT lower(e.release_group_mbid) FROM local_album_external_identities e \
+          WHERE e.local_album_id = a.id AND e.provider = 'musicbrainz') AS release_group_mbid \
+         FROM json_each(?1) j " + LIVE_ALBUM;
+    pub(crate) row AlbumToAdd for [ALBUMS_TO_ADD] {
+        asked: String,
+        album_id: String,
+        title: String,
+        artist_name: String,
+        release_group_mbid: Option<String>,
+    }
+    /// The live album each of album ids `?1` (a JSON list) names, as
+    /// [`ALBUMS_TO_ADD`] finds it.
+    pub(crate) LIVE_ALBUMS = "SELECT DISTINCT a.id FROM json_each(?1) j " + LIVE_ALBUM;
+    fragment LIVE_ALBUM = "JOIN local_albums x ON x.id = j.value \
+         JOIN local_albums a ON a.id = COALESCE(x.retired_into_album_id, x.id) \
+         WHERE " + (owned_album!("a"));
+    /// The files of `?2` (a JSON list of track ids) whose album is `added`
+    /// in user `?1`'s library.
+    pub(crate) FILES_ADDED_FOR = "SELECT t.id FROM json_each(?2) j \
+         CROSS JOIN local_tracks t ON t.id = j.value \
+         JOIN library_user_albums m ON m.user_id = ?1 AND m.local_album_id = t.local_album_id \
+         WHERE m.state = 'added'";
+    /// User `?1` no longer waits for the release groups of albums `?2` (a
+    /// JSON list).
+    pub(crate) END_ALBUM_WAITS = "DELETE FROM acquire_album_waits WHERE user_id = ?1 \
+         AND request_key IN (SELECT lower(e.release_group_mbid) \
+         FROM json_each(?2) j JOIN local_album_external_identities e \
+         ON e.local_album_id = j.value AND e.provider = 'musicbrainz' \
+         WHERE e.release_group_mbid IS NOT NULL)";
+    /// Album `?1`'s title.
+    pub(crate) ALBUM_TITLE = "SELECT title FROM local_albums WHERE id = ?1";
+    /// Every waiting ask to add an album the server holds, of the people
+    /// whose adds wait now, by person and then oldest first: the "Add from
+    /// the server" cards. Reads the small partial asked index.
+    pub(crate) LIBRARY_ADDS = "SELECT m.user_id, u.display_name AS requester_name, \
+         a.id AS album_id, a.title, COALESCE(a.album_artist_name, '') AS artist_name, \
+         m.changed_at AS asked_at \
+         FROM library_user_albums m INDEXED BY idx_library_user_albums_asked \
+         JOIN auth_users u ON u.id = m.user_id \
+         JOIN local_albums a ON a.id = m.local_album_id \
+         WHERE m.state = 'asked' AND " + (restricted_account!("u")) + " \
+         AND " + (owned_album!("a")) + " ORDER BY m.user_id, m.changed_at, a.id";
+    pub(crate) row LibraryAdd for [LIBRARY_ADDS] {
+        user_id: String,
+        requester_name: String,
+        album_id: String,
+        title: String,
+        artist_name: String,
+        asked_at: i64,
+    }
+    /// How many people have an "Add from the server" card, for the badge:
+    /// each restricted account stops at its first ask for an album the
+    /// server holds.
+    pub(crate) LIBRARY_ADDS_PEOPLE = "SELECT COUNT(*) FROM auth_users u WHERE "
+        + (restricted_account!("u"))
+        + " AND EXISTS (SELECT 1 FROM library_user_albums m \
+         INDEXED BY idx_library_user_albums_asked \
+         JOIN local_albums a ON a.id = m.local_album_id \
+         WHERE m.user_id = u.id AND m.state = 'asked' AND " + (owned_album!("a")) + ")";
     /// Settle the rows linked to one task (`?1`) as `?2`, stamping
     /// `completed_at` with `?3` unless it is NULL. Live rows always match;
     /// with `?4` set, failed, incomplete and mid-cancel rows match too (a
@@ -681,8 +750,9 @@ droppedneedle_kernel::sql! {
     /// Drop batch `?1` once it holds no albums.
     pub(crate) DELETE_EMPTY_BATCH = "DELETE FROM acquire_discovery_batches WHERE id = ?1 \
          AND NOT EXISTS (SELECT 1 FROM acquire_discovery_batch_items WHERE batch_id = ?1)";
-    /// Whether anyone but `?2` requested, favourited, rated, played or
-    /// marked played or unplayed album `?1` (lowercased).
+    /// Whether anyone but `?2` requested, favourited, rated, played,
+    /// marked played or unplayed, or has in their own library album `?1`
+    /// (lowercased).
     pub(crate) HELD_BY_OTHERS = "SELECT EXISTS (SELECT 1 FROM request_history \
              WHERE request_kind = 'album' AND musicbrainz_id_lower = ?1 \
              AND user_id IS NOT NULL AND user_id != ?2) \
@@ -713,7 +783,11 @@ droppedneedle_kernel::sql! {
              WHERE p.local_album_id IN (SELECT e.local_album_id \
                  FROM local_album_external_identities e \
                  WHERE lower(e.release_group_mbid) = ?1) \
-               AND p.user_id != ?2)";
+               AND p.user_id != ?2) \
+         OR EXISTS (SELECT 1 FROM library_user_albums m \
+             JOIN local_album_external_identities e ON e.local_album_id = m.local_album_id \
+             WHERE lower(e.release_group_mbid) = ?1 AND m.user_id != ?2 \
+               AND m.state IN ('added', 'asked'))";
 }
 
 /// `?, ?, ...` for a list of `len` values.

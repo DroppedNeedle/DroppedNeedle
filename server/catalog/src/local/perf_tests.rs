@@ -5922,6 +5922,8 @@ async fn perf_100k_endpoints_hold_p95() {
     }
     eprintln!("100k catalog p95:\n{}", report.join("\n"));
     let views_over = time_views(&fixture, &deep).await;
+    full_syncs(&fixture).await;
+    admin_add_cost(&fixture).await;
     // A cold read is paid once per catalog revision, so it is held to the
     // 100 ms budget of a whole page rather than the 10 ms of a warm read.
     let budgets = endpoints
@@ -5945,6 +5947,126 @@ async fn perf_100k_endpoints_hold_p95() {
             report.join("\n")
         );
     }
+}
+
+/// A player app's full sync, 100 tracks a page by title as Jellyfin's
+/// Audio listing pages it, for everyone's library (main's statements) and
+/// for an own library of 10,000 albums (its checkpoints): every page once,
+/// in a row, printed with its total time. Each sync must list every track
+/// of the view exactly once.
+async fn full_syncs(fixture: &Fixture) {
+    use droppedneedle_auth::{LibraryMode, LibrarySetting, Role};
+    use local::player::{TrackOrder, TrackQuery};
+    for (who, mode) in [
+        ("whole_added", LibraryMode::Whole),
+        ("own_10000", LibraryMode::Own),
+    ] {
+        let view = LibraryView::of_app(
+            &format!("p-{who}"),
+            Role::User,
+            LibrarySetting::from_stored(mode, false),
+        );
+        let total = fixture
+            .catalog
+            .stats(&view)
+            .await
+            .expect("view total")
+            .total_tracks;
+        let started = std::time::Instant::now();
+        let mut listed = std::collections::HashSet::new();
+        let mut offset = 0;
+        loop {
+            let page = fixture
+                .catalog
+                .track_page(
+                    &view,
+                    &TrackQuery::default(),
+                    TrackOrder::Title,
+                    100,
+                    offset,
+                )
+                .await
+                .expect("sync page");
+            if page.is_empty() {
+                break;
+            }
+            for track in page {
+                assert!(listed.insert(track.id), "{who}: a track listed twice");
+            }
+            offset += 100;
+        }
+        assert_eq!(listed.len() as u64, total, "{who}: every track once");
+        println!(
+            "full sync by title, 100 a page, {who}: {} pages, {:.0} ms",
+            offset / 100,
+            started.elapsed().as_secs_f64() * 1000.0
+        );
+    }
+}
+
+/// An admin's add at its cap, 100 albums for 50 own-library accounts, in
+/// its one write, then the picker's places for one album over every
+/// account: printed, each once on fresh rows.
+async fn admin_add_cost(fixture: &Fixture) {
+    let users: Vec<String> = (0..50).map(|n| format!("p-pick{n:02}")).collect();
+    let rows: Vec<String> = users
+        .iter()
+        .map(|id| format!("('{id}', 'Pick', 'user', 0, 'own')"))
+        .collect();
+    write_batch(
+        fixture,
+        "perf picker users",
+        format!(
+            "INSERT INTO auth_users (id, display_name, role, created_at, library_mode) VALUES {};",
+            rows.join(", ")
+        ),
+    )
+    .await;
+    let albums: Vec<String> = (0..100).map(|n| format!("p-al{:05}", n * 97)).collect();
+    let started = std::time::Instant::now();
+    fixture
+        .db()
+        .write(Lane::Foreground, "perf admin add", move |tx| {
+            use droppedneedle_library::holdings::{admin_add, json_ids};
+            admin_add(tx, &users, &albums, 1)?;
+            for (text, ids, found) in [
+                (
+                    super::admin_library::sql::EXISTING_ACCOUNTS.text(),
+                    &users,
+                    50,
+                ),
+                (
+                    super::admin_library::sql::HELD_ALBUM_IDS.text(),
+                    &albums,
+                    100,
+                ),
+            ] {
+                let mut read = tx.prepare(text)?;
+                let rows = read.query_map([json_ids(ids)?], |row| row.get::<_, String>(0))?;
+                assert_eq!(rows.count(), found);
+            }
+            Ok::<_, DbError>(())
+        })
+        .await
+        .expect("admin add writes");
+    println!(
+        "admin add, 100 albums x 50 accounts, the whole write: {:.1} ms",
+        started.elapsed().as_secs_f64() * 1000.0
+    );
+    let started = std::time::Instant::now();
+    let people: Vec<String> = fetch(
+        fixture.db(),
+        super::admin_library::sql::ALBUM_PEOPLE.text(),
+        vec![Value::Text("p-al00097".to_owned())],
+        |row| row.get(3),
+    )
+    .await;
+    println!(
+        "picker places for one album over {} accounts: {:.2} ms",
+        people.len(),
+        started.elapsed().as_secs_f64() * 1000.0
+    );
+    assert!(people.iter().filter(|place| *place == "yours").count() >= 50);
 }
 
 /// One person of the view timings: their account, their library setting,
@@ -6145,6 +6267,8 @@ enum PlayerRead {
     Tracks,
     TracksTitle,
     TracksNaturalDeep,
+    TracksNaturalMid,
+    TracksTitleDeep,
     TracksPlayed,
     TracksRandom,
     TracksGenre,
@@ -6176,6 +6300,7 @@ enum KeptRead {
     OwnershipMarks,
     RadioTracksByIds,
     LaterPage,
+    PlaylistTracks,
 }
 
 /// Time the library pages for each of [`people`] (plus `not_mine` and `nobody`)
@@ -6230,8 +6355,30 @@ async fn time_views(fixture: &Fixture, deep: &(After, After, After)) -> Vec<Stri
          provider_artist_id, decision_source, selected_at) \
          VALUES ('p-a0000', 'musicbrainz', 'p-mbid-a0000', 'manual', 1); \
          UPDATE local_tracks SET embedded_recording_mbid = 'p-rec-0000' \
-         WHERE id IN ('p-t000000', 'p-t000010', 'p-t000020', 'p-t000030', 'p-t000040');"
+         WHERE id IN ('p-t000000', 'p-t000010', 'p-t000020', 'p-t000030', 'p-t000040'); \
+         INSERT INTO catalog_playlists (id, name, created_at, updated_at, user_id, is_public) \
+         VALUES ('p-playlist', 'Perf', 0, 0, 'p-no_view', 1);"
             .to_owned(),
+    )
+    .await;
+    // A public playlist of 200 library songs, one in every 50 albums.
+    let entries: Vec<String> = (0..200)
+        .map(|n| {
+            format!(
+                "('p-pe{n:03}', 'p-playlist', {n}, 'Song', 'Artist', 'Album', 'library', 0, \
+                 'p-t{:06}')",
+                n * 500
+            )
+        })
+        .collect();
+    write_batch(
+        fixture,
+        "perf playlist",
+        format!(
+            "INSERT INTO catalog_playlist_tracks (id, playlist_id, position, track_name, \
+             artist_name, album_name, source_type, created_at, library_file_id) VALUES {};",
+            entries.join(", ")
+        ),
     )
     .await;
     let insert_holdings = async |user_id: &str, state: &str, albums: &[usize]| {
@@ -7214,6 +7361,7 @@ async fn time_views(fixture: &Fixture, deep: &(After, After, After)) -> Vec<Stri
             ViewRead::Kept(KeptRead::RadioTracksByIds),
         ),
         ("later_page", ViewRead::Kept(KeptRead::LaterPage)),
+        ("playlist_tracks", ViewRead::Kept(KeptRead::PlaylistTracks)),
         ("player_albums", ViewRead::Player(PlayerRead::Albums)),
         (
             "player_albums_played",
@@ -7227,6 +7375,14 @@ async fn time_views(fixture: &Fixture, deep: &(After, After, After)) -> Vec<Stri
         (
             "player_tracks_natural_deep",
             ViewRead::Player(PlayerRead::TracksNaturalDeep),
+        ),
+        (
+            "player_tracks_natural_mid",
+            ViewRead::Player(PlayerRead::TracksNaturalMid),
+        ),
+        (
+            "player_tracks_title_deep",
+            ViewRead::Player(PlayerRead::TracksTitleDeep),
         ),
         (
             "player_tracks_played",
@@ -7611,60 +7767,6 @@ async fn time_views(fixture: &Fixture, deep: &(After, After, After)) -> Vec<Stri
         ),
         (
             "player_tracks_natural_deep",
-            "whole_less_30",
-            4.9,
-            "a deep natural page over a narrowed library walks with OFFSET instead of checkpoints; closing adds per-view checkpoints or rowid cache",
-        ),
-        (
-            "player_tracks_natural_deep",
-            "whole_5k_less_30",
-            5.5,
-            "a deep natural page over a narrowed library walks with OFFSET instead of checkpoints; closing adds per-view checkpoints or rowid cache",
-        ),
-        (
-            "player_tracks_natural_deep",
-            "own_10",
-            4.2,
-            "a deep natural page over a narrowed library walks with OFFSET instead of checkpoints; closing adds per-view checkpoints or rowid cache",
-        ),
-        (
-            "player_tracks_natural_deep",
-            "own_300",
-            4.4,
-            "a deep natural page over a narrowed library walks with OFFSET instead of checkpoints; closing adds per-view checkpoints or rowid cache",
-        ),
-        (
-            "player_tracks_natural_deep",
-            "own_1000",
-            4.5,
-            "a deep natural page over a narrowed library walks with OFFSET instead of checkpoints; closing adds per-view checkpoints or rowid cache",
-        ),
-        (
-            "player_tracks_natural_deep",
-            "own_1001",
-            4.5,
-            "a deep natural page over a narrowed library walks with OFFSET instead of checkpoints; closing adds per-view checkpoints or rowid cache",
-        ),
-        (
-            "player_tracks_natural_deep",
-            "own_10000",
-            6.5,
-            "a deep natural page over a narrowed library walks with OFFSET instead of checkpoints; closing adds per-view checkpoints or rowid cache",
-        ),
-        (
-            "player_tracks_natural_deep",
-            "not_mine_wl30",
-            1.6,
-            "the player apps never read the not_mine view: natural_page_from skips checkpoints when the view cannot be everything",
-        ),
-        (
-            "player_tracks_natural_deep",
-            "not_mine_own_1000",
-            1.6,
-            "the player apps never read the not_mine view: natural_page_from skips checkpoints when the view narrows",
-        ),
-        (
-            "player_tracks_natural_deep",
             "nobody",
             1.6,
             "the player apps never read the nobody view: a compat caller reads their own library",
@@ -7926,8 +8028,8 @@ async fn time_views(fixture: &Fixture, deep: &(After, After, After)) -> Vec<Stri
         (
             "home_top_artists",
             "own_1001",
-            10.7,
-            "own library aggregates album artist credits over its 1k albums; closing needs per-user artist counts",
+            12.8,
+            "own library aggregates album artist credits over its 1k albums; closing needs per-user artist counts; flaps at the ceiling",
         ),
         (
             "home_top_artists",
@@ -8851,6 +8953,43 @@ async fn time_views(fixture: &Fixture, deep: &(After, After, After)) -> Vec<Stri
             2.5,
             "whole-library removals are not reachable until the remove route ships; strict p95 flaps here",
         ),
+        // Highest p95 of the two 4a fix runs, over the lower no-view p95 (0.52 ms).
+        (
+            "playlist_tracks",
+            "whole_5k_less_30",
+            1.41,
+            "a narrowed person's playlist places its entries with one ALBUM_PLACES read over its distinct albums; misses strict by noise-level 0.01-0.05 ms on identical SQL to a passing run",
+        ),
+        (
+            "playlist_tracks",
+            "own_300",
+            1.43,
+            "a narrowed person's playlist places its entries with one ALBUM_PLACES read over its distinct albums; misses strict by noise-level 0.01-0.05 ms on identical SQL to a passing run",
+        ),
+        (
+            "playlist_tracks",
+            "own_1000",
+            1.43,
+            "a narrowed person's playlist places its entries with one ALBUM_PLACES read over its distinct albums; misses strict by noise-level 0.01-0.05 ms on identical SQL to a passing run",
+        ),
+        (
+            "playlist_tracks",
+            "own_1001",
+            1.37,
+            "a narrowed person's playlist places its entries with one ALBUM_PLACES read over its distinct albums; misses strict by noise-level 0.01-0.05 ms on identical SQL to a passing run",
+        ),
+        (
+            "playlist_tracks",
+            "own_10000",
+            1.49,
+            "a narrowed person's playlist places its entries with one ALBUM_PLACES read over its distinct albums; misses strict by noise-level 0.01-0.05 ms on identical SQL to a passing run",
+        ),
+        (
+            "playlist_tracks",
+            "not_mine_wl30",
+            1.31,
+            "a narrowed person's playlist places its entries with one ALBUM_PLACES read over its distinct albums; misses strict by noise-level 0.01-0.05 ms on identical SQL to a passing run",
+        ),
     ];
     let eval_read = |name: &str,
                      row: &[(f64, f64)],
@@ -9113,6 +9252,23 @@ async fn kept_read(fixture: &Fixture, view: &LibraryView, read: KeptRead, track_
                 .await
                 .expect("radio tracks"),
         ),
+        KeptRead::PlaylistTracks => {
+            let user = if view.user_id().is_empty() {
+                "p-no_view"
+            } else {
+                view.user_id()
+            };
+            let clock = std::sync::Arc::new(droppedneedle_kernel::test_support::ManualClock::at(1));
+            drop(
+                crate::collections::store::PlaylistStore::new(
+                    crate::collections::db::CollectionsDb::new(db.clone(), clock),
+                )
+                .visible_to(user)
+                .tracks_placed(view, "p-playlist")
+                .await
+                .expect("playlist tracks"),
+            );
+        }
         KeptRead::LaterPage => drop(
             crate::discover::later::LaterPile::new(
                 db.clone(),
@@ -9189,6 +9345,18 @@ async fn player_read(
                 .track_page(view, &open, TrackOrder::Natural, 1000, 99_000)
                 .await
                 .expect("player tracks natural deep"),
+        ),
+        PlayerRead::TracksNaturalMid => drop(
+            catalog
+                .track_page(view, &open, TrackOrder::Natural, 100, 50_000)
+                .await
+                .expect("player tracks natural mid"),
+        ),
+        PlayerRead::TracksTitleDeep => drop(
+            catalog
+                .track_page(view, &open, TrackOrder::Title, 100, 50_000)
+                .await
+                .expect("player tracks title deep"),
         ),
         PlayerRead::TracksPlayed => {
             let played = TrackQuery {

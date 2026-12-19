@@ -255,6 +255,28 @@ impl LocalCatalog {
         .await
     }
 
+    /// The album each of `groups` (lowercase release groups) opens, by the
+    /// ranking of [`Self::copy_of_group`], in one read. A group that opens
+    /// none has no entry.
+    pub(crate) async fn copies_of_groups(
+        &self,
+        groups: Vec<String>,
+    ) -> Result<HashMap<String, String>, StoreError> {
+        self.read("library.lookups.live_copies", move |conn| {
+            let mut copies = HashMap::new();
+            for group in groups {
+                let values = vec![Value::Text(group.clone())];
+                if let Some(album) = first(conn, sql::LIVE_COPY_BY_GROUP.text(), &values, |row| {
+                    row.get(0)
+                })? {
+                    copies.insert(group, album);
+                }
+            }
+            Ok(copies)
+        })
+        .await
+    }
+
     /// The live album a local id or alias names now: the album itself, the
     /// album a merge pointed its alias at, or the album it was retired into.
     /// None when the id names nothing live.

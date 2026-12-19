@@ -316,6 +316,50 @@ impl Section for PublicAddress {
     }
 }
 
+// --- new_accounts ---------------------------------------------------------
+
+/// Which albums a person's library shows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum LibraryMode {
+    /// Every album the server holds, except those the person removed.
+    Whole,
+    /// Only the albums the person added.
+    Own,
+}
+
+crate::spelled!(LibraryMode {
+    Whole => "whole",
+    Own => "own",
+});
+
+/// What a new account starts with. Read once, when an account is made, by
+/// every way one is made (an admin, a federated sign-in); changing it never
+/// touches existing accounts. The first admin and accounts carried from v2
+/// always start with the whole library and adds that never wait.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(default)]
+pub struct NewAccounts {
+    /// Which albums a new account's library shows.
+    pub library_mode: LibraryMode,
+    /// Whether a new account's adds from the server wait for an admin.
+    /// Only a plain user's do; trusted people and admins never wait.
+    pub adds_need_approval: bool,
+}
+
+impl Default for NewAccounts {
+    fn default() -> Self {
+        Self {
+            library_mode: LibraryMode::Own,
+            adds_need_approval: false,
+        }
+    }
+}
+
+impl Section for NewAccounts {
+    const KEY: &'static str = "new_accounts";
+}
+
 // --- connect_apps ---------------------------------------------------------
 
 /// Inbound Connect Apps config. Both protocols default off.

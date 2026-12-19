@@ -106,6 +106,16 @@ pub struct PlaylistTrack {
     /// The MusicBrainz recording `source_type` gave for this entry, when
     /// known.
     pub recording_mbid: Option<String>,
+    /// The live library album its file is on, when the song resolved to
+    /// the library: what Add names.
+    #[serde(default)]
+    pub local_album_id: Option<String>,
+    /// Where that album stands in the caller's library, on a playlist's
+    /// detail; absent where a read did not work it out (the player apps'),
+    /// and `not_held` for a song with no library file. A restricted
+    /// person's own song `waiting` does not play until approved.
+    #[serde(default)]
+    pub place: Option<crate::local::models::LibraryPlace>,
 }
 
 /// Where a playlist came from, as the server tells it.
@@ -829,6 +839,9 @@ pub struct NewReleaseItem {
     /// Where the album stands in the reader's library. Only the release
     /// log lists albums that are theirs.
     pub place: LibraryPlace,
+    /// The copy the server holds, to Add, when the album is on the server
+    /// but not the reader's.
+    pub local_album_id: Option<String>,
 }
 
 /// Release log window: `days` 1-365 (default 30), `limit` 1-500

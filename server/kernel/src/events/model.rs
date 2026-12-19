@@ -89,6 +89,8 @@ pub mod names {
     pub const SEARCH_JOB_UPDATED: &str = "search_job_updated";
     /// An admin decided the user's approval card.
     pub const REQUESTS_DECIDED: &str = "requests_decided";
+    /// The user's library changed by someone else's act.
+    pub const LIBRARY_CHANGED: &str = "library_changed";
     /// An app or the web player saved the user's play queue.
     pub const PLAY_QUEUE_CHANGED: &str = "play_queue_changed";
     /// The Jam the user is in changed.
@@ -106,7 +108,7 @@ pub mod names {
     pub const LAYOUT_SHARED_CHANGED: &str = "layout.shared_changed";
 
     /// Every event name the stream sends.
-    pub const ALL: [&str; 23] = [
+    pub const ALL: [&str; 24] = [
         STREAM_HELLO,
         ACTIVITY_CHANGED,
         NOW_PLAYING,
@@ -123,6 +125,7 @@ pub mod names {
         DOWNLOAD_PROGRESS,
         SEARCH_JOB_UPDATED,
         REQUESTS_DECIDED,
+        LIBRARY_CHANGED,
         PLAY_QUEUE_CHANGED,
         JAM_CHANGED,
         JAM_NOTICE,
@@ -213,6 +216,10 @@ pub enum StreamEvent {
     /// To one user: an admin decided their approval card.
     #[serde(rename = "requests_decided")]
     RequestsDecided(RequestsDecided),
+    /// To one user: an admin decided their asks, added albums to their
+    /// library, or changed their library setting.
+    #[serde(rename = "library_changed")]
+    LibraryChanged(LibraryChanged),
     /// To one user: an app or the web player saved their play queue.
     #[serde(rename = "play_queue_changed")]
     PlayQueueChanged(PlayQueueChanged),
@@ -324,6 +331,38 @@ pub struct RequestsDecided {
     pub approved: u32,
     /// Albums rejected.
     pub rejected: u32,
+}
+
+/// Why a person's library changed by someone else's act.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum LibraryChangeReason {
+    /// An admin approved or declined their asks to add albums.
+    AsksDecided,
+    /// An admin added albums to their library.
+    AdminAdded,
+    /// An admin changed which albums their library shows, or whether their
+    /// adds wait.
+    SettingChanged,
+}
+
+/// `library_changed`: someone else changed the user's library. One event
+/// per act, never one per album; the web UI refetches the library.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, ToSchema)]
+pub struct LibraryChanged {
+    /// Id for de-duplication.
+    pub event_id: String,
+    /// What happened.
+    pub reason: LibraryChangeReason,
+    /// Albums now in their library by this act.
+    pub added: u32,
+    /// Asks an admin declined; those albums are back on the server to ask
+    /// for again.
+    pub declined: u32,
+    /// The album, when the act named exactly one.
+    pub album_id: Option<String>,
+    /// That album's title.
+    pub album_title: Option<String>,
 }
 
 /// `play_queue_changed`: an app or the web player saved the user's play
@@ -545,6 +584,8 @@ pub enum UserNotice {
     SearchJobUpdated(SearchJobUpdated),
     /// `requests_decided`.
     RequestsDecided(RequestsDecided),
+    /// `library_changed`.
+    LibraryChanged(LibraryChanged),
     /// `play_queue_changed`.
     PlayQueueChanged(PlayQueueChanged),
     /// `jam_changed`.
@@ -570,6 +611,7 @@ impl UserNotice {
             Self::DownloadProgress(_) => names::DOWNLOAD_PROGRESS,
             Self::SearchJobUpdated(_) => names::SEARCH_JOB_UPDATED,
             Self::RequestsDecided(_) => names::REQUESTS_DECIDED,
+            Self::LibraryChanged(_) => names::LIBRARY_CHANGED,
             Self::PlayQueueChanged(_) => names::PLAY_QUEUE_CHANGED,
             Self::JamChanged(_) => names::JAM_CHANGED,
             Self::JamNotice(_) => names::JAM_NOTICE,
@@ -591,6 +633,7 @@ impl UserNotice {
             Self::DownloadProgress(payload) => serde_json::to_string(payload),
             Self::SearchJobUpdated(payload) => serde_json::to_string(payload),
             Self::RequestsDecided(payload) => serde_json::to_string(payload),
+            Self::LibraryChanged(payload) => serde_json::to_string(payload),
             Self::PlayQueueChanged(payload) => serde_json::to_string(payload),
             Self::JamChanged(payload) => serde_json::to_string(payload),
             Self::JamNotice(payload) => serde_json::to_string(payload),

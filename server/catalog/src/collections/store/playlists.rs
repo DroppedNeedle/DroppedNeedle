@@ -31,6 +31,7 @@ use super::super::rotation::RotationIdea;
 use super::super::sql::{self, PlaylistExportRow};
 use super::listed::hold_listed_albums;
 use crate::local::view::playable::refuses_entries;
+use crate::local::view::{LibraryView, places_in_order};
 use droppedneedle_auth::users::roles::Admin;
 use droppedneedle_kernel::db::{DbError, fold_text};
 use droppedneedle_kernel::entry_cover::entry_cover;
@@ -498,6 +499,8 @@ fn track_from_row(row: &Row<'_>) -> rusqlite::Result<PlaylistTrack> {
         plex_rating_key: row.get(16)?,
         library_file_id: row.get(17)?,
         recording_mbid: row.get(18)?,
+        local_album_id: row.get(19)?,
+        place: None,
     })
 }
 
@@ -1865,6 +1868,39 @@ impl VisiblePlaylists<'_> {
                     .prepare_cached(sql::TRACKS_READABLE.text())?
                     .query_map(params![user_id, playlist_id], track_from_row)?
                     .collect::<rusqlite::Result<_>>()?)
+            })
+            .await
+    }
+
+    /// [`Self::tracks`], each placed in `view`'s library, worked out in the
+    /// same read: one look at the person's head, and where it narrows, one
+    /// statement over the entries' distinct albums.
+    pub async fn tracks_placed(
+        &self,
+        view: &LibraryView,
+        playlist_id: &str,
+    ) -> Result<Vec<PlaylistTrack>, StoreError> {
+        let (user_id, playlist_id, view) = (
+            self.user_id.to_owned(),
+            playlist_id.to_owned(),
+            view.clone(),
+        );
+        self.store
+            .db
+            .read("playlists.tracks", move |conn| {
+                let mut tracks: Vec<PlaylistTrack> = conn
+                    .prepare_cached(sql::TRACKS_READABLE.text())?
+                    .query_map(params![user_id, playlist_id], track_from_row)?
+                    .collect::<rusqlite::Result<_>>()?;
+                let albums: Vec<Option<&str>> = tracks
+                    .iter()
+                    .map(|track| track.local_album_id.as_deref())
+                    .collect();
+                let places = places_in_order(conn, &view, &albums)?;
+                for (track, place) in tracks.iter_mut().zip(places) {
+                    track.place = Some(place);
+                }
+                Ok(tracks)
             })
             .await
     }

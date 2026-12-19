@@ -92,6 +92,7 @@ pub(crate) fn deps(beside: &AuthRig, db: &Db, lyrics: Option<Arc<dyn LyricsPort>
         covers,
         releases,
         clock: Arc::clone(&beside.platform.clock),
+        events: beside.platform.events.clone(),
         smart_summaries: Arc::new(
             droppedneedle_catalog::collections::smart_playlists::SmartSummaryCache::new(),
         ),

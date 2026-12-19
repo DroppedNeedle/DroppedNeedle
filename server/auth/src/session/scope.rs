@@ -25,6 +25,7 @@ pub const GLOBAL_DENY_PREFIXES: &[&str] = &[
     "/api/v3/admin/import",
     "/api/v3/settings/oidc",
     "/api/v3/settings/security",
+    "/api/v3/settings/new-accounts",
     "/api/v3/settings/app-connect",
     "/api/v3/settings/public-address",
     "/api/v3/settings/wrapped",

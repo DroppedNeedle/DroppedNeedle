@@ -91,7 +91,7 @@ impl ProdAuth {
             passwords: Passwords::new(),
             sessions: Sessions::new(&db, ids.clone()),
             users: Users::new(&db),
-            federated: FederatedUsers::new(&db, crypto, ids),
+            federated: FederatedUsers::new(&db, crypto, ids, platform.settings.live()),
             app_passwords: AppPasswords::new(&db),
             api_keys: ApiKeys::new(&db),
             recovery: RecoveryCodes::new(&db),

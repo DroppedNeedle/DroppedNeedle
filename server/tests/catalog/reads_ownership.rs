@@ -854,10 +854,16 @@ mod views {
     }
 
     async fn post(app: Router, path: &str, body: Value) -> (StatusCode, Value) {
+        send(app, "POST", path, body).await
+    }
+
+    async fn send(app: Router, method: &str, path: &str, body: Value) -> (StatusCode, Value) {
         use tower::ServiceExt as _;
         let response = app
             .oneshot(
-                axum::http::Request::post(path)
+                axum::http::Request::builder()
+                    .method(method)
+                    .uri(path)
                     .header("content-type", "application/json")
                     .body(axum::body::Body::from(body.to_string()))
                     .expect("request builds"),
@@ -1591,7 +1597,57 @@ mod views {
         assert_eq!(status, StatusCode::OK, "{member}");
         assert_eq!(
             member["places"],
-            serde_json::json!([{"id": "v-group-0", "place": "on_server"}, {"id": "v-group-1", "place": "waiting"}])
+            serde_json::json!([
+                {"id": "v-group-0", "place": "on_server", "local_album_id": "v-al0000"},
+                {"id": "v-group-1", "place": "waiting", "local_album_id": "v-al0001"},
+            ])
+        );
+        // A playlist's songs carry their album and where it stands for the
+        // reader, worked out with the list: waiting, on the server, or no
+        // library file.
+        runtime
+            .db()
+            .write(droppedneedle_kernel::db::Lane::Foreground, "list", |tx| {
+                tx.execute_batch(
+                    "INSERT INTO catalog_playlists (id, name, created_at, updated_at, user_id, \
+                     is_public) VALUES ('v-list', 'L', 0, 0, 'u-ask', 0); \
+                     INSERT INTO catalog_playlist_tracks (id, playlist_id, position, track_name, \
+                     artist_name, album_name, source_type, created_at, library_file_id) VALUES \
+                     ('e0', 'v-list', 0, 'S', 'A', 'B', 'library', 0, 'v-t0001-0'), \
+                     ('e1', 'v-list', 1, 'S', 'A', 'B', 'library', 0, 'v-t0005-0'), \
+                     ('e2', 'v-list', 2, 'S', 'A', 'B', 'youtube', 0, NULL);",
+                )
+                .map_err(droppedneedle_kernel::db::DbError::from)
+            })
+            .await
+            .expect("list");
+        let listed = droppedneedle_catalog::collections::store::PlaylistStore::new(
+            droppedneedle_catalog::collections::db::CollectionsDb::new(
+                runtime.db().clone(),
+                std::sync::Arc::new(droppedneedle_kernel::test_support::ManualClock::at(1)),
+            ),
+        )
+        .visible_to("u-ask")
+        .tracks_placed(
+            &droppedneedle_catalog::local::view::LibraryView::mine(
+                &test_principal("u-ask", Role::User, "sess-1", SessionKind::Standard)
+                    .with_library(LibrarySetting::from_stored(LibraryMode::Own, true)),
+            ),
+            "v-list",
+        )
+        .await
+        .expect("placed list");
+        let placed: Vec<(Option<&str>, Option<LibraryPlace>)> = listed
+            .iter()
+            .map(|track| (track.local_album_id.as_deref(), track.place))
+            .collect();
+        assert_eq!(
+            placed,
+            [
+                (Some("v-al0001"), Some(LibraryPlace::Waiting)),
+                (Some("v-al0005"), Some(LibraryPlace::OnServer)),
+                (None, Some(LibraryPlace::NotHeld)),
+            ]
         );
         // Discover marks a held group where it stands for the person, as the
         // membership answer does.
@@ -1738,6 +1794,10 @@ mod views {
                 .album_places_by_mbid(&view, &["v-group-0".to_owned(), "v-release-1".to_owned()])
                 .await
                 .expect("catalog marks");
+            let marks: BTreeMap<String, LibraryPlace> = marks
+                .into_iter()
+                .map(|(id, held)| (id, held.place))
+                .collect();
             assert_eq!(
                 marks,
                 [("v-group-0", place(0)), ("v-release-1", place(1))]
@@ -1857,6 +1917,137 @@ mod views {
             let (status, _) = get(admin(), &path).await;
             assert_eq!(status, StatusCode::OK, "{path}");
         }
+
+        // An admin's picker places every account for that album, and an
+        // admin add lands it as theirs, restricted or not, never waiting.
+        let picker = "/api/v3/admin/users/library/albums/v-al0005";
+        let (status, _) = get(as_who(Who::Many)(), picker).await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+        let people = |body: Value| -> BTreeMap<String, (String, String)> {
+            body["people"]
+                .as_array()
+                .expect("people")
+                .iter()
+                .map(|person| {
+                    let field = |name: &str| person[name].as_str().expect(name).to_owned();
+                    (field("user_id"), (field("library_mode"), field("place")))
+                })
+                .collect()
+        };
+        let placed = people(read(admin(), picker).await);
+        let place = |placed: &BTreeMap<String, (String, String)>, user: &str| {
+            placed
+                .get(user)
+                .map(|(mode, place)| format!("{mode} {place}"))
+        };
+        assert_eq!(place(&placed, "u-less").as_deref(), Some("whole on_server"));
+        assert_eq!(place(&placed, "u-ask").as_deref(), Some("own on_server"));
+        assert_eq!(placed.len(), 7);
+        let (status, body) = post(
+            admin(),
+            "/api/v3/admin/users/library/albums",
+            serde_json::json!({"album_ids": ["v-al0005", "v-nope"], "user_ids": ["u-ask", "u-less", "u-gone"]}),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let added: Vec<(String, String, String)> = body["added"]
+            .as_array()
+            .expect("added")
+            .iter()
+            .map(|row| {
+                let field = |name: &str| row[name].as_str().expect(name).to_owned();
+                (field("user_id"), field("album_id"), field("place"))
+            })
+            .collect();
+        let row = |user: &str, album: &str, place: &str| {
+            (user.to_owned(), album.to_owned(), place.to_owned())
+        };
+        assert_eq!(
+            added,
+            [
+                row("u-ask", "v-al0005", "yours"),
+                row("u-ask", "v-nope", "not_held"),
+                row("u-less", "v-al0005", "yours"),
+                row("u-less", "v-nope", "not_held"),
+            ]
+        );
+        let placed = people(read(admin(), picker).await);
+        assert_eq!(place(&placed, "u-ask").as_deref(), Some("own yours"));
+        assert_eq!(place(&placed, "u-less").as_deref(), Some("whole yours"));
+        assert_eq!(
+            walk(&admin, "/api/v3/library/albums?view=nobody").await.1,
+            0
+        );
+
+        // Leaving the whole library starts an own one with what the
+        // person's requests brought; only an admin sets it.
+        runtime
+            .db()
+            .write(droppedneedle_kernel::db::Lane::Foreground, "landed", |tx| {
+                tx.execute_batch(
+                    "INSERT INTO request_history (musicbrainz_id_lower, musicbrainz_id,                      artist_name, album_title, requested_at, status, user_id) VALUES                      ('v-group-1', 'v-group-1', 'V', 'one', 1, 'imported', 'u-less');                      INSERT INTO request_history_requesters (user_id, musicbrainz_id_lower,                      requested_at) VALUES ('u-less', 'v-group-1', 1);",
+                )
+                .map_err(droppedneedle_kernel::db::DbError::from)
+            })
+            .await
+            .expect("landed request");
+        let setting = "/api/v3/admin/users/u-less/library";
+        let own = serde_json::json!({"library_mode": "own", "adds_need_approval": false});
+        let (status, _) = send(as_who(Who::Many)(), "PUT", setting, own.clone()).await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+        let (status, body) = send(admin(), "PUT", setting, own.clone()).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["library_mode"], "own");
+        let (status, _) = send(admin(), "PUT", "/api/v3/admin/users/u-gone/library", own).await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        let own_less = || router(&shared, "u-less", Role::User, LibraryMode::Own, false);
+        let (items, total) = walk(&own_less, "/api/v3/library/albums").await;
+        let mut kept = ids(&items);
+        kept.sort();
+        assert_eq!(
+            (kept, total),
+            (vec![album_id(1), album_id(5)], 2),
+            "the landed request's album, and the admin's add, kept"
+        );
+
+        // A switch to an own library whose adds wait keeps what an approval
+        // covered: a landed request that was dispatched is theirs, and one
+        // that landed while it waited for approval is an ask.
+        runtime
+            .db()
+            .write(droppedneedle_kernel::db::Lane::Foreground, "landed", |tx| {
+                tx.execute_batch(
+                    "UPDATE auth_users SET library_mode = 'whole' WHERE id = 'u-whole'; \
+                     INSERT INTO request_history (musicbrainz_id_lower, musicbrainz_id, \
+                     artist_name, album_title, requested_at, status, user_id, \
+                     dispatch_authorized) VALUES ('v-group-0', 'v-group-0', 'V', 'zero', 1, \
+                     'imported', 'u-whole', 1); \
+                     INSERT INTO request_history_requesters (user_id, musicbrainz_id_lower, \
+                     requested_at) VALUES ('u-whole', 'v-group-0', 1), \
+                     ('u-whole', 'v-group-1', 1);",
+                )
+                .map_err(droppedneedle_kernel::db::DbError::from)
+            })
+            .await
+            .expect("landed requests");
+        let restricted = serde_json::json!({"library_mode": "own", "adds_need_approval": true});
+        let path = "/api/v3/admin/users/u-whole/library";
+        let (status, body) = send(admin(), "PUT", path, restricted).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let seeded = runtime
+            .db()
+            .write(droppedneedle_kernel::db::Lane::Foreground, "seeded", |tx| {
+                tx.prepare(
+                    "SELECT local_album_id || ' ' || state FROM library_user_albums \
+                     WHERE user_id = 'u-whole' ORDER BY 1",
+                )?
+                .query_map([], |row| row.get::<_, String>(0))?
+                .collect::<rusqlite::Result<Vec<_>>>()
+                .map_err(droppedneedle_kernel::db::DbError::from)
+            })
+            .await
+            .expect("seeded rows");
+        assert_eq!(seeded, ["v-al0000 added", "v-al0001 asked"]);
         drop(dir);
     }
 }

@@ -331,6 +331,9 @@ pub struct AlbumPlace {
     pub id: String,
     /// Where it stands.
     pub place: LibraryPlace,
+    /// The copy the server holds at that place, to link to and Add; absent
+    /// when it holds none.
+    pub local_album_id: Option<String>,
 }
 
 /// How much of one release group the library holds, over every album that

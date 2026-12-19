@@ -9,6 +9,19 @@ use droppedneedle_kernel::db::time::Millis;
 use crate::identity::sql::PERSONS;
 
 droppedneedle_kernel::sql! {
+    /// Album `?1`'s accepted edition (no match to review, no custom
+    /// edition) and how many indexed files it holds, while the server holds
+    /// it.
+    pub(super) ACCEPTED_COPY = "SELECT ae.release_mbid, \
+         (SELECT COUNT(*) FROM local_tracks t WHERE t.local_album_id = a.id \
+          AND t.availability = 'indexed') AS indexed_count \
+         FROM local_album_external_identities ae JOIN local_albums a ON a.id = ae.local_album_id \
+         WHERE ae.local_album_id = ?1 AND ae.provider = 'musicbrainz' AND "
+        + (crate::accepted!("ae")) + " AND " + (crate::owned_album!("a"));
+    pub(super) row AcceptedCopy for [ACCEPTED_COPY] {
+        release_mbid: String,
+        indexed_count: i64,
+    }
     pub(super) PLACED_FILES = "SELECT root_id, relative_path FROM local_tracks WHERE id = ?1";
     pub(super) PLACE_IMPORTED = "SELECT EXISTS(SELECT 1 FROM local_tracks t \
              JOIN local_track_external_identities i \

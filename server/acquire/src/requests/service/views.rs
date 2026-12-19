@@ -221,9 +221,11 @@ impl RequestsService {
         let syncs = crate::spotify_sync::store::pending_grant_count(self.library.db())
             .await
             .map_err(|error| crate::requests::sqlite::lane_error("spotify_sync.pending", error))?;
+        let adds = self.library_adds_people().await?;
         Ok(ActiveCountResponse {
             count: asks
                 .saturating_add(cards)
+                .saturating_add(adds)
                 .saturating_add(follows)
                 .saturating_add(mixes)
                 .saturating_add(syncs),
@@ -269,7 +271,10 @@ impl RequestsService {
                 items,
             });
         }
-        Ok(ApprovalCardListResponse { cards })
+        Ok(ApprovalCardListResponse {
+            cards,
+            library_adds: self.library_adds_cards().await?,
+        })
     }
 
     /// Wanted watches plus the still-retrying set. Admins see every row.

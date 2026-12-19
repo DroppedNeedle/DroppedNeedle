@@ -39,11 +39,12 @@ use super::downloads::queue_rows::Viewer;
 use super::downloads::source_tag::SourceTag;
 use super::downloads::sources::{DownloadSource, SourceError};
 use super::downloads::store::{NewTask, TaskDetails, TaskRow};
-use super::edition::{EditionMode, library_holds};
+use super::edition::EditionMode;
 use super::reason::Reason;
 use super::requests::error::RequestsError;
 use super::requests::ledger::{WantedWatch, WatchKind, WatchState};
 use super::requests::quota::QuotaLedger;
+use super::requests::service::add_held_albums;
 use super::requests::sqlite::WantedStore;
 use super::target::{SearchTarget, Targets};
 use crate::downloads::worker::DownloadWorker;
@@ -160,8 +161,9 @@ pub struct AlbumSearch {
 pub enum StartOutcome {
     /// The search runs as this job.
     Searching(String),
-    /// The library already holds the album; nothing was searched.
-    AlreadyInLibrary,
+    /// The server already holds the album; nothing was searched, and it is
+    /// in the caller's library (or waits for an admin) now.
+    AlreadyInLibrary(droppedneedle_catalog::local::models::LibraryPlace),
 }
 
 /// One job as its owner sees it.
@@ -270,6 +272,18 @@ impl SearchJobs {
                 "Give the artist and the album title to search for.".to_owned(),
             ));
         }
+        let release_group_mbid = normalise_mbid(ask.release_group_mbid);
+        // The held door: an album the server holds whole joins the
+        // searcher's library and nothing is searched, with or without a
+        // source to search.
+        if let Some(group) = release_group_mbid.as_deref() {
+            let held = add_held_albums(self.store.db(), principal, &[group.to_ascii_lowercase()])
+                .await
+                .map_err(|error| SearchJobError::Internal(format!("{error:?}")))?;
+            if let Some(place) = held.into_values().next() {
+                return Ok(StartOutcome::AlreadyInLibrary(place));
+            }
+        }
         if !self.worker.settings_readable() {
             return Err(SearchJobError::Conflict(
                 crate::downloads::queue::SETTINGS_UNREADABLE.to_owned(),
@@ -282,15 +296,6 @@ impl SearchJobs {
                 reason.text(),
                 reason.action()
             )));
-        }
-        let release_group_mbid = normalise_mbid(ask.release_group_mbid);
-        if let Some(group) = release_group_mbid.as_deref() {
-            let held = library_holds(self.store.db().db(), group)
-                .await
-                .map_err(|error| SearchJobError::Internal(error.to_string()))?;
-            if held {
-                return Ok(StartOutcome::AlreadyInLibrary);
-            }
         }
         let job = NewJob {
             id: uuid::Uuid::new_v4().simple().to_string(),

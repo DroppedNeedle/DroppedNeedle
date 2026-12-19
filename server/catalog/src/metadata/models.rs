@@ -200,6 +200,8 @@ pub struct ReleaseItem {
     pub in_library: bool,
     /// Where it stands in the caller's library.
     pub place: LibraryPlace,
+    /// The copy the server holds, to link to and Add, when it holds one.
+    pub local_album_id: Option<String>,
     /// True when an acquisition request is open for it.
     pub requested: bool,
 }
@@ -251,6 +253,8 @@ pub struct OwnedRelease {
     pub year: Option<i32>,
     /// Where it stands in the caller's library.
     pub place: LibraryPlace,
+    /// The copy the server holds, to link to and Add.
+    pub local_album_id: String,
 }
 
 /// `GET /artists/{artist_mbid}/owned-releases`: every release group of the
@@ -588,6 +592,8 @@ pub struct AlbumBasicInfo {
     pub in_library: bool,
     /// Where it stands in the caller's library.
     pub place: LibraryPlace,
+    /// The copy the server holds, to link to and Add, when it holds one.
+    pub local_album_id: Option<String>,
     /// True when an acquisition request is open for it.
     pub requested: bool,
     /// The album's cover, served by the covers route.

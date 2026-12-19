@@ -109,7 +109,7 @@ describe('requests restores', () => {
 		signIn('admin');
 		fakeApi({
 			'GET /api/v3/requests/approvals': { count: 1, items: [trackApproval] },
-			'GET /api/v3/requests/approvals/batches': { cards: [] }
+			'GET /api/v3/requests/approvals/batches': { cards: [], library_adds: [] }
 		});
 		await renderWithQuery(ApprovalsTab, { active: true });
 

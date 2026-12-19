@@ -58,18 +58,52 @@ pub(crate) async fn owned_places(
         .catalog
         .album_places(view, pairs().map(|(album, _)| album.as_str()))
         .await?;
-    let mut copies: HashMap<&str, Vec<LibraryPlace>> = HashMap::new();
+    let mut copies: HashMap<&str, Vec<(LibraryPlace, &str)>> = HashMap::new();
     for (album, id) in pairs() {
         copies
             .entry(id)
             .or_default()
-            .push(place_of(&places, album, true));
+            .push((place_of(&places, album, true), album));
     }
+    // Each id's nearest place and the copies there.
+    let nearest_copies: Vec<(LibraryPlace, Vec<&str>)> = owned
+        .iter()
+        .map(|id| {
+            let held = copies.remove(id.as_str()).unwrap_or_default();
+            let place = nearest(held.iter().map(|(place, _)| *place));
+            let at: Vec<&str> = held
+                .into_iter()
+                .filter(|(at, _)| *at == place)
+                .map(|(_, album)| album)
+                .collect();
+            (place, at)
+        })
+        .collect();
+    // A group with two copies there names the one its album page opens.
+    let tied: Vec<String> = owned
+        .iter()
+        .zip(&nearest_copies)
+        .filter(|(id, (_, at))| at.len() > 1 && grouped.contains(id.as_str()))
+        .map(|(id, _)| id.clone())
+        .collect();
+    let shown = if tied.is_empty() {
+        HashMap::new()
+    } else {
+        deps.catalog.copies_of_groups(tied).await?
+    };
     Ok(owned
         .iter()
-        .map(|id| AlbumPlace {
-            id: id.clone(),
-            place: nearest(copies.remove(id.as_str()).unwrap_or_default()),
+        .zip(nearest_copies)
+        .map(|(id, (place, at))| {
+            let opened = shown
+                .get(id)
+                .filter(|album| at.contains(&album.as_str()))
+                .cloned();
+            AlbumPlace {
+                id: id.clone(),
+                place,
+                local_album_id: opened.or_else(|| at.iter().min().map(|album| (*album).to_owned())),
+            }
         })
         .collect())
 }

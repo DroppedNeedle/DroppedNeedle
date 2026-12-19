@@ -7,10 +7,14 @@ import { downloadBlob } from '$lib/utils/blobDownload';
 
 type Schemas = components['schemas'];
 
-// The contract's rows with dates as ISO strings and every optional field filled.
-export type PlaylistTrack = Required<Omit<Schemas['PlaylistTrack'], 'created_at'>> & {
-	created_at: string;
-};
+// The contract's rows with dates as ISO strings and every optional field
+// filled, but the library place, which only a playlist's detail carries.
+export type PlaylistTrack = Required<
+	Omit<Schemas['PlaylistTrack'], 'created_at' | 'local_album_id' | 'place'>
+> &
+	Pick<Schemas['PlaylistTrack'], 'local_album_id' | 'place'> & {
+		created_at: string;
+	};
 
 export type PlaylistSummary = Required<
 	Omit<Schemas['PlaylistSummary'], 'created_at' | 'updated_at' | 'is_redacted'>

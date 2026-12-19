@@ -170,7 +170,8 @@ export const EVENT_TABLE: { [N in ServerEventName]: EventEntry<N> } = {
 			message: decidedMessage(data),
 			type: data.approved > 0 ? 'success' : 'info'
 		})
-	}
+	},
+	library_changed: {}
 };
 
 function decidedMessage(data: ServerEventData<'requests_decided'>): string {

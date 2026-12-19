@@ -43,7 +43,9 @@ pub use roles::{Admin, Curator, Principal, Role, RoleRequired, SessionKind, User
 use crate::avatars::Avatars;
 use crate::sqlite::{ApiKeys, AppPasswords, LastFmLinks, RecoveryCodes, Sessions, Users};
 use droppedneedle_kernel::runtime_config::Live;
-use droppedneedle_kernel::runtime_config::sections::{DEFAULT_MIN_PASSWORD_LEN, SecuritySettings};
+use droppedneedle_kernel::runtime_config::sections::{
+    DEFAULT_MIN_PASSWORD_LEN, NewAccounts, SecuritySettings,
+};
 use droppedneedle_kernel::{clock::Clock, ids::IdGenerator, runtime_config::crypto::Crypto};
 use hibp::HibpScreen;
 use stores::{LastFmAuthClient, LastFmSwitch, UserDirectory};
@@ -71,6 +73,8 @@ pub struct UsersDeps {
     pub screen: HibpScreen,
     /// Live security settings (minimum password length).
     pub security: Live<SecuritySettings>,
+    /// What a new account starts with, read when one is made.
+    pub new_accounts: Live<NewAccounts>,
     /// Clock for issue/expiry stamps.
     pub clock: Arc<dyn Clock>,
     /// Fresh ids for rows.
@@ -90,6 +94,9 @@ pub struct UsersDeps {
     /// Username and password sign-in is on (`ALLOW_PASSWORD_LOGIN`). Off,
     /// login, recovery codes and resets and password changes are refused.
     pub password_login: bool,
+    /// Tells a person their library changed: a new role can change
+    /// whether their adds wait and what they may play.
+    pub events: droppedneedle_kernel::events::EventHub,
 }
 
 /// The refusal while `ALLOW_PASSWORD_LOGIN` is off.

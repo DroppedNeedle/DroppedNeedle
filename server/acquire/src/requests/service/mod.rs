@@ -12,12 +12,14 @@
 
 mod decisions;
 mod edition;
+mod held_add;
 mod intake;
 mod mixes;
 mod recovery;
 mod views;
 
 pub use decisions::{BatchCancelled, Decided};
+pub(crate) use held_add::{add_any_held, add_held_albums};
 pub use intake::{FollowIntake, FollowRelease};
 pub use mixes::MixDecided;
 pub use recovery::RequestRecovery;

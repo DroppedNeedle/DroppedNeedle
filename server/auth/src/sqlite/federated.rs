@@ -16,7 +16,9 @@ use crate::users::models::LibraryMode;
 use droppedneedle_kernel::db::statement::Statement;
 use droppedneedle_kernel::db::{DbError, Lane};
 use droppedneedle_kernel::ids::IdGenerator;
+use droppedneedle_kernel::runtime_config::Live;
 use droppedneedle_kernel::runtime_config::crypto::Crypto;
+use droppedneedle_kernel::runtime_config::sections::NewAccounts;
 
 /// Federated user import over `auth_users` plus the non-local rows of
 /// `auth_providers`.
@@ -30,6 +32,7 @@ pub struct FederatedUsers {
     crypto: Arc<Crypto>,
     ids: Arc<dyn IdGenerator>,
     first_admin_requires_setup: bool,
+    new_accounts: Live<NewAccounts>,
 }
 
 impl std::fmt::Debug for FederatedUsers {
@@ -41,14 +44,20 @@ impl std::fmt::Debug for FederatedUsers {
 }
 
 impl FederatedUsers {
-    /// Adapter over one handle, sealing tokens with `crypto` and minting ids
-    /// with `ids`.
-    pub fn new(db: &AuthDb, crypto: Arc<Crypto>, ids: Arc<dyn IdGenerator>) -> Self {
+    /// Adapter over one handle, sealing tokens with `crypto`, minting ids
+    /// with `ids`, and starting new accounts as `new_accounts` says.
+    pub fn new(
+        db: &AuthDb,
+        crypto: Arc<Crypto>,
+        ids: Arc<dyn IdGenerator>,
+        new_accounts: Live<NewAccounts>,
+    ) -> Self {
         Self {
             db: db.clone(),
             crypto,
             ids,
             first_admin_requires_setup: false,
+            new_accounts,
         }
     }
 
@@ -169,7 +178,9 @@ impl FederatedUsers {
     }
 
     /// Insert a user and its provider binding in one transaction, making
-    /// the user admin when no user exists yet, except that a first admin is
+    /// the user admin with the whole library when no user exists yet, and
+    /// otherwise a user starting with the new-account defaults (unreadable
+    /// defaults refuse the sign-in), except that a first admin is
     /// refused with [`FederatedError::SetupRequired`] while setup's code is
     /// required. Maps a uniqueness race (the username, or the same provider
     /// account signing in twice at once) to [`FederatedError::UsernameTaken`]
@@ -182,6 +193,10 @@ impl FederatedUsers {
             FederatedError::StoreUnavailable(format!("cannot seal provider tokens: {error}"))
         })?;
         let created = secs_to_ms(self.db.now_unix());
+        let defaults = self.new_accounts.read().ok_or_else(|| {
+            FederatedError::StoreUnavailable("new account defaults unreadable".to_owned())
+        })?;
+        let starts = (defaults.library_mode, defaults.adds_need_approval);
         let row = user.clone();
         let row_id = id.clone();
         let first_admin_requires_setup = self.first_admin_requires_setup;
@@ -199,6 +214,11 @@ impl FederatedUsers {
                     return Ok(None);
                 }
                 let role = if has_users { ROLE_USER } else { ROLE_ADMIN };
+                let (library_mode, adds_need_approval) = if has_users {
+                    starts
+                } else {
+                    (LibraryMode::Whole, false)
+                };
                 tx.execute(
                     sql::INSERT_USER.text(),
                     rusqlite::params![
@@ -211,8 +231,8 @@ impl FederatedUsers {
                         None::<i64>,
                         row.username,
                         row.username_display,
-                        LibraryMode::Whole,
-                        false,
+                        library_mode,
+                        adds_need_approval,
                     ],
                 )
                 .map_err(op_error)?;

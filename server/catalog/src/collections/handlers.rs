@@ -82,7 +82,7 @@ pub async fn create_playlist_handler(
     ValidJson(body): ValidJson<CreatePlaylistBody>,
 ) -> HttpResult<(StatusCode, Json<PlaylistDetail>)> {
     let detail = CollectionsService::new(&state)
-        .create_playlist(caller.user_id(), &body)
+        .create_playlist(&caller, &body)
         .await?;
     Ok((StatusCode::CREATED, Json(detail)))
 }
@@ -130,10 +130,7 @@ pub async fn get_playlist_handler(
 ) -> HttpResult<Json<PlaylistDetail>> {
     let service = CollectionsService::new(&state);
     let admin = caller.is_admin();
-    match service
-        .get_playlist(caller.user_id(), admin, &playlist_id)
-        .await
-    {
+    match service.get_playlist(&caller, &playlist_id).await {
         Err(CollectionsError::NotFound) => {
             let stub = service
                 .private_stub(caller.user_id(), admin, &playlist_id)
@@ -167,7 +164,7 @@ pub async fn update_playlist_handler(
 ) -> HttpResult<Json<PlaylistDetail>> {
     Ok(Json(
         CollectionsService::new(&state)
-            .update_playlist(caller.user_id(), &playlist_id, &body)
+            .update_playlist(&caller, &playlist_id, &body)
             .await?,
     ))
 }
@@ -944,7 +941,7 @@ pub async fn copy_rotation_handler(
     Path(playlist_id): Path<String>,
 ) -> HttpResult<(StatusCode, Json<PlaylistDetail>)> {
     let copy = CollectionsService::new(&state)
-        .copy_rotation(caller.user_id(), &playlist_id)
+        .copy_rotation(&caller, &playlist_id)
         .await?;
     Ok((StatusCode::CREATED, Json(copy)))
 }

@@ -8,6 +8,7 @@ use utoipa::{IntoParams, ToSchema};
 
 use super::ledger::RequestStatus;
 use droppedneedle_catalog::discover::record::MadeFrom;
+use droppedneedle_catalog::local::models::LibraryPlace;
 
 /// What kind of thing a request asks for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize, ToSchema)]
@@ -192,21 +193,31 @@ pub struct IntakeResponse {
     pub message: String,
     /// Canonical MBID.
     pub musicbrainz_id: String,
-    /// Row status after this call.
+    /// Row status after this call: `imported` or `awaiting_approval` when
+    /// the server already held the album and it joined the caller's library
+    /// instead of downloading.
     pub status: RequestStatus,
     /// Linked download task, when dispatched.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub task_id: Option<String>,
+    /// Where the album stands in the caller's library when the server
+    /// already held it (`yours`, or `waiting` for an admin); absent when
+    /// the ask downloads.
+    pub place: Option<LibraryPlace>,
 }
 
 /// Exact-track intake response.
 #[derive(Debug, Clone, Serialize, ToSchema)]
 pub struct TrackIntakeResponse {
-    /// `queued` or `awaiting_approval`.
+    /// `queued` or `awaiting_approval`; `imported` when the server already
+    /// held the song and its album joined the caller's library.
     pub status: RequestStatus,
     /// Linked download task, when dispatched.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub task_id: Option<String>,
+    /// Where the song's album stands in the caller's library when the
+    /// server already held the song; absent when the ask downloads.
+    pub place: Option<LibraryPlace>,
 }
 
 /// Batch intake response.
@@ -220,6 +231,9 @@ pub struct BatchIntakeResponse {
     pub requested: u32,
     /// Rows skipped (duplicates, in-progress, unresolvable).
     pub skipped: u32,
+    /// Albums the server already held: they joined the caller's library
+    /// (or wait for an admin) and download nothing.
+    pub added: u32,
     /// Rows over the batch cap; always zero (cap rejects the batch instead).
     pub overflow: u32,
     /// Batch decision.
@@ -236,6 +250,8 @@ pub enum BatchIntakeStatus {
     AwaitingApproval,
     /// Every row was already asked for.
     AlreadyRequested,
+    /// The server held every album: they joined the caller's library.
+    Added,
     /// Nothing was recorded or started.
     Failed,
 }

@@ -313,6 +313,24 @@ pub fn recording_held(conn: &Connection, recording_mbid: &str) -> rusqlite::Resu
     )
 }
 
+/// The oldest live album holding `recording_mbid` (any case) on proof, as
+/// [`recording_held`] reads it: the album an ask for that song joins when
+/// the server holds it. `None` when none does.
+pub fn recording_album(
+    conn: &Connection,
+    recording_mbid: &str,
+) -> rusqlite::Result<Option<String>> {
+    if recording_mbid.is_empty() {
+        return Ok(None);
+    }
+    conn.prepare_cached(sql::RECORDING_ALBUM.text())?
+        .query_row(
+            params![recording_mbid.to_ascii_lowercase(), PROVIDER],
+            |row| row.get(0),
+        )
+        .optional()
+}
+
 /// The title and album artist of a live album a local-only album titled
 /// `title_folded` by `artist_folded` would repeat: one of that name, one
 /// owning `tagged_group`, or one the scan keyed on `tagged_release`.

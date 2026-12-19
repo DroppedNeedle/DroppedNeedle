@@ -7,10 +7,12 @@
 //! request, and the batch row, its albums and their requests land in one
 //! write: a refusal files nothing and records no batch. The batch id is
 //! the create's idempotency key, so a retried create answers the batch it
-//! made. Albums the library holds, or that someone already requested, are
+//! made. Albums the server holds any copy of join the caller's library
+//! under the approval rule; they, and albums someone already requested, are
 //! listed as skipped and never touched again. Removing a batch withdraws
 //! the owner's still-pending asks and, for an admin, moves the albums it
-//! brought in to the recycle bin.
+//! brought in to the recycle bin, unless someone else asked for, played or
+//! keeps them.
 //!
 //! Request state and ownership are read live on every view, never copied
 //! into the batch.
@@ -268,9 +270,13 @@ impl DiscoveryBatches {
             }
         }
         let ids: Vec<String> = wanted.iter().map(|(id, _)| id.clone()).collect();
-        // Fail closed: a batch must never request (and later recycle) an
-        // album the library already holds because the check failed.
-        let owned = self.owned(&ids).await?;
+        // The held door, failing closed: a batch never requests (and later
+        // recycles) an album the server holds any copy of. Each joins the
+        // caller's library under the approval rule, as an Add would, and
+        // is skipped, so removing the batch never touches it.
+        let service = RequestsService::new(&self.requests);
+        let owned =
+            crate::requests::service::add_any_held(&self.requests.library, caller, &ids).await?;
         let active = self
             .catalog
             .requested_albums(&ids)
@@ -321,10 +327,7 @@ impl DiscoveryBatches {
             items,
             made_from: body.made_from,
         };
-        match RequestsService::new(&self.requests)
-            .file_discovery_batch(caller, batch)
-            .await?
-        {
+        match service.file_discovery_batch(caller, batch).await? {
             BatchFiling::Filed => self.detail_of(head).await,
             BatchFiling::Taken { owner } => self.made(caller, &head.id, &owner).await,
         }

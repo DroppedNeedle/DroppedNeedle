@@ -49,7 +49,7 @@ pub const LOOPS: &[&str] = &[revisions::JOB_NAME, downloads::JOB_NAME];
 pub use model::{
     ActivityChanged, AutoDownloadEnqueued, CacheSyncProgress, ConcertsNew, DownloadProgress,
     DownloadsChanged, DropImportUpdated, Event, LayoutPolicyChanged, LayoutSharedChanged,
-    NowPlayingEntry, NowPlayingSnapshot, PersonalMixRefreshed, PlayQueueChanged, PlaylistImported,
-    PlaylistSyncChanged, RequestImported, RequestsDecided, SearchJobUpdated, StreamEvent,
-    StreamHello, UserNotice, WantedNotice, new_event_id,
+    LibraryChangeReason, LibraryChanged, NowPlayingEntry, NowPlayingSnapshot, PersonalMixRefreshed,
+    PlayQueueChanged, PlaylistImported, PlaylistSyncChanged, RequestImported, RequestsDecided,
+    SearchJobUpdated, StreamEvent, StreamHello, UserNotice, WantedNotice, new_event_id,
 };

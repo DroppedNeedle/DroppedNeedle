@@ -661,17 +661,23 @@ impl CollectionsService<'_> {
     /// has no owner; it lets them read nothing more.
     pub async fn get_playlist(
         &self,
-        user_id: &str,
-        admin: bool,
+        caller: &Principal,
         playlist_id: &str,
     ) -> Result<PlaylistDetail, CollectionsError> {
+        let user_id = caller.user_id();
         let row = self.readable_playlist(user_id, playlist_id).await?;
         let tracks = self
             .playlists()
             .visible_to(user_id)
-            .tracks(playlist_id)
+            .tracks_placed(&LibraryView::mine(caller), playlist_id)
             .await?;
-        Ok(detail(&row, user_id, admin, self.state.db.now_ms(), tracks))
+        Ok(detail(
+            &row,
+            user_id,
+            caller.is_admin(),
+            self.state.db.now_ms(),
+            tracks,
+        ))
     }
 
     /// The stub the caller's list shows for a playlist they may not read.
@@ -891,7 +897,7 @@ impl CollectionsService<'_> {
     /// lists carry is refused: a person never makes one of those.
     pub async fn create_playlist(
         &self,
-        user_id: &str,
+        caller: &Principal,
         body: &CreatePlaylistBody,
     ) -> Result<PlaylistDetail, CollectionsError> {
         if body.source_ref.as_deref().is_some_and(|source| {
@@ -902,23 +908,24 @@ impl CollectionsService<'_> {
             });
         }
         let id = self
-            .create_named(user_id, &body.name, body.source_ref.as_deref())
+            .create_named(caller.user_id(), &body.name, body.source_ref.as_deref())
             .await?;
-        self.get_playlist(user_id, false, &id).await
+        self.get_playlist(caller, &id).await
     }
 
     /// Rename a playlist. A missing name leaves it unchanged.
     pub async fn update_playlist(
         &self,
-        user_id: &str,
+        caller: &Principal,
         playlist_id: &str,
         body: &UpdatePlaylistBody,
     ) -> Result<PlaylistDetail, CollectionsError> {
+        let user_id = caller.user_id();
         match body.name.as_deref() {
             Some(name) => self.rename(user_id, playlist_id, name).await?,
             None => self.require_owner(user_id, playlist_id).await?,
         }
-        self.get_playlist(user_id, false, playlist_id).await
+        self.get_playlist(caller, playlist_id).await
     }
 
     /// Rename a playlist, reading nothing back.

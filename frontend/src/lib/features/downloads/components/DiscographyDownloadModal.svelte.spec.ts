@@ -28,6 +28,7 @@ const BATCH_OK = {
 	message: 'Requested 1 album',
 	requested: 1,
 	skipped: 0,
+	added: 0,
 	overflow: 0,
 	status: 'pending' as const
 };

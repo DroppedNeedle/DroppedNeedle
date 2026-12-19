@@ -82,7 +82,9 @@ describe('setup on a fresh server', () => {
 					username_display: 'owner',
 					providers: ['local'],
 					created_at: 1,
-					last_login_at: null
+					last_login_at: null,
+					library_mode: 'whole',
+					adds_need_approval: false
 				}
 			}
 		});

@@ -6,13 +6,18 @@ use super::{
 use crate::dispatch::{DispatchError, DispatchOrigin, DispatchTarget};
 use std::collections::HashSet;
 
+use super::held_add::{Held, held_for};
 use crate::db::to_u64;
 use crate::requests::auth::auto_approves;
 use crate::requests::batches::models::{BatchSource, CardDecisionResult};
 use crate::requests::batches::store::BatchStore;
 use crate::requests::error::RequestsError;
-use crate::requests::ledger::{CancelDecision, RequestRecord, RequestStatus, validate_mbid};
+use crate::requests::ledger::{
+    CancelDecision, RequestRecord, RequestStatus, WatchOutcome, validate_mbid,
+};
 use crate::requests::models::{ClearHistoryResponse, RequestKind};
+use crate::requests::settle::land_held;
+use crate::requests::sqlite::{lane_error, row_key};
 use droppedneedle_auth::{Admin, Principal};
 use droppedneedle_kernel::events::{RequestsDecided, UserNotice, new_event_id};
 
@@ -637,11 +642,10 @@ impl RequestsService {
                 message: "This request has no album version to take".to_owned(),
             });
         }
-        // A song the library holds now needs no album version. Checked
-        // before approval so a plain user reads why nothing will start.
-        if self.library_holds(&mbid).await? {
-            return Err(RequestsError::AlreadyInLibrary);
-        }
+        // A song the server holds now needs no album version: it lands for
+        // whoever waits on the row. Checked before approval so a plain user
+        // reads why nothing will start.
+        self.retry_door(kind, &mbid).await?;
         // Waiting for approval would drop the choice: the retry would be
         // dispatched later as a plain one.
         if !record.dispatch_authorized && !auto_approves(principal.role()) {
@@ -650,6 +654,40 @@ impl RequestsService {
             });
         }
         self.retry_with(principal, &mbid, kind, true).await
+    }
+
+    /// The held door for a retry, run for the row's requesters: an album the
+    /// server holds whole, or a song it holds, lands for everyone waiting
+    /// on the row (each under their own approval, never over a removal made
+    /// since their ask), and the answer says nothing will be fetched. An
+    /// album row settles as imported; a song row keeps its status.
+    async fn retry_door(&self, kind: RequestKind, mbid: &str) -> Result<(), RequestsError> {
+        let key = mbid.to_lowercase();
+        let Some(held) = held_for(&self.library, kind, std::slice::from_ref(&key))
+            .await?
+            .into_values()
+            .find(Held::complete)
+        else {
+            return Ok(());
+        };
+        match kind {
+            RequestKind::Album => {
+                self.store
+                    .settle_in_library(&key, WatchOutcome::InLibrary, self.now_epoch())
+                    .await?;
+            }
+            RequestKind::Track => {
+                let row = row_key(kind, &key);
+                let at = self.library.clock().now_ms();
+                self.library
+                    .write("requests.retry_held", move |tx| {
+                        Ok(land_held(tx, &row, &held.album_id, at)?)
+                    })
+                    .await
+                    .map_err(|error| lane_error("requests.retry_held", error))?;
+            }
+        }
+        Err(RequestsError::AlreadyInLibrary)
     }
 
     /// Retry one terminal ask; `album_version` takes a single from its
@@ -671,11 +709,9 @@ impl RequestsService {
                 status: record.status,
             });
         }
-        // A song that arrived another way after the request failed is not
-        // fetched again. A read that fails stays an error, never "not held".
-        if kind == RequestKind::Track && self.library_holds(&mbid).await? {
-            return Err(RequestsError::AlreadyInLibrary);
-        }
+        // What arrived another way after the request failed is not fetched
+        // again. A read that fails stays an error, never "not held".
+        self.retry_door(kind, &mbid).await?;
         let prior_status = record.status;
         let can_dispatch = record.dispatch_authorized || auto_approves(principal.role());
         let target = if can_dispatch {

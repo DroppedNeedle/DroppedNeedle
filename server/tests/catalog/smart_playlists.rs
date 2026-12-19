@@ -1098,6 +1098,7 @@ async fn deleted_create_key_prunes_after_30_day_ttl() {
         covers,
         releases,
         clock: Arc::clone(&rig.platform.clock),
+        events: rig.platform.events.clone(),
         smart_summaries: Arc::new(SmartSummaryCache::new()),
     };
     let router = request_scope(with_test_principal(

@@ -34,20 +34,7 @@ pub struct UserRecord {
     pub library: LibrarySetting,
 }
 
-/// Which albums a person's library shows.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, ToSchema)]
-#[serde(rename_all = "snake_case")]
-pub enum LibraryMode {
-    /// Every album the server holds, except those the person removed.
-    Whole,
-    /// Only the albums the person added.
-    Own,
-}
-
-droppedneedle_kernel::spelled!(LibraryMode {
-    Whole => "whole",
-    Own => "own",
-});
+pub use droppedneedle_kernel::runtime_config::sections::LibraryMode;
 
 /// An account's library setting, read with its role wherever a principal
 /// is made.
@@ -220,6 +207,12 @@ pub struct UserResponse {
     pub created_at: i64,
     /// Last login time, unix seconds.
     pub last_login_at: Option<i64>,
+    /// Which albums the account's library shows.
+    pub library_mode: LibraryMode,
+    /// The account's switch for whether an album it adds from the server
+    /// waits for an administrator, as stored. A trusted person's and an
+    /// administrator's adds never wait, whatever it says.
+    pub adds_need_approval: bool,
 }
 
 /// Own profile. Identity only; connected services and library stats belong
@@ -229,12 +222,6 @@ pub struct ProfileResponse {
     /// The account.
     #[serde(flatten)]
     pub user: UserResponse,
-    /// Which albums the caller's library shows.
-    pub library_mode: LibraryMode,
-    /// The account's switch for whether an album it adds from the server
-    /// waits for an administrator, as stored. A trusted person's and an
-    /// administrator's adds never wait, whatever it says.
-    pub adds_need_approval: bool,
 }
 
 /// Change display name.

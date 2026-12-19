@@ -15,6 +15,7 @@
 //! Wiring: the app mounts [`routes`], which also registers the paths in
 //! the API document.
 
+pub mod admin_library;
 pub mod copies;
 pub mod cursor;
 pub mod edition_tracks;
@@ -60,15 +61,19 @@ pub struct LibraryDeps {
     /// album's edition has; a release it does not hold counts from the
     /// files' tags.
     pub releases: crate::metadata::Catalog,
-    /// Wall clock for time-bounded smart playlist create receipts.
+    /// Wall clock for time-bounded smart playlist create receipts and the
+    /// stamps of an admin's library changes.
     pub clock: Arc<dyn droppedneedle_kernel::clock::Clock>,
+    /// People's notices: an admin changed their library.
+    pub events: droppedneedle_kernel::events::EventHub,
     /// Atomic per-user summary cache for saved smart playlists.
     pub smart_summaries: Arc<crate::collections::smart_playlists::SmartSummaryCache>,
 }
 
 /// The library read routes, at their full `/api/v3` paths. Every handler
-/// takes `User`, except the tag view, which takes `Admin`. The two POSTs
-/// (membership, resolve-tracks) are reads that take their ids in a body.
+/// takes `User`, except the tag view and an admin's library changes
+/// ([`admin_library`]), which take `Admin`. The two POSTs (membership,
+/// resolve-tracks) are reads that take their ids in a body.
 pub fn routes() -> Routes<LibraryDeps> {
     use handlers::*;
 
@@ -100,4 +105,7 @@ pub fn routes() -> Routes<LibraryDeps> {
         .user(routes!(list_genres))
         .user(routes!(list_decades))
         .user(routes!(list_suggestions))
+        .admin(routes!(admin_library::set_account_library))
+        .admin(routes!(admin_library::add_to_libraries))
+        .admin(routes!(admin_library::album_people))
 }

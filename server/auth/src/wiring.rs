@@ -157,6 +157,7 @@ impl AuthSetup {
                 security.clone(),
             ),
             security: security.clone(),
+            new_accounts: config_store.live(),
             clock: clock.clone(),
             ids: ids.clone(),
             crypto: crypto.clone(),
@@ -166,6 +167,7 @@ impl AuthSetup {
             jellyfin_directory: Arc::new(jellyfin_http.clone()),
             plex_directory: Arc::new(plex_tv.clone()),
             password_login,
+            events: platform.events.clone(),
         };
         // Every forwarded header is read through the trusted proxies (the
         // session gate's origin check, the login `Secure` cookie flag, and
@@ -217,6 +219,7 @@ impl AuthSetup {
             plex_tv,
             links,
             auth.sessions.clone(),
+            auth.users.clone(),
             base_path,
             &checks,
         );
