@@ -547,8 +547,8 @@ impl Journey {
 /// through Deezer's API, its tracklist fits, and the album is added at the
 /// free account's MP3 128 on the one session the status probe signed in.
 /// Deemix's files are read where its folder is mounted, land in the
-/// library, and the item leaves Deemix's queue. The status card shows the
-/// account from the probe cache.
+/// library, and the item leaves Deemix's queue, its folder with it. The
+/// status card shows the account from the probe cache.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_held_album_request_lands_from_deezer_once_deemix_is_on() {
     let journey = Journey::start(
@@ -563,6 +563,7 @@ async fn a_held_album_request_lands_from_deezer_once_deemix_is_on() {
         let name = format!("{position:02} - {}.mp3", title.replace('/', "_"));
         tagged(&album.join(name), "In Rainbows", title, position);
     }
+    std::fs::write(album.join("cover.jpg"), b"jpeg").expect("Deemix's cover");
 
     let (status, body) = journey
         .call(
@@ -644,6 +645,10 @@ async fn a_held_album_request_lands_from_deezer_once_deemix_is_on() {
         "the imported files left Deemix's folder"
     );
     journey.removed("album_14880659_1").await;
+    assert!(
+        !album.exists(),
+        "the album folder left holding only Deemix's cover went"
+    );
 
     let card = journey
         .app

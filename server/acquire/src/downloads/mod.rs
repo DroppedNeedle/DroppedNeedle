@@ -24,6 +24,7 @@
 //! - [`http`] the queue routes and the upgrade routes. Manual searches are
 //!   in [`search_http`]; held files are in [`crate::held`].
 
+pub mod deezer_files;
 pub mod http;
 pub mod journal;
 pub mod landing_rows;
