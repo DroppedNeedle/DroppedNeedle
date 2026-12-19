@@ -1,6 +1,6 @@
 import { v3 } from '$lib/api/v3/endpoint';
 import { api } from '$lib/api/client';
-import { ApiError, isAlreadyInLibrary } from '$lib/api/errors';
+import { ApiError, errorMessage, isAlreadyInLibrary } from '$lib/api/errors';
 import { authStore } from '$lib/stores/authStore.svelte';
 import { toastStore } from '$lib/stores/toast';
 import type { RequestKind } from './types';
@@ -12,6 +12,7 @@ import {
 	applyEffects,
 	createAppMutation,
 	type Effect,
+	libraryAdminActed,
 	pendingApprovalsChanged,
 	playlistRequestStatesChanged,
 	playlistSyncApprovalsChanged
@@ -25,10 +26,6 @@ export interface RequestActionVars {
 export interface BatchCancelVars {
 	mbids: string[];
 	kind: RequestKind;
-}
-
-function errorMessage(err: unknown, fallback: string): string {
-	return err instanceof Error && err.message ? err.message : fallback;
 }
 
 // Every request mutation sweeps the requests prefix (active, history, and
@@ -221,6 +218,36 @@ export const createDecideApprovalBatchMutation = () =>
 		onError: (err) =>
 			toastStore.show({
 				message: errorMessage(err, 'Could not decide those requests'),
+				type: 'error'
+			})
+	}));
+
+/**
+ * Decide one person's "Add from the server" card: `approve` join their
+ * library and `reject` go back on the server. Nothing downloads.
+ */
+export const createDecideLibraryAddsMutation = () =>
+	createAppMutation(() => ({
+		mutationFn: (vars: { userId: string; approve: string[]; reject: string[] }) =>
+			api.v3.POST(
+				v3('/api/v3/requests/approvals/library-adds/{user_id}/decide', {
+					path: { user_id: vars.userId }
+				}),
+				{ approve_ids: vars.approve, reject_ids: vars.reject }
+			),
+		onMutate: () => ({ userId: authStore.user?.id }),
+		effects: (_data, _vars, context) =>
+			sameUser(context.userId) ? [libraryAdminActed(context.userId)] : [],
+		onSuccess: (data, _vars, context) => {
+			if (!sameUser(context.userId)) return;
+			toastStore.show({
+				message: `Approved ${data.approved}, rejected ${data.rejected}.`,
+				type: data.approved > 0 ? 'success' : 'info'
+			});
+		},
+		onError: (err) =>
+			toastStore.show({
+				message: errorMessage(err, 'Could not decide those asks'),
 				type: 'error'
 			})
 	}));

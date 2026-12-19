@@ -85,6 +85,7 @@ const blocks = {
 	'live-events': 'services',
 	'lidarr-import': 'services',
 	accounts: 'users',
+	'new-accounts': 'users',
 	'default-limits': 'users',
 	passwords: 'sign-in',
 	'single-sign-on': 'sign-in',

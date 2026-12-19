@@ -40,6 +40,13 @@
 		PencilLine
 	} from 'lucide-svelte';
 	import UserQuotaEditor from '$lib/features/settings/components/UserQuotaEditor.svelte';
+	import UserLibraryEditor from '$lib/features/settings/components/UserLibraryEditor.svelte';
+	import {
+		createSaveNewAccountsMutation,
+		getNewAccountsQuery
+	} from '$lib/features/settings/queries/SectionSettingsQueries.svelte';
+	import SegmentedChoice from '$lib/ui/SegmentedChoice.svelte';
+	import ToggleRow from '$lib/ui/ToggleRow.svelte';
 	import UserCustomCssRow from '$lib/features/settings/components/UserCustomCssRow.svelte';
 	import {
 		getDownloadPolicyQuery,
@@ -150,8 +157,9 @@
 	const quotaOpen = new SvelteSet<string>();
 	// The open editors: closing one, or turning the page, asks first while it has edits.
 	const quotaEditors: Record<string, UserQuotaEditor | null> = {};
+	const libraryEditors: Record<string, UserLibraryEditor | null> = {};
 	const quotaForms = (ids: Iterable<string>) =>
-		[...ids].flatMap((id) => quotaEditors[id]?.form ?? []);
+		[...ids].flatMap((id) => [quotaEditors[id]?.form, libraryEditors[id]?.form].filter((f) => !!f));
 	function toggleQuota(userId: string) {
 		if (quotaOpen.has(userId)) confirmDiscard(quotaForms([userId]), () => quotaOpen.delete(userId));
 		else quotaOpen.add(userId);
@@ -182,6 +190,12 @@
 			default_storage_quota_gb: policy.default_storage_quota_gb ?? 0
 		})
 	});
+	// What a new account starts with; existing accounts keep their own.
+	const newAccountsQuery = getNewAccountsQuery();
+	const newAccounts = createSettingsSection(newAccountsQuery, createSaveNewAccountsMutation(), {
+		savedMessage: 'New account defaults saved.'
+	});
+
 	const limits = $derived(policyQuery.data);
 	const limitsLine = $derived.by(() => {
 		const policy = limits;
@@ -535,11 +549,17 @@
 							</div>
 							<div class="flex-1 min-w-32">
 								<p class="font-bold truncate">{user.display_name}</p>
-								{#if user.username_display ?? user.username}
-									<p class="font-mono text-xs text-muted truncate">
-										@{user.username_display ?? user.username}
-									</p>
-								{/if}
+								<p class="font-mono text-xs text-muted truncate">
+									{#if user.username_display ?? user.username}
+										@{user.username_display ?? user.username} ·
+									{/if}
+									<span class="uppercase">
+										{user.library_mode === 'own' ? 'Own library' : 'Whole library'}{user.role ===
+											'user' && user.adds_need_approval
+											? ' · Adds need approval'
+											: ''}
+									</span>
+								</p>
 								{#if user.email}
 									<p class="text-xs text-muted truncate">{user.email}</p>
 								{/if}
@@ -597,7 +617,7 @@
 									<IconButton
 										size="sm"
 										icon={Gauge}
-										label="Quota and custom CSS"
+										label="Library, quota and custom CSS"
 										active={quotaOpen.has(user.id)}
 										aria-expanded={quotaOpen.has(user.id)}
 										onclick={() => toggleQuota(user.id)}
@@ -638,6 +658,7 @@
 							</div>
 						</div>
 						{#if quotaOpen.has(user.id)}
+							<UserLibraryEditor bind:this={libraryEditors[user.id]} {user} />
 							<UserQuotaEditor
 								bind:this={quotaEditors[user.id]}
 								userId={user.id}
@@ -678,6 +699,41 @@
 				people. <strong class="text-base-content">Trusted</strong>: requests go through without
 				approval. <strong class="text-base-content">User</strong>: requests wait for an admin.
 			</p>
+		</SettingsRow>
+		<SettingsRow block="new-accounts">
+			{#snippet value()}
+				<SettingsValue
+					loading={!newAccountsQuery.data && !newAccountsQuery.isError}
+					failed={!newAccountsQuery.data && newAccountsQuery.isError}
+					text={newAccountsQuery.data?.library_mode === 'whole' ? 'Whole library' : 'Own library'}
+					quiet={newAccountsQuery.data?.adds_need_approval
+						? 'adds need approval'
+						: 'adds are instant'}
+				/>
+			{/snippet}
+			<QueryBoundary query={newAccounts} what="the new account defaults">
+				{#snippet children(draft)}
+					<div class="space-y-1">
+						<p class="text-sm font-semibold">New accounts start with</p>
+						<SegmentedChoice
+							label="New accounts start with"
+							size="sm"
+							options={[
+								{ value: 'own', label: 'Own library' },
+								{ value: 'whole', label: 'Whole library' }
+							]}
+							bind:value={draft.library_mode}
+						/>
+						<p class="text-xs text-muted">Doesn't change existing accounts.</p>
+					</div>
+					<ToggleRow
+						label="New accounts' adds need approval"
+						description="Off: their adds are instant."
+						bind:checked={draft.adds_need_approval}
+					/>
+					<SaveBar {...newAccounts.bar} />
+				{/snippet}
+			</QueryBoundary>
 		</SettingsRow>
 		<SettingsRow block="default-limits">
 			{#snippet value()}

@@ -70,7 +70,7 @@ const SECTION_FIX: Record<string, string | null> = {
 	musicbrainz_settings: settingsPath('musicbrainz-source'),
 	backups: settingsPath('backup-schedule'),
 	security_settings: settingsPagePath('sign-in'),
-	new_accounts: settingsPagePath('users'),
+	new_accounts: settingsPath('new-accounts'),
 	public_address: settingsPath('public-address'),
 	oidc_settings: settingsPath('single-sign-on'),
 	plugins: settingsPath('installed-plugins'),

@@ -34,7 +34,11 @@
 	const approvalsQuery = getApprovalsQuery(() => authStore.isAdmin);
 	const batchesQuery = getApprovalBatchesQuery(() => authStore.isAdmin);
 	const approvalItems = $derived<RequestItem[]>(approvalsQuery.data?.items ?? []);
-	const cards = $derived(batchesQuery.data?.cards ?? []);
+	// One card per press and per person asking to add albums from the server.
+	const cards = $derived([
+		...(batchesQuery.data?.library_adds ?? []),
+		...(batchesQuery.data?.cards ?? [])
+	]);
 	const approvalLoading = $derived(approvalsQuery.isPending || batchesQuery.isPending);
 	const approvalError = $derived(
 		approvalsQuery.isError || batchesQuery.isError ? "Couldn't load pending approvals" : null
