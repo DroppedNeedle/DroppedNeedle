@@ -2,6 +2,7 @@
 //! the one session DroppedNeedle keeps with it, the album and bitrate a
 //! task takes, and the source the download worker drives.
 
+mod cleanup;
 pub mod client;
 pub mod models;
 pub mod pick;
