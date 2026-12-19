@@ -12,6 +12,7 @@ use rusqlite::Connection;
 use rusqlite::types::Value;
 
 use super::sql::{RandomPick, ViewRule, view_random_tracks};
+use super::tracks::sql::{CheckpointOrder, view_track_marks, view_tracks_from};
 use super::{LibraryView, Seen, album_places_known_on_conn};
 use crate::local::models::LibraryPlace;
 use crate::local::player::first_text;
@@ -111,68 +112,121 @@ const DRAW_ROUNDS: usize = 4;
 /// it draws them: below this the library is small enough to sort.
 const DRAW_HEADROOM: u128 = 4;
 
-/// The whole library's own shortcuts for a player track page: taken only
-/// where the caller's view narrows nothing, each reading the head in its
-/// own read so everyone else falls back to the page with their view.
+/// Every `step`-th search key `found` answers, kept while walking.
+fn checkpoints(mut found: rusqlite::Rows<'_>, step: usize) -> rusqlite::Result<Vec<u64>> {
+    let mut marks = Vec::new();
+    let mut walked = 0_usize;
+    while let Some(row) = found.next()? {
+        if walked.is_multiple_of(step) {
+            marks.push(unsigned(row.get::<_, i64>(0)?));
+        }
+        walked += 1;
+    }
+    Ok(marks)
+}
+
+/// The player track pages' own shortcuts.
 impl LocalCatalog {
-    /// A page of the whole library in insertion order at a deep `offset`:
-    /// it starts from the checkpoint at or before it, so it walks fewer
-    /// than `every` keys before the page. The checkpoints, every
-    /// `every`-th search key, are read once per catalog revision. `None`
-    /// when `view` narrows the library: the checkpoints count everyone's.
-    pub(crate) async fn natural_page_from(
+    /// A deep page in insertion or title order, for the player apps' full
+    /// syncs, read with the head in one read. A view that narrows nothing
+    /// reads as before: its own page in title order, and in insertion order
+    /// the page from everyone's checkpoint at or before `offset` (every
+    /// `every`-th search key, remembered per catalog revision). A narrowed
+    /// view is empty at once past its last track, and otherwise starts from
+    /// its own checkpoint: every `every`-th track it keeps in that order,
+    /// remembered per catalog revision and change of the person's library.
+    /// Either way the page walks fewer than `every` tracks before it starts.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) async fn view_page_from(
         &self,
         view: &LibraryView,
+        order: CheckpointOrder,
         limit: u64,
         offset: u64,
         every: u64,
-    ) -> Result<Option<(Vec<String>, Seen)>, StoreError> {
-        if !view.may_be_everything() {
-            return Ok(None);
-        }
+        page: impl FnOnce(&Seen) -> String + Send + 'static,
+        values: Vec<Value>,
+    ) -> Result<(Vec<String>, Seen), StoreError> {
         let every = every.max(1);
         let step = usize::try_from(every).unwrap_or(usize::MAX);
-        let marks = self
-            .totals(
-                format!("player.tracks.checkpoints {step}"),
-                "player.tracks.checkpoints",
-                move |conn| {
-                    let keys = rows(conn, sql::PLAYER_NATURAL_KEYS.text(), &[], |row| {
-                        row.get::<_, i64>(0)
-                    })?;
-                    Ok(keys.into_iter().step_by(step).map(unsigned).collect())
-                },
-            )
-            .await?;
         let at = usize::try_from(offset / every).unwrap_or(usize::MAX);
-        let from = marks.get(at).copied();
-        let values = from.map(|from| {
-            vec![
-                count(from),
-                count(from),
-                count(limit),
-                count(offset % every),
-            ]
-        });
-        let view = view.clone();
-        let (ids, seen) = self
+        let skip = offset % every;
+        let (asked, memo) = (view.clone(), self.catalog_memo());
+        let (everyone, seen, revision, page) = self
             .read("player.tracks", move |conn| {
-                let seen = Seen::rule_in(conn, &view)?;
-                let ids = match values {
-                    Some(values) if seen.is_everything() => rows(
+                let seen = Seen::rule_in(conn, &asked)?;
+                if seen.is_everything() && order == CheckpointOrder::Title {
+                    let ids = seen.rows(conn, &page(&seen), &values, first_text)?;
+                    return Ok((Some(ids), seen, 0, None));
+                }
+                let revision: i64 = scalar(conn, sql::CATALOG_REVISION.text(), &[])?;
+                if !seen.is_everything() {
+                    return Ok((None, seen, revision, Some((page, values))));
+                }
+                let key = format!("player.tracks.checkpoints {step}");
+                let marks = match memo.recall_counted(revision, &key) {
+                    Some(marks) => marks,
+                    None => {
+                        let mut keys = conn.prepare_cached(sql::PLAYER_NATURAL_KEYS.text())?;
+                        let marks = checkpoints(keys.raw_query(), step)?;
+                        memo.keep_counted(revision, key, marks.clone());
+                        marks
+                    }
+                };
+                // No checkpoint there: the offset is past the last track.
+                let ids = match marks.get(at) {
+                    Some(&from) => rows(
                         conn,
                         sql::PLAYER_NATURAL_PAGE_FROM.text(),
-                        &values,
+                        &[count(from), count(from), count(limit), count(skip)],
                         first_text,
                     )?,
-                    // No checkpoint there: the offset is past the last
-                    // track, of everyone's library and so of any view's.
-                    _ => Vec::new(),
+                    None => Vec::new(),
                 };
-                Ok((ids, seen))
+                Ok((Some(ids), seen, revision, None))
             })
             .await?;
-        Ok((seen.is_everything() || from.is_none()).then_some((ids, seen)))
+        let (Some((page, values)), None) = (page, &everyone) else {
+            return Ok((everyone.unwrap_or_default(), seen));
+        };
+        let Some(key) = seen.remembered_as(seen.rule(), &format!("player.tracks.marks {order:?}"))
+        else {
+            let text = page(&seen);
+            let ids = self.seen_ids("player.tracks", &seen, text, values).await?;
+            return Ok((ids, seen));
+        };
+        if offset >= self.stats(view).await?.total_tracks {
+            return Ok((Vec::new(), seen));
+        }
+        let rule = seen.walk_rule(false);
+        let reader = seen.clone();
+        let marks = self
+            .totals_at(Some(revision), key, "player.tracks.marks", move |conn| {
+                let mut keys = conn.prepare_cached(&view_track_marks(order, rule))?;
+                reader.bind(&mut keys, &[])?;
+                checkpoints(keys.raw_query(), step)
+            })
+            .await?;
+        let Some(&from) = marks.get(at) else {
+            return Ok((Vec::new(), seen));
+        };
+        let ids = self
+            .seen_ids(
+                "player.tracks.from",
+                &seen,
+                view_tracks_from(order, rule),
+                vec![count(from), count(limit), count(skip)],
+            )
+            .await?;
+        if !ids.is_empty() {
+            return Ok((ids, seen));
+        }
+        // Short of its last track, an empty page means the checkpoint's
+        // track went since the marks were read: the page from the start
+        // answers instead.
+        let text = page(&seen);
+        let ids = self.seen_ids("player.tracks", &seen, text, values).await?;
+        Ok((ids, seen))
     }
 
     /// `limit` streamable tracks picked at random from `view`, in the order

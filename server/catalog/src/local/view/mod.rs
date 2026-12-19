@@ -123,19 +123,6 @@ impl LibraryView {
     pub(crate) fn kind(&self) -> LibraryViewKind {
         self.kind
     }
-
-    /// Whether this view can resolve to `ViewRule::Everything` (narrows
-    /// nothing). Whole-library `Mine`, own-library `NotMine` (when empty),
-    /// and `Server` can; own-library `Mine`, whole-library `NotMine`, and
-    /// `Nobody` cannot.
-    pub(crate) fn may_be_everything(&self) -> bool {
-        match self.kind {
-            LibraryViewKind::Server => true,
-            LibraryViewKind::Mine => self.whole,
-            LibraryViewKind::NotMine => !self.whole,
-            LibraryViewKind::Nobody => false,
-        }
-    }
 }
 
 /// How much the server holds, for the estimates: a little old is as good.
@@ -782,7 +769,11 @@ impl Seen {
     /// Bind the rule's values by name and `values` to every other
     /// parameter in order, so a statement takes the view wherever its text
     /// puts it.
-    fn bind(&self, statement: &mut Statement<'_>, values: &[Value]) -> rusqlite::Result<()> {
+    pub(crate) fn bind(
+        &self,
+        statement: &mut Statement<'_>,
+        values: &[Value],
+    ) -> rusqlite::Result<()> {
         let mut rest = values.iter();
         for at in 1..=statement.parameter_count() {
             match statement.parameter_name(at) {
