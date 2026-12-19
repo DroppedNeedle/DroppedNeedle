@@ -14,6 +14,7 @@ import {
 	downloadsChanged,
 	dropImportsChanged,
 	favoritesChanged,
+	followedArtistsChanged,
 	jamChanged,
 	layoutChanged,
 	libraryActivityChanged,
@@ -161,6 +162,14 @@ export const EVENT_TABLE: { [N in ServerEventName]: EventEntry<N> } = {
 			type: data.not_found.length > 0 ? 'info' : 'success'
 		})
 	},
+	followed_artists_imported: {
+		effects: (_, { userId }) => [spotifyPlaylistsChanged(userId), followedArtistsChanged(userId)],
+		toast: (data) => ({
+			id: `followed-artists:${data.event_id}`,
+			message: followedArtistsMessage(data),
+			type: data.not_found.length > 0 ? 'info' : 'success'
+		})
+	},
 	drop_import_updated: {
 		effects: (_, { userId }) => [dropImportsChanged(userId)]
 	},
@@ -271,6 +280,16 @@ export function savedAlbumsMessage(data: ServerEventData<'saved_albums_imported'
 	if (data.not_found.length > 0) {
 		const more = data.not_found.length > 3 ? ` and ${data.not_found.length - 3} more` : '';
 		message += ` Not found on MusicBrainz: ${data.not_found.slice(0, 3).join('; ')}${more}.`;
+	}
+	return message;
+}
+
+/** What a followed-artists import did, naming up to three artists it couldn't match. */
+export function followedArtistsMessage(data: ServerEventData<'followed_artists_imported'>): string {
+	let message = `Followed artists: ${data.followed} followed, ${data.already_following} already followed.`;
+	if (data.not_found.length > 0) {
+		const more = data.not_found.length > 3 ? ` and ${data.not_found.length - 3} more` : '';
+		message += ` Not linked on MusicBrainz: ${data.not_found.slice(0, 3).join('; ')}${more}.`;
 	}
 	return message;
 }

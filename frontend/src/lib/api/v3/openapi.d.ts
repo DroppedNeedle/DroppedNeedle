@@ -188,6 +188,30 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v3/acquire/spotify/followed-artists/import": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Follow the artists the caller follows on Spotify: queue the import
+         *     unless one is queued or running, and answer at once. The import follows
+         *     each artist MusicBrainz links to its Spotify page, with auto-download
+         *     off, then tells the caller's open tabs what it did
+         *     (`followed_artists_imported`). A link made before followed artists
+         *     could be read is refused until the caller reconnects.
+         */
+        post: operations["import_followed_artists"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v3/acquire/spotify/liked-songs/import": {
         parameters: {
             query?: never;
@@ -20251,6 +20275,26 @@ export interface components {
             /** @description Followed artists. */
             artists: components["schemas"]["FollowedArtist"][];
         };
+        /**
+         * @description `followed_artists_imported`: a Spotify followed-artists import
+         *     finished, with what it did.
+         */
+        FollowedArtistsImported: {
+            /**
+             * Format: int32
+             * @description Artists followed before.
+             */
+            already_following: number;
+            /** @description Id for de-duplication. */
+            event_id: string;
+            /**
+             * Format: int32
+             * @description Artists followed now.
+             */
+            followed: number;
+            /** @description The names of the artists MusicBrainz didn't link. */
+            not_found: string[];
+        };
         /** @description Request body to forget an empty album: the revisions the page showed. */
         ForgetAlbumBody: {
             /**
@@ -33013,6 +33057,18 @@ export interface components {
             /** @description `accounts.spotify.com/authorize` URL with state. */
             auth_url: string;
         };
+        /** @description The artists the caller follows on Spotify, as the Import page lists them. */
+        SpotifyFollowedArtists: {
+            /** @description Whether the link may read them (`user-follow-read`). */
+            access: components["schemas"]["LikedSongsAccess"];
+            /**
+             * Format: int64
+             * @description How many there are, when the link may read them.
+             */
+            artist_count?: number | null;
+            /** @description An import of them is queued or running. */
+            importing: boolean;
+        };
         /** @description Import start. */
         SpotifyImportRequest: {
             /** @description Name for the internal playlist record. */
@@ -33073,6 +33129,8 @@ export interface components {
         };
         /** @description Owned playlists. */
         SpotifyPlaylistListResponse: {
+            /** @description The artists the caller follows. */
+            followed_artists: components["schemas"]["SpotifyFollowedArtists"];
             /** @description The caller's Liked Songs. */
             liked_songs: components["schemas"]["SpotifyLikedSongs"];
             /** @description Playlists owned by the caller's Spotify account. */
@@ -33351,6 +33409,11 @@ export interface components {
             data: components["schemas"]["SavedAlbumsImported"];
             /** @enum {string} */
             event: "saved_albums_imported";
+        } | {
+            /** @description To one user: their Spotify followed-artists import finished. */
+            data: components["schemas"]["FollowedArtistsImported"];
+            /** @enum {string} */
+            event: "followed_artists_imported";
         } | {
             /** @description To one user: their drop-import job moved. */
             data: components["schemas"]["DropImportUpdated"];
@@ -36502,6 +36565,51 @@ export interface operations {
             };
             /** @description Spotify is not set up, or no Redirect Origin is set and the request names no address to build one from */
             400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    import_followed_artists: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Import queued */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Spotify is not linked (IMPORT_NOT_CONFIGURED) */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Not authenticated */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description The link cannot read followed artists (SPOTIFY_RECONNECT_NEEDED) */
+            409: {
                 headers: {
                     [name: string]: unknown;
                 };

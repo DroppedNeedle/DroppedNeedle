@@ -266,6 +266,52 @@ pub struct AlbumTrack {
     pub name: String,
 }
 
+/// One page of the caller's followed artists, `GET /me/following` with
+/// `type=artist`, after Spotify's Get Followed Artists reference on
+/// 2026-12-18 (`artists` of `items`, `next`, `cursors.after`, `total`;
+/// cursor paging, still open to development-mode apps).
+///
+/// Checked against the Spotify mock's `spotify_following`.
+#[derive(Debug, Deserialize)]
+pub struct FollowedArtistsPage {
+    /// The page.
+    pub artists: ArtistCursorPage,
+}
+
+/// A cursor page of artists.
+#[derive(Debug, Deserialize)]
+pub struct ArtistCursorPage {
+    /// The artists on this page.
+    pub items: Vec<FollowedArtist>,
+    /// Address of the next page; null on the last.
+    #[serde(default)]
+    pub next: Option<String>,
+    /// Where the next page starts.
+    #[serde(default)]
+    pub cursors: Option<Cursors>,
+    /// Followed artists across every page.
+    #[serde(default)]
+    pub total: Option<i64>,
+}
+
+/// The cursor of a cursor page.
+#[derive(Debug, Deserialize)]
+pub struct Cursors {
+    /// The id the next page starts after.
+    #[serde(default)]
+    pub after: Option<String>,
+}
+
+/// One followed artist.
+#[derive(Debug, Deserialize)]
+pub struct FollowedArtist {
+    /// Spotify artist id.
+    pub id: String,
+    /// Artist name.
+    #[serde(default)]
+    pub name: String,
+}
+
 /// One page of a playlist's entries, `GET /playlists/{id}/items`.
 ///
 /// Checked against the Spotify mock's `spotify_items`.

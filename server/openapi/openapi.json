@@ -394,6 +394,57 @@
         ]
       }
     },
+    "/api/v3/acquire/spotify/followed-artists/import": {
+      "post": {
+        "tags": [
+          "imports"
+        ],
+        "summary": "Follow the artists the caller follows on Spotify: queue the import\nunless one is queued or running, and answer at once. The import follows\neach artist MusicBrainz links to its Spotify page, with auto-download\noff, then tells the caller's open tabs what it did\n(`followed_artists_imported`). A link made before followed artists\ncould be read is refused until the caller reconnects.",
+        "operationId": "import_followed_artists",
+        "responses": {
+          "202": {
+            "description": "Import queued"
+          },
+          "400": {
+            "description": "Spotify is not linked (IMPORT_NOT_CONFIGURED)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not authenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The link cannot read followed artists (SPOTIFY_RECONNECT_NEEDED)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": [
+              "user"
+            ]
+          }
+        ]
+      }
+    },
     "/api/v3/acquire/spotify/liked-songs/import": {
       "post": {
         "tags": [
@@ -65653,6 +65704,41 @@
           }
         }
       },
+      "FollowedArtistsImported": {
+        "type": "object",
+        "description": "`followed_artists_imported`: a Spotify followed-artists import\nfinished, with what it did.",
+        "required": [
+          "followed",
+          "already_following",
+          "not_found",
+          "event_id"
+        ],
+        "properties": {
+          "already_following": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Artists followed before.",
+            "minimum": 0
+          },
+          "event_id": {
+            "type": "string",
+            "description": "Id for de-duplication."
+          },
+          "followed": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Artists followed now.",
+            "minimum": 0
+          },
+          "not_found": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The names of the artists MusicBrainz didn't link."
+          }
+        }
+      },
       "ForgetAlbumBody": {
         "type": "object",
         "description": "Request body to forget an empty album: the revisions the page showed.",
@@ -94177,6 +94263,32 @@
           }
         }
       },
+      "SpotifyFollowedArtists": {
+        "type": "object",
+        "description": "The artists the caller follows on Spotify, as the Import page lists them.",
+        "required": [
+          "access",
+          "importing"
+        ],
+        "properties": {
+          "access": {
+            "$ref": "#/components/schemas/LikedSongsAccess",
+            "description": "Whether the link may read them (`user-follow-read`)."
+          },
+          "artist_count": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "How many there are, when the link may read them."
+          },
+          "importing": {
+            "type": "boolean",
+            "description": "An import of them is queued or running."
+          }
+        }
+      },
       "SpotifyImportRequest": {
         "type": "object",
         "description": "Import start.",
@@ -94326,9 +94438,14 @@
         "required": [
           "playlists",
           "liked_songs",
-          "saved_albums"
+          "saved_albums",
+          "followed_artists"
         ],
         "properties": {
+          "followed_artists": {
+            "$ref": "#/components/schemas/SpotifyFollowedArtists",
+            "description": "The artists the caller follows."
+          },
           "liked_songs": {
             "$ref": "#/components/schemas/SpotifyLikedSongs",
             "description": "The caller's Liked Songs."
@@ -95012,6 +95129,26 @@
                 "type": "string",
                 "enum": [
                   "saved_albums_imported"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "To one user: their Spotify followed-artists import finished.",
+            "required": [
+              "data",
+              "event"
+            ],
+            "properties": {
+              "data": {
+                "$ref": "#/components/schemas/FollowedArtistsImported",
+                "description": "To one user: their Spotify followed-artists import finished."
+              },
+              "event": {
+                "type": "string",
+                "enum": [
+                  "followed_artists_imported"
                 ]
               }
             }

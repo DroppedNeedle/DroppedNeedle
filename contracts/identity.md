@@ -146,6 +146,10 @@ for debate). Read `AGENTS.md` first.
   each album with the same cached `AlbumResolver` (its listing plus the
   ISRCs of up to two of its tracks); an unproven album is named to the user,
   never requested by name.
+- Spotify followed-artists import follows an artist only when MusicBrainz
+  links exactly one non-special artist to that Spotify artist page
+  (`AlbumResolver::spotify_artist`, `url?resource=` with `artist-rels`);
+  never by name.
 - **Spotify compilation override** (`pick_own_group` in `spotify_albums.rs`):
   when Spotify files a song on a compilation (type, Various Artists, or all MB
   groups under that title are Compilation/Soundtrack), request it on the

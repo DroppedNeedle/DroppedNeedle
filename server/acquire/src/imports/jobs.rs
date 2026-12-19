@@ -24,7 +24,8 @@ use std::time::Duration;
 
 use droppedneedle_kernel::db::{Db, DbError, Lane};
 use droppedneedle_kernel::events::{
-    EventHub, PlaylistImported, SavedAlbumsImported, UserNotice, new_event_id,
+    EventHub, FollowedArtistsImported, PlaylistImported, SavedAlbumsImported, UserNotice,
+    new_event_id,
 };
 use droppedneedle_kernel::jobs::BoxFuture;
 use droppedneedle_kernel::jobs::queue::{
@@ -35,7 +36,8 @@ use serde::{Deserialize, Serialize};
 use super::saved_albums::{SavedAlbumsFiling, SavedAlbumsTaken};
 use super::spotify::{ImportFailure, SpotifyImportService};
 use super::spotify_client::SpotifyError;
-use super::{LIKED_SONGS_REF, SAVED_ALBUMS_REF};
+use super::{FOLLOWED_ARTISTS_REF, LIKED_SONGS_REF, SAVED_ALBUMS_REF};
+use crate::follows::{Follows, ImportArtist};
 
 /// The import job kind.
 pub const KIND: JobKind = JobKind::new("spotify.import");
@@ -188,23 +190,67 @@ impl SpotifyImports {
 pub struct SpotifyImportJobs {
     service: Arc<SpotifyImportService>,
     saved: Arc<SavedAlbumsFiling>,
+    follows: Follows,
     events: EventHub,
 }
 
 impl SpotifyImportJobs {
-    /// Imports run by `service`, saved albums filed by `saved`; each
-    /// finished one is announced on `events`.
+    /// Imports run by `service`, saved albums filed by `saved` and
+    /// followed artists followed through `follows`; each finished one is
+    /// announced on `events`.
     pub fn new(
         service: Arc<SpotifyImportService>,
         saved: Arc<SavedAlbumsFiling>,
+        follows: Follows,
         events: EventHub,
     ) -> Self {
         Self {
             service,
             saved,
+            follows,
             events,
         }
     }
+}
+
+/// What a followed-artists import did.
+struct ArtistsFollowed {
+    followed: usize,
+    already_following: usize,
+    not_found: Vec<String>,
+}
+
+/// Read the artists the user follows on Spotify and follow those
+/// MusicBrainz links, as the Lidarr import does, with auto-download off.
+async fn import_followed_artists(
+    service: &SpotifyImportService,
+    follows: &Follows,
+    user_id: &str,
+) -> Result<ArtistsFollowed, ImportFailure> {
+    let artists = service.followed_artists(user_id).await?;
+    let mut seen = std::collections::HashSet::new();
+    let mut proven = Vec::new();
+    let mut not_found = Vec::new();
+    for artist in artists {
+        match artist.mbid {
+            Some(mbid) if seen.insert(mbid.clone()) => proven.push(ImportArtist {
+                mbid,
+                name: artist.name,
+                monitors_new: false,
+            }),
+            Some(_) => {}
+            None => not_found.push(artist.name),
+        }
+    }
+    let outcome = follows
+        .import(user_id, proven)
+        .await
+        .map_err(|error| ImportFailure::Spotify(SpotifyError::Store(format!("{error:?}"))))?;
+    Ok(ArtistsFollowed {
+        followed: outcome.imported,
+        already_following: outcome.already_following,
+        not_found,
+    })
 }
 
 /// Read the user's saved albums and file them.
@@ -226,9 +272,10 @@ async fn import_saved_albums(
 
 impl JobHandler for SpotifyImportJobs {
     fn run(&self, job: JobCtx) -> BoxFuture<'static, Outcome> {
-        let (service, saved, events) = (
+        let (service, saved, follows, events) = (
             self.service.clone(),
             self.saved.clone(),
+            self.follows.clone(),
             self.events.clone(),
         );
         Box::pin(async move {
@@ -242,6 +289,10 @@ impl JobHandler for SpotifyImportJobs {
                 import_saved_albums(&service, &saved, &import.user_id)
                     .await
                     .map(|taken| announce_saved_albums(&events, &import.user_id, taken))
+            } else if import.spotify_playlist_id == FOLLOWED_ARTISTS_REF {
+                import_followed_artists(&service, &follows, &import.user_id)
+                    .await
+                    .map(|done| announce_followed_artists(&events, &import.user_id, done))
             } else {
                 service
                     .populate_playlist(
@@ -276,7 +327,7 @@ impl JobHandler for SpotifyImportJobs {
                 // albums are never such a playlist.
                 Err(ImportFailure::Spotify(SpotifyError::Forbidden)) => {
                     tracing::warn!("spotify import refused (403)");
-                    if [LIKED_SONGS_REF, SAVED_ALBUMS_REF]
+                    if [LIKED_SONGS_REF, SAVED_ALBUMS_REF, FOLLOWED_ARTISTS_REF]
                         .contains(&import.spotify_playlist_id.as_str())
                     {
                         UNAVAILABLE
@@ -315,6 +366,20 @@ impl JobHandler for SpotifyImportJobs {
             Outcome::Fail { code }
         })
     }
+}
+
+/// Tell the importing user's open tabs what a followed-artists import did.
+fn announce_followed_artists(events: &EventHub, user_id: &str, done: ArtistsFollowed) {
+    let count = |n: usize| u32::try_from(n).unwrap_or(u32::MAX);
+    events.notify(
+        user_id,
+        UserNotice::FollowedArtistsImported(FollowedArtistsImported {
+            followed: count(done.followed),
+            already_following: count(done.already_following),
+            not_found: done.not_found,
+            event_id: new_event_id(),
+        }),
+    );
 }
 
 /// Tell the importing user's open tabs what a saved-albums import did.

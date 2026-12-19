@@ -48,9 +48,9 @@ pub use jam::{
 pub const LOOPS: &[&str] = &[revisions::JOB_NAME, downloads::JOB_NAME];
 pub use model::{
     ActivityChanged, AutoDownloadEnqueued, CacheSyncProgress, ConcertsNew, DownloadProgress,
-    DownloadsChanged, DropImportUpdated, Event, LayoutPolicyChanged, LayoutSharedChanged,
-    LibraryChangeReason, LibraryChanged, NowPlayingEntry, NowPlayingSnapshot, PersonalMixRefreshed,
-    PlayQueueChanged, PlaylistImported, PlaylistSyncChanged, RequestBatchKind, RequestImported,
-    RequestsDecided, SavedAlbumsImported, SearchJobUpdated, StreamEvent, StreamHello, UserNotice,
-    WantedNotice, new_event_id,
+    DownloadsChanged, DropImportUpdated, Event, FollowedArtistsImported, LayoutPolicyChanged,
+    LayoutSharedChanged, LibraryChangeReason, LibraryChanged, NowPlayingEntry, NowPlayingSnapshot,
+    PersonalMixRefreshed, PlayQueueChanged, PlaylistImported, PlaylistSyncChanged,
+    RequestBatchKind, RequestImported, RequestsDecided, SavedAlbumsImported, SearchJobUpdated,
+    StreamEvent, StreamHello, UserNotice, WantedNotice, new_event_id,
 };

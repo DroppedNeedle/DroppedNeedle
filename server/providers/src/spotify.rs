@@ -27,8 +27,8 @@ use crate::executor::{Answer, Backoff, Executor, Request, Spec, Url, standard_cl
 pub mod models;
 
 use models::{
-    EntryPage, EntryTrack, PlaylistInfo, PlaylistPage, PlaylistVersion, Profile, SavedAlbumPage,
-    SavedTrackPage, TokenAnswer, TokenRefusal,
+    EntryPage, EntryTrack, FollowedArtistsPage, PlaylistInfo, PlaylistPage, PlaylistVersion,
+    Profile, SavedAlbumPage, SavedTrackPage, TokenAnswer, TokenRefusal,
 };
 
 /// The provider name errors carry, and its rate row.
@@ -38,11 +38,13 @@ pub const API_BASE: &str = "https://api.spotify.com/v1";
 /// Spotify accounts origin: the authorize page and the token grants.
 pub const ACCOUNTS_BASE: &str = "https://accounts.spotify.com";
 /// OAuth scopes the import asks for. `user-library-read` reads Liked
-/// Songs.
-pub const SCOPES: &str =
-    "playlist-read-private playlist-read-collaborative user-read-private user-library-read";
+/// Songs and saved albums, `user-follow-read` followed artists.
+pub const SCOPES: &str = "playlist-read-private playlist-read-collaborative user-read-private \
+     user-library-read user-follow-read";
 /// The scope that reads Liked Songs.
 pub const LIKED_SONGS_SCOPE: &str = "user-library-read";
+/// The scope that reads followed artists.
+pub const FOLLOWED_ARTISTS_SCOPE: &str = "user-follow-read";
 /// Largest Web API or accounts answer read.
 const MAX_BODY_BYTES: usize = 4 * 1024 * 1024;
 /// Playlists read per page of the caller's list (Spotify's maximum).
@@ -492,6 +494,29 @@ impl SpotifyClient {
             priority,
         )
         .await
+    }
+
+    /// One page of the caller's followed artists (`GET /me/following`,
+    /// `type=artist`), after the cursor `after` (none for the first),
+    /// `limit` (1 to 50) at a time. Needs the [`FOLLOWED_ARTISTS_SCOPE`].
+    ///
+    /// # Errors
+    ///
+    /// As [`SpotifyClient::me`].
+    pub async fn followed_artists_page(
+        &self,
+        access_token: &str,
+        after: Option<&str>,
+        limit: i64,
+        priority: RequestPriority,
+    ) -> Result<FollowedArtistsPage, ProviderError> {
+        let limit = limit.clamp(1, 50).to_string();
+        let mut query = vec![("type", "artist"), ("limit", limit.as_str())];
+        if let Some(after) = after {
+            query.push(("after", after));
+        }
+        self.get(access_token, &["me", "following"], &query, priority)
+            .await
     }
 
     /// One track (`GET /tracks/{id}`), readable with an app token.

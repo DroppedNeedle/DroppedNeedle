@@ -10,12 +10,12 @@ use std::sync::Arc;
 use super::LIKED_SONGS_REF;
 use super::error::ImportsError;
 use super::models::{
-    LikedSongsAccess, SpotifyAuthUrlResponse, SpotifyLikedSongs, SpotifyPlaylistItem,
-    SpotifyPlaylistListResponse, SpotifySavedAlbums,
+    LikedSongsAccess, SpotifyAuthUrlResponse, SpotifyFollowedArtists, SpotifyLikedSongs,
+    SpotifyPlaylistItem, SpotifyPlaylistListResponse, SpotifySavedAlbums,
 };
 use super::spotify_albums::{AlbumResolver, ISRC_SEARCHES, SpotifyAlbum, clean_isrc};
 use super::spotify_client::{
-    SpotifyClient, SpotifyError, TokenRefresher, best_image_url, playlist_track_count,
+    LIKED_PAGE, SpotifyClient, SpotifyError, TokenRefresher, best_image_url, playlist_track_count,
 };
 use super::spotify_oauth::SpotifyConnection;
 use super::spotify_store::{CollectionsPlaylistBridge, SqliteSpotifyLinks};
@@ -248,6 +248,11 @@ impl SpotifyImportService {
     ) -> Result<SpotifyPlaylistListResponse, ImportFailure> {
         let stored = self.link(user_id).await?;
         let liked_access = LikedSongsAccess::of(&stored);
+        let follows_access = if stored.reads_followed_artists() {
+            LikedSongsAccess::Ready
+        } else {
+            LikedSongsAccess::NeedsReconnect
+        };
         let mut spotify_user_id = stored.spotify_user_id.clone();
         // The listing answers a person waiting on the page.
         let refresher = self.refresher(user_id, stored, RequestPriority::UserInitiated)?;
@@ -255,6 +260,18 @@ impl SpotifyImportService {
             spotify_user_id = self.client.current_user(&refresher).await?.id;
         }
         let listed = self.client.user_playlists(&refresher).await?;
+        let artist_count = match follows_access {
+            LikedSongsAccess::Ready => self
+                .client
+                .followed_artists(&refresher, 1)
+                .await
+                .map(|(_, total)| total)
+                .unwrap_or_else(|error| {
+                    tracing::warn!(?error, "spotify followed artist count unavailable");
+                    None
+                }),
+            LikedSongsAccess::NeedsReconnect => None,
+        };
         // One song is enough for the count.
         let (liked_count, album_count) = match liked_access {
             LikedSongsAccess::Ready => {
@@ -316,6 +333,11 @@ impl SpotifyImportService {
             saved_albums: SpotifySavedAlbums {
                 access: liked_access,
                 album_count,
+                importing: false,
+            },
+            followed_artists: SpotifyFollowedArtists {
+                access: follows_access,
+                artist_count,
                 importing: false,
             },
         })
@@ -559,6 +581,34 @@ impl SpotifyImportService {
         Ok(found)
     }
 
+    /// The artists the user follows on Spotify, each with the MusicBrainz
+    /// artist MusicBrainz links its Spotify page to
+    /// ([`AlbumResolver::spotify_artist`]), in Spotify's order.
+    pub async fn followed_artists(
+        &self,
+        user_id: &str,
+    ) -> Result<Vec<FollowedArtistMatch>, ImportFailure> {
+        let refresher = self.refresher(
+            user_id,
+            self.link(user_id).await?,
+            RequestPriority::BackgroundSync,
+        )?;
+        let (artists, _) = self.client.followed_artists(&refresher, LIKED_PAGE).await?;
+        let mut found = Vec::with_capacity(artists.len());
+        for artist in artists {
+            let mbid = self
+                .resolver
+                .spotify_artist(&artist.id, RequestPriority::BackgroundSync)
+                .await
+                .map_err(ImportFailure::MusicBrainz)?;
+            found.push(FollowedArtistMatch {
+                name: artist.name,
+                mbid,
+            });
+        }
+        Ok(found)
+    }
+
     /// User `user_id`'s account, read fresh; none when it is gone.
     pub async fn account(&self, user_id: &str) -> Result<Option<Principal>, SpotifyError> {
         self.syncs
@@ -607,6 +657,16 @@ impl SpotifyImportService {
             Err(cause) => CoverOutcome::Skipped(format!("cover write failed: {cause}")),
         }
     }
+}
+
+/// One followed artist and the MusicBrainz artist it is.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FollowedArtistMatch {
+    /// The artist's name, as Spotify gives it.
+    pub name: String,
+    /// The MusicBrainz artist, lowercased; none when MusicBrainz links no
+    /// one artist to its Spotify page.
+    pub mbid: Option<String>,
 }
 
 /// One saved album and the release group that proves it.
