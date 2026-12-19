@@ -44,8 +44,10 @@ use super::models::{
     SearchRemoteTrackDetail, SearchResponse, SearchResultItem, SearchScope, SearchTrackDetail,
     SuggestResponse, SuggestResult,
 };
-use super::sql;
+use super::{places, sql};
+use crate::local::models::LibraryPlace;
 use crate::local::sqlite::{any_dash, dashes_as_spaces};
+use crate::local::view::LibraryView;
 
 /// Score for an exact folded-title match. Also the top-result bar.
 pub const SCORE_EXACT: i32 = 100;
@@ -150,8 +152,9 @@ impl SearchService {
         limits: BucketLimits,
         buckets: &[Bucket],
         scope: SearchScope,
-        user_id: &str,
+        view: &LibraryView,
     ) -> Result<SearchResponse, DbError> {
+        let user_id = view.user_id();
         let folded = droppedneedle_kernel::db::fold::fold_text(query);
         if folded.is_empty() {
             return Ok(empty_response(None));
@@ -163,7 +166,7 @@ impl SearchService {
             if !wants(Bucket::Tracks, limits.tracks) {
                 return Ok(empty_response(None));
             }
-            return self.search_link(&link, limits.tracks, user_id).await;
+            return self.search_link(&link, limits.tracks, view).await;
         }
         let remote_wants =
             |bucket: Bucket, limit: u32| scope == SearchScope::All && wants(bucket, limit);
@@ -246,9 +249,11 @@ impl SearchService {
             self.apply_listens(user_id, &mut albums, &mut tracks, fill)
                 .await;
         }
-        let artists = best(artists, limits.artists, &folded);
-        let albums = best(albums, limits.albums, &folded);
-        let tracks = best(tracks, limits.tracks, &folded);
+        let mut artists = best(artists, limits.artists, &folded);
+        let mut albums = best(albums, limits.albums, &folded);
+        let mut tracks = best(tracks, limits.tracks, &folded);
+        let rows = artists.iter_mut().chain(&mut albums).chain(&mut tracks);
+        places::mark(&self.db, view, rows.collect()).await?;
         Ok(SearchResponse {
             top_artist: detect_top_result(&artists, &folded),
             top_album: detect_top_result(&albums, &folded),
@@ -270,7 +275,7 @@ impl SearchService {
         &self,
         link: &SongLink,
         limit: u32,
-        user_id: &str,
+        view: &LibraryView,
     ) -> Result<SearchResponse, DbError> {
         let bucket = match self
             .remote
@@ -302,9 +307,10 @@ impl SearchService {
         let local = Box::pin(self.library_copies(&folded, &[], &remote)).await?;
         let mut tracks = join(local, remote);
         self.apply_flags(&mut [], &mut [], &mut tracks).await;
-        self.apply_listens(user_id, &mut [], &mut tracks, true)
+        self.apply_listens(view.user_id(), &mut [], &mut tracks, true)
             .await;
-        let tracks = best(tracks, limit, &folded);
+        let mut tracks = best(tracks, limit, &folded);
+        places::mark(&self.db, view, tracks.iter_mut().collect()).await?;
         Ok(SearchResponse {
             top_track: tracks.first().cloned(),
             tracks,
@@ -324,15 +330,16 @@ impl SearchService {
         query: &str,
         limit: u32,
         offset: u32,
-        user_id: &str,
+        view: &LibraryView,
     ) -> Result<SearchBucketResponse, DbError> {
         let folded = droppedneedle_kernel::db::fold::fold_text(query);
-        let (results, status) = if folded.is_empty() {
+        let (mut results, status) = if folded.is_empty() {
             (Vec::new(), SearchRemoteStatus::Ok)
         } else {
-            self.bucket_page(bucket, query, &folded, limit, offset, user_id)
+            self.bucket_page(bucket, query, &folded, limit, offset, view.user_id())
                 .await?
         };
+        places::mark(&self.db, view, results.iter_mut().collect()).await?;
         let top_result = if offset == 0 {
             detect_top_result(&results, &folded)
         } else {
@@ -434,7 +441,12 @@ impl SearchService {
     /// Merged typeahead across buckets, best first. MusicBrainz adds
     /// artists and albums (60% of the limit each) under a short
     /// deadline. Short queries return empty; handlers enforce that first.
-    pub async fn suggest(&self, query: &str, limit: u32) -> Result<SuggestResponse, DbError> {
+    pub async fn suggest(
+        &self,
+        query: &str,
+        limit: u32,
+        view: &LibraryView,
+    ) -> Result<SuggestResponse, DbError> {
         let folded = droppedneedle_kernel::db::fold::fold_text(query);
         // A link opens on the search page, never in the dropdown.
         if folded.trim().len() < 2 || song_links::parse(query).is_some() {
@@ -494,7 +506,9 @@ impl SearchService {
         let mut artists = join(local_artists, first_hits(remote_artists, remote_limit));
         let mut albums = join(local_albums, first_hits(remote_albums, remote_limit));
         self.apply_flags(&mut artists, &mut albums, &mut []).await;
-        let tracks = tracks.into_iter().map(Candidate::local).collect();
+        let mut tracks: Vec<Candidate> = tracks.into_iter().map(Candidate::local).collect();
+        let rows = artists.iter_mut().chain(&mut albums).chain(&mut tracks);
+        places::mark(&self.db, view, rows.map(|row| &mut row.item).collect()).await?;
         let mut merged: Vec<(Rank, SuggestResult)> = [artists, albums, tracks]
             .into_iter()
             .flat_map(|bucket| {
@@ -743,6 +757,7 @@ impl SearchService {
                 year: None,
                 musicbrainz_id: row.mbid,
                 in_library: row.owned,
+                place: LibraryPlace::NotHeld,
                 requested: false,
                 score: match_score(&row.folded_name, folded),
                 disambiguation: row.disambiguation,
@@ -807,6 +822,7 @@ impl SearchService {
                 art_missing: art_missing(row.own_art, row.mbid.as_deref()),
                 musicbrainz_id: row.mbid,
                 in_library: true,
+                place: LibraryPlace::NotHeld,
                 requested: false,
                 score: match_score(&row.title_folded, folded),
                 disambiguation: None,
@@ -860,6 +876,7 @@ fn song_item(row: sql::SongHit, folded: &str) -> SearchResultItem {
         year: row.year,
         musicbrainz_id: row.mbid,
         in_library: true,
+        place: LibraryPlace::NotHeld,
         requested: false,
         score: song_score(&row.title_folded, folded),
         disambiguation: None,
@@ -1066,6 +1083,7 @@ impl SuggestResult {
             id: item.id,
             musicbrainz_id: item.musicbrainz_id,
             in_library: item.in_library,
+            place: item.place,
             requested: item.requested,
             disambiguation: item.disambiguation,
             score: item.score,
@@ -1104,6 +1122,7 @@ fn remote_item(hit: RemoteHit) -> SearchResultItem {
         year: hit.year,
         musicbrainz_id: Some(hit.mbid),
         in_library: false,
+        place: LibraryPlace::NotHeld,
         requested: false,
         score: hit.score,
         disambiguation: hit.disambiguation,
@@ -1512,6 +1531,7 @@ mod tests {
             year: None,
             musicbrainz_id: mbid.map(str::to_owned),
             in_library: id.is_some(),
+            place: LibraryPlace::NotHeld,
             requested: false,
             score,
             disambiguation: None,

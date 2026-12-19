@@ -7,16 +7,19 @@
 //! a page stay inside the local read budget whatever the providers do.
 //! Ids compare lowercase: MusicBrainz always sends lowercase, tags may not.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use droppedneedle_kernel::db::statement::ListLen;
 use droppedneedle_library::identity::DecisionSource;
 use droppedneedle_library::identity::reads::copy_for_group;
 use rusqlite::types::Value;
 
+use crate::discover::ownership;
+use crate::local::models::LibraryPlace;
 use crate::local::sql;
 use crate::local::store::{first, rows, texts, track_row};
 use crate::local::stores::{StoreError, TrackRecord};
+use crate::local::view::{LibraryView, Seen, album_places_known_on_conn};
 
 pub use crate::local::store::LocalCatalog;
 
@@ -134,8 +137,6 @@ enum IdSet {
     OwnedGroups,
     /// Owned albums by release.
     OwnedReleases,
-    /// Owned artists.
-    OwnedArtists,
     /// Albums with an open request.
     Requested,
     /// Songs with an open request.
@@ -165,7 +166,6 @@ impl LocalCatalog {
                     let (text, column) = match set {
                         IdSet::OwnedGroups => (sql::owners_by_group(len), 1),
                         IdSet::OwnedReleases => (sql::owners_by_release(len), 1),
-                        IdSet::OwnedArtists => (sql::owned_artists_in(len), 0),
                         IdSet::Requested => (sql::requested_in(len), 0),
                         IdSet::RequestedTracks => (sql::requested_tracks_in(len), 0),
                     };
@@ -229,10 +229,29 @@ impl LocalCatalog {
         .await
     }
 
-    /// The artist MBIDs (lowercase) the library holds: owned artists, live
-    /// and credited on an owned album.
-    pub async fn owned_artists(&self, mbids: &[String]) -> Result<HashSet<String>, StoreError> {
-        self.collect_ids(IdSet::OwnedArtists, mbids).await
+    /// Where each artist MBID (lowercase) the library holds among `mbids`
+    /// stands for `view`: theirs when credited on an album their library
+    /// shows, else on the server.
+    pub async fn artist_places(
+        &self,
+        view: &LibraryView,
+        mbids: &[String],
+    ) -> Result<HashMap<String, LibraryPlace>, StoreError> {
+        let ids = lowered(mbids);
+        if ids.is_empty() {
+            return Ok(HashMap::new());
+        }
+        let view = view.clone();
+        self.read("catalog.library.artist_places", move |conn| {
+            let seen = Seen::rule_in(conn, &view)?;
+            let mut places = HashMap::new();
+            for chunk in ids.chunks(MAX_BINDS) {
+                let held = ownership::held_artists(conn, &seen, &texts(chunk))?;
+                places.extend(held.into_iter().map(|(mbid, held)| (mbid, held.place)));
+            }
+            Ok(places)
+        })
+        .await
     }
 
     /// Whether the artist only appears on the library's tracks (a featured
@@ -255,6 +274,47 @@ impl LocalCatalog {
         let by_group = self.collect_ids(IdSet::OwnedGroups, mbids).await?;
         let by_release = self.collect_ids(IdSet::OwnedReleases, mbids).await?;
         Ok(by_group.union(&by_release).cloned().collect())
+    }
+
+    /// Where each album MBID (lowercase) the library holds among `mbids`,
+    /// a release group or a release as [`Self::owned_albums`] matches them,
+    /// stands for `view`: the best place over its copies.
+    pub async fn album_places_by_mbid(
+        &self,
+        view: &LibraryView,
+        mbids: &[String],
+    ) -> Result<HashMap<String, LibraryPlace>, StoreError> {
+        let ids = lowered(mbids);
+        if ids.is_empty() {
+            return Ok(HashMap::new());
+        }
+        let view = view.clone();
+        self.read("catalog.library.album_places", move |conn| {
+            let seen = Seen::rule_in(conn, &view)?;
+            let mut copies: Vec<(String, String)> = Vec::new();
+            for chunk in ids.chunks(MAX_BINDS) {
+                let values = texts(chunk);
+                let len = ListLen::new(values.len());
+                // Each owners statement answers the album id, then the id
+                // it matched.
+                for text in [sql::owners_by_group(len), sql::owners_by_release(len)] {
+                    copies.extend(rows(conn, &text, &values, |row| {
+                        let album: String = row.get(0)?;
+                        let mbid: String = row.get(1)?;
+                        Ok((mbid.to_ascii_lowercase(), album))
+                    })?);
+                }
+            }
+            let mut albums: Vec<String> = copies.iter().map(|(_, album)| album.clone()).collect();
+            albums.sort_unstable();
+            albums.dedup();
+            let places = album_places_known_on_conn(conn, &seen, &albums)?;
+            Ok(ownership::best_copies(copies, &places)
+                .into_iter()
+                .map(|(mbid, held)| (mbid, held.place))
+                .collect())
+        })
+        .await
     }
 
     /// The ISRCs (uppercase) among `isrcs` and the recordings (lowercase)

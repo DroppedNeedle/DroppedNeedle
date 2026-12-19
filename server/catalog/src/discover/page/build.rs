@@ -44,6 +44,8 @@ use crate::discover::queue::select::{MAX_PER_ARTIST, Shuffler, round_robin};
 use crate::discover::queue::store::QueueDb;
 use crate::discover::sections::{self, Input, Page, Requires, SectionDef};
 use crate::discover::{mixes, new_releases, ownership};
+use crate::local::models::LibraryPlace;
+use crate::local::view::LibraryView;
 
 /// Bound on any one upstream read in a build.
 const TASK_TIMEOUT: Duration = Duration::from_secs(25);
@@ -76,6 +78,8 @@ pub struct Builder<'a> {
     pub feedback: &'a Feedback,
     /// Library reads.
     pub library: &'a LibraryReads,
+    /// The person's library, which every library read keeps.
+    pub view: &'a LibraryView,
     /// The search over how the library's tracks sound, for the bench.
     pub sound: &'a SoundSearch,
     /// Settings for this build.
@@ -497,10 +501,10 @@ impl Builder<'_> {
                     )
                     .await,
             }),
-            SectionKey::NewFromYourArtists => self.new_from_your_artists(user_id).await,
-            SectionKey::GapsInYourArtists => self.gaps(user_id).await,
-            SectionKey::FromYourShelves => self.own_shelves(user_id).await,
-            SectionKey::SoundBench => self.sound_bench(user_id).await,
+            SectionKey::NewFromYourArtists => self.new_from_your_artists().await,
+            SectionKey::GapsInYourArtists => self.gaps().await,
+            SectionKey::FromYourShelves => self.own_shelves().await,
+            SectionKey::SoundBench => self.sound_bench().await,
             SectionKey::GenreList => one(genre_list(shared.genres.as_deref())),
             _ => None,
         }
@@ -531,7 +535,7 @@ impl Builder<'_> {
                 .run(
                     Input::LibraryAlbums,
                     "library_albums",
-                    self.library.owned_albums(),
+                    self.library.owned_albums(self.view),
                 )
                 .await
                 .unwrap_or_default()
@@ -664,9 +668,9 @@ impl Builder<'_> {
 
     /// Gaps in artists you collect, read from the person's pool. A read
     /// that failed fails the section, so the page keeps the one it showed.
-    async fn gaps(&self, user_id: &str) -> Option<SectionContent> {
+    async fn gaps(&self) -> Option<SectionContent> {
         let now_ms = (self.now * 1000.0) as i64;
-        match gaps::section(self.library.db(), user_id, now_ms).await {
+        match gaps::section(self.library.db(), self.view, now_ms).await {
             Ok(content) => content,
             Err(error) => {
                 tracing::warn!(%error, "gaps unreadable; the page keeps its section");
@@ -679,9 +683,9 @@ impl Builder<'_> {
     /// From your shelves, read from the person's own plays and requests. A
     /// read that failed fails the section, so the page keeps the one it
     /// showed.
-    async fn own_shelves(&self, user_id: &str) -> Option<SectionContent> {
+    async fn own_shelves(&self) -> Option<SectionContent> {
         let now_ms = (self.now * 1000.0) as i64;
-        match shelves_source::section(self.library.db(), user_id, now_ms).await {
+        match shelves_source::section(self.library.db(), self.view, now_ms).await {
             Ok(content) => content,
             Err(error) => {
                 tracing::warn!(%error, "shelves unreadable; the page keeps its section");
@@ -693,9 +697,9 @@ impl Builder<'_> {
 
     /// By ear, while sound analysis is on. A read that failed fails the
     /// section, so the page keeps the one it showed.
-    async fn sound_bench(&self, user_id: &str) -> Option<SectionContent> {
+    async fn sound_bench(&self) -> Option<SectionContent> {
         let now_ms = (self.now * 1000.0) as i64;
-        match super::bench::section(self.sound, user_id, now_ms).await {
+        match super::bench::section(self.sound, self.view, now_ms).await {
             Ok(content) => content,
             Err(error) => {
                 tracing::warn!(%error, "sound bench unreadable; the page keeps its section");
@@ -708,8 +712,8 @@ impl Builder<'_> {
     /// New from your artists: the newest of the person's list, read from
     /// kept rows. A list that could not be read fails the section, so the
     /// page keeps the one it showed.
-    async fn new_from_your_artists(&self, user_id: &str) -> Option<SectionContent> {
-        match new_releases::list(self.library.db(), self.listening, user_id).await {
+    async fn new_from_your_artists(&self) -> Option<SectionContent> {
+        match new_releases::list(self.library.db(), self.listening, self.view).await {
             Ok(listed) => new_releases::sheet(listed),
             Err(error) => {
                 tracing::warn!(%error, "new releases unreadable; the page keeps its section");
@@ -876,113 +880,93 @@ pub fn genre_list(genres: Option<&[(String, i64)]>) -> Option<ChartSection> {
     }
 }
 
-/// Owned release groups among `ids`, lowercased, mapped to local ids.
-/// `None` when the library could not be read.
-async fn owned_album_ids(db: &Db, ids: &[String]) -> Option<HashMap<String, String>> {
-    let mut owned = HashMap::new();
-    for chunk in ids.chunks(200) {
-        let refs: Vec<&str> = chunk.iter().map(String::as_str).collect();
-        match ownership::owned_albums(db, &refs).await {
-            Ok(found) => owned.extend(found),
+/// Where the rows with `albums` (release groups), `artists` and library
+/// albums `local` stand for `view`, read in chunks of what one lookup
+/// binds. `None` when the library could not be read.
+async fn page_marks<'a>(
+    db: &Db,
+    view: &LibraryView,
+    albums: &'a [String],
+    artists: &'a [String],
+    local: &'a [String],
+) -> Option<ownership::Marks> {
+    let mut marks = ownership::Marks::default();
+    let chunks = [albums, artists, local]
+        .iter()
+        .map(|ids| ids.chunks(200).len())
+        .max()
+        .unwrap_or(0);
+    for at in 0..chunks {
+        let part = |ids: &'a [String]| -> Vec<&'a str> {
+            ids.chunks(200)
+                .nth(at)
+                .map(|chunk| chunk.iter().map(String::as_str).collect())
+                .unwrap_or_default()
+        };
+        match ownership::marks(db, view, &part(albums), &part(artists), &part(local)).await {
+            Ok(found) => {
+                marks.albums.extend(found.albums);
+                marks.artists.extend(found.artists);
+                marks.local.extend(found.local);
+            }
             Err(error) => {
-                tracing::warn!(%error, "album ownership unreadable; marks left as built");
+                tracing::warn!(%error, "ownership unreadable; marks left as built");
                 return None;
             }
         }
     }
-    Some(owned)
+    Some(marks)
 }
 
-/// Owned artists among `ids`, lowercased, mapped to local ids. `None`
-/// when the library could not be read.
-async fn owned_artist_ids(db: &Db, ids: &[String]) -> Option<HashMap<String, String>> {
-    let mut owned = HashMap::new();
-    for chunk in ids.chunks(200) {
-        let refs: Vec<&str> = chunk.iter().map(String::as_str).collect();
-        match ownership::owned_artists(db, &refs).await {
-            Ok(found) => owned.extend(found),
-            Err(error) => {
-                tracing::warn!(%error, "artist ownership unreadable; marks left as built");
-                return None;
-            }
-        }
-    }
-    Some(owned)
-}
-
-/// Mark a row with an MBID as the library has it now: owned with its
-/// local id, or not owned. A row without an MBID keeps its marks.
-fn mark(
-    owned: Option<&HashMap<String, String>>,
-    mbid: Option<&str>,
-    in_library: &mut bool,
-    local_id: &mut Option<String>,
-) {
-    let (Some(owned), Some(mbid)) = (owned, mbid) else {
-        return;
-    };
-    match owned.get(&mbid.to_lowercase()) {
-        Some(local) => {
-            *in_library = true;
-            local_id.get_or_insert_with(|| local.clone());
-        }
-        None => {
-            *in_library = false;
-            *local_id = None;
-        }
-    }
-}
-
-/// Mark which albums and artists on the page the library holds now, and
-/// drop owned albums from the sections that hide them. Run on every
-/// serve.
-pub async fn mark_ownership(db: &Db, page: &mut DiscoverResponse) {
+/// Mark which albums and artists on the page the library holds now and
+/// where each stands for `view`, and drop the albums in their library from
+/// the sections that hide them. The person's own shelves are library
+/// albums, placed by their local id. Run on every serve.
+pub async fn mark_ownership(db: &Db, view: &LibraryView, page: &mut DiscoverResponse) {
     let mut album_ids: Vec<String> = Vec::new();
     let mut artist_ids: Vec<String> = Vec::new();
+    let mut local_ids: Vec<String> = Vec::new();
     for section in &mut page.sections {
+        let own = matches!(section.content, SectionContent::OwnShelves { .. });
         for row in section.content.rows_mut() {
             match row {
+                RowMut::Album(row) if own => local_ids.extend(row.local_id.clone()),
                 RowMut::Album(row) => album_ids.extend(row.musicbrainz_id.clone()),
                 RowMut::Artist(row) => artist_ids.extend(row.musicbrainz_id.clone()),
             }
         }
     }
-    let owned_albums = owned_album_ids(db, &album_ids).await;
-    let owned_artists = owned_artist_ids(db, &artist_ids).await;
-    for section in &mut page.sections {
-        for row in section.content.rows_mut() {
-            let (owned, row_mbid, in_library, local_id) = match row {
-                RowMut::Album(row) => (
-                    owned_albums.as_ref(),
-                    row.musicbrainz_id.as_deref(),
-                    &mut row.in_library,
-                    &mut row.local_id,
-                ),
-                RowMut::Artist(row) => (
-                    owned_artists.as_ref(),
-                    row.musicbrainz_id.as_deref(),
-                    &mut row.in_library,
-                    &mut row.local_id,
-                ),
-            };
-            mark(owned, row_mbid, in_library, local_id);
-        }
-        if sections::find(Page::Discover, section.key).is_some_and(|def| def.hides_owned) {
-            for shelf in section.content.shelves_mut() {
-                shelf
-                    .items
-                    .retain(|item| !matches!(item, SectionItem::Album(row) if row.in_library));
+    let yours = |place: LibraryPlace| place == LibraryPlace::Yours;
+    if let Some(marks) = page_marks(db, view, &album_ids, &artist_ids, &local_ids).await {
+        for section in &mut page.sections {
+            // The person's own shelves hold only what their library still has.
+            if let SectionContent::OwnShelves { own_shelves } = &mut section.content {
+                for shelf in [&mut own_shelves.played_a_lot, &mut own_shelves.never_played] {
+                    for row in shelf.iter_mut() {
+                        marks.mark_local(&mut row.album);
+                    }
+                    shelf.retain(|row| yours(row.album.place));
+                }
+                continue;
             }
-            if let SectionContent::Gaps { gaps } = &mut section.content {
-                gaps.retain(|gap| !gap.album.in_library);
+            for row in section.content.rows_mut() {
+                match row {
+                    RowMut::Album(row) => marks.mark_album(row),
+                    RowMut::Artist(row) => marks.mark_artist(row),
+                }
             }
-        }
-        // The person's own shelves hold only what the library still has.
-        if let SectionContent::OwnShelves { own_shelves } = &mut section.content {
-            own_shelves.played_a_lot.retain(|row| row.album.in_library);
-            own_shelves.never_played.retain(|row| row.album.in_library);
+            if sections::find(Page::Discover, section.key).is_some_and(|def| def.hides_owned) {
+                for shelf in section.content.shelves_mut() {
+                    shelf.items.retain(
+                        |item| !matches!(item, SectionItem::Album(row) if yours(row.place)),
+                    );
+                }
+                if let SectionContent::Gaps { gaps } = &mut section.content {
+                    gaps.retain(|gap| !yours(gap.album.place));
+                }
+            }
         }
     }
-    new_releases::mark_served(db, &mut page.sections).await;
+    new_releases::mark_served(db, view, &mut page.sections).await;
     page.sections.retain(|section| !section.content.is_empty());
 }

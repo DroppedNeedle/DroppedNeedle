@@ -3,7 +3,9 @@
 //! match in all, then the rows the refresh and the routes keep.
 //!
 //! A shuffled idea's read binds the seed's three numbers first, as the
-//! player's shuffle key reads them; the person follows.
+//! player's shuffle key reads them; the person follows. Each idea keeps the
+//! songs of the person's library ([`MineRule`] on the song's album, in its
+//! `KEPT` slot after the live test).
 
 // `sql!` joins one token per part, so a part built by a definition macro
 // is written in parentheses.
@@ -13,8 +15,12 @@ use droppedneedle_kernel::db::time::Millis;
 
 use super::RotationIdea;
 use crate::local::sql::{LIVE_TRACK, PLAYER_SHUFFLE_KEY, PLAYS};
+use crate::local::view::sql::MineRule;
 
 droppedneedle_kernel::sql! {
+    /// Where an idea keeps the songs of the person's library: after the
+    /// song's live test. Not SQL, so a text left with it never prepares.
+    fragment KEPT = "{kept}";
     /// The person `?4` played track `t`, or marked it played.
     fragment PLAYED = "(EXISTS (SELECT 1 FROM " + PLAYS + " WHERE h.user_id = ?4 \
          AND h.local_track_id = t.id) OR EXISTS (SELECT 1 FROM catalog_user_play_marks m \
@@ -37,88 +43,101 @@ droppedneedle_kernel::sql! {
          ORDER BY shuffle, search_key";
 
     /// The newest songs in the library. Binds: the limit.
-    pub(crate) ADDED_RECENTLY = PICKED + "WHERE " + LIVE_TRACK
+    fragment ADDED_RECENTLY_TEXT = PICKED + "WHERE " + LIVE_TRACK + KEPT
         + " ORDER BY t.imported_at DESC, t.id DESC LIMIT ?1";
+    family ADDED_RECENTLY = added_recently;
     /// The songs person `?1` played twice or more since `?2`, most played
     /// first, then the latest played. Binds: the person, the time, the
     /// limit.
-    pub(crate) ON_REPEAT = "SELECT t.id AS id, COUNT(*) OVER () AS matches FROM \
+    fragment ON_REPEAT_TEXT = "SELECT t.id AS id, COUNT(*) OVER () AS matches FROM \
          (SELECT h.local_track_id AS track_id, COUNT(*) AS plays, MAX(h.played_at) AS last_at \
          FROM " + PLAYS + " WHERE h.user_id = ?1 AND h.local_track_id IS NOT NULL \
          AND h.played_at >= ?2 GROUP BY h.local_track_id HAVING COUNT(*) >= 2) p \
-         CROSS JOIN local_tracks t ON t.id = p.track_id WHERE " + LIVE_TRACK
+         CROSS JOIN local_tracks t ON t.id = p.track_id WHERE " + LIVE_TRACK + KEPT
         + " ORDER BY p.plays DESC, p.last_at DESC, t.id LIMIT ?3";
+    family ON_REPEAT = on_repeat;
     /// The songs person `?1` played from `?2` up to `?3`, most played then
     /// first: A year ago, and Needle Drop from the year's start. Binds: the
     /// person, the two times, the limit.
-    pub(crate) A_YEAR_AGO = "SELECT t.id AS id, COUNT(*) OVER () AS matches FROM \
+    fragment A_YEAR_AGO_TEXT = "SELECT t.id AS id, COUNT(*) OVER () AS matches FROM \
          (SELECT h.local_track_id AS track_id, COUNT(*) AS plays, MAX(h.played_at) AS last_at \
          FROM " + PLAYS + " WHERE h.user_id = ?1 AND h.local_track_id IS NOT NULL \
          AND h.played_at >= ?2 AND h.played_at < ?3 GROUP BY h.local_track_id) p \
-         CROSS JOIN local_tracks t ON t.id = p.track_id WHERE " + LIVE_TRACK
+         CROSS JOIN local_tracks t ON t.id = p.track_id WHERE " + LIVE_TRACK + KEPT
         + " ORDER BY p.plays DESC, p.last_at DESC, t.id LIMIT ?4";
+    family A_YEAR_AGO = a_year_ago;
     /// The songs person `?4` rated four or more or hearted, alone or by
     /// their album, that they have not played since `?5`, one copy of each
     /// recording. Binds: the seed, the person, the time, the limit.
-    pub(crate) FORGOTTEN_FAVOURITES = PICKED_ONCE + "WHERE t.id IN (SELECT r.item_id \
+    fragment FORGOTTEN_FAVOURITES_TEXT = PICKED_ONCE + "WHERE t.id IN (SELECT r.item_id \
          FROM catalog_user_ratings r WHERE r.user_id = ?4 AND r.item_kind = 'track' \
          AND r.rating >= 4 UNION SELECT f.item_id FROM catalog_user_favorites f \
          WHERE f.user_id = ?4 AND f.item_kind = 'track' UNION SELECT ft.id \
          FROM catalog_user_favorites f CROSS JOIN local_tracks ft ON ft.local_album_id = f.item_id \
-         WHERE f.user_id = ?4 AND f.item_kind = 'album') AND " + LIVE_TRACK
+         WHERE f.user_id = ?4 AND f.item_kind = 'album') AND " + LIVE_TRACK + KEPT
         + " AND NOT " + PLAYED_SINCE + ONCE_SHUFFLED + " LIMIT ?6";
+    family FORGOTTEN_FAVOURITES = forgotten_favourites;
     /// The songs person `?4` never played on the 20 albums they played
     /// most, reached from those albums by key: the unary plus keeps the
     /// planner off the indexes led by `availability`, which walk every
     /// track. Binds: the seed, the person, the limit.
-    pub(crate) DEEP_CUTS = "SELECT t.id AS id, COUNT(*) OVER () AS matches FROM \
+    fragment DEEP_CUTS_TEXT = "SELECT t.id AS id, COUNT(*) OVER () AS matches FROM \
          (SELECT a.local_album_id AS album_id FROM library_user_album_plays a \
          WHERE a.user_id = ?4 ORDER BY a.plays DESC, a.local_album_id LIMIT 20) top \
          CROSS JOIN local_tracks t ON t.local_album_id = top.album_id \
-         WHERE +t.availability = 'indexed' AND NOT EXISTS (SELECT 1 FROM local_albums ra \
+         WHERE +t.availability = 'indexed'" + KEPT + " AND NOT EXISTS (SELECT 1 FROM local_albums ra \
          WHERE ra.id = t.local_album_id AND +ra.retired_into_album_id IS NOT NULL) \
          AND NOT " + PLAYED + SHUFFLED + " LIMIT ?5";
+    family DEEP_CUTS = deep_cuts;
     /// The songs person `?4` rated five, one copy of each recording.
     /// Binds: the seed, the person, the limit.
-    pub(crate) FIVE_STARS = PICKED_ONCE + "WHERE t.id IN (SELECT r.item_id \
+    fragment FIVE_STARS_TEXT = PICKED_ONCE + "WHERE t.id IN (SELECT r.item_id \
          FROM catalog_user_ratings r WHERE r.user_id = ?4 AND r.item_kind = 'track' \
-         AND r.rating = 5) AND " + LIVE_TRACK + ONCE_SHUFFLED + " LIMIT ?5";
+         AND r.rating = 5) AND " + LIVE_TRACK + KEPT + ONCE_SHUFFLED + " LIMIT ?5";
+    family FIVE_STARS = five_stars;
     /// The songs person `?4` never played and never marked played. Binds:
     /// the seed, the person, the limit.
-    pub(crate) NEVER_PLAYED = PICKED + "WHERE " + LIVE_TRACK + " AND NOT " + PLAYED
+    fragment NEVER_PLAYED_TEXT = PICKED + "WHERE " + LIVE_TRACK + KEPT + " AND NOT " + PLAYED
         + SHUFFLED + " LIMIT ?5";
+    family NEVER_PLAYED = never_played;
     /// The songs by artists person `?4` follows that they have not played
     /// since `?5`. Binds: the seed, the person, the time, the limit.
-    pub(crate) FOLLOWED_ARTISTS = PICKED + "WHERE t.id IN (SELECT ta.local_track_id \
+    fragment FOLLOWED_ARTISTS_TEXT = PICKED + "WHERE t.id IN (SELECT ta.local_track_id \
          FROM acquire_followed_artists f CROSS JOIN local_artist_external_identities le \
          ON lower(le.provider_artist_id) = f.artist_mbid_lower AND +le.provider = 'musicbrainz' \
          CROSS JOIN local_track_artists ta ON ta.local_artist_id = le.local_artist_id \
-         WHERE f.user_id = ?4) AND " + LIVE_TRACK + " AND NOT " + PLAYED_SINCE
+         WHERE f.user_id = ?4) AND " + LIVE_TRACK + KEPT + " AND NOT " + PLAYED_SINCE
         + SHUFFLED + " LIMIT ?6";
+    family FOLLOWED_ARTISTS = followed_artists;
     /// FLAC, WAV and ALAC songs: an MP4 file is ALAC when the scan read a
     /// bit depth. Binds: the seed, the limit.
-    pub(crate) LOSSLESS = PICKED + "WHERE " + LIVE_TRACK
+    fragment LOSSLESS_TEXT = PICKED + "WHERE " + LIVE_TRACK + KEPT
         + " AND (t.file_format IN ('flac', 'wav') OR (t.file_format = 'm4a' \
          AND t.bit_depth IS NOT NULL))" + SHUFFLED + " LIMIT ?4";
+    family LOSSLESS = lossless;
     /// The songs of seven minutes or more. Binds: the seed, the limit.
-    pub(crate) LONG_ONES = PICKED + "WHERE " + LIVE_TRACK + " AND t.duration_seconds >= 420"
+    fragment LONG_ONES_TEXT = PICKED + "WHERE " + LIVE_TRACK + KEPT + " AND t.duration_seconds >= 420"
         + SHUFFLED + " LIMIT ?4";
+    family LONG_ONES = long_ones;
     /// The songs of the decade starting `?4`. Binds: the seed, the decade,
     /// the limit.
-    pub(crate) DECADE = PICKED + "WHERE " + LIVE_TRACK + " AND t.year >= ?4 AND t.year < ?4 + 10"
+    fragment DECADE_TEXT = PICKED + "WHERE " + LIVE_TRACK + KEPT + " AND t.year >= ?4 AND t.year < ?4 + 10"
         + SHUFFLED + " LIMIT ?5";
+    family DECADE = decade;
     /// A song an idea picked, and how many match in all.
-    pub(crate) row Picked for [ADDED_RECENTLY, ON_REPEAT, A_YEAR_AGO, FORGOTTEN_FAVOURITES,
-        DEEP_CUTS, FIVE_STARS, NEVER_PLAYED, FOLLOWED_ARTISTS, LOSSLESS, LONG_ONES, DECADE] {
+    pub(crate) row Picked for family [added_recently, on_repeat, a_year_ago,
+        forgotten_favourites, deep_cuts, five_stars, never_played, followed_artists, lossless,
+        long_ones, decade] {
         id: String,
         matches: i64,
     }
     /// How many songs each decade of the library holds, oldest first.
-    pub(crate) DECADE_SONGS = "SELECT (t.year / 10) * 10 AS decade, COUNT(*) AS songs \
-         FROM local_tracks t WHERE " + LIVE_TRACK + " AND t.year BETWEEN 1000 AND 2999 \
+    fragment DECADE_SONGS_TEXT = "SELECT (t.year / 10) * 10 AS decade, COUNT(*) AS songs \
+         FROM local_tracks t WHERE " + LIVE_TRACK + KEPT + " AND t.year BETWEEN 1000 AND 2999 \
          GROUP BY 1 ORDER BY 1";
+    family DECADE_SONGS = decade_songs;
     /// A decade and its songs.
-    pub(crate) row DecadeSongs for [DECADE_SONGS] {
+    pub(crate) row DecadeSongs for family [decade_songs] {
         decade: i64,
         songs: i64,
     }
@@ -194,4 +213,70 @@ droppedneedle_kernel::sql! {
     /// let it go.
     pub(crate) PIN = "UPDATE catalog_rotation_lists SET pinned = ?3 \
          WHERE user_id = ?1 AND playlist_id = ?2";
+}
+
+/// `text` keeping the songs of the albums `rule` keeps, in its [`KEPT`]
+/// slot.
+fn kept(text: &str, rule: MineRule) -> String {
+    rule.text(text.replacen(KEPT, &rule.on("t", "local_album_id"), 1))
+}
+
+/// `ADDED_RECENTLY`.
+pub(crate) fn added_recently(rule: MineRule) -> String {
+    kept(ADDED_RECENTLY_TEXT, rule)
+}
+
+/// `ON_REPEAT`.
+pub(crate) fn on_repeat(rule: MineRule) -> String {
+    kept(ON_REPEAT_TEXT, rule)
+}
+
+/// `A_YEAR_AGO`.
+pub(crate) fn a_year_ago(rule: MineRule) -> String {
+    kept(A_YEAR_AGO_TEXT, rule)
+}
+
+/// `FORGOTTEN_FAVOURITES`.
+pub(crate) fn forgotten_favourites(rule: MineRule) -> String {
+    kept(FORGOTTEN_FAVOURITES_TEXT, rule)
+}
+
+/// `DEEP_CUTS`.
+pub(crate) fn deep_cuts(rule: MineRule) -> String {
+    kept(DEEP_CUTS_TEXT, rule)
+}
+
+/// `FIVE_STARS`.
+pub(crate) fn five_stars(rule: MineRule) -> String {
+    kept(FIVE_STARS_TEXT, rule)
+}
+
+/// `NEVER_PLAYED`.
+pub(crate) fn never_played(rule: MineRule) -> String {
+    kept(NEVER_PLAYED_TEXT, rule)
+}
+
+/// `FOLLOWED_ARTISTS`.
+pub(crate) fn followed_artists(rule: MineRule) -> String {
+    kept(FOLLOWED_ARTISTS_TEXT, rule)
+}
+
+/// `LOSSLESS`.
+pub(crate) fn lossless(rule: MineRule) -> String {
+    kept(LOSSLESS_TEXT, rule)
+}
+
+/// `LONG_ONES`.
+pub(crate) fn long_ones(rule: MineRule) -> String {
+    kept(LONG_ONES_TEXT, rule)
+}
+
+/// `DECADE`.
+pub(crate) fn decade(rule: MineRule) -> String {
+    kept(DECADE_TEXT, rule)
+}
+
+/// `DECADE_SONGS`.
+pub(crate) fn decade_songs(rule: MineRule) -> String {
+    kept(DECADE_SONGS_TEXT, rule)
 }

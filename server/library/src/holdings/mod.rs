@@ -94,6 +94,53 @@ pub fn account(conn: &Connection, user_id: &str) -> rusqlite::Result<Option<Prin
         .map(|found| found.map(acting))
 }
 
+/// What a read for `person` keeps: their library where it leaves any album
+/// out (an own library always does, a whole one once it removed one), else
+/// every album, as everyone's read. One primary-key seek on the head.
+pub fn keep(conn: &Connection, person: &Principal) -> rusqlite::Result<sql::Keep> {
+    if person.library_mode() == LibraryMode::Own {
+        return Ok(sql::Keep::Mine);
+    }
+    let mut head = conn.prepare_cached(sql::HEAD.text())?;
+    bind_view(&mut head, person)?;
+    let mut rows = head.raw_query();
+    let removed = match rows.next()? {
+        Some(row) => sql::Head::read(row)?.removed,
+        None => 0,
+    };
+    Ok(if removed > 0 {
+        sql::Keep::Mine
+    } else {
+        sql::Keep::Everything
+    })
+}
+
+/// Whether `person`'s asks read as theirs: always in a whole library, and
+/// in an own one when their adds need no approval.
+pub fn asks_open(person: &Principal) -> bool {
+    person.library_mode() == LibraryMode::Whole || !person.adds_wait()
+}
+
+/// Bind the read rule's named values (`:view_user`, `:view_whole`,
+/// `:view_open`) for `person` wherever `statement` names them.
+pub fn bind_view(
+    statement: &mut rusqlite::Statement<'_>,
+    person: &Principal,
+) -> rusqlite::Result<()> {
+    let whole = person.library_mode() == LibraryMode::Whole;
+    let values: [(&str, rusqlite::types::Value); 3] = [
+        (":view_user", person.user_id().to_owned().into()),
+        (":view_whole", i64::from(whole).into()),
+        (":view_open", i64::from(asks_open(person)).into()),
+    ];
+    for (name, value) in values {
+        if let Some(at) = statement.parameter_index(name)? {
+            statement.raw_bind_parameter(at, value)?;
+        }
+    }
+    Ok(())
+}
+
 /// JSON text of `ids`, for a statement reading them with `json_each`.
 fn json_ids(ids: &[String]) -> rusqlite::Result<String> {
     serde_json::to_string(ids)

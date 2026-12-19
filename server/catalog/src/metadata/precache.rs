@@ -20,6 +20,7 @@ use droppedneedle_kernel::runtime_config::sections::ListenSource;
 
 use super::Catalog;
 use super::artist::ArtistDetail;
+use super::discovery::Section;
 use super::error::CatalogError;
 use crate::discover::facts::WantOrder;
 use crate::discover::listening::similar;
@@ -182,12 +183,30 @@ impl Catalog {
                 if !with_similar {
                     return Ok(());
                 }
-                self.similar_artists(user_id, mbid, SIMILAR_COUNT, source, BACKGROUND)
-                    .await
-                    .map(|_| ())
+                self.artist_section(
+                    user_id,
+                    mbid,
+                    SIMILAR_COUNT,
+                    source,
+                    Section::Similar,
+                    BACKGROUND,
+                )
+                .await
+                .map(|_| ())
             },
             self.top_songs(user_id, mbid, TOP_SONGS_COUNT, source, BACKGROUND),
-            self.top_albums(user_id, mbid, TOP_ALBUMS_COUNT, source, BACKGROUND),
+            async {
+                self.artist_section(
+                    user_id,
+                    mbid,
+                    TOP_ALBUMS_COUNT,
+                    source,
+                    Section::TopAlbums,
+                    BACKGROUND,
+                )
+                .await
+                .map(|_| ())
+            },
         );
         if let Some(error) = [similar.err(), songs.err(), albums.err()]
             .into_iter()

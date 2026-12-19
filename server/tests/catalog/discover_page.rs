@@ -1118,7 +1118,13 @@ async fn one_similar_answer_leads_every_list_in_one_order() {
     };
 
     let artist_page = catalog
-        .similar_artists("user-1", SEED, 15, None, RequestPriority::UserInitiated)
+        .similar_artists(
+            &crate::common::whole_view("user-1"),
+            SEED,
+            15,
+            None,
+            RequestPriority::UserInitiated,
+        )
         .await
         .expect("the artist page's similar artists");
     let names: Vec<&str> = artist_page
@@ -1137,7 +1143,7 @@ async fn one_similar_answer_leads_every_list_in_one_order() {
     settled_page(&rig, &app, "the page was built").await;
 
     let album_page = catalog
-        .similar_albums("user-1", &mbid('a', 1), SEED, 5)
+        .similar_albums(&crate::common::whole_view("user-1"), &mbid('a', 1), SEED, 5)
         .await
         .expect("the album page's similar albums");
     let by: Vec<&str> = album_page
@@ -1185,7 +1191,13 @@ async fn one_similar_answer_leads_every_list_in_one_order() {
         );
     };
     let artist_page = catalog
-        .similar_artists("user-1", SEED, 15, None, RequestPriority::UserInitiated)
+        .similar_artists(
+            &crate::common::whole_view("user-1"),
+            SEED,
+            15,
+            None,
+            RequestPriority::UserInitiated,
+        )
         .await
         .expect("the artist page's similar artists");
     let names: Vec<&str> = artist_page
@@ -1199,7 +1211,7 @@ async fn one_similar_answer_leads_every_list_in_one_order() {
         "the artist page"
     );
     let album_page = catalog
-        .similar_albums("user-1", &mbid('a', 1), SEED, 5)
+        .similar_albums(&crate::common::whole_view("user-1"), &mbid('a', 1), SEED, 5)
         .await
         .expect("the album page's similar albums");
     left_out(

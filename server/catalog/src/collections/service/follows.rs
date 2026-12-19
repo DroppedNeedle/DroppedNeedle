@@ -14,6 +14,7 @@ use crate::collections::models::{
 use crate::collections::state::AutoDownloadState;
 use crate::collections::store::FollowStore;
 use crate::collections::store::follows::{FollowRow, ReleaseFilter, ReleaseRow, utc_date};
+use crate::local::view::LibraryView;
 
 /// Release log window in days: default and largest.
 const RECENT_DAYS_DEFAULT: u32 = 30;
@@ -83,6 +84,7 @@ fn release_items(rows: Vec<ReleaseRow>, total: usize) -> NewReleaseListResponse 
             primary_type: row.primary_type,
             first_release_date: row.first_release_date,
             in_library: row.in_library,
+            place: row.place,
         })
         .collect::<Vec<_>>();
     NewReleaseListResponse { items, total }
@@ -143,7 +145,7 @@ impl CollectionsService<'_> {
     /// were discovered.
     pub async fn recent_releases(
         &self,
-        user_id: &str,
+        view: &LibraryView,
         query: &RecentReleasesQuery,
     ) -> Result<NewReleaseListResponse, CollectionsError> {
         let days = query.days.unwrap_or(RECENT_DAYS_DEFAULT);
@@ -165,16 +167,16 @@ impl CollectionsService<'_> {
             limit: page_size(query.limit, RECENT_LIMIT_DEFAULT, RECENT_LIMIT_MAX)?,
             offset: 0,
         };
-        let (rows, total) = self.state.stores.follows.releases(user_id, &filter).await?;
+        let (rows, total) = self.state.stores.follows.releases(view, &filter).await?;
         Ok(release_items(rows, total))
     }
 
     /// Releases discovered since the caller last looked.
     pub async fn unseen_count(
         &self,
-        user_id: &str,
+        view: &LibraryView,
     ) -> Result<UnseenCountResponse, CollectionsError> {
-        let count = self.state.stores.follows.unseen_count(user_id).await?;
+        let count = self.state.stores.follows.unseen_count(view).await?;
         Ok(UnseenCountResponse { count })
     }
 

@@ -14,6 +14,8 @@ use sha2::{Digest, Sha256};
 use super::cache::{CachedSummary, CoverCandidate, UserSmartSnapshot};
 use super::sql;
 use crate::collections::{db::StoreError, error::CollectionsError};
+use crate::local::view::kept::kept_rows;
+use crate::local::view::{LibraryView, Seen};
 use crate::local::{
     models::ListOrder,
     rules::{
@@ -23,6 +25,7 @@ use crate::local::{
         plan::{SmartPlan, plan_track_rules_with_artists, resolve_artists_on_conn},
     },
 };
+use rusqlite::types::Value;
 
 /// Maximum saved smart playlists per user, keeping list reads bounded.
 pub(super) const MAX_SMART_PLAYLISTS: i64 = 100;
@@ -135,15 +138,19 @@ struct RatingSummary {
 }
 
 impl RatingSummary {
-    fn read(conn: &Connection, user_id: &str) -> rusqlite::Result<Self> {
+    fn read(conn: &Connection, seen: &Seen, user_id: &str) -> rusqlite::Result<Self> {
         let mut summary = Self {
             tier_counts: [0; 6],
             tier_covers: std::array::from_fn(|_| Vec::new()),
         };
-        let mut stmt = conn.prepare_cached(sql::SMART_RATING_SUMMARY.text())?;
-        let rows = stmt.query_map([user_id], sql::SmartRatingSummaryRow::read)?;
+        let rows = kept_rows(
+            conn,
+            seen,
+            sql::smart_rating_summary,
+            &[Value::Text(user_id.to_owned())],
+            sql::SmartRatingSummaryRow::read,
+        )?;
         for row in rows {
-            let row = row?;
             let tier = usize::from(row.tier);
             if !(1..=5).contains(&tier) {
                 continue;
@@ -282,6 +289,12 @@ fn evaluate_snapshot_on_conn(
         }
     }
     let (artist_live_ids, artist_names) = resolve_artists_on_conn(conn, &asked_artists)?;
+    // Summaries count what the person's library shows, read from their
+    // account in the snapshot's own read.
+    let seen = match LibraryView::of_account(conn, user_id)? {
+        Some(view) => Seen::rule_in(conn, &view)?,
+        None => Seen::everything(),
+    };
 
     let clock_bucket = defs
         .iter()
@@ -311,7 +324,7 @@ fn evaluate_snapshot_on_conn(
 
     let mut summaries = HashMap::with_capacity(defs.len());
     if !legacy_defs.is_empty() {
-        let rating_summary = RatingSummary::read(conn, user_id)?;
+        let rating_summary = RatingSummary::read(conn, &seen, user_id)?;
         for (idx, min_rating) in legacy_defs {
             summaries.insert(defs[idx].id.clone(), rating_summary.summary_for(min_rating));
         }
@@ -321,6 +334,7 @@ fn evaluate_snapshot_on_conn(
         let def = &defs[idx];
         let (track_count, raw_covers) = evaluate_smart_playlist_summary(
             conn,
+            &seen,
             user_id,
             &plan,
             def.sort,

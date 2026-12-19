@@ -14,6 +14,7 @@ const mockRows: SuggestResultV3[] = [
 		title: 'Muse',
 		musicbrainz_id: 'mbid-artist-1',
 		in_library: true,
+		place: 'yours',
 		requested: false,
 		score: 95
 	},
@@ -24,6 +25,7 @@ const mockRows: SuggestResultV3[] = [
 		artist: 'Muse',
 		musicbrainz_id: 'mbid-album-1',
 		in_library: true,
+		place: 'yours',
 		requested: false,
 		score: 90
 	}

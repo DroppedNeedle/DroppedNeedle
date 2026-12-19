@@ -8,6 +8,8 @@ use droppedneedle_auth::Admin;
 use droppedneedle_kernel::page::{Page, PageRequest};
 use droppedneedle_providers::ProviderError;
 
+use crate::local::view::LibraryView;
+
 use crate::discover::{
     content::LiveContent,
     engine::archive::WeeksFilter,
@@ -174,10 +176,10 @@ fn check_name(value: &str, what: &str) -> Result<(), ServiceError> {
 /// read is an internal fault (500), not a source being down (503).
 pub async fn discover(
     deps: &DiscoverDeps,
-    user_id: &str,
+    view: &LibraryView,
 ) -> Result<DiscoverResponse, ServiceError> {
     deps.content
-        .discover(user_id)
+        .discover(view)
         .await
         .map_err(owned_store_failure)
 }
@@ -242,7 +244,7 @@ pub async fn record_activity(
 /// One radio shelf.
 pub async fn radio_shelf(
     deps: &DiscoverDeps,
-    user_id: &str,
+    view: &LibraryView,
     body: &RadioRequest,
 ) -> Result<ChartSection, ServiceError> {
     if matches!(
@@ -263,7 +265,7 @@ pub async fn radio_shelf(
         ..body.clone()
     };
     deps.radio
-        .shelf(user_id, &request)
+        .shelf(view, &request)
         .await
         .map_err(radio_failure)
 }
@@ -271,7 +273,7 @@ pub async fn radio_shelf(
 /// One complete radio plan.
 pub async fn radio_plan(
     deps: &DiscoverDeps,
-    user_id: &str,
+    view: &LibraryView,
     body: &RadioPlanRequest,
 ) -> Result<RadioPlanResponse, ServiceError> {
     if body.seed_type != RadioSeedKind::Items
@@ -302,16 +304,13 @@ pub async fn radio_plan(
         count: body.count.clamp(RADIO_PLAN_MIN, RADIO_PLAN_MAX),
         ..body.clone()
     };
-    deps.radio
-        .plan(user_id, &request)
-        .await
-        .map_err(radio_failure)
+    deps.radio.plan(view, &request).await.map_err(radio_failure)
 }
 
 /// Suggestions extending one playlist.
 pub async fn playlist_suggestions(
     deps: &DiscoverDeps,
-    user_id: &str,
+    view: &LibraryView,
     body: &PlaylistSuggestionsRequest,
 ) -> Result<PlaylistSuggestionsResponse, ServiceError> {
     if body.playlist_id.trim().is_empty() {
@@ -324,7 +323,7 @@ pub async fn playlist_suggestions(
         ..body.clone()
     };
     deps.radio
-        .playlist_suggestions(user_id, &request)
+        .playlist_suggestions(view, &request)
         .await
         .map_err(radio_failure)
 }
@@ -518,14 +517,14 @@ fn later_failure(error: LaterError) -> ServiceError {
 /// Put one album on the user's Later pile. Nothing is requested.
 pub async fn mark_later(
     deps: &DiscoverDeps,
-    user_id: &str,
+    view: &LibraryView,
     release_group_mbid: &str,
     body: &LaterRequest,
 ) -> Result<(), ServiceError> {
     check_name(&body.title, "title")?;
     check_name(&body.artist_name, "artist_name")?;
     deps.later
-        .mark(user_id, release_group_mbid, body)
+        .mark(view, release_group_mbid, body)
         .await
         .map_err(later_failure)
 }
@@ -533,11 +532,11 @@ pub async fn mark_later(
 /// Take one album off the user's Later pile.
 pub async fn remove_later(
     deps: &DiscoverDeps,
-    user_id: &str,
+    view: &LibraryView,
     release_group_mbid: &str,
 ) -> Result<(), ServiceError> {
     deps.later
-        .remove(user_id, release_group_mbid)
+        .remove(view, release_group_mbid)
         .await
         .map_err(later_failure)
 }
@@ -546,12 +545,12 @@ pub async fn remove_later(
 /// `only` names it.
 pub async fn later_page(
     deps: &DiscoverDeps,
-    user_id: &str,
+    view: &LibraryView,
     paging: PageRequest<LaterKey>,
     only: Option<&str>,
 ) -> Result<Page<LaterAlbum>, ServiceError> {
     deps.later
-        .page(user_id, paging, only)
+        .page(view, paging, only)
         .await
         .map_err(later_failure)
 }
@@ -612,19 +611,19 @@ pub async fn remove_stated(
 /// One page of the user's new releases from their artists.
 pub async fn new_releases_page(
     deps: &DiscoverDeps,
-    user_id: &str,
+    view: &LibraryView,
     paging: PageRequest<ReleaseKey>,
 ) -> Result<Page<NewRelease>, ServiceError> {
     deps.new_releases
-        .page(user_id, paging)
+        .page(view, paging)
         .await
         .map_err(|error| ServiceError::Internal(format!("new releases: {error}")))
 }
 
 /// The user's week: where it stands and the set to show.
-pub async fn week(deps: &DiscoverDeps, user_id: &str) -> Result<WeekResponse, ServiceError> {
+pub async fn week(deps: &DiscoverDeps, view: &LibraryView) -> Result<WeekResponse, ServiceError> {
     deps.weekly
-        .week(user_id)
+        .week(view)
         .await
         .map_err(|error| ServiceError::Internal(format!("weekly set: {error}")))
 }
@@ -758,11 +757,8 @@ pub async fn album_preview(
 
 /// Cached home shelves for the user. Same ownership rule as discover:
 /// failed cache reads are internal faults.
-pub async fn home(deps: &DiscoverDeps, user_id: &str) -> Result<HomeResponse, ServiceError> {
-    deps.content
-        .home(user_id)
-        .await
-        .map_err(owned_store_failure)
+pub async fn home(deps: &DiscoverDeps, view: &LibraryView) -> Result<HomeResponse, ServiceError> {
+    deps.content.home(view).await.map_err(owned_store_failure)
 }
 
 /// Integration availability, refined by a live local-files check that
@@ -778,6 +774,7 @@ pub async fn integration_status(deps: &DiscoverDeps) -> Result<IntegrationStatus
 /// Genre detail with owned and popular rows.
 pub async fn genre_detail(
     deps: &DiscoverDeps,
+    view: &LibraryView,
     genre: &str,
     limit: Option<i64>,
     artist_offset: Option<i64>,
@@ -789,7 +786,7 @@ pub async fn genre_detail(
     let album_offset = album_offset.unwrap_or(0).max(0);
     Ok(deps
         .charts
-        .genre_detail(genre, limit, artist_offset, album_offset)
+        .genre_detail(view, genre, limit, artist_offset, album_offset)
         .await?)
 }
 
@@ -798,7 +795,7 @@ pub async fn genre_detail(
 /// overview use case.
 pub async fn trending_artists(
     deps: &DiscoverDeps,
-    user_id: &str,
+    view: &LibraryView,
     range: Option<StatsRange>,
     limit: Option<i64>,
     offset: Option<i64>,
@@ -810,14 +807,14 @@ pub async fn trending_artists(
     let offset = offset.unwrap_or(0).max(0);
     Ok(deps
         .charts
-        .trending_artists(user_id, range, limit, offset, source)
+        .trending_artists(view, range, limit, offset, source)
         .await?)
 }
 
 /// One popular-albums page, with the range param.
 pub async fn popular_albums(
     deps: &DiscoverDeps,
-    user_id: &str,
+    view: &LibraryView,
     range: Option<StatsRange>,
     limit: Option<i64>,
     offset: Option<i64>,
@@ -829,14 +826,14 @@ pub async fn popular_albums(
     let offset = offset.unwrap_or(0).max(0);
     Ok(deps
         .charts
-        .popular_albums(user_id, range, limit, offset, source)
+        .popular_albums(view, range, limit, offset, source)
         .await?)
 }
 
 /// One your-top-albums page for the user.
 pub async fn your_top_albums(
     deps: &DiscoverDeps,
-    user_id: &str,
+    view: &LibraryView,
     range: Option<StatsRange>,
     limit: Option<i64>,
     offset: Option<i64>,
@@ -848,6 +845,6 @@ pub async fn your_top_albums(
     let offset = offset.unwrap_or(0).max(0);
     Ok(deps
         .charts
-        .your_top_albums(user_id, range, limit, offset, source)
+        .your_top_albums(view, range, limit, offset, source)
         .await?)
 }

@@ -9836,11 +9836,11 @@ const TRACK_WALKS: &[&str] = &[
     "droppedneedle_acquire::flows::sql::FLAGGED_GROUPS",
     "droppedneedle_catalog::local::sql::OWNED_GROUPS",
     "droppedneedle_acquire::requests::sql::LIBRARY_BYTES",
-    "droppedneedle_catalog::discover::sql::RADIO_TRACKS_BY_ARTISTS",
-    "droppedneedle_catalog::discover::sql::RADIO_TRACKS_OF_ALBUMS",
+    "droppedneedle_catalog::discover::radio::sql::RADIO_TRACKS_BY_ARTISTS",
+    "droppedneedle_catalog::discover::radio::sql::RADIO_TRACKS_OF_ALBUMS",
     "droppedneedle_catalog::discover::sql::HAS_LOCAL_FILES",
     "droppedneedle_catalog::discover::sql::MIX_ARTIST_TRACKS",
-    "droppedneedle_catalog::discover::sql::LIBRARY_ALBUMS",
+    "droppedneedle_catalog::discover::page::sql::LIBRARY_ALBUMS",
     "droppedneedle::settings::sql::SCOPE_TOTALS",
     "droppedneedle::settings::sql::CATALOG_ROOTS",
     "droppedneedle::settings::sql::ANY_TRACK",
@@ -10007,9 +10007,9 @@ const TRACK_WRITE_BREAKS: &[&str] = &[
 /// duplicates list (it finds albums that own no release group).
 const ALBUM_WALKS: &[&str] = &[
     "droppedneedle::admin::sql::BUNDLE_COUNTS",
-    "droppedneedle_catalog::discover::engine::sql::SET_SHELVES",
-    "droppedneedle_catalog::discover::sql::ANNIVERSARY_ALBUMS",
-    "droppedneedle_catalog::discover::sql::RECENT_ALBUMS",
+    "droppedneedle_catalog::discover::engine::sources::sql::SET_SHELVES",
+    "droppedneedle_catalog::discover::home::sql::ANNIVERSARY_ALBUMS",
+    "droppedneedle_catalog::discover::home::sql::RECENT_ALBUMS",
     "droppedneedle_catalog::discover::sql::RELEASE_MARKS",
     "droppedneedle_catalog::local::rules::albums::sql::SMART_ALBUM_CATALOG_COUNT",
     "droppedneedle_catalog::local::rules::albums::sql::SMART_ALBUM_CATALOG_KEY_AT",
@@ -14567,51 +14567,108 @@ const NO_VIEW: &[(&[&str], &str)] = &[
         &["droppedneedle_catalog::local::sql::IMPORT_TRACKS"],
         "a playlist import links each song to any file the server holds, as the playlist links do",
     ),
+    (
+        &["droppedneedle_catalog::discover::sql::HAS_LOCAL_FILES"],
+        "whether any file backs playback, for the server's status row",
+    ),
+    (
+        &[
+            "droppedneedle_catalog::discover::sql::LIBRARY_ARTIST_NAMES",
+            "droppedneedle_catalog::discover::sql::LIBRARY_ARTIST_GENRES",
+            "droppedneedle_catalog::discover::sql::NAMED_ARTISTS",
+        ],
+        "an artist's name or tags, read by MusicBrainz id or name",
+    ),
+    (
+        &[
+            "droppedneedle_catalog::discover::sql::SEED_HEARTS",
+            "droppedneedle_catalog::discover::sql::SEED_RATINGS",
+            "droppedneedle_catalog::discover::sql::SEED_PLAYLIST_ENTRIES",
+            "droppedneedle_catalog::discover::engine::sql::HISTORY_ARTISTS",
+            "droppedneedle_catalog::discover::home::sql::PLAYED_ALBUMS",
+            "droppedneedle_catalog::discover::home::sql::RECENT_PLAYS",
+            "droppedneedle_catalog::year::",
+        ],
+        "a person's own plays, hearts, ratings and playlists, read by id; a shelf of them marks \
+         where each album stands",
+    ),
+    (
+        &[
+            "droppedneedle_catalog::discover::sql::PLAYLIST_ENTRIES",
+            "droppedneedle_catalog::discover::sql::PLAYLIST_LIBRARY_TRACKS",
+            "droppedneedle_catalog::discover::sql::RADIO_MIX_TRACKS",
+            "droppedneedle_catalog::discover::sql::MIX_TRACKS_KEPT",
+        ],
+        "a playlist or a kept Daily Mix plays every song in it",
+    ),
+    (
+        &[
+            "droppedneedle_catalog::discover::sql::PICKS_ARRIVED",
+            "droppedneedle_catalog::discover::sql::PICK_PLAYS",
+        ],
+        "the pick record notes when a pick reached the server and the person's own plays of it",
+    ),
+    (
+        &[
+            "droppedneedle_catalog::discover::sql::RELEASE_MARKS",
+            "droppedneedle_catalog::discover::ownership::sql::OWNED_ALBUMS",
+            "droppedneedle_catalog::discover::ownership::sql::GROUP_COPIES",
+            "droppedneedle_catalog::collections::sql::RELEASE_PAGE",
+        ],
+        "an album is marked held by the server, and placed for the person by its copies' \
+         places (`ownership::held_albums`)",
+    ),
+    (
+        &[
+            "droppedneedle_catalog::local::sql::LOCAL_ALBUM",
+            "droppedneedle_catalog::local::sql::LOCAL_ALBUM_TRACKS",
+            "droppedneedle_catalog::local::sql::LOCAL_ARTIST",
+            "droppedneedle_catalog::local::sql::LOCAL_ARTIST_ALBUMS",
+            "droppedneedle_catalog::local::sql::ARTIST_APPEARS",
+        ],
+        "the catalog pages mark what the server holds (`in_library`) and place it for the \
+         reader (`album_places_by_mbid`)",
+    ),
+    (
+        &[
+            "droppedneedle_catalog::local::sql::IDENTIFIED_ALBUMS",
+            "droppedneedle_catalog::local::sql::IDENTIFIED_ALBUMS_SINCE",
+            "droppedneedle_catalog::local::sql::IDENTIFIED_ARTISTS",
+            "droppedneedle_catalog::local::sql::IDENTIFIED_ARTISTS_SINCE",
+        ],
+        "the precache warms the server's pages for no person",
+    ),
+    (
+        &[
+            "droppedneedle_catalog::local::sql::OWNED_ISRCS",
+            "droppedneedle_catalog::local::sql::OWNED_RECORDINGS",
+        ],
+        "Spotify sync's check of what the server holds decides downloads",
+    ),
+    (
+        &["droppedneedle_catalog::concerts::sql::LIBRARY_ARTISTS"],
+        "the events sweep checks every library artist once for the server; each person's feed \
+         keeps their own library (`WHOLE_FEED`)",
+    ),
+    (
+        &["droppedneedle_catalog::local::rules::sql::SMART_PLAYLIST_SEEDED_COUNT"],
+        "the summary's complement fast path runs only where the view narrows nothing",
+    ),
+    (
+        &["droppedneedle_catalog::search::"],
+        "search lists every hit the server holds, ranked as before, and marks where each stands \
+         (`search/places.rs`)",
+    ),
 ];
 
 /// Reads a later change makes answer for one person's view, by module or
 /// name, with the change that empties the entry.
 const NOT_SCOPED_YET: &[(&[&str], &str)] = &[
     (
-        &["droppedneedle_catalog::search::"],
-        "search marks server hits: goes when Home, Discover, search and the catalog pages read \
-         the view",
-    ),
-    (
-        &["droppedneedle_catalog::discover::"],
-        "Home, Discover, radio and mixes: goes when Home, Discover, search and the catalog pages \
-         read the view",
-    ),
-    (
-        &["droppedneedle_catalog::year::"],
-        "Your Year: goes when Home, Discover, search and the catalog pages read the view",
-    ),
-    (
-        &["droppedneedle_catalog::concerts::"],
-        "concerts: goes when Home, Discover, search and the catalog pages read the view",
-    ),
-    (
-        &["droppedneedle_catalog::collections::rotation::"],
-        "rotation lists: goes when Home, Discover, search and the catalog pages read the view",
-    ),
-    (
         &[
-            "droppedneedle_catalog::collections::smart_playlists::",
-            "droppedneedle_catalog::local::rules::sql::SMART_PLAYLIST_",
+            "droppedneedle_acquire::requests::sql::MIX_LIBRARY_FILES",
+            "droppedneedle_catalog::local::sql::OWNED_GROUPS",
         ],
-        "smart playlist summaries: goes when Home, Discover, search and the catalog pages read \
-         the view",
-    ),
-    (
-        &[
-            "droppedneedle_catalog::collections::sql::RELEASE_",
-            "droppedneedle_catalog::collections::sql::UNSEEN_RELEASES",
-        ],
-        "new releases of followed artists: goes when Home, Discover, search and the catalog pages \
-         read the view",
-    ),
-    (
-        &["droppedneedle_acquire::requests::sql::MIX_LIBRARY_FILES"],
         "the Weekly Mix keeps what a person may play: goes when people add albums to their own \
          library",
     ),
@@ -14623,26 +14680,6 @@ const NOT_SCOPED_YET: &[(&[&str], &str)] = &[
     (
         &["droppedneedle_compat::"],
         "the Subsonic and Jellyfin lists: goes when the player apps and playback read the view",
-    ),
-    (
-        &[
-            "droppedneedle_catalog::local::sql::LOCAL_ALBUM",
-            "droppedneedle_catalog::local::sql::LOCAL_ALBUM_TRACKS",
-            "droppedneedle_catalog::local::sql::LOCAL_ARTIST",
-            "droppedneedle_catalog::local::sql::LOCAL_ARTIST_ALBUMS",
-            "droppedneedle_catalog::local::sql::ARTIST_SONGS",
-            "droppedneedle_catalog::local::sql::ARTIST_APPEARS",
-            "droppedneedle_catalog::local::sql::IDENTIFIED_ALBUMS",
-            "droppedneedle_catalog::local::sql::IDENTIFIED_ALBUMS_SINCE",
-            "droppedneedle_catalog::local::sql::IDENTIFIED_ARTISTS",
-            "droppedneedle_catalog::local::sql::IDENTIFIED_ARTISTS_SINCE",
-            "droppedneedle_catalog::local::sql::OWNED_ARTISTS_IN",
-            "droppedneedle_catalog::local::sql::OWNED_GROUPS",
-            "droppedneedle_catalog::local::sql::OWNED_ISRCS",
-            "droppedneedle_catalog::local::sql::OWNED_RECORDINGS",
-        ],
-        "the catalog pages' library marks: goes when Home, Discover, search and the catalog pages \
-         read the view",
     ),
     (
         &[
@@ -14682,8 +14719,10 @@ const NOT_SCOPED_YET: &[(&[&str], &str)] = &[
             "droppedneedle_catalog::local::sql::PLAYER_TRACK_COUNT",
             "droppedneedle_catalog::local::sql::PLAYER_TRACK_PAGE",
             "droppedneedle_catalog::local::sql::TRACK_KEY_SPAN",
+            "droppedneedle_catalog::local::sql::ARTIST_SONGS",
         ],
-        "the player apps' reads: goes when the player apps and playback read the view",
+        "the player apps' reads, and the artist page's top songs picking a library copy to \
+         play: goes when the player apps and playback read the view",
     ),
 ];
 
@@ -14762,6 +14801,59 @@ fn every_library_read_keeps_the_readers_view() {
     sentinel_sees_only_its_album(&kept);
 }
 
+/// Reads whose rows come from a person's plays, ratings, follows, taste,
+/// picks or Discover and event feeds, which the sentinel does not seed: each
+/// still keeps only its album whenever it answers.
+const QUIET: &[&str] = &[
+    "::A_YEAR_AGO",
+    "::DECADE",
+    "::DEEP_CUTS",
+    "::FIVE_STARS",
+    "::FOLLOWED_ARTISTS",
+    "::FORGOTTEN_FAVOURITES",
+    "::LONG_ONES",
+    "::ON_REPEAT",
+    "::SMART_RATING_SUMMARY",
+    "::RELEASE_PAGE",
+    "::WHOLE_FEED",
+    "::APP_LIST_SET_TRACKS",
+    "::GAP_ARTISTS",
+    "::GAP_HELD",
+    "::PAST_WEEKS_FOUND",
+    "::PAST_WEEKS_PAGE",
+    "::PAST_WEEKS_RECORD",
+    "::POOL_ALBUMS_OWNED",
+    "::SET_PICKS",
+    "::SHELF_NEVER_PLAYED",
+    "::SHELF_PLAYED",
+    "::LATER_PAGE",
+    "::SEED_LATER",
+    "::MIX_ARTIST_TRACKS",
+    "::NEW_RELEASE_ARTISTS",
+];
+
+/// Where each bind `?` or `?N` of `text` sits, outside quoted literals,
+/// with its number.
+fn bind_offsets(text: &str) -> Vec<(usize, Option<usize>)> {
+    let mut quoted = false;
+    text.char_indices()
+        .filter_map(|(at, c)| match c {
+            '\'' => {
+                quoted = !quoted;
+                None
+            }
+            '?' if !quoted => {
+                let digits: String = text[at + 1..]
+                    .chars()
+                    .take_while(char::is_ascii_digit)
+                    .collect();
+                Some((at, digits.parse().ok()))
+            }
+            _ => None,
+        })
+        .collect()
+}
+
 /// The items of a family combination's label, `(A, B)`, `(A,)` or `A`.
 fn label_items(label: &str) -> Vec<&str> {
     label
@@ -14835,6 +14927,9 @@ fn sentinel_sees_only_its_album(kept: &[(String, String, String)]) {
              INSERT INTO local_album_external_identities (local_album_id, provider, \
              release_group_mbid, decision_source, selected_at) \
              VALUES ('{id}', 'musicbrainz', '{id}-group', 'automatic', 1); \
+             INSERT INTO local_artist_external_identities (local_artist_id, provider, \
+             provider_artist_id, decision_source, selected_at) \
+             VALUES ('{id}-artist', 'musicbrainz', '{id}-artist-mbid', 'automatic', 1); \
              INSERT INTO local_track_genres (local_track_id, position, name, folded_name, source) \
              VALUES ('{id}-t', 0, '{id} genre', '{id} genre', 'local'), \
              ('{id}-t', 1, 'common genre', 'common genre', 'local');"
@@ -14912,7 +15007,27 @@ fn sentinel_sees_only_its_album(kept: &[(String, String, String)]) {
             // Each `?` is the next number past every one before it; a name
             // keeps the number it first took. The families read for one
             // artist or one decade read the shown one.
+            let text_of = |value: &str| Some(rusqlite::types::Value::Text(value.to_owned()));
             let keyed = |nth: usize| match name.rsplit("::").next() {
+                // The reads outside the library lists, by their ids.
+                Some("GENRE_ALBUMS" | "GENRE_ARTISTS" | "ARTISTS_FOR_GENRES") if nth == 0 => {
+                    text_of("common genre")
+                }
+                Some("ANNIVERSARY_ALBUMS") if nth == 0 => {
+                    Some(rusqlite::types::Value::Integer(1994))
+                }
+                Some("RADIO_TRACKS_OF_ALBUMS") if nth == 0 => text_of(&format!("{shown}-group")),
+                Some("RADIO_TRACKS_BY_IDS") if nth == 0 => text_of(&format!("{shown}-t")),
+                Some("OWNED_ARTISTS" | "RADIO_TRACKS_BY_ARTISTS") if nth < 2 => {
+                    text_of(&format!("{shown}-artist-mbid"))
+                }
+                Some("POOL_OWNED_AMONG") => {
+                    text_of(&format!(r#"["{shown}-group","{hidden}-group"]"#))
+                }
+                Some("MIX_TRACKS_BY_ID" | "TRACK_DISPLAYS") if nth == 0 => {
+                    text_of(&format!(r#"["{shown}-t","{hidden}-t"]"#))
+                }
+                Some("APP_LIST_ALBUM_TRACKS") => text_of(&format!(r#"["{shown}","{hidden}"]"#)),
                 Some("LED_ALBUM_PAGE" | "ARTIST_ALBUM_COUNTS" | "ARTIST_CREDIT_COUNTS") => {
                     Some(rusqlite::types::Value::Text(format!("{shown}-artist")))
                 }
@@ -14962,8 +15077,17 @@ fn sentinel_sees_only_its_album(kept: &[(String, String, String)]) {
                 _ => None,
             };
             let mut at = 0;
-            for (nth, (offset, _)) in text.match_indices('?').enumerate() {
-                at += 1;
+            let mut bound = std::collections::HashSet::new();
+            for (nth, (offset, number)) in bind_offsets(text).into_iter().enumerate() {
+                if let Some(number) = number {
+                    // A numbered bind takes its own place once.
+                    at = number;
+                    if !bound.insert(number) {
+                        continue;
+                    }
+                } else {
+                    at += 1;
+                }
                 while statement
                     .parameter_name(at)
                     .is_some_and(|named| named.starts_with(':'))
@@ -15045,7 +15169,9 @@ fn sentinel_sees_only_its_album(kept: &[(String, String, String)]) {
     let silent: Vec<&str> = answered
         .into_iter()
         .filter(|(name, found)| {
-            !found && (!name.contains("SEEDED") || name.ends_with("::VIEW_GENRE_SEEDED_TRACK_PAGE"))
+            !found
+                && (!name.contains("SEEDED") || name.ends_with("::VIEW_GENRE_SEEDED_TRACK_PAGE"))
+                && !QUIET.iter().any(|quiet| name.ends_with(quiet))
         })
         .map(|(name, _)| name)
         .collect();

@@ -21,6 +21,7 @@ function answer(status: Page['status'], titles: string[] = []): Page {
 			art_missing: true,
 			artist: 'Portishead',
 			in_library: false,
+			place: 'not_held',
 			kind: 'album',
 			musicbrainz_id: `release-group-${index}`,
 			requested: false,

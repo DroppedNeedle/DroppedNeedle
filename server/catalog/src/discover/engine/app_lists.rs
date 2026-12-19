@@ -32,15 +32,17 @@ use droppedneedle_kernel::jobs::BoxFuture;
 use droppedneedle_kernel::jobs::queue::{JobCtx, JobHandler, JobKind, KindSpec, Outcome};
 
 use super::sources::shelves;
-use super::{sql, weekly_store};
+use super::sources::sql as sources_sql;
+use super::weekly_store;
 use crate::collections::CollectionsState;
 use crate::collections::db::StoreError;
 use crate::collections::discover_lists::{self, DiscoverList, Wanted, Written};
 use crate::discover::cache::ForgetCounts;
 use crate::discover::feedback::Feedback;
 use crate::discover::mixes;
-use crate::discover::read_all;
 use crate::discover::sections::{self, Page, SectionKey};
+use crate::local::view::kept::read_account;
+use rusqlite::types::Value;
 
 /// The job kind.
 pub const KIND: JobKind = JobKind::new("discover.app_lists");
@@ -96,11 +98,12 @@ impl AppListJobs {
         let off = sections::read_switched_off(&self.db, user_id, Page::Discover).await?;
         let mut wanted = Vec::new();
         if !off.contains(&SectionKey::WeeklySet) {
-            let tracks = read_all(
+            let tracks = read_account(
                 &self.db,
                 "discover.app_lists.set",
-                sql::APP_LIST_SET_TRACKS.text(),
-                [user_id.to_owned()],
+                user_id,
+                sources_sql::app_list_set_tracks,
+                vec![Value::Text(user_id.to_owned())],
                 |row| row.get::<_, String>(0),
             )
             .await?;
@@ -113,11 +116,12 @@ impl AppListJobs {
         if !off.contains(&SectionKey::FromYourShelves) {
             let albums = shelves::albums(&self.db, user_id, self.clock.now_ms()).await?;
             let albums = serde_json::to_string(&albums).unwrap_or_else(|_| "[]".to_owned());
-            let tracks = read_all(
+            let tracks = read_account(
                 &self.db,
                 "discover.app_lists.shelves",
-                sql::APP_LIST_ALBUM_TRACKS.text(),
-                [albums],
+                user_id,
+                sources_sql::app_list_album_tracks,
+                vec![Value::Text(albums)],
                 |row| row.get::<_, String>(0),
             )
             .await?;

@@ -17,6 +17,7 @@ use serde::{Deserialize, Serialize};
 
 use super::candidate::Candidate;
 use super::select::Shown;
+use super::sources::sql as sources_sql;
 use super::sql;
 use super::taste_store::Kept;
 use super::weekly::{Depth, SetDay, ShortReason};
@@ -25,6 +26,8 @@ use crate::discover::facts::{FactSource, Outcome};
 use crate::discover::feedback::FeedbackTarget;
 use crate::discover::models::{PickEvidence, PickReason, SetCounts, SetTaste};
 use crate::discover::record::{MadeFrom, Offer};
+use crate::local::view::LibraryView;
+use crate::local::view::kept::{account_rows, mine_rows, values};
 
 fn json(ids: &[String]) -> String {
     serde_json::to_string(ids).unwrap_or_else(|_| "[]".to_owned())
@@ -187,15 +190,30 @@ pub(crate) async fn taste_groups(
     .await
 }
 
-/// How many albums the library holds, and artists are credited on them.
+/// How many albums `user_id`'s library holds, and artists are credited on
+/// them.
 ///
 /// # Errors
 ///
 /// The read's failure.
-pub(in crate::discover) async fn shelves(db: &Db) -> Result<sql::SetShelves, DbError> {
-    db.read("discover.weekly.shelves", |conn| {
-        conn.query_row(sql::SET_SHELVES.text(), [], sql::SetShelves::read)
-            .map_err(DbError::from)
+pub(in crate::discover) async fn shelves(
+    db: &Db,
+    user_id: &str,
+) -> Result<sources_sql::SetShelves, DbError> {
+    let user = user_id.to_owned();
+    db.read("discover.weekly.shelves", move |conn| {
+        Ok(account_rows(
+            conn,
+            &user,
+            sources_sql::set_shelves,
+            &[],
+            sources_sql::SetShelves::read,
+        )?
+        .pop()
+        .unwrap_or(sources_sql::SetShelves {
+            albums: 0,
+            artists: 0,
+        }))
     })
     .await
 }
@@ -456,7 +474,7 @@ pub(crate) async fn latest_picks(db: &Db, user_id: &str) -> Result<Vec<(String, 
     .await
 }
 
-/// The picks of `user_id`'s set for the week starting `week_start_at`, in
+/// The picks of `view`'s set for the week starting `week_start_at`, in
 /// order, each with what became of it at `now_ms`.
 ///
 /// # Errors
@@ -464,25 +482,26 @@ pub(crate) async fn latest_picks(db: &Db, user_id: &str) -> Result<Vec<(String, 
 /// The read's failure.
 pub(in crate::discover) async fn set_picks(
     db: &Db,
-    user_id: &str,
+    view: &LibraryView,
     week_start_at: i64,
     now_ms: i64,
-) -> Result<Vec<sql::SetPickRow>, DbError> {
-    let user = user_id.to_owned();
+) -> Result<Vec<sources_sql::SetPickRow>, DbError> {
+    let view = view.clone();
     db.read("discover.weekly.picks", move |conn| {
-        conn.prepare_cached(sql::SET_PICKS.text())?
-            .query_map(
-                params![
-                    user,
-                    Millis(week_start_at),
-                    Millis(now_ms),
-                    FeedbackTarget::Album,
-                    FeedbackTarget::Artist
-                ],
-                sql::SetPickRow::read,
-            )?
-            .collect::<rusqlite::Result<_>>()
-            .map_err(DbError::from)
+        let binds = values(params![
+            view.user_id(),
+            Millis(week_start_at),
+            Millis(now_ms),
+            FeedbackTarget::Album,
+            FeedbackTarget::Artist
+        ])?;
+        Ok(mine_rows(
+            conn,
+            &view,
+            sources_sql::set_picks,
+            &binds,
+            sources_sql::SetPickRow::read,
+        )?)
     })
     .await
 }

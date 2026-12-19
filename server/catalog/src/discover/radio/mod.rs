@@ -32,6 +32,7 @@ pub mod library;
 pub mod plan;
 mod reasons;
 pub mod sound;
+pub(crate) mod sql;
 pub mod walk;
 
 use droppedneedle_providers::RequestPriority;
@@ -46,6 +47,7 @@ use futures_util::stream::{self, StreamExt};
 use super::engine::pool_store;
 use super::feedback::Feedback;
 use super::listening::{ArtistRow, Ask, ListenSource, ListeningData, SourcePolicy};
+use super::ownership;
 use super::page::build::daily_shuffler;
 use super::page::library::{LibraryReads, fold};
 use super::page::shelves;
@@ -62,6 +64,7 @@ use crate::discover::models::{
     RadioSeedItem, RadioSeedKind, SectionItem, SectionKind,
 };
 use crate::discover::ports::{BoxFuture, ProviderFailure, RadioFailure};
+use crate::local::view::LibraryView;
 use crate::metadata::Catalog;
 use crate::metadata::error::CatalogError;
 use droppedneedle_kernel::clock::Clock;
@@ -347,17 +350,21 @@ impl LiveRadio {
         Ok(similar_artist_pools(&ctx, user_id, seeds, &excluded, similar_limit, albums_per).await)
     }
 
-    /// Cards as album rows, marked owned or requested.
-    async fn album_rows(&self, cards: Vec<AlbumCard>) -> Vec<SectionItem> {
+    /// Cards as album rows, marked owned or requested. A card is a release
+    /// group, so it is matched by its group alone.
+    async fn album_rows(&self, view: &LibraryView, cards: Vec<AlbumCard>) -> Vec<SectionItem> {
         let ids: Vec<String> = cards
             .iter()
             .map(|card| card.musicbrainz_id.to_ascii_lowercase())
             .collect();
         let local = self.catalog.local();
-        let owned = local.owned_albums(&ids).await.unwrap_or_else(|error| {
-            tracing::warn!(%error, "radio ownership read failed; rows show as not owned");
-            HashSet::new()
-        });
+        let refs: Vec<&str> = ids.iter().map(String::as_str).collect();
+        let marks = ownership::marks(self.queue_db.db(), view, &refs, &[], &[])
+            .await
+            .unwrap_or_else(|error| {
+                tracing::warn!(%error, "radio ownership read failed; rows show as not owned");
+                ownership::Marks::default()
+            });
         let requested = local.requested_albums(&ids).await.unwrap_or_else(|error| {
             tracing::warn!(%error, "radio request read failed; rows show as not requested");
             HashSet::new()
@@ -373,7 +380,7 @@ impl LiveRadio {
                     Some(&card.artist_id),
                     None,
                 );
-                album.in_library = owned.contains(&key);
+                marks.mark_album(&mut album);
                 album.requested = !album.in_library && requested.contains(&key);
                 SectionItem::Album(album)
             })
@@ -404,8 +411,18 @@ impl LiveRadio {
     }
 
     /// Up to `want` library artists in one genre, the same ones all day.
-    async fn genre_seeds(&self, genre: &str, parts: &[&str], want: usize) -> Vec<String> {
-        let mut artists = match self.genres.artists_for_genres(&[genre.to_owned()]).await {
+    async fn genre_seeds(
+        &self,
+        view: &LibraryView,
+        genre: &str,
+        parts: &[&str],
+        want: usize,
+    ) -> Vec<String> {
+        let mut artists = match self
+            .genres
+            .artists_for_genres(view, &[genre.to_owned()])
+            .await
+        {
             Ok(mut by_genre) => by_genre.remove(&fold(genre)).unwrap_or_default(),
             Err(cause) => {
                 tracing::warn!(%cause, "radio genre index read failed");
@@ -419,10 +436,10 @@ impl LiveRadio {
 
     async fn shelf_for(
         &self,
-        user_id: &str,
+        view: &LibraryView,
         request: &RadioRequest,
     ) -> Result<ChartSection, RadioFailure> {
-        let policy = self.listening.policy(user_id).await;
+        let policy = self.listening.policy(view.user_id()).await;
         let source = resolve_source(request.source, &policy);
         if !policy.ready(source) {
             return Ok(empty_shelf(
@@ -437,10 +454,10 @@ impl LiveRadio {
                 let mbid = normalize(Some(&request.seed_id))
                     .filter(|id| is_valid_mbid(id))
                     .ok_or(RadioFailure::NotFound)?;
-                let name = self.artist_name(user_id, &mbid).await;
+                let name = self.artist_name(view.user_id(), &mbid).await;
                 let pools = self
                     .similar_pools(
-                        user_id,
+                        view.user_id(),
                         &[seed(&mbid, name.as_deref().unwrap_or(""))],
                         15,
                         3,
@@ -450,14 +467,14 @@ impl LiveRadio {
                 (
                     name.map_or_else(|| "Radio".to_owned(), |name| format!("Radio: {name}")),
                     mbid,
-                    self.album_rows(picked).await,
+                    self.album_rows(view, picked).await,
                 )
             }
             RadioSeedKind::Album => {
                 let mbid = normalize(Some(&request.seed_id))
                     .filter(|id| is_valid_mbid(id))
                     .ok_or(RadioFailure::NotFound)?;
-                let (title, items) = self.album_station(user_id, &mbid, count).await?;
+                let (title, items) = self.album_station(view, &mbid, count).await?;
                 (title, mbid, items)
             }
             RadioSeedKind::Track | RadioSeedKind::Playlist => {
@@ -467,7 +484,7 @@ impl LiveRadio {
             }
             RadioSeedKind::Genre | RadioSeedKind::Items => {
                 let genre = request.seed_id.trim().to_owned();
-                let artists = self.genre_seeds(&genre, &[&genre], 5).await;
+                let artists = self.genre_seeds(view, &genre, &[&genre], 5).await;
                 if artists.is_empty() {
                     return Err(RadioFailure::Invalid(format!(
                         "No artists in your library are tagged '{genre}', so there is no \
@@ -475,16 +492,16 @@ impl LiveRadio {
                     )));
                 }
                 let seeds: Vec<ArtistRow> = artists.iter().map(|id| seed(id, id)).collect();
-                let pools = self.similar_pools(user_id, &seeds, 10, 3).await?;
+                let pools = self.similar_pools(view.user_id(), &seeds, 10, 3).await?;
                 let picked = round_robin(pools, count, MAX_PER_ARTIST, &mut Shuffler::random());
                 (
                     format!("Radio: {}", title_case(&genre)),
                     request.seed_id.clone(),
-                    self.album_rows(picked).await,
+                    self.album_rows(view, picked).await,
                 )
             }
         };
-        self.feedback(user_id).await.keep_rows(&mut items);
+        self.feedback(view.user_id()).await.keep_rows(&mut items);
         Ok(ChartSection {
             title,
             kind: SectionKind::Albums,
@@ -500,13 +517,13 @@ impl LiveRadio {
     /// Similar albums, then more by the album's artist, without repeats.
     async fn album_station(
         &self,
-        user_id: &str,
+        view: &LibraryView,
         mbid: &str,
         count: usize,
     ) -> Result<(String, Vec<SectionItem>), RadioFailure> {
         let basic = self
             .catalog
-            .album_basic(mbid)
+            .album_basic(view, mbid)
             .await
             .map_err(catalog_failure)?;
         let title = format!("Radio: {}", basic.title);
@@ -516,8 +533,9 @@ impl LiveRadio {
         let limit = u32::try_from(count).unwrap_or(10);
         let (similar, more) = tokio::join!(
             self.catalog
-                .similar_albums(user_id, mbid, &basic.artist_id, limit),
-            self.catalog.more_by_artist(mbid, &basic.artist_id, limit),
+                .similar_albums(view, mbid, &basic.artist_id, limit),
+            self.catalog
+                .more_by_artist(view, mbid, &basic.artist_id, limit),
         );
         let similar = similar.map(|found| found.albums).unwrap_or_else(|error| {
             tracing::warn!(%error, "album radio: similar albums unavailable");
@@ -558,7 +576,7 @@ impl LiveRadio {
     /// starts from.
     async fn station(
         &self,
-        user_id: &str,
+        view: &LibraryView,
         request: &RadioPlanRequest,
     ) -> Result<Station, RadioFailure> {
         let seed_id = request.seed_id.as_deref().unwrap_or("").trim();
@@ -579,7 +597,7 @@ impl LiveRadio {
                 Ok(Station::of_artists(SHELF_TITLE, Pooled::Shelf, artists))
             }
             RadioSeedKind::Genre => {
-                let (artists, title) = self.genre_plan_seeds(user_id, seed_id).await;
+                let (artists, title) = self.genre_plan_seeds(view, seed_id).await;
                 Ok(Station::of_artists(
                     &title,
                     Pooled::Genre(seed_id.to_owned()),
@@ -589,14 +607,14 @@ impl LiveRadio {
             RadioSeedKind::Playlist => {
                 let (found, artists) = match self
                     .tracks
-                    .playlist_seeds(user_id, seed_id)
+                    .playlist_seeds(view.user_id(), seed_id)
                     .await
                     .map_err(store)?
                 {
                     Some(found) => {
                         let (artists, _) = self
                             .tracks
-                            .playlist_artists(user_id, seed_id)
+                            .playlist_artists(view.user_id(), seed_id)
                             .await
                             .map_err(store)?
                             .unwrap_or_default();
@@ -606,7 +624,7 @@ impl LiveRadio {
                     // playlist of its stored library tracks.
                     None => self
                         .tracks
-                        .mix_seeds(user_id, seed_id)
+                        .mix_seeds(view.user_id(), seed_id)
                         .await
                         .map_err(store)?
                         .ok_or(RadioFailure::NotFound)?,
@@ -624,12 +642,12 @@ impl LiveRadio {
                     Pooled::Playlist(found.name),
                     artists,
                 );
-                station.seed_tracks = self.library_tracks(&ids).await?;
+                station.seed_tracks = self.library_tracks(view, &ids).await?;
                 Ok(station)
             }
             RadioSeedKind::Track => {
                 let track = self
-                    .library_tracks(&[seed_id.to_owned()])
+                    .library_tracks(view, &[seed_id.to_owned()])
                     .await?
                     .into_iter()
                     .next()
@@ -653,10 +671,10 @@ impl LiveRadio {
                         RadioFailure::Invalid(format!("Unknown seed MBID: {seed_id}"))
                     })?;
                 if request.seed_type == RadioSeedKind::Artist {
-                    let name = self.artist_name(user_id, &mbid).await;
+                    let name = self.artist_name(view.user_id(), &mbid).await;
                     let seed_tracks = self
                         .tracks
-                        .tracks_by_artists(std::slice::from_ref(&mbid), SEED_TRACKS as i64)
+                        .tracks_by_artists(view, std::slice::from_ref(&mbid), SEED_TRACKS as i64)
                         .await
                         .map_err(store)?;
                     return Ok(Station {
@@ -670,7 +688,7 @@ impl LiveRadio {
                         seed_tracks,
                     });
                 }
-                let basic = match self.catalog.album_basic(&mbid).await {
+                let basic = match self.catalog.album_basic(view, &mbid).await {
                     Ok(basic) => basic,
                     Err(CatalogError::NotFound) => {
                         return Ok(Station::of_artists("Radio", Pooled::Similar, Vec::new()));
@@ -679,7 +697,7 @@ impl LiveRadio {
                 };
                 let seed_tracks = self
                     .tracks
-                    .tracks_of_albums(std::slice::from_ref(&mbid), ALBUM_SEED_TRACKS)
+                    .tracks_of_albums(view, std::slice::from_ref(&mbid), ALBUM_SEED_TRACKS)
                     .await
                     .map_err(store)?;
                 Ok(Station {
@@ -697,8 +715,12 @@ impl LiveRadio {
 
     /// The library tracks among `ids` that are in the library now, in the
     /// order asked.
-    async fn library_tracks(&self, ids: &[String]) -> Result<Vec<RadioPlanTrack>, RadioFailure> {
-        let found = self.tracks.tracks_by_ids(ids).await.map_err(store)?;
+    async fn library_tracks(
+        &self,
+        view: &LibraryView,
+        ids: &[String],
+    ) -> Result<Vec<RadioPlanTrack>, RadioFailure> {
+        let found = self.tracks.tracks_by_ids(view, ids).await.map_err(store)?;
         let mut by_id: HashMap<String, RadioPlanTrack> = found
             .into_iter()
             .filter_map(|track| Some((track.local_file_id.clone()?, track)))
@@ -711,11 +733,11 @@ impl LiveRadio {
     /// station artist's similar artists; or the station's own artists.
     async fn pool_artists(
         &self,
-        user_id: &str,
+        view: &LibraryView,
         station: &Station,
         more_like: &[RadioPlanTrack],
     ) -> Result<Vec<PoolArtist>, RadioFailure> {
-        let feedback = self.feedback(user_id).await;
+        let feedback = self.feedback(view.user_id()).await;
         let mut seen = HashSet::new();
         let mut artists = Vec::new();
         let seed_reason = |name: &str| match &station.pooled {
@@ -760,7 +782,13 @@ impl LiveRadio {
             ask: Ask::person(),
             now_ms: self.clock.now_ms(),
         };
-        let similar = similar_to(&ctx, user_id, &seed(base, base_name), MAX_SEED_ARTISTS + 1).await;
+        let similar = similar_to(
+            &ctx,
+            view.user_id(),
+            &seed(base, base_name),
+            MAX_SEED_ARTISTS + 1,
+        )
+        .await;
         for artist in similar.into_iter().map(|scored| scored.artist) {
             if artists.len() >= MAX_SEED_ARTISTS {
                 break;
@@ -785,11 +813,11 @@ impl LiveRadio {
     /// from them.
     async fn sound_pool_artists(
         &self,
-        user_id: &str,
+        view: &LibraryView,
         station: &Station,
         seeds: &[(&RadioPlanTrack, bool)],
     ) -> Result<Vec<PoolArtist>, RadioFailure> {
-        let feedback = self.feedback(user_id).await;
+        let feedback = self.feedback(view.user_id()).await;
         let mut seen = HashSet::new();
         let mut artists: Vec<PoolArtist> = Vec::new();
         for (track, more_like) in seeds {
@@ -817,7 +845,7 @@ impl LiveRadio {
             .iter()
             .map(|artist| (artist.mbid.clone(), artist.name.clone()))
             .collect();
-        let pool = pool_store::ranked(self.queue_db.db(), user_id, self.clock.now_ms())
+        let pool = pool_store::ranked(self.queue_db.db(), view.user_id(), self.clock.now_ms())
             .await
             .map_err(store)?;
         for candidate in pool {
@@ -845,15 +873,15 @@ impl LiveRadio {
     /// for this user), topped up with MusicBrainz's top artists for the tag.
     async fn genre_plan_seeds(
         &self,
-        user_id: &str,
+        view: &LibraryView,
         genre: &str,
     ) -> (Vec<(String, String)>, String) {
         let title = format!("Radio: {}", title_case(genre));
         let want = (MAX_SEED_ARTISTS / 2).max(2);
-        let feedback = self.feedback(user_id).await;
+        let feedback = self.feedback(view.user_id()).await;
         let mut seen = HashSet::new();
         let mut seeds: Vec<(String, String)> = self
-            .genre_seeds(genre, &[user_id, genre], want)
+            .genre_seeds(view, genre, &[view.user_id(), genre], want)
             .await
             .into_iter()
             .filter(|mbid| !feedback.hides_artist(Some(mbid.as_str())) && seen.insert(mbid.clone()))
@@ -1005,7 +1033,7 @@ impl LiveRadio {
     /// holds none of the seeds.
     async fn by_sound(
         &self,
-        user_id: &str,
+        view: &LibraryView,
         request: &RadioPlanRequest,
         seeds: &[sound::Seed],
         names: &HashMap<String, (String, String)>,
@@ -1028,11 +1056,14 @@ impl LiveRadio {
                 )));
             }
         }
-        let feedback = self.feedback(user_id).await;
+        let feedback = self.feedback(view.user_id()).await;
         let groups = if request.sound_only {
             HashMap::new()
         } else {
-            self.tracks.taste_groups(user_id).await.map_err(store)?
+            self.tracks
+                .taste_groups(view.user_id())
+                .await
+                .map_err(store)?
         };
         let search = self.sound.clone();
         let seeds = seeds.to_vec();
@@ -1079,7 +1110,7 @@ impl LiveRadio {
         };
         let ids: Vec<String> = found.iter().map(|found| found.track_id.clone()).collect();
         let mut tracks: HashMap<String, RadioPlanTrack> = self
-            .library_tracks(&ids)
+            .library_tracks(view, &ids)
             .await?
             .into_iter()
             .filter_map(|track| Some((track.local_file_id.clone()?, track)))
@@ -1103,7 +1134,7 @@ impl LiveRadio {
 
     async fn build_plan(
         &self,
-        user_id: &str,
+        view: &LibraryView,
         request: &RadioPlanRequest,
     ) -> Result<RadioPlanResponse, RadioFailure> {
         let count = usize::try_from(request.count).unwrap_or(30);
@@ -1111,7 +1142,7 @@ impl LiveRadio {
         let hybrid = request.mode == RadioMode::Hybrid;
         let unowned = hybrid && self.plays_unowned()?;
         let library_only = hybrid && !unowned;
-        let mut excluded: HashSet<String> = self.rested(user_id).await?;
+        let mut excluded: HashSet<String> = self.rested(view.user_id()).await?;
         excluded.extend(station_ids(request));
         excluded.extend(request.not_this.iter().cloned());
         if request.seed_type == RadioSeedKind::Items
@@ -1121,13 +1152,13 @@ impl LiveRadio {
                 .any(|item| item.album_mbid.is_some() && !item.album_name.is_empty())
         {
             let mut plan = self
-                .shelf_plan(request, count, &exclude, &excluded, unowned)
+                .shelf_plan(view, request, count, &exclude, &excluded, unowned)
                 .await?;
             plan.library_only = library_only;
             return Ok(plan);
         }
-        let station = self.station(user_id, request).await?;
-        let more_like = self.library_tracks(&request.more_like).await?;
+        let station = self.station(view, request).await?;
+        let more_like = self.library_tracks(view, &request.more_like).await?;
         let stations = &request.station_tracks;
         let recent: Vec<String> = stations[stations.len().saturating_sub(STRETCH)..]
             .iter()
@@ -1158,7 +1189,7 @@ impl LiveRadio {
             })
             .collect();
         let (library, artists) = match self
-            .by_sound(user_id, request, &seeds, &names, &excluded, count)
+            .by_sound(view, request, &seeds, &names, &excluded, count)
             .await?
         {
             Some(library) => {
@@ -1168,14 +1199,14 @@ impl LiveRadio {
                         .map(|track| (track, true))
                         .chain(station.seed_tracks.iter().map(|track| (track, false)))
                         .collect();
-                    self.sound_pool_artists(user_id, &station, &tracks).await?
+                    self.sound_pool_artists(view, &station, &tracks).await?
                 } else {
                     Vec::new()
                 };
                 (library, artists)
             }
             None => {
-                let artists = self.pool_artists(user_id, &station, &more_like).await?;
+                let artists = self.pool_artists(view, &station, &more_like).await?;
                 if artists.is_empty() {
                     return Ok(RadioPlanResponse {
                         title: station.title,
@@ -1186,7 +1217,7 @@ impl LiveRadio {
                 let ids: Vec<String> = artists.iter().map(|artist| artist.mbid.clone()).collect();
                 let pool = self
                     .tracks
-                    .pool_tracks(&ids, LIBRARY_POOL)
+                    .pool_tracks(view, &ids, LIBRARY_POOL)
                     .await
                     .map_err(store)?;
                 // A track goes by the artist that brought it: its own, else
@@ -1210,7 +1241,9 @@ impl LiveRadio {
             let lookups: Vec<_> = artists
                 .iter()
                 .map(|artist| async move {
-                    let mut tracks = self.top_tracks(user_id, &artist.mbid, &artist.name).await;
+                    let mut tracks = self
+                        .top_tracks(view.user_id(), &artist.mbid, &artist.name)
+                        .await;
                     for track in &mut tracks {
                         track.reason = Some(artist.reason.clone());
                     }
@@ -1245,6 +1278,7 @@ impl LiveRadio {
     /// by album in shelf order.
     async fn shelf_plan(
         &self,
+        view: &LibraryView,
         request: &RadioPlanRequest,
         count: usize,
         exclude: &HashSet<String>,
@@ -1262,7 +1296,7 @@ impl LiveRadio {
         let album_ids: Vec<String> = items.iter().map(|(album, _)| album.clone()).collect();
         let local = self
             .tracks
-            .tracks_of_albums(&album_ids, count as i64)
+            .tracks_of_albums(view, &album_ids, count as i64)
             .await
             .map_err(store)?;
         let mut by_album: std::collections::HashMap<String, Vec<RadioPlanTrack>> =
@@ -1378,12 +1412,12 @@ impl LiveRadio {
 
     async fn suggestions(
         &self,
-        user_id: &str,
+        view: &LibraryView,
         request: &PlaylistSuggestionsRequest,
     ) -> Result<PlaylistSuggestionsResponse, RadioFailure> {
         let (artist_mbids, track_count) = self
             .tracks
-            .playlist_artists(user_id, request.playlist_id.trim())
+            .playlist_artists(view.user_id(), request.playlist_id.trim())
             .await
             .map_err(|cause| RadioFailure::Provider(ProviderFailure::failed(cause)))?
             .ok_or(RadioFailure::NotFound)?;
@@ -1405,7 +1439,7 @@ impl LiveRadio {
             genre_distribution,
             track_count,
         };
-        let policy = self.listening.policy(user_id).await;
+        let policy = self.listening.policy(view.user_id()).await;
         let source = resolve_source(request.source, &policy);
         let respond = |suggestions: ChartSection| PlaylistSuggestionsResponse {
             suggestions,
@@ -1423,7 +1457,7 @@ impl LiveRadio {
         Shuffler::random().shuffle(&mut sample);
         sample.truncate(3);
         let seeds: Vec<ArtistRow> = sample.iter().map(|id| seed(id, id)).collect();
-        let mut pools = self.similar_pools(user_id, &seeds, 15, 3).await?;
+        let mut pools = self.similar_pools(view.user_id(), &seeds, 15, 3).await?;
         let genres = self.genre_albums(&profile).await;
         if !genres.is_empty() {
             pools.push(genres);
@@ -1431,7 +1465,7 @@ impl LiveRadio {
         // Leave out the playlist's own artists, matched on artist id, and
         // what the person hid.
         let own: HashSet<&str> = profile.artist_mbids.iter().map(String::as_str).collect();
-        let feedback = self.feedback(user_id).await;
+        let feedback = self.feedback(view.user_id()).await;
         for pool in &mut pools {
             pool.retain(|card| {
                 !own.contains(card.artist_id.to_ascii_lowercase().as_str())
@@ -1451,7 +1485,7 @@ impl LiveRadio {
             )));
         }
         let mut section = empty_shelf(SUGGESTIONS_TITLE, source, None);
-        section.items = self.album_rows(picked).await;
+        section.items = self.album_rows(view, picked).await;
         Ok(respond(section))
     }
 
@@ -1504,12 +1538,14 @@ impl LiveRadio {
     /// The next tracks of a station for the user.
     pub fn plan<'a>(
         &'a self,
-        user_id: &'a str,
+        view: &'a LibraryView,
         request: &'a RadioPlanRequest,
     ) -> BoxFuture<'a, Result<RadioPlanResponse, RadioFailure>> {
         Box::pin(async move {
-            let mut plan = self.build_plan(user_id, request).await?;
-            self.feedback(user_id).await.keep_tracks(&mut plan.tracks);
+            let mut plan = self.build_plan(view, request).await?;
+            self.feedback(view.user_id())
+                .await
+                .keep_tracks(&mut plan.tracks);
             Ok(plan)
         })
     }
@@ -1517,18 +1553,18 @@ impl LiveRadio {
     /// One album shelf seeded by an artist, album or genre.
     pub fn shelf<'a>(
         &'a self,
-        user_id: &'a str,
+        view: &'a LibraryView,
         request: &'a RadioRequest,
     ) -> BoxFuture<'a, Result<ChartSection, RadioFailure>> {
-        Box::pin(self.shelf_for(user_id, request))
+        Box::pin(self.shelf_for(view, request))
     }
 
     /// Albums that extend one playlist.
     pub fn playlist_suggestions<'a>(
         &'a self,
-        user_id: &'a str,
+        view: &'a LibraryView,
         request: &'a PlaylistSuggestionsRequest,
     ) -> BoxFuture<'a, Result<PlaylistSuggestionsResponse, RadioFailure>> {
-        Box::pin(self.suggestions(user_id, request))
+        Box::pin(self.suggestions(view, request))
     }
 }

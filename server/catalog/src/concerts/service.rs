@@ -18,6 +18,7 @@ use super::models::{
 use super::providers::Sources;
 use super::store::{ConcertsStore, StoreError};
 use super::{ActiveSources, today};
+use crate::local::view::LibraryView;
 use droppedneedle_kernel::clock::Clock;
 use droppedneedle_kernel::runtime_config::Live;
 use droppedneedle_kernel::runtime_config::secret_sections::{EventsSettings, EventsSweepScope};
@@ -88,9 +89,10 @@ impl ConcertsService {
     /// active sources.
     async fn gigs_for(
         &self,
-        user_id: &str,
+        view: &LibraryView,
         active: &ActiveSources,
     ) -> Result<Vec<MatchedConcert>, ConcertsError> {
+        let user_id = view.user_id();
         let cities = self.store.cities(user_id).await?;
         if cities.is_empty() {
             return Ok(Vec::new());
@@ -99,7 +101,7 @@ impl ConcertsService {
         let min_date = today(self.clock.as_ref()).to_string();
         let candidates: Vec<_> = self
             .store
-            .concerts(user, &min_date)
+            .concerts(user, view, &min_date)
             .await?
             .into_iter()
             .filter(|row| active.is_active(row.event.source))
@@ -108,7 +110,7 @@ impl ConcertsService {
     }
 
     /// Upcoming gigs in the user's cities, date ascending.
-    pub async fn list(&self, user_id: &str) -> Result<ConcertsResponse, ConcertsError> {
+    pub async fn list(&self, view: &LibraryView) -> Result<ConcertsResponse, ConcertsError> {
         let Some(active) = self.active() else {
             return Ok(ConcertsResponse {
                 configured: false,
@@ -117,7 +119,7 @@ impl ConcertsService {
             });
         };
         let items: Vec<Concert> = self
-            .gigs_for(user_id, &active)
+            .gigs_for(view, &active)
             .await?
             .into_iter()
             .map(concert_view)
@@ -130,15 +132,15 @@ impl ConcertsService {
     }
 
     /// Gigs in the user's cities first seen since they last looked.
-    pub async fn unseen_count(&self, user_id: &str) -> Result<usize, ConcertsError> {
+    pub async fn unseen_count(&self, view: &LibraryView) -> Result<usize, ConcertsError> {
         let Some(active) = self.active() else {
             return Ok(0);
         };
-        let gigs = self.gigs_for(user_id, &active).await?;
+        let gigs = self.gigs_for(view, &active).await?;
         if gigs.is_empty() {
             return Ok(0);
         }
-        let seen_at = self.store.seen_at(user_id).await?;
+        let seen_at = self.store.seen_at(view.user_id()).await?;
         Ok(gigs
             .iter()
             .filter(|gig| gig.concert.first_seen > seen_at)

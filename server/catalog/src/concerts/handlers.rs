@@ -10,6 +10,7 @@ use super::models::{
 };
 use super::service::{ConcertsError, ConcertsService};
 use crate::collections::models::UnseenCountResponse;
+use crate::local::view::LibraryView;
 use droppedneedle_auth::User;
 use droppedneedle_kernel::error::{ApiError, Unavailable};
 use droppedneedle_kernel::extract::{ValidJson, ValidQuery};
@@ -55,7 +56,7 @@ pub async fn list_concerts(
     State(service): State<ConcertsService>,
     User(caller): User,
 ) -> HttpResult<ConcertsResponse> {
-    Ok(Json(service.list(caller.user_id()).await?))
+    Ok(Json(service.list(&LibraryView::mine(&caller)).await?))
 }
 
 /// The caller's saved cities in picker order.
@@ -134,7 +135,7 @@ pub async fn unseen_concerts(
     User(caller): User,
 ) -> HttpResult<UnseenCountResponse> {
     Ok(Json(UnseenCountResponse {
-        count: service.unseen_count(caller.user_id()).await?,
+        count: service.unseen_count(&LibraryView::mine(&caller)).await?,
     }))
 }
 

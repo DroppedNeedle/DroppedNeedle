@@ -35,9 +35,14 @@ use super::build::{BuildContext, normalize, or_empty};
 use crate::discover::engine::history::History;
 use crate::discover::engine::{sql as engine_sql, taste_store};
 use crate::discover::feedback::{FeedbackKind, FeedbackTarget};
+use crate::discover::home::sql as home_sql;
+use crate::discover::later::sql as later_sql;
 use crate::discover::listening::{ArtistRow, JellyfinList, ListenSource, StatsRange, UserMusic};
 use crate::discover::tunings::TuningKind;
 use crate::discover::{read_all, sql};
+use crate::local::view::kept::read_account;
+use crate::local::view::sql::MineRule;
+use rusqlite::types::Value;
 
 // The weights, the minimum and the cap: proposed. Taste groups weigh with them too.
 
@@ -329,6 +334,29 @@ where
     }
 }
 
+/// [`rows`] for a read that keeps what account `user_id`'s library shows.
+async fn account_rows_of<T, F>(
+    ctx: &BuildContext<'_>,
+    user_id: &str,
+    name: &'static str,
+    statement: fn(MineRule) -> String,
+    values: Vec<Value>,
+    map: F,
+) -> Vec<T>
+where
+    T: Send + 'static,
+    F: FnMut(&rusqlite::Row<'_>) -> rusqlite::Result<T> + Send + 'static,
+{
+    match read_account(ctx.db.db(), name, user_id, statement, values, map).await {
+        Ok(rows) => rows,
+        Err(cause) => {
+            tracing::warn!(read = name, %cause, "seed read failed; leaving that input out");
+            ctx.ask.note_failure();
+            Vec::new()
+        }
+    }
+}
+
 /// The person's seed artists, heaviest first: at most [`MAX_SEEDS`], each
 /// of weight [`MIN_WEIGHT`] or with [`SEED_PLAYS`]. Once their taste is
 /// built they come from it; until then they are weighed here. `source` is
@@ -360,7 +388,7 @@ pub(crate) async fn weighted_seeds(
     let mut tallies = weigh(ctx, user_id, user, source, &history, read_listenbrainz).await;
     if tallies.seeds() < SEEDS {
         let phases = tallies.phases().clone();
-        top_up(ctx, &mut tallies, &phases).await;
+        top_up(ctx, user_id, &mut tallies, &phases).await;
     }
     tallies.into_seeds()
 }
@@ -388,7 +416,7 @@ async fn topped_up(ctx: &BuildContext<'_>, user_id: &str, mut seeds: Vec<Seed>) 
     }
     let mut library = Tallies::default();
     let phases = phases(ctx, user_id).await;
-    top_up(ctx, &mut library, &phases).await;
+    top_up(ctx, user_id, &mut library, &phases).await;
     let have: HashSet<String> = seeds
         .iter()
         .filter_map(|seed| seed.artist.mbid.clone())
@@ -401,13 +429,19 @@ async fn topped_up(ctx: &BuildContext<'_>, user_id: &str, mut seeds: Vec<Seed>) 
 
 /// Add the library's artists to `tallies`, weighed by their albums; an
 /// artist in `phases` (the person said it was a phase) is left out.
-async fn top_up(ctx: &BuildContext<'_>, tallies: &mut Tallies, phases: &HashSet<String>) {
-    let library = rows(
+async fn top_up(
+    ctx: &BuildContext<'_>,
+    user_id: &str,
+    tallies: &mut Tallies,
+    phases: &HashSet<String>,
+) {
+    let library = account_rows_of(
         ctx,
+        user_id,
         "discover.seeds.library",
-        sql::TOP_ARTISTS.text(),
-        (LIBRARY_ROWS,),
-        sql::HomeArtistColumns::read,
+        home_sql::top_artists,
+        vec![Value::Integer(LIBRARY_ROWS)],
+        home_sql::HomeArtistColumns::read,
     )
     .await;
     for row in library {
@@ -488,12 +522,13 @@ pub(in crate::discover) async fn weigh(
             id(),
             sql::SeedRequests::read
         ),
-        rows(
+        account_rows_of(
             ctx,
+            user_id,
             "discover.seeds.later",
-            sql::SEED_LATER.text(),
-            id(),
-            sql::SeedLater::read
+            later_sql::seed_later,
+            vec![Value::Text(user_id.to_owned())],
+            later_sql::SeedLater::read
         ),
         rows(
             ctx,

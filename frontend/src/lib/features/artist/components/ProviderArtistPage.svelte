@@ -308,6 +308,7 @@
 			year: album.year,
 			type: kind,
 			in_library: true,
+			place: album.place,
 			requested: false
 		};
 	}

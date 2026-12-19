@@ -27,6 +27,7 @@
 
 pub mod library;
 pub mod shelves;
+pub(crate) mod sql;
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -55,6 +56,8 @@ use crate::discover::models::{
 use crate::discover::ports::BoxFuture;
 use crate::discover::sections::{self, HomeVisibility, Page};
 use crate::local::store::LocalCatalog;
+use crate::local::view::LibraryView;
+use crate::local::view::kept::account_view;
 use droppedneedle_kernel::clock::Clock;
 use droppedneedle_kernel::db::Db;
 use droppedneedle_kernel::runtime_config::Live;
@@ -126,8 +129,14 @@ async fn bounded<T: Default, E: std::fmt::Display>(
     }
 }
 
-/// Mark which albums and artists the library holds.
-pub(super) async fn mark_owned(db: &Db, albums: Vec<&mut AlbumRef>, artists: Vec<&mut ArtistRef>) {
+/// Mark which albums and artists the library holds, and where each stands
+/// for `view`.
+pub(super) async fn mark_owned(
+    db: &Db,
+    view: &LibraryView,
+    albums: Vec<&mut AlbumRef>,
+    artists: Vec<&mut ArtistRef>,
+) {
     let album_ids: Vec<&str> = albums
         .iter()
         .filter_map(|row| row.musicbrainz_id.as_deref())
@@ -136,50 +145,22 @@ pub(super) async fn mark_owned(db: &Db, albums: Vec<&mut AlbumRef>, artists: Vec
         .iter()
         .filter_map(|row| row.musicbrainz_id.as_deref())
         .collect();
-    let owned_albums = if album_ids.is_empty() {
-        HashMap::new()
-    } else {
-        ownership::owned_albums(db, &album_ids)
-            .await
-            .unwrap_or_else(|error| {
-                tracing::warn!(%error, "album ownership unreadable; marking none owned");
-                HashMap::new()
-            })
-    };
-    let owned_artists = if artist_ids.is_empty() {
-        HashMap::new()
-    } else {
-        ownership::owned_artists(db, &artist_ids)
-            .await
-            .unwrap_or_else(|error| {
-                tracing::warn!(%error, "artist ownership unreadable; marking none owned");
-                HashMap::new()
-            })
-    };
+    let marks = ownership::marks(db, view, &album_ids, &artist_ids, &[])
+        .await
+        .unwrap_or_else(|error| {
+            tracing::warn!(%error, "ownership unreadable; marking none owned");
+            ownership::Marks::default()
+        });
     for row in albums {
-        if let Some(local) = row
-            .musicbrainz_id
-            .as_deref()
-            .and_then(|mbid| owned_albums.get(&mbid.to_ascii_lowercase()))
-        {
-            row.in_library = true;
-            row.local_id.get_or_insert_with(|| local.clone());
-        }
+        marks.mark_album(row);
     }
     for row in artists {
-        if let Some(local) = row
-            .musicbrainz_id
-            .as_deref()
-            .and_then(|mbid| owned_artists.get(&mbid.to_ascii_lowercase()))
-        {
-            row.in_library = true;
-            row.local_id.get_or_insert_with(|| local.clone());
-        }
+        marks.mark_artist(row);
     }
 }
 
 /// Mark ownership on every album and artist row of a page.
-async fn mark_page(db: &Db, page: &mut HomeResponse) {
+async fn mark_page(db: &Db, view: &LibraryView, page: &mut HomeResponse) {
     let mut albums: Vec<&mut AlbumRef> = Vec::new();
     let mut artists: Vec<&mut ArtistRef> = Vec::new();
     for section in &mut page.sections {
@@ -190,7 +171,7 @@ async fn mark_page(db: &Db, page: &mut HomeResponse) {
             }
         }
     }
-    mark_owned(db, albums, artists).await;
+    mark_owned(db, view, albums, artists).await;
 }
 
 /// The covers and artist images a home page shows, top to bottom.
@@ -324,7 +305,8 @@ impl LiveHome {
 
     /// The user's home page: the local shelves now, the provider shelves
     /// from their last build.
-    pub async fn page(&self, user_id: &str) -> HomeResponse {
+    pub async fn page(&self, view: &LibraryView) -> HomeResponse {
+        let user_id = view.user_id();
         let vis = sections::effective_home_visibility(
             &self.inner.db,
             &self.inner.personalization,
@@ -349,9 +331,7 @@ impl LiveHome {
             (None, false)
         };
         let status = self.inner.integrations.status();
-        let mut page = self
-            .local(user_id, &music, status, &vis, Purpose::Visit)
-            .await;
+        let mut page = self.local(view, &music, status, &vis, Purpose::Visit).await;
         if let Some(saved) = saved {
             let mut built = saved.value.sections;
             page.sections = sections::wanted(Page::Home, off)
@@ -376,8 +356,8 @@ impl LiveHome {
                 Feedback::load_or_none(&self.inner.db, user_id, self.inner.cache.now_ms(), "home")
                     .await;
             feedback.filter_sections(Page::Home, &mut page.sections);
-            mark_page(&self.inner.db, &mut page).await;
-            self.apply_artwork(&mut page).await;
+            mark_page(&self.inner.db, view, &mut page).await;
+            self.apply_artwork(view, &mut page).await;
         }
         page.refreshing = refreshing;
         page
@@ -442,9 +422,17 @@ impl LiveHome {
         if !any_provider_visible(off) {
             return None;
         }
+        let view = match account_view(&self.inner.db, user_id).await {
+            Ok(Some(view)) => view,
+            Ok(None) => return None,
+            Err(error) => {
+                tracing::warn!(%error, user = %user_id, "home build could not read the account");
+                return None;
+            }
+        };
         let source = self.inner.listening.namespace();
         let music = self.inner.listening.accounts(user_id).await;
-        let shelves = self.build_shelves(user_id, &music, off).await;
+        let shelves = self.build_shelves(&view, &music, off).await;
         if self.inner.listening.namespace() != source {
             tracing::info!("MusicBrainz source changed during a home build; dropping it");
             return None;
@@ -455,7 +443,7 @@ impl LiveHome {
         }
         let mut page = self
             .local(
-                user_id,
+                &view,
                 &music,
                 self.inner.integrations.status(),
                 &vis,
@@ -472,7 +460,7 @@ impl LiveHome {
     /// Anniversaries, which a visit reads fresh anyway.
     async fn local(
         &self,
-        user_id: &str,
+        view: &LibraryView,
         music: &UserMusic,
         status: IntegrationStatus,
         vis: &HomeVisibility,
@@ -481,20 +469,21 @@ impl LiveHome {
         let off = &vis.hidden_sections;
         let listenbrainz_on = status.listenbrainz;
         let status = user_status(status, music);
+        let user_id = view.user_id();
         let library = &self.inner.library;
         let recent_albums = async {
             if off.contains(&SectionKey::RecentlyAdded) && off.contains(&SectionKey::LibraryAlbums)
             {
                 Vec::new()
             } else {
-                bounded("recent albums", library.recent_albums(LIBRARY_ROWS)).await
+                bounded("recent albums", library.recent_albums(view, LIBRARY_ROWS)).await
             }
         };
         let top_artists = async {
             if off.contains(&SectionKey::LibraryArtists) {
                 Vec::new()
             } else {
-                bounded("library artists", library.top_artists(LIBRARY_ROWS)).await
+                bounded("library artists", library.top_artists(view, LIBRARY_ROWS)).await
             }
         };
         let recent_plays = async {
@@ -508,7 +497,7 @@ impl LiveHome {
             if off.contains(&SectionKey::YourTopAlbums) {
                 None
             } else {
-                self.played_albums(user_id).await
+                self.played_albums(view).await
             }
         };
         let this_year = year_of(self.inner.cache.now_ms());
@@ -519,6 +508,7 @@ impl LiveHome {
                 bounded(
                     "anniversary albums",
                     library.anniversary_albums(
+                        view,
                         this_year,
                         &ANNIVERSARY_YEARS,
                         shelves::ANNIVERSARY_ROWS as i64,
@@ -533,7 +523,7 @@ impl LiveHome {
             } else {
                 bounded(
                     "latest release albums",
-                    library.latest_release_albums(LIBRARY_ROWS),
+                    library.latest_release_albums(view, LIBRARY_ROWS),
                 )
                 .await
             }
@@ -545,7 +535,7 @@ impl LiveHome {
             new_releases::home_sheet(
                 bounded(
                     "new releases",
-                    new_releases::list(&self.inner.db, &self.inner.listening, user_id),
+                    new_releases::list(&self.inner.db, &self.inner.listening, view),
                 )
                 .await,
             )
@@ -568,7 +558,7 @@ impl LiveHome {
             anniversaries,
             async {
                 if purpose == Purpose::Visit && vis.show_discover_preview {
-                    self.inner.discover.teaser(user_id).await
+                    self.inner.discover.teaser(view).await
                 } else {
                     None
                 }
@@ -642,13 +632,11 @@ impl LiveHome {
 
     /// The albums the user played most in the app over the last
     /// [`TOP_ALBUMS_DAYS`], when there are at least [`TOP_ALBUMS_MIN`].
-    async fn played_albums(&self, user_id: &str) -> Option<Vec<PlayedAlbum>> {
+    async fn played_albums(&self, view: &LibraryView) -> Option<Vec<PlayedAlbum>> {
         let since = self.inner.cache.now_ms() - TOP_ALBUMS_DAYS * 86_400_000;
         let albums = bounded(
             "played albums",
-            self.inner
-                .library
-                .played_albums(user_id, since, LIBRARY_ROWS),
+            self.inner.library.played_albums(view, since, LIBRARY_ROWS),
         )
         .await;
         (albums.len() >= TOP_ALBUMS_MIN).then_some(albums)
@@ -658,13 +646,13 @@ impl LiveHome {
     /// sections not switched off.
     async fn build_shelves(
         &self,
-        user_id: &str,
+        view: &LibraryView,
         music: &UserMusic,
         off: &HashSet<SectionKey>,
     ) -> ProviderShelves {
         let wanted = sections::wanted(Page::Home, off);
         let built = futures_util::future::join_all(wanted.iter().map(|def| async move {
-            let content = self.provider_section(def.key, user_id, music).await?;
+            let content = self.provider_section(def.key, view, music).await?;
             page_shelves::section(Page::Home, def.key, content)
         }))
         .await;
@@ -678,9 +666,10 @@ impl LiveHome {
     async fn provider_section(
         &self,
         key: SectionKey,
-        user_id: &str,
+        view: &LibraryView,
         music: &UserMusic,
     ) -> Option<SectionContent> {
+        let user_id = view.user_id();
         let listening = &self.inner.listening;
         let ask = Ask::build(droppedneedle_providers::RequestPriority::BackgroundSync);
         let ask = &ask;
@@ -709,7 +698,7 @@ impl LiveHome {
             }
             // The user's own plays fill it on every visit; ListenBrainz is
             // asked only when they do not.
-            SectionKey::YourTopAlbums if self.played_albums(user_id).await.is_some() => None,
+            SectionKey::YourTopAlbums if self.played_albums(view).await.is_some() => None,
             SectionKey::YourTopAlbums => {
                 let username = lb_user?;
                 let top = bounded("listenbrainz top albums", async {
@@ -760,7 +749,7 @@ impl LiveHome {
         }
     }
 
-    async fn apply_artwork(&self, page: &mut HomeResponse) {
+    async fn apply_artwork(&self, view: &LibraryView, page: &mut HomeResponse) {
         let names = genre_names(page_shelves::shelf_of(
             &page.sections,
             SectionKey::GenreList,
@@ -768,7 +757,7 @@ impl LiveHome {
         page.genre_artwork = if names.is_empty() {
             HashMap::new()
         } else {
-            self.inner.art.batch(&names).await
+            self.inner.art.batch(view, &names).await
         };
     }
 }

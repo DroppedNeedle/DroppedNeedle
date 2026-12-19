@@ -28,6 +28,7 @@ use crate::local::store::{
 use crate::local::stores::{
     After, KeyedPage, LETTERS, StoreError, TrackFilter, TrackRecord, TrackRulesFilter, TrackSort,
 };
+use crate::local::view::kept::kept_rows;
 use crate::local::view::sql::{
     ViewCountLead, ViewFavTrackSort, ViewFewRemoved, ViewLead, ViewOffsetLead, ViewPageShape,
     ViewRule, ViewTrackSort,
@@ -982,9 +983,10 @@ pub(crate) type SmartPlaylistSummary = (u64, Vec<(String, Option<String>)>);
 
 /// Evaluate one saved smart playlist's track count (clamped to `limit`) and
 /// up to 8 distinct album cover candidates `(cover_url, release_group_mbid)`
-/// inside an already-open WAL read snapshot.
+/// over the library `seen` shows, inside an already-open WAL read snapshot.
 pub(crate) fn evaluate_smart_playlist_summary(
     conn: &Connection,
+    seen: &Seen,
     user_id: &str,
     plan: &SmartPlan,
     sort: SmartPlaylistSort,
@@ -1003,8 +1005,14 @@ pub(crate) fn evaluate_smart_playlist_summary(
             if let Some(cap) = limit {
                 values.push(Value::Integer(i64::from(cap)));
             }
-            let text = sql::smart_playlist_summary_seeded(*mode, sort, descending, limit.is_some());
-            let summary_rows = rows(conn, &text, &values, SmartPlaylistSummaryRow::read)?;
+            let has_limit = limit.is_some();
+            let summary_rows = kept_rows(
+                conn,
+                seen,
+                |rule| sql::smart_playlist_summary_seeded(*mode, sort, descending, has_limit, rule),
+                &values,
+                SmartPlaylistSummaryRow::read,
+            )?;
             let mut track_count = 0_u64;
             let mut covers = Vec::with_capacity(8);
             for row in summary_rows {
@@ -1021,7 +1029,8 @@ pub(crate) fn evaluate_smart_playlist_summary(
             residual_json,
             complement,
         } => {
-            let matched_total = if let Some(comp_arm) = complement
+            let matched_total = if let Some(comp_arm) =
+                complement.as_ref().filter(|_| seen.is_everything())
                 && probe_arm(conn, user_id, comp_arm)? <= SEED_CAP
             {
                 let live_total: i64 = scalar(conn, base_sql::TRACK_TOTAL.text(), &[])?;
@@ -1033,8 +1042,16 @@ pub(crate) fn evaluate_smart_playlist_summary(
             } else {
                 let mut count_values = vec![Value::Text(residual_json.clone())];
                 count_values.extend(track_residual_pred_binds(user_id));
-                let count_sql = sql::smart_playlist_catalog_count(*mode);
-                scalar::<i64>(conn, &count_sql, &count_values).map(unsigned)?
+                kept_rows(
+                    conn,
+                    seen,
+                    |rule| sql::smart_playlist_catalog_count(*mode, rule),
+                    &count_values,
+                    |row| row.get::<_, i64>(0),
+                )?
+                .first()
+                .copied()
+                .map_or(0, unsigned)
             };
             let track_count = limit.map_or(matched_total, |cap| matched_total.min(u64::from(cap)));
             if track_count == 0 {
@@ -1042,28 +1059,28 @@ pub(crate) fn evaluate_smart_playlist_summary(
             }
             let mut cover_values = vec![Value::Text(residual_json.clone())];
             cover_values.extend(track_residual_pred_binds(user_id));
-            let cover_sql = sql::smart_playlist_catalog_covers(*mode, sort, descending);
-            let mut stmt = conn.prepare_cached(&cover_sql)?;
-            let mut cursor = stmt.query(rusqlite::params_from_iter(cover_values.iter()))?;
             let mut seen_tracks = 0_u64;
             let mut seen_urls = HashSet::with_capacity(8);
             let mut covers = Vec::with_capacity(8);
             let track_cap = limit.map(u64::from);
-            while let Some(row) = cursor.next()? {
-                seen_tracks += 1;
-                if track_cap.is_some_and(|cap| seen_tracks > cap) {
-                    break;
-                }
-                let parsed = SmartPlaylistCoverRow::read(row)?;
-                if let Some(cover_url) = parsed.cover_url
-                    && seen_urls.insert(cover_url.clone())
-                {
-                    covers.push((cover_url, parsed.release_group_mbid));
-                    if covers.len() == 8 {
-                        break;
+            seen.walk(
+                conn,
+                |rule| sql::smart_playlist_catalog_covers(*mode, sort, descending, rule),
+                &cover_values,
+                |row| {
+                    seen_tracks += 1;
+                    if track_cap.is_some_and(|cap| seen_tracks > cap) {
+                        return Ok(false);
                     }
-                }
-            }
+                    let parsed = SmartPlaylistCoverRow::read(row)?;
+                    if let Some(cover_url) = parsed.cover_url
+                        && seen_urls.insert(cover_url.clone())
+                    {
+                        covers.push((cover_url, parsed.release_group_mbid));
+                    }
+                    Ok(covers.len() < 8)
+                },
+            )?;
             Ok((track_count, covers))
         }
     }

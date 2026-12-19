@@ -1,5 +1,5 @@
-//! What the discover page reads from the local library: the owned
-//! albums and the genre index over the scanned tags.
+//! What the discover page reads from the local library: the person's
+//! owned albums and the genre index over the scanned tags.
 //!
 //! A genre counts the distinct artists credited (track, album or album
 //! artist) on indexed tracks tagged with it.
@@ -9,7 +9,11 @@ use std::collections::HashMap;
 use droppedneedle_kernel::db::Db;
 use droppedneedle_kernel::db::statement::ListLen;
 
+use super::sql as page_sql;
 use crate::discover::{read_all, sql};
+use crate::local::view::LibraryView;
+use crate::local::view::kept::read_mine;
+use rusqlite::types::Value;
 
 /// One library album that owns a release group.
 #[derive(Debug, Clone, PartialEq)]
@@ -53,15 +57,16 @@ impl LibraryReads {
         &self.db
     }
 
-    /// Every album that owns a release group, by the shared ownership rule.
-    /// Radio hides their groups.
-    pub async fn owned_albums(&self) -> Result<Vec<LibraryAlbum>, String> {
-        let rows = read_all(
+    /// Every album of `view`'s library that owns a release group, by the
+    /// shared ownership rule. Radio hides their groups.
+    pub async fn owned_albums(&self, view: &LibraryView) -> Result<Vec<LibraryAlbum>, String> {
+        let rows = read_mine(
             &self.db,
             "discover.library.owned_albums",
-            sql::LIBRARY_ALBUMS.text(),
-            (),
-            sql::LibraryAlbumColumns::read,
+            view,
+            page_sql::library_albums,
+            Vec::new(),
+            page_sql::LibraryAlbumColumns::read,
         )
         .await
         .map_err(|error| format!("library albums read: {error}"))?;
@@ -74,38 +79,25 @@ impl LibraryReads {
             .collect())
     }
 
-    /// The genres with the most credited artists, as (folded genre, count).
-    pub async fn top_genres(&self, limit: i64) -> Result<Vec<(String, i64)>, String> {
-        let rows = read_all(
-            &self.db,
-            "discover.library.top_genres",
-            sql::TOP_GENRES.text(),
-            (limit.max(1),),
-            sql::GenreCount::read,
-        )
-        .await
-        .map_err(|error| format!("top genres read: {error}"))?;
-        Ok(rows
-            .into_iter()
-            .map(|row| (row.genre_folded, row.cnt))
-            .collect())
-    }
-
-    /// Lowercased artist MBIDs per folded genre.
+    /// Lowercased artist MBIDs per folded genre, credited on the genre's
+    /// tracks in `view`'s library.
     pub async fn artists_for_genres(
         &self,
+        view: &LibraryView,
         genres: &[String],
     ) -> Result<HashMap<String, Vec<String>>, String> {
         let wanted = dedup_folded(genres);
         if wanted.is_empty() {
             return Ok(HashMap::new());
         }
-        let rows = read_all(
+        let len = ListLen::new(wanted.len());
+        let rows = read_mine(
             &self.db,
             "discover.library.genre_artists",
-            sql::artists_for_genres(ListLen::new(wanted.len())),
-            rusqlite::params_from_iter(wanted),
-            sql::GenreArtist::read,
+            view,
+            move |rule| page_sql::artists_for_genres(len, rule),
+            wanted.into_iter().map(Value::Text).collect(),
+            page_sql::GenreArtist::read,
         )
         .await
         .map_err(|error| format!("genre artists read: {error}"))?;

@@ -3,6 +3,7 @@
 #![allow(unused_parens, clippy::double_parens)]
 
 use crate::collections::sql::preferred_album_cover_expr;
+use crate::local::view::sql::MineRule;
 
 droppedneedle_kernel::sql! {
     fragment SMART_PLAYLIST_COLUMNS = "SELECT id, name, revision, rules_json, sort, sort_order, item_limit FROM catalog_smart_playlists WHERE user_id = ?1";
@@ -50,7 +51,7 @@ droppedneedle_kernel::sql! {
     /// Materializes `rated` starting from `catalog_user_ratings` via
     /// `CROSS JOIN` so fresh databases without `ANALYZE` statistics never scan
     /// `local_tracks`.
-    pub(crate) SMART_RATING_SUMMARY = "WITH rated AS MATERIALIZED ( \
+    fragment SMART_RATING_SUMMARY_HEAD = "WITH rated AS MATERIALIZED ( \
          SELECT ur.rating AS rating, \
            t.title_folded AS title_folded, \
            t.id AS track_id, "
@@ -63,8 +64,9 @@ droppedneedle_kernel::sql! {
            END AS release_group_mbid \
          FROM catalog_user_ratings ur INDEXED BY idx_catalog_user_ratings_user_kind_rating \
          CROSS JOIN local_tracks t ON t.id = ur.item_id AND t.availability = 'indexed' \
-         CROSS JOIN local_albums a ON a.id = t.local_album_id AND a.retired_into_album_id IS NULL \
-         LEFT JOIN local_album_artwork w \
+         CROSS JOIN local_albums a ON a.id = t.local_album_id AND a.retired_into_album_id IS NULL";
+    /// What follows the album's own test.
+    fragment SMART_RATING_SUMMARY_TAIL = " LEFT JOIN local_album_artwork w \
            ON w.local_album_id = a.id AND w.source IN ('folder', 'embedded') \
          LEFT JOIN local_album_external_identities ae \
            ON ae.local_album_id = a.id AND ae.provider = 'musicbrainz' \
@@ -89,12 +91,22 @@ droppedneedle_kernel::sql! {
        SELECT tier, 0 AS track_count, cover_url, release_group_mbid, sort_key \
          FROM top_covers WHERE rn <= 8 \
        ORDER BY tier DESC, track_count DESC, sort_key ASC, cover_url ASC";
+    /// The rating batch over the person's library.
+    family SMART_RATING_SUMMARY = smart_rating_summary;
 
-    pub(super) row SmartRatingSummaryRow for [SMART_RATING_SUMMARY] {
+    pub(super) row SmartRatingSummaryRow for family [smart_rating_summary] {
         tier: u8,
         track_count: i64,
         cover_url: Option<String>,
         release_group_mbid: Option<String>,
         sort_key: String,
     }
+}
+
+/// `SMART_RATING_SUMMARY`: binds the person.
+pub(crate) fn smart_rating_summary(rule: MineRule) -> String {
+    rule.text(format!(
+        "{SMART_RATING_SUMMARY_HEAD}{}{SMART_RATING_SUMMARY_TAIL}",
+        rule.on("a", "id")
+    ))
 }

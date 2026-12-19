@@ -12434,6 +12434,8 @@ export interface components {
             in_library: boolean;
             /** @description Canonical release-group MBID. */
             musicbrainz_id: string;
+            /** @description Where it stands in the caller's library. */
+            place: components["schemas"]["LibraryPlace"];
             /** @description First release date. */
             release_date?: string | null;
             /** @description True when an acquisition request is open for it. */
@@ -12720,6 +12722,8 @@ export interface components {
             local_id?: string | null;
             /** @description MusicBrainz release-group id, when known. */
             musicbrainz_id?: string | null;
+            /** @description Where it stands in the caller's library. */
+            place?: components["schemas"]["LibraryPlace"];
             /** @description Release date (`YYYY-MM-DD` or coarser), when known. */
             release_date?: string | null;
             /** @description The release group's primary type, when known. */
@@ -13722,6 +13726,11 @@ export interface components {
             /** @description Artist name. */
             name: string;
             /**
+             * @description Where the artist stands in the caller's library: theirs when
+             *     credited on an album it shows.
+             */
+            place: components["schemas"]["LibraryPlace"];
+            /**
              * Format: int64
              * @description Release groups MusicBrainz lists for the artist, before filtering.
              */
@@ -13944,6 +13953,11 @@ export interface components {
             musicbrainz_id?: string | null;
             /** @description Artist name. */
             name: string;
+            /**
+             * @description Where the artist stands in the caller's library: theirs when it
+             *     holds an album of theirs.
+             */
+            place?: components["schemas"]["LibraryPlace"];
         };
         /**
          * @description `GET /artists/{artist_mbid}/releases`: one page of the discography,
@@ -15448,6 +15462,8 @@ export interface components {
                 local_id?: string | null;
                 /** @description MusicBrainz release-group id, when known. */
                 musicbrainz_id?: string | null;
+                /** @description Where it stands in the caller's library. */
+                place?: components["schemas"]["LibraryPlace"];
                 /** @description Release date (`YYYY-MM-DD` or coarser), when known. */
                 release_date?: string | null;
                 release_type?: null | components["schemas"]["ReleaseType"];
@@ -15497,6 +15513,11 @@ export interface components {
                 musicbrainz_id?: string | null;
                 /** @description Artist name. */
                 name: string;
+                /**
+                 * @description Where the artist stands in the caller's library: theirs when it
+                 *     holds an album of theirs.
+                 */
+                place?: components["schemas"]["LibraryPlace"];
             }[];
             /** @description Human range label. */
             label: string;
@@ -21325,7 +21346,7 @@ export interface components {
             relative_path: string;
         };
         /**
-         * @description Where an album stands in the caller's library.
+         * @description Where an album stands in the caller's library, best first.
          * @enum {string}
          */
         LibraryPlace: "yours" | "waiting" | "on_server" | "not_held";
@@ -23530,11 +23551,13 @@ export interface components {
             artist_name: string;
             /** @description First release date, when known. */
             first_release_date?: string | null;
-            /**
-             * @description True when the library already holds the album (only the release
-             *     log shows owned albums).
-             */
+            /** @description True when the server holds the album. */
             in_library: boolean;
+            /**
+             * @description Where the album stands in the reader's library. Only the release
+             *     log lists albums that are theirs.
+             */
+            place: components["schemas"]["LibraryPlace"];
             /** @description Release-group primary type, when known. */
             primary_type?: string | null;
             /** @description Release-group MBID. */
@@ -24167,6 +24190,8 @@ export interface components {
         OwnedRelease: {
             /** @description Release-group MBID. */
             id: string;
+            /** @description Where it stands in the caller's library. */
+            place: components["schemas"]["LibraryPlace"];
             /** @description Primary type (`Album`, `EP`, `Single`, `Other`, ...). */
             primary_type?: string | null;
             /** @description Secondary types (`Compilation`, `Live`, `Soundtrack`, ...). */
@@ -27826,6 +27851,8 @@ export interface components {
             id: string;
             /** @description True when the library holds this album. */
             in_library: boolean;
+            /** @description Where it stands in the caller's library. */
+            place: components["schemas"]["LibraryPlace"];
             /** @description True when an acquisition request is open for it. */
             requested: boolean;
             /** @description Title. */
@@ -29960,6 +29987,8 @@ export interface components {
              *     for library rows. Absent means unidentified, never failure.
              */
             musicbrainz_id?: string | null;
+            /** @description Where it stands in the caller's library. */
+            place: components["schemas"]["LibraryPlace"];
             /**
              * @description What requesting a song needs; present exactly when `kind` is
              *     `track` and the library lacks the song.
@@ -31381,6 +31410,8 @@ export interface components {
             kind: components["schemas"]["SearchKind"];
             /** @description MusicBrainz id, when known. */
             musicbrainz_id?: string | null;
+            /** @description Where it stands in the caller's library. */
+            place: components["schemas"]["LibraryPlace"];
             /** @description True when an acquisition request is open for this album. */
             requested: boolean;
             /**

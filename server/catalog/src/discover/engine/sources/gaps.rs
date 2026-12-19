@@ -21,12 +21,16 @@ use droppedneedle_library::identify::artist_links::placeholder;
 
 use super::super::candidate::{Candidate, CandidateKind, Path, PathArtist, PathKind, PathSource};
 use super::super::rank::{self, AlbumGates};
-use super::super::{pool_store, reason, sql};
+use super::super::{pool_store, reason};
+use super::sql;
 use crate::discover::facts::{FactKind, FactSource, Kept, KeptFacts, Notes, WantOrder};
 use crate::discover::listening::{RankedAlbum, gate};
 use crate::discover::models::{AlbumRef, Gap, SectionContent};
-use crate::discover::read_all;
+use crate::local::models::LibraryPlace;
+use crate::local::view::LibraryView;
+use crate::local::view::kept::{read_account, read_mine};
 use crate::metadata::models::ReleaseType;
+use rusqlite::types::Value;
 
 /// The fewest albums the library holds of an artist for its gaps to show
 /// (the threshold Missing Essentials had).
@@ -81,11 +85,12 @@ impl Lists {
 ///
 /// The read's failure.
 pub(crate) async fn artists(db: &Db, user_id: &str) -> Result<Vec<GapArtist>, DbError> {
-    let rows = read_all(
+    let rows = read_account(
         db,
         "discover.gaps.artists",
-        sql::GAP_ARTISTS.text(),
-        (user_id.to_owned(), MIN_ALBUMS),
+        user_id,
+        sql::gap_artists,
+        vec![Value::Text(user_id.to_owned()), Value::Integer(MIN_ALBUMS)],
         sql::GapArtistRow::read,
     )
     .await?;
@@ -215,10 +220,10 @@ fn year_of(date: Option<&str>) -> Option<i32> {
 /// A read's failure.
 pub(crate) async fn section(
     db: &Db,
-    user_id: &str,
+    view: &LibraryView,
     now_ms: i64,
 ) -> Result<Option<SectionContent>, DbError> {
-    let mut gaps: Vec<Candidate> = pool_store::ranked(db, user_id, now_ms)
+    let mut gaps: Vec<Candidate> = pool_store::ranked(db, view.user_id(), now_ms)
         .await?
         .into_iter()
         .filter(|candidate| library_path(candidate).is_some())
@@ -236,11 +241,12 @@ pub(crate) async fn section(
     let artists: HashSet<String> = gaps.iter().map(|gap| gap.artist_mbid.clone()).collect();
     let asked = serde_json::to_string(&artists).unwrap_or_else(|_| "[]".to_owned());
     let mut held: HashMap<String, Vec<AlbumRef>> = HashMap::new();
-    for row in read_all(
+    for row in read_mine(
         db,
         "discover.gaps.held",
-        sql::GAP_HELD.text(),
-        [asked],
+        view,
+        sql::gap_held,
+        vec![Value::Text(asked)],
         sql::GapHeldRow::read,
     )
     .await?
@@ -250,6 +256,7 @@ pub(crate) async fn section(
             local_id: Some(row.local_id),
             year: row.year.and_then(|year| i32::try_from(year).ok()),
             in_library: true,
+            place: LibraryPlace::Yours,
             ..AlbumRef::titled(row.title)
         };
         held.entry(row.artist_mbid).or_default().push(album);

@@ -33,6 +33,7 @@ use super::{
     service::CollectionsService,
     state::CollectionsState,
 };
+use crate::local::view::LibraryView;
 
 /// A plain "ok" receipt.
 fn ok(message: &str) -> StatusResponse {
@@ -801,7 +802,7 @@ pub async fn list_recent_releases_handler(
 ) -> HttpResult<Json<NewReleaseListResponse>> {
     Ok(Json(
         CollectionsService::new(&state)
-            .recent_releases(caller.user_id(), &query)
+            .recent_releases(&LibraryView::mine(&caller), &query)
             .await?,
     ))
 }
@@ -822,7 +823,7 @@ pub async fn unseen_count_handler(
 ) -> HttpResult<Json<UnseenCountResponse>> {
     Ok(Json(
         CollectionsService::new(&state)
-            .unseen_count(caller.user_id())
+            .unseen_count(&LibraryView::mine(&caller))
             .await?,
     ))
 }

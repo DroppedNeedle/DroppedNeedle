@@ -46931,6 +46931,7 @@
           "artist_name",
           "artist_id",
           "in_library",
+          "place",
           "requested",
           "source",
           "service_status"
@@ -46972,6 +46973,10 @@
           "musicbrainz_id": {
             "type": "string",
             "description": "Canonical release-group MBID."
+          },
+          "place": {
+            "$ref": "#/components/schemas/LibraryPlace",
+            "description": "Where it stands in the caller's library."
           },
           "release_date": {
             "type": [
@@ -47648,6 +47653,10 @@
               "null"
             ],
             "description": "MusicBrainz release-group id, when known."
+          },
+          "place": {
+            "$ref": "#/components/schemas/LibraryPlace",
+            "description": "Where it stands in the caller's library."
           },
           "release_date": {
             "type": [
@@ -49895,6 +49904,7 @@
           "images",
           "in_library",
           "appears_in_library",
+          "place",
           "albums",
           "singles",
           "eps",
@@ -49990,6 +50000,10 @@
           "name": {
             "type": "string",
             "description": "Artist name."
+          },
+          "place": {
+            "$ref": "#/components/schemas/LibraryPlace",
+            "description": "Where the artist stands in the caller's library: theirs when\ncredited on an album it shows."
           },
           "release_group_count": {
             "type": "integer",
@@ -50540,6 +50554,10 @@
           "name": {
             "type": "string",
             "description": "Artist name."
+          },
+          "place": {
+            "$ref": "#/components/schemas/LibraryPlace",
+            "description": "Where the artist stands in the caller's library: theirs when it\nholds an album of theirs."
           }
         }
       },
@@ -53680,6 +53698,10 @@
                   ],
                   "description": "MusicBrainz release-group id, when known."
                 },
+                "place": {
+                  "$ref": "#/components/schemas/LibraryPlace",
+                  "description": "Where it stands in the caller's library."
+                },
                 "release_date": {
                   "type": [
                     "string",
@@ -53800,6 +53822,10 @@
                 "name": {
                   "type": "string",
                   "description": "Artist name."
+                },
+                "place": {
+                  "$ref": "#/components/schemas/LibraryPlace",
+                  "description": "Where the artist stands in the caller's library: theirs when it\nholds an album of theirs."
                 }
               }
             },
@@ -66220,7 +66246,7 @@
       },
       "LibraryPlace": {
         "type": "string",
-        "description": "Where an album stands in the caller's library.",
+        "description": "Where an album stands in the caller's library, best first.",
         "enum": [
           "yours",
           "waiting",
@@ -71413,7 +71439,8 @@
           "title",
           "artist_name",
           "artist_mbid",
-          "in_library"
+          "in_library",
+          "place"
         ],
         "properties": {
           "artist_mbid": {
@@ -71433,7 +71460,11 @@
           },
           "in_library": {
             "type": "boolean",
-            "description": "True when the library already holds the album (only the release\nlog shows owned albums)."
+            "description": "True when the server holds the album."
+          },
+          "place": {
+            "$ref": "#/components/schemas/LibraryPlace",
+            "description": "Where the album stands in the reader's library. Only the release\nlog lists albums that are theirs."
           },
           "primary_type": {
             "type": [
@@ -72714,12 +72745,17 @@
         "description": "One release group of an artist's discography that the library holds.",
         "required": [
           "id",
-          "secondary_types"
+          "secondary_types",
+          "place"
         ],
         "properties": {
           "id": {
             "type": "string",
             "description": "Release-group MBID."
+          },
+          "place": {
+            "$ref": "#/components/schemas/LibraryPlace",
+            "description": "Where it stands in the caller's library."
           },
           "primary_type": {
             "type": [
@@ -80844,6 +80880,7 @@
         "required": [
           "id",
           "in_library",
+          "place",
           "requested"
         ],
         "properties": {
@@ -80861,6 +80898,10 @@
           "in_library": {
             "type": "boolean",
             "description": "True when the library holds this album."
+          },
+          "place": {
+            "$ref": "#/components/schemas/LibraryPlace",
+            "description": "Where it stands in the caller's library."
           },
           "requested": {
             "type": "boolean",
@@ -85944,6 +85985,7 @@
           "kind",
           "title",
           "in_library",
+          "place",
           "requested",
           "score",
           "art_missing"
@@ -85988,6 +86030,10 @@
               "null"
             ],
             "description": "MusicBrainz id: the hit's own for MusicBrainz hits, the match row's\nfor library rows. Absent means unidentified, never failure."
+          },
+          "place": {
+            "$ref": "#/components/schemas/LibraryPlace",
+            "description": "Where it stands in the caller's library."
           },
           "remote_track": {
             "oneOf": [
@@ -89244,6 +89290,7 @@
           "kind",
           "title",
           "in_library",
+          "place",
           "requested",
           "score"
         ],
@@ -89283,6 +89330,10 @@
               "null"
             ],
             "description": "MusicBrainz id, when known."
+          },
+          "place": {
+            "$ref": "#/components/schemas/LibraryPlace",
+            "description": "Where it stands in the caller's library."
           },
           "requested": {
             "type": "boolean",

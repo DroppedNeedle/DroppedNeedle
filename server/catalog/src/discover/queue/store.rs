@@ -5,9 +5,9 @@
 //!
 //! Reads use the reader pool; every write goes through the writer lane.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 
-use crate::discover::{ownership, read_all, sql};
+use crate::discover::{read_all, sql};
 use droppedneedle_kernel::db::statement::ListLen;
 use droppedneedle_kernel::db::{Db, DbError, writer::Lane};
 
@@ -56,16 +56,6 @@ impl QueueDb {
             }
         }
         Ok(found)
-    }
-
-    /// The given release groups (lowercased) that some library album is
-    /// identified as.
-    pub async fn owned(&self, release_group_mbids: &[String]) -> Result<HashSet<String>, String> {
-        let wanted: Vec<&str> = release_group_mbids.iter().map(String::as_str).collect();
-        ownership::owned_albums(&self.db, &wanted)
-            .await
-            .map(|owned| owned.into_keys().collect())
-            .map_err(|failure| failure.to_string())
     }
 
     /// Remember genres learned per artist (lowercased MBID, genre name)

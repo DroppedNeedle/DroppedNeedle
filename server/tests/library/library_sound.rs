@@ -301,7 +301,17 @@ fn sound_index_evicts_after_idle_ttl_and_reloads_cleanly() {
     assert_eq!(first.len(), 1);
     assert_eq!(search.loads(), 1);
 
-    let displays = search.track_displays(&["tr1".to_owned()]).unwrap();
+    let displays = search
+        .track_displays(
+            &droppedneedle_auth::Principal::acting_for(
+                "u1",
+                droppedneedle_auth::Role::User,
+                droppedneedle_auth::LibrarySetting::WHOLE,
+                None,
+            ),
+            &["tr1".to_owned()],
+        )
+        .unwrap();
     assert_eq!(displays["tr1"].title, "Song");
     assert_eq!(displays["tr1"].album_id, "al1");
 

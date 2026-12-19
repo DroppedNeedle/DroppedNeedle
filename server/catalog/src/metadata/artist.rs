@@ -25,6 +25,8 @@ use crate::artwork::cache::ImageCredit;
 use crate::artwork::warm::WarmTargets;
 use crate::collections::state::AutoDownloadState;
 use crate::discover::facts::MeteredSource;
+use crate::local::models::LibraryPlace;
+use crate::local::view::LibraryView;
 use droppedneedle_kernel::runtime_config::sections::MbSourceMode;
 
 /// Most discography pages fetched per artist.
@@ -382,14 +384,26 @@ impl Catalog {
     /// `GET /artists/{artist_mbid}`: the header, the discography in three
     /// sections, and the caller's follow state.
     /// A dead MusicBrainz falls back to the library's own rows.
-    pub async fn artist(&self, user_id: &str, raw_mbid: &str) -> Result<ArtistInfo, CatalogError> {
+    pub async fn artist(
+        &self,
+        view: &LibraryView,
+        raw_mbid: &str,
+    ) -> Result<ArtistInfo, CatalogError> {
         let mbid = checked_mbid(raw_mbid, "artist")?;
         let (result, context) =
             scoped(self.build_artist(&mbid, RequestPriority::UserInitiated)).await;
         let mut info = result?;
         self.warm_covers("artist", artist_targets(&info));
         info.service_status = mapping::service_status(&context);
-        if let Some(follow) = self.follows().status(user_id, &info.musicbrainz_id).await {
+        (info.in_library, info.appears_in_library, info.place) =
+            self.artist_relationship(view, &info.musicbrainz_id).await;
+        let sections = [&mut info.albums, &mut info.singles, &mut info.eps];
+        self.flag_releases(view, sections).await;
+        if let Some(follow) = self
+            .follows()
+            .status(view.user_id(), &info.musicbrainz_id)
+            .await
+        {
             info.followed = follow.followed;
             info.auto_download = follow.auto_download;
             info.auto_download_state = follow.auto_download_state;
@@ -397,6 +411,8 @@ impl Catalog {
         Ok(info)
     }
 
+    /// The artist page as MusicBrainz or the library has it, with no
+    /// library marks: [`Self::artist`] adds the reader's.
     pub(super) async fn build_artist(
         &self,
         mbid: &str,
@@ -419,7 +435,6 @@ impl Catalog {
             Answer::Library(local) => {
                 tracing::warn!(artist = %mbid, "musicbrainz unavailable; artist page from the library");
                 let discography = self.local_discography(mbid).await?.unwrap_or_default();
-                let (in_library, appears_in_library) = self.artist_relationship(mbid).await;
                 return Ok(ArtistInfo {
                     name: local.name,
                     musicbrainz_id: mbid.to_owned(),
@@ -431,8 +446,9 @@ impl Catalog {
                     aliases: Vec::new(),
                     external_links: Vec::new(),
                     images: self.cached_artist_images(mbid).await.unwrap_or_default(),
-                    in_library,
-                    appears_in_library,
+                    in_library: false,
+                    appears_in_library: false,
+                    place: LibraryPlace::NotHeld,
                     release_group_count: discography.albums.len() as u64,
                     albums: discography.albums,
                     singles: discography.singles,
@@ -445,7 +461,6 @@ impl Catalog {
                 });
             }
         };
-        let (in_library, appears_in_library) = self.artist_relationship(&detail.mbid).await;
         let images = self
             .cached_artist_images(&detail.mbid)
             .await
@@ -453,7 +468,7 @@ impl Catalog {
         // The discography decorates the header; a failed browse leaves the
         // sections empty with the outage noted, never fails the header.
         let (discography, release_group_count) = match list {
-            Ok(list) => (self.discography(&list).await, list.total),
+            Ok(list) => (self.discography(&list), list.total),
             Err(error) => {
                 record_mb_down(&error);
                 tracing::warn!(artist = %mbid, %error, "artist discography unavailable");
@@ -471,8 +486,9 @@ impl Catalog {
             aliases: detail.aliases,
             external_links: detail.external_links,
             images,
-            in_library,
-            appears_in_library,
+            in_library: false,
+            appears_in_library: false,
+            place: LibraryPlace::NotHeld,
             albums: discography.albums,
             singles: discography.singles,
             eps: discography.eps,
@@ -486,9 +502,18 @@ impl Catalog {
     }
 
     /// The artist's library relationship: (leads an album, appears on an
-    /// album led by someone else). A failed read logs and reads as neither.
-    async fn artist_relationship(&self, mbid: &str) -> (bool, bool) {
-        let owned = !self.artist_flags(&[mbid.to_owned()]).await.is_empty();
+    /// album led by someone else, where they stand for `view`). A failed
+    /// read logs and reads as neither.
+    async fn artist_relationship(
+        &self,
+        view: &LibraryView,
+        mbid: &str,
+    ) -> (bool, bool, LibraryPlace) {
+        let place = self
+            .artist_flags(view, &[mbid.to_owned()])
+            .await
+            .into_values()
+            .next();
         let appears = self
             .local()
             .artist_appears(mbid)
@@ -497,7 +522,7 @@ impl Catalog {
                 tracing::warn!(%error, "library appearance read failed; showing none");
                 false
             });
-        (owned, appears)
+        (place.is_some(), appears, place.unwrap_or_default())
     }
 
     /// TheAudioDB images already in the cache; never dials out, so the
@@ -1010,16 +1035,18 @@ impl Catalog {
     /// discography. A dead MusicBrainz falls back to the library's albums.
     pub async fn artist_releases(
         &self,
+        view: &LibraryView,
         raw_mbid: &str,
         offset: u32,
         limit: u32,
     ) -> Result<ArtistReleases, CatalogError> {
         let mbid = checked_mbid(raw_mbid, "artist")?;
         let (result, context) = scoped(self.build_releases(&mbid, offset, limit)).await;
-        result.map(|mut page| {
-            page.service_status = mapping::service_status(&context);
-            page
-        })
+        let mut page = result?;
+        page.service_status = mapping::service_status(&context);
+        let sections = [&mut page.albums, &mut page.singles, &mut page.eps];
+        self.flag_releases(view, sections).await;
+        Ok(page)
     }
 
     async fn build_releases(
@@ -1042,7 +1069,7 @@ impl Catalog {
                 return Ok(paged(local, offset, limit, true, CatalogSource::Library));
             }
         };
-        let discography = self.discography(&list).await;
+        let discography = self.discography(&list);
         Ok(paged(
             discography,
             offset,
@@ -1056,7 +1083,11 @@ impl Catalog {
     /// the whole discography that the library holds, unfiltered by the
     /// release-type preferences. Without MusicBrainz the list is empty and
     /// not complete.
-    pub async fn owned_releases(&self, raw_mbid: &str) -> Result<OwnedReleases, CatalogError> {
+    pub async fn owned_releases(
+        &self,
+        view: &LibraryView,
+        raw_mbid: &str,
+    ) -> Result<OwnedReleases, CatalogError> {
         let mbid = checked_mbid(raw_mbid, "artist")?;
         let (listed, context) =
             scoped(self.release_groups(&mbid, RequestPriority::UserInitiated)).await;
@@ -1068,17 +1099,20 @@ impl Catalog {
             });
         };
         let ids: Vec<String> = list.items.iter().map(|item| item.id.clone()).collect();
-        let (owned, _) = self.album_flags(&ids).await;
+        let (owned, _) = self.album_flags(view, &ids).await;
         let mut items: Vec<OwnedRelease> = list
             .items
             .iter()
-            .filter(|item| owned.contains(&item.id.to_ascii_lowercase()))
-            .map(|item| OwnedRelease {
-                id: item.id.clone(),
-                title: item.title.clone(),
-                primary_type: item.primary_type.clone(),
-                secondary_types: item.secondary_types.clone(),
-                year: mapping::year_of(item.first_release_date.as_deref()),
+            .filter_map(|item| {
+                let place = *owned.get(&item.id.to_ascii_lowercase())?;
+                Some(OwnedRelease {
+                    id: item.id.clone(),
+                    title: item.title.clone(),
+                    primary_type: item.primary_type.clone(),
+                    secondary_types: item.secondary_types.clone(),
+                    year: mapping::year_of(item.first_release_date.as_deref()),
+                    place,
+                })
             })
             .collect();
         items.sort_by_key(|item| (item.year.is_none(), std::cmp::Reverse(item.year)));
@@ -1090,9 +1124,8 @@ impl Catalog {
     }
 
     /// Split a release-group list into sections, filtered by the
-    /// release-type preferences and flagged against the library and the
-    /// request list.
-    pub(super) async fn discography(&self, list: &ReleaseGroupList) -> Discography {
+    /// release-type preferences; [`Self::flag_releases`] marks them.
+    pub(super) fn discography(&self, list: &ReleaseGroupList) -> Discography {
         let preferences = self.upstream().settings().preferences();
         let primary = mapping::type_set(&preferences.primary_types);
         let secondary = mapping::type_set(&preferences.secondary_types);
@@ -1112,20 +1145,17 @@ impl Catalog {
                 )
             })
             .collect();
-        let ids: Vec<String> = kept.iter().map(|item| item.id.clone()).collect();
-        let (owned, requested) = self.album_flags(&ids).await;
         let mut sections = Discography::default();
         for item in kept {
-            let id = item.id.to_ascii_lowercase();
-            let in_library = owned.contains(&id);
             let release = ReleaseItem {
                 id: item.id.clone(),
                 title: item.title.clone(),
                 release_type: item.primary_type.clone(),
                 first_release_date: item.first_release_date.clone(),
                 year: mapping::year_of(item.first_release_date.as_deref()),
-                in_library,
-                requested: !in_library && requested.contains(&id),
+                in_library: false,
+                place: LibraryPlace::NotHeld,
+                requested: false,
             };
             match item
                 .primary_type
@@ -1170,6 +1200,7 @@ impl Catalog {
                     first_release_date: None,
                     year: album.year,
                     in_library: true,
+                    place: LibraryPlace::NotHeld,
                     requested: false,
                 })
                 .collect(),

@@ -1061,8 +1061,6 @@ droppedneedle_kernel::sql! {
         + " AND " + (owned_album!("b"))
         + " AND (b.created_at >= ?1 OR e.selected_at >= ?1) \
         GROUP BY lower(e.release_group_mbid) ORDER BY 3, 2";
-    /// Owned artists among a list of lowercase MBIDs.
-    family OWNED_ARTISTS_IN = owned_artists_in;
     /// Whether an artist (lowercase MBID) appears on a live album someone
     /// else leads, from the trigger-kept `library_artist_counts`.
     pub(crate) ARTIST_APPEARS = "SELECT 1 FROM local_artist_external_identities e \
@@ -2729,19 +2727,6 @@ pub(crate) fn owners_by_release(ids: ListLen) -> String {
         musicbrainz!("e"),
         owned_album!("b"),
         named_group_guess!("e.local_album_id")
-    )
-}
-
-/// The owned artists among `ids` lowercase MBIDs.
-pub(crate) fn owned_artists_in(ids: ListLen) -> String {
-    format!(
-        "SELECT DISTINCT lower(e.provider_artist_id) \
-         FROM local_artist_external_identities e \
-         JOIN local_artists a ON a.id = e.local_artist_id \
-         WHERE lower(e.provider_artist_id) IN ({}) AND {} AND {}",
-        marks(ids),
-        musicbrainz!("e"),
-        owned_artist!("a")
     )
 }
 

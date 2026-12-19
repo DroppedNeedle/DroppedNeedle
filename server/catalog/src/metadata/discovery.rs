@@ -38,6 +38,7 @@ use crate::discover::listening::gate;
 use crate::discover::listening::shared::{self, ArtistAlbumsRead};
 use crate::discover::listening::similar::{self, Held};
 use crate::discover::listening::{AlbumFacts, AlbumRow, RankedAlbum};
+use crate::local::view::LibraryView;
 use crate::metadata::library::LocalArtistSong;
 
 /// Releases whose tracklists top songs look up, at most.
@@ -53,7 +54,7 @@ const ALBUMS_PER_SIMILAR_ARTIST: usize = 3;
 
 /// Which section is being built.
 #[derive(Debug, Clone, Copy)]
-enum Section {
+pub(super) enum Section {
     Similar,
     TopSongs,
     TopAlbums,
@@ -94,7 +95,7 @@ impl SectionRows {
 }
 
 /// A section answer: rows, who answered, and whether that source is set up.
-struct Answer {
+pub(super) struct Answer {
     rows: SectionRows,
     source: ListenSource,
     configured: bool,
@@ -147,8 +148,9 @@ fn answer_from(source: ListenSource, rows: Option<SectionRows>, refused: &Atomic
 }
 
 impl Catalog {
-    /// Build one artist section from ListenBrainz.
-    async fn artist_section(
+    /// Build one artist section from ListenBrainz, with no library marks:
+    /// the precache warms it so.
+    pub(super) async fn artist_section(
         &self,
         user_id: &str,
         raw_mbid: &str,
@@ -916,17 +918,24 @@ impl Catalog {
     /// priority, the precache at background priority.
     pub async fn similar_artists(
         &self,
-        user_id: &str,
+        view: &LibraryView,
         mbid: &str,
         count: u32,
         source: Option<ListenSource>,
         priority: RequestPriority,
     ) -> Result<SimilarArtistsResponse, CatalogError> {
         let answer = self
-            .artist_section(user_id, mbid, count, source, Section::Similar, priority)
+            .artist_section(
+                view.user_id(),
+                mbid,
+                count,
+                source,
+                Section::Similar,
+                priority,
+            )
             .await?;
         let mut similar = answer.rows.similar;
-        let feedback = self.feedback(user_id).await;
+        let feedback = self.feedback(view.user_id()).await;
         let mut seen = std::collections::HashSet::new();
         similar.retain(|artist| {
             !feedback.hides_artist_row(artist)
@@ -942,12 +951,14 @@ impl Catalog {
             .iter()
             .filter_map(|artist| artist.musicbrainz_id.clone())
             .collect();
-        let owned = self.artist_flags(&ids).await;
+        let owned = self.artist_flags(view, &ids).await;
         for artist in &mut similar {
-            artist.in_library = artist
+            let place = artist
                 .musicbrainz_id
                 .as_deref()
-                .is_some_and(|id| owned.contains(&id.to_ascii_lowercase()));
+                .and_then(|id| owned.get(&id.to_ascii_lowercase()));
+            artist.in_library = place.is_some();
+            artist.place = place.copied().unwrap_or_default();
         }
         if priority.is_user_facing() {
             let mut targets = WarmTargets::default();
@@ -1329,31 +1340,24 @@ impl Catalog {
     /// priority, the precache at background priority.
     pub async fn top_albums(
         &self,
-        user_id: &str,
+        view: &LibraryView,
         mbid: &str,
         count: u32,
         source: Option<ListenSource>,
         priority: RequestPriority,
     ) -> Result<TopAlbumsResponse, CatalogError> {
         let answer = self
-            .artist_section(user_id, mbid, count, source, Section::TopAlbums, priority)
+            .artist_section(
+                view.user_id(),
+                mbid,
+                count,
+                source,
+                Section::TopAlbums,
+                priority,
+            )
             .await?;
         let mut albums = answer.rows.albums;
-        let ids: Vec<String> = albums
-            .iter()
-            .filter_map(|album| album.musicbrainz_id.clone())
-            .collect();
-        let (owned, requested) = self.album_flags(&ids).await;
-        for album in &mut albums {
-            let id = album
-                .musicbrainz_id
-                .as_deref()
-                .unwrap_or("")
-                .to_ascii_lowercase();
-            album.in_library = owned.contains(&id);
-            album.requested = !album.in_library && requested.contains(&id);
-            album.cover_url = mapping::release_group_cover_url(&id);
-        }
+        self.flag_discovery_albums(view, &mut albums).await;
         Ok(TopAlbumsResponse {
             albums,
             source: answer.source,
@@ -1368,14 +1372,14 @@ impl Catalog {
     /// this album's artist, answered by ListenBrainz.
     pub async fn similar_albums(
         &self,
-        user_id: &str,
+        view: &LibraryView,
         raw_album: &str,
         raw_artist: &str,
         count: u32,
     ) -> Result<SimilarAlbumsResponse, CatalogError> {
         let album = checked_mbid(raw_album, "album")?;
         let artist = checked_mbid(raw_artist, "artist")?;
-        let feedback = self.feedback(user_id).await;
+        let feedback = self.feedback(view.user_id()).await;
         let Some(mut albums) = self
             .similar_albums_listenbrainz(&album, &artist, count)
             .await
@@ -1388,7 +1392,7 @@ impl Catalog {
         };
         feedback.keep_albums(&mut albums);
         if !albums.is_empty() {
-            self.flag_discovery_albums(&mut albums).await;
+            self.flag_discovery_albums(view, &mut albums).await;
         }
         Ok(SimilarAlbumsResponse {
             albums,
@@ -1497,6 +1501,7 @@ impl Catalog {
     /// keeps the album page up.
     pub async fn more_by_artist(
         &self,
+        view: &LibraryView,
         raw_album: &str,
         raw_artist: &str,
         count: u32,
@@ -1538,7 +1543,7 @@ impl Catalog {
                 ..AlbumRef::titled(item.title.clone().unwrap_or_else(|| "Unknown".to_owned()))
             })
             .collect();
-        self.flag_discovery_albums(&mut albums).await;
+        self.flag_discovery_albums(view, &mut albums).await;
         Ok(MoreByArtistResponse {
             albums,
             artist_name,
@@ -1557,17 +1562,21 @@ impl Catalog {
         .await
     }
 
-    async fn flag_discovery_albums(&self, albums: &mut [AlbumRef]) {
+    /// Mark `albums` held by the server, where each stands for `view`,
+    /// and which have an open request.
+    async fn flag_discovery_albums(&self, view: &LibraryView, albums: &mut [AlbumRef]) {
         let ids: Vec<String> = albums
             .iter()
             .filter_map(|album| album.musicbrainz_id.clone())
             .collect();
-        let (owned, requested) = self.album_flags(&ids).await;
+        let (owned, requested) = self.album_flags(view, &ids).await;
         for album in albums {
             let Some(id) = album.musicbrainz_id.as_deref().map(str::to_ascii_lowercase) else {
                 continue;
             };
-            album.in_library = owned.contains(&id);
+            let place = owned.get(&id).copied();
+            album.in_library = place.is_some();
+            album.place = place.unwrap_or_default();
             album.requested = !album.in_library && requested.contains(&id);
             album.cover_url = mapping::release_group_cover_url(&id);
         }

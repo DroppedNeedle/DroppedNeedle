@@ -5,6 +5,7 @@
 #![allow(unused_parens, clippy::double_parens)]
 
 use super::SoundOutcome;
+use crate::holdings::sql::Keep;
 
 /// Indexed tracks with no row at analysis version `?1` for their current
 /// bytes. A row of another version never counts.
@@ -191,14 +192,10 @@ droppedneedle_kernel::sql! {
         recording_mbid: Option<String>,
     }
     /// Display metadata hydrated only for the top returned similarity hits
-    /// (track ids passed as a JSON array in `?1`).
-    pub(super) TRACK_DISPLAYS = "SELECT t.id AS track_id, t.title AS title, \
-         COALESCE(NULLIF(t.artist_name, ''), t.album_artist_name, '') AS artist_name, \
-         t.local_album_id AS album_id, t.album_title AS album_title, \
-         t.duration_seconds AS duration_seconds \
-         FROM local_tracks t \
-         WHERE t.id IN (SELECT value FROM json_each(?1))";
-    pub(super) row TrackDisplayRow for [TRACK_DISPLAYS] {
+    /// (track ids passed as a JSON array in `?1`), keeping the person's
+    /// library or every track.
+    family TRACK_DISPLAYS = track_displays;
+    pub(super) row TrackDisplayRow for family [track_displays] {
         track_id: String,
         title: String,
         artist_name: String,
@@ -212,7 +209,7 @@ droppedneedle_kernel::sql! {
     /// sound at that version for its current bytes, as the sound search
     /// reads them, that they played most since `?2` (then latest played).
     /// One row; the seed's columns are NULL when they played no such track.
-    pub(super) BENCH_SEED = "WITH v AS (SELECT COALESCE(MAX(analysis_version), ?3) AS version \
+    fragment BENCH_SEED_HEAD = "WITH v AS (SELECT COALESCE(MAX(analysis_version), ?3) AS version \
          FROM library_sound_analyses WHERE analysis_version <> ?3), \
          played AS (SELECT local_track_id AS id, COUNT(*) AS plays, MAX(played_at) AS last_at \
          FROM library_play_history WHERE user_id = ?1 AND played_at >= ?2 \
@@ -225,8 +222,9 @@ droppedneedle_kernel::sql! {
          JOIN library_sound_analyses s ON s.local_track_id = t.id \
          AND s.stat_revision = t.stat_revision \
          WHERE s.analysis_version = (SELECT version FROM v) AND s.outcome = 'analysed' \
-         AND +t.availability = 'indexed' \
-         ORDER BY p.plays DESC, p.last_at DESC, p.id LIMIT 1) \
+         AND +t.availability = 'indexed'";
+    /// What follows the seed's own test.
+    fragment BENCH_SEED_TAIL = " ORDER BY p.plays DESC, p.last_at DESC, p.id LIMIT 1) \
          SELECT v.version AS analysis_version, \
          EXISTS (SELECT 1 FROM library_sound_analyses a JOIN local_tracks lt \
          ON lt.id = a.local_track_id AND lt.stat_revision = a.stat_revision \
@@ -234,7 +232,9 @@ droppedneedle_kernel::sql! {
          AND +lt.availability = 'indexed') AS analysed, \
          seed.track_id, seed.title, seed.artist_name, seed.album_id, seed.album_title, \
          seed.duration_seconds FROM v LEFT JOIN seed ON 1 = 1";
-    pub(super) row BenchSeedRow for [BENCH_SEED] {
+    /// The bench seed, from the person's library or every track.
+    family BENCH_SEED = bench_seed;
+    pub(super) row BenchSeedRow for family [bench_seed] {
         analysis_version: i64,
         analysed: bool,
         track_id: Option<String>,
@@ -250,4 +250,30 @@ droppedneedle_kernel::sql! {
     pub(super) CARRY_FORWARD_STAT = "UPDATE library_sound_analyses \
                                      SET stat_revision = ?3 \
                                      WHERE local_track_id = ?1 AND stat_revision = ?2";
+}
+
+/// `TRACK_DISPLAYS`.
+pub(super) fn track_displays(kept: Keep) -> String {
+    format!(
+        "SELECT t.id AS track_id, t.title AS title, \
+         COALESCE(NULLIF(t.artist_name, ''), t.album_artist_name, '') AS artist_name, \
+         t.local_album_id AS album_id, t.album_title AS album_title, \
+         t.duration_seconds AS duration_seconds \
+         FROM local_tracks t \
+         WHERE t.id IN (SELECT value FROM json_each(?1)){}",
+        keep(kept)
+    )
+}
+
+/// `BENCH_SEED`.
+pub(super) fn bench_seed(kept: Keep) -> String {
+    format!("{BENCH_SEED_HEAD}{}{BENCH_SEED_TAIL}", keep(kept))
+}
+
+/// The read rule on track `t` when `kept` is the person's library.
+fn keep(kept: Keep) -> &'static str {
+    match kept {
+        Keep::Everything => "",
+        Keep::Mine => concat!(" AND ", crate::view_sees_track!("t")),
+    }
 }

@@ -30,7 +30,10 @@ use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 
 use super::{ANALYSIS_VERSION, EMBEDDING, SoundError, SoundMark, TAG_COUNT, TAGS, sql};
+use crate::holdings;
+use crate::holdings::sql::Keep;
 use crate::scan::naming::artist_name_key;
+use droppedneedle_auth::Principal;
 
 /// Drop the cached in-memory sound index after this much idle time without
 /// any search query, freeing resident RAM when nobody uses sound radio or
@@ -646,9 +649,10 @@ impl SoundSearch {
     }
 
     /// The sound bench's first tuning for `user_id`: the analysis version
-    /// serving now, whether any track has a sound at it, and the library
-    /// track with a sound at that version for its current bytes they played
-    /// most since `since_ms`. Reads the rows only; the index stays as it is.
+    /// serving now, whether any track has a sound at it, and the track of
+    /// their library with a sound at that version for its current bytes
+    /// they played most since `since_ms`. Reads the rows only; the index
+    /// stays as it is.
     ///
     /// # Errors
     ///
@@ -658,12 +662,29 @@ impl SoundSearch {
         let row = self
             .db
             .read("library.sound_bench_seed", move |conn| {
-                conn.prepare_cached(sql::BENCH_SEED.text())?
-                    .query_row(
-                        rusqlite::params![user_id, since_ms, ANALYSIS_VERSION],
-                        sql::BenchSeedRow::read,
-                    )
-                    .map_err(SoundError::from)
+                // Work done for the account with no request: its library
+                // setting is read from its row in the same snapshot.
+                let person = holdings::account(conn, &user_id)?;
+                let kept = match &person {
+                    Some(person) => holdings::keep(conn, person)?,
+                    None => Keep::Everything,
+                };
+                let mut statement = conn.prepare_cached(&sql::bench_seed(kept))?;
+                for (at, value) in [
+                    (1, rusqlite::types::Value::from(user_id.clone())),
+                    (2, since_ms.into()),
+                    (3, ANALYSIS_VERSION.into()),
+                ] {
+                    statement.raw_bind_parameter(at, value)?;
+                }
+                if let Some(person) = person.filter(|_| kept == Keep::Mine) {
+                    holdings::bind_view(&mut statement, &person)?;
+                }
+                let mut rows = statement.raw_query();
+                match rows.next()? {
+                    Some(row) => Ok(sql::BenchSeedRow::read(row)?),
+                    None => Err(SoundError::from(rusqlite::Error::QueryReturnedNoRows)),
+                }
             })
             .await?;
         let seed = match (row.track_id, row.title, row.album_id) {
@@ -730,9 +751,11 @@ impl SoundSearch {
     }
 
     /// Hydrate display fields for the top returned hit track ids in one
-    /// short database read. Blocking.
+    /// short database read, keeping the tracks of `person`'s library.
+    /// Blocking.
     pub fn track_displays(
         &self,
+        person: &Principal,
         track_ids: &[String],
     ) -> Result<HashMap<String, TrackDisplay>, SoundError> {
         if track_ids.is_empty() {
@@ -742,11 +765,16 @@ impl SoundSearch {
             .map_err(|error| SoundError::Failed(error.to_string()))?;
         self.db
             .read_blocking("library.sound_track_displays", |conn| {
-                let mut stmt = conn.prepare_cached(sql::TRACK_DISPLAYS.text())?;
-                let rows = stmt.query_map([&ids_json], sql::TrackDisplayRow::read)?;
+                let kept = holdings::keep(conn, person)?;
+                let mut stmt = conn.prepare_cached(&sql::track_displays(kept))?;
+                stmt.raw_bind_parameter(1, &ids_json)?;
+                if kept == Keep::Mine {
+                    holdings::bind_view(&mut stmt, person)?;
+                }
+                let mut rows = stmt.raw_query();
                 let mut out = HashMap::with_capacity(track_ids.len());
-                for row in rows {
-                    let row = row?;
+                while let Some(row) = rows.next()? {
+                    let row = sql::TrackDisplayRow::read(row)?;
                     out.insert(
                         row.track_id.clone(),
                         TrackDisplay {

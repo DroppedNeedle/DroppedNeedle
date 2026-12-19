@@ -848,14 +848,16 @@ async fn owned_releases_list_every_held_group_whatever_its_type() {
                 "title": "I Might Be Wrong: Live Recordings",
                 "primary_type": "Album",
                 "secondary_types": ["Live"],
-                "year": 2001
+                "year": 2001,
+                "place": "yours"
             },
             {
                 "id": OK_COMPUTER,
                 "title": "OK Computer",
                 "primary_type": "Album",
                 "secondary_types": [],
-                "year": 1997
+                "year": 1997,
+                "place": "yours"
             }
         ]),
         "every held group, newest first, the filtered one included"
@@ -1762,13 +1764,13 @@ async fn a_passing_failure_is_not_cached_as_a_short_section() {
             .collect::<Vec<_>>()
     };
     let first = catalog
-        .similar_albums(USER, OK_COMPUTER, ARTIST, 2)
+        .similar_albums(&crate::common::whole_view(USER), OK_COMPUTER, ARTIST, 2)
         .await
         .unwrap();
     assert_eq!(ids(&first.albums), [DUMMY_GROUP], "one artist failed");
     cache.forget(&[]).await;
     let second = catalog
-        .similar_albums(USER, OK_COMPUTER, ARTIST, 2)
+        .similar_albums(&crate::common::whole_view(USER), OK_COMPUTER, ARTIST, 2)
         .await
         .unwrap();
     assert_eq!(
@@ -1825,7 +1827,7 @@ async fn similar_albums_follow_the_persons_service() {
     let labs = "/labs/similar-artists/json";
 
     let answered = on
-        .similar_albums(USER, OK_COMPUTER, ARTIST, 2)
+        .similar_albums(&crate::common::whole_view(USER), OK_COMPUTER, ARTIST, 2)
         .await
         .unwrap();
     assert_eq!(
@@ -1839,7 +1841,7 @@ async fn similar_albums_follow_the_persons_service() {
     );
 
     let disabled = off
-        .similar_albums(USER, OK_COMPUTER, ARTIST, 2)
+        .similar_albums(&crate::common::whole_view(USER), OK_COMPUTER, ARTIST, 2)
         .await
         .unwrap();
     assert_eq!(
@@ -3454,7 +3456,7 @@ async fn keyless_top_albums_ranks_via_anonymous_popularity_with_prolific_and_com
 
     let normal = catalog
         .top_albums(
-            "unlinked-user",
+            &crate::common::whole_view("unlinked-user"),
             normal_artist,
             5,
             Some(ListenSource::Listenbrainz),
@@ -3542,7 +3544,7 @@ async fn keyless_top_albums_ranks_via_anonymous_popularity_with_prolific_and_com
 
     let prolific = catalog_p
         .top_albums(
-            "unlinked-user",
+            &crate::common::whole_view("unlinked-user"),
             prolific_artist,
             5,
             Some(ListenSource::Listenbrainz),
@@ -3637,7 +3639,7 @@ async fn keyless_top_albums_ranks_via_anonymous_popularity_with_prolific_and_com
 
     let comp = catalog_c
         .top_albums(
-            "unlinked-user",
+            &crate::common::whole_view("unlinked-user"),
             comp_artist,
             5,
             Some(ListenSource::Listenbrainz),
@@ -3998,7 +4000,7 @@ async fn keyless_top_albums_background_precache_does_not_poison_user_visits() {
 
     let bg = catalog
         .top_albums(
-            "unlinked-user",
+            &crate::common::whole_view("unlinked-user"),
             uncounted_artist,
             5,
             Some(ListenSource::Listenbrainz),
@@ -4011,7 +4013,7 @@ async fn keyless_top_albums_background_precache_does_not_poison_user_visits() {
 
     let user = catalog
         .top_albums(
-            "unlinked-user",
+            &crate::common::whole_view("unlinked-user"),
             uncounted_artist,
             5,
             Some(ListenSource::Listenbrainz),
@@ -4041,7 +4043,7 @@ async fn keyless_top_albums_background_precache_does_not_poison_user_visits() {
 
     let bg_comp = catalog
         .top_albums(
-            "unlinked-user",
+            &crate::common::whole_view("unlinked-user"),
             comp_artist,
             5,
             Some(ListenSource::Listenbrainz),
@@ -4053,7 +4055,7 @@ async fn keyless_top_albums_background_precache_does_not_poison_user_visits() {
 
     let user_comp = catalog
         .top_albums(
-            "unlinked-user",
+            &crate::common::whole_view("unlinked-user"),
             comp_artist,
             5,
             Some(ListenSource::Listenbrainz),
@@ -4329,7 +4331,7 @@ async fn co_album_artist_owns_joint_album_on_catalog_artist_page() {
     assert_eq!(titles(&releases["albums"]), ["OK Computer"]);
 
     // 2) Directly verify LOCAL_ARTIST_ALBUMS, ARTIST_SONGS (own_album), ARTIST_APPEARS
-    // and OWNED_ARTISTS_IN against the same seeded schema.
+    // and the owned artists against the same seeded schema.
     let (app_db, _dir) = crate::common::migrated_file("reads-catalog-co-artist");
     seed_library(&app_db);
     for statement in &extra {
@@ -4361,9 +4363,12 @@ async fn co_album_artist_owns_joint_album_on_catalog_artist_page() {
         "primary album artist on a legacy row without local_album_artists must not count as appearing"
     );
     let owned = local
-        .owned_artists(&[CO_MBID.to_owned(), LEGACY_MBID.to_owned()])
+        .artist_places(
+            &crate::common::whole_view(USER),
+            &[CO_MBID.to_owned(), LEGACY_MBID.to_owned()],
+        )
         .await
-        .expect("owned_artists");
-    assert!(owned.contains(CO_MBID));
-    assert!(owned.contains(LEGACY_MBID));
+        .expect("artist_places");
+    assert!(owned.contains_key(CO_MBID));
+    assert!(owned.contains_key(LEGACY_MBID));
 }

@@ -22,6 +22,7 @@
 
 pub(crate) mod albums;
 pub(crate) mod artists;
+pub(crate) mod kept;
 pub(crate) mod marks;
 mod reads;
 pub(crate) mod sql;
@@ -80,12 +81,11 @@ impl LibraryView {
     }
 
     fn asked(caller: &Principal, kind: LibraryViewKind) -> Self {
-        let whole = caller.library_mode() == LibraryMode::Whole;
         Self {
             kind,
             user_id: caller.user_id().to_owned(),
-            whole,
-            open: whole || !caller.adds_wait(),
+            whole: caller.library_mode() == LibraryMode::Whole,
+            open: holdings::asks_open(caller),
         }
     }
 
@@ -940,7 +940,7 @@ pub(crate) fn album_places_on_conn(
 
 /// Run [`sql::ALBUM_PLACES`] directly for a caller whose [`Seen`] already
 /// checked `HEAD`, avoiding redundant head lookups per decade or batch.
-pub(super) fn album_places_known_on_conn(
+pub(crate) fn album_places_known_on_conn(
     conn: &Connection,
     seen: &Seen,
     ids: &[String],

@@ -4,6 +4,7 @@
 //! analysis has read, as the sound search would find it. With no such track
 //! it is still shown, with no seed, and the page asks them to pick one.
 
+use crate::local::view::LibraryView;
 use droppedneedle_library::sound::{MODEL, SoundError, SoundSearch};
 
 use crate::discover::models::{BenchTrack, SectionContent, SoundBench};
@@ -21,14 +22,14 @@ const DAY_MS: i64 = 86_400_000;
 /// A read's failure, or settings that cannot be read.
 pub async fn section(
     sound: &SoundSearch,
-    user_id: &str,
+    view: &LibraryView,
     now_ms: i64,
 ) -> Result<Option<SectionContent>, SoundError> {
     if !sound.enabled()? {
         return Ok(None);
     }
     let found = sound
-        .bench_seed(user_id, now_ms - SEED_DAYS * DAY_MS)
+        .bench_seed(view.user_id(), now_ms - SEED_DAYS * DAY_MS)
         .await?;
     if !found.analysed {
         return Ok(None);

@@ -245,6 +245,117 @@ impl ViewWalkRule {
 }
 
 droppedneedle_kernel::sql_choice! {
+    /// What a read outside the library lists keeps of the albums it
+    /// meets: every one with no view, else the person's library by the rule
+    /// for their mode, probed per row.
+    pub(crate) enum MineRule {
+        /// Every album on the server: the statement as it reads with no view.
+        Everything,
+        /// A whole library less what it removed (`NOT EXISTS`).
+        WalkWhole,
+        /// An own library (`EXISTS`).
+        WalkOwn,
+    }
+}
+
+impl MineRule {
+    /// The rule on `table.column`, as ` AND ...` (nothing for `Everything`).
+    pub(crate) fn on(self, table: &str, column: &str) -> String {
+        match self {
+            Self::Everything => ViewWalkRule::Everything,
+            Self::WalkWhole => ViewWalkRule::WalkWhole,
+            Self::WalkOwn => ViewWalkRule::WalkOwn,
+        }
+        .on(table, column)
+    }
+
+    /// The rule on `table.column` opening a `WHERE` (nothing for `Everything`).
+    pub(crate) fn filter(self, table: &str, column: &str) -> String {
+        self.on(table, column).replacen(" AND ", " WHERE ", 1)
+    }
+
+    /// The albums of an `owns_group!` query `owners` the rule keeps, for
+    /// `EXISTS (...)` or `NOT EXISTS (...)`.
+    pub(crate) fn held_by(self, owners: &str) -> String {
+        match self {
+            Self::Everything => owners.to_owned(),
+            _ => format!("SELECT 1 FROM ({owners}) o{}", self.filter("o", "album_id")),
+        }
+    }
+
+    /// A statement's finished text: as written with no view, else with its
+    /// numbered binds made plain, so the rule's named binds never share a
+    /// number with them. [`bind_order`] says which value each plain bind
+    /// takes.
+    pub(crate) fn text(self, text: String) -> String {
+        if self == Self::Everything {
+            return text;
+        }
+        let mut plain = String::with_capacity(text.len());
+        let mut from = 0;
+        for (at, end, _) in numbered_binds(&text) {
+            plain.push_str(&text[from..=at]);
+            from = end;
+        }
+        plain.push_str(&text[from..]);
+        plain
+    }
+}
+
+/// `owned_artist!` over artist alias `artist`, counting only the albums
+/// `rule` keeps: live and credited as an album artist on one of them.
+pub(crate) fn owned_artist_kept(artist: &str, rule: MineRule) -> String {
+    format!(
+        "({artist}.retired_into_artist_id IS NULL AND (EXISTS (SELECT 1 FROM local_albums oa \
+         WHERE oa.album_artist_id = {artist}.id AND {}{}) OR EXISTS (SELECT 1 \
+         FROM local_album_artists oc JOIN local_albums ob ON ob.id = oc.local_album_id \
+         WHERE oc.local_artist_id = {artist}.id AND {}{})))",
+        owned_album!("oa"),
+        rule.on("oa", "id"),
+        owned_album!("ob"),
+        rule.on("ob", "id"),
+    )
+}
+
+/// The value each bind of `text` takes, in the order it reads them: `?N`
+/// takes value `N` (from 1), a plain `?` the one after the highest taken.
+pub(crate) fn bind_order(text: &str) -> Vec<usize> {
+    let mut highest = 0;
+    numbered_binds(text)
+        .map(|(_, _, number)| {
+            let value = number.unwrap_or(highest + 1);
+            highest = highest.max(value);
+            value
+        })
+        .collect()
+}
+
+/// Each bind `?` or `?N` of `text` outside quoted literals: where its `?`
+/// is, where it ends and its number.
+fn numbered_binds(text: &str) -> impl Iterator<Item = (usize, usize, Option<usize>)> + '_ {
+    let bytes = text.as_bytes();
+    let mut quoted = false;
+    let mut at = 0;
+    std::iter::from_fn(move || {
+        while at < bytes.len() {
+            let here = at;
+            at += 1;
+            match bytes[here] {
+                b'\'' => quoted = !quoted,
+                b'?' if !quoted => {
+                    while at < bytes.len() && bytes[at].is_ascii_digit() {
+                        at += 1;
+                    }
+                    return Some((here, at, text[here + 1..at].parse().ok()));
+                }
+                _ => {}
+            }
+        }
+        None
+    })
+}
+
+droppedneedle_kernel::sql_choice! {
     /// Narrowed leads that read lean pages through an index (never a full
     /// table scan), splitting `Walk` by library mode and set size so SQLite
     /// uses direct `EXISTS`/`NOT EXISTS` or a Bloom-filtered `IN`/`NOT IN`.

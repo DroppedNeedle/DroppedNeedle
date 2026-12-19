@@ -25,8 +25,10 @@ fn identity_state(linked: bool) -> String {
     if linked { "linked" } else { "local_only" }.to_owned()
 }
 
-/// Where an album stands in the caller's library.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+/// Where an album stands in the caller's library, best first.
+#[derive(
+    Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, ToSchema,
+)]
 #[serde(rename_all = "snake_case")]
 pub enum LibraryPlace {
     /// In their library.
@@ -36,6 +38,7 @@ pub enum LibraryPlace {
     /// On the server, not in their library.
     OnServer,
     /// Not on the server.
+    #[default]
     NotHeld,
 }
 

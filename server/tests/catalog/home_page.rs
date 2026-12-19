@@ -194,7 +194,7 @@ async fn home_and_genre_pages_build_from_library_and_listening() {
     let home = home_over();
 
     // First visit: library shelves at once, the rest building.
-    let first = home.page("user-1").await;
+    let first = home.page(&crate::common::whole_view("user-1")).await;
     assert!(first.refreshing);
     let Some(SectionItem::Album(recent)) =
         shelf_of(&first.sections, SectionKey::RecentlyAdded).and_then(|shelf| shelf.items.first())
@@ -211,7 +211,7 @@ async fn home_and_genre_pages_build_from_library_and_listening() {
 
     // The build ends by saving its shelves, a commit.
     let page = after_commits(&db, "the home build kept its shelves", || async {
-        let page = home.page("user-1").await;
+        let page = home.page(&crate::common::whole_view("user-1")).await;
         shelf_of(&page.sections, SectionKey::TrendingArtists)
             .is_some()
             .then_some(page)
@@ -242,14 +242,14 @@ async fn home_and_genre_pages_build_from_library_and_listening() {
     );
 
     // A restart serves the built shelves at once, without a build.
-    let restarted = home_over().page("user-1").await;
+    let restarted = home_over().page(&crate::common::whole_view("user-1")).await;
     assert!(!restarted.refreshing, "the saved shelves are fresh");
     assert!(shelf_of(&restarted.sections, SectionKey::TrendingArtists).is_some());
     assert!(shelf_of(&restarted.sections, SectionKey::RecentlyPlayed).is_some());
 
     // The genre page: owned and popular rows side by side.
     let genre = GenrePages::new(db.clone(), listening, art.clone(), warm)
-        .detail("Shoegaze", 50, 0, 0)
+        .detail(&crate::common::whole_view("user-1"), "Shoegaze", 50, 0, 0)
         .await;
     let library = genre.library.expect("library lane");
     assert_eq!(library.albums[0].local_id.as_deref(), Some("al1"));
@@ -275,7 +275,12 @@ async fn home_and_genre_pages_build_from_library_and_listening() {
         })
         .await
         .expect("art row removed");
-    assert_eq!(art.one("Shoegaze").await.kind, ArtworkKind::Gradient);
+    assert_eq!(
+        art.one(&crate::common::whole_view("user-1"), "Shoegaze")
+            .await
+            .kind,
+        ArtworkKind::Gradient
+    );
 }
 
 /// Home over a ListenBrainz user whose weekly playlist is dated `date`,
@@ -334,9 +339,9 @@ async fn home_shows_weekly(date: &str) -> bool {
         forgets: Default::default(),
         personalization: settings.live(),
     });
-    home.page("user-1").await;
+    home.page(&crate::common::whole_view("user-1")).await;
     let page = after_commits(&db, "the home build kept its shelves", || async {
-        let page = home.page("user-1").await;
+        let page = home.page(&crate::common::whole_view("user-1")).await;
         shelf_of(&page.sections, SectionKey::TrendingArtists)
             .is_some()
             .then_some(page)
@@ -444,9 +449,9 @@ async fn top_albums_after_plays(albums: usize) -> ((String, Vec<String>), usize)
         forgets: Default::default(),
         personalization: settings.live(),
     });
-    home.page("user-1").await;
+    home.page(&crate::common::whole_view("user-1")).await;
     let page = after_commits(&db, "the home build kept its shelves", || async {
-        let page = home.page("user-1").await;
+        let page = home.page(&crate::common::whole_view("user-1")).await;
         shelf_of(&page.sections, SectionKey::TrendingArtists)
             .is_some()
             .then_some(page)
@@ -584,7 +589,7 @@ async fn home_teaser_is_the_next_pick_and_anniversaries_are_home() {
     });
 
     // The first visit answers before any provider shelf is built.
-    let first = home.page("user-1").await;
+    let first = home.page(&crate::common::whole_view("user-1")).await;
     assert!(first.refreshing);
     assert!(shelf_of(&first.sections, SectionKey::TrendingArtists).is_none());
     let teaser = first.discover_preview.expect("a set is out");
@@ -602,7 +607,7 @@ async fn home_teaser_is_the_next_pick_and_anniversaries_are_home() {
     assert_eq!(teaser.albums.len(), 3, "2 of 3 this week");
     assert_eq!(teaser.next_set_at, week + 7 * 86_400_000);
     let a_week_on = week + 8 * 86_400_000;
-    let kept = weekly::teaser(&db, "user-1", a_week_on)
+    let kept = weekly::teaser(&db, &crate::common::whole_view("user-1"), a_week_on)
         .await
         .expect("the teaser reads")
         .and_then(|teaser| teaser.next);
@@ -646,14 +651,14 @@ async fn home_teaser_is_the_next_pick_and_anniversaries_are_home() {
     .await
     .expect("answers");
     let all = home
-        .page("user-1")
+        .page(&crate::common::whole_view("user-1"))
         .await
         .discover_preview
         .expect("the set is still out");
     assert_eq!(all.next, None, "every pick answered");
     assert_eq!(all.albums.len(), 3, "the week's albums, for the covers");
     assert_eq!(
-        weekly::teaser(&db, "user-1", a_week_on)
+        weekly::teaser(&db, &crate::common::whole_view("user-1"), a_week_on)
             .await
             .expect("the teaser reads"),
         None,
@@ -661,7 +666,9 @@ async fn home_teaser_is_the_next_pick_and_anniversaries_are_home() {
     );
 
     assert_eq!(
-        home.page("user-2").await.discover_preview,
+        home.page(&crate::common::whole_view("user-2"))
+            .await
+            .discover_preview,
         None,
         "no set, no teaser"
     );
@@ -814,7 +821,7 @@ async fn home_latest_releases_orders_by_original_date_and_respects_toggle() {
         personalization: settings.live(),
     });
 
-    let page = home.page("user-1").await;
+    let page = home.page(&crate::common::whole_view("user-1")).await;
     let section = page
         .sections
         .iter()
@@ -1015,7 +1022,7 @@ async fn home_latest_releases_orders_by_original_date_and_respects_toggle() {
     .await
     .expect("disable latest releases");
 
-    let hidden = home.page("user-1").await;
+    let hidden = home.page(&crate::common::whole_view("user-1")).await;
     assert!(
         shelf_of(&hidden.sections, SectionKey::LatestReleases).is_none(),
         "hidden in Home page layout suppresses Latest Releases"
@@ -1203,7 +1210,7 @@ async fn home_layout_skipping_zero_lb_calls_local_covers_and_24_row_cap() {
     .await
     .expect("insert layout");
 
-    let page = home.page("user-1").await;
+    let page = home.page(&crate::common::whole_view("user-1")).await;
     assert!(
         !page.refreshing,
         "hiding all 6 provider shelves must not kick off a background refresh"
@@ -1363,7 +1370,7 @@ async fn home_layout_skipping_zero_lb_calls_local_covers_and_24_row_cap() {
     .await
     .expect("update layout");
 
-    let empty = home.page("user-1").await;
+    let empty = home.page(&crate::common::whole_view("user-1")).await;
     assert!(empty.sections.is_empty());
     assert!(empty.discover_preview.is_none());
     assert!(!empty.refreshing);
@@ -1409,7 +1416,7 @@ async fn home_layout_skipping_zero_lb_calls_local_covers_and_24_row_cap() {
         .await
         .expect("save force mode");
 
-    let forced = home.page("user-1").await;
+    let forced = home.page(&crate::common::whole_view("user-1")).await;
     let forced_keys: Vec<SectionKey> = forced.sections.iter().map(|s| s.key).collect();
     assert_eq!(
         forced_keys,
@@ -1428,10 +1435,13 @@ async fn home_layout_skipping_zero_lb_calls_local_covers_and_24_row_cap() {
         .expect("save house_default mode");
 
     assert!(
-        home.page("user-1").await.sections.is_empty(),
+        home.page(&crate::common::whole_view("user-1"))
+            .await
+            .sections
+            .is_empty(),
         "user-1 keeps personal layout in house_default mode"
     );
-    let inherited = home.page("user-2").await;
+    let inherited = home.page(&crate::common::whole_view("user-2")).await;
     assert!(
         shelf_of(&inherited.sections, SectionKey::RecentlyAdded).is_some(),
         "rowless user-2 inherits shared house layout in house_default mode"

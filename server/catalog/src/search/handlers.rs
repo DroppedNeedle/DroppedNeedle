@@ -21,6 +21,8 @@ use super::models::{BucketQuery, EnrichmentBatchRequest, SearchQuery, SuggestQue
 use super::service::{Bucket, BucketLimits};
 use super::{DEFAULT_BUCKET_LIMIT, DEFAULT_SUGGEST_LIMIT, MAX_BUCKET_LIMIT, MAX_SUGGEST_LIMIT};
 
+use crate::local::view::LibraryView;
+
 fn service_response<T: serde::Serialize>(result: Result<T, DbError>) -> Result<Json<T>, ApiError> {
     result.map(Json).map_err(ApiError::internal)
 }
@@ -58,7 +60,7 @@ pub async fn search(
     let scope = query.scope.unwrap_or_default();
     service_response(
         deps.service
-            .search(&query.q, limits, &buckets, scope, user.user_id())
+            .search(&query.q, limits, &buckets, scope, &LibraryView::mine(&user))
             .await,
     )
 }
@@ -96,7 +98,7 @@ pub async fn search_bucket(
     let offset = query.offset.unwrap_or(0);
     service_response(
         deps.service
-            .search_bucket(bucket, &query.q, limit, offset, user.user_id())
+            .search_bucket(bucket, &query.q, limit, offset, &LibraryView::mine(&user))
             .await,
     )
 }
@@ -116,7 +118,7 @@ pub async fn search_bucket(
 )]
 pub async fn suggest(
     State(deps): State<super::SearchDeps>,
-    _user: User,
+    User(user): User,
     ValidQuery(query): ValidQuery<SuggestQuery>,
 ) -> Result<Json<super::models::SuggestResponse>, ApiError> {
     let limit = check_suggest_limit(query.limit)?;
@@ -126,7 +128,11 @@ pub async fn suggest(
             status: super::models::SearchRemoteStatus::Ok,
         }));
     }
-    service_response(deps.service.suggest(&query.q, limit).await)
+    service_response(
+        deps.service
+            .suggest(&query.q, limit, &LibraryView::mine(&user))
+            .await,
+    )
 }
 
 /// The single enrich-batch method: one POST enriches a mixed batch of
