@@ -185,6 +185,16 @@ pub struct SourceAlbum {
     pub tracks: Option<u32>,
 }
 
+/// The album a playlist entry's source lists it on.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct EntrySourceAlbum {
+    /// The source's album id.
+    pub source_id: Option<String>,
+    /// The album's title, when a sync asks for the song on the artist's
+    /// own album instead.
+    pub listed_on: Option<String>,
+}
+
 /// One song taken from a playlist's source and the entry it becomes.
 #[derive(Debug, Clone)]
 pub struct SourceEntry {
@@ -1432,19 +1442,27 @@ impl PlaylistStore {
             .await
     }
 
-    /// The album the source lists each of `playlist_id`'s entries on that
-    /// a sync moved to the artist's own album, by entry.
-    pub async fn listed_on(
+    /// The album the source lists each of `playlist_id`'s entries on, by
+    /// entry.
+    pub async fn source_albums(
         &self,
         playlist_id: &str,
-    ) -> Result<std::collections::HashMap<String, String>, StoreError> {
+    ) -> Result<std::collections::HashMap<String, EntrySourceAlbum>, StoreError> {
         let playlist_id = playlist_id.to_owned();
         self.db
-            .read("playlists.listed_on", move |conn| {
+            .read("playlists.source_albums", move |conn| {
                 let rows = conn
-                    .prepare_cached(sql::LISTED_ON.text())?
-                    .query_map(params![playlist_id], sql::ListedOn::read)?
-                    .map(|row| row.map(|row| (row.entry_id, row.album_title)))
+                    .prepare_cached(sql::SOURCE_ALBUMS.text())?
+                    .query_map(params![playlist_id], sql::SourceAlbumOf::read)?
+                    .map(|row| {
+                        row.map(|row| {
+                            let album = EntrySourceAlbum {
+                                source_id: row.album_source_id,
+                                listed_on: row.listed_on,
+                            };
+                            (row.entry_id, album)
+                        })
+                    })
                     .collect::<rusqlite::Result<_>>()?;
                 Ok(rows)
             })

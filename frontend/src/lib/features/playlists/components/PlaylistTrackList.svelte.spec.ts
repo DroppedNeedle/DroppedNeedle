@@ -1,5 +1,5 @@
 import { page } from 'vitest/browser';
-import { beforeEach, describe, expect, it } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { fakeApi, type RouteData } from '$lib/test/api';
 import { renderWithQuery } from '$lib/test/render';
 import { authStore } from '$lib/stores/authStore.svelte';
@@ -76,7 +76,7 @@ const STATE: RouteData<'GET /api/v3/playlists/{playlist_id}/request-state'> = {
 	entries: [
 		{ entry_id: 'e1', state: 'requestable' },
 		{ entry_id: 'e2', state: 'awaiting_approval' },
-		{ entry_id: 'e3', state: 'no_album_yet' }
+		{ entry_id: 'e3', state: 'no_album_yet', spotify_album_id: 'sp0Album' }
 	]
 };
 
@@ -96,7 +96,7 @@ beforeEach(() => {
 });
 
 describe('missing songs on a playlist', () => {
-	it('shows what each missing song waits for and asks for a requestable album', async () => {
+	it('shows what each missing song waits for, asks for a requestable album and sends one with none to Harmony', async () => {
 		const api = fakeApi({
 			'GET /api/v3/playlists/{playlist_id}/request-state': STATE,
 			'POST /api/v3/playlists/{playlist_id}/request-missing': {
@@ -140,6 +140,16 @@ describe('missing songs on a playlist', () => {
 		const body = call?.body as { idempotency_key: string; entry_id: string };
 		expect(body.entry_id).toBe('e1');
 		expect(body.idempotency_key).toMatch(/^[0-9a-f-]{36}$/);
+
+		const open = vi.spyOn(window, 'open').mockReturnValue(null);
+		await page.getByLabelText('More actions for Lost Song').click();
+		await page.getByRole('menuitem', { name: 'Add to MusicBrainz' }).click();
+		expect(open).toHaveBeenCalledWith(
+			'https://harmony.pulsewidth.org.uk/release?url=https%3A%2F%2Fopen.spotify.com%2Falbum%2Fsp0Album',
+			'_blank',
+			'noopener,noreferrer'
+		);
+		open.mockRestore();
 	});
 
 	it('shows a viewer no states and no request actions', async () => {

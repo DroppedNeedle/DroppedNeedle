@@ -676,14 +676,17 @@ droppedneedle_kernel::sql! {
          SET album_pick = 'kept_spotify', followed_up_at = NULL, filed_kind = NULL, \
          filed_key = NULL, looks = 0, look_again_at = NULL \
          WHERE playlist_id = ?1 AND source_song_id = ?2";
-    /// The source's album of each of playlist `?1`'s entries a sync moved
-    /// to the artist's own album.
-    pub(super) LISTED_ON = "SELECT entry_id, album_title FROM catalog_playlist_source_songs \
-         WHERE playlist_id = ?1 AND album_pick = 'own_album' AND entry_id IS NOT NULL";
+    /// The album the source lists each of playlist `?1`'s entries on: its
+    /// id, and its title when a sync moved the entry to the artist's own
+    /// album.
+    pub(super) SOURCE_ALBUMS = "SELECT entry_id, album_source_id, \
+         CASE WHEN album_pick = 'own_album' THEN album_title END AS listed_on \
+         FROM catalog_playlist_source_songs WHERE playlist_id = ?1 AND entry_id IS NOT NULL";
     /// An entry and the album its source lists it on.
-    pub(super) row ListedOn for [LISTED_ON] {
+    pub(super) row SourceAlbumOf for [SOURCE_ALBUMS] {
         entry_id: String,
-        album_title: String,
+        album_source_id: Option<String>,
+        listed_on: Option<String>,
     }
     /// A sync followed up playlist `?1`'s source song `?2` at `?3`.
     pub(super) FOLLOW_UP_SOURCE_SONG = "UPDATE catalog_playlist_source_songs \
