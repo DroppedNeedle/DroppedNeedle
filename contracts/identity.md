@@ -144,7 +144,8 @@ for debate). Read `AGENTS.md` first.
   1, 3, 7, 14, 30 days, then every 30 days.
 - **Spotify compilation override** (`pick_own_group` in `spotify_albums.rs`):
   when Spotify files a song on a compilation (type, Various Artists, or all MB
-  groups under that title are Compilation/Soundtrack), request it on the
+  groups under that title are Compilation/Soundtrack), or on a single the
+  ISRC hits list under none of its title forms, request it on the
   artist's own album if MB shows an ISRC-matching recording credited first to
   the recording's first non-special artist on an official Album/EP/Single with
   no secondary type (Album > EP > Single, then earliest; ties or disagreements

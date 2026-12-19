@@ -39,7 +39,7 @@ use droppedneedle_providers::{ProviderError, RequestPriority};
 
 use super::SpotifySync;
 use super::models::SyncHold;
-use crate::imports::spotify_albums::{SpotifyAlbum, filed_as_compilation};
+use crate::imports::spotify_albums::{SpotifyAlbum, filed_as_compilation, filed_as_single};
 use crate::requests::error::RequestsError;
 use crate::requests::ledger::RequestStatus;
 use crate::requests::models::{AlbumIntake, RequestKind, TrackAsk, TrackIntake};
@@ -489,11 +489,14 @@ impl SpotifySync {
         })
     }
 
-    /// The artist's own album of a song on a Spotify compilation nothing
-    /// proves, by the song's ISRC ([`pick_own_group`]'s rule, which needs
-    /// only Spotify's filing), moved onto its entry as the rule moves a
-    /// proven compilation's song. Nothing when the rule does not move it,
-    /// a person kept it on Spotify's album, or it has no ISRC.
+    /// The artist's own album of a song on a Spotify compilation or single
+    /// nothing proves, by the song's ISRC ([`pick_own_group`]'s rule, which
+    /// needs only Spotify's filing), moved onto its entry as the rule moves
+    /// a proven compilation's song. Nothing when the rule does not move it,
+    /// a person kept it on Spotify's album, or it has no ISRC. A single's
+    /// one song is the ISRC its album's proof just searched, so the rule
+    /// reads it from the cache; other albums are left, as their songs'
+    /// ISRCs would each cost a search.
     ///
     /// [`pick_own_group`]: crate::imports::spotify_albums::pick_own_group
     async fn own_album_unproven(
@@ -505,7 +508,7 @@ impl SpotifySync {
             return Ok(Look::Nothing);
         };
         let filing = spotify_filing(song);
-        if !filed_as_compilation(&filing) {
+        if !(filed_as_compilation(&filing) || filed_as_single(&filing)) {
             return Ok(Look::Nothing);
         }
         let own = match self.resolver.own_group(&filing, isrc).await {
