@@ -172,6 +172,18 @@ describe('event dispatcher', () => {
 		expect(h.toast).toHaveBeenCalledOnce();
 	});
 
+	it("refreshes only the person's library when an admin decides their asks, and says so", () => {
+		const { mux, emit } = fakeMux();
+		const events = createEventDispatcher(mux);
+		events.start({ userId: 'user-1', isAdmin: false });
+		emit('library_changed', { event_id: 'l1', reason: 'asks_decided', added: 3, declined: 1 });
+		expect(swept(LibraryQueryKeyFactory.catalog.root('user-1'))).toBe(true);
+		expect(swept(LibraryQueryKeyFactory.catalog.root('user-2'))).toBe(false);
+		expect(h.toast).toHaveBeenCalledWith(
+			expect.objectContaining({ message: '3 of 4 albums added to your library.', type: 'success' })
+		);
+	});
+
 	it('refreshes library activity, and the admin views, when a revision moves', () => {
 		const { mux, emit } = fakeMux();
 		const events = createEventDispatcher(mux);

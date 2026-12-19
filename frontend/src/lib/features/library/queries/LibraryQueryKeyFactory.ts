@@ -7,6 +7,8 @@ type Schemas = components['schemas'];
 
 // A long list's params, without its cursor: a list's pages share one key.
 export interface LibraryV3AlbumsParams {
+	/** Which albums the list draws from: the caller's library (default), the server, or (admins) nobody's. */
+	view?: Schemas['LibraryViewKind'];
 	includeServerPlays?: boolean;
 	missingTracks?: boolean;
 	limit: number;
@@ -36,6 +38,8 @@ export interface LibraryV3AlbumsParams {
 }
 
 export interface LibraryV3ArtistsParams {
+	/** Which albums the list draws from: the caller's library (default), the server, or (admins) nobody's. */
+	view?: Schemas['LibraryViewKind'];
 	limit: number;
 	sort?: Schemas['ArtistListSort'];
 	order?: Schemas['ListOrder'];
@@ -59,6 +63,8 @@ export interface LibraryV3ArtistsParams {
 }
 
 export interface LibraryV3TracksParams {
+	/** Which albums the list draws from: the caller's library (default), the server, or (admins) nobody's. */
+	view?: Schemas['LibraryViewKind'];
 	limit: number;
 	sort?: Schemas['TrackListSort'];
 	order?: Schemas['ListOrder'];
@@ -255,6 +261,11 @@ export const LibraryQueryKeyFactory = {
 			[...LibraryQueryKeyFactory.catalog.unconfirmedPrefix(userId), state] as const
 	},
 	activity: (userId: LibraryV3UserId) => key(userScope(userId), 'library', 'activity'),
+	// Where one album stands in every account's library, for the admin's
+	// "Add to someone's library" picker.
+	albumPeoplePrefix: () => key(ADMIN, 'library', 'album-people'),
+	albumPeople: (albumId: string) =>
+		[...LibraryQueryKeyFactory.albumPeoplePrefix(), albumId] as const,
 	membership: (userId: LibraryV3UserId, albumIds: string[]) =>
 		key(userScope(userId), 'library', 'membership', [...albumIds].sort()),
 	currentRuns: () => [...operations(), 'current-runs'] as const,

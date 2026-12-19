@@ -1,5 +1,12 @@
+import { goto } from '$app/navigation';
+import { api } from '$lib/api/client';
+import { v3 } from '$lib/api/v3/endpoint';
 import type { components } from '$lib/api/v3/openapi';
+import { toAuthUser } from '$lib/features/auth/queries/types';
 import { queryClient } from '$lib/queries/QueryClient';
+import { authStore } from '$lib/stores/authStore.svelte';
+import { withBasePath } from '$lib/utils/basePath';
+import { albumHref } from '$lib/utils/entityRoutes';
 import {
 	applyEffects,
 	applyEffectsIn,
@@ -11,6 +18,8 @@ import {
 	jamChanged,
 	layoutChanged,
 	libraryActivityChanged,
+	libraryAdded,
+	libraryModeChanged,
 	libraryOperationsChanged,
 	localChanged,
 	anyRequestChanged,
@@ -171,8 +180,57 @@ export const EVENT_TABLE: { [N in ServerEventName]: EventEntry<N> } = {
 			type: data.approved > 0 ? 'success' : 'info'
 		})
 	},
-	library_changed: {}
+	// An admin decided the person's asks, added albums for them, or changed
+	// their library setting: their places change everywhere. A setting
+	// change also changes whether their adds wait, so the session is read again.
+	library_changed: {
+		effects: (data, { userId }) =>
+			data.reason === 'setting_changed'
+				? [libraryModeChanged(userId, userId)]
+				: [libraryAdded(userId), requestsChanged(userId)],
+		handle: (data) => {
+			if (data.reason !== 'setting_changed') return;
+			api.v3.GET(v3('/api/v3/me')).then(
+				(user) => authStore.setUser(toAuthUser(user)),
+				() => undefined
+			);
+		},
+		toast: (data) => libraryChangedToast(data)
+	}
 };
+
+function libraryChangedToast(data: ServerEventData<'library_changed'>): EventToast | null {
+	const id = `library-changed:${data.event_id}`;
+	if (data.added > 0) {
+		const one = data.added === 1 && data.declined === 0 && data.album_title;
+		const asked = data.added + data.declined;
+		const albumId = data.album_id;
+		return {
+			id,
+			message: one
+				? `${data.album_title} is now in your library.`
+				: data.declined > 0
+					? `${data.added} of ${asked} albums added to your library.`
+					: `${data.added} ${data.added === 1 ? 'album' : 'albums'} added to your library.`,
+			type: 'success',
+			action: {
+				label: 'Open',
+				run: () => goto(one && albumId ? albumHref(albumId) : withBasePath('/library/albums'))
+			}
+		};
+	}
+	if (data.declined > 0) {
+		return {
+			id,
+			message:
+				data.declined === 1 && data.album_title
+					? `An admin declined ${data.album_title}.`
+					: `An admin declined your ${data.declined} ${data.declined === 1 ? 'ask' : 'asks'}.`,
+			type: 'info'
+		};
+	}
+	return null;
+}
 
 function decidedMessage(data: ServerEventData<'requests_decided'>): string {
 	const total = data.approved + data.rejected;

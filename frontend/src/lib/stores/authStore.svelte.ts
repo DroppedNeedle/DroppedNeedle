@@ -14,6 +14,10 @@ export interface AuthUser {
 	username: string | null;
 	username_display: string | null;
 	providers: string[];
+	/** Which albums their library shows; absent from a federated sign-in's answer until `/me` is read. */
+	library_mode?: 'whole' | 'own';
+	/** Their adds from the server wait for an admin, as stored (only a plain user's do). */
+	adds_need_approval?: boolean;
 }
 
 function createAuthStore() {
@@ -44,6 +48,10 @@ function createAuthStore() {
 		},
 		get isTrusted() {
 			return user?.role === 'trusted' || user?.role === 'admin';
+		},
+		/** Their adds from the server wait for an admin: Ask, not Add. */
+		get addsWait() {
+			return user?.role === 'user' && user.adds_need_approval === true;
 		},
 
 		setUser(newUser: AuthUser) {

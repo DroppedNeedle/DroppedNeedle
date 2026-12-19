@@ -9,7 +9,7 @@ import {
 } from '@tanstack/svelte-query';
 
 import { invalidateQueriesWithPersister } from '$lib/queries/QueryClient';
-import { everyScope, key, SHARED, userScope } from '$lib/queries/keys';
+import { everyScope, key, userScope } from '$lib/queries/keys';
 import { ArtistQueryKeyFactory } from '$lib/features/artist/queries/ArtistQueryKeyFactory';
 import { AppearanceQueryKeyFactory } from '$lib/queries/featureKeys';
 import { ArtistLinkQueryKeyFactory } from '$lib/queries/featureKeys';
@@ -75,7 +75,10 @@ export type Sweep =
 			readonly ratingLists?: true;
 			readonly historyLists?: true;
 	  }
-	| { readonly everyScope: readonly [feature: string, ...parts: string[]] };
+	| {
+			readonly everyScope: readonly [feature: string, ...parts: string[]];
+			readonly dropSaved?: true;
+	  };
 
 /** A named fact about what changed, and the cached areas it refreshes. */
 export interface Effect {
@@ -105,6 +108,24 @@ const cardReads = (
 
 const everyCardReads = (reads: readonly string[]): Sweep[] =>
 	reads.map((feed) => ({ everyScope: [CardQueryKeyFactory.feature, 'read', feed] }));
+
+// Every read that says where an album stands in one person's library: their
+// lists and counts, album and artist pages, search, Discover, Home and
+// playlists. A change to that person's library refreshes these, and only
+// theirs.
+const placesOf = (userId: UserId): Sweep[] => [
+	...[
+		LibraryQueryKeyFactory.feature,
+		LOCAL_KEYS.feature,
+		AlbumQueryKeyFactory.feature,
+		ArtistQueryKeyFactory.feature,
+		DiscoverQueryKeyFactory.feature,
+		HomeQueryKeyFactory.feature,
+		PlaylistQueryKeyFactory.feature
+	].map((feature): Sweep => ({ key: key(userScope(userId), feature) })),
+	{ key: SearchQueryKeyFactory.v3.root(userId) },
+	...cardReads(userId, LIBRARY_CARD_READS)
+];
 
 /**
  * What can change, and what each change refreshes. Mutations and server
@@ -276,7 +297,7 @@ export const EFFECTS = {
 		{ key: LibraryQueryKeyFactory.catalog.artistDetail(userId, artistId) },
 		...mbids.flatMap((mbid): Sweep[] => [
 			{ key: LibraryQueryKeyFactory.catalog.artistDetail(userId, mbid) },
-			{ key: ArtistQueryKeyFactory.basic(mbid) }
+			{ key: ArtistQueryKeyFactory.basic(userId, mbid) }
 		]),
 		{ everyScope: ['library', 'artist-reconciliation'] }
 	],
@@ -500,6 +521,39 @@ export const EFFECTS = {
 		{ everyScope: [PlaylistQueryKeyFactory.feature, 'smart-detail'] },
 		{ everyScope: [PlaylistQueryKeyFactory.feature, 'smart-matches'] },
 		...everyCardReads([...LIBRARY_CARD_READS, 'smart_playlists.tracks'])
+	],
+	/** The caller added albums the server holds to their library, or an admin's decision or add did. */
+	libraryAdded: (userId: UserId): Sweep[] => placesOf(userId),
+	/** The caller took albums out of their library, or cancelled an ask. */
+	libraryRemoved: (userId: UserId): Sweep[] => placesOf(userId),
+	/** An admin decided someone's "Add from the server" card: the cards, their count and the picker. */
+	libraryDecided: (userId: UserId): Sweep[] => [
+		{ key: RequestQueryKeyFactory.approvalBatches(userId) },
+		{ key: FollowQueryKeyFactory.pendingApprovalCount(userId), exact: true },
+		{ key: LibraryQueryKeyFactory.albumPeoplePrefix() }
+	],
+	/**
+	 * One account's library setting changed: the admin's account list and the
+	 * picker, and when the account is the caller's own, everything their
+	 * library shows and their profile.
+	 */
+	libraryModeChanged: (userId: UserId, accountId: string): Sweep[] => [
+		{ key: AuthQueryKeyFactory.adminUsers(userId) },
+		{ key: LibraryQueryKeyFactory.albumPeoplePrefix() },
+		{ key: RequestQueryKeyFactory.approvalBatches(userId) },
+		...(accountId === userId
+			? [...placesOf(userId), { key: ProfileQueryKeyFactory.profile(accountId) }]
+			: [])
+	],
+	/**
+	 * An admin added albums to people's libraries: the picker, any ask it
+	 * settled, and the admin's own library when they were one of them.
+	 */
+	libraryAdminAdded: (userId: UserId, accountIds: readonly string[]): Sweep[] => [
+		{ key: LibraryQueryKeyFactory.albumPeoplePrefix() },
+		{ key: RequestQueryKeyFactory.approvalBatches(userId) },
+		{ key: FollowQueryKeyFactory.pendingApprovalCount(userId), exact: true },
+		...(userId && accountIds.includes(userId) ? placesOf(userId) : [])
 	],
 	/** The download quarantine. */
 	quarantineChanged: (): Sweep[] => [{ key: DownloadQueryKeyFactory.quarantine() }],
@@ -728,10 +782,9 @@ export const EFFECTS = {
 	cacheStatsChanged: (userId: UserId): Sweep[] => [
 		{ key: SettingsQueryKeyFactory.cacheStats(userId) }
 	],
-	/** Artist pages, in every scope, dropping saved shared pages so new release-type rules apply at once. */
+	/** Artist pages, in every scope, dropping saved pages so new release-type rules apply at once. */
 	anyArtistChanged: (): Sweep[] => [
-		{ key: key(SHARED, ArtistQueryKeyFactory.feature), dropSaved: true },
-		{ everyScope: [ArtistQueryKeyFactory.feature] }
+		{ everyScope: [ArtistQueryKeyFactory.feature], dropSaved: true }
 	],
 	/** Lyrics, in every scope. */
 	lyricsChanged: (): Sweep[] => [{ everyScope: [LyricsQueryKeyFactory.feature] }],
@@ -814,7 +867,9 @@ export const EFFECTS = {
 		{ key: AlbumMatchKeyFactory.album(userId, albumId), mark: true }
 	],
 	/** One artist's header. */
-	artistChanged: (artistId: string): Sweep[] => [{ key: ArtistQueryKeyFactory.basic(artistId) }],
+	artistChanged: (userId: UserId, artistId: string): Sweep[] => [
+		{ key: ArtistQueryKeyFactory.basic(userId, artistId) }
+	],
 	/** What playlists' missing songs wait for, in every scope. */
 	playlistRequestStatesChanged: (): Sweep[] => [
 		{ everyScope: [PlaylistQueryKeyFactory.feature, 'request-state'] }
@@ -901,6 +956,11 @@ export const anyDownloadChanged = fact('anyDownloadChanged');
 export const anyRequestChanged = fact('anyRequestChanged');
 export const albumStatusChanged = fact('albumStatusChanged');
 export const libraryChanged = fact('libraryChanged');
+export const libraryAdded = fact('libraryAdded');
+export const libraryRemoved = fact('libraryRemoved');
+export const libraryDecided = fact('libraryDecided');
+export const libraryModeChanged = fact('libraryModeChanged');
+export const libraryAdminAdded = fact('libraryAdminAdded');
 export const quarantineChanged = fact('quarantineChanged');
 export const upgradesChanged = fact('upgradesChanged');
 export const autoDownloadApprovalsChanged = fact('autoDownloadApprovalsChanged');
@@ -1104,12 +1164,16 @@ export async function applyEffectsIn(
 	}
 	await Promise.all(
 		[...sweeps.values()].map((sweep) => {
-			const dropSaved = 'key' in sweep && sweep.dropSaved;
+			const dropSaved = sweep.dropSaved === true;
 			const filter = filterFor(sweep, options?.updatedBefore);
 			if (!client && !dropSaved) return invalidateQueriesWithPersister(filter);
 			return invalidateQueriesWithPersister(filter, undefined, {
 				...(client ? { client } : {}),
-				...(dropSaved ? { removePersisted: true } : {})
+				...(dropSaved ? { removePersisted: true } : {}),
+				// A sweep across scopes names its saved rows by the same test.
+				...(dropSaved && 'everyScope' in sweep
+					? { persistedPredicate: everyScope(...sweep.everyScope).predicate }
+					: {})
 			});
 		})
 	);

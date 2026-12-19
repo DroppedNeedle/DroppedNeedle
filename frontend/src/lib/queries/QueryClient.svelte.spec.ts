@@ -84,7 +84,7 @@ it('removes only provider rows on a source sweep and keeps unrelated or malforme
 	const malformedKey = `${keyPrefix}malformed`;
 	const numericKey = 42;
 	const unrelatedKey = 'unrelated-application-row';
-	const artist = ArtistQueryKeyFactory.basic('artist-1');
+	const artist = ArtistQueryKeyFactory.basic('u', 'artist-1');
 	const catalog = LibraryQueryKeyFactory.catalog.stats('u');
 
 	await Promise.all([
@@ -154,14 +154,17 @@ it('clears memory and persisted user data on account switch', async () => {
 it('continues selective cleanup and invalidates memory after an individual deletion fails', async () => {
 	const retained = `${keyPrefix}a-failed`;
 	const removed = `${keyPrefix}b-removed`;
-	const key = ArtistQueryKeyFactory.basic('fixture');
+	const key = ArtistQueryKeyFactory.basic('u', 'fixture');
 	await queryClient.fetchQuery({
 		queryKey: key,
 		meta: PERSIST_PROVIDER,
 		queryFn: async () => ({ name: 'Artist' })
 	});
 	await set(retained, persistedQuery(key, { name: 'Artist' }, 'musicbrainz:a'));
-	await set(removed, persistedQuery(ArtistQueryKeyFactory.basic('second'), {}, 'musicbrainz:a'));
+	await set(
+		removed,
+		persistedQuery(ArtistQueryKeyFactory.basic('u', 'second'), {}, 'musicbrainz:a')
+	);
 	const failure = new DOMException('Fixture deletion failure', 'UnknownError');
 	const originalDelete = IDBObjectStore.prototype.delete;
 	vi.spyOn(IDBObjectStore.prototype, 'delete').mockImplementation(function (
@@ -190,7 +193,7 @@ it('drops answers from before a source switch, in memory and in the browser copy
 	};
 	authStore.setUser(user);
 	setMusicBrainzSourceScope({ source_mode: 'mirror', source_id: 'a-first', generation: 1 });
-	const key = ArtistQueryKeyFactory.basic('artist-1');
+	const key = ArtistQueryKeyFactory.basic('u', 'artist-1');
 	const storageKey = await savedQuery(key, { name: 'Old source' }, PERSIST_PROVIDER);
 	let settle!: (value: { name: string }) => void;
 	const pending = queryClient
@@ -238,7 +241,7 @@ it('drops a finished mutation once its component is gone', async () => {
 });
 
 it('drops persisted artist releases from IndexedDB when anyArtistChanged runs', async () => {
-	const releasesKey = ArtistQueryKeyFactory.releases('artist-1');
+	const releasesKey = ArtistQueryKeyFactory.releases('u', 'artist-1');
 	const unrelatedKey = LibraryQueryKeyFactory.catalog.stats('u');
 	const releasesStorageKey = await savedQuery(
 		releasesKey,

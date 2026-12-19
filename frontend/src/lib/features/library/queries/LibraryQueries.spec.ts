@@ -41,9 +41,15 @@ describe('library query endpoints', () => {
 			.mockResolvedValueOnce({
 				owned_ids: ['album-000'],
 				requested_ids: [],
-				held_tracks: [{ id: 'album-000', held: 3, expected: 12 }]
+				held_tracks: [{ id: 'album-000', held: 3, expected: 12 }],
+				places: [{ id: 'album-000', place: 'on_server' }]
 			})
-			.mockResolvedValueOnce({ owned_ids: [], requested_ids: ['album-500'], held_tracks: [] });
+			.mockResolvedValueOnce({
+				owned_ids: [],
+				requested_ids: ['album-500'],
+				held_tracks: [],
+				places: []
+			});
 
 		const result = await callQueryFn(getLibraryMembershipQueryOptions('user-a', ids));
 
@@ -53,7 +59,8 @@ describe('library query endpoints', () => {
 		expect(result).toEqual({
 			owned_ids: ['album-000'],
 			requested_ids: ['album-500'],
-			held_tracks: [{ id: 'album-000', held: 3, expected: 12 }]
+			held_tracks: [{ id: 'album-000', held: 3, expected: 12 }],
+			places: [{ id: 'album-000', place: 'on_server' }]
 		});
 	});
 });

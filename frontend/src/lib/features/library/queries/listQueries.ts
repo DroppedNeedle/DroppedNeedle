@@ -50,11 +50,17 @@ function ratingQuery(params: Pick<LibraryV3AlbumsParams, 'rating' | 'ratingMode'
 	};
 }
 
+// The caller's library is the server's default view, so it is never sent.
+export function viewQuery(params: Pick<LibraryV3AlbumsParams, 'view'>) {
+	return params.view && params.view !== 'mine' ? { view: params.view } : {};
+}
+
 // The long lists read by cursor: `after` is the `next` of the page before.
 export function albumsQuery(params: LibraryV3AlbumsParams, after: string | null) {
 	return {
 		...(params.includeServerPlays ? { include_server_plays: true } : {}),
 		...(params.missingTracks ? { missing_tracks: true } : {}),
+		...viewQuery(params),
 		limit: params.limit,
 		...(after ? { after } : {}),
 		...(params.sort ? { sort: params.sort } : {}),
@@ -76,6 +82,7 @@ export function albumsQuery(params: LibraryV3AlbumsParams, after: string | null)
 
 export function artistsQuery(params: LibraryV3ArtistsParams, after: string | null) {
 	return {
+		...viewQuery(params),
 		limit: params.limit,
 		...(after ? { after } : {}),
 		...(params.sort ? { sort: params.sort } : {}),
@@ -93,6 +100,7 @@ export function artistsQuery(params: LibraryV3ArtistsParams, after: string | nul
 
 export function tracksQuery(params: LibraryV3TracksParams, after: string | null) {
 	return {
+		...viewQuery(params),
 		limit: params.limit,
 		...(after ? { after } : {}),
 		...(params.sort ? { sort: params.sort } : {}),
