@@ -3,7 +3,7 @@ import type { components } from '$lib/api/v3/openapi';
 
 import { v3 } from '$lib/api/v3/endpoint';
 import { api } from '$lib/api/client';
-import { createQuery } from '@tanstack/svelte-query';
+import { createQuery, queryOptions } from '@tanstack/svelte-query';
 import type { Getter } from 'runed';
 import { toAuthUser } from '$lib/features/auth/queries/types';
 import type { AuthSessionUser } from '$lib/features/auth/queries/types';
@@ -55,11 +55,14 @@ export type SetPasswordVars = components['schemas']['LocalPasswordSet'];
 
 /** The current user's profile (identity only; see `ProfileData`). Keyed by
  *  `userId` so the cache never leaks across users on a shared browser. */
-export const getProfileQuery = (getUserId: Getter<string>) =>
-	createQuery(() => ({
-		queryKey: ProfileQueryKeyFactory.profile(getUserId()),
+export const profileQueryOptions = (userId: string) =>
+	queryOptions({
+		queryKey: ProfileQueryKeyFactory.profile(userId),
 		queryFn: ({ signal }) => api.v3.GET(v3('/api/v3/me'), { signal })
-	}));
+	});
+
+export const getProfileQuery = (getUserId: Getter<string>) =>
+	createQuery(() => profileQueryOptions(getUserId()));
 
 /**
  * Profile self-service mutations. Each returns the updated user

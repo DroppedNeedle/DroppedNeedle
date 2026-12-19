@@ -33,7 +33,10 @@
 	import type { MenuItem } from '$lib/ui/ContextMenu.svelte';
 	import SourcePickerDropdown from '$lib/features/playlists/components/SourcePickerDropdown.svelte';
 	import NowPlayingIndicator from '$lib/features/player/components/NowPlayingIndicator.svelte';
-	import { Undo2, Trash2, GripVertical, Play, X, Download, Music } from 'lucide-svelte';
+	import { Undo2, Trash2, GripVertical, Play, Plus, X, Download, Music } from 'lucide-svelte';
+	import PlaceMark from '$lib/features/album/components/PlaceMark.svelte';
+	import { createAddToLibraryMutation } from '$lib/features/library/queries/LibraryPlaces.svelte';
+	import { addWord } from '$lib/features/library/state/place';
 	import Button from '$lib/ui/Button.svelte';
 	import VinylRecord from '$lib/ui/VinylRecord.svelte';
 	import PaperPanel from '$lib/ui/PaperPanel.svelte';
@@ -71,6 +74,7 @@
 	const pressMutation = createRequestPlaylistMissingMutation();
 	const songMutation = createRequestPlaylistSongMutation();
 	const keepMutation = createKeepSpotifyAlbumMutation();
+	const addAlbum = createAddToLibraryMutation();
 	// Keyed on the entry, so only the rows the server names carry a state.
 	const entries = $derived(
 		new Map((requestState.data?.entries ?? []).map((entry) => [entry.entry_id, entry]))
@@ -421,7 +425,18 @@
 	}
 
 	function getTrackMenuItems(track: PlaylistTrack): MenuItem[] {
-		const items = queueMenuItems(() => rowItems(track), { library: !!track.library_file_id });
+		const items =
+			track.place === 'waiting'
+				? []
+				: queueMenuItems(() => rowItems(track), { library: !!track.library_file_id });
+		const albumId = track.local_album_id;
+		if (track.place === 'on_server' && albumId) {
+			items.push({
+				label: addWord() === 'Ask' ? 'Ask to add album' : 'Add album',
+				icon: Plus,
+				onclick: () => addAlbum.mutate([albumId])
+			});
+		}
 		const entry = entries.get(track.id);
 		const state = entry?.state;
 		if (state === 'requestable') {
@@ -528,6 +543,7 @@
 					{@const albumLinked = isValidMbid(track.album_id)}
 					{@const entry = entries.get(track.id)}
 					{@const chip = entry ? ENTRY_CHIPS[entry.state] : null}
+					{@const waits = track.place === 'waiting'}
 					<div
 						data-track-index={i}
 						class="pl-row group {selectedIds.has(track.id)
@@ -537,6 +553,7 @@
 								: ''}"
 						class:opacity-50={dragIndex === i}
 						class:pl-row--drop={dragOverIndex === i && dragIndex !== null && dragIndex !== i}
+						class:pl-row--waiting={waits}
 						draggable={!selectionMode && !readonly}
 						ondragstart={(e) => handleDragStart(e, i)}
 						ondragover={(e) => handleDragOver(e, i)}
@@ -583,7 +600,8 @@
 								<button
 									type="button"
 									class="pl-row__play"
-									aria-label="Play {track.track_name}"
+									aria-label={waits ? "Can't play yet" : `Play ${track.track_name}`}
+									disabled={waits}
 									onclick={(e) => {
 										e.stopPropagation();
 										onplaytrack?.(i);
@@ -611,7 +629,9 @@
 							{:else}
 								<span class="pl-row__name">{track.track_name}</span>
 							{/if}
-							{#if chip}
+							{#if waits}
+								<StatusChip look="waiting" class="self-start">Waiting for approval</StatusChip>
+							{:else if chip}
 								<StatusChip tone={chip.tone} size="xs" class="self-start">{chip.label}</StatusChip>
 							{/if}
 							<span class="pl-row__sub">
@@ -635,6 +655,9 @@
 									</span>
 								{/if}
 							</span>
+							{#if track.place === 'on_server'}
+								<PlaceMark place="on_server" quiet class="md:hidden" />
+							{/if}
 							{#if entry?.listed_on}
 								<span class="pl-row__listed pl-row__listed--phone">
 									Spotify lists it on {entry.listed_on}
@@ -664,6 +687,9 @@
 								{:else}
 									{track.album_name}
 								{/if}
+							{/if}
+							{#if track.place === 'on_server'}
+								<PlaceMark place="on_server" quiet />
 							{/if}
 							{#if entry?.listed_on}
 								<span class="pl-row__listed">Spotify lists it on {entry.listed_on}</span>
@@ -797,10 +823,10 @@
 		opacity: 0;
 	}
 	.pl-row__play:focus-visible,
-	.pl-row:hover .pl-row__play {
+	.pl-row:hover .pl-row__play:enabled {
 		opacity: 1;
 	}
-	.pl-row:hover .pl-row__index,
+	.pl-row:hover:has(.pl-row__play:enabled) .pl-row__index,
 	.pl-row:has(.pl-row__play:focus-visible) .pl-row__index {
 		opacity: 0;
 	}
@@ -827,6 +853,10 @@
 	}
 	a.pl-row__name:hover {
 		text-decoration: underline;
+	}
+	/* a song waiting for approval: muted ink, never faded */
+	.pl-row--waiting :is(.pl-row__name, .pl-row__index, .pl-row__album) {
+		color: var(--dn-muted);
 	}
 	.pl-row--playing .pl-row__name {
 		color: var(--color-primary);

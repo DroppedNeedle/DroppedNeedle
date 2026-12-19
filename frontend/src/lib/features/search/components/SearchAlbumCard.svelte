@@ -1,11 +1,15 @@
 <!--
 	One album result: the Library album tile with search's chips and actions.
 	Type and library state sit on the cover's top left, the album menu and
-	Play (library albums) on its right, Request (others) on its bottom left;
+	Play (library albums) on its right, Request (others) or Add (albums on
+	the server but not the caller's) on its bottom left;
 	the listen count fills in under the title once it is fetched.
 -->
 <script lang="ts">
 	import { Download } from 'lucide-svelte';
+	import PlaceMark from '$lib/features/album/components/PlaceMark.svelte';
+	import { mayPlay, notMine, placeOf } from '$lib/features/library/state/place';
+	import AddToLibraryButton from '$lib/features/library/components/AddToLibraryButton.svelte';
 	import type { Album, EnrichmentSource } from '$lib/features/album/queries/types';
 	import AlbumCardOverlay from '$lib/features/album/components/AlbumCardOverlay.svelte';
 	import AlbumImage from '$lib/media/AlbumImage.svelte';
@@ -39,6 +43,9 @@
 	const localOnly = $derived(isLocalOnlyAlbum(album));
 	const inLibrary = $derived(albumInLibrary(album, removed));
 	const requested = $derived(albumRequested(album, removed));
+	const place = $derived(
+		removed ? 'not_held' : placeOf({ place: album.place, in_library: inLibrary })
+	);
 </script>
 
 <MediaTile
@@ -76,7 +83,7 @@
 		{/if}
 	{/snippet}
 	{#snippet overlay()}
-		{#if inLibrary && !localOnly}
+		{#if inLibrary && !localOnly && mayPlay(place)}
 			<AlbumCardOverlay
 				mbid={album.musicbrainz_id}
 				albumName={album.title}
@@ -88,7 +95,9 @@
 			{#if album.type_info && album.type_info !== 'Album'}
 				<StatusChip size="xs">{album.type_info}</StatusChip>
 			{/if}
-			{#if !localOnly && (inLibrary || requested)}
+			{#if notMine(place)}
+				<PlaceMark {place} class={place === 'on_server' ? 'max-sm:hidden' : ''} />
+			{:else if !localOnly && (inLibrary || requested)}
 				<SearchLibraryChip
 					status={inLibrary ? 'library' : 'requested'}
 					musicbrainzId={album.musicbrainz_id}
@@ -98,7 +107,15 @@
 				/>
 			{/if}
 		</div>
-		{#if !inLibrary && !requested}
+		{#if place === 'on_server'}
+			{#if album.local_id}
+				<AddToLibraryButton
+					title={album.title}
+					albumId={album.local_id}
+					class="absolute bottom-2 left-2 z-20"
+				/>
+			{/if}
+		{:else if !inLibrary && !requested}
 			<IconButton
 				variant="primary"
 				shape="square"

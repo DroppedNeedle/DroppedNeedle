@@ -162,7 +162,7 @@ export function libraryArtistParams(
 ): LibraryV3ArtistsParams {
 	return {
 		limit,
-		...(params.view && params.view !== 'mine' ? { view: params.view } : {}),
+		view: params.view,
 		...(params.sortBy === 'hearted' ? {} : { sort: params.sortBy, order: params.sortOrder }),
 		q: params.q || undefined,
 		scope: params.scope,

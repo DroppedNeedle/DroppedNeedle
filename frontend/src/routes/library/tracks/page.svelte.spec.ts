@@ -433,6 +433,19 @@ describe('library tracks page', () => {
 			.calls('GET /api/v3/library/tracks')
 			.find((call) => call.query.get('offset') === '2');
 		expect(started?.query.get('limit')).toBe('500');
+
+		// On the server view, a restricted person's songs off their library don't play.
+		authStore.setUser({ ...authStore.user!, adds_need_approval: true, library_mode: 'own' });
+		api.use({
+			'GET /api/v3/library/tracks': {
+				items: [{ ...track('s1', 'Server Song', 'Aurora'), place: 'on_server' }],
+				total: 1,
+				next: null
+			}
+		});
+		await page.getByRole('radio', { name: 'On the server' }).click();
+		await expect.element(page.getByRole('button', { name: 'Play Server Song' })).toBeDisabled();
+		expect(page.getByRole('button', { name: 'Play all tracks' }).elements()).toHaveLength(0);
 	});
 
 	it('sorts by album, A to Z', async () => {

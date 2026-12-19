@@ -3,6 +3,7 @@
 		"components/AlbumCardOverlay.svelte",
 		"components/DeleteAlbumModal.svelte",
 		"components/LibraryBadge.svelte",
+		"components/PlaceMark.svelte",
 		"queries/AlbumQueries.svelte.ts",
 		"queries/AlbumQueryKeyFactory.ts",
 		"queries/GetItQueries.svelte.ts",
@@ -97,6 +98,8 @@
 		"state/jamFeed.svelte.ts"
 	],
 	"library": [
+		"components/AddForPeopleDialog.svelte",
+		"components/AddToLibraryButton.svelte",
 		"components/AlbumHistory.svelte",
 		"components/ArtistAppearancesSection.svelte",
 		"components/ArtistLibraryAlbums.svelte",
@@ -121,6 +124,7 @@
 		"queries/LibraryCatalogMutations.svelte.ts",
 		"queries/LibraryContributionMutations.svelte.ts",
 		"queries/LibraryMutations.svelte.ts",
+		"queries/LibraryPlaces.svelte.ts",
 		"queries/LibraryQueries.svelte.ts",
 		"queries/LibraryQueryKeyFactory.ts",
 		"queries/LibraryReviewMutations.svelte.ts",
@@ -131,6 +135,7 @@
 		"queries/artist-reconciliation.svelte.ts",
 		"queries/ratings.svelte.ts",
 		"queries/types.ts",
+		"state/place.ts",
 		"state/rules/summary.ts",
 		"state/rules/types.ts"
 	],
@@ -216,6 +221,7 @@
 		"queries/appearance.svelte.ts",
 		"queries/connect-apps.svelte.ts",
 		"queries/listening-history.svelte.ts",
+		"queries/profile.svelte.ts",
 		"queries/shares.svelte.ts",
 		"queries/scrobble-preferences.svelte.ts"
 	],
@@ -247,6 +253,7 @@
 		"components/profileSection.svelte.ts",
 		"components/qualityTiers.ts",
 		"components/soundAnalysisStatus.ts",
+		"queries/AdminUsersQueries.svelte.ts",
 		"queries/SectionSettingsQueries.svelte.ts",
 		"queries/cardFeeds.svelte.ts",
 		"queries/musicbrainz/types.ts",

@@ -9,6 +9,7 @@ import { authStore } from '$lib/stores/authStore.svelte';
 import {
 	apiKeysChanged,
 	createAppMutation,
+	libraryModeChanged,
 	playlistsChanged,
 	profileChanged,
 	usersChanged
@@ -40,6 +41,27 @@ export const createSetUserRoleMutation = () =>
 			api.v3.PUT(v3('/api/v3/admin/users/{id}/role', { path: { id: userId } }), { role }),
 		// Demoting an admin revokes their API keys.
 		effects: () => [...refreshUsers(), apiKeysChanged()]
+	}));
+
+export type AccountLibrary = components['schemas']['AccountLibraryUpdate'];
+
+/** One account's library: whole or own, and whether its adds wait for an admin. */
+export const createSetAccountLibraryMutation = () =>
+	createAppMutation(() => ({
+		mutationFn: ({ userId, library }: { userId: string; library: AccountLibrary }) =>
+			api.v3.PUT(v3('/api/v3/admin/users/{id}/library', { path: { id: userId } }), library),
+		// No event tells an admin of their own change: their session takes it here.
+		onSuccess: (saved) => {
+			const me = authStore.user;
+			if (me && saved.user_id === me.id) {
+				authStore.setUser({
+					...me,
+					library_mode: saved.library_mode,
+					adds_need_approval: saved.adds_need_approval
+				});
+			}
+		},
+		effects: (_saved, { userId }) => [libraryModeChanged(authStore.user?.id, userId)]
 	}));
 
 /** Names another account; the name counts as one they chose. */

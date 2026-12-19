@@ -8,6 +8,8 @@
 	import ArtistImage from '$lib/media/ArtistImage.svelte';
 	import LocalIdentityBadge from '$lib/features/library/components/LocalIdentityBadge.svelte';
 	import EmptyState from '$lib/ui/EmptyState.svelte';
+	import LibraryViewSwitch, { readView } from './LibraryViewSwitch.svelte';
+	import NobodyEmpty from './NobodyEmpty.svelte';
 	import ListPageHeader from '$lib/ui/ListPageHeader.svelte';
 	import MediaTile from '$lib/media/MediaTile.svelte';
 	import ColumnHeading from '$lib/ui/ColumnHeading.svelte';
@@ -191,7 +193,9 @@
 	);
 	const filtered = $derived(browse.minTracks > 1 || browse.rating > 0 || ruleGroup !== null);
 
-	const artistParams = $derived(libraryArtistParams(params, BLOCK));
+	// Favourites are always the caller's own.
+	const view = $derived(mode === 'all' ? readView(page.url.searchParams) : undefined);
+	const artistParams = $derived(libraryArtistParams({ ...params, view }, BLOCK));
 	const named = $derived(browse.sortBy === 'name');
 
 	let range = $state<VirtualRange>({ start: 0, end: 0, top: 0 });
@@ -413,7 +417,12 @@
 	ticket={mode === 'favorites' ? 'DN / CC 3.2 - FAV' : 'DN / CC 3.2 - ART'}
 	backHref={withBasePath('/library')}
 	backLabel="Back to library"
+	below={mode === 'all' ? viewSwitch : undefined}
 />
+
+{#snippet viewSwitch()}
+	<LibraryViewSwitch value={view} onchange={(show) => setParams({ show })} />
+{/snippet}
 
 <main class="px-4 pb-10 sm:px-6 lg:px-8">
 	{@render tabs?.()}
@@ -581,21 +590,25 @@
 				{/if}
 			{/snippet}
 			{#snippet empty()}
-				<EmptyState
-					icon={Mic}
-					title={browse.q || filtered
-						? 'No matching artists'
-						: browse.favorites
-							? 'No favourite artists yet'
-							: 'Nothing in this view yet'}
-					description={browse.q || filtered
-						? 'Try a different search or filter.'
-						: browse.favorites
-							? 'Tap the heart on an artist to add them here.'
-							: browse.scope === 'album_artists'
-								? 'Album artists appear here as releases are added to your library.'
-								: 'Track-level guests and featured artists will appear here.'}
-				/>
+				{#if view === 'nobody' && !browse.q && !filtered}
+					<NobodyEmpty />
+				{:else}
+					<EmptyState
+						icon={Mic}
+						title={browse.q || filtered
+							? 'No matching artists'
+							: browse.favorites
+								? 'No favourite artists yet'
+								: 'Nothing in this view yet'}
+						description={browse.q || filtered
+							? 'Try a different search or filter.'
+							: browse.favorites
+								? 'Tap the heart on an artist to add them here.'
+								: browse.scope === 'album_artists'
+									? 'Album artists appear here as releases are added to your library.'
+									: 'Track-level guests and featured artists will appear here.'}
+					/>
+				{/if}
 			{/snippet}
 			<div class="flex items-start gap-2">
 				<div class="min-w-0 flex-1" class:overflow-x-auto={tableLayout && wide.current}>

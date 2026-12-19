@@ -513,7 +513,7 @@ describe('album download', () => {
 		signIn('user');
 		await renderPage();
 
-		await expect.element(page.getByText('In Library').first()).toBeVisible();
+		await expect.element(page.getByText('In your library').first()).toBeVisible();
 		await expect
 			.element(page.getByRole('button', { name: /Download album/ }))
 			.not.toBeInTheDocument();
@@ -1007,7 +1007,7 @@ describe('a copy the library holds under the same name', () => {
 		});
 		await renderPage();
 
-		await expect.element(page.getByText('In Library').first()).toBeVisible();
+		await expect.element(page.getByText('In your library').first()).toBeVisible();
 		await expect.element(note()).not.toBeInTheDocument();
 		expect(api.calls(unlinkedRoute)).toHaveLength(0);
 	});
@@ -1347,7 +1347,7 @@ describe('empty copies and forgetting an empty album', () => {
 		});
 
 		const firstView = await renderPage(albumId);
-		await expect.element(page.getByText('In Library').first()).toBeVisible();
+		await expect.element(page.getByText('In your library').first()).toBeVisible();
 		await vi.waitFor(() => {
 			expect(api.calls('GET /api/v3/library/albums/{id}').length).toBeGreaterThanOrEqual(1);
 			expect(api.calls('GET /api/v3/library/albums/{id}/copies').length).toBeGreaterThanOrEqual(1);

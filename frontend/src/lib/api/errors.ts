@@ -46,6 +46,11 @@ export function splitErrorRef(message: string): { text: string; ref: string | nu
 	return { text: message.slice(0, match.index), ref: match[1] ?? null };
 }
 
+/** An error's own message for a toast, else `fallback`. */
+export function errorMessage(err: unknown, fallback: string): string {
+	return err instanceof Error && err.message ? err.message : fallback;
+}
+
 /** The server refused a change made against a revision that has since moved. */
 export function isStaleRevision(error: unknown): error is ApiError {
 	return error instanceof ApiError && error.code === 'STALE_REVISION';

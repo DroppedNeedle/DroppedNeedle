@@ -58,7 +58,7 @@
 		if (inLibrary) return 'Imported';
 		switch (status) {
 			case 'awaiting_approval':
-				return 'Awaiting approval';
+				return 'Waiting for approval';
 			case 'pending':
 			case 'searching':
 			case 'downloading':

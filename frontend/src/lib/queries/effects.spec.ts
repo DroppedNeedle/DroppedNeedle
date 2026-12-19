@@ -38,22 +38,31 @@ const PLACES: Sweep[] = [
 	...cardRead(...LIBRARY_CARD_READS)
 ];
 
+// What an admin's library act refreshes for the admin.
+const ADMIN_LIBRARY: Sweep[] = [
+	key('admin', 'library', 'album-people'),
+	key(U, 'requests', 'approval-batches'),
+	{ key: [U, 'following', 'admin-approvals', 'count'], exact: true },
+	key(U, 'library', 'catalog')
+];
+
 // What each fact refreshes. A change here changes what the app reloads after
 // a mutation or a server event.
 const EXPECTED: Record<keyof typeof EFFECTS, Sweep[]> = {
 	catalogChanged: [
 		every('library'),
-		every('library-management'),
-		every('home'),
 		every('local'),
+		every('home'),
 		every('playlists', 'smart-list'),
 		every('playlists', 'smart-detail'),
 		every('playlists', 'smart-matches'),
+		...everyCardRead(...LIBRARY_CARD_READS, 'smart_playlists.tracks'),
+		every('library-management'),
 		every('downloads'),
 		every('drop-import'),
 		key(U, 'search'),
 		key(U, 'albums', 'unlinked-copies'),
-		...everyCardRead(...LIBRARY_CARD_READS, 'smart_playlists.tracks', 'admin.downloads')
+		...everyCardRead('admin.downloads')
 	],
 	libraryActivityChanged: [key(U, 'library', 'activity')],
 	libraryOperationsChanged: [
@@ -236,23 +245,9 @@ const EXPECTED: Record<keyof typeof EFFECTS, Sweep[]> = {
 		every('playlists', 'smart-matches'),
 		...everyCardRead(...LIBRARY_CARD_READS, 'smart_playlists.tracks')
 	],
-	libraryAdded: PLACES,
-	libraryRemoved: PLACES,
-	libraryDecided: [
-		key(U, 'requests', 'approval-batches'),
-		{ key: [U, 'following', 'admin-approvals', 'count'], exact: true },
-		key('admin', 'library', 'album-people')
-	],
-	libraryModeChanged: [
-		key(U, 'auth', 'admin-users'),
-		key('admin', 'library', 'album-people'),
-		key(U, 'requests', 'approval-batches')
-	],
-	libraryAdminAdded: [
-		key('admin', 'library', 'album-people'),
-		key(U, 'requests', 'approval-batches'),
-		{ key: [U, 'following', 'admin-approvals', 'count'], exact: true }
-	],
+	libraryPlacesChanged: PLACES,
+	libraryAdminActed: ADMIN_LIBRARY,
+	libraryModeChanged: [key(U, 'auth', 'admin-users'), key('user:job', 'profile'), ...ADMIN_LIBRARY],
 	quarantineChanged: [key('admin', 'downloads', 'quarantine')],
 	upgradesChanged: [key('admin', 'downloads', 'cutoff-unmet')],
 	autoDownloadApprovalsChanged: [key(U, 'following', 'admin-approvals')],

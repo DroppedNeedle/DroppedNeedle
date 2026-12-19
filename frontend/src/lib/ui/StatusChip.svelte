@@ -9,14 +9,16 @@
 	a tick), `later` (outlined, a clock), `known` (a double-ruled stamp),
 	`passed` (a plain label), and after a keep `waiting` (dashed, an
 	hourglass), `refused` (muted, a no sign) and `missed` (amber, the warning
-	sign). It prints its word unless children give another, and takes no
+	sign), and `server` (a pick the server already holds, so taking it adds
+	it at once). It prints its word unless children give another, and takes no
 	`tone` or `size`. `Sticker` prints the same words on a sleeve.
 -->
 <script lang="ts" module>
-	import { Ban, Check, Clock, Hourglass, TriangleAlert } from 'lucide-svelte';
+	import { Ban, Check, Clock, Hourglass, Server, TriangleAlert } from 'lucide-svelte';
 	import type { KitIcon } from './Button.svelte';
 
-	export type StateLook = 'kept' | 'later' | 'known' | 'passed' | 'waiting' | 'refused' | 'missed';
+	export type StateLook =
+		'kept' | 'later' | 'known' | 'passed' | 'waiting' | 'refused' | 'missed' | 'server';
 
 	/** Each state's word and mark, shared by the chip and the sticker. */
 	export const STATE_LOOKS: Record<StateLook, { word: string; icon?: KitIcon }> = {
@@ -26,7 +28,8 @@
 		passed: { word: 'Passed' },
 		waiting: { word: 'Waiting', icon: Hourglass },
 		refused: { word: 'Refused', icon: Ban },
-		missed: { word: "Didn't arrive", icon: TriangleAlert }
+		missed: { word: "Didn't arrive", icon: TriangleAlert },
+		server: { word: 'On the server', icon: Server }
 	};
 </script>
 

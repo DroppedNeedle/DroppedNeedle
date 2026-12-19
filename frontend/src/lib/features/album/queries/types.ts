@@ -20,6 +20,8 @@ export type Album = {
 	score?: number;
 	local_id?: string | null;
 	art_missing?: boolean;
+	/** Where it stands in the caller's library, when the source says. */
+	place?: Schemas['LibraryPlace'];
 };
 
 /** The provider behind an enrichment batch; `null` when none answered. */

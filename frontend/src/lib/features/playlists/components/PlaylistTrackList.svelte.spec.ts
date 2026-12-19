@@ -116,7 +116,7 @@ describe('missing songs on a playlist', () => {
 			canRequest: true
 		});
 
-		await expect.element(page.getByText('Awaiting approval')).toBeVisible();
+		await expect.element(page.getByText('Waiting for approval')).toBeVisible();
 		await expect.element(page.getByText('No album found yet')).toBeVisible();
 		await expect.element(page.getByText('Downloading')).not.toBeInTheDocument();
 
@@ -155,7 +155,7 @@ describe('missing songs on a playlist', () => {
 		await expect
 			.element(page.getByRole('menuitem', { name: 'Request album' }))
 			.not.toBeInTheDocument();
-		await expect.element(page.getByText('Awaiting approval')).not.toBeInTheDocument();
+		await expect.element(page.getByText('Waiting for approval')).not.toBeInTheDocument();
 		expect(api.calls('GET /api/v3/playlists/{playlist_id}/request-state')).toEqual([]);
 	});
 
@@ -222,5 +222,32 @@ describe("a playlist song's source", () => {
 		await expect.element(page.getByText('Local', { exact: true })).toBeInTheDocument();
 		await expect.element(page.getByText('YouTube', { exact: true })).not.toBeInTheDocument();
 		await expect.element(page.getByRole('button', { name: 'Local' })).not.toBeInTheDocument();
+	});
+});
+
+describe('songs outside your library', () => {
+	it("adds an on-server song's album by its local id, and a waiting song does not play", async () => {
+		const api = fakeApi({
+			'POST /api/v3/me/library/albums': { albums: [{ id: 'album-7', place: 'yours' }] }
+		});
+		const local = { source_type: 'local', library_file_id: 'lt-7', available_sources: ['local'] };
+		await renderWithQuery(PlaylistTrackList, {
+			playlist: playlist([
+				track('e7', 'Harbour Bells', { ...local, place: 'on_server', local_album_id: 'album-7' }),
+				track('e8', 'Rust Belt Lullaby', { ...local, place: 'waiting', local_album_id: 'album-8' })
+			]),
+			ontrackchange: () => {}
+		});
+
+		await expect.element(page.getByText('On the server').first()).toBeInTheDocument();
+		await expect.element(page.getByText('Waiting for approval')).toBeVisible();
+		await expect.element(page.getByRole('button', { name: "Can't play yet" })).toBeDisabled();
+
+		await page.getByLabelText('More actions for Harbour Bells').click();
+		await page.getByRole('menuitem', { name: 'Add album' }).click();
+		await expect.poll(() => api.calls('POST /api/v3/me/library/albums').length).toBe(1);
+		expect(api.calls('POST /api/v3/me/library/albums')[0]?.body).toEqual({
+			album_ids: ['album-7']
+		});
 	});
 });

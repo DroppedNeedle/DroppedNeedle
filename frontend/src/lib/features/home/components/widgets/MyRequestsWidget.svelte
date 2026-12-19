@@ -32,7 +32,7 @@
 		pending: { label: 'Searching', tone: 'warning' },
 		queued: { label: 'Queued', tone: 'warning' },
 		downloading: { label: 'Downloading', tone: 'info' },
-		awaiting_approval: { label: 'Awaiting approval', tone: 'warning' },
+		awaiting_approval: { label: 'Waiting for approval', tone: 'warning' },
 		cancelling: { label: 'Cancelling', tone: 'neutral' },
 		cancelled: { label: 'Cancelled', tone: 'neutral' },
 		failed: { label: 'Failed', tone: 'error' },

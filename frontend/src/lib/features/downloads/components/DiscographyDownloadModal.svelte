@@ -1,6 +1,10 @@
 <script lang="ts">
 	import { Bell, Clock, Download, Disc3, Check, LoaderCircle, Library } from 'lucide-svelte';
-	import { discographyDownloadStore } from '$lib/features/downloads/state/discographyDownload.svelte';
+	import {
+		discographyDownloadStore,
+		type DiscographyRelease
+	} from '$lib/features/downloads/state/discographyDownload.svelte';
+	import { placeOf } from '$lib/features/library/state/place';
 	import { batchDownloadStore } from '$lib/features/downloads/state/batchDownloadStatus.svelte';
 	import {
 		createRequestBatchMutation,
@@ -65,14 +69,18 @@
 		if (includeAlbums) types.add('Album');
 		if (includeEPs) types.add('EP');
 		if (includeSingles) types.add('Single');
+		// What the caller lacks: an album only on the server joins their library.
 		return discographyDownloadStore.releases.filter(
-			(r) => types.has(r.type ?? 'Album') && !r.in_library && !r.requested
+			(r) => types.has(r.type ?? 'Album') && !mine(r) && !r.requested
 		);
 	});
 
-	let inLibraryCount = $derived(
-		discographyDownloadStore.releases.filter((r) => r.in_library).length
-	);
+	function mine(release: DiscographyRelease): boolean {
+		const place = placeOf(release);
+		return place === 'yours' || place === 'waiting';
+	}
+
+	let inLibraryCount = $derived(discographyDownloadStore.releases.filter(mine).length);
 	let requestedCount = $derived(
 		discographyDownloadStore.releases.filter((r) => r.requested && !r.in_library).length
 	);

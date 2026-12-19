@@ -6,6 +6,9 @@
 	import { formatListenCount } from '$lib/utils/formatting';
 	import { getListenTitle } from '$lib/features/search/queries/enrichment';
 	import { Download, Music2 } from 'lucide-svelte';
+	import AddToLibraryButton from '$lib/features/library/components/AddToLibraryButton.svelte';
+	import PlaceMark from './PlaceMark.svelte';
+	import { mayPlay, notMine, placeOf } from '$lib/features/library/state/place';
 	import AlbumImage from '$lib/media/AlbumImage.svelte';
 	import LibraryBadge from './LibraryBadge.svelte';
 	import AlbumCardOverlay from './AlbumCardOverlay.svelte';
@@ -44,6 +47,9 @@
 		!inLibrary && (album.requested || libraryStore.isRequested(album.musicbrainz_id))
 	);
 	let isLocalOnly = $derived(Boolean(album.local_id && album.local_id === album.musicbrainz_id));
+	// On the server but not the caller's: Add (or Ask), no download. With no
+	// place the source is the server's own holdings, read as theirs.
+	let place = $derived(placeOf({ place: album.place, in_library: inLibrary }));
 
 	async function handleRequest(e: Event) {
 		e.stopPropagation();
@@ -130,7 +136,7 @@
 		{/if}
 	{/snippet}
 	{#snippet overlay()}
-		{#if inLibrary && !isLocalOnly}
+		{#if inLibrary && !isLocalOnly && mayPlay(place)}
 			<AlbumCardOverlay
 				mbid={album.musicbrainz_id}
 				albumName={album.title}
@@ -143,7 +149,9 @@
 				<span class="badge badge-sm {getTypeBadgeClass(album.type_info)}">{album.type_info}</span>
 			{/if}
 			{#if !isLocalOnly}
-				{#if inLibrary}
+				{#if notMine(place)}
+					<PlaceMark {place} class={place === 'on_server' ? 'max-sm:hidden' : ''} />
+				{:else if inLibrary}
 					<LibraryBadge
 						status="library"
 						musicbrainzId={album.musicbrainz_id}
@@ -162,7 +170,15 @@
 				{/if}
 			{/if}
 		</div>
-		{#if !inLibrary && !isRequested}
+		{#if place === 'on_server'}
+			{#if album.local_id}
+				<AddToLibraryButton
+					title={album.title}
+					albumId={album.local_id}
+					class="absolute bottom-2 left-2 z-20"
+				/>
+			{/if}
+		{:else if !inLibrary && !isRequested}
 			<IconButton
 				variant="primary"
 				shape="square"

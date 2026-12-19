@@ -29,6 +29,7 @@ export type SuggestResult = {
 	disambiguation?: string | null;
 	score: number;
 	local_id?: string | null;
+	place?: components['schemas']['LibraryPlace'];
 };
 
 export type SearchRemoteStatus = components['schemas']['SearchRemoteStatus'];

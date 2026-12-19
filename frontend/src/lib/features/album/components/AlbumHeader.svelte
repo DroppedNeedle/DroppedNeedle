@@ -50,6 +50,10 @@
 	import FavoriteHeart from '$lib/features/library/components/FavoriteHeart.svelte';
 	import { getUnlinkedCopiesQuery } from '../queries/AlbumQueries.svelte';
 	import UnlinkedCopyNote from './UnlinkedCopyNote.svelte';
+	import AlbumPlaceActions from './AlbumPlaceActions.svelte';
+	import PlaceMark from './PlaceMark.svelte';
+	import { notMine } from '$lib/features/library/state/place';
+	import type { components } from '$lib/api/v3/openapi';
 
 	interface Props {
 		album: AlbumBasicInfo;
@@ -74,6 +78,8 @@
 		releaseGroupMbid?: string;
 		/** Local id of the active copy, used for per-copy rescan and organization actions. */
 		localAlbumId?: string;
+		/** Where the active copy stands in the caller's library, once its status is read. */
+		place?: components['schemas']['LibraryPlace'];
 		localCopies?: AlbumView[];
 		/** True when the open local copy has zero files, even when `localCopies` is filtered empty. */
 		noLocalFiles?: boolean;
@@ -134,6 +140,7 @@
 		editionCounts = null,
 		releaseGroupMbid = '',
 		localAlbumId = '',
+		place,
 		localCopies = [],
 		noLocalFiles = false,
 		onshare,
@@ -265,6 +272,14 @@
 		owned || !libraryStatusKnown ? [] : (unlinkedQuery.data?.copies ?? [])
 	);
 	const canRemove = $derived(authStore.isAdmin && (owned || isRequested));
+	// Held by the server but not in the caller's library: the place actions
+	// stand where In Library would. Until the copy's status names it, the
+	// release group's own place says which.
+	const shownPlace = $derived(place ?? album.place);
+	const otherPlace = $derived(owned && notMine(shownPlace));
+	// The copy the place actions act on: the open one, else the one the header names.
+	const placeAlbumId = $derived(localAlbumId || album.local_album_id || '');
+	let placeMenu = $state<{ items: () => MenuItem[] } | null>(null);
 
 	const facts = $derived.by(() => {
 		const list: AlbumFact[] = [];
@@ -350,8 +365,14 @@
 				onclick: () => void handleUpgrade()
 			});
 		}
+		if (placeMenu) items.push(...placeMenu.items());
 		if (canRemove) {
-			items.push({ label: 'Remove', icon: Trash2, className: 'text-error', onclick: ondelete });
+			items.push({
+				label: 'Remove from server...',
+				icon: Trash2,
+				className: 'text-error',
+				onclick: ondelete
+			});
 		}
 		if (onforget) {
 			items.push({
@@ -446,14 +467,33 @@
 				Play
 			</Button>
 		{/if}
-		{#if owned}
+		{#if otherPlace && placeAlbumId}
+			<AlbumPlaceActions
+				bind:this={placeMenu}
+				albumId={placeAlbumId}
+				title={album.title}
+				artist={album.artist_name}
+				place={shownPlace}
+			/>
+		{:else if otherPlace}
+			<PlaceMark place={shownPlace} long size="md" />
+		{:else if owned}
+			{#if placeAlbumId}
+				<AlbumPlaceActions
+					bind:this={placeMenu}
+					albumId={placeAlbumId}
+					title={album.title}
+					artist={album.artist_name}
+					place="yours"
+				/>
+			{/if}
 			{#if libraryUnmatchedOnly}
 				<StatusChip tone="error" size="md" icon={TriangleAlert}>Unmatched files only</StatusChip>
 			{:else if libraryComplete || !editionCounts}
-				<StatusChip size="md" icon={Check}>In Library</StatusChip>
+				<StatusChip tone="action" size="md" icon={Check}>In your library</StatusChip>
 			{:else}
 				<StatusChip tone="warning" size="md" icon={Check}>
-					In Library · {editionCounts.kept}/{editionCounts.total}
+					In your library · {editionCounts.kept}/{editionCounts.total}
 				</StatusChip>
 			{/if}
 			<AlbumDownloadButton

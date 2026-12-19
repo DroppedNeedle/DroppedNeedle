@@ -1,6 +1,6 @@
 import { v3 } from '$lib/api/v3/endpoint';
 import { api } from '$lib/api/client';
-import { isAlreadyInLibrary } from '$lib/api/errors';
+import { errorMessage, isAlreadyInLibrary } from '$lib/api/errors';
 import type { components } from '$lib/api/v3/openapi';
 import type { IntakeResponse, TrackIntakeResponse } from '$lib/features/requests/queries/types';
 import { authStore } from '$lib/stores/authStore.svelte';
@@ -15,6 +15,7 @@ import {
 	requestStatusCopy
 } from '$lib/features/downloads/components/acquisitionLabels';
 import { albumRequestOutcome } from '$lib/features/downloads/queries/requestOutcome';
+import { placeToast } from '$lib/features/library/state/place';
 import { DownloadQueryKeyFactory } from '$lib/features/downloads/queries/DownloadQueryKeyFactory';
 import {
 	albumStatusChanged,
@@ -24,7 +25,7 @@ import {
 	applyEffects,
 	createAppMutation,
 	downloadsChanged,
-	libraryAdded,
+	libraryPlacesChanged,
 	searchResultsChanged
 } from '$lib/queries/effects';
 
@@ -63,17 +64,6 @@ const tasks = () => [downloadsChanged(authStore.user?.id)];
 function noSourceReady(): boolean {
 	const status = readIntegrationStatus();
 	return status !== undefined && !status.download_client;
-}
-
-function errorMessage(err: unknown, fallback: string): string {
-	return err instanceof Error && err.message ? err.message : fallback;
-}
-
-/** An ask the server already held answers where the album stands now. */
-function heldToast(place: components['schemas']['LibraryPlace']) {
-	return place === 'waiting'
-		? { message: 'Waiting for approval.', type: 'info' as const }
-		: { message: 'Added to your library.', type: 'success' as const };
 }
 
 // An accepted, dispatched or duplicate album answer may have created tasks or
@@ -121,7 +111,7 @@ export function createRequestAlbumMutation() {
 			// The server already held it: it joined the caller's library (or
 			// waits for an admin) and nothing downloads.
 			if (data.place) {
-				toastStore.show(heldToast(data.place));
+				toastStore.show(placeToast([data.place]));
 				return data;
 			}
 			libraryStore.addRequested(input.release_group_mbid);
@@ -144,7 +134,7 @@ export function createRequestAlbumMutation() {
 		},
 		effects: (result, input) => [
 			...requestSurface(),
-			...(result.place ? [libraryAdded(authStore.user?.id)] : []),
+			...(result.place ? [libraryPlacesChanged(authStore.user?.id)] : []),
 			...(input.monitor_artist || input.auto_download_artist ? [anyFollowChanged()] : [])
 		]
 	}));
@@ -255,7 +245,7 @@ export function createRequestBatchMutation() {
 			result.overflow > 0
 				? [
 						...requestSurface(),
-						...(result.added ? [libraryAdded(authStore.user?.id)] : []),
+						...(result.added ? [libraryPlacesChanged(authStore.user?.id)] : []),
 						...(input.monitorArtist || input.autoDownloadArtist ? [anyFollowChanged()] : [])
 					]
 				: []
@@ -266,7 +256,7 @@ export function createRequestBatchMutation() {
 const trackRequested = (data: TrackIntakeResponse) => [
 	...tasks(),
 	searchResultsChanged(authStore.user?.id),
-	...(data.place ? [libraryAdded(authStore.user?.id)] : [])
+	...(data.place ? [libraryPlacesChanged(authStore.user?.id)] : [])
 ];
 
 export function createRequestTrackMutation() {
@@ -285,7 +275,7 @@ export function createRequestTrackMutation() {
 			}),
 		onSuccess: (data: TrackIntakeResponse) => {
 			if (data.place) {
-				toastStore.show(heldToast(data.place));
+				toastStore.show(placeToast([data.place]));
 				return;
 			}
 			toastStore.show({
