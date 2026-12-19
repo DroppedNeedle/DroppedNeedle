@@ -18,12 +18,15 @@
 	import PlaylistMosaic from '$lib/media/PlaylistMosaic.svelte';
 	import PlaylistPlayButtons from './PlaylistPlayButtons.svelte';
 	import { syncLine } from './syncStates';
+	import type { Attachment } from 'svelte/attachments';
 
 	interface Props {
 		playlist: PlaylistSummary;
+		/** Makes the row a drag source for filing it in a folder. */
+		source?: Attachment<HTMLElement>;
 	}
 
-	let { playlist }: Props = $props();
+	let { playlist, source }: Props = $props();
 
 	let sourceType = $derived(playlistSourceType(playlist));
 	let sourceLabel = $derived(sourceType ? getSourceLabel(sourceType) : null);
@@ -51,7 +54,7 @@
 	);
 </script>
 
-<article class="pl-row">
+<article class="pl-row" {@attach source}>
 	<div class="pl-row__art">
 		<PlaylistMosaic
 			playlistId={playlist.id}

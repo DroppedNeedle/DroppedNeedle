@@ -1,10 +1,13 @@
 <!--
 	One of the person's playlist folders on the Playlists page, laid out
 	like a playlist row: the whole row links to the folder, and its menu
-	renames, moves or deletes it.
+	renames, moves or deletes it. On the page it is also dragged into
+	another folder (`source`) and takes playlists and folders dropped on it
+	(`target`).
 -->
 <script lang="ts">
 	import { Folder, FolderInput, PencilLine, Trash2 } from 'lucide-svelte';
+	import type { Attachment } from 'svelte/attachments';
 	import ContextMenu, { type MenuItem } from '$lib/ui/ContextMenu.svelte';
 
 	interface Props {
@@ -17,9 +20,12 @@
 		onrename: () => void;
 		onmove: () => void;
 		ondelete: () => void;
+		source?: Attachment<HTMLElement>;
+		target?: Attachment<HTMLElement>;
 	}
 
-	let { name, href, folders, playlists, onrename, onmove, ondelete }: Props = $props();
+	let { name, href, folders, playlists, onrename, onmove, ondelete, source, target }: Props =
+		$props();
 
 	let meta = $derived(
 		[
@@ -37,7 +43,7 @@
 	]);
 </script>
 
-<article class="pl-folder">
+<article class="pl-folder" {@attach source} {@attach target}>
 	<span class="pl-folder__icon" aria-hidden="true"><Folder class="size-6" /></span>
 	<a {href} class="pl-folder__link">
 		<h3 class="pl-folder__name">{name}</h3>
@@ -71,6 +77,10 @@
 	.pl-folder:hover,
 	.pl-folder:focus-within {
 		border-color: var(--dn-line);
+		background-color: var(--color-base-200);
+	}
+	.pl-folder:global([data-drop-over]) {
+		border-color: var(--dn-focus);
 		background-color: var(--color-base-200);
 	}
 

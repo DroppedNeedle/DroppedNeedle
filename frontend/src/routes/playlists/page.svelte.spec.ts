@@ -386,6 +386,67 @@ describe('the Playlists page', () => {
 		expect(patches()[2].body).toEqual({ parent_id: null });
 	});
 
+	it('files a playlist or a folder dropped on a folder or a step of the trail', async () => {
+		const FOLDERS: PlaylistFoldersV3 = {
+			folders: [
+				{ id: 'trips', name: 'Trips', parent_id: null, sort_order: 1 },
+				{ id: 'summer', name: 'Summer', parent_id: 'trips', sort_order: 1 },
+				{ id: 'work', name: 'Work', parent_id: null, sort_order: 2 }
+			],
+			placements: []
+		};
+		const api = routes(LISTS, false, FOLDERS);
+		api.use({
+			'PUT /api/v3/playlists/{playlist_id}/folder': FOLDERS,
+			'PATCH /api/v3/playlist-folders/{folder_id}': FOLDERS
+		});
+		await renderWithQuery(PlaylistsPage, {});
+		const heading = (name: string) => page.getByRole('heading', { name, exact: true });
+		const row = (name: string) => heading(name).element().closest('article') as Element;
+		// Whether the target took the drop.
+		const drag = async (from: string, onto: () => Element) => {
+			await expect.element(heading(from)).toBeVisible();
+			const to = onto();
+			const data = new DataTransfer();
+			const fire = (node: Element, type: string) => {
+				const event = new DragEvent(type, { bubbles: true, cancelable: true, dataTransfer: data });
+				node.dispatchEvent(event);
+				return event.defaultPrevented;
+			};
+			const source = row(from);
+			fire(source, 'dragstart');
+			fire(to, 'dragover');
+			const took = fire(to, 'drop');
+			fire(source, 'dragend');
+			return took;
+		};
+		const puts = () => api.calls('PUT /api/v3/playlists/{playlist_id}/folder');
+		const patches = () => api.calls('PATCH /api/v3/playlist-folders/{folder_id}');
+
+		expect(await drag('Liked Songs', () => row('Work'))).toBe(true);
+		await expect.poll(() => puts().length).toBe(1);
+		expect(puts()[0].params.playlist_id).toBe('liked');
+		expect(puts()[0].body).toEqual({ folder_id: 'work' });
+
+		// A folder never goes into itself.
+		expect(await drag('Trips', () => row('Trips'))).toBe(false);
+		expect(await drag('Trips', () => row('Work'))).toBe(true);
+		await expect.poll(() => patches().length).toBe(1);
+		expect(patches()[0].params.folder_id).toBe('trips');
+		expect(patches()[0].body).toEqual({ parent_id: 'work' });
+
+		// From inside a folder, the trail takes it back to the top.
+		testPage.url = new URL('http://localhost/playlists?folder=trips');
+		const top = page.getByRole('navigation', { name: 'Folder' }).getByRole('link', {
+			name: 'Your playlists'
+		});
+		await expect.element(top).toBeVisible();
+		expect(await drag('Summer', () => top.element())).toBe(true);
+		await expect.poll(() => patches().length).toBe(2);
+		expect(patches()[1].params.folder_id).toBe('summer');
+		expect(patches()[1].body).toEqual({ parent_id: null });
+	});
+
 	it('keeps a way to create the first playlist and to delete an ownerless private one', async () => {
 		routes([
 			{ id: 'stray', track_count: 2, owner_name: null, can_delete: true, is_redacted: true }
