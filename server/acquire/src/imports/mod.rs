@@ -12,7 +12,8 @@
 //! the populate worker, `spotify_albums` the MusicBrainz release group of
 //! each imported album, `spotify_store` holds the SQLite stores behind it (links, authorize
 //! states, imported playlists),
-//! `jobs` runs each playlist import as a job on the jobs table, `health`
+//! `saved_albums` files a saved-albums import's albums, `jobs` runs each
+//! playlist and saved-albums import as a job on the jobs table, `health`
 //! holds the slskd and SABnzbd status reads,
 //! and `handlers` owns the native routes; the loopback mock servers the
 //! tests run against live in the testkit crate. The app mounts
@@ -25,6 +26,10 @@
 /// it.
 pub const LIKED_SONGS_REF: &str = "liked";
 
+/// The Spotify ref a saved-albums import runs under. Like
+/// [`LIKED_SONGS_REF`], it never names a playlist.
+pub const SAVED_ALBUMS_REF: &str = "albums";
+
 /// The name of the Liked Songs playlist.
 pub const LIKED_SONGS_NAME: &str = "Liked Songs";
 
@@ -36,6 +41,7 @@ pub mod lidarr;
 pub mod models;
 pub mod mount;
 pub mod playlist_identify;
+pub mod saved_albums;
 pub mod spotify;
 pub mod spotify_albums;
 pub mod spotify_client;

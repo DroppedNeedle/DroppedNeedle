@@ -45,6 +45,17 @@ export const createImportLikedSongsMutation = () =>
 		]
 	}));
 
+/**
+ * Imports the caller's saved albums: the ones in the library become album
+ * favorites, the others are requested. It runs in the background and ends
+ * with a `saved_albums_imported` event.
+ */
+export const createImportSavedAlbumsMutation = () =>
+	createAppMutation(() => ({
+		mutationFn: () => api.v3.POST(v3('/api/v3/acquire/spotify/saved-albums/import')),
+		effects: () => [spotifyPlaylistsChanged(authStore.user?.id)]
+	}));
+
 /** The caller's own Spotify link and whether it may read Liked Songs. */
 export const getSpotifyLinkQuery = () =>
 	createQuery(() => ({

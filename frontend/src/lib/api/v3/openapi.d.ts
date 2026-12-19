@@ -288,6 +288,30 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v3/acquire/spotify/saved-albums/import": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Import the caller's saved albums: queue the import unless one is
+         *     queued or running, and answer at once. The import favorites the albums
+         *     the library has and asks for the others it can prove, then tells the
+         *     caller's open tabs what it did (`saved_albums_imported`). A link made
+         *     before saved albums could be read is refused until the caller
+         *     reconnects.
+         */
+        post: operations["import_saved_albums"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v3/acquire/spotify/settings": {
         parameters: {
             query?: never;
@@ -31158,6 +31182,41 @@ export interface components {
              */
             expected_revision: number;
         };
+        /**
+         * @description `saved_albums_imported`: a Spotify saved-albums import finished, with
+         *     what it did.
+         */
+        SavedAlbumsImported: {
+            /** @description Id for de-duplication. */
+            event_id: string;
+            /**
+             * Format: int32
+             * @description Albums the library has that became favorites now.
+             */
+            favorited: number;
+            /**
+             * Format: int32
+             * @description Albums the library has.
+             */
+            in_library: number;
+            /** @description `Artist - Album` of each album MusicBrainz didn't prove. */
+            not_found: string[];
+            /**
+             * Format: int32
+             * @description Albums left un-asked because the quota or storage is full.
+             */
+            over_quota: number;
+            /**
+             * Format: int32
+             * @description Albums asked for.
+             */
+            requested: number;
+            /**
+             * Format: int32
+             * @description Albums already asked for, or rejected before.
+             */
+            skipped: number;
+        };
         /** @description A pause, resume or stop request. */
         ScanControlBody: {
             /**
@@ -33018,11 +33077,25 @@ export interface components {
             liked_songs: components["schemas"]["SpotifyLikedSongs"];
             /** @description Playlists owned by the caller's Spotify account. */
             playlists: components["schemas"]["SpotifyPlaylistItem"][];
+            /** @description The caller's saved albums. */
+            saved_albums: components["schemas"]["SpotifySavedAlbums"];
         };
         /** @description The computed OAuth redirect URI. */
         SpotifyRedirectUri: {
             /** @description Byte-exact URI registered in the Spotify dashboard. */
             redirect_uri: string;
+        };
+        /** @description The caller's saved albums, as the Import page lists them. */
+        SpotifySavedAlbums: {
+            /** @description Whether the link may read them: the permission Liked Songs needs. */
+            access: components["schemas"]["LikedSongsAccess"];
+            /**
+             * Format: int64
+             * @description How many there are, when the link may read them.
+             */
+            album_count?: number | null;
+            /** @description An import of them is queued or running. */
+            importing: boolean;
         };
         /** @description Admin Spotify app settings (issue #298). */
         SpotifySettings: {
@@ -33273,6 +33346,11 @@ export interface components {
             data: components["schemas"]["PlaylistSyncChanged"];
             /** @enum {string} */
             event: "playlist_sync_changed";
+        } | {
+            /** @description To one user: their Spotify saved-albums import finished. */
+            data: components["schemas"]["SavedAlbumsImported"];
+            /** @enum {string} */
+            event: "saved_albums_imported";
         } | {
             /** @description To one user: their drop-import job moved. */
             data: components["schemas"]["DropImportUpdated"];
@@ -36585,6 +36663,51 @@ export interface operations {
             };
             /** @description No Redirect Origin is set and the request names no address to build one from */
             400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    import_saved_albums: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Import queued */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Spotify is not linked (IMPORT_NOT_CONFIGURED) */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Not authenticated */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description The link cannot read saved albums (SPOTIFY_RECONNECT_NEEDED) */
+            409: {
                 headers: {
                     [name: string]: unknown;
                 };

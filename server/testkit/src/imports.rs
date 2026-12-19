@@ -101,6 +101,8 @@ pub const SPOTIFY_LIKED_DEFAULT: usize = 52;
 struct MockLibrary {
     liked: Option<Vec<Value>>,
     playlists: HashMap<String, (String, Vec<Value>)>,
+    saved_albums: Vec<Value>,
+    tracks: HashMap<String, Value>,
 }
 
 /// One Spotify track in the shape the Web API sends, on an album of its
@@ -158,6 +160,37 @@ impl MockRecorder {
         }
     }
 
+    /// List saved albums, each `(id, title, artist, tracks)` with its
+    /// tracks as [`spotify_track`] makes them, in order. The album lists
+    /// its tracks without ISRCs, as Spotify does; `/tracks/{id}` answers
+    /// each in full.
+    pub fn set_saved_albums(&self, albums: Vec<(&str, &str, &str, Vec<Value>)>) {
+        if let Ok(mut library) = self.library.lock() {
+            library.saved_albums = albums
+                .into_iter()
+                .map(|(id, title, artist, tracks)| {
+                    let listed: Vec<Value> = tracks
+                        .iter()
+                        .map(|track| json!({"id": track["id"], "name": track["name"]}))
+                        .collect();
+                    for track in tracks {
+                        if let Some(track_id) = track["id"].as_str() {
+                            library.tracks.insert(track_id.to_owned(), track.clone());
+                        }
+                    }
+                    json!({
+                        "added_at": "2026-12-18T10:00:00Z",
+                        "album": {
+                            "id": id, "name": title, "album_type": "album",
+                            "artists": [{"name": artist}], "total_tracks": listed.len(),
+                            "tracks": {"items": listed},
+                        },
+                    })
+                })
+                .collect();
+        }
+    }
+
     /// Serve playlist `id` at version `snapshot` with `tracks`, in order.
     pub fn set_playlist(&self, id: &str, snapshot: &str, tracks: Vec<Value>) {
         if let Ok(mut library) = self.library.lock() {
@@ -185,6 +218,20 @@ impl MockRecorder {
                     })
                     .collect()
             })
+    }
+
+    fn saved_albums(&self) -> Vec<Value> {
+        self.library
+            .lock()
+            .map(|library| library.saved_albums.clone())
+            .unwrap_or_default()
+    }
+
+    fn track(&self, id: &str) -> Option<Value> {
+        self.library
+            .lock()
+            .ok()
+            .and_then(|library| library.tracks.get(id).cloned())
     }
 
     fn playlist(&self, id: &str) -> Option<(String, Vec<Value>)> {
@@ -383,6 +430,8 @@ pub async fn serve_spotify()
         .route("/me", get(spotify_me))
         .route("/me/playlists", get(spotify_playlists))
         .route("/me/tracks", get(spotify_saved_tracks))
+        .route("/me/albums", get(spotify_saved_albums))
+        .route("/tracks/{id}", get(spotify_track_by_id))
         .route("/playlists/{id}", get(spotify_playlist))
         .route("/playlists/{id}/items", get(spotify_items))
         .route("/playlists/{id}/tracks", get(spotify_tracks_tombstone))
@@ -550,6 +599,55 @@ async fn spotify_saved_tracks(
     });
     Json(json!({"items": items, "next": next, "total": total, "limit": limit, "offset": offset}))
         .into_response()
+}
+
+async fn spotify_saved_albums(
+    State(state): State<SpotifyState>,
+    headers: HeaderMap,
+    Query(params): Query<HashMap<String, String>>,
+) -> Response {
+    state
+        .recorder
+        .record(|calls| calls.spotify_paths.push("/me/albums".to_owned()));
+    if !spotify_authed(&headers) {
+        return StatusCode::UNAUTHORIZED.into_response();
+    }
+    let offset: usize = params
+        .get("offset")
+        .and_then(|value| value.parse().ok())
+        .unwrap_or(0);
+    let limit: usize = params
+        .get("limit")
+        .and_then(|value| value.parse().ok())
+        .unwrap_or(20);
+    let all = state.recorder.saved_albums();
+    let total = all.len();
+    let items: Vec<Value> = all.into_iter().skip(offset).take(limit).collect();
+    let next = (offset + limit < total).then(|| {
+        format!(
+            "https://api.spotify.com/v1/me/albums?offset={}&limit={limit}",
+            offset + limit
+        )
+    });
+    Json(json!({"items": items, "next": next, "total": total, "limit": limit, "offset": offset}))
+        .into_response()
+}
+
+async fn spotify_track_by_id(
+    State(state): State<SpotifyState>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> Response {
+    state
+        .recorder
+        .record(|calls| calls.spotify_paths.push(format!("/tracks/{id}")));
+    if !spotify_authed(&headers) {
+        return StatusCode::UNAUTHORIZED.into_response();
+    }
+    match state.recorder.track(&id) {
+        Some(track) => Json(track).into_response(),
+        None => StatusCode::NOT_FOUND.into_response(),
+    }
 }
 
 async fn spotify_playlist(
