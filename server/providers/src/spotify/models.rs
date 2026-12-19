@@ -196,6 +196,73 @@ pub struct SavedTrack {
     pub track: Option<EntryTrack>,
 }
 
+/// One page of the caller's saved albums, `GET /me/albums`, after
+/// Spotify's Get User's Saved Albums reference on 2026-12-18 (`items` of
+/// `{added_at, album}`, `next`, `total`; still open to development-mode
+/// apps after the February 2026 changes). The album's own tracks come
+/// without ISRCs.
+///
+/// Checked against the Spotify mock's `spotify_saved_albums`.
+#[derive(Debug, Deserialize)]
+pub struct SavedAlbumPage {
+    /// The albums on this page.
+    pub items: Vec<SavedAlbum>,
+    /// Address of the next page; null on the last.
+    #[serde(default)]
+    pub next: Option<String>,
+    /// Saved albums across every page.
+    #[serde(default)]
+    pub total: Option<i64>,
+}
+
+/// One saved album.
+#[derive(Debug, Deserialize)]
+pub struct SavedAlbum {
+    /// The album.
+    pub album: SavedAlbumInfo,
+}
+
+/// A saved album as `GET /me/albums` gives it.
+#[derive(Debug, Deserialize)]
+pub struct SavedAlbumInfo {
+    /// Spotify album id.
+    pub id: String,
+    /// Album title.
+    #[serde(default)]
+    pub name: String,
+    /// The album's own artists.
+    #[serde(default)]
+    pub artists: Vec<ArtistRef>,
+    /// `album`, `single` or `compilation`.
+    #[serde(default)]
+    pub album_type: Option<String>,
+    /// Tracks on the album.
+    #[serde(default)]
+    pub total_tracks: Option<u32>,
+    /// Its first tracks, up to 50.
+    #[serde(default)]
+    pub tracks: Option<AlbumTrackPage>,
+}
+
+/// The tracks a saved album comes with.
+#[derive(Debug, Deserialize)]
+pub struct AlbumTrackPage {
+    /// The tracks.
+    #[serde(default)]
+    pub items: Vec<AlbumTrack>,
+}
+
+/// One track of a saved album: no ISRC on this shape.
+#[derive(Debug, Deserialize)]
+pub struct AlbumTrack {
+    /// Spotify track id, null for a track Spotify can't play.
+    #[serde(default)]
+    pub id: Option<String>,
+    /// Track title.
+    #[serde(default)]
+    pub name: String,
+}
+
 /// One page of a playlist's entries, `GET /playlists/{id}/items`.
 ///
 /// Checked against the Spotify mock's `spotify_items`.

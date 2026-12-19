@@ -153,4 +153,32 @@ impl FavoriteStore {
             })
             .await
     }
+
+    /// Favorite for `user_id` the library's copy of each release group in
+    /// `groups`, in one transaction; a group the library holds no copy of
+    /// is skipped and an existing favorite keeps its date. Answers how many
+    /// favorites are new.
+    pub async fn favorite_group_copies(
+        &self,
+        user_id: &str,
+        groups: &[String],
+    ) -> Result<usize, StoreError> {
+        if groups.is_empty() {
+            return Ok(0);
+        }
+        let user_id = user_id.to_owned();
+        let groups = groups.to_vec();
+        let now = self.db.now_ms();
+        // An import's write: it waits behind what people are doing.
+        self.db
+            .write_background("favorites.group_copies", move |tx| {
+                let mut favorite = tx.prepare(sql::FAVORITE_GROUP_COPY.text())?;
+                let mut added = 0;
+                for group in &groups {
+                    added += favorite.execute(params![user_id, group, now])?;
+                }
+                Ok(added)
+            })
+            .await
+    }
 }
