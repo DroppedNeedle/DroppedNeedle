@@ -30,6 +30,7 @@ use crate::discover::models::{
 };
 use crate::discover::page::shelves;
 use crate::discover::{ownership, read_all, sql};
+use crate::local::models::LibraryPlace;
 use crate::local::store::rows;
 use crate::local::view::kept::read_mine;
 use crate::local::view::{LibraryView, Seen};
@@ -329,13 +330,23 @@ async fn mark_albums(
                 .filter(|row| row.requested)
                 .map(|row| row.mbid.to_ascii_lowercase())
                 .collect();
-            let groups: Vec<Value> = found
-                .iter()
-                .filter(|row| row.local_id.is_some())
-                .map(|row| Value::Text(row.mbid.to_ascii_lowercase()))
-                .collect();
+            let held = found.into_iter().filter_map(|row| {
+                let local_id = row.local_id?;
+                let place = LibraryPlace::Yours;
+                Some((
+                    row.mbid.to_ascii_lowercase(),
+                    ownership::Held { local_id, place },
+                ))
+            });
+            let seen = Seen::rule_in(conn, &view)?;
+            let albums = if seen.is_everything() {
+                held.collect()
+            } else {
+                let groups: Vec<Value> = held.map(|(group, _)| Value::Text(group)).collect();
+                ownership::held_albums(conn, &seen, &groups)?
+            };
             let marks = ownership::Marks {
-                albums: ownership::held_albums(conn, &Seen::rule_in(conn, &view)?, &groups)?,
+                albums,
                 ..ownership::Marks::default()
             };
             Ok::<_, DbError>((marks, requested))

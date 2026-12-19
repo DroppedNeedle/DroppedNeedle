@@ -196,44 +196,45 @@ impl FollowStore {
         view: &LibraryView,
         filter: &ReleaseFilter,
     ) -> Result<(Vec<ReleaseRow>, usize), StoreError> {
-        let mut binds = vec![Value::Text(view.user_id().to_owned())];
+        let mut count_binds = vec![Value::Text(view.user_id().to_owned())];
         if let Some((from, to, discovered)) = &filter.since {
-            binds.push(Value::Text(from.clone()));
-            binds.push(Value::Text(to.clone()));
-            binds.push(Value::Integer((*discovered * 1000.0).round() as i64));
+            count_binds.push(Value::Text(from.clone()));
+            count_binds.push(Value::Text(to.clone()));
+            count_binds.push(Value::Integer((*discovered * 1000.0).round() as i64));
         }
+        let mut page_binds = count_binds.clone();
+        page_binds.push(Value::Integer(
+            i64::try_from(filter.limit).unwrap_or(i64::MAX),
+        ));
+        page_binds.push(Value::Integer(
+            i64::try_from(filter.offset).unwrap_or(i64::MAX),
+        ));
         let (owned_too, since) = (filter.owned_too, filter.since.is_some());
-        let count_binds = binds.clone();
-        let count_view = view.clone();
-        let total: i64 = self
+        let view = view.clone();
+        let (rows, total) = self
             .db
             .read("follows.releases", move |conn| {
-                let total = mine_rows(
+                // The count and the page are read in one snapshot so the
+                // total matches the list the page was cut from.
+                let seen = Seen::rule_in(conn, &view)?;
+                let total: i64 = kept_rows(
                     conn,
-                    &count_view,
+                    &seen,
                     |rule| sql::release_count(owned_too, since, rule),
                     &count_binds,
                     |row| row.get(0),
-                )?;
-                Ok(total.first().copied().unwrap_or(0))
-            })
-            .await?;
-        binds.push(Value::Integer(
-            i64::try_from(filter.limit).unwrap_or(i64::MAX),
-        ));
-        binds.push(Value::Integer(
-            i64::try_from(filter.offset).unwrap_or(i64::MAX),
-        ));
-        let view = view.clone();
-        let rows = self
-            .db
-            .read("follows.releases", move |conn| {
-                let seen = Seen::rule_in(conn, &view)?;
+                )?
+                .first()
+                .copied()
+                .unwrap_or(0);
+                if total == 0 {
+                    return Ok((Vec::new(), total));
+                }
                 let mut rows = kept_rows(
                     conn,
                     &seen,
                     |rule| sql::release_page(owned_too, since, rule),
-                    &binds,
+                    &page_binds,
                     release_from_row,
                 )?;
                 // A held album is theirs unless the view narrows.
@@ -253,7 +254,7 @@ impl FollowStore {
                         None => LibraryPlace::NotHeld,
                     };
                 }
-                Ok(rows)
+                Ok((rows, total))
             })
             .await?;
         Ok((rows, total.max(0) as usize))

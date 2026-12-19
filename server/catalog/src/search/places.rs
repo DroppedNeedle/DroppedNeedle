@@ -6,6 +6,7 @@
 use std::collections::HashMap;
 
 use droppedneedle_kernel::db::{Db, DbError};
+use rusqlite::Connection;
 use rusqlite::types::Value;
 
 use super::models::{SearchKind, SearchResultItem};
@@ -21,12 +22,27 @@ type Places = Option<(
     HashMap<String, Held>,
 )>;
 
+/// Whether `view` narrows nothing in `conn`'s snapshot, checked inside a
+/// local search read that already runs.
+pub(super) fn check_everything(
+    conn: &Connection,
+    view: Option<&LibraryView>,
+) -> rusqlite::Result<Option<bool>> {
+    match view {
+        Some(view) => Ok(Some(Seen::rule_in(conn, view)?.is_everything())),
+        None => Ok(None),
+    }
+}
+
 /// Mark each of `rows` with where it stands for `view`: a held hit by its
 /// album (a song by its own album), a held hit the library matched by id
-/// by its release group or artist MBID.
+/// by its release group or artist MBID. When `all_yours` is `Some(true)`
+/// (already checked inside a local search read) or no hit is held, no extra
+/// pooled read runs.
 pub(super) async fn mark(
     db: &Db,
     view: &LibraryView,
+    all_yours: Option<bool>,
     mut rows: Vec<&mut SearchResultItem>,
 ) -> Result<(), DbError> {
     let album_of = |row: &SearchResultItem| -> Option<String> {
@@ -38,20 +54,22 @@ pub(super) async fn mark(
     };
     let mbid = |row: &SearchResultItem| row.musicbrainz_id.as_deref().map(str::to_ascii_lowercase);
     let held: Vec<&&mut SearchResultItem> = rows.iter().filter(|row| row.in_library).collect();
-    let mut albums: Vec<String> = held.iter().filter_map(|row| album_of(row)).collect();
-    albums.sort_unstable();
-    albums.dedup();
-    let wanted = |kind: SearchKind| -> Vec<Value> {
-        held.iter()
-            .filter(|row| row.kind == kind && album_of(row).is_none())
-            .filter_map(|row| mbid(row))
-            .map(Value::Text)
-            .collect()
-    };
-    let (groups, artists) = (wanted(SearchKind::Album), wanted(SearchKind::Artist));
-    let view = view.clone();
-    let places: Places = db
-        .read("search.places", move |conn| {
+    let places: Places = if held.is_empty() || all_yours == Some(true) {
+        None
+    } else {
+        let mut albums: Vec<String> = held.iter().filter_map(|row| album_of(row)).collect();
+        albums.sort_unstable();
+        albums.dedup();
+        let wanted = |kind: SearchKind| -> Vec<Value> {
+            held.iter()
+                .filter(|row| row.kind == kind && album_of(row).is_none())
+                .filter_map(|row| mbid(row))
+                .map(Value::Text)
+                .collect()
+        };
+        let (groups, artists) = (wanted(SearchKind::Album), wanted(SearchKind::Artist));
+        let view = view.clone();
+        db.read("search.places", move |conn| {
             // The head and the places are one moment of the library.
             let seen = Seen::rule_in(conn, &view)?;
             if seen.is_everything() {
@@ -63,7 +81,8 @@ pub(super) async fn mark(
                 ownership::held_artists(conn, &seen, &artists)?,
             )))
         })
-        .await?;
+        .await?
+    };
     for row in &mut rows {
         row.place = match (&places, row.in_library) {
             (_, false) => LibraryPlace::NotHeld,

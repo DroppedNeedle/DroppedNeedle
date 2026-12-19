@@ -7,12 +7,13 @@
 //! Only albums with at least one indexed track count, and retired albums
 //! and artists never show.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use droppedneedle_auth::times::{ms_to_secs, to_iso};
 use droppedneedle_kernel::db::statement::ListLen;
 use droppedneedle_kernel::db::{Db, DbError};
+use rusqlite::Connection;
 use rusqlite::types::Value;
 
 use super::sql;
@@ -21,7 +22,7 @@ use crate::discover::page::library::fold;
 use crate::discover::read_all;
 use crate::local::models::LibraryPlace;
 use crate::local::store::rows;
-use crate::local::view::kept::read_mine;
+use crate::local::view::kept::{kept_rows, read_mine};
 use crate::local::view::{LibraryView, Seen, album_places_on_conn};
 
 /// One library album on a shelf.
@@ -388,23 +389,29 @@ impl HomeLibrary {
         Ok(rows.into_iter().map(album).collect())
     }
 
-    /// The artwork revision of each folded genre (0 when it has none), with
-    /// the key a choice for `view` is remembered under. Read together: a
-    /// choice is kept under both.
-    pub async fn revisions(
+    /// The artwork revision of each folded genre (0 when it has none), the
+    /// memo key for `view`, and collage candidates for every genre whose
+    /// `(key, folded, revision)` is not in `known`: read in one pooled read
+    /// and WAL snapshot so key, revisions and candidates always agree.
+    pub async fn genre_art_snapshot(
         &self,
         view: &LibraryView,
         folded: &[String],
-    ) -> Result<(HashMap<String, i64>, String), String> {
+        known: HashSet<(String, String, i64)>,
+    ) -> Result<(HashMap<String, i64>, String, Vec<GenreCandidates>), String> {
         let view = view.clone();
+        let asked: Vec<String> = folded.to_vec();
         let values: Vec<Value> = folded.iter().cloned().map(Value::Text).collect();
         self.db
-            .read("discover.home.genre_revisions", move |conn| {
-                let key = Seen::rule_in(conn, &view)?.memo_key();
+            .read("discover.home.genre_art", move |conn| {
+                // Revisions, the library memo key and any missing candidates
+                // must agree on one snapshot of the library and its genres.
+                let seen = Seen::rule_in(conn, &view)?;
+                let key = seen.memo_key();
                 if values.is_empty() {
-                    return Ok((HashMap::new(), key));
+                    return Ok((HashMap::new(), key, Vec::new()));
                 }
-                let revisions = rows(
+                let revisions: HashMap<String, i64> = rows(
                     conn,
                     &sql::genre_revisions(ListLen::new(values.len())),
                     &values,
@@ -413,10 +420,22 @@ impl HomeLibrary {
                 .into_iter()
                 .map(|row| (row.genre_folded, row.value))
                 .collect();
-                Ok((revisions, key))
+                let missing: Vec<String> = asked
+                    .into_iter()
+                    .filter(|genre| {
+                        let rev = revisions.get(genre).copied().unwrap_or(0);
+                        !known.contains(&(key.clone(), genre.clone(), rev))
+                    })
+                    .collect();
+                let candidates = if missing.is_empty() {
+                    Vec::new()
+                } else {
+                    art_candidates_on_conn(conn, &seen, &missing)?
+                };
+                Ok((revisions, key, candidates))
             })
             .await
-            .map_err(|error: DbError| format!("genre artwork revisions read: {error}"))
+            .map_err(|error: DbError| format!("genre artwork read: {error}"))
     }
 
     /// Collage candidates for each genre (folded, deduplicated, at most
@@ -437,67 +456,81 @@ impl HomeLibrary {
         if folded.is_empty() {
             return Ok(Vec::new());
         }
-        let len = ListLen::new(folded.len());
-        let binds: Vec<Value> = folded
-            .into_iter()
-            .enumerate()
-            .flat_map(|(ordinal, genre)| [Value::Text(genre), Value::Integer(ordinal as i64)])
-            .collect();
-        let rows = read_mine(
-            &self.db,
-            "discover.home.art_candidates",
-            view,
-            move |rule| sql::art_candidates(len, rule),
-            binds,
-            sql::ArtCandidateColumns::read,
-        )
-        .await
-        .map_err(|error| format!("genre artwork read: {error}"))?;
-        let mut out: Vec<GenreCandidates> = Vec::new();
-        for row in rows {
-            if out
-                .last()
-                .is_none_or(|last| last.folded != row.genre_folded)
-            {
-                out.push(GenreCandidates {
-                    folded: row.genre_folded,
-                    revision: row.revision,
-                    candidates: Vec::new(),
-                });
-            }
-            let (
-                Some(album_id),
-                Some(album_title),
-                Some(cover_version),
-                Some(source),
-                Some(path),
-                Some(last),
-            ) = (
-                row.album_id,
-                row.album_title,
-                row.cover_version,
-                row.source,
-                row.path,
-                out.last_mut(),
-            )
-            else {
-                continue;
-            };
-            let root =
-                library_folder(Path::new(&path), row.tracks.as_deref()).map(|(root, _)| root);
-            last.candidates.push(ArtCandidate {
-                album_id,
-                album_title,
-                album_artist_name: row.album_artist_name,
-                album_artist_id: row.album_artist_id,
-                match_count: row.match_count.unwrap_or(0),
-                cover_version,
-                content_hash: row.content_hash,
-                source,
-                path,
-                root,
+        let view = view.clone();
+        self.db
+            .read("discover.home.art_candidates", move |conn| {
+                let seen = Seen::rule_in(conn, &view)?;
+                Ok::<_, DbError>(art_candidates_on_conn(conn, &seen, &folded)?)
+            })
+            .await
+            .map_err(|error| format!("genre artwork read: {error}"))
+    }
+}
+
+fn art_candidates_on_conn(
+    conn: &Connection,
+    seen: &Seen,
+    folded: &[String],
+) -> rusqlite::Result<Vec<GenreCandidates>> {
+    if folded.is_empty() {
+        return Ok(Vec::new());
+    }
+    let len = ListLen::new(folded.len());
+    let binds: Vec<Value> = folded
+        .iter()
+        .enumerate()
+        .flat_map(|(ordinal, genre)| [Value::Text(genre.clone()), Value::Integer(ordinal as i64)])
+        .collect();
+    let rows = kept_rows(
+        conn,
+        seen,
+        |rule| sql::art_candidates(len, rule),
+        &binds,
+        sql::ArtCandidateColumns::read,
+    )?;
+    let mut out: Vec<GenreCandidates> = Vec::new();
+    for row in rows {
+        if out
+            .last()
+            .is_none_or(|last| last.folded != row.genre_folded)
+        {
+            out.push(GenreCandidates {
+                folded: row.genre_folded,
+                revision: row.revision,
+                candidates: Vec::new(),
             });
         }
-        Ok(out)
+        let (
+            Some(album_id),
+            Some(album_title),
+            Some(cover_version),
+            Some(source),
+            Some(path),
+            Some(last),
+        ) = (
+            row.album_id,
+            row.album_title,
+            row.cover_version,
+            row.source,
+            row.path,
+            out.last_mut(),
+        )
+        else {
+            continue;
+        };
+        let root = library_folder(Path::new(&path), row.tracks.as_deref()).map(|(root, _)| root);
+        last.candidates.push(ArtCandidate {
+            album_id,
+            album_title,
+            album_artist_name: row.album_artist_name,
+            album_artist_id: row.album_artist_id,
+            match_count: row.match_count.unwrap_or(0),
+            cover_version,
+            content_hash: row.content_hash,
+            source,
+            path,
+            root,
+        });
     }
+    Ok(out)
 }

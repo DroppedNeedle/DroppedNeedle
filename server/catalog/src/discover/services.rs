@@ -644,7 +644,7 @@ pub async fn week_more(
 /// to titles or artists holding `text`.
 pub async fn past_weeks(
     deps: &DiscoverDeps,
-    user_id: &str,
+    view: &LibraryView,
     paging: PageRequest<i64>,
     answer: Option<PickAnswer>,
     text: Option<&str>,
@@ -658,7 +658,7 @@ pub async fn past_weeks(
         text: text.map(str::to_lowercase),
     };
     deps.past_weeks
-        .page(user_id, paging, filter)
+        .page(view, paging, filter)
         .await
         .map_err(|error| ServiceError::Internal(format!("past weeks: {error}")))
 }
@@ -666,10 +666,10 @@ pub async fn past_weeks(
 /// The albums the user kept from their sets.
 pub async fn found_on_discover(
     deps: &DiscoverDeps,
-    user_id: &str,
+    view: &LibraryView,
 ) -> Result<FoundOnDiscover, ServiceError> {
     deps.past_weeks
-        .found(user_id)
+        .found(view)
         .await
         .map_err(|error| ServiceError::Internal(format!("found on discover: {error}")))
 }

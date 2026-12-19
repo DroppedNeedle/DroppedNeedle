@@ -51,7 +51,6 @@ use crate::discover::listening::ListeningData;
 use crate::discover::new_releases;
 use crate::discover::page::build::WEEKLY_MAX_AGE_SECS;
 use crate::discover::tunings;
-use crate::local::view::kept::account_view;
 
 /// The pool job kind.
 pub const KIND: JobKind = JobKind::new("discover.pool");
@@ -269,15 +268,15 @@ impl PoolJobs {
             depth,
         );
         let (kept_new, kept_picks) = self.previous(user_id, now_ms).await?;
-        let listed = match account_view(&self.db, user_id).await? {
-            Some(view) => new_releases::list(&self.db, &self.listening, &view).await?,
+        let listed = match &library.view {
+            Some(view) => new_releases::list(&self.db, &self.listening, view).await?,
             None => new_releases::Listed::default(),
         };
-        let gap_lists = gaps::lists(
-            self.listening.facts(),
-            gaps::artists(&self.db, user_id).await?,
-        )
-        .await?;
+        let gap_artists = match &library.view {
+            Some(view) => gaps::artists(&self.db, view).await?,
+            None => Vec::new(),
+        };
+        let gap_lists = gaps::lists(self.listening.facts(), gap_artists).await?;
         let linked = band_links::read(
             self.listening.facts(),
             &seeds,
