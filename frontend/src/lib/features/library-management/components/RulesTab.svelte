@@ -98,7 +98,7 @@
 
 	let { roots, policyRevision }: Props = $props();
 
-	const settings = createManagementSettings();
+	const settings = createManagementSettings(() => roots.map((root) => root.id));
 	const section = settings.section;
 
 	const overviewQuery = getLibraryManagementOverviewQuery(
@@ -809,7 +809,9 @@
 			backendRequiresPreview = impact.preview_required;
 			impactAffectedActive = impact.affected_root_ids.filter((rootId) => {
 				const assignment = proposed.root_assignments.find((item) => item.root_id === rootId);
-				return Boolean(assignment && writesAutomatically(assignment));
+				return Boolean(
+					assignment && writesAutomatically(assignment) && roots.some((root) => root.id === rootId)
+				);
 			});
 		} catch (error) {
 			settings.error = checkFailure(error);
@@ -832,7 +834,8 @@
 			if (isActivationRefusal(section.lastError)) {
 				const activeRoots = proposed.root_assignments
 					.filter(writesAutomatically)
-					.map((item) => item.root_id);
+					.map((item) => item.root_id)
+					.filter((rootId) => roots.some((root) => root.id === rootId));
 				if (activeRoots.length > 0) {
 					settings.error = '';
 					openSampleSheetFor(proposed, activeRoots);

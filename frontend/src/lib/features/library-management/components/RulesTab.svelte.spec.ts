@@ -19,7 +19,8 @@ import {
 	ALL_RELATIONSHIP_TYPES,
 	DEFAULT_LOCAL_ARTWORK_PATTERNS,
 	DEFAULT_RELATIONSHIP_TYPES,
-	DEFAULT_SIDECAR_PATTERNS
+	DEFAULT_SIDECAR_PATTERNS,
+	widenedAutomaticRootIds
 } from './managementSettingsDraft.svelte';
 import RulesTab from './RulesTab.svelte';
 
@@ -706,6 +707,68 @@ describe('RulesTab', () => {
 		await page.getByRole('button', { name: 'Save rules' }).click();
 
 		await expect.element(page.getByRole('heading', { name: 'Review and turn on' })).toBeVisible();
+	});
+
+	it('leaves a folder the library no longer has out of the Sample Check and saves', async () => {
+		const initial = makeSettingsResponse();
+		const music = initial.root_assignments[0];
+		// The leftover of a removed folder: automatic, with a dry run of its own.
+		initial.root_assignments = [
+			music,
+			{
+				...music,
+				root_id: 'root-gone',
+				automatic_acquisitions: true,
+				activation_confirmed_at: 1761955200
+			}
+		];
+		const impact = {
+			affected_root_ids: ['root-gone'],
+			classification: 'destructive',
+			current_settings_revision: 'set-rev-1',
+			preview_required: true,
+			proposed_settings_revision: 'prop-1',
+			reasons: [],
+			stale: false
+		};
+		let saves = 0;
+
+		fakeApi({
+			...baseHandlers(initial),
+			'POST /api/v3/settings/library-management/validate': impact,
+			'POST /api/v3/settings/library-management/impact': impact,
+			'PUT /api/v3/settings/library-management': (req) => {
+				saves += 1;
+				const body = req.body as { settings: LibraryManagementSettingsResponse };
+				return { ...initial, ...body.settings, settings_revision: 'set-rev-2' };
+			}
+		});
+
+		await renderWithQuery(RulesTab, { roots: testRoots, policyRevision: 'pol-1' });
+
+		await page.getByRole('checkbox', { name: 'Embed cover art' }).click();
+		await page.getByRole('button', { name: 'Save rules' }).click();
+
+		await expect.poll(() => saves).toBe(1);
+		await expect
+			.element(page.getByRole('heading', { name: 'Review and turn on' }))
+			.not.toBeInTheDocument();
+	});
+
+	it('does not ask for a Sample Check on a folder that is gone', () => {
+		const settings = (assignmentIds: string[]) =>
+			({
+				root_assignments: assignmentIds.map((root_id) => ({
+					root_id,
+					enabled: true,
+					automatic_acquisitions: true
+				}))
+			}) as unknown as LibraryManagementSettings;
+		const saved = settings([]);
+		const draft = settings(['root-music', 'root-gone']);
+
+		expect(widenedAutomaticRootIds(saved, draft)).toEqual(['root-music', 'root-gone']);
+		expect(widenedAutomaticRootIds(saved, draft, ['root-music'])).toEqual(['root-music']);
 	});
 
 	it('keeps Rules clean after importing a rule set when there were no unsaved edits', async () => {
