@@ -808,9 +808,10 @@ impl ImportSpec for WrongAlbum {
 }
 
 /// The files in a format the recipe lists must sit inside its band, unless a
-/// person confirmed the candidate this attempt fetched outside it. Never
-/// blocklisted: a peer's labels were wrong, not its files broken. Files in
-/// other formats are judged once matching says which are the album's
+/// person confirmed the candidate this attempt fetched outside it. The
+/// release is blocklisted, since the same files measure the same again;
+/// retrying the album by hand lifts that, for a wider range. Files in other
+/// formats are judged once matching says which are the album's
 /// ([`RecipeListed`]).
 struct QualityAllowed;
 
@@ -838,7 +839,7 @@ impl ImportSpec for QualityAllowed {
         Verdict::reject(
             Reason::QualityRejected,
             Disposition::Permanent,
-            None,
+            Some(QuarantineReason::VerifyFailed),
             format!(
                 "files are {tier}, outside {} to {}",
                 policy.quality_min, policy.quality_max

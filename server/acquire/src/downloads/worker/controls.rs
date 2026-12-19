@@ -126,7 +126,8 @@ impl DownloadWorker {
     /// album's blocklist first: an explicit "try again" reconsiders the
     /// releases the failed attempt quarantined (a track retry lifts only
     /// the album's sources refused as another edition, which a song may
-    /// now come from, and auto-retry never clears it). Answers
+    /// now come from, or for a quality outside the range, which may have
+    /// been widened since, and auto-retry never clears it). Answers
     /// the successor's id, or, when another download already fetches the
     /// album, that download's: the task's retries stop and its requests
     /// follow that one, as a new ask for the album would. The press is
@@ -196,7 +197,7 @@ impl DownloadWorker {
                     if source.download_type == "album" {
                         store.delete_quarantine_for_album(&source.release_group_mbid)?;
                     } else if source.origin != DispatchOrigin::Upgrade {
-                        store.delete_edition_refusals_for_album(&source.release_group_mbid)?;
+                        store.delete_refusals_for_album(&source.release_group_mbid)?;
                     }
                 }
                 store.spawn_successor(&source, &row, now, drop_edition_pin)?;
