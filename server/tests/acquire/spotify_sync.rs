@@ -1506,6 +1506,69 @@ fn a_compilation_song_moves_to_the_artists_own_album_only_on_proof() {
         None,
         "an album Spotify files as the artist's own is left alone"
     );
+
+    let unlisted_single = filed("Rhapsody Sessions", "Queen", "single");
+    assert_eq!(
+        pick_own_group(&unlisted_single, &hits(|_| {})).map(|own| own.group),
+        Some(NIGHT_AT_THE_OPERA.to_owned()),
+        "a single MusicBrainz doesn't list goes to the album with its recording"
+    );
+    let listed_single = filed(
+        "Bohemian Rhapsody / I’m in Love With My Car",
+        "Queen",
+        "single",
+    );
+    assert_eq!(
+        pick_own_group(&listed_single, &hits(|_| {})),
+        None,
+        "a single MusicBrainz lists is left alone"
+    );
+    let unlisted_album = filed("Rhapsody Sessions", "Queen", "album");
+    assert_eq!(
+        pick_own_group(&unlisted_album, &hits(|_| {})),
+        None,
+        "an album MusicBrainz doesn't list waits for MusicBrainz"
+    );
+}
+
+/// A song on a Spotify single MusicBrainz doesn't list is asked for on the
+/// artist's album that has its recording, and its row says where Spotify
+/// lists it.
+async fn a_song_on_a_single_musicbrainz_lacks_goes_to_the_artists_album(rig: &Rig, admin: &Login) {
+    let tess = rig.app.login_user("tess_single").await;
+    set_role(rig, admin, &tess, "trusted").await;
+    rig.link(&tess, SPOTIFY_SCOPES, SPOTIFY_TOKEN).await;
+    let mut single = on_a_compilation();
+    single["album"] = json!({
+        "id": "sp-rhapsody-sessions", "name": "Rhapsody Sessions", "images": [],
+        "artists": [{"name": "Queen"}], "album_type": "single", "total_tracks": 1,
+    });
+    let playlist_id = synced(rig, &tess, "sp-single", vec![single]).await;
+    assert_eq!(
+        filings(&rig.app, &playlist_id),
+        vec![(
+            Some(NIGHT_AT_THE_OPERA.to_owned()),
+            "A Night at the Opera".to_owned(),
+            Some("own_album".to_owned()),
+        )]
+    );
+    assert_eq!(
+        requests_of(&rig.app, &tess).0,
+        [format!("track:{ON_THE_ALBUM}")]
+    );
+    let (status, state) = rig
+        .call(
+            &tess,
+            "GET",
+            &format!("/api/v3/playlists/{playlist_id}/request-state"),
+            None,
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{state}");
+    assert_eq!(
+        state["entries"][0]["listed_on"], "Rhapsody Sessions",
+        "{state}"
+    );
 }
 
 /// _Bohemian Rhapsody_ as Spotify files it on a various-artists
@@ -1559,6 +1622,8 @@ async fn spotify_sync_compilation_move_and_keep() {
     a_moved_song_can_be_kept_on_spotifys_album(&rig, &admin).await;
     rig.reset_phase().await;
     a_song_on_a_compilation_musicbrainz_lacks_goes_to_the_artists_album(&rig, &admin).await;
+    rig.reset_phase().await;
+    a_song_on_a_single_musicbrainz_lacks_goes_to_the_artists_album(&rig, &admin).await;
     rig.reset_phase().await;
     unproven_non_compilation_songs_make_no_extra_isrc_calls(&rig, &admin).await;
     rig.reset_phase().await;
