@@ -37,7 +37,8 @@ use droppedneedle_kernel::db::statement::ListLen;
 use rusqlite::types::Value;
 use rusqlite::{Connection, Row};
 
-use super::rules::albums::eval::{list_smart_albums_on_conn, smart_album_letters_on_conn};
+use super::rules::albums::eval::smart_album_letters_on_conn;
+use super::rules::albums::list::list_smart_albums_on_conn;
 use super::rules::artists::eval::{list_smart_artists_on_conn, smart_artist_letters_on_conn};
 use super::rules::eval::{list_smart_tracks_on_conn, smart_track_letters_on_conn};
 use super::sql;
