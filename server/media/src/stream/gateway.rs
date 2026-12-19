@@ -34,7 +34,10 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use super::leases::DirectGate;
-use super::local_files::{LibraryFiles, LocateError, LocatedFile, OpenedLocalFile, PathRefusal};
+use super::local_files::{
+    CatalogFile, LibraryFiles, LocateError, LocatedFile, OpenedLocalFile, PathRefusal,
+    RestrictedTrack,
+};
 use super::plugin_url;
 use droppedneedle_kernel::beneath::RootLinks;
 use droppedneedle_kernel::runtime_config::Live;
@@ -167,25 +170,31 @@ impl<R: RemoteReader, T: Transcoder> StreamEngine for Gateway<R, T> {
         request: StreamOpen,
         head_only: bool,
     ) -> Result<StreamMedia, StreamFault> {
-        if request.restricted && request.source == AudioSource::Local {
-            let allowed = self
+        let prefetched = if request.restricted && request.source == AudioSource::Local {
+            match self
                 .library
-                .may_play(&request.user_id, std::slice::from_ref(&request.key))
+                .track_for_restricted(&request.user_id, &request.key)
                 .await
                 .map_err(|error| StreamFault::Internal {
                     cause: error.to_string(),
-                })?;
-            if !allowed.contains(&request.key) {
-                return Err(StreamFault::Refused);
+                })? {
+                RestrictedTrack::Allowed(file) => Some(Some(file)),
+                RestrictedTrack::Refused => return Err(StreamFault::Refused),
+                RestrictedTrack::NotFound => Some(None),
             }
-        }
+        } else {
+            None
+        };
         let lease = self
             .direct
             .acquire_owned(&request.user_id)
             .await
             .map_err(|_| StreamFault::Capacity)?;
         match request.source {
-            AudioSource::Local => self.stream_local(&request, head_only, lease).await,
+            AudioSource::Local => {
+                self.stream_local(&request, prefetched, head_only, lease)
+                    .await
+            }
             AudioSource::Plugin => self.stream_plugin(&request, head_only, lease).await,
             source => self.stream_remote(source, &request, head_only, lease).await,
         }
@@ -208,10 +217,11 @@ impl<R: RemoteReader, T: Transcoder> Gateway<R, T> {
     async fn stream_local(
         &self,
         request: &StreamOpen,
+        prefetched: Option<Option<CatalogFile>>,
         head_only: bool,
         lease: OwnedDirectLease,
     ) -> Result<StreamMedia, StreamFault> {
-        let read = self.local_read(request).await?;
+        let read = self.local_read(request, prefetched).await?;
         self.stream_read(read, request, head_only, lease).await
     }
 
@@ -296,8 +306,18 @@ impl<R: RemoteReader, T: Transcoder> Gateway<R, T> {
     }
 
     /// Resolve the file, its content type, and the plan.
-    async fn local_read(&self, request: &StreamOpen) -> Result<LocalRead, StreamFault> {
-        let opened = catalog_file(&self.library, &request.key).await?;
+    async fn local_read(
+        &self,
+        request: &StreamOpen,
+        prefetched: Option<Option<CatalogFile>>,
+    ) -> Result<LocalRead, StreamFault> {
+        let opened = match prefetched {
+            Some(Some(catalog)) => {
+                map_locate(&request.key, self.library.open_catalog_file(catalog).await)?
+            }
+            Some(None) => return Err(StreamFault::NotFound),
+            None => catalog_file(&self.library, &request.key).await?,
+        };
         let track = TrackInfo {
             file_format: opened.catalog.file_format,
             bitrate_kbps: opened.catalog.bitrate_kbps,
@@ -641,7 +661,14 @@ async fn catalog_file(
     library: &LibraryFiles,
     track_id: &str,
 ) -> Result<OpenedLocalFile, StreamFault> {
-    match library.locate_track(track_id).await {
+    map_locate(track_id, library.locate_track(track_id).await)
+}
+
+fn map_locate(
+    track_id: &str,
+    result: Result<OpenedLocalFile, LocateError>,
+) -> Result<OpenedLocalFile, StreamFault> {
+    match result {
         Ok(found) => Ok(found),
         Err(LocateError::Unknown | LocateError::Refused(PathRefusal::Missing)) => {
             Err(StreamFault::NotFound)

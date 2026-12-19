@@ -91,7 +91,9 @@ impl LibrarySetting {
     }
 
     /// Whether the account may play only what its own library holds
-    /// approved (the playback rule): an own library whose adds wait.
+    /// approved (the playback rule): an own library whose adds wait. Its
+    /// SQL form is `droppedneedle_library::restricted_account!`; the two
+    /// change together.
     pub fn restricted(self, role: Role) -> bool {
         !self.asks_open(role)
     }

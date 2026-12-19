@@ -237,6 +237,25 @@ macro_rules! in_nobodys_library {
     };
 }
 
+/// Account `$account` (an `auth_users` alias) is restricted: it may play
+/// only what its own library holds approved, being an own library whose
+/// adds wait. The SQL form of `LibrarySetting::restricted` in the auth
+/// crate's `users/models.rs`; the two change together.
+#[macro_export]
+macro_rules! restricted_account {
+    ($account:literal) => {
+        concat!(
+            "(",
+            $account,
+            ".library_mode = 'own' AND ",
+            $account,
+            ".adds_need_approval = 1 AND ",
+            $account,
+            ".role = 'user')"
+        )
+    };
+}
+
 droppedneedle_kernel::sql_choice! {
     /// Which albums a library read keeps: every one, as everyone's read
     /// is, or the person's by the read rule.
