@@ -271,6 +271,7 @@ async fn serve<E: StreamEngine>(
                 source,
                 key: key.to_owned(),
                 user_id: user.user_id().to_owned(),
+                restricted: user.restricted(),
                 params: StreamParams {
                     format: query.format.clone(),
                     max_bitrate_kbps: query.max_bitrate,
@@ -321,7 +322,7 @@ fn unconverted(asked: Option<&str>, media: &StreamMedia) -> bool {
 /// the internal cause reaches the log.
 fn map_fault(fault: StreamFault, source: AudioSource) -> StreamError {
     match fault {
-        StreamFault::NotFound => StreamError::NotFound {
+        StreamFault::NotFound | StreamFault::Refused => StreamError::NotFound {
             message: match source {
                 AudioSource::Local => "Track file not found".to_owned(),
                 _ => "Audio item not found".to_owned(),

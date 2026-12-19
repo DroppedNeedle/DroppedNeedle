@@ -118,7 +118,7 @@ pub fn keep(conn: &Connection, person: &Principal) -> rusqlite::Result<sql::Keep
 /// Whether `person`'s asks read as theirs: always in a whole library, and
 /// in an own one when their adds need no approval.
 pub fn asks_open(person: &Principal) -> bool {
-    person.library_mode() == LibraryMode::Whole || !person.adds_wait()
+    person.library().asks_open(person.role())
 }
 
 /// Bind the read rule's named values (`:view_user`, `:view_whole`,

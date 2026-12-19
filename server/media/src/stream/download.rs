@@ -49,7 +49,7 @@ use super::gateway::OUTSIDE_MESSAGE;
 use super::local_files::{
     AlbumFiles, CatalogFile, LibraryFiles, LocateError, LocatedFile, PathRefusal,
 };
-use droppedneedle_auth::{Role, User};
+use droppedneedle_auth::{Principal, Role, User};
 use droppedneedle_kernel::error::ApiError;
 use droppedneedle_kernel::mount::{Routes, routes};
 use droppedneedle_kernel::runtime_config::Live;
@@ -213,6 +213,15 @@ pub async fn download_track(
 ) -> Result<Response, ApiError> {
     require_allowed(&state, user.role())?;
     let library = &state.library;
+    if user.restricted()
+        && !library
+            .may_play(user.user_id(), std::slice::from_ref(&id))
+            .await
+            .map_err(DownloadError::internal)?
+            .contains(&id)
+    {
+        return Err(DownloadError::NotFound("Track file not found").into());
+    }
     let opened = library
         .locate_track(&id)
         .await
@@ -288,7 +297,7 @@ pub async fn download_album(
 ) -> Result<Response, ApiError> {
     require_allowed(&state, user.role())?;
     let library = &state.library;
-    Ok(album_archive(library, &id).await?)
+    Ok(album_archive(library, &user, &id).await?)
 }
 
 /// An album's streamable files as a ZIP, by MusicBrainz release-group (or
@@ -318,7 +327,7 @@ pub async fn download_album_by_mbid(
         .await
         .map_err(DownloadError::internal)?
         .ok_or(DownloadError::NotFound("Album or track files not found"))?;
-    Ok(album_archive(library, &album_id).await?)
+    Ok(album_archive(library, &user, &album_id).await?)
 }
 
 // ---------------------------------------------------------------------------
@@ -346,14 +355,30 @@ struct Member {
     file: LocatedFile,
 }
 
-/// Plan, then stream, one album archive.
-async fn album_archive(library: &LibraryFiles, album_id: &str) -> Result<Response, DownloadError> {
-    let album = library
+/// Plan, then stream, one album archive of the tracks `user` may play.
+async fn album_archive(
+    library: &LibraryFiles,
+    user: &Principal,
+    album_id: &str,
+) -> Result<Response, DownloadError> {
+    let mut album = library
         .catalog()
         .album(album_id)
         .await
         .map_err(DownloadError::internal)?
         .ok_or(DownloadError::NotFound("Album or track files not found"))?;
+    if user.restricted() {
+        let ids: Vec<String> = album
+            .files
+            .iter()
+            .map(|file| file.track_id.clone())
+            .collect();
+        let allowed = library
+            .may_play(user.user_id(), &ids)
+            .await
+            .map_err(DownloadError::internal)?;
+        album.files.retain(|file| allowed.contains(&file.track_id));
+    }
     let library = library.clone();
     let album_id = album_id.to_owned();
     let (archive_name, members) =

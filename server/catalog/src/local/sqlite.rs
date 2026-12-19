@@ -53,6 +53,7 @@ use super::stores::{
     KeyedPage, LETTERS, ManagementHoldRecord, RatingBound, StoreError, TrackFilter, TrackRecord,
     TrackSort,
 };
+use super::view::sql as view_sql;
 use super::view::{LibraryView, Seen, cached_counted_on_conn};
 
 /// Escape the LIKE metacharacters in a folded filter, then wrap for
@@ -744,12 +745,16 @@ impl LocalCatalog {
         .await
     }
 
-    /// One page of artists in scope at an offset, for the player apps,
-    /// plus the match total, the album-artist total, and the contributor
-    /// total (totals honor `q`, ignore paging). The apps' pages name no
-    /// listener, so the order by one's plays is refused.
+    /// One page of the artists in scope `view` keeps at an offset, for the
+    /// player apps, plus the match total, the album-artist total, and the
+    /// contributor total (totals honor `q`, ignore paging; a narrowed view
+    /// counts the match total alone and answers 0 for the other two). The
+    /// apps' pages name no listener, so the order by one's plays is
+    /// refused.
+    #[allow(clippy::too_many_arguments)]
     pub async fn list_artists(
         &self,
+        view: &LibraryView,
         scope: ArtistScope,
         q: Option<&str>,
         sort: ArtistSort,
@@ -766,15 +771,26 @@ impl LocalCatalog {
         page_values.extend([count(limit), count(offset)]);
         let q = q.map(str::to_owned);
         let memo = self.catalog_memo();
+        let view = view.clone();
         // Page the ids, hydrate, and read totals in one WAL snapshot.
         self.read("library.artists.list", move |conn| {
-            let ids: Vec<String> = rows(
+            let seen = Seen::rule_in(conn, &view)?;
+            let rule = seen.mine_rule();
+            let ids: Vec<String> = seen.rows(
                 conn,
-                &sql::artist_offset_page(scope, sort, descending),
+                &sql::artist_offset_page(scope, sort, descending, rule),
                 &page_values,
                 |row| row.get(0),
             )?;
-            let artists = hydrate_artists_on_conn(conn, &Seen::everything(), &ids, false)?;
+            let artists = hydrate_artists_on_conn(conn, &seen, &ids, false)?;
+            if !seen.is_everything() {
+                let total: i64 = seen.scalar(
+                    conn,
+                    &view_sql::view_artist_offset_count(scope, rule),
+                    &name_filter(q.as_deref()),
+                )?;
+                return Ok((artists, unsigned(total), 0, 0));
+            }
             let (total, led, contributors) = artist_totals_on_conn(
                 conn,
                 &memo,

@@ -5,7 +5,9 @@
 //!
 //! A file id is tried as a local track first and, on a miss, as a
 //! `streaming_source` plugin recording. A plugin can
-//! never shadow a local track. The direct lease the open took moves into
+//! never shadow a local track, and a local track the playback rule refuses
+//! the caller is not tried again as a plugin's: it answers as an unknown
+//! id. The direct lease the open took moves into
 //! the body, so it stays held until the last byte is sent or the client
 //! goes away. Leases count against the caller.
 
@@ -25,11 +27,11 @@ use droppedneedle_media::stream::error::StreamError;
 use droppedneedle_media::stream::framing::{FramedBody, StreamConditions, frame, read_span};
 use droppedneedle_media::stream::leases::RETRY_AFTER_SECONDS;
 
-/// Open `file_id` for `lease_user`: the local library first, then any
+/// Open `file_id` for `caller`: the local library first, then any
 /// plugin that claims the id.
 async fn open<E: StreamEngine>(
     engine: &E,
-    lease_user: &str,
+    caller: &Caller,
     file_id: &str,
     params: &StreamParams,
     head_only: bool,
@@ -37,7 +39,8 @@ async fn open<E: StreamEngine>(
     let request = |source| StreamOpen {
         source,
         key: file_id.to_owned(),
-        user_id: lease_user.to_owned(),
+        user_id: caller.user_id.clone(),
+        restricted: caller.restricted,
         params: params.clone(),
         head_checks_slots: false,
     };
@@ -72,40 +75,57 @@ fn audio_body(body: Result<FramedBody, StreamError>) -> AudioBody {
     }
 }
 
+/// Who an audio read is for: the lease principal, and whether the
+/// playback rule limits what they may play.
+#[derive(Debug, Clone)]
+struct Caller {
+    user_id: String,
+    restricted: bool,
+}
+
 /// Subsonic and Jellyfin audio over the gateway, scoped to one lease
 /// principal.
 pub struct GatewayAudio<E> {
     engine: Arc<E>,
-    lease_user: String,
+    caller: Caller,
 }
 
 impl<E> Clone for GatewayAudio<E> {
     fn clone(&self) -> Self {
         Self {
             engine: Arc::clone(&self.engine),
-            lease_user: self.lease_user.clone(),
+            caller: self.caller.clone(),
         }
     }
 }
 
 impl<E> GatewayAudio<E> {
     /// The adapter scoped to one authenticated caller, so stream leases
-    /// count against that user.
-    pub fn for_caller(&self, user_id: &str) -> Self {
+    /// count against that user and the playback rule applies when their
+    /// library is `restricted`.
+    pub fn for_caller(&self, user_id: &str, restricted: bool) -> Self {
         Self {
             engine: Arc::clone(&self.engine),
-            lease_user: user_id.to_owned(),
+            caller: Caller {
+                user_id: user_id.to_owned(),
+                restricted,
+            },
         }
     }
 }
 
 impl<E: StreamEngine + 'static> GatewayAudio<E> {
     /// Wrap the engine. Leases run under `compat` until a route scopes the
-    /// adapter to its authenticated caller.
+    /// adapter to its authenticated caller; unscoped, it serves a share
+    /// link's songs, which only an admin or a trusted person shares, so the
+    /// playback rule does not apply.
     pub fn new(engine: Arc<E>) -> Self {
         Self {
             engine,
-            lease_user: "compat".to_owned(),
+            caller: Caller {
+                user_id: "compat".to_owned(),
+                restricted: false,
+            },
         }
     }
 }
@@ -116,7 +136,9 @@ impl<E: StreamEngine + 'static> GatewayAudio<E> {
 fn backend_error(fault: StreamFault) -> BackendError {
     match fault {
         StreamFault::Capacity => BackendError::full(),
-        StreamFault::NotFound => BackendError::failed("audio item not found"),
+        StreamFault::NotFound | StreamFault::Refused => {
+            BackendError::failed("audio item not found")
+        }
         StreamFault::Forbidden { message } => BackendError::forbidden(message),
         StreamFault::InvalidInput { message } => BackendError::failed(message),
         StreamFault::Upstream { source, cause } => {
@@ -143,7 +165,7 @@ impl<E: StreamEngine + 'static> GatewayAudio<E> {
     ) -> Result<Option<PlayedAudio>, BackendError> {
         let media = match open(
             self.engine.as_ref(),
-            &self.lease_user,
+            &self.caller,
             file_id,
             params,
             head_only,
@@ -151,7 +173,7 @@ impl<E: StreamEngine + 'static> GatewayAudio<E> {
         .await
         {
             Ok(media) => media,
-            Err(StreamFault::NotFound) => return Ok(None),
+            Err(StreamFault::NotFound | StreamFault::Refused) => return Ok(None),
             Err(fault) => return Err(backend_error(fault)),
         };
         if media.transcoded {
@@ -202,7 +224,7 @@ fn status(code: u16, headers: Vec<(String, String)>) -> ByteOutcome {
 /// boundary answers in Jellyfin's failure shape.
 fn jellyfin_fault(fault: StreamFault) -> ByteOutcome {
     match fault {
-        StreamFault::NotFound => status(404, Vec::new()),
+        StreamFault::NotFound | StreamFault::Refused => status(404, Vec::new()),
         StreamFault::Forbidden { .. } => status(403, Vec::new()),
         StreamFault::InvalidInput { .. } => status(400, Vec::new()),
         StreamFault::Capacity => status(
@@ -260,7 +282,7 @@ impl<E: StreamEngine + 'static> GatewayAudio<E> {
     ) -> ByteOutcome {
         let media = match open(
             self.engine.as_ref(),
-            &self.lease_user,
+            &self.caller,
             file_id,
             params,
             head_only,

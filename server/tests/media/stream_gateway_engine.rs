@@ -140,6 +140,7 @@ fn open(source: AudioSource, key: &str) -> StreamOpen {
         source,
         key: key.to_owned(),
         user_id: "user-1".to_owned(),
+        restricted: false,
         params: StreamParams::default(),
         head_checks_slots: false,
     }
@@ -151,6 +152,7 @@ fn open_transcode(key: &str, format: &str) -> StreamOpen {
         source: AudioSource::Local,
         key: key.to_owned(),
         user_id: "user-1".to_owned(),
+        restricted: false,
         params: StreamParams {
             format: Some(format.to_owned()),
             max_bitrate_kbps: None,

@@ -14515,6 +14515,11 @@ const NO_VIEW: &[(&[&str], &str)] = &[
             "droppedneedle_catalog::local::sql::ALBUM_FORMAT_COUNTS",
             "droppedneedle_catalog::local::sql::LED_ALBUM_COUNT",
             "droppedneedle_catalog::local::sql::APPEARANCE_COUNT",
+            "droppedneedle_catalog::local::sql::PLAYER_NATURAL_KEYS",
+            "droppedneedle_catalog::local::sql::PLAYER_NATURAL_PAGE_FROM",
+            "droppedneedle_catalog::local::sql::TRACK_KEY_SPAN",
+            "droppedneedle_catalog::local::sql::PLAYER_DRAWN_TRACKS",
+            "droppedneedle_catalog::local::sql::PLAYER_LISTED_TRACK_COUNT",
         ],
         "everyone's library: only `catalog::local` can name it, and only the files the \
          gates' `EVERYONES_READERS` lists, each where the view narrows nothing",
@@ -14555,6 +14560,31 @@ const NO_VIEW: &[(&[&str], &str)] = &[
         "read by id, or by a MusicBrainz id, and marked where it stands",
     ),
     (
+        &[
+            "droppedneedle_catalog::local::sql::PLAYER_TRACKS_IN",
+            "droppedneedle_catalog::local::sql::PLAYER_ALBUMS_IN",
+            "droppedneedle_catalog::local::sql::PLAYER_ALBUM_TRACK_PAGE",
+            "droppedneedle_catalog::local::sql::PLAYER_EXISTING",
+            "droppedneedle_catalog::local::sql::PLAYER_ALBUM_IDS",
+            "droppedneedle_catalog::local::sql::ARTIST_TAG_IDS",
+            "droppedneedle_catalog::local::sql::PLAYER_ALBUM_DISC_TOTALS",
+            "droppedneedle_catalog::local::sql::PLAYER_PLAY_STATS",
+            "droppedneedle_catalog::local::sql::PLAYER_ARTIST_DURATIONS",
+        ],
+        "a player app opens an item by id, or reads its tags, durations or plays; a list of \
+         the caller's (stars, sound matches) keeps their view over the rows it read \
+         (`tracks_by_ids`, `albums_by_ids`)",
+    ),
+    (
+        &["droppedneedle_catalog::local::sql::PLAYABLE_COUNTS"],
+        "the scan status counts the server's playable files",
+    ),
+    (
+        &["droppedneedle_catalog::jam::"],
+        "a Jam plays every song in its queue; what a person may add to it is the playback rule \
+         (`view::playable`)",
+    ),
+    (
         &["droppedneedle_catalog::local::sql::STATS_EXTRAS"],
         "the review, check-albums and last-scan counts are work on the one set of files, shown to \
          everyone",
@@ -14587,6 +14617,7 @@ const NO_VIEW: &[(&[&str], &str)] = &[
             "droppedneedle_catalog::discover::engine::sql::HISTORY_ARTISTS",
             "droppedneedle_catalog::discover::home::sql::PLAYED_ALBUMS",
             "droppedneedle_catalog::discover::home::sql::RECENT_PLAYS",
+            "droppedneedle_catalog::local::sql::PLAYER_HISTORY_ALBUMS",
             "droppedneedle_catalog::year::",
         ],
         "a person's own plays, hearts, ratings and playlists, read by id; a shelf of them marks \
@@ -14663,68 +14694,14 @@ const NO_VIEW: &[(&[&str], &str)] = &[
 
 /// Reads a later change makes answer for one person's view, by module or
 /// name, with the change that empties the entry.
-const NOT_SCOPED_YET: &[(&[&str], &str)] = &[
-    (
-        &[
-            "droppedneedle_acquire::requests::sql::MIX_LIBRARY_FILES",
-            "droppedneedle_catalog::local::sql::OWNED_GROUPS",
-        ],
-        "the Weekly Mix keeps what a person may play: goes when people add albums to their own \
+const NOT_SCOPED_YET: &[(&[&str], &str)] = &[(
+    &[
+        "droppedneedle_acquire::requests::sql::MIX_LIBRARY_FILES",
+        "droppedneedle_catalog::local::sql::OWNED_GROUPS",
+    ],
+    "the Weekly Mix keeps what a person may play: goes when people add albums to their own \
          library",
-    ),
-    (
-        &["droppedneedle_catalog::jam::"],
-        "a Jam's adds keep what a person may play: goes when the player apps and playback read \
-         the view",
-    ),
-    (
-        &["droppedneedle_compat::"],
-        "the Subsonic and Jellyfin lists: goes when the player apps and playback read the view",
-    ),
-    (
-        &[
-            "droppedneedle_catalog::local::sql::ARTIST_OFFSET_PAGE",
-            "droppedneedle_catalog::local::sql::ARTIST_TAG_IDS",
-            "droppedneedle_catalog::local::sql::PLAYABLE_COUNTS",
-            "droppedneedle_catalog::local::sql::PLAYER_ALBUMS_IN",
-            "droppedneedle_catalog::local::sql::PLAYER_ALBUMS_PLAYED",
-            "droppedneedle_catalog::local::sql::PLAYER_ALBUMS_PLAYED_COUNT",
-            "droppedneedle_catalog::local::sql::PLAYER_ALBUMS_UNPLAYED",
-            "droppedneedle_catalog::local::sql::PLAYER_ALBUMS_UNPLAYED_COUNT",
-            "droppedneedle_catalog::local::sql::PLAYER_ALBUM_ARTIST_PAGE",
-            "droppedneedle_catalog::local::sql::PLAYER_ALBUM_COUNT",
-            "droppedneedle_catalog::local::sql::PLAYER_ALBUM_DISC_TOTALS",
-            "droppedneedle_catalog::local::sql::PLAYER_ALBUM_IDS",
-            "droppedneedle_catalog::local::sql::PLAYER_ALBUM_PAGE",
-            "droppedneedle_catalog::local::sql::PLAYER_ALBUM_TRACK_PAGE",
-            "droppedneedle_catalog::local::sql::PLAYER_ALBUM_YEARS",
-            "droppedneedle_catalog::local::sql::PLAYER_ARTIST_DURATIONS",
-            "droppedneedle_catalog::local::sql::PLAYER_DRAWN_TRACKS",
-            "droppedneedle_catalog::local::sql::PLAYER_EXISTING",
-            "droppedneedle_catalog::local::sql::PLAYER_HISTORY_ALBUMS",
-            "droppedneedle_catalog::local::sql::PLAYER_KEYED_TRACKS_UNPLAYED",
-            "droppedneedle_catalog::local::sql::PLAYER_KEYED_TRACKS_UNPLAYED_COUNT",
-            "droppedneedle_catalog::local::sql::PLAYER_KEYED_TRACK_COUNT",
-            "droppedneedle_catalog::local::sql::PLAYER_LISTED_TRACK_COUNT",
-            "droppedneedle_catalog::local::sql::PLAYER_NATURAL_KEYS",
-            "droppedneedle_catalog::local::sql::PLAYER_NATURAL_PAGE_FROM",
-            "droppedneedle_catalog::local::sql::PLAYER_PLAY_STATS",
-            "droppedneedle_catalog::local::sql::PLAYER_TITLE_TRACK_PAGE",
-            "droppedneedle_catalog::local::sql::PLAYER_TRACKS_IN",
-            "droppedneedle_catalog::local::sql::PLAYER_TRACKS_OF_RECORDINGS",
-            "droppedneedle_catalog::local::sql::PLAYER_TRACKS_PLAYED",
-            "droppedneedle_catalog::local::sql::PLAYER_TRACKS_PLAYED_COUNT",
-            "droppedneedle_catalog::local::sql::PLAYER_TRACKS_UNPLAYED",
-            "droppedneedle_catalog::local::sql::PLAYER_TRACKS_UNPLAYED_COUNT",
-            "droppedneedle_catalog::local::sql::PLAYER_TRACK_COUNT",
-            "droppedneedle_catalog::local::sql::PLAYER_TRACK_PAGE",
-            "droppedneedle_catalog::local::sql::TRACK_KEY_SPAN",
-            "droppedneedle_catalog::local::sql::ARTIST_SONGS",
-        ],
-        "the player apps' reads, and the artist page's top songs picking a library copy to \
-         play: goes when the player apps and playback read the view",
-    ),
-];
+)];
 
 /// Every registered statement that reads a table in [`VIEW_TABLES`] keeps
 /// the reader's view: its text applies the rule (`:view_user`), it is the
@@ -14802,8 +14779,8 @@ fn every_library_read_keeps_the_readers_view() {
 }
 
 /// Reads whose rows come from a person's plays, ratings, follows, taste,
-/// picks or Discover and event feeds, which the sentinel does not seed: each
-/// still keeps only its album whenever it answers.
+/// picks, Discover and event feeds, or recording ids, which the sentinel
+/// does not seed: each still keeps only its album whenever it answers.
 const QUIET: &[&str] = &[
     "::A_YEAR_AGO",
     "::DECADE",
@@ -14830,6 +14807,10 @@ const QUIET: &[&str] = &[
     "::SEED_LATER",
     "::MIX_ARTIST_TRACKS",
     "::NEW_RELEASE_ARTISTS",
+    "::PLAYER_ALBUMS_PLAYED",
+    "::PLAYER_TRACKS_PLAYED",
+    "::PLAYER_KEYED_TRACKS_PLAYED",
+    "::PLAYER_TRACKS_OF_RECORDINGS",
 ];
 
 /// Where each bind `?` or `?N` of `text` sits, outside quoted literals,
@@ -15020,6 +15001,10 @@ fn sentinel_sees_only_its_album(kept: &[(String, String, String)]) {
                 Some("RADIO_TRACKS_BY_IDS") if nth == 0 => text_of(&format!("{shown}-t")),
                 Some("OWNED_ARTISTS" | "RADIO_TRACKS_BY_ARTISTS") if nth < 2 => {
                     text_of(&format!("{shown}-artist-mbid"))
+                }
+                Some("ARTIST_SONGS") => text_of(&format!("{shown}-artist-mbid")),
+                Some("PLAYER_TITLE_TRACK_PAGE" | "PLAYER_KEYED_TRACKS_UNPLAYED") if nth == 0 => {
+                    text_of(&format!("{shown} song"))
                 }
                 Some("POOL_OWNED_AMONG") => {
                     text_of(&format!(r#"["{shown}-group","{hidden}-group"]"#))

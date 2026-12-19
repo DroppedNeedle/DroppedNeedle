@@ -880,6 +880,133 @@ mod views {
         format!("{song} {} {}", artist_name(a.artist), a.title)
     }
 
+    /// The Subsonic and Jellyfin reads of `who`'s library hold only what it
+    /// shows: lists in a catalog order and a play-history order, random and
+    /// filtered pages, artists, years, ids read back, and the key their
+    /// `lastModified` moves with.
+    async fn player_apps_keep_the_library(
+        player: &local::store::LocalCatalog,
+        who: Who,
+        view: &local::view::LibraryView,
+        albums: &[Album],
+    ) {
+        use local::player::{AlbumOrder, AlbumQuery, OrderKey, TrackOrder, TrackQuery};
+        use local::stores::{ArtistScope, ArtistSort};
+        let shown: Vec<&Album> = albums.iter().filter(|a| who.sees(a.i)).collect();
+        let want: BTreeSet<String> = shown.iter().map(|a| album_id(a.i)).collect();
+        let songs: usize = shown.iter().map(|a| a.tracks).sum();
+        let listened = AlbumQuery {
+            listener: Some(who.id().to_owned()),
+            ..AlbumQuery::default()
+        };
+        for (query, order) in [
+            (AlbumQuery::default(), AlbumOrder::Title),
+            (listened, AlbumOrder::By(OrderKey::LastPlayed, true)),
+        ] {
+            let (page, total) = player
+                .albums(view, &query, order, 5000, 0)
+                .await
+                .expect("player albums");
+            let got: BTreeSet<String> = page.into_iter().map(|a| a.record.id).collect();
+            assert_eq!(
+                (got, total),
+                (want.clone(), want.len() as u64),
+                "{who:?} {order:?}"
+            );
+        }
+        let album_of = |id: &str| -> String { format!("v-al{}", &id[3..7]) };
+        let (tracks, total) = player
+            .tracks(view, &TrackQuery::default(), TrackOrder::Natural, 5000, 0)
+            .await
+            .expect("player tracks");
+        assert_eq!(
+            (tracks.len(), total),
+            (songs, songs as u64),
+            "{who:?} tracks"
+        );
+        assert!(
+            tracks.iter().all(|t| want.contains(&album_of(&t.id))),
+            "{who:?}"
+        );
+        let drawn = player
+            .track_page(view, &TrackQuery::default(), TrackOrder::Random, 50, 0)
+            .await
+            .expect("random tracks");
+        assert_eq!(drawn.len(), songs.min(50), "{who:?} random");
+        assert!(
+            drawn.iter().all(|t| want.contains(&album_of(&t.id))),
+            "{who:?}"
+        );
+        let rock = TrackQuery {
+            genre: Some("Rock".to_owned()),
+            ..TrackQuery::default()
+        };
+        let rock = player
+            .track_page(view, &rock, TrackOrder::Album, 5000, 0)
+            .await
+            .expect("genre tracks");
+        let rock_songs: usize = shown.iter().filter(|a| a.rock).map(|a| a.tracks).sum();
+        assert_eq!(rock.len(), rock_songs, "{who:?} rock");
+        let leads: BTreeSet<String> = shown
+            .iter()
+            .map(|a| format!("v-ar{:02}", a.artist))
+            .collect();
+        let named: BTreeSet<String> = player
+            .album_artist_page(view, None, false, 500, 0)
+            .await
+            .expect("album artists")
+            .into_iter()
+            .map(|artist| artist.id)
+            .collect();
+        assert_eq!(named, leads, "{who:?} album artists");
+        let (listed, total, _, _) = player
+            .list_artists(
+                view,
+                ArtistScope::AlbumArtists,
+                None,
+                ArtistSort::Name,
+                false,
+                500,
+                0,
+            )
+            .await
+            .expect("artists at an offset");
+        let listed: BTreeSet<String> = listed.into_iter().map(|artist| artist.id).collect();
+        assert_eq!(
+            (listed, total),
+            (leads.clone(), leads.len() as u64),
+            "{who:?}"
+        );
+        let years: BTreeSet<i64> = shown.iter().map(|a| a.year).collect();
+        let got: BTreeSet<i64> = player
+            .album_years(view)
+            .await
+            .expect("years")
+            .into_iter()
+            .collect();
+        assert_eq!(got, years, "{who:?} years");
+        let asked: Vec<String> = [0, 1, 2, 77, 99, 500].map(album_id).to_vec();
+        let kept: BTreeSet<String> = player
+            .albums_by_ids(view, &asked)
+            .await
+            .expect("albums by id")
+            .into_iter()
+            .map(|a| a.record.id)
+            .collect();
+        let want_kept: BTreeSet<String> = asked
+            .iter()
+            .filter(|id| want.contains(*id))
+            .cloned()
+            .collect();
+        assert_eq!(kept, want_kept, "{who:?} albums by id");
+        let (_, key) = player.revision_of(view).await.expect("change key");
+        assert_eq!(
+            key.is_empty(),
+            matches!(who, Who::Whole),
+            "{who:?} change key"
+        );
+    }
+
     fn rules(json: &str) -> String {
         url::form_urlencoded::byte_serialize(json.as_bytes()).collect()
     }
@@ -1498,6 +1625,7 @@ mod views {
         );
         let local =
             droppedneedle_catalog::metadata::library::LocalCatalog::new(runtime.db().clone());
+        let player = droppedneedle_catalog::local::store::LocalCatalog::new(runtime.db().clone());
         for who in Who::ALL.into_iter().chain([Who::None]) {
             let view = droppedneedle_catalog::local::view::LibraryView::mine(
                 &test_principal(who.id(), Role::User, "sess-1", SessionKind::Standard)
@@ -1618,6 +1746,7 @@ mod views {
                     .collect(),
                 "{who:?} catalog marks"
             );
+            player_apps_keep_the_library(&player, who, &view, &albums).await;
         }
 
         // A restricted person's ask waits; promoted, it reads as theirs, with

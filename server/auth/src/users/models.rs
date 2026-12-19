@@ -76,6 +76,25 @@ impl LibrarySetting {
             adds_need_approval,
         }
     }
+
+    /// Whether the adds of an account with this setting and `role` wait for
+    /// an admin: the account's switch, which only a `user` role keeps.
+    /// Trusted and admin never wait, and a demotion brings the switch back.
+    pub fn adds_wait(self, role: Role) -> bool {
+        self.adds_need_approval && role == Role::User
+    }
+
+    /// Whether the account's asks read as its own: always in a whole
+    /// library, and in an own one when its adds need no approval.
+    pub fn asks_open(self, role: Role) -> bool {
+        self.mode == LibraryMode::Whole || !self.adds_wait(role)
+    }
+
+    /// Whether the account may play only what its own library holds
+    /// approved (the playback rule): an own library whose adds wait.
+    pub fn restricted(self, role: Role) -> bool {
+        !self.asks_open(role)
+    }
 }
 
 /// A local-password credential row (the `local` auth provider).

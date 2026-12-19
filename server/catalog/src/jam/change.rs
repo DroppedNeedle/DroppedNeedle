@@ -24,7 +24,7 @@ use super::{IDLE_MS, MAX_PEOPLE, MAX_SENT, OBEY_MS};
 /// A live Jam as a change leaves it, and what there is to tell besides.
 pub(super) struct Change<'a> {
     pub(super) conn: &'a Connection,
-    now: i64,
+    pub(super) now: i64,
     pub row: JamRow,
     /// Its songs, once something has asked for them.
     songs: Option<Songs>,

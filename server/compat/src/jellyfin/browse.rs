@@ -21,6 +21,7 @@ use super::views::{
     AlbumFilter, AlbumView, ArtistScope, ArtistView, ItemSort, MAX_ITEMS, PlaylistView, ReadFailed,
     TrackFilter, TrackView,
 };
+use droppedneedle_catalog::local::view::LibraryView;
 
 // ===== Library browsing =====
 
@@ -32,7 +33,7 @@ pub(super) async fn views(
     Ok(json(
         StatusCode::OK,
         &BaseItemDtoQueryResult {
-            items: vec![library_view(&state, &authed.principal.id).await?],
+            items: vec![library_view(&state, &authed.principal.view()).await?],
             total_record_count: 1,
             start_index: 0,
         },
@@ -40,11 +41,14 @@ pub(super) async fn views(
 }
 
 /// The "Music" view as Views lists it and a fetch by its id answers it.
-async fn library_view(state: &JellyfinState, user_id: &str) -> Result<BaseItemDto, ReadFailed> {
+async fn library_view(
+    state: &JellyfinState,
+    view: &LibraryView,
+) -> Result<BaseItemDto, ReadFailed> {
     let library_id = state.ids.to_jf("library", LIBRARY_INTERNAL_ID);
     let (_, album_artists) = state
         .library
-        .artist_page(user_id, ArtistScope::Album, None, 0, 0)
+        .artist_page(view, ArtistScope::Album, None, 0, 0)
         .await?;
     Ok(builders::music_view(
         &library_id,
@@ -59,9 +63,11 @@ async fn library_view(state: &JellyfinState, user_id: &str) -> Result<BaseItemDt
 /// genres have no branch in the item lookup, so they are skipped.
 async fn fetch_items(
     state: &JellyfinState,
-    user_id: &str,
+    view: &LibraryView,
     resolved: &[(String, String)],
 ) -> Result<Vec<BaseItemDto>, ReadFailed> {
+    let user_id = view.user_id();
+    let everything = LibraryView::everything();
     let mut track_ids = Vec::new();
     let mut album_ids = Vec::new();
     let mut artist_ids = Vec::new();
@@ -82,7 +88,7 @@ async fn fetch_items(
     } else {
         state
             .library
-            .tracks_by_ids(user_id, &track_ids)
+            .tracks_by_ids(user_id, &everything, &track_ids)
             .await?
             .into_iter()
             .map(|t| (t.file_id.clone(), t))
@@ -95,7 +101,7 @@ async fn fetch_items(
         album_ids.dedup();
         state
             .library
-            .albums_by_ids(user_id, &album_ids)
+            .albums_by_ids(user_id, &everything, &album_ids)
             .await?
             .into_iter()
             .map(|a| (a.id.clone(), a))
@@ -106,7 +112,7 @@ async fn fetch_items(
     } else {
         state
             .library
-            .artists_by_ids(user_id, &artist_ids)
+            .artists_by_ids(user_id, &everything, &artist_ids)
             .await?
             .into_iter()
             .map(|a| (a.id.clone(), a))
@@ -123,7 +129,7 @@ async fn fetch_items(
         }
     }
     let library = if needs_library {
-        Some(library_view(state, user_id).await?)
+        Some(library_view(state, view).await?)
     } else {
         None
     };
@@ -195,7 +201,9 @@ async fn fetch_full_item(
             .playlist_item(&user.id, internal)
             .await?
             .map(|found| b.playlist_full(&found)),
-        "library" if internal == LIBRARY_INTERNAL_ID => Some(library_view(state, &user.id).await?),
+        "library" if internal == LIBRARY_INTERNAL_ID => {
+            Some(library_view(state, &user.view()).await?)
+        }
         _ => None,
     })
 }
@@ -293,7 +301,8 @@ pub(super) async fn browse(
     request: Request<Body>,
 ) -> Result<Response, ApiError> {
     let raw_query = request.uri().query().map(str::to_owned);
-    let user_id = authed.principal.id.clone();
+    let view = authed.principal.view();
+    let user_id = view.user_id();
     let q = CiParams::parse(raw_query.as_deref());
     let mut b = builder(&state);
     let start = params::qint(&q, "StartIndex", 0).max(0) as usize;
@@ -319,7 +328,7 @@ pub(super) async fn browse(
             .into_iter()
             .flatten()
             .collect();
-        let built = fetch_items(&state, &user_id, &resolved).await?;
+        let built = fetch_items(&state, &view, &resolved).await?;
         let (items, total) = page(&built, start, limit);
         return Ok(result(items, counted.then_some(total), start));
     }
@@ -344,7 +353,7 @@ pub(super) async fn browse(
     };
 
     if params::wants_favorites(&q) {
-        return favorites_browse(&state, &user_id, &types, played, paging).await;
+        return favorites_browse(&state, &view, &types, played, paging).await;
     }
 
     // Only artists sit directly in the library view, as in Jellyfin.
@@ -364,7 +373,7 @@ pub(super) async fn browse(
         let (tracks, total) = state
             .library
             .track_page(
-                &user_id,
+                &view,
                 &filter,
                 ItemSort::Disc,
                 start,
@@ -380,13 +389,13 @@ pub(super) async fn browse(
             let size = capped(limit);
             let (artists, total) = state
                 .library
-                .artist_page(&user_id, ArtistScope::All, search.as_deref(), start, size)
+                .artist_page(&view, ArtistScope::All, search.as_deref(), start, size)
                 .await?;
             let built = build_artists(&mut b, &artists);
             Ok(result(built, counted.then_some(total), start))
         }
         "MusicGenre" => {
-            let genres = state.library.genres().await?;
+            let genres = state.library.genres(&view).await?;
             let (genres, total) = page(&genres, start, limit);
             let mut built = Vec::with_capacity(genres.len());
             for g in &genres {
@@ -395,7 +404,7 @@ pub(super) async fn browse(
             Ok(result(built, counted.then_some(total), start))
         }
         "Playlist" => {
-            let views = state.library.playlists(&user_id).await?;
+            let views = state.library.playlists(user_id).await?;
             let (views, total) = page(&views, start, limit);
             let mut built = Vec::with_capacity(views.len());
             for v in &views {
@@ -406,7 +415,7 @@ pub(super) async fn browse(
         "Audio" => {
             audio_browse(
                 &state,
-                &user_id,
+                &view,
                 search.as_deref(),
                 &album_artist_ids,
                 &artist_ids,
@@ -420,7 +429,7 @@ pub(super) async fn browse(
         _ => {
             album_browse(
                 &state,
-                &user_id,
+                &view,
                 search.as_deref(),
                 &album_artist_ids,
                 &artist_ids,
@@ -440,7 +449,7 @@ pub(super) async fn browse(
 /// albums to the ones that are or are not played for the caller.
 pub(super) async fn favorites_browse(
     state: &JellyfinState,
-    user_id: &str,
+    view: &LibraryView,
     types: &[String],
     played: Option<bool>,
     paging: Paging,
@@ -456,10 +465,11 @@ pub(super) async fn favorites_browse(
         "MusicAlbum" => "album",
         _ => "track",
     };
+    let user_id = view.user_id();
     let ids = state.library.favorites(user_id, kind).await?;
     Ok(match kind {
         "track" => {
-            let mut tracks = state.library.tracks_by_ids(user_id, &ids).await?;
+            let mut tracks = state.library.tracks_by_ids(user_id, view, &ids).await?;
             if let Some(played) = played {
                 tracks.retain(|track| track.played == played);
             }
@@ -471,7 +481,7 @@ pub(super) async fn favorites_browse(
             )
         }
         "album" => {
-            let mut albums = state.library.albums_by_ids(user_id, &ids).await?;
+            let mut albums = state.library.albums_by_ids(user_id, view, &ids).await?;
             if let Some(played) = played {
                 albums.retain(|album| album.played == played);
             }
@@ -483,7 +493,7 @@ pub(super) async fn favorites_browse(
             )
         }
         _ => {
-            let artists = state.library.artists_by_ids(user_id, &ids).await?;
+            let artists = state.library.artists_by_ids(user_id, view, &ids).await?;
             let (artists, total) = page(&artists, start, limit);
             result(
                 build_artists(&mut b, &artists),
@@ -498,7 +508,7 @@ pub(super) async fn favorites_browse(
 #[allow(clippy::too_many_arguments)]
 pub(super) async fn audio_browse(
     state: &JellyfinState,
-    user_id: &str,
+    view: &LibraryView,
     search: Option<&str>,
     album_artist_ids: &[String],
     artist_ids: &[String],
@@ -544,7 +554,7 @@ pub(super) async fn audio_browse(
     filter.played = played;
     let (tracks, total) = state
         .library
-        .track_page(user_id, &filter, sort, start, size, counted)
+        .track_page(view, &filter, sort, start, size, counted)
         .await?;
     Ok(result(build_tracks(&mut b, &tracks), total, start))
 }
@@ -553,7 +563,7 @@ pub(super) async fn audio_browse(
 #[allow(clippy::too_many_arguments)]
 pub(super) async fn album_browse(
     state: &JellyfinState,
-    user_id: &str,
+    view: &LibraryView,
     search: Option<&str>,
     album_artist_ids: &[String],
     artist_ids: &[String],
@@ -614,7 +624,7 @@ pub(super) async fn album_browse(
     let filter = AlbumFilter { played, ..filter };
     let (albums, total) = state
         .library
-        .album_page(user_id, &filter, sort, start, size, counted)
+        .album_page(view, &filter, sort, start, size, counted)
         .await?;
     Ok(result(build_albums(&mut b, &albums), total, start))
 }
@@ -643,7 +653,7 @@ pub(super) async fn latest(
     let (albums, _) = state
         .library
         .album_page(
-            &authed.principal.id,
+            &authed.principal.view(),
             &AlbumFilter::default(),
             ItemSort::By(SortKey::Recent, true),
             0,
@@ -684,7 +694,7 @@ pub(super) async fn artists_scoped(
     let (artists, total) = state
         .library
         .artist_page(
-            &authed.principal.id,
+            &authed.principal.view(),
             scope,
             q.get("SearchTerm"),
             start,
@@ -703,14 +713,14 @@ pub(super) async fn artists_scoped(
 /// Both genre routes share one handler.
 pub(super) async fn genres(
     State(state): State<JellyfinState>,
-    _caller: Authed,
+    caller: Authed,
     request: Request<Body>,
 ) -> Result<Response, ApiError> {
     let raw_query = request.uri().query().map(str::to_owned);
     let q = CiParams::parse(raw_query.as_deref());
     let start = params::qint(&q, "StartIndex", 0).max(0) as usize;
     let limit = params::qint(&q, "Limit", 100).max(0) as usize;
-    let genres = state.library.genres().await?;
+    let genres = state.library.genres(&caller.principal.view()).await?;
     let (genres, total) = page(&genres, start, limit);
     let b = builder(&state);
     let mut built = Vec::with_capacity(genres.len());
@@ -729,10 +739,11 @@ pub(super) async fn genres(
 /// Quirk (v2): the key name `OfficialRatings` is kept as v2 wrote it.
 pub(super) async fn filters(
     State(state): State<JellyfinState>,
-    _caller: Authed,
+    caller: Authed,
 ) -> Result<Response, ApiError> {
-    let genres = state.library.genres().await?;
-    let years = state.library.years().await?;
+    let view = caller.principal.view();
+    let genres = state.library.genres(&view).await?;
+    let years = state.library.years(&view).await?;
     Ok(json(
         StatusCode::OK,
         &serde_json::json!({
@@ -812,7 +823,7 @@ pub(super) async fn similar(
     if let Some(seed) = seed {
         let tracks = state
             .library
-            .sound_similar(&ctx.principal.id, seed, limit)
+            .sound_similar(&ctx.principal.view(), seed, limit)
             .await?;
         if !tracks.is_empty() {
             let mut b = builder(&state);
@@ -843,7 +854,7 @@ pub(super) async fn similar(
     let (tracks, _) = state
         .library
         .track_page(
-            &ctx.principal.id,
+            &ctx.principal.view(),
             &filter,
             ItemSort::Catalog,
             0,

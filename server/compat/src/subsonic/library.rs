@@ -16,6 +16,7 @@ use super::views::{ViewTrack, iso};
 use super::{Ctx, Outcome, jam};
 use crate::library::{CompatError, SoundSeed};
 use crate::subsonic::principal::CompatPrincipal;
+use crate::subsonic::store::Kept;
 use droppedneedle_library::tags::lyrics::{AgentRole, LyricsKind, LyricsTrack};
 
 /// Max play-queue items.
@@ -69,7 +70,7 @@ async fn served_entries(
     }
     let by_id = ctx
         .store
-        .get_tracks_by_file_ids(&file_ids)
+        .get_tracks_by_file_ids(Kept::Any, &file_ids)
         .await
         .map_err(Ctx::store_err)?;
     Ok(entries
@@ -181,7 +182,7 @@ pub(super) async fn served_tracks(
 ) -> Result<Vec<ViewTrack>, SubsonicError> {
     let by_id = ctx
         .store
-        .get_tracks_by_file_ids(file_ids)
+        .get_tracks_by_file_ids(Kept::Any, file_ids)
         .await
         .map_err(Ctx::store_err)?;
     Ok(file_ids
@@ -494,7 +495,7 @@ pub async fn starred_lists(
         .collect();
     let tracks_by_id = ctx
         .store
-        .get_tracks_by_file_ids(&track_ids)
+        .get_tracks_by_file_ids(Kept::Library, &track_ids)
         .await
         .map_err(Ctx::store_err)?;
     let songs: Vec<super::views::ViewTrack> = track_ids
@@ -734,7 +735,7 @@ pub async fn queue_entries(
         .map_err(Ctx::store_err)?;
     let mapped = ctx
         .store
-        .get_tracks_by_file_ids(&queue.file_ids)
+        .get_tracks_by_file_ids(Kept::Any, &queue.file_ids)
         .await
         .map_err(Ctx::store_err)?;
     let (tracks, current_index, position_ms) = crate::queues::kept(&queue, &mapped);
@@ -878,7 +879,7 @@ pub async fn get_bookmarks(ctx: &Ctx<'_>) -> Result<Outcome, SubsonicError> {
         .collect::<Vec<_>>();
     let mapped = ctx
         .store
-        .get_tracks_by_file_ids(&file_ids)
+        .get_tracks_by_file_ids(Kept::Any, &file_ids)
         .await
         .map_err(Ctx::store_err)?;
     let mut bookmarks = Vec::new();
@@ -1445,7 +1446,7 @@ pub async fn similar_songs_query(
     if let Some(seed) = seed {
         let found = ctx
             .store
-            .sound_similar(&user_id, seed, count)
+            .sound_similar(seed, count)
             .await
             .map_err(Ctx::store_err)?;
         if !found.is_empty() {

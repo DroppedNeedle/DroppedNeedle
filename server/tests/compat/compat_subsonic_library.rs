@@ -3786,3 +3786,252 @@ async fn multi_album_artist_ownership_and_credits_in_subsonic() {
 
     rig.stop().await;
 }
+
+/// The playback rule, on every route that plays or downloads a library
+/// file. A person whose library is restricted (an own library whose adds
+/// wait) plays a track only when its album is approved into their library,
+/// or someone who may play it put it in a playlist they can read; the
+/// native, Subsonic and Jellyfin streams and the download all answer
+/// anything else as an unknown id. Their apps' lists hold only their own
+/// library, with a `lastModified` of their own that moves with it, and
+/// they cannot widen what they play by adding a song to someone else's
+/// playlist. Anyone else plays every track.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_restricted_library_plays_only_what_it_may() {
+    let rig = CompatApp::start("compat-playback-rule").await;
+    let client = Client::player(&rig);
+    let ids = Ids::read(&client).await;
+    let (one, airbag) = (ids.song("One"), ids.song("Airbag"));
+    let local = |id: &str| id.trim_start_matches("tr-").to_owned();
+    let (one_file, airbag_file) = (local(&one), local(&airbag));
+    let token = rig.jellyfin_auth();
+    let jellyfin_track = |title: &'static str| {
+        let token = token.clone();
+        let rig = &rig;
+        async move {
+            let (status, body) = rig
+                .app
+                .call(
+                    "GET",
+                    &format!(
+                        "/jellyfin/Items?Recursive=true&IncludeItemTypes=Audio&SearchTerm={title}"
+                    ),
+                    &[("X-Emby-Authorization", token.as_str())],
+                    None,
+                )
+                .await;
+            assert_eq!(status, StatusCode::OK, "{body}");
+            body["Items"][0]["Id"]
+                .as_str()
+                .expect("jellyfin id")
+                .to_owned()
+        }
+    };
+    let (one_jf, airbag_jf) = (jellyfin_track("One").await, jellyfin_track("Airbag").await);
+    let alice = player_session(&rig).await;
+    let alice_id: String = rig
+        .app
+        .db()
+        .query_row(
+            "SELECT id FROM auth_users WHERE username = ?1",
+            [PLAYER],
+            |row| row.get(0),
+        )
+        .expect("the player's id");
+    let album_of = |file: &str| -> String {
+        rig.app
+            .db()
+            .query_row(
+                "SELECT local_album_id FROM local_tracks WHERE id = ?1",
+                [file],
+                |row| row.get(0),
+            )
+            .expect("the track's album")
+    };
+    // What each route answers `who` for `file`: plays, or is unknown.
+    let plays = |who: String, file: String, jf: String| {
+        let (client, rig, token) = (&client, &rig, token.clone());
+        async move {
+            let native = rig
+                .app
+                .raw(
+                    "GET",
+                    &format!("/api/v3/stream/local/{file}"),
+                    &[("authorization", who.as_str())],
+                    None,
+                )
+                .await
+                .0;
+            let download = rig
+                .app
+                .raw(
+                    "GET",
+                    &format!("/api/v3/download/local/track/{file}"),
+                    &[("authorization", who.as_str())],
+                    None,
+                )
+                .await
+                .0;
+            let subsonic = client
+                .get(
+                    "stream",
+                    &[("id", &format!("tr-{file}")), ("format", "raw")],
+                )
+                .await;
+            let subsonic = if subsonic.content_type().starts_with("audio/") {
+                200
+            } else {
+                assert_code(&subsonic, 70, &file);
+                404
+            };
+            let jellyfin = rig
+                .app
+                .raw(
+                    "GET",
+                    &format!("/jellyfin/Audio/{jf}/stream?static=true"),
+                    &[("X-Emby-Authorization", token.as_str())],
+                    None,
+                )
+                .await
+                .0;
+            [
+                native.as_u16(),
+                download.as_u16(),
+                subsonic,
+                jellyfin.as_u16(),
+            ]
+        }
+    };
+    const PLAYS: [u16; 4] = [200, 200, 200, 200];
+    const UNKNOWN: [u16; 4] = [404, 404, 404, 404];
+    assert_eq!(
+        plays(alice.clone(), one_file.clone(), one_jf.clone()).await,
+        PLAYS,
+        "a whole library plays anything"
+    );
+    let changed = || async {
+        client.ok("getIndexes", &[]).await["indexes"]["lastModified"]
+            .as_i64()
+            .expect("lastModified")
+    };
+    let everyone = changed().await;
+
+    // Restricted, with Airbag's album approved: that plays, One does not,
+    // and the lists hold the one album.
+    rig.app
+        .seed(format!(
+            "UPDATE auth_users SET library_mode = 'own', adds_need_approval = 1 WHERE id = '{alice_id}'; \
+             INSERT INTO library_user_albums (user_id, local_album_id, state, changed_at) \
+             VALUES ('{alice_id}', '{}', 'added', 1), ('{alice_id}', '{}', 'asked', 2);",
+            album_of(&airbag_file),
+            album_of(&one_file),
+        ))
+        .await;
+    assert_eq!(
+        plays(alice.clone(), airbag_file.clone(), airbag_jf.clone()).await,
+        PLAYS
+    );
+    assert_eq!(
+        plays(alice.clone(), one_file.clone(), one_jf.clone()).await,
+        UNKNOWN,
+        "an ask waits"
+    );
+    let albums = client
+        .ok("getAlbumList2", &[("type", "alphabeticalByName")])
+        .await;
+    let names: Vec<&str> = albums["albumList2"]["album"]
+        .as_array()
+        .expect("albums")
+        .iter()
+        .map(|album| album["name"].as_str().expect("name"))
+        .collect();
+    assert_eq!(names, ["OK Computer"], "the lists keep the library");
+    let (status, items) = rig
+        .app
+        .call(
+            "GET",
+            "/jellyfin/Items?Recursive=true&IncludeItemTypes=MusicAlbum",
+            &[("X-Emby-Authorization", token.as_str())],
+            None,
+        )
+        .await;
+    assert_eq!(
+        (status, items["TotalRecordCount"].as_u64()),
+        (StatusCode::OK, Some(1))
+    );
+    let mine = changed().await;
+    assert_ne!(
+        mine, everyone,
+        "a library of one's own has a time of its own"
+    );
+    rig.app
+        .seed(format!(
+            "INSERT INTO library_user_albums (user_id, local_album_id, state, changed_at) \
+             SELECT '{alice_id}', local_album_id, 'added', 3 FROM local_tracks \
+             WHERE id = (SELECT id FROM local_tracks WHERE title = 'Teardrop')",
+        ))
+        .await;
+    assert!(changed().await > mine, "it moves with the library");
+
+    // Bob, who sees the whole library, shares a playlist holding One with
+    // her: it plays for her while he may play it, and not once his own
+    // library is restricted without it.
+    let bob = rig.app.login_user("bob").await;
+    rig.app
+        .seed(format!(
+            "INSERT INTO catalog_playlists (id, name, created_at, updated_at, user_id, is_public) \
+             VALUES ('bobs', 'Bob', 1, 1, '{bob}', 0); \
+             INSERT INTO catalog_playlist_members (playlist_id, user_id, can_edit, added_at) \
+             VALUES ('bobs', '{alice_id}', 1, 1); \
+             INSERT INTO catalog_playlist_tracks (id, playlist_id, position, track_name, \
+             artist_name, album_name, source_type, created_at, library_file_id) \
+             VALUES ('e-one', 'bobs', 0, 'One', 'U2', 'Achtung Baby', 'local', 1, '{one_file}');",
+            bob = bob.user_id,
+        ))
+        .await;
+    assert_eq!(
+        plays(alice.clone(), one_file.clone(), one_jf.clone()).await,
+        PLAYS,
+        "a playlist of someone who may play it"
+    );
+    assert_eq!(
+        plays(bob.authorization.clone(), one_file.clone(), one_jf.clone()).await[0],
+        200
+    );
+    // She may add to his playlist only what she may play.
+    let added = client
+        .get(
+            "updatePlaylist",
+            &[
+                ("playlistId", "pl-bobs"),
+                (
+                    "songIdToAdd",
+                    &format!("tr-{}", local(&ids.song("Paranoid Android"))),
+                ),
+            ],
+        )
+        .await;
+    assert_ok(&added, "a song of hers");
+    let refused = client
+        .get(
+            "updatePlaylist",
+            &[
+                ("playlistId", "pl-bobs"),
+                ("songIdToAdd", &format!("tr-{}", local(&ids.song("Song A")))),
+            ],
+        )
+        .await;
+    assert_code(&refused, 50, "a song she may not play");
+    rig.app
+        .seed(format!(
+            "UPDATE auth_users SET library_mode = 'own', adds_need_approval = 1 WHERE id = '{}';",
+            bob.user_id
+        ))
+        .await;
+    assert_eq!(
+        plays(alice, one_file, one_jf).await,
+        UNKNOWN,
+        "nor his, once his adds wait"
+    );
+    rig.stop().await;
+}

@@ -247,7 +247,11 @@ pub fn catalog_setup_at(
             collections,
             catalog,
             artwork,
-            library_files: LibraryFiles::new(platform.db.clone(), library.core.root_source()),
+            library_files: LibraryFiles::new(
+                platform.db.clone(),
+                platform.clock.clone(),
+                library.core.root_source(),
+            ),
             download_readiness,
             cover_warm,
             jobs: JobQueue::new(platform.db.clone(), platform.clock.clone()),
@@ -1074,7 +1078,7 @@ impl StreamFolder {
         ));
         let queue = JobQueue::new(self.platform.db.clone(), self.platform.clock.clone());
         Gateway::new(
-            LibraryFiles::new(self.platform.db.clone(), roots),
+            LibraryFiles::new(self.platform.db.clone(), self.platform.clock.clone(), roots),
             PluginStreams {
                 host: idle_host(
                     &self.platform,

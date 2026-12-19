@@ -67,7 +67,11 @@ fn scripted_lyrics() -> ScriptedLyrics {
 /// the metadata catalog holds no releases and calls no provider.
 pub(crate) fn deps(beside: &AuthRig, db: &Db, lyrics: Option<Arc<dyn LyricsPort>>) -> LibraryDeps {
     let catalog = LocalCatalog::new(db.clone());
-    let files = LibraryFiles::new(db.clone(), SharedResolver::default());
+    let files = LibraryFiles::new(
+        db.clone(),
+        beside.platform.clock.clone(),
+        SharedResolver::default(),
+    );
     let releases = crate::common::bundles::offline_catalog(db, beside.deps.clone());
     let covers = droppedneedle_catalog::wiring::artwork(
         &beside.platform,
@@ -1041,7 +1045,15 @@ async fn the_seeded_catalog_reads_back() {
     // stay out.
     let (artists, total, led, contributors) = fixture
         .catalog
-        .list_artists(ArtistScope::All, None, ArtistSort::Name, false, 50, 0)
+        .list_artists(
+            &LibraryView::everything(),
+            ArtistScope::All,
+            None,
+            ArtistSort::Name,
+            false,
+            50,
+            0,
+        )
         .await
         .expect("artists list");
     assert_eq!((total, led, contributors), (3, 2, 1), "artists");
@@ -1050,6 +1062,7 @@ async fn the_seeded_catalog_reads_back() {
     let (scoped, total, _, _) = fixture
         .catalog
         .list_artists(
+            &LibraryView::everything(),
             ArtistScope::Contributors,
             None,
             ArtistSort::Name,
@@ -2863,7 +2876,11 @@ async fn app_lyrics_lookups_are_capped_per_person_per_hour() {
         });
         let service = LyricsService::new(
             LocalCatalog::new(db.clone()),
-            LibraryFiles::new(db.clone(), SharedResolver::default()),
+            LibraryFiles::new(
+                db.clone(),
+                Arc::new(clock.clone()),
+                SharedResolver::default(),
+            ),
             online.clone(),
             Arc::new(clock.clone()),
         );

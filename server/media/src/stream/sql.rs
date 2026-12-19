@@ -5,7 +5,7 @@
 #![allow(unused_parens, clippy::double_parens)]
 
 use droppedneedle_library::corrections::continuation::CURRENT_TRACK;
-use droppedneedle_library::{copy_of_group, named_group_guess};
+use droppedneedle_library::{copy_of_group, current_track, named_group_guess};
 
 droppedneedle_kernel::sql! {
     /// The track columns a `CatalogFile` is read from, in its mapper's order.
@@ -42,4 +42,32 @@ droppedneedle_kernel::sql! {
     pub(super) ALBUM_BY_RELEASE = ALBUM_IDENTITIES
         + " WHERE lower(e.release_mbid) = ?1 AND NOT " + (named_group_guess!("b.id"))
         + LIVE_OLDEST;
+    /// The stream keys among `?2` (a JSON list) that person `?1`, whose
+    /// library is restricted, may play at `?3` (ms). A key that continued
+    /// into another track is judged as that track. One of three, each an
+    /// indexed probe:
+    /// 1. the track's album is `added` in their own library;
+    /// 2. it is in a playlist someone else owns that they may read (public
+    ///    or shared with them), and that owner may play it: the owner is
+    ///    not restricted, or the album is `added` in theirs;
+    /// 3. it is placed in the queue of the live Jam they are in.
+    pub(super) MAY_PLAY = "SELECT j.value FROM json_each(?2) j CROSS JOIN local_tracks t \
+         ON t.id = (" + (current_track!("j.value")) + ") \
+         WHERE EXISTS (SELECT 1 FROM library_user_albums m WHERE m.user_id = ?1 \
+         AND m.local_album_id = t.local_album_id AND m.state = 'added') \
+         OR EXISTS (SELECT 1 FROM catalog_playlist_tracks e \
+         JOIN catalog_playlists p ON p.id = e.playlist_id \
+         JOIN auth_users o ON o.id = p.user_id \
+         WHERE e.library_file_id = t.id AND p.user_id <> ?1 \
+         AND (p.is_public <> 0 OR EXISTS (SELECT 1 FROM catalog_playlist_members pm \
+         WHERE pm.playlist_id = p.id AND pm.user_id = ?1)) \
+         AND (NOT (o.library_mode = 'own' AND o.adds_need_approval = 1 AND o.role = 'user') \
+         OR EXISTS (SELECT 1 \
+         FROM library_user_albums om WHERE om.user_id = o.id \
+         AND om.local_album_id = t.local_album_id AND om.state = 'added'))) \
+         OR EXISTS (SELECT 1 FROM catalog_jam_people jp \
+         JOIN catalog_jams jj ON jj.id = jp.jam_id AND jj.expires_at > ?3 \
+         JOIN catalog_jam_songs s ON s.jam_id = jj.id AND s.place IS NOT NULL \
+         WHERE jp.user_id = ?1 AND jp.state = 'joined' \
+         AND (" + (current_track!("s.track_id")) + ") = t.id)";
 }

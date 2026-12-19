@@ -354,7 +354,7 @@ impl CollectionsPlaylistBridge {
                 }
                 Ok(())
             }
-            Written::Missing => Err(SpotifyError::Store(format!(
+            Written::Missing | Written::Refused => Err(SpotifyError::Store(format!(
                 "playlist {playlist_id} is gone"
             ))),
         }
@@ -391,7 +391,7 @@ impl CollectionsPlaylistBridge {
             .map_err(|error| error.to_string())?
         {
             Written::Done(()) => Ok(true),
-            Written::Missing => Err(format!("playlist {playlist_id} is gone")),
+            Written::Missing | Written::Refused => Err(format!("playlist {playlist_id} is gone")),
         }
     }
 }

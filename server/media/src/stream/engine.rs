@@ -116,6 +116,10 @@ pub struct StreamOpen {
     pub key: String,
     /// Lease principal (the session user id).
     pub user_id: String,
+    /// The caller may play only what their library holds approved (the
+    /// playback rule): a local read checks it before taking a lease. Every
+    /// other caller plays any track, at no cost.
+    pub restricted: bool,
     /// Transcode hints from the query string.
     pub params: StreamParams,
     /// Refuse a HEAD of a transcode with [`StreamFault::Capacity`] while no
@@ -201,6 +205,9 @@ pub enum StreamFault {
     },
     /// Direct or transcode leases exhausted. Routes answer 429 + Retry-After.
     Capacity,
+    /// The playback rule refuses the track to this caller. Every protocol
+    /// answers it as an unknown id, and nothing else is tried for it.
+    Refused,
     /// The source failed the read.
     Upstream {
         /// Which source failed.

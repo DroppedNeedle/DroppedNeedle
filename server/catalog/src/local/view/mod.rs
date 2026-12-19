@@ -21,9 +21,11 @@
 //! everyone's less theirs, so everyone's are counted once for all.
 
 pub(crate) mod albums;
+pub(crate) mod apps;
 pub(crate) mod artists;
 pub(crate) mod kept;
 pub(crate) mod marks;
+pub(crate) mod playable;
 mod reads;
 pub(crate) mod sql;
 pub(crate) mod tallies;
@@ -31,7 +33,7 @@ pub(crate) mod tracks;
 
 use std::collections::HashMap;
 
-use droppedneedle_auth::{Admin, LibraryMode, Principal, RoleRequired};
+use droppedneedle_auth::{Admin, LibraryMode, LibrarySetting, Principal, Role, RoleRequired};
 use droppedneedle_library::holdings;
 use rusqlite::types::Value;
 use rusqlite::{Connection, Row, Statement};
@@ -73,6 +75,17 @@ impl LibraryView {
     /// Every album the server holds, marked for the caller.
     pub fn server(caller: &Principal) -> Self {
         Self::asked(caller, LibraryViewKind::Server)
+    }
+
+    /// A player app caller's own library, from the account the app
+    /// password proved: as [`Self::mine`] reads a signed-in person's.
+    pub fn of_app(user_id: &str, role: Role, library: LibrarySetting) -> Self {
+        Self {
+            kind: LibraryViewKind::Mine,
+            user_id: user_id.to_owned(),
+            whole: library.mode == LibraryMode::Whole,
+            open: library.asks_open(role),
+        }
     }
 
     #[cfg(test)]

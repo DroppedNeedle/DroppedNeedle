@@ -98,7 +98,9 @@ pub(super) async fn audio(
     let query = request.uri().query().map(str::to_owned);
     // Leases count against the caller, like the native stream routes.
     let mut state = state;
-    state.engine = state.engine.for_caller(&caller.principal.id);
+    state.engine = state
+        .engine
+        .for_caller(&caller.principal.id, caller.principal.restricted());
     // Tails match case-insensitively: Finamp asks for `Universal`.
     let tail = tail.to_ascii_lowercase();
     match tail.as_str() {
@@ -328,7 +330,7 @@ async fn original_file(
     let conditions = StreamConditions::from_headers(headers);
     let mut outcome = state
         .engine
-        .for_caller(&caller.id)
+        .for_caller(&caller.id, caller.restricted())
         .play_jellyfin_conditional(&internal, &StreamParams::original(), conditions, head)
         .await;
     if download && matches!(outcome.status, 200 | 206) {
@@ -399,7 +401,9 @@ pub(super) async fn audio_head(
     let headers = request.headers().clone();
     let query = request.uri().query().map(str::to_owned);
     let mut state = state;
-    state.engine = state.engine.for_caller(&caller.principal.id);
+    state.engine = state
+        .engine
+        .for_caller(&caller.principal.id, caller.principal.restricted());
     if tail == HLS_PLAYLIST {
         let (parts, body) = hls_playlist(&state, query.as_deref(), &item_id)
             .await

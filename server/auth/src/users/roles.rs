@@ -225,7 +225,13 @@ impl Principal {
     /// which only a `user` role keeps. Trusted and admin never wait, and a
     /// demotion brings the switch back.
     pub fn adds_wait(&self) -> bool {
-        self.library.adds_need_approval && self.role == Role::User
+        self.library.adds_wait(self.role)
+    }
+
+    /// Whether this person may play only what their library holds approved:
+    /// an own library whose adds wait ([`LibrarySetting::restricted`]).
+    pub fn restricted(&self) -> bool {
+        self.library.restricted(self.role)
     }
 
     /// Whether this is a signed-in admin, the test [`Admin`] makes, without

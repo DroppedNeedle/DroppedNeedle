@@ -327,6 +327,35 @@ impl LocalCatalog {
         .await
     }
 
+    /// The artists among `ids` that `view` keeps, in `ids` order, at most
+    /// `limit`, each with the counts the view keeps. A narrowed view keeps
+    /// an artist that leads or appears on one of its albums; one that
+    /// narrows nothing keeps the first `limit`, as a read with no view.
+    pub async fn kept_artists(
+        &self,
+        view: &LibraryView,
+        ids: &[String],
+        limit: usize,
+    ) -> Result<Vec<ArtistRecord>, StoreError> {
+        if ids.is_empty() || limit == 0 {
+            return Ok(Vec::new());
+        }
+        let view = view.clone();
+        let wanted = ids.to_vec();
+        self.read("library.artists.list", move |conn| {
+            let seen = super::view::Seen::rule_in(conn, &view)?;
+            if seen.is_everything() {
+                let first = &wanted[..limit.min(wanted.len())];
+                return super::sqlite::hydrate_artists_on_conn(conn, &seen, first, false);
+            }
+            let mut artists = super::sqlite::hydrate_artists_on_conn(conn, &seen, &wanted, false)?;
+            artists.retain(|artist| artist.album_count > 0 || artist.appearance_album_count > 0);
+            artists.truncate(limit);
+            Ok(artists)
+        })
+        .await
+    }
+
     /// The release groups among `groups`, as the catalog spells them, that
     /// a live album with a folder image or an embedded picture is
     /// identified as.

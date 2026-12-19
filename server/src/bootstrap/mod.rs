@@ -542,7 +542,11 @@ pub(crate) async fn build_on(
             collections: collections_state,
             catalog,
             artwork,
-            library_files: LibraryFiles::new(db.clone(), library.core.root_source()),
+            library_files: LibraryFiles::new(
+                db.clone(),
+                p.clock.clone(),
+                library.core.root_source(),
+            ),
             download_readiness: Arc::new(acquire.readiness.clone()),
             cover_warm,
             jobs: queues.queue().clone(),

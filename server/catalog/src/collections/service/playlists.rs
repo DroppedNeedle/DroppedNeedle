@@ -32,6 +32,7 @@ use crate::collections::store::playlists::{
 };
 use crate::collections::{discover_lists, rotation};
 use crate::local::player::PlayerTrack;
+use crate::local::view::LibraryView;
 use crate::metadata::clean_recording;
 use droppedneedle_kernel::playlist_files::{self, Entry};
 
@@ -255,6 +256,14 @@ pub(super) fn rotation_read_only() -> CollectionsError {
     }
 }
 
+/// The 403 for songs a person whose library is restricted may not play,
+/// added to someone else's playlist.
+fn unplayable_songs() -> CollectionsError {
+    CollectionsError::Forbidden {
+        message: "You can only add songs you can play to someone else's playlist".to_owned(),
+    }
+}
+
 /// The 403 for a change to a list Discover keeps for its owner's apps.
 fn discover_list_read_only() -> CollectionsError {
     CollectionsError::Forbidden {
@@ -420,6 +429,7 @@ impl CollectionsService<'_> {
     ) -> Result<T, CollectionsError> {
         match written {
             Written::Done(value) => Ok(value),
+            Written::Refused => Err(unplayable_songs()),
             Written::Missing => {
                 self.require_owner(user_id, playlist_id).await?;
                 if rotation::store::idea_of(&self.state.db, user_id, playlist_id)
@@ -453,6 +463,7 @@ impl CollectionsService<'_> {
     ) -> Result<T, CollectionsError> {
         match written {
             Written::Done(value) => Ok(value),
+            Written::Refused => Err(unplayable_songs()),
             Written::Missing => match self
                 .playlists()
                 .visible_to(user_id)
@@ -786,7 +797,7 @@ impl CollectionsService<'_> {
         let tracks = self
             .state
             .items
-            .tracks_by_ids(&ids)
+            .tracks_by_ids(&LibraryView::everything(), &ids)
             .await
             .map_err(library_error)?;
         let by_id: HashMap<String, PlayerTrack> = tracks

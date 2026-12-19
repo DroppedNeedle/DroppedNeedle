@@ -940,6 +940,11 @@ const EVERYONES_READS: &[&str] = &[
     "favorite_track_page_like",
     "favorite_track_page_words",
     "favorite_track_count_words",
+    "PLAYER_NATURAL_KEYS",
+    "PLAYER_NATURAL_PAGE_FROM",
+    "TRACK_KEY_SPAN",
+    "PLAYER_DRAWN_TRACKS",
+    "PLAYER_LISTED_TRACK_COUNT",
 ];
 
 /// The files that may name [`EVERYONES_READS`], each running them only
@@ -951,7 +956,9 @@ const EVERYONES_READERS: &[Place] = &[
     ),
     place(
         "catalog/src/local/view/",
-        "the server's size, and each aggregate's `Everything` lead",
+        "the server's size, each aggregate's `Everything` lead, and the player apps' \
+         whole-library shortcuts (drawn keys, deep-page checkpoints), taken only where the \
+         caller's view narrows nothing",
     ),
     place(
         "catalog/src/local/rules/eval.rs",
@@ -963,7 +970,8 @@ const EVERYONES_READERS: &[Place] = &[
     ),
     place(
         "catalog/src/local/player.rs",
-        "the player apps, which read the whole server until they take the view",
+        "the player apps' maintained totals, taken only where the caller's view narrows \
+         nothing",
     ),
 ];
 

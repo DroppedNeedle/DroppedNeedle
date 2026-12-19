@@ -611,6 +611,7 @@ impl LocalCatalog {
                 // what is, rather than shuffle every track.
                 let drawn = self
                     .track_ids(
+                        &LibraryView::everything(),
                         &TrackQuery::default(),
                         None,
                         TrackOrder::Random,
@@ -618,6 +619,7 @@ impl LocalCatalog {
                         0,
                     )
                     .await?
+                    .map(|(ids, _)| ids)
                     .unwrap_or_default();
                 let view_for_surprise = view.clone();
                 let surprise = self
@@ -650,8 +652,10 @@ impl LocalCatalog {
         let open = TrackQuery::default();
         let added = |desc| TrackOrder::By(OrderKey::Added, desc);
         let draw = async |q: &TrackQuery, order, n| {
-            let ids = self.track_ids(q, None, order, n, 0).await?;
-            Ok::<_, StoreError>(ids.unwrap_or_default())
+            let ids = self
+                .track_ids(&LibraryView::everything(), q, None, order, n, 0)
+                .await?;
+            Ok::<_, StoreError>(ids.map(|(ids, _)| ids).unwrap_or_default())
         };
         let era = match decade {
             Some(y) => {

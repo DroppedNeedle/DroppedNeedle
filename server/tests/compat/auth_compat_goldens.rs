@@ -2,6 +2,7 @@
 //! the binary split with the getAvatar 403-as-text message, Jellyfin 401s
 //! with the login echo, and account-password rejection on both protocols.
 
+use droppedneedle_auth::LibrarySetting;
 use droppedneedle_auth::compat_auth::jellyfin::{
     JellyfinRequest, JellyfinUser, MAX_AUTH_VALUE_LENGTH, PolicyFacts, SessionFacts, UNAUTHORIZED,
     authenticate_by_name, effective_name, extract_client, extract_device, extract_token,
@@ -510,6 +511,7 @@ fn jellyfin_effective_name_treats_empty_as_absent() {
         username_display: Some(String::new()),
         display_name: "Alice Liddell".to_owned(),
         role: "user".to_owned(),
+        library: LibrarySetting::WHOLE,
         last_used_at: None,
     };
     assert_eq!(effective_name(&blank_display), "alice");
@@ -577,6 +579,7 @@ fn jellyfin_user() -> JellyfinUser {
         username_display: Some("Alice".to_owned()),
         display_name: "Alice Liddell".to_owned(),
         role: "admin".to_owned(),
+        library: LibrarySetting::WHOLE,
         last_used_at: None,
     }
 }

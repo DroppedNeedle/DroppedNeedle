@@ -10,7 +10,7 @@
 //! `availability = 'indexed'`.
 
 use std::collections::{HashMap, HashSet};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 use super::sqlite::like_pattern;
 use droppedneedle_kernel::db::fold_text;
@@ -24,7 +24,9 @@ use super::sql;
 use super::sqlite::TextSearch;
 use super::store::{LocalCatalog, album_row, count, first, rows, scalar, unsigned};
 use super::stores::{AlbumRecord, ArtistRecord, StoreError};
-use super::view::Seen;
+use super::view::apps::kept_albums;
+use super::view::{LibraryView, Seen};
+use droppedneedle_library::holdings::sql::Keep;
 
 /// One streamable track with everything a player shows.
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -616,16 +618,17 @@ impl From<KeyedBy> for TrackKey {
 
 /// The statements of one track query's shape and key, each from its
 /// family: the whole library's, one album's or one exact title's.
+#[derive(Clone, Copy)]
 struct TrackStatements {
     shape: TrackShape,
     key: TrackKey,
 }
 
 impl TrackStatements {
-    fn page(&self, sequence: TrackSequence) -> String {
+    fn page(&self, sequence: TrackSequence, keep: Keep) -> String {
         match self.key {
-            TrackKey::Open => sql::player_track_page(self.shape, sequence),
-            TrackKey::Title => sql::player_title_track_page(self.shape, sequence),
+            TrackKey::Open => sql::player_track_page(self.shape, sequence, keep),
+            TrackKey::Title => sql::player_title_track_page(self.shape, sequence, keep),
             TrackKey::Album => sql::player_album_track_page(self.shape, AlbumKey::Album, sequence),
             TrackKey::AlbumAndTitle => {
                 sql::player_album_track_page(self.shape, AlbumKey::AlbumAndTitle, sequence)
@@ -633,24 +636,37 @@ impl TrackStatements {
         }
     }
 
-    fn count(&self) -> String {
+    fn count(&self, keep: Keep) -> String {
         match self.key.keyed() {
-            None => sql::player_track_count(self.shape),
-            Some(key) => sql::player_keyed_track_count(self.shape, key),
+            None => sql::player_track_count(self.shape, keep),
+            Some(key) => sql::player_keyed_track_count(self.shape, key, keep),
         }
     }
 
-    fn unplayed(&self, descending: bool, listed: bool) -> String {
+    fn played(&self, order: HistoryKey, descending: bool, keep: Keep) -> String {
         match self.key.keyed() {
-            None => sql::player_tracks_unplayed(self.shape, descending, listed),
-            Some(key) => sql::player_keyed_tracks_unplayed(self.shape, key, descending, listed),
+            None => sql::player_tracks_played(self.shape, order, descending, keep),
+            Some(key) => sql::player_keyed_tracks_played(self.shape, key, order, descending, keep),
         }
     }
 
-    fn unplayed_count(&self) -> String {
+    fn played_count(&self, keep: Keep) -> String {
+        sql::player_tracks_played_count(self.shape, self.key, keep)
+    }
+
+    fn unplayed(&self, descending: bool, listed: bool, keep: Keep) -> String {
         match self.key.keyed() {
-            None => sql::player_tracks_unplayed_count(self.shape),
-            Some(key) => sql::player_keyed_tracks_unplayed_count(self.shape, key),
+            None => sql::player_tracks_unplayed(self.shape, descending, listed, keep),
+            Some(key) => {
+                sql::player_keyed_tracks_unplayed(self.shape, key, descending, listed, keep)
+            }
+        }
+    }
+
+    fn unplayed_count(&self, keep: Keep) -> String {
+        match self.key.keyed() {
+            None => sql::player_tracks_unplayed_count(self.shape, keep),
+            Some(key) => sql::player_keyed_tracks_unplayed_count(self.shape, key, keep),
         }
     }
 }
@@ -969,19 +985,22 @@ fn joined(parts: &[&[Value]]) -> Vec<Value> {
     parts.concat()
 }
 
+/// A statement as one view keeps its rows.
+type KeptText = std::sync::Arc<dyn Fn(Keep) -> String + Send + Sync>;
+
 /// The statements of one play-history order and their binds.
 struct HistoryRead {
     /// The played rows in order. Binds: `values`, the filters, the page.
-    played: String,
+    played: KeptText,
     /// The unplayed rows by id. Binds: the filters, `played_ids`, the page.
-    unplayed: String,
+    unplayed: KeptText,
     /// The same with the played ids handed in. Binds: the filters, the
     /// list, the page.
-    unplayed_listed: String,
+    unplayed_listed: KeptText,
     /// How many played rows pass. Binds: the list, the filters.
-    played_count: String,
+    played_count: KeptText,
     /// How many unplayed rows pass. Binds: the filters, the list.
-    unplayed_count: String,
+    unplayed_count: KeptText,
     /// The ids of the rows the listener has values for.
     played_ids: Statement,
     /// The listener as the values bind it.
@@ -1060,20 +1079,13 @@ fn player_album_row(row: &Row<'_>) -> rusqlite::Result<PlayerAlbum> {
 }
 
 /// The first column as text.
-fn first_text(row: &Row<'_>) -> rusqlite::Result<String> {
+pub(crate) fn first_text(row: &Row<'_>) -> rusqlite::Result<String> {
     row.get(0)
 }
 
 /// The interval of a deep natural page's checkpoints: a page at any offset
 /// walks fewer keys than this before it starts.
 const NATURAL_CHECKPOINT: u64 = 1000;
-
-/// Draws of random search keys before a random page sorts instead.
-const DRAW_ROUNDS: usize = 4;
-
-/// How many search keys a random page needs per track it asks for before
-/// it draws them: below this the library is small enough to sort.
-const DRAW_HEADROOM: u128 = 4;
 
 /// Player reads.
 impl LocalCatalog {
@@ -1116,6 +1128,7 @@ impl LocalCatalog {
     /// library.
     pub async fn tracks_of_recordings(
         &self,
+        view: &LibraryView,
         recordings: &[String],
     ) -> Result<Vec<PlayerTrack>, StoreError> {
         let mut ids: Vec<String> = recordings
@@ -1128,32 +1141,51 @@ impl LocalCatalog {
         if ids.is_empty() {
             return Ok(Vec::new());
         }
-        let text = sql::player_tracks_of_recordings(ListLen::new(ids.len()));
+        let len = ListLen::new(ids.len());
         let values: Vec<Value> = std::iter::repeat_n(id_values(&ids), 3).flatten().collect();
+        let view = view.clone();
         self.read("player.tracks_of_recordings", move |conn| {
-            rows(conn, &text, &values, track_row)
+            let seen = Seen::rule_in(conn, &view)?;
+            let text = sql::player_tracks_of_recordings(len, seen.keep());
+            seen.rows(conn, &text, &values, track_row)
         })
         .await
     }
 
-    /// Tracks by id, in no particular order; unknown or unstreamable ids
-    /// are absent.
-    pub async fn tracks_by_ids(&self, ids: &[String]) -> Result<Vec<PlayerTrack>, StoreError> {
-        Ok(self.tracks_in(ids).await?.into_values().collect())
+    /// The tracks among `ids` that `view` keeps, in no particular order;
+    /// unknown or unstreamable ids are absent. A track opened by id reads
+    /// [`LibraryView::everything`].
+    pub async fn tracks_by_ids(
+        &self,
+        view: &LibraryView,
+        ids: &[String],
+    ) -> Result<Vec<PlayerTrack>, StoreError> {
+        Ok(self.tracks_in(view, ids).await?.into_values().collect())
     }
 
-    async fn tracks_in(&self, ids: &[String]) -> Result<HashMap<String, PlayerTrack>, StoreError> {
+    async fn tracks_in(
+        &self,
+        view: &LibraryView,
+        ids: &[String],
+    ) -> Result<HashMap<String, PlayerTrack>, StoreError> {
         let mut out = HashMap::with_capacity(ids.len());
         for chunk in ids.chunks(500) {
             let values = id_values(chunk);
+            let view = view.clone();
             let tracks = self
                 .read("player.tracks_in", move |conn| {
-                    rows(
+                    let seen = Seen::rule_in(conn, &view)?;
+                    let mut tracks = rows(
                         conn,
                         &sql::player_tracks_in(ListLen::new(values.len())),
                         &values,
                         track_row,
-                    )
+                    )?;
+                    if !seen.is_everything() {
+                        let kept = kept_albums(conn, &seen, tracks.iter().map(|t| &t.album_id))?;
+                        tracks.retain(|track| kept.contains(&track.album_id));
+                    }
+                    Ok(tracks)
                 })
                 .await?;
             out.extend(tracks.into_iter().map(|track| (track.id.clone(), track)));
@@ -1161,15 +1193,16 @@ impl LocalCatalog {
         Ok(out)
     }
 
-    /// The rich rows for `ids`, in `ids` order.
+    /// The rich rows for `ids` of a page already read, in `ids` order.
     async fn hydrate_tracks(&self, ids: &[String]) -> Result<Vec<PlayerTrack>, StoreError> {
-        let mut by_id = self.tracks_in(ids).await?;
+        let mut by_id = self.tracks_in(&LibraryView::everything(), ids).await?;
         Ok(ids.iter().filter_map(|id| by_id.remove(id)).collect())
     }
 
-    /// One page of tracks plus the match total.
+    /// One page of the tracks `view` keeps plus the match total.
     pub async fn tracks(
         &self,
+        view: &LibraryView,
         query: &TrackQuery,
         order: TrackOrder,
         limit: u64,
@@ -1177,17 +1210,22 @@ impl LocalCatalog {
     ) -> Result<(Vec<PlayerTrack>, u64), StoreError> {
         let played = self.played_tracks(query).await?;
         let played = played.as_deref();
-        let Some(ids) = self.track_ids(query, played, order, limit, offset).await? else {
+        let Some((ids, seen)) = self
+            .track_ids(view, query, played, order, limit, offset)
+            .await?
+        else {
             return Ok((Vec::new(), 0));
         };
         let tracks = self.hydrate_tracks(&ids).await?;
-        Ok((tracks, self.track_total(query, played).await?))
+        Ok((tracks, self.track_total(view, &seen, query, played).await?))
     }
 
-    /// One page of tracks without the total, for callers that never show
-    /// it (counting a text search costs more than the page).
+    /// One page of the tracks `view` keeps without the total, for callers
+    /// that never show it (counting a text search costs more than the
+    /// page).
     pub async fn track_page(
         &self,
+        view: &LibraryView,
         query: &TrackQuery,
         order: TrackOrder,
         limit: u64,
@@ -1195,10 +1233,10 @@ impl LocalCatalog {
     ) -> Result<Vec<PlayerTrack>, StoreError> {
         let played = self.played_tracks(query).await?;
         match self
-            .track_ids(query, played.as_deref(), order, limit, offset)
+            .track_ids(view, query, played.as_deref(), order, limit, offset)
             .await?
         {
-            Some(ids) => self.hydrate_tracks(&ids).await,
+            Some((ids, _)) => self.hydrate_tracks(&ids).await,
             None => Ok(Vec::new()),
         }
     }
@@ -1222,16 +1260,18 @@ impl LocalCatalog {
             .map_err(|error| StoreError::Internal(format!("played tracks: {error}")))
     }
 
-    /// One page of track ids in order, or `None` when the text search
-    /// matches nothing at all (the miss oracle).
+    /// One page of the ids of the tracks `view` keeps, in order, with the
+    /// view as the page read it; `None` when the text search matches
+    /// nothing at all (the miss oracle).
     pub(crate) async fn track_ids(
         &self,
+        view: &LibraryView,
         query: &TrackQuery,
         played: Option<&str>,
         order: TrackOrder,
         limit: u64,
         offset: u64,
-    ) -> Result<Option<Vec<String>>, StoreError> {
+    ) -> Result<Option<(Vec<String>, Seen)>, StoreError> {
         // Miss oracle: a query no track text contains matches nothing,
         // whatever the other filters say.
         if let Some(search) = query.q.as_deref().and_then(TextSearch::parse) {
@@ -1246,47 +1286,58 @@ impl LocalCatalog {
             }
         }
         let filters = track_filters(query, played)?;
+        // One album's tracks open by its id: they keep every track, whoever
+        // reads them, with no look at the reader's library.
+        let everything = LibraryView::everything();
+        let view = if filters.statements.key.album() {
+            &everything
+        } else {
+            view
+        };
         let page = [count(limit), count(offset)];
         match order.paging() {
             Paging::History(key, descending) => {
-                let statements = &filters.statements;
-                let (shape, track) = (statements.shape, statements.key);
+                let statements = filters.statements;
                 let listener = text(query.listener.as_deref().unwrap_or_default());
                 let read = HistoryRead {
-                    played: sql::player_tracks_played(shape, track, key, descending),
-                    unplayed: statements.unplayed(descending, false),
-                    unplayed_listed: statements.unplayed(descending, true),
-                    played_count: sql::player_tracks_played_count(shape, track),
-                    unplayed_count: statements.unplayed_count(),
+                    played: Arc::new(move |keep| statements.played(key, descending, keep)),
+                    unplayed: Arc::new(move |keep| statements.unplayed(descending, false, keep)),
+                    unplayed_listed: Arc::new(move |keep| {
+                        statements.unplayed(descending, true, keep)
+                    }),
+                    played_count: Arc::new(move |keep| statements.played_count(keep)),
+                    unplayed_count: Arc::new(move |keep| statements.unplayed_count(keep)),
                     played_ids: sql::PLAYER_PLAYED_TRACKS,
                     values: vec![listener.clone(); 2],
                     ids: vec![listener; 3],
                     filters: filters.values,
                 };
-                self.history_page(read, descending, limit, offset)
+                self.history_page(view, read, descending, limit, offset)
                     .await
                     .map(Some)
             }
             Paging::Catalog(sequence, seed) => {
-                let statements = &filters.statements;
+                let statements = filters.statements;
                 let open = statements.shape == TrackShape::OPEN && statements.key == TrackKey::Open;
-                if open && sequence == TrackSequence::Random && offset == 0 {
-                    if let Some(ids) = self.drawn_tracks(limit).await? {
-                        return Ok(Some(ids));
-                    }
+                let shortcut = if open && sequence == TrackSequence::Random && offset == 0 {
+                    self.drawn_tracks(view, limit).await?
                 } else if open && sequence == TrackSequence::Natural && offset >= NATURAL_CHECKPOINT
                 {
-                    return self
-                        .natural_page_from(limit, offset, NATURAL_CHECKPOINT)
-                        .await
-                        .map(Some);
+                    self.natural_page_from(view, limit, offset, NATURAL_CHECKPOINT)
+                        .await?
+                } else {
+                    None
+                };
+                if let Some(found) = shortcut {
+                    return Ok(Some(found));
                 }
                 let seed: Vec<Value> = seed
                     .map(|seed| sql::track_shuffle_values(seed).to_vec())
                     .unwrap_or_default();
-                self.ids(
+                self.kept_ids(
                     "player.tracks",
-                    filters.statements.page(sequence),
+                    view,
+                    move |seen| statements.page(sequence, seen.keep()),
                     joined(&[&seed, &filters.values, &page]),
                 )
                 .await
@@ -1295,127 +1346,40 @@ impl LocalCatalog {
         }
     }
 
-    /// A page of the whole library in insertion order at a deep `offset`:
-    /// it starts from the checkpoint at or before it, so it walks fewer
-    /// than `every` keys before the page. The checkpoints, every
-    /// `every`-th search key, are read once per catalog revision.
-    pub(crate) async fn natural_page_from(
-        &self,
-        limit: u64,
-        offset: u64,
-        every: u64,
-    ) -> Result<Vec<String>, StoreError> {
-        let every = every.max(1);
-        let step = usize::try_from(every).unwrap_or(usize::MAX);
-        let marks = self
-            .totals(
-                format!("player.tracks.checkpoints {step}"),
-                "player.tracks.checkpoints",
-                move |conn| {
-                    let keys = rows(conn, sql::PLAYER_NATURAL_KEYS.text(), &[], |row| {
-                        row.get::<_, i64>(0)
-                    })?;
-                    Ok(keys.into_iter().step_by(step).map(unsigned).collect())
-                },
-            )
-            .await?;
-        let at = usize::try_from(offset / every).unwrap_or(usize::MAX);
-        // No checkpoint there: the offset is past the last track.
-        let Some(&from) = marks.get(at) else {
-            return Ok(Vec::new());
-        };
-        self.ids(
-            "player.tracks",
-            sql::PLAYER_NATURAL_PAGE_FROM.text().to_owned(),
-            vec![
-                count(from),
-                count(from),
-                count(limit),
-                count(offset % every),
-            ],
-        )
-        .await
-    }
-
-    /// `limit` streamable tracks picked at random from the whole library,
-    /// in the order drawn, without sorting every track: search keys are
-    /// drawn between the lowest and the highest, and the drawn keys of
-    /// streamable tracks kept, so each streamable track is as likely as
-    /// any other. `None` when too few are found after a few draws (a
-    /// small library, or one with many gaps): the caller sorts instead.
-    pub(crate) async fn drawn_tracks(&self, limit: u64) -> Result<Option<Vec<String>>, StoreError> {
-        let span = self
-            .totals(
-                "player.tracks.key_span".to_owned(),
-                "player.tracks.key_span",
-                |conn| {
-                    let keys = rows(conn, sql::TRACK_KEY_SPAN.text(), &[], |row| {
-                        row.get::<_, i64>(0)
-                    })?;
-                    Ok(keys.into_iter().map(unsigned).collect())
-                },
-            )
-            .await?;
-        let (Some(&low), Some(&high)) = (span.first(), span.last()) else {
-            return Ok(None);
-        };
-        let width = u128::from(high.saturating_sub(low)) + 1;
-        if limit == 0 || width < u128::from(limit) * DRAW_HEADROOM {
-            return Ok(None);
-        }
-        let wanted = usize::try_from(limit).unwrap_or(usize::MAX);
-        let mut drawn = HashSet::new();
-        let mut picked = Vec::new();
-        for _ in 0..DRAW_ROUNDS {
-            let missing = wanted - picked.len();
-            let mut batch = Vec::new();
-            while batch.len() < missing * 2 + 8 && (drawn.len() as u128) < width {
-                let key = low + (uuid::Uuid::new_v4().as_u128() % width) as u64;
-                if drawn.insert(key) {
-                    batch.push(key);
-                }
-            }
-            let list = serde_json::to_string(&batch)
-                .map_err(|error| StoreError::Internal(format!("drawn keys: {error}")))?;
-            let found = self
-                .ids(
-                    "player.tracks.drawn",
-                    sql::PLAYER_DRAWN_TRACKS.text().to_owned(),
-                    vec![Value::Text(list)],
-                )
-                .await?;
-            picked.extend(found.into_iter().take(missing));
-            if picked.len() == wanted {
-                return Ok(Some(picked));
-            }
-        }
-        Ok(None)
-    }
-
-    /// How many tracks match `query`.
+    /// How many of the tracks `seen` keeps match `query`.
     async fn track_total(
         &self,
+        view: &LibraryView,
+        seen: &Seen,
         query: &TrackQuery,
         played: Option<&str>,
     ) -> Result<u64, StoreError> {
-        if !track_query_is_open(query) {
+        let open = track_query_is_open(query);
+        if !open || (!seen.is_everything() && played.is_some()) {
             let filters = track_filters(query, played)?;
             let statements = &filters.statements;
-            let text = statements.count();
+            let text = statements.count(seen.keep());
             // Plays do not move the catalog revision, so a played filter
             // is counted every time.
             if played.is_some() {
                 return self
-                    .counted("player.tracks.count", text, filters.values)
+                    .seen_count("player.tracks.count", seen, text, filters.values)
                     .await;
             }
             let key = format!(
-                "player.tracks {:?} {:?} {:?}",
-                statements.shape, statements.key, filters.values
+                "player.tracks {:?} {:?} {:?}{}",
+                statements.shape,
+                statements.key,
+                filters.values,
+                seen.memo_key()
             );
             return self
-                .remembered("player.tracks.count", key, text, filters.values)
+                .remembered("player.tracks.count", seen, key, text, filters.values)
                 .await;
+        }
+        if !seen.is_everything() {
+            // The library page's total: the same number its list shows.
+            return Ok(self.stats(view).await?.total_tracks);
         }
         // Maintained exact count of indexed tracks (`catalog_track_format_stats`).
         let all = self
@@ -1470,46 +1434,63 @@ impl LocalCatalog {
     /// for the count and the half after it.
     async fn history_page(
         &self,
+        view: &LibraryView,
         read: HistoryRead,
         descending: bool,
         limit: u64,
         offset: u64,
-    ) -> Result<Vec<String>, StoreError> {
+    ) -> Result<(Vec<String>, Seen), StoreError> {
         const NAME: &str = "player.history_page";
         const COUNT: &str = "player.history_page.count";
+        let HistoryRead {
+            played,
+            unplayed,
+            unplayed_listed,
+            played_count,
+            unplayed_count,
+            ..
+        } = &read;
         let filters = &read.filters;
         let page = |limit: u64, offset: u64| [count(limit), count(offset)];
         if descending {
-            let mut ids = self
-                .ids(
+            let (mut ids, seen) = self
+                .kept_ids(
                     NAME,
-                    read.played.clone(),
+                    view,
+                    {
+                        let played = Arc::clone(played);
+                        move |seen| played(seen.keep())
+                    },
                     joined(&[&read.values, filters, &page(limit, offset)]),
                 )
                 .await?;
+            let keep = seen.keep();
             let got = ids.len() as u64;
             if got >= limit {
-                return Ok(ids);
+                return Ok((ids, seen));
             }
             let rest = if got > 0 || offset == 0 {
-                self.ids(
+                self.seen_ids(
                     NAME,
-                    read.unplayed.clone(),
+                    &seen,
+                    unplayed(keep),
                     joined(&[filters, &read.ids, &page(limit - got, 0)]),
                 )
                 .await?
             } else {
                 let list = self.played_list(&read).await?;
                 let played = self
-                    .counted(
+                    .seen_count(
                         COUNT,
-                        read.played_count.clone(),
+                        &seen,
+                        played_count(keep),
                         joined(&[std::slice::from_ref(&list), filters]),
                     )
                     .await?;
-                self.ids(
+                self.seen_ids(
                     NAME,
-                    read.unplayed_listed.clone(),
+                    &seen,
+                    unplayed_listed(keep),
                     joined(&[
                         filters,
                         &[list],
@@ -1519,34 +1500,41 @@ impl LocalCatalog {
                 .await?
             };
             ids.extend(rest);
-            Ok(ids)
+            Ok((ids, seen))
         } else {
-            let mut ids = self
-                .ids(
+            let (mut ids, seen) = self
+                .kept_ids(
                     NAME,
-                    read.unplayed.clone(),
+                    view,
+                    {
+                        let unplayed = Arc::clone(unplayed);
+                        move |seen| unplayed(seen.keep())
+                    },
                     joined(&[filters, &read.ids, &page(limit, offset)]),
                 )
                 .await?;
+            let keep = seen.keep();
             let got = ids.len() as u64;
             if got >= limit {
-                return Ok(ids);
+                return Ok((ids, seen));
             }
             let unplayed = if got > 0 || offset == 0 {
                 offset + got
             } else {
                 let list = self.played_list(&read).await?;
-                self.counted(
+                self.seen_count(
                     COUNT,
-                    read.unplayed_count.clone(),
+                    &seen,
+                    unplayed_count(keep),
                     joined(&[filters, &[list]]),
                 )
                 .await?
             };
             let rest = self
-                .ids(
+                .seen_ids(
                     NAME,
-                    read.played.clone(),
+                    &seen,
+                    played(keep),
                     joined(&[
                         &read.values,
                         filters,
@@ -1555,27 +1543,43 @@ impl LocalCatalog {
                 )
                 .await?;
             ids.extend(rest);
-            Ok(ids)
+            Ok((ids, seen))
         }
     }
 
-    /// Albums by id, in no particular order.
-    pub async fn albums_by_ids(&self, ids: &[String]) -> Result<Vec<PlayerAlbum>, StoreError> {
-        Ok(self.albums_in(ids).await?.into_values().collect())
+    /// The albums among `ids` that `view` keeps, in no particular order. An
+    /// album opened by id reads [`LibraryView::everything`].
+    pub async fn albums_by_ids(
+        &self,
+        view: &LibraryView,
+        ids: &[String],
+    ) -> Result<Vec<PlayerAlbum>, StoreError> {
+        Ok(self.albums_in(view, ids).await?.into_values().collect())
     }
 
-    async fn albums_in(&self, ids: &[String]) -> Result<HashMap<String, PlayerAlbum>, StoreError> {
+    async fn albums_in(
+        &self,
+        view: &LibraryView,
+        ids: &[String],
+    ) -> Result<HashMap<String, PlayerAlbum>, StoreError> {
         let mut out = HashMap::with_capacity(ids.len());
         for chunk in ids.chunks(500) {
             let values = id_values(chunk);
+            let view = view.clone();
             let albums = self
                 .read("player.albums", move |conn| {
-                    rows(
+                    let seen = Seen::rule_in(conn, &view)?;
+                    let mut albums = rows(
                         conn,
                         &sql::player_albums_in(ListLen::new(values.len())),
                         &values,
                         player_album_row,
-                    )
+                    )?;
+                    if !seen.is_everything() {
+                        let kept = kept_albums(conn, &seen, albums.iter().map(|a| &a.record.id))?;
+                        albums.retain(|album| kept.contains(&album.record.id));
+                    }
+                    Ok(albums)
                 })
                 .await?;
             out.extend(
@@ -1607,86 +1611,108 @@ impl LocalCatalog {
         Ok(Some((json, ids.len() as u64)))
     }
 
-    /// One page of albums, `played` being what [`Self::played_albums`]
-    /// read.
+    /// One page of the albums `view` keeps, `played` being what
+    /// [`Self::played_albums`] read, with the view as the page read it.
     async fn album_page_in(
         &self,
+        view: &LibraryView,
         query: &AlbumQuery,
         played: Option<&str>,
         order: AlbumOrder,
         limit: u64,
         offset: u64,
-    ) -> Result<Vec<PlayerAlbum>, StoreError> {
+    ) -> Result<(Vec<PlayerAlbum>, Seen), StoreError> {
         let filters = album_filters(query, played)?;
-        let ids = match order.paging() {
+        let (ids, seen) = match order.paging() {
             Paging::History(key, descending) => {
                 let shape = filters.shape;
                 let listener = text(query.listener.as_deref().unwrap_or_default());
                 let read = HistoryRead {
-                    played: sql::player_albums_played(shape, key, descending),
-                    unplayed: sql::player_albums_unplayed(shape, descending, false),
-                    unplayed_listed: sql::player_albums_unplayed(shape, descending, true),
-                    played_count: sql::player_albums_played_count(shape),
-                    unplayed_count: sql::player_albums_unplayed_count(shape),
+                    played: Arc::new(move |keep| {
+                        sql::player_albums_played(shape, key, descending, keep)
+                    }),
+                    unplayed: Arc::new(move |keep| {
+                        sql::player_albums_unplayed(shape, descending, false, keep)
+                    }),
+                    unplayed_listed: Arc::new(move |keep| {
+                        sql::player_albums_unplayed(shape, descending, true, keep)
+                    }),
+                    played_count: Arc::new(move |keep| {
+                        sql::player_albums_played_count(shape, keep)
+                    }),
+                    unplayed_count: Arc::new(move |keep| {
+                        sql::player_albums_unplayed_count(shape, keep)
+                    }),
                     played_ids: sql::PLAYER_ALBUM_PLAYED_IDS,
                     values: vec![listener.clone()],
                     ids: vec![listener],
                     filters: filters.values,
                 };
-                self.history_page(read, descending, limit, offset).await?
+                self.history_page(view, read, descending, limit, offset)
+                    .await?
             }
             Paging::Catalog(sequence, seed) => {
                 let seed: Vec<Value> = seed
                     .map(|seed| sql::shuffle_values(seed).to_vec())
                     .unwrap_or_default();
-                self.ids(
+                let shape = filters.shape;
+                self.kept_ids(
                     "player.albums.page",
-                    sql::player_album_page(filters.shape, sequence),
+                    view,
+                    move |seen| sql::player_album_page(shape, sequence, seen.keep()),
                     joined(&[&seed, &filters.values, &[count(limit), count(offset)]]),
                 )
                 .await?
             }
         };
-        let mut by_id = self.albums_in(&ids).await?;
-        Ok(ids.iter().filter_map(|id| by_id.remove(id)).collect())
+        let mut by_id = self.albums_in(&LibraryView::everything(), &ids).await?;
+        Ok((ids.iter().filter_map(|id| by_id.remove(id)).collect(), seen))
     }
 
-    /// The browseable album total, remembered at one catalog revision:
-    /// counting it probes every album, and the open album list asks for it
-    /// on every page.
-    async fn open_album_total(&self) -> Result<u64, StoreError> {
+    /// The browseable album total `view` keeps. Everyone's is remembered
+    /// at one catalog revision: counting it probes every album, and the
+    /// open album list asks for it on every page. A narrowed view's is the
+    /// library page's total, the number its list shows.
+    async fn open_album_total(&self, view: &LibraryView, seen: &Seen) -> Result<u64, StoreError> {
+        if !seen.is_everything() {
+            return Ok(self.stats(view).await?.total_albums);
+        }
         let filters = album_filters(&AlbumQuery::default(), None)?;
         self.remembered(
             "player.albums.count",
+            seen,
             "player.albums.open".to_owned(),
-            sql::player_album_count(filters.shape),
+            sql::player_album_count(filters.shape, Keep::Everything),
             filters.values,
         )
         .await
     }
 
-    /// The count `text` answers over `values`, remembered under `key` at
-    /// one catalog revision, so a list's later pages reuse its first
-    /// page's count. The store keeps at most 256 totals per revision.
+    /// The count `text` answers over `values` for `seen`, remembered under
+    /// `key` at one catalog revision, so a list's later pages reuse its
+    /// first page's count. The store keeps at most 256 totals per revision.
     async fn remembered(
         &self,
         name: &'static str,
+        seen: &Seen,
         key: String,
         text: String,
         values: Vec<Value>,
     ) -> Result<u64, StoreError> {
+        let seen = seen.clone();
         let counted = self
             .totals(key, name, move |conn| {
-                Ok(vec![unsigned(scalar(conn, &text, &values)?)])
+                Ok(vec![unsigned(seen.scalar(conn, &text, &values)?)])
             })
             .await?;
         Ok(counted.first().copied().unwrap_or(0))
     }
 
-    /// One page of albums holding at least one streamable track, plus the
-    /// match total.
+    /// One page of the albums `view` keeps (each holding at least one
+    /// streamable track), plus the match total.
     pub async fn albums(
         &self,
+        view: &LibraryView,
         query: &AlbumQuery,
         order: AlbumOrder,
         limit: u64,
@@ -1694,42 +1720,52 @@ impl LocalCatalog {
     ) -> Result<(Vec<PlayerAlbum>, u64), StoreError> {
         let played = self.played_albums(query).await?;
         let json = played.as_ref().map(|(json, _)| json.as_str());
-        let albums = self
-            .album_page_in(query, json, order, limit, offset)
+        let (albums, seen) = self
+            .album_page_in(view, query, json, order, limit, offset)
             .await?;
         let unfiltered = AlbumQuery {
             played: None,
             ..query.clone()
         };
         let total = if album_query_is_open(query) {
-            self.open_album_total().await?
+            self.open_album_total(view, &seen).await?
         } else if let (Some(wanted), Some((_, count))) = (query.played, &played)
             && album_query_is_open(&unfiltered)
+            && seen.is_everything()
         {
             // Every played album has a streamable track, so the rest of
             // the open total is unplayed.
             if wanted {
                 *count
             } else {
-                self.open_album_total().await?.saturating_sub(*count)
+                self.open_album_total(view, &seen)
+                    .await?
+                    .saturating_sub(*count)
             }
         } else if json.is_some() {
             // Plays do not move the catalog revision, so a played filter
             // is counted every time.
             let filters = album_filters(query, json)?;
-            self.counted(
+            self.seen_count(
                 "player.albums.count",
-                sql::player_album_count(filters.shape),
+                &seen,
+                sql::player_album_count(filters.shape, seen.keep()),
                 filters.values,
             )
             .await?
         } else {
             let filters = album_filters(query, None)?;
-            let key = format!("player.albums {:?} {:?}", filters.shape, filters.values);
+            let key = format!(
+                "player.albums {:?} {:?}{}",
+                filters.shape,
+                filters.values,
+                seen.memo_key()
+            );
             self.remembered(
                 "player.albums.count",
+                &seen,
                 key,
-                sql::player_album_count(filters.shape),
+                sql::player_album_count(filters.shape, seen.keep()),
                 filters.values,
             )
             .await?
@@ -1737,9 +1773,10 @@ impl LocalCatalog {
         Ok((albums, total))
     }
 
-    /// One page of albums without the total.
+    /// One page of the albums `view` keeps without the total.
     pub async fn album_page(
         &self,
+        view: &LibraryView,
         query: &AlbumQuery,
         order: AlbumOrder,
         limit: u64,
@@ -1747,28 +1784,34 @@ impl LocalCatalog {
     ) -> Result<Vec<PlayerAlbum>, StoreError> {
         let played = self.played_albums(query).await?;
         let json = played.as_ref().map(|(json, _)| json.as_str());
-        self.album_page_in(query, json, order, limit, offset).await
+        Ok(self
+            .album_page_in(view, query, json, order, limit, offset)
+            .await?
+            .0)
     }
 
-    /// One page of album artists without the total: name order, or
-    /// insertion order when `natural` (the search3 empty-query sync, stable
-    /// while a scan adds artists). `q` narrows by folded name substring.
+    /// One page of the album artists `view` keeps without the total: name
+    /// order, or insertion order when `natural` (the search3 empty-query
+    /// sync, stable while a scan adds artists). `q` narrows by folded name
+    /// substring.
     pub async fn album_artist_page(
         &self,
+        view: &LibraryView,
         q: Option<&str>,
         natural: bool,
         limit: u64,
         offset: u64,
     ) -> Result<Vec<ArtistRecord>, StoreError> {
         let pattern = maybe_text(q.map(like_pattern));
-        let ids = self
-            .ids(
+        let (ids, seen) = self
+            .kept_ids(
                 "player.album_artists",
-                sql::player_album_artist_page(natural),
+                view,
+                move |seen| sql::player_album_artist_page(natural, seen.mine_rule()),
                 vec![pattern.clone(), pattern, count(limit), count(offset)],
             )
             .await?;
-        self.hydrate_artists(&Seen::everything(), &ids).await
+        self.hydrate_artists(&seen, &ids).await
     }
 
     /// Which of `ids` exist, for one kind (`artist`, `album`, `track`).
@@ -1792,14 +1835,6 @@ impl LocalCatalog {
             );
         }
         Ok(out)
-    }
-
-    /// Catalog revision, bumped by every catalog write.
-    pub async fn revision(&self) -> Result<i64, StoreError> {
-        self.read("player.revision", |conn| {
-            scalar(conn, sql::CATALOG_REVISION.text(), &[])
-        })
-        .await
     }
 
     /// Album ids from the user's play history: most recent first, or most
@@ -2144,11 +2179,17 @@ impl LocalCatalog {
         Ok(out)
     }
 
-    /// Every year at least one album with a streamable track has,
-    /// ascending.
-    pub async fn album_years(&self) -> Result<Vec<i64>, StoreError> {
-        self.read("player.album_years", |conn| {
-            rows(conn, sql::PLAYER_ALBUM_YEARS.text(), &[], |row| row.get(0))
+    /// Every year at least one album `view` keeps has, ascending.
+    pub async fn album_years(&self, view: &LibraryView) -> Result<Vec<i64>, StoreError> {
+        let view = view.clone();
+        self.read("player.album_years", move |conn| {
+            let seen = Seen::rule_in(conn, &view)?;
+            seen.rows(
+                conn,
+                &super::view::sql::player_album_years(seen.keep()),
+                &[],
+                |row| row.get(0),
+            )
         })
         .await
     }

@@ -265,7 +265,7 @@ impl SpotifySync {
                     .await
                 {
                     Ok(Written::Done(taken)) => taken,
-                    Ok(Written::Missing) => return Ended::Idle,
+                    Ok(Written::Missing | Written::Refused) => return Ended::Idle,
                     Err(StoreError::Busy(_)) => return Ended::Busy,
                     Err(StoreError::Internal(cause)) => {
                         tracing::error!(%cause, "spotify sync songs not saved");

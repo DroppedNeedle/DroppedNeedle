@@ -909,7 +909,9 @@ impl PersonalMixBuilder {
             .map_err(store_fault)?
         {
             Written::Done(_) => Ok(playlist_id),
-            Written::Missing => Err(RequestsError::internal(&"mix playlist deleted mid-build")),
+            Written::Missing | Written::Refused => {
+                Err(RequestsError::internal(&"mix playlist deleted mid-build"))
+            }
         }
     }
 

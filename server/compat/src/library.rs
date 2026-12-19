@@ -360,9 +360,10 @@ impl CompatLibrary {
         CollectionsService::new(&self.collections)
     }
 
-    /// One page of artists in name order, plus the total.
+    /// One page of the artists `view` keeps in name order, plus the total.
     pub async fn artist_page(
         &self,
+        view: &LibraryView,
         scope: ArtistScope,
         query: Option<&str>,
         limit: u64,
@@ -370,15 +371,19 @@ impl CompatLibrary {
     ) -> Result<(Vec<ArtistRecord>, u64), CompatError> {
         let (artists, total, _, _) = self
             .catalog
-            .list_artists(scope, query, ArtistSort::Name, false, limit, offset)
+            .list_artists(view, scope, query, ArtistSort::Name, false, limit, offset)
             .await?;
         Ok((artists, total))
     }
 
     /// The library tracks a sound search grows from for `seed`: a track
     /// itself, an album's tracks, an artist's first [`ARTIST_SEED_TRACKS`]
-    /// in album order.
-    pub async fn sound_seeds(&self, seed: SoundSeed<'_>) -> Result<Vec<String>, CompatError> {
+    /// in album order of those `view` keeps.
+    pub async fn sound_seeds(
+        &self,
+        view: &LibraryView,
+        seed: SoundSeed<'_>,
+    ) -> Result<Vec<String>, CompatError> {
         let tracks = match seed {
             SoundSeed::Track(id) => return Ok(vec![id.to_owned()]),
             SoundSeed::Album(id) => self.album_tracks(id).await?,
@@ -387,28 +392,29 @@ impl CompatLibrary {
                     artist_ids: vec![id.to_owned()],
                     ..TrackQuery::default()
                 };
-                self.track_page(&query, TrackOrder::Album, ARTIST_SEED_TRACKS, 0)
+                self.track_page(view, &query, TrackOrder::Album, ARTIST_SEED_TRACKS, 0)
                     .await?
             }
         };
         Ok(tracks.into_iter().map(|track| track.id).collect())
     }
 
-    /// Up to `count` library tracks that sound like `seed`, for `user_id`,
-    /// in a station's walking order; empty while the sound engine does not
-    /// answer apps, finds nothing near enough or its sounds fail to load
-    /// (a busy database stays an error).
+    /// Up to `count` library tracks that sound like `seed`, for the person
+    /// `view` belongs to, in a station's walking order; empty while the
+    /// sound engine does not answer apps, finds nothing near enough or its
+    /// sounds fail to load (a busy database stays an error). The engine
+    /// searches every track; the caller keeps those `view` keeps.
     pub async fn sound_similar(
         &self,
-        user_id: &str,
+        view: &LibraryView,
         seed: SoundSeed<'_>,
         count: usize,
     ) -> Result<Vec<String>, CompatError> {
         if !self.sound.serves().await {
             return Ok(Vec::new());
         }
-        let seeds = self.sound_seeds(seed).await?;
-        match self.sound.similar(user_id, &seeds, count).await {
+        let seeds = self.sound_seeds(view, seed).await?;
+        match self.sound.similar(view.user_id(), &seeds, count).await {
             // The sounds did not load: the answer apps had before analysis.
             Err(CompatError::Internal(cause)) => {
                 tracing::warn!(%cause, "track sounds unreadable; similar songs answer by artist");
@@ -418,10 +424,15 @@ impl CompatLibrary {
         }
     }
 
-    /// Tracks by id, in the order asked; missing ids drop out.
-    pub async fn tracks_in_order(&self, ids: &[String]) -> Result<Vec<PlayerTrack>, CompatError> {
+    /// The tracks among `ids` that `view` keeps, in the order asked;
+    /// missing ids drop out.
+    pub async fn tracks_in_order(
+        &self,
+        view: &LibraryView,
+        ids: &[String],
+    ) -> Result<Vec<PlayerTrack>, CompatError> {
         let mut by_id: HashMap<String, PlayerTrack> = self
-            .tracks_by_ids(ids)
+            .tracks_by_ids(view, ids)
             .await?
             .into_iter()
             .map(|track| (track.id.clone(), track))
@@ -435,6 +446,7 @@ impl CompatLibrary {
     /// list, and nothing is asked of a provider or wanted for later.
     pub async fn similar_artists(
         &self,
+        view: &LibraryView,
         artist_mbid: &str,
         count: usize,
     ) -> Result<Vec<ArtistRecord>, CompatError> {
@@ -450,45 +462,49 @@ impl CompatLibrary {
             .iter()
             .filter_map(|mbid| held.get(mbid).cloned())
             .filter(|id| seen.insert(id.clone()))
-            .take(count)
             .collect();
-        Ok(self
-            .catalog
-            .artists_by_ids(&LibraryView::everything(), &ids)
-            .await?)
+        Ok(self.catalog.kept_artists(view, &ids, count).await?)
     }
 
-    /// One artist.
-    pub async fn artist(&self, id: &str) -> Result<Option<ArtistRecord>, CompatError> {
-        Ok(self
-            .catalog
-            .get_artist(&LibraryView::everything(), id)
-            .await?)
+    /// One artist, with the counts `view` keeps.
+    pub async fn artist(
+        &self,
+        view: &LibraryView,
+        id: &str,
+    ) -> Result<Option<ArtistRecord>, CompatError> {
+        Ok(self.catalog.get_artist(view, id).await?)
     }
 
-    /// Artists by id, in no particular order.
-    pub async fn artists_by_ids(&self, ids: &[String]) -> Result<Vec<ArtistRecord>, CompatError> {
-        Ok(self
-            .catalog
-            .artists_by_ids(&LibraryView::everything(), ids)
-            .await?)
+    /// The artists among `ids` that `view` keeps, with the counts it keeps,
+    /// in no particular order.
+    pub async fn artists_by_ids(
+        &self,
+        view: &LibraryView,
+        ids: &[String],
+    ) -> Result<Vec<ArtistRecord>, CompatError> {
+        Ok(self.catalog.kept_artists(view, ids, ids.len()).await?)
     }
 
-    /// One album.
+    /// One album, by id: whatever the caller's library holds.
     pub async fn album(&self, id: &str) -> Result<Option<PlayerAlbum>, CompatError> {
         Ok(self
             .catalog
-            .albums_by_ids(&[id.to_owned()])
+            .albums_by_ids(&LibraryView::everything(), &[id.to_owned()])
             .await?
             .into_iter()
             .next())
     }
 
-    /// Albums by id, in the order asked; missing ids drop out.
-    pub async fn albums_in_order(&self, ids: &[String]) -> Result<Vec<PlayerAlbum>, CompatError> {
+    /// The albums among `ids` that `view` keeps, in the order asked;
+    /// missing ids drop out.
+    pub async fn albums_in_order(
+        &self,
+        view: &LibraryView,
+        ids: &[String],
+    ) -> Result<Vec<PlayerAlbum>, CompatError> {
         let mut by_id = self
             .catalog
-            .albums_by_ids(ids)
+            .albums_by_ids(view, ids)
             .await?
             .into_iter()
             .map(|album| (album.record.id.clone(), album))
@@ -496,37 +512,49 @@ impl CompatLibrary {
         Ok(ids.iter().filter_map(|id| by_id.remove(id)).collect())
     }
 
-    /// One page of albums.
+    /// One page of the albums `view` keeps.
     pub async fn albums(
         &self,
+        view: &LibraryView,
         query: &AlbumQuery,
         order: AlbumOrder,
         limit: u64,
         offset: u64,
     ) -> Result<(Vec<PlayerAlbum>, u64), CompatError> {
-        Ok(self.catalog.albums(query, order, limit, offset).await?)
+        Ok(self
+            .catalog
+            .albums(view, query, order, limit, offset)
+            .await?)
     }
 
-    /// One page of albums without the total.
+    /// One page of the albums `view` keeps without the total.
     pub async fn album_page(
         &self,
+        view: &LibraryView,
         query: &AlbumQuery,
         order: AlbumOrder,
         limit: u64,
         offset: u64,
     ) -> Result<Vec<PlayerAlbum>, CompatError> {
-        Ok(self.catalog.album_page(query, order, limit, offset).await?)
+        Ok(self
+            .catalog
+            .album_page(view, query, order, limit, offset)
+            .await?)
     }
 
-    /// One page of tracks without the total.
+    /// One page of the tracks `view` keeps without the total.
     pub async fn track_page(
         &self,
+        view: &LibraryView,
         query: &TrackQuery,
         order: TrackOrder,
         limit: u64,
         offset: u64,
     ) -> Result<Vec<PlayerTrack>, CompatError> {
-        Ok(self.catalog.track_page(query, order, limit, offset).await?)
+        Ok(self
+            .catalog
+            .track_page(view, query, order, limit, offset)
+            .await?)
     }
 
     /// The library's copies of the songs a song link names, `None` when
@@ -534,6 +562,7 @@ impl CompatLibrary {
     /// reads it; a link that cannot be read has no copies.
     pub async fn song_link_tracks(
         &self,
+        view: &LibraryView,
         query: &str,
     ) -> Result<Option<Vec<PlayerTrack>>, CompatError> {
         let Some(link) = song_links::parse(query) else {
@@ -547,7 +576,9 @@ impl CompatLibrary {
             return Ok(Some(Vec::new()));
         };
         let recordings: Vec<String> = songs.hits.into_iter().map(|hit| hit.mbid).collect();
-        Ok(Some(self.catalog.tracks_of_recordings(&recordings).await?))
+        Ok(Some(
+            self.catalog.tracks_of_recordings(view, &recordings).await?,
+        ))
     }
 
     /// The caller's shuffle seed for a random track page at `offset`.
@@ -560,10 +591,11 @@ impl CompatLibrary {
         self.shuffles.albums(caller, query, offset)
     }
 
-    /// One page of album artists without the total: name order, or
-    /// insertion order when `natural`.
+    /// One page of the album artists `view` keeps without the total: name
+    /// order, or insertion order when `natural`.
     pub async fn album_artist_page(
         &self,
+        view: &LibraryView,
         query: Option<&str>,
         natural: bool,
         limit: u64,
@@ -571,22 +603,27 @@ impl CompatLibrary {
     ) -> Result<Vec<ArtistRecord>, CompatError> {
         Ok(self
             .catalog
-            .album_artist_page(query, natural, limit, offset)
+            .album_artist_page(view, query, natural, limit, offset)
             .await?)
     }
 
-    /// One page of tracks.
+    /// One page of the tracks `view` keeps.
     pub async fn tracks(
         &self,
+        view: &LibraryView,
         query: &TrackQuery,
         order: TrackOrder,
         limit: u64,
         offset: u64,
     ) -> Result<(Vec<PlayerTrack>, u64), CompatError> {
-        Ok(self.catalog.tracks(query, order, limit, offset).await?)
+        Ok(self
+            .catalog
+            .tracks(view, query, order, limit, offset)
+            .await?)
     }
 
-    /// An album's tracks in disc and track order.
+    /// An album's tracks in disc and track order, by its id: whatever the
+    /// caller's library holds.
     pub async fn album_tracks(&self, album_id: &str) -> Result<Vec<PlayerTrack>, CompatError> {
         let query = TrackQuery {
             album_id: Some(album_id.to_owned()),
@@ -594,28 +631,38 @@ impl CompatLibrary {
         };
         Ok(self
             .catalog
-            .track_page(&query, TrackOrder::Album, u64::MAX >> 1, 0)
+            .track_page(
+                &LibraryView::everything(),
+                &query,
+                TrackOrder::Album,
+                u64::MAX >> 1,
+                0,
+            )
             .await?)
     }
 
-    /// Tracks by id, in no particular order.
-    pub async fn tracks_by_ids(&self, ids: &[String]) -> Result<Vec<PlayerTrack>, CompatError> {
-        Ok(self.catalog.tracks_by_ids(ids).await?)
+    /// The tracks among `ids` that `view` keeps, in no particular order.
+    pub async fn tracks_by_ids(
+        &self,
+        view: &LibraryView,
+        ids: &[String],
+    ) -> Result<Vec<PlayerTrack>, CompatError> {
+        Ok(self.catalog.tracks_by_ids(view, ids).await?)
     }
 
-    /// One track.
+    /// One track, by its id: whatever the caller's library holds.
     pub async fn track(&self, id: &str) -> Result<Option<PlayerTrack>, CompatError> {
         Ok(self
             .catalog
-            .tracks_by_ids(&[id.to_owned()])
+            .tracks_by_ids(&LibraryView::everything(), &[id.to_owned()])
             .await?
             .into_iter()
             .next())
     }
 
-    /// Genres by track count.
-    pub async fn genres(&self) -> Result<Vec<GenreRecord>, CompatError> {
-        Ok(self.catalog.genres(&LibraryView::everything()).await?)
+    /// The genres of the albums `view` keeps, by track count.
+    pub async fn genres(&self, view: &LibraryView) -> Result<Vec<GenreRecord>, CompatError> {
+        Ok(self.catalog.genres(view).await?)
     }
 
     /// Stored lyrics for a track.
@@ -633,9 +680,10 @@ impl CompatLibrary {
         Ok(self.lyrics.get_for_app(track_id, user_id).await?)
     }
 
-    /// Catalog revision.
-    pub async fn revision(&self) -> Result<i64, CompatError> {
-        Ok(self.catalog.revision().await?)
+    /// The catalog revision and what `view` adds to it; together they move
+    /// whenever the lists `view` keeps can change.
+    pub async fn revision(&self, view: &LibraryView) -> Result<(i64, String), CompatError> {
+        Ok(self.catalog.revision_of(view).await?)
     }
 
     /// When the user favorited each id of one kind.
@@ -962,7 +1010,7 @@ impl CompatLibrary {
     /// added twice; unknown files are skipped.
     async fn file_entries(&self, file_ids: &[String]) -> Result<Vec<NewEntry>, CompatError> {
         let by_id = self
-            .tracks_by_ids(file_ids)
+            .tracks_by_ids(&LibraryView::everything(), file_ids)
             .await?
             .into_iter()
             .map(|track| (track.id.clone(), track))
@@ -1019,7 +1067,7 @@ impl CompatLibrary {
             .take(TILE_ENTRIES)
             .collect::<Vec<_>>();
         let album_of = self
-            .tracks_by_ids(&file_ids)
+            .tracks_by_ids(&LibraryView::everything(), &file_ids)
             .await?
             .into_iter()
             .map(|track| (track.id, track.album_id))

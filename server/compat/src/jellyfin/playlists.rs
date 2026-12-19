@@ -4,6 +4,7 @@ use axum::body::Body;
 use axum::extract::{Path, State};
 use axum::http::{Request, StatusCode};
 use axum::response::{IntoResponse as _, Response};
+use droppedneedle_catalog::local::view::LibraryView;
 use droppedneedle_kernel::error::ApiError;
 
 use super::models::{BaseItemDtoQueryResult, CreatePlaylistDto};
@@ -157,7 +158,11 @@ pub(super) async fn playlist_items_inner(
         .iter()
         .filter_map(|entry| entry.file_id.clone())
         .collect::<Vec<_>>();
-    let tracks = match state.library.tracks_by_ids(user_id, &file_ids).await {
+    let tracks = match state
+        .library
+        .tracks_by_ids(user_id, &LibraryView::everything(), &file_ids)
+        .await
+    {
         Ok(tracks) => tracks,
         Err(failed) => return ApiError::from(failed).into_response(),
     };

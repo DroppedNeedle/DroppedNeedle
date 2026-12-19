@@ -9,6 +9,7 @@ use axum::Json;
 use axum::extract::State;
 use droppedneedle_auth::User;
 use droppedneedle_catalog::local::player::PlayerTrack;
+use droppedneedle_catalog::local::view::LibraryView;
 use droppedneedle_kernel::error::ApiError;
 use droppedneedle_kernel::events::PlayQueueTrack;
 use droppedneedle_kernel::extract::ValidJson;
@@ -93,7 +94,7 @@ pub async fn get_play_queue(
         .map_err(api_error)?;
     let found: HashMap<String, PlayerTrack> = queue
         .library
-        .tracks_by_ids(&saved.file_ids)
+        .tracks_by_ids(&LibraryView::everything(), &saved.file_ids)
         .await
         .map_err(api_error)?
         .into_iter()

@@ -30,6 +30,7 @@ use super::super::models::{AlbumPick, FiledKind, PlaylistMember, PlaylistTrack, 
 use super::super::rotation::RotationIdea;
 use super::super::sql::{self, PlaylistExportRow};
 use super::listed::hold_listed_albums;
+use crate::local::view::playable::refuses_entries;
 use droppedneedle_auth::users::roles::Admin;
 use droppedneedle_kernel::db::{DbError, fold_text};
 use droppedneedle_kernel::entry_cover::entry_cover;
@@ -387,6 +388,9 @@ pub enum Written<T> {
     Done(T),
     /// The playlist is gone or not the caller's, or the entry is gone.
     Missing,
+    /// The caller's library is restricted and a song added to someone
+    /// else's playlist is one they may not play ([`refuses_entries`]).
+    Refused,
 }
 
 /// The playlist store. Every read and write goes through
@@ -1559,6 +1563,11 @@ impl EditablePlaylists<'_> {
                 if !touch_editable(tx, &playlist_id, &user_id, owner_only, now)? {
                     return Ok(Written::Missing);
                 }
+                if refuses_entries(tx, &user_id, &entries, now)?
+                    && !owns(tx, &playlist_id, &user_id)?
+                {
+                    return Ok(Written::Refused);
+                }
                 let added = insert_entries(tx, &playlist_id, position, &entries, now)?;
                 Ok(Written::Done(added))
             })
@@ -1583,6 +1592,11 @@ impl EditablePlaylists<'_> {
             .write("playlists.rewrite_served", move |tx| {
                 if !touch_editable(tx, &playlist_id, &user_id, owner_only, now)? {
                     return Ok(Written::Missing);
+                }
+                if refuses_entries(tx, &user_id, &entries, now)?
+                    && !owns(tx, &playlist_id, &user_id)?
+                {
+                    return Ok(Written::Refused);
                 }
                 rewrite_entries(tx, &playlist_id, &served, &entries, now)?;
                 Ok(Written::Done(()))
