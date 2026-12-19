@@ -20,7 +20,8 @@ use droppedneedle_kernel::clock::Clock;
 use droppedneedle_kernel::jobs::CancellationToken;
 use droppedneedle_providers::images::ImageClient;
 use droppedneedle_providers::spotify::models::{
-    EntryTrack, Image, PlaylistInfo, Profile, SavedAlbumInfo, SimplifiedPlaylist, TrackCount,
+    EntryTrack, FollowedArtist, Image, PlaylistInfo, Profile, SavedAlbumInfo, SimplifiedPlaylist,
+    TrackCount,
 };
 use droppedneedle_providers::spotify::{self, TokenGrant};
 use droppedneedle_providers::{ProviderError, Providers, RequestPriority};
@@ -430,6 +431,40 @@ impl SpotifyClient {
             })
             .await?;
         Ok(page.total)
+    }
+
+    /// Every followed artist, page by page, in Spotify's order, and how
+    /// many Spotify says there are.
+    pub async fn followed_artists(
+        &self,
+        refresher: &TokenRefresher<'_>,
+        limit: i64,
+    ) -> Result<(Vec<FollowedArtist>, Option<i64>), SpotifyError> {
+        let priority = refresher.priority;
+        let (mut artists, mut total, mut after) = (Vec::new(), None, None::<String>);
+        loop {
+            let cursor = after.clone();
+            let page = self
+                .authed(refresher, "followed artists", |token| {
+                    let cursor = cursor.clone();
+                    async move {
+                        self.api
+                            .followed_artists_page(&token, cursor.as_deref(), limit, priority)
+                            .await
+                    }
+                })
+                .await?
+                .artists;
+            total = total.or(page.total);
+            let read = page.items.len();
+            artists.extend(page.items);
+            after = page.cursors.and_then(|cursors| cursors.after);
+            // A one-artist read is the listing's count.
+            if limit < LIKED_PAGE || read == 0 || page.next.is_none() || after.is_none() {
+                break;
+            }
+        }
+        Ok((artists, total))
     }
 
     /// Every saved album, page by page, in Spotify's order, capped at

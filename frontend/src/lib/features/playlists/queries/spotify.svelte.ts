@@ -56,6 +56,17 @@ export const createImportSavedAlbumsMutation = () =>
 		effects: () => [spotifyPlaylistsChanged(authStore.user?.id)]
 	}));
 
+/**
+ * Follows the artists the caller follows on Spotify that MusicBrainz links.
+ * It runs in the background and ends with a `followed_artists_imported`
+ * event.
+ */
+export const createImportFollowedArtistsMutation = () =>
+	createAppMutation(() => ({
+		mutationFn: () => api.v3.POST(v3('/api/v3/acquire/spotify/followed-artists/import')),
+		effects: () => [spotifyPlaylistsChanged(authStore.user?.id)]
+	}));
+
 /** The caller's own Spotify link and whether it may read Liked Songs. */
 export const getSpotifyLinkQuery = () =>
 	createQuery(() => ({

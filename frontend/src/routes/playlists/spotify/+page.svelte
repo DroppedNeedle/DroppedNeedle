@@ -23,6 +23,7 @@
 	import {
 		getSpotifyPlaylistsQuery,
 		createImportLikedSongsMutation,
+		createImportFollowedArtistsMutation,
 		createImportSavedAlbumsMutation,
 		createImportSpotifyPlaylistMutation
 	} from '$lib/features/playlists/queries/spotify.svelte';
@@ -53,6 +54,7 @@
 	const importMutation = createImportSpotifyPlaylistMutation();
 	const likedMutation = createImportLikedSongsMutation();
 	const savedMutation = createImportSavedAlbumsMutation();
+	const artistsMutation = createImportFollowedArtistsMutation();
 	const reconnectMutation = createConnectSpotifyMutation();
 
 	/** The Liked Songs tile's id while its import starts. */
@@ -90,6 +92,28 @@
 		} catch (error) {
 			toastStore.show({
 				message: providerUnavailableMessage(error) ?? "Couldn't import saved albums",
+				type: 'error'
+			});
+		} finally {
+			importing = null;
+		}
+	}
+
+	/** The followed artists tile's id while its import starts. */
+	const ARTISTS = 'followed-artists';
+
+	async function handleImportArtists() {
+		if (importing || importingAll) return;
+		importing = ARTISTS;
+		try {
+			await artistsMutation.mutateAsync();
+			toastStore.show({
+				message: 'Followed artists are importing in the background',
+				type: 'success'
+			});
+		} catch (error) {
+			toastStore.show({
+				message: providerUnavailableMessage(error) ?? "Couldn't import followed artists",
 				type: 'error'
 			});
 		} finally {
@@ -170,6 +194,7 @@
 	const playlistList = $derived(playlistsQuery.data?.playlists ?? []);
 	const liked = $derived(playlistsQuery.data?.liked_songs ?? null);
 	const saved = $derived(playlistsQuery.data?.saved_albums ?? null);
+	const artists = $derived(playlistsQuery.data?.followed_artists ?? null);
 	const importedCount = $derived(playlistList.length - unimportedCount);
 	const notConnected = $derived(
 		playlistsQuery.error instanceof ApiError &&
@@ -177,6 +202,90 @@
 			playlistsQuery.error.code === 'IMPORT_NOT_CONFIGURED'
 	);
 </script>
+
+<!-- A part of the Spotify library imported in the background: saved albums or followed artists. -->
+{#snippet libraryTile(tile: {
+	id: string;
+	title: string;
+	what: string;
+	access: 'ready' | 'needs_reconnect';
+	running: boolean;
+	pending: boolean;
+	failure: ImportFailureReason | null;
+	count: string | null;
+	onimport: () => Promise<void>;
+})}
+	{@const isImporting = importing === tile.id || tile.pending || tile.running}
+	{@const failed = !isImporting ? tile.failure : null}
+	<MediaTile title={tile.title}>
+		{#snippet art()}
+			<AlbumImage
+				customUrl={null}
+				alt={tile.title}
+				size="full"
+				requestSize={250}
+				rounded="lg"
+				className="h-full w-full"
+			/>
+		{/snippet}
+		{#snippet meta()}
+			{#if tile.access === 'needs_reconnect'}
+				Reconnect Spotify to import {tile.what}.
+			{:else if isImporting}
+				Importing...
+			{:else if failed}
+				<span class="inline-flex items-center gap-1 text-error">
+					<TriangleAlert class="size-3.5 shrink-0" aria-hidden="true" />
+					<span>{savedFailureMessage(failed)}</span>
+				</span>
+			{:else}
+				{tile.count ?? `Your ${tile.what}`}
+			{/if}
+		{/snippet}
+		{#snippet overlay()}
+			{#if tile.access === 'needs_reconnect' || failed === 'not_linked'}
+				<div class="sp-cover-actions" class:is-busy={failed === 'not_linked'}>
+					<Button
+						variant="spotify"
+						size="display-sm"
+						loading={reconnectMutation.isPending}
+						onclick={() => void reconnect()}
+					>
+						Reconnect
+					</Button>
+				</div>
+			{:else if failed}
+				<div class="sp-cover-actions is-busy">
+					<Button
+						variant="outline"
+						size="sm"
+						icon={RefreshCw}
+						onclick={() => void tile.onimport()}
+						disabled={!!importing}
+					>
+						Retry
+					</Button>
+				</div>
+			{:else}
+				<button
+					type="button"
+					class="sp-cover-actions sp-cover-actions--import"
+					class:is-busy={isImporting}
+					aria-label="Import {tile.what}"
+					onclick={() => void tile.onimport()}
+					disabled={!!importing || isImporting}
+				>
+					{#if isImporting}
+						<LoaderCircle class="size-8 animate-spin motion-keep" aria-hidden="true" />
+					{:else}
+						<SpotifyIcon class="size-8 text-spotify" />
+						<span class="sp-import-label">Import</span>
+					{/if}
+				</button>
+			{/if}
+		{/snippet}
+	</MediaTile>
+{/snippet}
 
 <svelte:head>
 	<title>Import from Spotify - DroppedNeedle</title>
@@ -370,78 +479,36 @@
 					</MediaTile>
 				{/if}
 				{#if saved}
-					{@const isImporting = importing === SAVED || savedMutation.isPending || saved.importing}
-					{@const failed = !isImporting ? (saved.failure ?? null) : null}
-					<MediaTile title="Saved albums">
-						{#snippet art()}
-							<AlbumImage
-								customUrl={null}
-								alt="Saved albums"
-								size="full"
-								requestSize={250}
-								rounded="lg"
-								className="h-full w-full"
-							/>
-						{/snippet}
-						{#snippet meta()}
-							{#if saved.access === 'needs_reconnect'}
-								Reconnect Spotify to import saved albums.
-							{:else if isImporting}
-								Importing...
-							{:else if failed}
-								<span class="inline-flex items-center gap-1 text-error">
-									<TriangleAlert class="size-3.5 shrink-0" aria-hidden="true" />
-									<span>{savedFailureMessage(failed)}</span>
-								</span>
-							{:else if saved.album_count != null}
-								{saved.album_count} {saved.album_count === 1 ? 'album' : 'albums'}
-							{:else}
-								Your saved albums
-							{/if}
-						{/snippet}
-						{#snippet overlay()}
-							{#if saved.access === 'needs_reconnect' || failed === 'not_linked'}
-								<div class="sp-cover-actions" class:is-busy={failed === 'not_linked'}>
-									<Button
-										variant="spotify"
-										size="display-sm"
-										loading={reconnectMutation.isPending}
-										onclick={() => void reconnect()}
-									>
-										Reconnect
-									</Button>
-								</div>
-							{:else if failed}
-								<div class="sp-cover-actions is-busy">
-									<Button
-										variant="outline"
-										size="sm"
-										icon={RefreshCw}
-										onclick={() => void handleImportSaved()}
-										disabled={!!importing}
-									>
-										Retry
-									</Button>
-								</div>
-							{:else}
-								<button
-									type="button"
-									class="sp-cover-actions sp-cover-actions--import"
-									class:is-busy={isImporting}
-									aria-label="Import saved albums"
-									onclick={() => void handleImportSaved()}
-									disabled={!!importing || isImporting}
-								>
-									{#if isImporting}
-										<LoaderCircle class="size-8 animate-spin motion-keep" aria-hidden="true" />
-									{:else}
-										<SpotifyIcon class="size-8 text-spotify" />
-										<span class="sp-import-label">Import</span>
-									{/if}
-								</button>
-							{/if}
-						{/snippet}
-					</MediaTile>
+					{@render libraryTile({
+						id: SAVED,
+						title: 'Saved albums',
+						what: 'saved albums',
+						access: saved.access,
+						running: saved.importing,
+						pending: savedMutation.isPending,
+						failure: saved.failure ?? null,
+						count:
+							saved.album_count == null
+								? null
+								: `${saved.album_count} ${saved.album_count === 1 ? 'album' : 'albums'}`,
+						onimport: handleImportSaved
+					})}
+				{/if}
+				{#if artists}
+					{@render libraryTile({
+						id: ARTISTS,
+						title: 'Followed artists',
+						what: 'followed artists',
+						access: artists.access,
+						running: artists.importing,
+						pending: artistsMutation.isPending,
+						failure: null,
+						count:
+							artists.artist_count == null
+								? null
+								: `${artists.artist_count} ${artists.artist_count === 1 ? 'artist' : 'artists'}`,
+						onimport: handleImportArtists
+					})}
 				{/if}
 				{#each playlistList as playlist (playlist.id)}
 					{@const isImporting = importing === playlist.id}

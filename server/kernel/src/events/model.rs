@@ -79,6 +79,8 @@ pub mod names {
     pub const PLAYLIST_SYNC_CHANGED: &str = "playlist_sync_changed";
     /// A Spotify saved-albums import finished.
     pub const SAVED_ALBUMS_IMPORTED: &str = "saved_albums_imported";
+    /// A Spotify followed-artists import finished.
+    pub const FOLLOWED_ARTISTS_IMPORTED: &str = "followed_artists_imported";
     /// The user's drop-import job moved.
     pub const DROP_IMPORT_UPDATED: &str = "drop_import_updated";
     /// The user's weekly mix was rebuilt (or could not be).
@@ -110,7 +112,7 @@ pub mod names {
     pub const LAYOUT_SHARED_CHANGED: &str = "layout.shared_changed";
 
     /// Every event name the stream sends.
-    pub const ALL: [&str; 25] = [
+    pub const ALL: [&str; 26] = [
         STREAM_HELLO,
         ACTIVITY_CHANGED,
         NOW_PLAYING,
@@ -122,6 +124,7 @@ pub mod names {
         PLAYLIST_IMPORTED,
         PLAYLIST_SYNC_CHANGED,
         SAVED_ALBUMS_IMPORTED,
+        FOLLOWED_ARTISTS_IMPORTED,
         DROP_IMPORT_UPDATED,
         PERSONAL_MIX_REFRESHED,
         CONCERTS_NEW,
@@ -204,6 +207,9 @@ pub enum StreamEvent {
     /// To one user: their Spotify saved-albums import finished.
     #[serde(rename = "saved_albums_imported")]
     SavedAlbumsImported(SavedAlbumsImported),
+    /// To one user: their Spotify followed-artists import finished.
+    #[serde(rename = "followed_artists_imported")]
+    FollowedArtistsImported(FollowedArtistsImported),
     /// To one user: their drop-import job moved.
     #[serde(rename = "drop_import_updated")]
     DropImportUpdated(DropImportUpdated),
@@ -428,6 +434,20 @@ pub struct SavedAlbumsImported {
     pub event_id: String,
 }
 
+/// `followed_artists_imported`: a Spotify followed-artists import
+/// finished, with what it did.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, ToSchema)]
+pub struct FollowedArtistsImported {
+    /// Artists followed now.
+    pub followed: u32,
+    /// Artists followed before.
+    pub already_following: u32,
+    /// The names of the artists MusicBrainz didn't link.
+    pub not_found: Vec<String>,
+    /// Id for de-duplication.
+    pub event_id: String,
+}
+
 /// `playlist_sync_changed`: a synced playlist took new songs from Spotify
 /// or requested some.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, ToSchema)]
@@ -618,6 +638,8 @@ pub enum UserNotice {
     PlaylistSyncChanged(PlaylistSyncChanged),
     /// `saved_albums_imported`.
     SavedAlbumsImported(SavedAlbumsImported),
+    /// `followed_artists_imported`.
+    FollowedArtistsImported(FollowedArtistsImported),
     /// `drop_import_updated`.
     DropImportUpdated(DropImportUpdated),
     /// `personal_mix_refreshed`.
@@ -652,6 +674,7 @@ impl UserNotice {
             Self::PlaylistImported(_) => names::PLAYLIST_IMPORTED,
             Self::PlaylistSyncChanged(_) => names::PLAYLIST_SYNC_CHANGED,
             Self::SavedAlbumsImported(_) => names::SAVED_ALBUMS_IMPORTED,
+            Self::FollowedArtistsImported(_) => names::FOLLOWED_ARTISTS_IMPORTED,
             Self::DropImportUpdated(_) => names::DROP_IMPORT_UPDATED,
             Self::PersonalMixRefreshed(_) => names::PERSONAL_MIX_REFRESHED,
             Self::ConcertsNew(_) => names::CONCERTS_NEW,
@@ -675,6 +698,7 @@ impl UserNotice {
             Self::PlaylistImported(payload) => serde_json::to_string(payload),
             Self::PlaylistSyncChanged(payload) => serde_json::to_string(payload),
             Self::SavedAlbumsImported(payload) => serde_json::to_string(payload),
+            Self::FollowedArtistsImported(payload) => serde_json::to_string(payload),
             Self::DropImportUpdated(payload) => serde_json::to_string(payload),
             Self::PersonalMixRefreshed(payload) => serde_json::to_string(payload),
             Self::ConcertsNew(payload) => serde_json::to_string(payload),

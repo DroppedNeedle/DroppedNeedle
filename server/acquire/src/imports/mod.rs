@@ -30,6 +30,10 @@ pub const LIKED_SONGS_REF: &str = "liked";
 /// [`LIKED_SONGS_REF`], it never names a playlist.
 pub const SAVED_ALBUMS_REF: &str = "albums";
 
+/// The Spotify ref a followed-artists import runs under. Like
+/// [`LIKED_SONGS_REF`], it never names a playlist.
+pub const FOLLOWED_ARTISTS_REF: &str = "artists";
+
 /// The name of the Liked Songs playlist.
 pub const LIKED_SONGS_NAME: &str = "Liked Songs";
 

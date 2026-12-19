@@ -168,8 +168,12 @@ fn rig_with(
         resolver.clone(),
         syncs.clone(),
     ));
-    let import_jobs =
-        SpotifyImportJobs::new(service, saved_albums_filing(auth), platform.events.clone());
+    let import_jobs = SpotifyImportJobs::new(
+        service,
+        saved_albums_filing(auth),
+        follows.clone(),
+        platform.events.clone(),
+    );
     let spotify_imports = SpotifyImports::new(platform.db.clone(), queue.clone());
     let journal = Arc::new(Journal::new(db, quiet_ticks()));
     let plugins = plugins.unwrap_or_else(|| {
@@ -2479,6 +2483,10 @@ async fn queue_fresh_import(
         handlers.push(Arc::new(SpotifyImportJobs::new(
             service,
             saved_albums_filing(auth),
+            Follows::new(AcquireDb::new(
+                auth.platform.db.clone(),
+                auth.platform.clock.clone(),
+            )),
             auth.platform.events.clone(),
         )));
     }

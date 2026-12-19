@@ -151,6 +151,8 @@ pub struct SpotifyPlaylistListResponse {
     pub liked_songs: SpotifyLikedSongs,
     /// The caller's saved albums.
     pub saved_albums: SpotifySavedAlbums,
+    /// The artists the caller follows.
+    pub followed_artists: SpotifyFollowedArtists,
 }
 
 /// Whether a Spotify link may read Liked Songs.
@@ -199,6 +201,17 @@ pub struct SpotifySavedAlbums {
     /// Why the latest import failed, when it did.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub failure: Option<super::jobs::ImportFailureReason>,
+}
+
+/// The artists the caller follows on Spotify, as the Import page lists them.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
+pub struct SpotifyFollowedArtists {
+    /// Whether the link may read them (`user-follow-read`).
+    pub access: LikedSongsAccess,
+    /// How many there are, when the link may read them.
+    pub artist_count: Option<i64>,
+    /// An import of them is queued or running.
+    pub importing: bool,
 }
 
 /// The caller's own Spotify link.

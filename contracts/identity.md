@@ -149,6 +149,10 @@ for debate). Read `AGENTS.md` first.
   (never while `asked`), missing proven albums file as one `BatchSource::Import`
   request batch, and unproven albums are sampled to the user, never requested
   by name.
+- Spotify followed-artists import follows an artist only when MusicBrainz
+  links exactly one non-special artist to that Spotify artist page
+  (`AlbumResolver::spotify_artist`, `url?resource=` with `artist-rels`);
+  never by name.
 - **Spotify compilation override** (`pick_own_group` / `pick_own_group_unproven`
   in `spotify_albums.rs`): when Spotify files a song on a compilation (type,
   Various Artists, or all MB groups under that title are Compilation/Soundtrack),
