@@ -449,6 +449,16 @@ droppedneedle_kernel::sql! {
         entry_id: String,
         track_id: Option<String>,
     }
+    /// Favorite, for its owner, the track playlist `?1`'s entry `?2` just
+    /// linked to, at `?3`, when the playlist is their Spotify Liked Songs
+    /// (acquire's `LIKED_SONGS_REF`): a like there is a favorite here.
+    pub(super) FAVORITE_LIKED_LINK = "INSERT INTO catalog_user_favorites \
+         (user_id, item_kind, item_id, created_at) \
+         SELECT p.user_id, 'track', e.library_file_id, ?3 FROM catalog_playlists p \
+         JOIN catalog_playlist_tracks e ON e.playlist_id = p.id \
+         WHERE p.id = ?1 AND p.source_ref = 'spotify:liked' AND p.user_id IS NOT NULL \
+         AND e.id = ?2 AND e.library_file_id IS NOT NULL \
+         ON CONFLICT (user_id, item_kind, item_id) DO NOTHING";
     /// Point entry `?3` of the caller's playlist `?2`, still without a
     /// library file or a source it lists, at library track `?4` while that
     /// track is indexed. The library becomes its source, unless it keeps

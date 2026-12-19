@@ -289,7 +289,7 @@ Once an import finishes, each song whose matched album is in your library plays 
 
 ### Liked Songs
 
-Your Liked Songs are the first tile on the Spotify page (**Import** > **From Spotify** on the Playlists page), and import into a playlist of their own, newest at the top. A Spotify link made before DroppedNeedle could read Liked Songs needs one more sign-in: the tile and the Spotify card on your profile say so and offer Reconnect.
+Your Liked Songs are the first tile on the Spotify page (**Import** > **From Spotify** on the Playlists page), and import into a playlist of their own, newest at the top. A Spotify link made before DroppedNeedle could read Liked Songs needs one more sign-in: the tile and the Spotify card on your profile say so and offer Reconnect. Each liked song becomes one of your favorites once it is in your library, so music apps star it too. Unliking a song on Spotify, or taking it off the playlist, leaves the favorite, and a song you unfavorite here stays that way, unless you import Liked Songs again.
 
 ### Keep in sync
 

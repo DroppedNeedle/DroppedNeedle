@@ -685,6 +685,60 @@ async fn liked_songs_take_new_likes_at_the_top_from_the_first_page(rig: &Rig, ad
         "new likes on top"
     );
 
+    // Song 7 is in the library: as it links it becomes Ada's favorite,
+    // once, and one she unfavorites stays so.
+    rig.app
+        .seed(format!(
+            "INSERT INTO local_albums (id, root_id, grouping_key, title, title_folded, \
+             album_artist_id, grouping_source, created_at, updated_at) VALUES ('alb-lk-7', 'r', \
+             'g-lk-7', 'Album 7', 'album 7', '00000000-0000-4000-8000-000000000002', \
+             'automatic', 1, 1); \
+             INSERT INTO local_tracks (id, local_album_id, root_id, file_path, relative_path, \
+             path_hash, file_size_bytes, file_mtime_ns, stat_revision, title, title_folded, \
+             album_title, album_title_folded, file_format, ingest_source, imported_at, \
+             membership_source) VALUES ('trk-lk-7', 'alb-lk-7', 'r', '/m/lk-7', 'lk-7', \
+             'h-lk-7', 1, 1, '1:1', 'Song 7', 'song 7', 'Album 7', 'album 7', 'flac', 'scan', 1, \
+             'automatic'); \
+             INSERT INTO local_album_external_identities (local_album_id, provider, \
+             release_group_mbid, decision_source, selected_at) VALUES ('alb-lk-7', \
+             'musicbrainz', '{}', 'manual', 1);",
+            sync_group(7)
+        ))
+        .await;
+    let open_and_read_favorites = || async {
+        let (status, body) = rig
+            .call(
+                ada,
+                "POST",
+                &format!("/api/v3/playlists/{playlist_id}/resolve-sources"),
+                None,
+            )
+            .await;
+        assert!(status.is_success(), "{status} {body}");
+        rig.app
+            .db()
+            .prepare(
+                "SELECT item_id FROM catalog_user_favorites \
+                 WHERE user_id = ?1 AND item_kind = 'track'",
+            )
+            .unwrap()
+            .query_map([&ada.user_id], |row| row.get(0))
+            .unwrap()
+            .collect::<Result<Vec<String>, _>>()
+            .unwrap()
+    };
+    assert_eq!(open_and_read_favorites().await, ["trk-lk-7"]);
+    let (status, body) = rig
+        .call(
+            ada,
+            "PUT",
+            "/api/v3/favorites/track/trk-lk-7",
+            Some(json!({"favorited": false})),
+        )
+        .await;
+    assert!(status.is_success(), "{status} {body}");
+    assert!(open_and_read_favorites().await.is_empty());
+
     rig.link(ada, "playlist-read-private", SPOTIFY_TOKEN).await;
     rig.switch(ada, &playlist_id, false).await;
     let (status, body) = rig.switch(ada, &playlist_id, true).await;
