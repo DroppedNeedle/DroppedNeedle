@@ -114,6 +114,8 @@ pub struct Outbound {
     pub spotify_api: String,
     /// Spotify accounts origin: the authorize page and the token grants.
     pub spotify_accounts: String,
+    /// Spotify's short-link origin, which song links follow.
+    pub spotify_links: String,
     /// A playlist cover origin allowed beside the Spotify CDN: the tests'
     /// mock CDN. `None` in production, where only https to `*.scdn.co`
     /// is fetched.
@@ -171,6 +173,7 @@ impl Outbound {
             plex_tv: PLEX_TV_BASE.to_owned(),
             spotify_api: spotify::API_BASE.to_owned(),
             spotify_accounts: spotify::ACCOUNTS_BASE.to_owned(),
+            spotify_links: spotify::LINKS_BASE.to_owned(),
             spotify_cover_cdn: None,
             ticketmaster: ticketmaster::TICKETMASTER_API_URL.to_owned(),
             skiddle: skiddle::SKIDDLE_API_URL.to_owned(),
@@ -216,6 +219,7 @@ impl Outbound {
             github_codeload: self.github_codeload.clone(),
             spotify_api: self.spotify_api.clone(),
             spotify_accounts: self.spotify_accounts.clone(),
+            spotify_links: self.spotify_links.clone(),
             spotify_cover_cdn: self.spotify_cover_cdn.clone(),
             deezer_images: self.deezer_images.clone(),
             plex_tv: self.plex_tv.clone(),
