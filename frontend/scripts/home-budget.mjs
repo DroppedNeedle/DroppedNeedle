@@ -12,7 +12,9 @@ import { constants, brotliCompressSync } from 'node:zlib';
 // The numbers measured when this check was added, plus about 10%. Raise one
 // only for a change that has to load on Home; say why in its commit.
 const MAX_FILES = 100;
-const MAX_BROTLI_BYTES = 292_000;
+// Raised from 292,000 on 2026-12-19: Home tiles show each album's place
+// (On the server, Waiting) with Add or Ask, which has to load with Home.
+const MAX_BROTLI_BYTES = 296_000;
 
 // Matches `web-ui 8.5` in server/size-budget.txt (decimal MB: 1,000,000 bytes).
 const MAX_BUILD_BYTES = 8_500_000;
