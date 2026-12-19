@@ -51,6 +51,6 @@ pub use model::{
     DownloadsChanged, DropImportUpdated, Event, LayoutPolicyChanged, LayoutSharedChanged,
     LibraryChangeReason, LibraryChanged, NowPlayingEntry, NowPlayingSnapshot, PersonalMixRefreshed,
     PlayQueueChanged, PlaylistImported, PlaylistSyncChanged, RequestBatchKind, RequestImported,
-    RequestsDecided, SearchJobUpdated, StreamEvent, StreamHello, UserNotice, WantedNotice,
-    new_event_id,
+    RequestsDecided, SavedAlbumsImported, SearchJobUpdated, StreamEvent, StreamHello, UserNotice,
+    WantedNotice, new_event_id,
 };

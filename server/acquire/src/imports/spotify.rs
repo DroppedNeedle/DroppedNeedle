@@ -11,9 +11,9 @@ use super::LIKED_SONGS_REF;
 use super::error::ImportsError;
 use super::models::{
     LikedSongsAccess, SpotifyAuthUrlResponse, SpotifyLikedSongs, SpotifyPlaylistItem,
-    SpotifyPlaylistListResponse,
+    SpotifyPlaylistListResponse, SpotifySavedAlbums,
 };
-use super::spotify_albums::{AlbumResolver, SpotifyAlbum, clean_isrc};
+use super::spotify_albums::{AlbumResolver, ISRC_SEARCHES, SpotifyAlbum, clean_isrc};
 use super::spotify_client::{
     SpotifyClient, SpotifyError, TokenRefresher, best_image_url, playlist_track_count,
 };
@@ -21,11 +21,12 @@ use super::spotify_oauth::SpotifyConnection;
 use super::spotify_store::{CollectionsPlaylistBridge, SqliteSpotifyLinks};
 use crate::settings::{ConfigSpotifySettings, settings_failed};
 use crate::spotify_sync::store::SyncStore;
+use droppedneedle_auth::Principal;
 use droppedneedle_catalog::collections::models::SourceAlbumKind;
 use droppedneedle_catalog::collections::store::playlists::SourceAlbum;
 use droppedneedle_kernel::runtime_config::ConfigError;
-use droppedneedle_providers::RequestPriority;
 use droppedneedle_providers::spotify::models::{EntryTrack, PlaylistInfo};
+use droppedneedle_providers::{ProviderError, RequestPriority};
 
 /// One imported track row.
 #[derive(Debug, Clone, PartialEq)]
@@ -126,6 +127,9 @@ pub enum ImportFailure {
     Settings(ConfigError),
     /// Spotify, the user's link or the store failed.
     Spotify(SpotifyError),
+    /// MusicBrainz failed while albums were being proven: the work tries
+    /// again later rather than call them unfound.
+    MusicBrainz(ProviderError),
 }
 
 impl From<SpotifyError> for ImportFailure {
@@ -252,17 +256,23 @@ impl SpotifyImportService {
         }
         let listed = self.client.user_playlists(&refresher).await?;
         // One song is enough for the count.
-        let liked_count = match liked_access {
+        let (liked_count, album_count) = match liked_access {
             LikedSongsAccess::Ready => {
-                match self.client.saved_tracks_page(&refresher, 0, 1).await {
-                    Ok(page) => page.total,
-                    Err(error) => {
-                        tracing::warn!(?error, "spotify liked songs count unavailable");
-                        None
-                    }
-                }
+                let (liked, albums) = tokio::join!(
+                    self.client.saved_tracks_page(&refresher, 0, 1),
+                    self.client.saved_album_count(&refresher)
+                );
+                let liked = liked.map(|page| page.total).unwrap_or_else(|error| {
+                    tracing::warn!(?error, "spotify liked songs count unavailable");
+                    None
+                });
+                let albums = albums.unwrap_or_else(|error| {
+                    tracing::warn!(?error, "spotify saved album count unavailable");
+                    None
+                });
+                (liked, albums)
             }
-            LikedSongsAccess::NeedsReconnect => None,
+            LikedSongsAccess::NeedsReconnect => (None, None),
         };
 
         let mut imported: HashMap<String, String> = HashMap::new();
@@ -303,6 +313,11 @@ impl SpotifyImportService {
         Ok(SpotifyPlaylistListResponse {
             playlists,
             liked_songs,
+            saved_albums: SpotifySavedAlbums {
+                access: liked_access,
+                album_count,
+                importing: false,
+            },
         })
     }
 
@@ -484,6 +499,74 @@ impl SpotifyImportService {
         resolved
     }
 
+    /// The user's saved albums, each with the release group that proves
+    /// it, in Spotify's order. An album proven before is taken from the
+    /// cache; otherwise the ISRCs of its first tracks are read for the
+    /// proof, as many as the resolver searches by.
+    pub async fn saved_albums(&self, user_id: &str) -> Result<Vec<SavedAlbumMatch>, ImportFailure> {
+        let refresher = self.refresher(
+            user_id,
+            self.link(user_id).await?,
+            RequestPriority::BackgroundSync,
+        )?;
+        let albums = self.client.saved_albums(&refresher).await?;
+        let mut found = Vec::with_capacity(albums.len());
+        for album in albums {
+            let artist = album
+                .artists
+                .iter()
+                .filter_map(|artist| artist.name.as_deref())
+                .find(|name| !name.is_empty())
+                .unwrap_or_default()
+                .to_owned();
+            let group = match self.resolver.known_group(&album.id).await {
+                Some(group) => Some(group),
+                None => {
+                    let tracks = album.tracks.map(|page| page.items).unwrap_or_default();
+                    let mut spotify = SpotifyAlbum {
+                        title: album.name.clone(),
+                        artist: artist.clone(),
+                        kind: album.album_type,
+                        total_tracks: album.total_tracks,
+                        songs: tracks
+                            .iter()
+                            .map(|track| track.name.clone())
+                            .filter(|name| !name.trim().is_empty())
+                            .collect(),
+                        isrcs: BTreeSet::new(),
+                    };
+                    let ids = tracks
+                        .iter()
+                        .filter_map(|track| track.id.as_deref())
+                        .filter(|id| (1..=64).contains(&id.len()));
+                    for id in ids.take(ISRC_SEARCHES) {
+                        if let Some(isrc) = self.client.track_isrc(&refresher, id).await? {
+                            spotify.add_isrc(&isrc);
+                        }
+                    }
+                    self.resolver
+                        .resolve_for(Some(&album.id), &spotify, RequestPriority::BackgroundSync)
+                        .await
+                        .map_err(ImportFailure::MusicBrainz)?
+                }
+            };
+            found.push(SavedAlbumMatch {
+                title: album.name,
+                artist,
+                group,
+            });
+        }
+        Ok(found)
+    }
+
+    /// User `user_id`'s account, read fresh; none when it is gone.
+    pub async fn account(&self, user_id: &str) -> Result<Option<Principal>, SpotifyError> {
+        self.syncs
+            .owner(user_id)
+            .await
+            .map_err(|error| SpotifyError::Store(error.to_string()))
+    }
+
     /// Store the picked provider image as the local cover. Any failure
     /// degrades and leaves the import untouched: artwork must never fail a
     /// playlist import, and no cover is normal.
@@ -524,6 +607,17 @@ impl SpotifyImportService {
             Err(cause) => CoverOutcome::Skipped(format!("cover write failed: {cause}")),
         }
     }
+}
+
+/// One saved album and the release group that proves it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SavedAlbumMatch {
+    /// Album title, as Spotify gives it.
+    pub title: String,
+    /// The album's first artist.
+    pub artist: String,
+    /// The proven release group, lowercased; none when nothing proves one.
+    pub group: Option<String>,
 }
 
 /// The track's first credited artist, the one MusicBrainz credits first.

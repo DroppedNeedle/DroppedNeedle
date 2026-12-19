@@ -25,6 +25,7 @@ use droppedneedle_acquire::downloads::journal::Journal;
 use droppedneedle_acquire::downloads::worker::WorkerSettings;
 use droppedneedle_acquire::follows::Follows;
 use droppedneedle_acquire::imports::jobs::{ImportFailureReason, ImportState};
+use droppedneedle_acquire::imports::saved_albums::SavedAlbumsFiling;
 use droppedneedle_acquire::probes::{LiveProbes, ProbeCache, refresh_probes};
 use droppedneedle_acquire::readiness::SourceReadiness;
 use droppedneedle_acquire::settings::{ConfigLidarrSettings, ConfigSpotifySettings};
@@ -167,7 +168,8 @@ fn rig_with(
         resolver.clone(),
         syncs.clone(),
     ));
-    let import_jobs = SpotifyImportJobs::new(service, platform.events.clone());
+    let import_jobs =
+        SpotifyImportJobs::new(service, saved_albums_filing(auth), platform.events.clone());
     let spotify_imports = SpotifyImports::new(platform.db.clone(), queue.clone());
     let journal = Arc::new(Journal::new(db, quiet_ticks()));
     let plugins = plugins.unwrap_or_else(|| {
@@ -232,6 +234,26 @@ fn rig_with(
         plugins,
         db: platform.db.clone(),
     }
+}
+
+/// Saved albums filed through a production acquisition bundle of `auth`'s
+/// platform.
+fn saved_albums_filing(auth: &AuthRig) -> Arc<SavedAlbumsFiling> {
+    let platform = &auth.platform;
+    let (library, _) = crate::common::library::library_at(platform);
+    let collections = crate::common::bundles::collections_at(platform);
+    let requests = crate::common::bundles::acquire_at(
+        platform,
+        auth.deps.clone(),
+        &library,
+        &collections.stores,
+    )
+    .requests;
+    Arc::new(SavedAlbumsFiling::new(
+        requests,
+        collections.stores.favorites.clone(),
+        droppedneedle_catalog::metadata::library::LocalCatalog::new(platform.db.clone()),
+    ))
 }
 
 /// The rows on one of the user's playlists, in order.
@@ -2455,6 +2477,7 @@ async fn queue_fresh_import(
         };
         handlers.push(Arc::new(SpotifyImportJobs::new(
             service,
+            saved_albums_filing(auth),
             auth.platform.events.clone(),
         )));
     }

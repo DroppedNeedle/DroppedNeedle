@@ -184,6 +184,28 @@ describe('event dispatcher', () => {
 		);
 	});
 
+	it('says what a saved-albums import did, naming three albums it could not find', () => {
+		const { mux, emit } = fakeMux();
+		const events = createEventDispatcher(mux);
+		events.start({ userId: 'user-1', isAdmin: false });
+		emit('saved_albums_imported', {
+			event_id: 's1',
+			requested: 2,
+			favorited: 1,
+			in_library: 3,
+			skipped: 0,
+			over_quota: 0,
+			not_found: ['A - One', 'B - Two', 'C - Three', 'D - Four']
+		});
+		expect(h.toast).toHaveBeenCalledWith({
+			message:
+				'Saved albums: 2 requested, 3 already in your library. ' +
+				'Not found on MusicBrainz: A - One; B - Two; C - Three and 1 more.',
+			type: 'info'
+		});
+		events.stop();
+	});
+
 	it('refreshes library activity, and the admin views, when a revision moves', () => {
 		const { mux, emit } = fakeMux();
 		const events = createEventDispatcher(mux);

@@ -15196,6 +15196,11 @@ const NO_VIEW: &[(&[&str], &str)] = &[
         "a play is marked by id",
     ),
     (
+        &["droppedneedle_catalog::collections::sql::FAVORITE_GROUP_COPY"],
+        "a saved album is favorited on the copy the server holds; the favorites lists keep the \
+         reader's view",
+    ),
+    (
         &[
             "droppedneedle_catalog::collections::sql::HELD_COPIES",
             "droppedneedle_catalog::collections::sql::LIBRARY_COPY_",

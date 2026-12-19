@@ -35,7 +35,7 @@ use utoipa::IntoParams;
 
 use super::error::ImportsError;
 use super::health::{DeemixStatusResponse, HealthProbes};
-use super::jobs::SpotifyImports;
+use super::jobs::{ImportState, SpotifyImports};
 use super::lidarr::{
     LIDARR_NOT_CONNECTED, LidarrClient, LidarrImportService, ServiceError, normalize_lidarr_url,
 };
@@ -50,7 +50,7 @@ use super::spotify_albums::AlbumResolver;
 use super::spotify_client::{SpotifyClient, SpotifyError, now_unix_secs};
 use super::spotify_oauth::{PendingAuth, SPOTIFY_CALLBACK_PATH, SpotifyConnection, redirect_uri};
 use super::spotify_store::{CollectionsPlaylistBridge, SqliteSpotifyLinks, SqliteSpotifyStates};
-use super::{LIKED_SONGS_NAME, LIKED_SONGS_REF};
+use super::{LIKED_SONGS_NAME, LIKED_SONGS_REF, SAVED_ALBUMS_REF};
 use crate::client_error::ClientError;
 use crate::follows::Follows;
 use crate::requests::error::RequestsError;
@@ -132,6 +132,7 @@ pub fn routes() -> Routes<ImportsDeps> {
         .user(routes!(list_spotify_playlists))
         .user(routes!(import_spotify_playlist))
         .user(routes!(import_liked_songs))
+        .user(routes!(import_saved_albums))
         .user(routes!(get_spotify_link))
         .user(routes!(disconnect_spotify))
         .user(routes!(get_slskd_status))
@@ -547,6 +548,7 @@ pub async fn list_spotify_playlists(
         .map_err(|error| match error {
             ImportFailure::Settings(error) => settings_failed(error),
             ImportFailure::Spotify(error) => spotify_failed(error),
+            ImportFailure::MusicBrainz(error) => ImportsError::internal(&error),
         })?;
     let synced = deps
         .syncs
@@ -557,6 +559,13 @@ pub async fn list_spotify_playlists(
         playlist.synced = synced.contains(&format!("spotify:{}", playlist.id));
     }
     playlists.liked_songs.synced = synced.contains(SPOTIFY_LIKED_SOURCE_REF);
+    playlists.saved_albums.importing = matches!(
+        deps.spotify_imports
+            .state(principal.user_id(), SAVED_ALBUMS_REF)
+            .await
+            .map_err(|error| ImportsError::internal(&error))?,
+        Some(ImportState::Running)
+    );
     Ok(Json(playlists))
 }
 
@@ -677,6 +686,40 @@ pub async fn import_liked_songs(
         .await
         .map_err(job_failed)?;
     Ok(Json(SpotifyImportResponse { playlist_id }))
+}
+
+/// Import the caller's saved albums: queue the import unless one is
+/// queued or running, and answer at once. The import favorites the albums
+/// the library has and asks for the others it can prove, then tells the
+/// caller's open tabs what it did (`saved_albums_imported`). A link made
+/// before saved albums could be read is refused until the caller
+/// reconnects.
+#[utoipa::path(post, tag = "imports", path = "/api/v3/acquire/spotify/saved-albums/import",
+    responses(
+        (status = 202, description = "Import queued"),
+        (status = 400, description = "Spotify is not linked (IMPORT_NOT_CONFIGURED)"),
+        (status = 401, description = "Not authenticated"),
+        (status = 409, description = "The link cannot read saved albums (SPOTIFY_RECONNECT_NEEDED)"),
+    ))]
+pub async fn import_saved_albums(
+    State(deps): State<ImportsDeps>,
+    User(principal): User,
+) -> Result<StatusCode, ApiError> {
+    deps.spotify_settings.get_raw().map_err(settings_failed)?;
+    let link = deps
+        .spotify_links
+        .get(principal.user_id())
+        .await
+        .map_err(spotify_failed)?
+        .ok_or_else(|| spotify_failed(SpotifyError::NotLinked))?;
+    if !link.reads_liked_songs() {
+        return Err(ImportsError::ReconnectNeeded.into());
+    }
+    deps.spotify_imports
+        .start(principal.user_id(), SAVED_ALBUMS_REF, "")
+        .await
+        .map_err(job_failed)?;
+    Ok(StatusCode::ACCEPTED)
 }
 
 /// The caller's own Spotify link: whether there is one, and whether it may

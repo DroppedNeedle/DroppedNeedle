@@ -19,7 +19,7 @@ use super::spotify_store::SqliteSpotifyLinks;
 use droppedneedle_kernel::clock::Clock;
 use droppedneedle_providers::images::ImageClient;
 use droppedneedle_providers::spotify::models::{
-    EntryTrack, Image, PlaylistInfo, Profile, SimplifiedPlaylist, TrackCount,
+    EntryTrack, Image, PlaylistInfo, Profile, SavedAlbumInfo, SimplifiedPlaylist, TrackCount,
 };
 use droppedneedle_providers::spotify::{self, TokenGrant};
 use droppedneedle_providers::{ProviderError, Providers, RequestPriority};
@@ -414,6 +414,70 @@ impl SpotifyClient {
             offset += spotify::ITEMS_PAGE;
         }
         Ok(tracks)
+    }
+
+    /// How many albums the user saved, when Spotify says; one album is
+    /// read for it.
+    pub async fn saved_album_count(
+        &self,
+        refresher: &TokenRefresher<'_>,
+    ) -> Result<Option<i64>, SpotifyError> {
+        let priority = refresher.priority;
+        let page = self
+            .authed(refresher, "saved albums", |token| async move {
+                self.api.saved_albums_page(&token, 0, 1, priority).await
+            })
+            .await?;
+        Ok(page.total)
+    }
+
+    /// Every saved album, page by page, in Spotify's order.
+    pub async fn saved_albums(
+        &self,
+        refresher: &TokenRefresher<'_>,
+    ) -> Result<Vec<SavedAlbumInfo>, SpotifyError> {
+        let priority = refresher.priority;
+        let mut albums = Vec::new();
+        let mut offset = 0;
+        loop {
+            let page = self
+                .authed(refresher, "saved albums", |token| async move {
+                    self.api
+                        .saved_albums_page(&token, offset, LIKED_PAGE, priority)
+                        .await
+                })
+                .await?;
+            let read = page.items.len();
+            albums.extend(page.items.into_iter().map(|saved| saved.album));
+            if read == 0 || page.next.is_none() {
+                break;
+            }
+            offset += LIKED_PAGE;
+        }
+        Ok(albums)
+    }
+
+    /// One track's ISRC, uppercased when well formed; none when Spotify
+    /// gives none or doesn't hold the track.
+    pub async fn track_isrc(
+        &self,
+        refresher: &TokenRefresher<'_>,
+        track_id: &str,
+    ) -> Result<Option<String>, SpotifyError> {
+        let priority = refresher.priority;
+        let track = self
+            .authed(refresher, "track", |token| async move {
+                self.api.track(&token, track_id, priority).await
+            })
+            .await;
+        match track {
+            Ok(track) => Ok(track
+                .external_ids
+                .and_then(|ids| ids.isrc)
+                .and_then(|isrc| super::spotify_albums::clean_isrc(&isrc))),
+            Err(SpotifyError::NotFound) => Ok(None),
+            Err(error) => Err(error),
+        }
     }
 
     /// A playlist image and its content type, read under

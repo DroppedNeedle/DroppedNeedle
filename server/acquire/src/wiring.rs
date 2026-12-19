@@ -37,6 +37,7 @@ use crate::imports::handlers::ImportsDeps;
 use crate::imports::jobs::{SpotifyImportJobs, SpotifyImports};
 use crate::imports::lidarr::LidarrClient;
 use crate::imports::playlist_identify::PlaylistIdentifyJobs;
+use crate::imports::saved_albums::SavedAlbumsFiling;
 use crate::imports::spotify::SpotifyImportService;
 use crate::imports::spotify_albums::AlbumResolver;
 use crate::imports::spotify_client::SpotifyClient;
@@ -925,7 +926,18 @@ impl AcquireSetup {
             resolver.clone(),
             sync_store.clone(),
         ));
-        let spotify_import_jobs = Arc::new(SpotifyImportJobs::new(spotify_service, events.clone()));
+        let saved_albums = Arc::new(SavedAlbumsFiling::new(
+            core.requests.clone(),
+            collections.favorites.clone(),
+            droppedneedle_catalog::metadata::library::LocalCatalog::new(
+                core.requests.library.db().clone(),
+            ),
+        ));
+        let spotify_import_jobs = Arc::new(SpotifyImportJobs::new(
+            spotify_service,
+            saved_albums,
+            events.clone(),
+        ));
         let playlist_identify_jobs = Arc::new(PlaylistIdentifyJobs::new(
             collections.playlists.clone(),
             resolver.clone(),
