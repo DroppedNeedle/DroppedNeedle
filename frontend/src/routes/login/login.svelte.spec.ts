@@ -13,6 +13,17 @@ const mockLocalMutate = vi.fn().mockResolvedValue({
 		username_display: 'Jane.Doe'
 	}
 });
+const mockJellyfinMutate = vi.fn().mockResolvedValue({
+	user: {
+		id: 'u2',
+		display_name: 'Guest',
+		role: 'user',
+		email: null,
+		avatar_url: null,
+		username: 'guest',
+		username_display: 'guest'
+	}
+});
 const mockSetUser = vi.fn();
 const mockGoto = vi.fn();
 
@@ -43,7 +54,7 @@ vi.mock('$lib/features/auth/queries/AuthProvidersQuery.svelte', () => ({
 
 vi.mock('$lib/features/auth/queries/AuthMutations.svelte', () => ({
 	createLocalLoginMutation: () => ({ mutateAsync: mockLocalMutate, isPending: false }),
-	createJellyfinLoginMutation: () => ({ mutateAsync: vi.fn(), isPending: false }),
+	createJellyfinLoginMutation: () => ({ mutateAsync: mockJellyfinMutate, isPending: false }),
 	createOidcAuthorizeMutation: () => ({ mutateAsync: vi.fn(), isPending: false })
 }));
 
@@ -115,5 +126,20 @@ describe('login local tab uses a username field', () => {
 			username: 'Jane.Doe',
 			password: 'a-strong-password'
 		});
+	});
+});
+
+describe('login jellyfin tab', () => {
+	it('submits an empty password, since Jellyfin users may have none', async () => {
+		await render(Login);
+		await page.getByRole('button', { name: 'Jellyfin' }).click();
+		await userEvent.fill(page.getByPlaceholder('Jellyfin username'), 'guest');
+		await page.getByRole('button', { name: 'Sign in with Jellyfin' }).click();
+		await expect
+			.poll(() => mockJellyfinMutate)
+			.toHaveBeenCalledWith({
+				username: 'guest',
+				password: ''
+			});
 	});
 });
