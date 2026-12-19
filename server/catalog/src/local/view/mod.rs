@@ -50,7 +50,7 @@ pub struct LibraryView {
     user_id: String,
     /// They see the whole library.
     whole: bool,
-    /// Their asks read as theirs.
+    /// Their asks read as theirs: always, when they see the whole library.
     open: bool,
 }
 

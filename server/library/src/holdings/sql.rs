@@ -6,15 +6,31 @@
 //! - `:view_user`: the person;
 //! - `:view_whole`: 1 when they see the whole library, else 0;
 //! - `:view_open`: 1 when their asks read as theirs (they see the whole
-//!   library, or their adds do not wait), else 0.
+//!   library, or their adds do not wait), else 0. It is always 1 when
+//!   `:view_whole` is.
 //!
 //! An `added` row shows the album and a `removed` row hides it; an `asked`
 //! row shows it only while asks are open; with no row, a whole library
 //! shows it. So a promotion, approval turned off, or a switch to the whole
 //! library shows waiting asks at once with no write, and a later
 //! restriction makes them wait again.
+//!
+//! A whole library hides exactly its `removed` rows ([`hidden_from_whole!`]):
+//! its asks are always open, so an ask never hides an album there. The
+//! head's removed count (`library_user_stats.removed_rows`, kept by the
+//! 0231 triggers on the same state) and every reader of the albums a whole
+//! library hides use that one definition.
 
 use droppedneedle_auth::LibraryMode;
+
+/// The rows of `library_user_albums` alias `$m` a whole library hides: the
+/// one definition of "hidden from a whole library".
+#[macro_export]
+macro_rules! hidden_from_whole {
+    ($m:literal) => {
+        concat!($m, ".state = 'removed'")
+    };
+}
 
 /// The read rule on one album id column, `$table.$column`. Must stay
 /// equivalent to [`view_sees_row!`] below.
@@ -34,7 +50,9 @@ macro_rules! view_sees_album {
             $table,
             ".",
             $column,
-            " AND (vm.state = 'removed' OR (vm.state = 'asked' AND :view_open = 0))) END"
+            " AND ",
+            $crate::hidden_from_whole!("vm"),
+            ") END"
         )
     };
 }
@@ -104,7 +122,9 @@ macro_rules! view_whole_hides_album {
             $table,
             ".",
             $column,
-            " AND (vm.state = 'removed' OR (vm.state = 'asked' AND :view_open = 0)) LIMIT 1)"
+            " AND ",
+            $crate::hidden_from_whole!("vm"),
+            " LIMIT 1)"
         )
     };
 }
@@ -122,10 +142,8 @@ macro_rules! view_whole_sees_album {
 
 /// The whole-library (`:view_whole = 1`) half of [`view_sees_album!`] as a
 /// `NOT IN` list subquery (safe because `local_album_id` is `NOT NULL` PK)
-/// so SQLite builds a Bloom filter when the person has few removals. Splits
-/// `removed` and `asked` into two arms so each hits its partial index
-/// (`idx_library_user_albums_removed` / `idx_library_user_albums_asked`)
-/// without scanning `added` rows.
+/// so SQLite builds a Bloom filter when the person has few removals, read
+/// from `idx_library_user_albums_removed` without touching `added` rows.
 #[doc(hidden)]
 #[macro_export]
 macro_rules! view_whole_not_in_album {
@@ -134,10 +152,23 @@ macro_rules! view_whole_not_in_album {
             $table,
             ".",
             $column,
-            " NOT IN (SELECT vm.local_album_id FROM library_user_albums vm \
-             WHERE vm.user_id = :view_user AND vm.state = 'removed' \
-             UNION ALL SELECT vm.local_album_id FROM library_user_albums vm \
-             WHERE :view_open = 0 AND vm.user_id = :view_user AND vm.state = 'asked')"
+            " NOT IN (",
+            $crate::whole_hidden_album_ids!(),
+            ")"
+        )
+    };
+}
+
+/// The album ids a whole library (`:view_user`) hides, read from
+/// `idx_library_user_albums_removed`.
+#[doc(hidden)]
+#[macro_export]
+macro_rules! whole_hidden_album_ids {
+    () => {
+        concat!(
+            "SELECT vm.local_album_id FROM library_user_albums vm \
+             WHERE vm.user_id = :view_user AND ",
+            $crate::hidden_from_whole!("vm")
         )
     };
 }
@@ -193,7 +224,9 @@ macro_rules! in_nobodys_library {
              AND NOT EXISTS (SELECT 1 FROM library_user_albums nr \
              WHERE nr.user_id = nu.id AND nr.local_album_id = ",
             $album,
-            ".id AND nr.state = 'removed')) \
+            ".id AND ",
+            $crate::hidden_from_whole!("nr"),
+            ")) \
              AND NOT EXISTS (SELECT 1 FROM library_user_albums nm \
              JOIN auth_users nu ON nu.id = nm.user_id \
              WHERE nm.local_album_id = ",
