@@ -7,7 +7,8 @@
 //! (YouTube). An ISRC finds every recording MusicBrainz files it under. A
 //! name finds the recordings that score at least [`NAME_SCORE`] and run
 //! within [`LENGTH_SLACK_SECS`] of it, so a weak match shows nothing rather
-//! than a guess. Spotify is read with the server's Spotify app, without
+//! than a guess. A song whose ISRC MusicBrainz files under nothing is
+//! looked for by name too, as many are listed without their ISRCs. Spotify is read with the server's Spotify app, without
 //! anyone's sign-in, and YouTube only while it is switched on. A Deezer
 //! short link is followed one hop and counts only when it lands on a
 //! Deezer track. Ids must match each service's pattern, and logs carry
@@ -22,7 +23,7 @@ use droppedneedle_providers::{CacheKey, Fetched, Policy, ProviderError, RequestP
 use serde::{Deserialize, Serialize};
 use url::Url;
 
-use super::search::{RemoteBucket, RemoteHit, found_hits, song_hits};
+use super::search::{RemoteBucket, RemoteHit, RemoteState, found_hits, song_hits};
 use super::{Catalog, CatalogError, mb_search_error};
 
 /// The lowest MusicBrainz score a song found by name may have.
@@ -162,22 +163,23 @@ struct SongClue {
     duration_secs: Option<i64>,
 }
 
-/// The MusicBrainz query for `clue`: its ISRC when it has a well-formed
-/// one, else its title and artist; `None` without a title or an artist.
-fn link_query(clue: &SongClue) -> Option<String> {
+/// The MusicBrainz queries for `clue`, in the order they are asked: its
+/// ISRC when it has a well-formed one, then its title and artist when it
+/// has both. The second is asked only when the first finds nothing.
+fn link_queries(clue: &SongClue) -> Vec<String> {
     let isrc = clue.isrc.as_deref().map(str::trim).unwrap_or_default();
-    if isrc.len() == 12 && isrc.bytes().all(|b| b.is_ascii_alphanumeric()) {
-        return Some(format!("isrc:{}", isrc.to_ascii_uppercase()));
-    }
     let title = bare_title(&clue.title);
     let artist = clue.artist.trim();
-    (!title.is_empty() && !artist.is_empty()).then(|| {
+    let by_isrc = (isrc.len() == 12 && isrc.bytes().all(|b| b.is_ascii_alphanumeric()))
+        .then(|| format!("isrc:{}", isrc.to_ascii_uppercase()));
+    let by_name = (!title.is_empty() && !artist.is_empty()).then(|| {
         format!(
             r#"recording:"{}" AND artist:"{}""#,
             escape_lucene_phrase(title),
             escape_lucene_phrase(artist)
         )
-    })
+    });
+    by_isrc.into_iter().chain(by_name).collect()
 }
 
 /// `title` without a "(feat. ...)" part, which MusicBrainz keeps in the
@@ -319,31 +321,40 @@ impl Catalog {
                 return Err(LinkUnread::Unreadable);
             }
         };
-        let query = link_query(&clue).ok_or(LinkUnread::Unreadable)?;
-        let by_name = !query.starts_with("isrc:");
         let (_, namespace) = self.upstream().musicbrainz(RequestPriority::UserInitiated);
-        let key = CacheKey::hashed(
-            Source::MusicBrainz,
-            "song_link",
-            &[namespace.as_str(), query.as_str()],
-        );
-        let catalog = self.clone();
-        let fetch = move |priority| async move {
-            let (client, _) = catalog.upstream().musicbrainz(priority);
-            let page = client
-                .search_recordings_query(&query, LINK_WIDTH, Criticality::IdentityCritical)
-                .await
-                .map_err(mb_search_error)?;
-            Ok(found_hits(song_hits(page.items)))
-        };
-        let left = deadline.saturating_sub(started.elapsed());
-        let mut bucket = self.remote_bucket(key, left, fetch).await;
-        if by_name {
-            bucket
-                .hits
-                .retain(|hit| hit.score >= NAME_SCORE && length_fits(hit, clue.duration_secs));
+        let mut found = None;
+        for query in link_queries(&clue) {
+            let by_name = !query.starts_with("isrc:");
+            let key = CacheKey::hashed(
+                Source::MusicBrainz,
+                "song_link",
+                &[namespace.as_str(), query.as_str()],
+            );
+            let catalog = self.clone();
+            let fetch = move |priority| async move {
+                let (client, _) = catalog.upstream().musicbrainz(priority);
+                let page = client
+                    .search_recordings_query(&query, LINK_WIDTH, Criticality::IdentityCritical)
+                    .await
+                    .map_err(mb_search_error)?;
+                Ok(found_hits(song_hits(page.items)))
+            };
+            let left = deadline.saturating_sub(started.elapsed());
+            let mut bucket = self.remote_bucket(key, left, fetch).await;
+            if by_name {
+                bucket
+                    .hits
+                    .retain(|hit| hit.score >= NAME_SCORE && length_fits(hit, clue.duration_secs));
+            }
+            // Only an answer with nothing in it is worth asking by name.
+            let nothing = bucket.hits.is_empty()
+                && matches!(bucket.state, RemoteState::Ok | RemoteState::Stale);
+            found = Some(bucket);
+            if !nothing {
+                break;
+            }
         }
-        Ok(bucket)
+        found.ok_or(LinkUnread::Unreadable)
     }
 
     /// What `link`'s service says about its song, through the cache;
@@ -451,7 +462,7 @@ impl Catalog {
 
 #[cfg(test)]
 mod tests {
-    use super::{SongClue, SongLink, bare_title, link_query, parse, video_clue};
+    use super::{SongClue, SongLink, bare_title, link_queries, parse, video_clue};
 
     #[test]
     fn links_read_as_their_service_and_id() {
@@ -581,22 +592,27 @@ mod tests {
     }
 
     #[test]
-    fn a_link_asks_musicbrainz_by_isrc_else_by_name() {
+    fn a_link_asks_musicbrainz_by_isrc_then_by_name() {
         let clue = |isrc: Option<&str>, title: &str, artist: &str| SongClue {
             isrc: isrc.map(str::to_owned),
             title: title.to_owned(),
             artist: artist.to_owned(),
             duration_secs: None,
         };
+        let by_name = r#"recording:"Opener" AND artist:"Aurora""#;
         assert_eq!(
-            link_query(&clue(Some("usgf19942501"), "Opener", "Aurora")).as_deref(),
-            Some("isrc:USGF19942501")
+            link_queries(&clue(Some("usgf19942501"), "Opener", "Aurora")),
+            ["isrc:USGF19942501", by_name]
         );
         assert_eq!(
-            link_query(&clue(Some("not-an-isrc"), "Opener", "Aurora")).as_deref(),
-            Some(r#"recording:"Opener" AND artist:"Aurora""#)
+            link_queries(&clue(Some("not-an-isrc"), "Opener", "Aurora")),
+            [by_name]
         );
-        assert_eq!(link_query(&clue(None, "Opener", " ")), None);
+        assert_eq!(
+            link_queries(&clue(Some("USGF19942501"), "Opener", " ")),
+            ["isrc:USGF19942501"]
+        );
+        assert!(link_queries(&clue(None, "Opener", " ")).is_empty());
         assert_eq!(bare_title("Second Song (feat. Aurora)"), "Second Song");
         assert_eq!(bare_title("Second Song [Feat. Aurora]"), "Second Song");
     }
