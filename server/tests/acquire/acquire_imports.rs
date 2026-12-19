@@ -1855,7 +1855,7 @@ async fn linked(links: &SqliteSpotifyLinks, user_id: &str) -> SpotifyConnection 
 
 /// The listing holds the playlists the user owns and the collaborative one
 /// they joined, each once, across Spotify's two pages. A followed playlist
-/// that is not collaborative stays out.
+/// that is not collaborative stays out, including one whose owner is null.
 #[tokio::test]
 async fn spotify_listing_keeps_owned_and_collaborative_playlists_once() {
     let (auth, admin_id, user_id) = seed_rig().await;

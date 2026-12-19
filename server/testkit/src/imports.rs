@@ -442,7 +442,8 @@ async fn spotify_playlists(
     // page (the client asks for 50 at a time): sp-playlist-2 is its fiftieth
     // entry and comes again first on the second page, as Spotify can when the
     // list moves between requests. Followed playlists of other owners fill the
-    // first page, and only the collaborative one is kept.
+    // first page, and only the collaborative one is kept. One of them has an
+    // owner whose fields are all null, as a playlist whose owner is gone can.
     let mut all = vec![
         json!({
             "id": "sp-playlist-1",
@@ -472,7 +473,7 @@ async fn spotify_playlists(
             "name": "Someone Else's",
             "description": "",
             "images": [],
-            "owner": {"id": "another-user", "display_name": "Stranger"},
+            "owner": {"id": null, "display_name": null},
             "collaborative": false,
             "items": {"href": "https://api.spotify.com/v1/z", "total": 9},
             "tracks": null,
