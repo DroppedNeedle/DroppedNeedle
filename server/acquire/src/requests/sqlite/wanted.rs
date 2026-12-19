@@ -368,9 +368,9 @@ impl WantedStore {
                     )?;
                 }
                 let (key, owner) = (&watch.key, &watch.user_id);
-                let (at, since) = (ms_from_secs(now), ms_from_secs(watch.created_at));
                 waits::ask_for_cancelled(tx, key)?;
-                waits::ask_by(tx, key, owner, &presser, false, at, since)
+                let at = ms_from_secs(now);
+                waits::ask_by(tx, key, owner, &presser, false, at, waits::NO_OWN_ASK)
             },
         )
         .await
@@ -567,15 +567,17 @@ pub(crate) fn stop_after_removal(
     Ok(changed > 0)
 }
 
-/// After an admin removed the album at `removed_at` but wants a
+/// After an admin removed album row `album` at `removed_at` but wants a
 /// replacement: a watch fulfilled before then goes back to watching, due
-/// `now`, with fresh counters, and its owner waits for the album as of
-/// their own ask. Stopped watches keep the user's choice, and a watch armed
-/// since the removal is left alone; rearming stamps `created_at`, so a
-/// second run never rearms its own rearm.
+/// `now`, with fresh counters, and its owner and everyone whose own library
+/// held the album wait for the replacement as of their own ask. Stopped
+/// watches keep the user's choice, and a watch armed since the removal is
+/// left alone; rearming stamps `created_at`, so a second run never rearms
+/// its own rearm.
 pub(crate) fn rearm_after_removal(
     tx: &Transaction<'_>,
     key: &str,
+    album: Option<&str>,
     removed_at: f64,
     now: f64,
 ) -> rusqlite::Result<bool> {
@@ -594,8 +596,8 @@ pub(crate) fn rearm_after_removal(
         ],
     )?;
     if changed > 0 {
-        let asked_at = ms_from_secs(watch.created_at);
-        waits::ask_for(tx, &key, &watch.user_id, false, asked_at)?;
+        waits::ask_for(tx, &key, &watch.user_id, false, waits::NO_OWN_ASK)?;
+        waits::carry_holders(tx, &key, album)?;
     }
     Ok(changed > 0)
 }

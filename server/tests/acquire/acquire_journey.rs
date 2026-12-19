@@ -542,24 +542,6 @@ async fn an_album_lands_for_whoever_waits_for_it() {
         assert!(waiting().is_empty(), "{group:?}: the wait ended");
     }
 
-    // Nina takes the album out between her failed pick and its retry: her
-    // removal is the newer word.
-    let picked = pick(nina, "rg-left", false).await;
-    land(picked.clone(), TaskStatus::Failed).await;
-    app.seed(format!(
-        "{} INSERT INTO library_user_albums (user_id, local_album_id, state, changed_at) \
-         SELECT user_id, 'alb-left', 'removed', asked_at + 1 FROM acquire_album_waits;",
-        placed("alb-left", "trk-left-1", "task-other"),
-    ))
-    .await;
-    let finished = retry(&picked).await;
-    app.seed(placed("alb-left", "trk-left-2", &finished)).await;
-    land(finished, TaskStatus::Completed).await;
-    assert_eq!(
-        libraries_holding(&db_path, "alb-left"),
-        [format!("{nina} removed")]
-    );
-
     // Requests go through the routes, as `who`; `download_of` is what their
     // request follows.
     let call = |method: &'static str, path: String, who: &str, body: Option<Value>| {
@@ -593,6 +575,38 @@ async fn an_album_lands_for_whoever_waits_for_it() {
         let path = format!("/api/v3/downloads/tasks/{task}/cancel");
         call("POST", path, who, None)
     };
+    // Nina takes the album out between her failed pick and its retry: her
+    // removal is the newer word. So it is after she stops that retry and an
+    // admin presses Retry on it: the retry's own time is not her ask.
+    for (group, admin_retries) in [("rg-left", false), ("rg-left-again", true)] {
+        let album = format!("alb-{group}");
+        let picked = pick(nina, group, false).await;
+        land(picked.clone(), TaskStatus::Failed).await;
+        app.seed(format!(
+            "{} INSERT INTO library_user_albums (user_id, local_album_id, state, changed_at) \
+             SELECT user_id, '{album}', 'removed', asked_at + 1 FROM acquire_album_waits \
+             WHERE request_key = '{group}';",
+            placed(&album, &format!("trk-{group}-1"), "task-other"),
+        ))
+        .await;
+        let mut finished = retry(&picked).await;
+        if admin_retries {
+            stop(nina_token, &finished).await;
+            app.seed(format!(
+                "UPDATE download_tasks SET created_at = created_at + 1 WHERE id = '{finished}'"
+            ))
+            .await;
+            finished = press_retry(finished, &admin).await;
+        }
+        app.seed(placed(&album, &format!("trk-{group}-2"), &finished))
+            .await;
+        land(finished, TaskStatus::Completed).await;
+        assert_eq!(
+            libraries_holding(&db_path, &album),
+            [format!("{nina} removed")],
+            "an admin retries: {admin_retries}"
+        );
+    }
     let download_of = |key: &str| -> String {
         rusqlite::Connection::open(&db_path)
             .expect("library opens")
@@ -826,28 +840,55 @@ async fn an_album_lands_for_whoever_waits_for_it() {
     assert_eq!(holding(&cleared), [format!("{tess} added")]);
 
     // Gus and Rita's request is cancelled. Resuming its watch starts it
-    // again, so both wait again; a rejected one does not start again.
-    for (n, rejected) in [(53, false), (54, true)] {
+    // again, so both wait again; a rejected one does not start again. When
+    // Gus cancelled it himself, an admin's resume brings back only Rita: he
+    // comes back by his own press.
+    for (n, how) in [(53, "cancel"), (54, "reject"), (55, "his cancel")] {
         let group = group(n);
         ask(gus_token, &group).await;
         ask(rita_token, &group).await;
         app.seed(watch(gus, &group, "watching")).await;
-        if rejected {
-            let path = format!("/api/v3/requests/approvals/{group}/reject");
-            call("POST", path, &admin, Some(json!({}))).await;
-        } else {
-            cancel_request(&group).await;
+        match how {
+            "reject" => {
+                let path = format!("/api/v3/requests/approvals/{group}/reject");
+                call("POST", path, &admin, Some(json!({}))).await;
+            }
+            "his cancel" => {
+                let path = format!("/api/v3/requests/active/{group}");
+                call("DELETE", path, gus_token, None).await;
+            }
+            _ => {
+                cancel_request(&group).await;
+            }
         }
-        assert!(waiting().is_empty());
+        assert!(waiting().is_empty(), "{how}");
+        let (his, hers) = (format!("{gus} {group}"), format!("{rita} {group}"));
+        if how == "his cancel" {
+            on_watch("POST", &admin, &group, "/resume").await;
+            assert_eq!(waiting(), std::slice::from_ref(&hers), "{how}");
+        }
         on_watch("POST", gus_token, &group, "/resume").await;
-        let mut again = vec![format!("{gus} {group}")];
-        if !rejected {
-            again.push(format!("{rita} {group}"));
-        }
-        assert_eq!(waiting(), sorted(again), "rejected: {rejected}");
+        let again = match how {
+            "reject" => vec![his],
+            _ => sorted(vec![his, hers]),
+        };
+        assert_eq!(waiting(), again, "{how}");
         app.seed("DELETE FROM acquire_album_waits; DELETE FROM wanted_watches;".to_owned())
             .await;
     }
+
+    // Gus and Rita's request fails, so both still wait. Gus hiding it from
+    // his list is his word on it; an admin clearing it ends everyone's.
+    let hidden = group(56);
+    ask(gus_token, &hidden).await;
+    ask(rita_token, &hidden).await;
+    approve(&hidden).await;
+    land(download_of(&hidden), TaskStatus::Failed).await;
+    let path = format!("/api/v3/requests/history/{hidden}");
+    call("DELETE", path.clone(), gus_token, None).await;
+    assert_eq!(waiting(), [format!("{rita} {hidden}")]);
+    call("DELETE", path, &admin, None).await;
+    assert!(waiting().is_empty(), "the row and its waits are gone");
 
     // Picking a copy for an edition fill asks for nobody. A download whose
     // plan does not read can still be stopped; its wait is left alone.

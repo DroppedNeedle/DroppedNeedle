@@ -170,6 +170,7 @@ async fn album_cleanup_leaves_what_came_after_the_removal() {
 
     let job = AlbumRemovedJob {
         release_group_mbid: "rg-1".to_owned(),
+        local_album_id: None,
         stop_wanted: true,
         removed_at,
     };
@@ -243,6 +244,7 @@ async fn album_cleanup_claims_before_it_deletes() {
 
     let job = AlbumRemovedJob {
         release_group_mbid: "rg-1".to_owned(),
+        local_album_id: None,
         stop_wanted: true,
         removed_at,
     };
@@ -414,11 +416,14 @@ const OLD_COPIES: i64 = 400;
 /// stops one armed a second before it; one armed in its own second (it may
 /// have come after) and one armed a second after keep watching. A removal
 /// that wants a replacement rearms a watch fulfilled before it, once; one
-/// fulfilled in its own second and a stopped watch stay as they were.
+/// fulfilled in its own second and a stopped watch stay as they were. The
+/// rearm carries everyone whose own library held the removed album.
 #[tokio::test]
 async fn album_cleanup_settles_watches_by_removal_time() {
     let db = AcquireDb::scratch().expect("scratch db");
-    db.add_user("fan", "Fan", "user").await.expect("user");
+    for id in ["fan", "adder", "asker", "remover", "whole"] {
+        db.add_user(id, id, "user").await.expect("user");
+    }
     let (platform, queue) = start(&db).await;
     let removed_at = removal_time();
     let conn = droppedneedle_kernel::db::open_connection(db.path()).expect("db opens");
@@ -444,6 +449,7 @@ async fn album_cleanup_settles_watches_by_removal_time() {
     for group in ["rg-early", "rg-same", "rg-late"] {
         let job = AlbumRemovedJob {
             release_group_mbid: group.to_owned(),
+            local_album_id: None,
             stop_wanted: true,
             removed_at,
         };
@@ -472,13 +478,28 @@ async fn album_cleanup_settles_watches_by_removal_time() {
          ('rg-same', 'rg-same', 'fan', 'Band', 'Same', 'missing', 'fulfilled', {same_ms}, \
          {same_ms}, 4), \
          ('rg-stopped', 'rg-stopped', 'fan', 'Band', 'Stopped', 'missing', 'stopped', \
-         {before_ms}, {before_ms}, 4);"
+         {before_ms}, {before_ms}, 4);
+         INSERT INTO request_history (musicbrainz_id_lower, musicbrainz_id, artist_name, \
+         album_title, requested_at, status, user_id) \
+         VALUES ('rg-done', 'rg-done', 'Band', 'Done', 7000, 'imported', 'fan');
+         INSERT INTO request_history_requesters (user_id, musicbrainz_id_lower, requested_at) \
+         VALUES ('fan', 'rg-done', 7000);
+         INSERT INTO local_artists (id, display_name, folded_name, kind, created_at, updated_at) \
+         VALUES ('ar-done', 'Band', 'band', 'group', 0, 0);
+         INSERT INTO local_albums (id, root_id, grouping_key, title, title_folded, \
+         album_artist_id, album_artist_name, grouping_source, created_at, updated_at) \
+         VALUES ('al-done', 'r1', 'g', 'Done', 'done', 'ar-done', 'Band', 'automatic', 0, 0);
+         UPDATE auth_users SET library_mode = 'own' WHERE id IN ('adder', 'asker', 'remover');
+         INSERT INTO library_user_albums (user_id, local_album_id, state, changed_at) VALUES \
+         ('adder', 'al-done', 'added', 111), ('asker', 'al-done', 'asked', 222), \
+         ('remover', 'al-done', 'removed', 333), ('whole', 'al-done', 'added', 444);"
     ))
     .expect("watches seeded");
 
     for group in ["rg-done", "rg-same", "rg-stopped"] {
         let job = AlbumRemovedJob {
             release_group_mbid: group.to_owned(),
+            local_album_id: (group == "rg-done").then(|| "al-done".to_owned()),
             stop_wanted: false,
             removed_at,
         };
@@ -505,15 +526,27 @@ async fn album_cleanup_settles_watches_by_removal_time() {
     let first = rearm(&conn);
     assert!(first.0 > before_ms, "the rearm stamps the watch");
     assert_eq!(first.1, 0, "the rearm resets the counters");
-    let asked: i64 = conn
-        .query_row(
-            "SELECT asked_at FROM acquire_album_waits \
-             WHERE request_key = 'rg-done' AND user_id = 'fan'",
-            [],
-            |row| row.get(0),
+    let mut waits = conn
+        .prepare(
+            "SELECT user_id, approved, asked_at FROM acquire_album_waits \
+             WHERE request_key = 'rg-done' ORDER BY user_id",
         )
-        .expect("the watch's owner waits for the replacement");
-    assert_eq!(asked, before_ms / 1000 * 1000, "as of their own ask");
+        .expect("query");
+    let waits: Vec<(String, bool, i64)> = waits
+        .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
+        .expect("rows")
+        .collect::<Result<_, _>>()
+        .expect("rows read");
+    assert_eq!(
+        waits,
+        [
+            ("adder".to_owned(), true, 111),
+            ("asker".to_owned(), false, 222),
+            ("fan".to_owned(), false, 7000),
+        ],
+        "the watch's owner as of their own ask, never the watch's time; whoever's \
+         own library held the album as of their own change"
+    );
     conn.execute(
         "UPDATE wanted_watches SET state = 'fulfilled', check_count = 2 \
          WHERE release_group_mbid_lower = 'rg-done'",
@@ -523,6 +556,7 @@ async fn album_cleanup_settles_watches_by_removal_time() {
 
     let job = AlbumRemovedJob {
         release_group_mbid: "rg-done".to_owned(),
+        local_album_id: None,
         stop_wanted: false,
         removed_at,
     };

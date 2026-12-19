@@ -1173,13 +1173,14 @@ async fn presence_trusts_a_tag_only_for_an_unidentified_album() {
 }
 
 // The store prune drops settled requests past retention, never an active
-// one.
+// one, and the waits of the people on what it drops go with them.
 #[tokio::test]
 async fn prune_drops_only_settled_rows_past_retention() {
     let db = AcquireDb::scratch().unwrap();
     db.add_user("user-1", "Owner", "user").await.unwrap();
     let ledger = RequestStore::new(db.clone());
     seed_request(&ledger, "rg-done", "imported", None).await;
+    seed_request(&ledger, "rg-failed", "failed", None).await;
     seed_request(&ledger, "rg-live", "pending", None).await;
     let deps = PruneDeps {
         db: db.clone(),
@@ -1190,7 +1191,11 @@ async fn prune_drops_only_settled_rows_past_retention() {
     };
 
     let summary = prune_tick(NOW + 200 * 86_400, &deps).await.unwrap();
-    assert_eq!(summary.requests, 1);
+    assert_eq!(summary.requests, 2);
+    let waits: Vec<(String, String)> = db
+        .db()
+        .rows("SELECT user_id, request_key FROM acquire_album_waits", []);
+    assert_eq!(waits, [("user-1".to_owned(), "rg-live".to_owned())]);
     assert!(
         ledger
             .get(RequestKind::Album, "rg-done")

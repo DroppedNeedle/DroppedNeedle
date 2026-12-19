@@ -542,6 +542,7 @@ impl Mutations {
                 .clone()
                 .map(|release_group_mbid| AlbumRemoved {
                     release_group_mbid,
+                    local_album_id: Some(canonical.clone()),
                     stop_wanted,
                 }),
             bundle_id: None,

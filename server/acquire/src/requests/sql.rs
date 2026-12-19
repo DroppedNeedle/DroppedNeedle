@@ -130,9 +130,17 @@ droppedneedle_kernel::sql! {
     /// User `?2` asks for `?1` at `?4` (ms), approved as `?3` says. Asking
     /// again keeps an approval, and the latest ask counts.
     pub(crate) ASK = ASK_VALUES + KEEP_ASK + ", asked_at = MAX(asked_at, excluded.asked_at)";
-    /// Someone else acts for user `?2`, who waits for `?1` as of `?4` (ms)
-    /// unless they wait already; `?3` as in [`ASK`].
-    pub(crate) ASK_FOR = ASK_VALUES + KEEP_ASK;
+    /// Someone else acts for user `?2`, who waits for `?1` (`?3` as in
+    /// [`ASK`]) as of their own ask: the wait they have, else their ask on
+    /// the request for `?1`, else `?4` (ms). The owner of a cancelled
+    /// request for `?1` comes back only by their own press.
+    pub(crate) ASK_FOR = "INSERT INTO acquire_album_waits (request_key, user_id, approved, \
+         asked_at) SELECT ?1, ?2, ?3, COALESCE((SELECT r.requested_at \
+           FROM request_history_requesters r \
+           WHERE r.user_id = ?2 AND r.musicbrainz_id_lower = ?1), ?4) \
+         WHERE NOT EXISTS (SELECT 1 FROM request_history h \
+           WHERE h.musicbrainz_id_lower = ?1 AND h.status = 'cancelled' AND h.user_id = ?2)"
+        + KEEP_ASK;
     fragment ASK_VALUES = "INSERT INTO acquire_album_waits (request_key, user_id, approved, \
          asked_at) VALUES (?1, ?2, ?3, ?4)";
     /// A wait for people on request `?1`, each as of their own ask, the
@@ -149,8 +157,20 @@ droppedneedle_kernel::sql! {
     /// given.
     pub(crate) ASK_FOR_LISTENERS = LISTENERS_ASK
         + " AND (?3 IS NULL OR h.download_task_id = ?3)" + KEEP_ASK;
+    /// Everyone on request `?1` while it reads cancelled, but its owner,
+    /// whose cancel it was (`?2` is 0).
+    pub(crate) ASK_FOR_CANCELLED = LISTENERS_ASK
+        + " AND h.status = 'cancelled' AND r.user_id IS NOT h.user_id" + KEEP_ASK;
     /// The owner of request `?1`.
     pub(crate) APPROVE_OWNER = LISTENERS_ASK + " AND r.user_id = h.user_id" + KEEP_ASK;
+    /// Everyone whose own library held album `?2` waits for its
+    /// replacement under `?1`, as of their own change: an `added` one
+    /// approved, an `asked` one still asking.
+    pub(crate) CARRY_HOLDERS = "INSERT INTO acquire_album_waits (request_key, user_id, \
+         approved, asked_at) SELECT ?1, m.user_id, m.state = 'added', m.changed_at \
+         FROM library_user_albums m JOIN auth_users u ON u.id = m.user_id \
+         WHERE m.local_album_id = ?2 AND m.state IN ('added', 'asked') \
+           AND u.library_mode = 'own'" + KEEP_ASK;
     /// Who waits for `?1`.
     pub(crate) WAITS = "SELECT user_id, approved, asked_at FROM acquire_album_waits \
          WHERE request_key = ?1";
@@ -462,11 +482,19 @@ droppedneedle_kernel::sql! {
            AND rh.watch_removed_generation IS NOT rh.generation \
          ORDER BY rh.requested_at ASC, rh.musicbrainz_id_lower";
     /// Terminal rows settled before `?1` that no live watch points at.
-    pub(crate) PRUNE_TERMINAL = "DELETE FROM request_history \
-         WHERE status IN ('imported', 'incomplete', 'failed', 'cancelled', 'rejected') \
-           AND COALESCE(completed_at, requested_at) < ?1 \
-           AND musicbrainz_id_lower NOT IN (SELECT release_group_mbid_lower \
-               FROM wanted_watches WHERE state = 'watching')";
+    pub(crate) PRUNE_TERMINAL = "DELETE FROM request_history WHERE " + PRUNED_ROWS;
+    /// The waits of the people on the rows [`PRUNE_TERMINAL`] takes.
+    pub(crate) END_PRUNED_WAITS = "DELETE FROM acquire_album_waits \
+         WHERE request_key IN (SELECT musicbrainz_id_lower FROM request_history \
+           WHERE " + PRUNED_ROWS + ") \
+         AND EXISTS (SELECT 1 FROM request_history_requesters r \
+           WHERE r.user_id = acquire_album_waits.user_id \
+             AND r.musicbrainz_id_lower = acquire_album_waits.request_key)";
+    fragment PRUNED_ROWS = "status IN ('imported', 'incomplete', 'failed', 'cancelled', \
+           'rejected') \
+         AND COALESCE(completed_at, requested_at) < ?1 \
+         AND musicbrainz_id_lower NOT IN (SELECT release_group_mbid_lower \
+           FROM wanted_watches WHERE state = 'watching')";
 
     // Wanted watches.
 
