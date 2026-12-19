@@ -12,7 +12,9 @@ use droppedneedle_testkit::imports::{
     MockRecorder, MockServer, SPOTIFY_LIKED_DEFAULT, SPOTIFY_REFRESH, SPOTIFY_SCOPES,
     SPOTIFY_TOKEN, SPOTIFY_USER_ID, serve_spotify, spotify_track,
 };
-use droppedneedle_testkit::musicbrainz::{MockMusicBrainz, sync_group, sync_recording};
+use droppedneedle_testkit::musicbrainz::{
+    MockMusicBrainz, sync_artist, sync_group, sync_recording,
+};
 use serde_json::{Value, json};
 
 use crate::common::library::libraries_holding;
@@ -298,8 +300,8 @@ fn song(n: u32) -> Value {
 /// Playlist sync lifecycle: backfilling ISRCs on old entries, incremental
 /// updates/deletes/save-failure recovery, seeding pre-source-song playlists,
 /// racing queued imports, Liked Songs top-insertion/scopes, saved albums
-/// as favorites and requests, and turning sync off / refused token
-/// recovery.
+/// as favorites and requests, followed artists as follows, and turning
+/// sync off / refused token recovery.
 #[tokio::test]
 async fn spotify_sync_playlist_lifecycle_and_recovery() {
     let rig = rig("spotify-sync-lifecycle").await;
@@ -317,6 +319,8 @@ async fn spotify_sync_playlist_lifecycle_and_recovery() {
     liked_songs_take_new_likes_at_the_top_from_the_first_page(&rig, &ada).await;
     rig.reset_phase().await;
     saved_albums_become_favorites_and_requests(&rig, &ada).await;
+    rig.reset_phase().await;
+    followed_artists_are_followed_on_proof(&rig, &ada).await;
     rig.reset_phase().await;
     // Runs last because it configures the mock accounts server to refuse refreshes.
     sync_off_cancels_and_a_refused_link_reads_not_linked(&rig, &ada).await;
@@ -813,6 +817,101 @@ async fn saved_albums_become_favorites_and_requests(rig: &Rig, ada: &Login) {
              DELETE FROM local_albums WHERE id = 'alb-sv-71';",
         )
         .await;
+}
+
+/// Followed artists: each one MusicBrainz links to its Spotify page is
+/// followed, with auto-download off, and one it doesn't link is left.
+/// Importing again follows nothing twice and asks MusicBrainz nothing; a
+/// link without the follow scope is told to reconnect.
+async fn followed_artists_are_followed_on_proof(rig: &Rig, ada: &Login) {
+    rig.link(ada, SPOTIFY_SCOPES, SPOTIFY_TOKEN).await;
+    rig.spotify.set_followed(&[
+        ("spArtist0001", "Artist 1"),
+        ("spArtist0002", "Artist 2"),
+        ("spArtist0901", "Artist 901"),
+    ]);
+    let (status, body) = rig
+        .call(ada, "GET", "/api/v3/acquire/spotify/playlists", None)
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["followed_artists"]["access"], "ready", "{body}");
+    assert_eq!(body["followed_artists"]["artist_count"], 3, "{body}");
+    let follows = || -> Vec<(String, i64)> {
+        rig.app
+            .db()
+            .prepare(
+                "SELECT artist_mbid_lower, auto_download FROM acquire_followed_artists \
+                 WHERE user_id = ?1 ORDER BY artist_mbid_lower",
+            )
+            .unwrap()
+            .query_map([&ada.user_id], |row| Ok((row.get(0)?, row.get(1)?)))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap()
+    };
+    let url_reads = || {
+        rig.musicbrainz
+            .calls()
+            .iter()
+            .filter(|call| call.starts_with("/ws/2/url"))
+            .count()
+    };
+    let import = || async {
+        let (status, body) = rig
+            .call(
+                ada,
+                "POST",
+                "/api/v3/acquire/spotify/followed-artists/import",
+                None,
+            )
+            .await;
+        assert_eq!(status, StatusCode::ACCEPTED, "{body}");
+        rig.app
+            .until("the followed artists import", || async {
+                let state: String = rig
+                    .app
+                    .db()
+                    .query_row(
+                        "SELECT state FROM durable_jobs WHERE kind = 'spotify.import' \
+                         AND idempotency_key LIKE '%:artists' ORDER BY id DESC LIMIT 1",
+                        [],
+                        |row| row.get(0),
+                    )
+                    .unwrap();
+                (state == "done").then_some(())
+            })
+            .await;
+    };
+    import().await;
+    assert_eq!(
+        follows(),
+        vec![(sync_artist(1), 0), (sync_artist(2), 0)],
+        "the linked artists, with auto-download off; the unlinked one is left"
+    );
+    assert_eq!(url_reads(), 3, "one lookup an artist");
+    import().await;
+    assert_eq!(follows(), vec![(sync_artist(1), 0), (sync_artist(2), 0)]);
+    assert_eq!(url_reads(), 3, "answers are kept under the Spotify id");
+
+    rig.link(ada, "user-library-read", SPOTIFY_TOKEN).await;
+    let (_, body) = rig
+        .call(ada, "GET", "/api/v3/acquire/spotify/playlists", None)
+        .await;
+    assert_eq!(
+        body["followed_artists"]["access"], "needs_reconnect",
+        "{body}"
+    );
+    let (status, body) = rig
+        .call(
+            ada,
+            "POST",
+            "/api/v3/acquire/spotify/followed-artists/import",
+            None,
+        )
+        .await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert_eq!(body["error"]["code"], "SPOTIFY_RECONNECT_NEEDED");
+    rig.app.seed("DELETE FROM acquire_followed_artists").await;
 }
 
 async fn sync_off_cancels_and_a_refused_link_reads_not_linked(rig: &Rig, ada: &Login) {

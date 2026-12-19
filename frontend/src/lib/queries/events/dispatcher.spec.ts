@@ -194,6 +194,25 @@ describe('event dispatcher', () => {
 		events.stop();
 	});
 
+	it('says what a followed-artists import did', () => {
+		const { mux, emit } = fakeMux();
+		const events = createEventDispatcher(mux);
+		events.start({ userId: 'user-1', isAdmin: false });
+		emit('followed_artists_imported', {
+			event_id: 'f1',
+			followed: 2,
+			already_following: 1,
+			not_found: ['Artist 901']
+		});
+		expect(h.toast).toHaveBeenCalledWith({
+			message:
+				'Followed artists: 2 followed, 1 already followed. ' +
+				'Not linked on MusicBrainz: Artist 901.',
+			type: 'info'
+		});
+		events.stop();
+	});
+
 	it('refreshes library activity, and the admin views, when a revision moves', () => {
 		const { mux, emit } = fakeMux();
 		const events = createEventDispatcher(mux);

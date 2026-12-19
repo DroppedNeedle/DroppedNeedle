@@ -442,6 +442,31 @@ fn sync_isrc_answer(query: &str) -> Option<String> {
     ))
 }
 
+/// The artist the MusicBrainz mock links followed Spotify artist `n`'s page
+/// to.
+#[must_use]
+pub fn sync_artist(n: u32) -> String {
+    format!("5907a1b0-0000-4000-8000-0000000a{n:04}")
+}
+
+/// A URL lookup of followed Spotify artist `n`'s page
+/// (`https://open.spotify.com/artist/spArtist` and four digits), written
+/// by hand in the shape MusicBrainz answers with `inc=artist-rels`: one
+/// artist linked to it. Artists numbered 900 and up have no link.
+fn spotify_artist_answer(resource: &str) -> Option<String> {
+    let n: u32 = resource
+        .strip_prefix("https://open.spotify.com/artist/spArtist")?
+        .parse()
+        .ok()?;
+    if n >= 900 {
+        return None;
+    }
+    Some(format!(
+        r#"{{"id":"5907a1b0-0000-4000-8000-0000000b{n:04}","resource":"{resource}","relations":[{{"type":"free streaming","type-id":"769085a1-c2f7-4c24-a532-2375a77693bd","target-type":"artist","direction":"backward","attributes":[],"artist":{{"id":"{artist}","name":"Artist {n}","sort-name":"Artist {n}"}}}}]}}"#,
+        artist = sync_artist(n),
+    ))
+}
+
 /// The recording for a request, if one was made for it.
 fn find(path: &str, query: &HashMap<String, String>) -> Option<&'static str> {
     // `inc` arrives joined with `+`, which form decoding turns into spaces.
@@ -481,9 +506,14 @@ async fn answer(
         calls.push(uri.to_string());
     }
     let path = uri.path().strip_prefix("/ws/2").unwrap_or_default();
-    if path == "/recording"
-        && let Some(body) = query.get("query").and_then(|query| sync_isrc_answer(query))
-    {
+    let synthetic = match path {
+        "/recording" => query.get("query").and_then(|query| sync_isrc_answer(query)),
+        "/url" => query
+            .get("resource")
+            .and_then(|resource| spotify_artist_answer(resource)),
+        _ => None,
+    };
+    if let Some(body) = synthetic {
         return (
             StatusCode::OK,
             [(header::CONTENT_TYPE, "application/json; charset=utf-8")],

@@ -23,6 +23,7 @@
 	import {
 		getSpotifyPlaylistsQuery,
 		createImportLikedSongsMutation,
+		createImportFollowedArtistsMutation,
 		createImportSavedAlbumsMutation,
 		createImportSpotifyPlaylistMutation
 	} from '$lib/features/playlists/queries/spotify.svelte';
@@ -35,6 +36,7 @@
 	const importMutation = createImportSpotifyPlaylistMutation();
 	const likedMutation = createImportLikedSongsMutation();
 	const savedMutation = createImportSavedAlbumsMutation();
+	const artistsMutation = createImportFollowedArtistsMutation();
 	const reconnectMutation = createConnectSpotifyMutation();
 
 	/** The Liked Songs tile's id while its import starts. */
@@ -72,6 +74,28 @@
 		} catch (error) {
 			toastStore.show({
 				message: providerUnavailableMessage(error) ?? "Couldn't import saved albums",
+				type: 'error'
+			});
+		} finally {
+			importing = null;
+		}
+	}
+
+	/** The followed artists tile's id while its import starts. */
+	const ARTISTS = 'followed-artists';
+
+	async function handleImportArtists() {
+		if (importing || importingAll) return;
+		importing = ARTISTS;
+		try {
+			await artistsMutation.mutateAsync();
+			toastStore.show({
+				message: 'Followed artists are importing in the background',
+				type: 'success'
+			});
+		} catch (error) {
+			toastStore.show({
+				message: providerUnavailableMessage(error) ?? "Couldn't import followed artists",
 				type: 'error'
 			});
 		} finally {
@@ -152,6 +176,7 @@
 	const playlistList = $derived(playlistsQuery.data?.playlists ?? []);
 	const liked = $derived(playlistsQuery.data?.liked_songs ?? null);
 	const saved = $derived(playlistsQuery.data?.saved_albums ?? null);
+	const artists = $derived(playlistsQuery.data?.followed_artists ?? null);
 	const importedCount = $derived(playlistList.length - unimportedCount);
 	const notConnected = $derived(
 		playlistsQuery.error instanceof ApiError &&
@@ -159,6 +184,70 @@
 			playlistsQuery.error.code === 'IMPORT_NOT_CONFIGURED'
 	);
 </script>
+
+<!-- A part of the Spotify library imported in the background: saved albums or followed artists. -->
+{#snippet libraryTile(tile: {
+	id: string;
+	title: string;
+	what: string;
+	access: 'ready' | 'needs_reconnect';
+	running: boolean;
+	count: string | null;
+	onimport: () => Promise<void>;
+})}
+	{@const isImporting = importing === tile.id || tile.running}
+	<MediaTile title={tile.title}>
+		{#snippet art()}
+			<AlbumImage
+				customUrl={null}
+				alt={tile.title}
+				size="full"
+				requestSize={250}
+				rounded="lg"
+				className="h-full w-full"
+			/>
+		{/snippet}
+		{#snippet meta()}
+			{#if tile.access === 'needs_reconnect'}
+				Reconnect Spotify to import {tile.what}.
+			{:else if tile.running}
+				Importing...
+			{:else}
+				{tile.count ?? `Your ${tile.what}`}
+			{/if}
+		{/snippet}
+		{#snippet overlay()}
+			{#if tile.access === 'needs_reconnect'}
+				<div class="sp-cover-actions">
+					<Button
+						variant="spotify"
+						size="display-sm"
+						loading={reconnectMutation.isPending}
+						onclick={() => void reconnect()}
+					>
+						Reconnect
+					</Button>
+				</div>
+			{:else}
+				<button
+					type="button"
+					class="sp-cover-actions sp-cover-actions--import"
+					class:is-busy={isImporting}
+					aria-label="Import {tile.what}"
+					onclick={() => void tile.onimport()}
+					disabled={!!importing || tile.running}
+				>
+					{#if isImporting}
+						<LoaderCircle class="size-8 animate-spin motion-keep" aria-hidden="true" />
+					{:else}
+						<SpotifyIcon class="size-8 text-spotify" />
+						<span class="sp-import-label">Import</span>
+					{/if}
+				</button>
+			{/if}
+		{/snippet}
+	</MediaTile>
+{/snippet}
 
 <svelte:head>
 	<title>Import from Spotify - DroppedNeedle</title>
@@ -352,60 +441,32 @@
 					</MediaTile>
 				{/if}
 				{#if saved}
-					{@const isImporting = importing === SAVED || saved.importing}
-					<MediaTile title="Saved albums">
-						{#snippet art()}
-							<AlbumImage
-								customUrl={null}
-								alt="Saved albums"
-								size="full"
-								requestSize={250}
-								rounded="lg"
-								className="h-full w-full"
-							/>
-						{/snippet}
-						{#snippet meta()}
-							{#if saved.access === 'needs_reconnect'}
-								Reconnect Spotify to import saved albums.
-							{:else if saved.importing}
-								Importing...
-							{:else if saved.album_count != null}
-								{saved.album_count} {saved.album_count === 1 ? 'album' : 'albums'}
-							{:else}
-								Your saved albums
-							{/if}
-						{/snippet}
-						{#snippet overlay()}
-							{#if saved.access === 'needs_reconnect'}
-								<div class="sp-cover-actions">
-									<Button
-										variant="spotify"
-										size="display-sm"
-										loading={reconnectMutation.isPending}
-										onclick={() => void reconnect()}
-									>
-										Reconnect
-									</Button>
-								</div>
-							{:else}
-								<button
-									type="button"
-									class="sp-cover-actions sp-cover-actions--import"
-									class:is-busy={isImporting}
-									aria-label="Import saved albums"
-									onclick={() => void handleImportSaved()}
-									disabled={!!importing || saved.importing}
-								>
-									{#if isImporting}
-										<LoaderCircle class="size-8 animate-spin motion-keep" aria-hidden="true" />
-									{:else}
-										<SpotifyIcon class="size-8 text-spotify" />
-										<span class="sp-import-label">Import</span>
-									{/if}
-								</button>
-							{/if}
-						{/snippet}
-					</MediaTile>
+					{@render libraryTile({
+						id: SAVED,
+						title: 'Saved albums',
+						what: 'saved albums',
+						access: saved.access,
+						running: saved.importing,
+						count:
+							saved.album_count == null
+								? null
+								: `${saved.album_count} ${saved.album_count === 1 ? 'album' : 'albums'}`,
+						onimport: handleImportSaved
+					})}
+				{/if}
+				{#if artists}
+					{@render libraryTile({
+						id: ARTISTS,
+						title: 'Followed artists',
+						what: 'followed artists',
+						access: artists.access,
+						running: artists.importing,
+						count:
+							artists.artist_count == null
+								? null
+								: `${artists.artist_count} ${artists.artist_count === 1 ? 'artist' : 'artists'}`,
+						onimport: handleImportArtists
+					})}
 				{/if}
 				{#each playlistList as playlist (playlist.id)}
 					{@const isImporting = importing === playlist.id}

@@ -49,7 +49,7 @@ use super::spotify_albums::AlbumResolver;
 use super::spotify_client::{SpotifyClient, SpotifyError, now_unix_secs};
 use super::spotify_oauth::{PendingAuth, SPOTIFY_CALLBACK_PATH, SpotifyConnection, redirect_uri};
 use super::spotify_store::{CollectionsPlaylistBridge, SqliteSpotifyLinks, SqliteSpotifyStates};
-use super::{LIKED_SONGS_NAME, LIKED_SONGS_REF, SAVED_ALBUMS_REF};
+use super::{FOLLOWED_ARTISTS_REF, LIKED_SONGS_NAME, LIKED_SONGS_REF, SAVED_ALBUMS_REF};
 use crate::client_error::ClientError;
 use crate::follows::Follows;
 use crate::requests::error::RequestsError;
@@ -132,6 +132,7 @@ pub fn routes() -> Routes<ImportsDeps> {
         .user(routes!(import_spotify_playlist))
         .user(routes!(import_liked_songs))
         .user(routes!(import_saved_albums))
+        .user(routes!(import_followed_artists))
         .user(routes!(get_spotify_link))
         .user(routes!(disconnect_spotify))
         .user(routes!(get_slskd_status))
@@ -558,12 +559,18 @@ pub async fn list_spotify_playlists(
         playlist.synced = synced.contains(&format!("spotify:{}", playlist.id));
     }
     playlists.liked_songs.synced = synced.contains(&format!("spotify:{LIKED_SONGS_REF}"));
-    playlists.saved_albums.importing = matches!(
+    let running = |state: Option<ImportState>| matches!(state, Some(ImportState::Running));
+    playlists.saved_albums.importing = running(
         deps.spotify_imports
             .state(principal.user_id(), SAVED_ALBUMS_REF)
             .await
             .map_err(|error| ImportsError::internal(&error))?,
-        Some(ImportState::Running)
+    );
+    playlists.followed_artists.importing = running(
+        deps.spotify_imports
+            .state(principal.user_id(), FOLLOWED_ARTISTS_REF)
+            .await
+            .map_err(|error| ImportsError::internal(&error))?,
     );
     Ok(Json(playlists))
 }
@@ -716,6 +723,40 @@ pub async fn import_saved_albums(
     }
     deps.spotify_imports
         .start(principal.user_id(), SAVED_ALBUMS_REF, "")
+        .await
+        .map_err(job_failed)?;
+    Ok(StatusCode::ACCEPTED)
+}
+
+/// Follow the artists the caller follows on Spotify: queue the import
+/// unless one is queued or running, and answer at once. The import follows
+/// each artist MusicBrainz links to its Spotify page, with auto-download
+/// off, then tells the caller's open tabs what it did
+/// (`followed_artists_imported`). A link made before followed artists
+/// could be read is refused until the caller reconnects.
+#[utoipa::path(post, tag = "imports", path = "/api/v3/acquire/spotify/followed-artists/import",
+    responses(
+        (status = 202, description = "Import queued"),
+        (status = 400, description = "Spotify is not linked (IMPORT_NOT_CONFIGURED)"),
+        (status = 401, description = "Not authenticated"),
+        (status = 409, description = "The link cannot read followed artists (SPOTIFY_RECONNECT_NEEDED)"),
+    ))]
+pub async fn import_followed_artists(
+    State(deps): State<ImportsDeps>,
+    User(principal): User,
+) -> Result<StatusCode, ApiError> {
+    deps.spotify_settings.get_raw().map_err(settings_failed)?;
+    let link = deps
+        .spotify_links
+        .get(principal.user_id())
+        .await
+        .map_err(spotify_failed)?
+        .ok_or_else(|| spotify_failed(SpotifyError::NotLinked))?;
+    if !link.reads_followed_artists() {
+        return Err(ImportsError::ReconnectNeeded.into());
+    }
+    deps.spotify_imports
+        .start(principal.user_id(), FOLLOWED_ARTISTS_REF, "")
         .await
         .map_err(job_failed)?;
     Ok(StatusCode::ACCEPTED)

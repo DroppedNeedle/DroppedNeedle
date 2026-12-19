@@ -88,8 +88,8 @@ pub const SPOTIFY_REGISTERED_REDIRECT: &str =
     "http://app.test/api/v3/acquire/spotify/auth/callback";
 
 /// The scopes the mock's token answers name: every scope the app asks for.
-pub const SPOTIFY_SCOPES: &str =
-    "playlist-read-private playlist-read-collaborative user-read-private user-library-read";
+pub const SPOTIFY_SCOPES: &str = "playlist-read-private playlist-read-collaborative \
+     user-read-private user-library-read user-follow-read";
 
 /// Liked Songs the mock lists until a test sets its own: more than one
 /// page of 50.
@@ -103,6 +103,7 @@ struct MockLibrary {
     playlists: HashMap<String, (String, Vec<Value>)>,
     saved_albums: Vec<Value>,
     tracks: HashMap<String, Value>,
+    followed: Vec<Value>,
 }
 
 /// One Spotify track in the shape the Web API sends, on an album of its
@@ -189,6 +190,23 @@ impl MockRecorder {
                 })
                 .collect();
         }
+    }
+
+    /// List the followed artists, each `(id, name)`, in order.
+    pub fn set_followed(&self, artists: &[(&str, &str)]) {
+        if let Ok(mut library) = self.library.lock() {
+            library.followed = artists
+                .iter()
+                .map(|(id, name)| json!({"id": id, "name": name, "type": "artist"}))
+                .collect();
+        }
+    }
+
+    fn followed(&self) -> Vec<Value> {
+        self.library
+            .lock()
+            .map(|library| library.followed.clone())
+            .unwrap_or_default()
     }
 
     /// Serve playlist `id` at version `snapshot` with `tracks`, in order.
@@ -431,6 +449,7 @@ pub async fn serve_spotify()
         .route("/me/playlists", get(spotify_playlists))
         .route("/me/tracks", get(spotify_saved_tracks))
         .route("/me/albums", get(spotify_saved_albums))
+        .route("/me/following", get(spotify_following))
         .route("/tracks/{id}", get(spotify_track_by_id))
         .route("/playlists/{id}", get(spotify_playlist))
         .route("/playlists/{id}/items", get(spotify_items))
@@ -630,6 +649,47 @@ async fn spotify_saved_albums(
     });
     Json(json!({"items": items, "next": next, "total": total, "limit": limit, "offset": offset}))
         .into_response()
+}
+
+async fn spotify_following(
+    State(state): State<SpotifyState>,
+    headers: HeaderMap,
+    Query(params): Query<HashMap<String, String>>,
+) -> Response {
+    state
+        .recorder
+        .record(|calls| calls.spotify_paths.push("/me/following".to_owned()));
+    if !spotify_authed(&headers) {
+        return StatusCode::UNAUTHORIZED.into_response();
+    }
+    if params.get("type").map(String::as_str) != Some("artist") {
+        return StatusCode::BAD_REQUEST.into_response();
+    }
+    let limit: usize = params
+        .get("limit")
+        .and_then(|value| value.parse().ok())
+        .unwrap_or(20);
+    let all = state.recorder.followed();
+    let total = all.len();
+    let start = params.get("after").map_or(0, |after| {
+        all.iter()
+            .position(|artist| artist["id"] == after.as_str())
+            .map_or(total, |at| at + 1)
+    });
+    let items: Vec<Value> = all.into_iter().skip(start).take(limit).collect();
+    let more = start + items.len() < total;
+    let after = items.last().map(|artist| artist["id"].clone());
+    let next = more.then(|| {
+        format!(
+            "https://api.spotify.com/v1/me/following?type=artist&after={}&limit={limit}",
+            after.as_ref().and_then(Value::as_str).unwrap_or_default()
+        )
+    });
+    Json(json!({"artists": {
+        "items": items, "next": next, "total": total, "limit": limit,
+        "cursors": {"after": if more { after } else { None }},
+    }}))
+    .into_response()
 }
 
 async fn spotify_track_by_id(

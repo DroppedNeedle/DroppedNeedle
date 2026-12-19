@@ -937,6 +937,7 @@ impl AcquireSetup {
         let spotify_import_jobs = Arc::new(SpotifyImportJobs::new(
             spotify_service,
             saved_albums,
+            core.requests.follows.clone(),
             events.clone(),
         ));
         let playlist_identify_jobs = Arc::new(PlaylistIdentifyJobs::new(
