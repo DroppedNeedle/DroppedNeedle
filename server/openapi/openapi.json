@@ -65703,6 +65703,13 @@
             ],
             "description": "The album Spotify lists the song on, when a sync asks for it on the\nartist's own album instead."
           },
+          "spotify_album_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The Spotify album id of a song with no album found yet, for a\nperson to add that album to MusicBrainz."
+          },
           "state": {
             "$ref": "#/components/schemas/PlaylistEntryState",
             "description": "What it waits for."

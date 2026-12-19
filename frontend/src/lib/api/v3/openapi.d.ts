@@ -20039,6 +20039,11 @@ export interface components {
              *     artist's own album instead.
              */
             listed_on?: string | null;
+            /**
+             * @description The Spotify album id of a song with no album found yet, for a
+             *     person to add that album to MusicBrainz.
+             */
+            spotify_album_id?: string | null;
             /** @description What it waits for. */
             state: components["schemas"]["PlaylistEntryState"];
         };
