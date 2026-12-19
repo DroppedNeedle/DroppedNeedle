@@ -641,8 +641,10 @@ pub struct ItemDiff {
     pub artwork_changed: bool,
     /// Native tags outside the managed fields a scrub removes.
     pub scrubbed_raw_tags: Vec<ScrubbedTag>,
-    /// Outside sources that could not be read now: a genre source
-    /// (`listenbrainz`), `lrclib`, `cover` or `acoustid`.
+    /// Outside sources this plan has no answer from: a genre source
+    /// (`listenbrainz`), `lrclib`, `cover`, `replaygain`, `musicbrainz` or
+    /// `acoustid`. One that was asked and did not answer also gives the file a
+    /// warning; one a cache-only plan did not ask does not.
     pub deferred_sources: Vec<String>,
 }
 

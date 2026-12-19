@@ -46,6 +46,7 @@
 	import {
 		albumWarnings,
 		changeKindsSentence,
+		lookedUpOnApplySentence,
 		managementScopeCounts,
 		profileChangeKinds,
 		sharedWarnings,
@@ -232,6 +233,13 @@
 		if (needsCallCount > 0) bucket = 'needs_call';
 		else if (organizedCount > 0) bucket = 'organized';
 	});
+
+	// A cache-only review defers what its caches lack; applying it looks that up.
+	const lookedUpLine = $derived(
+		preview?.mode === 'preview' && !preview.proposed_settings_revision
+			? lookedUpOnApplySentence(preview.summary?.deferred_sources)
+			: null
+	);
 
 	// A warning every listed album carries is said once above the list.
 	const warningsByAlbum = $derived(albums.map((album) => albumWarnings(album.items)));
@@ -634,6 +642,10 @@
 							</Button>
 						{/if}
 					</div>
+				{/if}
+
+				{#if lookedUpLine}
+					<p class="text-sm text-muted" role="note">{lookedUpLine}</p>
 				{/if}
 
 				<Tabs

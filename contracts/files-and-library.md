@@ -102,7 +102,9 @@ first.
   `replaygain` answers it deferred, stored before any file is touched, when
   each value goes into an empty field (or makes a change the preview showed),
   a cover only into a file that embeds no picture, and every file keeps its
-  sealed pins, paths, sidecars, warnings and other fields. A file with
+  sealed pins, paths, sidecars, warnings and other fields (the one kind of
+  warning it may add is that a source it asked did not answer, or that
+  ReplayGain was not written, for whatever reason). A file with
   nothing planned is checked by its scanned size and mtime and a ctime no
   newer than the album's pinned files. Otherwise the sealed items publish
   unchanged; the result names whatever was not added. Unapplied previews drop
@@ -110,6 +112,13 @@ first.
   Undo as a rollback of later external edits. Automatic work requires an
   enabled root, matching trigger, an accepted exact MB release (or allowed
   custom edition), and a track mapping for every affected file.
+- **Deferred vs unanswered sources**: a plan lists each outside source it has
+  no answer from in `deferred_sources`. Only a source the plan asked
+  (`LiveSources`) and that did not answer also adds a "could not be reached"
+  or "could not be read" warning, which makes the file a warning. A source a
+  cache-only plan did not ask (`AlbumExtras::unasked`) adds neither; a file
+  with one is still not counted as organized. ReplayGain counts as unasked
+  for a file only while that file is also in `replaygain_deferred`.
 - **Publish checks & `catalog_revision`**: check track root, path,
   availability, stat revision, album, and identity (revision + ids) before
   staging and again inside commit. `catalog_revision` is a monotonic change

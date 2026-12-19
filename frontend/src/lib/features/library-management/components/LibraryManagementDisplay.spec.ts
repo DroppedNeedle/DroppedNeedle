@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 
 import {
 	MANAGEMENT_REASON_LABELS,
+	lookedUpOnApplySentence,
 	managementReasonLabel,
 	titleManagementValue
 } from './LibraryManagementDisplay';
@@ -83,5 +84,26 @@ describe('managementReasonLabel', () => {
 		expect(managementReasonLabel('SOME_FUTURE_CODE')).toBe(
 			titleManagementValue('SOME_FUTURE_CODE')
 		);
+	});
+});
+
+describe('lookedUpOnApplySentence', () => {
+	it('names the genres, lyrics and covers a cache-only plan deferred, in one sentence', () => {
+		expect(lookedUpOnApplySentence({ listenbrainz: 4, lrclib: 2, cover: 1 })).toBe(
+			'Genres, lyrics and covers not cached yet are looked up when you organize.'
+		);
+		expect(lookedUpOnApplySentence({ lrclib: 3 })).toBe(
+			'Lyrics not cached yet are looked up when you organize.'
+		);
+		expect(lookedUpOnApplySentence({ cover: 1, listenbrainz: 2 })).toBe(
+			'Genres and covers not cached yet are looked up when you organize.'
+		);
+	});
+
+	it('says nothing about sources an apply does not look up, or when nothing was deferred', () => {
+		expect(lookedUpOnApplySentence({ musicbrainz: 5, acoustid: 2, replaygain: 1 })).toBeNull();
+		expect(lookedUpOnApplySentence({ lrclib: 0 })).toBeNull();
+		expect(lookedUpOnApplySentence({})).toBeNull();
+		expect(lookedUpOnApplySentence(undefined)).toBeNull();
 	});
 });
