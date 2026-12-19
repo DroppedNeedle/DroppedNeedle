@@ -157,6 +157,16 @@ fn wanted_albums(tracks: &[PlaylistTrack]) -> Vec<Wanted<'_>> {
     wanted
 }
 
+/// Whether `id` is safe to put in a Spotify album link: Spotify's ids are
+/// 22 base-62 characters, and no character here can move the link off the
+/// album page (no dot, slash or query).
+fn is_spotify_id(id: &str) -> bool {
+    (1..=64).contains(&id.len())
+        && id
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_')
+}
+
 pub(super) fn count(n: usize) -> u32 {
     u32::try_from(n).unwrap_or(u32::MAX)
 }
@@ -536,7 +546,11 @@ impl PlaylistRequests {
         let (row, tracks) = self.editable(caller, playlist_id).await?;
         let import = self.import_state(&row).await?;
         let queued = self.sync_queue(&row).await?;
-        let mut listed_on = self.playlists.listed_on(playlist_id).await?;
+        let mut sources = self.playlists.source_albums(playlist_id).await?;
+        let from_spotify = row
+            .source_ref
+            .as_deref()
+            .is_some_and(|source| source.starts_with("spotify:"));
         let finding_albums = self
             .queue
             .latest(IDENTIFY, &identify_key(playlist_id))
@@ -606,8 +620,13 @@ impl PlaylistRequests {
                     state
                 }
             };
+            let source = sources.remove(&track.id).unwrap_or_default();
+            let spotify_album_id = source.source_id.filter(|id| {
+                from_spotify && state == PlaylistEntryState::NoAlbumYet && is_spotify_id(id)
+            });
             entries.push(EntryRequestState {
-                listed_on: listed_on.remove(&track.id),
+                listed_on: source.listed_on,
+                spotify_album_id,
                 entry_id: track.id.clone(),
                 state,
             });
@@ -693,5 +712,18 @@ impl PlaylistRequests {
             waits.insert(key, wait);
         }
         Ok(waits)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_spotify_id;
+
+    #[test]
+    fn only_a_plain_id_goes_into_an_album_link() {
+        assert!(is_spotify_id("0123456789abcdefABCDEF"));
+        for bad in ["", "../me", "a/b", "a?b=1", "a b", "a.b", &"x".repeat(65)] {
+            assert!(!is_spotify_id(bad), "{bad}");
+        }
     }
 }
