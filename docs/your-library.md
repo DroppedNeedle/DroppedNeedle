@@ -1,0 +1,89 @@
+# Your library
+
+Everyone on a server has a library of their own: the albums they asked for or added, out of the albums the server holds. Adding an album the server already holds is instant and downloads nothing. Removing one takes it out of your library only; the files stay. How the server scans and identifies its albums is [The library](library.md).
+
+## Contents
+
+- [Whole or own](#whole-or-own)
+- [What the marks mean](#what-the-marks-mean)
+- [Adding albums](#adding-albums)
+- [Removing albums](#removing-albums)
+- [When your adds need approval](#when-your-adds-need-approval)
+- [Music apps](#music-apps)
+- [For admins](#for-admins)
+- [For apps and scripts](#for-apps-and-scripts)
+
+## Whole or own
+
+Each account has one of two libraries, set by an admin:
+
+- **Whole library**: every album on the server, including new ones as they land, less any you removed. Accounts made before this version, and the first admin, have it.
+- **Own library**: only the albums you asked for or added. New accounts start here unless an admin changed the default.
+
+Albums join an own library when you would expect them to: an album you request lands, a song you asked for lands (its album joins), a manual search pick downloads, a followed artist's auto-download or a Weekly Mix album lands, or you put a song in one of your own playlists (one you built, imported or keep in sync from Spotify). Playlists other people share with you, mixes and radio play in full but add nothing. Albums the import folder or a scan brought in show in whole libraries; own libraries get them by Add.
+
+Library > Albums, Artists and Tracks show your library. The switch under the title shows **On the server** instead: every album the server holds, with Add on the ones you don't have. Artists and tracks follow their albums. Favourites, Home's library shelves, radio, Daily Mixes, your Weekly Mix and the lists on rotation draw from your library. Search, Discover, new releases, charts such as Popular and Trending, and your history list everything as before and mark what isn't yours, with Add where the server holds it.
+
+## What the marks mean
+
+| Mark | Meaning |
+|-|-|
+| In your library | Yours. It shows in your lists and plays. |
+| On the server | The server has the files but it isn't in your library. Add is instant, with no download. |
+| Waiting for approval | You asked to add it and an admin decides. Tiles say "Waiting". |
+| Requested | The server doesn't have it yet, so it downloads. |
+
+## Adding albums
+
+Press **Add to my library** on an album page, or **Add** on an album on the server: in the Library's On the server view, in search, in an artist's Discography, and on Discover and Home. Nothing downloads. On Discover, a pick the server already holds carries an "On the server" sticker, and **Keep** adds it.
+
+When the server holds only part of an album, Add adds what is there and requests the rest, which counts against your request quota and waits for approval like any request of yours. Requesting an album the server already holds in full adds it the same way.
+
+## Removing albums
+
+**Remove from my library** is in an album's menu. The files never move, and the album stays on the server for everyone else. The toast has **Undo**, and Add brings it back later. If your adds need approval, Remove asks first and has no Undo, since adding the album back waits for an admin. Your hearts, ratings and plays stay.
+
+On either library, nothing automatic brings a removed album back: not a scan, not a playlist, not a download someone else asked for. Your own Add does, and so does your own request for it landing, or an admin's add for you.
+
+An admin's **Remove from server...** is a different action: it removes the album for everyone, as before.
+
+## When your adds need approval
+
+An admin can make a plain user's adds wait for approval on an own library (on a whole library adds are always instant, and trusted people and admins never wait). Then:
+
+- **Add** becomes **Ask to add**, and the album shows "Waiting for approval" until an admin decides. **Cancel ask** takes the ask back.
+- **Remove from my library** asks first, with no Undo: adding the album back is a new ask.
+- An album waiting for approval, or one on the server you haven't been given, doesn't play yet, in your own playlists either. Its songs show in muted ink on its page and in search.
+- Playlists other people share with you and Jams play in full, each song as long as its owner can play it. You can't add a song you can't play to someone else's playlist or to a Jam.
+- Your mixes, Discover lists and radio leave out albums not approved for you. Discover shows them with Ask.
+- A manual search pick downloads as anyone's does, then waits as an ask.
+
+When an admin decides, you get a notice: "3 of 4 albums added to your library", or "An admin declined Salt and Static". A declined album goes back to "On the server", and you can ask again.
+
+## Music apps
+
+Subsonic and Jellyfin apps show only your library. They have no way to add an album; use the web app, and the album shows in your apps once it is yours. An album waiting for approval doesn't play in apps either.
+
+## For admins
+
+**Settings > Users**: the button on a person's row (Library, quota and custom CSS) opens their **Library**, Whole or Own, and **Adds need approval**, which applies on Own only. The row says which they have. Switching someone to Own starts their library from what they requested and their own playlists, so it is never empty by surprise. Switching back to Whole removes nothing.
+
+**Settings > Users > New accounts** sets what a new account starts with: Own library (the default) or Whole library, and whether its adds need approval. It applies when an account is made, by you or by a Plex, Jellyfin or single sign-on sign-in. Existing accounts keep their own setting.
+
+**Requests > Approvals** has one "Add from the server" card per person whose adds wait. Open it to see the albums, untick any you don't want, then Approve: the ticked albums join their library at once and the unticked are declined. Nothing downloads. The Approvals badge counts each person's card once.
+
+**In nobody's library** is a third view on Library > Albums, Artists and Tracks, for admins: the albums nobody can browse to. Anyone on a whole library counts as having every album they haven't removed, so while one such person hasn't removed an album, it isn't listed. The view is usually empty, and says who has the whole library when it is. Albums in it stay on disk until you remove them.
+
+**Add to someone's library...** is in an album's menu, and in the nobody view on each album and on albums you tick. Tick the people to add it for. It never waits for approval, and it brings back an album a person removed; they can remove it again. People who already have it show ticked and locked.
+
+## For apps and scripts
+
+The [OpenAPI document](accounts-and-sign-in.md#scripts-and-the-api) has the full shapes.
+
+- **`place`** says where an album stands in the caller's library: `yours`, `waiting` (an ask an admin decides), `on_server` (the server holds it, the caller doesn't), or `not_held`. It is on library albums and tracks, search and suggest rows, album and artist pages, releases, Home and Discover rows, and library membership (`places`). Request answers carry it when the server already held the album.
+- **`in_library`** keeps its meaning, "the server holds it", and is superseded by `place`. New code should read `place`.
+- **`view`** on `GET /api/v3/library/albums`, `/artists`, `/tracks`, their letters, `/albums/formats`, `/genres` and `/decades`: `mine` (the default), `server`, `not_mine`, or `nobody` (admins only, 403 otherwise).
+- **`POST /api/v3/me/library/albums`** with `{ "album_ids": [...] }` (1 to 100 local album ids) adds albums, and answers each id's `place` in the order given; an id the server holds nothing of answers `not_held`. **`DELETE`** with the same body removes them, or cancels an ask still waiting.
+- **`GET /api/v3/me`** and the admin account list carry `library_mode` (`whole` or `own`) and `adds_need_approval`.
+- The event stream sends **`library_changed`** to a person when an admin decides their asks, adds albums for them or changes their library setting.
+- Admin only: `PUT /api/v3/admin/users/{id}/library`, `POST /api/v3/admin/users/library/albums` (1 to 100 albums for 1 to 50 accounts) and `GET /api/v3/admin/users/library/albums/{album_id}` (every account and its place), which API keys can't reach; `GET`/`PUT /api/v3/settings/new-accounts`; and `POST /api/v3/requests/approvals/library-adds/{user_id}/decide` with `approve_ids` and `reject_ids`.

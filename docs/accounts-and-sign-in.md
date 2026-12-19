@@ -19,6 +19,8 @@ Who can do what, the ways people sign in, and how to get back in when a password
 | Trusted | Requests start immediately, no approval | Library curation: editions, matches, the review queue, drop imports, removing tracks, the Recycle Bin (not emptying it) and upgrades. No settings or users |
 | User | Requests wait for admin approval | Nothing admin side |
 
+Each account also has a library of its own, whole or own, and an admin can make a User's adds from the server wait for approval on an own library: see [Your library](your-library.md#for-admins).
+
 Only an admin removes whole albums, and, in the review queue, uses **Take out of library**, **Put back in library** and **Look again**.
 
 Asking for an album a User's request already waits for joins that request. If it waits for room in its owner's quota, a trusted user's or admin's ask starts it when the asker has room. If it waits for approval, it keeps waiting until an admin approves it under Requests > Approvals, even when a trusted user or an admin joined.
@@ -128,7 +130,7 @@ Each key is created with one of three scopes:
 | **Read-only** | `GET` and `HEAD` requests across the API, excluding settings, plugins, backups, setup, diagnostics, Spotify/Lidarr import, share links, Jam guest links, and user/auth/connection routes. |
 | **Full access** | Full admin API access for automation scripts, except managing API keys, accounts, sessions, passwords, personal connections, share links, Jam guest links, auth/security/federated-login settings, plugins, and the live event stream. |
 
-Note that `/api/v3/library/stats` includes the creating admin account's favorite counts.
+Note that `/api/v3/library/stats` includes the creating admin account's favorite counts, and that a key reads the library as its creating admin's library: pass `view=server` to read everything the server holds. The library routes are in [Your library](your-library.md#for-apps-and-scripts).
 
 Keys can be set to never expire (the default) or to expire after 30 days, 90 days, or 1 year. Every key runs as its creating admin account and stops working immediately if you revoke it, if it expires, or if that account is deleted or demoted from admin (demotion revokes the account's keys so they do not come back if the account is promoted again). API keys are independent of browser sessions: "Sign out everywhere" and password changes do not revoke them.
 

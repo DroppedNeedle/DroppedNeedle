@@ -1,6 +1,6 @@
-# Your library
+# The library
 
-How DroppedNeedle scans your music, works out which album and edition each folder is, and lets you fix its grouping. Scanning and identification never rename or retag a file. Writing tags and filing music is [Library Management](library-management.md).
+How DroppedNeedle scans your music, works out which album and edition each folder is, and lets you fix its grouping. Scanning and identification never rename or retag a file. Writing tags and filing music is [Library Management](library-management.md). Which of the server's albums are in each person's library is [Your library](your-library.md).
 
 ## Contents
 
