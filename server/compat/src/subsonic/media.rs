@@ -542,6 +542,9 @@ pub async fn transcode_stream(ctx: &Ctx<'_>) -> Result<Outcome, SubsonicError> {
     if params.is_empty() {
         return Err(SubsonicError::missing("transcodeParams"));
     }
+    // Standard-base64 + arrives as a space through the query/form decoder;
+    // the sealed token has no spaces.
+    let params = params.replace(' ', "+");
     let offset = ctx
         .pint("offset", Some(0), Some(0), Some(604_800))?
         .unwrap_or(0)

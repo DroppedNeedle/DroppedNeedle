@@ -112,6 +112,20 @@ impl<'a> Client<'a> {
         self.send("GET", endpoint, pairs).await
     }
 
+    /// A GET with an already-built query string, so a literal `+` reaches
+    /// the server as a plus instead of being form-encoded.
+    async fn raw_get(&self, endpoint: &str, query: &str) -> Answer {
+        let target = format!("/subsonic/rest/{endpoint}?{query}");
+        let (status, headers, body) =
+            crate::common::through_busy(|| self.rig.app.raw_bytes("GET", &target, &[], Vec::new()))
+                .await;
+        Answer {
+            status,
+            headers,
+            body,
+        }
+    }
+
     /// A POST with `body` under `content_type`; `pairs` go in the query.
     async fn post(
         &self,
@@ -2970,6 +2984,35 @@ async fn transcoding_streams() {
         (StatusCode::OK, "audio/mpeg")
     );
     assert_eq!(mp3_stream.text(), "ffmpeg stand-in: mp3 192k\n");
+
+    // Symfonium sends the signed token with a literal + in the query.
+    // The query decoder turns it into a space; the token must still open.
+    let mut plus_params = params.clone();
+    let mut attempts = 0;
+    while !plus_params.contains('+') && attempts < 64 {
+        let text = client
+            .post("getTranscodeDecision", &song, "application/json", mp3_only)
+            .await
+            .text();
+        plus_params = regex::Regex::new("transcodeParams=\"([^\"]+)\"")
+            .expect("pattern")
+            .captures(&text)
+            .unwrap_or_else(|| panic!("no transcodeParams: {text}"))[1]
+            .to_owned();
+        attempts += 1;
+    }
+    assert!(plus_params.contains('+'), "no sealed token with a plus");
+    let mut raw_query = reqwest::Url::parse("http://test.local/").expect("base parses");
+    raw_query
+        .query_pairs_mut()
+        .extend_pairs(client.signed(&[("mediaId", airbag.as_str()), ("mediaType", "song")]));
+    let raw_query = format!(
+        "{}&transcodeParams={plus_params}",
+        raw_query.query().unwrap_or("")
+    );
+    let raw_stream = client.raw_get("getTranscodeStream", &raw_query).await;
+    assert_eq!(raw_stream.status, StatusCode::OK, "{}", raw_stream.text());
+    assert_eq!(raw_stream.text(), "ffmpeg stand-in: mp3 320k\n");
 
     rig.set_connect_apps(json!({"transcoding_enabled": false}))
         .await;
