@@ -117,6 +117,19 @@ pub struct FileCatalog {
     db: Db,
 }
 
+/// Outcome of looking up and gating a local track for a restricted caller in
+/// one pooled read.
+#[derive(Debug, Clone, PartialEq)]
+pub enum RestrictedTrack {
+    /// The caller may play this streamable track.
+    Allowed(CatalogFile),
+    /// A local track the playback rule does not let the caller play.
+    Refused,
+    /// No local track has the id, or the caller may play the track but its
+    /// file is not indexed.
+    NotFound,
+}
+
 impl FileCatalog {
     /// Read from this database.
     pub fn new(db: Db) -> Self {
@@ -131,8 +144,26 @@ impl FileCatalog {
         self.db
             .read("stream-track-file", move |conn| {
                 Ok(conn
-                    .query_row(sql::TRACK_FILE.text(), [track_id], CatalogFile::from_row)
+                    .prepare_cached(sql::TRACK_FILE.text())?
+                    .query_row([track_id], CatalogFile::from_row)
                     .optional()?)
+            })
+            .await
+    }
+
+    /// Look up one track and enforce the playback rule for restricted person
+    /// `user_id` at `now` (ms) in a single pooled read, resolving the track id
+    /// once.
+    pub async fn track_for_restricted(
+        &self,
+        user_id: &str,
+        track_id: &str,
+        now: i64,
+    ) -> Result<RestrictedTrack, DbError> {
+        let (user_id, track_id) = (user_id.to_owned(), track_id.to_owned());
+        self.db
+            .read("stream-track-restricted", move |conn| {
+                Ok(track_for_restricted_on(conn, &user_id, &track_id, now)?)
             })
             .await
     }
@@ -143,27 +174,37 @@ impl FileCatalog {
         let album_id = album_id.to_owned();
         self.db
             .read("stream-album-files", move |conn| {
-                let album = conn
-                    .query_row(sql::ALBUM.text(), [album_id], |row| {
-                        Ok((
-                            row.get::<_, String>(0)?,
-                            row.get::<_, String>(1)?,
-                            row.get::<_, String>(2)?,
-                        ))
-                    })
-                    .optional()?;
-                let Some((id, title, artist_name)) = album else {
+                Ok(album_with_id_on(conn, &album_id)?.map(|(_, album)| album))
+            })
+            .await
+    }
+
+    /// Like [`Self::album`], keeping only the tracks restricted person
+    /// `user_id` may play at `now` (ms), in a single pooled read.
+    pub async fn album_for_restricted(
+        &self,
+        user_id: &str,
+        album_id: &str,
+        now: i64,
+    ) -> Result<Option<AlbumFiles>, DbError> {
+        let (user_id, album_id) = (user_id.to_owned(), album_id.to_owned());
+        self.db
+            .read("stream-album-restricted", move |conn| {
+                let Some((resolved_album_id, mut album)) = album_with_id_on(conn, &album_id)?
+                else {
                     return Ok(None);
                 };
-                let mut query = conn.prepare(sql::ALBUM_FILES.text())?;
-                let files = query
-                    .query_map([id], CatalogFile::from_row)?
-                    .collect::<rusqlite::Result<Vec<_>>>()?;
-                Ok(Some(AlbumFiles {
-                    title,
-                    artist_name,
-                    files,
-                }))
+                if !album.files.is_empty() && !owns_added_album(conn, &user_id, &resolved_album_id)?
+                {
+                    let ids: Vec<String> = album
+                        .files
+                        .iter()
+                        .map(|file| file.track_id.clone())
+                        .collect();
+                    let allowed = may_play_on(conn, &user_id, &ids, now)?;
+                    album.files.retain(|file| allowed.contains(&file.track_id));
+                }
+                Ok(Some(album))
             })
             .await
     }
@@ -177,6 +218,9 @@ impl FileCatalog {
         keys: &[String],
         now: i64,
     ) -> Result<HashSet<String>, DbError> {
+        if keys.is_empty() {
+            return Ok(HashSet::new());
+        }
         let (user_id, keys) = (user_id.to_owned(), keys.to_vec());
         self.db
             .read("stream-may-play", move |conn| {
@@ -194,7 +238,8 @@ impl FileCatalog {
             .read("stream-album-by-mbid", move |conn| {
                 for statement in [sql::ALBUM_BY_RELEASE_GROUP, sql::ALBUM_BY_RELEASE] {
                     let found = conn
-                        .query_row(statement.text(), [&needle], |row| row.get::<_, String>(0))
+                        .prepare_cached(statement.text())?
+                        .query_row([&needle], |row| row.get::<_, String>(0))
                         .optional()?;
                     if found.is_some() {
                         return Ok(found);
@@ -206,6 +251,228 @@ impl FileCatalog {
     }
 }
 
+fn album_with_id_on(
+    conn: &rusqlite::Connection,
+    album_id: &str,
+) -> rusqlite::Result<Option<(String, AlbumFiles)>> {
+    let album = conn
+        .prepare_cached(sql::ALBUM.text())?
+        .query_row([album_id], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, String>(2)?,
+            ))
+        })
+        .optional()?;
+    let Some((id, title, artist_name)) = album else {
+        return Ok(None);
+    };
+    let mut query = conn.prepare_cached(sql::ALBUM_FILES.text())?;
+    let files = query
+        .query_map([&id], CatalogFile::from_row)?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    Ok(Some((
+        id,
+        AlbumFiles {
+            title,
+            artist_name,
+            files,
+        },
+    )))
+}
+
+fn owns_added_album(
+    conn: &rusqlite::Connection,
+    user_id: &str,
+    album_id: &str,
+) -> rusqlite::Result<bool> {
+    Ok(conn
+        .prepare_cached(sql::MAY_PLAY_OWN_ALBUM.text())?
+        .query_row(rusqlite::params![user_id, album_id], |_| Ok(()))
+        .optional()?
+        .is_some())
+}
+
+/// Evaluate the playback rule for an already-resolved track (`track_id`,
+/// `album_id`, `indexed`) using three short-circuiting indexed statements so
+/// the common own-library case opens only one B-tree cursor.
+fn may_play_resolved_on(
+    conn: &rusqlite::Connection,
+    user_id: &str,
+    track_id: &str,
+    album_id: &str,
+    indexed: bool,
+    now: i64,
+) -> rusqlite::Result<bool> {
+    // Arm 1: the track's album is `added` in the caller's own library.
+    if owns_added_album(conn, user_id, album_id)? {
+        return Ok(true);
+    }
+    // Arm 2: placed in the queue of the live Jam the caller is currently in.
+    if let Some(jam_id) = conn
+        .prepare_cached(sql::USER_LIVE_JAM.text())?
+        .query_row(rusqlite::params![user_id, now], |row| {
+            row.get::<_, String>(0)
+        })
+        .optional()?
+    {
+        let in_jam = conn
+            .prepare_cached(sql::JAM_HAS_TRACK.text())?
+            .query_row(
+                rusqlite::params![jam_id, track_id, i64::from(indexed)],
+                |_| Ok(()),
+            )
+            .optional()?
+            .is_some();
+        if in_jam {
+            return Ok(true);
+        }
+    }
+    // Arm 3: in a readable playlist owned by someone else who may play it.
+    // Fast covering check avoids opening 4 extra cursors when the track is not
+    // in any playlist.
+    let in_any_playlist = conn
+        .prepare_cached(sql::TRACK_IN_ANY_PLAYLIST.text())?
+        .query_row([track_id], |_| Ok(()))
+        .optional()?
+        .is_some();
+    if !in_any_playlist {
+        return Ok(false);
+    }
+    Ok(conn
+        .prepare_cached(sql::MAY_PLAY_PLAYLIST.text())?
+        .query_row(rusqlite::params![user_id, track_id, album_id], |_| Ok(()))
+        .optional()?
+        .is_some())
+}
+
+fn track_for_restricted_on(
+    conn: &rusqlite::Connection,
+    user_id: &str,
+    track_id: &str,
+    now: i64,
+) -> rusqlite::Result<RestrictedTrack> {
+    let direct = conn
+        .prepare_cached(sql::TRACK_FILE_BY_ID.text())?
+        .query_row([track_id], |row| {
+            Ok((
+                CatalogFile::from_row(row)?,
+                row.get::<_, String>(10)?,
+                row.get::<_, String>(11)?,
+            ))
+        })
+        .optional()?;
+    let Some((file, album_id, availability)) = direct else {
+        return Ok(RestrictedTrack::NotFound);
+    };
+    if availability == "indexed" {
+        return if may_play_resolved_on(conn, user_id, &file.track_id, &album_id, true, now)? {
+            Ok(RestrictedTrack::Allowed(file))
+        } else {
+            Ok(RestrictedTrack::Refused)
+        };
+    }
+    if let Some((target_file, target_album_id)) = conn
+        .prepare_cached(sql::TRACK_ALIAS_FILE.text())?
+        .query_row([track_id], |row| {
+            Ok((CatalogFile::from_row(row)?, row.get::<_, String>(10)?))
+        })
+        .optional()?
+    {
+        return if may_play_resolved_on(
+            conn,
+            user_id,
+            &target_file.track_id,
+            &target_album_id,
+            true,
+            now,
+        )? {
+            Ok(RestrictedTrack::Allowed(target_file))
+        } else {
+            Ok(RestrictedTrack::Refused)
+        };
+    }
+    // Non-indexed track with no indexed continuation target: judge the
+    // resolved row (alias target if any, else the row itself) so an allowed
+    // missing track still reports NotFound while an unallowed one is Refused.
+    let (resolved_id, resolved_album_id, resolved_indexed) = match conn
+        .prepare_cached(sql::TRACK_ALIAS_PLAY_INFO.text())?
+        .query_row([track_id], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, String>(2)? == "indexed",
+            ))
+        })
+        .optional()?
+    {
+        Some(target) => target,
+        None => (file.track_id, album_id, false),
+    };
+    if may_play_resolved_on(
+        conn,
+        user_id,
+        &resolved_id,
+        &resolved_album_id,
+        resolved_indexed,
+        now,
+    )? {
+        Ok(RestrictedTrack::NotFound)
+    } else {
+        Ok(RestrictedTrack::Refused)
+    }
+}
+
+/// Whether person `user_id` (restricted) may play one track key `key` at
+/// `now` (ms), read in `conn`'s snapshot without JSON serialization or
+/// `json_each`.
+pub fn may_play_one_on(
+    conn: &rusqlite::Connection,
+    user_id: &str,
+    key: &str,
+    now: i64,
+) -> rusqlite::Result<bool> {
+    let direct = conn
+        .prepare_cached(sql::TRACK_PLAY_INFO.text())?
+        .query_row([key], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, String>(2)?,
+            ))
+        })
+        .optional()?;
+    let Some((id, album_id, availability)) = direct else {
+        return Ok(false);
+    };
+    if availability == "indexed" {
+        return may_play_resolved_on(conn, user_id, &id, &album_id, true, now);
+    }
+    let (resolved_id, resolved_album_id, resolved_indexed) = match conn
+        .prepare_cached(sql::TRACK_ALIAS_PLAY_INFO.text())?
+        .query_row([key], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, String>(2)? == "indexed",
+            ))
+        })
+        .optional()?
+    {
+        Some(target) => target,
+        None => (id, album_id, false),
+    };
+    may_play_resolved_on(
+        conn,
+        user_id,
+        &resolved_id,
+        &resolved_album_id,
+        resolved_indexed,
+        now,
+    )
+}
+
 /// [`FileCatalog::may_play`] in `conn`'s snapshot: for a write that adds
 /// songs for a restricted person, inside its own transaction.
 pub fn may_play_on(
@@ -214,11 +481,25 @@ pub fn may_play_on(
     keys: &[String],
     now: i64,
 ) -> rusqlite::Result<HashSet<String>> {
-    let keys = serde_json::to_string(keys)
-        .map_err(|error| rusqlite::Error::ToSqlConversionFailure(error.into()))?;
-    conn.prepare_cached(sql::MAY_PLAY.text())?
-        .query_map(rusqlite::params![user_id, keys, now], |row| row.get(0))?
-        .collect()
+    match keys {
+        [] => Ok(HashSet::new()),
+        [one] => {
+            if may_play_one_on(conn, user_id, one, now)? {
+                let mut set = HashSet::with_capacity(1);
+                set.insert(one.clone());
+                Ok(set)
+            } else {
+                Ok(HashSet::new())
+            }
+        }
+        many => {
+            let keys = serde_json::to_string(many)
+                .map_err(|error| rusqlite::Error::ToSqlConversionFailure(error.into()))?;
+            conn.prepare_cached(sql::MAY_PLAY.text())?
+                .query_map(rusqlite::params![user_id, keys, now], |row| row.get(0))?
+                .collect()
+        }
+    }
 }
 
 /// `relative` joined onto `root`, refusing anything but plain components.
@@ -349,6 +630,30 @@ impl LibraryFiles {
             .await
     }
 
+    /// Look up one track and enforce the playback rule for restricted person
+    /// `user_id` in one pooled read.
+    pub async fn track_for_restricted(
+        &self,
+        user_id: &str,
+        track_id: &str,
+    ) -> Result<RestrictedTrack, DbError> {
+        self.catalog
+            .track_for_restricted(user_id, track_id, self.clock.now_ms())
+            .await
+    }
+
+    /// One album with only the streamable files restricted person `user_id`
+    /// may play, in one pooled read.
+    pub async fn album_for_restricted(
+        &self,
+        user_id: &str,
+        album_id: &str,
+    ) -> Result<Option<AlbumFiles>, DbError> {
+        self.catalog
+            .album_for_restricted(user_id, album_id, self.clock.now_ms())
+            .await
+    }
+
     /// The catalog reads.
     pub fn catalog(&self) -> &FileCatalog {
         &self.catalog
@@ -359,16 +664,12 @@ impl LibraryFiles {
         self.roots.resolver().registry().clone()
     }
 
-    /// The file of one streamable catalog track, confined to the library
-    /// roots and already opened, with the format, bitrate and length the
-    /// scan read from it.
-    pub async fn locate_track(&self, track_id: &str) -> Result<OpenedLocalFile, LocateError> {
-        let catalog = self
-            .catalog
-            .track(track_id)
-            .await
-            .map_err(|error| LocateError::Internal(error.to_string()))?
-            .ok_or(LocateError::Unknown)?;
+    /// Open a catalog file already read from the database, confined to the
+    /// live library roots.
+    pub async fn open_catalog_file(
+        &self,
+        catalog: CatalogFile,
+    ) -> Result<OpenedLocalFile, LocateError> {
         let roots = self.roots.clone();
         tokio::task::spawn_blocking(move || {
             let registry = roots.resolver().registry().clone();
@@ -382,6 +683,19 @@ impl LibraryFiles {
         .await
         .map_err(|error| LocateError::Internal(error.to_string()))?
         .map_err(LocateError::Refused)
+    }
+
+    /// The file of one streamable catalog track, confined to the library
+    /// roots and already opened, with the format, bitrate and length the
+    /// scan read from it.
+    pub async fn locate_track(&self, track_id: &str) -> Result<OpenedLocalFile, LocateError> {
+        let catalog = self
+            .catalog
+            .track(track_id)
+            .await
+            .map_err(|error| LocateError::Internal(error.to_string()))?
+            .ok_or(LocateError::Unknown)?;
+        self.open_catalog_file(catalog).await
     }
 }
 

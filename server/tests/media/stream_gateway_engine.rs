@@ -181,13 +181,24 @@ async fn keys_are_tracks_and_links_out_are_forbidden() {
         true,
     );
 
+    // An id that is no local track is not found for everyone, so the apps
+    // still try a plugin; only a local track the caller may not play is
+    // refused.
+    let restricted = |key: &str| StreamOpen {
+        restricted: true,
+        ..open(AudioSource::Local, key)
+    };
     for key in ["../song.mp3", "/etc/hostname", "", "sub/../../song.mp3"] {
-        let fault = app
-            .open_stream(open(AudioSource::Local, key), false)
-            .await
-            .unwrap_err();
-        assert_eq!(fault, StreamFault::NotFound, "key: {key}");
+        for request in [open(AudioSource::Local, key), restricted(key)] {
+            let fault = app.open_stream(request, false).await.unwrap_err();
+            assert_eq!(fault, StreamFault::NotFound, "key: {key}");
+        }
     }
+    let fault = app
+        .open_stream(restricted("song.mp3"), false)
+        .await
+        .unwrap_err();
+    assert_eq!(fault, StreamFault::Refused);
 
     let fault = app
         .open_stream(open(AudioSource::Local, "link.mp3"), false)
