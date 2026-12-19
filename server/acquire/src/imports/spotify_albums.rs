@@ -822,7 +822,7 @@ async fn isrc_search(
     reads: &IsrcReads,
     album: &SpotifyAlbum,
 ) -> Result<(BTreeMap<String, Proven>, Vec<(String, RecordingSearchHit)>), ProviderError> {
-    let forms = non_empty_forms(&album.title);
+    let forms = album_forms(album);
     let mut hits = Vec::new();
     if forms.is_empty() {
         return Ok((BTreeMap::new(), hits));
@@ -1098,7 +1098,7 @@ pub fn filed_as_compilation(album: &SpotifyAlbum) -> bool {
 /// artists that disagree or no artist leave the song as Spotify files it.
 /// Names never decide it: the ISRC is the proof of the same recording.
 pub fn pick_own_group(album: &SpotifyAlbum, hits: &[RecordingSearchHit]) -> Option<OwnGroup> {
-    let forms = non_empty_forms(&album.title);
+    let forms = album_forms(album);
     let filing: BTreeMap<String, &ReleaseGroupRef> = hits
         .iter()
         .flat_map(|hit| &hit.releases)
@@ -1225,7 +1225,8 @@ pub fn pick_own_group(album: &SpotifyAlbum, hits: &[RecordingSearchHit]) -> Opti
 /// of symbols (`+`, `÷`, `( )`) keep their folded symbols instead of
 /// collapsing to the empty string.
 pub(crate) fn title_key(title: &str) -> String {
-    let folded = fold_text(title);
+    // Stores write a degree with the ordinal sign: `42º` and `42°` agree.
+    let folded = fold_text(&title.replace('º', "°"));
     let words = folded
         .chars()
         .map(|character| {
@@ -1246,17 +1247,37 @@ pub(crate) fn title_key(title: &str) -> String {
     }
 }
 
+/// A Spotify album's title forms, and its title without a trailing copy of
+/// its artist's name (`8 Great Hits Artist`), which some stores add.
+fn album_forms(album: &SpotifyAlbum) -> BTreeSet<String> {
+    let mut forms = non_empty_forms(&album.title);
+    let artist = title_key(&album.artist);
+    if !artist.is_empty() {
+        let suffix = format!(" {artist}");
+        let bare: Vec<String> = forms
+            .iter()
+            .filter_map(|form| form.strip_suffix(&suffix))
+            .map(str::to_owned)
+            .collect();
+        forms.extend(bare);
+    }
+    forms
+}
+
 /// Whether two titles share a title form, as the proofs compare them.
 pub(crate) fn same_title(left: &str, right: &str) -> bool {
     !non_empty_forms(left).is_disjoint(&non_empty_forms(right))
 }
 
-/// Non-empty title keys for `title` and its stripped edition form, so an
-/// empty or whitespace-only string never matches anything.
+/// Non-empty title keys for `title`, its stripped edition form and the
+/// title before a `: ` subtitle (`Album 2: Chill Beats`), so an empty or
+/// whitespace-only string never matches anything.
 fn non_empty_forms(title: &str) -> BTreeSet<String> {
+    let before_subtitle = title.split_once(": ").map(|(main, _)| main.to_owned());
     title_forms(title)
-        .iter()
-        .map(|form| title_key(form))
+        .into_iter()
+        .chain(before_subtitle)
+        .map(|form| title_key(&form))
         .filter(|key| !key.is_empty())
         .collect()
 }
@@ -1440,6 +1461,30 @@ mod tests {
         );
     }
 
+    #[test]
+    fn album_titles_agree_across_subtitles_artist_names_and_ordinals() {
+        assert!(same_title("Album 2: Chill Beats", "Album 2"));
+        assert!(same_title("Latitude 42º", "Latitude 42°"));
+        assert!(!same_title("Album 2: Chill Beats", "Chill Beats"));
+        let album = SpotifyAlbum {
+            title: "8 Great Hits Aurora Current".to_owned(),
+            artist: "Aurora Current".to_owned(),
+            kind: Some("compilation".to_owned()),
+            total_tracks: Some(8),
+            songs: BTreeSet::new(),
+            isrcs: BTreeSet::new(),
+        };
+        assert!(album_forms(&album).contains(&title_key("8 Great Hits")));
+        let named = SpotifyAlbum {
+            title: "Aurora Current".to_owned(),
+            ..album
+        };
+        assert!(
+            !album_forms(&named).contains(""),
+            "a title that is only the artist's name keeps its name"
+        );
+    }
+
     #[tokio::test]
     async fn by_isrc_strips_musicbrainz_edition_suffix_and_validates_isrcs() {
         let wire = Arc::new(ScriptedWire::new());
@@ -1477,6 +1522,13 @@ mod tests {
         assert_eq!(sent.len(), 1, "invalid ISRC skipped, valid ISRC hits once");
         assert_eq!(sent[0].query("query").as_deref(), Some("isrc:QZAAA2600001"));
         assert_eq!(sent[0].query("limit").as_deref(), Some("25"));
+
+        album.title = "Night Signals: Music From the Series".to_owned();
+        let proven = by_isrc(&reads(&view), &album).await.expect("mb answers");
+        assert!(
+            proven.contains_key(GROUP_A),
+            "a subtitle after a colon is a title form"
+        );
     }
 
     #[test]
