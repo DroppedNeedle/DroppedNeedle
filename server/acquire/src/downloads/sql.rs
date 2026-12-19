@@ -79,6 +79,13 @@ droppedneedle_kernel::sql! {
              WHERE t.release_group_mbid != '' AND lower(t.release_group_mbid) = lower(?1) \
                AND d.outcome = 'rejected' AND d.reason_code = 'wrong_album' \
                AND a.source = 'soulseek' AND a.handle_json != ''";
+    /// Soulseek copies the landings of task `?1` held as a weak match, each
+    /// as the handle of the attempt that fetched it.
+    pub(super) TASK_WEAK_MATCH_COPIES = "SELECT DISTINCT a.handle_json \
+             FROM download_import_decisions d \
+             JOIN download_attempts a ON a.id = d.attempt_id \
+             WHERE d.task_id = ?1 AND d.outcome = 'held' AND d.reason_code = 'weak_match' \
+               AND a.source = 'soulseek' AND a.handle_json != ''";
     /// One copy `ALBUM_REJECTED_COPIES` reads.
     pub(super) row RejectedCopyRow for [ALBUM_REJECTED_COPIES] {
         handle_json: String,

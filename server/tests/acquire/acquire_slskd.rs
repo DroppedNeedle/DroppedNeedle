@@ -1332,13 +1332,128 @@ async fn a_wrong_album_copy_the_search_review_took_is_passed_over() {
     assert_eq!(picked.username, "twin", "a person's pick is asked as it is");
 }
 
+/// A copy this task's own landing held as a weak match is passed over for
+/// another peer's folder with the same files, as a wrong-album copy is. A
+/// weak match depends on the edition a task checks, so another task for the
+/// same album still gets that folder, and a hold for another reason passes
+/// nothing over (#897).
+#[tokio::test]
+async fn a_weak_match_copy_is_passed_over_by_its_own_task_only() {
+    use droppedneedle_acquire::downloads::landing_rows::ImportOutcome;
+    use droppedneedle_acquire::downloads::sources::SourceError;
+    use droppedneedle_acquire::reason::Reason;
+    use droppedneedle_acquire::sources::SlskdSource;
+
+    let mock = MockSlskd::start().await.expect("mock starts");
+    // "other" differs in one file's size and ranks after "twin" on its queue.
+    let mut other = album_peer("other", "flac");
+    other["queueLength"] = 5.into();
+    other["files"][1]["size"] = 31_000_000.into();
+    mock.script_responses(vec![album_peer("twin", "flac"), other]);
+
+    let db = AcquireDb::scratch().expect("scratch db");
+    db.add_user("u1", "U", "user").await.expect("user seeds");
+    let journal = Arc::new(Journal::new(db, quiet_ticks()));
+    for task in ["t0", "t1", "t2", "t3"] {
+        seed_album_task(&journal, task).await;
+    }
+    let clock = Arc::new(droppedneedle_kernel::test_support::ManualClock::at(
+        1_800_000_000_000,
+    ));
+    let source = SlskdSource::new(
+        Arc::new(repository_with_clock(&mock, MOCK_API_KEY, clock.clone())),
+        journal.clone(),
+        no_targets(&journal).await,
+    );
+
+    let control = source.enqueue("t0", 0).await.expect("enqueues");
+    assert_eq!(
+        control.username, "twin",
+        "with nothing held, twin ranks first"
+    );
+
+    // Task t1's landing held the same files from "first" as a weak match;
+    // the worker blocklisted them.
+    turn_down(
+        &journal,
+        "t1",
+        control.filenames.clone(),
+        ImportOutcome::Held,
+        Reason::WeakMatch,
+    )
+    .await;
+    // Task t3's landing held the same files for another reason, which says
+    // nothing about the next copy.
+    turn_down(
+        &journal,
+        "t3",
+        control.filenames,
+        ImportOutcome::Held,
+        Reason::TagMismatch,
+    )
+    .await;
+
+    let handle = source.enqueue("t1", 0).await.expect("enqueues");
+    assert_eq!(handle.username, "other", "twin holds t1's weak-match copy");
+    let elsewhere = source.enqueue("t2", 0).await.expect("enqueues");
+    assert_eq!(
+        elsewhere.username, "twin",
+        "another task checks its own editions, so it asks twin"
+    );
+
+    let other_hold = source.enqueue("t3", 0).await.expect("enqueues");
+    assert_eq!(
+        other_hold.username, "twin",
+        "only a weak match passes a copy over"
+    );
+
+    // Expire the 5-minute search cache so the next enqueue searches again.
+    clock.advance(6 * 60 * 1_000);
+    mock.script_responses(vec![album_peer("twin", "flac")]);
+    let err = source
+        .enqueue("t1", 0)
+        .await
+        .expect_err("only the weak-match copy is left");
+    assert!(
+        matches!(
+            &err,
+            SourceError::Rejected {
+                reason: Reason::NoSource,
+                ..
+            }
+        ),
+        "{err:?}"
+    );
+}
+
 /// Records that task t1 fetched `filenames` from peer "first" and its
 /// landing turned them down as the wrong album, blocklisting each file.
 async fn turn_down_as_wrong_album(journal: &Journal, filenames: Vec<String>) {
-    use droppedneedle_acquire::downloads::landing_rows::{ImportDecisionRow, ImportOutcome};
+    use droppedneedle_acquire::downloads::landing_rows::ImportOutcome;
+    use droppedneedle_acquire::reason::Reason;
+
+    turn_down(
+        journal,
+        "t1",
+        filenames,
+        ImportOutcome::Rejected,
+        Reason::WrongAlbum,
+    )
+    .await;
+}
+
+/// Records that task `task` fetched `filenames` from peer "first" and its
+/// landing ended with `outcome` for `reason`, blocklisting each file.
+async fn turn_down(
+    journal: &Journal,
+    task: &str,
+    filenames: Vec<String>,
+    outcome: droppedneedle_acquire::downloads::landing_rows::ImportOutcome,
+    reason: droppedneedle_acquire::reason::Reason,
+) {
+    use droppedneedle_acquire::downloads::landing_rows::ImportDecisionRow;
     use droppedneedle_acquire::downloads::quarantine::canonical_soulseek_identity;
     use droppedneedle_acquire::downloads::state::AttemptState;
-    use droppedneedle_acquire::reason::Reason;
 
     let first = SourceHandle {
         username: "first".to_owned(),
@@ -1347,11 +1462,13 @@ async fn turn_down_as_wrong_album(journal: &Journal, filenames: Vec<String>) {
         ..SourceHandle::new(SourceTag::Soulseek)
     };
     let json = serde_json::to_string(&first).expect("handle encodes");
+    let task = task.to_owned();
+    let attempt = format!("{task}-a9");
     journal
         .run("test.rejected", move |store| {
             store.insert_attempt(
-                "t1-a9",
-                "t1",
+                &attempt,
+                &task,
                 "soulseek",
                 0,
                 "",
@@ -1360,10 +1477,10 @@ async fn turn_down_as_wrong_album(journal: &Journal, filenames: Vec<String>) {
                 1.0,
             )?;
             store.record_import_decision(&ImportDecisionRow {
-                task_id: "t1".to_owned(),
-                attempt_id: Some("t1-a9".to_owned()),
-                outcome: ImportOutcome::Rejected,
-                reason_code: Some(Reason::WrongAlbum),
+                task_id: task.clone(),
+                attempt_id: Some(attempt.clone()),
+                outcome,
+                reason_code: Some(reason),
                 checks_json: "[]".to_owned(),
                 missing_positions: "[]".to_owned(),
                 decided_at: 1_000.0,

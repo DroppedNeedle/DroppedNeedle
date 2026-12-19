@@ -501,12 +501,14 @@ impl SlskdSource {
             blocked.clone()
         };
         // A folder whose every file (name and size) was in a folder a landing
-        // turned down for this album as the wrong album is that copy again,
-        // from another peer: it would end the same way. Only while that
-        // copy's files stay blocklisted, so a manual retry clears it too. A
-        // single track is never turned down as the wrong album, so album
-        // verdicts never hold one back.
-        let copies = if target.track.is_none() {
+        // turned down for this album as the wrong album, or one this task's
+        // own landing held as a weak match, is that copy again, from another
+        // peer: it would end the same way. Only while that copy's files stay
+        // blocklisted, so a manual retry clears it too. The wrong-album read
+        // is skipped for a single track. A weak match is measured against the
+        // editions this task checks, so only the task's own landings count
+        // for it, a song's included.
+        let mut copies = if target.track.is_none() {
             self.journal
                 .read_wrong_album_copies(&task.release_group_mbid)
                 .await
@@ -514,7 +516,13 @@ impl SlskdSource {
         } else {
             Vec::new()
         };
-        let mut wrong_album: Vec<HashSet<(String, i64)>> = Vec::new();
+        copies.extend(
+            self.journal
+                .read_weak_match_copies(task_id)
+                .await
+                .map_err(|error| SourceError::LocalFault(error.to_string()))?,
+        );
+        let mut turned_down_copies: Vec<HashSet<(String, i64)>> = Vec::new();
         for json in copies {
             match serde_json::from_str::<SourceHandle>(&json) {
                 Ok(handle)
@@ -523,7 +531,7 @@ impl SlskdSource {
                         .iter()
                         .any(|file| blocked.blocks_file(&handle.username, file)) =>
                 {
-                    wrong_album.push(file_keys(
+                    turned_down_copies.push(file_keys(
                         handle.filenames.iter().zip(handle.sizes.iter().copied()),
                     ));
                 }
@@ -534,7 +542,7 @@ impl SlskdSource {
             }
         }
         let turned_down = |keys: &HashSet<(String, i64)>| {
-            !keys.is_empty() && wrong_album.iter().any(|copy| keys.is_subset(copy))
+            !keys.is_empty() && turned_down_copies.iter().any(|copy| keys.is_subset(copy))
         };
         let mut tried = Vec::new();
         for json in self
@@ -627,7 +635,7 @@ impl SlskdSource {
         };
         // The folder picked from a manual search goes first, minus any file
         // blocklisted since. A pin the search review took by itself is
-        // checked against the wrong-album copies too; a person's pick is
+        // checked against the turned-down copies too; a person's pick is
         // not. Fresh cached failover candidates (and a review pick's tail)
         // are walked before falling back to a live search.
         let plan = job_candidates(
@@ -709,7 +717,7 @@ impl SlskdSource {
         if !use_cached && choices.is_empty() {
             return Err(SourceError::rejected(
                 Reason::NoSource,
-                "slskd has only copies already turned down as the wrong album",
+                "slskd has only copies that were already turned down",
             ));
         }
         let mut cached_queue = cached_queue.into_iter();

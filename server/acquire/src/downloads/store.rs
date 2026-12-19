@@ -1524,6 +1524,14 @@ impl<'conn> DownloadStore<'conn> {
         )
     }
 
+    /// The stored handles of Soulseek copies the landings of one task held
+    /// as a weak match.
+    pub fn task_weak_match_copies(&self, task_id: &str) -> Result<Vec<String>, StoreError> {
+        self.rows(sql::TASK_WEAK_MATCH_COPIES.text(), [task_id], |row| {
+            row.get(0)
+        })
+    }
+
     /// One page of live quarantine groups inside the 7-day blocklist window,
     /// newest first, after keyset cursor `(quarantined_at_ms, id)`, fetching up
     /// to `limit + 1` rows for `Page::cut`, plus the total count of live
