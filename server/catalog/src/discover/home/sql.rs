@@ -12,7 +12,7 @@
 
 use droppedneedle_kernel::db::statement::ListLen;
 use droppedneedle_kernel::db::time::Millis;
-use droppedneedle_library::member_rows;
+use droppedneedle_library::{hidden_from_whole, member_rows};
 
 use crate::artwork::local::art_tracks_column;
 use crate::local::sql::{ALBUM_RELEASE_KEY, ALBUM_RELEASE_YEAR, musicbrainz, owned_album};
@@ -213,7 +213,7 @@ pub(in crate::discover) fn recent_albums(rule: MineRule) -> String {
     } else {
         format!(
             "{HOME_ALBUM_SELECT} AND a.has_indexed_track = 1{} \
-             ORDER BY a.created_at DESC, a.id LIMIT ?1",
+             ORDER BY a.created_at DESC, a.id DESC LIMIT ?1",
             rule.on("a", "id")
         )
     };
@@ -241,7 +241,9 @@ pub(super) fn genre_albums(rule: MineRule) -> String {
 }
 
 /// `TOP_ARTISTS`: binds the limit. A narrowed library counts each artist's
-/// album credits (album artist or co-credit) on the albums it shows.
+/// album credits (primary album artist or co-album-artist) on the albums it
+/// shows: a whole library subtracts its removed albums from
+/// `library_artist_counts`, and an own library drives from its member rows.
 pub(in crate::discover) fn top_artists(rule: MineRule) -> String {
     if rule == MineRule::Everything {
         return format!(
@@ -257,19 +259,86 @@ pub(in crate::discover) fn top_artists(rule: MineRule) -> String {
              ORDER BY s.album_count_neg, s.folded_name, s.local_artist_id LIMIT ?1"
         );
     }
+    if rule == MineRule::WalkWhole {
+        return rule.text(format!(
+            "WITH lim(n) AS (SELECT COALESCE(?1, 1000)), \
+             removed_albums AS MATERIALIZED ( \
+               SELECT oa.id, oa.album_artist_id \
+               FROM library_user_albums vm INDEXED BY idx_library_user_albums_removed \
+               CROSS JOIN local_albums oa ON oa.id = vm.local_album_id \
+               WHERE vm.user_id = :view_user AND {} AND {} \
+             ), \
+             removed_credits AS ( \
+               SELECT local_artist_id, COUNT(*) AS removed_count \
+               FROM ( \
+                 SELECT ra.album_artist_id AS local_artist_id FROM removed_albums ra \
+                 UNION ALL \
+                 SELECT local_artist_id FROM ( \
+                   SELECT DISTINCT laa.local_artist_id, ra.id FROM removed_albums ra \
+                   CROSS JOIN local_album_artists laa ON laa.local_album_id = ra.id \
+                   WHERE laa.local_artist_id != ra.album_artist_id \
+                 ) \
+               ) \
+               GROUP BY local_artist_id \
+             ), \
+             candidates AS ( \
+               SELECT s.local_artist_id, s.folded_name, (-s.album_count_neg) AS album_count, \
+                 ar.display_name \
+               FROM library_artist_counts s INDEXED BY idx_artist_counts_albums_desc \
+               CROSS JOIN local_artists ar ON ar.id = s.local_artist_id \
+               WHERE s.album_count_neg < 0 \
+                 AND ar.kind NOT IN ('various_artists', 'unknown') \
+                 AND s.folded_name NOT IN ('various artists', 'various', 'va', \
+                   'unknown artist', 'unknown artists') \
+               ORDER BY s.album_count_neg, s.folded_name, s.local_artist_id \
+               LIMIT CASE WHEN (SELECT n FROM lim) > 1000000000 THEN (SELECT n FROM lim) \
+                 ELSE (SELECT n FROM lim) + (SELECT COUNT(*) FROM removed_credits) END \
+             ) \
+             SELECT c.local_artist_id AS id, c.display_name AS display_name, \
+               (SELECT aie.provider_artist_id FROM local_artist_external_identities aie \
+                WHERE aie.local_artist_id = c.local_artist_id AND aie.provider = 'musicbrainz' \
+                ORDER BY aie.provider_artist_id LIMIT 1) AS mbid, \
+               (c.album_count - COALESCE(rc.removed_count, 0)) AS album_count \
+             FROM candidates c \
+             LEFT JOIN removed_credits rc ON rc.local_artist_id = c.local_artist_id \
+             WHERE c.album_count > COALESCE(rc.removed_count, 0) \
+             ORDER BY album_count DESC, c.folded_name, c.local_artist_id \
+             LIMIT (SELECT n FROM lim)",
+            hidden_from_whole!("vm"),
+            owned_album!("oa"),
+        ));
+    }
     rule.text(format!(
-        "SELECT ar.id AS id, ar.display_name AS display_name, {ARTIST_MBID}, \
-         COUNT(*) AS album_count \
-         FROM library_artist_album_credits c \
-         JOIN local_albums oa ON oa.id = c.local_album_id \
-         JOIN local_artists ar ON ar.id = c.local_artist_id \
-         WHERE c.appearance = 0 AND {}{} AND ar.retired_into_artist_id IS NULL \
+        "WITH owned AS MATERIALIZED ( \
+           SELECT oa.id, oa.album_artist_id \
+           FROM library_user_albums mine \
+           CROSS JOIN local_albums oa ON oa.id = mine.local_album_id \
+           WHERE {} AND {} \
+         ), \
+         credits AS ( \
+           SELECT local_artist_id, COUNT(*) AS album_count \
+           FROM ( \
+             SELECT o.album_artist_id AS local_artist_id FROM owned o \
+             UNION ALL \
+             SELECT local_artist_id FROM ( \
+               SELECT DISTINCT laa.local_artist_id, o.id FROM owned o \
+               CROSS JOIN local_album_artists laa ON laa.local_album_id = o.id \
+               WHERE laa.local_artist_id != o.album_artist_id \
+             ) \
+           ) \
+           GROUP BY local_artist_id \
+         ) \
+         SELECT ar.id AS id, ar.display_name AS display_name, {ARTIST_MBID}, \
+           c.album_count AS album_count \
+         FROM credits c \
+         CROSS JOIN local_artists ar ON ar.id = c.local_artist_id \
+         WHERE ar.retired_into_artist_id IS NULL \
            AND ar.kind NOT IN ('various_artists', 'unknown') \
            AND ar.folded_name NOT IN ('various artists', 'various', 'va', \
              'unknown artist', 'unknown artists') \
-         GROUP BY ar.id ORDER BY COUNT(*) DESC, ar.folded_name, ar.id LIMIT ?1",
+         ORDER BY c.album_count DESC, ar.folded_name, ar.id LIMIT ?1",
+        member_rows!("mine"),
         owned_album!("oa"),
-        rule.on("oa", "id")
     ))
 }
 

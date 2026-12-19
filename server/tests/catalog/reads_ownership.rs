@@ -1513,6 +1513,33 @@ mod views {
             let seen = albums.iter().filter(|a| who.sees(a.i)).count();
             assert_eq!(recent.len(), seen, "{who:?} recent albums");
             assert!(recent.iter().all(|album| who.sees(number(&album.local_id))));
+            let home = droppedneedle_catalog::discover::home::library::HomeLibrary::new(
+                runtime.db().clone(),
+            );
+            let top = home.top_artists(&view, 200).await.expect("top artists");
+            let mut want_counts: BTreeMap<String, i64> = BTreeMap::new();
+            for a in albums.iter().filter(|a| who.sees(a.i)) {
+                *want_counts
+                    .entry(format!("v-ar{:02}", a.artist))
+                    .or_insert(0) += 1;
+            }
+            let got_counts: BTreeMap<String, i64> = top
+                .iter()
+                .map(|artist| (artist.local_id.clone(), artist.album_count))
+                .collect();
+            assert_eq!(got_counts, want_counts, "{who:?} top artists");
+            let top_two = home.top_artists(&view, 2).await.expect("top two artists");
+            assert_eq!(
+                top_two
+                    .iter()
+                    .map(|a| (&a.local_id, a.album_count))
+                    .collect::<Vec<_>>(),
+                top.iter()
+                    .take(2)
+                    .map(|a| (&a.local_id, a.album_count))
+                    .collect::<Vec<_>>(),
+                "{who:?} top artists limit 2"
+            );
             let groups: BTreeSet<String> =
                 droppedneedle_catalog::discover::page::library::LibraryReads::new(
                     runtime.db().clone(),

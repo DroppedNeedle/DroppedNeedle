@@ -244,9 +244,10 @@ pub(crate) fn view_favorite_counts(rule: ViewWalkRule) -> String {
         );
     }
     let artist_arm = match rule {
-        ViewWalkRule::Everything => format!(
-            "FROM {FAVORITE_ARTISTS} CROSS JOIN library_artist_counts s ON s.local_artist_id = r.id"
-        ),
+        ViewWalkRule::Everything => "FROM catalog_user_favorites fav \
+             CROSS JOIN library_artist_counts s ON s.local_artist_id = fav.item_id \
+             WHERE fav.user_id = ? AND fav.item_kind = 'artist'"
+            .to_owned(),
         ViewWalkRule::WalkOwn => format!(
             "FROM catalog_user_favorites fav \
              CROSS JOIN library_artist_counts s ON s.local_artist_id = fav.item_id \
