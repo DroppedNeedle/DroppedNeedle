@@ -172,6 +172,47 @@ describe('event dispatcher', () => {
 		expect(h.toast).toHaveBeenCalledOnce();
 	});
 
+	it('says what a saved-albums import did, naming three albums it could not find', () => {
+		const { mux, emit } = fakeMux();
+		const events = createEventDispatcher(mux);
+		events.start({ userId: 'user-1', isAdmin: false });
+		emit('saved_albums_imported', {
+			event_id: 's1',
+			requested: 2,
+			favorited: 1,
+			in_library: 3,
+			skipped: 0,
+			over_quota: 0,
+			not_found: ['A - One', 'B - Two', 'C - Three', 'D - Four']
+		});
+		expect(h.toast).toHaveBeenCalledWith({
+			message:
+				'Saved albums: 2 requested, 3 already in your library. ' +
+				'Not found on MusicBrainz: A - One; B - Two; C - Three and 1 more.',
+			type: 'info'
+		});
+		events.stop();
+	});
+
+	it('says what a followed-artists import did', () => {
+		const { mux, emit } = fakeMux();
+		const events = createEventDispatcher(mux);
+		events.start({ userId: 'user-1', isAdmin: false });
+		emit('followed_artists_imported', {
+			event_id: 'f1',
+			followed: 2,
+			already_following: 1,
+			not_found: ['Artist 901']
+		});
+		expect(h.toast).toHaveBeenCalledWith({
+			message:
+				'Followed artists: 2 followed, 1 already followed. ' +
+				'Not linked on MusicBrainz: Artist 901.',
+			type: 'info'
+		});
+		events.stop();
+	});
+
 	it('refreshes library activity, and the admin views, when a revision moves', () => {
 		const { mux, emit } = fakeMux();
 		const events = createEventDispatcher(mux);

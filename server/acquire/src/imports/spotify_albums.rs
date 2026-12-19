@@ -52,7 +52,7 @@ const RECORDING_SEARCH_LIMIT: u32 = 25;
 
 /// An album's ISRCs asked by recording search, in order, until one
 /// proves a group: one is enough when MusicBrainz knows the album.
-const ISRC_SEARCHES: usize = 2;
+pub(crate) const ISRC_SEARCHES: usize = 2;
 
 /// The includes a candidate is proven with.
 const PROOF_INCLUDES: [&str; 3] = ["isrcs", "recordings", "release-groups"];
@@ -316,16 +316,10 @@ impl AlbumResolver {
         let reads = self.isrc_reads(priority)?;
         let namespace = reads.namespace.clone();
         let clean_spotify_id = spotify_id.map(str::trim).filter(|id| !id.is_empty());
-        if let Some(id) = clean_spotify_id {
-            let id_key = CacheKey::new(Source::MusicBrainz, &[&namespace, "spotify_album_id", id]);
-            if let Some(group) = self
-                .cache
-                .get_bytes(&id_key)
-                .await
-                .and_then(|bytes| serde_json::from_slice::<String>(&bytes).ok())
-            {
-                return Ok(Some(group));
-            }
+        if let Some(id) = clean_spotify_id
+            && let Some(group) = self.proven_by_id(&namespace, id).await
+        {
+            return Ok(Some(group));
         }
         let isrcs: Vec<&str> = album.isrcs.iter().map(String::as_str).collect();
         let joined = isrcs.join(",");
@@ -367,6 +361,76 @@ impl AlbumResolver {
             }
         }
         Ok(resolved)
+    }
+
+    /// The release group Spotify album `spotify_id` was proven as before,
+    /// from the cache alone, so an import that already knows it reads none
+    /// of the album's ISRCs. Never dials out.
+    pub async fn known_group(&self, spotify_id: &str) -> Option<String> {
+        let settings = self.settings.read()?;
+        let namespace = format!("{}:g{}", settings.source_id, settings.generation);
+        self.proven_by_id(&namespace, spotify_id.trim()).await
+    }
+
+    async fn proven_by_id(&self, namespace: &str, spotify_id: &str) -> Option<String> {
+        let key = CacheKey::new(
+            Source::MusicBrainz,
+            &[namespace, "spotify_album_id", spotify_id],
+        );
+        self.cache
+            .get_bytes(&key)
+            .await
+            .and_then(|bytes| serde_json::from_slice::<String>(&bytes).ok())
+    }
+
+    /// The MusicBrainz artist Spotify artist `spotify_id` is, by the link
+    /// MusicBrainz keeps from that artist's Spotify page: exactly one
+    /// linked artist that isn't a special-purpose one, else none. Never a
+    /// name match. The answer is kept a week (a day when there is none)
+    /// under the Spotify id.
+    ///
+    /// # Errors
+    ///
+    /// A MusicBrainz failure, or settings that cannot be read.
+    pub async fn spotify_artist(
+        &self,
+        spotify_id: &str,
+        priority: RequestPriority,
+    ) -> Result<Option<String>, ProviderError> {
+        let id = spotify_id.trim();
+        if !(1..=64).contains(&id.len()) || !id.bytes().all(|byte| byte.is_ascii_alphanumeric()) {
+            return Ok(None);
+        }
+        let reads = self.isrc_reads(priority)?;
+        let key = CacheKey::new(
+            Source::MusicBrainz,
+            &[&reads.namespace, "spotify_artist", id],
+        );
+        let (view, page) = (
+            reads.view.clone(),
+            format!("https://open.spotify.com/artist/{id}"),
+        );
+        let found = self
+            .cache
+            .get_or_fetch(&key, RESOLVE_POLICY, priority, move |_| async move {
+                let linked = view
+                    .resolve_url(&page, &["artist-rels"], Criticality::IdentityCritical)
+                    .await?;
+                let artists: BTreeSet<String> = linked
+                    .relations
+                    .iter()
+                    .filter_map(|relation| relation.artist.as_ref())
+                    .map(|artist| normalize_mb_id(&artist.id))
+                    .filter(|artist| is_valid_mbid(artist) && !placeholder(artist))
+                    .collect();
+                let mut artists = artists.into_iter();
+                Ok(match (artists.next(), artists.next()) {
+                    (Some(artist), None) => Fetched::Found(artist),
+                    _ => Fetched::Missing,
+                })
+            })
+            .await?;
+        Ok(found)
     }
 
     /// Whether a previously resolved release group is cached as a plain studio

@@ -63,9 +63,16 @@ pub struct SpotifyConnection {
 impl SpotifyConnection {
     /// Whether the link may read the user's Liked Songs.
     pub fn reads_liked_songs(&self) -> bool {
-        self.scopes
-            .split_whitespace()
-            .any(|scope| scope == droppedneedle_providers::spotify::LIKED_SONGS_SCOPE)
+        self.has_scope(droppedneedle_providers::spotify::LIKED_SONGS_SCOPE)
+    }
+
+    /// Whether the link may read the artists the user follows.
+    pub fn reads_followed_artists(&self) -> bool {
+        self.has_scope(droppedneedle_providers::spotify::FOLLOWED_ARTISTS_SCOPE)
+    }
+
+    fn has_scope(&self, wanted: &str) -> bool {
+        self.scopes.split_whitespace().any(|scope| scope == wanted)
     }
 }
 

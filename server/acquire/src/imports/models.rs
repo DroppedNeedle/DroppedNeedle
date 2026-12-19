@@ -149,6 +149,10 @@ pub struct SpotifyPlaylistListResponse {
     pub playlists: Vec<SpotifyPlaylistItem>,
     /// The caller's Liked Songs.
     pub liked_songs: SpotifyLikedSongs,
+    /// The caller's saved albums.
+    pub saved_albums: SpotifySavedAlbums,
+    /// The artists the caller follows.
+    pub followed_artists: SpotifyFollowedArtists,
 }
 
 /// Whether a Spotify link may read Liked Songs.
@@ -183,6 +187,28 @@ pub struct SpotifyLikedSongs {
     pub imported_playlist_id: Option<String>,
     /// The imported playlist is kept in sync.
     pub synced: bool,
+}
+
+/// The caller's saved albums, as the Import page lists them.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
+pub struct SpotifySavedAlbums {
+    /// Whether the link may read them: the permission Liked Songs needs.
+    pub access: LikedSongsAccess,
+    /// How many there are, when the link may read them.
+    pub album_count: Option<i64>,
+    /// An import of them is queued or running.
+    pub importing: bool,
+}
+
+/// The artists the caller follows on Spotify, as the Import page lists them.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
+pub struct SpotifyFollowedArtists {
+    /// Whether the link may read them (`user-follow-read`).
+    pub access: LikedSongsAccess,
+    /// How many there are, when the link may read them.
+    pub artist_count: Option<i64>,
+    /// An import of them is queued or running.
+    pub importing: bool,
 }
 
 /// The caller's own Spotify link.
