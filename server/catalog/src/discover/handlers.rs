@@ -595,7 +595,7 @@ pub async fn list_past_weeks(
     )?;
     services::past_weeks(
         &deps,
-        user.user_id(),
+        &LibraryView::mine(&user),
         paging,
         query.state,
         query.q.as_deref(),
@@ -622,7 +622,7 @@ pub async fn found_on_discover(
     State(deps): State<DiscoverDeps>,
     User(user): User,
 ) -> Result<Json<FoundOnDiscover>, ApiError> {
-    services::found_on_discover(&deps, user.user_id())
+    services::found_on_discover(&deps, &LibraryView::mine(&user))
         .await
         .map(Json)
         .map_err(ApiError::from)

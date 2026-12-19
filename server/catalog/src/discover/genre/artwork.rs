@@ -82,38 +82,39 @@ impl GenreArt {
             return HashMap::new();
         }
         let asked: Vec<String> = names.iter().map(|(_, folded)| folded.clone()).collect();
-        let (revisions, key) = match self.library.revisions(view, &asked).await {
-            Ok(read) => read,
-            Err(cause) => {
-                tracing::warn!(%cause, "genre artwork unreadable; showing gradients");
-                return HashMap::new();
-            }
-        };
-        let mut out = HashMap::new();
-        let mut missing: Vec<(String, String)> = Vec::new();
+        let asked_set: HashSet<&str> = asked.iter().map(String::as_str).collect();
+        let mut cached: HashMap<ChoiceKey, GenreArtwork> = HashMap::new();
         if let Ok(mut memo) = self.memo.lock() {
             memo.retain(|_, (_, at)| at.elapsed() < REMEMBER);
-            for (name, folded) in names {
-                let revision = revisions.get(&folded).copied().unwrap_or(0);
-                match memo.get(&(key.clone(), folded.clone(), revision)) {
-                    Some((artwork, _)) => {
-                        out.insert(name, artwork.clone());
-                    }
-                    None => missing.push((name, folded)),
+            for (choice_key, (artwork, _)) in memo.iter() {
+                if asked_set.contains(choice_key.1.as_str()) {
+                    cached.insert(choice_key.clone(), artwork.clone());
                 }
+            }
+        }
+        let known: HashSet<ChoiceKey> = cached.keys().cloned().collect();
+        let (revisions, key, rows) =
+            match self.library.genre_art_snapshot(view, &asked, known).await {
+                Ok(read) => read,
+                Err(cause) => {
+                    tracing::warn!(%cause, "genre artwork unreadable; showing gradients");
+                    return HashMap::new();
+                }
+            };
+        let mut out = HashMap::new();
+        let mut missing: Vec<(String, String)> = Vec::new();
+        for (name, folded) in names {
+            let revision = revisions.get(&folded).copied().unwrap_or(0);
+            match cached.remove(&(key.clone(), folded.clone(), revision)) {
+                Some(artwork) => {
+                    out.insert(name, artwork);
+                }
+                None => missing.push((name, folded)),
             }
         }
         if missing.is_empty() {
             return out;
         }
-        let wanted: Vec<String> = missing.iter().map(|(_, folded)| folded.clone()).collect();
-        let rows = match self.library.art_candidates(view, &wanted).await {
-            Ok(rows) => rows,
-            Err(cause) => {
-                tracing::warn!(%cause, "genre artwork unreadable; showing gradients");
-                return out;
-            }
-        };
         let by_genre: HashMap<&str, &GenreCandidates> =
             rows.iter().map(|row| (row.folded.as_str(), row)).collect();
         for (name, folded) in missing {

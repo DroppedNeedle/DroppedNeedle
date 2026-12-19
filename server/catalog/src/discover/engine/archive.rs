@@ -23,7 +23,8 @@ use crate::discover::models::{
     AnswerCounts, FoundOnDiscover, FoundPick, PastPick, PastWeek, PastWeeksPage, PickAnswer,
     PickEvidence, PickReason, PickReasonKind, WeeksRecord,
 };
-use crate::local::view::kept::{account_rows, values};
+use crate::local::view::LibraryView;
+use crate::local::view::kept::{mine_rows, values};
 
 /// Weeks a page holds unless asked for fewer.
 pub const PAGE_DEFAULT: usize = 8;
@@ -91,7 +92,7 @@ impl PastWeeks {
     /// A read's failure.
     pub async fn page(
         &self,
-        user_id: &str,
+        view: &LibraryView,
         paging: PageRequest<i64>,
         filter: WeeksFilter,
     ) -> Result<PastWeeksPage, DbError> {
@@ -99,19 +100,20 @@ impl PastWeeks {
         // The record is a read of its own: it counts every set, and a
         // page read a moment apart need not agree with it.
         let record = match paging.after {
-            None => Some(self.record(user_id, now_ms).await?),
+            None => Some(self.record(view, now_ms).await?),
             Some(_) => None,
         };
         let before = paging.after.unwrap_or(i64::MAX);
         let limit = paging.limit;
-        let user = user_id.to_owned();
+        let view = view.clone();
         let states = filter.answer.map(states_json);
         let rows = self
             .db
             .read("discover.weeks.page", move |conn| {
-                account_rows(
+                let user = view.user_id();
+                mine_rows(
                     conn,
-                    &user,
+                    &view,
                     sources_sql::past_weeks_page,
                     &values(params![
                         user,
@@ -173,15 +175,16 @@ impl PastWeeks {
         })
     }
 
-    /// What every set of `user_id`'s came to at `now_ms`.
-    async fn record(&self, user_id: &str, now_ms: i64) -> Result<WeeksRecord, DbError> {
-        let user = user_id.to_owned();
+    /// What every set of `view`'s person came to at `now_ms`.
+    async fn record(&self, view: &LibraryView, now_ms: i64) -> Result<WeeksRecord, DbError> {
+        let view = view.clone();
         let rows = self
             .db
             .read("discover.weeks.record", move |conn| {
-                account_rows(
+                let user = view.user_id();
+                mine_rows(
                     conn,
-                    &user,
+                    &view,
                     sources_sql::past_weeks_record,
                     &values(params![
                         user,
@@ -229,16 +232,17 @@ impl PastWeeks {
     /// # Errors
     ///
     /// The read's failure.
-    pub async fn found(&self, user_id: &str) -> Result<FoundOnDiscover, DbError> {
+    pub async fn found(&self, view: &LibraryView) -> Result<FoundOnDiscover, DbError> {
         let now_ms = self.clock.now_ms();
-        let user = user_id.to_owned();
+        let view = view.clone();
         let kept = states_json(PickAnswer::Kept);
         let rows = self
             .db
             .read("discover.weeks.found", move |conn| {
-                account_rows(
+                let user = view.user_id();
+                mine_rows(
                     conn,
-                    &user,
+                    &view,
                     sources_sql::past_weeks_found,
                     &values(params![
                         user,

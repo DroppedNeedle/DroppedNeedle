@@ -121,6 +121,9 @@ async fn taste_rows(db: &Db, user_id: &str) -> Result<Option<Taste>, DbError> {
 /// What the library holds and is fetching, as the pool's gates read it.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct Library {
+    /// The account's library view, read in the same snapshot; `None` when
+    /// the account is gone.
+    pub view: Option<LibraryView>,
     /// Every library artist with a MusicBrainz id, lowercased: the
     /// artists the library knows, held album or not.
     pub library_artists: HashSet<String>,
@@ -173,6 +176,7 @@ pub(crate) async fn library(
         .map(|row| (row.mbid, row.albums))
         .collect();
         Ok(Library {
+            view: Some(view),
             library_artists,
             fetching,
             albums_owned,

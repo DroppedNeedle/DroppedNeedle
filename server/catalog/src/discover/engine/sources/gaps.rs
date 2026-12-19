@@ -28,7 +28,7 @@ use crate::discover::listening::{RankedAlbum, gate};
 use crate::discover::models::{AlbumRef, Gap, SectionContent};
 use crate::local::models::LibraryPlace;
 use crate::local::view::LibraryView;
-use crate::local::view::kept::{read_account, read_mine};
+use crate::local::view::kept::read_mine;
 use crate::metadata::models::ReleaseType;
 use rusqlite::types::Value;
 
@@ -78,19 +78,22 @@ impl Lists {
     }
 }
 
-/// The artists `user_id` played or signalled that the library holds
+/// The artists `view`'s person played or signalled that their library holds
 /// [`MIN_ALBUMS`] or more albums of, the [`ARTISTS`] heaviest.
 ///
 /// # Errors
 ///
 /// The read's failure.
-pub(crate) async fn artists(db: &Db, user_id: &str) -> Result<Vec<GapArtist>, DbError> {
-    let rows = read_account(
+pub(crate) async fn artists(db: &Db, view: &LibraryView) -> Result<Vec<GapArtist>, DbError> {
+    let rows = read_mine(
         db,
         "discover.gaps.artists",
-        user_id,
+        view,
         sql::gap_artists,
-        vec![Value::Text(user_id.to_owned()), Value::Integer(MIN_ALBUMS)],
+        vec![
+            Value::Text(view.user_id().to_owned()),
+            Value::Integer(MIN_ALBUMS),
+        ],
         sql::GapArtistRow::read,
     )
     .await?;
