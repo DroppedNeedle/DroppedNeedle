@@ -62,6 +62,7 @@ export const getLibraryMembershipQueryOptions = (
 			let ownedIds: string[] = [];
 			let requestedIds: string[] = [];
 			let heldTracks: LibraryMembershipResponse['held_tracks'] = [];
+			let places: LibraryMembershipResponse['places'] = [];
 			for (let offset = 0; offset < albumIds.length; offset += 500) {
 				const membership: LibraryMembershipResponse = await api.v3.POST(
 					v3('/api/v3/library/membership'),
@@ -71,11 +72,13 @@ export const getLibraryMembershipQueryOptions = (
 				ownedIds = ownedIds.concat(membership.owned_ids ?? []);
 				requestedIds = requestedIds.concat(membership.requested_ids ?? []);
 				heldTracks = heldTracks.concat(membership.held_tracks ?? []);
+				places = places.concat(membership.places ?? []);
 			}
 			return {
 				owned_ids: ownedIds.sort(),
 				requested_ids: requestedIds.sort(),
-				held_tracks: heldTracks.sort((a, b) => a.id.localeCompare(b.id))
+				held_tracks: heldTracks.sort((a, b) => a.id.localeCompare(b.id)),
+				places: places.sort((a, b) => a.id.localeCompare(b.id))
 			};
 		}
 	});
@@ -149,6 +152,7 @@ export interface LibraryArtistsParams {
 	/** The caller's play figures for each artist on a page. */
 	includePlayStats?: boolean;
 	includeServerPlays?: boolean;
+	view?: LibraryV3ArtistsParams['view'];
 }
 
 /** The artist list's server params for the page's `params`, `limit` rows a page. */
@@ -158,6 +162,7 @@ export function libraryArtistParams(
 ): LibraryV3ArtistsParams {
 	return {
 		limit,
+		...(params.view && params.view !== 'mine' ? { view: params.view } : {}),
 		...(params.sortBy === 'hearted' ? {} : { sort: params.sortBy, order: params.sortOrder }),
 		q: params.q || undefined,
 		scope: params.scope,

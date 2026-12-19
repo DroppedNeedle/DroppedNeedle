@@ -29,6 +29,15 @@ const LIBRARY_COUNT_CARD_READS = [
 ];
 const LIBRARY_CARD_READS = [...LIBRARY_COUNT_CARD_READS, 'library.artist_gap'];
 
+// Everything that says where an album stands in the caller's library.
+const PLACES: Sweep[] = [
+	...['library', 'local', 'albums', 'artist', 'discover', 'home', 'playlists'].map((feature) =>
+		key(U, feature)
+	),
+	key(U, 'search'),
+	...cardRead(...LIBRARY_CARD_READS)
+];
+
 // What each fact refreshes. A change here changes what the app reloads after
 // a mutation or a server event.
 const EXPECTED: Record<keyof typeof EFFECTS, Sweep[]> = {
@@ -227,6 +236,23 @@ const EXPECTED: Record<keyof typeof EFFECTS, Sweep[]> = {
 		every('playlists', 'smart-matches'),
 		...everyCardRead(...LIBRARY_CARD_READS, 'smart_playlists.tracks')
 	],
+	libraryAdded: PLACES,
+	libraryRemoved: PLACES,
+	libraryDecided: [
+		key(U, 'requests', 'approval-batches'),
+		{ key: [U, 'following', 'admin-approvals', 'count'], exact: true },
+		key('admin', 'library', 'album-people')
+	],
+	libraryModeChanged: [
+		key(U, 'auth', 'admin-users'),
+		key('admin', 'library', 'album-people'),
+		key(U, 'requests', 'approval-batches')
+	],
+	libraryAdminAdded: [
+		key('admin', 'library', 'album-people'),
+		key(U, 'requests', 'approval-batches'),
+		{ key: [U, 'following', 'admin-approvals', 'count'], exact: true }
+	],
 	quarantineChanged: [key('admin', 'downloads', 'quarantine')],
 	upgradesChanged: [key('admin', 'downloads', 'cutoff-unmet')],
 	autoDownloadApprovalsChanged: [key(U, 'following', 'admin-approvals')],
@@ -331,7 +357,7 @@ const EXPECTED: Record<keyof typeof EFFECTS, Sweep[]> = {
 	apiKeysChanged: [key('admin', 'api-keys', 'list')],
 	backupsChanged: [key('admin', 'system', 'backups'), key('admin', 'health', 'problems')],
 	cacheStatsChanged: [key(U, 'admin', 'cache', 'stats')],
-	anyArtistChanged: [{ key: ['shared', 'artist'], dropSaved: true }, every('artist')],
+	anyArtistChanged: [{ everyScope: ['artist'], dropSaved: true }],
 	lyricsChanged: [every('lyrics')],
 	albumVideoChanged: [key('shared', 'albums', 'youtube-link', 'u')],
 	anyDiscoverChanged: [every('discover')],
@@ -371,12 +397,12 @@ const EXPECTED: Record<keyof typeof EFFECTS, Sweep[]> = {
 	integrationStatusChanged: [key(U, 'home', 'integration-status')],
 	albumCopiesChanged: [key(U, 'album-match', 'job')],
 	albumCopiesStale: [{ key: [U, 'album-match', 'job'], mark: true }],
-	artistChanged: [key('shared', 'artist', 'u')],
+	artistChanged: [key(U, 'artist', 'job')],
 	artistLinkChanged: [
 		key(U, 'library', 'artist-link', 'job'),
 		key(U, 'library', 'catalog', 'artist-detail', 'job'),
 		key(U, 'library', 'catalog', 'artist-detail', 'x'),
-		key('shared', 'artist', 'x'),
+		key(U, 'artist', 'x'),
 		every('library', 'artist-reconciliation')
 	],
 	playlistRequestStatesChanged: [every('playlists', 'request-state')],

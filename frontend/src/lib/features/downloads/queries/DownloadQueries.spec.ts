@@ -157,14 +157,16 @@ describe('download queue queries', () => {
 				message: 'ok',
 				requested: 480,
 				skipped: 20,
-				overflow: 0
+				overflow: 0,
+				added: 2
 			})
 			.mockResolvedValueOnce({
 				success: true,
 				message: 'ok',
 				requested: 115,
 				skipped: 5,
-				overflow: 0
+				overflow: 0,
+				added: 1
 			});
 
 		const progressCalls: [number, number][] = [];
@@ -208,6 +210,7 @@ describe('download queue queries', () => {
 			requested: 595,
 			skipped: 25,
 			overflow: 0,
+			added: 3,
 			submittedIds: items.map((i) => i.musicbrainz_id)
 		});
 		expect(progressCalls).toEqual([
@@ -217,7 +220,7 @@ describe('download queue queries', () => {
 		expect(mockAddRequested).toHaveBeenCalledTimes(620);
 		expect(mockToast).toHaveBeenCalledTimes(1);
 		expect(mockToast).toHaveBeenCalledWith({
-			message: '595 requested, 25 skipped',
+			message: '3 added, 595 requested, 25 skipped',
 			type: 'info'
 		});
 	});

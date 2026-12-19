@@ -44,7 +44,7 @@ export type LibraryTrackPage = Pick<
 /** The track list's format, rating and compound rule filters. */
 export type LibraryTrackFilters = Pick<
 	LibraryV3TracksParams,
-	'formats' | 'formatMode' | 'rating' | 'ratingMode' | 'ruleGroup'
+	'formats' | 'formatMode' | 'rating' | 'ratingMode' | 'ruleGroup' | 'view'
 >;
 
 /** The track list's params for one order and search, the cursor aside. */
@@ -57,6 +57,7 @@ export function libraryTrackParams(
 ): LibraryV3TracksParams {
 	return {
 		limit,
+		...(filters.view ? { view: filters.view } : {}),
 		...(sort === 'hearted' ? {} : orders[sort]),
 		...(q ? { q } : {}),
 		...(filters.formats?.length

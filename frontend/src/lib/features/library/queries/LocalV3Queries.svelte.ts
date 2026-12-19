@@ -59,7 +59,7 @@ export const getLocalRecentV3Query = (getLimit: Getter<number> = () => 20) =>
 		const limit = getLimit();
 		return queryOptions({
 			meta: PERSIST,
-			queryKey: LOCAL_KEYS.recent(limit),
+			queryKey: LOCAL_KEYS.recent(authStore.user?.id, limit),
 			queryFn: async ({ signal }) => {
 				const page = await api.v3.GET(v3('/api/v3/library/recently-added', { query: { limit } }), {
 					signal
@@ -78,7 +78,7 @@ export const getLocalAlbumsV3Query = (
 		return queryOptions({
 			enabled: getEnabled(),
 			meta: PERSIST,
-			queryKey: LOCAL_KEYS.albums(params),
+			queryKey: LOCAL_KEYS.albums(authStore.user?.id, params),
 			queryFn: async ({ signal }) => {
 				const page = await api.v3.GET(
 					v3('/api/v3/library/albums', {
@@ -102,7 +102,7 @@ export const getLocalSuggestionsV3Query = (
 			// crate should feel alive, never serve stale
 			staleTime: STALE_LIVE,
 			gcTime: 0,
-			queryKey: LOCAL_KEYS.suggestions(limit, decade),
+			queryKey: LOCAL_KEYS.suggestions(authStore.user?.id, limit, decade),
 			queryFn: ({ signal }) =>
 				api.v3.GET(
 					v3('/api/v3/library/suggestions', {
@@ -117,17 +117,15 @@ export const getLocalSuggestionsV3Query = (
 
 const LIBRARY_SEARCH_LIMITS: SearchV3Limits = { artists: 0, albums: 20, tracks: 20 };
 
-// Unified search over the library alone, albums and songs. It reads no
-// per-user data, so it keeps a shared local key that library changes
-// invalidate. keepPreviousData avoids flashing empty while a new term is in
-// flight.
+// Unified search over the caller's library alone, albums and songs.
+// keepPreviousData avoids flashing empty while a new term is in flight.
 export const getLibrarySearchV3Query = (getTerm: Getter<string>) =>
 	createQuery(() => {
 		const term = getTerm().trim();
 		return queryOptions({
 			enabled: term.length >= 2,
 			placeholderData: keepPreviousData,
-			queryKey: LOCAL_KEYS.search(term),
+			queryKey: LOCAL_KEYS.search(authStore.user?.id, term),
 			queryFn: ({ signal }) =>
 				api.v3.GET(
 					v3('/api/v3/search', {
@@ -142,7 +140,7 @@ export const getLocalDecadesV3Query = () =>
 	createQuery(() =>
 		queryOptions({
 			meta: PERSIST,
-			queryKey: LOCAL_KEYS.decades(),
+			queryKey: LOCAL_KEYS.decades(authStore.user?.id),
 			queryFn: ({ signal }) => api.v3.GET(v3('/api/v3/library/decades'), { signal })
 		})
 	);
@@ -160,7 +158,7 @@ export const getLocalStatsV3Query = (getEnabled: Getter<boolean> = () => true) =
 
 /** Every track of one library album, by its local id, to play or queue it whole. */
 export const fetchLocalAlbumTracksV3 = (albumId: string) =>
-	readNow(LOCAL_KEYS.albumMatch(albumId, { limit: 1000 }), (signal) =>
+	readNow(LOCAL_KEYS.albumMatch(authStore.user?.id, albumId, { limit: 1000 }), (signal) =>
 		api.v3.GET(
 			v3('/api/v3/library/albums/match/{mbid}', {
 				path: { mbid: albumId },
@@ -172,7 +170,7 @@ export const fetchLocalAlbumTracksV3 = (albumId: string) =>
 
 /** A fresh batch of suggestions for play all and shuffle. */
 export const fetchLocalSuggestionBatchV3 = () =>
-	readNow(LOCAL_KEYS.suggestions(40, null), (signal) =>
+	readNow(LOCAL_KEYS.suggestions(authStore.user?.id, 40, null), (signal) =>
 		api.v3.GET(
 			v3('/api/v3/library/suggestions', {
 				query: { limit: 40 }

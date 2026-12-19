@@ -24,6 +24,7 @@ import {
 	applyEffects,
 	createAppMutation,
 	downloadsChanged,
+	libraryAdded,
 	searchResultsChanged
 } from '$lib/queries/effects';
 
@@ -68,6 +69,13 @@ function errorMessage(err: unknown, fallback: string): string {
 	return err instanceof Error && err.message ? err.message : fallback;
 }
 
+/** An ask the server already held answers where the album stands now. */
+function heldToast(place: components['schemas']['LibraryPlace']) {
+	return place === 'waiting'
+		? { message: 'Waiting for approval.', type: 'info' as const }
+		: { message: 'Added to your library.', type: 'success' as const };
+}
+
 // An accepted, dispatched or duplicate album answer may have created tasks or
 // history rows, in the caller's views and the admin's.
 const requestSurface = () => [anyDownloadChanged(), anyRequestChanged()];
@@ -106,13 +114,17 @@ export function createRequestAlbumMutation() {
 				return { ...data, success: false };
 			}
 
-			if (data.success) {
-				libraryStore.addRequested(input.release_group_mbid);
-			}
 			if (!data.success) {
 				toastStore.show({ message: data.message || 'Request failed', type: 'error' });
 				return data;
 			}
+			// The server already held it: it joined the caller's library (or
+			// waits for an admin) and nothing downloads.
+			if (data.place) {
+				toastStore.show(heldToast(data.place));
+				return data;
+			}
+			libraryStore.addRequested(input.release_group_mbid);
 			if (data.status === 'cancelling') {
 				toastStore.show({
 					message: data.message || 'Request is being cancelled',
@@ -130,8 +142,9 @@ export function createRequestAlbumMutation() {
 			});
 			return data;
 		},
-		effects: (_result, input) => [
+		effects: (result, input) => [
 			...requestSurface(),
+			...(result.place ? [libraryAdded(authStore.user?.id)] : []),
 			...(input.monitor_artist || input.auto_download_artist ? [anyFollowChanged()] : [])
 		]
 	}));
@@ -147,6 +160,8 @@ export interface BatchRequestResult {
 	requested: number;
 	skipped: number;
 	overflow: number;
+	/** Albums the server already held, which joined the caller's library instead. */
+	added?: number;
 	submittedIds?: string[];
 	error?: string;
 }
@@ -168,6 +183,7 @@ export function createRequestBatchMutation() {
 			let requested = 0;
 			let skipped = 0;
 			let overflow = 0;
+			let added = 0;
 			let anySucceeded = false;
 			const submittedIds: string[] = [];
 
@@ -195,6 +211,7 @@ export function createRequestBatchMutation() {
 					requested += response.requested;
 					skipped += response.skipped;
 					overflow += response.overflow;
+					added += response.added;
 					if (response.success) {
 						anySucceeded = true;
 						for (const item of chunk) {
@@ -211,7 +228,7 @@ export function createRequestBatchMutation() {
 						err instanceof Error && err.message ? err.message : 'Network error occurred';
 					const message =
 						requested > 0 || skipped > 0
-							? `${batchRequestCopy(requested, skipped, overflow)}. Stopped early: ${detail}`
+							? `${batchRequestCopy(requested, skipped, overflow, added)}. Stopped early: ${detail}`
 							: detail;
 					toastStore.show({ message, type: 'error' });
 					return { success: false, requested, skipped, overflow, submittedIds, error: detail };
@@ -219,7 +236,7 @@ export function createRequestBatchMutation() {
 			}
 
 			toastStore.show({
-				message: batchRequestCopy(requested, skipped, overflow),
+				message: batchRequestCopy(requested, skipped, overflow, added),
 				type: 'info'
 			});
 			return {
@@ -227,6 +244,7 @@ export function createRequestBatchMutation() {
 				requested,
 				skipped,
 				overflow,
+				added,
 				submittedIds
 			};
 		},
@@ -237,6 +255,7 @@ export function createRequestBatchMutation() {
 			result.overflow > 0
 				? [
 						...requestSurface(),
+						...(result.added ? [libraryAdded(authStore.user?.id)] : []),
 						...(input.monitorArtist || input.autoDownloadArtist ? [anyFollowChanged()] : [])
 					]
 				: []
@@ -244,7 +263,11 @@ export function createRequestBatchMutation() {
 }
 
 // A requested song shows as requested in search.
-const trackRequested = () => [...tasks(), searchResultsChanged(authStore.user?.id)];
+const trackRequested = (data: TrackIntakeResponse) => [
+	...tasks(),
+	searchResultsChanged(authStore.user?.id),
+	...(data.place ? [libraryAdded(authStore.user?.id)] : [])
+];
 
 export function createRequestTrackMutation() {
 	return createAppMutation(() => ({
@@ -261,6 +284,10 @@ export function createRequestTrackMutation() {
 				release_mbid: input.release_id ?? null
 			}),
 		onSuccess: (data: TrackIntakeResponse) => {
+			if (data.place) {
+				toastStore.show(heldToast(data.place));
+				return;
+			}
 			toastStore.show({
 				message:
 					data.status === 'awaiting_approval'

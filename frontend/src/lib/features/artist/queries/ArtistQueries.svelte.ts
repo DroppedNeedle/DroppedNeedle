@@ -16,11 +16,11 @@ import { mergeArtistReleasePages } from './artistReleasePages';
 
 type ListenSource = components['schemas']['ListenSource'];
 
-const getBasicArtistQueryOptions = (artistId: string) =>
+const getBasicArtistQueryOptions = (userId: string | undefined, artistId: string) =>
 	queryOptions({
 		staleTime: STALE_SLOW,
 		meta: PERSIST_PROVIDER,
-		queryKey: ArtistQueryKeyFactory.basic(artistId),
+		queryKey: ArtistQueryKeyFactory.basic(userId, artistId),
 		queryFn: async ({ signal }) => {
 			return toArtistInfoBasic(
 				await api.v3.GET(v3('/api/v3/artists/{artist_mbid}', { path: { artist_mbid: artistId } }), {
@@ -31,7 +31,7 @@ const getBasicArtistQueryOptions = (artistId: string) =>
 	});
 
 export const getBasicArtistQuery = (getArtistId: Getter<string>) =>
-	createQuery(() => getBasicArtistQueryOptions(getArtistId()));
+	createQuery(() => getBasicArtistQueryOptions(authStore.user?.id, getArtistId()));
 
 const getExtendedArtistQueryOptions = (artistId: string) =>
 	queryOptions({
@@ -126,7 +126,7 @@ export const getArtistOwnedReleasesQuery = (getArtistId: Getter<string>) =>
 		return {
 			meta: PROVIDER,
 			enabled: !!artistId,
-			queryKey: ArtistQueryKeyFactory.ownedReleases(artistId),
+			queryKey: ArtistQueryKeyFactory.ownedReleases(authStore.user?.id, artistId),
 			queryFn: ({ signal }) =>
 				api.v3.GET(
 					v3('/api/v3/artists/{artist_mbid}/owned-releases', { path: { artist_mbid: artistId } }),
@@ -153,7 +153,7 @@ export const getArtistReleasesInfiniteQuery = (getArtistId: Getter<string>) =>
 		return {
 			staleTime: STALE_SLOW,
 			meta: PERSIST_PROVIDER,
-			queryKey: ArtistQueryKeyFactory.releases(getArtistId()),
+			queryKey: ArtistQueryKeyFactory.releases(authStore.user?.id, getArtistId()),
 			initialPageParam: 0,
 			queryFn: async ({ pageParam = 0, signal }) => {
 				const response = toArtistReleases(
@@ -195,7 +195,8 @@ export const getArtistReleasesInfiniteQuery = (getArtistId: Getter<string>) =>
 	});
 
 /** Reads one artist's header again. */
-export const refreshArtist = (artistId: string) => applyEffects(artistChanged(artistId));
+export const refreshArtist = (artistId: string) =>
+	applyEffects(artistChanged(authStore.user?.id, artistId));
 
 type ArtistReleasesInfiniteQuery = ReturnType<typeof getArtistReleasesInfiniteQuery>;
 
@@ -203,7 +204,7 @@ export const updateArtistReleaseInCache = (
 	artistId: string,
 	updatedData: Partial<ReleaseGroup> & Pick<ReleaseGroup, 'id'>
 ) => {
-	const queryKey = ArtistQueryKeyFactory.releases(artistId);
+	const queryKey = ArtistQueryKeyFactory.releases(authStore.user?.id, artistId);
 	return setQueryDataWithPersister(queryKey, (prevData: ArtistReleasesInfiniteQuery['data']) => {
 		if (!prevData) return prevData;
 		const updatedPages = prevData.pages.map((page) => {
@@ -230,30 +231,33 @@ const DISCOGRAPHY_MAX_PAGES = 50;
 
 /** An artist's full discography, paginated in 200-item slices for bulk download. */
 export const fetchArtistDiscography = (artistMbid: string) =>
-	readNow([...ArtistQueryKeyFactory.releases(artistMbid), 'all'], async (signal) => {
-		const pages: ArtistReleases[] = [];
-		let offset = 0;
-		for (let pageIndex = 0; pageIndex < DISCOGRAPHY_MAX_PAGES; pageIndex += 1) {
-			if (signal?.aborted) break;
-			const page = toArtistReleases(
-				await api.v3.GET(
-					v3('/api/v3/artists/{artist_mbid}/releases', {
-						path: { artist_mbid: artistMbid },
-						query: { offset, limit: DISCOGRAPHY_PAGE_LIMIT }
-					}),
-					{ signal }
-				)
-			);
-			pages.push(page);
-			if (!page.has_more || page.next_offset == null || page.next_offset <= offset) {
-				break;
+	readNow(
+		[...ArtistQueryKeyFactory.releases(authStore.user?.id, artistMbid), 'all'],
+		async (signal) => {
+			const pages: ArtistReleases[] = [];
+			let offset = 0;
+			for (let pageIndex = 0; pageIndex < DISCOGRAPHY_MAX_PAGES; pageIndex += 1) {
+				if (signal?.aborted) break;
+				const page = toArtistReleases(
+					await api.v3.GET(
+						v3('/api/v3/artists/{artist_mbid}/releases', {
+							path: { artist_mbid: artistMbid },
+							query: { offset, limit: DISCOGRAPHY_PAGE_LIMIT }
+						}),
+						{ signal }
+					)
+				);
+				pages.push(page);
+				if (!page.has_more || page.next_offset == null || page.next_offset <= offset) {
+					break;
+				}
+				offset = page.next_offset;
 			}
-			offset = page.next_offset;
+			const merged = mergeArtistReleasePages(pages);
+			return {
+				...merged,
+				warming: pages[0]?.warming ?? false,
+				source_total_count: pages[0]?.source_total_count ?? null
+			};
 		}
-		const merged = mergeArtistReleasePages(pages);
-		return {
-			...merged,
-			warming: pages[0]?.warming ?? false,
-			source_total_count: pages[0]?.source_total_count ?? null
-		};
-	});
+	);
