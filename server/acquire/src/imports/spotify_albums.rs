@@ -1094,6 +1094,15 @@ fn first_real_artist(credit: &[ArtistCreditName]) -> Option<String> {
     (!placeholder(&id)).then_some(id)
 }
 
+/// Whether Spotify files `album` as a single.
+#[must_use]
+pub fn filed_as_single(album: &SpotifyAlbum) -> bool {
+    album
+        .kind
+        .as_deref()
+        .is_some_and(|kind| kind.eq_ignore_ascii_case("single"))
+}
+
 /// Whether Spotify itself files `album` as a compilation: its type, or a
 /// "Various Artists" album artist.
 #[must_use]
@@ -1108,13 +1117,15 @@ pub fn filed_as_compilation(album: &SpotifyAlbum) -> bool {
 /// The compilation rule, on the recordings an ISRC search found. A song
 /// Spotify files on `album` as a compilation (its type, a "Various
 /// Artists" album artist, or every group the hits list under the album's
-/// title typed Compilation or Soundtrack) is on the artist's own album
-/// when the hits put the same recording on an official release in a group
-/// typed Album, EP or Single with no secondary type, credited first to the
-/// recordings' first artist, and not one of the groups Spotify's filing
-/// is. Album beats EP beats Single, then the earliest release; two groups
-/// on the earliest date, a group of the best kind with no dated release,
-/// artists that disagree or no artist leave the song as Spotify files it.
+/// title typed Compilation or Soundtrack), or on a single the hits list
+/// under none of its titles (one MusicBrainz doesn't have), is on the
+/// artist's own album when the hits put the same recording on an official
+/// release in a group typed Album, EP or Single with no secondary type,
+/// credited first to the recordings' first artist, and not one of the
+/// groups Spotify's filing is. Album beats EP beats Single, then the
+/// earliest release; two groups on the earliest date, a group of the best
+/// kind with no dated release, artists that disagree or no artist leave the
+/// song as Spotify files it.
 /// Names never decide it: the ISRC is the proof of the same recording.
 pub fn pick_own_group(album: &SpotifyAlbum, hits: &[RecordingSearchHit]) -> Option<OwnGroup> {
     let matcher = AlbumTitleMatcher::new(album);
@@ -1138,6 +1149,7 @@ pub fn pick_own_group(album: &SpotifyAlbum, hits: &[RecordingSearchHit]) -> Opti
         &loose_filing
     };
     let compilation = filed_as_compilation(album)
+        || (filing.is_empty() && filed_as_single(album))
         || (!filing.is_empty()
             && filing.values().all(|group| {
                 has_secondary(group, "Compilation") || has_secondary(group, "Soundtrack")
