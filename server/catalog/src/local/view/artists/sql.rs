@@ -2,7 +2,7 @@
 //! counts and the lean pages and totals read from them.
 
 use super::super::sql::{
-    ViewLead, ViewOffsetLead, ViewPageShape, ViewRule, ViewTally, ViewWalkRule,
+    REMOVED_ROWS, ViewLead, ViewOffsetLead, ViewPageShape, ViewRule, ViewTally, ViewWalkRule,
 };
 use crate::local::rules::artists::sql::WebArtistScope;
 use crate::local::sql::{
@@ -249,7 +249,7 @@ pub(crate) fn view_counts_cte(
                 "view_counts(artist_id, album_count, appearance_count) AS {mat}( \
                     SELECT p.local_artist_id, 0, COUNT(*) FROM library_user_albums mine \
                     CROSS JOIN library_artist_album_credits p ON p.local_album_id = mine.local_album_id \
-                    WHERE mine.user_id = :view_user AND mine.state = 'removed' AND +p.appearance = 1 \
+                    WHERE +p.appearance = 1{REMOVED_ROWS} \
                     GROUP BY p.local_artist_id \
                 )"
             );

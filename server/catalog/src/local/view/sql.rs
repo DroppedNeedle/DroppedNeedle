@@ -18,8 +18,9 @@ use crate::local::sql::{
     rated_within,
 };
 use droppedneedle_library::{
-    in_nobodys_library, member_rows, view_own_in_album, view_own_sees_album, view_sees_album,
-    view_sees_row, view_whole_hides_album, view_whole_not_in_album, view_whole_sees_album,
+    hidden_from_whole, in_nobodys_library, member_rows, view_own_in_album, view_own_sees_album,
+    view_sees_album, view_sees_row, view_whole_hides_album, view_whole_not_in_album,
+    view_whole_sees_album, whole_hidden_album_ids,
 };
 
 pub(crate) use super::albums::sql::*;
@@ -522,8 +523,11 @@ droppedneedle_kernel::sql! {
          CROSS JOIN local_tracks t INDEXED BY idx_local_tracks_album_availability \
          ON t.local_album_id = va.id"
     ));
-    /// The rows of a whole library's removed albums.
-    pub(super) fragment REMOVED_ROWS = " AND mine.user_id = :view_user AND mine.state = 'removed'";
+    /// The rows of the albums a whole library hides.
+    pub(super) fragment REMOVED_ROWS = (concat!(
+        " AND mine.user_id = :view_user AND ",
+        hidden_from_whole!("mine")
+    ));
     /// Narrowed plain-toolbar album filter matching `local::sql::ALBUM_FILTER`'s
     /// 30 binds, replacing the `local_tracks` min-tracks probe with O(1)
     /// `a.indexed_track_count > ?` maintained by migration 0232.
@@ -572,13 +576,9 @@ droppedneedle_kernel::sql! {
     /// whole-library account has removed nothing.
     pub(super) ANY_IN_NOBODYS = "SELECT NOT EXISTS (SELECT 1 FROM auth_users u \
          WHERE u.library_mode = 'whole' AND NOT EXISTS (SELECT 1 FROM library_user_albums m \
-         WHERE m.user_id = u.id AND m.state = 'removed'))";
-    /// Hidden album ids for a whole-library person (`removed`, plus `asked`
-    /// while `:view_open = 0`), hitting the partial indexes once per request.
-    pub(super) VIEW_HIDDEN_ALBUM_IDS = "SELECT vm.local_album_id FROM library_user_albums vm \
-         WHERE vm.user_id = :view_user AND vm.state = 'removed' \
-         UNION ALL SELECT vm.local_album_id FROM library_user_albums vm \
-         WHERE :view_open = 0 AND vm.user_id = :view_user AND vm.state = 'asked'";
+         WHERE m.user_id = u.id AND " + (hidden_from_whole!("m")) + "))";
+    /// The album ids a whole library hides, read once per request.
+    pub(super) VIEW_HIDDEN_ALBUM_IDS = (whole_hidden_album_ids!());
     /// Where each of a JSON list of albums (`?`) stands for the person:
     /// whether their library shows it, and whether they asked for it.
     pub(super) ALBUM_PLACES = (concat!(

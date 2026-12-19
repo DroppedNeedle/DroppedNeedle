@@ -15057,7 +15057,9 @@ fn sentinel_sees_only_its_album(kept: &[(String, String, String)]) {
 
     // All read-rule macro variants (`view_sees_row!`, `view_own_sees_album!`,
     // `view_own_in_album!`, `view_whole_sees_album!`, `view_whole_not_in_album!`)
-    // must agree with `view_sees_album!` across every holding state x mode x open.
+    // must agree with `view_sees_album!` across every holding state x mode x open
+    // a view binds (a whole library's asks are always open), and a whole
+    // library hides exactly its `removed` rows, as its head counts them.
     db.execute_batch(
         "SAVEPOINT rule_grid;
          INSERT INTO auth_users (id, display_name, created_at) VALUES
@@ -15091,7 +15093,7 @@ fn sentinel_sees_only_its_album(kept: &[(String, String, String)]) {
     let mut grid_stmt = db.prepare(grid_sql).expect("grid prepares");
     for user in ["grid-added", "grid-asked", "grid-removed", "grid-none"] {
         for whole in [0_i64, 1] {
-            for open in [0_i64, 1] {
+            for open in [whole, 1] {
                 let (by_album, by_row, own_ex, own_in, whole_ex, whole_ni): (
                     bool,
                     bool,
@@ -15132,6 +15134,11 @@ fn sentinel_sees_only_its_album(kept: &[(String, String, String)]) {
                         "view_own_in_album! disagrees for {user} open={open}"
                     );
                 } else {
+                    assert_eq!(
+                        by_album,
+                        user != "grid-removed",
+                        "a whole library hides only what it removed ({user})"
+                    );
                     assert_eq!(
                         by_album, whole_ex,
                         "view_whole_sees_album! disagrees for {user} open={open}"
