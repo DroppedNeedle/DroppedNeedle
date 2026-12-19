@@ -90,4 +90,44 @@ describe('an approval card', () => {
 		const [call] = api.calls('POST /api/v3/requests/approvals/batches/{batch_id}/decide');
 		expect(call?.body).toEqual({ approve: [] });
 	});
+
+	it("decides a person's asks from the server by local album id, unticked ones declined", async () => {
+		const api = fakeApi({
+			'POST /api/v3/requests/approvals/library-adds/{user_id}/decide': {
+				approved: 1,
+				rejected: 1,
+				skipped: 0
+			}
+		});
+		const ask = (id: string, title: string) => ({
+			album_id: id,
+			title,
+			artist_name: 'Willow Fen',
+			cover_url: `/api/v3/covers/album/${id}?size=250`,
+			asked_at: '2026-12-16T10:00:00Z'
+		});
+		await renderWithQuery(ApprovalBatchCard, {
+			card: {
+				id: 'adds:user-7',
+				user_id: 'user-7',
+				requester_name: 'Mo',
+				created_at: '2026-12-16T10:00:00Z',
+				waiting: 2,
+				items: [ask('album-1', 'Winter Psalms'), ask('album-2', 'Salt and Static')]
+			}
+		});
+
+		await expect.element(page.getByText('Add from the server')).toBeVisible();
+		await expect.element(page.getByText('Asked by Mo')).toBeVisible();
+		await page.getByRole('button', { name: 'Show the 2 albums' }).click();
+		await page.getByRole('checkbox', { name: 'Approve Salt and Static' }).click();
+		await page.getByRole('button', { name: 'Approve 1' }).click();
+
+		await expect
+			.poll(() => api.calls('POST /api/v3/requests/approvals/library-adds/{user_id}/decide').length)
+			.toBe(1);
+		const [call] = api.calls('POST /api/v3/requests/approvals/library-adds/{user_id}/decide');
+		expect(call?.params).toEqual({ user_id: 'user-7' });
+		expect(call?.body).toEqual({ approve_ids: ['album-1'], reject_ids: ['album-2'] });
+	});
 });

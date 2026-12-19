@@ -31,6 +31,7 @@ export type ImportFolderStatus = Schemas['ImportFolderStatusResponse'];
 export type LastFmSettings = Schemas['LastFmSettings'];
 export type LibraryWatcherSettings = Schemas['FilesystemWatcher'];
 export type NavidromeSettings = Schemas['NavidromeConnection'];
+export type NewAccounts = Schemas['NewAccounts'];
 export type OidcSettings = Schemas['OidcConnection'];
 export type PlexSettings = Schemas['PlexConnection'];
 export type PlexVerifyResult = Schemas['PlexVerifyResponse'];
@@ -185,6 +186,15 @@ const navidrome = section<NavidromeSettings>(
 );
 export const getNavidromeSettingsQuery = navidrome.query;
 export const createSaveNavidromeSettingsMutation = navidrome.save;
+
+// What a new account starts with: its library, and whether its adds wait.
+const newAccounts = section<NewAccounts>(
+	'new-accounts',
+	(signal) => api.v3.GET(v3('/api/v3/settings/new-accounts'), { signal }),
+	(body) => api.v3.PUT(v3('/api/v3/settings/new-accounts'), body)
+);
+export const getNewAccountsQuery = newAccounts.query;
+export const createSaveNewAccountsMutation = newAccounts.save;
 
 // Which release types artist pages and search show.
 const releasePreferences = section<ReleasePreferences>(

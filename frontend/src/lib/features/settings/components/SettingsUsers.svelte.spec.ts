@@ -63,43 +63,71 @@ vi.mock('$lib/stores/toast', () => ({
 import { queryClient } from '$lib/queries/QueryClient';
 import SettingsUsers from './SettingsUsers.svelte';
 
+// With three rows the page opens none by itself.
+async function openAccounts() {
+	await page.getByRole('button', { name: 'Accounts', exact: true }).click();
+}
+
+const NEW_ACCOUNTS = { library_mode: 'own', adds_need_approval: false };
+
+const QUOTA = {
+	user_id: 'local-1',
+	exempt: false,
+	quota_override: { request_quota_count: null, request_quota_days: null, storage_quota_gb: null },
+	requests_in_window: 0,
+	effective_request_quota_count: 0,
+	effective_request_quota_days: 7,
+	effective_storage_quota_gb: 0,
+	storage_bytes: 0
+};
+
+const USERS = {
+	users: [
+		{
+			id: 'local-1',
+			display_name: 'Local Listener',
+			role: 'user',
+			email: null,
+			username: 'local',
+			username_display: 'Local',
+			avatar_url: null,
+			providers: ['local'],
+			library_mode: 'whole',
+			adds_need_approval: false
+		},
+		{
+			id: 'sso-1',
+			display_name: 'SSO Listener',
+			role: 'user',
+			email: null,
+			username: 'sso',
+			username_display: 'SSO',
+			avatar_url: null,
+			providers: ['oidc']
+		},
+		{
+			id: 'local-2',
+			display_name: 'Second Listener',
+			role: 'user',
+			email: null,
+			username: 'second',
+			username_display: 'Second',
+			avatar_url: null,
+			providers: ['local']
+		}
+	],
+	total: 3
+};
+
 beforeEach(() => {
 	h.get.mockReset();
-	h.get.mockResolvedValue({
-		users: [
-			{
-				id: 'local-1',
-				display_name: 'Local Listener',
-				role: 'user',
-				email: null,
-				username: 'local',
-				username_display: 'Local',
-				avatar_url: null,
-				providers: ['local']
-			},
-			{
-				id: 'sso-1',
-				display_name: 'SSO Listener',
-				role: 'user',
-				email: null,
-				username: 'sso',
-				username_display: 'SSO',
-				avatar_url: null,
-				providers: ['oidc']
-			},
-			{
-				id: 'local-2',
-				display_name: 'Second Listener',
-				role: 'user',
-				email: null,
-				username: 'second',
-				username_display: 'Second',
-				avatar_url: null,
-				providers: ['local']
-			}
-		],
-		total: 3
-	});
+	h.get.mockImplementation(async (url: unknown) =>
+		String(url).includes('/new-accounts')
+			? NEW_ACCOUNTS
+			: String(url).includes('/quota')
+				? QUOTA
+				: USERS
+	);
 	h.put.mockReset();
 	h.put.mockResolvedValue({});
 	h.setUser.mockReset();
@@ -112,9 +140,31 @@ beforeEach(() => {
 	h.toast.mockClear();
 });
 
+describe("a person's library", () => {
+	it('saves Own and adds need approval for them with the page', async () => {
+		h.put.mockResolvedValue({
+			user_id: 'local-1',
+			library_mode: 'own',
+			adds_need_approval: true
+		});
+		await renderWithQuery(SettingsUsers, {});
+		await openAccounts();
+		await expect.element(page.getByText('Whole library').first()).toBeVisible();
+		await page.getByRole('button', { name: 'Library, quota and custom CSS' }).first().click();
+		await page.getByRole('radio', { name: 'Own', exact: true }).click();
+		await page.getByRole('checkbox', { name: 'Adds need approval' }).click();
+		await page.getByRole('button', { name: 'Save', exact: true }).click();
+
+		await expect.poll(() => h.put.mock.calls.length).toBe(1);
+		expect(String(h.put.mock.calls[0]?.[0])).toContain('/api/v3/admin/users/local-1/library');
+		expect(h.put.mock.calls[0]?.[1]).toEqual({ library_mode: 'own', adds_need_approval: true });
+	});
+});
+
 describe('SettingsUsers renaming', () => {
 	it("saves another account's display name", async () => {
 		await renderWithQuery(SettingsUsers, {});
+		await openAccounts();
 		await page.getByLabelText('Rename SSO Listener').click();
 		const name = page.getByLabelText('Display name');
 		const save = page.getByRole('button', { name: 'Save', exact: true });
@@ -134,6 +184,7 @@ describe('SettingsUsers renaming', () => {
 	it('shows a save error inline on the field and clears it when edited', async () => {
 		h.put.mockRejectedValueOnce(new Error('Display name is invalid'));
 		await renderWithQuery(SettingsUsers, {});
+		await openAccounts();
 		await page.getByLabelText('Rename SSO Listener').click();
 		const name = page.getByLabelText('Display name');
 		await name.fill('Bad Name');
@@ -150,6 +201,7 @@ describe('SettingsUsers renaming', () => {
 	it('refreshes the share list, which lists people by their chosen names', async () => {
 		const invalidate = vi.spyOn(queryClient, 'invalidateQueries');
 		await renderWithQuery(SettingsUsers, {}, { client: queryClient });
+		await openAccounts();
 		await page.getByLabelText('Rename SSO Listener').click();
 		await page.getByLabelText('Display name').fill('Sam');
 		await page.getByRole('button', { name: 'Save', exact: true }).click();
@@ -177,6 +229,7 @@ describe('SettingsUsers renaming', () => {
 		h.get.mockResolvedValue({ users: [self], total: 1 });
 		h.put.mockResolvedValue({ ...self, display_name: 'Boss' });
 		await renderWithQuery(SettingsUsers, {});
+		await openAccounts();
 		await page.getByLabelText('Rename Admin').click();
 		await page.getByLabelText('Display name').fill('Boss');
 		await page.getByRole('button', { name: 'Save', exact: true }).click();
@@ -189,6 +242,7 @@ describe('SettingsUsers renaming', () => {
 describe('SettingsUsers password recovery', () => {
 	it('creates and displays a one-time code for a local account', async () => {
 		await renderWithQuery(SettingsUsers, {});
+		await openAccounts();
 		await expect.element(page.getByText('Local Listener')).toBeVisible();
 
 		await page.getByLabelText('Create recovery code for Local Listener').click();
@@ -204,6 +258,7 @@ describe('SettingsUsers password recovery', () => {
 
 	it('disables DroppedNeedle recovery for an SSO-only account', async () => {
 		await renderWithQuery(SettingsUsers, {});
+		await openAccounts();
 		await expect.element(page.getByText('SSO Listener')).toBeVisible();
 		await expect
 			.element(page.getByLabelText('Create recovery code for SSO Listener'))
@@ -225,6 +280,7 @@ describe('SettingsUsers password recovery', () => {
 			});
 
 		await renderWithQuery(SettingsUsers, {});
+		await openAccounts();
 		await expect.element(page.getByText('Local Listener')).toBeVisible();
 		await page.getByLabelText('Create recovery code for Local Listener').click();
 		await page.getByRole('button', { name: 'Create code' }).click();

@@ -55,6 +55,7 @@ import {
 	TextCursorInput,
 	Ticket,
 	TrendingUp,
+	UserPlus,
 	Users
 } from 'lucide-svelte';
 import JellyfinIcon from '$lib/media/icons/JellyfinIcon.svelte';
@@ -413,6 +414,15 @@ const SEARCH: Record<SettingsBlockId, SearchBlock> = {
 			['Import', 'import users'],
 			['Sign out everywhere'],
 			['Delete user']
+		]
+	},
+	'new-accounts': {
+		label: 'New accounts',
+		icon: UserPlus,
+		words: 'new accounts library own whole approval adds defaults',
+		settings: [
+			['New accounts start with', 'own whole library'],
+			["New accounts' adds need approval"]
 		]
 	},
 	'default-limits': {
