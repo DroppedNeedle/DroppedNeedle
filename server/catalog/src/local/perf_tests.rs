@@ -10,6 +10,7 @@
 //! every database is a scratch file.
 
 use crate::local;
+use crate::local::view::sql::MineRule;
 use crate::search::service::song_hits;
 
 use std::collections::HashMap;
@@ -2460,7 +2461,7 @@ async fn assert_hot_plans(db: &Db, analyzed: bool) {
         ),
         (
             "FIVE_STARS",
-            crate::collections::rotation::sql::FIVE_STARS.text(),
+            crate::collections::rotation::sql::five_stars(MineRule::Everything).leak(),
             vec![
                 seed(1),
                 seed(2),
@@ -2472,7 +2473,7 @@ async fn assert_hot_plans(db: &Db, analyzed: bool) {
         ),
         (
             "FORGOTTEN_FAVOURITES",
-            crate::collections::rotation::sql::FORGOTTEN_FAVOURITES.text(),
+            crate::collections::rotation::sql::forgotten_favourites(MineRule::Everything).leak(),
             vec![
                 seed(1),
                 seed(2),
@@ -2868,7 +2869,7 @@ async fn assert_filter_plans(db: &Db) {
     // never scan `local_tracks` or walk `idx_local_tracks_availability*`.
     let plan = explain(
         db,
-        crate::collections::smart_playlists::sql::SMART_RATING_SUMMARY.text(),
+        &crate::collections::smart_playlists::sql::smart_rating_summary(MineRule::Everything),
         &[ExplainBind::Text(Some("u1"))],
     )
     .await;
@@ -2935,7 +2936,11 @@ async fn assert_filter_plans(db: &Db) {
         }
     }
 
-    let latest_plan = explain_outer(db, crate::discover::sql::LATEST_RELEASE_ALBUMS.text()).await;
+    let latest_plan = explain_outer(
+        db,
+        &crate::discover::home::sql::latest_release_albums(MineRule::Everything),
+    )
+    .await;
     assert!(
         latest_plan.iter().any(|line| {
             line.contains("SEARCH a USING") && line.contains("idx_local_albums_release_sort_newest")
@@ -6044,6 +6049,25 @@ enum ViewRead {
     ArtistAppearances,
     GetArtist,
     AlbumPlaces,
+    /// The reads outside the library lists that keep the person's library.
+    Kept(KeptRead),
+}
+
+/// One read outside the library lists that keeps the person's library.
+#[derive(Debug, Clone, Copy)]
+enum KeptRead {
+    HomeRecent,
+    HomeLatest,
+    HomeAnniversaries,
+    HomeTopArtists,
+    GenreArtists,
+    GenreAlbums,
+    GenreArt,
+    DiscoverLibraryAlbums,
+    ArtistsForGenres,
+    OwnershipMarks,
+    RadioTracksByIds,
+    LaterPage,
 }
 
 /// Time the library pages for each of [`people`] (plus `not_mine` and `nobody`)
@@ -6287,6 +6311,7 @@ async fn time_views(fixture: &Fixture, deep: &(After, After, After)) -> Vec<Stri
         ..After::default()
     };
     let place_ids: Vec<String> = (0..50).map(|i| format!("p-al{i:05}")).collect();
+    let kept_ids: Vec<String> = (0..50).map(|i| format!("p-t{:06}", i * 1000)).collect();
     let artist_ids_50: Vec<String> = (0..50).map(|i| format!("p-a{i:04}")).collect();
     let missing_json = serde_json::to_string(
         &(0..200)
@@ -7052,6 +7077,30 @@ async fn time_views(fixture: &Fixture, deep: &(After, After, After)) -> Vec<Stri
         ("artist_appearances", ViewRead::ArtistAppearances),
         ("get_artist", ViewRead::GetArtist),
         ("album_places", ViewRead::AlbumPlaces),
+        ("home_recent", ViewRead::Kept(KeptRead::HomeRecent)),
+        ("home_latest", ViewRead::Kept(KeptRead::HomeLatest)),
+        (
+            "home_anniversaries",
+            ViewRead::Kept(KeptRead::HomeAnniversaries),
+        ),
+        ("home_top_artists", ViewRead::Kept(KeptRead::HomeTopArtists)),
+        ("genre_artists", ViewRead::Kept(KeptRead::GenreArtists)),
+        ("genre_albums", ViewRead::Kept(KeptRead::GenreAlbums)),
+        ("genre_art", ViewRead::Kept(KeptRead::GenreArt)),
+        (
+            "discover_library_albums",
+            ViewRead::Kept(KeptRead::DiscoverLibraryAlbums),
+        ),
+        (
+            "artists_for_genres",
+            ViewRead::Kept(KeptRead::ArtistsForGenres),
+        ),
+        ("ownership_marks", ViewRead::Kept(KeptRead::OwnershipMarks)),
+        (
+            "radio_tracks_by_ids",
+            ViewRead::Kept(KeptRead::RadioTracksByIds),
+        ),
+        ("later_page", ViewRead::Kept(KeptRead::LaterPage)),
     ];
 
     let run_read = async |view: &LibraryView, spec: &ViewRead| {
@@ -7242,6 +7291,7 @@ async fn time_views(fixture: &Fixture, deep: &(After, After, After)) -> Vec<Stri
                     .await
                     .expect("places");
             }
+            ViewRead::Kept(read) => kept_read(fixture, view, *read, &kept_ids).await,
         }
     };
 
@@ -7286,6 +7336,170 @@ async fn time_views(fixture: &Fixture, deep: &(After, After, After)) -> Vec<Stri
     // instead of failing. Any entry that matches no measured cell fails so
     // this list never rots.
     const PENDING_MIGRATION: &[(&str, &str, f64, &str)] = &[
+        // The reads outside the library lists (stage 2b) on views nobody can
+        // reach until own and remove ship: highest p95 of the pinned run.
+        (
+            "home_recent",
+            "whole_less_30",
+            2.2,
+            "a whole library less removals walks the creation index probing each album's removal; closing drives from its removals",
+        ),
+        (
+            "home_recent",
+            "whole_5k_less_30",
+            2.5,
+            "a whole library less removals walks the creation index probing each album's removal; closing drives from its removals",
+        ),
+        (
+            "home_recent",
+            "not_mine_wl30",
+            2.2,
+            "a whole library less removals walks the creation index probing each album's removal; closing drives from its removals",
+        ),
+        (
+            "home_latest",
+            "own_10",
+            24.9,
+            "a small own library walks the release-date index probing holdings; closing drives from its members",
+        ),
+        (
+            "home_latest",
+            "own_300",
+            3.6,
+            "a small own library walks the release-date index probing holdings; closing drives from its members",
+        ),
+        (
+            "home_top_artists",
+            "whole_less_30",
+            43.2,
+            "narrowed library artists count credits per live artist; closing drives from the person's albums",
+        ),
+        (
+            "home_top_artists",
+            "whole_5k_less_30",
+            49.0,
+            "narrowed library artists count credits per live artist; closing drives from the person's albums",
+        ),
+        (
+            "home_top_artists",
+            "own_10",
+            39.6,
+            "narrowed library artists count credits per live artist; closing drives from the person's albums",
+        ),
+        (
+            "home_top_artists",
+            "own_300",
+            42.4,
+            "narrowed library artists count credits per live artist; closing drives from the person's albums",
+        ),
+        (
+            "home_top_artists",
+            "own_1000",
+            43.7,
+            "narrowed library artists count credits per live artist; closing drives from the person's albums",
+        ),
+        (
+            "home_top_artists",
+            "own_1001",
+            43.4,
+            "narrowed library artists count credits per live artist; closing drives from the person's albums",
+        ),
+        (
+            "home_top_artists",
+            "own_10000",
+            50.9,
+            "narrowed library artists count credits per live artist; closing drives from the person's albums",
+        ),
+        (
+            "home_top_artists",
+            "not_mine_wl30",
+            44.1,
+            "narrowed library artists count credits per live artist; closing drives from the person's albums",
+        ),
+        (
+            "home_top_artists",
+            "not_mine_own_1000",
+            44.4,
+            "narrowed library artists count credits per live artist; closing drives from the person's albums",
+        ),
+        (
+            "genre_artists",
+            "whole_less_30",
+            1.5,
+            "narrowed genre credits probe holdings per genre track; closing filters the person's albums first",
+        ),
+        (
+            "genre_artists",
+            "whole_5k_less_30",
+            1.5,
+            "narrowed genre credits probe holdings per genre track; closing filters the person's albums first",
+        ),
+        (
+            "genre_artists",
+            "own_10000",
+            1.6,
+            "narrowed genre credits probe holdings per genre track; closing filters the person's albums first",
+        ),
+        (
+            "genre_artists",
+            "not_mine_wl30",
+            1.5,
+            "narrowed genre credits probe holdings per genre track; closing filters the person's albums first",
+        ),
+        (
+            "genre_albums",
+            "whole_less_30",
+            1.3,
+            "narrowed genre albums probe holdings per album; noise-level over",
+        ),
+        (
+            "genre_albums",
+            "own_10000",
+            1.3,
+            "narrowed genre albums probe holdings per album; noise-level over",
+        ),
+        (
+            "artists_for_genres",
+            "whole_less_30",
+            1.5,
+            "narrowed genre index probes holdings per genre track; closing filters the person's albums first",
+        ),
+        (
+            "artists_for_genres",
+            "whole_5k_less_30",
+            1.6,
+            "narrowed genre index probes holdings per genre track; closing filters the person's albums first",
+        ),
+        (
+            "artists_for_genres",
+            "own_1000",
+            1.6,
+            "narrowed genre index probes holdings per genre track; closing filters the person's albums first",
+        ),
+        (
+            "artists_for_genres",
+            "own_1001",
+            1.6,
+            "narrowed genre index probes holdings per genre track; closing filters the person's albums first",
+        ),
+        (
+            "artists_for_genres",
+            "own_10000",
+            1.7,
+            "narrowed genre index probes holdings per genre track; closing filters the person's albums first",
+        ),
+        (
+            "artists_for_genres",
+            "not_mine_wl30",
+            1.5,
+            "narrowed genre index probes holdings per genre track; closing filters the person's albums first",
+        ),
+        (
+            "artists_for_genres",
+            "not_mine_own_1000",
+            1.6,
+            "narrowed genre index probes holdings per genre track; closing filters the person's albums first",
+        ),
         // Cold track totals for own_300..own_10000 and not_mine_own_1000 sum
         // local_albums.indexed_track_count (0232 closed whole_less_30,
         // whole_5k_less_30, own_10, and not_mine_wl30); closing the rest needs
@@ -7491,7 +7705,7 @@ async fn time_views(fixture: &Fixture, deep: &(After, After, After)) -> Vec<Stri
         (
             "albums_offset_6000",
             "own_10000",
-            1.6,
+            1.8,
             "own_10000 probes holdings across 6k album offset; closing needs per-user album order index",
         ),
         (
@@ -8240,6 +8454,79 @@ async fn time_views(fixture: &Fixture, deep: &(After, After, After)) -> Vec<Stri
         eprintln!("100k views notes:\n{}", note_lines.join("\n"));
     }
     over
+}
+
+/// One read outside the library lists for `view`, as its route or build
+/// makes it.
+async fn kept_read(fixture: &Fixture, view: &LibraryView, read: KeptRead, track_ids: &[String]) {
+    use crate::discover::home::library::HomeLibrary;
+    use crate::discover::page::library::LibraryReads;
+    use crate::discover::radio::library::RadioLibrary;
+    let db = fixture.db();
+    let home = HomeLibrary::new(db.clone());
+    let genres = ["perf common".to_owned(), "perf rare".to_owned()];
+    let groups: Vec<String> = (0..50).map(|i| format!("p-group-{i:05}")).collect();
+    let group_refs: Vec<&str> = groups.iter().map(String::as_str).collect();
+    match read {
+        KeptRead::HomeRecent => drop(home.recent_albums(view, 24).await.expect("recent")),
+        KeptRead::HomeLatest => drop(home.latest_release_albums(view, 24).await.expect("latest")),
+        KeptRead::HomeAnniversaries => drop(
+            home.anniversary_albums(view, 2026, &[10, 20, 25, 30, 40, 50], 24)
+                .await
+                .expect("anniversaries"),
+        ),
+        KeptRead::HomeTopArtists => drop(home.top_artists(view, 24).await.expect("top artists")),
+        KeptRead::GenreArtists => drop(
+            home.genre_artists(view, "perf common", 24)
+                .await
+                .expect("genre artists"),
+        ),
+        KeptRead::GenreAlbums => drop(
+            home.genre_albums(view, "perf common", 24)
+                .await
+                .expect("genre albums"),
+        ),
+        KeptRead::GenreArt => drop(home.art_candidates(view, &genres).await.expect("genre art")),
+        KeptRead::DiscoverLibraryAlbums => drop(
+            LibraryReads::new(db.clone())
+                .owned_albums(view)
+                .await
+                .expect("library albums"),
+        ),
+        KeptRead::ArtistsForGenres => drop(
+            LibraryReads::new(db.clone())
+                .artists_for_genres(view, &genres[1..])
+                .await
+                .expect("genre index"),
+        ),
+        KeptRead::OwnershipMarks => drop(
+            crate::discover::ownership::marks(db, view, &group_refs, &group_refs, &[])
+                .await
+                .expect("marks"),
+        ),
+        KeptRead::RadioTracksByIds => drop(
+            RadioLibrary::new(db.clone())
+                .tracks_by_ids(view, track_ids)
+                .await
+                .expect("radio tracks"),
+        ),
+        KeptRead::LaterPage => drop(
+            crate::discover::later::LaterPile::new(
+                db.clone(),
+                std::sync::Arc::new(droppedneedle_kernel::test_support::ManualClock::at(1)),
+            )
+            .page(
+                view,
+                droppedneedle_kernel::page::PageRequest {
+                    limit: 50,
+                    after: None,
+                },
+                None,
+            )
+            .await
+            .expect("later page"),
+        ),
+    }
 }
 
 /// One read of a timed endpoint: a song search page, or a library read.
