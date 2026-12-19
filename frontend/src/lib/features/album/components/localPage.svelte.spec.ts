@@ -25,6 +25,7 @@ import { toAuthUser } from '$lib/features/auth/queries/types';
 import { applyEffects, ratingSharingChanged, ratingsChanged } from '$lib/queries/effects';
 import { withBasePath } from '$lib/utils/basePath';
 import { profileHref } from '$lib/features/settings/state/settingsPages';
+import { queryClient } from '$lib/queries/QueryClient';
 
 const album: RouteData<'GET /api/v3/library/albums/{id}'> = {
 	id: 'local-album-1',
@@ -139,6 +140,61 @@ beforeEach(() => {
 			username_display: 'Someone'
 		})
 	);
+});
+
+describe('an album on the server, for a person whose adds wait', () => {
+	it('asks to add it by its local id, then waits and does not play', async () => {
+		const api = fakeLibrary({ downloadAllowed: true });
+		let place: 'on_server' | 'waiting' | 'yours' = 'on_server';
+		api.use({
+			'GET /api/v3/library/albums/{id}': () => ({ ...album, place }),
+			'POST /api/v3/me/library/albums': () => {
+				place = 'waiting';
+				return { albums: [{ id: album.id, place }] };
+			},
+			'DELETE /api/v3/me/library/albums': () => {
+				place = 'on_server';
+				return undefined;
+			}
+		});
+		// The switch waits adds only on an own library: a whole one adds and plays.
+		authStore.setUser({ ...authStore.user!, adds_need_approval: true, library_mode: 'whole' });
+		const whole = await renderWithQuery(LocalAlbumPage, { albumId: album.id });
+		await expect.element(page.getByRole('button', { name: 'Add to my library' })).toBeVisible();
+		await expect.element(page.getByRole('button', { name: 'Play', exact: true })).toBeVisible();
+		whole.unmount();
+
+		authStore.setUser({ ...authStore.user!, library_mode: 'own' });
+		// The Add's refresh goes to the app's client, as in the app.
+		await renderWithQuery(LocalAlbumPage, { albumId: album.id }, { client: queryClient });
+
+		await expect.element(page.getByText('On the server')).toBeVisible();
+		expect(page.getByRole('button', { name: 'Play', exact: true }).elements()).toHaveLength(0);
+		await page.getByRole('button', { name: 'Ask to add' }).click();
+		await expect.element(page.getByText('Waiting for approval')).toBeVisible();
+		expect(api.calls('POST /api/v3/me/library/albums')[0]?.body).toEqual({
+			album_ids: [album.id]
+		});
+		await expect.element(page.getByRole('button', { name: 'Cancel ask' })).toBeVisible();
+		await expect.element(page.getByText('Plays once an admin approves it.')).toBeVisible();
+		await expect.element(page.getByRole('button', { name: 'Play Unmatched Song' })).toBeDisabled();
+
+		// Once theirs, Remove asks first and offers no Undo: adding it back waits again.
+		place = 'yours';
+		await queryClient.invalidateQueries();
+		const toast = vi.spyOn(toastStore, 'show');
+		await page.getByLabelText('More album actions').click();
+		await page.getByRole('menuitem', { name: 'Remove from my library' }).click();
+		await expect
+			.element(page.getByText("Adding it back will need an admin's approval."))
+			.toBeVisible();
+		await page.getByRole('dialog').getByRole('button', { name: 'Remove', exact: true }).click();
+		await expect.poll(() => api.calls('DELETE /api/v3/me/library/albums').length).toBe(1);
+		await expect
+			.poll(() => toast.mock.calls.at(-1)?.[0])
+			.toEqual({ message: 'Removed from your library.', type: 'info', action: undefined });
+		toast.mockRestore();
+	});
 });
 
 describe('local album page track menu', () => {
@@ -461,7 +517,7 @@ describe('removing a local-only album', () => {
 		await expect.element(page.getByText('Unmatched Song', { exact: true })).toBeVisible();
 
 		await page.getByLabelText('More album actions').click();
-		await page.getByRole('menuitem', { name: 'Remove album...' }).click();
+		await page.getByRole('menuitem', { name: 'Remove from server...' }).click();
 
 		await expect.element(page.getByRole('heading', { name: 'Remove Album' })).toBeVisible();
 		await expect.element(page.getByText(/go to the recycle bin/)).toBeVisible();
@@ -871,6 +927,10 @@ describe('refreshing album cover from the local album menu', () => {
 		});
 		await renderWithQuery(LocalAlbumPage, { albumId: album.id });
 		await expect.element(page.getByText('Unmatched Song', { exact: true })).toBeVisible();
-		await expect.element(page.getByLabelText('More album actions')).not.toBeInTheDocument();
+		await page.getByLabelText('More album actions').click();
+		await expect
+			.element(page.getByRole('menuitem', { name: 'Remove from my library' }))
+			.toBeVisible();
+		expect(page.getByRole('menuitem', { name: 'Refresh cover' }).elements()).toHaveLength(0);
 	});
 });

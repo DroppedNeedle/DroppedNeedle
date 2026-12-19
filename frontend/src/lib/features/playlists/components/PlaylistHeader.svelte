@@ -116,8 +116,14 @@
 	let sourceColor = $derived(sourceType ? getSourceColor(sourceType) : null);
 	let sourceLabel = $derived(sourceType ? getSourceLabel(sourceType) : null);
 
+	// Songs waiting for approval take the duration's place, as they don't play yet.
+	let waiting = $derived(playlist.tracks.filter((track) => track.place === 'waiting').length);
 	let durationText = $derived(
-		playlist.total_duration ? formatTotalDurationSec(playlist.total_duration) : ''
+		waiting > 0
+			? `${waiting} waiting`
+			: playlist.total_duration
+				? formatTotalDurationSec(playlist.total_duration)
+				: ''
 	);
 	let countText = $derived(`${playlist.track_count} track${playlist.track_count === 1 ? '' : 's'}`);
 

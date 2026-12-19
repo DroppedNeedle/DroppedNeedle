@@ -1,0 +1,45 @@
+import type { components } from '$lib/api/v3/openapi';
+import { authStore } from '$lib/stores/authStore.svelte';
+
+// Where an album stands in the caller's library, and what follows from it:
+// the one copy of these rules for every screen.
+
+export type LibraryPlace = components['schemas']['LibraryPlace'];
+
+/** An item's place; a source with none reads the server's holdings as the caller's. */
+export function placeOf(item: { place?: LibraryPlace | null; in_library?: boolean }): LibraryPlace {
+	return item.place ?? (item.in_library ? 'yours' : 'not_held');
+}
+
+/** On the server but not the caller's (yet): it gets the place mark, not the library badge. */
+export function notMine(place: LibraryPlace | undefined): place is 'on_server' | 'waiting' {
+	return place === 'on_server' || place === 'waiting';
+}
+
+/** Whether the caller may play it: not while it waits, nor off their library while restricted. */
+export function mayPlay(place: LibraryPlace | undefined): boolean {
+	return place !== 'waiting' && !(place === 'on_server' && authStore.restricted);
+}
+
+/** The add button's word: Ask when the caller's adds wait. */
+export function addWord(): 'Ask' | 'Add' {
+	return authStore.restricted ? 'Ask' : 'Add';
+}
+
+/** The add button's accessible name. */
+export function addLabel(title: string): string {
+	return `${authStore.restricted ? 'Ask to add' : 'Add'} ${title} to your library`;
+}
+
+/** What an add of albums the server holds says, from where they stand now. */
+export function placeToast(places: LibraryPlace[]): {
+	message: string;
+	type: 'success' | 'info';
+} {
+	const held = places.filter((place) => place !== 'not_held');
+	if (held.length === 0) return { message: "The server doesn't have that album.", type: 'info' };
+	if (held.every((place) => place === 'waiting')) {
+		return { message: 'Waiting for approval.', type: 'info' };
+	}
+	return { message: 'Added to your library.', type: 'success' };
+}

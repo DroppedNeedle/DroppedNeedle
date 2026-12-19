@@ -278,6 +278,8 @@ export function playlistRowSource(track: PlaylistTrack): SourceType | null {
 }
 
 export function playlistTrackToQueueItem(track: PlaylistTrack): QueueItem | null {
+	// A restricted person's own song waiting for approval doesn't play yet.
+	if (track.place === 'waiting') return null;
 	const availableSources = rowSources(track);
 	const sourceType = playlistRowSource(track);
 	if (!sourceType) return null;

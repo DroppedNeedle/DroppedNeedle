@@ -44,6 +44,13 @@
 	import VirtualRows, { type VirtualRange } from '$lib/ui/VirtualRows.svelte';
 	import type { AlbumView } from '$lib/features/library/queries/types';
 	import { libraryAlbumHref, localAlbumHref } from '$lib/utils/entityRoutes';
+	import { SvelteMap } from 'svelte/reactivity';
+	import DeleteAlbumModal from '$lib/features/album/components/DeleteAlbumModal.svelte';
+	import SelectionBar from '$lib/ui/SelectionBar.svelte';
+	import LibraryViewSwitch, { readView, type LibraryView } from './LibraryViewSwitch.svelte';
+	import NobodyEmpty from './NobodyEmpty.svelte';
+	import AddToLibraryButton from './AddToLibraryButton.svelte';
+	import PlaceMark from '$lib/features/album/components/PlaceMark.svelte';
 	import { trackCountLabel } from '$lib/utils/trackCount';
 
 	interface Props {
@@ -235,8 +242,11 @@
 		return merged;
 	});
 
+	// Favourites are always the caller's own.
+	const view = $derived(mode === 'all' ? readView(page.url.searchParams) : undefined);
 	const albumParams = $derived<LibraryV3AlbumsParams>({
 		limit: BLOCK,
+		view,
 		...SORT_MAP[params.sort],
 		...(params.q ? { q: params.q } : {}),
 		...(params.formats.length ? { formats: params.formats, formatMode: params.formatMode } : {}),
@@ -423,6 +433,27 @@
 	function clearRules() {
 		setParams({ rules: null });
 	}
+
+	// The nobody view's picks, by id, kept with what the dialogs show.
+	type Picked = { id: string; title: string; artist: string };
+	const picked = new SvelteMap<string, Picked>();
+	let addFor = $state<Picked[]>([]);
+	let addForOpen = $state(false);
+	let removing = $state<Picked | null>(null);
+
+	function pick(album: AlbumView): Picked {
+		return { id: album.id, title: album.title, artist: album.artist_name ?? '' };
+	}
+
+	function openAddFor(albums: Picked[]) {
+		addFor = albums;
+		addForOpen = true;
+	}
+
+	function setView(show: LibraryView | null) {
+		picked.clear();
+		setParams({ show });
+	}
 </script>
 
 <ListPageHeader
@@ -431,7 +462,12 @@
 	ticket={mode === 'favorites' ? 'DN / CC 3.2 - FAV' : 'DN / CC 3.2 - ALB'}
 	backHref={withBasePath('/library')}
 	backLabel="Back to library"
+	below={mode === 'all' ? viewSwitch : undefined}
 />
+
+{#snippet viewSwitch()}
+	<LibraryViewSwitch value={view} onchange={setView} />
+{/snippet}
 
 {#snippet albumCell(
 	column: Column,
@@ -452,6 +488,14 @@
 				: serverPlays.toLocaleString()}{/if}{:else if album.date_added == null}Unknown{:else}{compact
 			? `Added ${date.format(album.date_added * 1000)}`
 			: date.format(album.date_added * 1000)}{/if}
+{/snippet}
+
+{#snippet placeCell(album: AlbumView)}
+	{#if view === 'server' && album.place === 'on_server'}
+		<AddToLibraryButton title={album.title} albumId={album.id} class="relative z-10 shrink-0" />
+	{:else if view === 'server'}
+		<PlaceMark place={album.place} class="shrink-0" />
+	{/if}
 {/snippet}
 
 <div class="px-4 pb-10 sm:px-6 lg:px-8">
@@ -599,19 +643,36 @@
 			{/if}
 		{/snippet}
 		{#snippet empty()}
-			<EmptyState
-				icon={Disc3}
-				title={params.q || filtered
-					? 'No albums found'
-					: params.favorites
-						? 'No favourite albums yet'
-						: 'No albums found'}
-				description={params.q || filtered
-					? 'Try a different search or filter.'
-					: params.favorites
-						? 'Tap the heart on an album to add it here.'
-						: "Your library doesn't contain any albums yet."}
-			/>
+			{#if view === 'nobody' && !params.q && !filtered}
+				<NobodyEmpty />
+			{:else if !view && !params.q && !filtered && !params.favorites}
+				<EmptyState
+					icon={Disc3}
+					title="Nothing here yet"
+					description="Albums you add show up here."
+				>
+					{#snippet actions()}
+						<Button variant="primary" size="sm" href={withBasePath('/search')}>Search</Button>
+						<Button variant="outline" size="sm" onclick={() => setView('server')}>
+							On the server
+						</Button>
+					{/snippet}
+				</EmptyState>
+			{:else}
+				<EmptyState
+					icon={Disc3}
+					title={params.q || filtered
+						? 'No albums found'
+						: params.favorites
+							? 'No favourite albums yet'
+							: 'No albums found'}
+					description={params.q || filtered
+						? 'Try a different search or filter.'
+						: params.favorites
+							? 'Tap the heart on an album to add it here.'
+							: "Your library doesn't contain any albums yet."}
+				/>
+			{/if}
 		{/snippet}
 		<div class="flex items-start gap-2">
 			<div class="min-w-0 flex-1" class:overflow-x-auto={showHeaders}>
@@ -666,7 +727,7 @@
 									class="grid h-12 items-center gap-3 px-3 text-sm"
 									style:grid-template-columns={tableColumns}
 								>
-									<div role="cell" class="min-w-0">
+									<div role="cell" class="flex min-w-0 items-center gap-2">
 										<a class="flex min-w-0 items-center gap-2 hover:underline" {href}>
 											<AlbumImage
 												albumId={album.id}
@@ -680,6 +741,7 @@
 											/>
 											<span class="min-w-0 truncate font-semibold">{album.title}</span>
 										</a>
+										{@render placeCell(album)}
 									</div>
 									{#each columns as column (column)}
 										<div
@@ -731,10 +793,19 @@
 											</div>
 										{/if}
 									</div>
+									{@render placeCell(album)}
 								</div>
 							{/if}
 						{:else if album}
-							<LibraryAlbumCard {album} />
+							<LibraryAlbumCard
+								{album}
+								{view}
+								selected={picked.has(album.id)}
+								onselect={(on) =>
+									on ? picked.set(album.id, pick(album)) : picked.delete(album.id)}
+								onaddfor={() => openAddFor([pick(album)])}
+								onremove={() => (removing = pick(album))}
+							/>
 						{:else if tableLayout}
 							<div
 								role="cell"
@@ -767,6 +838,32 @@
 		</div>
 	</QueryBoundary>
 </div>
+
+{#if view === 'nobody'}
+	<SelectionBar count={picked.size} label="Picked albums" onclear={() => picked.clear()}>
+		{#snippet actions()}
+			<Button size="sm" variant="primary" onclick={() => openAddFor([...picked.values()])}>
+				Add to someone's library
+			</Button>
+		{/snippet}
+	</SelectionBar>
+	{#if addForOpen}
+		{#await import('./AddForPeopleDialog.svelte') then { default: AddForPeopleDialog }}
+			<AddForPeopleDialog bind:open={addForOpen} albums={addFor} onadded={() => picked.clear()} />
+		{/await}
+	{/if}
+	{#if removing}
+		<DeleteAlbumModal
+			albumTitle={removing.title}
+			artistName={removing.artist}
+			musicbrainzId={removing.id}
+			ondeleted={() => {
+				removing = null;
+			}}
+			onclose={() => (removing = null)}
+		/>
+	{/if}
+{/if}
 
 <RuleFilterSheet
 	bind:open={rulesOpen}

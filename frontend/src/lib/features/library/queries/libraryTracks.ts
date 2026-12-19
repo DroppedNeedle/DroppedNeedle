@@ -57,7 +57,7 @@ export function libraryTrackParams(
 ): LibraryV3TracksParams {
 	return {
 		limit,
-		...(filters.view ? { view: filters.view } : {}),
+		view: filters.view,
 		...(sort === 'hearted' ? {} : orders[sort]),
 		...(q ? { q } : {}),
 		...(filters.formats?.length

@@ -19,6 +19,9 @@
 	import IconButton from '$lib/ui/IconButton.svelte';
 	import SampleButton from '$lib/features/discover/components/SampleButton.svelte';
 	import LibraryBadge from '$lib/features/album/components/LibraryBadge.svelte';
+	import PlaceMark from '$lib/features/album/components/PlaceMark.svelte';
+	import AddToLibraryButton from '$lib/features/library/components/AddToLibraryButton.svelte';
+	import { notMine } from '$lib/features/library/state/place';
 	import { getLibraryMembershipQuery } from '$lib/features/library/queries/LibraryQueries.svelte';
 	import type { ReleaseGroup } from '$lib/features/album/queries/types';
 	import type { DiscographyReleaseKind } from '$lib/features/downloads/state/discographyDownload.svelte';
@@ -86,6 +89,8 @@
 	const membership = $derived(membershipQuery.data);
 	const ownedIds = $derived(new Set(membership?.owned_ids ?? []));
 	const requestedIds = $derived(new Set(membership?.requested_ids ?? []));
+	// Where each held group stands in the caller's library, by lowercase id.
+	const places = $derived(new Map((membership?.places ?? []).map((held) => [held.id, held])));
 	// What the library holds of each owned group, by lowercase id.
 	const heldTracks = $derived(
 		new Map((membership?.held_tracks ?? []).map((group) => [group.id, group]))
@@ -157,6 +162,11 @@
 				{@const held = heldTracks.get(release.id.toLowerCase())}
 				{@const owned = isOwned(release)}
 				{@const requested = isRequested(release)}
+				{@const where = places.get(release.id.toLowerCase())}
+				{@const place = owned
+					? (where?.place ?? (membership ? 'yours' : release.place))
+					: undefined}
+				{@const heldId = where?.local_album_id ?? release.local_album_id}
 				<li class="dn-disco__item">
 					<MediaTile title={release.title} href={albumHref(release.id)} titleAs="h3">
 						{#snippet art()}
@@ -177,7 +187,9 @@
 									</span>{/if}{trackCountLabel(held.held, held.expected)}{/if}
 						{/snippet}
 						{#snippet overlay()}
-							{#if owned || requested}
+							{#if notMine(place)}
+								<PlaceMark {place} class="absolute top-2 right-2" />
+							{:else if owned || requested}
 								<LibraryBadge
 									status={owned ? 'library' : 'requested'}
 									musicbrainzId={release.id}
@@ -207,6 +219,10 @@
 											onclick={() => request(release)}
 										/>
 									{/if}
+								</div>
+							{:else if place === 'on_server' && heldId}
+								<div class="dn-disco__tools">
+									<AddToLibraryButton title={release.title} albumId={heldId} />
 								</div>
 							{/if}
 						{/snippet}

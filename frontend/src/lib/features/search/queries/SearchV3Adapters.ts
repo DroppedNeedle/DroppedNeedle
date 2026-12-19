@@ -53,8 +53,10 @@ export function toV1Album(row: SearchResultItemV3): Album {
 		in_library: row.in_library,
 		requested: row.requested,
 		score: row.score,
-		local_id: row.id ?? null,
-		art_missing: row.art_missing
+		// A MusicBrainz hit names the copy the server holds, to link to and Add.
+		local_id: row.id ?? row.local_album_id ?? null,
+		art_missing: row.art_missing,
+		place: row.place
 	};
 }
 
@@ -109,7 +111,8 @@ export function toSuggestResultsV1(rows: SuggestResultV3[]): SuggestResult[] {
 			in_library: row.in_library,
 			requested: row.requested,
 			score: row.score,
-			local_id: row.id ?? null
+			local_id: row.id ?? null,
+			place: row.place
 		});
 	}
 	return out;

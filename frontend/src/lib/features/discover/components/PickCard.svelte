@@ -185,6 +185,8 @@
 					</VinylSleeve>
 					{#if look}
 						<Sticker state={look} {fresh} class="dn-pick__sticker" />
+					{:else if album.place === 'on_server'}
+						<Sticker state="server" class="dn-pick__sticker" />
 					{/if}
 				</div>
 

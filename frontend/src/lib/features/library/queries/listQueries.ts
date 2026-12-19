@@ -50,9 +50,9 @@ function ratingQuery(params: Pick<LibraryV3AlbumsParams, 'rating' | 'ratingMode'
 	};
 }
 
-// The caller's library is the server's default view, so it is never sent.
+// No view is the caller's library, the server's default.
 export function viewQuery(params: Pick<LibraryV3AlbumsParams, 'view'>) {
-	return params.view && params.view !== 'mine' ? { view: params.view } : {};
+	return params.view ? { view: params.view } : {};
 }
 
 // The long lists read by cursor: `after` is the `next` of the page before.

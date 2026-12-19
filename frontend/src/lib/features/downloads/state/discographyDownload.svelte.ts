@@ -3,6 +3,7 @@
  * Opened from artist cards, search results, artist menu, or discography headers.
  */
 import { libraryStore } from '$lib/stores/library';
+import type { LibraryPlace } from '$lib/features/library/state/place';
 
 export type DiscographyReleaseKind = 'Album' | 'EP' | 'Single';
 
@@ -13,6 +14,8 @@ export type DiscographyRelease = {
 	year?: number | null;
 	in_library?: boolean;
 	requested?: boolean;
+	/** Where it stands in the caller's library; one on the server joins it instead of downloading. */
+	place?: LibraryPlace;
 };
 
 export type DiscographyDownloadShowOptions = {
@@ -33,7 +36,8 @@ export function toDiscographyReleases(grouped: {
 			type: r.type ?? fallbackType,
 			year: r.year,
 			in_library: libraryStore.isInLibrary(r.id) || r.in_library,
-			requested: r.requested || libraryStore.isRequested(r.id)
+			requested: r.requested || libraryStore.isRequested(r.id),
+			place: r.place
 		}));
 	return [
 		...mapGroup(grouped.albums, 'Album'),

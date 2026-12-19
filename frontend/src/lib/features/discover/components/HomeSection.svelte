@@ -18,6 +18,9 @@
 	import type { Snippet } from 'svelte';
 	import { X, Check, Music2, Tv, Sparkles, Search } from 'lucide-svelte';
 	import SectionHead from '$lib/ui/SectionHead.svelte';
+	import PlaceMark from '$lib/features/album/components/PlaceMark.svelte';
+	import AddToLibraryButton from '$lib/features/library/components/AddToLibraryButton.svelte';
+	import { mayPlay, notMine, placeOf } from '$lib/features/library/state/place';
 	import CoverPlaceholder from '$lib/ui/CoverPlaceholder.svelte';
 	import { goto } from '$app/navigation';
 	import { withBasePath } from '$lib/utils/basePath';
@@ -196,7 +199,10 @@
 		{@const albumHref =
 			albumHrefOrNull(item.musicbrainz_id) ??
 			(item.local_id ? localAlbumHref(item.local_id) : null)}
-		{@const isItemRequested = item.requested || libraryStore.isRequested(item.musicbrainz_id)}
+		{@const place = placeOf(item)}
+		{@const isItemRequested =
+			place === 'not_held' && (item.requested || libraryStore.isRequested(item.musicbrainz_id))}
+		{@const askable = !item.in_library && !isItemRequested}
 		<div class="{tileWidth} shrink-0">
 			<MediaTile
 				title={item.title}
@@ -217,12 +223,17 @@
 					{item.artist_name || ' '}
 				{/snippet}
 				{#snippet overlay()}
-					{#if item.in_library}
+					{#if notMine(place)}
+						<PlaceMark
+							{place}
+							class="absolute top-2 left-2 {place === 'on_server' ? 'max-sm:hidden' : ''}"
+						/>
+					{:else if item.in_library}
 						<StatusChip tone="action" size="xs" icon={Check} class="absolute top-2 left-2">
 							<span class="sr-only">In library</span>
 						</StatusChip>
 					{/if}
-					{#if item.musicbrainz_id && item.in_library}
+					{#if item.musicbrainz_id && item.in_library && mayPlay(place)}
 						<AlbumCardOverlay
 							mbid={item.musicbrainz_id}
 							albumName={item.title}
@@ -247,9 +258,11 @@
 					{/if}
 				{/snippet}
 			</MediaTile>
-			{#if item.musicbrainz_id && ((!item.in_library && !isItemRequested) || showPreview)}
+			{#if item.musicbrainz_id && (askable || (place === 'on_server' && item.local_id) || showPreview)}
 				<div class="flex flex-col gap-1.5 px-1 pt-1 pb-1">
-					{#if !item.in_library && !isItemRequested}
+					{#if place === 'on_server' && item.local_id}
+						<AddToLibraryButton title={item.title} albumId={item.local_id} class="w-full" />
+					{:else if askable}
 						<AlbumRequestButton
 							mbid={item.musicbrainz_id}
 							artistName={item.artist_name ?? ''}

@@ -1,3 +1,4 @@
+import type { components } from '$lib/api/v3/openapi';
 import { setDownloadScope } from '$lib/features/downloads/queries/downloadScope.svelte';
 import { resetMusicBrainzSourceScope } from '$lib/queries/musicbrainz/sourceScope.svelte';
 
@@ -15,7 +16,7 @@ export interface AuthUser {
 	username_display: string | null;
 	providers: string[];
 	/** Which albums their library shows; absent from a federated sign-in's answer until `/me` is read. */
-	library_mode?: 'whole' | 'own';
+	library_mode?: components['schemas']['LibraryMode'];
 	/** Their adds from the server wait for an admin, as stored (only a plain user's do). */
 	adds_need_approval?: boolean;
 }
@@ -49,9 +50,15 @@ function createAuthStore() {
 		get isTrusted() {
 			return user?.role === 'trusted' || user?.role === 'admin';
 		},
-		/** Their adds from the server wait for an admin: Ask, not Add. */
-		get addsWait() {
-			return user?.role === 'user' && user.adds_need_approval === true;
+		/**
+		 * As the server's `restricted()`: a plain user on an own library whose
+		 * adds wait. They Ask rather than Add, and play only what is theirs.
+		 * Unknown until `/me` is read, which counts as not restricted.
+		 */
+		get restricted() {
+			return (
+				user?.role === 'user' && user.adds_need_approval === true && user.library_mode === 'own'
+			);
 		},
 
 		setUser(newUser: AuthUser) {

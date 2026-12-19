@@ -1,6 +1,4 @@
 import { goto } from '$app/navigation';
-import { api } from '$lib/api/client';
-import { v3 } from '$lib/api/v3/endpoint';
 import type { components } from '$lib/api/v3/openapi';
 import { toAuthUser } from '$lib/features/auth/queries/types';
 import { queryClient } from '$lib/queries/QueryClient';
@@ -18,8 +16,8 @@ import {
 	jamChanged,
 	layoutChanged,
 	libraryActivityChanged,
-	libraryAdded,
 	libraryModeChanged,
+	libraryPlacesChanged,
 	libraryOperationsChanged,
 	localChanged,
 	anyRequestChanged,
@@ -187,13 +185,18 @@ export const EVENT_TABLE: { [N in ServerEventName]: EventEntry<N> } = {
 		effects: (data, { userId }) =>
 			data.reason === 'setting_changed'
 				? [libraryModeChanged(userId, userId)]
-				: [libraryAdded(userId), requestsChanged(userId)],
-		handle: (data) => {
+				: [libraryPlacesChanged(userId), requestsChanged(userId)],
+		handle: (data, { session }) => {
 			if (data.reason !== 'setting_changed') return;
-			api.v3.GET(v3('/api/v3/me')).then(
-				(user) => authStore.setUser(toAuthUser(user)),
-				() => undefined
-			);
+			// Loaded on use: a static import closes an import cycle back to this module.
+			import('$lib/features/profile/queries/profile.svelte')
+				.then(({ profileQueryOptions }) =>
+					queryClient.fetchQuery(profileQueryOptions(session.userId))
+				)
+				.then(
+					(user) => authStore.setUser(toAuthUser(user)),
+					(error: unknown) => console.error('Reading the library setting again failed', error)
+				);
 		},
 		toast: (data) => libraryChangedToast(data)
 	}

@@ -1,4 +1,5 @@
 <script lang="ts">
+	import PlaceMark from '$lib/features/album/components/PlaceMark.svelte';
 	import { ClipboardPaste, Search } from 'lucide-svelte';
 	import AlbumImage from '$lib/media/AlbumImage.svelte';
 	import ArtistImage from '$lib/media/ArtistImage.svelte';
@@ -310,7 +311,9 @@
 						<span class="badge badge-sm badge-ghost">
 							{result.type === 'artist' ? 'Artist' : 'Album'}
 						</span>
-						{#if result.in_library}
+						{#if result.type === 'album' && result.place && result.place !== 'yours'}
+							<PlaceMark place={result.place} />
+						{:else if result.in_library}
 							<span class="badge badge-sm badge-success">In Library</span>
 						{/if}
 						{#if result.requested}

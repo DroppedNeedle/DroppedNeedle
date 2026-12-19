@@ -34,6 +34,8 @@
 		onFavoriteTrack?: (trackId: string, favorite: boolean) => void;
 		/** Off inside a panel that draws its own frame (the album page's paper). */
 		framed?: boolean;
+		/** Off while the album waits for approval: the rows show in muted ink and do not play. */
+		playable?: boolean;
 	}
 
 	let {
@@ -44,7 +46,8 @@
 		trackRatings = {},
 		onRateTrack,
 		onFavoriteTrack,
-		framed = true
+		framed = true,
+		playable = true
 	}: Props = $props();
 
 	const rated = $derived(Boolean(onRateTrack || onFavoriteTrack));
@@ -111,7 +114,13 @@
 					</span>
 				</div>
 				<div class="order-2 min-w-0 flex-1 py-1">
-					<p class="text-[0.9375rem] leading-snug font-semibold break-words">{track.title}</p>
+					<p
+						class="text-[0.9375rem] leading-snug font-semibold break-words {playable
+							? ''
+							: 'text-muted'}"
+					>
+						{track.title}
+					</p>
 					<a
 						href={artistHref(track.artist_mbid ?? track.artist_id ?? '')}
 						class="text-xs text-muted hover:underline"
@@ -136,6 +145,7 @@
 					icon={Play}
 					class="order-7 shrink-0 [&_.lucide-play]:fill-current"
 					aria-label={`Play ${track.title}`}
+					disabled={!playable}
 					onclick={() =>
 						playerStore.playQueue(
 							withPlayedFrom(buildDiscoveryQueueFromLocal(tracks), {

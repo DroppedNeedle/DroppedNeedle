@@ -65,20 +65,17 @@ type SourcePlaylistSource = Parameters<typeof SourcePlaylistQueryKeyFactory.sour
  * sweep to active track list/letter/count queries whose `ruleGroup` references
  * `play_count` or `last_played`.
  */
-export type Sweep =
+export type Sweep = { readonly dropSaved?: true } & (
 	| {
 			readonly key: QueryKey;
 			readonly exact?: true;
-			readonly dropSaved?: true;
 			readonly mark?: true;
 			readonly favoritesLists?: true;
 			readonly ratingLists?: true;
 			readonly historyLists?: true;
 	  }
-	| {
-			readonly everyScope: readonly [feature: string, ...parts: string[]];
-			readonly dropSaved?: true;
-	  };
+	| { readonly everyScope: readonly [feature: string, ...parts: string[]] }
+);
 
 /** A named fact about what changed, and the cached areas it refreshes. */
 export interface Effect {
@@ -109,10 +106,7 @@ const cardReads = (
 const everyCardReads = (reads: readonly string[]): Sweep[] =>
 	reads.map((feed) => ({ everyScope: [CardQueryKeyFactory.feature, 'read', feed] }));
 
-// Every read that says where an album stands in one person's library: their
-// lists and counts, album and artist pages, search, Discover, Home and
-// playlists. A change to that person's library refreshes these, and only
-// theirs.
+// Every read saying where albums stand in one person's library, and only theirs.
 const placesOf = (userId: UserId): Sweep[] => [
 	...[
 		LibraryQueryKeyFactory.feature,
@@ -134,18 +128,13 @@ const placesOf = (userId: UserId): Sweep[] => [
 export const EFFECTS = {
 	/** Catalog rows moved: a scan, an import, a retag, a merge or a removal. */
 	catalogChanged: (userId: UserId): Sweep[] => [
-		{ everyScope: [LibraryQueryKeyFactory.feature] },
+		...EFFECTS.libraryChanged(),
 		{ everyScope: [LIBRARY_MANAGEMENT] },
-		{ everyScope: [HomeQueryKeyFactory.feature] },
-		{ everyScope: [LOCAL_KEYS.feature] },
-		{ everyScope: [PlaylistQueryKeyFactory.feature, 'smart-list'] },
-		{ everyScope: [PlaylistQueryKeyFactory.feature, 'smart-detail'] },
-		{ everyScope: [PlaylistQueryKeyFactory.feature, 'smart-matches'] },
 		{ everyScope: [DownloadQueryKeyFactory.feature] },
 		{ everyScope: [DropImportQueryKeyFactory.feature] },
 		{ key: SearchQueryKeyFactory.v3.root(userId) },
 		{ key: AlbumQueryKeyFactory.unlinkedCopiesPrefix(userId) },
-		...everyCardReads([...LIBRARY_CARD_READS, 'smart_playlists.tracks', 'admin.downloads'])
+		...everyCardReads(['admin.downloads'])
 	],
 	/** Scans, identification or operations moved without touching the catalog. */
 	libraryActivityChanged: (userId: UserId): Sweep[] => [
@@ -522,38 +511,21 @@ export const EFFECTS = {
 		{ everyScope: [PlaylistQueryKeyFactory.feature, 'smart-matches'] },
 		...everyCardReads([...LIBRARY_CARD_READS, 'smart_playlists.tracks'])
 	],
-	/** The caller added albums the server holds to their library, or an admin's decision or add did. */
-	libraryAdded: (userId: UserId): Sweep[] => placesOf(userId),
-	/** The caller took albums out of their library, or cancelled an ask. */
-	libraryRemoved: (userId: UserId): Sweep[] => placesOf(userId),
-	/** An admin decided someone's "Add from the server" card: the cards, their count and the picker. */
-	libraryDecided: (userId: UserId): Sweep[] => [
+	/** The caller's library changed: by their own act, or an admin's on it. */
+	libraryPlacesChanged: (userId: UserId): Sweep[] => placesOf(userId),
+	/** An admin decided asks or added albums: the picker, asks, nobody's albums, maybe their own. */
+	libraryAdminActed: (userId: UserId, accountIds: readonly string[] = []): Sweep[] => [
+		{ key: LibraryQueryKeyFactory.albumPeoplePrefix() },
 		{ key: RequestQueryKeyFactory.approvalBatches(userId) },
 		{ key: FollowQueryKeyFactory.pendingApprovalCount(userId), exact: true },
-		{ key: LibraryQueryKeyFactory.albumPeoplePrefix() }
+		{ key: LibraryQueryKeyFactory.catalog.root(userId) },
+		...(userId && accountIds.includes(userId) ? placesOf(userId) : [])
 	],
-	/**
-	 * One account's library setting changed: the admin's account list and the
-	 * picker, and when the account is the caller's own, everything their
-	 * library shows and their profile.
-	 */
+	/** One account's library setting: as an admin's act on it, with the account list and profile. */
 	libraryModeChanged: (userId: UserId, accountId: string): Sweep[] => [
 		{ key: AuthQueryKeyFactory.adminUsers(userId) },
-		{ key: LibraryQueryKeyFactory.albumPeoplePrefix() },
-		{ key: RequestQueryKeyFactory.approvalBatches(userId) },
-		...(accountId === userId
-			? [...placesOf(userId), { key: ProfileQueryKeyFactory.profile(accountId) }]
-			: [])
-	],
-	/**
-	 * An admin added albums to people's libraries: the picker, any ask it
-	 * settled, and the admin's own library when they were one of them.
-	 */
-	libraryAdminAdded: (userId: UserId, accountIds: readonly string[]): Sweep[] => [
-		{ key: LibraryQueryKeyFactory.albumPeoplePrefix() },
-		{ key: RequestQueryKeyFactory.approvalBatches(userId) },
-		{ key: FollowQueryKeyFactory.pendingApprovalCount(userId), exact: true },
-		...(userId && accountIds.includes(userId) ? placesOf(userId) : [])
+		{ key: ProfileQueryKeyFactory.profile(accountId) },
+		...EFFECTS.libraryAdminActed(userId, [accountId])
 	],
 	/** The download quarantine. */
 	quarantineChanged: (): Sweep[] => [{ key: DownloadQueryKeyFactory.quarantine() }],
@@ -956,11 +928,9 @@ export const anyDownloadChanged = fact('anyDownloadChanged');
 export const anyRequestChanged = fact('anyRequestChanged');
 export const albumStatusChanged = fact('albumStatusChanged');
 export const libraryChanged = fact('libraryChanged');
-export const libraryAdded = fact('libraryAdded');
-export const libraryRemoved = fact('libraryRemoved');
-export const libraryDecided = fact('libraryDecided');
+export const libraryPlacesChanged = fact('libraryPlacesChanged');
+export const libraryAdminActed = fact('libraryAdminActed');
 export const libraryModeChanged = fact('libraryModeChanged');
-export const libraryAdminAdded = fact('libraryAdminAdded');
 export const quarantineChanged = fact('quarantineChanged');
 export const upgradesChanged = fact('upgradesChanged');
 export const autoDownloadApprovalsChanged = fact('autoDownloadApprovalsChanged');
@@ -1170,7 +1140,6 @@ export async function applyEffectsIn(
 			return invalidateQueriesWithPersister(filter, undefined, {
 				...(client ? { client } : {}),
 				...(dropSaved ? { removePersisted: true } : {}),
-				// A sweep across scopes names its saved rows by the same test.
 				...(dropSaved && 'everyScope' in sweep
 					? { persistedPredicate: everyScope(...sweep.everyScope).predicate }
 					: {})

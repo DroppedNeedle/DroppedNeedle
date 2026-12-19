@@ -12,7 +12,7 @@ export const ENTRY_CHIPS: Record<PlaylistEntryStateV3, { label: string; tone: To
 	requestable: null,
 	no_album_yet: { label: 'No album found yet', tone: 'neutral' },
 	finding_album: { label: 'Finding album', tone: 'neutral' },
-	awaiting_approval: { label: 'Awaiting approval', tone: 'warning' },
+	awaiting_approval: { label: 'Waiting for approval', tone: 'warning' },
 	downloading: { label: 'Downloading', tone: 'info' },
 	awaiting_review: { label: 'Awaiting review', tone: 'warning' },
 	album_in_library: { label: 'Album in library', tone: 'success' },

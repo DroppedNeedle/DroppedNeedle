@@ -1,5 +1,9 @@
+<!--
+	Nothing here yet: an icon, a title, one line, and one way on (`ctaLabel`
+	with `ctaHref`), or a row of buttons in `actions` when there are two.
+-->
 <script lang="ts">
-	import type { ComponentType } from 'svelte';
+	import type { ComponentType, Snippet } from 'svelte';
 
 	import { withBasePath } from '$lib/utils/basePath';
 	import Button from '$lib/ui/Button.svelte';
@@ -9,9 +13,11 @@
 		description?: string;
 		ctaLabel?: string;
 		ctaHref?: string;
+		/** Buttons in place of the one link. */
+		actions?: Snippet;
 	}
 
-	let { icon, title, description, ctaLabel, ctaHref }: Props = $props();
+	let { icon, title, description, ctaLabel, ctaHref, actions }: Props = $props();
 
 	const SvelteComponent = $derived(icon);
 </script>
@@ -24,7 +30,9 @@
 	{#if description}
 		<p class="es-desc">{description}</p>
 	{/if}
-	{#if ctaLabel && ctaHref}
+	{#if actions}
+		<div class="mt-5 flex flex-wrap justify-center gap-2">{@render actions()}</div>
+	{:else if ctaLabel && ctaHref}
 		<Button variant="primary" size="sm" href={withBasePath(ctaHref)} class="mt-5">
 			{ctaLabel}
 		</Button>

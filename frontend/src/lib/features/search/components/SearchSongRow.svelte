@@ -1,11 +1,15 @@
 <!--
 	One library song in a search: cover, title, "artist · album" (the album a
 	link), duration, the play mark and the queue menu. The whole row plays on
-	click, Enter or Space; the acid square only shows that.
+	click, Enter or Space; the acid square only shows that. A song from an
+	album outside the caller's library carries a quiet mark, and one waiting
+	for approval shows in muted ink and does not play.
 -->
 <script lang="ts">
 	import { Play } from 'lucide-svelte';
 	import AlbumImage from '$lib/media/AlbumImage.svelte';
+	import PlaceMark from '$lib/features/album/components/PlaceMark.svelte';
+	import { mayPlay } from '$lib/features/library/state/place';
 	import ContextMenu from '$lib/ui/ContextMenu.svelte';
 	import NowPlayingIndicator from '$lib/features/player/components/NowPlayingIndicator.svelte';
 	import {
@@ -30,7 +34,10 @@
 			playerStore.currentQueueItem?.sourceType === 'local'
 	);
 
+	const playable = $derived(mayPlay(song.place));
+
 	function play() {
+		if (!playable) return;
 		playerStore.playQueue([searchSongQueueItem(song)], 0, false);
 	}
 
@@ -43,7 +50,12 @@
 </script>
 
 <div class="search-song group" class:is-playing={playing}>
-	<button type="button" class="search-song__hit" aria-label="Play {song.title}" onclick={play}
+	<button
+		type="button"
+		class="search-song__hit"
+		aria-label="Play {song.title}"
+		disabled={!playable}
+		onclick={play}
 	></button>
 	<div class="relative size-12 shrink-0">
 		<AlbumImage
@@ -64,7 +76,7 @@
 	</div>
 
 	<div class="min-w-0 flex-1">
-		<p class="search-song__title">
+		<p class="search-song__title" class:text-muted={!playable}>
 			{#if playing}<span class="sr-only">Now playing: </span>{/if}{song.title}
 		</p>
 		<p class="search-song__meta">
@@ -75,16 +87,26 @@
 				{song.track.album_title}
 			</a>
 		</p>
+		<PlaceMark place={song.place} quiet class="flex" />
 	</div>
 
 	{#if song.track.duration_seconds != null}
 		<span class="search-song__time">{formatDurationSec(song.track.duration_seconds)}</span>
 	{/if}
-	<span class="search-song__play" aria-hidden="true">
-		<Play class="size-4 fill-current" />
-	</span>
+	{#if playable}
+		<span class="search-song__play" aria-hidden="true">
+			<Play class="size-4 fill-current" />
+		</span>
+	{/if}
 	<div class="search-song__menu">
-		<ContextMenu items={menuItems} position="end" size="sm" label="More actions for {song.title}" />
+		{#if playable}
+			<ContextMenu
+				items={menuItems}
+				position="end"
+				size="sm"
+				label="More actions for {song.title}"
+			/>
+		{/if}
 	</div>
 </div>
 

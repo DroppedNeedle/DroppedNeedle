@@ -1,7 +1,7 @@
 <!--
 	A sticker on a sleeve's corner saying what became of a pick, in the same
 	word and mark as the `StatusChip` look of that state: KEPT, LATER, KNOW
-	IT, PASSED, WAITING, REFUSED, DIDN'T ARRIVE. `fresh` lands it (scaled
+	IT, PASSED, WAITING, REFUSED, DIDN'T ARRIVE, ON THE SERVER. `fresh` lands it (scaled
 	down from 1.9 in 0.26s, a slap), for the moment a person answers; under
 	reduced motion it is simply there. `sm` suits a shelf of small covers.
 	The caller places it with `class`.

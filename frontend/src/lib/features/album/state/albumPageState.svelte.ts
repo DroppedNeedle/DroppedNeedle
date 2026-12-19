@@ -1,3 +1,4 @@
+import { mayPlay } from '$lib/features/library/state/place';
 import { untrack } from 'svelte';
 import { SvelteMap, SvelteSet } from 'svelte/reactivity';
 import { useQueryClient } from '@tanstack/svelte-query';
@@ -636,6 +637,8 @@ export function createAlbumPageState(
 	// while the rows follow the plan the files carry the edition's numbering.
 	// With no plan, or a plan that keeps nothing, every held file plays.
 	const localMatchForPlayback = $derived.by(() => {
+		// Waiting for approval, or theirs only to ask for: nothing plays yet.
+		if (!mayPlay(libraryStatus?.place)) return null;
 		if (localMatch && editionRows && localOnEdition.length > 0) {
 			return { ...localMatch, tracks: localOnEdition };
 		}

@@ -29,6 +29,10 @@
 	import { formatDurationSec } from '$lib/utils/formatting';
 	import Button from '$lib/ui/Button.svelte';
 	import EmptyState from '$lib/ui/EmptyState.svelte';
+	import PlaceMark from '$lib/features/album/components/PlaceMark.svelte';
+	import { mayPlay } from '$lib/features/library/state/place';
+	import LibraryViewSwitch, { readView } from './LibraryViewSwitch.svelte';
+	import NobodyEmpty from './NobodyEmpty.svelte';
 	import IconButton from '$lib/ui/IconButton.svelte';
 	import ListPageHeader from '$lib/ui/ListPageHeader.svelte';
 	import LibraryFormatBadge from '$lib/features/library/components/LibraryFormatBadge.svelte';
@@ -253,7 +257,10 @@
 		return merged;
 	});
 
+	// Favourites are always the caller's own.
+	const view = $derived(mode === 'all' ? readView(page.url.searchParams) : undefined);
 	const filters = $derived<LibraryTrackFilters>({
+		view,
 		...(browse.formats.length ? { formats: browse.formats, formatMode: browse.formatMode } : {}),
 		...(browse.rating > 0
 			? {
@@ -640,6 +647,7 @@
 	{@const plays = playsAt(index, track)}
 	{@const serverPlays = serverPlaysAt(index, track)}
 	{@const compactItems = hasCompactDetails ? compactEntries(track, plays, serverPlays) : []}
+	{@const playable = mayPlay(track.place)}
 	<div
 		role="presentation"
 		class="group grid items-center gap-3 px-3 transition-colors {hasCompactDetails
@@ -650,9 +658,10 @@
 		<div role="cell" class="min-w-0">
 			<button
 				type="button"
-				class="flex w-full min-w-0 cursor-pointer items-center gap-3 py-2 text-left focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-focus"
+				class="flex w-full min-w-0 cursor-pointer items-center gap-3 py-2 text-left disabled:cursor-default focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-focus"
 				onclick={() => playTrack(index)}
 				aria-label="Play {track.title}"
+				disabled={!playable}
 			>
 				<span class="relative h-12 w-12 shrink-0">
 					<AlbumImage
@@ -669,7 +678,9 @@
 					<span
 						class="absolute inset-0 flex items-center justify-center rounded-md bg-black/45 opacity-0 transition-opacity {playing
 							? 'opacity-100'
-							: 'group-hover:opacity-100'}"
+							: playable
+								? 'group-hover:opacity-100'
+								: ''}"
 					>
 						{#if playing}
 							<NowPlayingIndicator />
@@ -681,7 +692,13 @@
 
 				<span class="min-w-0 flex-1">
 					<span class="flex min-w-0 items-center gap-2">
-						<span class="truncate text-sm font-semibold {playing ? 'text-title' : ''}">
+						<span
+							class="truncate text-sm font-semibold {playing
+								? 'text-title'
+								: playable
+									? ''
+									: 'text-muted'}"
+						>
 							{track.title}
 						</span>
 						{#if playing}
@@ -701,6 +718,9 @@
 								.filter(Boolean)
 								.join(' · ')}
 						</span>
+					{/if}
+					{#if view === 'server'}
+						<PlaceMark place={track.place} quiet class="block" />
 					{/if}
 					{#if compactItems.length > 0}
 						<span class="block truncate font-mono text-xs tabular-nums text-muted">
@@ -736,7 +756,9 @@
 			role="cell"
 			class="shrink-0 transition-opacity [@media(hover:hover)]:lg:opacity-0 group-focus-within:opacity-100 group-hover:opacity-100"
 		>
-			<ContextMenu items={getTrackMenuItems(track)} position="end" size="xs" />
+			{#if playable}
+				<ContextMenu items={getTrackMenuItems(track)} position="end" size="xs" />
+			{/if}
 		</div>
 	</div>
 {/snippet}
@@ -747,8 +769,13 @@
 	ticket={mode === 'favorites' ? 'DN / CC 3.2 - FAV' : 'DN / CC 3.2 - TRK'}
 	backHref={withBasePath('/library')}
 	backLabel="Back to library"
-	actions={total > 0 ? playButtons : undefined}
+	actions={total > 0 && !(view === 'server' && authStore.restricted) ? playButtons : undefined}
+	below={mode === 'all' ? viewSwitch : undefined}
 />
+
+{#snippet viewSwitch()}
+	<LibraryViewSwitch value={view} onchange={(show) => setParams({ show })} />
+{/snippet}
 
 <div class="px-4 pb-10 sm:px-6 lg:px-8">
 	{@render tabs?.()}
@@ -867,19 +894,23 @@
 			</div>
 		{/snippet}
 		{#snippet empty()}
-			<EmptyState
-				icon={Music2}
-				title={browse.q || filtered
-					? 'No matches'
-					: browse.favorites
-						? 'No favourite tracks yet'
-						: 'No tracks yet'}
-				description={browse.q || filtered
-					? 'Try another search term or filter.'
-					: browse.favorites
-						? 'Tap the heart on a track to add it here.'
-						: 'Scan your library to see tracks here.'}
-			/>
+			{#if view === 'nobody' && !browse.q && !filtered}
+				<NobodyEmpty />
+			{:else}
+				<EmptyState
+					icon={Music2}
+					title={browse.q || filtered
+						? 'No matches'
+						: browse.favorites
+							? 'No favourite tracks yet'
+							: 'No tracks yet'}
+					description={browse.q || filtered
+						? 'Try another search term or filter.'
+						: browse.favorites
+							? 'Tap the heart on a track to add it here.'
+							: 'Scan your library to see tracks here.'}
+				/>
+			{/if}
 		{/snippet}
 		<div class="flex items-start gap-2">
 			<div
