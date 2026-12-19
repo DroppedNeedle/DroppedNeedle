@@ -28,7 +28,7 @@ use super::{
 use crate::local::store::LocalCatalog;
 use crate::local::stores::StoreError;
 use crate::local::view::LibraryView;
-use crate::local::view::playable::unplayable;
+use crate::local::view::playable::refuses_tracks;
 
 /// Who is acting on a Jam: a signed-in account or a joined guest.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -58,6 +58,8 @@ const FULL: &str = "The Jam is full (500 songs)";
 pub(super) const GONE: &str = "That song isn't there any more";
 const IN_ONE: &str = "Leave your Jam first";
 const PLAYING: &str = "That song is playing now";
+/// A restricted person added a song the playback rule does not let them play.
+const UNPLAYABLE: &str = "Only songs you can play can go in a Jam";
 
 /// Why a Jam call did not go through.
 #[derive(Debug, thiserror::Error)]
@@ -271,13 +273,21 @@ impl JamService {
         if !matches!(tracks.first(), Some(Some(_))) {
             return Err(JamError::Invalid("Play a song from your library first"));
         }
-        let tracks = tracks.into_iter().flatten().collect();
+        let tracks: Vec<_> = tracks.into_iter().flatten().collect();
         let (jams, user) = (self.clone(), host.to_owned());
         self.write("jam.start", move |conn, now| {
             conn.execute(sql::DROP_EXPIRED.text(), [now])?;
             let who = Who::Account(user.clone());
             if jam_of(conn, &who, now)?.is_some() {
                 return Err(JamError::Conflict(IN_ONE));
+            }
+            if refuses_tracks(
+                conn,
+                &user,
+                tracks.iter().map(|track| track.id.as_str()),
+                now,
+            )? {
+                return Err(JamError::Invalid(UNPLAYABLE));
             }
             let chosen: Option<String> = conn
                 .query_row(sql::CHOSEN_NAME.text(), [&user], |row| row.get(0))
@@ -439,11 +449,15 @@ impl JamService {
             if next {
                 jam.host_only()?;
             }
-            if let Some(user_id) = &adder {
-                let ids: Vec<String> = tracks.iter().map(|track| track.id.clone()).collect();
-                if !unplayable(jam.conn, user_id, &ids, jam.now)?.is_empty() {
-                    return Err(JamError::Invalid("Only songs you can play can go in a Jam"));
-                }
+            if let Some(user_id) = &adder
+                && refuses_tracks(
+                    jam.conn,
+                    user_id,
+                    tracks.iter().map(|track| track.id.as_str()),
+                    jam.now,
+                )?
+            {
+                return Err(JamError::Invalid(UNPLAYABLE));
             }
             if jam.row.guest {
                 let people = people_of(jam.conn, &jam.row)?;

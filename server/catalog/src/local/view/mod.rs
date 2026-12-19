@@ -123,6 +123,19 @@ impl LibraryView {
     pub(crate) fn kind(&self) -> LibraryViewKind {
         self.kind
     }
+
+    /// Whether this view can resolve to `ViewRule::Everything` (narrows
+    /// nothing). Whole-library `Mine`, own-library `NotMine` (when empty),
+    /// and `Server` can; own-library `Mine`, whole-library `NotMine`, and
+    /// `Nobody` cannot.
+    pub(crate) fn may_be_everything(&self) -> bool {
+        match self.kind {
+            LibraryViewKind::Server => true,
+            LibraryViewKind::Mine => self.whole,
+            LibraryViewKind::NotMine => !self.whole,
+            LibraryViewKind::Nobody => false,
+        }
+    }
 }
 
 /// How much the server holds, for the estimates: a little old is as good.
@@ -743,7 +756,7 @@ impl Seen {
     /// The key a total over `rule`'s albums is remembered under, or none
     /// where it cannot be: what is in nobody's library moves with every
     /// account. Everyone's totals keep `key` as it is.
-    pub(super) fn remembered_as(&self, rule: ViewRule, key: &str) -> Option<String> {
+    pub(crate) fn remembered_as(&self, rule: ViewRule, key: &str) -> Option<String> {
         match rule {
             ViewRule::Everything => Some(key.to_owned()),
             ViewRule::Nobody => None,

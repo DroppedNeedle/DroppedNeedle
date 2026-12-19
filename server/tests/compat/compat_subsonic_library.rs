@@ -3792,10 +3792,11 @@ async fn multi_album_artist_ownership_and_credits_in_subsonic() {
 /// wait) plays a track only when its album is approved into their library,
 /// or someone who may play it put it in a playlist they can read; the
 /// native, Subsonic and Jellyfin streams and the download all answer
-/// anything else as an unknown id. Their apps' lists hold only their own
-/// library, with a `lastModified` of their own that moves with it, and
-/// they cannot widen what they play by adding a song to someone else's
-/// playlist. Anyone else plays every track.
+/// anything else as an unknown id. A song of a live Jam they are in plays
+/// too, and an album downloads as the songs of it they may play. Their
+/// apps' lists hold only their own library, with a `lastModified` of their
+/// own that moves with it, and they cannot widen what they play by adding
+/// a song to someone else's playlist. Anyone else plays every track.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_restricted_library_plays_only_what_it_may() {
     let rig = CompatApp::start("compat-playback-rule").await;
@@ -3946,6 +3947,23 @@ async fn a_restricted_library_plays_only_what_it_may() {
         .map(|album| album["name"].as_str().expect("name"))
         .collect();
     assert_eq!(names, ["OK Computer"], "the lists keep the library");
+    rig.app
+        .seed(format!(
+            "INSERT INTO library_play_history (id, user_id, local_track_id, track_name, \
+             artist_name, played_at) VALUES ('h-airbag', '{alice_id}', '{airbag_file}', \
+             'Airbag', 'Radiohead', 1), ('h-one', '{alice_id}', '{one_file}', 'One', 'U2', 2);"
+        ))
+        .await;
+    let recent = client.ok("getAlbumList2", &[("type", "recent")]).await;
+    assert_eq!(
+        recent["albumList2"]["album"][0]["name"],
+        json!("OK Computer")
+    );
+    assert_eq!(
+        recent["albumList2"]["album"].as_array().map(Vec::len),
+        Some(1),
+        "her plays keep the library too: {recent}"
+    );
     let (status, items) = rig
         .app
         .call(
@@ -4022,6 +4040,40 @@ async fn a_restricted_library_plays_only_what_it_may() {
         )
         .await;
     assert_code(&refused, 50, "a song she may not play");
+    let (status, _) = rig
+        .app
+        .call(
+            "POST",
+            "/api/v3/playlists/bobs/tracks",
+            &[("authorization", alice.as_str())],
+            Some(json!({"tracks": [
+                {"track_name": "Unheard", "artist_name": "U2", "album_name": "Achtung Baby"}
+            ]})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "nor a song with no file");
+    // An album downloads as the songs of it she may play.
+    let zipped = |album: String| {
+        let (rig, alice) = (&rig, alice.clone());
+        async move {
+            let (status, _, body) = rig
+                .app
+                .raw(
+                    "GET",
+                    &format!("/api/v3/download/local/album/{album}"),
+                    &[("authorization", alice.as_str())],
+                    None,
+                )
+                .await;
+            let songs = (status == StatusCode::OK).then(|| {
+                zip::ZipArchive::new(std::io::Cursor::new(body))
+                    .expect("an album archive")
+                    .len()
+            });
+            (status.as_u16(), songs)
+        }
+    };
+    assert_eq!(zipped(album_of(&one_file)).await, (200, Some(1)));
     rig.app
         .seed(format!(
             "UPDATE auth_users SET library_mode = 'own', adds_need_approval = 1 WHERE id = '{}';",
@@ -4029,9 +4081,43 @@ async fn a_restricted_library_plays_only_what_it_may() {
         ))
         .await;
     assert_eq!(
-        plays(alice, one_file, one_jf).await,
+        plays(alice.clone(), one_file.clone(), one_jf).await,
         UNKNOWN,
         "nor his, once his adds wait"
     );
+    assert_eq!(zipped(album_of(&one_file)).await, (404, None));
+    // Moving the songs she was shown adds nothing, so needs no check.
+    let paranoid = ids.song("Paranoid Android");
+    let one_song = format!("tr-{one_file}");
+    let moved = client
+        .get(
+            "createPlaylist",
+            &[
+                ("playlistId", "pl-bobs"),
+                ("songId", paranoid.as_str()),
+                ("songId", one_song.as_str()),
+            ],
+        )
+        .await;
+    assert_ok(&moved, "a reorder of his playlist");
+
+    // With OK Computer back to an ask for both, a song of it in a live Jam
+    // she is in plays, and the album downloads as that one song.
+    let ok_computer = album_of(&airbag_file);
+    rig.app
+        .seed(format!(
+            "UPDATE library_user_albums SET state = 'asked' \
+             WHERE local_album_id = '{ok_computer}'; \
+             INSERT INTO catalog_jams (id, host_user_id, name, playing_json, created_at, \
+             expires_at) VALUES ('jam', '{bob}', 'Jam', '{{}}', 1, 9000000000000); \
+             INSERT INTO catalog_jam_people (jam_id, user_id, state) \
+             VALUES ('jam', '{bob}', 'joined'), ('jam', '{alice_id}', 'joined'); \
+             INSERT INTO catalog_jam_songs (jam_id, track_id, place) \
+             VALUES ('jam', '{airbag_file}', 0);",
+            bob = bob.user_id,
+        ))
+        .await;
+    assert_eq!(plays(alice.clone(), airbag_file, airbag_jf).await, PLAYS);
+    assert_eq!(zipped(ok_computer).await, (200, Some(1)));
     rig.stop().await;
 }

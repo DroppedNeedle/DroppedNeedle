@@ -11,6 +11,7 @@ use std::collections::HashSet;
 use rusqlite::Connection;
 use rusqlite::types::Value;
 
+use super::sql::{RandomPick, ViewRule, view_random_tracks};
 use super::{LibraryView, Seen, album_places_known_on_conn};
 use crate::local::models::LibraryPlace;
 use crate::local::player::first_text;
@@ -79,21 +80,28 @@ impl LocalCatalog {
     }
 }
 
-/// Which of `albums` a narrowed view `seen` keeps, read in `conn`'s
-/// snapshot.
-pub(crate) fn kept_albums<'a>(
+/// Drop the `rows` whose album (`album_of`) the view `seen` does not keep,
+/// read in `conn`'s snapshot: the filter of the player reads by id. A view
+/// that narrows nothing keeps every row and reads nothing.
+pub(crate) fn keep_by_album<T>(
     conn: &Connection,
     seen: &Seen,
-    albums: impl Iterator<Item = &'a String>,
-) -> rusqlite::Result<HashSet<String>> {
-    let mut ids: Vec<String> = albums.cloned().collect();
+    rows: &mut Vec<T>,
+    album_of: impl Fn(&T) -> &String,
+) -> rusqlite::Result<()> {
+    if seen.is_everything() {
+        return Ok(());
+    }
+    let mut ids: Vec<String> = rows.iter().map(|row| album_of(row).clone()).collect();
     ids.sort_unstable();
     ids.dedup();
-    Ok(album_places_known_on_conn(conn, seen, &ids)?
+    let kept: HashSet<String> = album_places_known_on_conn(conn, seen, &ids)?
         .into_iter()
         .filter(|(_, place)| *place == LibraryPlace::Yours)
         .map(|(id, _)| id)
-        .collect())
+        .collect();
+    rows.retain(|row| kept.contains(album_of(row)));
+    Ok(())
 }
 
 /// Draws of random search keys before a random page sorts instead.
@@ -119,6 +127,9 @@ impl LocalCatalog {
         offset: u64,
         every: u64,
     ) -> Result<Option<(Vec<String>, Seen)>, StoreError> {
+        if !view.may_be_everything() {
+            return Ok(None);
+        }
         let every = every.max(1);
         let step = usize::try_from(every).unwrap_or(usize::MAX);
         let marks = self
@@ -164,13 +175,14 @@ impl LocalCatalog {
         Ok((seen.is_everything() || from.is_none()).then_some((ids, seen)))
     }
 
-    /// `limit` streamable tracks picked at random from the whole library,
-    /// in the order drawn, without sorting every track: search keys are
-    /// drawn between the lowest and the highest, and the drawn keys of
-    /// streamable tracks kept, so each streamable track is as likely as
-    /// any other. `None` when too few are found after a few draws (a
-    /// small library, or one with many gaps) or `view` narrows the
-    /// library: the caller sorts instead.
+    /// `limit` streamable tracks picked at random from `view`, in the order
+    /// drawn, without sorting every track: for the whole library and
+    /// high-share narrowed views, search keys are drawn between the lowest
+    /// and highest and kept when streamable and shown by `view`; for small
+    /// own libraries (at most 2,000 albums), tracks are picked directly from
+    /// the person's own albums; for an empty view, returns empty at once.
+    /// `None` when too few are found after a few draws or for non-player
+    /// views: the caller sorts instead.
     pub(crate) async fn drawn_tracks(
         &self,
         view: &LibraryView,
@@ -212,21 +224,36 @@ impl LocalCatalog {
                 .map_err(|error| StoreError::Internal(format!("drawn keys: {error}")))?;
             let view = view.clone();
             let was = known.take();
-            let (found, seen) = self
+            let (found, seen, done) = self
                 .read("player.tracks.drawn", move |conn| {
                     let seen = match was {
                         Some(seen) => seen,
                         None => Seen::rule_in(conn, &view)?,
                     };
-                    if !seen.is_everything() {
-                        return Ok((Vec::new(), seen));
+                    if seen.is_empty() {
+                        return Ok((Vec::new(), seen, true));
                     }
-                    let values = [Value::Text(list)];
-                    let found = rows(conn, sql::PLAYER_DRAWN_TRACKS.text(), &values, first_text)?;
-                    Ok((found, seen))
+                    if seen.rule() == ViewRule::Mine && !seen.is_whole() && seen.rows <= 2000.0 {
+                        let found = seen.rows(
+                            conn,
+                            &view_random_tracks(RandomPick::PlayerMembers),
+                            &[count(limit)],
+                            first_text,
+                        )?;
+                        return Ok((found, seen, true));
+                    }
+                    if !matches!(seen.rule(), ViewRule::Everything | ViewRule::Mine) {
+                        return Ok((Vec::new(), seen, false));
+                    }
+                    let text = sql::player_drawn_tracks(seen.keep());
+                    let found = seen.rows(conn, &text, &[Value::Text(list)], first_text)?;
+                    Ok((found, seen, false))
                 })
                 .await?;
-            if !seen.is_everything() {
+            if done {
+                return Ok(Some((found, seen)));
+            }
+            if !matches!(seen.rule(), ViewRule::Everything | ViewRule::Mine) {
                 return Ok(None);
             }
             picked.extend(found.into_iter().take(missing));

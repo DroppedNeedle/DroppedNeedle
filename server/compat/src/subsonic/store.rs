@@ -824,8 +824,7 @@ impl SubsonicStore {
     }
 
     /// Recent (`frequent=false`) or frequent history albums: the caller's
-    /// own plays, so an album they played from someone's playlist is
-    /// listed whatever their library holds.
+    /// own plays of albums their library keeps.
     pub async fn get_history_albums(
         &self,
         user_id: &str,
@@ -833,9 +832,10 @@ impl SubsonicStore {
         limit: usize,
         offset: usize,
     ) -> Result<Vec<ViewAlbum>, CompatError> {
+        let view = self.view()?;
         let ids = self
             .library
-            .history_albums(user_id, frequent, limit as u64, offset as u64)
+            .history_albums(view, user_id, frequent, limit as u64, offset as u64)
             .await?;
         let albums = self
             .library

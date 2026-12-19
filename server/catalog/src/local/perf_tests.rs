@@ -3468,12 +3468,12 @@ async fn history_orders_page_like_one_sort() {
         (Some(5), Some(2), Some(1))
     );
     let frequent = player
-        .history_albums("u1", true, 10, 0)
+        .history_albums(&LibraryView::everything(), "u1", true, 10, 0)
         .await
         .expect("most played albums");
     assert_eq!(frequent, ["al1", "al3", "al2", "al5"]);
     let recent = player
-        .history_albums("u1", false, 10, 0)
+        .history_albums(&LibraryView::everything(), "u1", false, 10, 0)
         .await
         .expect("recently played albums");
     assert_eq!(recent, ["al1", "al5", "al2", "al3"]);
@@ -4901,8 +4901,14 @@ async fn assert_history_plans(db: &Db, state: &str) {
 
     // Subsonic: plays alone, as before.
     let subsonic = [
-        ("recently played", sql::player_history_albums(false)),
-        ("most played", sql::player_history_albums(true)),
+        (
+            "recently played",
+            sql::player_history_albums(false, Keep::Everything),
+        ),
+        (
+            "most played",
+            sql::player_history_albums(true, Keep::Everything),
+        ),
     ];
     for (what, sql) in &subsonic {
         let plan = explain(db, sql, &page(sql, true)).await;
@@ -6130,9 +6136,13 @@ enum PlayerRead {
     Albums,
     AlbumsPlayed,
     Tracks,
+    TracksTitle,
+    TracksNaturalDeep,
+    TracksPlayed,
     TracksRandom,
     TracksGenre,
     TracksSearch,
+    TracksOfRecordings,
     AlbumArtists,
     ArtistsAtOffset,
     AlbumYears,
@@ -6141,6 +6151,7 @@ enum PlayerRead {
     ArtistsByIds,
     Changed,
     ArtistSongs,
+    HistoryAlbums,
 }
 
 /// One read outside the library lists that keeps the person's library.
@@ -6210,7 +6221,9 @@ async fn time_views(fixture: &Fixture, deep: &(After, After, After)) -> Vec<Stri
          ('p-admin', 'Admin', 'admin', 0, 'whole'); \
          INSERT INTO local_artist_external_identities (local_artist_id, provider, \
          provider_artist_id, decision_source, selected_at) \
-         VALUES ('p-a0000', 'musicbrainz', 'p-mbid-a0000', 'manual', 1);"
+         VALUES ('p-a0000', 'musicbrainz', 'p-mbid-a0000', 'manual', 1); \
+         UPDATE local_tracks SET embedded_recording_mbid = 'p-rec-0000' \
+         WHERE id IN ('p-t000000', 'p-t000010', 'p-t000020', 'p-t000030', 'p-t000040');"
             .to_owned(),
     )
     .await;
@@ -7201,6 +7214,18 @@ async fn time_views(fixture: &Fixture, deep: &(After, After, After)) -> Vec<Stri
         ),
         ("player_tracks", ViewRead::Player(PlayerRead::Tracks)),
         (
+            "player_tracks_title",
+            ViewRead::Player(PlayerRead::TracksTitle),
+        ),
+        (
+            "player_tracks_natural_deep",
+            ViewRead::Player(PlayerRead::TracksNaturalDeep),
+        ),
+        (
+            "player_tracks_played",
+            ViewRead::Player(PlayerRead::TracksPlayed),
+        ),
+        (
             "player_tracks_random",
             ViewRead::Player(PlayerRead::TracksRandom),
         ),
@@ -7211,6 +7236,10 @@ async fn time_views(fixture: &Fixture, deep: &(After, After, After)) -> Vec<Stri
         (
             "player_tracks_search",
             ViewRead::Player(PlayerRead::TracksSearch),
+        ),
+        (
+            "player_tracks_of_recordings",
+            ViewRead::Player(PlayerRead::TracksOfRecordings),
         ),
         (
             "player_album_artists",
@@ -7238,6 +7267,10 @@ async fn time_views(fixture: &Fixture, deep: &(After, After, After)) -> Vec<Stri
         ),
         ("player_changed", ViewRead::Player(PlayerRead::Changed)),
         ("artist_songs", ViewRead::Player(PlayerRead::ArtistSongs)),
+        (
+            "player_history_albums",
+            ViewRead::Player(PlayerRead::HistoryAlbums),
+        ),
     ];
 
     let run_read = async |view: &LibraryView, spec: &ViewRead| {
@@ -7540,64 +7573,154 @@ async fn time_views(fixture: &Fixture, deep: &(After, After, After)) -> Vec<Stri
             "a small own library walks the order's index probing holdings until the page fills; closing drives from its members",
         ),
         (
-            "player_tracks_random",
-            "whole_less_30",
-            32.6,
-            "a random page over a narrowed library sorts every track it keeps with the rule probed per row; closing draws from the person's own albums",
+            "player_tracks",
+            "own_1000",
+            1.25,
+            "a small own library walks the order's index probing holdings until the page fills; closing drives from its members",
         ),
         (
-            "player_tracks_random",
-            "whole_5k_less_30",
-            36.7,
-            "a random page over a narrowed library sorts every track it keeps with the rule probed per row; closing draws from the person's own albums",
-        ),
-        (
-            "player_tracks_random",
+            "player_tracks_title",
             "own_10",
-            26.9,
-            "a random page over a narrowed library sorts every track it keeps with the rule probed per row; closing draws from the person's own albums",
+            27.0,
+            "a small own library walks the title index probing holdings until the page fills; closing drives from its members",
+        ),
+        (
+            "player_tracks_title",
+            "own_300",
+            2.1,
+            "a small own library walks the title index probing holdings until the page fills; closing drives from its members",
+        ),
+        (
+            "player_tracks_title",
+            "own_1000",
+            1.5,
+            "a small own library walks the title index probing holdings until the page fills; closing drives from its members",
+        ),
+        (
+            "player_tracks_title",
+            "own_1001",
+            1.4,
+            "a small own library walks the title index probing holdings until the page fills; closing drives from its members",
+        ),
+        (
+            "player_tracks_natural_deep",
+            "whole_less_30",
+            4.9,
+            "a deep natural page over a narrowed library walks with OFFSET instead of checkpoints; closing adds per-view checkpoints or rowid cache",
+        ),
+        (
+            "player_tracks_natural_deep",
+            "whole_5k_less_30",
+            5.5,
+            "a deep natural page over a narrowed library walks with OFFSET instead of checkpoints; closing adds per-view checkpoints or rowid cache",
+        ),
+        (
+            "player_tracks_natural_deep",
+            "own_10",
+            4.2,
+            "a deep natural page over a narrowed library walks with OFFSET instead of checkpoints; closing adds per-view checkpoints or rowid cache",
+        ),
+        (
+            "player_tracks_natural_deep",
+            "own_300",
+            4.4,
+            "a deep natural page over a narrowed library walks with OFFSET instead of checkpoints; closing adds per-view checkpoints or rowid cache",
+        ),
+        (
+            "player_tracks_natural_deep",
+            "own_1000",
+            4.5,
+            "a deep natural page over a narrowed library walks with OFFSET instead of checkpoints; closing adds per-view checkpoints or rowid cache",
+        ),
+        (
+            "player_tracks_natural_deep",
+            "own_1001",
+            4.5,
+            "a deep natural page over a narrowed library walks with OFFSET instead of checkpoints; closing adds per-view checkpoints or rowid cache",
+        ),
+        (
+            "player_tracks_natural_deep",
+            "own_10000",
+            6.5,
+            "a deep natural page over a narrowed library walks with OFFSET instead of checkpoints; closing adds per-view checkpoints or rowid cache",
+        ),
+        (
+            "player_tracks_natural_deep",
+            "not_mine_wl30",
+            1.6,
+            "the player apps never read the not_mine view: natural_page_from skips checkpoints when the view cannot be everything",
+        ),
+        (
+            "player_tracks_natural_deep",
+            "not_mine_own_1000",
+            1.6,
+            "the player apps never read the not_mine view: natural_page_from skips checkpoints when the view narrows",
+        ),
+        (
+            "player_tracks_natural_deep",
+            "nobody",
+            1.6,
+            "the player apps never read the nobody view: a compat caller reads their own library",
+        ),
+        (
+            "player_tracks_played",
+            "own_10",
+            18.5,
+            "a small own library walks unplayed tracks probing holdings until the page fills; closing drives from its members",
+        ),
+        (
+            "player_tracks_played",
+            "own_300",
+            2.2,
+            "a small own library walks unplayed tracks probing holdings until the page fills; closing drives from its members",
+        ),
+        (
+            "player_tracks_played",
+            "own_1000",
+            1.5,
+            "a small own library walks unplayed tracks probing holdings until the page fills; closing drives from its members",
+        ),
+        (
+            "player_tracks_played",
+            "own_1001",
+            1.4,
+            "a small own library walks unplayed tracks probing holdings until the page fills; closing drives from its members",
         ),
         (
             "player_tracks_random",
             "own_300",
-            25.6,
-            "a random page over a narrowed library sorts every track it keeps with the rule probed per row; closing draws from the person's own albums",
+            1.6,
+            "a medium own library sorts its member albums' tracks with ORDER BY random()",
         ),
         (
             "player_tracks_random",
             "own_1000",
-            26.8,
-            "a random page over a narrowed library sorts every track it keeps with the rule probed per row; closing draws from the person's own albums",
+            3.0,
+            "a medium own library sorts its member albums' tracks with ORDER BY random()",
         ),
         (
             "player_tracks_random",
             "own_1001",
-            26.5,
-            "a random page over a narrowed library sorts every track it keeps with the rule probed per row; closing draws from the person's own albums",
+            3.0,
+            "a medium own library sorts its member albums' tracks with ORDER BY random()",
         ),
         (
             "player_tracks_random",
             "own_10000",
-            34.9,
-            "a random page over a narrowed library sorts every track it keeps with the rule probed per row; closing draws from the person's own albums",
+            1.2,
+            "own libraries are not reachable until the own-library stage; strict p95 flaps here",
         ),
         (
             "player_tracks_random",
             "not_mine_wl30",
             7.5,
-            "a random page over a narrowed library sorts every track it keeps with the rule probed per row; closing draws from the person's own albums",
+            "the player apps never read the not_mine view: a compat caller reads their own library",
         ),
         (
             "player_tracks_random",
             "not_mine_own_1000",
             7.4,
-            "a random page over a narrowed library sorts every track it keeps with the rule probed per row; closing draws from the person's own albums",
-        ),
-        (
-            "player_tracks_random",
-            "nobody",
-            7.3,
-            "the player apps never read the nobody view: a compat caller reads their own library",
+            "the player apps never read the not_mine view: a compat caller reads their own library",
         ),
         (
             "player_tracks_genre",
@@ -7616,6 +7739,12 @@ async fn time_views(fixture: &Fixture, deep: &(After, After, After)) -> Vec<Stri
             "own_10000",
             1.15,
             "a small own library walks the order's index probing holdings until the page fills; closing drives from its members",
+        ),
+        (
+            "player_tracks_search",
+            "whole_less_30",
+            1.15,
+            "a whole library less removals walks the order's index probing each row's removal; within a few ms",
         ),
         (
             "player_tracks_search",
@@ -7638,13 +7767,13 @@ async fn time_views(fixture: &Fixture, deep: &(After, After, After)) -> Vec<Stri
         (
             "player_artists_offset",
             "whole_less_30",
-            1.19,
+            1.35,
             "an artist page at an offset tests each artist's credits against the rule; closing drives from the person's own albums",
         ),
         (
             "player_artists_offset",
             "whole_5k_less_30",
-            1.26,
+            1.4,
             "an artist page at an offset tests each artist's credits against the rule; closing drives from the person's own albums",
         ),
         (
@@ -7679,8 +7808,14 @@ async fn time_views(fixture: &Fixture, deep: &(After, After, After)) -> Vec<Stri
         ),
         (
             "player_artists_offset",
+            "not_mine_wl30",
+            1.2,
+            "the player apps never read the not_mine view: a compat caller reads their own library",
+        ),
+        (
+            "player_artists_offset",
             "not_mine_own_1000",
-            1.25,
+            1.35,
             "an artist page at an offset tests each artist's credits against the rule; closing drives from the person's own albums",
         ),
         (
@@ -7734,9 +7869,21 @@ async fn time_views(fixture: &Fixture, deep: &(After, After, After)) -> Vec<Stri
         // The reads outside the library lists on views nobody can reach
         // until own and remove ship: highest p95 of the pinned run.
         (
+            "suggestion_pools",
+            "own_10000",
+            1.1,
+            "own libraries are not reachable until the own-library stage; strict p95 flaps here",
+        ),
+        (
+            "suggestion_pools",
+            "not_mine_own_1000",
+            1.15,
+            "own libraries are not reachable until the own-library stage; strict p95 flaps here",
+        ),
+        (
             "home_latest",
             "own_10",
-            24.9,
+            32.0,
             "a small own library walks the release-date index probing holdings; closing drives from its members",
         ),
         (
@@ -8088,7 +8235,7 @@ async fn time_views(fixture: &Fixture, deep: &(After, After, After)) -> Vec<Stri
         (
             "albums_offset_6000",
             "not_mine_own_1000",
-            1.6,
+            1.8,
             "not_mine_own_1000 probes holdings across 6k album offset; closing needs per-user album order index",
         ),
         (
@@ -9024,6 +9171,31 @@ async fn player_read(
                 .await
                 .expect("player tracks"),
         ),
+        PlayerRead::TracksTitle => drop(
+            catalog
+                .tracks(view, &open, TrackOrder::Title, 50, 0)
+                .await
+                .expect("player tracks title"),
+        ),
+        PlayerRead::TracksNaturalDeep => drop(
+            catalog
+                .track_page(view, &open, TrackOrder::Natural, 1000, 99_000)
+                .await
+                .expect("player tracks natural deep"),
+        ),
+        PlayerRead::TracksPlayed => {
+            let played = TrackQuery {
+                listener: Some(listener.to_owned()),
+                ..TrackQuery::default()
+            };
+            let order = TrackOrder::By(OrderKey::LastPlayed, true);
+            drop(
+                catalog
+                    .tracks(view, &played, order, 50, 0)
+                    .await
+                    .expect("played tracks"),
+            );
+        }
         PlayerRead::TracksRandom => page(open, TrackOrder::Random).await,
         PlayerRead::TracksGenre => {
             let genre = TrackQuery {
@@ -9039,6 +9211,12 @@ async fn player_read(
             };
             page(search, TrackOrder::Album).await;
         }
+        PlayerRead::TracksOfRecordings => drop(
+            catalog
+                .tracks_of_recordings(view, &["p-rec-0000".to_owned()])
+                .await
+                .expect("tracks of recordings"),
+        ),
         PlayerRead::AlbumArtists => drop(
             catalog
                 .album_artist_page(view, None, false, 50, 0)
@@ -9074,6 +9252,12 @@ async fn player_read(
                 .artist_songs(view, "p-mbid-a0000")
                 .await
                 .expect("artist songs"),
+        ),
+        PlayerRead::HistoryAlbums => drop(
+            catalog
+                .history_albums(view, listener, false, 50, 0)
+                .await
+                .expect("recently played albums"),
         ),
     }
 }
@@ -9759,7 +9943,7 @@ async fn perf_100k_player_pages_hold_p95() {
                     .await
                     .map(|page| page.0.len()),
                 19 => player
-                    .history_albums("p-u1", false, 100, 0)
+                    .history_albums(&LibraryView::everything(), "p-u1", false, 100, 0)
                     .await
                     .map(|page| page.len()),
                 20 => player

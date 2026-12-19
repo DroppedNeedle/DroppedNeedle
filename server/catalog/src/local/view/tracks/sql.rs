@@ -142,6 +142,8 @@ droppedneedle_kernel::sql_choice! {
         Members,
         /// A track of theirs from some years.
         MembersOfYears,
+        /// Any streamable track of the person's own albums (player apps).
+        PlayerMembers,
         /// Any track of a whole-library person's removed albums.
         Removed,
         /// A track of their removed albums from some years.
@@ -482,16 +484,23 @@ pub(crate) fn view_track_count(lead: ViewCountLead) -> String {
 
 /// Random tracks from the person's own or removed albums (all years, or `t.year BETWEEN ? AND ?`).
 pub(crate) fn view_random_tracks(pick: RandomPick) -> String {
-    let (lead, years) = match pick {
-        RandomPick::Members => (ViewLead::Members, ""),
-        RandomPick::MembersOfYears => (ViewLead::Members, " AND t.year BETWEEN ? AND ?"),
-        RandomPick::Removed => (ViewLead::Removed, ""),
-        RandomPick::RemovedOfYears => (ViewLead::Removed, " AND t.year BETWEEN ? AND ?"),
+    let (lead, live, years) = match pick {
+        RandomPick::Members => (ViewLead::Members, LIVE_TRACK_WALK, ""),
+        RandomPick::MembersOfYears => (
+            ViewLead::Members,
+            LIVE_TRACK_WALK,
+            " AND t.year BETWEEN ? AND ?",
+        ),
+        RandomPick::PlayerMembers => (ViewLead::Members, "t.availability = 'indexed'", ""),
+        RandomPick::Removed => (ViewLead::Removed, LIVE_TRACK_WALK, ""),
+        RandomPick::RemovedOfYears => (
+            ViewLead::Removed,
+            LIVE_TRACK_WALK,
+            " AND t.year BETWEEN ? AND ?",
+        ),
     };
     let (from, clause) = lead.tracks();
-    format!(
-        "SELECT t.id FROM {from} WHERE {LIVE_TRACK_WALK}{clause}{years} ORDER BY random() LIMIT ?"
-    )
+    format!("SELECT t.id FROM {from} WHERE {live}{clause}{years} ORDER BY random() LIMIT ?")
 }
 
 /// Random tracks from a year span (`t.year BETWEEN ? AND ?`) filtered by `rule`.
