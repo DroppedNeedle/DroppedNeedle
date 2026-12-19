@@ -56,6 +56,10 @@ pub enum NzbgetError {
         /// The indexer's status code.
         status: u16,
     },
+    /// The indexer no longer has the release (code 300, HTTP 404 or 410):
+    /// the same link can never answer, so the release is blocklisted.
+    #[error("the indexer no longer has this release")]
+    NzbGone,
     /// The indexer is at its grab cap or asked us to slow down.
     #[error("the indexer is limiting NZB grabs")]
     NzbPaced {
@@ -527,6 +531,7 @@ impl NzbgetQueue {
             Err(NzbFetchError::Definitive { status, .. }) => {
                 return Err(NzbgetError::NzbRefused { status: *status });
             }
+            Err(NzbFetchError::Gone) => return Err(NzbgetError::NzbGone),
             Err(NzbFetchError::Paced { retry_after }) => {
                 return Err(NzbgetError::NzbPaced {
                     retry_after: *retry_after,

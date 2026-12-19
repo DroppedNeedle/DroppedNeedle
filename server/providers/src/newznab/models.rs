@@ -207,6 +207,44 @@ pub(crate) fn error_answer(root: &Element) -> Option<ErrorAnswer> {
     })
 }
 
+/// Newznab's code for a release the indexer no longer has.
+const NO_SUCH_ITEM: i32 = 300;
+
+/// The most an error answer may weigh before it is no longer read as one.
+const GONE_BODY_BYTES: usize = 16 * 1024;
+
+/// Whether `body` is an indexer's `<error code="300">` answer: the release
+/// is no longer there. Read as XML like every other `<error>`; a refused
+/// key or a reached limit is not this, whatever code it carries.
+#[must_use]
+pub fn release_gone(body: &[u8]) -> bool {
+    if body.len() > GONE_BODY_BYTES {
+        return false;
+    }
+    let Ok(root) = safe_parse(body) else {
+        return false;
+    };
+    matches!(
+        error_answer(&root),
+        Some(ErrorAnswer::Other {
+            code: NO_SUCH_ITEM,
+            ..
+        })
+    )
+}
+
+/// Whether `body` is an indexer's `<error>` answer that says something
+/// other than "no such item": a refused key, a limit, any other code. Under
+/// a 404 or 410 such an answer is the indexer speaking about the request,
+/// not about the release, so the release is not gone.
+#[must_use]
+pub fn other_error_answer(body: &[u8]) -> bool {
+    if body.len() > GONE_BODY_BYTES || release_gone(body) {
+        return false;
+    }
+    safe_parse(body).is_ok_and(|root| error_answer(&root).is_some())
+}
+
 pub(crate) fn parse_caps(root: &Element) -> NewznabCaps {
     let server = root.child("server");
     let limits = root.child("limits");

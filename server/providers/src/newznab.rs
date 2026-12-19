@@ -58,7 +58,7 @@ use crate::rates::{self, Rate, RateRow};
 use models::{ErrorAnswer, error_answer, parse_apilimits, parse_caps, parse_items, safe_parse};
 pub use models::{
     NewznabApiLimits, NewznabCaps, NewznabCategory, NewznabSubcategory, UsenetRelease,
-    days_from_civil, parse_rfc2822_date,
+    days_from_civil, other_error_answer, parse_rfc2822_date, release_gone,
 };
 
 /// The provider name errors carry, and the rate row every indexer's
@@ -109,6 +109,7 @@ pub static SPEC: Spec = Spec {
 static GRAB_SPEC: Spec = Spec {
     timeout: Duration::from_secs(60),
     max_body: MAX_NZB_BYTES,
+    classify: classify_grab,
     ..SPEC
 };
 
@@ -130,6 +131,31 @@ fn classify(answer: &Answer<'_>) -> Result<(), ProviderError> {
             retry_after: answer.retry_after(),
         }),
         Some(ErrorAnswer::Other { .. }) | None => Ok(()),
+    }
+}
+
+/// [`classify`] for a grab, which also reads what a refusal says about the
+/// release. Gone is [`ProviderError::NotFound`]: a 404 or 410, or another 4xx
+/// carrying `<error code="300">`. A 404 or 410 whose body is an `<error>`
+/// with another code (a limit, a refused key, a disabled indexer) speaks
+/// about the request, not the release, and stays a plain
+/// [`ProviderError::BadRequest`] with its status.
+fn classify_grab(answer: &Answer<'_>) -> Result<(), ProviderError> {
+    let verdict = classify(answer);
+    let body = answer.reply.bytes();
+    match (&verdict, answer.reply.status()) {
+        (Err(_), status @ (404 | 410)) => Err(if other_error_answer(body) {
+            ProviderError::BadRequest {
+                provider: SOURCE,
+                status,
+            }
+        } else {
+            ProviderError::NotFound { provider: SOURCE }
+        }),
+        (Err(ProviderError::BadRequest { .. }), _) if release_gone(body) => {
+            Err(ProviderError::NotFound { provider: SOURCE })
+        }
+        _ => verdict,
     }
 }
 

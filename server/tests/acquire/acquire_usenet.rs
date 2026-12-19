@@ -383,6 +383,152 @@ async fn a_direct_nzb_refusal_never_falls_back_to_addurl() {
     );
 }
 
+/// A release the indexer no longer has is told from every other failed
+/// grab on a direct link: code 300 under a 2xx or a 4xx, and 404 and 410,
+/// are `Gone`; a refused key, a limit, an outage or any other 4xx are
+/// still a plain refusal, and an error page that is not code 300 is still a
+/// rejected body. Both clients carry the verdict.
+#[tokio::test]
+async fn a_direct_nzb_link_tells_a_gone_release_from_other_failures() {
+    use axum::http::{StatusCode, Uri};
+    use droppedneedle_acquire::usenet::nzbget::NzbgetError;
+
+    const GONE: &str =
+        r#"<?xml version="1.0" encoding="UTF-8"?><error code="300" description="No such item"/>"#;
+    const KEY: &str =
+        r#"<?xml version="1.0"?><error code="100" description="Incorrect user credentials"/>"#;
+    const LIMIT: &str =
+        r#"<?xml version="1.0"?><error code="500" description="Request limit reached"/>"#;
+    const DISABLED: &str =
+        r#"<?xml version="1.0"?><error code="410" description="Indexer is disabled"/>"#;
+    const NO_FUNCTION: &str =
+        r#"<?xml version="1.0"?><error code="202" description="No such function"/>"#;
+    const NZB: &str = r#"<?xml version="1.0" encoding="utf-8"?><!DOCTYPE nzb PUBLIC "-//newzBin//DTD NZB 1.1//EN" "http://www.newzbin.com/DTD/nzb/nzb-1.1.dtd"><nzb xmlns="http://www.newzbin.com/DTD/2003/nzb"/>"#;
+
+    // `/<status>/<body>`: the status and the named body, whatever the link.
+    let router = axum::Router::new().fallback(axum::routing::get(|uri: Uri| async move {
+        let mut parts = uri.path().trim_matches('/').split('/');
+        let status = parts.next().and_then(|raw| raw.parse::<u16>().ok());
+        let body = match parts.next() {
+            Some("gone") => GONE,
+            Some("key") => KEY,
+            Some("limit") => LIMIT,
+            Some("disabled") => DISABLED,
+            Some("html") => "<html><title>Not found</title></html>",
+            Some("json") => r#"{"error":"gone"}"#,
+            Some("function") => NO_FUNCTION,
+            Some("nzb") => NZB,
+            _ => "",
+        };
+        (
+            StatusCode::from_u16(status.unwrap_or(500)).expect("status"),
+            body,
+        )
+    }));
+    let (base, _server) = serve_loopback(router).await.expect("link serves");
+    let mock = SabnzbdMock::new();
+    let (sab_base, _sab_server) = serve_loopback(mock.router()).await.expect("mock serves");
+    let mount = temp_dir("gone-direct");
+    let client = sab_client(&sab_base);
+    let queue = queue_for(&mock, &sab_base, mount.to_path_buf());
+
+    #[derive(Debug, PartialEq)]
+    enum Seen {
+        Nzb,
+        Gone,
+        Refused(u16),
+        Rejected,
+    }
+    let cases = [
+        ("200/nzb", Seen::Nzb),
+        ("200/gone", Seen::Gone),
+        ("200/function", Seen::Rejected),
+        ("200/key", Seen::Rejected),
+        ("404/none", Seen::Gone),
+        ("410/none", Seen::Gone),
+        ("404/html", Seen::Gone),
+        ("410/json", Seen::Gone),
+        ("410/gone", Seen::Gone),
+        // A 404 or 410 whose body is an indexer error of another code speaks
+        // about the request, not the release.
+        ("404/limit", Seen::Refused(404)),
+        ("404/key", Seen::Refused(404)),
+        ("410/disabled", Seen::Refused(410)),
+        ("410/function", Seen::Refused(410)),
+        ("400/gone", Seen::Gone),
+        ("409/gone", Seen::Gone),
+        ("400/none", Seen::Refused(400)),
+        ("400/key", Seen::Refused(400)),
+        ("401/gone", Seen::Refused(401)),
+        ("403/gone", Seen::Refused(403)),
+        ("429/gone", Seen::Refused(429)),
+        ("500/gone", Seen::Refused(500)),
+        ("503/none", Seen::Refused(503)),
+    ];
+    for (path, expected) in cases {
+        let url = format!("{base}/{path}");
+        let seen = match client.fetch_nzb(&url, TIMEOUT).await {
+            Ok(_) => Seen::Nzb,
+            Err(NzbFetchError::Gone) => Seen::Gone,
+            Err(NzbFetchError::Definitive { status, .. }) => Seen::Refused(status),
+            Err(NzbFetchError::ContentRejection { .. }) => Seen::Rejected,
+            Err(other) => panic!("{path}: {other:?}"),
+        };
+        assert_eq!(seen, expected, "{path}");
+    }
+
+    // SABnzbd and NZBGet each name it, and hand the client nothing.
+    for path in ["200/gone", "404/none", "410/none", "400/gone"] {
+        let url = format!("{base}/{path}");
+        let err = queue
+            .enqueue_album("t-gone", Some(&url), NzbGrab::Direct, None, None, None)
+            .await
+            .expect_err("the release is gone");
+        assert!(matches!(err, SabnzbdError::NzbGone), "{path}: {err:?}");
+        assert!(!err.to_string().contains("127.0.0.1"), "{err}");
+    }
+    for path in ["404/limit", "410/disabled"] {
+        let url = format!("{base}/{path}");
+        let err = queue
+            .enqueue_album("t-gone", Some(&url), NzbGrab::Direct, None, None, None)
+            .await
+            .expect_err("the grab fails");
+        assert!(
+            matches!(err, SabnzbdError::NzbRefused { .. }),
+            "{path}: {err:?}"
+        );
+    }
+    assert!(mock.state().add_file_requests.is_empty());
+    assert!(mock.state().add_url_requests.is_empty());
+
+    let nzbget = droppedneedle_testkit::nzbget::NzbgetMock::new();
+    let (nzbget_base, _nzbget_server) = serve_loopback(nzbget.router()).await.expect("serves");
+    let nzbget_queue = usenet::nzbget::NzbgetQueue::new(
+        usenet::nzbget::NzbgetClient::new(
+            http(),
+            grab_http(),
+            public_grab_http(),
+            &nzbget_base,
+            "",
+            "",
+            3,
+            Duration::from_millis(1),
+        ),
+        &nzbget_base,
+        mount.join("nzbget"),
+        test_policy(),
+    );
+    for path in ["200/gone", "404/none", "410/none"] {
+        let url = format!("{base}/{path}");
+        let err = nzbget_queue
+            .enqueue_album("t-gone", Some(&url), NzbGrab::Direct, None, None, None)
+            .await
+            .expect_err("the release is gone");
+        assert!(matches!(err, NzbgetError::NzbGone), "{path}: {err:?}");
+    }
+    assert!(nzbget.calls_to("append").is_empty());
+}
+
 /// A native indexer's grab that its client refuses by policy is a definite
 /// answer: the URL is never handed to SABnzbd's addurl.
 #[tokio::test]

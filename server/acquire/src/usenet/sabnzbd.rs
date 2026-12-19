@@ -29,7 +29,7 @@ use droppedneedle_kernel::http_client::{
     url_is_always_blocked_literal, url_is_non_public_literal, web_hop,
 };
 use droppedneedle_providers::executor::decode_failure;
-use droppedneedle_providers::newznab::NewznabClient;
+use droppedneedle_providers::newznab::{NewznabClient, other_error_answer, release_gone};
 use droppedneedle_providers::{PayloadKind, ProviderError, RequestPriority};
 
 pub use super::sabnzbd_models::{
@@ -73,6 +73,10 @@ pub enum SabnzbdError {
         /// The indexer's status code.
         status: u16,
     },
+    /// The indexer no longer has the release (code 300, HTTP 404 or 410):
+    /// the same link can never answer, so the release is blocklisted.
+    #[error("the indexer no longer has this release")]
+    NzbGone,
     /// The indexer is at its grab cap or asked us to slow down; the release
     /// is fine, so nothing is held against it.
     #[error("the indexer is limiting NZB grabs")]
@@ -144,6 +148,11 @@ pub enum NzbFetchError {
         /// Body snippet.
         snippet: String,
     },
+    /// The indexer no longer has the release: HTTP 404 or 410, or an
+    /// `<error code="300">` answer under any status but a refusal of the
+    /// key or a rate limit. Never addurl'd.
+    #[error("the indexer no longer has this release")]
+    Gone,
     /// The indexer answered with a non-NZB body (an error/limit page):
     /// a deterministic rejection, blocklist-worthy, never addurl'd.
     #[error("indexer returned a non-NZB body (likely an error/limit page), not an NZB")]
@@ -867,8 +876,14 @@ pub(super) async fn fetch_nzb(
     };
     let status = response.status().as_u16();
     if status >= 400 {
-        let snippet = response_snippet(response).await;
-        return Err(NzbFetchError::Definitive { status, snippet });
+        let bytes = read_capped(response, 8 * 1024).await.unwrap_or_default();
+        if release_gone_status(status, &bytes) {
+            return Err(NzbFetchError::Gone);
+        }
+        return Err(NzbFetchError::Definitive {
+            status,
+            snippet: snippet_of(&bytes),
+        });
     }
     let content_type = response
         .headers()
@@ -987,21 +1002,93 @@ pub(super) fn snippet_of(bytes: &[u8]) -> String {
         .collect()
 }
 
-/// The NZB head check: `<?xml` or `<nzb` up front, or
-/// `<nzb` anywhere in the first 512 bytes.
+/// How much of a body the NZB head check reads.
+const NZB_HEAD_BYTES: usize = 16 * 1024;
+
+/// Whether an answer to an NZB fetch says the release is gone: HTTP 404 or
+/// 410 (unless the body is an `<error>` with another code, which speaks
+/// about the request), or another 4xx that carries `<error code="300">`. A
+/// refused key (401, 403) and a rate limit (429) never are.
+fn release_gone_status(status: u16, body: &[u8]) -> bool {
+    match status {
+        404 | 410 => !other_error_answer(body),
+        401 | 403 | 429 => false,
+        400..=499 => release_gone(body),
+        _ => false,
+    }
+}
+
+/// The NZB head check, on the first [`NZB_HEAD_BYTES`] of a body: an NZB
+/// is a document whose root element is `nzb` (any prefix, any case), after
+/// its declaration, comments and doctype. A document with another root,
+/// such as an indexer's `<error>`, is not one, whatever it starts with.
+/// When the head ends before a root element shows (a very long prologue,
+/// or text ahead of the document), the earlier test decides: `<?xml` or
+/// `<nzb` up front, or `<nzb` anywhere in the head.
 fn looks_like_nzb(head: &[u8]) -> bool {
-    let trimmed: Vec<u8> = head
-        .iter()
-        .skip_while(|byte| byte.is_ascii_whitespace())
-        .copied()
-        .collect();
-    let lower: Vec<u8> = trimmed
-        .iter()
-        .map(|byte| byte.to_ascii_lowercase())
-        .collect();
+    if let Some(root) = root_element(head) {
+        return root.eq_ignore_ascii_case(b"nzb");
+    }
+    let lower = head
+        .strip_prefix(b"\xEF\xBB\xBF".as_slice())
+        .unwrap_or(head)
+        .trim_ascii_start()
+        .to_ascii_lowercase();
     lower.starts_with(b"<?xml")
         || lower.starts_with(b"<nzb")
         || lower.windows(4).any(|w| w == b"<nzb")
+}
+
+/// The local name of the first element in `head`, after a byte-order mark,
+/// white space, processing instructions (the XML declaration), comments and
+/// a doctype with its internal subset. `None` when the head ends first or
+/// is not an XML document.
+fn root_element(head: &[u8]) -> Option<&[u8]> {
+    let mut rest = head
+        .strip_prefix(b"\xEF\xBB\xBF".as_slice())
+        .unwrap_or(head);
+    loop {
+        rest = rest.trim_ascii_start();
+        rest = rest.strip_prefix(b"<")?;
+        if let Some(after) = rest.strip_prefix(b"?") {
+            rest = after.split_at(find(after, b"?>")? + 2).1;
+        } else if let Some(after) = rest.strip_prefix(b"!--") {
+            rest = after.split_at(find(after, b"-->")? + 3).1;
+        } else if let Some(after) = rest.strip_prefix(b"!") {
+            rest = after.split_at(declaration_end(after)? + 1).1;
+        } else {
+            let name_end = rest
+                .iter()
+                .position(|byte| byte.is_ascii_whitespace() || matches!(byte, b'>' | b'/'))?;
+            let name = &rest[..name_end];
+            return Some(name.rsplit(|byte| *byte == b':').next().unwrap_or(name));
+        }
+    }
+}
+
+/// Where `needle` starts in `haystack`.
+fn find(haystack: &[u8], needle: &[u8]) -> Option<usize> {
+    haystack
+        .windows(needle.len())
+        .position(|window| window == needle)
+}
+
+/// The `>` that ends a `<!DOCTYPE ...>` declaration, past quoted text and
+/// an internal subset in brackets.
+fn declaration_end(text: &[u8]) -> Option<usize> {
+    let (mut quote, mut depth) = (None, 0_usize);
+    for (at, byte) in text.iter().enumerate() {
+        match (quote, byte) {
+            (Some(open), close) if open == *close => quote = None,
+            (Some(_), _) => {}
+            (None, b'"' | b'\'') => quote = Some(*byte),
+            (None, b'[') => depth += 1,
+            (None, b']') => depth = depth.saturating_sub(1),
+            (None, b'>') if depth == 0 => return Some(at),
+            (None, _) => {}
+        }
+    }
+    None
 }
 
 /// The one file field SABnzbd reads: field `name`, filename
@@ -1130,9 +1217,11 @@ fn checked_nzb(
     status: u16,
     content_type: Option<String>,
 ) -> Result<Vec<u8>, NzbFetchError> {
-    let head: Vec<u8> = bytes.iter().take(512).copied().collect();
-    if looks_like_nzb(&head) {
+    if looks_like_nzb(&bytes[..bytes.len().min(NZB_HEAD_BYTES)]) {
         return Ok(bytes);
+    }
+    if release_gone(&bytes) {
+        return Err(NzbFetchError::Gone);
     }
     Err(NzbFetchError::ContentRejection {
         status,
@@ -1170,9 +1259,9 @@ fn grab_failed(error: &ProviderError) -> NzbFetchError {
         ProviderError::Invalid { .. } | ProviderError::Redirect { .. } => {
             return NzbFetchError::Refused("the indexer refused the NZB address");
         }
+        ProviderError::NotFound { .. } => return NzbFetchError::Gone,
         ProviderError::Unauthorized { .. } | ProviderError::Rejected { .. } => 401,
         ProviderError::Forbidden { .. } => 403,
-        ProviderError::NotFound { .. } => 404,
         ProviderError::Unavailable { .. } => 503,
         ProviderError::BadRequest { status, .. } | ProviderError::Server { status, .. } => *status,
         _ => 502,
@@ -1431,6 +1520,7 @@ impl SabnzbdQueue {
             Err(NzbFetchError::Definitive { status, .. }) => {
                 return Err(SabnzbdError::NzbRefused { status });
             }
+            Err(NzbFetchError::Gone) => return Err(SabnzbdError::NzbGone),
             Err(NzbFetchError::Paced { retry_after }) => {
                 return Err(SabnzbdError::NzbPaced { retry_after });
             }
@@ -2143,6 +2233,67 @@ mod tests {
             posix_parts("/complete/../../etc/./job\\..\\x"),
             ["complete", "etc", "job", "x"]
         );
+    }
+
+    #[test]
+    fn only_a_document_rooted_in_nzb_looks_like_one() {
+        const DOCTYPE: &str = r#"<!DOCTYPE nzb PUBLIC "-//newzBin//DTD NZB 1.1//EN" "http://www.newzbin.com/DTD/nzb/nzb-1.1.dtd">"#;
+        let long_comment = format!("<!-- {} -->", "x".repeat(2_000));
+        let nzbs = [
+            r#"<nzb xmlns="http://www.newzbin.com/DTD/2003/nzb"><file/></nzb>"#.to_owned(),
+            format!(r#"<?xml version="1.0" encoding="utf-8"?>{DOCTYPE}<nzb>"#),
+            format!("<?xml version=\"1.0\"?>\r\n{DOCTYPE}\r\n<nzb>"),
+            format!("\u{feff}<?xml version=\"1.0\"?>{DOCTYPE}<nzb>"),
+            "  \n<?XML version=\"1.0\"?><NZB>".to_owned(),
+            r#"<?xml version="1.0"?><n:nzb xmlns:n="http://www.newzbin.com/DTD/2003/nzb">"#
+                .to_owned(),
+            r#"<?xml version="1.0"?><!-- <error code="300"/> --><nzb>"#.to_owned(),
+            format!(r#"<?xml version="1.0"?>{long_comment}{DOCTYPE}<nzb>"#),
+            r#"<?xml version="1.0"?><!DOCTYPE nzb [ <!ENTITY a "x>y"> ]><nzb>"#.to_owned(),
+            // The head ends inside the prologue: the earlier test decides.
+            format!(r#"<?xml version="1.0"?>{}"#, &long_comment[..1_000]),
+            "text ahead <nzb>".to_owned(),
+        ];
+        for nzb in &nzbs {
+            assert!(looks_like_nzb(nzb.as_bytes()), "{nzb:.80}");
+        }
+        let others = [
+            r#"<?xml version="1.0" encoding="UTF-8"?><error code="300" description="No such item"/>"#.to_owned(),
+            "<?xml version=\"1.0\"?>\n<error code=\"300\"/>".to_owned(),
+            "\u{feff}<?xml version=\"1.0\"?><ERROR code=\"300\"/>".to_owned(),
+            r#"<?xml version="1.0"?><newznab:error code="300"/>"#.to_owned(),
+            format!(r#"<?xml version="1.0"?>{long_comment}<error code="300"/>"#),
+            r#"<?xml version="1.0"?><rss><nzb/></rss>"#.to_owned(),
+            "<html><body>API limit reached</body></html>".to_owned(),
+            r#"{"error":"nzb"}"#.to_owned(),
+            String::new(),
+        ];
+        for other in &others {
+            assert!(!looks_like_nzb(other.as_bytes()), "{other:.80}");
+        }
+    }
+
+    #[test]
+    fn a_missing_release_is_told_from_a_refusal() {
+        let gone = br#"<?xml version="1.0"?><error code="300" description="No such item"/>"#;
+        let key =
+            br#"<?xml version="1.0"?><error code="100" description="Incorrect user credentials"/>"#;
+        for (status, body, expected) in [
+            (404, &b""[..], true),
+            (410, b"", true),
+            (404, b"<html>", true),
+            (400, gone, true),
+            (422, gone, true),
+            (400, key, false),
+            (400, b"", false),
+            (401, gone, false),
+            (403, gone, false),
+            (429, gone, false),
+            (500, gone, false),
+            (503, gone, false),
+        ] {
+            assert_eq!(release_gone_status(status, body), expected, "{status}");
+        }
     }
 
     #[test]

@@ -34,12 +34,12 @@ use super::client_error::ClientError;
 use super::downloads::TrackPosition;
 use super::downloads::journal::Journal;
 use super::downloads::plan::ExpectedTrack;
-use super::downloads::quarantine::Blocklist;
+use super::downloads::quarantine::{Blocklist, QUARANTINE_TTL_SECONDS, QuarantineReason};
 use super::downloads::source_tag::SourceTag;
 use super::downloads::sources::{
     DownloadSource, Materialization, OrphanOwnership, SourceError, SourceHandle, TransferProgress,
 };
-use super::downloads::store::TaskRow;
+use super::downloads::store::{TaskOutcome, TaskRow};
 use super::landing::ports::LandingLibrary;
 use super::landing::specs::EditionMarkerSeverity;
 use super::reason::Reason;
@@ -198,6 +198,7 @@ fn sab_error(error: SabnzbdError) -> SourceError {
         SabnzbdError::RejectedNzb
         | SabnzbdError::RejectedNzbUrl
         | SabnzbdError::MissingNzbUrl
+        | SabnzbdError::NzbGone
         | SabnzbdError::NzbTooLarge => {
             SourceError::rejected(Reason::DownloadFailed, error.to_string())
         }
@@ -218,6 +219,7 @@ fn nzbget_error(error: NzbgetError) -> SourceError {
         NzbgetError::RejectedNzb
         | NzbgetError::RejectedNzbUrl
         | NzbgetError::MissingNzbUrl
+        | NzbgetError::NzbGone
         | NzbgetError::NzbTooLarge => {
             SourceError::rejected(Reason::DownloadFailed, error.to_string())
         }
@@ -1532,7 +1534,7 @@ impl UsenetSource {
         let index = candidate_index.max(0) as usize;
         // The automatic search review's pick of a copy a landing turned
         // down for the album is dropped: the walk below finds another.
-        let automatic = automatic_blocklist(&self.journal, &task, &SourceTag::Usenet).await?;
+        let mut automatic = automatic_blocklist(&self.journal, &task, &SourceTag::Usenet).await?;
         let pin = match job_candidates(
             &self.journal,
             &task,
@@ -1593,8 +1595,9 @@ impl UsenetSource {
             .filter(|cat| !cat.is_empty() && *cat != "*");
         // The release a person picked, found again by its identity (even
         // outside the download settings: they judged it): the NZB link is
-        // never stored. A paced grab waits for that release; another one is
-        // never fetched behind the person's back.
+        // never stored. A paced grab waits for that release; no other Usenet
+        // release is fetched in its place.
+        let mut pin_gone = false;
         if let Some(Pin::Release { identity }) = &pin {
             let search = self
                 .unblocked_albums(&target, &blocked, RequestPriority::BackgroundSync)
@@ -1626,48 +1629,141 @@ impl UsenetSource {
                 ));
             };
             check_before_enqueue(&self.journal, task_id).await?;
-            let handle = self
+            match self
                 .add_release(adds, &task, &job_name, &pick, category)
                 .await
-                .map_err(usenet_error)?;
-            return Ok(SourceHandle {
-                job_name: handle.job_name,
-                nzo_id: handle.nzo_id,
-                release_identity: usenet_identity(&pick.usenet.title, pick.usenet.size_bytes),
-                pinned: true,
-                ..SourceHandle::new(SourceTag::Usenet)
-            });
-        }
-        let tried = tried_releases(&self.journal, task_id, &SourceTag::Usenet).await?;
-        let hits = match self.pick(&task, &target, &automatic, &tried).await {
-            Ok(hits) => hits,
-            Err(reason) => {
-                // A capped indexer may hold the release; wait it out instead
-                // of failing the task as having no source.
-                if let Some(wait) = self.indexer_wait() {
-                    return Err(SourceError::Paced {
-                        detail: format!("usenet indexers are at their grab caps for {task_id}"),
-                        retry_after: Some(wait.as_secs()),
+            {
+                Ok(handle) => {
+                    return Ok(SourceHandle {
+                        job_name: handle.job_name,
+                        nzo_id: handle.nzo_id,
+                        release_identity: usenet_identity(
+                            &pick.usenet.title,
+                            pick.usenet.size_bytes,
+                        ),
+                        pinned: true,
+                        ..SourceHandle::new(SourceTag::Usenet)
                     });
                 }
-                return Err(SourceError::rejected(
-                    reason,
-                    format!("usenet has no candidate {candidate_index} for {task_id}"),
-                ));
+                Err(error) if error.is_gone() => {
+                    self.block_gone(&task, &pick).await?;
+                    // No other Usenet release takes the place of the one a
+                    // person picked; the worker still asks the other
+                    // download sources.
+                    if task.picked_by_person {
+                        return Err(SourceError::rejected(
+                            Reason::DownloadFailed,
+                            "The Usenet release you picked is no longer at its indexer.",
+                        ));
+                    }
+                    // The review's pick is gone: the walk below takes
+                    // another, and the blocklist it reads now holds this one.
+                    automatic =
+                        automatic_blocklist(&self.journal, &task, &SourceTag::Usenet).await?;
+                    pin_gone = true;
+                }
+                Err(error) => return Err(usenet_error(error)),
             }
-        };
-        let mut pacing = Pacing::default();
-        if let Some(handle) = self
-            .enqueue_hits(&task, &job_name, category, hits, &mut pacing)
-            .await?
-        {
-            return Ok(handle);
         }
-        // Every eligible release was on an indexer that is pacing grabs.
+        let mut tried = tried_releases(&self.journal, task_id, &SourceTag::Usenet).await?;
+        let mut pacing = Pacing::default();
+        // Whether this call found a release its indexer no longer has,
+        // the review's pick above included.
+        let mut gone = pin_gone;
+        loop {
+            let hits = match self.pick(&task, &target, &automatic, &tried).await {
+                Ok(hits) => hits,
+                Err(reason) => {
+                    // A capped indexer may hold the release; wait it out
+                    // instead of failing the task as having no source.
+                    if let Some(wait) = self.indexer_wait() {
+                        return Err(SourceError::Paced {
+                            detail: format!("usenet indexers are at their grab caps for {task_id}"),
+                            retry_after: Some(wait.as_secs()),
+                        });
+                    }
+                    // Nothing is left because the releases were gone, not
+                    // because there never was one.
+                    let reason = match reason {
+                        Reason::NoSource if gone => Reason::DownloadFailed,
+                        other => other,
+                    };
+                    return Err(SourceError::rejected(
+                        reason,
+                        format!("usenet has no candidate {candidate_index} for {task_id}"),
+                    ));
+                }
+            };
+            let seen = pacing.gone.len();
+            if let Some(handle) = self
+                .enqueue_hits(&task, &job_name, category, hits, &mut pacing)
+                .await?
+            {
+                return Ok(handle);
+            }
+            let found = pacing.gone.len() > seen;
+            gone |= found;
+            // Waiting helps only when an indexer paced, so an indexer that
+            // paced ends the call. Otherwise, when this round blocklisted
+            // releases, the selection is read again: it may hold the
+            // release for the title alone, or one an indexer that listed
+            // nothing before has. Every round adds a release to the
+            // blocklist and to `tried`, so the walk ends.
+            if !found || !pacing.indexers.is_empty() {
+                break;
+            }
+            tried.extend(pacing.gone.iter().cloned());
+            automatic = automatic_blocklist(&self.journal, &task, &SourceTag::Usenet).await?;
+        }
+        // Every release was paced, gone or both.
+        if pacing.indexers.is_empty() {
+            return Err(SourceError::rejected(
+                Reason::DownloadFailed,
+                format!("usenet indexers no longer have the releases for {task_id}"),
+            ));
+        }
         Err(SourceError::Paced {
             detail: format!("usenet indexers are pacing grabs for {task_id}"),
             retry_after: pacing.shortest,
         })
+    }
+
+    /// Blocklist a release its indexer no longer has, as a failed download
+    /// is: this identity, the task's album, the usual 7 days. A journal that
+    /// cannot be written is a local fault, so the task backs off and asks
+    /// the indexer again, never loops on the release unrecorded.
+    async fn block_gone(&self, task: &TaskRow, hit: &IndexerResult) -> Result<(), SourceError> {
+        const DETAIL: &str = "the indexer no longer has this release";
+        let source = SourceTag::Usenet.to_string();
+        let recorded = source.clone();
+        let identity = usenet_identity(&hit.usenet.title, hit.usenet.size_bytes);
+        let scope = Some(task.release_group_mbid.clone()).filter(|group| !group.is_empty());
+        let now = self.journal.db().now_unix_f64();
+        self.journal
+            .run("downloads.quarantine", move |store| {
+                store.record_quarantine(
+                    &recorded,
+                    &identity,
+                    QuarantineReason::DownloadFailed.as_str(),
+                    Some(TaskOutcome::new(Reason::DownloadFailed, DETAIL)),
+                    scope.as_deref(),
+                    now,
+                    QUARANTINE_TTL_SECONDS,
+                )
+            })
+            .await
+            .map_err(|error| SourceError::LocalFault(error.to_string()))?;
+        // The line the worker writes for every block, with the indexer.
+        tracing::info!(
+            task_id = %task.id,
+            source = %source,
+            blocklist = QuarantineReason::DownloadFailed.as_str(),
+            code = Reason::DownloadFailed.code(),
+            detail = DETAIL,
+            indexer = %hit.usenet.indexer_id,
+            "download source blocklisted"
+        );
+        Ok(())
     }
 
     /// Add one release through the client new jobs go to.
@@ -1714,8 +1810,9 @@ impl UsenetSource {
 
     /// Enqueue the first release that can be grabbed now. A release whose
     /// indexer is at its cap or resting is left for another indexer's; a
-    /// grab the indexer paces moves on the same way. `None` when every
-    /// release was paced, with `pacing` naming the wait.
+    /// grab the indexer paces moves on the same way, and one its indexer no
+    /// longer has is blocklisted and passed over. `None` when none was
+    /// taken, with `pacing` naming the indexers that paced and the wait.
     async fn enqueue_hits(
         &self,
         task: &TaskRow,
@@ -1754,6 +1851,12 @@ impl UsenetSource {
                 }
                 Err(UsenetError::Nzbget(NzbgetError::NzbPaced { retry_after })) => {
                     pacing.note(&indexer_id, retry_after);
+                }
+                Err(error) if error.is_gone() => {
+                    self.block_gone(task, &hit).await?;
+                    pacing
+                        .gone
+                        .push(usenet_identity(&hit.usenet.title, hit.usenet.size_bytes));
                 }
                 Err(error) => return Err(usenet_error(error)),
             }
@@ -1918,12 +2021,14 @@ impl UsenetSource {
     }
 }
 
-/// The indexers one enqueue walk found pacing grabs, and the shortest wait
-/// any of them named.
+/// What one enqueue walk found: the indexers pacing grabs and the shortest
+/// wait any of them named, and the releases blocklisted as gone.
 #[derive(Default)]
 struct Pacing {
     indexers: HashSet<String>,
     shortest: Option<u64>,
+    /// The identities of the releases blocklisted as gone, in this call.
+    gone: Vec<String>,
 }
 
 impl Pacing {
