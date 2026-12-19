@@ -77,6 +77,8 @@ pub mod names {
     pub const PLAYLIST_IMPORTED: &str = "playlist_imported";
     /// A synced playlist took new songs or requested some.
     pub const PLAYLIST_SYNC_CHANGED: &str = "playlist_sync_changed";
+    /// A Spotify saved-albums import finished.
+    pub const SAVED_ALBUMS_IMPORTED: &str = "saved_albums_imported";
     /// The user's drop-import job moved.
     pub const DROP_IMPORT_UPDATED: &str = "drop_import_updated";
     /// The user's weekly mix was rebuilt (or could not be).
@@ -106,7 +108,7 @@ pub mod names {
     pub const LAYOUT_SHARED_CHANGED: &str = "layout.shared_changed";
 
     /// Every event name the stream sends.
-    pub const ALL: [&str; 23] = [
+    pub const ALL: [&str; 24] = [
         STREAM_HELLO,
         ACTIVITY_CHANGED,
         NOW_PLAYING,
@@ -117,6 +119,7 @@ pub mod names {
         REQUEST_IMPORTED,
         PLAYLIST_IMPORTED,
         PLAYLIST_SYNC_CHANGED,
+        SAVED_ALBUMS_IMPORTED,
         DROP_IMPORT_UPDATED,
         PERSONAL_MIX_REFRESHED,
         CONCERTS_NEW,
@@ -195,6 +198,9 @@ pub enum StreamEvent {
     /// To one user: a synced playlist took new songs or requested some.
     #[serde(rename = "playlist_sync_changed")]
     PlaylistSyncChanged(PlaylistSyncChanged),
+    /// To one user: their Spotify saved-albums import finished.
+    #[serde(rename = "saved_albums_imported")]
+    SavedAlbumsImported(SavedAlbumsImported),
     /// To one user: their drop-import job moved.
     #[serde(rename = "drop_import_updated")]
     DropImportUpdated(DropImportUpdated),
@@ -341,6 +347,26 @@ pub struct PlayQueueChanged {
 pub struct PlaylistImported {
     /// The filled playlist.
     pub playlist_id: String,
+    /// Id for de-duplication.
+    pub event_id: String,
+}
+
+/// `saved_albums_imported`: a Spotify saved-albums import finished, with
+/// what it did.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, ToSchema)]
+pub struct SavedAlbumsImported {
+    /// Albums asked for.
+    pub requested: u32,
+    /// Albums the library has that became favorites now.
+    pub favorited: u32,
+    /// Albums the library has.
+    pub in_library: u32,
+    /// Albums already asked for, or rejected before.
+    pub skipped: u32,
+    /// Albums left un-asked because the quota or storage is full.
+    pub over_quota: u32,
+    /// `Artist - Album` of each album MusicBrainz didn't prove.
+    pub not_found: Vec<String>,
     /// Id for de-duplication.
     pub event_id: String,
 }
@@ -533,6 +559,8 @@ pub enum UserNotice {
     PlaylistImported(PlaylistImported),
     /// `playlist_sync_changed`.
     PlaylistSyncChanged(PlaylistSyncChanged),
+    /// `saved_albums_imported`.
+    SavedAlbumsImported(SavedAlbumsImported),
     /// `drop_import_updated`.
     DropImportUpdated(DropImportUpdated),
     /// `personal_mix_refreshed`.
@@ -564,6 +592,7 @@ impl UserNotice {
             Self::RequestImported(_) => names::REQUEST_IMPORTED,
             Self::PlaylistImported(_) => names::PLAYLIST_IMPORTED,
             Self::PlaylistSyncChanged(_) => names::PLAYLIST_SYNC_CHANGED,
+            Self::SavedAlbumsImported(_) => names::SAVED_ALBUMS_IMPORTED,
             Self::DropImportUpdated(_) => names::DROP_IMPORT_UPDATED,
             Self::PersonalMixRefreshed(_) => names::PERSONAL_MIX_REFRESHED,
             Self::ConcertsNew(_) => names::CONCERTS_NEW,
@@ -585,6 +614,7 @@ impl UserNotice {
             Self::RequestImported(payload) => serde_json::to_string(payload),
             Self::PlaylistImported(payload) => serde_json::to_string(payload),
             Self::PlaylistSyncChanged(payload) => serde_json::to_string(payload),
+            Self::SavedAlbumsImported(payload) => serde_json::to_string(payload),
             Self::DropImportUpdated(payload) => serde_json::to_string(payload),
             Self::PersonalMixRefreshed(payload) => serde_json::to_string(payload),
             Self::ConcertsNew(payload) => serde_json::to_string(payload),

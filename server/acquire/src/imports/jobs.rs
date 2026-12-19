@@ -23,16 +23,19 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use droppedneedle_kernel::db::{Db, DbError, Lane};
-use droppedneedle_kernel::events::{EventHub, PlaylistImported, UserNotice, new_event_id};
+use droppedneedle_kernel::events::{
+    EventHub, PlaylistImported, SavedAlbumsImported, UserNotice, new_event_id,
+};
 use droppedneedle_kernel::jobs::BoxFuture;
 use droppedneedle_kernel::jobs::queue::{
     JobCtx, JobError, JobHandler, JobKind, JobQueue, KindSpec, Outcome, PAYLOAD_INVALID, State,
 };
 use serde::{Deserialize, Serialize};
 
-use super::LIKED_SONGS_REF;
+use super::saved_albums::{SavedAlbumsFiling, SavedAlbumsTaken};
 use super::spotify::{ImportFailure, SpotifyImportService};
 use super::spotify_client::SpotifyError;
+use super::{LIKED_SONGS_REF, SAVED_ALBUMS_REF};
 
 /// The import job kind.
 pub const KIND: JobKind = JobKind::new("spotify.import");
@@ -184,20 +187,50 @@ impl SpotifyImports {
 /// Runs [`KIND`] jobs through the import service.
 pub struct SpotifyImportJobs {
     service: Arc<SpotifyImportService>,
+    saved: Arc<SavedAlbumsFiling>,
     events: EventHub,
 }
 
 impl SpotifyImportJobs {
-    /// Imports run by `service`; each finished one is announced on
-    /// `events`.
-    pub fn new(service: Arc<SpotifyImportService>, events: EventHub) -> Self {
-        Self { service, events }
+    /// Imports run by `service`, saved albums filed by `saved`; each
+    /// finished one is announced on `events`.
+    pub fn new(
+        service: Arc<SpotifyImportService>,
+        saved: Arc<SavedAlbumsFiling>,
+        events: EventHub,
+    ) -> Self {
+        Self {
+            service,
+            saved,
+            events,
+        }
     }
+}
+
+/// Read the user's saved albums and file them.
+async fn import_saved_albums(
+    service: &SpotifyImportService,
+    saved: &SavedAlbumsFiling,
+    user_id: &str,
+) -> Result<SavedAlbumsTaken, ImportFailure> {
+    let albums = service.saved_albums(user_id).await?;
+    let owner = service
+        .account(user_id)
+        .await?
+        .ok_or(ImportFailure::Spotify(SpotifyError::NotLinked))?;
+    saved
+        .take(&owner, &albums)
+        .await
+        .map_err(|error| ImportFailure::Spotify(SpotifyError::Store(format!("{error:?}"))))
 }
 
 impl JobHandler for SpotifyImportJobs {
     fn run(&self, job: JobCtx) -> BoxFuture<'static, Outcome> {
-        let (service, events) = (self.service.clone(), self.events.clone());
+        let (service, saved, events) = (
+            self.service.clone(),
+            self.saved.clone(),
+            self.events.clone(),
+        );
         Box::pin(async move {
             let Ok(import) = job.payload::<ImportJob>() else {
                 return Outcome::Fail {
@@ -205,18 +238,22 @@ impl JobHandler for SpotifyImportJobs {
                 };
             };
             let mut changes = service.settings_changes();
-            let result = service
-                .populate_playlist(
-                    &import.user_id,
-                    &import.spotify_playlist_id,
-                    &import.playlist_id,
-                )
-                .await;
+            let result = if import.spotify_playlist_id == SAVED_ALBUMS_REF {
+                import_saved_albums(&service, &saved, &import.user_id)
+                    .await
+                    .map(|taken| announce_saved_albums(&events, &import.user_id, taken))
+            } else {
+                service
+                    .populate_playlist(
+                        &import.user_id,
+                        &import.spotify_playlist_id,
+                        &import.playlist_id,
+                    )
+                    .await
+                    .map(|_| announce_playlist_imported(&events, &import))
+            };
             let code = match result {
-                Ok(_) => {
-                    announce_playlist_imported(&events, &import);
-                    return Outcome::Done;
-                }
+                Ok(()) => return Outcome::Done,
                 // The settings read logs its own failure, once per revision.
                 // The job waits for a save, then goes back without spending
                 // its attempt.
@@ -235,11 +272,13 @@ impl JobHandler for SpotifyImportJobs {
                     UNAVAILABLE
                 }
                 // A collaborative playlist the person follows but has not
-                // joined is listed, and refused here. Liked Songs is never
-                // such a playlist.
+                // joined is listed, and refused here. Liked Songs and saved
+                // albums are never such a playlist.
                 Err(ImportFailure::Spotify(SpotifyError::Forbidden)) => {
                     tracing::warn!("spotify import refused (403)");
-                    if import.spotify_playlist_id == LIKED_SONGS_REF {
+                    if [LIKED_SONGS_REF, SAVED_ALBUMS_REF]
+                        .contains(&import.spotify_playlist_id.as_str())
+                    {
                         UNAVAILABLE
                     } else {
                         FORBIDDEN
@@ -260,6 +299,14 @@ impl JobHandler for SpotifyImportJobs {
                         }),
                     };
                 }
+                // MusicBrainz is down: the albums wait for it, not for a person.
+                Err(ImportFailure::MusicBrainz(error)) => {
+                    tracing::warn!(%error, "musicbrainz failed; spotify saved albums wait");
+                    return Outcome::Retry {
+                        code: UNAVAILABLE,
+                        at: None,
+                    };
+                }
                 Err(ImportFailure::Spotify(SpotifyError::Store(cause))) => {
                     tracing::error!(%cause, "spotify import write failed");
                     SAVE_FAILED
@@ -268,6 +315,22 @@ impl JobHandler for SpotifyImportJobs {
             Outcome::Fail { code }
         })
     }
+}
+
+/// Tell the importing user's open tabs what a saved-albums import did.
+fn announce_saved_albums(events: &EventHub, user_id: &str, taken: SavedAlbumsTaken) {
+    events.notify(
+        user_id,
+        UserNotice::SavedAlbumsImported(SavedAlbumsImported {
+            requested: taken.requested,
+            favorited: taken.favorited,
+            in_library: taken.in_library,
+            skipped: taken.skipped,
+            over_quota: taken.over_quota,
+            not_found: taken.not_found,
+            event_id: new_event_id(),
+        }),
+    );
 }
 
 /// Tell the importing user's open tabs the playlist has its tracks, so the

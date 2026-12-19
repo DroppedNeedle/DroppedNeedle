@@ -44,7 +44,7 @@ describe('Import from Spotify', () => {
 		await expect.element(page.getByRole('button', { name: 'Retry' })).not.toBeInTheDocument();
 	});
 
-	it('lists Liked Songs first and shows a synced playlist as Synced, not Re-import', async () => {
+	it('lists Liked Songs and saved albums first and shows a synced playlist as Synced, not Re-import', async () => {
 		const api = fakeApi({
 			'GET /api/v3/acquire/spotify/playlists': {
 				liked_songs: {
@@ -53,6 +53,7 @@ describe('Import from Spotify', () => {
 					imported_playlist_id: null,
 					synced: false
 				},
+				saved_albums: { access: 'ready', album_count: 37, importing: false },
 				playlists: [
 					{
 						id: 'sp-road',
@@ -66,7 +67,8 @@ describe('Import from Spotify', () => {
 					}
 				]
 			},
-			'POST /api/v3/acquire/spotify/liked-songs/import': { playlist_id: 'pl-liked' }
+			'POST /api/v3/acquire/spotify/liked-songs/import': { playlist_id: 'pl-liked' },
+			'POST /api/v3/acquire/spotify/saved-albums/import': undefined
 		});
 		await renderWithQuery(SpotifyImportPage, {});
 
@@ -79,9 +81,16 @@ describe('Import from Spotify', () => {
 		await expect
 			.poll(() => api.calls('POST /api/v3/acquire/spotify/liked-songs/import').length)
 			.toBe(1);
+		await expect.element(page.getByText('37 albums')).toBeVisible();
+		(
+			page.getByRole('button', { name: 'Import saved albums' }).element() as HTMLButtonElement
+		).click();
+		await expect
+			.poll(() => api.calls('POST /api/v3/acquire/spotify/saved-albums/import').length)
+			.toBe(1);
 	});
 
-	it('asks a person linked before Liked Songs to reconnect', async () => {
+	it('asks a person linked before Liked Songs and saved albums to reconnect', async () => {
 		fakeApi({
 			'GET /api/v3/acquire/spotify/playlists': {
 				liked_songs: {
@@ -90,12 +99,14 @@ describe('Import from Spotify', () => {
 					imported_playlist_id: null,
 					synced: false
 				},
+				saved_albums: { access: 'needs_reconnect', album_count: null, importing: false },
 				playlists: []
 			}
 		});
 		await renderWithQuery(SpotifyImportPage, {});
 
 		await expect.element(page.getByText('Reconnect Spotify to import Liked Songs.')).toBeVisible();
-		await expect.element(page.getByRole('button', { name: 'Reconnect' })).toBeInTheDocument();
+		await expect.element(page.getByText('Reconnect Spotify to import saved albums.')).toBeVisible();
+		expect(page.getByRole('button', { name: 'Reconnect' }).elements()).toHaveLength(2);
 	});
 });

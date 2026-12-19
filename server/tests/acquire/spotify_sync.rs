@@ -297,8 +297,9 @@ fn song(n: u32) -> Value {
 
 /// Playlist sync lifecycle: backfilling ISRCs on old entries, incremental
 /// updates/deletes/save-failure recovery, seeding pre-source-song playlists,
-/// racing queued imports, Liked Songs top-insertion/scopes, and turning sync
-/// off / refused token recovery.
+/// racing queued imports, Liked Songs top-insertion/scopes, saved albums
+/// as favorites and requests, and turning sync off / refused token
+/// recovery.
 #[tokio::test]
 async fn spotify_sync_playlist_lifecycle_and_recovery() {
     let rig = rig("spotify-sync-lifecycle").await;
@@ -314,6 +315,8 @@ async fn spotify_sync_playlist_lifecycle_and_recovery() {
     an_import_queued_before_sync_leaves_the_playlist_to_it(&rig, &ada).await;
     rig.reset_phase().await;
     liked_songs_take_new_likes_at_the_top_from_the_first_page(&rig, &ada).await;
+    rig.reset_phase().await;
+    saved_albums_become_favorites_and_requests(&rig, &ada).await;
     rig.reset_phase().await;
     // Runs last because it configures the mock accounts server to refuse refreshes.
     sync_off_cancels_and_a_refused_link_reads_not_linked(&rig, &ada).await;
@@ -695,6 +698,123 @@ async fn liked_songs_take_new_likes_at_the_top_from_the_first_page(rig: &Rig, ad
 /// Turning sync off cancels its queued pass. A link Spotify no longer
 /// honours (the token refused, then the refresh refused) is recorded as
 /// one closed reason, never Spotify's own words.
+/// Saved albums: the one the library has becomes the user's album
+/// favorite, a proven one it lacks is asked for (waiting for approval, as
+/// the user is a plain user), and one MusicBrainz doesn't know is left.
+/// Importing again asks for nothing twice, and reads no ISRC of an album
+/// proven before.
+async fn saved_albums_become_favorites_and_requests(rig: &Rig, ada: &Login) {
+    rig.link(ada, SPOTIFY_SCOPES, SPOTIFY_TOKEN).await;
+    rig.app
+        .seed(format!(
+            "INSERT INTO local_albums (id, root_id, grouping_key, title, title_folded, \
+             album_artist_id, grouping_source, created_at, updated_at) VALUES ('alb-sv-71', \
+             'r', 'g-sv-71', 'Album 71', 'album 71', '00000000-0000-4000-8000-000000000002', \
+             'automatic', 1, 1); \
+             INSERT INTO local_tracks (id, local_album_id, root_id, file_path, relative_path, \
+             path_hash, file_size_bytes, file_mtime_ns, stat_revision, title, title_folded, \
+             album_title, album_title_folded, file_format, ingest_source, imported_at, \
+             membership_source) VALUES ('trk-sv-71', 'alb-sv-71', 'r', '/m/sv-71', 'sv-71', \
+             'h-sv-71', 1, 1, '1:1', 'Song 71', 'song 71', 'Album 71', 'album 71', \
+             'flac', 'scan', 1, 'automatic'); \
+             INSERT INTO local_album_external_identities (local_album_id, provider, \
+             release_group_mbid, decision_source, selected_at) VALUES ('alb-sv-71', \
+             'musicbrainz', '{}', 'manual', 1);",
+            sync_group(71)
+        ))
+        .await;
+    let artist = "Aurora Current";
+    rig.spotify.set_saved_albums(vec![
+        ("sp-sv-71", "Album 71", artist, vec![song(71)]),
+        ("sp-sv-72", "Album 72", artist, vec![song(72)]),
+        ("sp-sv-901", "Album 901", artist, vec![song(901)]),
+    ]);
+    let (status, body) = rig
+        .call(ada, "GET", "/api/v3/acquire/spotify/playlists", None)
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["saved_albums"]["album_count"], 3, "{body}");
+    let favorites = || -> Vec<String> {
+        rig.app
+            .db()
+            .prepare(
+                "SELECT item_id FROM catalog_user_favorites \
+                 WHERE user_id = ?1 AND item_kind = 'album'",
+            )
+            .unwrap()
+            .query_map([&ada.user_id], |row| row.get(0))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap()
+    };
+    let track_reads = || {
+        rig.spotify
+            .snapshot()
+            .spotify_paths
+            .into_iter()
+            .filter(|path| path.starts_with("/tracks/"))
+            .count()
+    };
+
+    let import = || async {
+        let (status, body) = rig
+            .call(
+                ada,
+                "POST",
+                "/api/v3/acquire/spotify/saved-albums/import",
+                None,
+            )
+            .await;
+        assert_eq!(status, StatusCode::ACCEPTED, "{body}");
+        // Waiting on the job, not the listing: each listing asks Spotify
+        // ahead of the import's background reads.
+        rig.app
+            .until("the saved albums import", || async {
+                let state: String = rig
+                    .app
+                    .db()
+                    .query_row(
+                        "SELECT state || ':' || COALESCE(last_error, '') FROM durable_jobs WHERE kind = 'spotify.import' \
+                         AND idempotency_key LIKE '%:albums' ORDER BY id DESC LIMIT 1",
+                        [],
+                        |row| row.get(0),
+                    )
+                    .unwrap();
+                (state == "done:").then_some(())
+            })
+            .await;
+    };
+    import().await;
+    let (_, body) = rig
+        .call(ada, "GET", "/api/v3/acquire/spotify/playlists", None)
+        .await;
+    assert_eq!(body["saved_albums"]["importing"], false, "{body}");
+    assert_eq!(favorites(), ["alb-sv-71"], "the album the library has");
+    assert_eq!(
+        requests_of(&rig.app, ada),
+        (vec![sync_group(72)], 1),
+        "the proven album it lacks, waiting for approval; the unknown one is left"
+    );
+    assert_eq!(track_reads(), 3, "one ISRC read an album");
+
+    import().await;
+    assert_eq!(favorites(), ["alb-sv-71"]);
+    assert_eq!(requests_of(&rig.app, ada), (vec![sync_group(72)], 1));
+    assert_eq!(
+        track_reads(),
+        4,
+        "only the album nothing proved is read again"
+    );
+    rig.app
+        .seed(
+            "DELETE FROM catalog_user_favorites WHERE item_id = 'alb-sv-71'; \
+             DELETE FROM local_album_external_identities WHERE local_album_id = 'alb-sv-71'; \
+             DELETE FROM local_tracks WHERE id = 'trk-sv-71'; \
+             DELETE FROM local_albums WHERE id = 'alb-sv-71';",
+        )
+        .await;
+}
+
 async fn sync_off_cancels_and_a_refused_link_reads_not_linked(rig: &Rig, ada: &Login) {
     rig.link(ada, SPOTIFY_SCOPES, SPOTIFY_TOKEN).await;
     rig.spotify.set_playlist("sp-gone", "v1", vec![song(1)]);

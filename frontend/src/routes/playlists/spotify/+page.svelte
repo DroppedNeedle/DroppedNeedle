@@ -23,6 +23,7 @@
 	import {
 		getSpotifyPlaylistsQuery,
 		createImportLikedSongsMutation,
+		createImportSavedAlbumsMutation,
 		createImportSpotifyPlaylistMutation
 	} from '$lib/features/playlists/queries/spotify.svelte';
 	import { createConnectSpotifyMutation } from '$lib/features/profile/queries/ConnectionsMutations.svelte';
@@ -33,6 +34,7 @@
 	const playlistsQuery = getSpotifyPlaylistsQuery();
 	const importMutation = createImportSpotifyPlaylistMutation();
 	const likedMutation = createImportLikedSongsMutation();
+	const savedMutation = createImportSavedAlbumsMutation();
 	const reconnectMutation = createConnectSpotifyMutation();
 
 	/** The Liked Songs tile's id while its import starts. */
@@ -48,6 +50,28 @@
 		} catch (error) {
 			toastStore.show({
 				message: providerUnavailableMessage(error) ?? "Couldn't import Liked Songs",
+				type: 'error'
+			});
+		} finally {
+			importing = null;
+		}
+	}
+
+	/** The saved albums tile's id while its import starts. */
+	const SAVED = 'saved-albums';
+
+	async function handleImportSaved() {
+		if (importing || importingAll) return;
+		importing = SAVED;
+		try {
+			await savedMutation.mutateAsync();
+			toastStore.show({
+				message: 'Saved albums are importing in the background',
+				type: 'success'
+			});
+		} catch (error) {
+			toastStore.show({
+				message: providerUnavailableMessage(error) ?? "Couldn't import saved albums",
 				type: 'error'
 			});
 		} finally {
@@ -127,6 +151,7 @@
 
 	const playlistList = $derived(playlistsQuery.data?.playlists ?? []);
 	const liked = $derived(playlistsQuery.data?.liked_songs ?? null);
+	const saved = $derived(playlistsQuery.data?.saved_albums ?? null);
 	const importedCount = $derived(playlistList.length - unimportedCount);
 	const notConnected = $derived(
 		playlistsQuery.error instanceof ApiError &&
@@ -314,6 +339,62 @@
 									aria-label="Import Liked Songs"
 									onclick={() => void handleImportLiked()}
 									disabled={!!importing}
+								>
+									{#if isImporting}
+										<LoaderCircle class="size-8 animate-spin motion-keep" aria-hidden="true" />
+									{:else}
+										<SpotifyIcon class="size-8 text-spotify" />
+										<span class="sp-import-label">Import</span>
+									{/if}
+								</button>
+							{/if}
+						{/snippet}
+					</MediaTile>
+				{/if}
+				{#if saved}
+					{@const isImporting = importing === SAVED || saved.importing}
+					<MediaTile title="Saved albums">
+						{#snippet art()}
+							<AlbumImage
+								customUrl={null}
+								alt="Saved albums"
+								size="full"
+								requestSize={250}
+								rounded="lg"
+								className="h-full w-full"
+							/>
+						{/snippet}
+						{#snippet meta()}
+							{#if saved.access === 'needs_reconnect'}
+								Reconnect Spotify to import saved albums.
+							{:else if saved.importing}
+								Importing...
+							{:else if saved.album_count != null}
+								{saved.album_count} {saved.album_count === 1 ? 'album' : 'albums'}
+							{:else}
+								Your saved albums
+							{/if}
+						{/snippet}
+						{#snippet overlay()}
+							{#if saved.access === 'needs_reconnect'}
+								<div class="sp-cover-actions">
+									<Button
+										variant="spotify"
+										size="display-sm"
+										loading={reconnectMutation.isPending}
+										onclick={() => void reconnect()}
+									>
+										Reconnect
+									</Button>
+								</div>
+							{:else}
+								<button
+									type="button"
+									class="sp-cover-actions sp-cover-actions--import"
+									class:is-busy={isImporting}
+									aria-label="Import saved albums"
+									onclick={() => void handleImportSaved()}
+									disabled={!!importing || saved.importing}
 								>
 									{#if isImporting}
 										<LoaderCircle class="size-8 animate-spin motion-keep" aria-hidden="true" />

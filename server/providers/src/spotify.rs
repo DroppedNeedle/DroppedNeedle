@@ -27,8 +27,8 @@ use crate::executor::{Answer, Backoff, Executor, Request, Spec, Url, standard_cl
 pub mod models;
 
 use models::{
-    EntryPage, EntryTrack, PlaylistInfo, PlaylistPage, PlaylistVersion, Profile, SavedTrackPage,
-    TokenAnswer, TokenRefusal,
+    EntryPage, EntryTrack, PlaylistInfo, PlaylistPage, PlaylistVersion, Profile, SavedAlbumPage,
+    SavedTrackPage, TokenAnswer, TokenRefusal,
 };
 
 /// The provider name errors carry, and its rate row.
@@ -464,6 +464,30 @@ impl SpotifyClient {
         self.get(
             access_token,
             &["me", "tracks"],
+            &[("limit", &limit), ("offset", &offset)],
+            priority,
+        )
+        .await
+    }
+
+    /// One page of the caller's saved albums (`GET /me/albums`), from
+    /// `offset`, `limit` (1 to 50) at a time. Needs the
+    /// [`LIKED_SONGS_SCOPE`], as Liked Songs do.
+    ///
+    /// # Errors
+    ///
+    /// As [`SpotifyClient::me`].
+    pub async fn saved_albums_page(
+        &self,
+        access_token: &str,
+        offset: i64,
+        limit: i64,
+        priority: RequestPriority,
+    ) -> Result<SavedAlbumPage, ProviderError> {
+        let (limit, offset) = (limit.clamp(1, 50).to_string(), offset.to_string());
+        self.get(
+            access_token,
+            &["me", "albums"],
             &[("limit", &limit), ("offset", &offset)],
             priority,
         )

@@ -8,6 +8,7 @@ import {
 	downloadRequestsChanged,
 	downloadsChanged,
 	dropImportsChanged,
+	favoritesChanged,
 	jamChanged,
 	layoutChanged,
 	libraryActivityChanged,
@@ -24,6 +25,7 @@ import {
 	requestsChanged,
 	searchJobChanged,
 	searchJobsChanged,
+	spotifyPlaylistsChanged,
 	wantedChanged,
 	type Effect
 } from '$lib/queries/effects';
@@ -140,6 +142,18 @@ export const EVENT_TABLE: { [N in ServerEventName]: EventEntry<N> } = {
 			pendingApprovalsChanged(userId)
 		]
 	},
+	saved_albums_imported: {
+		effects: (_, { userId }) => [
+			spotifyPlaylistsChanged(userId),
+			requestsChanged(userId),
+			favoritesChanged(userId)
+		],
+		toast: (data) => ({
+			id: `saved-albums:${data.event_id}`,
+			message: savedAlbumsMessage(data),
+			type: data.not_found.length > 0 ? 'info' : 'success'
+		})
+	},
 	drop_import_updated: {
 		effects: (_, { userId }) => [dropImportsChanged(userId)]
 	},
@@ -176,6 +190,19 @@ export const EVENT_TABLE: { [N in ServerEventName]: EventEntry<N> } = {
 function decidedMessage(data: ServerEventData<'requests_decided'>): string {
 	const total = data.approved + data.rejected;
 	return `${data.name}: ${data.approved} of ${total} ${total === 1 ? 'album' : 'albums'} approved.`;
+}
+
+/** What a saved-albums import did, naming up to three albums it couldn't find. */
+export function savedAlbumsMessage(data: ServerEventData<'saved_albums_imported'>): string {
+	const parts = [`${data.requested} requested`, `${data.in_library} already in your library`];
+	if (data.skipped > 0) parts.push(`${data.skipped} requested before`);
+	if (data.over_quota > 0) parts.push(`${data.over_quota} over your request limit`);
+	let message = `Saved albums: ${parts.join(', ')}.`;
+	if (data.not_found.length > 0) {
+		const more = data.not_found.length > 3 ? ` and ${data.not_found.length - 3} more` : '';
+		message += ` Not found on MusicBrainz: ${data.not_found.slice(0, 3).join('; ')}${more}.`;
+	}
+	return message;
 }
 
 function mixMessage(data: ServerEventData<'personal_mix_refreshed'>): string {
