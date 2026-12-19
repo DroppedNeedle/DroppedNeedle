@@ -237,6 +237,17 @@ macro_rules! in_nobodys_library {
     };
 }
 
+droppedneedle_kernel::sql_choice! {
+    /// Which albums a library read keeps: every one, as everyone's read
+    /// is, or the person's by the read rule.
+    pub enum Keep {
+        /// Every album: the read with no rule.
+        Everything,
+        /// The albums the person's library shows ([`view_sees_album!`]).
+        Mine,
+    }
+}
+
 droppedneedle_kernel::sql! {
     /// One account as work done for it reads it: its role, the name its
     /// requests show and its library setting.

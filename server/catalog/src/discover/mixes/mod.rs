@@ -482,7 +482,7 @@ impl MixJobs {
                     .map(|artist| artist.artist_mbid.clone())
             })
             .collect();
-        let rows = store::artist_tracks(db, &all_artists).await?;
+        let rows = store::artist_tracks(db, user_id, &all_artists).await?;
         // A track goes to the group of its own artist, else its album
         // artist's.
         let group_of: HashMap<&str, usize> = groups
@@ -510,7 +510,7 @@ impl MixJobs {
             Some(index) => by_sound(&groups, &own, index, &feedback),
             None => vec![Vec::new(); groups.len()],
         };
-        let mut sound = self.sound_tracks(sound, &weights, index).await?;
+        let mut sound = self.sound_tracks(user_id, sound, &weights, index).await?;
         unweigh_phases(&mut sound, phase_artists);
         let mut new = vec![Vec::new(); groups.len()];
         if plays_unowned {
@@ -540,16 +540,18 @@ impl MixJobs {
     /// The library rows of each group's sound finds, in their order.
     async fn sound_tracks(
         &self,
+        user_id: &str,
         found: Vec<Vec<String>>,
         weights: &HashMap<String, f64>,
         index: Option<&SoundIndex>,
     ) -> Result<Vec<Vec<LibraryTrack>>, MixError> {
         let ids: Vec<String> = found.iter().flatten().cloned().collect();
-        let rows: HashMap<String, sql::MixLibraryTrack> = store::tracks_by_id(&self.inner.db, &ids)
-            .await?
-            .into_iter()
-            .map(|row| (row.id.clone(), row))
-            .collect();
+        let rows: HashMap<String, sql::MixLibraryTrack> =
+            store::tracks_by_id(&self.inner.db, user_id, &ids)
+                .await?
+                .into_iter()
+                .map(|row| (row.id.clone(), row))
+                .collect();
         Ok(found
             .into_iter()
             .map(|ids| {

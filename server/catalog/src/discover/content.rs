@@ -23,6 +23,7 @@ use crate::discover::{
     },
     ports::{BoxFuture, ProviderFailure},
 };
+use crate::local::view::LibraryView;
 use droppedneedle_kernel::db::{Db, DbError};
 use droppedneedle_kernel::runtime_config::{
     ConfigStore, Listed, Live, Plain,
@@ -155,28 +156,30 @@ impl LiveContent {
 }
 
 impl LiveContent {
-    /// Cached discover shelves for the user, with section status attached.
+    /// Cached discover shelves for the person whose library `view` is, with
+    /// section status attached.
     pub fn discover<'a>(
         &'a self,
-        user_id: &'a str,
+        view: &'a LibraryView,
     ) -> BoxFuture<'a, Result<DiscoverResponse, ProviderFailure>> {
         let status = self.status();
         Box::pin(async move {
-            let mut page = self.page.page(user_id, status).await;
+            let mut page = self.page.page(view, status).await;
             let names = genre_names(shelf_of(&page.sections, SectionKey::GenreList));
             if !names.is_empty() {
-                page.genre_artwork = self.art.batch(&names).await;
+                page.genre_artwork = self.art.batch(view, &names).await;
             }
             Ok(page)
         })
     }
 
-    /// Cached home shelves for the user.
+    /// Cached home shelves for the person whose library `view` is.
     pub fn home<'a>(
         &'a self,
-        user_id: &'a str,
+        view: &'a LibraryView,
     ) -> BoxFuture<'a, Result<HomeResponse, ProviderFailure>> {
         Box::pin(async move {
+            let user_id = view.user_id();
             // A visit keeps home in the warm cycle while it is used. A
             // repeat within five minutes is noted in memory only.
             let scheduler = Arc::clone(self.page.scheduler());
@@ -189,7 +192,7 @@ impl LiveContent {
                     tracing::warn!(%error, "could not record home activity");
                 }
             });
-            Ok(self.home.page(user_id).await)
+            Ok(self.home.page(view).await)
         })
     }
 

@@ -23,7 +23,7 @@ use crate::local::sql::{
     order_by, track_keys, track_play_sort_join, track_words,
 };
 use crate::local::stores::TrackSort;
-use crate::local::view::sql::{ViewLead, ViewRule, hydrate_track_page};
+use crate::local::view::sql::{MineRule, ViewLead, ViewRule, hydrate_track_page};
 
 droppedneedle_kernel::sql_choice! {
     /// Whether residual rules require every rule to match or any rule to match.
@@ -717,11 +717,13 @@ pub(crate) fn smart_playlist_summary_seeded(
     sort: SmartPlaylistSort,
     descending: bool,
     has_limit: bool,
+    rule: MineRule,
 ) -> String {
     let keys = track_keys(sort.to_track_sort(), descending);
     let order = order_by(&keys);
     let residual = residual_clause(mode);
     let cover_expr = preferred_album_cover_expr!("a", "w", "ae");
+    let kept = rule.on("t", "local_album_id");
     let limit_clause = if has_limit { " LIMIT ?" } else { "" };
     format!(
         "{TRACK_SEED_WITH}, \
@@ -741,7 +743,7 @@ pub(crate) fn smart_playlist_summary_seeded(
                 ON w.local_album_id = a.id AND w.source IN ('folder', 'embedded') \
             LEFT JOIN local_album_external_identities ae \
                 ON ae.local_album_id = a.id AND ae.provider = 'musicbrainz' \
-            WHERE 1=1{residual} \
+            WHERE 1=1{residual}{kept} \
             ORDER BY {order}{limit_clause} \
         ), \
         distinct_covers AS ( \
@@ -765,10 +767,11 @@ pub(crate) fn smart_playlist_summary_seeded(
     )
 }
 
-pub(crate) fn smart_playlist_catalog_count(mode: MatchMode) -> String {
+pub(crate) fn smart_playlist_catalog_count(mode: MatchMode, rule: MineRule) -> String {
     let residual = residual_clause(mode);
+    let kept = rule.on("t", "local_album_id");
     format!(
-        "{TRACK_CATALOG_WITH}SELECT COUNT(*) FROM local_tracks t WHERE {LIVE_TRACK_WALK}{residual}"
+        "{TRACK_CATALOG_WITH}SELECT COUNT(*) FROM local_tracks t WHERE {LIVE_TRACK_WALK}{residual}{kept}"
     )
 }
 
@@ -776,6 +779,7 @@ pub(crate) fn smart_playlist_catalog_covers(
     mode: MatchMode,
     sort: SmartPlaylistSort,
     descending: bool,
+    rule: MineRule,
 ) -> String {
     let keys = track_keys(sort.to_track_sort(), descending);
     let order = order_by(&keys);
@@ -795,7 +799,8 @@ pub(crate) fn smart_playlist_catalog_covers(
             ON w.local_album_id = a.id AND w.source IN ('folder', 'embedded') \
         LEFT JOIN local_album_external_identities ae \
             ON ae.local_album_id = a.id AND ae.provider = 'musicbrainz' \
-        WHERE t.availability = 'indexed'{residual} \
-        ORDER BY {order}"
+        WHERE t.availability = 'indexed'{residual}{kept} \
+        ORDER BY {order}",
+        kept = rule.on("t", "local_album_id")
     )
 }

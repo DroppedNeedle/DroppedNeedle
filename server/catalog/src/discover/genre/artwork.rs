@@ -8,9 +8,11 @@
 //! stable shuffle keyed by genre and album, so a tile does not change from
 //! visit to visit. Different artists and different images are preferred.
 //!
-//! A choice is remembered for a day under the genre's revision, which the
-//! database bumps whenever an album's art or tags in that genre change
-//! (a scan that finds an art file gone removes its row). While the
+//! A choice is remembered for a day under the person's library key (one
+//! key for everyone who sees the whole library and removed nothing) and
+//! the genre's revision, which the database bumps whenever an album's art
+//! or tags in that genre change (a scan that finds an art file gone removes
+//! its row). While the
 //! revision holds, a remembered choice costs one small read: no candidate
 //! query and no disk checks.
 
@@ -23,6 +25,7 @@ use crate::artwork::local::{LocalArt, local_art_stamp, read_local_art};
 use crate::discover::home::library::{ArtCandidate, GenreCandidates, HomeLibrary};
 use crate::discover::models::{ArtworkKind, GenreArtwork, GenreArtworkAlbum};
 use crate::discover::page::library::fold;
+use crate::local::view::LibraryView;
 
 /// The selection rules' version, part of every artwork version.
 pub const ALGORITHM_VERSION: &str = "v2";
@@ -32,12 +35,19 @@ const COLLAGE_SIZE: usize = 4;
 const BATCH_MAX: usize = 20;
 /// How long a choice is remembered.
 const REMEMBER: Duration = Duration::from_secs(86_400);
+/// Most choices remembered: a page's worth of genres for some dozens of
+/// libraries. Past it the oldest choice goes.
+const REMEMBER_MAX: usize = 512;
+
+/// A remembered choice's key: the person's library key, the folded genre
+/// and its revision.
+type ChoiceKey = (String, String, i64);
 
 /// Picks and remembers genre artwork.
 #[derive(Debug)]
 pub struct GenreArt {
     library: HomeLibrary,
-    memo: Mutex<HashMap<(String, i64), (GenreArtwork, Instant)>>,
+    memo: Mutex<HashMap<ChoiceKey, (GenreArtwork, Instant)>>,
 }
 
 impl GenreArt {
@@ -49,9 +59,14 @@ impl GenreArt {
         }
     }
 
-    /// Artwork for each of the first 20 genres, keyed by the name asked
-    /// for. A failed read leaves the tiles as gradients, with a log line.
-    pub async fn batch(&self, genres: &[String]) -> HashMap<String, GenreArtwork> {
+    /// Artwork for each of the first 20 genres from `view`'s library, keyed
+    /// by the name asked for. A failed read leaves the tiles as gradients,
+    /// with a log line.
+    pub async fn batch(
+        &self,
+        view: &LibraryView,
+        genres: &[String],
+    ) -> HashMap<String, GenreArtwork> {
         let mut names: Vec<(String, String)> = Vec::new();
         for genre in genres {
             let folded = fold(genre);
@@ -67,8 +82,8 @@ impl GenreArt {
             return HashMap::new();
         }
         let asked: Vec<String> = names.iter().map(|(_, folded)| folded.clone()).collect();
-        let revisions = match self.library.revisions(&asked).await {
-            Ok(revisions) => revisions,
+        let (revisions, key) = match self.library.revisions(view, &asked).await {
+            Ok(read) => read,
             Err(cause) => {
                 tracing::warn!(%cause, "genre artwork unreadable; showing gradients");
                 return HashMap::new();
@@ -80,7 +95,7 @@ impl GenreArt {
             memo.retain(|_, (_, at)| at.elapsed() < REMEMBER);
             for (name, folded) in names {
                 let revision = revisions.get(&folded).copied().unwrap_or(0);
-                match memo.get(&(folded.clone(), revision)) {
+                match memo.get(&(key.clone(), folded.clone(), revision)) {
                     Some((artwork, _)) => {
                         out.insert(name, artwork.clone());
                     }
@@ -92,7 +107,7 @@ impl GenreArt {
             return out;
         }
         let wanted: Vec<String> = missing.iter().map(|(_, folded)| folded.clone()).collect();
-        let rows = match self.library.art_candidates(&wanted).await {
+        let rows = match self.library.art_candidates(view, &wanted).await {
             Ok(rows) => rows,
             Err(cause) => {
                 tracing::warn!(%cause, "genre artwork unreadable; showing gradients");
@@ -107,8 +122,17 @@ impl GenreArt {
             };
             let artwork = select(genre).await;
             if let Ok(mut memo) = self.memo.lock() {
+                if memo.len() >= REMEMBER_MAX {
+                    let oldest = memo
+                        .iter()
+                        .min_by_key(|(_, (_, at))| *at)
+                        .map(|(choice_key, _)| choice_key.clone());
+                    if let Some(oldest) = oldest {
+                        memo.remove(&oldest);
+                    }
+                }
                 memo.insert(
-                    (genre.folded.clone(), genre.revision),
+                    (key.clone(), genre.folded.clone(), genre.revision),
                     (artwork.clone(), Instant::now()),
                 );
             }
@@ -117,9 +141,10 @@ impl GenreArt {
         out
     }
 
-    /// Artwork for one genre: a gradient when the genre has no art.
-    pub async fn one(&self, genre: &str) -> GenreArtwork {
-        let mut found = self.batch(&[genre.to_owned()]).await;
+    /// Artwork for one genre from `view`'s library: a gradient when the
+    /// genre has no art there.
+    pub async fn one(&self, view: &LibraryView, genre: &str) -> GenreArtwork {
+        let mut found = self.batch(view, &[genre.to_owned()]).await;
         found
             .remove(genre)
             .unwrap_or_else(|| artwork_of(0, Vec::new()))

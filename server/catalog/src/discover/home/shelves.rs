@@ -10,6 +10,7 @@ use crate::discover::models::{
     ShelfSource, TrackRef,
 };
 use crate::discover::page::shelves::{album, shelf};
+use crate::local::models::LibraryPlace;
 
 /// Maximum items per Home shelf so a 3-row wide shelf (up to 21 covers at
 /// 1440px) has headroom without starving.
@@ -34,6 +35,7 @@ pub fn library_album(row: &HomeAlbum) -> AlbumRef {
     item.local_id = Some(row.local_id.clone());
     item.release_date = row.year.map(|year| year.to_string());
     item.in_library = true;
+    item.place = LibraryPlace::Yours;
     item
 }
 
@@ -46,6 +48,7 @@ pub fn library_artist(row: &HomeArtist) -> ArtistRef {
         image_url: None,
         listen_count: Some(row.album_count),
         in_library: true,
+        place: LibraryPlace::Yours,
     }
 }
 
@@ -191,6 +194,7 @@ pub fn your_top_albums_local(rows: &[PlayedAlbum]) -> Option<ChartSection> {
             .map(|row| {
                 let mut item = library_album(&row.album);
                 item.listen_count = Some(row.plays);
+                item.place = row.place;
                 SectionItem::Album(item)
             })
             .collect(),

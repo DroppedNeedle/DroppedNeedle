@@ -23,6 +23,8 @@ use crate::discover::models::{
 };
 use crate::discover::page::shelves::album;
 use crate::discover::ports::{BoxFuture, ProviderFailure};
+use crate::local::models::LibraryPlace;
+use crate::local::view::LibraryView;
 use artwork::GenreArt;
 
 /// Popular rows per lane at most.
@@ -56,6 +58,7 @@ impl GenrePages {
     /// with a log line.
     pub async fn detail(
         &self,
+        view: &LibraryView,
         genre: &str,
         limit: i64,
         artist_offset: i64,
@@ -65,13 +68,13 @@ impl GenrePages {
         let offset = |value: i64| u32::try_from(value.max(0)).unwrap_or(u32::MAX);
         let ask = Ask::person();
         let (owned_artists, owned_albums, popular_artists, popular_albums, artwork) = tokio::join!(
-            self.library.genre_artists(genre, LIBRARY_ROWS),
-            self.library.genre_albums(genre, LIBRARY_ROWS),
+            self.library.genre_artists(view, genre, LIBRARY_ROWS),
+            self.library.genre_albums(view, genre, LIBRARY_ROWS),
             self.listening
                 .tag_artists(genre, limit_u32, offset(artist_offset), &ask),
             self.listening
                 .tag_albums(genre, limit_u32, offset(album_offset), &ask),
-            self.art.one(genre),
+            self.art.one(view, genre),
         );
         let owned_artists = owned_artists.unwrap_or_else(|cause| {
             tracing::warn!(%cause, "owned genre artists unreadable");
@@ -100,6 +103,7 @@ impl GenrePages {
                 image_url: None,
                 listen_count: None,
                 in_library: false,
+                place: LibraryPlace::NotHeld,
             })
             .collect();
         let mut albums: Vec<AlbumRef> = popular_albums
@@ -118,6 +122,7 @@ impl GenrePages {
             .collect();
         mark_owned(
             &self.db,
+            view,
             albums.iter_mut().collect(),
             artists.iter_mut().collect(),
         )
@@ -167,45 +172,46 @@ impl WithGenrePages {
     /// One trending-artists page for the user.
     pub fn trending_artists<'a>(
         &'a self,
-        user_id: &'a str,
+        view: &'a LibraryView,
         range: StatsRange,
         limit: i64,
         offset: i64,
         source: ListenSource,
     ) -> BoxFuture<'a, Result<ChartPage<ArtistRef>, ProviderFailure>> {
         self.inner
-            .trending_artists(user_id, range, limit, offset, source)
+            .trending_artists(view, range, limit, offset, source)
     }
 
     /// One popular-albums page for the user.
     pub fn popular_albums<'a>(
         &'a self,
-        user_id: &'a str,
+        view: &'a LibraryView,
         range: StatsRange,
         limit: i64,
         offset: i64,
         source: ListenSource,
     ) -> BoxFuture<'a, Result<ChartPage<AlbumRef>, ProviderFailure>> {
         self.inner
-            .popular_albums(user_id, range, limit, offset, source)
+            .popular_albums(view, range, limit, offset, source)
     }
 
     /// One your-top-albums page for the user.
     pub fn your_top_albums<'a>(
         &'a self,
-        user_id: &'a str,
+        view: &'a LibraryView,
         range: StatsRange,
         limit: i64,
         offset: i64,
         source: ListenSource,
     ) -> BoxFuture<'a, Result<ChartPage<AlbumRef>, ProviderFailure>> {
         self.inner
-            .your_top_albums(user_id, range, limit, offset, source)
+            .your_top_albums(view, range, limit, offset, source)
     }
 
     /// Genre detail with owned and popular rows.
     pub fn genre_detail<'a>(
         &'a self,
+        view: &'a LibraryView,
         genre: &'a str,
         limit: i64,
         artist_offset: i64,
@@ -214,7 +220,7 @@ impl WithGenrePages {
         Box::pin(async move {
             Ok(self
                 .pages
-                .detail(genre, limit, artist_offset, album_offset)
+                .detail(view, genre, limit, artist_offset, album_offset)
                 .await)
         })
     }

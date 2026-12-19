@@ -682,7 +682,13 @@ async fn journey(tag: &str) -> Measured {
                     );
                     for artist in [&asked, &similar_to] {
                         catalog
-                            .similar_artists(USER, artist, 15, wanted, priority)
+                            .similar_artists(
+                                &crate::common::whole_view(USER),
+                                artist,
+                                15,
+                                wanted,
+                                priority,
+                            )
                             .await
                             .expect("similar artists");
                         catalog
@@ -690,7 +696,13 @@ async fn journey(tag: &str) -> Measured {
                             .await
                             .expect("top songs");
                         catalog
-                            .top_albums(USER, artist, 10, wanted, priority)
+                            .top_albums(
+                                &crate::common::whole_view(USER),
+                                artist,
+                                10,
+                                wanted,
+                                priority,
+                            )
                             .await
                             .expect("top albums");
                     }
@@ -699,7 +711,7 @@ async fn journey(tag: &str) -> Measured {
                         (mbid('c', 3000 + day), &similar_to),
                     ] {
                         catalog
-                            .similar_albums(USER, &album, artist, 10)
+                            .similar_albums(&crate::common::whole_view(USER), &album, artist, 10)
                             .await
                             .expect("similar albums");
                     }

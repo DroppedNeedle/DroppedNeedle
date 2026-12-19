@@ -257,7 +257,7 @@ async fn your_top_reads_the_callers_own_link() {
 
     let page = charts
         .your_top_albums(
-            "user-9",
+            &crate::common::whole_view("user-9"),
             StatsRange::AllTime,
             3,
             0,

@@ -5,7 +5,15 @@ import type { ArtistReleases, ReleaseGroup } from '$lib/features/album/queries/t
 import { mergeArtistReleasePages } from './artistReleasePages';
 
 function release(id: string, year?: number): ReleaseGroup {
-	return { id, title: id, type: 'Album', year, in_library: false, requested: false };
+	return {
+		id,
+		title: id,
+		type: 'Album',
+		year,
+		in_library: false,
+		place: 'not_held',
+		requested: false
+	};
 }
 
 function page(

@@ -179,7 +179,8 @@
 			musicbrainz_id: track.release_group_mbid ?? track.album_id,
 			artist_name: track.artist_name,
 			artist_id: track.artist_id ?? '',
-			in_library: true
+			in_library: true,
+			place: album?.place ?? 'on_server'
 		};
 		const resolvedLocal: LocalTrackInfo = {
 			track_file_id: track.id,

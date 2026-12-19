@@ -12,12 +12,14 @@ use droppedneedle_kernel::db::time::Millis;
 use droppedneedle_kernel::db::{Db, DbError, writer::Lane};
 use droppedneedle_kernel::jobs::queue::JobError;
 use droppedneedle_library::identify::artist_links::placeholder;
+use rusqlite::types::Value;
 use rusqlite::{Connection, Transaction, params};
 
 use super::candidate::{Candidate, CandidateKind, FactLink, Link, Path, PathArtist, Via};
 use super::rank;
 use super::reason;
 use super::select::Shown;
+use super::sources::sql as sources_sql;
 use super::sql;
 use super::taste_store::Kept;
 use super::weekly::Depth;
@@ -25,6 +27,8 @@ use crate::discover::cache::ForgetCounts;
 use crate::discover::feedback::Feedback;
 use crate::discover::later;
 use crate::discover::tunings::{self, TuningKind};
+use crate::local::view::kept::{account_rows, kept_rows};
+use crate::local::view::{LibraryView, Seen};
 
 fn json(ids: &[String]) -> String {
     serde_json::to_string(ids).unwrap_or_else(|_| "[]".to_owned())
@@ -126,33 +130,48 @@ pub(crate) struct Library {
     pub albums_owned: HashMap<String, i64>,
 }
 
-/// The library's side of the gates, and how many albums it holds of each
-/// of `artists` (lowercased).
+/// The library's side of the gates for `user_id`, and how many albums
+/// their library holds of each of `artists` (lowercased).
 ///
 /// # Errors
 ///
 /// The read's failure.
-pub(crate) async fn library(db: &Db, artists: &[String]) -> Result<Library, DbError> {
-    let asked = json(artists);
+pub(crate) async fn library(
+    db: &Db,
+    user_id: &str,
+    artists: &[String],
+) -> Result<Library, DbError> {
+    let asked = vec![Value::Text(json(artists))];
+    let user = user_id.to_owned();
     db.read_long_async("discover.pool.library", move |conn| {
         // A library background read: who it holds, what it fetches and the
         // seeds' albums are one moment of it.
-        let all = |statement: &str| -> rusqlite::Result<HashSet<String>> {
-            conn.prepare_cached(statement)?
-                .query_map([], |row| row.get(0))?
-                .collect()
+        let Some(view) = LibraryView::of_account(conn, &user)? else {
+            return Ok(Library::default());
         };
+        let seen = Seen::rule_in(conn, &view)?;
         // MusicBrainz's special-purpose ids never count.
-        let library_artists = all(sql::POOL_LIBRARY_ARTISTS.text())?
+        let library_artists =
+            kept_rows(conn, &seen, sources_sql::pool_library_artists, &[], |row| {
+                row.get::<_, String>(0)
+            })?
             .into_iter()
             .filter(|mbid| !placeholder(mbid))
             .collect();
-        let fetching = all(sql::POOL_FETCHING.text())?;
-        let albums_owned = conn
-            .prepare_cached(sql::POOL_ALBUMS_OWNED.text())?
-            .query_map([&asked], sql::PoolAlbumsOwned::read)?
-            .map(|row| row.map(|row| (row.mbid, row.albums)))
+        let fetching = conn
+            .prepare_cached(sql::POOL_FETCHING.text())?
+            .query_map([], |row| row.get(0))?
             .collect::<rusqlite::Result<_>>()?;
+        let albums_owned = kept_rows(
+            conn,
+            &seen,
+            sources_sql::pool_albums_owned,
+            &asked,
+            sources_sql::PoolAlbumsOwned::read,
+        )?
+        .into_iter()
+        .map(|row| (row.mbid, row.albums))
+        .collect();
         Ok(Library {
             library_artists,
             fetching,
@@ -162,42 +181,57 @@ pub(crate) async fn library(db: &Db, artists: &[String]) -> Result<Library, DbEr
     .await
 }
 
-/// How many albums the library holds of each of `artists` (lowercased),
-/// one entry an artist that has any.
+/// How many albums `user_id`'s library holds of each of `artists`
+/// (lowercased), one entry an artist that has any.
 ///
 /// # Errors
 ///
 /// The read's failure.
 pub(crate) async fn library_albums(
     db: &Db,
+    user_id: &str,
     artists: &[String],
 ) -> Result<HashMap<String, i64>, DbError> {
-    let asked = json(artists);
+    let asked = vec![Value::Text(json(artists))];
+    let user = user_id.to_owned();
     db.read("discover.pool.albums_owned", move |conn| {
-        conn.prepare_cached(sql::POOL_ALBUMS_OWNED.text())?
-            .query_map([asked], sql::PoolAlbumsOwned::read)?
-            .map(|row| row.map(|row| (row.mbid, row.albums)))
-            .collect::<rusqlite::Result<_>>()
-            .map_err(DbError::from)
+        Ok(account_rows(
+            conn,
+            &user,
+            sources_sql::pool_albums_owned,
+            &asked,
+            sources_sql::PoolAlbumsOwned::read,
+        )?
+        .into_iter()
+        .map(|row| (row.mbid, row.albums))
+        .collect())
     })
     .await
 }
 
-/// The release groups among `groups` (lowercased) the library holds.
+/// The release groups among `groups` (lowercased) `user_id`'s library holds.
 ///
 /// # Errors
 ///
 /// The read's failure.
-pub(crate) async fn owned_among(db: &Db, groups: &[String]) -> Result<HashSet<String>, DbError> {
+pub(crate) async fn owned_among(
+    db: &Db,
+    user_id: &str,
+    groups: &[String],
+) -> Result<HashSet<String>, DbError> {
     if groups.is_empty() {
         return Ok(HashSet::new());
     }
-    let asked = json(groups);
+    let asked = vec![Value::Text(json(groups))];
+    let user = user_id.to_owned();
     db.read("discover.pool.owned", move |conn| {
-        conn.prepare_cached(sql::POOL_OWNED_AMONG.text())?
-            .query_map([asked], |row| row.get(0))?
-            .collect::<rusqlite::Result<_>>()
-            .map_err(DbError::from)
+        Ok(
+            account_rows(conn, &user, sources_sql::pool_owned_among, &asked, |row| {
+                row.get::<_, String>(0)
+            })?
+            .into_iter()
+            .collect(),
+        )
     })
     .await
 }
@@ -627,7 +661,7 @@ pub async fn ranked(db: &Db, user_id: &str, now_ms: i64) -> Result<Vec<Candidate
         .iter()
         .map(|candidate| candidate.release_group_mbid.clone())
         .collect();
-    let owned = owned_among(db, &groups).await?;
+    let owned = owned_among(db, user_id, &groups).await?;
     let fetching: HashSet<String> = db
         .read("discover.pool.fetching", |conn| {
             conn.prepare_cached(sql::POOL_FETCHING.text())?

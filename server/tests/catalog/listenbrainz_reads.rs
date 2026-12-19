@@ -248,7 +248,7 @@ async fn listenbrainz_reads_are_on_unless_switched_off() {
         let before = reads.sent();
         let similar = reads
             .catalog
-            .similar_albums(USER, ALBUM, &seed(n), 4)
+            .similar_albums(&crate::common::whole_view(USER), ALBUM, &seed(n), 4)
             .await
             .unwrap();
         assert_eq!(
@@ -268,7 +268,7 @@ async fn listenbrainz_reads_are_on_unless_switched_off() {
         let before = reads.sent();
         let similar = reads
             .catalog
-            .similar_albums(USER, ALBUM, &seed(9), 4)
+            .similar_albums(&crate::common::whole_view(USER), ALBUM, &seed(9), 4)
             .await
             .unwrap();
         assert_eq!(
@@ -278,7 +278,13 @@ async fn listenbrainz_reads_are_on_unless_switched_off() {
         );
         let section = reads
             .catalog
-            .similar_artists(USER, &seed(9), 5, None, RequestPriority::UserInitiated)
+            .similar_artists(
+                &crate::common::whole_view(USER),
+                &seed(9),
+                5,
+                None,
+                RequestPriority::UserInitiated,
+            )
             .await
             .unwrap();
         assert_eq!(
@@ -313,7 +319,7 @@ async fn listenbrainz_reads_are_on_unless_switched_off() {
     let before = reads.sent();
     let back_on = reads
         .catalog
-        .similar_albums(USER, ALBUM, &seed(9), 4)
+        .similar_albums(&crate::common::whole_view(USER), ALBUM, &seed(9), 4)
         .await
         .unwrap();
     assert!(back_on.configured);
@@ -345,7 +351,13 @@ async fn similar_artist_counts_lend_no_link() {
     for (user, artist, _) in &asks {
         reads
             .catalog
-            .similar_artists(user, artist, 5, None, RequestPriority::UserInitiated)
+            .similar_artists(
+                &crate::common::whole_view(user),
+                artist,
+                5,
+                None,
+                RequestPriority::UserInitiated,
+            )
             .await
             .unwrap();
     }
@@ -401,7 +413,7 @@ async fn an_unlinked_read_keeps_nothing_a_linked_one_needs() {
     let unlinked_albums = reads
         .catalog
         .top_albums(
-            "user-bob",
+            &crate::common::whole_view("user-bob"),
             artist,
             5,
             Some(ListenSource::Listenbrainz),
@@ -423,7 +435,7 @@ async fn an_unlinked_read_keeps_nothing_a_linked_one_needs() {
     let linked_albums = reads
         .catalog
         .top_albums(
-            USER,
+            &crate::common::whole_view(USER),
             artist,
             5,
             Some(ListenSource::Listenbrainz),
@@ -532,7 +544,7 @@ async fn album_lists_lend_no_token_and_answer_with_listenbrainz_off() {
     reads.labs(&like_radiohead());
     let similar = reads
         .catalog
-        .similar_albums(USER, ALBUM, &seed(1), 4)
+        .similar_albums(&crate::common::whole_view(USER), ALBUM, &seed(1), 4)
         .await
         .unwrap();
     assert!(!similar.albums.is_empty());
@@ -579,13 +591,13 @@ async fn an_album_page_built_before_a_discography_is_whole_is_not_kept() {
 
     let first = reads
         .catalog
-        .similar_albums(USER, ALBUM, &seed(2), 4)
+        .similar_albums(&crate::common::whole_view(USER), ALBUM, &seed(2), 4)
         .await
         .unwrap();
     assert!(first.albums.is_empty(), "{first:?}");
     let next = reads
         .catalog
-        .similar_albums(USER, ALBUM, &seed(2), 4)
+        .similar_albums(&crate::common::whole_view(USER), ALBUM, &seed(2), 4)
         .await
         .unwrap();
     assert!(!next.albums.is_empty(), "the first answer was not kept");
@@ -814,7 +826,10 @@ async fn discover_reads_no_listenbrainz_while_it_is_off() {
     let settled = || async {
         tokio::time::timeout(PATIENCE, async {
             loop {
-                let page = content.discover(&user.id).await.expect("page");
+                let page = content
+                    .discover(&crate::common::whole_view(&user.id))
+                    .await
+                    .expect("page");
                 if !page.refreshing {
                     return page;
                 }
@@ -825,7 +840,10 @@ async fn discover_reads_no_listenbrainz_while_it_is_off() {
         .expect("the build finished")
     };
 
-    content.discover(&user.id).await.expect("page");
+    content
+        .discover(&crate::common::whole_view(&user.id))
+        .await
+        .expect("page");
     let off = settled().await;
     assert!(
         asked.lock().unwrap().is_empty(),

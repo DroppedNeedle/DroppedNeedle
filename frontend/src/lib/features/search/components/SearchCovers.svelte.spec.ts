@@ -33,6 +33,7 @@ const linkedAlbum: SearchResultItemV3 = {
 	artist: 'Radiohead',
 	year: 1997,
 	in_library: true,
+	place: 'yours',
 	requested: false,
 	score: 100,
 	art_missing: false
@@ -42,6 +43,7 @@ const unlinkedAlbum: SearchResultItemV3 = {
 	kind: 'album',
 	title: 'Home Demos',
 	in_library: true,
+	place: 'yours',
 	requested: false,
 	score: 100,
 	art_missing: false
@@ -52,6 +54,7 @@ const linkedArtist: SearchResultItemV3 = {
 	kind: 'artist',
 	title: 'Radiohead',
 	in_library: true,
+	place: 'yours',
 	requested: false,
 	score: 100,
 	art_missing: false
@@ -61,6 +64,7 @@ const unlinkedArtist: SearchResultItemV3 = {
 	kind: 'artist',
 	title: 'Home Band',
 	in_library: true,
+	place: 'yours',
 	requested: false,
 	score: 100,
 	art_missing: false

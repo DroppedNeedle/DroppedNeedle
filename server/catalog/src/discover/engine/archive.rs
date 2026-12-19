@@ -16,13 +16,14 @@ use droppedneedle_kernel::db::{Db, DbError};
 use droppedneedle_kernel::page::{Page, PageRequest};
 use rusqlite::params;
 
-use super::sql;
+use super::sources::sql as sources_sql;
 use super::weekly::{album_row, week_number};
 use crate::discover::feedback::FeedbackTarget;
 use crate::discover::models::{
     AnswerCounts, FoundOnDiscover, FoundPick, PastPick, PastWeek, PastWeeksPage, PickAnswer,
     PickEvidence, PickReason, PickReasonKind, WeeksRecord,
 };
+use crate::local::view::kept::{account_rows, values};
 
 /// Weeks a page holds unless asked for fewer.
 pub const PAGE_DEFAULT: usize = 8;
@@ -108,22 +109,23 @@ impl PastWeeks {
         let rows = self
             .db
             .read("discover.weeks.page", move |conn| {
-                conn.prepare_cached(sql::PAST_WEEKS_PAGE.text())?
-                    .query_map(
-                        params![
-                            user,
-                            Millis(before),
-                            Millis(now_ms),
-                            FeedbackTarget::Album,
-                            FeedbackTarget::Artist,
-                            i64::try_from(limit + 1).unwrap_or(i64::MAX),
-                            states,
-                            filter.text,
-                        ],
-                        sql::PastWeekPickRow::read,
-                    )?
-                    .collect::<rusqlite::Result<Vec<_>>>()
-                    .map_err(DbError::from)
+                account_rows(
+                    conn,
+                    &user,
+                    sources_sql::past_weeks_page,
+                    &values(params![
+                        user,
+                        Millis(before),
+                        Millis(now_ms),
+                        FeedbackTarget::Album,
+                        FeedbackTarget::Artist,
+                        i64::try_from(limit + 1).unwrap_or(i64::MAX),
+                        states,
+                        filter.text,
+                    ])?,
+                    sources_sql::PastWeekPickRow::read,
+                )
+                .map_err(DbError::from)
             })
             .await?;
         let mut weeks: Vec<PastWeek> = Vec::new();
@@ -177,20 +179,21 @@ impl PastWeeks {
         let rows = self
             .db
             .read("discover.weeks.record", move |conn| {
-                conn.prepare_cached(sql::PAST_WEEKS_RECORD.text())?
-                    .query_map(
-                        params![
-                            user,
-                            Millis(i64::MAX),
-                            Millis(now_ms),
-                            FeedbackTarget::Album,
-                            FeedbackTarget::Artist,
-                            Millis(now_ms - MONTH_MS),
-                        ],
-                        sql::PastWeeksTally::read,
-                    )?
-                    .collect::<rusqlite::Result<Vec<_>>>()
-                    .map_err(DbError::from)
+                account_rows(
+                    conn,
+                    &user,
+                    sources_sql::past_weeks_record,
+                    &values(params![
+                        user,
+                        Millis(i64::MAX),
+                        Millis(now_ms),
+                        FeedbackTarget::Album,
+                        FeedbackTarget::Artist,
+                        Millis(now_ms - MONTH_MS),
+                    ])?,
+                    sources_sql::PastWeeksTally::read,
+                )
+                .map_err(DbError::from)
             })
             .await?;
         let mut answers = AnswerCounts::default();
@@ -233,20 +236,21 @@ impl PastWeeks {
         let rows = self
             .db
             .read("discover.weeks.found", move |conn| {
-                conn.prepare_cached(sql::PAST_WEEKS_FOUND.text())?
-                    .query_map(
-                        params![
-                            user,
-                            Millis(i64::MAX),
-                            Millis(now_ms),
-                            FeedbackTarget::Album,
-                            FeedbackTarget::Artist,
-                            kept,
-                        ],
-                        sql::FoundPickRow::read,
-                    )?
-                    .collect::<rusqlite::Result<Vec<_>>>()
-                    .map_err(DbError::from)
+                account_rows(
+                    conn,
+                    &user,
+                    sources_sql::past_weeks_found,
+                    &values(params![
+                        user,
+                        Millis(i64::MAX),
+                        Millis(now_ms),
+                        FeedbackTarget::Album,
+                        FeedbackTarget::Artist,
+                        kept,
+                    ])?,
+                    sources_sql::FoundPickRow::read,
+                )
+                .map_err(DbError::from)
             })
             .await?;
         Ok(FoundOnDiscover {

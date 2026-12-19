@@ -41,6 +41,7 @@ pub mod bench;
 pub mod build;
 pub mod library;
 pub mod shelves;
+pub(crate) mod sql;
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -65,6 +66,9 @@ use crate::discover::queue::store::QueueDb;
 use crate::discover::scheduler::{ArtistDetail, Feature, Warm, WarmScheduler};
 use crate::discover::sections::{self, Page, SectionDef};
 use build::{Builder, Outcome, PageSettings, mark_ownership, on_page};
+
+use crate::local::view::LibraryView;
+use crate::local::view::kept::account_view;
 use droppedneedle_kernel::clock::Clock;
 use droppedneedle_kernel::db::Db;
 use droppedneedle_kernel::runtime_config::{Live, secret_sections::AdvancedSettings};
@@ -201,8 +205,8 @@ impl DiscoverPages {
 
     /// Home's discover teaser: the week's next pick, from local reads only.
     /// A read that fails leaves it out, with a log line.
-    pub async fn teaser(&self, user_id: &str) -> Option<DiscoverPreview> {
-        weekly::teaser(self.inner.queue_db.db(), user_id, self.inner.cache.now_ms())
+    pub async fn teaser(&self, view: &LibraryView) -> Option<DiscoverPreview> {
+        weekly::teaser(self.inner.queue_db.db(), view, self.inner.cache.now_ms())
             .await
             .unwrap_or_else(|error| {
                 tracing::warn!(%error, "the week's set unreadable; home shows no teaser");
@@ -271,6 +275,14 @@ impl DiscoverPages {
         settings: PageSettings,
     ) -> Option<BuiltPage> {
         let started = tokio::time::Instant::now();
+        let view = match account_view(self.inner.library.db(), user_id).await {
+            Ok(Some(view)) => view,
+            Ok(None) => return None,
+            Err(error) => {
+                tracing::warn!(%error, user = %user_id, "discover build could not read the account");
+                return None;
+            }
+        };
         let off = self.switched_off(user_id).await;
         // The page this build replaces, which the health's repeats count.
         let previous = self.inner.cache.load(user_id, variant).await;
@@ -284,6 +296,7 @@ impl DiscoverPages {
             queue_db: &self.inner.queue_db,
             feedback: &feedback,
             library: &self.inner.library,
+            view: &view,
             sound: &self.inner.sound,
             settings,
             today,
@@ -313,7 +326,7 @@ impl DiscoverPages {
         settle(&mut page, &built.outcomes, replaced, now_ms);
         // Counted as the page would be served now, ownership marked.
         let mut served = page.clone();
-        mark_ownership(self.inner.library.db(), &mut served).await;
+        mark_ownership(self.inner.library.db(), &view, &mut served).await;
         let health = page_health(
             &served,
             previous.as_ref().map(|saved| &saved.value.page),
@@ -373,7 +386,8 @@ impl LiveDiscover {
     /// The user's saved page with ownership marked as the library has it
     /// now, starting a background rebuild when there is none or it is
     /// more than an hour old.
-    pub async fn page(&self, user_id: &str, status: IntegrationStatus) -> DiscoverResponse {
+    pub async fn page(&self, view: &LibraryView, status: IntegrationStatus) -> DiscoverResponse {
+        let user_id = view.user_id();
         let inner = &self.pages.inner;
         let off = self.pages.switched_off(user_id).await;
         let variant = Variant::for_user(&inner.listening, user_id).await;
@@ -416,7 +430,7 @@ impl LiveDiscover {
                     serve_states(std::mem::take(&mut page.section_states), &wanted, |key| {
                         building && unbuilt.contains(&key)
                     });
-                mark_ownership(inner.library.db(), &mut page).await;
+                mark_ownership(inner.library.db(), view, &mut page).await;
                 page
             }
             None => {

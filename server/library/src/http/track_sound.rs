@@ -124,7 +124,7 @@ pub struct TrackSoundView {
 )]
 pub async fn get_similar_tracks(
     State(sound): State<SoundAnalysis>,
-    _caller: User,
+    User(caller): User,
     Path(track_id): Path<String>,
     ValidQuery(query): ValidQuery<SimilarTracksQuery>,
 ) -> Result<Json<SimilarTracksView>, ApiError> {
@@ -144,7 +144,7 @@ pub async fn get_similar_tracks(
                     .iter()
                     .map(|neighbour| neighbour.track_id.clone())
                     .collect();
-                let displays = search.track_displays(&ids)?;
+                let displays = search.track_displays(&caller, &ids)?;
                 Some(
                     found
                         .into_iter()

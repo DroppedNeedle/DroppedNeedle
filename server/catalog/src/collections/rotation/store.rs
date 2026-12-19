@@ -11,6 +11,9 @@ use crate::collections::db::{CollectionsDb, StoreError};
 use crate::collections::sql as playlist_sql;
 use crate::collections::store::playlists::{NewEntry, insert_entries, insert_playlist};
 use crate::local::sql::track_shuffle_values;
+use crate::local::view::kept::kept_rows;
+use crate::local::view::sql::MineRule;
+use crate::local::view::{LibraryView, Seen};
 use droppedneedle_kernel::db::DbError;
 use droppedneedle_kernel::db::statement::Statement;
 
@@ -42,21 +45,21 @@ pub(crate) struct Look {
     pub entries: HashMap<String, Vec<Option<String>>>,
 }
 
-/// The statement of one idea.
-fn statement(idea: RotationIdea) -> Statement {
+/// The statement of one idea, keeping what the person's library shows.
+fn statement(idea: RotationIdea) -> fn(MineRule) -> String {
     match idea {
-        RotationIdea::AddedRecently => sql::ADDED_RECENTLY,
-        RotationIdea::OnRepeat => sql::ON_REPEAT,
-        RotationIdea::ForgottenFavourites => sql::FORGOTTEN_FAVOURITES,
-        RotationIdea::DeepCuts => sql::DEEP_CUTS,
-        RotationIdea::FiveStars => sql::FIVE_STARS,
-        RotationIdea::NeverPlayed => sql::NEVER_PLAYED,
-        RotationIdea::FollowedArtists => sql::FOLLOWED_ARTISTS,
-        RotationIdea::Lossless => sql::LOSSLESS,
-        RotationIdea::AYearAgo => sql::A_YEAR_AGO,
-        RotationIdea::Decade => sql::DECADE,
-        RotationIdea::LongOnes => sql::LONG_ONES,
-        RotationIdea::NeedleDrop => sql::A_YEAR_AGO,
+        RotationIdea::AddedRecently => sql::added_recently,
+        RotationIdea::OnRepeat => sql::on_repeat,
+        RotationIdea::ForgottenFavourites => sql::forgotten_favourites,
+        RotationIdea::DeepCuts => sql::deep_cuts,
+        RotationIdea::FiveStars => sql::five_stars,
+        RotationIdea::NeverPlayed => sql::never_played,
+        RotationIdea::FollowedArtists => sql::followed_artists,
+        RotationIdea::Lossless => sql::lossless,
+        RotationIdea::AYearAgo => sql::a_year_ago,
+        RotationIdea::Decade => sql::decade,
+        RotationIdea::LongOnes => sql::long_ones,
+        RotationIdea::NeedleDrop => sql::a_year_ago,
     }
 }
 
@@ -176,7 +179,13 @@ pub(crate) async fn look(
             vec![Value::Text(user_id.clone())],
             ListRow::read,
         )?;
-        let decades = rows(conn, sql::DECADE_SONGS, Vec::new(), sql::DecadeSongs::read)?;
+        // The lists keep what the person's library shows, read from their
+        // account in the look's snapshot.
+        let Some(view) = LibraryView::of_account(conn, &user_id)? else {
+            return Ok(Look::default());
+        };
+        let seen = Seen::rule_in(conn, &view)?;
+        let decades = kept_rows(conn, &seen, sql::decade_songs, &[], sql::DecadeSongs::read)?;
         let decade_row = lists.iter().find(|row| row.idea == RotationIdea::Decade);
         let (decade, decade_matches) = decade_to_show(decade_row, &decades);
         let mut found = Vec::with_capacity(RotationIdea::ALL.len());
@@ -189,10 +198,11 @@ pub(crate) async fn look(
                 });
                 continue;
             }
-            let picked = rows(
+            let picked = kept_rows(
                 conn,
+                &seen,
                 statement(idea),
-                binds(idea, &user_id, now_ms, decade.unwrap_or(0)),
+                &binds(idea, &user_id, now_ms, decade.unwrap_or(0)),
                 sql::Picked::read,
             )?;
             let matches = picked.first().map_or(0, |one| one.matches);

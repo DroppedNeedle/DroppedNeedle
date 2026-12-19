@@ -39,7 +39,7 @@ async fn pile_of(deps: &DiscoverDeps, user: &str, only: Option<&str>) -> Page<La
         after: None,
     };
     deps.later
-        .page(user, first, only)
+        .page(&crate::common::whole_view(user), first, only)
         .await
         .expect("the pile reads")
 }
@@ -80,18 +80,30 @@ async fn discover_later_marks_lists_and_removes_one_persons_albums() {
 
     for group in [&first, &second, &third] {
         deps.later
-            .mark("user-1", group, &request(group, &artist))
+            .mark(
+                &crate::common::whole_view("user-1"),
+                group,
+                &request(group, &artist),
+            )
             .await
             .expect("marked");
         rig.clock().advance(1_000);
     }
     let first_at = pile(&deps, "user-1").await.items[2].added_at;
     deps.later
-        .mark("user-1", &first, &request("Again", &artist))
+        .mark(
+            &crate::common::whole_view("user-1"),
+            &first,
+            &request("Again", &artist),
+        )
         .await
         .expect("marked again");
     deps.later
-        .mark("user-2", &first, &request("Bob's", &artist))
+        .mark(
+            &crate::common::whole_view("user-2"),
+            &first,
+            &request("Bob's", &artist),
+        )
         .await
         .expect("Bob marks");
     insert(
@@ -130,7 +142,11 @@ async fn discover_later_marks_lists_and_removes_one_persons_albums() {
     loop {
         let page = deps
             .later
-            .page("user-1", PageRequest { limit: 1, after }, None)
+            .page(
+                &crate::common::whole_view("user-1"),
+                PageRequest { limit: 1, after },
+                None,
+            )
             .await
             .expect("a page");
         walked.extend(groups(&page));
@@ -160,7 +176,10 @@ async fn discover_later_marks_lists_and_removes_one_persons_albums() {
     assert_eq!(groups(&page), [third.clone(), first.clone()]);
     assert_eq!(page.total, Some(2));
     assert_eq!(rows(&db, "user-1").len(), 3, "the row waits for a change");
-    deps.later.remove("user-1", &third).await.expect("removed");
+    deps.later
+        .remove(&crate::common::whole_view("user-1"), &third)
+        .await
+        .expect("removed");
     assert_eq!(
         rows(&db, "user-1"),
         std::slice::from_ref(&first),
@@ -169,7 +188,12 @@ async fn discover_later_marks_lists_and_removes_one_persons_albums() {
     assert_eq!(rows(&db, "user-2"), [first], "Bob's pile is his");
 
     // A release group that is not an id is refused.
-    assert!(deps.later.remove("user-1", "not-an-id").await.is_err());
+    assert!(
+        deps.later
+            .remove(&crate::common::whole_view("user-1"), "not-an-id")
+            .await
+            .is_err()
+    );
 }
 
 /// An album on the pile is not dealt from the pool while it is there, and
@@ -206,11 +230,19 @@ async fn discover_later_album_is_not_dealt_from_the_pool() {
     assert_eq!(dealt().await, [kept.clone(), later.clone()]);
 
     deps.later
-        .mark("user-2", &kept, &request("Bob's", &id(6, 0)))
+        .mark(
+            &crate::common::whole_view("user-2"),
+            &kept,
+            &request("Bob's", &id(6, 0)),
+        )
         .await
         .expect("Bob marks");
     deps.later
-        .mark("user-1", &later, &request("Later", &id(6, 1)))
+        .mark(
+            &crate::common::whole_view("user-1"),
+            &later,
+            &request("Later", &id(6, 1)),
+        )
         .await
         .expect("marked");
     assert_eq!(
@@ -219,7 +251,10 @@ async fn discover_later_album_is_not_dealt_from_the_pool() {
         "on the pile, not dealt"
     );
 
-    deps.later.remove("user-1", &later).await.expect("removed");
+    deps.later
+        .remove(&crate::common::whole_view("user-1"), &later)
+        .await
+        .expect("removed");
     assert_eq!(dealt().await, [kept, later], "off the pile, dealt again");
 }
 
@@ -251,11 +286,19 @@ async fn discover_later_album_gives_its_artist_weight() {
     assert!(seeds().await.is_empty(), "no seeds yet");
 
     deps.later
-        .mark("user-1", &id(5, 1), &request("Wanted", &wanted))
+        .mark(
+            &crate::common::whole_view("user-1"),
+            &id(5, 1),
+            &request("Wanted", &wanted),
+        )
         .await
         .expect("marked");
     deps.later
-        .mark("user-2", &id(5, 3), &request("Bob's", &id(6, 3)))
+        .mark(
+            &crate::common::whole_view("user-2"),
+            &id(5, 3),
+            &request("Bob's", &id(6, 3)),
+        )
         .await
         .expect("Bob marks");
     own(&db, &[id(5, 2)]).await;

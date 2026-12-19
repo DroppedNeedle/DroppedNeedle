@@ -71,6 +71,7 @@ function basic(id: string): Basic {
 		artist_name: 'Lumen',
 		artist_id: 'artist-1',
 		in_library: true,
+		place: 'yours',
 		requested: false,
 		cover_url: null,
 		service_status: null,

@@ -15,6 +15,7 @@ pub mod enrichment;
 pub mod error;
 pub mod handlers;
 pub mod models;
+mod places;
 pub mod ports;
 pub mod service;
 pub(crate) mod sql;

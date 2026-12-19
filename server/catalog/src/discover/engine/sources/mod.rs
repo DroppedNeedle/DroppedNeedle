@@ -22,3 +22,4 @@ pub(crate) mod gaps;
 pub(crate) mod listenbrainz_picks;
 pub(crate) mod neighbours;
 pub(crate) mod shelves;
+pub(crate) mod sql;

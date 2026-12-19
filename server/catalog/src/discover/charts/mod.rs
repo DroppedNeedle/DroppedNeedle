@@ -22,7 +22,7 @@ use droppedneedle_kernel::clock::Clock;
 use droppedneedle_kernel::db::Db;
 
 use super::engine::history;
-use super::ownership::{owned_albums, owned_artists};
+use super::ownership;
 use crate::discover::listening::{
     ArtistRow, Ask, ListenSource, ListenedAlbum, ListeningData, StatsRange, one_per_group,
 };
@@ -30,6 +30,8 @@ use crate::discover::{
     models::{AlbumRef, ArtistRef, ChartPage},
     ports::{BoxFuture, ProviderFailure},
 };
+use crate::local::models::LibraryPlace;
+use crate::local::view::LibraryView;
 
 /// The fewest albums played in the app over a range for "your top albums"
 /// to be made from them.
@@ -55,6 +57,7 @@ impl LiveCharts {
 
     async fn artist_page(
         &self,
+        view: &LibraryView,
         range: StatsRange,
         limit: i64,
         offset: i64,
@@ -64,16 +67,9 @@ impl LiveCharts {
             .iter()
             .filter_map(|a| a.musicbrainz_id.as_deref())
             .collect();
-        let owned = best_effort(owned_artists(&self.db, &mbids).await);
+        let marks = best_effort(ownership::marks(&self.db, view, &[], &mbids, &[]).await);
         for artist in &mut artists {
-            if let Some(local) = artist
-                .musicbrainz_id
-                .as_deref()
-                .and_then(|mbid| owned.get(&mbid.to_ascii_lowercase()))
-            {
-                artist.in_library = true;
-                artist.local_id = Some(local.clone());
-            }
+            marks.mark_artist(artist);
         }
         let has_more = artists.len() as i64 > limit;
         artists.truncate(usize::try_from(limit).unwrap_or(0));
@@ -89,6 +85,7 @@ impl LiveCharts {
 
     async fn album_page(
         &self,
+        view: &LibraryView,
         range: StatsRange,
         limit: i64,
         offset: i64,
@@ -98,16 +95,9 @@ impl LiveCharts {
             .iter()
             .filter_map(|a| a.musicbrainz_id.as_deref())
             .collect();
-        let owned = best_effort(owned_albums(&self.db, &mbids).await);
+        let marks = best_effort(ownership::marks(&self.db, view, &mbids, &[], &[]).await);
         for album in &mut albums {
-            if let Some(local) = album
-                .musicbrainz_id
-                .as_deref()
-                .and_then(|mbid| owned.get(&mbid.to_ascii_lowercase()))
-            {
-                album.in_library = true;
-                album.local_id = Some(local.clone());
-            }
+            marks.mark_album(album);
         }
         let has_more = albums.len() as i64 > limit;
         albums.truncate(usize::try_from(limit).unwrap_or(0));
@@ -139,6 +129,7 @@ fn listenbrainz_artists(rows: Vec<ArtistRow>) -> Vec<ArtistRef> {
                 image_url: None,
                 listen_count: row.listen_count,
                 in_library: false,
+                place: LibraryPlace::NotHeld,
             })
         })
         .collect()
@@ -158,6 +149,7 @@ fn listenbrainz_albums(rows: Vec<ListenedAlbum>) -> Vec<AlbumRef> {
             release_type: None,
             listen_count: Some(row.listen_count),
             in_library: false,
+            place: LibraryPlace::NotHeld,
             requested: false,
         })
         .collect()
@@ -165,12 +157,10 @@ fn listenbrainz_albums(rows: Vec<ListenedAlbum>) -> Vec<AlbumRef> {
 
 /// Ownership marks are a nicety: a failed lookup is logged and the page
 /// renders unmarked.
-fn best_effort(
-    owned: Result<std::collections::HashMap<String, String>, ProviderFailure>,
-) -> std::collections::HashMap<String, String> {
-    owned.unwrap_or_else(|failure| {
+fn best_effort(marks: Result<ownership::Marks, ProviderFailure>) -> ownership::Marks {
+    marks.unwrap_or_else(|failure| {
         tracing::warn!(%failure, "chart ownership lookup failed; rows stay unmarked");
-        std::collections::HashMap::new()
+        ownership::Marks::default()
     })
 }
 
@@ -186,7 +176,7 @@ impl LiveCharts {
     /// One trending-artists page for the user.
     pub fn trending_artists<'a>(
         &'a self,
-        _user_id: &'a str,
+        view: &'a LibraryView,
         range: StatsRange,
         limit: i64,
         offset: i64,
@@ -200,14 +190,14 @@ impl LiveCharts {
                 .sitewide_artists(range, count, skip, &Ask::person())
                 .await?;
             let artists = listenbrainz_artists(rows);
-            self.artist_page(range, limit, offset, artists).await
+            self.artist_page(view, range, limit, offset, artists).await
         })
     }
 
     /// One popular-albums page.
     pub fn popular_albums<'a>(
         &'a self,
-        _user_id: &'a str,
+        view: &'a LibraryView,
         range: StatsRange,
         limit: i64,
         offset: i64,
@@ -221,14 +211,14 @@ impl LiveCharts {
                     .sitewide_albums(range, count, skip, &Ask::person())
                     .await?,
             );
-            self.album_page(range, limit, offset, albums).await
+            self.album_page(view, range, limit, offset, albums).await
         })
     }
 
     /// One your-top-albums page for the user.
     pub fn your_top_albums<'a>(
         &'a self,
-        user_id: &'a str,
+        view: &'a LibraryView,
         range: StatsRange,
         limit: i64,
         offset: i64,
@@ -236,13 +226,14 @@ impl LiveCharts {
     ) -> BoxFuture<'a, Result<ChartPage<AlbumRef>, ProviderFailure>> {
         Box::pin(async move {
             let ListenSource::Listenbrainz = source;
+            let user_id = view.user_id();
             let ask = Ask::person();
             let policy = self.listening.policy(user_id).await;
             let albums = match &policy.user().listenbrainz {
                 Some(listenbrainz) => {
                     let (count, skip) = window(limit, offset);
                     if let Some(played) = self.played_top(user_id, range, count, skip).await {
-                        return self.album_page(range, limit, offset, played).await;
+                        return self.album_page(view, range, limit, offset, played).await;
                     }
                     let rows = self
                         .listening
@@ -252,7 +243,7 @@ impl LiveCharts {
                 }
                 None => Vec::new(),
             };
-            self.album_page(range, limit, offset, albums).await
+            self.album_page(view, range, limit, offset, albums).await
         })
     }
 

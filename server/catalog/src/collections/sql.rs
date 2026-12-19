@@ -9,6 +9,7 @@ use droppedneedle_kernel::db::statement::ListLen;
 use droppedneedle_kernel::db::time::Millis;
 
 use super::models::{AlbumPick, FiledKind, SourceAlbumKind};
+use crate::local::view::sql::MineRule;
 
 use droppedneedle_auth::{listed_user, shown_name};
 use droppedneedle_library::{copy_of_group, current_track, holds_recording, owns_group};
@@ -937,14 +938,12 @@ droppedneedle_kernel::sql! {
     family RELEASE_COUNT = release_count;
     /// One page of release sightings, in `ReleaseRow`'s mapper order.
     family RELEASE_PAGE = release_page;
-    /// Releases not yet owned, already out on or before `?2` (`YYYY-MM-DD`,
-    /// or undated), and either discovered after user `?1`'s seen marker or
-    /// released on a day after that marker.
-    pub(super) UNSEEN_RELEASES = "SELECT COUNT(*) FROM acquire_new_release_feed n \
-         JOIN acquire_followed_artists f \
-         ON f.artist_mbid_lower = n.artist_mbid_lower AND f.user_id = ?1 \
-         LEFT JOIN catalog_new_release_seen_marks s ON s.user_id = ?1 \
-         WHERE NOT EXISTS (" + OWNERS + ") \
+    /// Releases not yet in user `?1`'s library, already out on or before
+    /// `?2` (`YYYY-MM-DD`, or undated), and either discovered after their
+    /// seen marker or released on a day after that marker.
+    family UNSEEN_RELEASES = unseen_releases;
+    /// What follows the owned test.
+    fragment UNSEEN_RELEASES_TAIL = ") \
          AND (n.first_release_date IS NULL OR n.first_release_date <= ?2) \
          AND (n.discovered_at > COALESCE(s.seen_at, 0) \
               OR (s.seen_at IS NOT NULL \
@@ -981,15 +980,28 @@ pub(super) fn ratings(ids: ListLen) -> String {
     )
 }
 
+/// `UNSEEN_RELEASES`.
+pub(super) fn unseen_releases(rule: MineRule) -> String {
+    rule.text(format!(
+        "SELECT COUNT(*) FROM acquire_new_release_feed n \
+         JOIN acquire_followed_artists f \
+         ON f.artist_mbid_lower = n.artist_mbid_lower AND f.user_id = ?1 \
+         LEFT JOIN catalog_new_release_seen_marks s ON s.user_id = ?1 \
+         WHERE NOT EXISTS ({}{UNSEEN_RELEASES_TAIL}",
+        rule.held_by(OWNERS)
+    ))
+}
+
 /// The rows a release list reads. The user binds first, then with `since`
 /// a `from..=to` date range (`YYYY-MM-DD`) and a discovery time: a release
 /// dated within the range or, undated, discovered at or after the time.
-fn release_from(owned_too: bool, since: bool) -> String {
+/// An album in the person's library counts as held.
+fn release_from(owned_too: bool, since: bool, rule: MineRule) -> String {
     let mut from = "FROM acquire_new_release_feed n JOIN acquire_followed_artists f \
          ON f.artist_mbid_lower = n.artist_mbid_lower AND f.user_id = ? WHERE 1 = 1"
         .to_owned();
     if !owned_too {
-        from.push_str(&format!(" AND NOT EXISTS ({OWNERS})"));
+        from.push_str(&format!(" AND NOT EXISTS ({})", rule.held_by(OWNERS)));
     }
     if since {
         from.push_str(
@@ -1001,18 +1013,21 @@ fn release_from(owned_too: bool, since: bool) -> String {
 }
 
 /// `RELEASE_COUNT`.
-pub(super) fn release_count(owned_too: bool, since: bool) -> String {
-    format!("SELECT COUNT(*) {}", release_from(owned_too, since))
+pub(super) fn release_count(owned_too: bool, since: bool, rule: MineRule) -> String {
+    rule.text(format!(
+        "SELECT COUNT(*) {}",
+        release_from(owned_too, since, rule)
+    ))
 }
 
 /// `RELEASE_PAGE`: the binds of [`release_from`], then limit and offset.
-pub(super) fn release_page(owned_too: bool, since: bool) -> String {
-    format!(
+pub(super) fn release_page(owned_too: bool, since: bool, rule: MineRule) -> String {
+    rule.text(format!(
         "SELECT n.release_group_mbid, n.title, n.artist_name, f.artist_mbid, n.primary_type, \
          n.first_release_date, EXISTS ({OWNERS}) \
          {} ORDER BY n.first_release_date DESC, n.discovered_at DESC LIMIT ? OFFSET ?",
-        release_from(owned_too, since)
-    )
+        release_from(owned_too, since, rule)
+    ))
 }
 
 droppedneedle_kernel::sql_choice! {

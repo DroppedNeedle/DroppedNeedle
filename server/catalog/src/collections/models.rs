@@ -8,6 +8,7 @@ use utoipa::{IntoParams, ToSchema};
 pub use super::rotation::RotationIdea;
 use super::state::AutoDownloadState;
 use super::store::ratings::RatedKind;
+use crate::local::models::LibraryPlace;
 
 // Playlists.
 
@@ -823,9 +824,11 @@ pub struct NewReleaseItem {
     pub primary_type: Option<String>,
     /// First release date, when known.
     pub first_release_date: Option<String>,
-    /// True when the library already holds the album (only the release
-    /// log shows owned albums).
+    /// True when the server holds the album.
     pub in_library: bool,
+    /// Where the album stands in the reader's library. Only the release
+    /// log lists albums that are theirs.
+    pub place: LibraryPlace,
 }
 
 /// Release log window: `days` 1-365 (default 30), `limit` 1-500

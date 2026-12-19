@@ -4,6 +4,7 @@ use droppedneedle_kernel::db::time::Millis;
 
 use super::matching::{Confidence, MatchBasis};
 use super::models::{ConcertStatus, EventSource};
+use crate::local::view::sql::MineRule;
 
 droppedneedle_kernel::sql! {
     /// Every distinct followed artist, keyed by lowercase MBID.
@@ -15,7 +16,8 @@ droppedneedle_kernel::sql! {
         artist_mbid: String,
         artist_name: String,
     }
-    /// Library artists with a MusicBrainz identity on a live album with indexed tracks.
+    /// Library artists with a MusicBrainz identity on a live album with
+    /// indexed tracks: the server's sweep scope, for everyone.
     pub(super) LIBRARY_ARTISTS = "SELECT lower(e.provider_artist_id) AS mbid_lower, \
              MIN(e.provider_artist_id) AS mbid, MIN(a.display_name) AS name \
              FROM local_artist_external_identities e \
@@ -124,10 +126,13 @@ droppedneedle_kernel::sql! {
     pub(super) FOLLOWED_FEED = "SELECT " + FEED_COLUMNS + ", u.artist_mbid AS link_mbid FROM catalog_live_event_feed f \
                  JOIN acquire_followed_artists u ON u.artist_mbid_lower = f.artist_mbid_lower \
                  AND u.user_id = ?1 WHERE f.local_date >= ?2 ORDER BY f.local_date ASC, f.event_name ASC";
-    /// The whole feed on or after a day, with lowercase MBIDs, oldest first.
-    pub(super) WHOLE_FEED = "SELECT " + FEED_COLUMNS + ", f.artist_mbid_lower AS link_mbid FROM catalog_live_event_feed f \
-                 WHERE f.local_date >= ?1 ORDER BY f.local_date ASC, f.event_name ASC";
-    pub(super) row FeedColumns for [FOLLOWED_FEED, WHOLE_FEED, ARTIST_EVENTS] {
+    /// The whole feed's rows, up to the person's own test.
+    fragment WHOLE_FEED_HEAD = "SELECT " + FEED_COLUMNS + ", f.artist_mbid_lower AS link_mbid \
+                 FROM catalog_live_event_feed f WHERE f.local_date >= ?1";
+    /// The whole feed on or after a day, with lowercase MBIDs, oldest first,
+    /// less the artists a narrowed library leaves out.
+    family WHOLE_FEED = whole_feed;
+    pub(super) row FeedColumns for [FOLLOWED_FEED, ARTIST_EVENTS] {
         source: EventSource,
         source_event_id: String,
         artist_mbid_lower: String,
@@ -147,4 +152,31 @@ droppedneedle_kernel::sql! {
         discovered_at: Millis,
         link_mbid: String,
     }
+}
+
+/// `WHOLE_FEED`: binds the first day. Everyone's feed holds the gigs of
+/// every artist anyone follows or the library credits. A narrowed library
+/// keeps the person's follows and the artists it shows; a whole one less
+/// removals also keeps every artist it never credited, so it loses only
+/// the artists whose every credit it removed.
+pub(super) fn whole_feed(rule: MineRule) -> String {
+    let credited = |kept: &str| {
+        format!(
+            "EXISTS (SELECT 1 FROM local_artist_external_identities e \
+             JOIN library_artist_album_credits c ON c.local_artist_id = e.local_artist_id \
+             WHERE lower(e.provider_artist_id) = +f.artist_mbid_lower \
+             AND e.provider = 'musicbrainz'{kept})"
+        )
+    };
+    let followed = "EXISTS (SELECT 1 FROM acquire_followed_artists u \
+         WHERE u.user_id = :view_user AND u.artist_mbid_lower = f.artist_mbid_lower)";
+    let kept = credited(&rule.on("c", "local_album_id"));
+    let theirs = match rule {
+        MineRule::Everything => String::new(),
+        MineRule::WalkWhole => format!(" AND ({followed} OR {kept} OR NOT {})", credited("")),
+        MineRule::WalkOwn => format!(" AND ({followed} OR {kept})"),
+    };
+    rule.text(format!(
+        "{WHOLE_FEED_HEAD}{theirs} ORDER BY f.local_date ASC, f.event_name ASC"
+    ))
 }

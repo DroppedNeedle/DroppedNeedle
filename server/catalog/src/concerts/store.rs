@@ -21,8 +21,11 @@ use super::matching::{EventRow, StoredConcert, SweepArtist};
 use super::models::{EventCity, EventSource};
 use super::providers::Resolution;
 use super::sql;
+use crate::local::view::LibraryView;
+use crate::local::view::kept::mine_rows;
 use droppedneedle_kernel::db::time::Millis;
 use droppedneedle_kernel::db::{Db, DbError, Lane};
+use rusqlite::types::Value;
 
 /// A store failure. The text goes to the log only.
 #[derive(Debug, thiserror::Error)]
@@ -333,13 +336,16 @@ impl ConcertsStore {
 
     /// Feed rows on or after `min_local_date`, oldest first. `user_id`
     /// narrows to that user's follows (carrying the follow's MBID);
-    /// `None` reads the whole feed (library scope) with lowercase MBIDs.
+    /// `None` reads the whole feed (library scope) with lowercase MBIDs,
+    /// keeping what `view`'s library shows.
     pub async fn concerts(
         &self,
         user_id: Option<&str>,
+        view: &LibraryView,
         min_local_date: &str,
     ) -> Result<Vec<StoredConcert>, StoreError> {
         let user_id = user_id.map(str::to_owned);
+        let view = view.clone();
         let min_local_date = min_local_date.to_owned();
         let rows = self
             .read("concerts list", move |conn| {
@@ -348,10 +354,13 @@ impl ConcertsStore {
                         .prepare(sql::FOLLOWED_FEED.text())?
                         .query_map(params![user_id, min_local_date], sql::FeedColumns::read)?
                         .collect::<rusqlite::Result<Vec<_>>>()?,
-                    None => conn
-                        .prepare(sql::WHOLE_FEED.text())?
-                        .query_map(params![min_local_date], sql::FeedColumns::read)?
-                        .collect::<rusqlite::Result<Vec<_>>>()?,
+                    None => mine_rows(
+                        conn,
+                        &view,
+                        sql::whole_feed,
+                        &[Value::Text(min_local_date)],
+                        sql::FeedColumns::read,
+                    )?,
                 };
                 Ok(rows)
             })

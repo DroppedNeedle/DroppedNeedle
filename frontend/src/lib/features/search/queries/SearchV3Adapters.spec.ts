@@ -5,6 +5,7 @@ const row = (over: Partial<SearchResultItemV3>): SearchResultItemV3 => ({
 	kind: 'album',
 	title: 'Visions',
 	in_library: false,
+	place: 'not_held',
 	requested: false,
 	score: 100,
 	art_missing: false,

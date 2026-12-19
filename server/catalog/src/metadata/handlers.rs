@@ -21,6 +21,7 @@ use super::models::{
     MoreByArtistResponse, OwnedReleases, PluginDetails, PurchaseOptionsResponse, ReleasesQuery,
     SimilarAlbumsResponse, SimilarArtistsResponse, TopAlbumsResponse, TopSongsResponse,
 };
+use crate::local::view::LibraryView;
 
 type Answer<T> = Result<Json<T>, ApiError>;
 
@@ -58,7 +59,7 @@ pub async fn artist(
     User(user): User,
     Path(mbid): Path<String>,
 ) -> Answer<ArtistInfo> {
-    answer(deps.catalog.artist(user.user_id(), &mbid).await)
+    answer(deps.catalog.artist(&LibraryView::mine(&user), &mbid).await)
 }
 
 /// Biography, portrait and artist images.
@@ -96,14 +97,19 @@ pub async fn artist_extended(
 )]
 pub async fn artist_releases(
     State(deps): State<CatalogDeps>,
-    _user: User,
+    User(user): User,
     Path(mbid): Path<String>,
     ValidQuery(query): ValidQuery<ReleasesQuery>,
 ) -> Answer<ArtistReleases> {
     let limit = count(query.limit, 50, 200)?;
     answer(
         deps.catalog
-            .artist_releases(&mbid, query.offset.unwrap_or(0), limit)
+            .artist_releases(
+                &LibraryView::mine(&user),
+                &mbid,
+                query.offset.unwrap_or(0),
+                limit,
+            )
             .await,
     )
 }
@@ -123,10 +129,14 @@ pub async fn artist_releases(
 )]
 pub async fn owned_releases(
     State(deps): State<CatalogDeps>,
-    _user: User,
+    User(user): User,
     Path(mbid): Path<String>,
 ) -> Answer<OwnedReleases> {
-    answer(deps.catalog.owned_releases(&mbid).await)
+    answer(
+        deps.catalog
+            .owned_releases(&LibraryView::mine(&user), &mbid)
+            .await,
+    )
 }
 
 /// Similar artists.
@@ -151,7 +161,7 @@ pub async fn similar_artists(
     answer(
         deps.catalog
             .similar_artists(
-                user.user_id(),
+                &LibraryView::mine(&user),
                 &mbid,
                 count,
                 query.source,
@@ -209,7 +219,7 @@ pub async fn top_albums(
     answer(
         deps.catalog
             .top_albums(
-                user.user_id(),
+                &LibraryView::mine(&user),
                 &mbid,
                 count,
                 query.source,
@@ -260,10 +270,14 @@ pub async fn artist_purchase_options(
 )]
 pub async fn album_basic(
     State(deps): State<CatalogDeps>,
-    _user: User,
+    User(user): User,
     Path(id): Path<String>,
 ) -> Answer<AlbumBasicInfo> {
-    answer(deps.catalog.album_basic(&id).await)
+    answer(
+        deps.catalog
+            .album_basic(&LibraryView::mine(&user), &id)
+            .await,
+    )
 }
 
 /// The tracklist of the edition the page shows.
@@ -377,10 +391,14 @@ pub async fn edition_tracks(
 )]
 pub async fn album_refresh(
     State(deps): State<CatalogDeps>,
-    _user: User,
+    User(user): User,
     Path(id): Path<String>,
 ) -> Answer<AlbumBasicInfo> {
-    answer(deps.catalog.album_refresh(&id).await)
+    answer(
+        deps.catalog
+            .album_refresh(&LibraryView::mine(&user), &id)
+            .await,
+    )
 }
 
 /// Albums by similar artists.
@@ -405,7 +423,7 @@ pub async fn similar_albums(
     let count = count(query.count, 10, 30)?;
     answer(
         deps.catalog
-            .similar_albums(user.user_id(), &id, &query.artist_id, count)
+            .similar_albums(&LibraryView::mine(&user), &id, &query.artist_id, count)
             .await,
     )
 }
@@ -424,14 +442,14 @@ pub async fn similar_albums(
 )]
 pub async fn more_by_artist(
     State(deps): State<CatalogDeps>,
-    _user: User,
+    User(user): User,
     Path(id): Path<String>,
     ValidQuery(query): ValidQuery<AlbumArtistQuery>,
 ) -> Answer<MoreByArtistResponse> {
     let count = count(query.count, 10, 30)?;
     answer(
         deps.catalog
-            .more_by_artist(&id, &query.artist_id, count)
+            .more_by_artist(&LibraryView::mine(&user), &id, &query.artist_id, count)
             .await,
     )
 }

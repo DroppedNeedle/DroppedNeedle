@@ -9,11 +9,15 @@
 
 use droppedneedle_auth::Role;
 use rusqlite::types::{Type, Value};
-use rusqlite::{OptionalExtension as _, params, params_from_iter};
+use rusqlite::{OptionalExtension as _, params};
 
 use super::super::db::{CollectionsDb, StoreError, epoch_from_real};
 use super::super::sql;
 use super::super::state::AutoDownloadState;
+use crate::discover::ownership::{Marks, held_albums};
+use crate::local::models::LibraryPlace;
+use crate::local::view::kept::{kept_rows, mine_rows};
+use crate::local::view::{LibraryView, Seen};
 
 /// One follow row with its approval verdict.
 #[derive(Debug, Clone, PartialEq)]
@@ -55,8 +59,10 @@ pub struct ReleaseRow {
     pub primary_type: Option<String>,
     /// First release date, when known.
     pub first_release_date: Option<String>,
-    /// True when the library already holds the album.
+    /// True when the server holds the album.
     pub in_library: bool,
+    /// Where the album stands in the reader's library.
+    pub place: LibraryPlace,
 }
 
 /// `YYYY-MM-DD` of `unix_secs` in UTC; the epoch's day outside -9999..=9999.
@@ -137,6 +143,7 @@ fn release_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<ReleaseRow> {
         primary_type: row.get(4)?,
         first_release_date: row.get(5)?,
         in_library: row.get(6)?,
+        place: LibraryPlace::NotHeld,
     })
 }
 
@@ -186,23 +193,29 @@ impl FollowStore {
     /// first, with the total the filter matches.
     pub async fn releases(
         &self,
-        user_id: &str,
+        view: &LibraryView,
         filter: &ReleaseFilter,
     ) -> Result<(Vec<ReleaseRow>, usize), StoreError> {
-        let mut binds = vec![Value::Text(user_id.to_owned())];
+        let mut binds = vec![Value::Text(view.user_id().to_owned())];
         if let Some((from, to, discovered)) = &filter.since {
             binds.push(Value::Text(from.clone()));
             binds.push(Value::Text(to.clone()));
             binds.push(Value::Integer((*discovered * 1000.0).round() as i64));
         }
-        let count_text = sql::release_count(filter.owned_too, filter.since.is_some());
+        let (owned_too, since) = (filter.owned_too, filter.since.is_some());
         let count_binds = binds.clone();
+        let count_view = view.clone();
         let total: i64 = self
             .db
             .read("follows.releases", move |conn| {
-                let total =
-                    conn.query_row(&count_text, params_from_iter(count_binds), |row| row.get(0))?;
-                Ok(total)
+                let total = mine_rows(
+                    conn,
+                    &count_view,
+                    |rule| sql::release_count(owned_too, since, rule),
+                    &count_binds,
+                    |row| row.get(0),
+                )?;
+                Ok(total.first().copied().unwrap_or(0))
             })
             .await?;
         binds.push(Value::Integer(
@@ -211,14 +224,35 @@ impl FollowStore {
         binds.push(Value::Integer(
             i64::try_from(filter.offset).unwrap_or(i64::MAX),
         ));
-        let page_text = sql::release_page(filter.owned_too, filter.since.is_some());
+        let view = view.clone();
         let rows = self
             .db
             .read("follows.releases", move |conn| {
-                let rows = conn
-                    .prepare(&page_text)?
-                    .query_map(params_from_iter(binds), release_from_row)?
-                    .collect::<rusqlite::Result<Vec<_>>>()?;
+                let seen = Seen::rule_in(conn, &view)?;
+                let mut rows = kept_rows(
+                    conn,
+                    &seen,
+                    |rule| sql::release_page(owned_too, since, rule),
+                    &binds,
+                    release_from_row,
+                )?;
+                // A held album is theirs unless the view narrows.
+                let held: Vec<Value> = rows
+                    .iter()
+                    .filter(|row| row.in_library && !seen.is_everything())
+                    .map(|row| Value::Text(row.release_group_mbid.to_ascii_lowercase()))
+                    .collect();
+                let marks = Marks {
+                    albums: held_albums(conn, &seen, &held)?,
+                    ..Marks::default()
+                };
+                for row in rows.iter_mut().filter(|row| row.in_library) {
+                    row.place = match marks.album(Some(&row.release_group_mbid)) {
+                        _ if seen.is_everything() => LibraryPlace::Yours,
+                        Some(held) => held.place,
+                        None => LibraryPlace::NotHeld,
+                    };
+                }
                 Ok(rows)
             })
             .await?;
@@ -227,18 +261,20 @@ impl FollowStore {
 
     /// Releases not yet owned, already out on or before today, and either
     /// discovered after the user's seen marker or released on a day after it.
-    pub async fn unseen_count(&self, user_id: &str) -> Result<usize, StoreError> {
-        let user_id = user_id.to_owned();
+    pub async fn unseen_count(&self, view: &LibraryView) -> Result<usize, StoreError> {
+        let view = view.clone();
         let today = utc_date(self.db.now_ms().div_euclid(1000));
         let count: i64 = self
             .db
             .read("follows.unseen_count", move |conn| {
-                let count = conn.query_row(
-                    sql::UNSEEN_RELEASES.text(),
-                    params![user_id, today],
-                    |row| row.get(0),
+                let count = mine_rows(
+                    conn,
+                    &view,
+                    sql::unseen_releases,
+                    &[Value::Text(view.user_id().to_owned()), Value::Text(today)],
+                    |row| row.get::<_, i64>(0),
                 )?;
-                Ok(count)
+                Ok(count.first().copied().unwrap_or(0))
             })
             .await?;
         Ok(count.max(0) as usize)

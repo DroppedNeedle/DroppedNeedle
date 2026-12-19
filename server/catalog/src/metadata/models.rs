@@ -12,6 +12,7 @@ use serde::{Deserialize, Serialize};
 use utoipa::{IntoParams, ToSchema};
 
 use crate::collections::state::AutoDownloadState;
+use crate::local::models::LibraryPlace;
 use droppedneedle_kernel::runtime_config::sections::ListenSource;
 use droppedneedle_library::matching::model::is_video_format;
 
@@ -146,6 +147,9 @@ pub struct ArtistInfo {
     /// True when the artist appears on a library album led by someone else
     /// (a guest or featured credit), whatever they lead themselves.
     pub appears_in_library: bool,
+    /// Where the artist stands in the caller's library: theirs when
+    /// credited on an album it shows.
+    pub place: LibraryPlace,
     /// Albums, newest first, filtered by the release-type preferences.
     pub albums: Vec<ReleaseItem>,
     /// Singles, newest first.
@@ -194,6 +198,8 @@ pub struct ReleaseItem {
     pub year: Option<i32>,
     /// True when the library holds this album.
     pub in_library: bool,
+    /// Where it stands in the caller's library.
+    pub place: LibraryPlace,
     /// True when an acquisition request is open for it.
     pub requested: bool,
 }
@@ -243,6 +249,8 @@ pub struct OwnedRelease {
     pub secondary_types: Vec<String>,
     /// First release year.
     pub year: Option<i32>,
+    /// Where it stands in the caller's library.
+    pub place: LibraryPlace,
 }
 
 /// `GET /artists/{artist_mbid}/owned-releases`: every release group of the
@@ -296,6 +304,9 @@ pub struct AlbumRef {
     pub listen_count: Option<i64>,
     /// True when the library holds this album.
     pub in_library: bool,
+    /// Where it stands in the caller's library.
+    #[serde(default)]
+    pub place: LibraryPlace,
     /// True when an acquisition request is open for it.
     pub requested: bool,
 }
@@ -349,6 +360,7 @@ impl AlbumRef {
             release_type: None,
             listen_count: None,
             in_library: false,
+            place: LibraryPlace::NotHeld,
             requested: false,
         }
     }
@@ -374,6 +386,10 @@ pub struct ArtistRef {
     pub listen_count: Option<i64>,
     /// True when the library holds this artist.
     pub in_library: bool,
+    /// Where the artist stands in the caller's library: theirs when it
+    /// holds an album of theirs.
+    #[serde(default)]
+    pub place: LibraryPlace,
 }
 
 impl ArtistRef {
@@ -386,6 +402,7 @@ impl ArtistRef {
             image_url: None,
             listen_count: None,
             in_library: false,
+            place: LibraryPlace::NotHeld,
         }
     }
 }
@@ -569,6 +586,8 @@ pub struct AlbumBasicInfo {
     pub disambiguation: Option<String>,
     /// True when the library holds this album.
     pub in_library: bool,
+    /// Where it stands in the caller's library.
+    pub place: LibraryPlace,
     /// True when an acquisition request is open for it.
     pub requested: bool,
     /// The album's cover, served by the covers route.

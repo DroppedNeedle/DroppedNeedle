@@ -274,7 +274,11 @@ async fn discover_week_the_set_day_builds_one_set_that_holds_still() {
     );
     assert_eq!(offered, 8, "each pick offered on the weekly set");
 
-    let week = deps.weekly.week("user-1").await.expect("the week");
+    let week = deps
+        .weekly
+        .week(&crate::common::whole_view("user-1"))
+        .await
+        .expect("the week");
     assert_eq!(week.status, WeekStatus::Ready);
     let shown = week.set.expect("this week's set");
     assert_eq!(shown.week_start_at, friday);
@@ -325,7 +329,11 @@ async fn discover_week_the_set_day_builds_one_set_that_holds_still() {
     rig.clock().advance(3 * DAY);
     build(&deps, "user-1").await;
     assert_eq!(kept(&db, "user-1"), set, "the set holds still");
-    let week = deps.weekly.week("user-1").await.expect("the week");
+    let week = deps
+        .weekly
+        .week(&crate::common::whole_view("user-1"))
+        .await
+        .expect("the week");
     assert_eq!(
         week.status,
         WeekStatus::Ready,
@@ -371,7 +379,11 @@ async fn discover_week_the_next_week_deals_a_new_set_and_keeps_the_last() {
     );
     let all = kept(&db, "user-1");
     assert_eq!(&all[..8], &first[..], "last week's reads whole");
-    let week = deps.weekly.week("user-1").await.expect("the week");
+    let week = deps
+        .weekly
+        .week(&crate::common::whole_view("user-1"))
+        .await
+        .expect("the week");
     assert_eq!(
         week.set.expect("this week's").week_start_at,
         friday + WEEK_MS
@@ -399,7 +411,11 @@ async fn discover_week_an_incomplete_pool_writes_nothing_until_its_facts_arrive(
 
     build(&deps, "user-1").await;
     assert!(kept(&db, "user-1").is_empty(), "nothing written");
-    let week = deps.weekly.week("user-1").await.expect("the week");
+    let week = deps
+        .weekly
+        .week(&crate::common::whole_view("user-1"))
+        .await
+        .expect("the week");
     assert_eq!(
         (week.status, week.found_so_far, week.set),
         (WeekStatus::BeingSetOut, Some(5), None)
@@ -438,7 +454,11 @@ async fn discover_week_an_incomplete_pool_writes_nothing_until_its_facts_arrive(
     .await;
     build(&deps, "user-1").await;
     assert!(albums_of(&db, "user-1", friday + WEEK_MS).is_empty());
-    let week = deps.weekly.week("user-1").await.expect("the week");
+    let week = deps
+        .weekly
+        .week(&crate::common::whole_view("user-1"))
+        .await
+        .expect("the week");
     assert_eq!(week.status, WeekStatus::KeptLastWeek);
     let failing = week.failing.expect("what fails");
     assert_eq!(
@@ -469,7 +489,11 @@ async fn discover_week_a_complete_pool_of_five_writes_a_short_set() {
     let deps = deps(&rig, &dir, Script::default());
 
     build(&deps, "user-1").await;
-    let week = deps.weekly.week("user-1").await.expect("the week");
+    let week = deps
+        .weekly
+        .week(&crate::common::whole_view("user-1"))
+        .await
+        .expect("the week");
     assert_eq!(week.status, WeekStatus::Ready);
     let set = week.set.expect("a short set");
     assert_eq!(set.picks.len(), 5, "never padded");
@@ -507,9 +531,13 @@ async fn discover_week_counts_open_picks_and_stamps_what_was_seen() {
     let deps = deps(&rig, &dir, Script::default());
     let app = discover_routes(deps.clone());
     let teaser = || async {
-        weekly::teaser(&db, "user-1", rig.clock().now_ms())
-            .await
-            .expect("the teaser reads")
+        weekly::teaser(
+            &db,
+            &crate::common::whole_view("user-1"),
+            rig.clock().now_ms(),
+        )
+        .await
+        .expect("the teaser reads")
     };
     assert_eq!(teaser().await, None, "no set yet");
 
@@ -598,7 +626,11 @@ async fn discover_week_a_first_set_waits_for_the_import() {
     visits.visit("user-2").await;
     build(&deps, "user-1").await;
     assert!(kept(&db, "user-1").is_empty(), "no set while it is read");
-    let week = deps.weekly.week("user-1").await.expect("the week");
+    let week = deps
+        .weekly
+        .week(&crate::common::whole_view("user-1"))
+        .await
+        .expect("the week");
     assert_eq!(week.status, WeekStatus::ReadingHistory);
 
     insert(
@@ -656,7 +688,11 @@ async fn discover_week_linked_without_import_does_not_wait() {
     };
     let deps = deps(&rig, &dir, linked);
 
-    let before = deps.weekly.week("user-1").await.expect("the week");
+    let before = deps
+        .weekly
+        .week(&crate::common::whole_view("user-1"))
+        .await
+        .expect("the week");
     assert_ne!(
         before.status,
         WeekStatus::ReadingHistory,
@@ -776,7 +812,11 @@ async fn discover_week_a_refused_request_does_not_read_as_kept() {
     insert(&db, rows).await;
     own(&db, std::slice::from_ref(&set[3])).await;
 
-    let week = deps.weekly.week("user-1").await.expect("the week");
+    let week = deps
+        .weekly
+        .week(&crate::common::whole_view("user-1"))
+        .await
+        .expect("the week");
     let states: Vec<(PickState, bool)> = week
         .set
         .expect("the set")
@@ -797,11 +837,15 @@ async fn discover_week_a_refused_request_does_not_read_as_kept() {
             (PickState::Open, false),
         ]
     );
-    let first_open = weekly::teaser(&db, "user-1", rig.clock().now_ms())
-        .await
-        .expect("the teaser")
-        .and_then(|teaser| teaser.next)
-        .expect("an open pick");
+    let first_open = weekly::teaser(
+        &db,
+        &crate::common::whole_view("user-1"),
+        rig.clock().now_ms(),
+    )
+    .await
+    .expect("the teaser")
+    .and_then(|teaser| teaser.next)
+    .expect("an open pick");
     assert_eq!(first_open.pick_no, 7, "the first pick not answered");
 
     // A kept pick whose evidence no longer reads keeps its line.
@@ -809,7 +853,11 @@ async fn discover_week_a_refused_request_does_not_read_as_kept() {
         "UPDATE catalog_weekly_set_picks SET evidence = 'not json' WHERE pick_no = 8",
         [],
     );
-    let week = deps.weekly.week("user-1").await.expect("the week");
+    let week = deps
+        .weekly
+        .week(&crate::common::whole_view("user-1"))
+        .await
+        .expect("the week");
     let picks = week.set.expect("the set").picks;
     assert_eq!(picks.len(), 8, "the week reads whole");
     let line: String = db.one(
@@ -873,7 +921,11 @@ async fn discover_week_more_deals_past_the_set_in_order() {
     let paging = PageRequest::read(None, None, 20, 50).expect("paging");
     let bobs = deps.weekly.more("user-2", paging).await.expect("Bob's");
     assert!(bobs.items.is_empty());
-    let week = deps.weekly.week("user-2").await.expect("Bob's week");
+    let week = deps
+        .weekly
+        .week(&crate::common::whole_view("user-2"))
+        .await
+        .expect("Bob's week");
     assert_eq!((week.status, week.set), (WeekStatus::NothingYet, None));
 }
 
@@ -1029,18 +1081,30 @@ async fn discover_week_a_quiet_person_gets_no_pool_build_from_the_set() {
         );
     }
     assert!(albums_of(&db, "user-1", friday + WEEK_MS).is_empty());
-    let week = deps.weekly.week("user-1").await.expect("Ada's week");
+    let week = deps
+        .weekly
+        .week(&crate::common::whole_view("user-1"))
+        .await
+        .expect("Ada's week");
     assert_eq!(
         (week.status, week.failing),
         (WeekStatus::KeptLastWeek, None)
     );
     assert_eq!(week.set.expect("last week's").week_start_at, friday);
-    let week = deps.weekly.week("user-2").await.expect("Bob's week");
+    let week = deps
+        .weekly
+        .week(&crate::common::whole_view("user-2"))
+        .await
+        .expect("Bob's week");
     assert_eq!((week.status, week.set), (WeekStatus::NothingYet, None));
 
     // Cy's pool still waits for facts that will not come while he is away.
     build(&deps, "user-3").await;
-    let week = deps.weekly.week("user-3").await.expect("Cy's week");
+    let week = deps
+        .weekly
+        .week(&crate::common::whole_view("user-3"))
+        .await
+        .expect("Cy's week");
     assert_eq!(week.status, WeekStatus::Ready);
     let set = week.set.expect("a short set");
     assert_eq!(
@@ -1052,7 +1116,11 @@ async fn discover_week_a_quiet_person_gets_no_pool_build_from_the_set() {
     seen_at(&db, "user-2", rig.clock().now_ms()).await;
     build(&deps, "user-2").await;
     assert!(queued(&db, "discover.pool", "user-2"), "his pool first");
-    let week = deps.weekly.week("user-2").await.expect("Bob's week");
+    let week = deps
+        .weekly
+        .week(&crate::common::whole_view("user-2"))
+        .await
+        .expect("Bob's week");
     assert_eq!(
         (week.status, week.found_so_far),
         (WeekStatus::BeingSetOut, Some(0)),

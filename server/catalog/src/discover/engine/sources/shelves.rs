@@ -19,8 +19,13 @@ use droppedneedle_kernel::db::{Db, DbError};
 use time::OffsetDateTime;
 
 use super::super::sql;
+use super::sql as sources_sql;
 use crate::discover::models::{AlbumRef, OwnShelfAlbum, OwnShelves, SectionContent};
 use crate::discover::read_all;
+use crate::local::models::LibraryPlace;
+use crate::local::view::LibraryView;
+use crate::local::view::kept::{read_account, read_mine};
+use rusqlite::types::Value;
 
 /// A day, ms.
 const DAY_MS: i64 = 86_400_000;
@@ -83,8 +88,28 @@ fn album(
         artist_id: artist.1,
         year: year.and_then(|year| i32::try_from(year).ok()),
         in_library: true,
+        place: LibraryPlace::Yours,
         ..AlbumRef::titled(title)
     }
+}
+
+/// `SHELF_PLAYED`'s binds for `user` at `now_ms`.
+fn played_binds(user: Value, now_ms: i64) -> Vec<Value> {
+    vec![
+        user,
+        Value::Integer(PLAYED_MIN),
+        Value::Integer(now_ms - IDLE_MS),
+        Value::Integer(PER_LIST),
+    ]
+}
+
+/// `SHELF_NEVER_PLAYED`'s binds for `user` at `now_ms`.
+fn never_binds(user: Value, now_ms: i64) -> Vec<Value> {
+    vec![
+        user,
+        Value::Integer(now_ms - ARRIVED_MS),
+        Value::Integer(PER_LIST),
+    ]
 }
 
 /// The library albums on `user_id`'s shelves at `now_ms`, the played list
@@ -94,20 +119,22 @@ fn album(
 ///
 /// A read's failure.
 pub(crate) async fn albums(db: &Db, user_id: &str, now_ms: i64) -> Result<Vec<String>, DbError> {
-    let user = user_id.to_owned();
-    let mut albums = read_all(
+    let user = || Value::Text(user_id.to_owned());
+    let mut albums = read_account(
         db,
         "discover.shelves.played_albums",
-        sql::SHELF_PLAYED.text(),
-        (user.clone(), PLAYED_MIN, now_ms - IDLE_MS, PER_LIST),
+        user_id,
+        sources_sql::shelf_played,
+        played_binds(user(), now_ms),
         |row| row.get::<_, String>("local_id"),
     )
     .await?;
-    let never = read_all(
+    let never = read_account(
         db,
         "discover.shelves.never_played_albums",
-        sql::SHELF_NEVER_PLAYED.text(),
-        (user, now_ms - ARRIVED_MS, PER_LIST),
+        user_id,
+        sources_sql::shelf_never_played,
+        never_binds(user(), now_ms),
         |row| row.get::<_, String>("local_id"),
     )
     .await?;
@@ -126,24 +153,26 @@ pub(crate) async fn albums(db: &Db, user_id: &str, now_ms: i64) -> Result<Vec<St
 /// A read's failure.
 pub(crate) async fn section(
     db: &Db,
-    user_id: &str,
+    view: &LibraryView,
     now_ms: i64,
 ) -> Result<Option<SectionContent>, DbError> {
-    let user = user_id.to_owned();
-    let played = read_all(
+    let user = view.user_id().to_owned();
+    let played = read_mine(
         db,
         "discover.shelves.played",
-        sql::SHELF_PLAYED.text(),
-        (user.clone(), PLAYED_MIN, now_ms - IDLE_MS, PER_LIST),
-        sql::ShelfPlayedRow::read,
+        view,
+        sources_sql::shelf_played,
+        played_binds(Value::Text(user.clone()), now_ms),
+        sources_sql::ShelfPlayedRow::read,
     )
     .await?;
-    let never = read_all(
+    let never = read_mine(
         db,
         "discover.shelves.never_played",
-        sql::SHELF_NEVER_PLAYED.text(),
-        (user.clone(), now_ms - ARRIVED_MS, PER_LIST),
-        sql::ShelfNeverPlayedRow::read,
+        view,
+        sources_sql::shelf_never_played,
+        never_binds(Value::Text(user.clone()), now_ms),
+        sources_sql::ShelfNeverPlayedRow::read,
     )
     .await?;
     if played.is_empty() && never.is_empty() {

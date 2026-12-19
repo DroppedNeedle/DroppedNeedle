@@ -25,6 +25,7 @@ use super::upstream::CatalogListenBrainz;
 use super::{Catalog, mb_search_error};
 use crate::discover::facts::{MeteredSource, plan, unsent};
 use crate::discover::listening::shared;
+use crate::local::view::LibraryView;
 
 /// Which MusicBrainz bucket a hit came from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -491,14 +492,17 @@ impl Catalog {
     /// song the library holds is known by the library row search attaches
     /// to it, not by a flag.
     pub async fn search_flags(&self, ids: SearchIds<'_>) -> SearchFlags {
-        let (artists, albums, tracks) = tokio::join!(
-            self.artist_flags(ids.artists),
-            self.album_flags(ids.albums),
+        // Search marks what the server holds; where each hit stands for the
+        // searcher is placed after.
+        let server = LibraryView::everything();
+        let (artists, (albums, requested), tracks) = tokio::join!(
+            self.artist_flags(&server, ids.artists),
+            self.album_flags(&server, ids.albums),
             self.track_flags(ids.tracks)
         );
         SearchFlags {
-            artists,
-            albums,
+            artists: artists.into_keys().collect(),
+            albums: (albums.into_keys().collect(), requested),
             tracks,
         }
     }

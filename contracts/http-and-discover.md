@@ -141,10 +141,13 @@ rate limit, MetaBrainz/ListenBrainz budget, or background loop change. Read
   Audio drama; "New from your artists" excludes only the last seven via
   `never_offered`).
 - **Candidate pool & ranking** (`catalog/src/discover/engine/`): excludes
-  owned, fetching, played, feedback-filtered, turned-off sources (LB picks;
-  co-listening/library/MB cannot be disabled), known artists (taste rows or
-  MBID library artists), and special-purpose IDs; re-checks live state on read
-  (`pool_store::ranked`). One album per artist, never padded. Ordered
+  albums in the person's library, fetching, played, feedback-filtered,
+  turned-off sources (LB picks; co-listening/library/MB cannot be disabled),
+  known artists (taste rows or MBID library artists credited on an album
+  their library shows), and special-purpose IDs; re-checks live state on read
+  (`pool_store::ranked`). Every library read here keeps the person's view
+  through `MineRule` (`local/view/kept.rs`); an album on the server outside
+  their library stays a candidate, marked by `place`. One album per artist, never padded. Ordered
   deterministically by `rank::tilted` (support tilted by `depth`: home ground /
   next door / far out; `HUB_SHARE` multi-group filter; saving depth queues pool
   rebuild). Band-link (`thread`) candidates append after the cut and share

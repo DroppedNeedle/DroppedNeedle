@@ -18,7 +18,15 @@ const CIRCA = '11111111-1111-4111-8111-111111111111';
 const SAOSIN = '22222222-2222-4222-8222-222222222222';
 
 function suggestion(over: Partial<Suggestion>): Suggestion {
-	return { kind: 'artist', title: '', in_library: false, requested: false, score: 90, ...over };
+	return {
+		kind: 'artist',
+		title: '',
+		in_library: false,
+		place: 'not_held',
+		requested: false,
+		score: 90,
+		...over
+	};
 }
 
 const FOUND: Suggestion[] = [

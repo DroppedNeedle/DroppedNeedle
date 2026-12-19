@@ -62,6 +62,7 @@ use crate::discover::models::{
 };
 use crate::discover::page::shelves;
 use crate::discover::record::Offer;
+use crate::local::view::LibraryView;
 use crate::metadata::models::ReleaseType;
 
 /// The weekly set job kind.
@@ -630,7 +631,7 @@ impl WeeklySets {
                 pool.incomplete,
             )
         });
-        let shelves = weekly_store::shelves(&self.db).await?;
+        let shelves = weekly_store::shelves(&self.db, user_id).await?;
         let counts = SetCounts {
             plays_counted: plays,
             history_from_at: taste.history_from_at,
@@ -688,12 +689,12 @@ impl WeeklySets {
     /// The person's set as stored, with each pick's state now.
     async fn whole(
         &self,
-        user_id: &str,
+        view: &LibraryView,
         stored: StoredSet,
         day: SetDay,
         now_ms: i64,
     ) -> Result<WeeklySet, DbError> {
-        let rows = weekly_store::set_picks(&self.db, user_id, stored.week_start_at, now_ms).await?;
+        let rows = weekly_store::set_picks(&self.db, view, stored.week_start_at, now_ms).await?;
         let picks = rows
             .into_iter()
             .map(|row| {
@@ -744,12 +745,13 @@ impl WeeklySets {
         })
     }
 
-    /// `user_id`'s week now: where it stands and the set to show.
+    /// `view`'s week now: where it stands and the set to show.
     ///
     /// # Errors
     ///
     /// A read's failure.
-    pub async fn week(&self, user_id: &str) -> Result<WeekResponse, DbError> {
+    pub async fn week(&self, view: &LibraryView) -> Result<WeekResponse, DbError> {
+        let user_id = view.user_id();
         let now_ms = self.clock.now_ms();
         let answer = |status, set| WeekResponse {
             status,
@@ -761,7 +763,7 @@ impl WeeklySets {
             return Ok(answer(WeekStatus::NothingYet, None));
         };
         let latest = match weekly_store::latest(&self.db, user_id).await? {
-            Some(stored) => Some(self.whole(user_id, stored, context.set_day, now_ms).await?),
+            Some(stored) => Some(self.whole(view, stored, context.set_day, now_ms).await?),
             None => None,
         };
         if due_week(now_ms, context.set_day, context.last_week_at).is_none() {
@@ -938,7 +940,7 @@ impl WeeklySets {
     }
 }
 
-/// Home's teaser: `user_id`'s newest set, with the first pick they have not
+/// Home's teaser: `view`'s newest set, with the first pick they have not
 /// answered; `None` with no set. While a new set is due but not built,
 /// Discover keeps showing the newest one, and so does the teaser while it
 /// has a pick open; once every pick of it is answered there is nothing to
@@ -950,9 +952,10 @@ impl WeeklySets {
 /// A read's failure.
 pub async fn teaser(
     db: &Db,
-    user_id: &str,
+    view: &LibraryView,
     now_ms: i64,
 ) -> Result<Option<DiscoverPreview>, DbError> {
+    let user_id = view.user_id();
     let Some(context) = weekly_store::context(db, user_id).await? else {
         return Ok(None);
     };
@@ -960,7 +963,7 @@ pub async fn teaser(
     let Some(stored) = weekly_store::latest(db, user_id).await? else {
         return Ok(None);
     };
-    let rows = weekly_store::set_picks(db, user_id, stored.week_start_at, now_ms).await?;
+    let rows = weekly_store::set_picks(db, view, stored.week_start_at, now_ms).await?;
     if rows.is_empty() {
         return Ok(None);
     }

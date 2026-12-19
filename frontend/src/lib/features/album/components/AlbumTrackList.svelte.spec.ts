@@ -162,7 +162,8 @@ async function renderList(
 		title: 'Album',
 		cover_url: null,
 		artist_id: 'art-1',
-		in_library: false
+		in_library: false,
+		place: 'not_held'
 	};
 	const props = {
 		album,

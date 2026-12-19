@@ -195,6 +195,19 @@ pub async fn break_schema(db: &droppedneedle_kernel::db::Db, sql: &'static str) 
 
 /// Write a private copy of the migrated database to `path`, which must not
 /// exist yet. The migrations run once per test binary, not once per test.
+/// The library view of account `user_id` on the whole library: what a
+/// person reads with nothing removed.
+pub fn whole_view(user_id: &str) -> droppedneedle_catalog::local::view::LibraryView {
+    droppedneedle_catalog::local::view::LibraryView::mine(
+        &droppedneedle_auth::Principal::acting_for(
+            user_id,
+            droppedneedle_auth::Role::User,
+            droppedneedle_auth::LibrarySetting::WHOLE,
+            None,
+        ),
+    )
+}
+
 pub fn migrated_db(path: &Path) {
     droppedneedle_kernel::test_support::template::copy_to(path).expect("migrated database copies");
 }

@@ -10,11 +10,14 @@ use droppedneedle_library::scan::naming::artist_name_key;
 use rusqlite::OptionalExtension as _;
 use rusqlite::types::Value;
 
+use super::sql as radio_sql;
 use crate::discover::models::RadioPlanTrack;
 use crate::discover::{read_all, sql};
+use crate::local::view::LibraryView;
+use crate::local::view::kept::read_mine;
 use crate::metadata::is_mbid;
 
-fn track(row: sql::RadioTrackColumns) -> RadioPlanTrack {
+fn track(row: radio_sql::RadioTrackColumns) -> RadioPlanTrack {
     RadioPlanTrack {
         track_name: if row.title.is_empty() {
             "Unknown".to_owned()
@@ -75,11 +78,12 @@ impl RadioLibrary {
     /// albums are left out.
     pub async fn tracks_by_artists(
         &self,
+        view: &LibraryView,
         artist_mbids: &[String],
         limit: i64,
     ) -> Result<Vec<RadioPlanTrack>, String> {
         Ok(self
-            .pool_tracks(artist_mbids, limit)
+            .pool_tracks(view, artist_mbids, limit)
             .await?
             .into_iter()
             .map(|(track, _)| track)
@@ -90,18 +94,21 @@ impl RadioLibrary {
     /// MusicBrainz id (empty when unknown).
     pub async fn pool_tracks(
         &self,
+        view: &LibraryView,
         artist_mbids: &[String],
         limit: i64,
     ) -> Result<Vec<(RadioPlanTrack, String)>, String> {
         if artist_mbids.is_empty() {
             return Ok(Vec::new());
         }
-        let rows = read_all(
+        let len = ListLen::new(artist_mbids.len());
+        let rows = read_mine(
             &self.db,
             "discover.radio.tracks_by_artists",
-            sql::radio_tracks_by_artists(ListLen::new(artist_mbids.len())),
-            rusqlite::params_from_iter(id_binds(artist_mbids.iter().chain(artist_mbids), limit)),
-            sql::RadioTrackColumns::read,
+            view,
+            move |rule| radio_sql::radio_tracks_by_artists(len, rule),
+            id_binds(artist_mbids.iter().chain(artist_mbids), limit),
+            radio_sql::RadioTrackColumns::read,
         )
         .await
         .map_err(|error| format!("radio library tracks: {error}"))?;
@@ -118,18 +125,21 @@ impl RadioLibrary {
     /// given order, then disc and track order.
     pub async fn tracks_of_albums(
         &self,
+        view: &LibraryView,
         release_group_mbids: &[String],
         limit: i64,
     ) -> Result<Vec<RadioPlanTrack>, String> {
         if release_group_mbids.is_empty() {
             return Ok(Vec::new());
         }
-        let rows = read_all(
+        let len = ListLen::new(release_group_mbids.len());
+        let rows = read_mine(
             &self.db,
             "discover.radio.tracks_of_albums",
-            sql::radio_tracks_of_albums(ListLen::new(release_group_mbids.len())),
-            rusqlite::params_from_iter(id_binds(release_group_mbids.iter(), limit)),
-            sql::RadioTrackColumns::read,
+            view,
+            move |rule| radio_sql::radio_tracks_of_albums(len, rule),
+            id_binds(release_group_mbids.iter(), limit),
+            radio_sql::RadioTrackColumns::read,
         )
         .await
         .map_err(|error| format!("radio album tracks: {error}"))?;
@@ -148,16 +158,22 @@ impl RadioLibrary {
 
     /// The library tracks among `ids` that are in the library now, in no
     /// particular order.
-    pub async fn tracks_by_ids(&self, ids: &[String]) -> Result<Vec<RadioPlanTrack>, String> {
+    pub async fn tracks_by_ids(
+        &self,
+        view: &LibraryView,
+        ids: &[String],
+    ) -> Result<Vec<RadioPlanTrack>, String> {
         if ids.is_empty() {
             return Ok(Vec::new());
         }
-        let rows = read_all(
+        let len = ListLen::new(ids.len());
+        let rows = read_mine(
             &self.db,
             "discover.radio.tracks_by_ids",
-            sql::radio_tracks_by_ids(ListLen::new(ids.len())),
-            rusqlite::params_from_iter(ids.to_vec()),
-            sql::RadioTrackColumns::read,
+            view,
+            move |rule| radio_sql::radio_tracks_by_ids(len, rule),
+            ids.iter().cloned().map(Value::Text).collect(),
+            radio_sql::RadioTrackColumns::read,
         )
         .await
         .map_err(|error| format!("radio tracks by id: {error}"))?;

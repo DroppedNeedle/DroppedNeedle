@@ -148,10 +148,18 @@ async fn answers(world: &World, group: &str) -> Answers {
             .expect("owned")
             .contains(group),
         in_owned_set: set.contains(group),
-        discover_links: ownership::owned_albums(db, &[group])
-            .await
-            .expect("discover ownership")
-            .remove(group),
+        discover_links: ownership::marks(
+            db,
+            &droppedneedle_catalog::local::view::LibraryView::everything(),
+            &[group],
+            &[],
+            &[],
+        )
+        .await
+        .expect("discover ownership")
+        .albums
+        .remove(group)
+        .map(|held| held.local_id),
         page_opens: catalog
             .album(group)
             .await
@@ -177,7 +185,7 @@ async fn answers(world: &World, group: &str) -> Answers {
         in_discover_library: droppedneedle_catalog::discover::page::library::LibraryReads::new(
             db.clone(),
         )
-        .owned_albums()
+        .owned_albums(&droppedneedle_catalog::local::view::LibraryView::everything())
         .await
         .expect("discover's library")
         .iter()
@@ -520,6 +528,7 @@ mod views {
     use axum::http::StatusCode;
     use droppedneedle_auth::users::roles::{Role, SessionKind};
     use droppedneedle_auth::{LibraryMode, LibrarySetting};
+    use droppedneedle_catalog::local::models::LibraryPlace;
     use droppedneedle_catalog::local::{self, LibraryDeps};
     use serde_json::Value;
 
@@ -576,7 +585,10 @@ mod views {
              adds_need_approval) VALUES ('u-whole', 'W', 'user', 1, 'whole', 0), \
              ('u-less', 'L', 'user', 1, 'whole', 0), ('u-few', 'F', 'user', 1, 'own', 0), \
              ('u-many', 'M', 'user', 1, 'own', 0), ('u-ask', 'A', 'user', 1, 'own', 1), \
-             ('u-admin', 'R', 'admin', 1, 'whole', 0);",
+             ('u-admin', 'R', 'admin', 1, 'whole', 0), ('u-none', 'N', 'user', 1, 'own', 0); \
+             INSERT INTO acquire_new_release_feed (release_group_mbid_lower, \
+             release_group_mbid, artist_mbid_lower, artist_name, title, discovered_at) \
+             VALUES ('v-group-1', 'v-group-1', 'v-artist', 'V', 'one', 1);",
         );
         for k in 0..50 {
             let name = artist_name(k);
@@ -675,6 +687,17 @@ mod views {
         rows("u-many", &mut (99..ALBUMS), "added");
         rows("u-ask", &mut [2].into_iter(), "added");
         rows("u-ask", &mut [1].into_iter(), "asked");
+        // Each person keeps album 0 for later and follows album 1's artist.
+        for user in ["u-whole", "u-less", "u-few", "u-many", "u-none"] {
+            sql.push_str(&format!(
+                "INSERT INTO catalog_later_albums (user_id, release_group_mbid_lower, \
+                 release_group_mbid, title, artist_name, added_at) VALUES \
+                 ('{user}', 'v-group-0', 'v-group-0', 'zero', 'V', 1); \
+                 INSERT INTO acquire_followed_artists (user_id, artist_mbid, \
+                 artist_mbid_lower, artist_name, followed_at, updated_at) VALUES \
+                 ('{user}', 'v-artist', 'v-artist', 'V', 1, 1);"
+            ));
+        }
         for user in ["u-few", "u-many"] {
             for noise in ["v-empty", "v-gone"] {
                 sql.push_str(&format!(
@@ -727,6 +750,8 @@ mod views {
         Less,
         Few,
         Many,
+        /// An own library with nothing in it.
+        None,
     }
 
     impl Who {
@@ -738,13 +763,14 @@ mod views {
                 Self::Less => "u-less",
                 Self::Few => "u-few",
                 Self::Many => "u-many",
+                Self::None => "u-none",
             }
         }
 
         fn mode(self) -> LibraryMode {
             match self {
                 Self::Whole | Self::Less => LibraryMode::Whole,
-                Self::Few | Self::Many => LibraryMode::Own,
+                Self::Few | Self::Many | Self::None => LibraryMode::Own,
             }
         }
 
@@ -755,6 +781,7 @@ mod views {
                 Self::Less => i != 0,
                 Self::Few => [0, 1, 77].contains(&i),
                 Self::Many => i >= 99,
+                Self::None => false,
             }
         }
     }
@@ -1439,6 +1466,133 @@ mod views {
             member["places"],
             serde_json::json!([{"id": "v-group-0", "place": "on_server"}, {"id": "v-group-1", "place": "waiting"}])
         );
+        // Discover marks a held group where it stands for the person, as the
+        // membership answer does.
+        let ask_view = droppedneedle_catalog::local::view::LibraryView::mine(
+            &test_principal("u-ask", Role::User, "sess-1", SessionKind::Standard)
+                .with_library(LibrarySetting::from_stored(LibraryMode::Own, true)),
+        );
+        let marks = droppedneedle_catalog::discover::ownership::marks(
+            runtime.db(),
+            &ask_view,
+            &["v-group-0", "v-group-1"],
+            &[],
+            &[],
+        )
+        .await
+        .expect("marks read");
+        let place = |group: &str| marks.albums.get(group).map(|held| held.place);
+        assert_eq!(place("v-group-0"), Some(LibraryPlace::OnServer));
+        assert_eq!(place("v-group-1"), Some(LibraryPlace::Waiting));
+        // Home's newest albums, Discover's library albums and radio's tracks
+        // keep what each person's library shows; the Later pile, followed
+        // releases and the catalog pages' marks place the rest.
+        let track_ids: Vec<String> = (0..40).map(|i| format!("v-t{i:04}-0")).collect();
+        let clock = std::sync::Arc::new(droppedneedle_kernel::test_support::ManualClock::at(1));
+        let later = droppedneedle_catalog::discover::later::LaterPile::new(
+            runtime.db().clone(),
+            clock.clone(),
+        );
+        let follows = droppedneedle_catalog::collections::store::follows::FollowStore::new(
+            droppedneedle_catalog::collections::db::CollectionsDb::new(runtime.db().clone(), clock),
+        );
+        let local =
+            droppedneedle_catalog::metadata::library::LocalCatalog::new(runtime.db().clone());
+        for who in Who::ALL.into_iter().chain([Who::None]) {
+            let view = droppedneedle_catalog::local::view::LibraryView::mine(
+                &test_principal(who.id(), Role::User, "sess-1", SessionKind::Standard)
+                    .with_library(LibrarySetting::from_stored(who.mode(), false)),
+            );
+            let number = |id: &str| -> usize { id[4..].parse().expect("album number") };
+            let recent = droppedneedle_catalog::discover::home::library::HomeLibrary::new(
+                runtime.db().clone(),
+            )
+            .recent_albums(&view, 5000)
+            .await
+            .expect("recent albums");
+            let seen = albums.iter().filter(|a| who.sees(a.i)).count();
+            assert_eq!(recent.len(), seen, "{who:?} recent albums");
+            assert!(recent.iter().all(|album| who.sees(number(&album.local_id))));
+            let groups: BTreeSet<String> =
+                droppedneedle_catalog::discover::page::library::LibraryReads::new(
+                    runtime.db().clone(),
+                )
+                .owned_albums(&view)
+                .await
+                .expect("library albums")
+                .into_iter()
+                .map(|album| album.release_group_mbid)
+                .collect();
+            let want: BTreeSet<String> = [(0, "v-group-0"), (1, "v-group-1")]
+                .into_iter()
+                .filter(|(i, _)| who.sees(*i))
+                .map(|(_, group)| group.to_owned())
+                .collect();
+            assert_eq!(groups, want, "{who:?} library albums");
+            let tracks = droppedneedle_catalog::discover::radio::library::RadioLibrary::new(
+                runtime.db().clone(),
+            )
+            .tracks_by_ids(&view, &track_ids)
+            .await
+            .expect("radio tracks");
+            assert_eq!(
+                tracks.len(),
+                (0..40).filter(|i| who.sees(*i)).count(),
+                "{who:?} radio tracks"
+            );
+            let pile = later
+                .page(
+                    &view,
+                    droppedneedle_kernel::page::PageRequest {
+                        limit: 10,
+                        after: None,
+                    },
+                    None,
+                )
+                .await
+                .expect("later pile");
+            assert_eq!(pile.total, Some(u64::from(!who.sees(0))), "{who:?} later");
+            let place = |i: usize| {
+                if who.sees(i) {
+                    LibraryPlace::Yours
+                } else {
+                    LibraryPlace::OnServer
+                }
+            };
+            for owned_too in [true, false] {
+                let filter = droppedneedle_catalog::collections::store::follows::ReleaseFilter {
+                    since: None,
+                    owned_too,
+                    limit: 10,
+                    offset: 0,
+                };
+                let (releases, total) = follows.releases(&view, &filter).await.expect("releases");
+                let listed: Vec<_> = releases.iter().map(|r| (r.in_library, r.place)).collect();
+                let want = if owned_too || !who.sees(1) {
+                    vec![(true, place(1))]
+                } else {
+                    Vec::new()
+                };
+                assert_eq!(
+                    (listed, total),
+                    (want.clone(), want.len()),
+                    "{who:?} releases"
+                );
+            }
+            let marks = local
+                .album_places_by_mbid(&view, &["v-group-0".to_owned(), "v-release-1".to_owned()])
+                .await
+                .expect("catalog marks");
+            assert_eq!(
+                marks,
+                [("v-group-0", place(0)), ("v-release-1", place(1))]
+                    .into_iter()
+                    .map(|(id, place)| (id.to_owned(), place))
+                    .collect(),
+                "{who:?} catalog marks"
+            );
+        }
+
         // A restricted person's ask waits; promoted, it reads as theirs, with
         // no write, in the list, its count, letters and stats.
         for (role, want) in [

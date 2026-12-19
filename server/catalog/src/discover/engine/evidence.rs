@@ -160,11 +160,15 @@ impl Evidence {
                 .map_err(DbError::from)
             })
             .await?;
-        let library =
-            pool_store::library_albums(&self.db, std::slice::from_ref(&candidate.artist_mbid))
-                .await?;
+        let library = pool_store::library_albums(
+            &self.db,
+            user_id,
+            std::slice::from_ref(&candidate.artist_mbid),
+        )
+        .await?;
         let owned = pool_store::owned_among(
             &self.db,
+            user_id,
             std::slice::from_ref(&candidate.release_group_mbid),
         )
         .await?;

@@ -1,0 +1,87 @@
+//! Where each search hit stands in the searcher's library. Search lists
+//! every hit the server holds, ranked as before; a hit outside their
+//! library is marked "on the server" (or waiting, for an ask), never
+//! hidden. A searcher whose library narrows nothing pays one head seek.
+
+use std::collections::HashMap;
+
+use droppedneedle_kernel::db::{Db, DbError};
+use rusqlite::types::Value;
+
+use super::models::{SearchKind, SearchResultItem};
+use crate::discover::ownership::{self, Held};
+use crate::local::models::LibraryPlace;
+use crate::local::view::{LibraryView, Seen, album_places_known_on_conn};
+
+/// The places `rows` read for `view`, by local album id, release group and
+/// artist MBID; `None` where the view narrows nothing.
+type Places = Option<(
+    HashMap<String, LibraryPlace>,
+    HashMap<String, Held>,
+    HashMap<String, Held>,
+)>;
+
+/// Mark each of `rows` with where it stands for `view`: a held hit by its
+/// album (a song by its own album), a held hit the library matched by id
+/// by its release group or artist MBID.
+pub(super) async fn mark(
+    db: &Db,
+    view: &LibraryView,
+    mut rows: Vec<&mut SearchResultItem>,
+) -> Result<(), DbError> {
+    let album_of = |row: &SearchResultItem| -> Option<String> {
+        match row.kind {
+            SearchKind::Album => row.id.clone(),
+            SearchKind::Track => row.track.as_ref().map(|track| track.album_id.clone()),
+            SearchKind::Artist => None,
+        }
+    };
+    let mbid = |row: &SearchResultItem| row.musicbrainz_id.as_deref().map(str::to_ascii_lowercase);
+    let held: Vec<&&mut SearchResultItem> = rows.iter().filter(|row| row.in_library).collect();
+    let mut albums: Vec<String> = held.iter().filter_map(|row| album_of(row)).collect();
+    albums.sort_unstable();
+    albums.dedup();
+    let wanted = |kind: SearchKind| -> Vec<Value> {
+        held.iter()
+            .filter(|row| row.kind == kind && album_of(row).is_none())
+            .filter_map(|row| mbid(row))
+            .map(Value::Text)
+            .collect()
+    };
+    let (groups, artists) = (wanted(SearchKind::Album), wanted(SearchKind::Artist));
+    let view = view.clone();
+    let places: Places = db
+        .read("search.places", move |conn| {
+            // The head and the places are one moment of the library.
+            let seen = Seen::rule_in(conn, &view)?;
+            if seen.is_everything() {
+                return Ok::<_, DbError>(None);
+            }
+            Ok(Some((
+                album_places_known_on_conn(conn, &seen, &albums)?,
+                ownership::held_albums(conn, &seen, &groups)?,
+                ownership::held_artists(conn, &seen, &artists)?,
+            )))
+        })
+        .await?;
+    for row in &mut rows {
+        row.place = match (&places, row.in_library) {
+            (_, false) => LibraryPlace::NotHeld,
+            (None, true) => LibraryPlace::Yours,
+            (Some((by_album, by_group, by_artist)), true) => match album_of(row) {
+                Some(album) => by_album.get(&album).copied().unwrap_or_default(),
+                None => {
+                    let found = if row.kind == SearchKind::Artist {
+                        by_artist
+                    } else {
+                        by_group
+                    };
+                    mbid(row)
+                        .and_then(|mbid| found.get(&mbid))
+                        .map_or(LibraryPlace::OnServer, |held| held.place)
+                }
+            },
+        };
+    }
+    Ok(())
+}

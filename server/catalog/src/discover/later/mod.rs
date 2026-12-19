@@ -1,9 +1,9 @@
 //! Each person's Later pile (`catalog_later_albums`): albums they want to
 //! keep for another day, one row a person and release group.
 //!
-//! The pile lists only albums the library does not own: one it comes to own
-//! leaves the list at once, and its row goes at the person's next change to
-//! the pile. Nothing on the pile is ever requested by itself; "Keep all"
+//! The pile lists only albums the person's library does not hold: one it
+//! comes to hold leaves the list at once, and its row goes at the person's
+//! next change to the pile. Nothing on the pile is ever requested by itself; "Keep all"
 //! goes through the batch route like any other.
 //!
 //! The pile is something the person told Discover. Its albums are not dealt
@@ -11,6 +11,8 @@
 //! [`pool_store::ranked`](crate::discover::engine::pool_store::ranked), read
 //! [`albums`]), and each album's artist counts for them as a follow does in
 //! their seeds ([`crate::discover::queue::seeds`]).
+
+pub(crate) mod sql;
 
 use std::collections::HashSet;
 use std::sync::Arc;
@@ -23,7 +25,9 @@ use rusqlite::params;
 
 use crate::discover::models::{LaterAlbum, LaterRequest};
 use crate::discover::page::shelves;
-use crate::discover::{read_all, sql};
+use crate::discover::read_all;
+use crate::local::view::kept::{kept_rows, mine_execute, values};
+use crate::local::view::{LibraryView, Seen};
 
 /// Rows on a page of the pile when the caller names no limit.
 pub const PAGE_DEFAULT: usize = 50;
@@ -98,7 +102,7 @@ impl LaterPile {
     /// A release group that is not an id, or the write's failure.
     pub async fn mark(
         &self,
-        user_id: &str,
+        view: &LibraryView,
         release_group_mbid: &str,
         request: &LaterRequest,
     ) -> Result<(), LaterError> {
@@ -115,14 +119,15 @@ impl LaterPile {
             request.title.trim().to_owned(),
             request.artist_name.trim().to_owned(),
         );
-        let (user, now_ms) = (user_id.to_owned(), self.clock.now_ms());
+        let (view, now_ms) = (view.clone(), self.clock.now_ms());
         self.db
             .write(Lane::Foreground, "discover.later.mark", move |tx| {
+                let user = view.user_id();
                 tx.execute(
                     sql::LATER_MARK.text(),
                     params![user, mbid, title, artist, name, Millis(now_ms)],
                 )?;
-                tx.execute(sql::LATER_DROP_OWNED.text(), [&user])?;
+                mine_execute(tx, &view, sql::later_drop_owned, &values(params![user])?)?;
                 Ok::<_, DbError>(())
             })
             .await?;
@@ -135,13 +140,18 @@ impl LaterPile {
     /// # Errors
     ///
     /// A release group that is not an id, or the write's failure.
-    pub async fn remove(&self, user_id: &str, release_group_mbid: &str) -> Result<(), LaterError> {
+    pub async fn remove(
+        &self,
+        view: &LibraryView,
+        release_group_mbid: &str,
+    ) -> Result<(), LaterError> {
         let (_, mbid_lower) = checked_group(release_group_mbid)?;
-        let user = user_id.to_owned();
+        let view = view.clone();
         self.db
             .write(Lane::Foreground, "discover.later.remove", move |tx| {
+                let user = view.user_id();
                 tx.execute(sql::LATER_REMOVE.text(), params![user, mbid_lower])?;
-                tx.execute(sql::LATER_DROP_OWNED.text(), [&user])?;
+                mine_execute(tx, &view, sql::later_drop_owned, &values(params![user])?)?;
                 Ok::<_, DbError>(())
             })
             .await?;
@@ -157,12 +167,12 @@ impl LaterPile {
     /// An `only` that is not a release group id, or the read's failure.
     pub async fn page(
         &self,
-        user_id: &str,
+        view: &LibraryView,
         paging: PageRequest<LaterKey>,
         only: Option<&str>,
     ) -> Result<Page<LaterAlbum>, LaterError> {
         let only = only.map(checked_group).transpose()?.map(|(_, lower)| lower);
-        let user = user_id.to_owned();
+        let view = view.clone();
         let limit = paging.limit;
         let read = i64::try_from(limit + 1).unwrap_or(i64::MAX);
         let (after_at, after_key) = match paging.after {
@@ -174,17 +184,24 @@ impl LaterPile {
             .read("discover.later.page", move |conn| {
                 // The page and the count are read in one snapshot, so the
                 // count is the list the page was cut from.
-                let rows = conn
-                    .prepare_cached(sql::LATER_PAGE.text())?
-                    .query_map(
-                        params![user, after_at, after_key, read, only],
-                        sql::LaterRow::read,
-                    )?
-                    .collect::<rusqlite::Result<Vec<_>>>()?;
-                let total: i64 =
-                    conn.query_row(sql::LATER_COUNT.text(), params![user, only], |row| {
-                        row.get(0)
-                    })?;
+                let user = view.user_id();
+                let seen = Seen::rule_in(conn, &view)?;
+                let rows = kept_rows(
+                    conn,
+                    &seen,
+                    sql::later_page,
+                    &values(params![user, after_at, after_key, read, only])?,
+                    sql::LaterRow::read,
+                )?;
+                let total: i64 = kept_rows(
+                    conn,
+                    &seen,
+                    sql::later_count,
+                    &values(params![user, only])?,
+                    |row| row.get(0),
+                )?
+                .pop()
+                .unwrap_or(0);
                 Ok::<_, DbError>((rows, total))
             })
             .await?;

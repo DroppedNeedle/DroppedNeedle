@@ -16,6 +16,8 @@ use droppedneedle_kernel::mount::{Routes, routes};
 use droppedneedle_kernel::page::{Page, PageRequest};
 use serde::Deserialize;
 
+use crate::local::view::LibraryView;
+
 use super::{
     engine::{archive, weekly},
     later,
@@ -163,7 +165,7 @@ pub async fn get_discover(
     State(deps): State<DiscoverDeps>,
     User(user): User,
 ) -> Result<Json<DiscoverResponse>, ApiError> {
-    services::discover(&deps, user.user_id())
+    services::discover(&deps, &LibraryView::mine(&user))
         .await
         .map(Json)
         .map_err(ApiError::from)
@@ -234,7 +236,7 @@ pub async fn discover_radio(
     User(user): User,
     ValidJson(body): ValidJson<RadioRequest>,
 ) -> Result<Json<ChartSection>, ApiError> {
-    services::radio_shelf(&deps, user.user_id(), &body)
+    services::radio_shelf(&deps, &LibraryView::mine(&user), &body)
         .await
         .map(Json)
         .map_err(ApiError::from)
@@ -259,7 +261,7 @@ pub async fn radio_plan(
     User(user): User,
     ValidJson(body): ValidJson<RadioPlanRequest>,
 ) -> Result<Json<RadioPlanResponse>, ApiError> {
-    services::radio_plan(&deps, user.user_id(), &body)
+    services::radio_plan(&deps, &LibraryView::mine(&user), &body)
         .await
         .map(Json)
         .map_err(ApiError::from)
@@ -284,7 +286,7 @@ pub async fn playlist_suggestions(
     User(user): User,
     ValidJson(body): ValidJson<PlaylistSuggestionsRequest>,
 ) -> Result<Json<PlaylistSuggestionsResponse>, ApiError> {
-    services::playlist_suggestions(&deps, user.user_id(), &body)
+    services::playlist_suggestions(&deps, &LibraryView::mine(&user), &body)
         .await
         .map(Json)
         .map_err(ApiError::from)
@@ -390,7 +392,7 @@ pub async fn mark_later(
     Path(release_group_mbid): Path<String>,
     ValidJson(body): ValidJson<LaterRequest>,
 ) -> Result<StatusCode, ApiError> {
-    services::mark_later(&deps, user.user_id(), &release_group_mbid, &body)
+    services::mark_later(&deps, &LibraryView::mine(&user), &release_group_mbid, &body)
         .await
         .map(|()| StatusCode::NO_CONTENT)
         .map_err(ApiError::from)
@@ -417,7 +419,7 @@ pub async fn remove_later(
     User(user): User,
     Path(release_group_mbid): Path<String>,
 ) -> Result<StatusCode, ApiError> {
-    services::remove_later(&deps, user.user_id(), &release_group_mbid)
+    services::remove_later(&deps, &LibraryView::mine(&user), &release_group_mbid)
         .await
         .map(|()| StatusCode::NO_CONTENT)
         .map_err(ApiError::from)
@@ -454,7 +456,7 @@ pub async fn list_later(
     )?;
     services::later_page(
         &deps,
-        user.user_id(),
+        &LibraryView::mine(&user),
         paging,
         query.release_group_mbid.as_deref(),
     )
@@ -494,7 +496,7 @@ pub async fn list_new_releases(
         new_releases::PAGE_DEFAULT,
         new_releases::PAGE_MAX,
     )?;
-    services::new_releases_page(&deps, user.user_id(), paging)
+    services::new_releases_page(&deps, &LibraryView::mine(&user), paging)
         .await
         .map(Json)
         .map_err(ApiError::from)
@@ -518,7 +520,7 @@ pub async fn get_week(
     State(deps): State<DiscoverDeps>,
     User(user): User,
 ) -> Result<Json<WeekResponse>, ApiError> {
-    services::week(&deps, user.user_id())
+    services::week(&deps, &LibraryView::mine(&user))
         .await
         .map(Json)
         .map_err(ApiError::from)
@@ -1045,7 +1047,7 @@ pub async fn get_home(
     State(deps): State<DiscoverDeps>,
     User(user): User,
 ) -> Result<Json<HomeResponse>, ApiError> {
-    services::home(&deps, user.user_id())
+    services::home(&deps, &LibraryView::mine(&user))
         .await
         .map(Json)
         .map_err(ApiError::from)
@@ -1093,12 +1095,13 @@ pub async fn integration_status(
 )]
 pub async fn genre_detail(
     State(deps): State<DiscoverDeps>,
-    _user: User,
+    User(user): User,
     Path(genre_name): Path<String>,
     ValidQuery(query): ValidQuery<GenreQuery>,
 ) -> Result<Json<GenreDetailResponse>, ApiError> {
     services::genre_detail(
         &deps,
+        &LibraryView::mine(&user),
         &genre_name,
         query.limit,
         query.artist_offset,
@@ -1135,7 +1138,7 @@ pub async fn trending_artists(
 ) -> Result<Json<ChartPage<ArtistRef>>, ApiError> {
     services::trending_artists(
         &deps,
-        user.user_id(),
+        &LibraryView::mine(&user),
         query.range,
         query.limit,
         query.offset,
@@ -1172,7 +1175,7 @@ pub async fn popular_albums(
 ) -> Result<Json<ChartPage<AlbumRef>>, ApiError> {
     services::popular_albums(
         &deps,
-        user.user_id(),
+        &LibraryView::mine(&user),
         query.range,
         query.limit,
         query.offset,
@@ -1209,7 +1212,7 @@ pub async fn your_top_albums(
 ) -> Result<Json<ChartPage<AlbumRef>>, ApiError> {
     services::your_top_albums(
         &deps,
-        user.user_id(),
+        &LibraryView::mine(&user),
         query.range,
         query.limit,
         query.offset,

@@ -18,6 +18,8 @@ use crate::discover::models::{DailyMix, MixTrack, MixTrackKind, PickReason, Pick
 use crate::discover::page::shelves::album;
 use crate::discover::tunings::TuningKind;
 use crate::discover::{read_all, sql};
+use crate::local::view::kept::read_account;
+use rusqlite::types::Value;
 
 /// One of a person's taste groups a mix may be built for.
 #[derive(Debug, Clone)]
@@ -148,46 +150,50 @@ fn json(ids: &[String]) -> String {
     serde_json::to_string(ids).unwrap_or_else(|_| "[]".to_owned())
 }
 
-/// The owned tracks whose track or album artist is one of `artists`
-/// (lowercased).
+/// The owned tracks of `user_id`'s library whose track or album artist is
+/// one of `artists` (lowercased).
 ///
 /// # Errors
 ///
 /// The read's failure.
 pub(in crate::discover) async fn artist_tracks(
     db: &Db,
+    user_id: &str,
     artists: &[String],
 ) -> Result<Vec<sql::MixLibraryTrack>, DbError> {
     if artists.is_empty() {
         return Ok(Vec::new());
     }
-    read_all(
+    read_account(
         db,
         "discover.mixes.artist_tracks",
-        sql::MIX_ARTIST_TRACKS.text(),
-        (json(artists),),
+        user_id,
+        sql::mix_artist_tracks,
+        vec![Value::Text(json(artists))],
         sql::MixLibraryTrack::read,
     )
     .await
 }
 
-/// The owned tracks among `ids`.
+/// The owned tracks of `user_id`'s library among `ids`.
 ///
 /// # Errors
 ///
 /// The read's failure.
 pub(in crate::discover) async fn tracks_by_id(
     db: &Db,
+    user_id: &str,
     ids: &[String],
 ) -> Result<Vec<sql::MixLibraryTrack>, DbError> {
     if ids.is_empty() {
         return Ok(Vec::new());
     }
-    read_all(
+    read_account(
         db,
         "discover.mixes.tracks_by_id",
-        sql::MIX_TRACKS_BY_ID.text(),
-        (json(ids),),
+        user_id,
+        sql::mix_tracks_by_id,
+        vec![Value::Text(json(ids))],
         sql::MixLibraryTrack::read,
     )
     .await

@@ -1379,10 +1379,15 @@ const TAG_GROUP_READS: IdentityRead = IdentityRead {
     within: &["acquire/src/", "catalog/src/", "media/src/", "compat/src/"],
     sites: &[
         (
+            "catalog/src/discover/radio/sql.rs",
+            3,
+            "radio sends an unidentified album's tag group, as the players do, and \
+             radio_tracks_of_albums prefilters via the embedded_release_group_mbid index",
+        ),
+        (
             "catalog/src/discover/sql.rs",
-            4,
-            "radio and the Daily Mixes send an unidentified album's tag group, as the players do, \
-             and radio_tracks_of_albums prefilters via the embedded_release_group_mbid index",
+            1,
+            "the Daily Mixes send an unidentified album's tag group, as the players do",
         ),
         (
             "catalog/src/local/sql.rs",

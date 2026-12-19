@@ -24,6 +24,8 @@ use super::ports::PurchaseQuery;
 use super::{
     Answer, BIOGRAPHY, Catalog, PURCHASE, is_mbid, mb_error, mb_search_error, record_mb_down,
 };
+use crate::local::models::LibraryPlace;
+use crate::local::view::LibraryView;
 
 /// Includes for the release-group lookup: one call serves the header, the
 /// edition list (with track counts), tags and the group's store/wiki links.
@@ -557,29 +559,41 @@ impl Catalog {
 
     /// `GET /albums/{album_id}/basic`: the header. A dead MusicBrainz falls
     /// back to the library's copy.
-    pub async fn album_basic(&self, raw_id: &str) -> Result<AlbumBasicInfo, CatalogError> {
+    pub async fn album_basic(
+        &self,
+        view: &LibraryView,
+        raw_id: &str,
+    ) -> Result<AlbumBasicInfo, CatalogError> {
         let id = self.album_id(raw_id).await?;
-        let (result, context) = scoped(self.build_basic(&id)).await;
+        let (result, context) = scoped(self.build_basic(view, &id)).await;
         result.map(|mut basic| {
             basic.service_status = mapping::service_status(&context);
             basic
         })
     }
 
-    async fn build_basic(&self, id: &str) -> Result<AlbumBasicInfo, CatalogError> {
+    async fn build_basic(
+        &self,
+        view: &LibraryView,
+        id: &str,
+    ) -> Result<AlbumBasicInfo, CatalogError> {
         let answer = self
             .musicbrainz_or_library(self.group_detail(id).await, || self.local_album(id))
             .await?;
-        Ok(match answer {
+        let (owned, requested) = self.album_flags(view, &[id.to_owned()]).await;
+        let place = owned.get(&id.to_ascii_lowercase()).copied();
+        let mut basic = match answer {
             Answer::MusicBrainz(group) => self.basic_from_group(&group).await,
             Answer::Library(local) => self.basic_from_local(id, &local).await,
-        })
+        };
+        basic.in_library = place.is_some();
+        basic.place = place.unwrap_or_default();
+        basic.requested = !basic.in_library && requested.contains(&id.to_ascii_lowercase());
+        Ok(basic)
     }
 
+    /// The header MusicBrainz has, with no library marks.
     async fn basic_from_group(&self, group: &GroupDetail) -> AlbumBasicInfo {
-        let (owned, requested) = self.album_flags(std::slice::from_ref(&group.mbid)).await;
-        let key = group.mbid.to_ascii_lowercase();
-        let in_library = owned.contains(&key);
         AlbumBasicInfo {
             title: group.title.clone(),
             musicbrainz_id: group.mbid.clone(),
@@ -589,8 +603,9 @@ impl Catalog {
             year: mapping::year_of(group.first_release_date.as_deref()),
             album_type: group.primary_type.clone(),
             disambiguation: group.disambiguation.clone(),
-            in_library,
-            requested: !in_library && requested.contains(&key),
+            in_library: false,
+            place: LibraryPlace::NotHeld,
+            requested: false,
             cover_url: mapping::release_group_cover_url(&group.mbid),
             album_thumb_url: self
                 .cached_album_images(&group.mbid)
@@ -625,7 +640,8 @@ impl Catalog {
             year: mapping::year_of(local.release_date.as_deref()),
             album_type: None,
             disambiguation: None,
-            in_library: local.owned,
+            in_library: false,
+            place: LibraryPlace::NotHeld,
             requested: false,
             cover_url: mapping::release_group_cover_url(id),
             album_thumb_url: self
@@ -1180,7 +1196,11 @@ impl Catalog {
 
     /// `POST /albums/{album_id}/refresh`: drop the album's cached
     /// MusicBrainz, artwork and store answers, then rebuild the header.
-    pub async fn album_refresh(&self, raw_id: &str) -> Result<AlbumBasicInfo, CatalogError> {
+    pub async fn album_refresh(
+        &self,
+        view: &LibraryView,
+        raw_id: &str,
+    ) -> Result<AlbumBasicInfo, CatalogError> {
         let id = self.album_id(raw_id).await?;
         let region = self.upstream().settings().store_region();
         let mut keys = vec![
@@ -1218,7 +1238,7 @@ impl Catalog {
             );
         }
         self.forget(&keys).await;
-        self.album_basic(&id).await
+        self.album_basic(view, &id).await
     }
 
     /// The purchase cache key: per MusicBrainz source, store region and set

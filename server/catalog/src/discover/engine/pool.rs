@@ -51,6 +51,7 @@ use crate::discover::listening::ListeningData;
 use crate::discover::new_releases;
 use crate::discover::page::build::WEEKLY_MAX_AGE_SECS;
 use crate::discover::tunings;
+use crate::local::view::kept::account_view;
 
 /// The pool job kind.
 pub const KIND: JobKind = JobKind::new("discover.pool");
@@ -231,7 +232,7 @@ impl PoolJobs {
             return Ok(());
         };
         let seed_ids: Vec<String> = taste.seeds.iter().map(|seed| seed.mbid.clone()).collect();
-        let library = pool_store::library(&self.db, &seed_ids).await?;
+        let library = pool_store::library(&self.db, user_id, &seed_ids).await?;
         let feedback = Feedback::load(&self.db, user_id, now_ms).await?;
         let refused = tunings::refused_sources(&self.db, user_id).await?;
         let shown = pool_store::shown(&self.db, user_id, now_ms - proposed::REST_MS).await?;
@@ -268,7 +269,10 @@ impl PoolJobs {
             depth,
         );
         let (kept_new, kept_picks) = self.previous(user_id, now_ms).await?;
-        let listed = new_releases::list(&self.db, &self.listening, user_id).await?;
+        let listed = match account_view(&self.db, user_id).await? {
+            Some(view) => new_releases::list(&self.db, &self.listening, &view).await?,
+            None => new_releases::Listed::default(),
+        };
         let gap_lists = gaps::lists(
             self.listening.facts(),
             gaps::artists(&self.db, user_id).await?,
@@ -317,7 +321,7 @@ impl PoolJobs {
                 .chain(&kept_picks)
                 .map(|candidate| candidate.release_group_mbid.clone()),
         );
-        let owned = pool_store::owned_among(&self.db, &reachable).await?;
+        let owned = pool_store::owned_among(&self.db, user_id, &reachable).await?;
         let gates = AlbumGates {
             owned: &owned,
             fetching: &library.fetching,
