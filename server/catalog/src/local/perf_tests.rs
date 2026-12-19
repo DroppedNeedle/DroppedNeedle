@@ -12,6 +12,7 @@
 use crate::local;
 use crate::local::view::sql::MineRule;
 use crate::search::service::song_hits;
+use droppedneedle_library::holdings::sql::Keep;
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -746,12 +747,18 @@ async fn filtered_player_totals_count_once_per_revision() {
     let totals = || async {
         let (_, tracks) = fixture
             .catalog
-            .tracks(&tracks, TrackOrder::Disc, 10, 0)
+            .tracks(&LibraryView::everything(), &tracks, TrackOrder::Disc, 10, 0)
             .await
             .expect("track page");
         let (_, albums) = fixture
             .catalog
-            .albums(&albums, AlbumOrder::Title, 10, 0)
+            .albums(
+                &LibraryView::everything(),
+                &albums,
+                AlbumOrder::Title,
+                10,
+                0,
+            )
             .await
             .expect("album page");
         (tracks, albums)
@@ -914,7 +921,15 @@ async fn artist_pages_match_the_fixture() {
                 );
                 let at_offset = fixture
                     .catalog
-                    .list_artists(scope, q, sort, descending, limit, 1)
+                    .list_artists(
+                        &LibraryView::everything(),
+                        scope,
+                        q,
+                        sort,
+                        descending,
+                        limit,
+                        1,
+                    )
                     .await;
                 if sort == ArtistSort::MyPlays {
                     assert!(at_offset.is_err(), "{what} names no listener at an offset");
@@ -1211,7 +1226,7 @@ async fn player_short_words_need_a_column_that_holds_them() {
         };
         let page = fixture
             .catalog
-            .track_page(&query, TrackOrder::Title, 50, 0)
+            .track_page(&LibraryView::everything(), &query, TrackOrder::Title, 50, 0)
             .await
             .expect("page reads");
         assert_eq!(
@@ -3276,7 +3291,13 @@ async fn history_orders_page_like_one_sort() {
                 let mut paged = Vec::new();
                 for page in 0..4 {
                     let (tracks, total) = player
-                        .tracks(&query, TrackOrder::By(key, descending), 2, page * 2)
+                        .tracks(
+                            &LibraryView::everything(),
+                            &query,
+                            TrackOrder::By(key, descending),
+                            2,
+                            page * 2,
+                        )
                         .await
                         .expect("track page");
                     assert_eq!(total, expected.len() as u64, "{what}");
@@ -3292,7 +3313,13 @@ async fn history_orders_page_like_one_sort() {
                 let mut paged = Vec::new();
                 for page in 0..3 {
                     let (albums, total) = player
-                        .albums(&query, AlbumOrder::By(key, descending), 2, page * 2)
+                        .albums(
+                            &LibraryView::everything(),
+                            &query,
+                            AlbumOrder::By(key, descending),
+                            2,
+                            page * 2,
+                        )
                         .await
                         .expect("album page");
                     assert_eq!(total, expected.len() as u64, "{what}");
@@ -3359,7 +3386,13 @@ async fn history_orders_page_like_one_sort() {
         ..TrackQuery::default()
     };
     let (played, played_total) = player
-        .tracks(&filtered(true), TrackOrder::Title, 100, 0)
+        .tracks(
+            &LibraryView::everything(),
+            &filtered(true),
+            TrackOrder::Title,
+            100,
+            0,
+        )
         .await
         .expect("played tracks");
     let mut played: Vec<String> = played.into_iter().map(|track| track.id).collect();
@@ -3367,7 +3400,13 @@ async fn history_orders_page_like_one_sort() {
     assert_eq!(played, ["t1", "t2", "t4", "t7"]);
     assert_eq!(played_total, 4);
     let (unplayed, unplayed_total) = player
-        .tracks(&filtered(false), TrackOrder::Title, 100, 0)
+        .tracks(
+            &LibraryView::everything(),
+            &filtered(false),
+            TrackOrder::Title,
+            100,
+            0,
+        )
         .await
         .expect("unplayed tracks");
     let mut unplayed: Vec<String> = unplayed.into_iter().map(|track| track.id).collect();
@@ -3383,7 +3422,13 @@ async fn history_orders_page_like_one_sort() {
     };
     for (played, expected) in [(true, ["al1", "al2"]), (false, ["al3", "al5"])] {
         let (albums, total) = player
-            .albums(&filtered(played), AlbumOrder::Title, 100, 0)
+            .albums(
+                &LibraryView::everything(),
+                &filtered(played),
+                AlbumOrder::Title,
+                100,
+                0,
+            )
             .await
             .expect("filtered albums");
         let mut albums: Vec<String> = albums.into_iter().map(|album| album.record.id).collect();
@@ -3724,9 +3769,11 @@ async fn a_natural_page_from_a_checkpoint_matches_the_walk() {
             .await;
             let sought = fixture
                 .catalog
-                .natural_page_from(limit, offset, 3)
+                .natural_page_from(&LibraryView::everything(), limit, offset, 3)
                 .await
-                .expect("deep page");
+                .expect("deep page")
+                .expect("everyone's page")
+                .0;
             assert_eq!(sought, walked, "limit {limit}, offset {offset}");
         }
     }
@@ -3754,7 +3801,13 @@ async fn random_tracks_draw_only_streamable_ones_and_fall_back() {
     use local::player::{TrackOrder, TrackQuery};
     let fixture = seed_small().await;
     let catalog = &fixture.catalog;
-    assert_eq!(catalog.drawn_tracks(5).await.expect("draw"), None);
+    assert!(
+        catalog
+            .drawn_tracks(&LibraryView::everything(), 5)
+            .await
+            .expect("draw")
+            .is_none()
+    );
 
     let sql = more_tracks("r", "al1", "indexed", 300) + &more_tracks("x", "al1", "missing", 300);
     write_batch(&fixture, "random tracks", sql).await;
@@ -3763,10 +3816,11 @@ async fn random_tracks_draw_only_streamable_ones_and_fall_back() {
     catalog.forget_totals();
     for _ in 0..20 {
         let drawn = catalog
-            .drawn_tracks(20)
+            .drawn_tracks(&LibraryView::everything(), 20)
             .await
             .expect("draw")
-            .expect("enough to draw from");
+            .expect("enough to draw from")
+            .0;
         assert_eq!(drawn.len(), 20);
         assert_eq!(
             live_tracks(fixture.db(), &drawn).await,
@@ -3784,9 +3838,21 @@ async fn random_tracks_draw_only_streamable_ones_and_fall_back() {
     )
     .await;
     catalog.forget_totals();
-    assert_eq!(catalog.drawn_tracks(50).await.expect("draw"), None);
+    assert!(
+        catalog
+            .drawn_tracks(&LibraryView::everything(), 50)
+            .await
+            .expect("draw")
+            .is_none()
+    );
     let page = catalog
-        .track_page(&TrackQuery::default(), TrackOrder::Random, 50, 0)
+        .track_page(
+            &LibraryView::everything(),
+            &TrackQuery::default(),
+            TrackOrder::Random,
+            50,
+            0,
+        )
         .await
         .expect("random page");
     let ids: Vec<String> = page.iter().map(|track| track.id.clone()).collect();
@@ -4661,22 +4727,22 @@ async fn assert_history_plans(db: &Db, state: &str) {
         scoped: false,
         played: PlayedFilter::Any,
     };
-    let sql = sql::player_tracks_played(tracks, TrackKey::Open, HistoryKey::LastPlayed, true);
+    let sql = sql::player_tracks_played(tracks, HistoryKey::LastPlayed, true, Keep::Everything);
     let mut statements: Vec<(&str, String, Vec<ExplainBind<'_>>)> =
         vec![("tracks played by last play", sql.clone(), page(&sql, true))];
-    let sql = sql::player_tracks_played(tracks, TrackKey::Open, HistoryKey::PlayCount, true);
+    let sql = sql::player_tracks_played(tracks, HistoryKey::PlayCount, true, Keep::Everything);
     statements.push(("tracks played by play count", sql.clone(), page(&sql, true)));
-    let sql = sql::player_tracks_played_count(tracks, TrackKey::Open);
+    let sql = sql::player_tracks_played_count(tracks, TrackKey::Open, Keep::Everything);
     statements.push(("tracks played count", sql.clone(), listed(&sql)));
-    let sql = sql::player_tracks_unplayed(tracks, true, false);
+    let sql = sql::player_tracks_unplayed(tracks, true, false, Keep::Everything);
     statements.push(("tracks unplayed", sql.clone(), page(&sql, true)));
-    let sql = sql::player_tracks_unplayed(tracks, true, true);
+    let sql = sql::player_tracks_unplayed(tracks, true, true, Keep::Everything);
     statements.push((
         "tracks unplayed after a count",
         sql.clone(),
         page(&sql, true),
     ));
-    let sql = sql::player_tracks_unplayed_count(tracks);
+    let sql = sql::player_tracks_unplayed_count(tracks, Keep::Everything);
     statements.push(("tracks unplayed count", sql.clone(), listed(&sql)));
     let played = sql::PLAYER_PLAYED_TRACKS.text();
     statements.extend([
@@ -4688,21 +4754,21 @@ async fn assert_history_plans(db: &Db, state: &str) {
         ),
     ]);
     let track_statements = statements.len();
-    let sql = sql::player_albums_played(albums, HistoryKey::LastPlayed, true);
+    let sql = sql::player_albums_played(albums, HistoryKey::LastPlayed, true, Keep::Everything);
     statements.push(("albums played by last play", sql.clone(), page(&sql, true)));
-    let sql = sql::player_albums_played(albums, HistoryKey::PlayCount, true);
+    let sql = sql::player_albums_played(albums, HistoryKey::PlayCount, true, Keep::Everything);
     statements.push(("albums played by play count", sql.clone(), page(&sql, true)));
-    let sql = sql::player_albums_played_count(albums);
+    let sql = sql::player_albums_played_count(albums, Keep::Everything);
     statements.push(("albums played count", sql.clone(), listed(&sql)));
-    let sql = sql::player_albums_unplayed(albums, true, false);
+    let sql = sql::player_albums_unplayed(albums, true, false, Keep::Everything);
     statements.push(("albums unplayed", sql.clone(), page(&sql, true)));
-    let sql = sql::player_albums_unplayed(albums, true, true);
+    let sql = sql::player_albums_unplayed(albums, true, true, Keep::Everything);
     statements.push((
         "albums unplayed after a count",
         sql.clone(),
         page(&sql, true),
     ));
-    let sql = sql::player_albums_unplayed_count(albums);
+    let sql = sql::player_albums_unplayed_count(albums, Keep::Everything);
     statements.push(("albums unplayed count", sql.clone(), listed(&sql)));
     let played_ids = sql::PLAYER_ALBUM_PLAYED_IDS.text();
     let played = sql::PLAYER_PLAYED_ALBUMS.text();
@@ -4719,9 +4785,9 @@ async fn assert_history_plans(db: &Db, state: &str) {
             with_ids(&[listener, ids_mark], &[]),
         ),
     ]);
-    let sql = sql::player_album_page(albums, AlbumSequence::Title);
+    let sql = sql::player_album_page(albums, AlbumSequence::Title, Keep::Everything);
     statements.push(("albums page by title", sql.clone(), page(&sql, true)));
-    let sql = sql::player_album_page(albums, AlbumSequence::Shuffle);
+    let sql = sql::player_album_page(albums, AlbumSequence::Shuffle, Keep::Everything);
     statements.push(("albums page shuffled", sql.clone(), page(&sql, true)));
     for (index, (what, sql, binds)) in statements.iter().enumerate() {
         let plan = explain(db, sql, binds).await;
@@ -5386,9 +5452,12 @@ async fn perf_100k_artist_songs_hold_the_page_budget() {
     let mut samples = Vec::new();
     for round in 0..53 {
         let tick = std::time::Instant::now();
-        let found = fetch(&db, sql::ARTIST_SONGS.text(), vec![text(ARTIST)], |row| {
-            sql::ArtistSongColumns::read(row)
-        })
+        let found = fetch(
+            &db,
+            &super::view::sql::artist_songs(Keep::Everything),
+            vec![text(ARTIST)],
+            sql::ArtistSongColumns::read,
+        )
         .await;
         let ms = tick.elapsed().as_secs_f64() * 1000.0;
         if round >= 3 {
@@ -6051,6 +6120,27 @@ enum ViewRead {
     AlbumPlaces,
     /// The reads outside the library lists that keep the person's library.
     Kept(KeptRead),
+    /// The player apps' reads, which keep the caller's library.
+    Player(PlayerRead),
+}
+
+/// One Subsonic or Jellyfin catalog read that keeps the caller's library.
+#[derive(Debug, Clone, Copy)]
+enum PlayerRead {
+    Albums,
+    AlbumsPlayed,
+    Tracks,
+    TracksRandom,
+    TracksGenre,
+    TracksSearch,
+    AlbumArtists,
+    ArtistsAtOffset,
+    AlbumYears,
+    TracksByIds,
+    AlbumsByIds,
+    ArtistsByIds,
+    Changed,
+    ArtistSongs,
 }
 
 /// One read outside the library lists that keeps the person's library.
@@ -6117,7 +6207,10 @@ async fn time_views(fixture: &Fixture, deep: &(After, After, After)) -> Vec<Stri
         "perf extra users",
         "INSERT INTO auth_users (id, display_name, role, created_at, library_mode) VALUES \
          ('p-no_view', 'NoView', 'user', 0, 'whole'), \
-         ('p-admin', 'Admin', 'admin', 0, 'whole');"
+         ('p-admin', 'Admin', 'admin', 0, 'whole'); \
+         INSERT INTO local_artist_external_identities (local_artist_id, provider, \
+         provider_artist_id, decision_source, selected_at) \
+         VALUES ('p-a0000', 'musicbrainz', 'p-mbid-a0000', 'manual', 1);"
             .to_owned(),
     )
     .await;
@@ -7101,6 +7194,50 @@ async fn time_views(fixture: &Fixture, deep: &(After, After, After)) -> Vec<Stri
             ViewRead::Kept(KeptRead::RadioTracksByIds),
         ),
         ("later_page", ViewRead::Kept(KeptRead::LaterPage)),
+        ("player_albums", ViewRead::Player(PlayerRead::Albums)),
+        (
+            "player_albums_played",
+            ViewRead::Player(PlayerRead::AlbumsPlayed),
+        ),
+        ("player_tracks", ViewRead::Player(PlayerRead::Tracks)),
+        (
+            "player_tracks_random",
+            ViewRead::Player(PlayerRead::TracksRandom),
+        ),
+        (
+            "player_tracks_genre",
+            ViewRead::Player(PlayerRead::TracksGenre),
+        ),
+        (
+            "player_tracks_search",
+            ViewRead::Player(PlayerRead::TracksSearch),
+        ),
+        (
+            "player_album_artists",
+            ViewRead::Player(PlayerRead::AlbumArtists),
+        ),
+        (
+            "player_artists_offset",
+            ViewRead::Player(PlayerRead::ArtistsAtOffset),
+        ),
+        (
+            "player_album_years",
+            ViewRead::Player(PlayerRead::AlbumYears),
+        ),
+        (
+            "player_tracks_by_ids",
+            ViewRead::Player(PlayerRead::TracksByIds),
+        ),
+        (
+            "player_albums_by_ids",
+            ViewRead::Player(PlayerRead::AlbumsByIds),
+        ),
+        (
+            "player_artists_by_ids",
+            ViewRead::Player(PlayerRead::ArtistsByIds),
+        ),
+        ("player_changed", ViewRead::Player(PlayerRead::Changed)),
+        ("artist_songs", ViewRead::Player(PlayerRead::ArtistSongs)),
     ];
 
     let run_read = async |view: &LibraryView, spec: &ViewRead| {
@@ -7292,6 +7429,10 @@ async fn time_views(fixture: &Fixture, deep: &(After, After, After)) -> Vec<Stri
                     .expect("places");
             }
             ViewRead::Kept(read) => kept_read(fixture, view, *read, &kept_ids).await,
+            ViewRead::Player(read) => {
+                let ids = (&kept_ids, &place_ids, &artist_ids_50);
+                player_read(catalog, fixture, view, *read, &fav_uid(), ids).await;
+            }
         }
     };
 
@@ -7336,6 +7477,260 @@ async fn time_views(fixture: &Fixture, deep: &(After, After, After)) -> Vec<Stri
     // instead of failing. Any entry that matches no measured cell fails so
     // this list never rots.
     const PENDING_MIGRATION: &[(&str, &str, f64, &str)] = &[
+        // The player apps' reads on views nobody can reach until own and
+        // remove ship, or never read (nobody): highest p95 of the pinned run.
+        (
+            "player_albums",
+            "own_10",
+            3.8,
+            "a small own library walks the order's index probing holdings until the page fills; closing drives from its members",
+        ),
+        (
+            "player_albums",
+            "own_300",
+            1.83,
+            "a small own library walks the order's index probing holdings until the page fills; closing drives from its members",
+        ),
+        (
+            "player_albums",
+            "own_1000",
+            1.37,
+            "a small own library walks the order's index probing holdings until the page fills; closing drives from its members",
+        ),
+        (
+            "player_albums",
+            "own_1001",
+            1.36,
+            "a small own library walks the order's index probing holdings until the page fills; closing drives from its members",
+        ),
+        (
+            "player_albums_played",
+            "own_10",
+            4.9,
+            "a small own library walks the order's index probing holdings until the page fills; closing drives from its members",
+        ),
+        (
+            "player_albums_played",
+            "own_300",
+            2.2,
+            "a small own library walks the order's index probing holdings until the page fills; closing drives from its members",
+        ),
+        (
+            "player_albums_played",
+            "own_1000",
+            1.58,
+            "a small own library walks the order's index probing holdings until the page fills; closing drives from its members",
+        ),
+        (
+            "player_albums_played",
+            "own_1001",
+            1.52,
+            "a small own library walks the order's index probing holdings until the page fills; closing drives from its members",
+        ),
+        (
+            "player_tracks",
+            "own_10",
+            22.0,
+            "a small own library walks the order's index probing holdings until the page fills; closing drives from its members",
+        ),
+        (
+            "player_tracks",
+            "own_300",
+            1.78,
+            "a small own library walks the order's index probing holdings until the page fills; closing drives from its members",
+        ),
+        (
+            "player_tracks_random",
+            "whole_less_30",
+            32.6,
+            "a random page over a narrowed library sorts every track it keeps with the rule probed per row; closing draws from the person's own albums",
+        ),
+        (
+            "player_tracks_random",
+            "whole_5k_less_30",
+            36.7,
+            "a random page over a narrowed library sorts every track it keeps with the rule probed per row; closing draws from the person's own albums",
+        ),
+        (
+            "player_tracks_random",
+            "own_10",
+            26.9,
+            "a random page over a narrowed library sorts every track it keeps with the rule probed per row; closing draws from the person's own albums",
+        ),
+        (
+            "player_tracks_random",
+            "own_300",
+            25.6,
+            "a random page over a narrowed library sorts every track it keeps with the rule probed per row; closing draws from the person's own albums",
+        ),
+        (
+            "player_tracks_random",
+            "own_1000",
+            26.8,
+            "a random page over a narrowed library sorts every track it keeps with the rule probed per row; closing draws from the person's own albums",
+        ),
+        (
+            "player_tracks_random",
+            "own_1001",
+            26.5,
+            "a random page over a narrowed library sorts every track it keeps with the rule probed per row; closing draws from the person's own albums",
+        ),
+        (
+            "player_tracks_random",
+            "own_10000",
+            34.9,
+            "a random page over a narrowed library sorts every track it keeps with the rule probed per row; closing draws from the person's own albums",
+        ),
+        (
+            "player_tracks_random",
+            "not_mine_wl30",
+            7.5,
+            "a random page over a narrowed library sorts every track it keeps with the rule probed per row; closing draws from the person's own albums",
+        ),
+        (
+            "player_tracks_random",
+            "not_mine_own_1000",
+            7.4,
+            "a random page over a narrowed library sorts every track it keeps with the rule probed per row; closing draws from the person's own albums",
+        ),
+        (
+            "player_tracks_random",
+            "nobody",
+            7.3,
+            "the player apps never read the nobody view: a compat caller reads their own library",
+        ),
+        (
+            "player_tracks_genre",
+            "whole_less_30",
+            1.11,
+            "a whole library less removals walks the order's index probing each row's removal; within a few ms",
+        ),
+        (
+            "player_tracks_genre",
+            "whole_5k_less_30",
+            1.13,
+            "a whole library less removals walks the order's index probing each row's removal; within a few ms",
+        ),
+        (
+            "player_tracks_genre",
+            "own_10000",
+            1.15,
+            "a small own library walks the order's index probing holdings until the page fills; closing drives from its members",
+        ),
+        (
+            "player_tracks_search",
+            "whole_5k_less_30",
+            1.14,
+            "a whole library less removals walks the order's index probing each row's removal; within a few ms",
+        ),
+        (
+            "player_album_artists",
+            "own_10",
+            4.3,
+            "an artist page at an offset tests each artist's credits against the rule; closing drives from the person's own albums",
+        ),
+        (
+            "player_album_artists",
+            "own_300",
+            1.23,
+            "an artist page at an offset tests each artist's credits against the rule; closing drives from the person's own albums",
+        ),
+        (
+            "player_artists_offset",
+            "whole_less_30",
+            1.19,
+            "an artist page at an offset tests each artist's credits against the rule; closing drives from the person's own albums",
+        ),
+        (
+            "player_artists_offset",
+            "whole_5k_less_30",
+            1.26,
+            "an artist page at an offset tests each artist's credits against the rule; closing drives from the person's own albums",
+        ),
+        (
+            "player_artists_offset",
+            "own_10",
+            7.8,
+            "an artist page at an offset tests each artist's credits against the rule; closing drives from the person's own albums",
+        ),
+        (
+            "player_artists_offset",
+            "own_300",
+            3.7,
+            "an artist page at an offset tests each artist's credits against the rule; closing drives from the person's own albums",
+        ),
+        (
+            "player_artists_offset",
+            "own_1000",
+            1.36,
+            "an artist page at an offset tests each artist's credits against the rule; closing drives from the person's own albums",
+        ),
+        (
+            "player_artists_offset",
+            "own_1001",
+            1.37,
+            "an artist page at an offset tests each artist's credits against the rule; closing drives from the person's own albums",
+        ),
+        (
+            "player_artists_offset",
+            "own_10000",
+            1.58,
+            "an artist page at an offset tests each artist's credits against the rule; closing drives from the person's own albums",
+        ),
+        (
+            "player_artists_offset",
+            "not_mine_own_1000",
+            1.25,
+            "an artist page at an offset tests each artist's credits against the rule; closing drives from the person's own albums",
+        ),
+        (
+            "player_artists_offset",
+            "nobody",
+            1.18,
+            "the player apps never read the nobody view: a compat caller reads their own library",
+        ),
+        (
+            "player_album_years",
+            "whole_less_30",
+            2.7,
+            "the distinct years walk every album with the rule probed per row; closing reads years from the person's own albums",
+        ),
+        (
+            "player_album_years",
+            "whole_5k_less_30",
+            3.0,
+            "the distinct years walk every album with the rule probed per row; closing reads years from the person's own albums",
+        ),
+        (
+            "player_album_years",
+            "own_10",
+            1.87,
+            "the distinct years walk every album with the rule probed per row; closing reads years from the person's own albums",
+        ),
+        (
+            "player_album_years",
+            "own_300",
+            2.1,
+            "the distinct years walk every album with the rule probed per row; closing reads years from the person's own albums",
+        ),
+        (
+            "player_album_years",
+            "own_1000",
+            2.2,
+            "the distinct years walk every album with the rule probed per row; closing reads years from the person's own albums",
+        ),
+        (
+            "player_album_years",
+            "own_1001",
+            2.3,
+            "the distinct years walk every album with the rule probed per row; closing reads years from the person's own albums",
+        ),
+        (
+            "player_album_years",
+            "own_10000",
+            3.3,
+            "the distinct years walk every album with the rule probed per row; closing reads years from the person's own albums",
+        ),
         // The reads outside the library lists on views nobody can reach
         // until own and remove ship: highest p95 of the pinned run.
         (
@@ -8453,6 +8848,60 @@ async fn time_views(fixture: &Fixture, deep: &(After, After, After)) -> Vec<Stri
     if !note_lines.is_empty() {
         eprintln!("100k views notes:\n{}", note_lines.join("\n"));
     }
+    // The playback rule's one check, as a restricted person's stream open
+    // runs it: a track of an album in their library (the first probe
+    // answers), and one of no album of theirs, no playlist and no Jam
+    // (every probe runs). Statement time in one snapshot, then the pooled
+    // read the stream opens. Nobody else runs it.
+    let files = droppedneedle_media::stream::local_files::FileCatalog::new(fixture.db().clone());
+    for (what, track) in [("approved", "p-t000000"), ("refused", "p-t000050")] {
+        let key = vec![track.to_owned()];
+        let statement = fixture
+            .db()
+            .read("perf.may_play", {
+                let key = key.clone();
+                move |conn| {
+                    let mut took = Vec::with_capacity(2000);
+                    for _ in 0..2000 {
+                        let tick = std::time::Instant::now();
+                        droppedneedle_media::stream::local_files::may_play_on(
+                            conn,
+                            "p-own_1000",
+                            &key,
+                            1,
+                        )?;
+                        took.push(tick.elapsed().as_secs_f64() * 1000.0);
+                    }
+                    Ok::<_, DbError>(took)
+                }
+            })
+            .await
+            .expect("may play");
+        let mut statement = statement;
+        let mut pooled = Vec::with_capacity(500);
+        for _ in 0..500 {
+            let tick = std::time::Instant::now();
+            files
+                .may_play("p-own_1000", &key, 1)
+                .await
+                .expect("may play");
+            pooled.push(tick.elapsed().as_secs_f64() * 1000.0);
+        }
+        let (s50, s95) = (
+            percentile(&mut statement, 50.0),
+            percentile(&mut statement, 95.0),
+        );
+        let (p50, p95) = (percentile(&mut pooled, 50.0), percentile(&mut pooled, 95.0));
+        eprintln!(
+            "may_play {what}: statement p50 {s50:.4} ms, p95 {s95:.4} ms; \
+             pooled read p50 {p50:.4} ms, p95 {p95:.4} ms"
+        );
+        if p95 > 1.0 {
+            over.push(format!(
+                "may_play {what}: pooled p95 {p95:.3} ms, budget 1 ms"
+            ));
+        }
+    }
     over
 }
 
@@ -8525,6 +8974,106 @@ async fn kept_read(fixture: &Fixture, view: &LibraryView, read: KeptRead, track_
             )
             .await
             .expect("later page"),
+        ),
+    }
+}
+
+/// One read a player app makes for `view`, `listener` its caller: tracks,
+/// albums and artists by id from `ids`.
+async fn player_read(
+    catalog: &LocalCatalog,
+    fixture: &Fixture,
+    view: &LibraryView,
+    read: PlayerRead,
+    listener: &str,
+    (tracks, albums, artists): (&Vec<String>, &Vec<String>, &Vec<String>),
+) {
+    use super::player::{AlbumOrder, AlbumQuery, OrderKey, TrackOrder, TrackQuery};
+    let open = TrackQuery::default();
+    let page = |query: TrackQuery, order| async move {
+        drop(
+            catalog
+                .track_page(view, &query, order, 50, 0)
+                .await
+                .expect("player tracks"),
+        );
+    };
+    match read {
+        PlayerRead::Albums => drop(
+            catalog
+                .albums(view, &AlbumQuery::default(), AlbumOrder::Title, 50, 0)
+                .await
+                .expect("player albums"),
+        ),
+        PlayerRead::AlbumsPlayed => {
+            let played = AlbumQuery {
+                listener: Some(listener.to_owned()),
+                ..AlbumQuery::default()
+            };
+            let order = AlbumOrder::By(OrderKey::LastPlayed, true);
+            drop(
+                catalog
+                    .albums(view, &played, order, 50, 0)
+                    .await
+                    .expect("played albums"),
+            );
+        }
+        PlayerRead::Tracks => drop(
+            catalog
+                .tracks(view, &open, TrackOrder::Natural, 50, 0)
+                .await
+                .expect("player tracks"),
+        ),
+        PlayerRead::TracksRandom => page(open, TrackOrder::Random).await,
+        PlayerRead::TracksGenre => {
+            let genre = TrackQuery {
+                genre: Some("perf common".to_owned()),
+                ..TrackQuery::default()
+            };
+            page(genre, TrackOrder::Album).await;
+        }
+        PlayerRead::TracksSearch => {
+            let search = TrackQuery {
+                q: Some("track 0123".to_owned()),
+                ..TrackQuery::default()
+            };
+            page(search, TrackOrder::Album).await;
+        }
+        PlayerRead::AlbumArtists => drop(
+            catalog
+                .album_artist_page(view, None, false, 50, 0)
+                .await
+                .expect("album artists"),
+        ),
+        PlayerRead::ArtistsAtOffset => drop(
+            catalog
+                .list_artists(
+                    view,
+                    ArtistScope::AlbumArtists,
+                    None,
+                    ArtistSort::Name,
+                    false,
+                    50,
+                    0,
+                )
+                .await
+                .expect("artists at an offset"),
+        ),
+        PlayerRead::AlbumYears => drop(catalog.album_years(view).await.expect("years")),
+        PlayerRead::TracksByIds => drop(catalog.tracks_by_ids(view, tracks).await.expect("tracks")),
+        PlayerRead::AlbumsByIds => drop(catalog.albums_by_ids(view, albums).await.expect("albums")),
+        PlayerRead::ArtistsByIds => drop(
+            catalog
+                .kept_artists(view, artists, artists.len())
+                .await
+                .expect("artists"),
+        ),
+        PlayerRead::Changed => drop(catalog.revision_of(view).await.expect("change key")),
+        PlayerRead::ArtistSongs => drop(
+            crate::metadata::library::LocalCatalog::new(fixture.db().clone())
+                .artist_songs(view, "p-mbid-a0000")
+                .await
+                .expect("artist songs"),
         ),
     }
 }
@@ -9032,19 +9581,32 @@ async fn perf_100k_player_pages_hold_p95() {
             let tick = std::time::Instant::now();
             let rows = match read {
                 0 => player
-                    .tracks(&TrackQuery::default(), TrackOrder::Title, 100, 0)
+                    .tracks(
+                        &LibraryView::everything(),
+                        &TrackQuery::default(),
+                        TrackOrder::Title,
+                        100,
+                        0,
+                    )
                     .await
                     .map(|page| page.0.len()),
                 1 => player
-                    .tracks(&miss, TrackOrder::Title, 100, 0)
+                    .tracks(&LibraryView::everything(), &miss, TrackOrder::Title, 100, 0)
                     .await
                     .map(|page| page.0.len()),
                 2 => player
-                    .albums(&AlbumQuery::default(), AlbumOrder::Title, 100, 0)
+                    .albums(
+                        &LibraryView::everything(),
+                        &AlbumQuery::default(),
+                        AlbumOrder::Title,
+                        100,
+                        0,
+                    )
                     .await
                     .map(|page| page.0.len()),
                 3 => player
                     .albums(
+                        &LibraryView::everything(),
                         &AlbumQuery::default(),
                         AlbumOrder::By(OrderKey::Added, true),
                         10,
@@ -9053,31 +9615,62 @@ async fn perf_100k_player_pages_hold_p95() {
                     .await
                     .map(|page| page.0.len()),
                 4 => player
-                    .track_page(&TrackQuery::default(), TrackOrder::Natural, 500, 99_500)
+                    .track_page(
+                        &LibraryView::everything(),
+                        &TrackQuery::default(),
+                        TrackOrder::Natural,
+                        500,
+                        99_500,
+                    )
                     .await
                     .map(|page| page.len()),
                 5 => player
-                    .track_page(&hit, TrackOrder::Album, 20, 0)
+                    .track_page(&LibraryView::everything(), &hit, TrackOrder::Album, 20, 0)
                     .await
                     .map(|page| page.len()),
                 6 => player
-                    .track_page(&common, TrackOrder::Album, 20, 0)
+                    .track_page(
+                        &LibraryView::everything(),
+                        &common,
+                        TrackOrder::Album,
+                        20,
+                        0,
+                    )
                     .await
                     .map(|page| page.len()),
                 7 => player
-                    .track_page(&TrackQuery::default(), TrackOrder::Random, 50, 0)
+                    .track_page(
+                        &LibraryView::everything(),
+                        &TrackQuery::default(),
+                        TrackOrder::Random,
+                        50,
+                        0,
+                    )
                     .await
                     .map(|page| page.len()),
                 8 => player
-                    .tracks(&TrackQuery::default(), TrackOrder::Shuffle(7), 100, 0)
+                    .tracks(
+                        &LibraryView::everything(),
+                        &TrackQuery::default(),
+                        TrackOrder::Shuffle(7),
+                        100,
+                        0,
+                    )
                     .await
                     .map(|page| page.0.len()),
                 9 => player
-                    .album_page(&AlbumQuery::default(), AlbumOrder::Shuffle(7), 50, 9_000)
+                    .album_page(
+                        &LibraryView::everything(),
+                        &AlbumQuery::default(),
+                        AlbumOrder::Shuffle(7),
+                        50,
+                        9_000,
+                    )
                     .await
                     .map(|page| page.len()),
                 10 => player
                     .tracks(
+                        &LibraryView::everything(),
                         &TrackQuery::default(),
                         TrackOrder::By(OrderKey::Year, false),
                         100,
@@ -9087,6 +9680,7 @@ async fn perf_100k_player_pages_hold_p95() {
                     .map(|page| page.0.len()),
                 11 => player
                     .tracks(
+                        &LibraryView::everything(),
                         &listener,
                         TrackOrder::By(OrderKey::LastPlayed, true),
                         100,
@@ -9095,11 +9689,18 @@ async fn perf_100k_player_pages_hold_p95() {
                     .await
                     .map(|page| page.0.len()),
                 12 => player
-                    .tracks(&listener, TrackOrder::By(OrderKey::PlayCount, true), 100, 0)
+                    .tracks(
+                        &LibraryView::everything(),
+                        &listener,
+                        TrackOrder::By(OrderKey::PlayCount, true),
+                        100,
+                        0,
+                    )
                     .await
                     .map(|page| page.0.len()),
                 13 => player
                     .tracks(
+                        &LibraryView::everything(),
                         &listener,
                         TrackOrder::By(OrderKey::LastPlayed, false),
                         100,
@@ -9109,6 +9710,7 @@ async fn perf_100k_player_pages_hold_p95() {
                     .map(|page| page.0.len()),
                 14 => player
                     .tracks(
+                        &LibraryView::everything(),
                         &listener,
                         TrackOrder::By(OrderKey::LastPlayed, true),
                         100,
@@ -9117,15 +9719,28 @@ async fn perf_100k_player_pages_hold_p95() {
                     .await
                     .map(|page| page.0.len()),
                 15 => player
-                    .tracks(&played(true), TrackOrder::Title, 100, 0)
+                    .tracks(
+                        &LibraryView::everything(),
+                        &played(true),
+                        TrackOrder::Title,
+                        100,
+                        0,
+                    )
                     .await
                     .map(|page| page.0.len()),
                 16 => player
-                    .tracks(&played(false), TrackOrder::Title, 100, 0)
+                    .tracks(
+                        &LibraryView::everything(),
+                        &played(false),
+                        TrackOrder::Title,
+                        100,
+                        0,
+                    )
                     .await
                     .map(|page| page.0.len()),
                 17 => player
                     .albums(
+                        &LibraryView::everything(),
                         &album_listener,
                         AlbumOrder::By(OrderKey::LastPlayed, true),
                         100,
@@ -9135,6 +9750,7 @@ async fn perf_100k_player_pages_hold_p95() {
                     .map(|page| page.0.len()),
                 18 => player
                     .albums(
+                        &LibraryView::everything(),
                         &album_listener,
                         AlbumOrder::By(OrderKey::PlayCount, true),
                         100,
@@ -9155,7 +9771,13 @@ async fn perf_100k_player_pages_hold_p95() {
                     .await
                     .map(|stats| stats.len()),
                 22 => player
-                    .albums(&played_albums(true), AlbumOrder::Title, 100, 0)
+                    .albums(
+                        &LibraryView::everything(),
+                        &played_albums(true),
+                        AlbumOrder::Title,
+                        100,
+                        0,
+                    )
                     .await
                     .map(|page| page.0.len()),
                 24 => player
@@ -9167,11 +9789,23 @@ async fn perf_100k_player_pages_hold_p95() {
                     .await
                     .map(|values| values.len()),
                 26 => player
-                    .track_page(&TrackQuery::default(), TrackOrder::Natural, 1000, 99_000)
+                    .track_page(
+                        &LibraryView::everything(),
+                        &TrackQuery::default(),
+                        TrackOrder::Natural,
+                        1000,
+                        99_000,
+                    )
                     .await
                     .map(|page| page.len()),
                 _ => player
-                    .albums(&played_albums(false), AlbumOrder::Title, 100, 9_000)
+                    .albums(
+                        &LibraryView::everything(),
+                        &played_albums(false),
+                        AlbumOrder::Title,
+                        100,
+                        9_000,
+                    )
                     .await
                     .map(|page| page.0.len()),
             };
