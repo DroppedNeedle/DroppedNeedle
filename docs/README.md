@@ -12,7 +12,8 @@
 ## Use
 
 - [Features](features.md): everything DroppedNeedle does, one line each.
-- [Your library](library.md): scans, formats, identification, unconfirmed matches, album organization, lyrics, ratings.
+- [Your library](your-library.md): whole or own libraries, Add and Remove, approval, and the admin's tools for them.
+- [The library](library.md): scans, formats, identification, unconfirmed matches, album organization, lyrics, ratings.
 - [Library Management](library-management.md): profiles, tags, artwork, previews and Apply, undo, editions.
 - [Requests and downloads](downloads.md): editions and single tracks, following artists, held files, upgrades, choosing a copy.
 - [Your year in review](year-in-review.md): what the page shows, what counts, and who sees it.

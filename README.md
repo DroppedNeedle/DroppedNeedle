@@ -43,6 +43,7 @@ One container. No Lidarr.
 - **Downloads** through your slskd, your SABnzbd or NZBGet with Newznab indexers or Prowlarr, your Deemix for Deezer, or a plugin. It scores the candidates, verifies every file and holds what it isn't sure of.
 - **Wanted and upgrades**: failed and partial album requests are searched again until a verified copy shows up, and a better copy replaces a worse one.
 - **Your library**, scanned and identified against MusicBrainz and AcoustID without renaming or retagging anything. Browse, search, rate and play it.
+- **A library each**: everyone sees their own albums or the whole server, adds what the server holds in one press with no download, and an admin can make a person's adds wait for approval.
 - **Library Management**: Picard-style tags, artwork and file naming behind a preview, with undo. Automatic management waits until you turn it on.
 - **Drop imports** for music you bought elsewhere: drag in a zip or loose files.
 - **Discovery**: a weekly set of picks with real reasons, editable taste groups, Daily Mixes, endless radio and By ear powered by optional local sound analysis, new releases, library gaps, a weekly mix, upcoming gigs in your cities, Your year in review, and charts on Home.
@@ -147,7 +148,7 @@ Follow [Upgrading from v2](docs/upgrading-from-v2.md), and read [What changed in
 - [Download clients](docs/download-clients.md): slskd, SABnzbd, NZBGet, Deemix and drop imports.
 - [Accounts and sign-in](docs/accounts-and-sign-in.md): roles, single sign-on, Plex and Jellyfin sign-in, recovery.
 - [Connect your music app](docs/connect-your-app.md): Subsonic and Jellyfin apps.
-- [Your library](docs/library.md) and [Library Management](docs/library-management.md).
+- [Your library](docs/your-library.md), [The library](docs/library.md) and [Library Management](docs/library-management.md).
 - [Requests and downloads](docs/downloads.md) and [Discovery](docs/discovery.md).
 - [Custom cards](docs/custom-cards.md): your own Home cards, built from blocks or written as code.
 - [Reverse proxy and security](docs/reverse-proxy-and-security.md) and [Backups and restore](docs/backups-and-restore.md).
