@@ -245,11 +245,11 @@ droppedneedle_kernel::sql! {
         albums: i64,
         artists: i64,
     }
+    /// The albums that own a set pick `k`'s release group.
+    fragment PICK_STATE_OWNERS = (owns_group!("= +k.release_group_mbid_lower"));
     /// Whether the set pick `k` arrived, up to the rule on the owning
     /// album `o`.
-    fragment PICK_STATE_HEAD = "CASE WHEN EXISTS (SELECT 1 FROM ("
-        + (owns_group!("= +k.release_group_mbid_lower"))
-        + ")";
+    fragment PICK_STATE_HEAD = "CASE WHEN EXISTS (SELECT 1 FROM (" + PICK_STATE_OWNERS + ")";
     /// What became of the pick otherwise: what the person's request for it
     /// says (statuses read as the pick states), else on their Later pile,
     /// else what they told Discover in effect at `?3` about the album
@@ -498,8 +498,8 @@ fn pick_state(rule: MineRule) -> String {
     match rule {
         MineRule::Everything => format!("{PICK_STATE_HEAD}{PICK_STATE_TAIL}"),
         _ => format!(
-            "{PICK_STATE_HEAD} o{}{PICK_STATE_TAIL}",
-            rule.filter("o", "album_id")
+            "CASE WHEN EXISTS ({}{PICK_STATE_TAIL}",
+            rule.held_by(PICK_STATE_OWNERS)
         ),
     }
 }

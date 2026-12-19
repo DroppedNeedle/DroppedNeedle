@@ -422,6 +422,21 @@ pub fn asked_groups(len: droppedneedle_kernel::db::statement::ListLen) -> String
     )
 }
 
+/// Filter an [`owns_group!`] query for use inside `EXISTS (...)` or
+/// `NOT EXISTS (...)`: pushes `filter` (an ` AND ...` predicate on `ogb.id`)
+/// into both arms and turns `UNION` into `UNION ALL`, avoiding SQLite's
+/// per-row `MERGE (UNION)` co-routine and its two temporary B-tree sorts
+/// while preserving the exact `EXISTS` truth value.
+pub fn owns_group_exists(owners: &str, filter: &str) -> String {
+    if filter.is_empty() {
+        return owners.to_owned();
+    }
+    match owners.split_once(" UNION SELECT ") {
+        Some((left, right)) => format!("{left}{filter} UNION ALL SELECT {right}{filter}"),
+        None => format!("SELECT 1 FROM ({owners}) o WHERE 1 = 1{filter}"),
+    }
+}
+
 droppedneedle_kernel::sql! {
     /// Decision sources automatic work may replace: identification's own
     /// rows and ids the tags carried. Checked against

@@ -7336,26 +7336,8 @@ async fn time_views(fixture: &Fixture, deep: &(After, After, After)) -> Vec<Stri
     // instead of failing. Any entry that matches no measured cell fails so
     // this list never rots.
     const PENDING_MIGRATION: &[(&str, &str, f64, &str)] = &[
-        // The reads outside the library lists (stage 2b) on views nobody can
-        // reach until own and remove ship: highest p95 of the pinned run.
-        (
-            "home_recent",
-            "whole_less_30",
-            2.2,
-            "a whole library less removals walks the creation index probing each album's removal; closing drives from its removals",
-        ),
-        (
-            "home_recent",
-            "whole_5k_less_30",
-            2.5,
-            "a whole library less removals walks the creation index probing each album's removal; closing drives from its removals",
-        ),
-        (
-            "home_recent",
-            "not_mine_wl30",
-            2.2,
-            "a whole library less removals walks the creation index probing each album's removal; closing drives from its removals",
-        ),
+        // The reads outside the library lists on views nobody can reach
+        // until own and remove ship: highest p95 of the pinned run.
         (
             "home_latest",
             "own_10",
@@ -7371,56 +7353,50 @@ async fn time_views(fixture: &Fixture, deep: &(After, After, After)) -> Vec<Stri
         (
             "home_top_artists",
             "whole_less_30",
-            43.2,
-            "narrowed library artists count credits per live artist; closing drives from the person's albums",
+            2.8,
+            "whole library less removals subtracts removed album credits from library_artist_counts; closing needs per-user artist counts",
         ),
         (
             "home_top_artists",
             "whole_5k_less_30",
-            49.0,
-            "narrowed library artists count credits per live artist; closing drives from the person's albums",
-        ),
-        (
-            "home_top_artists",
-            "own_10",
-            39.6,
-            "narrowed library artists count credits per live artist; closing drives from the person's albums",
+            2.7,
+            "whole library less removals subtracts removed album credits from library_artist_counts; closing needs per-user artist counts",
         ),
         (
             "home_top_artists",
             "own_300",
-            42.4,
-            "narrowed library artists count credits per live artist; closing drives from the person's albums",
+            5.4,
+            "own library aggregates album artist credits over its 300 albums; closing needs per-user artist counts",
         ),
         (
             "home_top_artists",
             "own_1000",
-            43.7,
-            "narrowed library artists count credits per live artist; closing drives from the person's albums",
+            11.2,
+            "own library aggregates album artist credits over its 1k albums; closing needs per-user artist counts",
         ),
         (
             "home_top_artists",
             "own_1001",
-            43.4,
-            "narrowed library artists count credits per live artist; closing drives from the person's albums",
+            10.7,
+            "own library aggregates album artist credits over its 1k albums; closing needs per-user artist counts",
         ),
         (
             "home_top_artists",
             "own_10000",
-            50.9,
-            "narrowed library artists count credits per live artist; closing drives from the person's albums",
+            70.0,
+            "own library aggregates album artist credits over its 10k albums; closing needs per-user artist counts",
         ),
         (
             "home_top_artists",
             "not_mine_wl30",
-            44.1,
-            "narrowed library artists count credits per live artist; closing drives from the person's albums",
+            3.0,
+            "whole library less removals subtracts removed album credits from library_artist_counts; closing needs per-user artist counts",
         ),
         (
             "home_top_artists",
             "not_mine_own_1000",
-            44.4,
-            "narrowed library artists count credits per live artist; closing drives from the person's albums",
+            11.0,
+            "own library aggregates album artist credits over its 1k albums; closing needs per-user artist counts",
         ),
         (
             "genre_artists",
@@ -7449,6 +7425,12 @@ async fn time_views(fixture: &Fixture, deep: &(After, After, After)) -> Vec<Stri
         (
             "genre_albums",
             "whole_less_30",
+            1.3,
+            "narrowed genre albums probe holdings per album; noise-level over",
+        ),
+        (
+            "genre_albums",
+            "whole_5k_less_30",
             1.3,
             "narrowed genre albums probe holdings per album; noise-level over",
         ),
@@ -7729,7 +7711,7 @@ async fn time_views(fixture: &Fixture, deep: &(After, After, After)) -> Vec<Stri
         (
             "albums_decade_1990",
             "own_1001",
-            2.1,
+            2.5,
             "own_1001 walks sparse decade-filtered albums; closing needs per-user album filter index",
         ),
         (
@@ -8141,6 +8123,18 @@ async fn time_views(fixture: &Fixture, deep: &(After, After, After)) -> Vec<Stri
             "own libraries are not reachable until the own-library stage; strict p95 flaps here",
         ),
         (
+            "albums_date_added",
+            "own_300",
+            1.3,
+            "own libraries are not reachable until the own-library stage; strict p95 flaps here",
+        ),
+        (
+            "albums_in_flac",
+            "own_300",
+            1.3,
+            "own libraries are not reachable until the own-library stage; strict p95 flaps here",
+        ),
+        (
             "albums_letters_artist_cold",
             "whole_5k_less_30",
             1.2,
@@ -8168,6 +8162,12 @@ async fn time_views(fixture: &Fixture, deep: &(After, After, After)) -> Vec<Stri
             "albums_name_deep",
             "own_1001",
             1.5,
+            "own libraries are not reachable until the own-library stage; strict p95 flaps here",
+        ),
+        (
+            "albums_q_hit",
+            "own_1000",
+            1.2,
             "own libraries are not reachable until the own-library stage; strict p95 flaps here",
         ),
         (

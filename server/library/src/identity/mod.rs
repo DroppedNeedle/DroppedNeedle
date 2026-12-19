@@ -79,7 +79,7 @@ pub use person::{
 pub(crate) use person::{TrackRow, drop_edition, upsert_track_identity};
 pub(crate) use person::{choose_retargeting, hand_match_retargeting};
 pub use release::ReleaseIdentity;
-pub use sql::asked_groups;
+pub use sql::{asked_groups, owns_group_exists};
 pub use undo::{AutomaticUndo, AutomaticUndone, undo, undo_automatic, undo_lifts_exclusion};
 pub(crate) use undo::{forget_automatic_undo, forget_choice_undo};
 

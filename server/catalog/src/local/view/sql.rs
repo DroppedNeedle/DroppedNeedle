@@ -17,6 +17,7 @@ use crate::local::sql::{
     ALBUM_RELEASE_YEAR, OrderKey, TRACK_COLUMNS, TRACK_LOOKUPS, owned_album, owned_album_indexed,
     rated_within,
 };
+use droppedneedle_library::identity::owns_group_exists;
 use droppedneedle_library::{
     hidden_from_whole, in_nobodys_library, member_rows, view_own_in_album, view_own_sees_album,
     view_sees_album, view_sees_row, view_whole_hides_album, view_whole_not_in_album,
@@ -277,10 +278,7 @@ impl MineRule {
     /// The albums of an `owns_group!` query `owners` the rule keeps, for
     /// `EXISTS (...)` or `NOT EXISTS (...)`.
     pub(crate) fn held_by(self, owners: &str) -> String {
-        match self {
-            Self::Everything => owners.to_owned(),
-            _ => format!("SELECT 1 FROM ({owners}) o{}", self.filter("o", "album_id")),
-        }
+        owns_group_exists(owners, &self.on("ogb", "id"))
     }
 
     /// A statement's finished text: as written with no view, else with its
