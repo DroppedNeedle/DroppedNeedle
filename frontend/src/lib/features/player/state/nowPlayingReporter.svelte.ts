@@ -63,7 +63,7 @@ export function createNowPlayingReporter() {
 					cover_url: np.coverUrl ?? '',
 					source: np.sourceType,
 					device: 'web',
-					is_paused: state !== 'playing',
+					is_paused: state === 'paused' || state === 'ended',
 					progress_ms: Math.round(playerStore.progress * 1000),
 					duration_ms: Math.round(playerStore.duration * 1000)
 				},

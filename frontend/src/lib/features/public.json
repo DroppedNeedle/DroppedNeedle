@@ -188,6 +188,7 @@
 		"state/audioFocus.svelte.ts",
 		"state/crossfade.svelte.ts",
 		"state/eq.svelte.ts",
+		"state/nowPlayingMerge.ts",
 		"state/nowPlayingMerged.svelte.ts",
 		"state/player.svelte.ts",
 		"state/playerDrawer.svelte.ts",
