@@ -34,6 +34,8 @@ pub struct DiscoverInputs {
     /// The database: catalog reads (ownership, local files), queue
     /// ignores and the page cache.
     pub db: Db,
+    /// The local catalog whose per-revision memo the reads share.
+    pub catalog: LocalCatalog,
     /// The factory's shared client.
     pub http: reqwest::Client,
     /// Shared limiters (ListenBrainz paces at 1/s).
@@ -173,6 +175,7 @@ fn deps_with(
         listening: listening.clone(),
         queue_db: queue::store::QueueDb::new(inputs.db.clone()),
         db: inputs.db.clone(),
+        catalog: catalog.local().clone(),
         clock: Arc::clone(&inputs.clock),
         advanced: config.live(),
         integrations: content::IntegrationSettings::new(config, inputs.download_readiness.clone()),
@@ -304,7 +307,7 @@ fn deps_with(
 fn reads_catalog(inputs: &DiscoverInputs, config: &ConfigStore) -> Catalog {
     Catalog::new(
         live_upstream(inputs, config),
-        LocalCatalog::new(inputs.db.clone()),
+        inputs.catalog.clone(),
         PageSources {
             follows: Arc::new(NoFollows),
             purchase_links: Arc::new(NoPurchaseLinks),

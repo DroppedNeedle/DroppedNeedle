@@ -148,6 +148,7 @@ impl CatalogSetup {
         let discover = discover::wiring::production_deps(
             discover::wiring::DiscoverInputs {
                 db: db.clone(),
+                catalog: catalog.local().clone(),
                 http: inputs.http.clone(),
                 providers: inputs.providers.clone(),
                 listening: inputs.listening.clone(),

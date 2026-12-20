@@ -5,14 +5,17 @@
 //! artist) on indexed tracks tagged with it.
 
 use std::collections::HashMap;
+use std::sync::Arc;
 
-use droppedneedle_kernel::db::Db;
 use droppedneedle_kernel::db::statement::ListLen;
+use droppedneedle_kernel::db::{Db, DbError};
 
 use super::sql as page_sql;
 use crate::discover::{read_all, sql};
-use crate::local::view::LibraryView;
-use crate::local::view::kept::read_mine;
+use crate::local::sql::CATALOG_REVISION;
+use crate::local::store::{CatalogMemo, scalar};
+use crate::local::view::kept::{MineAlbumFilter, read_mine};
+use crate::local::view::{LibraryView, Seen};
 use rusqlite::types::Value;
 
 /// One library album that owns a release group.
@@ -20,14 +23,13 @@ use rusqlite::types::Value;
 pub struct LibraryAlbum {
     /// Lowercased release-group MBID.
     pub release_group_mbid: String,
-    /// Lowercased album-artist MBID, when identified.
-    pub artist_mbid: Option<String>,
 }
 
 /// Library reads over the reader pool.
 #[derive(Clone, Debug)]
 pub struct LibraryReads {
     db: Db,
+    memo: CatalogMemo,
 }
 
 /// Lowercase and trim a genre the way the scan folds tag names.
@@ -49,7 +51,20 @@ fn dedup_folded(genres: &[String]) -> Vec<String> {
 impl LibraryReads {
     /// Read over `db`.
     pub fn new(db: Db) -> Self {
-        Self { db }
+        Self {
+            db,
+            memo: CatalogMemo::default(),
+        }
+    }
+
+    /// Read over `db`, sharing `memo` with the local catalog.
+    pub(crate) fn with_memo(db: Db, memo: CatalogMemo) -> Self {
+        Self { db, memo }
+    }
+
+    /// Read over `db`, sharing `catalog`'s database and per-revision memo.
+    pub fn with_catalog(catalog: &crate::local::store::LocalCatalog) -> Self {
+        Self::with_memo(catalog.db().clone(), catalog.catalog_memo())
     }
 
     /// The database.
@@ -60,23 +75,49 @@ impl LibraryReads {
     /// Every album of `view`'s library that owns a release group, by the
     /// shared ownership rule. Radio hides their groups.
     pub async fn owned_albums(&self, view: &LibraryView) -> Result<Vec<LibraryAlbum>, String> {
-        let rows = read_mine(
-            &self.db,
-            "discover.library.owned_albums",
-            view,
-            page_sql::library_albums,
-            Vec::new(),
-            page_sql::LibraryAlbumColumns::read,
-        )
-        .await
-        .map_err(|error| format!("library albums read: {error}"))?;
-        Ok(rows
-            .into_iter()
-            .map(|row| LibraryAlbum {
-                release_group_mbid: row.release_group_mbid,
-                artist_mbid: row.artist_mbid,
-            })
-            .collect())
+        let view = view.clone();
+        let memo = self.memo.clone();
+        let albums = self
+            .db
+            .read_long_async(
+                "discover.library.owned_albums",
+                move |conn| -> Result<Vec<LibraryAlbum>, DbError> {
+                    // One snapshot: the catalog revision, the owner list and
+                    // the person's view must agree.
+                    let seen = Seen::rule_in(conn, &view)?;
+                    let filter = seen.mine_album_filter(conn)?;
+                    if matches!(filter, MineAlbumFilter::Empty) {
+                        return Ok(Vec::new());
+                    }
+                    let revision: i64 = scalar(conn, CATALOG_REVISION.text(), &[])?;
+                    let owners = match memo.recall_owned_albums(revision) {
+                        Some(owners) => owners,
+                        None => {
+                            let mut statement = conn.prepare_cached(page_sql::ALL_OWNERS.text())?;
+                            let rows = statement
+                                .query_map([], page_sql::OwnedAlbumRow::read)?
+                                .map(|row| {
+                                    let row = row?;
+                                    Ok((row.album_id, row.release_group_mbid))
+                                })
+                                .collect::<rusqlite::Result<Vec<_>>>()?;
+                            let owners: Arc<[(String, String)]> = Arc::from(rows);
+                            memo.keep_owned_albums(revision, Arc::clone(&owners));
+                            owners
+                        }
+                    };
+                    Ok(owners
+                        .iter()
+                        .filter(|(album_id, _)| filter.keeps(album_id))
+                        .map(|(_, group)| LibraryAlbum {
+                            release_group_mbid: group.clone(),
+                        })
+                        .collect())
+                },
+            )
+            .await
+            .map_err(|error| format!("library albums read: {error}"))?;
+        Ok(albums)
     }
 
     /// Lowercased artist MBIDs per folded genre, credited on the genre's

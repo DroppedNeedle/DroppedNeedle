@@ -1,6 +1,6 @@
 //! What the discover page reads from the person's library: the albums
-//! that own a release group, and the artists credited on a genre's tracks.
-//! Both keep what the person's library shows ([`MineRule`]).
+//! that own a release group (filtered per view in Rust), and the artists
+//! credited on a genre's tracks.
 
 // `sql!` joins one token per part, so a part built by a definition macro
 // is written in parentheses.
@@ -9,31 +9,20 @@
 use droppedneedle_kernel::db::statement::ListLen;
 use droppedneedle_library::all_owners;
 
-use crate::local::sql::musicbrainz;
 use crate::local::view::sql::MineRule;
 
 droppedneedle_kernel::sql! {
-    /// Every album that owns a release group, by [`all_owners!`], up to the
-    /// rule on the album `a`.
-    fragment LIBRARY_ALBUMS_HEAD = (concat!(
-        "SELECT o.group_mbid AS release_group_mbid, \
-         lower(aie.provider_artist_id) AS artist_mbid \
+    /// Every library album that owns a release group, by [`all_owners!`].
+    /// Cached per catalog revision in `CatalogMemo` and filtered per view in Rust.
+    pub(super) ALL_OWNERS = (concat!(
+        "SELECT o.album_id AS album_id, o.group_mbid AS release_group_mbid \
          FROM (",
         all_owners!(),
-        ") o JOIN local_albums a ON a.id = o.album_id"
+        ") o"
     ));
-    /// The album artist's MBID.
-    fragment LIBRARY_ALBUMS_TAIL = (concat!(
-        " LEFT JOIN local_artist_external_identities aie \
-           ON aie.local_artist_id = a.album_artist_id AND ",
-        musicbrainz!("aie")
-    ));
-    /// Every album that owns a release group, by [`all_owners!`], the rule
-    /// the serve's hide reads, with its album artist's MBID.
-    family LIBRARY_ALBUMS = library_albums;
-    pub(super) row LibraryAlbumColumns for family [library_albums] {
+    pub(super) row OwnedAlbumRow for [ALL_OWNERS] {
+        album_id: String,
         release_group_mbid: String,
-        artist_mbid: Option<String>,
     }
     /// Indexed tracks per genre, up to the place a filter on the genre goes.
     fragment GENRE_CREDITS_START = "WITH genre_tracks AS (SELECT track.id, track.local_album_id, \
@@ -55,14 +44,6 @@ droppedneedle_kernel::sql! {
         genre_folded: String,
         artist_mbid: String,
     }
-}
-
-/// `LIBRARY_ALBUMS`.
-pub(super) fn library_albums(rule: MineRule) -> String {
-    rule.text(format!(
-        "{LIBRARY_ALBUMS_HEAD}{}{LIBRARY_ALBUMS_TAIL}",
-        rule.on("a", "id")
-    ))
 }
 
 /// `ARTISTS_FOR_GENRES`: binds the folded genres.

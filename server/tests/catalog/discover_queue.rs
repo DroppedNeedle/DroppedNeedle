@@ -26,6 +26,7 @@ use droppedneedle_catalog::discover::listening::{
 use droppedneedle_catalog::discover::ports::BoxFuture;
 use droppedneedle_catalog::discover::services::DiscoverDeps;
 use droppedneedle_catalog::discover::wiring::{DiscoverInputs, deps_over, live_network};
+use droppedneedle_catalog::local::store::LocalCatalog;
 use droppedneedle_catalog::metadata::artist::ReleaseGroupItem;
 use droppedneedle_kernel::clock::Clock as _;
 use droppedneedle_kernel::db::{Db, Lane};
@@ -492,6 +493,7 @@ pub(crate) fn discover_inputs(rig: &AuthRig, dir: &Path, providers: Providers) -
     let platform = &rig.platform;
     DiscoverInputs {
         db: platform.db.clone(),
+        catalog: LocalCatalog::new(platform.db.clone()),
         http: platform.http.shared().clone(),
         providers: Arc::new(providers),
         listening: crate::common::listening_store(platform),

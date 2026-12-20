@@ -67,6 +67,7 @@ use crate::discover::scheduler::{ArtistDetail, Feature, Warm, WarmScheduler};
 use crate::discover::sections::{self, Page, SectionDef};
 use build::{Builder, Outcome, PageSettings, mark_ownership, on_page};
 
+use crate::local::store::LocalCatalog;
 use crate::local::view::LibraryView;
 use crate::local::view::kept::account_view;
 use droppedneedle_kernel::clock::Clock;
@@ -136,6 +137,8 @@ pub struct PageInputs {
     pub queue_db: QueueDb,
     /// The database: library reads and the page cache.
     pub db: Db,
+    /// The local catalog, whose per-revision memo the library reads share.
+    pub catalog: LocalCatalog,
     /// The kernel clock the pages age by.
     pub clock: Arc<dyn Clock>,
     /// The discover tuning, read per build.
@@ -173,7 +176,7 @@ impl DiscoverPages {
     pub fn new(inputs: PageInputs) -> Self {
         Self {
             inner: Arc::new(Inner {
-                library: LibraryReads::new(inputs.db.clone()),
+                library: LibraryReads::with_memo(inputs.db.clone(), inputs.catalog.catalog_memo()),
                 cache: UserPageCache::new(
                     inputs.db.clone(),
                     inputs.clock.clone(),

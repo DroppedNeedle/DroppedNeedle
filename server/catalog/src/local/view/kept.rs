@@ -7,6 +7,8 @@
 //! person who sees the whole library and removed nothing pays one head
 //! seek and nothing else.
 
+use std::collections::HashSet;
+
 use droppedneedle_kernel::db::{Db, DbError};
 use droppedneedle_library::holdings;
 use droppedneedle_library::holdings::sql::Keep;
@@ -60,6 +62,50 @@ impl Seen {
                 );
                 MineRule::Everything
             }
+        }
+    }
+
+    /// What of a server-wide album list this view shows, read from the
+    /// person's rows in `conn`'s snapshot.
+    pub(crate) fn mine_album_filter(&self, conn: &Connection) -> rusqlite::Result<MineAlbumFilter> {
+        match self.mine_rule() {
+            MineRule::Everything => Ok(MineAlbumFilter::Everything),
+            MineRule::WalkOwn if self.is_empty() => Ok(MineAlbumFilter::Empty),
+            MineRule::WalkWhole => Ok(MineAlbumFilter::Hidden(
+                self.rows(conn, super::sql::VIEW_HIDDEN_ALBUM_IDS.text(), &[], |row| {
+                    row.get::<_, String>(0)
+                })?
+                .into_iter()
+                .collect(),
+            )),
+            MineRule::WalkOwn => Ok(MineAlbumFilter::Members(
+                self.rows(conn, super::sql::VIEW_MEMBER_ALBUM_IDS.text(), &[], |row| {
+                    row.get::<_, String>(0)
+                })?
+                .into_iter()
+                .collect(),
+            )),
+        }
+    }
+}
+
+/// What of a server-wide album list one view keeps: every album, none, all
+/// but the albums a whole library hides, or the albums an own library holds.
+pub(crate) enum MineAlbumFilter {
+    Everything,
+    Empty,
+    Hidden(HashSet<String>),
+    Members(HashSet<String>),
+}
+
+impl MineAlbumFilter {
+    /// Whether the album `album_id` is in what the view shows.
+    pub(crate) fn keeps(&self, album_id: &str) -> bool {
+        match self {
+            Self::Everything => true,
+            Self::Empty => false,
+            Self::Hidden(hidden) => !hidden.contains(album_id),
+            Self::Members(members) => members.contains(album_id),
         }
     }
 }
