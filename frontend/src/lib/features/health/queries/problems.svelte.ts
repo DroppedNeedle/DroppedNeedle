@@ -19,3 +19,10 @@ export const getAdminProblemsQuery = () =>
 		refetchInterval: 60_000,
 		refetchOnWindowFocus: true
 	}));
+
+/** Counts by severity. */
+export function countBySeverity(problems: Problem[]): Record<ProblemSeverity, number> {
+	const counts: Record<ProblemSeverity, number> = { broken: 0, warning: 0, info: 0 };
+	for (const problem of problems) counts[problem.severity] += 1;
+	return counts;
+}
