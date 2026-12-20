@@ -12,9 +12,16 @@ import {
 } from '$lib/queries/musicbrainz/sourceScope.svelte';
 import { getScrobblePreferencesQueryOptions } from '$lib/features/profile/queries/scrobble-preferences.svelte';
 import { authStore, LAST_USER_ID_KEY, type AuthUser } from '$lib/stores/authStore.svelte';
-import { playerStore } from '$lib/features/player/state/player.svelte';
+import { restoreSessionData } from '$lib/features/player/state/playerSessionManager';
+import {
+	V3_KEY,
+	flushStoredQueue,
+	storeSessionData,
+	type StoredSession
+} from '$lib/features/player/state/storedSession';
 import '$lib/features/player/state/scrobble.svelte';
 import { fakeApi } from '$lib/test/api';
+import { queueOnDisk } from '$lib/test/storedSession';
 import { logout } from '$lib/utils/logout';
 import { clearUserSessionState } from '$lib/utils/userSessionCleanup';
 
@@ -64,18 +71,27 @@ async function signInAlice(): Promise<void> {
 	await expect.poll(async () => (await entries()).length).toBeGreaterThan(0);
 
 	setMusicBrainzSourceScope({ source_mode: 'mirror', source_id: 'mirror-a', generation: 7 });
-	localStorage.setItem(
-		'droppedneedle_player_session_v3',
-		JSON.stringify({
-			userId: ALICE.id,
-			nowPlaying: { trackName: "Alice's song", artistName: 'Alice', sourceType: 'local' },
-			queue: [],
-			currentIndex: 0,
-			progress: 12,
-			shuffleEnabled: false,
-			shuffleOrder: []
-		})
-	);
+	const session: StoredSession = {
+		userId: ALICE.id,
+		nowPlaying: {
+			albumId: 'album-a',
+			albumName: 'Album',
+			artistName: 'Alice',
+			coverUrl: null,
+			sourceType: 'local',
+			trackSourceId: 'track-a',
+			trackName: "Alice's song"
+		},
+		queue: [],
+		currentIndex: 0,
+		progress: 12,
+		shuffleEnabled: false,
+		shuffleOrder: []
+	};
+	storeSessionData(session);
+	await flushStoredQueue();
+	expect(await queueOnDisk()).toBeDefined();
+	localStorage.setItem(V3_KEY, JSON.stringify(session));
 	for (const key of DEVICE_KEYS) localStorage.setItem(key, 'kept');
 }
 
@@ -84,9 +100,10 @@ async function expectNothingOfAlice(): Promise<void> {
 	expect(await entries()).toEqual([]);
 	expect(Object.keys(localStorage).sort()).toEqual([...DEVICE_KEYS].sort());
 	expect(JSON.stringify({ ...localStorage })).not.toContain(ALICE.id);
-	expect(playerStore.restoreSession()).toBeNull();
+	expect(restoreSessionData()).toBeNull();
 	expect(getMusicBrainzSourceScope().userId).not.toBe(ALICE.id);
 	expect(authStore.user?.id).not.toBe(ALICE.id);
+	await expect.poll(async () => await queueOnDisk()).toBeUndefined();
 }
 
 beforeEach(async () => {

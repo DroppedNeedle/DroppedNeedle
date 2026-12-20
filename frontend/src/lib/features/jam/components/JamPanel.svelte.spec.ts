@@ -17,13 +17,14 @@ import { authStore } from '$lib/stores/authStore.svelte';
 import { toastStore } from '$lib/stores/toast';
 import { apiError, fakeApi, type RouteData } from '$lib/test/api';
 import { renderWithQuery } from '$lib/test/render';
+import { readStored, storeAsAnotherTab } from '$lib/test/storedSession';
+import { clearUserSessionState } from '$lib/utils/userSessionCleanup';
 import { currentInvites, currentJam, declineJam } from '../queries/jam.svelte';
 import type { JamChanged, JamSong } from '../state/copy';
 import { jamDrawer } from '../state/jamDrawer.svelte';
 import { startJamFeed } from '../state/jamFeed.svelte';
 import JamDrawer from './JamDrawer.svelte';
 
-const STORED = 'droppedneedle_player_session_v3';
 const JAM = 'GET /api/v3/jam';
 
 // The one stream to the server, in the spec's hands.
@@ -127,11 +128,12 @@ describe('the Jam on screen', () => {
 		await renderWithQuery(JamDrawer, {}, { client: queryClient });
 		jamDrawer.open = true;
 	}
-	afterEach(() => {
+	afterEach(async () => {
 		for (const stop of stops.splice(0)) stop();
 		serverEvents.stop();
 		muxEventStream.disconnect();
 		toastStore.hide();
+		await clearUserSessionState({ clearAuth: false });
 		authStore.clear();
 	});
 
@@ -149,9 +151,16 @@ describe('the Jam on screen', () => {
 			'DELETE /api/v3/jam/songs': () => change(10, { queue: [1, 2, 4, 5, 8], waiting: [6, 7] }),
 			'DELETE /api/v3/jam/invites/{jam_id}': undefined
 		});
-		const session = { userId: 'sam', nowPlaying: own, queue: [own], currentIndex: 0, progress: 12 };
-		const stored = JSON.stringify(session);
-		localStorage.setItem(STORED, stored);
+		const session: Parameters<typeof storeAsAnotherTab>[0] = {
+			userId: 'sam',
+			nowPlaying: own,
+			queue: [own],
+			currentIndex: 0,
+			progress: 12,
+			shuffleEnabled: false,
+			shuffleOrder: []
+		};
+		await storeAsAnotherTab(session);
 
 		await open('sam');
 		// Started over, it goes on from the copy the page holds.
@@ -268,7 +277,7 @@ describe('the Jam on screen', () => {
 
 		// Nothing of their own was touched.
 		expect(playerStore.queue).toEqual([]);
-		expect(localStorage.getItem(STORED)).toBe(stored);
+		expect(await readStored('sam')).toEqual(session);
 		expect(api.calls('PUT /api/v3/me/play-queue')).toHaveLength(0);
 	});
 

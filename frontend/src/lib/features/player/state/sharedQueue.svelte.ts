@@ -7,8 +7,8 @@
  */
 import type { Component } from 'svelte';
 import type { QueueItem } from '$lib/features/player/playback/types';
-import { restoreSessionData } from './playerSessionManager';
-import { storeSessionData } from './playerUtils';
+import { hasStoredSession, restoreSessionData } from './playerSessionManager';
+import { storeSessionData } from './storedSession';
 import { settleQueueSave } from './queueSync.svelte';
 import { radioSession } from './radioSession.svelte';
 
@@ -117,7 +117,7 @@ export function createSharing(player: Player) {
 						// Closed while it still stores nothing, so the person's own queue stays
 						// stored, or is again if another tab closed its player meanwhile.
 						player.close();
-						if (own && !restoreSessionData()) storeSessionData(own);
+						if (own && !hasStoredSession()) storeSessionData(own);
 					}
 					shared = null;
 					if (how === 'kept') player.keep();

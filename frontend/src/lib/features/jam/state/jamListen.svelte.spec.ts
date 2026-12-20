@@ -16,13 +16,15 @@ import { authStore } from '$lib/stores/authStore.svelte';
 import { toastStore } from '$lib/stores/toast';
 import { fakeApi, textReply, type FakeApi } from '$lib/test/api';
 import { fakeDeck, type FakeDeck } from '$lib/test/audio';
+import { queueOnDisk, readStored } from '$lib/test/storedSession';
 import { clearUserSessionState } from '$lib/utils/userSessionCleanup';
 import { currentJam } from '../queries/jam.svelte';
 import type { JamChanged, JamSong } from './copy';
 import { startJamFeed } from './jamFeed.svelte';
 import { jamListen } from './jamListen.svelte';
 
-const STORED = 'droppedneedle_player_session_v3';
+type Stored = NonNullable<Awaited<ReturnType<typeof readStored>>>;
+
 const JAM = 'GET /api/v3/jam';
 const PUT_QUEUE = 'PUT /api/v3/me/play-queue';
 
@@ -85,7 +87,7 @@ describe('listening along to a Jam', () => {
 	const silent = () => expect.poll(() => decks.some((deck) => deck.playing())).toBe(false);
 	const spot = () => sounding()[0]?.element.currentTime;
 	const loadsOf = (name: string) => loads.filter((url) => url.includes(name));
-	const stored = () => localStorage.getItem(STORED);
+	const stored = async (): Promise<Stored | null> => await readStored('sam');
 	/** The song plays on for `seconds`, and the clock for as long or a little longer. */
 	const goOn = (seconds: number, late = 0) => {
 		time += (seconds + late) * 1000;
@@ -203,6 +205,7 @@ describe('listening along to a Jam', () => {
 
 	afterEach(async () => {
 		await clearUserSessionState();
+		await expect.poll(async () => await queueOnDisk()).toBeUndefined();
 		for (const stop of stops.splice(0)) stop();
 		serverEvents.stop();
 		muxEventStream.disconnect();
@@ -223,12 +226,16 @@ describe('listening along to a Jam', () => {
 	it('plays the Jam in time, and leaves their own queue as it was', async () => {
 		crossfade.setSeconds(2);
 		const setting = JSON.stringify(localStorage);
-		const kept = () => [stored(), api.calls(PUT_QUEUE).map((call) => call.body)];
+		const kept = async (): Promise<[Stored | null, unknown[]]> => [
+			await stored(),
+			api.calls(PUT_QUEUE).map((call) => call.body)
+		];
 		await listen();
 		expect(spot()).toBe(80);
 		const saved = { track_ids: ['own-1', 'own-2', 'own-3'], current_index: 1, position_ms: 70_000 };
-		await expect.poll(kept).toEqual([expect.stringContaining('"progress":70'), [saved]]);
-		const before = kept();
+		await expect.poll(async () => (await kept())[1]).toEqual([saved]);
+		await expect.poll(async () => (await kept())[0]?.progress).toBe(70);
+		const before = await kept();
 		const keys = JSON.stringify(localStorage);
 
 		// The sound came 0.8 s late. A moment later it is put right, and the next look finds it there.
@@ -276,7 +283,7 @@ describe('listening along to a Jam', () => {
 		await isNow('jam-5');
 		goOn(1);
 		await expect.poll(spot).toBe(11);
-		expect(kept()).toEqual(before);
+		expect(await kept()).toEqual(before);
 		expect(JSON.stringify(localStorage)).toBe(keys);
 
 		// Off: their own queue is back where it was, silent, and nothing was said of it.
@@ -286,7 +293,7 @@ describe('listening along to a Jam', () => {
 		expect([playerStore.shared, jamListen.on]).toEqual([null, false]);
 		await silent();
 		expect(crossfade.inForce.seconds).toBe(2);
-		expect(kept()).toEqual(before);
+		expect(await kept()).toEqual(before);
 		expect(setting).toContain('"seconds\\":2');
 
 		// On again, and they start a station of their own: it plays, goes on, and is their queue.
@@ -296,7 +303,7 @@ describe('listening along to a Jam', () => {
 		await isNow('new-1');
 		expect([playerStore.shared, jamListen.on]).toEqual([null, false]);
 		expect(playingStation()).not.toBeNull();
-		expect(stored()).toContain('new-1');
+		expect(JSON.stringify(await stored())).toContain('new-1');
 		word(6);
 		goOn(6);
 		await isNow('new-1');
@@ -465,7 +472,7 @@ describe('listening along to a Jam', () => {
 		await isNow('jam-8');
 
 		await clearUserSessionState();
-		expect([jamListen.on, playerStore.shared, stored()]).toEqual([false, null, null]);
+		expect([jamListen.on, playerStore.shared, await stored()]).toEqual([false, null, null]);
 		await silent();
 		word(9);
 		await tick();

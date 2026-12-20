@@ -1,7 +1,14 @@
-import type { QueueItem } from '$lib/features/player/playback/types';
 import { authStore } from '$lib/stores/authStore.svelte';
-import { getStoredSession, stampOrigin, storeSessionData } from './playerUtils';
-import type { StoredSession } from './playerUtils';
+import type { QueueItem } from '$lib/features/player/playback/types';
+import {
+	adoptResumed,
+	getStoredSession,
+	hasStoredSession as hasStored,
+	loadStoredSession as loadStored,
+	storeSessionData,
+	type StoredSession
+} from './storedSession';
+import { stampOrigin } from './playerUtils';
 import { queueChanged } from './queueSync.svelte';
 
 /**
@@ -26,6 +33,14 @@ export function restoreSessionData(): StoredSession | null {
 	return getStoredSession(authStore.user?.id);
 }
 
+export function hasStoredSession(): boolean {
+	return hasStored(authStore.user?.id);
+}
+
+export function loadStoredSession(): Promise<StoredSession | null> {
+	return loadStored(authStore.user?.id);
+}
+
 export interface ResumeState {
 	queue: QueueItem[];
 	currentIndex: number;
@@ -38,6 +53,7 @@ export interface ResumeState {
 /** Null for a session without a queue, which is a video played on its own. */
 export function buildResumeState(session: StoredSession): ResumeState | null {
 	const queue = stampOrigin(session.queue);
+	adoptResumed(session.queue, queue);
 	const currentItem = queue[session.currentIndex];
 	if (!currentItem) return null;
 

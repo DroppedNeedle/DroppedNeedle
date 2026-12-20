@@ -111,6 +111,7 @@ automatically.
   in pages hands `playQueue` its loader, and stops once that is aborted. A
   page that must hear events while hidden holds the stream with
   `muxEventStream.hold()`.
+- The person's own session is stored only by `player/state/storedSession.ts`.
 
 ## CSP, links, custom CSS and `data-part`
 

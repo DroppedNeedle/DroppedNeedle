@@ -116,8 +116,7 @@ vi.mock('$lib/features/player/state/player.svelte', () => ({
 		currentQueueItem: null,
 		togglePlay: vi.fn(),
 		seekTo: vi.fn(),
-		setVolume: vi.fn(),
-		restoreSession: vi.fn(() => null)
+		setVolume: vi.fn()
 	}
 }));
 vi.mock('$lib/features/player/playback/launchYouTubePlayback', () => ({
