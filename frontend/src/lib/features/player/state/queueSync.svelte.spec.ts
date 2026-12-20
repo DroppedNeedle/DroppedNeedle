@@ -8,7 +8,7 @@ import { fakeApi } from '$lib/test/api';
 import { playerStore } from './player.svelte';
 import type { PlayQueue } from '../playback/playbackGateway';
 import type { PlaybackState, QueueItem } from '../playback/types';
-import { getStoredSession, storeSessionData, type StoredSession } from './playerUtils';
+import { getStoredSession, storeSessionData, type StoredSession } from './storedSession';
 import { followSavedQueue, queueChanged, startQueueSync } from './queueSync.svelte';
 import { restoreOwnQueue } from './restoreSession';
 

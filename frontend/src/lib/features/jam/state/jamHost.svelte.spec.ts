@@ -13,13 +13,13 @@ import { authStore } from '$lib/stores/authStore.svelte';
 import { toastStore } from '$lib/stores/toast';
 import { apiError, fakeApi, type FakeApi } from '$lib/test/api';
 import { fakeDeck, type FakeDeck } from '$lib/test/audio';
+import { queueOnDisk, readStored } from '$lib/test/storedSession';
 import { clearUserSessionState } from '$lib/utils/userSessionCleanup';
 import { askJam, currentJam, type JamWord } from '../queries/jam.svelte';
 import type { JamChanged, JamSong } from './copy';
 import { startJamFeed } from './jamFeed.svelte';
 import { loadHost } from './loadHost';
 
-const STORED = 'droppedneedle_player_session_v3';
 const WORD = 'PUT /api/v3/jam/playing';
 
 // The one stream to the server, in the spec's hands.
@@ -219,6 +219,7 @@ describe('the page that plays a Jam', () => {
 
 	afterEach(async () => {
 		await clearUserSessionState();
+		await expect.poll(async () => await queueOnDisk()).toBeUndefined();
 		stopFeed();
 		serverEvents.stop();
 		muxEventStream.disconnect();
@@ -374,8 +375,8 @@ describe('the page that plays a Jam', () => {
 		await expect.poll(() => playerStore.shared).toBeNull();
 		expect(get(toastStore)?.message).toBe('Jam ended. The songs are still in your queue.');
 		await isNow('after');
-		const stored = JSON.parse(localStorage.getItem(STORED)!);
-		expect(stored.queue.map((item: QueueItem) => item.trackSourceId)).toEqual(
+		const stored = await readStored('harvey');
+		expect(stored?.queue.map((item: QueueItem) => item.trackSourceId)).toEqual(
 			gone.queue.map((id) => jam.songs.find((song) => song.id === id)!.track.id)
 		);
 	});

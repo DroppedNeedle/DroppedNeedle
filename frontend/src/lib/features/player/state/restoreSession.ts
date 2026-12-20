@@ -1,6 +1,7 @@
 // Brings the person's own queue back: when the page opens, and once the player
 // is let go by a queue that was not theirs.
 import { launchYouTubePlayback } from '$lib/features/player/playback/launchYouTubePlayback';
+import { hasStoredSession, loadStoredSession, restoreSessionData } from './playerSessionManager';
 import { playerStore } from './player.svelte';
 import { followSavedQueue } from './queueSync.svelte';
 
@@ -11,11 +12,13 @@ import { followSavedQueue } from './queueSync.svelte';
  * one with a video on its own: that can't wait paused, it starts as it loads.
  */
 export async function restoreOwnQueue(pageOpen: boolean): Promise<void> {
-	if (!pageOpen && !playerStore.restoreSession()) return;
+	if (!pageOpen && !hasStoredSession()) return;
+	await loadStoredSession();
 	if (await followSavedQueue(playerStore)) return;
+	await loadStoredSession();
 	const { shared, playbackState, isPlayerVisible } = playerStore;
 	if (shared || playbackState !== 'idle' || isPlayerVisible) return;
-	const session = playerStore.restoreSession();
+	const session = restoreSessionData();
 	if (!session || session.queue.length > 0) return playerStore.resumeSession();
 	const { nowPlaying } = session;
 	if (!pageOpen || !nowPlaying.trackSourceId) return;

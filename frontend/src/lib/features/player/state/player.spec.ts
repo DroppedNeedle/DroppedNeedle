@@ -119,6 +119,12 @@ import { skipByRating } from './skipByRating.svelte';
 import { queryClient } from '$lib/queries/QueryClient';
 import { muxEventStream } from '$lib/queries/events/MuxEventStream';
 import { RatingQueryKeyFactory } from '$lib/queries/featureKeys';
+import {
+	POSITION_KEY,
+	getStoredSession,
+	loadStoredSession,
+	storeSessionData
+} from './storedSession';
 
 function makeItem(overrides: Partial<QueueItem> = {}): QueueItem {
 	const id = overrides.trackSourceId ?? `vid-${Math.random().toString(36).slice(2, 6)}`;
@@ -619,6 +625,7 @@ describe('playerStore queue methods', () => {
 			};
 
 			localStorage.setItem('droppedneedle_player_session_v3', JSON.stringify(session));
+			await loadStoredSession('user-1');
 			playerStore.resumeSession();
 
 			expect(playerStore.queue[0].queueOrigin).toBe('context');
@@ -626,8 +633,7 @@ describe('playerStore queue methods', () => {
 			// The element starts at 0:00 while it loads; that is not the listener's spot.
 			await vi.waitFor(() => expect(capturedProgressCallbacks).not.toHaveLength(0));
 			capturedProgressCallbacks.forEach((cb) => cb(0, 180));
-			const stored = JSON.parse(storage.get('droppedneedle_player_session_v3') ?? '{}');
-			expect(stored.progress).toBe(61);
+			expect(getStoredSession('user-1')?.progress).toBe(61);
 		});
 	});
 
@@ -1039,7 +1045,6 @@ describe('track failure reporting', () => {
 
 	describe('a server out of reach', () => {
 		const MINUTE = 60_000;
-		const STORED = 'droppedneedle_player_session_v3';
 
 		beforeEach(() => {
 			serverAnswers = true;
@@ -1058,7 +1063,7 @@ describe('track failure reporting', () => {
 
 		const loads = () => vi.mocked(createPlaybackSource).mock.results.map((result) => result.value);
 		const tracks = () => playerStore.queue.map((item) => item.trackName);
-		const storedQueue = () => JSON.parse(storage.get(STORED) ?? '{}').queue?.length;
+		const storedQueue = () => getStoredSession('user-1')?.queue.length;
 
 		function say(state: Parameters<StateCallback>[0]): void {
 			capturedStateCallbacks.forEach((cb) => cb(state));
@@ -1113,6 +1118,17 @@ describe('track failure reporting', () => {
 			expect(playerStore.serverNote).toBeNull();
 			await vi.advanceTimersByTimeAsync(20 * MINUTE);
 			expect(loads()).toHaveLength(3);
+
+			// Between ticks the saved session writes only its small position, never the queue.
+			const setItem = vi.mocked(localStorage.setItem);
+			setItem.mockClear();
+			await vi.advanceTimersByTimeAsync(5000);
+			capturedProgressCallbacks.forEach((cb) => cb(95, 600));
+			expect(setItem).toHaveBeenCalled();
+			for (const [key, value] of setItem.mock.calls) {
+				expect(key).toBe(POSITION_KEY);
+				expect(JSON.parse(value)).not.toHaveProperty('queue');
+			}
 
 			// Cut off in the middle, however many tries it takes: back at the same spot,
 			// or at the one the listener moved to during a try.
@@ -1209,16 +1225,17 @@ describe('track failure reporting', () => {
 				await playThree();
 				capturedProgressCallbacks.forEach((cb) => cb(95, 600));
 				playerStore.pause();
-				const kept = storage.get(STORED)!;
+				const kept = getStoredSession('user-1')!;
 				playerStore.stop();
-				storage.set(STORED, kept);
+				storeSessionData(kept);
+				const position = localStorage.getItem(POSITION_KEY);
 				vi.mocked(createPlaybackSource).mockClear();
 				playerStore.resumeSession();
 				await vi.advanceTimersByTimeAsync(0);
 				// Shown at its spot, with nothing loaded: nobody listens yet.
 				expect(loads()).toHaveLength(0);
 				expect([playerStore.progress, playerStore.duration]).toEqual([95, 600]);
-				expect(storage.get(STORED)).toBe(kept);
+				expect(localStorage.getItem(POSITION_KEY)).toBe(position);
 				if (gone) {
 					// Asked for once more, as any first failure is. The song they pressed Play on
 					// is gone, and nothing starts in its place.

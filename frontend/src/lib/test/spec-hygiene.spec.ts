@@ -7,7 +7,7 @@ const srcRoot = join(dirname(fileURLToPath(import.meta.url)), '..', '..');
 const FORBIDDEN_MOCK =
 	/\bvi\.(?:mock|doMock)\(\s*['"](@tanstack\/svelte-query|\$lib\/api\/(?:v3\/)?client|[^'"]*\/queries\/[^'"]*)['"]/;
 const NEEDS_BROWSER =
-	/\.svelte['"]|['"](?:vitest-browser-svelte|vitest\/browser|\$lib\/test\/render)['"]|\$(?:state|derived|effect)\b|\b(?:document|window|HTMLElement|mount)\b/;
+	/\.svelte['"]|['"](?:vitest-browser-svelte|vitest\/browser|\$lib\/test\/render)['"]|\$(?:state|derived|effect)\b|\b(?:document|window|HTMLElement|mount)\b|\bindexedDB\b|\bIDB[A-Z]\w*/;
 
 // Shrinking allowlist of pre-existing specs that mock query/API modules.
 // New specs must fake HTTP via `$lib/test/api` and render with a real QueryClient.

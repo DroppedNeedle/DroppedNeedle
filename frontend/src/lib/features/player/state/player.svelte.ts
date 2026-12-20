@@ -46,6 +46,7 @@ import {
 	persistSession,
 	forgetSession,
 	restoreSessionData,
+	hasStoredSession,
 	buildResumeState
 } from './playerSessionManager';
 import { createPlayOrder } from './playOrder.svelte';
@@ -288,7 +289,7 @@ function createPlayerStore() {
 
 	const sharing = createSharing({
 		leaveOwn() {
-			if (goingOn() || !restoreSessionData()) persist(goingOn());
+			if (goingOn() || !hasStoredSession()) persist(goingOn());
 			changeQueue();
 		},
 		keep() {
@@ -1179,8 +1180,6 @@ function createPlayerStore() {
 		setEvenOutVolume: levels.evenOut,
 
 		stop,
-
-		restoreSession: restoreSessionData,
 
 		/** Brings the stored queue back, paused. With the `sameSongs` a list that still loads goes on. */
 		resumeSession: sharing.own((sameSongs = false) => {

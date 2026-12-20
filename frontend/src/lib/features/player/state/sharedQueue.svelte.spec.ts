@@ -12,6 +12,12 @@ import { authStore } from '$lib/stores/authStore.svelte';
 import { toastStore } from '$lib/stores/toast';
 import { fakeApi, textReply, type FakeApi } from '$lib/test/api';
 import { fakeDeck, type FakeDeck } from '$lib/test/audio';
+import {
+	forgetAsAnotherTab,
+	queueOnDisk,
+	readStored,
+	storeAsAnotherTab
+} from '$lib/test/storedSession';
 import { clearUserSessionState } from '$lib/utils/userSessionCleanup';
 import { nowPlayingReporter } from './nowPlayingReporter.svelte';
 import { playerStore } from './player.svelte';
@@ -21,8 +27,14 @@ import { repeat } from './repeat.svelte';
 import { restoreOwnQueue } from './restoreSession';
 import type { SharedQueue } from './sharedQueue.svelte';
 import { skipByRating } from './skipByRating.svelte';
+import {
+	POSITION_KEY,
+	V3_KEY,
+	flushStoredQueue,
+	getStoredSession,
+	type StoredSession
+} from './storedSession';
 
-const STORED = 'droppedneedle_player_session_v3';
 const GET_QUEUE = 'GET /api/v3/me/play-queue';
 const PUT_QUEUE = 'PUT /api/v3/me/play-queue';
 const LOOKUP = 'POST /api/v3/ratings/lookup';
@@ -94,9 +106,10 @@ describe('a queue the player plays and does not own', () => {
 	let stopSync: () => void;
 	let streamOpens: () => void;
 
-	const stored = () => localStorage.getItem(STORED);
-	const storedIds = () =>
-		(JSON.parse(stored() ?? '{"queue":[]}').queue as QueueItem[]).map((s) => s.trackSourceId);
+	const stored = () => getStoredSession('user-1');
+	const snapshot = () => JSON.stringify(stored());
+	const storedIds = () => stored()?.queue.map((s) => s.trackSourceId) ?? [];
+	const idsOf = (session: StoredSession | null) => session?.queue.map((s) => s.trackSourceId) ?? [];
 	const puts = () => server.calls(PUT_QUEUE).map((call) => call.body);
 	const queued = () => playerStore.queue.map((s) => s.trackSourceId);
 	const shown = () => playerStore.nowPlaying?.trackName;
@@ -175,6 +188,7 @@ describe('a queue the player plays and does not own', () => {
 		stopSync();
 		toastStore.hide();
 		vi.restoreAllMocks();
+		await expect.poll(async () => await queueOnDisk()).toBeUndefined();
 	});
 
 	it('leaves their own queue stored as it was, whatever the shared one does', async () => {
@@ -188,10 +202,16 @@ describe('a queue the player plays and does not own', () => {
 			.poll(puts)
 			.toEqual([{ track_ids: ['own-1', 'own-2', 'own-3'], current_index: 1, position_ms: 42_000 }]);
 		expect(loads).toEqual(['/api/v3/stream/local/own-2']);
-		const before = stored();
-		expect(JSON.parse(before!)).toMatchObject({ currentIndex: 1, progress: 42 });
-		const untouched = () => {
-			expect(stored()).toBe(before);
+		await flushStoredQueue();
+		const before = (await readStored('user-1'))!;
+		const pointer = localStorage.getItem(POSITION_KEY);
+		const queueRecord = await queueOnDisk();
+		expect(before).toMatchObject({ currentIndex: 1, progress: 42 });
+		const untouched = async () => {
+			await flushStoredQueue();
+			expect(await readStored('user-1')).toEqual(before);
+			expect(localStorage.getItem(POSITION_KEY)).toBe(pointer);
+			expect(await queueOnDisk()).toEqual(queueRecord);
 			expect(puts()).toHaveLength(1);
 		};
 
@@ -205,13 +225,13 @@ describe('a queue the player plays and does not own', () => {
 		playerStore.pause();
 		await setHidden(true);
 		await setHidden(false);
-		untouched();
+		await untouched();
 
 		// The server goes out of reach and comes back.
 		away = true;
 		playerStore.nextTrack();
 		await expect.poll(() => playerStore.serverNote).toBe('Waiting for the server');
-		untouched();
+		await untouched();
 		away = false;
 		window.dispatchEvent(new Event('online'));
 		await isNow('in-2');
@@ -243,7 +263,7 @@ describe('a queue the player plays and does not own', () => {
 		playerStore.removeFromQueue(0);
 		playerStore.stop();
 		expect(playerStore.isPlayerVisible).toBe(false);
-		untouched();
+		await untouched();
 
 		// Let go, their own queue is back where it was, paused.
 		player.letGo('left');
@@ -251,14 +271,14 @@ describe('a queue the player plays and does not own', () => {
 		await isNow('own-2', 'paused');
 		expect([queued(), playerStore.currentIndex]).toEqual([['own-1', 'own-2', 'own-3'], 1]);
 		expect(playerStore.progress).toBe(42);
-		untouched();
+		await untouched();
 
 		// Every call from a keeper that let go does nothing, also once another has the player.
 		player.play(songs('late'), 0);
 		playerStore.share(keeper()).show(songs('other'), 0, 5);
 		player.letGo('left');
 		expect([shown(), playerStore.progress]).toEqual(['other', 5]);
-		untouched();
+		await untouched();
 	});
 
 	it('lets go without touching what is stored, wherever the player was', async () => {
@@ -274,11 +294,13 @@ describe('a queue the player plays and does not own', () => {
 
 		// Taken before the page brought their own queue back.
 		await playOwn();
-		const before = stored();
+		await flushStoredQueue();
+		const beforeSession = (await readStored('user-1'))!;
+		const before = JSON.stringify(beforeSession);
 		await clearUserSessionState({ clearAuth: false });
-		localStorage.setItem(STORED, before!);
+		await storeAsAnotherTab(beforeSession);
 		player = playerStore.share(keeper());
-		expect(stored()).toBe(before);
+		expect(await readStored('user-1')).toEqual(beforeSession);
 
 		// Let go while a song of the shared queue loads: what that load does last stores nothing.
 		player.play(songs('in-1', 'in-2'), 0);
@@ -286,28 +308,35 @@ describe('a queue the player plays and does not own', () => {
 		playerStore.nextTrack();
 		player.letGo('left');
 		await new Promise((resolve) => setTimeout(resolve, 20));
-		expect(stored()).toBe(before);
+		expect(JSON.stringify(await readStored('user-1'))).toBe(before);
 
 		// Paused here with an old queue, while another tab stored a newer one.
 		await restoreOwnQueue(false);
 		await isNow('own-2', 'paused');
-		const newer = before!.replaceAll('own-', 'newer-');
-		localStorage.setItem(STORED, newer);
+		const newer = JSON.parse(before.replaceAll('own-', 'newer-')) as StoredSession;
+		await storeAsAnotherTab(newer);
 		const sent = puts().length;
 		player = playerStore.share(keeper());
 		player.show(songs('in-1'), 0, 5);
-		expect([stored(), puts().length]).toEqual([newer, sent]);
+		expect([await readStored('user-1'), puts().length]).toEqual([newer, sent]);
 		player.letGo('left');
 		await restoreOwnQueue(false);
 		await isNow('newer-2', 'paused');
 
 		// Or that tab closes its player, before or after, so only this one still has a queue.
 		playerStore.toggleShuffle();
+		await flushStoredQueue();
 		for (const taken of [false, true]) {
-			if (!taken) localStorage.removeItem(STORED);
+			if (!taken) {
+				await forgetAsAnotherTab();
+				await expect.poll(async () => await queueOnDisk()).toBeUndefined();
+			}
 			player = playerStore.share(keeper());
 			player.show(songs('in-1'), 0, 5);
-			if (taken) localStorage.removeItem(STORED);
+			if (taken) {
+				await forgetAsAnotherTab();
+				await expect.poll(async () => await queueOnDisk()).toBeUndefined();
+			}
 			player.letGo('left');
 			await restoreOwnQueue(false);
 			await isNow('newer-2', 'paused');
@@ -336,13 +365,13 @@ describe('a queue the player plays and does not own', () => {
 		});
 		playerStore.nextTrack();
 		await expect.poll(shown).toBe('in-2');
-		const before = stored();
+		const before = await readStored('user-1');
 		player.letGo('left');
 		await restoreOwnQueue(false);
 		answer();
 		await isNow('o-5', 'paused');
 		await new Promise((resolve) => setTimeout(resolve, 20));
-		expect([queued().length, stored()]).toEqual([6, before]);
+		expect([queued().length, await readStored('user-1')]).toEqual([6, before]);
 	});
 
 	it('brings back a queue with a video playing in it, whole and paused', async () => {
@@ -360,7 +389,8 @@ describe('a queue the player plays and does not own', () => {
 		const video = song('vid', { sourceType: 'youtube', availableSources: [], sourceIds: {} });
 		playerStore.playQueue([song('own-1'), video, song('own-3')], 1);
 		await expect.poll(() => videos).toEqual(['vid']);
-		const before = stored();
+		await flushStoredQueue();
+		const before = (await readStored('user-1'))!;
 		const player = playerStore.share(keeper());
 		player.show(songs('in-1'), 0, 5);
 		player.letGo('left');
@@ -369,9 +399,9 @@ describe('a queue the player plays and does not own', () => {
 		for (const pageOpen of [false, true]) {
 			await restoreOwnQueue(pageOpen);
 			await isNow('vid', 'paused');
-			expect([queued(), stored()]).toEqual([['own-1', 'vid', 'own-3'], before]);
+			expect([queued(), await readStored('user-1')]).toEqual([['own-1', 'vid', 'own-3'], before]);
 			await clearUserSessionState({ clearAuth: false });
-			localStorage.setItem(STORED, before!);
+			await storeAsAnotherTab(before);
 		}
 		await restoreOwnQueue(true);
 		expect(videos).toEqual(['vid']);
@@ -416,14 +446,26 @@ describe('a queue the player plays and does not own', () => {
 	it('brings back a queue the browser had no room to store', async () => {
 		const setItem = Storage.prototype.setItem;
 		vi.spyOn(Storage.prototype, 'setItem').mockImplementation(function (this: Storage, key, value) {
-			if (key === STORED && value.includes('own-3'))
+			if (key === V3_KEY && value.includes('own-3'))
 				throw new DOMException('', 'QuotaExceededError');
 			setItem.call(this, key, value);
 		});
+		const put = IDBObjectStore.prototype.put;
+		vi.spyOn(IDBObjectStore.prototype, 'put').mockImplementation(function (
+			this: IDBObjectStore,
+			value: unknown,
+			key?: IDBValidKey
+		) {
+			if (typeof value === 'string' && value.includes('own-3'))
+				throw new DOMException('', 'QuotaExceededError');
+			return put.call(this, value, key);
+		});
 		playerStore.playQueue(songs('old-1'));
 		await isNow('old-1');
-		await playOwn();
+		await flushStoredQueue();
 		expect(storedIds()).toEqual(['old-1']);
+		await playOwn();
+		expect(idsOf(await readStored('user-1'))).toEqual(['old-1']);
 
 		const player = playerStore.share(keeper());
 		player.show(songs('in-1'), 0, 5);
@@ -448,7 +490,7 @@ describe('a queue the player plays and does not own', () => {
 			}
 		});
 		saved = fromAnApp('app-1', 'app-2');
-		const before = stored();
+		const before = snapshot();
 		const look = followSavedQueue(playerStore);
 		await expect.poll(() => server.calls(GET_QUEUE)).toHaveLength(1);
 		const player = playerStore.share(keeper());
@@ -456,13 +498,13 @@ describe('a queue the player plays and does not own', () => {
 		answer();
 
 		expect(await look).toBe(false);
-		expect(stored()).toBe(before);
+		expect(snapshot()).toBe(before);
 		// One it hears of and one it finds as the tab comes back are not asked for.
 		expect(await followSavedQueue(playerStore, { changedAt: 9_000_000 })).toBe(false);
 		await setHidden(true);
 		await setHidden(false);
 		expect(server.calls(GET_QUEUE)).toHaveLength(1);
-		expect([stored(), shown()]).toEqual([before, 'in-1']);
+		expect([snapshot(), shown()]).toEqual([before, 'in-1']);
 
 		player.letGo('left');
 		await restoreOwnQueue(false);

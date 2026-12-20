@@ -25,7 +25,12 @@ import {
 import { buildDiscoveryQueueFromLocal } from '../playback/queueHelpers';
 import type { NowPlaying, PlaybackState, QueueItem } from '../playback/types';
 import { buildNowPlayingMetadata } from './playerSourceResolver';
-import { getStoredSession, storeSessionData, type StoredSession } from './playerUtils';
+import {
+	getStoredSession,
+	loadStoredSession,
+	storeSessionData,
+	type StoredSession
+} from './storedSession';
 import type { SharedQueue } from './sharedQueue.svelte';
 
 /** The most songs the server keeps. */
@@ -61,8 +66,28 @@ function heldBy(player: QueuePlayer, userId: string): StoredSession | null {
 	return { userId, nowPlaying, queue, currentIndex, progress, shuffleEnabled, shuffleOrder };
 }
 
+function sameSession(a: StoredSession | null, b: StoredSession | null): boolean {
+	if (a === b) return true;
+	if (!a || !b) return false;
+	return (
+		a.userId === b.userId &&
+		a.queue === b.queue &&
+		a.shuffleOrder === b.shuffleOrder &&
+		a.shuffleEnabled === b.shuffleEnabled &&
+		a.currentIndex === b.currentIndex &&
+		a.progress === b.progress &&
+		JSON.stringify(a.nowPlaying) === JSON.stringify(b.nowPlaying)
+	);
+}
+
 let timer: ReturnType<typeof setTimeout> | null = null;
 let next: PlayQueueSave | null = null;
+/** The last placement and the session fields it came from. */
+let placement: {
+	of: [QueueItem[], number[], boolean, number];
+	save: PlayQueueSave | null;
+	shape: string;
+} | null = null;
 let sentShape = '';
 let sentPosition = -1;
 let saving: Promise<unknown> = Promise.resolve();
@@ -156,8 +181,33 @@ function sessionOf(queue: PlayQueue, userId: string): StoredSession | null {
  * A closed player (null) drops what was waiting, so it never saves.
  */
 export function queueChanged(session: StoredSession | null): void {
-	next = session && (placed(session)?.save ?? null);
-	if (next && shapeOf(next) === sentShape) return;
+	let save: PlayQueueSave | null = null;
+	let shape = '';
+	if (session) {
+		const { queue, shuffleOrder, shuffleEnabled, currentIndex } = session;
+		let hit = false;
+		if (placement) {
+			const { of } = placement;
+			hit =
+				of[0] === queue &&
+				of[1] === shuffleOrder &&
+				of[2] === shuffleEnabled &&
+				of[3] === currentIndex;
+		}
+		if (hit && placement) {
+			save = placement.save;
+			shape = placement.shape;
+		} else {
+			save = placed(session)?.save ?? null;
+			shape = save ? shapeOf(save) : '';
+			placement = { of: [queue, shuffleOrder, shuffleEnabled, currentIndex], save, shape };
+		}
+		if (save) save.position_ms = Math.max(0, Math.round(session.progress * 1000));
+	} else {
+		placement = null;
+	}
+	next = save;
+	if (next && shape === sentShape) return;
 	if (timer) clearTimeout(timer);
 	timer = next ? setTimeout(() => saveNow(), SAVE_DELAY_MS) : null;
 }
@@ -221,7 +271,7 @@ export async function followSavedQueue(
 		!free(player) ||
 		authStore.user?.id !== userId ||
 		// The person started something else while this looked.
-		JSON.stringify(current()) !== JSON.stringify(before)
+		!sameSession(current(), before)
 	) {
 		return false;
 	}
@@ -290,6 +340,7 @@ export async function followSavedQueue(
  * that got no answer. Returns the stop.
  */
 export function startQueueSync(player: QueuePlayer): () => void {
+	void loadStoredSession(authStore.user?.id);
 	const onVisibility = () => {
 		if (document.visibilityState === 'hidden') saveNow(true);
 		else void followSavedQueue(player, {});
