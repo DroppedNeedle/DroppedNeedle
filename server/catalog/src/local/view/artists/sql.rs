@@ -340,12 +340,21 @@ pub(crate) fn view_artist_offset_count(scope: ArtistScope, rule: MineRule) -> St
     )
 }
 
-/// Whether artist `r` is in `scope` under `rule`.
-pub(crate) fn artist_in_view_scope(scope: WebArtistScope, rule: ViewWalkRule) -> String {
+/// Whether artist `r` is in `scope` under `rule`, probing the materialized
+/// `hidden` CTE when `hidden` is set.
+pub(crate) fn artist_in_view_scope(
+    scope: WebArtistScope,
+    rule: ViewWalkRule,
+    hidden: bool,
+) -> String {
     match scope {
-        WebArtistScope::AlbumArtists => rule.leads(),
-        WebArtistScope::Contributors => rule.appears(),
-        WebArtistScope::All => format!("({} OR {})", rule.leads(), rule.appears()),
+        WebArtistScope::AlbumArtists => rule.leads_on("r.id", hidden),
+        WebArtistScope::Contributors => rule.appears_on("r.id", hidden),
+        WebArtistScope::All => format!(
+            "({} OR {})",
+            rule.leads_on("r.id", hidden),
+            rule.appears_on("r.id", hidden)
+        ),
     }
 }
 
@@ -399,9 +408,14 @@ pub(crate) fn view_artist_by_name_page(
     rule: ViewWalkRule,
 ) -> String {
     let keys = favorite_artist_keys(ArtistSort::Name, shape.descending);
-    let in_view = artist_in_view_scope(scope, rule);
+    let hidden = rule == ViewWalkRule::WalkWholeNotIn && scope != WebArtistScope::Contributors;
+    let with = match rule.hidden_cte() {
+        Some(cte) if hidden => format!("WITH {cte} "),
+        _ => String::new(),
+    };
+    let in_view = artist_in_view_scope(scope, rule, hidden);
     format!(
-        "SELECT {} FROM local_artists r INDEXED BY idx_local_artists_folded \
+        "{with}SELECT {} FROM local_artists r INDEXED BY idx_local_artists_folded \
          WHERE r.retired_into_artist_id IS NULL AND {in_view}{} ORDER BY {} LIMIT ?",
         key_columns(&keys),
         after(&keys, shape.after_cursor),
@@ -418,7 +432,7 @@ pub(crate) fn view_favorite_artist_page(
     rule: ViewWalkRule,
 ) -> String {
     let keys = favorite_artist_keys(sort.sort(), shape.descending);
-    let in_view = artist_in_view_scope(scope, rule);
+    let in_view = artist_in_view_scope(scope, rule, false);
     format!(
         "SELECT {} FROM {FAVORITE_ARTISTS} \
          CROSS JOIN library_artist_counts s ON s.local_artist_id = r.id \
@@ -617,8 +631,9 @@ pub(crate) fn view_artist_count_page(
                 {top_has_led} AS has_led \
          FROM ( \
              SELECT {inner_cols} \
-             FROM cur CROSS JOIN library_artist_counts c INDEXED BY {index} \
-             WHERE ({neg_col}, c.folded_name, c.local_artist_id) > (cur.neg, cur.name, cur.id) \
+             FROM library_artist_counts c INDEXED BY {index} \
+             WHERE {neg_col} >= (SELECT neg FROM cur) \
+               AND ({neg_col}, c.folded_name, c.local_artist_id) > (SELECT neg, name, id FROM cur) \
                AND {top_scope} \
              ORDER BY {neg_col} ASC, c.folded_name ASC, c.local_artist_id ASC \
              LIMIT ? \
@@ -646,6 +661,6 @@ pub(crate) fn view_artist_count_page(
 pub(crate) fn artist_kept_scope(scope: ArtistScope, rule: MineRule) -> String {
     match rule {
         MineRule::Everything => artist_scope_predicate(scope),
-        _ => artist_in_view_scope(WebArtistScope::from_scope(scope), rule.walk()),
+        _ => artist_in_view_scope(WebArtistScope::from_scope(scope), rule.walk(), false),
     }
 }

@@ -188,6 +188,15 @@ droppedneedle_kernel::sql_choice! {
 }
 
 impl ViewWalkRule {
+    /// The `hidden(id)` CTE materializing the removed album ids of a
+    /// few-removal whole library walk, for statements probing it repeatedly.
+    pub(crate) fn hidden_cte(self) -> Option<String> {
+        (self == Self::WalkWholeNotIn).then(|| {
+            let ids = whole_hidden_album_ids!();
+            format!("hidden(id) AS MATERIALIZED ({ids})")
+        })
+    }
+
     /// The predicate on `{table}.{column}`, as ` AND ...` (empty for `Everything`).
     pub(crate) fn on(self, table: &str, column: &str) -> String {
         let col = format!("{table}.{column}");
@@ -222,27 +231,52 @@ impl ViewWalkRule {
         }
     }
 
-    /// Whether artist `r` leads an album this rule keeps.
-    pub(crate) fn leads(self) -> String {
+    /// [`Self::on`] probing the materialized `hidden` CTE when `hidden` is
+    /// set, instead of repeating the removed-album subquery.
+    pub(crate) fn on_with_hidden(self, table: &str, column: &str, hidden: bool) -> String {
+        if hidden {
+            debug_assert_eq!(
+                self,
+                Self::WalkWholeNotIn,
+                "hidden CTE needs WalkWholeNotIn"
+            );
+            return format!(" AND {table}.{column} NOT IN (SELECT id FROM hidden)");
+        }
+        self.on(table, column)
+    }
+
+    /// Whether artist `{artist}` leads an album this rule keeps.
+    pub(crate) fn leads_on(self, artist: &str, hidden: bool) -> String {
         format!(
-            "(EXISTS (SELECT 1 FROM local_albums la WHERE la.album_artist_id = r.id AND {}{}) \
+            "(EXISTS (SELECT 1 FROM local_albums la WHERE la.album_artist_id = {artist} AND {}{}) \
              OR EXISTS (SELECT 1 FROM local_album_artists laa \
              JOIN local_albums lb ON lb.id = laa.local_album_id \
-             WHERE laa.local_artist_id = r.id AND lb.album_artist_id != r.id AND {}{}))",
+             WHERE laa.local_artist_id = {artist} AND lb.album_artist_id != {artist} AND {}{}))",
             owned_album_indexed!("la"),
-            self.on("la", "id"),
+            self.on_with_hidden("la", "id", hidden),
             owned_album!("lb"),
-            self.on("lb", "id"),
+            self.on_with_hidden("lb", "id", hidden),
         )
+    }
+
+    /// Whether artist `{artist}` appears, without leading, on an album this
+    /// rule keeps.
+    pub(crate) fn appears_on(self, artist: &str, hidden: bool) -> String {
+        format!(
+            "EXISTS (SELECT 1 FROM library_artist_album_credits pa \
+             WHERE pa.local_artist_id = {artist} AND pa.appearance = 1{})",
+            self.on_with_hidden("pa", "local_album_id", hidden),
+        )
+    }
+
+    /// Whether artist `r` leads an album this rule keeps.
+    pub(crate) fn leads(self) -> String {
+        self.leads_on("r.id", false)
     }
 
     /// Whether artist `r` appears, without leading, on an album this rule keeps.
     pub(crate) fn appears(self) -> String {
-        format!(
-            "EXISTS (SELECT 1 FROM library_artist_album_credits pa \
-             WHERE pa.local_artist_id = r.id AND pa.appearance = 1{})",
-            self.on("pa", "local_album_id"),
-        )
+        self.appears_on("r.id", false)
     }
 }
 

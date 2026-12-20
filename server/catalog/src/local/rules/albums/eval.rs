@@ -14,7 +14,9 @@ use rusqlite::Connection;
 use rusqlite::types::Value;
 use serde::Serialize;
 
-use super::super::eval::{Toolbar, effective_fav_binds, fold_letter_counts, residual_pred_binds};
+use super::super::eval::{
+    Toolbar, effective_fav_binds, fold_letter_counts, genre_track_count, residual_pred_binds,
+};
 use super::super::plan::{EARLY_STOP_SEED, RatingRangeJson, SEED_CAP, resolve_artists_on_conn};
 use super::super::sql::MatchMode;
 use super::super::{
@@ -26,7 +28,7 @@ use crate::local::sql as base_sql;
 use crate::local::sqlite::{album_filter_values, first_total};
 use crate::local::store::{CatalogMemo, rows, scalar, unsigned};
 use crate::local::stores::{AlbumFilter, AlbumRulesFilter, AlbumSort, LETTERS};
-use crate::local::view::sql::{ViewAlbumLetterSort, ViewCountLead, ViewLead};
+use crate::local::view::sql::{ViewAlbumLetterSort, ViewCountLead, ViewLead, ViewPageLead};
 use crate::local::view::{FILTER_KEEPS, Seen, Walked, every_row};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -616,6 +618,40 @@ pub(super) struct Counted {
     pub(super) effective_favorites: bool,
     pub(super) toolbar: Toolbar<AlbumField>,
     pub(super) filter_values: Vec<Value>,
+    genre: Option<String>,
+}
+
+/// Picks the lean album page lead and whether a genre filter should probe
+/// genre membership per album with `EXISTS` instead of scanning every track
+/// of the genre. Small `Members`/`Removed` sets against a common genre use
+/// the per-album probe; large `Members` sets walk the sort index instead of
+/// temp-sorting all member albums.
+pub(super) fn choose_genre_exists(
+    conn: &Connection,
+    memo: &CatalogMemo,
+    seen: &Seen,
+    filter_genre: Option<&str>,
+    lean_lead: ViewPageLead,
+) -> rusqlite::Result<(ViewPageLead, bool)> {
+    let Some(genre) = filter_genre else {
+        return Ok((lean_lead, false));
+    };
+    if !matches!(lean_lead, ViewPageLead::Members | ViewPageLead::Removed) {
+        return Ok((lean_lead, false));
+    }
+    let folded = fold_text(genre.trim());
+    let tracks = genre_track_count(conn, memo, &folded)?;
+    let about = seen.about_tracks();
+    if about <= 5_000 && (tracks > SEED_CAP || tracks > about) {
+        return Ok((lean_lead, true));
+    }
+    if lean_lead == ViewPageLead::Members
+        && tracks > SEED_CAP
+        && let Some(walk_lead) = seen.page_lead(ViewLead::Walk)
+    {
+        return Ok((walk_lead, false));
+    }
+    Ok((lean_lead, false))
 }
 
 /// An album list's toolbar filters.
@@ -699,6 +735,7 @@ impl Counted {
             effective_favorites,
             toolbar: album_toolbar(filter, effective_favorites),
             filter_values: album_filter_values(filter),
+            genre: filter.genre.clone(),
         };
         (counted, personal)
     }
@@ -711,17 +748,19 @@ impl Counted {
     pub(super) fn count(
         &self,
         conn: &Connection,
+        memo: &CatalogMemo,
         seen: &Seen,
         lead: ViewLead,
     ) -> rusqlite::Result<u64> {
         let plan = self.plan(conn)?;
-        self.count_planned(conn, seen, lead, plan)
+        self.count_planned(conn, memo, seen, lead, plan)
     }
 
     /// [`Counted::count`] by a plan already made.
     pub(super) fn count_planned(
         &self,
         conn: &Connection,
+        memo: &CatalogMemo,
         seen: &Seen,
         lead: ViewLead,
         plan: AlbumSmartPlan,
@@ -763,8 +802,17 @@ impl Counted {
                         )
                         .map(unsigned);
                     } else if let Some(lean_lead) = seen.page_lead(lead) {
-                        let text =
-                            crate::local::view::sql::view_album_filtered_count(lean_lead, false);
+                        let (lean_lead, genre_exists) = choose_genre_exists(
+                            conn,
+                            memo,
+                            seen,
+                            self.genre.as_deref(),
+                            lean_lead,
+                        )?;
+                        let text = crate::local::view::sql::view_album_filtered_count(
+                            lean_lead,
+                            genre_exists,
+                        );
                         return seen
                             .scalar::<i64>(conn, &text, &self.filter_values)
                             .map(unsigned);
@@ -883,7 +931,7 @@ pub(crate) fn seen_album_count_on_conn(
     let (counted, _) = Counted::of("", &filter, AlbumSort::Name);
     let key = total_key("albums", &filter, &counted.group, None);
     let totals = seen.totals_on_conn(conn, memo, &key, false, |conn, seen, lead| {
-        Ok(vec![counted.count(conn, seen, lead)?])
+        Ok(vec![counted.count(conn, memo, seen, lead)?])
     })?;
     Ok(first_total(&totals))
 }

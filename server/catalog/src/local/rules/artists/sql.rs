@@ -491,35 +491,40 @@ pub(crate) fn smart_artist_catalog_totals(mode: MatchMode, tally: ArtistTally) -
 
 /// Whether an artist leads more than `?` indexed tracks in the albums the
 /// mode-split `rule` keeps.
-fn artist_min_led_tracks_walk(artist_id: &str, rule: ViewWalkRule) -> String {
+fn artist_min_led_tracks_walk(artist_id: &str, rule: ViewWalkRule, hidden: bool) -> String {
     if rule == ViewWalkRule::Everything {
         return artist_min_led_tracks(artist_id, ViewRule::Everything);
     }
-    artist_led_tracks_over(artist_id, &rule.on("mla", "id"), &rule.on("mlb", "id"))
+    artist_led_tracks_over(
+        artist_id,
+        &rule.on_with_hidden("mla", "id", hidden),
+        &rule.on_with_hidden("mlb", "id", hidden),
+    )
 }
 
 /// Whether a contributor, over the artist id column `artist_id`, reaches a
 /// number of appearances in the mode-split [`ViewWalkRule`] form.
-fn artist_min_appearances_walk(artist_id: &str, rule: ViewWalkRule) -> String {
+fn artist_min_appearances_walk(artist_id: &str, rule: ViewWalkRule, hidden: bool) -> String {
     format!(
         "(SELECT COALESCE(SUM(map.indexed_tracks), 0) \
          FROM library_artist_album_credits map WHERE map.local_artist_id = {artist_id} \
          AND map.live = 1 AND map.appearance = 1{}) > ?",
-        rule.on("map", "local_album_id"),
+        rule.on_with_hidden("map", "local_album_id", hidden),
     )
 }
 
 fn min_tracks_pred_walk(scope: WebArtistScope, rule: ViewWalkRule) -> String {
+    let hidden = rule == ViewWalkRule::WalkWholeNotIn;
     let led = || {
         format!(
             "(s.album_count > 0 AND {})",
-            artist_min_led_tracks_walk("s.local_artist_id", rule)
+            artist_min_led_tracks_walk("s.local_artist_id", rule, hidden)
         )
     };
     let appearances = || {
         format!(
             "(s.appearance_count > 0 AND {})",
-            artist_min_appearances_walk("s.local_artist_id", rule)
+            artist_min_appearances_walk("s.local_artist_id", rule, hidden)
         )
     };
     let reaches = match scope {
@@ -538,8 +543,16 @@ fn by_name_walk(scope: WebArtistScope, shape: SmartArtistShape, rule: ViewWalkRu
     let keys = favorite_artist_keys(ArtistSort::Name, shape.descending);
     let mt = min_tracks_pred_walk(scope, rule);
     let residual = residual_clause(shape.mode);
-    let led_view = || format!("(s.album_count > 0 AND {})", rule.leads());
-    let app_view = || format!("(s.appearance_count > 0 AND {})", rule.appears());
+    // Both the min-tracks test and the in-view test probe the rule, so every
+    // scope materializes the hidden removed-album ids once.
+    let hidden = rule == ViewWalkRule::WalkWholeNotIn;
+    let led_view = || format!("(s.album_count > 0 AND {})", rule.leads_on("r.id", hidden));
+    let app_view = || {
+        format!(
+            "(s.appearance_count > 0 AND {})",
+            rule.appears_on("r.id", hidden)
+        )
+    };
     let in_view = match scope {
         WebArtistScope::AlbumArtists => led_view(),
         WebArtistScope::Contributors => app_view(),
@@ -556,12 +569,21 @@ fn by_name_walk(scope: WebArtistScope, shape: SmartArtistShape, rule: ViewWalkRu
     )
 }
 
+/// `ARTIST_CATALOG_WITH` plus the materialized `hidden` CTE when the walk
+/// needs it.
+fn by_name_with(rule: ViewWalkRule) -> String {
+    match rule.hidden_cte() {
+        Some(cte) => format!("{}, {cte} ", ARTIST_CATALOG_WITH.trim_end()),
+        None => ARTIST_CATALOG_WITH.to_owned(),
+    }
+}
+
 pub(crate) fn smart_artist_by_name_page(
     scope: WebArtistScope,
     shape: SmartArtistShape,
     rule: ViewWalkRule,
 ) -> String {
-    format!("{ARTIST_CATALOG_WITH}{}", by_name_walk(scope, shape, rule))
+    format!("{}{}", by_name_with(rule), by_name_walk(scope, shape, rule))
 }
 
 pub(crate) fn smart_artist_by_name_key_at(
@@ -571,7 +593,8 @@ pub(crate) fn smart_artist_by_name_key_at(
     rule: ViewWalkRule,
 ) -> String {
     format!(
-        "{ARTIST_CATALOG_WITH}{}",
+        "{}{}",
+        by_name_with(rule),
         key_at(by_name_walk(scope, top(mode, descending), rule))
     )
 }

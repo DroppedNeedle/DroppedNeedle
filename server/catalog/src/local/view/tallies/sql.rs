@@ -1,7 +1,7 @@
 //! The statements of one person's aggregates: formats, genres,
 //! decades, stats, favourite counts and an artist's album counts.
 
-use droppedneedle_library::{member_rows, view_sees_album, view_whole_not_in_album};
+use droppedneedle_library::{member_rows, view_sees_album};
 
 use super::super::artists::sql::{ViewCountKind, view_counts_cte};
 use super::super::sql::{
@@ -207,33 +207,18 @@ pub(crate) fn view_decade_cover(lead: ViewLead, linked: bool) -> String {
 /// narrowed rules evaluate the view rule before `local_albums` checks and join
 /// `library_artist_counts` directly (it already excludes retired artists).
 pub(crate) fn view_favorite_counts(rule: ViewWalkRule) -> String {
-    if rule == ViewWalkRule::WalkWholeNotIn {
-        let hidden_subquery = view_whole_not_in_album!("@", "id");
-        let hidden_select = hidden_subquery
-            .strip_prefix("@.id NOT IN (")
-            .and_then(|s| s.strip_suffix(')'))
-            .unwrap_or(hidden_subquery);
-        let leads_hidden = format!(
-            "(EXISTS (SELECT 1 FROM local_albums la WHERE la.album_artist_id = s.local_artist_id \
-              AND {} AND la.id NOT IN (SELECT id FROM hidden)) \
-              OR EXISTS (SELECT 1 FROM local_album_artists laa \
-              JOIN local_albums lb ON lb.id = laa.local_album_id \
-              WHERE laa.local_artist_id = s.local_artist_id \
-              AND lb.album_artist_id != s.local_artist_id AND {} \
-              AND lb.id NOT IN (SELECT id FROM hidden)))",
-            owned_album_indexed!("la"),
-            owned_album!("lb"),
-        );
-        let appears_hidden = "EXISTS (SELECT 1 FROM library_artist_album_credits pa \
-              WHERE pa.local_artist_id = s.local_artist_id AND pa.appearance = 1 \
-              AND pa.local_album_id NOT IN (SELECT id FROM hidden))";
+    if let Some(hidden) = rule.hidden_cte() {
+        let leads_hidden = rule.leads_on("s.local_artist_id", true);
+        let appears_hidden = rule.appears_on("s.local_artist_id", true);
+        let album_hidden = rule.on_with_hidden("fav", "item_id", true);
+        let track_hidden = rule.on_with_hidden("t", "local_album_id", true);
         return format!(
-            "WITH hidden(id) AS MATERIALIZED ({hidden_select}) \
+            "WITH {hidden} \
              SELECT 'album' AS kind, COUNT(*) AS total FROM {FAVORITE_ALBUMS} \
-             WHERE {} AND fav.item_id NOT IN (SELECT id FROM hidden) \
+             WHERE {}{album_hidden} \
              UNION ALL SELECT 'track', COUNT(*) FROM {FAVORITE_TRACKS} \
              CROSS JOIN local_albums ta ON ta.id = t.local_album_id \
-             WHERE t.availability = 'indexed' AND t.local_album_id NOT IN (SELECT id FROM hidden) \
+             WHERE t.availability = 'indexed'{track_hidden} \
                AND ta.retired_into_album_id IS NULL \
              UNION ALL SELECT 'artist', COUNT(*) FROM catalog_user_favorites fav \
              CROSS JOIN library_artist_counts s ON s.local_artist_id = fav.item_id \
@@ -277,8 +262,8 @@ pub(crate) fn view_favorite_counts(rule: ViewWalkRule) -> String {
              CROSS JOIN library_artist_counts s ON s.local_artist_id = fav.item_id \
              WHERE fav.user_id = ? AND fav.item_kind = 'artist' \
                AND ((s.album_count > 0 AND {}) OR (s.appearance_count > 0 AND {}))",
-            rule.leads().replace("r.id", "s.local_artist_id"),
-            rule.appears().replace("r.id", "s.local_artist_id"),
+            rule.leads_on("s.local_artist_id", false),
+            rule.appears_on("s.local_artist_id", false),
         ),
     };
     let (album_arm, tracks_arm) = match rule {

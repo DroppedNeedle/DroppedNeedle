@@ -5,7 +5,7 @@
 use rusqlite::types::Value;
 use rusqlite::{Connection, Row};
 
-use super::eval::{AlbumField, Counted, build_walk_binds, total_key, walked};
+use super::eval::{AlbumField, Counted, build_walk_binds, choose_genre_exists, total_key, walked};
 use super::sql::{self as albums_sql, SmartAlbumShape};
 use crate::local::sql as base_sql;
 use crate::local::sqlite::{Start, albums_by_id_on_conn, first_total, key_of, split_page};
@@ -319,40 +319,14 @@ pub(crate) fn list_smart_albums_on_conn(
                             crate::local::view::sql::view_album_q_page(ls, shape, lean_lead),
                             binds,
                         )
-                    } else if let Some((ls, mut lean_lead)) = lean_filtered {
-                        let genre_exists = match filter.genre.as_deref() {
-                            Some(genre)
-                                if matches!(
-                                    lean_lead,
-                                    crate::local::view::sql::ViewPageLead::Members
-                                        | crate::local::view::sql::ViewPageLead::Removed
-                                ) =>
-                            {
-                                let folded = droppedneedle_kernel::db::fold_text(genre.trim());
-                                let tracks = crate::local::rules::eval::genre_track_count(
-                                    conn, memo, &folded,
-                                )?;
-                                let about = seen.about_tracks();
-                                if about <= 5_000
-                                    && (tracks > crate::local::rules::plan::SEED_CAP
-                                        || tracks > about)
-                                {
-                                    true
-                                } else {
-                                    // Large `Members` sets (>500 albums) against a common genre
-                                    // beat temp-sorting all member albums by walking the sort
-                                    // index with the shared `a.id IN (local_track_genres)` set.
-                                    if lean_lead == crate::local::view::sql::ViewPageLead::Members
-                                        && tracks > crate::local::rules::plan::SEED_CAP
-                                        && let Some(walk_lead) = seen.page_lead(ViewLead::Walk)
-                                    {
-                                        lean_lead = walk_lead;
-                                    }
-                                    false
-                                }
-                            }
-                            _ => false,
-                        };
+                    } else if let Some((ls, lean_lead)) = lean_filtered {
+                        let (lean_lead, genre_exists) = choose_genre_exists(
+                            conn,
+                            memo,
+                            seen,
+                            filter.genre.as_deref(),
+                            lean_lead,
+                        )?;
                         let mut binds = read.filter_values.clone();
                         if let Start::After(key) = &start {
                             binds.extend(base_sql::after_values(&keys, key));
@@ -407,16 +381,18 @@ pub(crate) fn list_smart_albums_on_conn(
         {
             // Missing-tracks filters count in one pass (from the small member/removed
             // set or via the JSON id list) instead of subtracting from `Everything`.
-            let text = crate::local::view::sql::view_album_filtered_count(count_lead, false);
+            let (count_lead, genre_exists) =
+                choose_genre_exists(conn, memo, seen, filter.genre.as_deref(), count_lead)?;
+            let text = crate::local::view::sql::view_album_filtered_count(count_lead, genre_exists);
             unsigned(seen.scalar::<i64>(conn, &text, &read.filter_values)?)
         } else if personal {
             seen.total(conn, |conn, seen, lead| {
-                read.count_planned(conn, seen, lead, plan.clone())
+                read.count_planned(conn, memo, seen, lead, plan.clone())
             })?
         } else {
             let key = total_key("albums", filter, &read.group, None);
             let totals = seen.totals_on_conn(conn, memo, &key, false, |conn, seen, lead| {
-                Ok(vec![read.count(conn, seen, lead)?])
+                Ok(vec![read.count(conn, memo, seen, lead)?])
             })?;
             first_total(&totals)
         };

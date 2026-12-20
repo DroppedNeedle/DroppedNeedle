@@ -269,6 +269,23 @@ async fn explain_unbound(db: &Db, text: &str) -> Vec<String> {
     .await
 }
 
+/// The plan's detail lines for a view statement `text`, binding its named
+/// view parameters to a whole-library reader and every positional parameter
+/// to NULL.
+async fn explain_view(db: &Db, text: &str) -> Vec<String> {
+    let text = format!("EXPLAIN QUERY PLAN {text}");
+    let values = vec![Value::Null; text.matches('?').count()];
+    db.read(
+        "perf view plan",
+        move |conn| -> Result<Vec<String>, DbError> {
+            let seen = local::view::Seen::everything();
+            Ok(seen.rows(conn, &text, &values, |row| row.get(3))?)
+        },
+    )
+    .await
+    .expect("view plan read")
+}
+
 /// The plan lines of `text`'s own query, without its subqueries', every
 /// parameter bound NULL.
 async fn explain_outer(db: &Db, text: &str) -> Vec<String> {
@@ -1579,6 +1596,102 @@ async fn hot_plans_avoid_scans_and_sorts() {
     // test below re-checks the same plans with statistics: on this tiny
     // fixture ANALYZE rightly prefers scanning a few rows.
     assert_hot_plans(fixture.db(), false).await;
+    assert_genre_filter_count_parity(&fixture).await;
+}
+
+/// Counts and pages agree for the common-genre `EXISTS` filter on a small
+/// own (`Members`) and removed (`Removed`) view.
+async fn assert_genre_filter_count_parity(fixture: &Fixture) {
+    use droppedneedle_auth::{LibraryMode, LibrarySetting, Principal, Role};
+    use local::models::LibraryViewKind;
+    use local::view::Seen;
+    use local::view::sql::{ViewAlbumSort, view_album_filtered_count, view_album_filtered_page};
+
+    write_batch(
+        fixture,
+        "genre filter view parity",
+        "INSERT INTO auth_users (id, display_name, role, created_at, library_mode) VALUES \
+         ('u-genre-own', 'Own', 'user', 0, 'own'), \
+         ('u-genre-rem', 'Rem', 'user', 0, 'whole'); \
+         INSERT INTO library_user_albums (user_id, local_album_id, state, changed_at) VALUES \
+         ('u-genre-own', 'al1', 'added', 1000), \
+         ('u-genre-own', 'al2', 'added', 1001), \
+         ('u-genre-own', 'al3', 'added', 1002), \
+         ('u-genre-rem', 'al1', 'removed', 1000), \
+         ('u-genre-rem', 'al2', 'removed', 1001), \
+         ('u-genre-rem', 'al3', 'removed', 1002); \
+         INSERT INTO local_track_genres (local_track_id, position, name, folded_name, source) \
+         VALUES ('t4', 0, 'Rock', 'rock', 'local');"
+            .to_owned(),
+    )
+    .await;
+    let own = Principal::acting_for(
+        "u-genre-own",
+        Role::User,
+        LibrarySetting::from_stored(LibraryMode::Own, false),
+        None,
+    );
+    let whole = Principal::acting_for(
+        "u-genre-rem",
+        Role::User,
+        LibrarySetting::from_stored(LibraryMode::Whole, false),
+        None,
+    );
+    let views = [
+        (
+            LibraryView::mine(&own),
+            local::view::sql::ViewPageLead::Members,
+        ),
+        (
+            LibraryView::of(&whole, LibraryViewKind::NotMine).expect("not mine view"),
+            local::view::sql::ViewPageLead::Removed,
+        ),
+    ];
+    let filter = AlbumFilter {
+        genre: Some("rock".to_owned()),
+        ..AlbumFilter::default()
+    };
+    let filter_values = local::sqlite::album_filter_values(&filter);
+    let memo = fixture.catalog.catalog_memo();
+    for (view, lead) in views {
+        let filter_values = filter_values.clone();
+        let memo = memo.clone();
+        let (page, exists, scan) = fixture
+            .db()
+            .read(
+                "genre filter count parity",
+                move |conn| -> Result<(usize, i64, i64), DbError> {
+                    let seen = Seen::read_in(conn, &view, &memo)?;
+                    let page_text = view_album_filtered_page(
+                        ViewAlbumSort::Name,
+                        local::view::sql::ViewPageShape {
+                            descending: false,
+                            after_cursor: false,
+                        },
+                        lead,
+                        true,
+                    );
+                    let mut page_values = filter_values.clone();
+                    page_values.push(Value::Integer(100));
+                    let page = seen.rows(conn, &page_text, &page_values, |_| Ok(()))?.len();
+                    let exists: i64 =
+                        seen.scalar(conn, &view_album_filtered_count(lead, true), &filter_values)?;
+                    let scan: i64 = seen.scalar(
+                        conn,
+                        &view_album_filtered_count(lead, false),
+                        &filter_values,
+                    )?;
+                    Ok((page, exists, scan))
+                },
+            )
+            .await
+            .expect("genre filter parity read");
+        assert_eq!(
+            (page as i64, exists, scan),
+            (2, 2, 2),
+            "filtered page and genre counts agree for {lead:?}"
+        );
+    }
 }
 
 /// Decade counts and per-decade representative covers walk
@@ -1971,6 +2084,96 @@ async fn assert_hot_plans(db: &Db, analyzed: bool) {
                 }
             }
         }
+    }
+
+    // Count-ordered artist pages resumed from a cursor seek the descending
+    // count index directly for both complement leads, sorting nothing.
+    for lead in [
+        local::view::sql::ViewArtistCountLead::LessRemoved,
+        local::view::sql::ViewArtistCountLead::LessRestAlbums,
+    ] {
+        for scope in [
+            local::rules::artists::sql::WebArtistScope::All,
+            local::rules::artists::sql::WebArtistScope::AlbumArtists,
+            local::rules::artists::sql::WebArtistScope::Contributors,
+        ] {
+            for (sort, index) in [
+                (
+                    local::view::sql::ViewArtistCountSort::AlbumCount,
+                    "idx_artist_counts_albums_desc",
+                ),
+                (
+                    local::view::sql::ViewArtistCountSort::AppearanceCount,
+                    "idx_artist_counts_appearances_desc",
+                ),
+            ] {
+                let text = local::view::sql::view_artist_count_page(scope, sort, true, lead);
+                let plan = explain_view(db, &text).await;
+                assert!(
+                    plan.iter().any(|line| line.contains(index)),
+                    "artist count page p2+ ({lead:?}, {scope:?}, {sort:?}) walks {index}: {plan:?}"
+                );
+                assert!(
+                    !plan
+                        .iter()
+                        .any(|line| line.contains("TEMP B-TREE FOR ORDER BY")),
+                    "artist count page p2+ ({lead:?}, {scope:?}, {sort:?}) sorts nothing: {plan:?}"
+                );
+            }
+        }
+    }
+
+    // Filtered narrowed album counts with a common genre probe genre
+    // membership per album through the album's track index, not by scanning
+    // every track of that genre.
+    for lead in [
+        local::view::sql::ViewPageLead::Members,
+        local::view::sql::ViewPageLead::Removed,
+    ] {
+        let text = local::view::sql::view_album_filtered_count(lead, true);
+        let plan = explain_view(db, &text).await;
+        assert!(
+            plan.iter().any(|line| {
+                line.starts_with("SEARCH tg USING INDEX idx_local_tracks_album_availability")
+            }) && plan.iter().any(|line| line.starts_with("SEARCH g ")),
+            "filtered count {lead:?} probes genre through album tracks: {plan:?}"
+        );
+        assert!(
+            !plan.iter().any(|line| {
+                line.starts_with("SCAN g ") || line.starts_with("SCAN local_track_genres")
+            }),
+            "filtered count {lead:?} never scans local_track_genres: {plan:?}"
+        );
+    }
+
+    // Few-removal whole-library artist-by-name walks materialize the removed
+    // album ids once in scopes with two or more probes.
+    for scope in [
+        local::rules::artists::sql::WebArtistScope::All,
+        local::rules::artists::sql::WebArtistScope::AlbumArtists,
+    ] {
+        let text = local::view::sql::view_artist_by_name_page(
+            scope,
+            local::view::sql::ViewPageShape {
+                descending: false,
+                after_cursor: false,
+            },
+            local::view::sql::ViewWalkRule::WalkWholeNotIn,
+        );
+        let plan = explain_view(db, &text).await;
+        assert!(
+            plan.iter()
+                .any(|line| line.starts_with("MATERIALIZE hidden")),
+            "artist by name {scope:?} materializes hidden once: {plan:?}"
+        );
+        let removed_reads = plan
+            .iter()
+            .filter(|line| line.contains("idx_library_user_albums_removed"))
+            .count();
+        assert_eq!(
+            removed_reads, 1,
+            "artist by name {scope:?} reads removed albums once: {plan:?}"
+        );
     }
 
     // Server play totals seek the aggregate table's primary key directly,
