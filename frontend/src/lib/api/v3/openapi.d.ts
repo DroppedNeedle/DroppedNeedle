@@ -22900,6 +22900,13 @@ export interface components {
         ManagementReplanFailedBody: {
             idempotency_key: string;
         };
+        /**
+         * @description Confirming changed files when closing a write that needs attention.
+         *     Nothing on disk changes either way.
+         */
+        ManagementResolveBody: {
+            keep_current_files: boolean;
+        };
         /** @description A closed write. */
         ManagementResolveView: {
             bundle_id: string;
@@ -51392,7 +51399,11 @@ export interface operations {
             };
             cookie?: never;
         };
-        requestBody?: never;
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ManagementResolveBody"];
+            };
+        };
         responses: {
             /** @description Write closed */
             200: {
@@ -51401,6 +51412,15 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ManagementResolveView"];
+                };
+            };
+            /** @description Invalid request body */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
                 };
             };
             /** @description Not authenticated */
@@ -51430,7 +51450,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorEnvelope"];
                 };
             };
-            /** @description A file is missing or different, or the write needs no attention */
+            /** @description Files cannot be checked, changed files need confirmation, or the write needs no attention */
             409: {
                 headers: {
                     [name: string]: unknown;

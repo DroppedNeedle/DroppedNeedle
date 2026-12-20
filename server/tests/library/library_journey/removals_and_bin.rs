@@ -3087,6 +3087,7 @@ async fn put_back_of_copies_edited_before_the_bin() {
 /// file: its row has no staged bytes to check.
 #[tokio::test]
 async fn an_admin_closes_a_write_that_placed_nothing() {
+    use droppedneedle_library::management::recovery::Resolution;
     use droppedneedle_library::management::service::Management;
 
     let (scratch, library, music) = bare_library("lib-resolve-unstaged").await;
@@ -3101,43 +3102,69 @@ async fn an_admin_closes_a_write_that_placed_nothing() {
         )
         .expect("journal row");
 
-    let resolved = Management::new(&library)
-        .resolve_bundle("stuck", "admin")
+    let resolution = Management::new(&library)
+        .resolve_bundle("stuck", "admin", false)
         .expect("closed");
+    let Resolution::Closed(resolved) = resolution else {
+        panic!("a write with no staged bytes closes");
+    };
     assert_eq!(resolved.verified_files, 1);
 }
 
 /// An admin closes a write whose files are back as they were or gone:
 /// closing checks each destination, records what it found, writes no file
-/// and has a scan look at the folder. A destination holding anything else
-/// still refuses.
+/// and has a scan look at the folder. A file matching DroppedNeedle's
+/// record of its bytes closes on its own; unknown bytes ask once.
 #[tokio::test]
 async fn an_admin_closes_a_write_put_back_by_hand_and_writes_nothing() {
-    use droppedneedle_library::management::models::ManagementError;
+    use droppedneedle_library::management::recovery::Resolution;
     use droppedneedle_library::management::service::Management;
 
     let (scratch, library, music) = bare_library("lib-resolve-put-back").await;
     let original = plant(&music, "Stuck/01.flac", "flac_no_tags.flac");
+    let later = plant(&music, "Later/01.flac", "flac_full_02.flac");
     plant(&music, "Other/01.flac", "flac_full_01.flac");
     add_music_root(&library, &music).await;
     add_admin(&library);
     let before = droppedneedle_library::publish::paths::hash_regular_file(&original)
         .expect("hashed")
         .sha256;
-    let row = |bundle: &str, rel: &str, source_sha: &str| {
+    let later_hash = droppedneedle_library::publish::paths::hash_regular_file(&later)
+        .expect("hashed")
+        .sha256;
+    let row = |bundle: &str, seq: u32, rel: &str, source_sha: &str| {
         format!(
             "INSERT INTO library_publish_journal (id, bundle_id, kind, source_root, source_rel, \
              dest_root, dest_rel, staged, source_sha256, staged_sha256, state) VALUES \
-             ('{bundle}-000', '{bundle}', 'audio', 'music', '{rel}', 'music', '{rel}', \
+             ('{bundle}-{seq:03}', '{bundle}', 'audio', 'music', '{rel}', 'music', '{rel}', \
              '.droppedneedle-management-{bundle}', '{source_sha}', 'written', 'needs_attention');"
         )
     };
     let db = scratch_db(&scratch);
+    let recorded: Option<String> = db
+        .query_row(
+            "SELECT s.written_sha256 FROM local_tracks t \
+             LEFT JOIN library_track_management_state s ON s.local_track_id = t.id \
+             WHERE t.relative_path = 'Other/01.flac'",
+            [],
+            |row| row.get(0),
+        )
+        .expect("other track row");
+    assert_eq!(recorded, None, "the unknown file has no written record");
+    db.execute(
+        "INSERT INTO library_track_management_state (local_track_id, written_sha256) \
+         SELECT id, ?1 FROM local_tracks WHERE relative_path = 'Later/01.flac'",
+        [&later_hash],
+    )
+    .expect("later record");
     db.execute_batch(&format!(
-        "{}{}{}",
-        row("back", "Stuck/01.flac", &before),
-        row("gone", "Deleted/01.flac", &before),
-        row("other", "Other/01.flac", &before),
+        "{}{}{}{}{}{}",
+        row("back", 0, "Stuck/01.flac", &before),
+        row("gone", 0, "Deleted/01.flac", &before),
+        row("other", 0, "Other/01.flac", &before),
+        row("later", 0, "Later/01.flac", &before),
+        row("mixed", 0, "Later/01.flac", &before),
+        row("mixed", 1, "Other/01.flac", &before),
     ))
     .expect("journal rows");
     plant(&music, "Replaced/01.flac", "flac_no_tags.flac");
@@ -3145,7 +3172,7 @@ async fn an_admin_closes_a_write_put_back_by_hand_and_writes_nothing() {
         "{} INSERT INTO library_publish_replacements (journal_id, replaced_rel, \
          replaced_sha256, recycle_to) VALUES ('replaced-000', 'Replaced/01.flac', '{before}', \
          '.recycle/x');",
-        row("replaced", "Replaced/01.flac", "another-source"),
+        row("replaced", 0, "Replaced/01.flac", "another-source"),
     ))
     .expect("a write that replaced a file");
     let files = || {
@@ -3160,21 +3187,6 @@ async fn an_admin_closes_a_write_put_back_by_hand_and_writes_nothing() {
     let on_disk = files();
     library.dirty.clear(&library.dirty.list());
     let management = Management::new(&library);
-
-    let refused = management.resolve_bundle("other", "admin");
-    assert!(
-        matches!(&refused, Err(ManagementError::Conflict(reason)) if reason.contains("different bytes")),
-        "{refused:?}"
-    );
-    assert!(library.dirty.is_empty(), "a refused close starts no scan");
-
-    let back = management.resolve_bundle("back", "admin").expect("closed");
-    assert_eq!(back.verified_files, 1);
-    assert_eq!(library.dirty.list(), vec!["music".to_owned()]);
-    let gone = management.resolve_bundle("gone", "admin").expect("closed");
-    assert_eq!(gone.verified_files, 1);
-    assert_eq!(files(), on_disk, "closing writes no file");
-
     let found = |bundle: &str| -> (i64, i64) {
         db.query_row(
             "SELECT as_before_files, empty_files FROM library_publish_resolutions \
@@ -3184,20 +3196,94 @@ async fn an_admin_closes_a_write_put_back_by_hand_and_writes_nothing() {
         )
         .expect("resolution")
     };
+
+    let changed = management
+        .resolve_bundle("other", "admin", false)
+        .expect("asks first");
+    let Resolution::Changed(paths) = changed else {
+        panic!("unknown bytes ask first");
+    };
+    assert_eq!(paths, vec!["Other/01.flac".to_owned()]);
+    let resolutions: i64 = db
+        .query_row(
+            "SELECT COUNT(*) FROM library_publish_resolutions WHERE bundle_id = 'other'",
+            [],
+            |row| row.get(0),
+        )
+        .expect("resolution count");
+    assert_eq!(resolutions, 0, "asking records no resolution");
+    assert!(library.dirty.is_empty(), "a close that asks starts no scan");
+    assert_eq!(files(), on_disk, "asking writes no file");
+
+    let kept = management
+        .resolve_bundle("other", "admin", true)
+        .expect("kept");
+    let Resolution::Closed(kept) = kept else {
+        panic!("keeping the current files closes the write");
+    };
+    assert_eq!(kept.verified_files, 1);
+    assert_eq!(found("other"), (0, 0));
+    assert_eq!(files(), on_disk, "keeping writes no file");
+    library.dirty.clear(&library.dirty.list());
+
+    let back = management
+        .resolve_bundle("back", "admin", false)
+        .expect("closed");
+    let Resolution::Closed(back) = back else {
+        panic!("a write put back as before closes");
+    };
+    assert_eq!(back.verified_files, 1);
+    assert_eq!(library.dirty.list(), vec!["music".to_owned()]);
+    let gone = management
+        .resolve_bundle("gone", "admin", false)
+        .expect("closed");
+    let Resolution::Closed(gone) = gone else {
+        panic!("a write whose file is gone closes");
+    };
+    assert_eq!(gone.verified_files, 1);
+    assert_eq!(files(), on_disk, "closing writes no file");
+
+    let later_closed = management
+        .resolve_bundle("later", "admin", false)
+        .expect("closed");
+    let Resolution::Closed(later_closed) = later_closed else {
+        panic!("a file matching DroppedNeedle's record closes without asking");
+    };
+    assert_eq!(later_closed.verified_files, 1);
+    assert_eq!(found("later"), (0, 0));
+
     assert_eq!(found("back"), (1, 0));
     assert_eq!(found("gone"), (0, 1));
     management
-        .resolve_bundle("replaced", "admin")
+        .resolve_bundle("replaced", "admin", false)
         .expect("the replaced file is back");
     assert_eq!(found("replaced"), (1, 0));
-    assert_eq!(
-        management
-            .resolve_bundle("gone", "admin")
-            .expect("closed")
-            .note,
-        gone.note,
-        "closing again says the same"
-    );
+    let again = management
+        .resolve_bundle("gone", "admin", false)
+        .expect("closed");
+    let Resolution::Closed(again) = again else {
+        panic!("a closed write stays closed");
+    };
+    assert_eq!(again.note, gone.note, "closing again says the same");
+
+    library.dirty.clear(&library.dirty.list());
+    let mixed = management
+        .resolve_bundle("mixed", "admin", false)
+        .expect("asks first");
+    let Resolution::Changed(paths) = mixed else {
+        panic!("mixed later and unknown files ask only for the unknown");
+    };
+    assert_eq!(paths, vec!["Other/01.flac".to_owned()]);
+    let mixed_resolutions: i64 = db
+        .query_row(
+            "SELECT COUNT(*) FROM library_publish_resolutions WHERE bundle_id = 'mixed'",
+            [],
+            |row| row.get(0),
+        )
+        .expect("mixed resolution count");
+    assert_eq!(mixed_resolutions, 0);
+    assert!(library.dirty.is_empty(), "a close that asks starts no scan");
+    assert_eq!(files(), on_disk, "asking writes no file");
 }
 
 /// A library folder configured through a symlinked parent takes managed

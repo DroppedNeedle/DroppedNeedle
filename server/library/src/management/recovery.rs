@@ -3,9 +3,10 @@
 //! writes it has been retrying for more than a day, and writes it could
 //! not decide about), the hidden files no journal row names, and closing
 //! a write of the undecided kind once each of its destinations holds what
-//! the write placed, what was there before it, or nothing. Closing changes
-//! no file and keeps the journal's evidence; it records that someone looked
-//! and what was found.
+//! the write placed, what was there before it, nothing, or bytes
+//! DroppedNeedle recorded for that path. Changed bytes ask once and are
+//! then kept as they are. Closing changes no file and keeps the journal's
+//! evidence; it records that someone looked and what was found.
 
 use droppedneedle_kernel::db::Lane;
 use std::collections::BTreeMap;
@@ -62,6 +63,17 @@ pub struct Resolved {
     pub note: String,
 }
 
+/// What closing a write did, or that it needs the administrator to confirm
+/// keeping files whose bytes match neither this write nor DroppedNeedle's
+/// record.
+#[derive(Debug, Clone)]
+pub enum Resolution {
+    /// The write closed.
+    Closed(Resolved),
+    /// These destination paths hold unrecognized bytes; nothing changed.
+    Changed(Vec<String>),
+}
+
 /// Most writes needing attention listed at once.
 const ATTENTION_LIST_MAX: i64 = 100;
 
@@ -100,7 +112,7 @@ fn source_folders(paths: Option<&str>) -> Vec<String> {
 /// changes nothing else.
 fn resolved_note(as_before: i64, empty: i64) -> String {
     format!(
-        "Marked as handled: {as_before} back as before, {empty} gone, the rest as written. \
+        "Marked as handled: {as_before} back as before, {empty} gone, the rest kept as they are. \
          No file was changed. A scan now updates the library. Leftover temporary copies stay \
          until you remove them."
     )
@@ -201,15 +213,19 @@ impl Management {
     }
 
     /// Close a write that needs an administrator, once each destination
-    /// holds the bytes it wrote, the bytes from before it, or nothing.
-    /// Nothing on disk changes, and a scan is asked to look. A file holding
-    /// anything else, or that cannot be checked, refuses with which one, so
-    /// it can be put right first. Blocking.
+    /// holds the bytes it wrote, the bytes from before it, nothing, or
+    /// bytes DroppedNeedle recorded for that path. Destination paths whose
+    /// bytes match neither are returned in [`Resolution::Changed`] unless
+    /// `keep_current_files` confirms keeping them as they are. Nothing on
+    /// disk changes, and a scan is asked to look. A destination that cannot
+    /// be checked refuses with which one, so it can be put right first.
+    /// Blocking.
     pub fn resolve_bundle(
         &self,
         bundle_id: &str,
         actor: &str,
-    ) -> Result<Resolved, ManagementError> {
+        keep_current_files: bool,
+    ) -> Result<Resolution, ManagementError> {
         let journals = self
             .parts
             .db
@@ -237,13 +253,13 @@ impl Management {
                 )
             })?;
         if let Some(earlier) = earlier {
-            return Ok(Resolved {
+            return Ok(Resolution::Closed(Resolved {
                 bundle_id: bundle_id.to_owned(),
                 state: "resolved".to_owned(),
                 verified_files: earlier.verified_files,
                 total_files: earlier.verified_files,
                 note: resolved_note(earlier.as_before_files, earlier.empty_files),
-            });
+            }));
         }
         let pending: Vec<&FileJournal> = journals
             .iter()
@@ -262,6 +278,7 @@ impl Management {
             )
         })?;
         let mut problems = Vec::new();
+        let mut others: Vec<(&FileJournal, String)> = Vec::new();
         let (mut as_before, mut empty) = (0i64, 0i64);
         for journal in &pending {
             // A delete's staged copy is a safety backup, never a live file,
@@ -274,15 +291,52 @@ impl Management {
                 Ok(Found::AsWritten) => {}
                 Ok(Found::AsBefore) => as_before += 1,
                 Ok(Found::Nothing) => empty += 1,
-                Ok(Found::Other) => problems.push(format!("{rel} holds different bytes")),
+                Ok(Found::Other(sha256)) => others.push((journal, sha256)),
                 Err(problem) => problems.push(format!("{rel} {problem}")),
             }
         }
         if !problems.is_empty() {
             return Err(ManagementError::Conflict(format!(
-                "This write cannot be closed yet: {}. Put the files back or restore them from a backup, then try again.",
+                "This write cannot be closed yet: {}. Fix the file or library folder issue and try again.",
                 problems.join("; ")
             )));
+        }
+        let (mut later, mut kept) = (0usize, 0usize);
+        if !others.is_empty() {
+            let entries: Vec<[&str; 3]> = others
+                .iter()
+                .map(|(journal, sha256)| {
+                    [
+                        journal.dest_root.as_str(),
+                        journal.dest_rel.as_str(),
+                        sha256.as_str(),
+                    ]
+                })
+                .collect();
+            let encoded = serde_json::to_string(&entries)?;
+            let matched =
+                self.parts
+                    .db
+                    .read_blocking("management.resolve_later_writes", |conn| {
+                        let mut statement =
+                            conn.prepare_cached(crate::publish::sql::WRITTEN_AT_PATHS.text())?;
+                        let indexes = statement
+                            .query_map([&encoded], |row| row.get::<_, i64>(0))?
+                            .collect::<rusqlite::Result<Vec<_>>>()?;
+                        Ok::<_, ManagementError>(indexes)
+                    })?;
+            let mut unknown = Vec::new();
+            for (index, (journal, _)) in others.iter().enumerate() {
+                if matched.contains(&(index as i64)) {
+                    later += 1;
+                } else {
+                    unknown.push(journal.dest_rel.clone());
+                }
+            }
+            if !unknown.is_empty() && !keep_current_files {
+                return Ok(Resolution::Changed(unknown));
+            }
+            kept = unknown.len();
         }
         let verified = pending.len() as i64;
         self.parts
@@ -314,15 +368,17 @@ impl Management {
             verified,
             as_before,
             empty,
+            later,
+            kept,
             "write needing attention closed after checking its files"
         );
-        Ok(Resolved {
+        Ok(Resolution::Closed(Resolved {
             bundle_id: bundle_id.to_owned(),
             state: "resolved".to_owned(),
             verified_files: verified,
             total_files: verified,
             note: resolved_note(as_before, empty),
-        })
+        }))
     }
 }
 
@@ -335,7 +391,8 @@ enum Found {
     AsBefore,
     /// Nothing: the filesystem says so, never a failed read.
     Nothing,
-    Other,
+    /// Bytes matching neither this write nor what was there before it.
+    Other(String),
 }
 
 fn destination_holds(sandbox: &Sandbox, journal: &FileJournal) -> Result<Found, &'static str> {
@@ -369,6 +426,6 @@ fn destination_holds(sandbox: &Sandbox, journal: &FileJournal) -> Result<Found, 
     } else if before == Some(hashed.as_str()) {
         Found::AsBefore
     } else {
-        Found::Other
+        Found::Other(hashed)
     })
 }
