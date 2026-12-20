@@ -401,6 +401,7 @@ pub fn outbound_at(origin: &str) -> droppedneedle::bootstrap::Outbound {
         youtube_oembed: at("youtube-oembed"),
         acoustid: at("acoustid"),
         pwned_passwords: at("pwned/range/"),
+        soundiiz: at("soundiiz/go/import-playlist"),
         plex_tv: at("plex"),
         spotify_api: at("spotify"),
         spotify_accounts: at("spotify-accounts"),

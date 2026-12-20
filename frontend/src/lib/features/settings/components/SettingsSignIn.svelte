@@ -420,6 +420,12 @@
 							error={shares.fieldError('share_max_days', 'Longest a link lasts')}
 						/>
 					</div>
+					<ToggleRow
+						label="Save to a music service"
+						description="Album and playlist share pages offer to save the songs to Spotify, Apple Music, YouTube Music and more. A press sends the songs' titles, artists, albums and ISRCs to Soundiiz, a separate service, and opens it there."
+						disabled={!draft.shares_enabled}
+						bind:checked={draft.share_saves_enabled}
+					/>
 				{/snippet}
 			</QueryBoundary>
 		</SettingsRow>

@@ -260,6 +260,7 @@ impl ProviderEndpoints {
             deezer_images: "http://127.0.0.1:9".to_owned(),
             plex_tv: "http://127.0.0.1:9/plex".to_owned(),
             pwned_passwords: "http://127.0.0.1:9/range".to_owned(),
+            soundiiz: "http://127.0.0.1:9/soundiiz".to_owned(),
         }
     }
 }

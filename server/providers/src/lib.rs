@@ -68,6 +68,7 @@ pub mod preview;
 pub mod rates;
 pub mod singleflight;
 pub mod skiddle;
+pub mod soundiiz;
 pub mod spotify;
 #[cfg(any(test, feature = "test-support"))]
 pub mod test_support;
@@ -161,6 +162,8 @@ pub struct ProviderEndpoints {
     pub plex_tv: String,
     /// The Pwned Passwords range API, up to the hash prefix.
     pub pwned_passwords: String,
+    /// Soundiiz's playlist import endpoint.
+    pub soundiiz: String,
 }
 
 /// The shared provider dependencies, built once at boot and shared by
@@ -228,6 +231,8 @@ pub struct Providers {
     pub newznab: newznab::NewznabIndexers,
     /// Pwned Passwords range lookups for the password screen.
     pub hibp: hibp::HibpClient,
+    /// Soundiiz import links for the share pages' "Save to" buttons.
+    pub soundiiz: soundiiz::SoundiizClient,
     /// The OIDC provider an admin configured: discovery, signing keys,
     /// the token endpoint and userinfo, on one bucket.
     pub oidc: oidc::OidcClient,
@@ -380,6 +385,10 @@ impl Providers {
             executor(&hibp::SPEC, hibp::SOURCE),
             &endpoints.pwned_passwords,
         );
+        let soundiiz = soundiiz::SoundiizClient::new(
+            executor(&soundiiz::SPEC, soundiiz::SOURCE),
+            &endpoints.soundiiz,
+        );
         let oidc = oidc::OidcClient::new(
             executor(&oidc::SPEC, oidc::SOURCE),
             executor(&oidc::TOKEN_SPEC, oidc::SOURCE),
@@ -411,6 +420,7 @@ impl Providers {
             plextv,
             newznab,
             hibp,
+            soundiiz,
             oidc,
         }
     }

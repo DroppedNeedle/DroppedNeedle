@@ -111,7 +111,11 @@ readiness/held-queue change. Read `AGENTS.md` first.
 - `/share/` signed share links (`compat/src/shares.rs`, `subsonic/share.rs`)
   work whenever share links are enabled (independent of OpenSubsonic toggle).
   Constant-time HMAC check runs BEFORE any DB read; every refusal returns the
-  same empty 404.
+  same empty 404. A share page's "Save to" press (`POST /share/{id}`) is the
+  one `/share/` address that calls out: only for album and playlist shares
+  while `share_saves_enabled` is on, and through `providers::soundiiz`, which
+  keeps each link until an hour before it expires (one call per share and
+  service a day) and follows only a link under its import address.
 - A Jam's guest page (`/share/jam/`, `compat/src/jam_guests.rs`) is the only
   public page that takes writes. Signature, then origin and JSON media type on
   writes, then one read, then one payment from the guests' own locked budgets;

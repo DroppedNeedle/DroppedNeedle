@@ -348,6 +348,8 @@ pub struct Settings {
     pub shares_enabled: bool,
     /// The longest a share link lasts, in days.
     pub share_max_days: i64,
+    /// Whether album and playlist share pages offer "Save to" buttons.
+    pub share_saves_enabled: bool,
 }
 
 impl Default for Settings {
@@ -365,6 +367,7 @@ impl Default for Settings {
             download_access: DownloadAccess::Everyone,
             shares_enabled: false,
             share_max_days: 365,
+            share_saves_enabled: true,
         }
     }
 }

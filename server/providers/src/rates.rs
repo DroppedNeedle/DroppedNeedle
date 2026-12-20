@@ -323,6 +323,16 @@ pub const RATES: &[RateRow] = &[
                 picker.",
         url: "https://open-meteo.com/en/terms",
     },
+    RateRow {
+        source: "soundiiz",
+        per_second: Rate::Fixed(0.1),
+        burst: 4,
+        max_in_flight: None,
+        verified_on: "2026-12-19",
+        basis: "Playlist Import API: up to 10 requests per minute per client IP. A burst \
+                of 4 and one every 10 seconds keep any minute at 10.",
+        url: "https://support.soundiiz.com/hc/articles/36613501259922",
+    },
 ];
 
 /// One row by key.

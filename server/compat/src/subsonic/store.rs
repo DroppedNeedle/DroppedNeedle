@@ -664,6 +664,14 @@ impl SubsonicStore {
         Ok(out)
     }
 
+    /// One ISRC of each of `file_ids` tracks whose tags carry any.
+    pub async fn track_isrcs(
+        &self,
+        file_ids: &[String],
+    ) -> Result<HashMap<String, String>, CompatError> {
+        Ok(self.library.catalog.track_isrcs(file_ids).await?)
+    }
+
     /// Artists by id in the order asked, skipping missing ids and those the
     /// caller's library leaves out, without loading their albums.
     pub async fn get_artists_by_ids(

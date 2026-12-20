@@ -45,6 +45,8 @@ use droppedneedle_library::scans::Scans;
 use droppedneedle_library::sound::SoundAnalysis;
 use droppedneedle_media::MediaEngine;
 use droppedneedle_media::playback::PlaybackDeps;
+use droppedneedle_providers::Providers;
+use droppedneedle_providers::soundiiz::SoundiizClient;
 
 /// Subsonic audio over the stream engine.
 pub type CompatAudio = GatewayAudio<MediaEngine>;
@@ -71,13 +73,16 @@ pub struct CompatDeps {
     pub settings: LiveSettings,
     /// Port and trusted proxies of this server.
     pub listener: ListenerConfig,
+    /// Soundiiz import links, for the share pages' "Save to" buttons.
+    pub soundiiz: SoundiizClient,
 }
 
 impl CompatDeps {
     /// Deps over the native catalog bundle, so compat shares its catalog and
     /// collections, and over the library's sound analysis; the data key, the
     /// live settings and this server's port and proxies come from
-    /// `platform`.
+    /// `platform`, and the Soundiiz client from `providers`.
+    #[allow(clippy::too_many_arguments)]
     pub fn over_reads(
         platform: &Platform,
         users: UsersDeps,
@@ -86,6 +91,7 @@ impl CompatDeps {
         scan: Scans,
         catalog_setup: &CatalogSetup,
         sound: SoundAnalysis,
+        providers: &Providers,
     ) -> Self {
         let config = &platform.config;
         let settings = LiveSettings::from_config(&platform.settings, engine.can_transcode());
@@ -107,6 +113,7 @@ impl CompatDeps {
                 trusted_proxies: config.trusted_proxies.clone(),
                 base_path: config.base_path.clone(),
             },
+            soundiiz: providers.soundiiz.clone(),
         }
     }
 }
@@ -169,6 +176,7 @@ impl CompatSetup {
             &jam_guests,
             &limits,
             &deps.listener,
+            &deps.soundiiz,
         );
         let share_links =
             ShareLinks::new(store.clone(), deps.settings.clone(), deps.listener.clone());
@@ -260,6 +268,7 @@ impl CompatSetup {
         jam_guests: &JamGuests,
         limits: &CompatLimits,
         listener: &ListenerConfig,
+        soundiiz: &SoundiizClient,
     ) -> (Router, Arc<[&'static str]>) {
         let (subsonic, mut templates) = subsonic_routes(SubsonicState::new(
             verifier.clone(),
@@ -268,7 +277,7 @@ impl CompatSetup {
             settings.clone(),
             limits,
             listener.clone(),
-            store.clock().clone(),
+            soundiiz.clone(),
         ))
         .into_parts();
         let (jellyfin, jellyfin_templates) = jellyfin_routes(jellyfin.clone()).into_parts();

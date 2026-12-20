@@ -3129,6 +3129,7 @@ async fn a_busy_read_answers_503_with_retry_after_in_both_protocols() {
         library.scans.clone(),
         &catalog_setup,
         library.sound.clone(),
+        &droppedneedle_providers::Providers::closed(),
     );
     let compat = CompatSetup::build(deps);
     compat
@@ -3325,6 +3326,7 @@ async fn a_busy_playlist_create_writes_nothing_and_asking_again_makes_one() {
         library.scans.clone(),
         &catalog_setup,
         library.sound.clone(),
+        &droppedneedle_providers::Providers::closed(),
     );
     let router = scope.request_scope(CompatSetup::build(deps).router());
     let create = uri(

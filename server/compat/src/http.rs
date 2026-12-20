@@ -47,6 +47,7 @@ use droppedneedle_auth::session::client_ip::ClientIp;
 use droppedneedle_kernel::clock::Clock;
 use droppedneedle_kernel::config::TrustedProxies;
 use droppedneedle_kernel::mount::CompatRoutes;
+use droppedneedle_providers::soundiiz::SoundiizClient;
 
 /// Stamp the compat CORS headers on a response. The app also stamps every
 /// answer on a compat path, so native 404/405s there are indistinguishable
@@ -502,11 +503,14 @@ pub struct SubsonicState {
     pub listener: ListenerConfig,
     /// Wall time, stamped on each request.
     pub clock: Arc<dyn Clock>,
+    /// Soundiiz import links, for a share page's "Save to" press.
+    pub soundiiz: SoundiizClient,
 }
 
 impl SubsonicState {
     /// Wrap the verifier, store, audio, the limits layer's buckets, clock
-    /// origin and app passwords, listener and wall clock.
+    /// origin and app passwords, listener and the Soundiiz client; wall
+    /// time is the store's clock.
     pub fn new(
         verifier: SubsonicVerifier,
         store: SubsonicStore,
@@ -514,10 +518,11 @@ impl SubsonicState {
         settings: LiveSettings,
         limits: &CompatLimits,
         listener: ListenerConfig,
-        clock: Arc<dyn Clock>,
+        soundiiz: SoundiizClient,
     ) -> Self {
         Self {
             verifier,
+            clock: store.clock().clone(),
             store,
             audio,
             settings,
@@ -525,7 +530,7 @@ impl SubsonicState {
             started: limits.started.clone(),
             passwords: limits.passwords.clone(),
             listener,
-            clock,
+            soundiiz,
         }
     }
 
@@ -552,7 +557,10 @@ pub fn subsonic_routes(state: SubsonicState) -> CompatRoutes {
         )
         .at(picture::PATH, get(subsonic_picture).head(subsonic_picture))
         .at("/share/fonts/{file}", get(share_font).head(share_font))
-        .at("/share/{token}", get(share_page).head(share_page))
+        .at(
+            "/share/{token}",
+            get(share_page).head(share_page).post(share_save),
+        )
         .at("/share/{token}/{index}", get(share_song).head(share_song))
         .at(
             "/share/{token}/{index}/cover",
@@ -658,6 +666,41 @@ async fn share_page(
         )
         .await,
         head,
+    )
+}
+
+/// Longest "Save to" form body read: one short field.
+const SAVE_BODY_BYTES: usize = 64;
+
+/// A "Save to" press on a share's page (see [`share::save`]): a 303 to a
+/// Soundiiz import link, or the same empty 404 as every refusal.
+async fn share_save(
+    State(state): State<SubsonicState>,
+    path: Result<Path<Vec<String>>, axum::extract::rejection::PathRejection>,
+    RawQuery(raw_query): RawQuery,
+    request: Request,
+) -> Response {
+    let Some((id, None, sig)) = share_parts(path, raw_query.as_deref()) else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    let Ok(body) = axum::body::to_bytes(request.into_body(), SAVE_BODY_BYTES).await else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    let Some(to) = share::save_to(&body) else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    share_response(
+        share::save(
+            &state.store,
+            &state.soundiiz,
+            &state.settings.subsonic(),
+            &id,
+            &sig,
+            to,
+            share_address(&state.settings, &state.listener, None).as_deref(),
+        )
+        .await,
+        false,
     )
 }
 

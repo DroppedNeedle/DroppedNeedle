@@ -1005,6 +1005,13 @@ droppedneedle_kernel::sql! {
     family OWNERS_BY_RELEASE = owners_by_release;
     /// The asked ISRCs (uppercase) an indexed library track's tags carry.
     family OWNED_ISRCS = owned_isrcs_in;
+    /// One ISRC of each asked track whose tags carry any.
+    family TRACK_ISRCS = track_isrcs_in;
+    /// One track's ISRC.
+    pub(crate) row TrackIsrcRow for family [track_isrcs_in] {
+        local_track_id: String,
+        isrc: String,
+    }
     /// The asked recordings (lowercase) an indexed library track is.
     family OWNED_RECORDINGS = owned_recordings_in;
     /// The album one release group (`?1`, lowercase) opens, owned or not.
@@ -2758,6 +2765,16 @@ pub(crate) fn owned_isrcs_in(ids: ListLen) -> String {
          FROM local_track_isrcs i \
          JOIN local_tracks t ON t.id = i.local_track_id \
          WHERE i.isrc IN ({}) AND +t.availability = 'indexed'",
+        marks(ids)
+    )
+}
+
+/// The lowest ISRC of each of `ids` tracks whose tags carry any, by the
+/// primary key of `local_track_isrcs`.
+pub(crate) fn track_isrcs_in(ids: ListLen) -> String {
+    format!(
+        "SELECT local_track_id, MIN(isrc) AS isrc FROM local_track_isrcs \
+         WHERE local_track_id IN ({}) GROUP BY local_track_id",
         marks(ids)
     )
 }
