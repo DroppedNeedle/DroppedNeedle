@@ -49,7 +49,10 @@ export function detailCounts(detail: LibraryManagementPreviewDetailResponse): Ru
 	const summary = detail.summary;
 	return {
 		written: detail.succeeded_count ?? 0,
-		organized: (summary?.organized_bundle_count ?? 0) + (summary?.organized_album_count ?? 0),
+		organized:
+			(summary?.organized_bundle_count ?? 0) -
+			(summary?.deferred_no_change_bundle_count ?? 0) +
+			(summary?.organized_album_count ?? 0),
 		failed: detail.failed_count ?? 0,
 		blocked: summary?.needs_call_bundle_count ?? 0,
 		deferred: summary?.deferred_bundle_count ?? 0,

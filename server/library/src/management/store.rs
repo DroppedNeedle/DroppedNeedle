@@ -512,6 +512,7 @@ pub struct PreviewBucketCounts {
     pub organized: i64,
     pub deferred: i64,
     pub stale: i64,
+    pub deferred_no_change: i64,
 }
 
 /// Count album bundles in each review bucket for `job_id` without view filters.
@@ -529,6 +530,7 @@ pub fn preview_album_bucket_counts(
                 organized: row.get(2)?,
                 deferred: row.get(3)?,
                 stale: row.get(4)?,
+                deferred_no_change: row.get(5)?,
             })
         },
     )

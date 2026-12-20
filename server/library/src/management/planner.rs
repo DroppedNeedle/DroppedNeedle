@@ -1198,14 +1198,23 @@ fn plan_file(
     let id3v23 = inspected
         .id3_lands_as_v23()
         .map_err(|error| unreadable_tags(&error))?;
-    let lyrics = super::enrich::lyrics(
-        &*ctx.parts.enrichment,
-        &ctx.pinned.profile.enrichment.lyrics,
-        effective_release,
-        release_track,
-        extras.automatic,
-        ctx.live.mode(super::enrich::Source::Lrclib),
-    );
+    let lyrics_settings = &ctx.pinned.profile.enrichment.lyrics;
+    let plain_met = profile::plain_lyrics_met(lyrics_settings, &doc);
+    let ask_lrclib = || {
+        super::enrich::lyrics(
+            &*ctx.parts.enrichment,
+            lyrics_settings,
+            effective_release,
+            release_track,
+            extras.automatic,
+            ctx.live.mode(super::enrich::Source::Lrclib),
+        )
+    };
+    let mut lyrics = if plain_met {
+        super::enrich::LyricsAnswer::Off
+    } else {
+        ask_lrclib()
+    };
     let tag_plan = profile::plan_tags(
         ctx.pinned,
         ctx.scripts,
@@ -1259,6 +1268,29 @@ fn plan_file(
     let (dest_root, dest_rel) =
         destination.unwrap_or_else(|| (track.root_id.clone(), track.relative_path.clone()));
     let moves = dest_root != track.root_id || dest_rel != track.relative_path;
+    let lrc_rel = std::path::Path::new(&dest_rel)
+        .with_extension("lrc")
+        .to_string_lossy()
+        .replace('\\', "/");
+    // Only check what is actually sitting at the destination without treating
+    // `album_freed` as vacated (when the album isn't moving, `collect_album_freed`
+    // still lists source-folder sidecars for folder-case canonicalization).
+    let no_freed = HashSet::new();
+    let existing_lrc_path = ctx
+        .sandbox
+        .resolve_no_symlink(&dest_root, &lrc_rel)
+        .ok()
+        .and_then(|path| {
+            if path.symlink_metadata().is_ok() {
+                Some(path)
+            } else {
+                find_folded_sibling(&path, &no_freed, None)
+            }
+        });
+    let lrc_at_dest = existing_lrc_path.is_some();
+    let lrc_travels =
+        moves && lrc_travels_to_destination(ctx, track, plan_sidecars, bundle_audio_sources);
+    let lrc_there = lrc_at_dest || lrc_travels;
     item.dest_root = Some(dest_root.clone());
     item.dest_rel = Some(dest_rel.clone());
     item.fingerprint = fingerprint.sha256.clone();
@@ -1290,12 +1322,25 @@ fn plan_file(
             }
         })
         .collect();
+    let mut ttml_known: Option<bool> = None;
+    if plain_met && lyrics_settings.enabled && lyrics_settings.write_synced && !lrc_there {
+        let ttml = ttml_at_destination(
+            ctx,
+            track,
+            &dest_root,
+            &dest_rel,
+            plan_sidecars,
+            bundle_audio_sources,
+        );
+        ttml_known = Some(ttml);
+        if !ttml {
+            lyrics = ask_lrclib();
+        }
+    }
     // The outside sources this file's plan could not read now. A file
     // that names one is not counted as organized, so it is planned again.
     item.diff.deferred_sources = tag_plan.deferred.clone();
-    if ctx.pinned.profile.enrichment.lyrics.enabled
-        && lyrics == super::enrich::LyricsAnswer::Deferred
-    {
+    if lyrics_settings.enabled && lyrics == super::enrich::LyricsAnswer::Deferred {
         item.diff.deferred_sources.push("lrclib".to_owned());
     }
     if extras.cover_deferred {
@@ -1375,44 +1420,22 @@ fn plan_file(
     item.diff.path_changed = moves;
     let mut outputs = Vec::new();
     let mut wrote_lyrics = false;
-    let lyrics_settings = &ctx.pinned.profile.enrichment.lyrics;
-    let lrc_rel = std::path::Path::new(&dest_rel)
-        .with_extension("lrc")
-        .to_string_lossy()
-        .replace('\\', "/");
-    // Only check what is actually sitting at the destination without treating
-    // `album_freed` as vacated (when the album isn't moving, `collect_album_freed`
-    // still lists source-folder sidecars for folder-case canonicalization).
-    let no_freed = HashSet::new();
-    let existing_lrc_path = ctx
-        .sandbox
-        .resolve_no_symlink(&dest_root, &lrc_rel)
-        .ok()
-        .and_then(|path| {
-            if path.symlink_metadata().is_ok() {
-                Some(path)
-            } else {
-                find_folded_sibling(&path, &no_freed, None)
-            }
-        });
-    let lrc_at_dest = existing_lrc_path.is_some();
-    let lrc_travels =
-        moves && lrc_travels_to_destination(ctx, track, plan_sidecars, bundle_audio_sources);
-    let lrc_there = lrc_at_dest || lrc_travels;
     let found_synced = match &lyrics {
         super::enrich::LyricsAnswer::Found(found) => found.synced.as_ref(),
         _ => None,
     };
     let ttml_there = lyrics_settings.enabled
         && ((lyrics_settings.write_synced && found_synced.is_some()) || lyrics_settings.required)
-        && ttml_at_destination(
-            ctx,
-            track,
-            &dest_root,
-            &dest_rel,
-            plan_sidecars,
-            bundle_audio_sources,
-        );
+        && ttml_known.unwrap_or_else(|| {
+            ttml_at_destination(
+                ctx,
+                track,
+                &dest_root,
+                &dest_rel,
+                plan_sidecars,
+                bundle_audio_sources,
+            )
+        });
     if lyrics_settings.enabled
         && lyrics_settings.write_synced
         && !ttml_there
@@ -1949,6 +1972,65 @@ fn folder_subtree_shared(ctx: &PlanContext<'_>, root: &str, folder: &str, album_
         .unwrap_or(true)
 }
 
+/// The profile's local cover file patterns, lowercased once for folder checks.
+fn cover_patterns(ctx: &PlanContext<'_>) -> Vec<Vec<char>> {
+    ctx.pinned
+        .profile
+        .artwork
+        .local_file_patterns
+        .iter()
+        .map(|pattern| pattern.to_lowercase().chars().collect())
+        .collect()
+}
+
+/// Whether folder `folder` under `root` holds a cover file the profile recognises.
+fn folder_has_cover(
+    ctx: &PlanContext<'_>,
+    root: &str,
+    folder: &str,
+    patterns: &[Vec<char>],
+) -> bool {
+    ctx.sandbox
+        .resolve_no_symlink(root, if folder.is_empty() { "." } else { folder })
+        .ok()
+        .and_then(|dir| std::fs::read_dir(dir).ok())
+        .is_some_and(|entries| {
+            entries.flatten().any(|entry| {
+                let name: Vec<char> = entry
+                    .file_name()
+                    .to_string_lossy()
+                    .to_lowercase()
+                    .chars()
+                    .collect();
+                // A `cover.*` file counts even when the profile lists
+                // no patterns: it is where this one would go.
+                name.starts_with(&['c', 'o', 'v', 'e', 'r', '.'])
+                    || patterns.iter().any(|pattern| glob(pattern, &name))
+            })
+        })
+}
+
+/// Whether an external-only profile that does not replace covers already has
+/// a folder cover beside the album's first track.
+fn cover_on_disk(ctx: &PlanContext<'_>, tracks: &[CatalogTrack]) -> bool {
+    let art = &ctx.pinned.profile.artwork;
+    if !art.embedded_enabled
+        && art.external_enabled
+        && !uses_edition_cover(&ctx.pinned.profile)
+        && let Some(track) = tracks.first()
+    {
+        let patterns = cover_patterns(ctx);
+        folder_has_cover(
+            ctx,
+            &track.root_id,
+            &normalized_parent(&track.relative_path),
+            &patterns,
+        )
+    } else {
+        false
+    }
+}
+
 /// The album's cover file next to its tracks (external artwork):
 /// written only where no cover file the profile recognises already sits,
 /// in `target_folder` (for multi-disc album roots) or the track's folder.
@@ -1992,32 +2074,10 @@ fn cover_file(
     else {
         return Ok(None);
     };
-    let patterns: Vec<Vec<char>> = art
-        .local_file_patterns
-        .iter()
-        .map(|pattern| pattern.to_lowercase().chars().collect())
-        .collect();
-    let has_cover = |root: &str, folder: &str| {
-        ctx.sandbox
-            .resolve_no_symlink(root, if folder.is_empty() { "." } else { folder })
-            .ok()
-            .and_then(|dir| std::fs::read_dir(dir).ok())
-            .is_some_and(|entries| {
-                entries.flatten().any(|entry| {
-                    let name: Vec<char> = entry
-                        .file_name()
-                        .to_string_lossy()
-                        .to_lowercase()
-                        .chars()
-                        .collect();
-                    // A `cover.*` file counts even when the profile lists
-                    // no patterns: it is where this one would go.
-                    name.starts_with(&['c', 'o', 'v', 'e', 'r', '.'])
-                        || patterns.iter().any(|pattern| glob(pattern, &name))
-                })
-            })
-    };
-    if has_cover(cover_root, &dest_folder) || has_cover(&track.root_id, &source_folder) {
+    let patterns = cover_patterns(ctx);
+    if folder_has_cover(ctx, cover_root, &dest_folder, &patterns)
+        || folder_has_cover(ctx, &track.root_id, &source_folder, &patterns)
+    {
         return Ok(None);
     }
     let extension = cover_extension(&rendered.mime);
@@ -3575,6 +3635,7 @@ pub(super) fn plan_album_raw(
         &mut release,
         !person,
         exact,
+        cover_on_disk(ctx, tracks),
         ctx.live,
         ctx.persist_side_effects,
     );
@@ -3787,6 +3848,7 @@ pub fn plan_one(
                 &mut release,
                 false,
                 false,
+                cover_on_disk(ctx, std::slice::from_ref(track)),
                 ctx.live,
                 ctx.persist_side_effects,
             );

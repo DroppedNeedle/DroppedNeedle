@@ -300,10 +300,12 @@
 			const parts: string[] = [];
 			const ready = shown.summary.ready_bundle_count;
 			const needsCall = shown.summary.needs_call_bundle_count;
-			const unchanged = shown.summary.organized_bundle_count;
+			const later = shown.summary.deferred_no_change_bundle_count;
+			const unchanged = shown.summary.organized_bundle_count - later;
 			if (ready > 0) parts.push(`${ready} ready`);
 			if (needsCall > 0) parts.push(`${needsCall} ${needsCall === 1 ? 'needs' : 'need'} a check`);
 			if (unchanged > 0) parts.push(`${unchanged} already match`);
+			if (later > 0) parts.push(`${later} to finish later`);
 			return {
 				kind: 'done',
 				text: parts.length > 0 ? parts.join(' · ') : 'Nothing to change',

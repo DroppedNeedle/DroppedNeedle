@@ -1,7 +1,7 @@
 //! Live status and pipeline counts for Library Management, computed strictly
 //! from SQLite and live settings with zero disk I/O.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use rusqlite::{OptionalExtension as _, params};
 use serde::{Deserialize, Serialize};
@@ -16,13 +16,15 @@ use super::settings::{
 };
 use super::sql::{
     OverviewActiveJobRow, OverviewLastDirectRunRow, OverviewRootCountRow, OverviewRuledAlbumRow,
-    OverviewRuledAlbumTrackRow, OverviewUndoableApplyRow,
+    OverviewRuledAlbumTrackRow, OverviewStaleRulesAlbumRow, OverviewUndoableApplyRow,
 };
 use super::store;
 use crate::clock::at_secs;
 use crate::jobs::{ManagementPhase, OperationState};
 use crate::scan::models::EffectivePolicy;
-use droppedneedle_kernel::runtime_config::secret_sections::IdentificationPolicy;
+use crate::scan::roots::RootRegistry;
+use droppedneedle_kernel::runtime_config::secret_sections::{IdentificationPolicy, TypedLibrary};
+use droppedneedle_kernel::runtime_config::sections::LibraryManagement;
 
 /// DB-only automatic management activation state for a library root.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
@@ -132,6 +134,78 @@ fn policy_str(policy: IdentificationPolicy) -> &'static str {
     }
 }
 
+/// Resolve each library folder's pinned management profile in
+/// `library.library_roots` order, along with the root ids carrying subfolder
+/// policy rules.
+fn root_pins(
+    stored: &LibraryManagement,
+    library: &TypedLibrary,
+    registry: &RootRegistry,
+) -> (Vec<RootPinPayload>, Vec<String>) {
+    let mut root_pins = Vec::with_capacity(library.library_roots.len());
+    let mut ruled_root_ids = Vec::new();
+    for root in &library.library_roots {
+        let assignment = profile::root_assignment(stored, &root.id);
+        let enabled = assignment.enabled;
+        let resolved_profile = pin_profile(stored, &assignment).ok();
+        let resolved_scripts = resolved_profile
+            .as_ref()
+            .and_then(|effective| pin_naming_scripts(stored, effective).ok());
+        let resolved_tagging_key = resolved_profile.as_ref().and_then(|effective| {
+            let mut pairs = Vec::with_capacity(effective.metadata.tagging_script_ids.len());
+            for script_id in &effective.metadata.tagging_script_ids {
+                let script = stored
+                    .tagging_scripts
+                    .iter()
+                    .find(|script| &script.id == script_id)?;
+                pairs.push(format!("{}:{}", script.id, script.revision));
+            }
+            Some(pairs.join("\n"))
+        });
+        let (profile_id, profile_revisions, naming_revision, tagging_scripts_key) =
+            match (resolved_profile, resolved_scripts, resolved_tagging_key) {
+                (Some(effective), Some((standard, multi_disc)), Some(tagging_key)) => {
+                    let current_rev = profile_revision(&effective);
+                    let mut revisions = vec![current_rev];
+                    revisions.extend(profile::pre_migration_revisions(&effective));
+                    let naming_rev = naming_policy_revision(&standard, multi_disc.as_ref());
+                    (effective.id, revisions, naming_rev, tagging_key)
+                }
+                _ => (String::new(), Vec::new(), String::new(), String::new()),
+            };
+        let has_rules = registry
+            .resolve(&root.id)
+            .is_some_and(|resolved| !resolved.rules.is_empty());
+        if has_rules {
+            ruled_root_ids.push(root.id.clone());
+        }
+        root_pins.push(RootPinPayload {
+            root_id: root.id.clone(),
+            policy: policy_str(root.policy),
+            enabled,
+            has_rules,
+            profile_id,
+            profile_revisions,
+            naming_revision,
+            tagging_scripts_key,
+        });
+    }
+    (root_pins, ruled_root_ids)
+}
+
+/// Whether any track of an album lies under a subfolder rule that refuses writes.
+fn refuses_writes(registry: &RootRegistry, tracks: &[&OverviewRuledAlbumTrackRow]) -> bool {
+    tracks.is_empty()
+        || tracks.iter().any(|track| {
+            registry.resolve(&track.root_id).is_none_or(|root| {
+                matches!(
+                    root.policy_for(&root.path.join(&track.relative_path)),
+                    EffectivePolicy::LocalMetadata | EffectivePolicy::Excluded
+                )
+            })
+        })
+}
+
 fn profile_name_from_json(json: &str) -> String {
     serde_json::from_str::<serde_json::Value>(json)
         .ok()
@@ -178,106 +252,57 @@ impl Management {
         let now = self.parts.clock.now_secs();
         let registry = self.parts.core.live_registry();
 
-        let mut root_pins: Vec<RootPinPayload> = Vec::with_capacity(library.library_roots.len());
-        let mut ruled_root_ids: Vec<String> = Vec::new();
-        let mut root_meta: Vec<(
+        let (root_pins, ruled_root_ids) = root_pins(&stored, &library, &registry);
+        let root_meta: Vec<(
             String,
             String,
             IdentificationPolicy,
             bool,
             String,
             RootActivationState,
-        )> = Vec::with_capacity(library.library_roots.len());
-
-        for root in &library.library_roots {
-            let assignment = profile::root_assignment(&stored, &root.id);
-            let enabled = assignment.enabled;
-            let assigned_profile_id = assignment
-                .profile_id
-                .clone()
-                .unwrap_or_else(|| stored.default_profile_id.clone());
-            let resolved_profile = pin_profile(&stored, &assignment).ok();
-            let resolved_scripts = resolved_profile
-                .as_ref()
-                .and_then(|effective| pin_naming_scripts(&stored, effective).ok());
-            let resolved_tagging_key = resolved_profile.as_ref().and_then(|effective| {
-                let mut pairs = Vec::with_capacity(effective.metadata.tagging_script_ids.len());
-                for script_id in &effective.metadata.tagging_script_ids {
-                    let script = stored
-                        .tagging_scripts
-                        .iter()
-                        .find(|script| &script.id == script_id)?;
-                    pairs.push(format!("{}:{}", script.id, script.revision));
-                }
-                Some(pairs.join("\n"))
-            });
-
-            let root_policy_rev = root_policy_revs
-                .get(&root.id)
-                .cloned()
-                .unwrap_or_else(|| crate::policy::root_revision(root));
-            let activation_state = if !active_automatic(Some(&assignment)) {
-                RootActivationState::Off
-            } else if !policy_valid
-                || resolved_profile.is_none()
-                || resolved_scripts.is_none()
-                || resolved_tagging_key.is_none()
-            {
-                RootActivationState::Blocked
-            } else if activation_is_current_for_root(
-                &stored,
-                &assignment,
-                Some(&root_policy_rev),
-                &policy_rev,
-            ) || migration_carry_applies_for_root(
-                &stored,
-                &assignment,
-                Some(&root_policy_rev),
-                &policy_rev,
-            ) {
-                RootActivationState::Active
-            } else {
-                RootActivationState::Stale
-            };
-
-            let (profile_id, profile_revisions, naming_revision, tagging_scripts_key) =
-                match (resolved_profile, resolved_scripts, resolved_tagging_key) {
-                    (Some(effective), Some((standard, multi_disc)), Some(tagging_key)) => {
-                        let current_rev = profile_revision(&effective);
-                        let mut revisions = vec![current_rev];
-                        revisions.extend(profile::pre_migration_revisions(&effective));
-                        let naming_rev = naming_policy_revision(&standard, multi_disc.as_ref());
-                        (effective.id, revisions, naming_rev, tagging_key)
-                    }
-                    _ => (String::new(), Vec::new(), String::new(), String::new()),
+        )> = library
+            .library_roots
+            .iter()
+            .zip(&root_pins)
+            .map(|(root, pin)| {
+                let assignment = profile::root_assignment(&stored, &root.id);
+                let assigned_profile_id = assignment
+                    .profile_id
+                    .clone()
+                    .unwrap_or_else(|| stored.default_profile_id.clone());
+                let root_policy_rev = root_policy_revs
+                    .get(&root.id)
+                    .cloned()
+                    .unwrap_or_else(|| crate::policy::root_revision(root));
+                let activation_state = if !active_automatic(Some(&assignment)) {
+                    RootActivationState::Off
+                } else if !policy_valid || pin.profile_id.is_empty() {
+                    RootActivationState::Blocked
+                } else if activation_is_current_for_root(
+                    &stored,
+                    &assignment,
+                    Some(&root_policy_rev),
+                    &policy_rev,
+                ) || migration_carry_applies_for_root(
+                    &stored,
+                    &assignment,
+                    Some(&root_policy_rev),
+                    &policy_rev,
+                ) {
+                    RootActivationState::Active
+                } else {
+                    RootActivationState::Stale
                 };
-
-            let has_rules = registry
-                .resolve(&root.id)
-                .is_some_and(|resolved| !resolved.rules.is_empty());
-            if has_rules {
-                ruled_root_ids.push(root.id.clone());
-            }
-
-            root_pins.push(RootPinPayload {
-                root_id: root.id.clone(),
-                policy: policy_str(root.policy),
-                enabled,
-                has_rules,
-                profile_id,
-                profile_revisions,
-                naming_revision,
-                tagging_scripts_key,
-            });
-            root_meta.push((
-                root.id.clone(),
-                root.label.clone(),
-                root.policy,
-                enabled,
-                assigned_profile_id,
-                activation_state,
-            ));
-        }
+                (
+                    root.id.clone(),
+                    root.label.clone(),
+                    root.policy,
+                    pin.enabled,
+                    assigned_profile_id,
+                    activation_state,
+                )
+            })
+            .collect();
 
         let pins_json = serde_json::to_string(&root_pins)?;
         let ruled_roots_json = (!ruled_root_ids.is_empty())
@@ -363,7 +388,8 @@ impl Management {
                                 let buckets = store::preview_album_bucket_counts(conn, &row.id)?;
                                 (
                                     buckets.needs_call,
-                                    buckets.organized + summary.organized_album_count,
+                                    (buckets.organized - buckets.deferred_no_change)
+                                        + summary.organized_album_count,
                                     buckets.deferred,
                                     buckets.stale,
                                 )
@@ -371,14 +397,18 @@ impl Management {
                                 let buckets = store::preview_album_bucket_counts(conn, &row.id)?;
                                 (
                                     summary.needs_call_bundle_count,
-                                    summary.organized_bundle_count + summary.organized_album_count,
+                                    (summary.organized_bundle_count
+                                        - summary.deferred_no_change_bundle_count)
+                                        + summary.organized_album_count,
                                     summary.deferred_bundle_count,
                                     buckets.stale,
                                 )
                             } else {
                                 (
                                     summary.needs_call_bundle_count,
-                                    summary.organized_bundle_count + summary.organized_album_count,
+                                    (summary.organized_bundle_count
+                                        - summary.deferred_no_change_bundle_count)
+                                        + summary.organized_album_count,
                                     summary.deferred_bundle_count,
                                     0,
                                 )
@@ -481,36 +511,31 @@ impl Management {
                 };
                 let sql_policy_allowed =
                     !matches!(album.root_policy.as_str(), "local_metadata" | "excluded");
-                let effective_disallowed =
+                let effective_allowed = !refuses_writes(
+                    &registry,
                     tracks_by_album
                         .get(album.album_id.as_str())
-                        .is_none_or(|tracks| {
-                            tracks.is_empty()
-                                || tracks.iter().any(|track| {
-                                    registry.resolve(&track.root_id).is_none_or(|root| {
-                                        matches!(
-                                            root.policy_for(&root.path.join(&track.relative_path)),
-                                            EffectivePolicy::LocalMetadata
-                                                | EffectivePolicy::Excluded
-                                        )
-                                    })
-                                })
-                        });
-                let effective_allowed = !effective_disallowed;
+                        .map(Vec::as_slice)
+                        .unwrap_or(&[]),
+                );
 
-                let base_waiting = album.root_enabled
+                let base_actionable = album.root_enabled
                     && !album.has_disabled_track
                     && !album.has_held_track
                     && (album.is_matched || (album.is_custom && !album.is_flagged))
                     && !album.is_excluded
                     && !album.is_taken_over
                     && !album.is_organized
-                    && !(album.is_managed_but_for_sources && album.has_deferred_retry)
                     && !album.has_queue_error;
-                let sql_waiting =
-                    base_waiting && sql_policy_allowed && !album.has_disallowed_root_track;
-                let eff_waiting = base_waiting && effective_allowed;
+                let sql_allowed = sql_policy_allowed && !album.has_disallowed_root_track;
+                let waiting_clean = !(album.is_managed_but_for_sources && album.has_deferred_retry);
+                let sql_waiting = base_actionable && sql_allowed && waiting_clean;
+                let eff_waiting = base_actionable && effective_allowed && waiting_clean;
                 entry.waiting_clean_albums += i64::from(eff_waiting) - i64::from(sql_waiting);
+
+                let sql_stale = base_actionable && sql_allowed && album.has_stale_rules;
+                let eff_stale = base_actionable && effective_allowed && album.has_stale_rules;
+                entry.stale_rules_albums += i64::from(eff_stale) - i64::from(sql_stale);
 
                 let base_needs_call = album.root_enabled
                     && !album.is_excluded
@@ -583,5 +608,78 @@ impl Management {
             last_direct_run,
             recent_undoable_apply,
         })
+    }
+
+    /// Album ids that follow older rules than their current root assignments,
+    /// matching the overview's `stale_rules_albums` after subfolder policy
+    /// checks. Blocking.
+    pub(super) fn stale_rules_album_ids(&self) -> Result<HashSet<String>, ManagementError> {
+        let stored = self.settings()?;
+        let library = self
+            .parts
+            .settings
+            .library
+            .get()
+            .map_err(|error| ManagementError::Store(error.to_string()))?;
+        let registry = self.parts.core.live_registry();
+        let (pins, ruled_root_ids) = root_pins(&stored, &library, &registry);
+        let pins_json = serde_json::to_string(&pins)?;
+        let ruled_roots_json = (!ruled_root_ids.is_empty())
+            .then(|| serde_json::to_string(&ruled_root_ids))
+            .transpose()?;
+        let ruled_for_rows = ruled_roots_json.as_deref().unwrap_or("[]");
+        self.parts
+            .db
+            .read_blocking("management.stale_rules_album_ids", |conn| {
+                // A background read whose statements must agree: one
+                // snapshot, so the stale albums and their ruled tracks are
+                // paired from the same state.
+                let rows = conn
+                    .prepare_cached(super::sql::OVERVIEW_STALE_RULES_ALBUMS.text())?
+                    .query_map(
+                        params![pins_json, ruled_for_rows],
+                        OverviewStaleRulesAlbumRow::read,
+                    )?
+                    .collect::<rusqlite::Result<Vec<_>>>()?;
+                if rows.is_empty() {
+                    return Ok::<_, ManagementError>(HashSet::new());
+                }
+                let mut tracks_by_album: HashMap<String, Vec<OverviewRuledAlbumTrackRow>> =
+                    HashMap::new();
+                if ruled_roots_json.is_some() {
+                    let ruled_candidates: Vec<&str> = rows
+                        .iter()
+                        .filter(|row| row.touches_ruled_root)
+                        .map(|row| row.album_id.as_str())
+                        .collect();
+                    if !ruled_candidates.is_empty() {
+                        let candidates_json = serde_json::to_string(&ruled_candidates)?;
+                        let tracks = conn
+                            .prepare_cached(super::sql::RULED_TRACKS_OF_ALBUMS.text())?
+                            .query_map(params![candidates_json], OverviewRuledAlbumTrackRow::read)?
+                            .collect::<rusqlite::Result<Vec<_>>>()?;
+                        for track in tracks {
+                            tracks_by_album
+                                .entry(track.album_id.clone())
+                                .or_default()
+                                .push(track);
+                        }
+                    }
+                }
+                let mut stale = HashSet::new();
+                for row in rows {
+                    let allowed = match tracks_by_album.get(&row.album_id) {
+                        Some(tracks) => {
+                            let refs: Vec<&OverviewRuledAlbumTrackRow> = tracks.iter().collect();
+                            !refuses_writes(&registry, &refs)
+                        }
+                        None => row.sql_policy_allowed,
+                    };
+                    if allowed {
+                        stale.insert(row.album_id);
+                    }
+                }
+                Ok(stale)
+            })
     }
 }

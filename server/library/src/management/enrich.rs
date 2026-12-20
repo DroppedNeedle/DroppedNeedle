@@ -647,6 +647,8 @@ pub struct ReplayGainValues {
 /// first; `automatic` runs ask at background priority. `exact_edition`
 /// says the album's match is an accepted exact release nobody marked as
 /// looking wrong: only then is the archive asked for that edition's cover.
+/// `cover_on_disk` says an external-only profile already has a folder cover,
+/// so the archive is not asked.
 ///
 /// A source `live` leaves out is read from local caches only and marked
 /// deferred when uncached, without a network call.
@@ -658,6 +660,7 @@ pub fn gather(
     release: &mut Release,
     automatic: bool,
     exact_edition: bool,
+    cover_on_disk: bool,
     live: LiveSources,
     persist_side_effects: bool,
 ) -> AlbumExtras {
@@ -680,7 +683,10 @@ pub fn gather(
     };
     let release = &*release;
     let artwork = &profile.artwork;
-    if !super::custom::is_local(release) && (artwork.embedded_enabled || artwork.external_enabled) {
+    if !cover_on_disk
+        && !super::custom::is_local(release)
+        && (artwork.embedded_enabled || artwork.external_enabled)
+    {
         let release_id = if super::custom::is_synthetic(release) {
             ""
         } else {
@@ -736,6 +742,8 @@ pub fn gather(
     if profile.genres.enabled
         && profile.genres.sources.contains(&GenreSource::Listenbrainz)
         && !release.release_group_id.is_empty()
+        && !super::custom::is_local(release)
+        && !super::profile::genre_kept(profile)
     {
         extras.genres.listenbrainz = match live.mode(Source::Listenbrainz) {
             PlanEnrichmentMode::LiveFetch => source_genres(wait(
@@ -781,7 +789,7 @@ fn source_genres(answer: Option<GenreAnswer>) -> super::genre::SourceGenres {
 /// What LRCLIB said about one file's lyrics.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum LyricsAnswer {
-    /// The profile does not manage lyrics.
+    /// The profile does not manage lyrics, or local files already satisfy the rule.
     Off,
     /// LRCLIB could not be asked now.
     Deferred,

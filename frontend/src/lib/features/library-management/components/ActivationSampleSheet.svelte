@@ -591,7 +591,7 @@
 								<p class="mt-0.5 text-muted">
 									{detail.summary.ready_bundle_count.toLocaleString()} ready ·
 									{detail.summary.needs_call_bundle_count.toLocaleString()} need attention ·
-									{detail.summary.organized_bundle_count.toLocaleString()} already organized
+									{detail.summary.organized_bundle_count.toLocaleString()} need no changes
 								</p>
 							{:else if isReady}
 								<p class="mt-0.5 text-muted">Full folder preview is ready to confirm.</p>

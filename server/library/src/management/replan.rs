@@ -471,6 +471,7 @@ impl Management {
                 summary.needs_call_bundle_count = buckets.needs_call;
                 summary.organized_bundle_count = buckets.organized;
                 summary.deferred_bundle_count = buckets.deferred;
+                summary.deferred_no_change_bundle_count = buckets.deferred_no_change;
                 store::update_snapshot_summary(tx, job_id, &summary, commit_now)?;
                 store::bump_plan_changed(tx, job_id)?;
 

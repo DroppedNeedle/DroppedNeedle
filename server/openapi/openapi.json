@@ -70217,6 +70217,7 @@
           "needs_call_bundle_count",
           "organized_bundle_count",
           "deferred_bundle_count",
+          "deferred_no_change_bundle_count",
           "eligible_count",
           "warning_count",
           "blocked_count",
@@ -70253,6 +70254,11 @@
             "type": "integer",
             "format": "int64",
             "description": "Unfiltered album bundles without blockers that had at least one deferred enrichment source."
+          },
+          "deferred_no_change_bundle_count": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Unfiltered album bundles with no changes that had at least one deferred enrichment source."
           },
           "deferred_sources": {
             "type": "object",

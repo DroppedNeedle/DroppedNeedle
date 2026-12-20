@@ -680,10 +680,23 @@ droppedneedle_kernel::sql! {
             OR (te.release_track_mbid IS NULL AND c.manifest_id IS NOT NULL AND i.applied_release_track_mbid = 'custom:' || c.manifest_id) \
             OR (te.release_track_mbid IS NULL AND c.manifest_id IS NULL) \
         ))";
-    /// Pipeline counts per library root over live owned albums, computed
-    /// strictly in SQLite without disk I/O. `?1` is a JSON array of root pin
-    /// objects `{root_id, policy, enabled, has_rules, profile_id, profile_revisions, naming_revision, tagging_scripts_key}`.
-    pub(super) OVERVIEW_ROOT_COUNTS = "WITH root_pins AS ( \
+    /// A track following older rules than its root pin `rp` (with profile
+    /// revision join `rpr`, tagging-script joins `jsc`/`jrs`/`jps`, and
+    /// management state `s`).
+    pub(super) fragment OVERVIEW_TRACK_STALE_RULES = "(rp.profile_id <> '' \
+        AND s.last_outcome = 'succeeded' \
+        AND ( \
+            s.applied_profile_id IS NOT rp.profile_id \
+            OR rpr.profile_rev IS NULL \
+            OR s.applied_naming_script_revision IS NOT rp.naming_revision \
+            OR jsc.job_id IS NULL \
+            OR COALESCE(jrs.tagging_scripts_key, jps.tagging_scripts_key, jsc.tagging_scripts_key) IS NOT rp.tagging_scripts_key \
+        ))";
+    /// Live owned album states with their root pins `?1` (a JSON array of
+    /// `{root_id, policy, enabled, has_rules, profile_id, profile_revisions,
+    /// naming_revision, tagging_scripts_key}`), shared by the overview root
+    /// counts and the Review updates stale-rules selection.
+    pub(super) fragment OVERVIEW_ALBUM_STATES = "WITH root_pins AS ( \
             SELECT json_extract(value, '$.root_id') AS root_id, \
                    json_extract(value, '$.policy') AS policy, \
                    COALESCE(json_extract(value, '$.enabled'), 1) AS root_enabled, \
@@ -746,18 +759,7 @@ droppedneedle_kernel::sql! {
                    SUM(CASE WHEN EXISTS (SELECT 1 FROM library_scan_held_scopes h WHERE " + (held!("t", "h")) + ") THEN 1 ELSE 0 END) > 0 AS has_held_track, \
                    SUM(CASE WHEN rp.root_enabled = 0 THEN 1 ELSE 0 END) > 0 AS has_disabled_track, \
                    SUM(CASE WHEN rp.policy IN ('local_metadata', 'excluded') AND rp.has_rules = 0 THEN 1 ELSE 0 END) > 0 AS has_disallowed_root_track, \
-                   SUM(CASE WHEN COALESCE( \
-                       rp.profile_id <> '' \
-                       AND s.last_outcome = 'succeeded' \
-                       AND ( \
-                           s.applied_profile_id IS NOT rp.profile_id \
-                           OR rpr.profile_rev IS NULL \
-                           OR s.applied_naming_script_revision IS NOT rp.naming_revision \
-                           OR jsc.job_id IS NULL \
-                           OR COALESCE(jrs.tagging_scripts_key, jps.tagging_scripts_key, jsc.tagging_scripts_key) IS NOT rp.tagging_scripts_key \
-                       ), \
-                       0 \
-                   ) = 1 THEN 1 ELSE 0 END) AS stale_rule_tracks \
+                   SUM(CASE WHEN COALESCE(" + OVERVIEW_TRACK_STALE_RULES + ", 0) = 1 THEN 1 ELSE 0 END) AS stale_rule_tracks \
             FROM root_pins rp \
             JOIN local_tracks t ON t.root_id = rp.root_id AND +t.availability = 'indexed' \
             JOIN local_albums a ON a.id = t.local_album_id AND " + (owned_album!("a")) + " \
@@ -773,7 +775,8 @@ droppedneedle_kernel::sql! {
             GROUP BY t.local_album_id \
         ), \
         album_flags AS ( \
-            SELECT a.root_id AS root_id, \
+            SELECT a.id AS album_id, \
+                   a.root_id AS root_id, \
                    (ae.local_album_id IS NOT NULL AND " + (accepted!("ae")) + ") AS is_matched, \
                    (" + (match_flagged!("a.id")) + ") AS is_flagged, \
                    (c.manifest_id IS NOT NULL) AS is_custom, \
@@ -807,18 +810,36 @@ droppedneedle_kernel::sql! {
             LEFT JOIN library_custom_edition_active c ON c.local_album_id = a.id \
             LEFT JOIN album_track_stats ats ON ats.album_id = a.id \
             WHERE " + (owned_album!("a")) + " \
-        ) \
-        SELECT root_id, \
+        ), \
+        album_states AS ( \
+            SELECT f.*, \
+                   (f.root_enabled = 1 AND NOT f.has_disabled_track AND NOT f.has_held_track AND (f.is_matched OR (f.is_custom AND NOT f.is_flagged)) AND NOT f.is_excluded AND NOT f.is_taken_over AND NOT f.is_organized AND NOT f.has_queue_error) AS base_actionable, \
+                   (f.root_policy NOT IN ('local_metadata', 'excluded') AND NOT f.has_disallowed_root_track) AS sql_policy_allowed \
+            FROM album_flags f \
+        )";
+    /// Pipeline counts per library root over live owned albums, computed
+    /// strictly in SQLite without disk I/O. `?1` is a JSON array of root pin
+    /// objects `{root_id, policy, enabled, has_rules, profile_id, profile_revisions, naming_revision, tagging_scripts_key}`.
+    pub(super) OVERVIEW_ROOT_COUNTS = OVERVIEW_ALBUM_STATES + " SELECT root_id, \
                COUNT(*) AS total_albums, \
                COALESCE(SUM(CASE WHEN is_matched THEN 1 ELSE 0 END), 0) AS matched_albums, \
                COALESCE(SUM(CASE WHEN root_policy NOT IN ('local_metadata', 'excluded') AND (is_flagged OR is_looks_wrong OR has_pending_review) THEN 1 ELSE 0 END), 0) AS needs_identification_albums, \
                COALESCE(SUM(CASE WHEN is_organized THEN 1 ELSE 0 END), 0) AS organized_albums, \
-               COALESCE(SUM(CASE WHEN root_enabled = 1 AND NOT is_excluded AND NOT is_taken_over AND NOT is_organized AND has_stale_rules THEN 1 ELSE 0 END), 0) AS stale_rules_albums, \
-               COALESCE(SUM(CASE WHEN root_enabled = 1 AND NOT has_disabled_track AND NOT has_held_track AND NOT has_disallowed_root_track AND (is_matched OR (is_custom AND NOT is_flagged)) AND NOT is_excluded AND NOT is_taken_over AND root_policy NOT IN ('local_metadata', 'excluded') AND NOT is_organized AND NOT (is_managed_but_for_sources AND has_deferred_retry) AND NOT has_queue_error THEN 1 ELSE 0 END), 0) AS waiting_clean_albums, \
+               COALESCE(SUM(CASE WHEN base_actionable AND sql_policy_allowed AND has_stale_rules THEN 1 ELSE 0 END), 0) AS stale_rules_albums, \
+               COALESCE(SUM(CASE WHEN base_actionable AND sql_policy_allowed AND NOT (is_managed_but_for_sources AND has_deferred_retry) THEN 1 ELSE 0 END), 0) AS waiting_clean_albums, \
                COALESCE(SUM(CASE WHEN root_enabled = 1 AND NOT is_excluded AND root_policy NOT IN ('local_metadata', 'excluded') AND (is_taken_over OR has_queue_error OR is_flagged) THEN 1 ELSE 0 END), 0) AS needs_call_albums, \
                COALESCE(SUM(CASE WHEN is_excluded THEN 1 ELSE 0 END), 0) AS excluded_albums \
-        FROM album_flags \
+        FROM album_states \
         GROUP BY root_id";
+    /// Live owned albums that follow older rules than their root pins `?1`
+    /// (see [`OVERVIEW_ROOT_COUNTS`]), with whether their own root policy
+    /// allows organizing and whether any track sits under one of the ruled
+    /// roots in `?2` (a JSON array of root ids).
+    pub(super) OVERVIEW_STALE_RULES_ALBUMS = OVERVIEW_ALBUM_STATES + " SELECT album_id, sql_policy_allowed, \
+        EXISTS (SELECT 1 FROM local_tracks rt WHERE rt.local_album_id = album_states.album_id \
+          AND +rt.availability = 'indexed' \
+          AND rt.root_id IN (SELECT value FROM json_each(?2))) AS touches_ruled_root \
+        FROM album_states WHERE base_actionable AND has_stale_rules";
     /// Per-album overview flags for albums having at least one indexed track
     /// under any root in `?2` (JSON array of root ids carrying subfolder policy
     /// rules), used to adjust root-level policy counts via `Root::policy_for`.
@@ -898,7 +919,8 @@ droppedneedle_kernel::sql! {
                    SUM(CASE WHEN s.last_outcome = 'managed' THEN 1 ELSE 0 END) AS managed_outcome_tracks, \
                    SUM(CASE WHEN EXISTS (SELECT 1 FROM library_scan_held_scopes h WHERE " + (held!("t", "h")) + ") THEN 1 ELSE 0 END) > 0 AS has_held_track, \
                    SUM(CASE WHEN rp.root_enabled = 0 THEN 1 ELSE 0 END) > 0 AS has_disabled_track, \
-                   SUM(CASE WHEN rp.policy IN ('local_metadata', 'excluded') AND rp.has_rules = 0 THEN 1 ELSE 0 END) > 0 AS has_disallowed_root_track \
+                   SUM(CASE WHEN rp.policy IN ('local_metadata', 'excluded') AND rp.has_rules = 0 THEN 1 ELSE 0 END) > 0 AS has_disallowed_root_track, \
+                   SUM(CASE WHEN COALESCE(" + OVERVIEW_TRACK_STALE_RULES + ", 0) = 1 THEN 1 ELSE 0 END) AS stale_rule_tracks \
             FROM ruled_albums ra \
             CROSS JOIN local_tracks t ON t.local_album_id = ra.album_id AND +t.availability = 'indexed' \
             CROSS JOIN root_pins rp ON rp.root_id = t.root_id \
@@ -940,7 +962,9 @@ droppedneedle_kernel::sql! {
                 AND NOT EXISTS (SELECT 1 FROM library_album_takeovers tk WHERE tk.local_album_id = a.id AND tk.handed_back_at IS NULL) \
                 AND COALESCE(ats.track_count, 0) > 0 \
                 AND COALESCE(ats.unmanaged_but_for_sources_tracks, 1) = 0 \
-                AND COALESCE(ats.managed_outcome_tracks, 0) > 0) AS is_managed_but_for_sources \
+                AND COALESCE(ats.managed_outcome_tracks, 0) > 0) AS is_managed_but_for_sources, \
+               (rp.root_id IS NOT NULL AND COALESCE(rp.profile_id, '') <> '' \
+                AND COALESCE(ats.stale_rule_tracks, 0) > 0) AS has_stale_rules \
         FROM ruled_albums ra \
         CROSS JOIN local_albums a ON a.id = ra.album_id AND " + (owned_album!("a")) + " \
         LEFT JOIN root_pins rp ON rp.root_id = a.root_id \
@@ -961,93 +985,13 @@ droppedneedle_kernel::sql! {
         ) \
           AND +t.availability = 'indexed' \
         ORDER BY t.local_album_id, t.id";
-    /// Filter candidate album ids (`?1` JSON array) to only those following
-    /// older rules relative to the preview's per-root pins (`?2` JSON array of
-    /// `{root_id, profile_id, profile_revisions, naming_revision, tagging_scripts_key}`,
-    /// where `root_id = null` is the fallback pin), using the same predicate as
-    /// [`OVERVIEW_ROOT_COUNTS`] and excluding excluded and taken-over albums.
-    pub(super) STALE_RULES_ALBUMS = "WITH candidate_albums AS ( \
-            SELECT value AS album_id FROM json_each(?1) \
-        ), \
-        pin_entries AS ( \
-            SELECT json_extract(value, '$.root_id') AS root_id, \
-                   json_extract(value, '$.profile_id') AS profile_id, \
-                   json_extract(value, '$.profile_revisions') AS profile_revisions, \
-                   json_extract(value, '$.naming_revision') AS naming_revision, \
-                   COALESCE(json_extract(value, '$.tagging_scripts_key'), '') AS tagging_scripts_key \
-            FROM json_each(?2) \
-        ), \
-        pin_profile_revs AS ( \
-            SELECT pe.root_id, pr.value AS profile_rev \
-            FROM pin_entries pe, json_each(pe.profile_revisions) pr \
-        ), \
-        job_root_scripts AS ( \
-            SELECT js.job_id, \
-                   rp.key AS root_id, \
-                   json_extract(rp.value, '$.profile.id') AS profile_id, \
-                   COALESCE( \
-                       (SELECT group_concat(json_extract(ts.value, '$.id') || ':' || json_extract(ts.value, '$.revision'), char(10)) \
-                        FROM (SELECT value FROM json_each(rp.value, '$.tagging_scripts') ORDER BY CAST(key AS INTEGER)) ts), \
-                       '' \
-                   ) AS tagging_scripts_key \
-            FROM library_management_job_snapshots js, \
-                 json_each(js.profile_snapshot_json, '$.root_profiles') rp \
-            WHERE js.job_id IN ( \
-                SELECT DISTINCT s.last_operation_job_id \
-                FROM candidate_albums ca \
-                JOIN local_tracks t ON t.local_album_id = ca.album_id AND +t.availability = 'indexed' \
-                JOIN library_track_management_state s ON s.local_track_id = t.id \
-                WHERE s.last_operation_job_id IS NOT NULL \
-            ) \
-        ), \
-        job_profile_scripts AS ( \
-            SELECT job_id, \
-                   profile_id, \
-                   MIN(tagging_scripts_key) AS tagging_scripts_key \
-            FROM job_root_scripts \
-            WHERE profile_id IS NOT NULL \
-            GROUP BY job_id, profile_id \
-        ), \
-        job_scripts AS ( \
-            SELECT js.job_id, \
-                   COALESCE( \
-                       (SELECT group_concat(json_extract(ts.value, '$.id') || ':' || json_extract(ts.value, '$.revision'), char(10)) \
-                        FROM (SELECT value FROM json_each(js.profile_snapshot_json, '$.tagging_scripts') ORDER BY CAST(key AS INTEGER)) ts), \
-                       '' \
-                   ) AS tagging_scripts_key \
-            FROM library_management_job_snapshots js \
-            WHERE js.job_id IN ( \
-                SELECT DISTINCT s.last_operation_job_id \
-                FROM candidate_albums ca \
-                JOIN local_tracks t ON t.local_album_id = ca.album_id AND +t.availability = 'indexed' \
-                JOIN library_track_management_state s ON s.local_track_id = t.id \
-                WHERE s.last_operation_job_id IS NOT NULL \
-            ) \
-        ) \
-        SELECT DISTINCT ca.album_id \
-        FROM candidate_albums ca \
-        JOIN local_albums a ON a.id = ca.album_id AND " + (owned_album!("a")) + " \
-        JOIN local_tracks t ON t.local_album_id = a.id AND +t.availability = 'indexed' \
-        JOIN library_track_management_state s ON s.local_track_id = t.id \
-        LEFT JOIN pin_entries pe_root ON pe_root.root_id = t.root_id \
-        LEFT JOIN pin_entries pe_default ON pe_default.root_id IS NULL \
-        LEFT JOIN pin_profile_revs apr \
-          ON apr.root_id IS COALESCE(pe_root.root_id, pe_default.root_id) \
-         AND apr.profile_rev = s.applied_profile_revision \
-        LEFT JOIN job_scripts jsc ON jsc.job_id = s.last_operation_job_id \
-        LEFT JOIN job_root_scripts jrs ON jrs.job_id = s.last_operation_job_id AND jrs.root_id = t.root_id \
-        LEFT JOIN job_profile_scripts jps ON jps.job_id = s.last_operation_job_id AND jps.profile_id = s.applied_profile_id \
-        WHERE COALESCE(pe_root.profile_id, pe_default.profile_id, '') <> '' \
-          AND NOT EXISTS (SELECT 1 FROM library_management_exclusions ex WHERE ex.local_album_id = a.id) \
-          AND NOT EXISTS (SELECT 1 FROM library_album_takeovers tk WHERE tk.local_album_id = a.id AND tk.handed_back_at IS NULL) \
-          AND s.last_outcome = 'succeeded' \
-          AND ( \
-              s.applied_profile_id IS NOT COALESCE(pe_root.profile_id, pe_default.profile_id) \
-              OR apr.profile_rev IS NULL \
-              OR s.applied_naming_script_revision IS NOT COALESCE(pe_root.naming_revision, pe_default.naming_revision) \
-              OR jsc.job_id IS NULL \
-              OR COALESCE(jrs.tagging_scripts_key, jps.tagging_scripts_key, jsc.tagging_scripts_key) IS NOT COALESCE(pe_root.tagging_scripts_key, pe_default.tagging_scripts_key) \
-          )";
+    /// Indexed track paths of the named albums `?1` (JSON array), reading only
+    /// those albums' tracks by key (all their roots, so policy checks see
+    /// unruled-root tracks too).
+    pub(super) RULED_TRACKS_OF_ALBUMS = "SELECT t.local_album_id AS album_id, t.root_id, t.relative_path \
+        FROM json_each(?1) a \
+        CROSS JOIN local_tracks t ON t.local_album_id = a.value AND +t.availability = 'indexed' \
+        ORDER BY t.local_album_id, t.id";
     /// Most recent active/running management job for the overview card.
     pub(super) OVERVIEW_ACTIVE_JOB = "SELECT j.id, s.mode, s.phase, j.state, j.expected_work_count, \
         j.completed_count, j.succeeded_count, j.failed_count, j.created_at, j.updated_at \
@@ -1147,9 +1091,10 @@ droppedneedle_kernel::sql! {
     pub(super) PREVIEW_ALBUM_BUCKET_COUNTS = "SELECT \
         COALESCE(SUM(CASE WHEN blocked = 0 AND changed > 0 THEN 1 ELSE 0 END), 0) AS ready_count, \
         COALESCE(SUM(CASE WHEN blocked > 0 THEN 1 ELSE 0 END), 0) AS needs_call_count, \
-        COALESCE(SUM(CASE WHEN blocked = 0 AND changed = 0 AND deferred = 0 THEN 1 ELSE 0 END), 0) AS organized_count, \
+        COALESCE(SUM(CASE WHEN blocked = 0 AND changed = 0 THEN 1 ELSE 0 END), 0) AS organized_count, \
         COALESCE(SUM(CASE WHEN blocked = 0 AND deferred > 0 THEN 1 ELSE 0 END), 0) AS deferred_count, \
-        COALESCE(SUM(CASE WHEN stale > 0 THEN 1 ELSE 0 END), 0) AS stale_count \
+        COALESCE(SUM(CASE WHEN stale > 0 THEN 1 ELSE 0 END), 0) AS stale_count, \
+        COALESCE(SUM(CASE WHEN blocked = 0 AND changed = 0 AND deferred > 0 THEN 1 ELSE 0 END), 0) AS deferred_no_change_count \
         FROM ( \
             SELECT \
                 SUM(CASE WHEN i.eligibility IN ('blocked', 'stale') THEN 1 ELSE 0 END) AS blocked, \
@@ -1658,8 +1603,17 @@ droppedneedle_kernel::sql! {
         has_disallowed_root_track: bool,
         is_organized: bool,
         is_managed_but_for_sources: bool,
+        has_stale_rules: bool,
     }
-    pub(super) row OverviewRuledAlbumTrackRow for [OVERVIEW_RULED_ALBUM_TRACKS] {
+    pub(super) row OverviewStaleRulesAlbumRow for [OVERVIEW_STALE_RULES_ALBUMS] {
+        album_id: String,
+        sql_policy_allowed: bool,
+        touches_ruled_root: bool,
+    }
+    pub(super) row OverviewRuledAlbumTrackRow for [
+        OVERVIEW_RULED_ALBUM_TRACKS,
+        RULED_TRACKS_OF_ALBUMS,
+    ] {
         album_id: String,
         root_id: String,
         relative_path: String,

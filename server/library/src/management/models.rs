@@ -818,6 +818,10 @@ pub struct Summary {
     #[schema(required = true)]
     #[serde(default)]
     pub deferred_bundle_count: i64,
+    /// Unfiltered album bundles with no changes that had at least one deferred enrichment source.
+    #[schema(required = true)]
+    #[serde(default)]
+    pub deferred_no_change_bundle_count: i64,
     #[schema(required = true)]
     #[serde(default)]
     pub eligible_count: i64,

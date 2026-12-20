@@ -14,8 +14,8 @@ use crate::publish::{TagDocument, TagTarget, TagUpdate, TagUpdates};
 use crate::tags::{TagEdit, TagField, picard, save};
 use droppedneedle_kernel::runtime_config::sections::{
     FieldMode, GenreMode, LibraryManagement, LibraryManagementProfile,
-    LibraryManagementRootAssignment, LibraryManagementRootOverrides, MultiDiscNamingMode,
-    TaggingScript,
+    LibraryManagementRootAssignment, LibraryManagementRootOverrides, LyricsManagementSettings,
+    MultiDiscNamingMode, TaggingScript,
 };
 
 /// Freeze the profile a manual preview runs with: the stored profile with
@@ -901,6 +901,27 @@ pub struct FileInput<'a> {
     pub lyrics: &'a super::enrich::LyricsAnswer,
 }
 
+/// Whether preserved fields keep the file's genres untouched.
+pub(super) fn genre_kept(profile: &LibraryManagementProfile) -> bool {
+    profile
+        .metadata
+        .preserve_fields
+        .iter()
+        .any(|name| name == "genre")
+}
+
+/// Whether the plain-lyrics rule is already met without asking LRCLIB: plain
+/// lyrics are off, or "Preserve existing" is on and the file has lyrics.
+pub(super) fn plain_lyrics_met(settings: &LyricsManagementSettings, doc: &TagDocument) -> bool {
+    !settings.enabled
+        || !settings.write_plain
+        || (settings.preserve_existing
+            && doc
+                .managed
+                .field_or_spelling(TagField::Lyrics)
+                .is_some_and(|values| values.iter().any(|value| !value.trim().is_empty())))
+}
+
 /// Plan the tags for one file from its edition, the profile and its
 /// scripts. `writable` is false for containers the writer cannot tag:
 /// their tags are left as they are and the plan says so.
@@ -932,11 +953,7 @@ pub fn plan_tags(
     let before = desired.clone();
     let mut warnings = Vec::new();
     let mut deferred: Vec<String> = Vec::new();
-    let genre_kept = profile
-        .metadata
-        .preserve_fields
-        .iter()
-        .any(|name| name == "genre");
+    let genre_kept = genre_kept(profile);
     let local = super::custom::is_local(release);
     let custom = super::custom::is_custom(release);
     const LOCAL_SKIPPED_MBIDS: [TagField; 7] = [
@@ -986,12 +1003,9 @@ pub fn plan_tags(
     let lyrics_settings = &profile.enrichment.lyrics;
     if lyrics_settings.enabled && lyrics_settings.write_plain {
         section_fields.insert(TagField::Lyrics);
-        let has = desired
-            .get(TagField::Lyrics.name())
-            .is_some_and(|values| values.iter().any(|value| !value.trim().is_empty()));
-        if let super::enrich::LyricsAnswer::Found(found) = lyrics
+        if !plain_lyrics_met(lyrics_settings, doc)
+            && let super::enrich::LyricsAnswer::Found(found) = lyrics
             && let Some(plain) = &found.plain
-            && !(lyrics_settings.preserve_existing && has)
         {
             desired.insert(TagField::Lyrics.name().to_owned(), vec![plain.clone()]);
         }
@@ -3947,6 +3961,30 @@ mod tests {
                 );
             }
         }
+
+        let lyrics_doc: TagDocument = serde_json::from_value(serde_json::json!({
+            "managed": { "lyrics": ["Kept words"] },
+            "custom": {},
+        }))
+        .expect("document");
+        let mut lyrics_settings =
+            droppedneedle_kernel::runtime_config::sections::LyricsManagementSettings {
+                enabled: true,
+                write_plain: true,
+                write_synced: false,
+                preserve_existing: true,
+                required: false,
+            };
+        assert!(plain_lyrics_met(&lyrics_settings, &lyrics_doc));
+        lyrics_settings.preserve_existing = false;
+        assert!(!plain_lyrics_met(&lyrics_settings, &lyrics_doc));
+        lyrics_settings.preserve_existing = true;
+        let empty_lyrics: TagDocument = serde_json::from_value(serde_json::json!({
+            "managed": { "lyrics": ["   "] },
+            "custom": {},
+        }))
+        .expect("document");
+        assert!(!plain_lyrics_met(&lyrics_settings, &empty_lyrics));
     }
 
     /// Merge on a constrained format with `write_primary_only_for_constrained_formats`

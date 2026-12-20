@@ -548,13 +548,20 @@ describe('OrganizeTab', () => {
 	it('names a Review updates plan by its albums and sums up what it found', async () => {
 		h.shownPreview.data = {
 			ready_for_confirmation: true,
-			summary: { ready_bundle_count: 0, needs_call_bundle_count: 1, organized_bundle_count: 1 }
+			summary: {
+				ready_bundle_count: 0,
+				needs_call_bundle_count: 1,
+				organized_bundle_count: 2,
+				deferred_no_change_bundle_count: 1
+			}
 		};
 		await render(OrganizeTab, { onpreviewchange: h.onPreviewChange });
 
 		await page.getByRole('button', { name: 'Review updates' }).click();
 		await expect.element(page.getByText('Review updates · 2 albums')).toBeVisible();
-		await expect.element(page.getByText('1 needs a check · 1 already match')).toBeVisible();
+		await expect
+			.element(page.getByText('1 needs a check · 1 already match · 1 to finish later'))
+			.toBeVisible();
 		await expect.element(page.getByText('2 albums follow older rules.')).not.toBeInTheDocument();
 
 		await page.getByRole('button', { name: 'Close review updates' }).click();

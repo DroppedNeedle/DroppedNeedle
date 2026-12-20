@@ -20,6 +20,8 @@ pub struct ScriptedEnrichment {
     pub cached_edition: Option<CachePeek<Option<Cover>>>,
     /// Names of live (non-peek) provider calls made on this port.
     pub live_calls: std::sync::Mutex<Vec<String>>,
+    /// Album titles of the lyrics queries made (live or peek).
+    pub lyrics_asked: std::sync::Mutex<Vec<String>>,
     /// What the archive answers for the edition's own cover; `None`
     /// answers that it has none.
     pub edition: std::sync::Mutex<Option<Result<Option<Cover>, String>>>,
@@ -99,9 +101,12 @@ impl EnrichmentPort for ScriptedEnrichment {
 
     fn lyrics<'a>(
         &'a self,
-        _query: &'a LyricsQuery,
+        query: &'a LyricsQuery,
         _background: bool,
     ) -> BoxFuture<'a, Result<Option<LyricsFound>, String>> {
+        if let Ok(mut asked) = self.lyrics_asked.lock() {
+            asked.push(query.album.clone());
+        }
         if !self.live("lyrics") {
             return Box::pin(async { Err("lyrics is down".to_owned()) });
         }
@@ -111,8 +116,11 @@ impl EnrichmentPort for ScriptedEnrichment {
 
     fn peek_lyrics<'a>(
         &'a self,
-        _query: &'a LyricsQuery,
+        query: &'a LyricsQuery,
     ) -> BoxFuture<'a, CachePeek<Option<LyricsFound>>> {
+        if let Ok(mut asked) = self.lyrics_asked.lock() {
+            asked.push(query.album.clone());
+        }
         let answer = self.cached_lyrics.clone().unwrap_or(CachePeek::Uncached);
         Box::pin(async move { answer })
     }

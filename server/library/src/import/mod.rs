@@ -1893,6 +1893,7 @@ impl Imports {
             &mut effective_release,
             true,
             true,
+            false,
             LiveSources::ALL,
             true,
         );

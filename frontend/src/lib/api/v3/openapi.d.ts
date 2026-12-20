@@ -23027,6 +23027,11 @@ export interface components {
              * @description Unfiltered album bundles without blockers that had at least one deferred enrichment source.
              */
             deferred_bundle_count: number;
+            /**
+             * Format: int64
+             * @description Unfiltered album bundles with no changes that had at least one deferred enrichment source.
+             */
+            deferred_no_change_bundle_count: number;
             deferred_sources: {
                 [key: string]: number;
             };

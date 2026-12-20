@@ -1226,6 +1226,7 @@ impl Management {
             summary.needs_call_bundle_count = buckets.needs_call;
             summary.organized_bundle_count = buckets.organized;
             summary.deferred_bundle_count = buckets.deferred;
+            summary.deferred_no_change_bundle_count = buckets.deferred_no_change;
         }
         let plan_cleared = expired_unapplied(&snapshot, now)
             && !matches!(
@@ -3625,16 +3626,19 @@ impl Management {
                 )
             })
             .collect();
+        let stale = intent
+            .stale_rules_only
+            .then(|| self.stale_rules_album_ids())
+            .transpose()?;
         let albums = self
             .parts
             .db
             .read_blocking("management.preview_albums", |conn| {
-                let scopes = selection::albums(conn, &selection)?;
-                if intent.stale_rules_only {
-                    selection::filter_stale_rules(conn, scopes, &pinned)
-                } else {
-                    Ok(scopes)
+                let mut scopes = selection::albums(conn, &selection)?;
+                if let Some(stale) = stale.as_ref() {
+                    scopes.retain(|scope| stale.contains(&scope.album_id));
                 }
+                Ok::<_, ManagementError>(scopes)
             })?;
         let total_albums = albums.len() as i64;
         self.parts
@@ -3882,6 +3886,8 @@ impl Management {
             if !is_activation_dry_run && let Some(before_plan) = &before_plan {
                 let record_mode = if intent.direct_apply {
                     RecordMode::DirectApply
+                } else if intent.stale_rules_only {
+                    RecordMode::Review
                 } else {
                     RecordMode::Preview
                 };
@@ -3917,8 +3923,9 @@ impl Management {
                 AlbumBucket::Ready => summary.ready_bundle_count += 1,
                 AlbumBucket::NeedsCall => summary.needs_call_bundle_count += 1,
                 AlbumBucket::Organized => {
-                    if !has_deferred {
-                        summary.organized_bundle_count += 1;
+                    summary.organized_bundle_count += 1;
+                    if has_deferred {
+                        summary.deferred_no_change_bundle_count += 1;
                     }
                 }
             }

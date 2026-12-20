@@ -9784,8 +9784,10 @@ fn every_registered_statement_prepares() {
 /// once a day for each active person, in the background.
 /// The support bundle's counts, which count every track once when an admin
 /// downloads it.
-/// The library management overview's per-root counts, which scan every
-/// indexed track across configured roots when an admin opens the overview.
+/// The library management overview's per-root counts and the Review updates
+/// stale-rules selection, which share one album-state query that scans every
+/// indexed track across configured roots when an admin opens the overview or
+/// builds a Review updates plan.
 const TRACK_WALKS: &[&str] = &[
     "droppedneedle_catalog::collections::rotation::sql::ADDED_RECENTLY",
     "droppedneedle_catalog::collections::rotation::sql::NEVER_PLAYED",
@@ -9798,6 +9800,7 @@ const TRACK_WALKS: &[&str] = &[
     "droppedneedle_library::corrections::sql::CANDIDATES",
     "droppedneedle_library::duplicates::sql::DUPLICATE_ALBUMS",
     "droppedneedle_library::management::sql::OVERVIEW_ROOT_COUNTS",
+    "droppedneedle_library::management::sql::OVERVIEW_STALE_RULES_ALBUMS",
     "droppedneedle_library::loudness::sql::DUE",
     "droppedneedle_library::sound::sql::DUE",
     "droppedneedle_library::sound::sql::ANY_DUE",
@@ -10003,9 +10006,11 @@ const TRACK_WRITE_BREAKS: &[&str] = &[
 
 /// Intentional full scans of `local_albums`: catalog browse/count/letter/year
 /// pages, search LIKE queries, Discover shelves/anniversaries/release marks,
-/// library management and repair scope walks, reconcile/identify backfills,
-/// Jellyfin new/retired reads, support bundle counts, and the
-/// duplicates list (it finds albums that own no release group).
+/// library management and repair scope walks (including the overview's
+/// per-root counts and the Review updates stale-rules selection, which share
+/// one album-state query), reconcile/identify backfills, Jellyfin new/retired
+/// reads, support bundle counts, and the duplicates list (it finds albums that
+/// own no release group).
 const ALBUM_WALKS: &[&str] = &[
     "droppedneedle::admin::sql::BUNDLE_COUNTS",
     "droppedneedle_catalog::discover::engine::sources::sql::SET_SHELVES",
@@ -10037,6 +10042,7 @@ const ALBUM_WALKS: &[&str] = &[
     "droppedneedle_library::management::sql::ALBUMS_OF_ARTISTS",
     "droppedneedle_library::management::sql::FILTERED_ALBUMS",
     "droppedneedle_library::management::sql::OVERVIEW_ROOT_COUNTS",
+    "droppedneedle_library::management::sql::OVERVIEW_STALE_RULES_ALBUMS",
     "droppedneedle_library::reconcile::sql::GROUP_OWNED_ALBUMS",
     "droppedneedle_library::repairs::sql::COUNT_REPAIR_SCOPE",
     "droppedneedle_library::repairs::sql::EMPTY_DUPLICATE_CANDIDATES",

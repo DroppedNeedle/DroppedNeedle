@@ -1,17 +1,22 @@
 //! Whether an album is already organized: every file was last written by
-//! an applied run, or left as it was by a wide preview, of the same
-//! profile, naming and tagging scripts, from the edition, release, track
-//! match and kept tag values it has now, and is still where and as that
-//! run left it. Automatic management and wide previews share this one
-//! check. It reads rows and stats only, never tags or bytes, so a
-//! re-preview of an organized folder is cheap.
+//! an applied run, or left as it was by a wide preview, Review updates or
+//! Direct Organize, of the same profile, naming and tagging scripts, from
+//! the edition, release, track match and kept tag values it has now, and
+//! is still where and as that run left it. Automatic management, wide
+//! previews, Review updates and Direct Organize share this one check.
+//! Preview records only no-change albums with no deferred sources; Review
+//! updates and Direct Organize also record lookup-only albums (as `managed`,
+//! so their retries finish later). Every mode accepts lasting
+//! `Eligibility::Warning` plans; only Direct Organize records over files a
+//! baseline restore put back. It reads rows and stats only, never tags or
+//! bytes, so a re-preview of an organized folder is cheap.
 
 use std::collections::HashMap;
 
 use rusqlite::{Connection, OptionalExtension as _, params};
 use serde::Deserialize;
 
-use super::models::{Eligibility, ManagementError, PlannedItem};
+use super::models::{ManagementError, PlannedItem};
 use super::service::Management;
 use super::store::{self, ManagedMark, TrackState};
 use super::{automatic, custom, planner};
@@ -236,24 +241,38 @@ fn file_organized(
 /// planned album can be recorded as organized.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum RecordMode {
-    /// Wide preview: requires `Eligibility::Eligible` (no warnings) and never
-    /// overwrites files restored to their originals.
+    /// Wide non-stale preview: accepts lasting warnings, never records
+    /// deferred sources, and never overwrites files restored to their originals.
     Preview,
-    /// Direct Organize: also records unchanged albums carrying only lasting
-    /// non-outage warnings (with no deferred sources, no blockers, and no
-    /// taken-over warning), and allows recording restored tracks once the user
-    /// explicitly asked to organize them.
+    /// Review updates (`stale_rules_only`): records lasting warnings as
+    /// succeeded and lookup-only deferred albums as managed, and queues the
+    /// usual retries in automatically managed folders.
+    Review,
+    /// Direct Organize: like Review, and allows recording restored tracks once
+    /// the user explicitly asked to organize them.
     DirectApply,
 }
 
-/// Whether a planned file is left exactly as it is: eligible with no
-/// warning (an outside source that could not be read plans with one), no
-/// source left unread, no reason, nothing to change and nothing to move.
-fn plans_no_change(item: &PlannedItem, file: &FileAt<'_>) -> bool {
-    item.eligibility == Eligibility::Eligible
-        && item.diff.deferred_sources.is_empty()
+/// Whether `mode` refuses to record over a file a baseline restore put back.
+/// Only explicit Direct Organize records over restored tracks.
+fn refuses_restored_track(mode: RecordMode, state: &TrackState) -> bool {
+    mode != RecordMode::DirectApply && state.restored()
+}
+
+/// Whether a planned file is left exactly as it is: writes (so a lasting
+/// warning is allowed), no source left unread unless `allow_deferred`, no
+/// reason, no blockers, no taken-over warning, nothing to change, nothing
+/// to move, and the same root and path.
+fn plans_no_change(item: &PlannedItem, file: &FileAt<'_>, allow_deferred: bool) -> bool {
+    item.eligibility.writes()
+        && (allow_deferred || item.diff.deferred_sources.is_empty())
         && item.reason().is_none()
         && item.facts.blockers.is_empty()
+        && !item
+            .facts
+            .warnings
+            .iter()
+            .any(|w| w == super::reasons::TAKEN_OVER_WARNING)
         && !item.diff.changes_anything()
         && !item.desired.recycle_incoming
         && item.source_root == file.root_id
@@ -266,36 +285,6 @@ fn plans_no_change(item: &PlannedItem, file: &FileAt<'_>) -> bool {
             .dest_rel
             .as_deref()
             .is_none_or(|rel| rel == file.relative_path)
-}
-
-/// Mode-aware no-change check used by [`Management::record_organized`].
-fn plans_no_change_for(item: &PlannedItem, file: &FileAt<'_>, mode: RecordMode) -> bool {
-    match mode {
-        RecordMode::Preview => plans_no_change(item, file),
-        RecordMode::DirectApply => {
-            item.eligibility.writes()
-                && item.diff.deferred_sources.is_empty()
-                && item.reason().is_none()
-                && item.facts.blockers.is_empty()
-                && !item
-                    .facts
-                    .warnings
-                    .iter()
-                    .any(|w| w == super::reasons::TAKEN_OVER_WARNING)
-                && !item.diff.changes_anything()
-                && !item.desired.recycle_incoming
-                && item.source_root == file.root_id
-                && item.source_rel == file.relative_path
-                && item
-                    .dest_root
-                    .as_deref()
-                    .is_none_or(|root| root == file.root_id)
-                && item
-                    .dest_rel
-                    .as_deref()
-                    .is_none_or(|rel| rel == file.relative_path)
-        }
-    }
 }
 
 /// The tagging scripts job `job_id` was pinned with for `root_id` (falling back
@@ -518,12 +507,14 @@ impl Management {
     }
 
     /// Record the album as organized by the preview `job_id` when its plan
-    /// leaves every file exactly as it is, so the next wide preview leaves
-    /// it out. Nothing is recorded when a file plans a change or has a
-    /// reason, when a file's place or stat moved while it was planned (a
-    /// hand edit landing then), when its matches or kept values moved, or
-    /// over a file restored to its original. Writes management state only,
-    /// never a file. Returns whether it recorded. Blocking.
+    /// leaves every file exactly as it is (a lasting `Eligibility::Warning`
+    /// is allowed in every mode), so the next wide preview leaves it out.
+    /// Nothing is recorded when a file plans a change or has a reason, when
+    /// a file's place or stat moved while it was planned (a hand edit landing
+    /// then), or when its matches or kept values moved. A file restored to its
+    /// original blocks recording except under explicit Direct Organize. Writes
+    /// management state only, never a file. Returns whether it recorded.
+    /// Blocking.
     #[allow(clippy::too_many_arguments)]
     pub(super) fn record_organized(
         &self,
@@ -539,6 +530,7 @@ impl Management {
         if files.is_empty() || items.len() != files.len() {
             return Ok(false);
         }
+        let allow_deferred = matches!(mode, RecordMode::Review | RecordMode::DirectApply);
         let mut matched_items: Vec<&PlannedItem> = Vec::with_capacity(files.len());
         for (file, path) in files.iter().zip(&before.paths) {
             let Some(item) = items
@@ -548,11 +540,14 @@ impl Management {
                 return Ok(false);
             };
             let now = automatic::path_revision(sandbox, file.root_id, file.relative_path);
-            if !plans_no_change_for(item, file, mode) || path.is_none() || now != *path {
+            if !plans_no_change(item, file, allow_deferred) || path.is_none() || now != *path {
                 return Ok(false);
             }
             matched_items.push(item);
         }
+        let missed = matched_items
+            .iter()
+            .any(|item| !item.diff.deferred_sources.is_empty());
         // Only once every track in the album qualifies as no-change, resolve
         // any deferred source hashes so `written_sha256` is recorded cleanly.
         let mut found: Vec<String> = Vec::with_capacity(files.len());
@@ -579,6 +574,13 @@ impl Management {
             }
         }
         let now = self.parts.clock.now_secs();
+        let retry = missed
+            && self
+                .managed_automatically(album_id)
+                .unwrap_or_else(|error| {
+                    tracing::warn!(%error, album_id, "no retry queued for the sources a run missed");
+                    false
+                });
         self.parts
             .db
             .write_blocking(Lane::Background, "management.record_organized", |tx| {
@@ -590,21 +592,22 @@ impl Management {
                 {
                     return Ok::<_, ManagementError>(false);
                 }
-                if mode == RecordMode::Preview {
+                if mode != RecordMode::DirectApply {
                     for file in files {
                         if store::track_state(tx, file.track_id)?
-                            .is_some_and(|state| state.restored())
+                            .is_some_and(|state| refuses_restored_track(mode, &state))
                         {
                             return Ok(false);
                         }
                     }
                 }
                 let identities = &before.identities;
-                for (((file, identity), path), sha) in files
+                for ((((file, identity), path), sha), item) in files
                     .iter()
                     .zip(&identities.files)
                     .zip(&before.paths)
                     .zip(&found)
+                    .zip(&matched_items)
                 {
                     store::mark_managed(
                         tx,
@@ -622,26 +625,26 @@ impl Management {
                             release_track_mbid: identity.release_track.as_deref(),
                             path_revision: path.clone(),
                             found_sha256: Some(sha.as_str()),
-                            sources_deferred: false,
+                            sources_deferred: !item.diff.deferred_sources.is_empty(),
                             applied_folder_artwork_hash: before.folder_artwork_hash.as_deref(),
                         },
                         now,
                     )?;
                 }
-                if mode == RecordMode::DirectApply {
-                    super::automatic::after_run(tx, album_id, false, now)?;
+                if (mode == RecordMode::DirectApply && !missed) || retry {
+                    super::automatic::after_run(tx, album_id, missed, now)?;
                 }
                 Ok(true)
             })
     }
 
-    /// When a wide preview re-planned an already-managed album whose folder
-    /// cover changed and planned zero artwork changes (even if `record_organized`
-    /// returned `false` because of unrelated deferred sources under
-    /// `LocalCacheOnly` or a warning such as `never_replace_with_smaller`),
-    /// advance ONLY `applied_folder_artwork_hash` on managed tracks whose state
-    /// revision still matches `before.states` so subsequent wide previews do
-    /// not loop. Blocking.
+    /// When a wide preview or Review updates re-planned an already-managed
+    /// album whose folder cover changed and planned zero artwork changes
+    /// (even if `record_organized` returned `false` because of unrelated
+    /// deferred sources under `LocalCacheOnly` or a warning such as
+    /// `never_replace_with_smaller`), advance ONLY `applied_folder_artwork_hash`
+    /// on managed tracks whose state revision still matches `before.states`
+    /// so subsequent previews do not loop. Blocking.
     pub(super) fn advance_folder_artwork_hash(
         &self,
         album_id: &str,
@@ -943,12 +946,27 @@ mod tests {
         );
     }
 
-    /// A file planned with a warning (an outside source that could not be
-    /// reached, a cover that could not be fetched) is never recorded as
-    /// left as it is, so a preview made during an outage looks again.
+    /// Review updates do not record over a track a baseline restore put back;
+    /// only explicit Direct Organize does, while wide previews leave restored
+    /// tracks alone too.
     #[test]
-    fn only_a_file_planned_without_a_warning_is_left_as_it_is() {
-        use super::super::models::{DesiredDocument, ItemDiff, ItemFacts};
+    fn review_updates_do_not_record_over_a_restored_track() {
+        let mut restored = organized_state();
+        restored.outcome = Some("restored".to_owned());
+        let succeeded = organized_state();
+        assert!(refuses_restored_track(RecordMode::Review, &restored));
+        assert!(refuses_restored_track(RecordMode::Preview, &restored));
+        assert!(!refuses_restored_track(RecordMode::DirectApply, &restored));
+        assert!(!refuses_restored_track(RecordMode::Review, &succeeded));
+    }
+
+    /// A file left as it is may keep a lasting warning or wait for a source:
+    /// Preview (allow_deferred false) accepts lasting warnings but not deferred
+    /// sources, while Review and DirectOrganize accept both. Taken-over,
+    /// blocked, and changed files fail in both.
+    #[test]
+    fn a_file_left_as_it_is_may_keep_a_lasting_warning_or_wait_for_a_source() {
+        use super::super::models::{DesiredDocument, Eligibility, ItemDiff, ItemFacts};
         let file = FileAt {
             track_id: "track",
             root_id: "music",
@@ -972,48 +990,44 @@ mod tests {
             diff: ItemDiff::default(),
             facts: ItemFacts::default(),
         };
-        assert!(plans_no_change(&item(Eligibility::Eligible), &file));
-        assert!(
-            !plans_no_change(&item(Eligibility::Warning), &file),
-            "a warning is looked at again"
-        );
-        let mut unread = item(Eligibility::Eligible);
-        unread.diff.deferred_sources = vec!["cover".to_owned()];
-        assert!(
-            !plans_no_change(&unread, &file),
-            "a source left unread is looked at again"
-        );
-        // DirectApply accepts lasting non-outage warnings, still rejects
-        // deferred sources and TAKEN_OVER_WARNING.
+        assert!(plans_no_change(&item(Eligibility::Eligible), &file, false));
         let mut benign_warn = item(Eligibility::Warning);
         benign_warn
             .facts
             .warnings
             .push("cover.jpg is larger than the archive's cover, so it is kept.".to_owned());
-        assert!(plans_no_change_for(
-            &benign_warn,
-            &file,
-            RecordMode::DirectApply
-        ));
-        assert!(!plans_no_change_for(
-            &benign_warn,
-            &file,
-            RecordMode::Preview
-        ));
-        assert!(!plans_no_change_for(
-            &unread,
-            &file,
-            RecordMode::DirectApply
-        ));
+        assert!(
+            plans_no_change(&benign_warn, &file, false),
+            "a lasting warning is left as it is"
+        );
+        assert!(plans_no_change(&benign_warn, &file, true));
+
+        let mut unread = item(Eligibility::Eligible);
+        unread.diff.deferred_sources = vec!["cover".to_owned()];
+        assert!(
+            !plans_no_change(&unread, &file, false),
+            "a source left unread is looked at again by a wide preview"
+        );
+        assert!(
+            plans_no_change(&unread, &file, true),
+            "Review and DirectOrganize record lookup-only albums"
+        );
+
         let mut taken_over = item(Eligibility::Warning);
         taken_over
             .facts
             .warnings
             .push(super::super::reasons::TAKEN_OVER_WARNING.to_owned());
-        assert!(!plans_no_change_for(
-            &taken_over,
-            &file,
-            RecordMode::DirectApply
-        ));
+        assert!(!plans_no_change(&taken_over, &file, false));
+        assert!(!plans_no_change(&taken_over, &file, true));
+
+        let blocked = item(Eligibility::Blocked);
+        assert!(!plans_no_change(&blocked, &file, false));
+        assert!(!plans_no_change(&blocked, &file, true));
+
+        let mut changed = item(Eligibility::Eligible);
+        changed.diff.tags_changed = true;
+        assert!(!plans_no_change(&changed, &file, false));
+        assert!(!plans_no_change(&changed, &file, true));
     }
 }
