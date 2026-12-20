@@ -42,18 +42,37 @@
 	let current = $state('');
 	let strip = $state<HTMLElement | null>(null);
 
-	// The section whose top has passed the strip, else the first.
+	const TOP = 160; // just under the top bar and this strip
+
+	// The section whose top most recently passed the line. Over the last
+	// screen of scrolling the line slides down to the viewport bottom, so
+	// short sections at the end each get a turn and the last wins at the bottom.
 	function inView(list: JumpSection[]): string {
 		if (!browser || list.length === 0) return '';
-		const line = 160;
+		const span = window.innerHeight - TOP;
+		const max = document.documentElement.scrollHeight - window.innerHeight;
+		const ramp = Math.min(span, max);
+		const left = max - window.scrollY;
+		const line = ramp > 0 && left < ramp ? TOP + span * (1 - left / ramp) : TOP;
 		let found = list[0].id;
+		let best = -Infinity;
 		for (const section of list) {
-			const element = document.getElementById(section.id);
-			if (!element) continue;
-			if (element.getBoundingClientRect().top - line <= 0) found = section.id;
-			else break;
+			const top = document.getElementById(section.id)?.getBoundingClientRect().top;
+			if (top !== undefined && top <= line && top > best) {
+				best = top;
+				found = section.id;
+			}
 		}
 		return found;
+	}
+
+	// A clicked link holds the highlight until its scroll goes quiet.
+	let held = false;
+	let settle = 0;
+	function hold() {
+		held = true;
+		window.clearTimeout(settle);
+		settle = window.setTimeout(() => (held = false), 150);
 	}
 
 	$effect(() => {
@@ -65,10 +84,11 @@
 		let frame = 0;
 		const update = () => {
 			frame = 0;
-			current = inView(list);
+			if (!held) current = inView(list);
 		};
 		const schedule = () => {
-			if (!frame) frame = requestAnimationFrame(update);
+			if (held) hold();
+			else if (!frame) frame = requestAnimationFrame(update);
 		};
 		const timer = window.setTimeout(update, 0);
 		window.addEventListener('scroll', schedule, { passive: true });
@@ -98,6 +118,7 @@
 		element.scrollIntoView({ behavior: still ? 'auto' : 'smooth', block: 'start' });
 		history.replaceState(history.state, '', `#${id}`);
 		current = id;
+		hold();
 	}
 </script>
 
