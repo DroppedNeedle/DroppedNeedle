@@ -1,3 +1,4 @@
+import type { components } from '$lib/api/v3/openapi';
 import { formatBytes } from '$lib/utils/formatting';
 import { PROVIDER_NAMES } from '$lib/utils/serviceError';
 import {
@@ -6,6 +7,8 @@ import {
 	type SettingsBlockId
 } from '$lib/features/settings/state/settingsPages';
 import type { Problem } from '../queries/problems.svelte';
+
+type DownloadClientIssue = components['schemas']['DownloadClientIssue'];
 
 /** What one row says and where it is fixed. */
 export interface ProblemView {
@@ -219,6 +222,15 @@ export function describeProblem(problem: Problem): ProblemView {
 				detail: null,
 				fixHref: clientFix(subject)
 			};
+		case 'download_client_not_signed_in':
+			return {
+				sentence:
+					subject === 'deemix'
+						? "Deemix isn't signed in to Deezer. Sign in on Deemix's page."
+						: `${client(subject)} isn't signed in.`,
+				detail: null,
+				fixHref: clientFix(subject)
+			};
 		case 'disk_low':
 			return {
 				sentence: `${(subject && ROLES[subject]) ?? 'A disk'} is running low.`,
@@ -255,6 +267,30 @@ export function describeProblem(problem: Problem): ProblemView {
 				fixHref: subject === 'musicbrainz' ? settingsPath('musicbrainz-source') : null
 			};
 	}
+}
+
+const CLIENT_ISSUE_KINDS = {
+	not_set_up: { kind: 'download_client_setup', severity: 'warning' },
+	unreachable: { kind: 'download_client_down', severity: 'broken' },
+	not_signed_in: { kind: 'download_client_not_signed_in', severity: 'broken' },
+	folder_unusable: { kind: 'download_folder_unusable', severity: 'broken' }
+} as const satisfies Record<
+	DownloadClientIssue['kind'],
+	{ kind: Problem['kind']; severity: Problem['severity'] }
+>;
+
+/** The sentence and Fix page for one blocking download client issue. */
+export function describeDownloadClientIssue(issue: DownloadClientIssue): ProblemView {
+	const mapped = CLIENT_ISSUE_KINDS[issue.kind];
+	return describeProblem({
+		kind: mapped.kind,
+		severity: mapped.severity,
+		subject: issue.client,
+		count: 1,
+		since_at: null,
+		accept_folder: null,
+		stale: false
+	});
 }
 
 /** "for 3 h", "for 2 d": how long since `sinceAt` (unix ms). */

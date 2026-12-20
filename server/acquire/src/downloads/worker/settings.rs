@@ -39,6 +39,11 @@ impl WorkerSettings {
         }
     }
 
+    /// The clients the worker's sources are built from.
+    pub(crate) fn clients(&self) -> Arc<LiveClients> {
+        self.clients.clone()
+    }
+
     /// The sources turned on right now, plugin download clients included.
     /// None while the download settings do not read.
     pub(crate) fn sources(&self) -> SourceSet {

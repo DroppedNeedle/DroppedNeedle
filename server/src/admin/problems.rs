@@ -29,7 +29,7 @@ use crate::admin::backups::{BACKUP_INTEGRITY_FAILED, BACKUP_JOB, BACKUP_NO_ROOM}
 use crate::settings::wiring::SettingsSetup;
 use crate::state::AppState;
 use droppedneedle_acquire::import_folder::{ImportFolderState, ImportFolders};
-use droppedneedle_acquire::probes::ProbeCache;
+use droppedneedle_acquire::probes::{DownloadClientIssueKind, ProbeCache};
 use droppedneedle_auth::Admin;
 use droppedneedle_kernel::db::{BackupService, Db};
 use droppedneedle_kernel::disk::{DiskLevel, DiskSample, DiskWatch, FolderRole};
@@ -65,7 +65,8 @@ pub enum ProblemKind {
     LoopFailing,
     /// A download client that is on and set up does not answer.
     DownloadClientDown,
-    /// slskd's downloads folder is not there or cannot be written.
+    /// A download client's downloads folder is not there, cannot be written,
+    /// or overlaps another folder.
     DownloadFolderUnusable,
     /// The recycle bin cannot be used; removals and upgrades wait.
     RecycleBinUnavailable,
@@ -79,8 +80,10 @@ pub enum ProblemKind {
     BackupFailing,
     /// Jobs failed for good in the last 24 hours.
     JobsFailed,
-    /// A download client is on but not set up, or not signed in.
+    /// A download client is on but not set up.
     DownloadClientSetup,
+    /// A download client is on and answering, but not signed in to its service.
+    DownloadClientNotSignedIn,
     /// A disk the app writes is running low.
     DiskLow,
     /// No nightly backup in 48 hours while nightly backups are on.
@@ -113,6 +116,7 @@ impl ProblemKind {
             Self::SettingsUnreadable
             | Self::LoopFailing
             | Self::DownloadClientDown
+            | Self::DownloadClientNotSignedIn
             | Self::DownloadFolderUnusable
             | Self::RecycleBinUnavailable
             | Self::ImportFolderUnusable
@@ -405,51 +409,14 @@ impl Problems {
     /// The download clients' last probe.
     fn download_clients(&self, problems: &mut Vec<Problem>) {
         let probes = self.probes.snapshot();
-        let clients = [
-            ("slskd", &probes.slskd),
-            ("sabnzbd", &probes.sabnzbd.status),
-            ("nzbget", &probes.nzbget.status),
-        ];
-        for (name, probe) in clients {
-            if !probe.enabled {
-                continue;
-            }
-            if !probe.configured {
-                problems.push(Problem::new(ProblemKind::DownloadClientSetup, Some(name)));
-            } else if !probe.reachable {
-                problems.push(Problem::new(ProblemKind::DownloadClientDown, Some(name)));
-            }
-        }
-        let deemix = &probes.deemix;
-        if deemix.enabled {
-            if !deemix.configured {
-                problems.push(Problem::new(
-                    ProblemKind::DownloadClientSetup,
-                    Some("deemix"),
-                ));
-            } else if !deemix.reachable {
-                problems.push(Problem::new(
-                    ProblemKind::DownloadClientDown,
-                    Some("deemix"),
-                ));
-            } else if !deemix.signed_in {
-                problems.push(Problem::new(
-                    ProblemKind::DownloadClientSetup,
-                    Some("deemix"),
-                ));
-            }
-        }
-        if probes.slskd.enabled
-            && probes.slskd.configured
-            && probes
-                .slskd_mount
-                .as_ref()
-                .is_some_and(|report| !report.mount.ok)
-        {
-            problems.push(Problem::new(
-                ProblemKind::DownloadFolderUnusable,
-                Some("slskd"),
-            ));
+        for issue in droppedneedle_acquire::probes::client_problems(&probes) {
+            let kind = match issue.kind {
+                DownloadClientIssueKind::NotSetUp => ProblemKind::DownloadClientSetup,
+                DownloadClientIssueKind::Unreachable => ProblemKind::DownloadClientDown,
+                DownloadClientIssueKind::NotSignedIn => ProblemKind::DownloadClientNotSignedIn,
+                DownloadClientIssueKind::FolderUnusable => ProblemKind::DownloadFolderUnusable,
+            };
+            problems.push(Problem::new(kind, Some(issue.client.as_str())));
         }
     }
 

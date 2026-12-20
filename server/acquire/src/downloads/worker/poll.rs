@@ -381,6 +381,9 @@ impl DownloadWorker {
                 // must not fail a healthy transfer. The client's polls back
                 // off, so a lasting fault is not asked again every round.
                 tracing::warn!(task_id = %task.id, %error, "download poll failed");
+                if matches!(&error, SourceError::Unavailable(_)) {
+                    self.wake_probes();
+                }
                 self.touch_poll(&task.id, now).await;
                 Polled::Failed(lane)
             }

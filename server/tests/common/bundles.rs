@@ -895,9 +895,13 @@ pub fn settings_at(
             platform.db.clone(),
             platform.clock.clone(),
         ),
-        droppedneedle_acquire::wiring::DeemixWiring::build(platform, Providers::closed().previews)
-            .checks()
-            .clone(),
+        droppedneedle_acquire::wiring::DeemixWiring::build(
+            platform,
+            Providers::closed().previews,
+            Arc::new(tokio::sync::watch::Sender::new(0)),
+        )
+        .checks()
+        .clone(),
         queue_app_lists_at(platform),
     )
 }

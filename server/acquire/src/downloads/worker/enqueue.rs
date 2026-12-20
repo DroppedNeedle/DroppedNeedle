@@ -380,6 +380,7 @@ impl DownloadWorker {
                             let deadline = self.now_unix_f64() + ENQUEUE_BACKOFF_SECONDS;
                             retry_at =
                                 Some(retry_at.map_or(deadline, |current| current.min(deadline)));
+                            self.wake_probes();
                         }
                         // Handled above; a local fault never says the
                         // release is gone.

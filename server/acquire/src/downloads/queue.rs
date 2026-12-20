@@ -18,6 +18,7 @@ use super::store::{QuarantineRow, TaskRow};
 use super::watchdog::RetryPolicy;
 use crate::dispatch::DispatchOrigin;
 use crate::downloads::worker::{DownloadWorker, NextSourceError, RetryError};
+use crate::probes::{DownloadClientIssue, ProbeCache, all_sources_blocked, blocking_client_issues};
 use crate::reason::Reason;
 
 /// Queue failures, mapped to HTTP statuses by the handlers.
@@ -70,6 +71,7 @@ pub struct TaskView {
 pub struct DownloadQueue {
     journal: Arc<Journal>,
     worker: Arc<DownloadWorker>,
+    probes: Arc<ProbeCache>,
 }
 
 /// Whether the retry sweep will pick the task up again by itself.
@@ -85,9 +87,34 @@ fn will_auto_retry(policy: &RetryPolicy, task: &TaskRow, held: bool) -> Option<f
 }
 
 impl DownloadQueue {
-    /// The queue over `journal`; `worker` runs the actions that wake it.
-    pub fn new(journal: Arc<Journal>, worker: Arc<DownloadWorker>) -> Self {
-        Self { journal, worker }
+    /// The queue over `journal`; `worker` runs the actions that wake it,
+    /// and `probes` carries the cached download client health.
+    pub fn new(
+        journal: Arc<Journal>,
+        worker: Arc<DownloadWorker>,
+        probes: Arc<ProbeCache>,
+    ) -> Self {
+        Self {
+            journal,
+            worker,
+            probes,
+        }
+    }
+
+    /// The blocking download client issues and whether every enabled source
+    /// is blocked. Client issues go only to admins.
+    pub fn source_health(&self, viewer: &Viewer) -> (Vec<DownloadClientIssue>, bool) {
+        let Some(probes) = self.probes.probed_snapshot() else {
+            return (Vec::new(), false);
+        };
+        let configured = self.worker.readiness().now().configured;
+        let issues = blocking_client_issues(&probes);
+        let paused = all_sources_blocked(&probes, &configured);
+        if viewer.admin {
+            (issues, paused)
+        } else {
+            (Vec::new(), paused)
+        }
     }
 
     /// The viewer's tasks, newest first, with their reasons and schedule.

@@ -17514,13 +17514,34 @@ export interface components {
              */
             revision: number;
         };
+        /**
+         * @description A download client the health checks watch.
+         * @enum {string}
+         */
+        DownloadClientId: "slskd" | "sabnzbd" | "nzbget" | "deemix";
+        /** @description One download client problem, with the client it belongs to. */
+        DownloadClientIssue: {
+            /** @description The client. */
+            client: components["schemas"]["DownloadClientId"];
+            /** @description What is wrong with it. */
+            kind: components["schemas"]["DownloadClientIssueKind"];
+        };
+        /**
+         * @description What keeps a download client from working.
+         * @enum {string}
+         */
+        DownloadClientIssueKind: "not_set_up" | "unreachable" | "not_signed_in" | "folder_unusable";
         /** @description One page of the queue. */
         DownloadListResponse: {
+            /** @description Enabled download clients with a blocking issue, admin only. */
+            client_issues?: components["schemas"]["DownloadClientIssue"][];
             items: components["schemas"]["DownloadTaskResponse"][];
             /** Format: int64 */
             page: number;
             /** Format: int64 */
             page_size: number;
+            /** @description True when every enabled download source is blocked. */
+            sources_paused?: boolean;
         };
         /**
          * @description Download policy: quality tiers, recipe v2, timeouts, retry, retention,
@@ -27236,7 +27257,7 @@ export interface components {
          * @description What is wrong. Each kind has one severity.
          * @enum {string}
          */
-        ProblemKind: "settings_unreadable" | "loop_failing" | "download_client_down" | "download_folder_unusable" | "recycle_bin_unavailable" | "import_folder_unusable" | "publish_needs_attention" | "disk_nearly_full" | "backup_failing" | "jobs_failed" | "download_client_setup" | "disk_low" | "backup_old" | "database_in_memory" | "provider_degraded" | "could_not_check";
+        ProblemKind: "settings_unreadable" | "loop_failing" | "download_client_down" | "download_folder_unusable" | "recycle_bin_unavailable" | "import_folder_unusable" | "publish_needs_attention" | "disk_nearly_full" | "backup_failing" | "jobs_failed" | "download_client_setup" | "download_client_not_signed_in" | "disk_low" | "backup_old" | "database_in_memory" | "provider_degraded" | "could_not_check";
         /**
          * @description How much a problem needs the admin.
          * @enum {string}

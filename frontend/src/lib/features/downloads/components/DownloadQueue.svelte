@@ -24,6 +24,7 @@
 	import Button from '$lib/ui/Button.svelte';
 	import ConfirmDialog from '$lib/ui/ConfirmDialog.svelte';
 
+	import DownloadClientBanner from './DownloadClientBanner.svelte';
 	import DownloadItem from './DownloadItem.svelte';
 	import HeldSection from './HeldSection.svelte';
 	import NowPressingHero from './NowPressingHero.svelte';
@@ -32,6 +33,8 @@
 	import WantedCard from './WantedCard.svelte';
 
 	const query = getDownloadsQuery();
+	const clientIssues = $derived(query.data?.client_issues ?? []);
+	const sourcesPaused = $derived(query.data?.sources_paused ?? false);
 	const isAdmin = $derived(authStore.isAdmin);
 	const quarantineQuery = getQuarantineQuery(() => isAdmin);
 	// Every download and upload whose files wait for a decision, one entry each.
@@ -131,182 +134,185 @@
 		</div>
 	{:else if query.isError}
 		<div class="alert alert-error">Couldn't load your downloads - retrying shortly.</div>
-	{:else if isEmpty}
-		<EmptyState
-			icon={Download}
-			title="Nothing on the turntable"
-			description="Request an album and you'll watch it search, download, and land in your library here."
-			ctaLabel="Browse Library"
-			ctaHref="/library/albums"
-		/>
 	{:else}
-		{#if pulse.length > 0}
-			<p class="dl-pulse">
-				{#each pulse as p, i (p.label)}
-					{#if i > 0}<span class="dl-pulse__dot" aria-hidden="true">·</span>{/if}
-					<span class="dl-pulse__part" data-tone={p.tone}>
-						<span class="dl-pulse__n">{p.n}</span>
-						{p.label}
-					</span>
-				{/each}
-			</p>
-		{/if}
-
-		<!-- NOW SPINNING -->
-		{#if sections.now_spinning.length > 0}
-			<section>
-				<QueueSectionHead title="Now spinning" count={sections.now_spinning.length} />
-				<div class="space-y-3">
-					{#if hero}<NowPressingHero task={hero} />{/if}
-					{#each spinningRest as task (task.id)}
-						<DownloadItem {task} />
+		<DownloadClientBanner issues={clientIssues} paused={sourcesPaused} />
+		{#if isEmpty}
+			<EmptyState
+				icon={Download}
+				title="Nothing on the turntable"
+				description="Request an album and you'll watch it search, download, and land in your library here."
+				ctaLabel="Browse Library"
+				ctaHref="/library/albums"
+			/>
+		{:else}
+			{#if pulse.length > 0}
+				<p class="dl-pulse">
+					{#each pulse as p, i (p.label)}
+						{#if i > 0}<span class="dl-pulse__dot" aria-hidden="true">·</span>{/if}
+						<span class="dl-pulse__part" data-tone={p.tone}>
+							<span class="dl-pulse__n">{p.n}</span>
+							{p.label}
+						</span>
 					{/each}
-				</div>
-			</section>
-		{/if}
+				</p>
+			{/if}
 
-		<!-- STILL HUNTING (auto-retry ladder; "Wanted" is the requests page's word) -->
-		{#if sections.wanted.length > 0}
-			<section>
-				<QueueSectionHead
-					title="Still hunting"
-					aside="auto-retrying"
-					count={sections.wanted.length}
-				>
-					{#snippet actions()}
-						<Button
-							variant="outline"
-							size="sm"
-							icon={Square}
-							onclick={() => stopAll.mutate()}
-							disabled={stopAll.isPending}
-							title="Stop auto-retrying every still-hunting album - they won't be watched for later either"
-						>
-							Stop all
-						</Button>
-					{/snippet}
-				</QueueSectionHead>
-				<div class="space-y-3">
-					{#each sections.wanted as task (task.id)}
-						<WantedCard {task} />
-					{/each}
-				</div>
-			</section>
-		{/if}
+			<!-- NOW SPINNING -->
+			{#if sections.now_spinning.length > 0}
+				<section>
+					<QueueSectionHead title="Now spinning" count={sections.now_spinning.length} />
+					<div class="space-y-3">
+						{#if hero}<NowPressingHero task={hero} />{/if}
+						{#each spinningRest as task (task.id)}
+							<DownloadItem {task} />
+						{/each}
+					</div>
+				</section>
+			{/if}
 
-		<!-- NEEDS YOU -->
-		{#if sections.needs_you.length > 0}
-			<section>
-				<QueueSectionHead
-					title="Needs you"
-					aside="pick a release"
-					count={sections.needs_you.length}
-				/>
-				<div class="space-y-3">
-					{#each sections.needs_you as task (task.id)}
-						<DownloadItem {task} />
-					{/each}
-				</div>
-			</section>
-		{/if}
+			<!-- STILL HUNTING (auto-retry ladder; "Wanted" is the requests page's word) -->
+			{#if sections.wanted.length > 0}
+				<section>
+					<QueueSectionHead
+						title="Still hunting"
+						aside="auto-retrying"
+						count={sections.wanted.length}
+					>
+						{#snippet actions()}
+							<Button
+								variant="outline"
+								size="sm"
+								icon={Square}
+								onclick={() => stopAll.mutate()}
+								disabled={stopAll.isPending}
+								title="Stop auto-retrying every still-hunting album - they won't be watched for later either"
+							>
+								Stop all
+							</Button>
+						{/snippet}
+					</QueueSectionHead>
+					<div class="space-y-3">
+						{#each sections.wanted as task (task.id)}
+							<WantedCard {task} />
+						{/each}
+					</div>
+				</section>
+			{/if}
 
-		<!-- HELD: files waiting for a decision -->
-		{#if held.length > 0}
-			<HeldSection entries={held} retryTaskOf={verdictTaskOf} />
-		{/if}
+			<!-- NEEDS YOU -->
+			{#if sections.needs_you.length > 0}
+				<section>
+					<QueueSectionHead
+						title="Needs you"
+						aside="pick a release"
+						count={sections.needs_you.length}
+					/>
+					<div class="space-y-3">
+						{#each sections.needs_you as task (task.id)}
+							<DownloadItem {task} />
+						{/each}
+					</div>
+				</section>
+			{/if}
 
-		<!-- CUEING UP -->
-		{#if sections.cueing.length > 0}
-			<section>
-				<QueueSectionHead title="Cueing up" count={sections.cueing.length} />
-				<div class="space-y-3">
-					{#each sections.cueing as task (task.id)}
-						<DownloadItem {task} />
-					{/each}
-				</div>
-			</section>
-		{/if}
+			<!-- HELD: files waiting for a decision -->
+			{#if held.length > 0}
+				<HeldSection entries={held} retryTaskOf={verdictTaskOf} />
+			{/if}
 
-		<!-- HISTORY and QUARANTINE: collapsed until opened -->
-		{#if sections.history.length > 0 || quarantineCount > 0}
-			<div class={historyOpen || quarantineOpen ? 'space-y-9' : 'space-y-4'}>
-				{#if sections.history.length > 0}
-					<section>
-						<QueueSectionHead
-							title="History"
-							note={historyLabel}
-							open={historyOpen}
-							ontoggle={() => (historyOpen = !historyOpen)}
-						>
-							{#snippet actions()}
-								{#if historyOpen}
-									{#if hasFailed}
+			<!-- CUEING UP -->
+			{#if sections.cueing.length > 0}
+				<section>
+					<QueueSectionHead title="Cueing up" count={sections.cueing.length} />
+					<div class="space-y-3">
+						{#each sections.cueing as task (task.id)}
+							<DownloadItem {task} />
+						{/each}
+					</div>
+				</section>
+			{/if}
+
+			<!-- HISTORY and QUARANTINE: collapsed until opened -->
+			{#if sections.history.length > 0 || quarantineCount > 0}
+				<div class={historyOpen || quarantineOpen ? 'space-y-9' : 'space-y-4'}>
+					{#if sections.history.length > 0}
+						<section>
+							<QueueSectionHead
+								title="History"
+								note={historyLabel}
+								open={historyOpen}
+								ontoggle={() => (historyOpen = !historyOpen)}
+							>
+								{#snippet actions()}
+									{#if historyOpen}
+										{#if hasFailed}
+											<Button
+												variant="outline"
+												size="sm"
+												icon={RotateCcw}
+												onclick={() => retryAll.mutate()}
+												disabled={retryAll.isPending}
+												title="Retry every failed download"
+											>
+												Retry all failed
+											</Button>
+										{/if}
 										<Button
-											variant="outline"
+											variant="ghost"
 											size="sm"
-											icon={RotateCcw}
-											onclick={() => retryAll.mutate()}
-											disabled={retryAll.isPending}
-											title="Retry every failed download"
+											icon={Trash2}
+											onclick={() => clear.mutate()}
+											disabled={clear.isPending}
+											title="Hide finished, stopped and failed downloads"
 										>
-											Retry all failed
+											Clear
 										</Button>
 									{/if}
-									<Button
-										variant="ghost"
-										size="sm"
-										icon={Trash2}
-										onclick={() => clear.mutate()}
-										disabled={clear.isPending}
-										title="Hide finished, stopped and failed downloads"
-									>
-										Clear
-									</Button>
-								{/if}
-							{/snippet}
-						</QueueSectionHead>
-						{#if historyOpen}
-							<div class="space-y-3">
-								{#each sections.history as task (task.id)}
-									<DownloadItem
-										{task}
-										liveTaskId={liveTwinFromIndex(task, liveTwins)?.id ?? null}
-									/>
-								{/each}
-							</div>
-						{/if}
-					</section>
-				{/if}
+								{/snippet}
+							</QueueSectionHead>
+							{#if historyOpen}
+								<div class="space-y-3">
+									{#each sections.history as task (task.id)}
+										<DownloadItem
+											{task}
+											liveTaskId={liveTwinFromIndex(task, liveTwins)?.id ?? null}
+										/>
+									{/each}
+								</div>
+							{/if}
+						</section>
+					{/if}
 
-				<!-- admins only -->
-				{#if quarantineCount > 0}
-					<section>
-						<QueueSectionHead
-							title="Quarantine"
-							count={quarantineCount}
-							open={quarantineOpen}
-							ontoggle={() => (quarantineOpen = !quarantineOpen)}
-						>
-							{#snippet actions()}
-								{#if quarantineOpen}
-									<Button
-										variant="ghost"
-										size="sm"
-										icon={Trash2}
-										class="max-sm:min-h-11"
-										onclick={() => (clearQuarantineOpen = true)}
-										disabled={clearQuarantine.isPending}
-										title="Remove every entry so blocked sources can be tried again"
-									>
-										Clear all
-									</Button>
-								{/if}
-							{/snippet}
-						</QueueSectionHead>
-						{#if quarantineOpen}<QuarantinePanel />{/if}
-					</section>
-				{/if}
-			</div>
+					<!-- admins only -->
+					{#if quarantineCount > 0}
+						<section>
+							<QueueSectionHead
+								title="Quarantine"
+								count={quarantineCount}
+								open={quarantineOpen}
+								ontoggle={() => (quarantineOpen = !quarantineOpen)}
+							>
+								{#snippet actions()}
+									{#if quarantineOpen}
+										<Button
+											variant="ghost"
+											size="sm"
+											icon={Trash2}
+											class="max-sm:min-h-11"
+											onclick={() => (clearQuarantineOpen = true)}
+											disabled={clearQuarantine.isPending}
+											title="Remove every entry so blocked sources can be tried again"
+										>
+											Clear all
+										</Button>
+									{/if}
+								{/snippet}
+							</QueueSectionHead>
+							{#if quarantineOpen}<QuarantinePanel />{/if}
+						</section>
+					{/if}
+				</div>
+			{/if}
 		{/if}
 	{/if}
 </div>
