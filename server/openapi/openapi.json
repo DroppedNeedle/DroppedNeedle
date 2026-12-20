@@ -60343,6 +60343,11 @@
             "description": "The longest a share link lasts, in days (1-3650).",
             "default": 365
           },
+          "share_saves_enabled": {
+            "type": "boolean",
+            "description": "Offer \"Save to\" buttons on album and playlist share pages, which send\nthe songs' titles, artists, albums and ISRCs to Soundiiz.",
+            "default": true
+          },
           "shares_enabled": {
             "type": "boolean",
             "description": "Let admins and trusted users make share links that anyone can open.",

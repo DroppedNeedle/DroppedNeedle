@@ -17422,6 +17422,12 @@ export interface components {
              */
             share_max_days: number;
             /**
+             * @description Offer "Save to" buttons on album and playlist share pages, which send
+             *     the songs' titles, artists, albums and ISRCs to Soundiiz.
+             * @default true
+             */
+            share_saves_enabled: boolean;
+            /**
              * @description Let admins and trusted users make share links that anyone can open.
              * @default false
              */

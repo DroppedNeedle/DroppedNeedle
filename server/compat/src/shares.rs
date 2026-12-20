@@ -5,6 +5,12 @@
 //! so nothing secret is stored here. A share's songs are fixed when it is
 //! made, so it serves only those songs, whatever happens to the album or
 //! playlist they came from.
+//!
+//! A share page's "Save to" press (`POST /share/{id}`) is the one `/share/`
+//! address that calls out: only for an album or playlist share while
+//! `share_saves_enabled` is on, and through `providers::soundiiz`, which
+//! keeps each link until an hour before it expires (one call per share and
+//! service a day) and follows only a link under its import address.
 
 use std::collections::HashMap;
 
