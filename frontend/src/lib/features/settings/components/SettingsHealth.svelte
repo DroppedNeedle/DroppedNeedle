@@ -15,16 +15,13 @@
 	import { createSettingsPage } from './settingsPage.svelte';
 	import { createSetupChecklist } from './setupChecklist.svelte';
 	import {
+		countBySeverity,
 		getAdminProblemsQuery,
 		type Problem,
 		type ProblemSeverity,
 		type ProblemsResponse
 	} from '$lib/features/health/queries/problems.svelte';
-	import {
-		countBySeverity,
-		describeProblem,
-		howLong
-	} from '$lib/features/health/components/problemText';
+	import { describeProblem, howLong } from '$lib/features/health/components/problemText';
 	import { withBasePath } from '$lib/utils/basePath';
 	import Button from '$lib/ui/Button.svelte';
 	import Card from '$lib/ui/Card.svelte';

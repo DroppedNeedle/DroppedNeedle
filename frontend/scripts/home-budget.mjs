@@ -12,9 +12,9 @@ import { constants, brotliCompressSync } from 'node:zlib';
 // The numbers measured when this check was added, plus about 10%. Raise one
 // only for a change that has to load on Home; say why in its commit.
 const MAX_FILES = 100;
-// Raised from 292,000 on 2026-12-19: Home tiles show each album's place
-// (On the server, Waiting) with Add or Ask, which has to load with Home.
-const MAX_BROTLI_BYTES = 296_000;
+// Lowered from 296,000 on 2026-12-20: health problem messages load on demand,
+// so Home is back under the ceiling from before the album-place tiles.
+const MAX_BROTLI_BYTES = 292_000;
 
 // Matches `web-ui 8.5` in server/size-budget.txt (decimal MB: 1,000,000 bytes).
 const MAX_BUILD_BYTES = 8_500_000;
@@ -29,7 +29,8 @@ const KEPT_OFF = [
 	{ name: 'dompurify', mark: 'SAFE_FOR_TEMPLATES' },
 	{ name: '@codemirror', mark: 'cm-editor' },
 	{ name: 'card-bridge-host', mark: 'dn:card-bridge-host' },
-	{ name: 'uqr', mark: 'Data too long' }
+	{ name: 'uqr', mark: 'Data too long' },
+	{ name: 'problemText', mark: 'No nightly backup for two days.' }
 ];
 
 const BUILD_DIR = 'build';

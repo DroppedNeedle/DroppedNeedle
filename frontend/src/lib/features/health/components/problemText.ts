@@ -5,7 +5,7 @@ import {
 	settingsPath,
 	type SettingsBlockId
 } from '$lib/features/settings/state/settingsPages';
-import type { Problem, ProblemSeverity } from '../queries/problems.svelte';
+import type { Problem } from '../queries/problems.svelte';
 
 /** What one row says and where it is fixed. */
 export interface ProblemView {
@@ -265,11 +265,4 @@ export function howLong(sinceAt: number | null | undefined, now: number): string
 	const hours = Math.floor(minutes / 60);
 	if (hours < 48) return `for ${hours} h`;
 	return `for ${Math.floor(hours / 24)} d`;
-}
-
-/** Counts by severity. */
-export function countBySeverity(problems: Problem[]): Record<ProblemSeverity, number> {
-	const counts: Record<ProblemSeverity, number> = { broken: 0, warning: 0, info: 0 };
-	for (const problem of problems) counts[problem.severity] += 1;
-	return counts;
 }

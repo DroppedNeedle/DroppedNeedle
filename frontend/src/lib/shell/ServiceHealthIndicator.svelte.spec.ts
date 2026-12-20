@@ -42,7 +42,8 @@ vi.mock('$lib/features/settings/queries/system.svelte', () => {
 
 // These cases are a plain user's: the admin's problems list stays empty.
 vi.mock('$lib/features/health/queries/problems.svelte', () => ({
-	getAdminProblemsQuery: () => ({ data: undefined })
+	getAdminProblemsQuery: () => ({ data: undefined }),
+	countBySeverity: () => ({ broken: 0, warning: 0, info: 0 })
 }));
 
 const toast = vi.hoisted(() => ({ show: vi.fn() }));

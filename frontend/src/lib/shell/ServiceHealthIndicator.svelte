@@ -3,6 +3,27 @@
 
 	const NOTIFICATION_COOLDOWN_MS = 10 * 60 * 1000;
 	const notifiedAt = new SvelteMap<string, number>();
+
+	type DescribeProblem =
+		(typeof import('$lib/features/health/components/problemText'))['describeProblem'];
+	let cachedDescribe: DescribeProblem | null = null;
+	let loadingDescribe: Promise<DescribeProblem> | null = null;
+
+	function loadDescribeProblem(): Promise<DescribeProblem> {
+		if (cachedDescribe) return Promise.resolve(cachedDescribe);
+		if (!loadingDescribe) {
+			loadingDescribe = import('$lib/features/health/components/problemText')
+				.then((mod) => {
+					cachedDescribe = mod.describeProblem;
+					return mod.describeProblem;
+				})
+				.catch((err) => {
+					loadingDescribe = null;
+					throw err;
+				});
+		}
+		return loadingDescribe;
+	}
 </script>
 
 <script lang="ts">
@@ -14,8 +35,10 @@
 	import IconButton from '$lib/ui/IconButton.svelte';
 	import Button from '$lib/ui/Button.svelte';
 	import type { ServiceHealthItem } from '$lib/features/settings/queries/system.svelte';
-	import { getAdminProblemsQuery } from '$lib/features/health/queries/problems.svelte';
-	import { countBySeverity, describeProblem } from '$lib/features/health/components/problemText';
+	import {
+		countBySeverity,
+		getAdminProblemsQuery
+	} from '$lib/features/health/queries/problems.svelte';
 	import { authStore } from '$lib/stores/authStore.svelte';
 
 	interface Props {
@@ -104,8 +127,23 @@
 	});
 
 	let open = $state(false);
+	let describe = $state<DescribeProblem | null>(cachedDescribe);
+	let describeFailed = $state(false);
+
 	function toggle() {
 		open = !open;
+		if (open && authStore.isAdmin && !describe) {
+			describeFailed = false;
+			loadDescribeProblem().then(
+				(fn) => {
+					describe = fn;
+				},
+				(err) => {
+					console.error('Loading problem details failed', err);
+					describeFailed = true;
+				}
+			);
+		}
 	}
 	function close() {
 		open = false;
@@ -136,11 +174,17 @@
 					role="dialog"
 					aria-label="What is wrong"
 				>
-					<ul class="divide-y divide-base-200">
-						{#each problems.slice(0, 3) as problem (problem.kind + ':' + (problem.subject ?? '') + ':' + (problem.disk?.path ?? ''))}
-							<li class="px-4 py-3 text-sm">{describeProblem(problem).sentence}</li>
-						{/each}
-					</ul>
+					{#if describe}
+						<ul class="divide-y divide-base-200">
+							{#each problems.slice(0, 3) as problem (problem.kind + ':' + (problem.subject ?? '') + ':' + (problem.disk?.path ?? ''))}
+								<li class="px-4 py-3 text-sm">{describe(problem).sentence}</li>
+							{/each}
+						</ul>
+					{:else if describeFailed}
+						<p class="px-4 py-3 text-sm text-muted">Couldn't load details.</p>
+					{:else}
+						<p class="px-4 py-3 text-sm text-muted">Loading details...</p>
+					{/if}
 					<div class="border-t border-base-200 px-4 py-2.5">
 						<Button variant="ghost" size="xs" href={settingsHref('status')} onclick={close}>
 							See all problems
