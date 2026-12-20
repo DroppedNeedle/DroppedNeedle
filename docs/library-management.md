@@ -104,7 +104,7 @@ The script must give a relative path: it can't start with `/` or have a `.` or `
 - each folder and file name is cut to 240 bytes, keeping the extension; the whole path may be 4096 bytes;
 - text is put in Unicode NFC form.
 
-A rule set's path settings can change these (transliterate non-ASCII letters, spaces to underscores, the replacement character, the length limits, the extension's case). The import naming script always uses the defaults. A name that comes out empty for an album (a value with nothing in it, with nothing else in that folder name) means the file can't be placed: an import stops with "The import naming script gave no usable path", and Library Management leaves the file where it is. Use a ready-made block that adds a piece only when there is one, such as "Edition note in brackets". The import naming script's file name must also end in `.{ext}`.
+A rule set's path settings can change these (transliterate non-ASCII letters, spaces to underscores, the replacement character, the length limits, the extension's case). Transliteration happens first, so a look-alike such as `／`, `？` or `★` that turns into `/`, `?` or `*` is replaced like the plain character. The import naming script always uses the defaults. A name that comes out empty for an album (a value with nothing in it, with nothing else in that folder name) means the file can't be placed: an import stops with "The import naming script gave no usable path", and Library Management leaves the file where it is. Use a ready-made block that adds a piece only when there is one, such as "Edition note in brackets". The import naming script's file name must also end in `.{ext}`.
 
 ### Path rules
 
