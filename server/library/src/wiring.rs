@@ -203,6 +203,38 @@ pub(crate) fn ancestor_prefixes(root_id: &str, rel: &str) -> Vec<(CollisionKey, 
     out
 }
 
+/// Collect every track id, source path, destination path, and created
+/// ancestor directory touched by one planned item.
+fn push_item_claims(
+    item: &PlanItem,
+    tracks: &mut Vec<String>,
+    sources: &mut Vec<CollisionKey>,
+    dests: &mut Vec<CollisionKey>,
+    ancestors: &mut Vec<(CollisionKey, String)>,
+) {
+    tracks.push(item.track_id.clone());
+    if let Some(replaced) = &item.replaces
+        && let Some(replaced_id) = &replaced.track_id
+    {
+        tracks.push(replaced_id.clone());
+    }
+    sources.push(collision_key(&item.source_root, &item.source_rel));
+    dests.push(collision_key(&item.dest_root, &item.dest_rel));
+    ancestors.extend(ancestor_prefixes(&item.dest_root, &item.dest_rel));
+    for sidecar in &item.sidecars {
+        sources.push(collision_key(&sidecar.source_root, &sidecar.source_rel));
+        dests.push(collision_key(&sidecar.dest_root, &sidecar.dest_rel));
+        ancestors.extend(ancestor_prefixes(&sidecar.dest_root, &sidecar.dest_rel));
+    }
+    for output in &item.outputs {
+        dests.push(collision_key(&output.dest_root, &output.dest_rel));
+        ancestors.extend(ancestor_prefixes(&output.dest_root, &output.dest_rel));
+    }
+    for removal in &item.removals {
+        dests.push(collision_key(&removal.dest_root, &removal.dest_rel));
+    }
+}
+
 #[derive(Debug, Default)]
 struct InFlightState {
     track_ids: std::collections::HashSet<String>,
@@ -273,9 +305,7 @@ impl InFlightRegistry {
         for (key, spelling) in ancestor_paths {
             if let Some(existing) = claim_ancestors.get(&key) {
                 if existing != &spelling {
-                    return Err(crate::publish::PublishError::Collision(
-                        "conflicting folder casings requested in the same publish".into(),
-                    ));
+                    return Err(crate::publish::folder_case(&spelling, existing));
                 }
             } else {
                 claim_ancestors.insert(key, spelling);
@@ -287,23 +317,24 @@ impl InFlightRegistry {
             .inner
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        let conflict = tracks.iter().any(|id| state.track_ids.contains(id))
+        let path_conflict = tracks.iter().any(|id| state.track_ids.contains(id))
             || sources
                 .iter()
                 .any(|key| state.source_paths.contains(key) || state.dest_paths.contains(key))
             || dests
                 .iter()
-                .any(|key| state.source_paths.contains(key) || state.dest_paths.contains(key))
-            || ancestors.iter().any(|(key, spelling)| {
-                state
-                    .ancestor_casings
-                    .get(key)
-                    .is_some_and(|active| active.keys().any(|existing| existing != spelling))
-            });
-        if conflict {
+                .any(|key| state.source_paths.contains(key) || state.dest_paths.contains(key));
+        if path_conflict {
             return Err(crate::publish::PublishError::Collision(
                 "another managed write is already in progress for one of these files".into(),
             ));
+        }
+        for (key, spelling) in &ancestors {
+            if let Some(active) = state.ancestor_casings.get(key)
+                && let Some(other) = active.keys().find(|existing| *existing != spelling)
+            {
+                return Err(crate::publish::folder_case(spelling, other));
+            }
         }
         for id in &tracks {
             state.track_ids.insert(id.clone());
@@ -342,27 +373,7 @@ impl InFlightRegistry {
         let mut dests = Vec::new();
         let mut ancestors = Vec::new();
         for item in items {
-            tracks.push(item.track_id.clone());
-            if let Some(replaced) = &item.replaces
-                && let Some(replaced_id) = &replaced.track_id
-            {
-                tracks.push(replaced_id.clone());
-            }
-            sources.push(collision_key(&item.source_root, &item.source_rel));
-            dests.push(collision_key(&item.dest_root, &item.dest_rel));
-            ancestors.extend(ancestor_prefixes(&item.dest_root, &item.dest_rel));
-            for sidecar in &item.sidecars {
-                sources.push(collision_key(&sidecar.source_root, &sidecar.source_rel));
-                dests.push(collision_key(&sidecar.dest_root, &sidecar.dest_rel));
-                ancestors.extend(ancestor_prefixes(&sidecar.dest_root, &sidecar.dest_rel));
-            }
-            for output in &item.outputs {
-                dests.push(collision_key(&output.dest_root, &output.dest_rel));
-                ancestors.extend(ancestor_prefixes(&output.dest_root, &output.dest_rel));
-            }
-            for removal in &item.removals {
-                dests.push(collision_key(&removal.dest_root, &removal.dest_rel));
-            }
+            push_item_claims(item, &mut tracks, &mut sources, &mut dests, &mut ancestors);
         }
         self.try_claim_with_ancestors(tracks, sources, dests, ancestors)
     }
@@ -378,27 +389,7 @@ impl InFlightRegistry {
         let mut dests = Vec::new();
         let mut ancestors = Vec::new();
         for item in &bundle.items {
-            tracks.push(item.track_id.clone());
-            if let Some(replaced) = &item.replaces
-                && let Some(replaced_id) = &replaced.track_id
-            {
-                tracks.push(replaced_id.clone());
-            }
-            sources.push(collision_key(&item.source_root, &item.source_rel));
-            dests.push(collision_key(&item.dest_root, &item.dest_rel));
-            ancestors.extend(ancestor_prefixes(&item.dest_root, &item.dest_rel));
-            for sidecar in &item.sidecars {
-                sources.push(collision_key(&sidecar.source_root, &sidecar.source_rel));
-                dests.push(collision_key(&sidecar.dest_root, &sidecar.dest_rel));
-                ancestors.extend(ancestor_prefixes(&sidecar.dest_root, &sidecar.dest_rel));
-            }
-            for output in &item.outputs {
-                dests.push(collision_key(&output.dest_root, &output.dest_rel));
-                ancestors.extend(ancestor_prefixes(&output.dest_root, &output.dest_rel));
-            }
-            for removal in &item.removals {
-                dests.push(collision_key(&removal.dest_root, &removal.dest_rel));
-            }
+            push_item_claims(item, &mut tracks, &mut sources, &mut dests, &mut ancestors);
         }
         if let Some(removal) = &bundle.removal {
             for item in &removal.items {
@@ -1459,14 +1450,24 @@ mod tests {
             .try_claim_items(&[item_same])
             .expect("same casing sibling claim runs in parallel");
 
-        // 2. Conflicting casing via `try_claim_with_ancestors` or `try_claim_bundle` is rejected.
+        // 2. Conflicting casing via `try_claim_with_ancestors` or `try_claim_bundle` is rejected
+        //    with the full conflicting folder prefixes.
         let conflict_import = registry.try_claim_with_ancestors(
             ["t-3".to_owned()],
             [],
             [collision_key("music", "Beabadoobee/Album C/01.flac")],
             ancestor_prefixes("music", "Beabadoobee/Album C/01.flac"),
         );
-        assert!(matches!(conflict_import, Err(PublishError::Collision(_))));
+        match conflict_import {
+            Err(PublishError::Collision(detail)) => assert_eq!(
+                detail.folder_case,
+                Some(crate::publish::FolderCase {
+                    wanted: "Beabadoobee".to_owned(),
+                    existing: "beabadoobee".to_owned(),
+                })
+            ),
+            _ => panic!("expected conflicting casing collision"),
+        }
 
         let bundle_conflict = sample_bundle(
             vec![sample_item(
@@ -1476,38 +1477,57 @@ mod tests {
             )],
             None,
         );
-        assert!(matches!(
-            registry.try_claim_bundle(&bundle_conflict),
-            Err(PublishError::Collision(_))
-        ));
+        match registry.try_claim_bundle(&bundle_conflict) {
+            Err(PublishError::Collision(detail)) => assert_eq!(
+                detail.folder_case,
+                Some(crate::publish::FolderCase {
+                    wanted: "Beabadoobee".to_owned(),
+                    existing: "beabadoobee".to_owned(),
+                })
+            ),
+            _ => panic!("expected conflicting casing collision"),
+        }
 
         // 3. Releasing one of two same-casing guards still blocks conflicting casing until both drop.
         drop(g1);
-        assert!(matches!(
-            registry.try_claim_bundle(&bundle_conflict),
-            Err(PublishError::Collision(_))
-        ));
+        match registry.try_claim_bundle(&bundle_conflict) {
+            Err(PublishError::Collision(detail)) => assert_eq!(
+                detail.folder_case,
+                Some(crate::publish::FolderCase {
+                    wanted: "Beabadoobee".to_owned(),
+                    existing: "beabadoobee".to_owned(),
+                })
+            ),
+            _ => panic!("expected conflicting casing collision"),
+        }
         drop(g2);
         let g3 = registry
             .try_claim_bundle(&bundle_conflict)
             .expect("conflicting casing succeeds once prior guards drop");
         drop(g3);
 
-        // 4. Conflicting casings inside a single claim fail immediately.
+        // 4. Conflicting casings inside a single claim fail immediately,
+        //    naming both full folder prefixes.
         let mut self_conflict = ancestor_prefixes("music", "beabadoobee/A/01.flac");
-        self_conflict.extend(ancestor_prefixes("music", "Beabadoobee/B/01.flac"));
-        assert!(matches!(
-            registry.try_claim_with_ancestors(
-                ["t-5".to_owned()],
-                [],
-                [
-                    collision_key("music", "beabadoobee/A/01.flac"),
-                    collision_key("music", "Beabadoobee/B/01.flac"),
-                ],
-                self_conflict,
+        self_conflict.extend(ancestor_prefixes("music", "beabadoobee/a/02.flac"));
+        match registry.try_claim_with_ancestors(
+            ["t-5".to_owned()],
+            [],
+            [
+                collision_key("music", "beabadoobee/A/01.flac"),
+                collision_key("music", "beabadoobee/a/02.flac"),
+            ],
+            self_conflict,
+        ) {
+            Err(PublishError::Collision(detail)) => assert_eq!(
+                detail.folder_case,
+                Some(crate::publish::FolderCase {
+                    wanted: "beabadoobee/a".to_owned(),
+                    existing: "beabadoobee/A".to_owned(),
+                })
             ),
-            Err(PublishError::Collision(_))
-        ));
+            _ => panic!("expected conflicting casing collision"),
+        }
 
         // 5. Removals never claim ancestor casings, so removing pre-existing twin folders works.
         let removal = Removal {

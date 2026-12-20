@@ -273,6 +273,7 @@ export const MANAGEMENT_REASON_LABELS: Record<string, string> = {
 	SYMLINK_UNSUPPORTED: 'Symbolic links cannot be organized',
 	PATH_COLLISION_IDENTICAL: 'Identical file already at the destination',
 	PATH_COLLISION_DIFFERENT: 'Different file already at the destination',
+	FOLDER_CASE_COLLISION: 'Folder name differs only in letter case',
 	POSITION_COLLISION: 'Two files claim the same release position',
 	SIDECAR_COLLISION: 'Sidecar file already at the destination',
 	PATH_TOO_LONG: 'Planned path exceeds the configured length limit',

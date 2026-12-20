@@ -33,10 +33,11 @@ impl OverrideSubject {
 }
 
 droppedneedle_kernel::sql! {
-    /// One album's work outcome (`?1` job, `?2` ordinal): state, failure
-    /// code, result and bundle.
-    pub(super) WORK_RESULT = "SELECT state, failure_code, result_json, bundle_id \
-             FROM library_operation_work WHERE job_id = ?1 AND ordinal = ?2";
+    /// Work outcomes of job `?1` at the ordinals in JSON array `?2`:
+    /// ordinal, state, failure code, result and bundle.
+    pub(super) WORK_RESULTS = "SELECT ordinal, state, failure_code, result_json, bundle_id \
+             FROM library_operation_work WHERE job_id = ?1 \
+             AND ordinal IN (SELECT value FROM json_each(?2))";
     /// The next album automatic management looks at (`?1` now): (album,
     /// tries, why it waited). With `?2` set (unix milliseconds), only an album queued at or
     /// before it whose identification has no job queued, running or
@@ -615,6 +616,14 @@ droppedneedle_kernel::sql! {
            AND (a.album_artist_id = ?11 OR EXISTS (SELECT 1 FROM local_album_artists x \
              WHERE x.local_album_id = a.id AND x.local_artist_id = ?11)))) \
          ORDER BY i.ordinal LIMIT ?9";
+    /// One page of planned files belonging to failed work rows of job `?1`
+    /// after ordinal `?2`, limited by `?3`.
+    pub(super) FAILED_ITEMS_PAGE = "SELECT " + ITEM_COLUMNS + " FROM library_operation_work w \
+         CROSS JOIN library_management_plan_items i \
+           ON i.job_id = w.job_id AND i.bundle_ordinal = w.ordinal \
+         LEFT JOIN local_albums a ON a.id = i.local_album_id \
+         WHERE w.job_id = ?1 AND w.state = 'failed' AND i.ordinal > ?2 \
+         ORDER BY i.ordinal LIMIT ?3";
     pub(super) BUNDLE_ITEMS = "SELECT " + ITEM_COLUMNS + " FROM library_management_plan_items i \
          LEFT JOIN local_albums a ON a.id = i.local_album_id \
          WHERE i.job_id = ?1 AND i.bundle_ordinal = ?2 ORDER BY i.ordinal";
@@ -1321,7 +1330,8 @@ droppedneedle_kernel::sql! {
     /// Add back a kept value a tag edit dropped.
     family READD_OVERRIDE = readd_override;
     /// One album's work outcome.
-    pub(super) row WorkOutcome for [WORK_RESULT] {
+    pub(super) row WorkOutcome for [WORK_RESULTS] {
+        ordinal: i64,
         state: WorkState,
         failure_code: Option<String>,
         result_json: Option<String>,
@@ -1531,7 +1541,13 @@ droppedneedle_kernel::sql! {
         id: String,
         proposed_settings_revision: Option<String>,
     }
-    pub(super) row ItemRow for [ITEMS_PAGE, BUNDLE_ITEMS, OTHER_WRITABLE_BUNDLE_ITEMS, APPLIED_BUNDLE_ITEMS] {
+    pub(super) row ItemRow for [
+        ITEMS_PAGE,
+        FAILED_ITEMS_PAGE,
+        BUNDLE_ITEMS,
+        OTHER_WRITABLE_BUNDLE_ITEMS,
+        APPLIED_BUNDLE_ITEMS,
+    ] {
         ordinal: i64,
         bundle_ordinal: i64,
         local_album_id: Option<String>,

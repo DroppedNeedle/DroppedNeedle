@@ -176,8 +176,9 @@
 	);
 
 	const blockerKind = $derived.by(
-		(): 'edition' | 'external_edit' | 'collision' | 'tags' | 'other' => {
+		(): 'edition' | 'external_edit' | 'collision' | 'tags' | 'folder_case' | 'other' => {
 			if (!blockedCode) return 'other';
+			if (blockedCode === 'FOLDER_CASE_COLLISION') return 'folder_case';
 			if (
 				blockedCode === 'TAKEN_OVER' ||
 				blockedCode === 'CHANGED_OUTSIDE' ||
@@ -380,7 +381,7 @@
 						>
 							Replace existing
 						</AsyncButton>
-					{:else if onresolveedition}
+					{:else if blockerKind !== 'folder_case' && onresolveedition}
 						<Button
 							variant="outline"
 							size="xs"

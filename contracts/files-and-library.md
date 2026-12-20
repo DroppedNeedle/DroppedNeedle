@@ -64,11 +64,15 @@ first.
   `import_external_cover`, `import_move_sidecars`) separate from the import
   naming script and decoupled from `LocalMetadata`, coordinating with automatic
   Library Management so imports write once.
-- **Existing-ancestor folder casing**: imports and management canonicalize
-  destination ancestors via `publish::paths::canonicalize_existing_ancestors`
-  (adopting unambiguous existing case/Unicode-folded plain dirs, failing closed
-  on symlinks, non-dirs, `.recycle`/`.droppedneedle-*`, and twin folders, while
-  preserving single-album case-only renames in management), serialized via
+- **Folder casing**: imports and management canonicalize destination ancestors
+  via `publish::paths::canonicalize_existing_ancestors` (`AncestorDirCache`
+  shared across one preview or import batch with `begin_album()` per album):
+  existing on-disk folders always win, brand-new folders settle to the first
+  decided spelling across the batch at any depth, and single-album case-only
+  renames stay scoped to that album. Fails closed on symlinks, non-dirs,
+  `.recycle`/`.droppedneedle-*`, and twin folders. A publish-time race refuses
+  with `PublishError::Collision` carrying `Detail::folder_case` (both full
+  folder prefixes), surfaced as `FOLDER_CASE_COLLISION`; serialized via
   `InFlightRegistry::try_claim_with_ancestors`.
 - **Unmatched local-tag management**: manual organize and tag editor operate on
   unmatched albums via synthetic `local:<album_id>` manifest

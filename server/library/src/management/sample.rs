@@ -253,6 +253,7 @@ impl Management {
             defer_unmanaged_hash: false,
             force_local_tags: false,
             persisted_blobs: std::sync::Mutex::default(),
+            folders: std::sync::Mutex::default(),
         };
         let items = planner::plan_album(&ctx, &scope, &tracks, 0, 0, true, None)?;
         let (title, artist_name, year, has_cover) = match meta {

@@ -49,8 +49,9 @@ fn v2_path_revision_matches_v2() {
 /// through only its own files.
 #[tokio::test]
 async fn management_lists_split_into_changing_and_not_changing() {
+    use droppedneedle_library::http::management::ManagementResultItemView;
     use droppedneedle_library::management::models::{
-        ItemDiff, ItemFilter, ItemScope, SelectionKind,
+        ItemDiff, ItemFilter, ItemScope, ResultState, SelectionKind,
     };
 
     let managed = ManagedLibrary::start("lib-management-scope", |_| {}).await;
@@ -110,7 +111,7 @@ async fn management_lists_split_into_changing_and_not_changing() {
         let mut after = -1;
         loop {
             let page = management
-                .results(&handle.job_id, after, 1, scope)
+                .results(&handle.job_id, after, 1, scope, false)
                 .expect("results page");
             seen.extend(page.items.iter().map(|item| item.plan.ordinal));
             match page.next_after_ordinal {
@@ -123,6 +124,43 @@ async fn management_lists_split_into_changing_and_not_changing() {
         assert_eq!(list(Some(ItemScope::Changing)), vec![changing]);
         assert_eq!(list(Some(ItemScope::NotChanging)), vec![unchanged, blocked]);
         assert_eq!(list(None), vec![changing, unchanged, blocked]);
+    }
+
+    // `failed=true` is empty until an album's work fails, then returns that
+    // album's files with the stored failure reason independent of `scope`.
+    let failed_only = |scope: Option<ItemScope>| {
+        management
+            .results(&handle.job_id, -1, 10, scope, true)
+            .expect("failed results")
+    };
+    assert!(failed_only(None).items.is_empty());
+    let result_json = serde_json::json!({
+        "reason": {
+            "code": "FOLDER_CASE_COLLISION",
+            "message": "Folder X differs only in letter case from Y.",
+            "action": "Review the album's folder names or start a new preview to use one spelling."
+        }
+    });
+    db.execute(
+        "UPDATE library_operation_work SET state = 'failed', failure_code = 'FOLDER_CASE_COLLISION', \
+         result_json = ?2 WHERE job_id = ?1 AND ordinal = 0",
+        rusqlite::params![
+            handle.job_id,
+            serde_json::to_string(&result_json).expect("result json")
+        ],
+    )
+    .expect("mark work failed");
+    let failed = failed_only(Some(ItemScope::Changing));
+    assert_eq!(failed.items.len(), 3);
+    for item in failed.items {
+        assert_eq!(item.work_state, ResultState::Failed);
+        let view = ManagementResultItemView::from(item);
+        let reason = view.failure_reason.expect("failure reason view");
+        assert_eq!(reason.code, "FOLDER_CASE_COLLISION");
+        assert_eq!(
+            reason.message,
+            "Folder X differs only in letter case from Y."
+        );
     }
 }
 

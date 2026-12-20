@@ -1514,16 +1514,25 @@ pub(crate) fn dir_emptied_by_freed(dir: &Path, freed_paths: &HashSet<PathBuf>) -
     saw_freed
 }
 
-/// Cached `(entry_name, folded_name)` listing per directory for one
-/// planning batch, avoiding repeated `read_dir` calls across tracks of the
-/// same album (and avoiding eager `lstat` RPCs on every entry in large NFS
-/// library roots; `symlink_metadata` runs only on the matched candidate).
+/// Cached directory listings and settled folder spellings for one planning
+/// batch. Existing on-disk folders always win; brand-new folders settle to
+/// the first decided spelling across the batch (and imports), while
+/// per-album case-only renames stay in `settled_album` until
+/// [`Self::begin_album`] starts the next album.
 #[derive(Debug, Default)]
 pub struct AncestorDirCache {
     entries: HashMap<PathBuf, Vec<(String, String)>>,
+    settled_new: HashMap<PathBuf, String>,
+    settled_album: HashMap<PathBuf, String>,
 }
 
 impl AncestorDirCache {
+    /// Forget the previous album's deliberate case-only rename spellings so
+    /// one album's rename never leaks into another.
+    pub fn begin_album(&mut self) {
+        self.settled_album.clear();
+    }
+
     fn entries_for(&mut self, dir: &Path) -> Option<&[(String, String)]> {
         if !self.entries.contains_key(dir) {
             let read = std::fs::read_dir(dir).ok()?;
@@ -1551,11 +1560,16 @@ fn is_forbidden_ancestor(name: &str) -> bool {
 
 /// Rewrite existing ancestor directory components of `dest_rel` under
 /// `root_dir` to match unambiguous existing case/Unicode-folded directories
-/// on disk. Never rewrites the leaf filename. Fails closed (appends remaining
+/// on disk, and settle brand-new ancestor folders to one spelling across the
+/// batch. Never rewrites the leaf filename. On-disk folders always win;
+/// brand-new folders record their first spelling in the shared cache, and a
+/// deliberate per-album case-only rename (folded folder completely emptied by
+/// `freed_paths`) stays scoped to the current album via
+/// [`AncestorDirCache::begin_album`]. Fails closed (appends remaining
 /// components from that level downward unchanged) on symlinks, non-directory
-/// blockers, I/O errors, forbidden directories (`.recycle`, `.droppedneedle-*`),
-/// ambiguous twin folders (>1 folded match), or directories completely
-/// emptied by `freed_paths` (preserving deliberate case-only renames).
+/// blockers, I/O errors, forbidden directories (`.recycle`,
+/// `.droppedneedle-*`), ambiguous twin folders (>1 folded match), or an
+/// unreadable listing.
 pub fn canonicalize_existing_ancestors(
     root_dir: &Path,
     dest_rel: &str,
@@ -1592,7 +1606,39 @@ pub fn canonicalize_existing_ancestors(
 
     let mut current = root_dir.to_path_buf();
     let mut rewritten: Vec<String> = Vec::with_capacity(components.len() + 1);
+    // Once a folder is brand-new (or inside an album-scoped rename), deeper
+    // components have no on-disk parent to check.
+    let mut fresh = false;
+    // True inside a deliberate per-album case-only rename: spellings stay in
+    // `settled_album`, never the shared `settled_new`.
+    let mut album_scoped = false;
     for (index, &wanted) in components.iter().enumerate() {
+        let key = current.join(fold_component(wanted));
+        if let Some(spelling) = cache.settled_album.get(&key).cloned() {
+            fresh = true;
+            album_scoped = true;
+            rewritten.push(spelling.clone());
+            current = current.join(spelling);
+            continue;
+        }
+        if !album_scoped && let Some(spelling) = cache.settled_new.get(&key).cloned() {
+            fresh = true;
+            rewritten.push(spelling.clone());
+            current = current.join(spelling);
+            continue;
+        }
+        if fresh {
+            let spelling = wanted.to_owned();
+            if album_scoped {
+                cache.settled_album.insert(key, spelling.clone());
+            } else {
+                cache.settled_new.insert(key, spelling.clone());
+            }
+            rewritten.push(spelling.clone());
+            current = current.join(spelling);
+            continue;
+        }
+
         let exact = current.join(wanted);
         match std::fs::symlink_metadata(&exact) {
             Ok(meta) => {
@@ -1625,7 +1671,12 @@ pub fn canonicalize_existing_ancestors(
             (*folded == wanted_folded && other != wanted).then_some(other.as_str())
         });
         let Some(other) = matches.next() else {
-            return finish(rewritten, &components[index..], leaf);
+            // Brand-new plain folder: settle its spelling for the whole batch.
+            fresh = true;
+            rewritten.push(wanted.to_owned());
+            cache.settled_new.insert(key, wanted.to_owned());
+            current = exact;
+            continue;
         };
         if matches.next().is_some() {
             return finish(rewritten, &components[index..], leaf);
@@ -1638,9 +1689,16 @@ pub fn canonicalize_existing_ancestors(
             return finish(rewritten, &components[index..], leaf);
         }
         if !freed_paths.is_empty() && dir_emptied_by_freed(&existing, freed_paths) {
-            return finish(rewritten, &components[index..], leaf);
+            // Deliberate per-album case-only rename: keep `wanted` and scope
+            // this album's settled spellings until the next album.
+            fresh = true;
+            album_scoped = true;
+            rewritten.push(wanted.to_owned());
+            cache.settled_album.insert(key, wanted.to_owned());
+            current = exact;
+            continue;
         }
-        rewritten.push(other);
+        rewritten.push(other.clone());
         current = existing;
     }
 
@@ -1717,6 +1775,35 @@ mod tests {
                 &mut cache,
             ),
             "beabadoobee/Beatopia (2022)/01.flac"
+        );
+
+        // New folders (nothing on disk) share one spelling across the cache
+        // at any depth, leaving the leaf filename untouched.
+        assert_eq!(
+            canonicalize_existing_ancestors(&root, "New/Live At X/01.flac", &empty, &mut cache),
+            "New/Live At X/01.flac"
+        );
+        assert_eq!(
+            canonicalize_existing_ancestors(&root, "new/Live at X/02.flac", &empty, &mut cache),
+            "New/Live At X/02.flac"
+        );
+        assert_eq!(
+            canonicalize_existing_ancestors(&root, "New/Live At X/CD2/01.flac", &empty, &mut cache,),
+            "New/Live At X/CD2/01.flac"
+        );
+        assert_eq!(
+            canonicalize_existing_ancestors(&root, "new/Live at X/cd2/02.flac", &empty, &mut cache,),
+            "New/Live At X/CD2/02.flac"
+        );
+        // Existing on-disk folders still win over settled new spellings.
+        assert_eq!(
+            canonicalize_existing_ancestors(
+                &root,
+                "Beabadoobee/New/Live At X/03.flac",
+                &empty,
+                &mut cache,
+            ),
+            "beabadoobee/New/Live At X/03.flac"
         );
 
         let _ = std::fs::remove_dir_all(&root);
@@ -1811,12 +1898,33 @@ mod tests {
             ),
             "Beabadoobee/Loveworm/01.flac"
         );
+        // A second file in the same album adopts the album-scoped rename spelling.
+        assert_eq!(
+            canonicalize_existing_ancestors(
+                &root,
+                "beabadoobee/Loveworm/02.flac",
+                &freed,
+                &mut cache,
+            ),
+            "Beabadoobee/Loveworm/02.flac"
+        );
 
         // Once another album stays under `beabadoobee/`, it is no longer emptied,
         // so `Beabadoobee` adopts `beabadoobee`.
         let other = root.join("beabadoobee/Fake It Flowers/01.flac");
         std::fs::create_dir_all(other.parent().unwrap()).unwrap();
         std::fs::write(&other, b"other-audio").unwrap();
+        // Starting the next album forgets the previous album's rename spelling.
+        cache.begin_album();
+        assert_eq!(
+            canonicalize_existing_ancestors(
+                &root,
+                "Beabadoobee/Fake It Flowers/02.flac",
+                &freed,
+                &mut cache,
+            ),
+            "beabadoobee/Fake It Flowers/02.flac"
+        );
         let mut cache2 = AncestorDirCache::default();
         assert_eq!(
             canonicalize_existing_ancestors(

@@ -143,6 +143,66 @@ function quietScan(id: string, at: number) {
 }
 
 const h = vi.hoisted(() => ({
+	failedResult: {
+		plan: {
+			ordinal: 0,
+			bundle_ordinal: 0,
+			local_album_id: 'album-failed',
+			local_artist_id: null,
+			local_track_id: 'track-failed',
+			source_root_id: 'music',
+			source_relative_path: 'incoming/Live at X/01.flac',
+			destination_root_id: 'music',
+			destination_relative_path: 'Artist/Live At X/01.flac',
+			eligibility: 'eligible',
+			reason_code: null,
+			reason: null,
+			estimated_temporary_bytes: 0,
+			desired_document: { fields: [{ name: 'album', value: 'Live at X' }] },
+			artwork_choices: [],
+			diff: {},
+			capability: {},
+			collisions: [],
+			will_fetch_on_apply: []
+		},
+		work_state: 'failed',
+		failure_code: 'FOLDER_CASE_COLLISION',
+		failure_reason: {
+			code: 'FOLDER_CASE_COLLISION',
+			message: 'Folder Artist/Live At X differs only in letter case from Artist/Live at X.',
+			action: "Review the album's folder names or start a new preview to use one spelling."
+		},
+		result: {},
+		journal_states: []
+	},
+	okResult: {
+		plan: {
+			ordinal: 1,
+			bundle_ordinal: 1,
+			local_album_id: 'album-ok',
+			local_artist_id: null,
+			local_track_id: 'track-ok',
+			source_root_id: 'music',
+			source_relative_path: 'incoming/Other Album/01.flac',
+			destination_root_id: 'music',
+			destination_relative_path: 'Other Artist/Other Album/01.flac',
+			eligibility: 'eligible',
+			reason_code: null,
+			reason: null,
+			estimated_temporary_bytes: 0,
+			desired_document: { fields: [{ name: 'album', value: 'Other Album' }] },
+			artwork_choices: [],
+			diff: {},
+			capability: {},
+			collisions: [],
+			will_fetch_on_apply: []
+		},
+		work_state: 'succeeded',
+		failure_code: null,
+		failure_reason: null,
+		result: {},
+		journal_states: []
+	},
 	ops: {
 		data: { pages: [{ items: [] as unknown[] }] } as Record<string, unknown> | undefined,
 		isPending: false,
@@ -180,11 +240,32 @@ vi.mock('$lib/features/library-management/queries/LibraryManagementPreviewTokens
 vi.mock('$lib/features/library-management/queries/LibraryManagementQueries.svelte', () => ({
 	getLibraryManagementOperationsQuery: () => h.ops,
 	getLibraryManagementOperationQuery: () => ({ data: undefined, isPending: false, isError: false }),
-	getLibraryManagementOperationResultsQuery: () => ({
-		data: undefined,
-		isPending: false,
-		isError: false
-	}),
+	getLibraryManagementOperationResultsQuery: (
+		_userId: unknown,
+		_jobId: unknown,
+		_limit: unknown,
+		_state: unknown,
+		_scope: unknown,
+		getFailed?: () => boolean
+	) => {
+		return {
+			get data() {
+				const jobId = typeof _jobId === 'function' ? (_jobId as () => string | null)() : _jobId;
+				if (!jobId) return undefined;
+				const failed = getFailed?.() ?? false;
+				return {
+					pages: [{ items: failed ? [h.failedResult] : [h.okResult, h.failedResult] }]
+				};
+			},
+			isPending: false,
+			isError: false,
+			error: null,
+			hasNextPage: false,
+			isFetchingNextPage: false,
+			fetchNextPage: vi.fn(),
+			refetch: vi.fn()
+		};
+	},
 	getLibraryManagementSettingsQuery: () => ({
 		data: { settings_revision: 's1', undo_retention_days: 90, profiles: [], root_assignments: [] }
 	})
@@ -321,6 +402,8 @@ describe('ActivityTab', () => {
 	});
 
 	it('retries failed albums via Re-plan failed', async () => {
+		h.ops.data = { pages: [{ items: [failedOp] }] };
+		h.scans.data = { pages: [{ items: [] }] };
 		await render(ActivityTab, { onopenpreview: h.onOpenPreview });
 
 		await page.getByRole('button', { name: 'Retry' }).click();
@@ -330,6 +413,11 @@ describe('ActivityTab', () => {
 		});
 		expect(h.rememberToken).toHaveBeenCalledWith('retry-1', 'tok-retry');
 		expect(h.onOpenPreview).toHaveBeenCalledWith('retry-1');
+
+		await page.getByRole('button', { name: 'Details' }).click();
+		const message = 'Folder Artist/Live At X differs only in letter case from Artist/Live at X.';
+		await expect.element(page.getByText(message)).toBeVisible();
+		expect(page.getByText(message).all()).toHaveLength(1);
 	});
 
 	it('surfaces query errors instead of a false empty state', async () => {

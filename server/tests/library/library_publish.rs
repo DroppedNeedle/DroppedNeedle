@@ -7761,13 +7761,18 @@ fn case_only_sidecar_and_ancestor_fold_sibling_checks() {
         .expect("ancestor fold-sibling allowed when old ancestor is completely emptied");
     // Now add an unrelated staying file under `artist/other/02.flac` -> MUST refuse!
     write_source(&fix2, "music", "artist/other/02.flac", b"staying");
-    assert!(
-        matches!(
-            CollisionGate::check_bundle(&fix2.sandbox, &move_bundle),
-            Err(PublishError::Collision(_))
+    match CollisionGate::check_bundle(&fix2.sandbox, &move_bundle) {
+        Err(PublishError::Collision(detail)) => assert_eq!(
+            detail.folder_case,
+            Some(publish::FolderCase {
+                wanted: "Artist".to_owned(),
+                existing: "artist".to_owned(),
+            })
         ),
-        "ancestor fold-sibling must refuse when unrelated files stay under old ancestor"
-    );
+        _ => {
+            panic!("ancestor fold-sibling must refuse when unrelated files stay under old ancestor")
+        }
+    }
 
     // 3. Folded ancestor sibling must ALSO refuse when the incoming track comes
     //    from an unrelated folder (`beta/01.flac -> Artist/album/01.flac` while

@@ -583,6 +583,45 @@ describe('PreviewReviewWorkspace', () => {
 		});
 	});
 
+	it('shows only the reason and Skip for a FOLDER_CASE_COLLISION album', async () => {
+		const collidedAlbum = {
+			...routineAlbum,
+			bundle_ordinal: 4,
+			local_album_id: 'album-folder-case',
+			title: 'Live at X',
+			bucket: 'needs_call' as const,
+			items: [
+				{
+					...routineAlbum.items[0],
+					item_id: 'item-4a',
+					local_album_id: 'album-folder-case',
+					eligibility: 'blocked',
+					reason_code: 'FOLDER_CASE_COLLISION',
+					reason: {
+						code: 'FOLDER_CASE_COLLISION',
+						message: 'Folder Artist/Live At X differs only in letter case from Artist/Live at X.',
+						action: "Review the album's folder names or start a new preview to use one spelling."
+					}
+				}
+			]
+		};
+		h.albumsPages.data = {
+			pages: [{ items: [collidedAlbum], total: 1, next_cursor: null }]
+		};
+		await render(PreviewReviewWorkspace, { jobId: 'prev-1', initialBucket: 'needs_call' });
+
+		const message = 'Folder Artist/Live At X differs only in letter case from Artist/Live at X.';
+		await expect.element(page.getByText(message)).toBeVisible();
+		await expect.element(page.getByRole('button', { name: 'Skip' })).toBeVisible();
+		await expect
+			.element(page.getByRole('button', { name: 'Resolve edition' }))
+			.not.toBeInTheDocument();
+		await expect.element(page.getByRole('button', { name: 'Keep both' })).not.toBeInTheDocument();
+		await expect
+			.element(page.getByRole('button', { name: 'Replace existing' }))
+			.not.toBeInTheDocument();
+	});
+
 	it('expands Routine section on click and reveals routine albums', async () => {
 		await render(PreviewReviewWorkspace, { jobId: 'prev-1' });
 

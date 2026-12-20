@@ -85,6 +85,7 @@ impl Replanner {
             defer_unmanaged_hash: false,
             force_local_tags: false,
             persisted_blobs: std::sync::Mutex::default(),
+            folders: std::sync::Mutex::default(),
         }
     }
 }
@@ -562,8 +563,15 @@ impl Management {
             }
             match CollisionGate::check_item_with_freed(ctx.sandbox, &plan, &freed) {
                 Ok(()) => {}
-                Err(PublishError::Collision(_)) => {
-                    collided_indices.push(idx);
+                Err(PublishError::Collision(detail)) => {
+                    if let Some(folder) = &detail.folder_case {
+                        item.block(reasons::folder_case_collision(
+                            &folder.wanted,
+                            &folder.existing,
+                        ));
+                    } else {
+                        collided_indices.push(idx);
+                    }
                 }
                 Err(error) => item.block(planner::path_reason_for(&error, Some(&plan.dest_rel))),
             }

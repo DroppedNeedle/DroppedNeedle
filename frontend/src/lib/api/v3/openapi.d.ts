@@ -50557,6 +50557,8 @@ export interface operations {
                 limit?: number;
                 /** @description Only the files that change, or only the others; all when absent. */
                 scope?: "changing" | "not_changing";
+                /** @description Only files of failed albums; when true, `scope` is ignored. */
+                failed?: boolean;
             };
             header?: never;
             path: {

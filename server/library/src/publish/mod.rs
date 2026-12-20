@@ -160,6 +160,13 @@ pub const DEFAULT_UNDO_RETENTION_DAYS: u32 = 90;
 /// to the same size.
 pub const REPLACED_COVER_MAX_BYTES: u64 = 25 * 1024 * 1024;
 
+/// Two library-relative folder prefixes that differ only in letter case.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FolderCase {
+    pub wanted: String,
+    pub existing: String,
+}
+
 /// What a publisher gate refused: the sentence a person reads, and the
 /// track and file it was about when the gate knew them.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -167,6 +174,7 @@ pub struct Detail {
     pub message: String,
     pub track_id: Option<String>,
     pub file: Option<FileAt>,
+    pub folder_case: Option<FolderCase>,
 }
 
 /// A file inside a library folder or bin.
@@ -188,6 +196,7 @@ impl From<String> for Detail {
             message,
             track_id: None,
             file: None,
+            folder_case: None,
         }
     }
 }
@@ -196,6 +205,19 @@ impl From<&str> for Detail {
     fn from(message: &str) -> Self {
         Self::from(message.to_owned())
     }
+}
+
+/// A publish-time refusal when two folder spellings fold to the same name.
+pub(crate) fn folder_case(wanted: &str, existing: &str) -> PublishError {
+    PublishError::Collision(Detail {
+        message: format!("folder {wanted} differs only in letter case from {existing}"),
+        track_id: None,
+        file: None,
+        folder_case: Some(FolderCase {
+            wanted: wanted.to_owned(),
+            existing: existing.to_owned(),
+        }),
+    })
 }
 
 /// Publisher errors. Variants name the gate that failed

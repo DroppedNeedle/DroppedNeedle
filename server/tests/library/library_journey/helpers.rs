@@ -1042,7 +1042,7 @@ pub(super) async fn management_apply(
         }
         if !management_step(library).await {
             let results = management
-                .results(&handle.job_id, -1, 50, None)
+                .results(&handle.job_id, -1, 50, None, false)
                 .expect("results");
             panic!(
                 "apply stuck at {state}: {:?}",

@@ -22864,6 +22864,15 @@
                 "not_changing"
               ]
             }
+          },
+          {
+            "name": "failed",
+            "in": "query",
+            "description": "Only files of failed albums; when true, `scope` is ignored.",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            }
           }
         ],
         "responses": {

@@ -15,9 +15,9 @@
 use crate::identity::ReleaseIdentity;
 use std::collections::{BTreeMap, HashSet};
 
-use super::PublishError;
 use super::paths::{CollisionKey, FileStat, Sandbox, collision_key};
 use super::tags_seam::{TagDocument, TagUpdates};
+use super::{FolderCase, PublishError};
 use crate::scan::models::Availability;
 use crate::tags::AudioFormat;
 
@@ -937,6 +937,8 @@ pub struct CollisionEvidence {
     /// Whether the occupier holds identical bytes. Evidence and label
     /// only: identical occupancy is still never overwritten.
     pub identical_bytes: bool,
+    /// For a folded ancestor folder clash, both conflicting relative prefixes.
+    pub folder: Option<FolderCase>,
 }
 
 /// Collision gate: no occupied destination is ever overwritten, even
@@ -1100,6 +1102,13 @@ impl CollisionGate {
         if blockers.is_empty() {
             return Ok(());
         }
+        if let Some((blocker, folder)) = blockers
+            .iter()
+            .find_map(|blocker| blocker.folder.as_ref().map(|folder| (blocker, folder)))
+        {
+            return Err(super::folder_case(&folder.wanted, &folder.existing)
+                .file(&blocker.root_id, &blocker.rel_path));
+        }
         let summary = blockers
             .iter()
             .map(|blocker| {
@@ -1137,6 +1146,7 @@ impl CollisionGate {
                 root_id: dest_root.to_string(),
                 rel_path: dest_rel.to_string(),
                 identical_bytes: false,
+                folder: None,
             });
             return Ok(());
         }
@@ -1168,6 +1178,7 @@ impl CollisionGate {
                     root_id: dest_root.to_string(),
                     rel_path: dest_rel.to_string(),
                     identical_bytes: identical,
+                    folder: None,
                 });
                 Ok(())
             }
@@ -1249,6 +1260,7 @@ impl CollisionGate {
                     root_id: dest_root.to_string(),
                     rel_path: dest_rel.to_string(),
                     identical_bytes: false,
+                    folder: None,
                 });
                 return Ok(());
             }
@@ -1273,6 +1285,7 @@ impl CollisionGate {
         };
         let _ = same_path_self;
         let mut current = root_dir.to_path_buf();
+        let mut prefix = String::new();
         for component in parent_rel.components() {
             let std::path::Component::Normal(os_name) = component else {
                 continue;
@@ -1280,9 +1293,15 @@ impl CollisionGate {
             let Some(wanted) = os_name.to_str() else {
                 break;
             };
+            let rel_prefix = if prefix.is_empty() {
+                wanted.to_owned()
+            } else {
+                format!("{prefix}/{wanted}")
+            };
             let next = current.join(wanted);
             match std::fs::symlink_metadata(&next) {
                 Ok(_) => {
+                    prefix = rel_prefix;
                     current = next;
                     continue;
                 }
@@ -1310,11 +1329,20 @@ impl CollisionGate {
                 // completely vacated by this bundle, regardless of where the
                 // incoming item originated.
                 if !is_dir || !super::paths::dir_emptied_by_freed(&existing, &freed.paths) {
+                    let existing_prefix = if prefix.is_empty() {
+                        other.to_owned()
+                    } else {
+                        format!("{prefix}/{other}")
+                    };
                     blockers.push(CollisionEvidence {
                         subject: subject.to_string(),
                         root_id: dest_root.to_string(),
                         rel_path: dest_rel.to_string(),
                         identical_bytes: false,
+                        folder: Some(FolderCase {
+                            wanted: rel_prefix,
+                            existing: existing_prefix,
+                        }),
                     });
                     return Ok(true);
                 }

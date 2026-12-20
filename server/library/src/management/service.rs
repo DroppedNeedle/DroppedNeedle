@@ -1369,11 +1369,12 @@ impl Management {
         after: i64,
         limit: i64,
         scope: Option<ItemScope>,
+        failed: bool,
     ) -> Result<ResultPage, ManagementError> {
         self.snapshot(job_id)?;
         let limit = limit.clamp(1, PAGE_MAX);
         self.parts.db.read_blocking("management.results", |conn| {
-            Ok(store::results(conn, job_id, after, limit, scope)?)
+            Ok(store::results(conn, job_id, after, limit, scope, failed)?)
         })
     }
 
@@ -3692,6 +3693,7 @@ impl Management {
             defer_unmanaged_hash: true,
             force_local_tags: false,
             persisted_blobs: std::sync::Mutex::default(),
+            folders: std::sync::Mutex::default(),
         };
         let album_tag_edit = intent.tag_edit.as_ref().is_some_and(|edit| {
             edit.fields
@@ -4911,6 +4913,7 @@ impl Management {
                     tracing::error!(
                         %error,
                         job_id = snapshot.job.id,
+                        album_id = %album_id,
                         track_id,
                         path,
                         "management publish failed"
@@ -4919,6 +4922,7 @@ impl Management {
                     tracing::info!(
                         %error,
                         job_id = snapshot.job.id,
+                        album_id = %album_id,
                         track_id,
                         path,
                         "management publish refused"

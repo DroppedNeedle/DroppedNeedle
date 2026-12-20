@@ -453,6 +453,21 @@ fn map_item(row: &rusqlite::Row<'_>) -> rusqlite::Result<PlannedItem> {
     })
 }
 
+/// One page of planned files, cutting `limit + 1` fetched rows.
+fn page_of(mut items: Vec<PlannedItem>, limit: i64) -> ItemPage {
+    let has_more = items.len() as i64 > limit;
+    items.truncate(usize::try_from(limit).unwrap_or(0));
+    ItemPage {
+        next_after_ordinal: if has_more {
+            items.last().map(|item| item.ordinal)
+        } else {
+            None
+        },
+        has_more,
+        items,
+    }
+}
+
 /// One page of planned files after `after_ordinal`.
 pub fn items_page(
     conn: &Connection,
@@ -479,18 +494,8 @@ pub fn items_page(
         ],
         map_item,
     )?;
-    let mut items = rows.collect::<rusqlite::Result<Vec<_>>>()?;
-    let has_more = items.len() as i64 > limit;
-    items.truncate(usize::try_from(limit).unwrap_or(0));
-    Ok(ItemPage {
-        next_after_ordinal: if has_more {
-            items.last().map(|item| item.ordinal)
-        } else {
-            None
-        },
-        has_more,
-        items,
-    })
+    let items = rows.collect::<rusqlite::Result<Vec<_>>>()?;
+    Ok(page_of(items, limit))
 }
 
 /// Every planned file of one album bundle.
@@ -1178,39 +1183,52 @@ pub fn discard(
     jobs::discard_preview(tx, job_id, expected_revision, now)
 }
 
-/// Result rows of an applied job, with each album's work outcome.
+/// Result rows of an applied job, with each album's work outcome. When
+/// `failed` is true, pages only files of failed work rows and ignores `scope`.
 pub fn results(
     conn: &Connection,
     job_id: &str,
     after_ordinal: i64,
     limit: i64,
     scope: Option<ItemScope>,
+    failed: bool,
 ) -> rusqlite::Result<ResultPage> {
-    let filter = ItemFilter {
-        scope,
-        ..ItemFilter::default()
+    let page = if failed {
+        let mut statement = conn.prepare_cached(sql::FAILED_ITEMS_PAGE.text())?;
+        let rows = statement.query_map(params![job_id, after_ordinal, limit + 1], map_item)?;
+        page_of(rows.collect::<rusqlite::Result<Vec<_>>>()?, limit)
+    } else {
+        let filter = ItemFilter {
+            scope,
+            ..ItemFilter::default()
+        };
+        items_page(conn, job_id, after_ordinal, limit, &filter)?
     };
-    let page = items_page(conn, job_id, after_ordinal, limit, &filter)?;
-    let mut work = conn.prepare_cached(sql::WORK_RESULT.text())?;
+    let mut ordinals: Vec<i64> = page.items.iter().map(|item| item.bundle_ordinal).collect();
+    ordinals.sort_unstable();
+    ordinals.dedup();
+    let mut outcomes: HashMap<i64, WorkOutcome> = HashMap::with_capacity(ordinals.len());
+    if !ordinals.is_empty() {
+        let json_ordinals = serde_json::to_string(&ordinals).unwrap_or_else(|_| "[]".to_owned());
+        let mut work = conn.prepare_cached(sql::WORK_RESULTS.text())?;
+        let rows = work.query_map(params![job_id, json_ordinals], WorkOutcome::read)?;
+        for row in rows {
+            let row = row?;
+            outcomes.insert(row.ordinal, row);
+        }
+    }
     let mut raw = Vec::with_capacity(page.items.len());
     let mut bundle_ids: Vec<String> = Vec::new();
     for plan in page.items {
-        let row = work
-            .query_row(params![job_id, plan.bundle_ordinal], WorkOutcome::read)
-            .optional()?;
-        let (work_state, failure, result, bundle_id) = match row {
-            Some(WorkOutcome {
-                state,
-                failure_code: code,
-                result_json,
-                bundle_id,
-            }) => {
-                let mut result: serde_json::Value = result_json
+        let (work_state, failure, result, bundle_id) = match outcomes.get(&plan.bundle_ordinal) {
+            Some(work) => {
+                let mut result: serde_json::Value = work
+                    .result_json
                     .as_deref()
                     .and_then(|text| serde_json::from_str(text).ok())
                     .unwrap_or(serde_json::Value::Null);
                 // The bundle is shown with the album's outcome.
-                if let Some(bundle_id) = &bundle_id {
+                if let Some(bundle_id) = &work.bundle_id {
                     if !bundle_ids.contains(bundle_id) {
                         bundle_ids.push(bundle_id.clone());
                     }
@@ -1225,13 +1243,13 @@ pub fn results(
                     .get("reason")
                     .and_then(|value| serde_json::from_value::<ItemReason>(value.clone()).ok())
                     .or_else(|| {
-                        code.map(|code| ItemReason {
+                        work.failure_code.clone().map(|code| ItemReason {
                             code,
                             message: String::new(),
                             action: String::new(),
                         })
                     });
-                (state.into(), failure, result, bundle_id)
+                (work.state.into(), failure, result, work.bundle_id.clone())
             }
             None => {
                 let failure = if plan.eligibility.writes() {

@@ -972,6 +972,22 @@ fn plan_folder_sidecars(
         } else {
             format!("{dest_dir}/{relative}")
         };
+        let dest_rel = if relative.contains('/')
+            && let Some(root) = ctx.registry.resolve(&dest_root)
+        {
+            let mut folders = ctx
+                .folders
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            crate::publish::paths::canonicalize_existing_ancestors(
+                &root.path,
+                &dest_rel,
+                base_freed,
+                &mut folders,
+            )
+        } else {
+            dest_rel
+        };
         if !(plan.source_root == dest_root && source_rel == dest_rel)
             && let Ok(src_abs) = ctx
                 .sandbox

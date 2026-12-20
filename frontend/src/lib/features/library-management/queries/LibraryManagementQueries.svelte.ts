@@ -282,12 +282,14 @@ export const getLibraryManagementOperationResultsQuery = (
 	getJobId: Getter<string | null>,
 	getLimit: Getter<number> = () => 100,
 	getOperationState: Getter<string | null> = () => null,
-	getScope: Getter<ManagementItemScope | undefined> = () => undefined
+	getScope: Getter<ManagementItemScope | undefined> = () => undefined,
+	getFailed: Getter<boolean> = () => false
 ) =>
 	createInfiniteQuery(() => {
 		const jobId = getJobId();
 		const limit = getLimit();
 		const scope = getScope();
+		const failed = getFailed();
 		return {
 			enabled: Boolean(jobId),
 			refetchInterval: (query: ResultsQuery) =>
@@ -296,7 +298,8 @@ export const getLibraryManagementOperationResultsQuery = (
 				getUserId(),
 				jobId ?? '',
 				limit,
-				scope
+				scope,
+				failed
 			),
 			initialPageParam: undefined as string | undefined,
 			queryFn: async ({ pageParam, signal }) =>
@@ -304,7 +307,7 @@ export const getLibraryManagementOperationResultsQuery = (
 					await api.v3.GET(
 						v3('/api/v3/library/management/operations/{job_id}/results', {
 							path: { job_id: jobId ?? '' },
-							query: { cursor: pageParam, limit, scope }
+							query: { cursor: pageParam, limit, scope, failed }
 						}),
 						{ signal }
 					)

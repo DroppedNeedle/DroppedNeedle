@@ -95,12 +95,13 @@ export const LibraryManagementQueryKeyFactory = {
 		userId: UserId,
 		jobId: string,
 		limit: number,
-		scope: ManagementItemScope | undefined
+		scope: ManagementItemScope | undefined,
+		failed: boolean
 	) =>
 		[
 			...LibraryManagementQueryKeyFactory.operation(userId, jobId),
 			'results',
-			{ limit, scope: scope ?? null }
+			{ limit, scope: scope ?? null, failed }
 		] as const,
 	recovery: (userId: UserId) =>
 		[...LibraryManagementQueryKeyFactory.user(userId), 'recovery'] as const,

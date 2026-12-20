@@ -3241,7 +3241,7 @@ async fn library_management_preview_apply_undo() {
     assert!(music.join(&dest_dir).join("rip.log").exists());
     assert!(!music.join("incoming/cover.jpg").exists());
     let results = management
-        .results(&handle.job_id, -1, 100, None)
+        .results(&handle.job_id, -1, 100, None, false)
         .expect("results");
     assert!(
         results

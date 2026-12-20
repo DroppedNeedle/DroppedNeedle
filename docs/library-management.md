@@ -106,6 +106,8 @@ The script must give a relative path: it can't start with `/` or have a `.` or `
 
 A rule set's path settings can change these (transliterate non-ASCII letters, spaces to underscores, the replacement character, the length limits, the extension's case). Transliteration happens first, so a look-alike such as `／`, `？` or `★` that turns into `/`, `?` or `*` is replaced like the plain character. The import naming script always uses the defaults. A name that comes out empty for an album (a value with nothing in it, with nothing else in that folder name) means the file can't be placed: an import stops with "The import naming script gave no usable path", and Library Management leaves the file where it is. Use a ready-made block that adds a piece only when there is one, such as "Edition note in brackets". The import naming script's file name must also end in `.{ext}`.
 
+Folders already on disk keep their spelling. When a preview would create a new folder in two letter cases at any depth (for example two albums naming `Shared Album` and `Shared ALBUM`), the whole preview uses the first spelling, for files, sidecars and generated outputs alike. A deliberate case-only rename for one album stays with that album, and a publish race still refuses with `FOLDER_CASE_COLLISION` naming both folders.
+
 ### Path rules
 
 A rule set can send each kind of release to its own folder layout: albums one way, singles and EPs another, live albums and demos in folders of their own. Under **Customize naming**, the Naming tab reads in the order an album is checked:
@@ -315,7 +317,7 @@ The tag editor shows a file's tags next to any local override you kept for it, a
 
 ## Activity, Undo and restore
 
-The **Activity** tab combines organize runs and library scans into one timeline filtered by **All**, **Organized** or **Scans**, with automatic runs grouped by day so background work never buries manual runs. Scans that found nothing new, changed or missing fold the same way into one row a day ("12 scans, no changes"), with **Show** to list them. Click **Details** on any row to inspect the run's summary receipt and album diffs in the side drawer (with technical IDs collapsed under **Technical details**); a scan's receipt also shows when it started and how long it took.
+The **Activity** tab combines organize runs and library scans into one timeline filtered by **All**, **Organized** or **Scans**, with automatic runs grouped by day so background work never buries manual runs. Scans that found nothing new, changed or missing fold the same way into one row a day ("12 scans, no changes"), with **Show** to list them. Click **Details** on any row to inspect the run's summary receipt and album diffs in the side drawer (with technical IDs collapsed under **Technical details**); a scan's receipt also shows when it started and how long it took. When a run has failed albums, its details load those first so each failed album sits at the top of the list with its reason and what to do about it, even in a run with hundreds of albums, and **Show more** pages through the rest.
 
 Press **Undo...** on any eligible organize run to undo it in one click behind a paper confirmation (no typed `CONFIRM`):
 

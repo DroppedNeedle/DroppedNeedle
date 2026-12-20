@@ -207,6 +207,9 @@ pub struct PlanContext<'a> {
     /// Blob SHAs already persisted and ref-counted for `job_id`, so identical
     /// cover blobs across tracks/albums open at most one write transaction per job.
     pub persisted_blobs: std::sync::Mutex<HashSet<String>>,
+    /// Ancestor folder casing cache shared across a preview/import batch;
+    /// per-album rename spellings reset with `begin_album()`.
+    pub(crate) folders: std::sync::Mutex<crate::publish::paths::AncestorDirCache>,
 }
 
 /// Per-album cache holding one header-only [`tags::save::InspectedFile`] and
@@ -832,7 +835,6 @@ fn destination(
     release_track: &ReleaseTrack,
     fields: &BTreeMap<String, Vec<String>>,
     album_freed: &HashSet<PathBuf>,
-    dir_cache: &mut crate::publish::paths::AncestorDirCache,
 ) -> Result<Option<(String, String)>, ItemReason> {
     let organization = &ctx.pinned.profile.organization;
     let dest_root = ctx.target_root.unwrap_or(&track.root_id).to_owned();
@@ -865,11 +867,15 @@ fn destination(
         use_rendered_parent: organization.move_enabled || ctx.target_root.is_some(),
     })?;
     let dest_rel = if organization.move_enabled || ctx.target_root.is_some() {
+        let mut folders = ctx
+            .folders
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         crate::publish::paths::canonicalize_existing_ancestors(
             &root.path,
             &dest_rel,
             album_freed,
-            dir_cache,
+            &mut folders,
         )
     } else {
         dest_rel
@@ -907,7 +913,6 @@ fn plan_file(
     inspections: &mut TrackInspectionCache,
     album_freed: &HashSet<PathBuf>,
     bundle_audio_sources: &HashSet<crate::publish::CollisionKey>,
-    dir_cache: &mut crate::publish::paths::AncestorDirCache,
     plan_sidecars: bool,
     defer_cover: bool,
 ) -> Result<(), ItemReason> {
@@ -1263,7 +1268,6 @@ fn plan_file(
         release_track,
         &tag_plan.desired,
         album_freed,
-        dir_cache,
     )?;
     let (dest_root, dest_rel) =
         destination.unwrap_or_else(|| (track.root_id.clone(), track.relative_path.clone()));
@@ -3506,6 +3510,13 @@ fn check_collisions(ctx: &PlanContext<'_>, items: &mut [PlannedItem]) {
         match CollisionGate::check_item_with_freed(ctx.sandbox, &plan, &freed) {
             Ok(()) => {}
             Err(PublishError::Collision(detail)) => {
+                if let Some(folder) = &detail.folder_case {
+                    item.block(reasons::folder_case_collision(
+                        &folder.wanted,
+                        &folder.existing,
+                    ));
+                    continue;
+                }
                 let rel = reasons::extract_safe_rel_path(&detail);
                 let display_rel = rel.as_deref().unwrap_or(plan.dest_rel.as_str());
                 if rel.as_deref() != Some(plan.dest_rel.as_str()) {
@@ -3709,7 +3720,10 @@ pub(super) fn plan_album_raw(
         .iter()
         .map(|track| collision_key(&track.root_id, &track.relative_path))
         .collect();
-    let mut dir_cache = crate::publish::paths::AncestorDirCache::default();
+    ctx.folders
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .begin_album();
     for ((item, track), overrides) in items.iter_mut().zip(tracks).zip(&saved) {
         // An automatic run never writes a file without the AcoustID id it
         // would have had: it waits for AcoustID.
@@ -3731,7 +3745,6 @@ pub(super) fn plan_album_raw(
             &mut inspections,
             &album_freed,
             &bundle_audio_sources,
-            &mut dir_cache,
             true,
             true,
         ) {
@@ -3892,7 +3905,10 @@ pub fn plan_one(
             let single_source: HashSet<_> = [collision_key(&track.root_id, &track.relative_path)]
                 .into_iter()
                 .collect();
-            let mut dir_cache = crate::publish::paths::AncestorDirCache::default();
+            ctx.folders
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .begin_album();
             if let Err(reason) = plan_file(
                 ctx,
                 &mut item,
@@ -3907,7 +3923,6 @@ pub fn plan_one(
                 &mut inspections,
                 &album_freed,
                 &single_source,
-                &mut dir_cache,
                 false,
                 false,
             ) {

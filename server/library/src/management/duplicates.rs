@@ -556,6 +556,7 @@ impl Management {
             defer_unmanaged_hash: false,
             force_local_tags: false,
             persisted_blobs: std::sync::Mutex::default(),
+            folders: std::sync::Mutex::default(),
         };
         let albums = self
             .parts

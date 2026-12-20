@@ -586,6 +586,9 @@ pub struct ManagementResultsQuery {
     /// Only the files that change, or only the others; all when absent.
     #[param(inline)]
     pub scope: Option<ItemScope>,
+    /// Only files of failed albums; when true, `scope` is ignored.
+    #[serde(default)]
+    pub failed: bool,
 }
 
 /// History filters.
@@ -1313,7 +1316,8 @@ pub async fn list_management_operation_results(
 ) -> Result<Json<Page<ManagementResultItemView>>, ApiError> {
     let (after, limit) = ordinal_paging(query.limit, query.cursor.as_deref())?;
     let scope = query.scope;
-    let page = blocking(move || management.results(&job_id, after, limit, scope)).await?;
+    let failed = query.failed;
+    let page = blocking(move || management.results(&job_id, after, limit, scope, failed)).await?;
     Ok(Json(Page::new(
         page.items.into_iter().map(Into::into).collect(),
         page.next_after_ordinal,

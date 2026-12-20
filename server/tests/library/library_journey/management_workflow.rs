@@ -2732,7 +2732,9 @@ async fn applying_a_cache_only_preview_fills_in_only_what_it_waited_for() {
     let managed = ManagedLibrary::scripted("fill-in-default", |_| {}, enrichment.clone()).await;
     let management = managed.management();
     let left_out = |job_id: &str| -> Vec<Value> {
-        let results = management.results(job_id, -1, 10, None).expect("results");
+        let results = management
+            .results(job_id, -1, 10, None, false)
+            .expect("results");
         results.items[0].result["warnings"]
             .as_array()
             .cloned()

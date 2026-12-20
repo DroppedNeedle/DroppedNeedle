@@ -646,7 +646,7 @@ async fn a_run_that_adds_ids_and_translates_keeps_the_artist() {
     assert_eq!(applied.job.state.as_str(), "succeeded");
     let results = managed
         .management()
-        .results(&handle.job_id, -1, 50, None)
+        .results(&handle.job_id, -1, 50, None, false)
         .expect("results");
     for item in &results.items {
         assert_eq!(
@@ -3507,7 +3507,7 @@ async fn the_edition_cover_replaces_nothing_it_may_not() {
     management_apply(&managed.library, &handle).await;
     let results = managed
         .management()
-        .results(&handle.job_id, -1, 50, None)
+        .results(&handle.job_id, -1, 50, None, false)
         .expect("results");
     assert!(
         results.items.iter().any(|item| item

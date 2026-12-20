@@ -15,8 +15,9 @@
 </script>
 
 <script lang="ts">
-	import { ArrowRight, ChevronDown, RotateCcw, Undo2, X } from 'lucide-svelte';
+	import { ArrowRight, ChevronDown, CircleAlert, RotateCcw, Undo2, X } from 'lucide-svelte';
 
+	import type { LibraryManagementResultItem } from '$lib/features/library-management/queries/types';
 	import {
 		getLibraryManagementOperationQuery,
 		getLibraryManagementOperationResultsQuery
@@ -30,11 +31,13 @@
 	import Button from '$lib/ui/Button.svelte';
 	import Card from '$lib/ui/Card.svelte';
 	import IconButton from '$lib/ui/IconButton.svelte';
+	import QueryBoundary from '$lib/ui/QueryBoundary.svelte';
 	import Receipt, { type ReceiptSection } from '$lib/ui/Receipt.svelte';
 	import SideDrawer from '$lib/ui/SideDrawer.svelte';
 	import StatusChip from '$lib/ui/StatusChip.svelte';
 	import { albumHref } from '$lib/utils/entityRoutes';
-	import { managementPlanAlbum } from './LibraryManagementDisplay';
+	import { describeServiceError } from '$lib/utils/serviceError';
+	import { managementPlanAlbum, managementReasonLabel } from './LibraryManagementDisplay';
 
 	interface Props {
 		open: boolean;
@@ -53,22 +56,40 @@
 		() => authStore.user?.id,
 		() => opId
 	);
+	const failedCount = $derived.by(() => {
+		if (!target || target.kind !== 'operation') return 0;
+		return opQuery.data?.failed_count ?? target.item.operation.failed_count;
+	});
 	const resultsQuery = getLibraryManagementOperationResultsQuery(
 		() => authStore.user?.id,
 		() => opId,
 		() => 50,
 		() => opQuery.data?.state ?? null
 	);
+	const failedQuery = getLibraryManagementOperationResultsQuery(
+		() => authStore.user?.id,
+		() => (failedCount > 0 ? opId : null),
+		() => 200,
+		() => opQuery.data?.state ?? null,
+		() => undefined,
+		() => failedCount > 0
+	);
 	const scanQuery = getLibraryRunQuery(() => scanId);
 	const scanFailuresQuery = getLibraryRunFailuresQuery(() => scanId);
 
 	const resultItems = $derived(resultsQuery.data?.pages.flatMap((page) => page.items) ?? []);
+	const failedItems = $derived(failedQuery.data?.pages.flatMap((page) => page.items) ?? []);
 	const scanFailures = $derived(scanFailuresQuery.data?.pages.flatMap((page) => page.items) ?? []);
 
 	function folderOf(path: string | null | undefined): string {
 		if (!path) return '';
 		const idx = path.lastIndexOf('/');
 		return idx >= 0 ? path.slice(0, idx) : path;
+	}
+
+	interface AlbumFailureReason {
+		message: string;
+		action: string;
 	}
 
 	interface AlbumDiffSummary {
@@ -80,19 +101,34 @@
 		fileCount: number;
 		failedCount: number;
 		skippedCount: number;
+		reason: AlbumFailureReason | null;
 	}
 
-	const albumDiffs = $derived.by((): AlbumDiffSummary[] => {
+	function albumFailureReason(item: LibraryManagementResultItem): AlbumFailureReason | null {
+		if (item.work_state !== 'failed') return null;
+		const message = item.failure_reason?.message?.trim();
+		if (message) {
+			return { message, action: item.failure_reason?.action?.trim() ?? '' };
+		}
+		if (item.failure_code) {
+			return { message: managementReasonLabel(item.failure_code), action: '' };
+		}
+		return null;
+	}
+
+	function groupAlbums(items: LibraryManagementResultItem[]): AlbumDiffSummary[] {
 		const groups: Record<string, AlbumDiffSummary> = Object.create(null);
-		for (const item of resultItems) {
+		for (const item of items) {
 			const key = item.plan.local_album_id ?? `group-${item.plan.bundle_ordinal}`;
 			const existing = groups[key];
+			const reason = albumFailureReason(item);
 			const sourceFolder = folderOf(item.plan.source_relative_path);
 			const destFolder = folderOf(item.plan.destination_relative_path);
 			if (existing) {
 				existing.fileCount += 1;
 				if (item.work_state === 'failed') existing.failedCount += 1;
 				if (item.work_state === 'skipped') existing.skippedCount += 1;
+				existing.reason ??= reason;
 			} else {
 				groups[key] = {
 					key,
@@ -102,12 +138,38 @@
 					destFolder,
 					fileCount: 1,
 					failedCount: item.work_state === 'failed' ? 1 : 0,
-					skippedCount: item.work_state === 'skipped' ? 1 : 0
+					skippedCount: item.work_state === 'skipped' ? 1 : 0,
+					reason
 				};
 			}
 		}
 		return Object.values(groups);
+	}
+
+	const failedAlbums = $derived(groupAlbums(failedItems));
+	const allAlbums = $derived(groupAlbums(resultItems));
+	const combinedAlbums = $derived.by(() => {
+		const seen = new Set(failedAlbums.map((album) => album.key));
+		return [...failedAlbums, ...allAlbums.filter((album) => !seen.has(album.key))];
 	});
+	const failedLoading = $derived(failedCount > 0 && failedQuery.isPending);
+	const albumsView = $derived({
+		data: resultsQuery.data === undefined || failedLoading ? undefined : combinedAlbums,
+		isPending: resultsQuery.isPending || failedLoading,
+		isError: resultsQuery.isError,
+		error: resultsQuery.error,
+		refetch: () => resultsQuery.refetch()
+	});
+	const failedError = $derived(
+		failedQuery.isError && !resultsQuery.isError
+			? describeServiceError(failedQuery.error, 'Failed albums')
+			: null
+	);
+
+	async function showMore(): Promise<void> {
+		if (failedQuery.hasNextPage) await failedQuery.fetchNextPage();
+		if (resultsQuery.hasNextPage) await resultsQuery.fetchNextPage();
+	}
 
 	const drawerBottom = $derived(
 		playerStore.isPlayerVisible
@@ -128,7 +190,7 @@
 	const totalAlbumCount = $derived.by(() => {
 		if (!target || target.kind !== 'operation') return 0;
 		const reported = opQuery.data?.summary?.bundle_count ?? target.item.bundle_count ?? 0;
-		return Math.max(reported, albumDiffs.length);
+		return Math.max(reported, combinedAlbums.length);
 	});
 
 	function formatStarted(epochSeconds: number): string {
@@ -238,62 +300,110 @@
 				{#if target.kind === 'operation'}
 					<section class="space-y-2">
 						<h3 class="font-mono text-xs font-semibold tracking-wider text-muted uppercase">
-							Albums ({totalAlbumCount}){#if totalAlbumCount > albumDiffs.length && albumDiffs.length > 0}
-								<span class="ml-1 font-normal normal-case">
-									(showing first {albumDiffs.length})
-								</span>
-							{/if}
+							Albums ({totalAlbumCount})
 						</h3>
-						{#if resultsQuery.isPending}
-							<div class="skeleton h-24 w-full rounded-box"></div>
-						{:else if albumDiffs.length === 0}
-							<p class="text-xs text-muted">No file changes recorded for this run.</p>
-						{:else}
-							<Card variant="bordered" padding="none">
-								<ul class="divide-y divide-line">
-									{#each albumDiffs as diff (diff.key)}
-										<li class="space-y-1 px-3 py-2.5">
-											<div class="flex items-center justify-between gap-2">
-												{#if diff.albumId}
-													<a
-														class="truncate font-medium text-title hover:underline"
-														href={albumHref(diff.albumId)}
-													>
-														{diff.title}
-													</a>
-												{:else}
-													<span class="truncate font-medium text-base-content">{diff.title}</span>
-												{/if}
-												<div class="flex shrink-0 items-center gap-1">
-													{#if diff.failedCount > 0}
-														<StatusChip size="xs" tone="error">
-															{diff.failedCount} failed
-														</StatusChip>
-													{:else if diff.skippedCount > 0}
-														<StatusChip size="xs" tone="warning">
-															{diff.skippedCount} skipped
-														</StatusChip>
-													{:else}
-														<span class="text-xs text-muted">
-															{diff.fileCount}
-															{diff.fileCount === 1 ? 'file' : 'files'}
-														</span>
-													{/if}
-												</div>
-											</div>
-											{#if diff.sourceFolder || diff.destFolder}
-												<p class="break-all font-mono text-xs text-muted">
-													{diff.sourceFolder || 'Library'}
-													{#if diff.destFolder && diff.destFolder !== diff.sourceFolder}
-														<ArrowRight class="mx-1 inline size-3" aria-hidden="true" />
-														<span class="text-title">{diff.destFolder}</span>
-													{/if}
-												</p>
-											{/if}
-										</li>
-									{/each}
-								</ul>
+						{#if failedError}
+							<Card variant="bordered" padding="sm" role="alert">
+								<div class="flex flex-wrap items-start justify-between gap-2">
+									<div class="min-w-0 space-y-0.5">
+										<p class="flex items-center gap-2 text-sm font-medium text-error">
+											<CircleAlert class="size-4 shrink-0" aria-hidden="true" />
+											{failedError.title}
+										</p>
+										<p class="text-sm text-base-content">{failedError.message}</p>
+										{#if failedError.ref}
+											<p class="font-mono text-xs break-all text-muted">
+												Ref {failedError.ref}
+											</p>
+										{/if}
+									</div>
+									<Button variant="outline" size="xs" onclick={() => void failedQuery.refetch()}>
+										Retry
+									</Button>
+								</div>
 							</Card>
+						{/if}
+						<QueryBoundary
+							query={albumsView}
+							what="this run's albums"
+							isEmpty={(albums) => albums.length === 0}
+						>
+							{#snippet loading()}
+								<div class="space-y-2">
+									{#if failedLoading}
+										<div class="skeleton h-20 w-full rounded-box"></div>
+									{/if}
+									<div class="skeleton h-24 w-full rounded-box"></div>
+								</div>
+							{/snippet}
+							{#snippet empty()}
+								<p class="text-xs text-muted">No file changes recorded for this run.</p>
+							{/snippet}
+							{#snippet children(albums)}
+								<Card variant="bordered" padding="none">
+									<ul class="divide-y divide-line">
+										{#each albums as diff (diff.key)}
+											<li class="space-y-1 px-3 py-2.5">
+												<div class="flex items-center justify-between gap-2">
+													{#if diff.albumId}
+														<a
+															class="truncate font-medium text-title hover:underline"
+															href={albumHref(diff.albumId)}
+														>
+															{diff.title}
+														</a>
+													{:else}
+														<span class="truncate font-medium text-base-content">{diff.title}</span>
+													{/if}
+													<div class="flex shrink-0 items-center gap-1">
+														{#if diff.failedCount > 0}
+															<StatusChip size="xs" tone="error">
+																{diff.failedCount} failed
+															</StatusChip>
+														{:else if diff.skippedCount > 0}
+															<StatusChip size="xs" tone="warning">
+																{diff.skippedCount} skipped
+															</StatusChip>
+														{:else}
+															<span class="text-xs text-muted">
+																{diff.fileCount}
+																{diff.fileCount === 1 ? 'file' : 'files'}
+															</span>
+														{/if}
+													</div>
+												</div>
+												{#if diff.sourceFolder || diff.destFolder}
+													<p class="break-all font-mono text-xs text-muted">
+														{diff.sourceFolder || 'Library'}
+														{#if diff.destFolder && diff.destFolder !== diff.sourceFolder}
+															<ArrowRight class="mx-1 inline size-3" aria-hidden="true" />
+															<span class="text-title">{diff.destFolder}</span>
+														{/if}
+													</p>
+												{/if}
+												{#if diff.reason}
+													<p class="text-sm text-base-content">{diff.reason.message}</p>
+													{#if diff.reason.action}
+														<p class="text-xs text-muted">{diff.reason.action}</p>
+													{/if}
+												{/if}
+											</li>
+										{/each}
+									</ul>
+								</Card>
+							{/snippet}
+						</QueryBoundary>
+						{#if !albumsView.isPending && (failedQuery.hasNextPage || resultsQuery.hasNextPage)}
+							<div class="flex justify-center">
+								<Button
+									variant="ghost"
+									size="sm"
+									loading={failedQuery.isFetchingNextPage || resultsQuery.isFetchingNextPage}
+									onclick={() => void showMore()}
+								>
+									Show more
+								</Button>
+							</div>
 						{/if}
 					</section>
 				{:else if scanFailures.length > 0}

@@ -349,6 +349,20 @@ pub fn sidecar_collision(path: Option<&str>) -> ItemReason {
     )
 }
 
+/// Two folders in one publish would differ only in letter case.
+pub fn folder_case_collision(wanted: &str, existing: &str) -> ItemReason {
+    let message = if is_safe_relative_display(wanted) && is_safe_relative_display(existing) {
+        format!("Folder {wanted} differs only in letter case from {existing}.")
+    } else {
+        "This album's folder differs only in letter case from another folder.".to_owned()
+    };
+    ItemReason::new(
+        "FOLDER_CASE_COLLISION",
+        message,
+        "Review the album's folder names or start a new preview to use one spelling.",
+    )
+}
+
 pub fn sidecar_unreadable_path(path: Option<&str>, kind: SidecarUnreadableKind) -> ItemReason {
     let path = path.filter(|p| is_safe_relative_display(p));
     let message = match (kind, path) {
@@ -588,6 +602,9 @@ pub fn from_publish(error: &PublishError) -> ItemReason {
             tags_not_kept(&message)
         }
         PublishError::Collision(detail) => {
+            if let Some(folder) = &detail.folder_case {
+                return folder_case_collision(&folder.wanted, &folder.existing);
+            }
             let rel = extract_safe_rel_path(detail);
             if detail.message.contains("occupied destination(s): sidecar:") {
                 sidecar_collision(rel.as_deref())
@@ -660,6 +677,25 @@ mod tests {
         assert!(late_reason.message.contains("Artist/Album/02.flac"));
         assert!(!late_reason.message.contains("root-uuid-9999"));
 
+        let folder_case = PublishError::Collision(Detail {
+            message: "folder Artist/Live At X differs only in letter case from Artist/Live at X"
+                .to_owned(),
+            track_id: None,
+            file: Some(FileAt {
+                root_id: "root-uuid-1234".to_owned(),
+                rel: "Artist/Live At X/01.flac".to_owned(),
+            }),
+            folder_case: Some(crate::publish::FolderCase {
+                wanted: "Artist/Live At X".to_owned(),
+                existing: "Artist/Live at X".to_owned(),
+            }),
+        });
+        let folder_reason = from_publish(&folder_case);
+        assert_eq!(folder_reason.code, "FOLDER_CASE_COLLISION");
+        assert!(folder_reason.message.contains("Artist/Live At X"));
+        assert!(folder_reason.message.contains("Artist/Live at X"));
+        assert!(!folder_reason.message.contains("root-uuid-1234"));
+
         let tag_refused = PublishError::TagRefused(Detail {
             message: "tag write refused for '.droppedneedle-management-abc': lofty error at /srv/secret/file.mp3"
                 .to_owned(),
@@ -668,6 +704,7 @@ mod tests {
                 root_id: "root-uuid-1".to_owned(),
                 rel: "Artist/Album/01.mp3".to_owned(),
             }),
+            folder_case: None,
         });
         let tag_reason = from_publish(&tag_refused);
         assert_eq!(tag_reason.code, "WRITE_FAILED");
@@ -684,6 +721,7 @@ mod tests {
                 root_id: "root-uuid-1".to_owned(),
                 rel: "/etc/passwd".to_owned(),
             }),
+            folder_case: None,
         });
         let unsafe_reason = from_publish(&unsafe_host);
         assert_eq!(unsafe_reason.code, "SYMLINK_UNSUPPORTED");

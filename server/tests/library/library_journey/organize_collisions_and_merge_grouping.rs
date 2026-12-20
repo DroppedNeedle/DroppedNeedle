@@ -197,7 +197,7 @@ async fn cross_album_preview_drops_duplicate_cover_and_applies_both() {
         "Shared Album",
         "11111111-0002-4111-8111-111111111111",
         "rg-shared-b",
-        "Shared Album",
+        "Shared ALBUM",
         "Shared Artist",
         "Closing Song",
         2,
@@ -291,6 +291,13 @@ async fn cross_album_preview_drops_duplicate_cover_and_applies_both() {
         path_b.parent(),
         "both tracks landed in the same destination folder"
     );
+    let first_dest = first.dest_rel.as_deref().expect("first destination");
+    let second_dest = second.dest_rel.as_deref().expect("second destination");
+    assert_eq!(
+        std::path::Path::new(first_dest).parent(),
+        std::path::Path::new(second_dest).parent(),
+        "second album adopted the first album's new folder spelling"
+    );
     assert!(path_a.exists() && path_b.exists());
     let cover = path_a.parent().expect("folder").join("cover.png");
     assert!(cover.exists(), "cover.png written once");
@@ -298,6 +305,203 @@ async fn cross_album_preview_drops_duplicate_cover_and_applies_both() {
     // Undo restores both albums cleanly.
     let _ = managed.undo_run(&handle.job_id, "undo-both").await;
     assert!(!cover.exists(), "undo removes generated cover.png");
+
+    // A's source sits under an existing lowercase `artist/` folder and renames
+    // it to `Artist/`; B moves into the same on-disk folder. A's rename spelling
+    // stays scoped to A whether A is planned first or last.
+    let managed = ManagedLibrary::scripted(
+        "lm-cross-album-renames",
+        shared_folder_profile,
+        cover_enrichment([30, 120, 220]),
+    )
+    .await;
+    let (case_a, case_track_a) = plant_and_confirm_single_track(
+        &managed,
+        "artist/Album A (2020)",
+        "01 - Song A.flac",
+        "Album A",
+        "11111111-0003-4111-8111-111111111111",
+        "rg-case-a",
+        "Album A",
+        "Artist",
+        "Song A",
+        1,
+    )
+    .await;
+    let (case_b, case_track_b) = plant_and_confirm_single_track(
+        &managed,
+        "incoming-case-b",
+        "02 - Song B.flac",
+        "Album B",
+        "11111111-0004-4111-8111-111111111111",
+        "rg-case-b",
+        "Album B",
+        "artist",
+        "Song B",
+        2,
+    )
+    .await;
+
+    let (_, case_items) = managed
+        .preview(
+            SelectionKind::Albums,
+            &[&case_a, &case_b],
+            "case-rename-a-b",
+        )
+        .await;
+    let case_a_item = case_items
+        .iter()
+        .find(|item| item.album_id == case_a)
+        .expect("case album A");
+    let case_b_item = case_items
+        .iter()
+        .find(|item| item.album_id == case_b)
+        .expect("case album B");
+    assert!(
+        case_a_item.bundle_ordinal < case_b_item.bundle_ordinal,
+        "A must plan before B: {:?} >= {:?}",
+        case_a_item.bundle_ordinal,
+        case_b_item.bundle_ordinal
+    );
+    assert_eq!(
+        case_a_item.dest_rel.as_deref(),
+        Some("Artist/Album A (2020)/01 - Song A.flac"),
+        "A renames its emptied artist folder: {case_a_item:?}"
+    );
+    assert_eq!(
+        case_b_item.dest_rel.as_deref(),
+        Some("artist/Album B (2020)/02 - Song B.flac"),
+        "A's rename spelling must not leak into B: {case_b_item:?}"
+    );
+
+    // In a fresh library make B sort before A so B really plans first: B adopts
+    // the existing lowercase `artist/` and A still renames its emptied folder.
+    let reverse_managed = ManagedLibrary::scripted(
+        "lm-cross-album-renames-reverse",
+        shared_folder_profile,
+        cover_enrichment([30, 120, 220]),
+    )
+    .await;
+    let (reverse_a, _) = plant_and_confirm_single_track(
+        &reverse_managed,
+        "artist/Album Z (2020)",
+        "01 - Song Z.flac",
+        "Album Z",
+        "11111111-0005-4111-8111-111111111111",
+        "rg-case-reverse-a",
+        "Album Z",
+        "Artist",
+        "Song Z",
+        1,
+    )
+    .await;
+    let (reverse_b, _) = plant_and_confirm_single_track(
+        &reverse_managed,
+        "incoming-case-b-reverse",
+        "02 - Song A.flac",
+        "Album A",
+        "11111111-0006-4111-8111-111111111111",
+        "rg-case-reverse-b",
+        "Album A",
+        "artist",
+        "Song A",
+        2,
+    )
+    .await;
+    let (_, reverse_items) = reverse_managed
+        .preview(
+            SelectionKind::Albums,
+            &[&reverse_b, &reverse_a],
+            "case-rename-b-a",
+        )
+        .await;
+    let reverse_a_item = reverse_items
+        .iter()
+        .find(|item| item.album_id == reverse_a)
+        .expect("reverse album A");
+    let reverse_b_item = reverse_items
+        .iter()
+        .find(|item| item.album_id == reverse_b)
+        .expect("reverse album B");
+    assert!(
+        reverse_b_item.bundle_ordinal < reverse_a_item.bundle_ordinal,
+        "B must plan before A: {:?} >= {:?}",
+        reverse_b_item.bundle_ordinal,
+        reverse_a_item.bundle_ordinal
+    );
+    assert_eq!(
+        reverse_b_item.dest_rel.as_deref(),
+        Some("artist/Album A (2020)/02 - Song A.flac"),
+        "B adopts the existing lowercase artist folder: {reverse_b_item:?}"
+    );
+    assert_eq!(
+        reverse_a_item.dest_rel.as_deref(),
+        Some("Artist/Album Z (2020)/01 - Song Z.flac"),
+        "A still renames its own emptied folder: {reverse_a_item:?}"
+    );
+
+    // Holding A blocked must not let its planned rename leak into B, and B
+    // still moves into the real lowercase folder while A stays put.
+    managed
+        .db()
+        .execute(
+            "INSERT INTO library_track_management_state (local_track_id, written_sha256) \
+             VALUES (?1, '0000000000000000000000000000000000000000000000000000000000000000') \
+             ON CONFLICT (local_track_id) DO UPDATE SET written_sha256 = excluded.written_sha256",
+            params![case_track_a],
+        )
+        .expect("seed written_sha256");
+    let (held_handle, held_items) = managed
+        .preview(
+            SelectionKind::Albums,
+            &[&case_a, &case_b],
+            "case-rename-a-held",
+        )
+        .await;
+    let held_a = held_items
+        .iter()
+        .find(|item| item.album_id == case_a)
+        .expect("held album A");
+    let held_b = held_items
+        .iter()
+        .find(|item| item.album_id == case_b)
+        .expect("held album B");
+    assert_eq!(held_a.eligibility, Eligibility::Blocked, "{held_a:?}");
+    assert_eq!(
+        held_a.facts.reason.as_ref().map(|r| r.code.as_str()),
+        Some("CHANGED_OUTSIDE")
+    );
+    assert!(
+        held_b.eligibility.writes(),
+        "blocked A must not block B: {held_b:?}"
+    );
+    assert_eq!(
+        held_b.dest_rel.as_deref(),
+        Some("artist/Album B (2020)/02 - Song B.flac"),
+        "blocked A's rename spelling must not leak into B: {held_b:?}"
+    );
+    let held_applied = management_apply(&managed.library, &held_handle).await;
+    assert_eq!(
+        held_applied.job.state.as_str(),
+        "succeeded",
+        "B writes while blocked A stays put: {:?}",
+        held_applied.job.terminal_code
+    );
+    let case_b_path = managed.path(&case_track_b);
+    assert_eq!(
+        case_b_path,
+        managed.music.join("artist/Album B (2020)/02 - Song B.flac")
+    );
+    assert!(case_b_path.exists());
+    assert_eq!(
+        managed.path(&case_track_a),
+        managed.music.join("artist/Album A (2020)/01 - Song A.flac"),
+        "blocked A must not move or rename its folder"
+    );
+    assert!(
+        !managed.music.join("Artist").exists(),
+        "blocked A must not create a renamed Artist folder"
+    );
 }
 
 /// When dropping a duplicate generated output leaves no remaining changes on
@@ -2168,7 +2372,7 @@ async fn replaygain_replace_warning_and_api_view_fields() {
     let rg_applied = management_apply(&managed.library, &rg_handle).await;
     assert_eq!(rg_applied.job.state.as_str(), "succeeded");
     let results = management
-        .results(&rg_handle.job_id, -1, 50, None)
+        .results(&rg_handle.job_id, -1, 50, None, false)
         .expect("results");
     assert_eq!(results.items.len(), 1);
     let result_view = ManagementResultItemView::from(results.items[0].clone());
