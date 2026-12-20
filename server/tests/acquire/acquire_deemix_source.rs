@@ -845,6 +845,36 @@ async fn account_errors_add_again_once_with_no_blame() {
     }
 }
 
+/// A sign-in lost while an item is added again after account errors waits
+/// as unavailable instead of burning a failover with an account refusal.
+#[tokio::test]
+async fn account_errors_when_sign_in_is_lost_wait_as_unavailable() {
+    let rig = rig().await;
+    rig.allow_low();
+    rig.album_task("t1", plan(in_rainbows(), None)).await;
+    let handle = rig.enqueue("t1").await.expect("an add");
+    rig.journal_attempt("a1", "t1", &handle).await;
+    let ended = queue_of(
+        &[item(
+            "album_14880659_1",
+            "failed",
+            &["/downloads//a/01.mp3"],
+            &["notLoggedIn"],
+        )],
+        None,
+    );
+    rig.clock.advance(SIGN_IN_WAIT_MS);
+    rig.mock.state().login_fails = true;
+    rig.queue(ended);
+    let text = match rig.source.poll(&handle).await {
+        Err(SourceError::Unavailable(text)) => text,
+        other => panic!("expected Unavailable, got {other:?}"),
+    };
+    assert!(text.contains("lost its Deezer sign-in"), "{text}");
+    assert_eq!(rig.calls("/api/removeFromQueue"), 0);
+    assert_eq!(rig.calls("/api/addToQueue"), 1);
+}
+
 /// An item Deemix no longer holds was dropped there, which blames nothing.
 #[tokio::test]
 async fn a_vanished_item_blames_nothing() {

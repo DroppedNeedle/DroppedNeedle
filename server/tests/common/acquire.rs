@@ -392,6 +392,7 @@ pub fn worker_with(
             landing,
             plugins,
             targets,
+            probe_wake: Arc::new(tokio::sync::watch::Sender::new(0)),
         },
     ))
 }
@@ -458,6 +459,7 @@ pub async fn worker_with_newznab(
             landing,
             plugins,
             targets,
+            probe_wake: Arc::new(tokio::sync::watch::Sender::new(0)),
         },
     ))
 }

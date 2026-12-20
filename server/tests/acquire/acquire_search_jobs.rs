@@ -4232,6 +4232,7 @@ async fn upgrade_review_omits_non_upgrade_candidates_and_settles_unserved_as_no_
             landing,
             plugins,
             targets: targets.clone(),
+            probe_wake: Arc::new(tokio::sync::watch::Sender::new(0)),
         },
     ));
 
@@ -4539,6 +4540,7 @@ async fn multi_source_rejection_precedence_prefers_nothing_allowed_over_no_bette
                 landing,
                 plugins,
                 targets,
+                probe_wake: Arc::new(tokio::sync::watch::Sender::new(0)),
             },
         ));
 

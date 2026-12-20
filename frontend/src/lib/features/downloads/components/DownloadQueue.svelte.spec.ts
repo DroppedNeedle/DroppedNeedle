@@ -376,6 +376,93 @@ describe('finished downloads on the Downloads queue', () => {
 	});
 });
 
+describe('download client health on the Downloads queue', () => {
+	it('shows an admin every blocking client issue with a Fix link', async () => {
+		authStore.setUser(
+			toAuthUser({
+				id: 'admin-1',
+				display_name: 'Admin',
+				role: 'admin',
+				email: null,
+				avatar_url: null,
+				username: 'admin',
+				username_display: 'Admin'
+			})
+		);
+		fakeApi({
+			'GET /api/v3/downloads/tasks': {
+				items: [task('live', { status: 'downloading' })],
+				page: 1,
+				page_size: 100,
+				client_issues: [
+					{ client: 'deemix', kind: 'not_signed_in' },
+					{ client: 'slskd', kind: 'unreachable' }
+				],
+				sources_paused: true
+			},
+			'GET /api/v3/held': { entries: [] },
+			'GET /api/v3/downloads/quarantine': { items: [], next_cursor: null, total: 0 }
+		});
+		await renderWithQuery(DownloadQueue, {});
+
+		await expect
+			.element(page.getByText("Deemix isn't signed in to Deezer. Sign in on Deemix's page."))
+			.toBeVisible();
+		await expect.element(page.getByText("slskd isn't answering.")).toBeVisible();
+		const fixes = page.getByRole('link', { name: 'Fix' });
+		await expect.element(fixes).toHaveLength(2);
+		await expect
+			.element(fixes.nth(0))
+			.toHaveAttribute('href', expect.stringContaining('/settings?tab=sources#deemix'));
+		await expect
+			.element(fixes.nth(1))
+			.toHaveAttribute('href', expect.stringContaining('/settings?tab=sources#slskd'));
+		await expect
+			.element(
+				page.getByText("Downloads are paused - a download source needs your admin's attention.")
+			)
+			.not.toBeInTheDocument();
+	});
+
+	it('tells a plain user downloads are paused without naming a client or offering a fix', async () => {
+		fakeApi({
+			'GET /api/v3/downloads/tasks': {
+				items: [],
+				page: 1,
+				page_size: 100,
+				sources_paused: true
+			},
+			'GET /api/v3/held': { entries: [] }
+		});
+		await renderWithQuery(DownloadQueue, {});
+
+		await expect
+			.element(
+				page.getByText("Downloads are paused - a download source needs your admin's attention.")
+			)
+			.toBeVisible();
+		await expect.element(page.getByText('Nothing on the turntable')).toBeVisible();
+		await expect.element(page.getByRole('link', { name: 'Fix' })).not.toBeInTheDocument();
+		await expect.element(page.getByText(/Deemix|slskd/)).not.toBeInTheDocument();
+	});
+
+	it('shows no pause note while a download source is healthy', async () => {
+		fakeApi({
+			'GET /api/v3/downloads/tasks': {
+				items: [],
+				page: 1,
+				page_size: 100,
+				sources_paused: false
+			},
+			'GET /api/v3/held': { entries: [] }
+		});
+		await renderWithQuery(DownloadQueue, {});
+
+		await expect.element(page.getByText('Nothing on the turntable')).toBeVisible();
+		await expect.element(page.getByText(/Downloads are paused/)).not.toBeInTheDocument();
+	});
+});
+
 describe('why a source was turned down', () => {
 	const finding = 'the download holds no audio tracks';
 

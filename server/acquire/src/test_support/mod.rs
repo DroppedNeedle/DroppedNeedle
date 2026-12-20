@@ -64,6 +64,7 @@ pub fn deemix_wiring(
             plugins_dir: std::path::PathBuf::new(),
             app: Vec::new(),
         },
+        Arc::new(tokio::sync::watch::Sender::new(0)),
     ))
 }
 
@@ -133,11 +134,13 @@ pub fn downloads_router(worker: Arc<DownloadWorker>) -> Result<axum::Router, Str
         settings.live(),
         Arc::new(dispatch),
     );
+    let probes = Arc::new(crate::probes::ProbeCache::new(worker.clients()));
     Ok(routes()
         .with_state(DownloadsRoutes::new(
             worker.journal().clone(),
             worker,
             upgrades,
+            probes,
         ))
         .into_router())
 }

@@ -107,6 +107,9 @@ const LIVE_POLL_INTERVAL: Duration = Duration::from_secs(5);
 /// the folder as not answering.
 const LIBRARY_CHECK_TIMEOUT: Duration = Duration::from_secs(5);
 
+/// Shortest gap between worker-triggered probe refreshes.
+const PROBE_WAKE_COOLDOWN_SECONDS: f64 = 30.0;
+
 /// A journal step's value, or `None` after logging why it failed.
 fn logged<R>(name: &'static str, result: Result<R, StoreError>) -> Option<R> {
     match result {
@@ -233,6 +236,10 @@ pub struct DownloadWorker {
     poll_cache: Mutex<HashMap<String, PollMemory>>,
     /// Wakes the poll job.
     poll_wake: tokio::sync::watch::Sender<u64>,
+    /// Asks the probe loop for a pass when a client will not answer.
+    probe_wake: Arc<tokio::sync::watch::Sender<u64>>,
+    /// When the worker last woke the probe loop, unix seconds.
+    last_probe_wake: Mutex<Option<f64>>,
     /// Clients that stopped answering, polled again only once their
     /// backoff lapses.
     poll_backoff: Mutex<HashMap<PollLane, PollBackoff>>,
@@ -322,6 +329,8 @@ pub struct WorkerPorts {
     pub plugins: Arc<droppedneedle_plugins::host::PluginHost>,
     /// Album targets for the search review before an automatic grab.
     pub targets: Arc<Targets>,
+    /// Asks the probe loop for a pass, when a client fails.
+    pub probe_wake: Arc<tokio::sync::watch::Sender<u64>>,
 }
 
 impl DownloadWorker {
@@ -349,6 +358,8 @@ impl DownloadWorker {
             ownership,
             poll_cache: Mutex::new(HashMap::new()),
             poll_wake: tokio::sync::watch::Sender::new(0),
+            probe_wake: ports.probe_wake,
+            last_probe_wake: Mutex::new(None),
             poll_backoff: Mutex::new(HashMap::new()),
             enqueue_wait: Mutex::new(HashMap::new()),
             unsearchable_warned: Mutex::new(HashSet::new()),
@@ -369,6 +380,11 @@ impl DownloadWorker {
     /// The download journal the worker writes.
     pub fn journal(&self) -> &Arc<Journal> {
         &self.journal
+    }
+
+    /// The clients the worker builds its sources from.
+    pub(crate) fn clients(&self) -> Arc<crate::clients::LiveClients> {
+        self.settings.clients()
     }
 
     /// The worker tuning as saved right now, or `None` while the download
@@ -480,6 +496,35 @@ impl DownloadWorker {
     fn wake_poll(&self) {
         self.poll_wake
             .send_modify(|count| *count = count.wrapping_add(1));
+    }
+
+    /// Ask the probe loop for a pass now, at most once per
+    /// [`PROBE_WAKE_COOLDOWN_SECONDS`] so failing downloads cannot storm it.
+    pub(super) fn wake_probes(&self) {
+        let now = self.now_unix_f64();
+        let mut last = match self.last_probe_wake.lock() {
+            Ok(last) => last,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        if last.is_some_and(|at| now - at < PROBE_WAKE_COOLDOWN_SECONDS) {
+            return;
+        }
+        *last = Some(now);
+        self.probe_wake
+            .send_modify(|count| *count = count.wrapping_add(1));
+    }
+
+    /// Clear the in-memory enqueue and poll backoffs and wake both loops,
+    /// so stalled downloads resume once a blocked client recovers.
+    pub fn clear_source_waits(&self) {
+        if let Ok(mut waits) = self.enqueue_wait.lock() {
+            waits.clear();
+        }
+        if let Ok(mut backoff) = self.poll_backoff.lock() {
+            backoff.clear();
+        }
+        self.wake();
+        self.wake_poll();
     }
 
     /// One pass's or poll round's view of the settings. The revisions and

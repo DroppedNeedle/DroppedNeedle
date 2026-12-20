@@ -3929,7 +3929,11 @@ async fn wait_rig(unmounted: bool) -> WaitRig {
     );
     fixed.serve(&downloads, &files);
     let worker = acquire.worker.clone();
-    let queue = DownloadQueue::new(acquire.journal.clone(), worker.clone());
+    let queue = DownloadQueue::new(
+        acquire.journal.clone(),
+        worker.clone(),
+        acquire.probe_cache.clone(),
+    );
     let viewer = HeldViewer {
         user_id: "u-ada".to_owned(),
         admin: true,

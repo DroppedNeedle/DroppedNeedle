@@ -126,7 +126,7 @@ Deemix's download folder belongs to DroppedNeedle, never to your library. A down
 
 Keep Overwrite files on Yes and the fallback options off. Without Overwrite files on Yes, Deezer waits and the Deemix card says why. **Test connection** also warns about single-user mode being off and a command set after downloads.
 
-DroppedNeedle keeps no Deezer sign-in of its own. When it needs one, it gives Deemix the sign-in Deemix saved, in memory only. If Deemix loses that sign-in, the Deemix card says so, and you sign in again on Deemix's page.
+DroppedNeedle keeps no Deezer sign-in of its own. When it needs one, it gives Deemix the sign-in Deemix saved, in memory only. If Deemix loses that sign-in, Downloads, Settings > Health, and the Deemix card all say so, and downloads resume after you sign in again on Deemix's page.
 
 Signing out on Deemix's page does not stop DroppedNeedle until Deemix restarts. To stop DroppedNeedle using your account, sign out there and restart Deemix. After you upgrade your Deezer plan, restart Deemix: DroppedNeedle signs in again and reads the new plan. A downgrade is noticed by itself.
 

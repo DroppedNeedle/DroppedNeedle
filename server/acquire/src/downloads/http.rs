@@ -32,6 +32,7 @@ use super::store::QuarantineRow;
 use super::upgrades::{UpgradeAsk, UpgradeError, UpgradeOutcome, Upgrades};
 use crate::dispatch::{DispatchOrigin, DispatchTarget};
 use crate::downloads::worker::{DownloadWorker, ReimportError};
+use crate::probes::{DownloadClientIssue, ProbeCache};
 use crate::reason::{Reason, ReasonKind};
 use crate::requests::error::RequestsError;
 use droppedneedle_auth::{Admin, Curator, Principal, User};
@@ -291,6 +292,12 @@ pub struct DownloadListResponse {
     pub items: Vec<DownloadTaskResponse>,
     pub page: i64,
     pub page_size: i64,
+    /// Enabled download clients with a blocking issue, admin only.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub client_issues: Vec<DownloadClientIssue>,
+    /// True when every enabled download source is blocked.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub sources_paused: bool,
 }
 
 /// Queue list filters.
@@ -563,11 +570,15 @@ pub async fn list_tasks_handler(
         page: page_of(query.page, 1, i64::MAX, "page")?,
         page_size: page_of(query.page_size, 20, 100, "page_size")?,
     };
-    let items = state.queue.list(&viewer(&principal), &filter).await?;
+    let viewer = viewer(&principal);
+    let items = state.queue.list(&viewer, &filter).await?;
+    let (client_issues, sources_paused) = state.queue.source_health(&viewer);
     Ok(Json(DownloadListResponse {
         items: items.into_iter().map(Into::into).collect(),
         page: filter.page,
         page_size: filter.page_size,
+        client_issues,
+        sources_paused,
     }))
 }
 
@@ -1061,12 +1072,18 @@ pub struct DownloadsRoutes {
 }
 
 impl DownloadsRoutes {
-    /// The queue over `journal` and `worker`, upgrades through `upgrades`.
-    pub fn new(journal: Arc<Journal>, worker: Arc<DownloadWorker>, upgrades: Upgrades) -> Self {
+    /// The queue over `journal` and `worker`, upgrades through `upgrades`,
+    /// and client health from `probes`.
+    pub fn new(
+        journal: Arc<Journal>,
+        worker: Arc<DownloadWorker>,
+        upgrades: Upgrades,
+        probes: Arc<ProbeCache>,
+    ) -> Self {
         Self {
             upgrades,
             queue: DownloadsState {
-                queue: DownloadQueue::new(journal, worker.clone()),
+                queue: DownloadQueue::new(journal, worker.clone(), probes),
                 worker,
             },
         }

@@ -16,10 +16,13 @@
 //! Deemix. Only the probe signs that session in.
 
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use serde::Serialize;
 use tokio::sync::watch;
+use utoipa::ToSchema;
 
 use super::clients::LiveClients;
 use super::deemix::client::{Bitrate, DeemixClient, DeemixError, parse_base};
@@ -27,6 +30,8 @@ use super::deemix::local_path;
 use super::deemix::models::{Connect, DeezerAvailable, ItemStatus, Overwrite, Queue};
 use super::deemix::pick::{AccountFlags, AddFor, choose_bitrate};
 use super::deemix::session::{DeemixSession, NotNow, SignIn, sign_in_if_needed};
+use super::downloads::source_tag::SourceTag;
+use super::downloads::worker::DownloadWorker;
 use super::folder_overlap::folder_clear;
 use super::imports::health::{
     ClientProbe, DeemixProbe, DeemixQuality, DeemixStatusResponse, DeemixWarning, HealthProbes,
@@ -40,6 +45,7 @@ use super::usenet::policy::UsenetPolicy;
 use super::usenet::queue::UsenetQueue;
 use super::usenet::sabnzbd::SabnzbdQueue;
 use droppedneedle_kernel::clock::Clock;
+use droppedneedle_kernel::events::{DownloadsChanged, Event, EventHub};
 use droppedneedle_kernel::jobs::{AlreadyRunning, FnTick, Next, Schedule, Supervisor, TickCtx};
 use droppedneedle_kernel::runtime_config::Live;
 use droppedneedle_kernel::runtime_config::secret_sections::DownloadClients;
@@ -58,6 +64,62 @@ pub struct CachedProbes {
     pub nzbget: UsenetVerdict,
     /// Deemix verdict.
     pub deemix: DeemixStatusResponse,
+}
+
+/// A download client the health checks watch.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum DownloadClientId {
+    /// slskd.
+    Slskd,
+    /// SABnzbd.
+    Sabnzbd,
+    /// NZBGet.
+    Nzbget,
+    /// Deemix.
+    Deemix,
+}
+
+impl DownloadClientId {
+    /// The client's stable name, as problems and the API identify it.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Slskd => "slskd",
+            Self::Sabnzbd => "sabnzbd",
+            Self::Nzbget => "nzbget",
+            Self::Deemix => "deemix",
+        }
+    }
+}
+
+/// What keeps a download client from working.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum DownloadClientIssueKind {
+    /// The client is on but not configured yet.
+    NotSetUp,
+    /// The client is on and configured but does not answer.
+    Unreachable,
+    /// The client answers but is not signed in to its service.
+    NotSignedIn,
+    /// Its downloads folder cannot be used or overlaps another folder.
+    FolderUnusable,
+}
+
+impl DownloadClientIssueKind {
+    /// Whether this issue keeps downloads from going through the client.
+    pub const fn is_blocking(self) -> bool {
+        !matches!(self, Self::NotSetUp)
+    }
+}
+
+/// One download client problem, with the client it belongs to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, ToSchema)]
+pub struct DownloadClientIssue {
+    /// The client.
+    pub client: DownloadClientId,
+    /// What is wrong with it.
+    pub kind: DownloadClientIssueKind,
 }
 
 /// One Usenet client's cached verdict.
@@ -107,6 +169,22 @@ impl ProbeCache {
         match guard.as_ref() {
             Some(refreshed) if Arc::ptr_eq(&refreshed.inputs, &current) => refreshed.probes.clone(),
             _ => seed(&current),
+        }
+    }
+
+    /// The last refresh snapshot, only when it probed the clients the saved
+    /// settings build now.
+    pub fn probed_snapshot(&self) -> Option<CachedProbes> {
+        let current = self.clients.current().probe_inputs.clone();
+        let guard = match self.inner.lock() {
+            Ok(guard) => guard,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        match guard.as_ref() {
+            Some(refreshed) if Arc::ptr_eq(&refreshed.inputs, &current) => {
+                Some(refreshed.probes.clone())
+            }
+            _ => None,
         }
     }
 
@@ -243,6 +321,131 @@ pub async fn refresh_probes(cache: &ProbeCache, inputs: &Arc<ProbeInputs>) {
         deemix: inputs.deemix.checks.probe(&inputs.deemix.section).await,
     };
     cache.update(inputs, probes);
+}
+
+/// Every enabled download client problem in the last probe snapshot.
+pub fn client_problems(probes: &CachedProbes) -> Vec<DownloadClientIssue> {
+    let mut issues = Vec::new();
+    for (client, probe) in [
+        (DownloadClientId::Slskd, &probes.slskd),
+        (DownloadClientId::Sabnzbd, &probes.sabnzbd.status),
+        (DownloadClientId::Nzbget, &probes.nzbget.status),
+    ] {
+        if !probe.enabled {
+            continue;
+        }
+        if !probe.configured {
+            issues.push(DownloadClientIssue {
+                client,
+                kind: DownloadClientIssueKind::NotSetUp,
+            });
+        } else if !probe.reachable {
+            issues.push(DownloadClientIssue {
+                client,
+                kind: DownloadClientIssueKind::Unreachable,
+            });
+        }
+    }
+    let deemix = &probes.deemix;
+    if deemix.enabled {
+        let kind = if !deemix.configured {
+            Some(DownloadClientIssueKind::NotSetUp)
+        } else if !deemix.reachable || !deemix.deezer_reachable {
+            Some(DownloadClientIssueKind::Unreachable)
+        } else if !deemix.signed_in {
+            Some(DownloadClientIssueKind::NotSignedIn)
+        } else {
+            None
+        };
+        if let Some(kind) = kind {
+            issues.push(DownloadClientIssue {
+                client: DownloadClientId::Deemix,
+                kind,
+            });
+        }
+    }
+    if probes.slskd.enabled
+        && probes.slskd.configured
+        && probes
+            .slskd_mount
+            .as_ref()
+            .is_some_and(|report| !report.mount.ok)
+    {
+        issues.push(DownloadClientIssue {
+            client: DownloadClientId::Slskd,
+            kind: DownloadClientIssueKind::FolderUnusable,
+        });
+    }
+    if probes.deemix.enabled
+        && probes.deemix.configured
+        && probes.deemix.warnings.iter().any(|warning| {
+            matches!(
+                warning,
+                DeemixWarning::MountUnusable | DeemixWarning::MountOverlaps
+            )
+        })
+    {
+        issues.push(DownloadClientIssue {
+            client: DownloadClientId::Deemix,
+            kind: DownloadClientIssueKind::FolderUnusable,
+        });
+    }
+    issues
+}
+
+/// The enabled download client problems that keep downloads from working.
+pub fn blocking_client_issues(probes: &CachedProbes) -> Vec<DownloadClientIssue> {
+    client_problems(probes)
+        .into_iter()
+        .filter(|issue| issue.kind.is_blocking())
+        .collect()
+}
+
+/// Whether every configured download source is blocked by its client's
+/// health. False when no source is configured.
+pub fn all_sources_blocked(probes: &CachedProbes, configured: &[SourceTag]) -> bool {
+    if configured.is_empty() {
+        return false;
+    }
+    for tag in configured {
+        let healthy = match tag {
+            SourceTag::Soulseek => {
+                probes.slskd.enabled
+                    && probes.slskd.configured
+                    && probes.slskd.reachable
+                    && !probes
+                        .slskd_mount
+                        .as_ref()
+                        .is_some_and(|report| !report.mount.ok)
+            }
+            SourceTag::Usenet => {
+                (probes.sabnzbd.status.enabled
+                    && probes.sabnzbd.status.configured
+                    && probes.sabnzbd.status.reachable)
+                    || (probes.nzbget.status.enabled
+                        && probes.nzbget.status.configured
+                        && probes.nzbget.status.reachable)
+            }
+            SourceTag::Deezer => {
+                probes.deemix.enabled
+                    && probes.deemix.configured
+                    && probes.deemix.reachable
+                    && probes.deemix.deezer_reachable
+                    && probes.deemix.signed_in
+                    && !probes.deemix.warnings.iter().any(|warning| {
+                        matches!(
+                            warning,
+                            DeemixWarning::MountUnusable | DeemixWarning::MountOverlaps
+                        )
+                    })
+            }
+            SourceTag::Plugin(_) => true,
+        };
+        if healthy {
+            return false;
+        }
+    }
+    true
 }
 
 /// Verdicts from the settings alone (no network): enabled and configured
@@ -431,20 +634,43 @@ pub(crate) fn spawn_probe_loop(
     cache: Arc<ProbeCache>,
     clients: Arc<LiveClients>,
     wake: &watch::Sender<u64>,
+    events: EventHub,
+    worker: Arc<DownloadWorker>,
 ) -> Result<(), AlreadyRunning> {
     let mut wake = wake.subscribe();
     wake.mark_changed();
+    let generation = AtomicU64::new(0);
     supervisor.on_wakeup(
         PROBE_JOB,
         wake,
         Schedule::new(PROBE_INTERVAL),
         FnTick(move |ctx: TickCtx| {
             let cache = cache.clone();
+            let events = events.clone();
+            let worker = worker.clone();
             let inputs = clients.current().probe_inputs.clone();
+            let prev = cache
+                .probed_snapshot()
+                .map(|probes| blocking_client_issues(&probes));
+            let generation = generation.fetch_add(1, Ordering::Relaxed);
             async move {
                 tokio::select! {
                     () = ctx.token().cancelled() => {}
-                    () = refresh_probes(&cache, &inputs) => {}
+                    () = refresh_probes(&cache, &inputs) => {
+                        let next = cache
+                            .probed_snapshot()
+                            .map(|probes| blocking_client_issues(&probes));
+                        if let (Some(prev), Some(next)) = (prev, next)
+                            && prev != next
+                        {
+                            events.publish(Event::DownloadsChanged(DownloadsChanged {
+                                id: format!("downloads:{generation:016x}"),
+                            }));
+                            if prev.iter().any(|issue| !next.contains(issue)) {
+                                worker.clear_source_waits();
+                            }
+                        }
+                    }
                 }
                 Ok(Next::Continue)
             }
@@ -478,6 +704,8 @@ pub struct DeemixChecks {
     section: Live<DeemixConnection>,
     /// Saves of the Deemix settings not acted on yet.
     saves: Mutex<watch::Receiver<i64>>,
+    /// Asks the probe loop for a pass, so signing back in clears the warning.
+    probe_wake: Arc<watch::Sender<u64>>,
 }
 
 /// Which session a check reads on, and whether it may sign it in.
@@ -519,6 +747,7 @@ impl DeemixChecks {
         policy: Live<DownloadPolicy>,
         folders: DeemixFolders,
         section: Live<DeemixConnection>,
+        probe_wake: Arc<watch::Sender<u64>>,
     ) -> Self {
         let saves = section.subscribe();
         Self {
@@ -529,6 +758,7 @@ impl DeemixChecks {
             folders,
             section,
             saves: Mutex::new(saves),
+            probe_wake,
         }
     }
 
@@ -579,7 +809,12 @@ impl DeemixChecks {
         } else {
             CheckOn::Fresh
         };
-        self.check(incoming, on).await
+        let result = self.check(incoming, on).await;
+        if on == CheckOn::Kept && result.reachable && (result.signed_in || result.sign_in_offered) {
+            self.probe_wake
+                .send_modify(|count| *count = count.wrapping_add(1));
+        }
+        result
     }
 
     async fn check(&self, section: &DeemixConnection, on: CheckOn) -> DeemixStatusResponse {
@@ -874,3 +1109,6 @@ fn failure_message(error: &DeemixError) -> String {
         | DeemixError::Refused { .. } => "Deemix refused the check.".to_owned(),
     }
 }
+
+#[cfg(test)]
+mod tests;

@@ -7,9 +7,11 @@
 use std::collections::BTreeSet;
 
 use axum::http::StatusCode;
+use droppedneedle_testkit::deemix::DeemixMock;
+use droppedneedle_testkit::usenet::serve_loopback;
 use serde_json::json;
 
-use crate::common::TestApp;
+use crate::common::{ScratchDir, TestApp};
 
 #[tokio::test]
 async fn the_list_names_each_broken_thing_once_and_only_to_an_admin() {
@@ -93,6 +95,86 @@ async fn the_list_names_each_broken_thing_once_and_only_to_an_admin() {
             &[("authorization", user.as_str())],
             None,
         )
+        .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+
+    app.stop().await;
+}
+
+/// A Deemix that answers but is signed out is broken under Needs you, and
+/// the queue's client health is admin-only while everyone learns when every
+/// enabled download source is blocked.
+#[tokio::test]
+async fn deemix_sign_out_is_broken_and_queue_health_is_admin_only() {
+    let app = TestApp::start_configured("problems-deemix", |mut config| {
+        config.slskd_downloads_path.clone_from(&config.cache_dir);
+        config
+    })
+    .await;
+    let mock = DeemixMock::new();
+    let (base, _server) = serve_loopback(mock.router()).await.expect("mock serves");
+    let mount = ScratchDir::new("problems-deemix-mount");
+    let admin = app.login_admin().await;
+    let headers = [("authorization", admin.as_str())];
+    let (status, body) = app
+        .call(
+            "PUT",
+            "/api/v3/settings/download-clients/deemix",
+            &headers,
+            Some(json!({
+                "enabled": true,
+                "url": base,
+                "downloads_mount": mount.display().to_string(),
+            })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+
+    let problems = app
+        .until("the Deemix sign-out is listed", || async {
+            let (_, body) = app
+                .call("GET", "/api/v3/admin/problems", &headers, None)
+                .await;
+            let listed = body["problems"].as_array().is_some_and(|problems| {
+                problems.iter().any(|problem| {
+                    problem["kind"] == "download_client_not_signed_in"
+                        && problem["subject"] == "deemix"
+                })
+            });
+            listed.then_some(body)
+        })
+        .await;
+    let signed_out = problems["problems"]
+        .as_array()
+        .expect("problems listed")
+        .iter()
+        .find(|problem| {
+            problem["kind"] == "download_client_not_signed_in" && problem["subject"] == "deemix"
+        })
+        .expect("signed-out Deemix found");
+    assert_eq!(signed_out["severity"], "broken", "{problems}");
+
+    let (status, body) = app
+        .call("GET", "/api/v3/downloads/tasks", &headers, None)
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(
+        body["client_issues"],
+        json!([{"client": "deemix", "kind": "not_signed_in"}]),
+        "{body}"
+    );
+    assert_eq!(body["sources_paused"], true, "{body}");
+
+    let user = app.login_user("plain").await.authorization;
+    let user_headers = [("authorization", user.as_str())];
+    let (status, body) = app
+        .call("GET", "/api/v3/downloads/tasks", &user_headers, None)
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(body.get("client_issues").is_none(), "{body}");
+    assert_eq!(body["sources_paused"], true, "{body}");
+    let (status, _) = app
+        .call("GET", "/api/v3/admin/problems", &user_headers, None)
         .await;
     assert_eq!(status, StatusCode::FORBIDDEN);
 

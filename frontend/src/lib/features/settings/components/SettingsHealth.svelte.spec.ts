@@ -72,6 +72,35 @@ describe('the Health tab', () => {
 			.toHaveAttribute('href', expect.stringContaining('/library/management'));
 	});
 
+	it('puts a signed-out Deemix under Needs you with its fix', async () => {
+		fakeApi({
+			...CHECKLIST_WAITS,
+			'GET /api/v3/admin/problems': {
+				checked_at: Date.now(),
+				problems: [
+					{
+						kind: 'download_client_not_signed_in',
+						severity: 'broken',
+						subject: 'deemix',
+						count: 1,
+						since_at: null,
+						accept_folder: null,
+						stale: false
+					}
+				]
+			}
+		});
+		await renderWithQuery(SettingsHealth, {});
+
+		await expect.element(page.getByRole('heading', { name: 'Needs you' })).toBeInTheDocument();
+		await expect
+			.element(page.getByText("Deemix isn't signed in to Deezer. Sign in on Deemix's page."))
+			.toBeInTheDocument();
+		await expect
+			.element(page.getByRole('link', { name: 'Fix' }))
+			.toHaveAttribute('href', expect.stringContaining('/settings?tab=sources#deemix'));
+	});
+
 	it('shows disk details and TMPDIR hint for a low temp disk with no Fix link', async () => {
 		const MIB = 1024 * 1024;
 		const GIB = 1024 * MIB;

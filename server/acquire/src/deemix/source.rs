@@ -1324,10 +1324,8 @@ impl DeemixSource {
                         self.memory().once.insert(job.clone(), Once::SignedIn);
                     }
                     Signed::NotNow(NotNow::Waiting) => return Ok(waiting(item)),
-                    Signed::Lost | Signed::NotNow(_) => {
-                        self.memory().once.remove(&job);
-                        return Err(refused());
-                    }
+                    Signed::Lost => return Err(unavailable(LOST)),
+                    Signed::NotNow(why) => return Err(unavailable(not_now(why))),
                 }
             }
         }

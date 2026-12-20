@@ -757,13 +757,18 @@ impl DeemixWiring {
     /// Over the platform's settings, folders, clock and the factory's
     /// client that follows no redirect, with Deezer's barcode lookups
     /// through `previews`.
-    pub fn build(platform: &Platform, previews: PreviewClient) -> Self {
+    pub fn build(
+        platform: &Platform,
+        previews: PreviewClient,
+        probe_wake: Arc<watch::Sender<u64>>,
+    ) -> Self {
         Self::over(
             &platform.settings,
             platform.http.no_redirect().clone(),
             platform.clock.clone(),
             previews,
             AppFolders::of(platform),
+            probe_wake,
         )
     }
 
@@ -775,6 +780,7 @@ impl DeemixWiring {
         clock: Arc<dyn Clock>,
         previews: PreviewClient,
         folders: AppFolders,
+        probe_wake: Arc<watch::Sender<u64>>,
     ) -> Self {
         let neighbours = DeemixNeighbours {
             library: store.live(),
@@ -806,6 +812,7 @@ impl DeemixWiring {
                 store.live(),
                 checked,
                 store.live(),
+                probe_wake,
             )),
             session,
             previews,
@@ -844,7 +851,12 @@ impl AcquireSetup {
         );
         let staging_root = config.imports_dir();
         let quota = Arc::new(QuotaLedger::new(config_store.live(), db.clone()));
-        let deemix = DeemixWiring::build(platform, ports.providers.previews.clone());
+        let probe_wake = Arc::new(watch::Sender::new(0));
+        let deemix = DeemixWiring::build(
+            platform,
+            ports.providers.previews.clone(),
+            probe_wake.clone(),
+        );
         let deemix_checks = deemix.checks().clone();
         let clients = Arc::new(LiveClients::new(
             platform.http.no_redirect().clone(),
@@ -998,6 +1010,7 @@ impl AcquireSetup {
                 landing: landing.clone(),
                 plugins: ports.plugins,
                 targets: clients.targets().clone(),
+                probe_wake: probe_wake.clone(),
             },
         ));
         let search_jobs = Arc::new(SearchJobs::new(
@@ -1067,7 +1080,7 @@ impl AcquireSetup {
             probe_cache,
             readiness,
             source_notices,
-            probe_wake: Arc::new(watch::Sender::new(0)),
+            probe_wake,
             prune,
             events,
             landing,
@@ -1103,6 +1116,7 @@ impl AcquireSetup {
                 self.flows.sweep_deps.policy.clone(),
                 self.dispatch.clone(),
             ),
+            self.probe_cache.clone(),
         )
     }
 
@@ -1165,6 +1179,8 @@ impl AcquireSetup {
             self.probe_cache.clone(),
             self.clients.clone(),
             &self.probe_wake,
+            self.events.clone(),
+            self.worker.clone(),
         )?;
         crate::readiness::spawn_source_watch(
             supervisor,

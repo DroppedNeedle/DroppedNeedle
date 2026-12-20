@@ -2252,6 +2252,7 @@ async fn readiness_answers(setup: SourceSetup) -> Vec<bool> {
             landing,
             plugins: rig.plugins.clone(),
             targets: targets.clone(),
+            probe_wake: Arc::new(tokio::sync::watch::Sender::new(0)),
         },
     ));
     let jobs = Arc::new(SearchJobs::new(
