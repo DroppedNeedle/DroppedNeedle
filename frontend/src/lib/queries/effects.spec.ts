@@ -170,6 +170,15 @@ const EXPECTED: Record<keyof typeof EFFECTS, Sweep[]> = {
 	myAppearanceChanged: [key(U, 'appearance', 'mine')],
 	siteAppearanceChanged: [key('admin', 'appearance', 'site'), every('appearance', 'mine')],
 	userCustomCssChanged: [key('admin', 'appearance', 'user-custom-css', 'u')],
+	myScrobbleServersChanged: [
+		key(U, 'me', 'scrobble-servers'),
+		key(U, 'me', 'scrobble-preferences')
+	],
+	scrobbleServersChanged: [
+		key('admin', 'admin', 'scrobble-servers'),
+		every('me', 'scrobble-servers'),
+		every('me', 'scrobble-preferences')
+	],
 	connectionsChanged: [
 		key(U, 'me', 'connections'),
 		key(U, 'spotify', 'link'),

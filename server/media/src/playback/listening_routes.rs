@@ -174,6 +174,7 @@ async fn prefs_response(deps: &ListeningDeps, user_id: &str, role: Role) -> Scro
     ScrobblePreferences {
         scrobble_to_lastfm: prefs.scrobble_to_lastfm,
         scrobble_to_listenbrainz: prefs.scrobble_to_listenbrainz,
+        scrobble_to_servers: prefs.any_server,
         navidrome_handles_external_scrobbles: prefs.navidrome_handles_external_scrobbles,
         now_playing_visibility: prefs.now_playing_visibility,
         auto_request_personal_mix: prefs.auto_request_personal_mix,

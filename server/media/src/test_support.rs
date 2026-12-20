@@ -37,6 +37,7 @@ pub fn statement_files() -> Vec<StatementFile> {
         crate::history::sql::registered(),
         crate::playback::sql::registered(),
         crate::remotes::sql::registered(),
+        crate::scrobblers::sql::registered(),
         crate::stream::sql::registered(),
     ]
 }

@@ -94,6 +94,11 @@ impl PlaybackStore {
         &self.listening
     }
 
+    /// The jobs table this store queues scrobbles on.
+    pub(crate) fn jobs(&self) -> JobQueue {
+        self.jobs.clone()
+    }
+
     /// Resolve one track for reporting. An unknown id, or a read that
     /// failed, is `None` (the handler 404s); the catalog never fails a
     /// report.
@@ -408,6 +413,7 @@ impl PlaybackStore {
                     })?),
                     None => None,
                 };
+                let played_at_ms = secs_to_ms(record.played_at);
                 tx.execute(
                     sql::RECORD_PLAY.text(),
                     rusqlite::params![
@@ -421,7 +427,7 @@ impl PlaybackStore {
                         record.release_group_mbid,
                         record.duration_ms,
                         record.source,
-                        secs_to_ms(record.played_at),
+                        played_at_ms,
                     ],
                 )?;
                 let payload = ScrobblePayload {
@@ -431,6 +437,15 @@ impl PlaybackStore {
                     if forward.wants(service) {
                         self.jobs.enqueue(tx, service.kind(), &id, &payload)?;
                     }
+                }
+                if forward.servers {
+                    crate::scrobblers::store::queue_play(
+                        tx,
+                        &self.jobs,
+                        user_id,
+                        &id,
+                        played_at_ms,
+                    )?;
                 }
                 Ok::<_, JobError>(())
             });

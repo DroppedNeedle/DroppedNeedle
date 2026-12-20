@@ -156,6 +156,10 @@ export const ProfileQueryKeyFactory = {
 export const ScrobblePreferencesQueryKeyFactory = {
 	get: (userId: string | null | undefined) => key(userScope(userId), 'me', 'scrobble-preferences'),
 	status: (userId: string | null | undefined) => key(userScope(userId), 'me', 'scrobble-status'),
+	// The caller's admin-listed scrobble server roster.
+	servers: (userId: string | null | undefined) => key(userScope(userId), 'me', 'scrobble-servers'),
+	// The admin-configured scrobble server list, the same for every admin.
+	adminServers: () => key(ADMIN, 'admin', 'scrobble-servers'),
 	// The admin queue, the same for every admin.
 	personalMixApprovals: () => key(ADMIN, 'me', 'scrobble-preferences', 'personal-mix-approvals')
 };

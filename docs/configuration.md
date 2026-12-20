@@ -123,6 +123,7 @@ Settings holds what applies to everyone on the server and is for admins. What ap
 | Jellyfin, Navidrome, Plex, YouTube API key | Settings > Services |
 | Last.fm scrobbling switch and app key (admin, once per instance; existing keys scrobble free, new keys require Last.fm Pro once) | Settings > Services > Last.fm |
 | ListenBrainz recommendations, on by default | Settings > Services > ListenBrainz |
+| Custom ListenBrainz-compatible scrobble servers (up to 10, for example Koito or Maloja) | Settings > Services > Scrobble servers |
 | Spotify client ID and secret | Settings > Services > Spotify |
 | JamBase, Ticketmaster and Skiddle keys, sweep scope and source tie-break order (defaults to JamBase, Ticketmaster, Skiddle). A JamBase Developer key is personal and non-commercial with a soft limit of 1,000 calls a month where JamBase bills overage; DroppedNeedle reads the free `/quota` endpoint (sitting JamBase out if unreadable), holds back a 20-call reserve, paces calls across the days left in the period, serializes sweeps so overlapping triggers cannot double-spend, and never auto-retries billed lookups. Turning a source off hides its gigs immediately (re-enabling restores them without extra calls). Saving starts a sweep of artists not checked in the last 20 hours | Settings > Services > Live events |
 | Lidarr import ([below](#lidarr-import)) | Settings > Services > Lidarr import |

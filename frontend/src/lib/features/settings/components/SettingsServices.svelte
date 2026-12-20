@@ -12,6 +12,7 @@
 		createSaveListenBrainzMutation,
 		getListenBrainzSettingsQuery
 	} from '$lib/features/settings/queries/listenbrainz.svelte';
+	import { getAdminScrobbleServersQuery } from '$lib/features/settings/queries/scrobbleServers.svelte';
 	import {
 		getEventsSettingsQuery,
 		getLastFmSettingsQuery,
@@ -20,6 +21,7 @@
 		getSpotifySettingsQuery,
 		getYouTubeSettingsQuery
 	} from '$lib/features/settings/queries/SectionSettingsQueries.svelte';
+	import ScrobbleServersCard from './ScrobbleServersCard.svelte';
 	import SettingsEvents from './SettingsEvents.svelte';
 	import SettingsJellyfin from './SettingsJellyfin.svelte';
 	import SettingsLastFmApp from './SettingsLastFmApp.svelte';
@@ -41,6 +43,7 @@
 	const plex = getPlexSettingsQuery();
 	const youtube = getYouTubeSettingsQuery();
 	const lastfm = getLastFmSettingsQuery();
+	const scrobbleServers = getAdminScrobbleServersQuery();
 	const spotify = getSpotifySettingsQuery();
 	const events = getEventsSettingsQuery();
 	const lidarr = getLidarrImportConfigQuery();
@@ -65,6 +68,9 @@
 	const plural = (count: number, one: string, many = `${one}s`) =>
 		`${count.toLocaleString()} ${count === 1 ? one : many}`;
 	const EVENT_SOURCES = { jambase: 'JamBase', ticketmaster: 'Ticketmaster', skiddle: 'Skiddle' };
+	const serverCount = $derived(scrobbleServers.data?.length ?? 0);
+	const serversOn = $derived(scrobbleServers.data?.filter((server) => server.enabled).length ?? 0);
+	const serverNames = $derived(scrobbleServers.data?.map((server) => server.name).join(', ') ?? '');
 </script>
 
 {#snippet line(query: { data?: unknown; isError: boolean }, text?: string, quiet?: string)}
@@ -159,6 +165,22 @@
 					label="ListenBrainz recommendations"
 				/>
 			{/snippet}
+		</SettingsRow>
+		<SettingsRow
+			block="scrobble-servers"
+			chip={scrobbleServers.data && serversOn > 0
+				? { label: `${serversOn} on`, tone: 'success' }
+				: null}
+		>
+			{#snippet value()}
+				<SettingsValue
+					loading={!scrobbleServers.data && !scrobbleServers.isError}
+					failed={!scrobbleServers.data && scrobbleServers.isError}
+					text={scrobbleServers.data ? (serverCount ? `${serverCount} of 10` : 'None') : undefined}
+					quiet={serverNames || undefined}
+				/>
+			{/snippet}
+			<ScrobbleServersCard />
 		</SettingsRow>
 		<SettingsRow
 			block="spotify"

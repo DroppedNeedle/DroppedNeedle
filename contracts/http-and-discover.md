@@ -117,6 +117,14 @@ rate limit, MetaBrainz/ListenBrainz budget, or background loop change. Read
   RSS/JSON parsing, `Unavailable::CardFeed` 502, singleflight TTL cache >= 60s,
   fetched strictly via `card_feed_public()` / `card_feed()` with redirects off
   and `.no_proxy()`, gated by `providers_gate.rs`).
+- **Admin-listed scrobble servers** (`media/src/scrobblers/`): ListenBrainz-
+  compatible Koito/Maloja-style servers an admin configures (up to 10) and
+  each person links with their own token, for scrobbling and Now Playing only.
+  They use `card_feed()` (no proxy, redirects off, always-blocked addresses
+  refused on lookup, literal and connected peer), never `providers`, the rate
+  table, MetaBrainz/ListenBrainz budget or Discover/history reads; official
+  MetaBrainz hosts are refused at save. A token is only sent to the address it
+  was linked against; a URL change clears tokens and waiting sends.
 
 ## Discover product rules
 

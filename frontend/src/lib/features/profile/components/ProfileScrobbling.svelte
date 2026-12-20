@@ -16,6 +16,7 @@
 	import LastFmRow from './LastFmRow.svelte';
 	import ListenBrainzRow from './ListenBrainzRow.svelte';
 	import ListeningHistoryRow from './ListeningHistoryRow.svelte';
+	import ScrobbleServersRow from './ScrobbleServersRow.svelte';
 
 	createProfileSection('scrobbling');
 
@@ -45,6 +46,7 @@
 <div class="dn-set-rows">
 	<ListenBrainzRow />
 	<LastFmRow />
+	<ScrobbleServersRow />
 	{#if navidrome.data?.connected}
 		<SettingsRow
 			block="navidrome-scrobbles"

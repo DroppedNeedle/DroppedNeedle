@@ -459,6 +459,7 @@ async fn scopes_and_csrf_exemption() {
         ("PUT", "/api/v3/me/email"),
         ("GET", "/api/v3/me/app-passwords"),
         ("GET", "/api/v3/me/connections"),
+        ("GET", "/api/v3/admin/scrobble-servers"),
         ("GET", "/api/v3/remotes/jellyfin/connection"),
         ("GET", "/api/v3/settings/security"),
         ("PUT", "/api/v3/settings/new-accounts"),

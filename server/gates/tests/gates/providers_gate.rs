@@ -260,7 +260,14 @@ const HTTP: Rule = Rule {
             path: "media/src/lib.rs",
             shapes: &["client", "factory"],
             why: "passes the factory's clients to the user's media servers through \
-                  `ConnectionResolver` and to the plugin stream opener",
+                  `ConnectionResolver`, to the plugin stream opener and its `card_feed` client to \
+                  admin-listed scrobble servers",
+        },
+        Allow {
+            path: "media/src/scrobblers/client.rs",
+            shapes: &["client", "send"],
+            why: "admin-configured ListenBrainz-compatible scrobble servers over the factory's \
+                  `card_feed()` client",
         },
         Allow {
             path: "media/src/playback/reports.rs",

@@ -26,6 +26,7 @@ export const PROVIDER_NAMES: Readonly<Record<string, string>> = {
 	'musicbrainz-mirror': 'MusicBrainz mirror',
 	listenbrainz: 'ListenBrainz',
 	lastfm: 'Last.fm',
+	scrobble_server: 'The scrobble server',
 	coverartarchive: 'Cover Art Archive',
 	audiodb: 'TheAudioDB',
 	'audiodb-premium': 'TheAudioDB premium',

@@ -122,7 +122,8 @@ recovery-code prints a one-time password recovery code for an account.
 droppedneedle-tool recovery-code --help says how to use it.
 
 reset-key gives an instance whose config/data_enc.key is lost for good a
-new key, clearing every stored password and API key.
+new key, clearing every stored password and API key; scrobble-server
+tokens then read as unreadable and clear on the next delivery run.
 droppedneedle-tool reset-key --help says what it clears and changes.
 
 public-address states the address the web UI is opened at, for when every
@@ -219,10 +220,11 @@ command cannot bring back what the old key sealed: it clears it.
 It mints a new key and clears every stored password and API key: the
 download client, indexer, Lidarr, single sign-on, Spotify and plugin
 secrets in Settings, every app password, and every user's link to Plex,
-Jellyfin, Navidrome, Spotify, ListenBrainz and Last.fm. It prints which
-settings it cleared, never their values. The old key is kept as
-config/data_enc.key.old (or .old.1, .old.2), which still opens backups made
-before the reset.
+Jellyfin, Navidrome, Spotify, ListenBrainz and Last.fm. A scrobble server
+token sealed under the old key reads as unreadable and is cleared on the
+next delivery run, never sent. It prints which settings it cleared, never
+their values. The old key is kept as config/data_enc.key.old (or .old.1,
+.old.2), which still opens backups made before the reset.
 
 It replaces a lost key and does not change the Jellyfin ids of what you
 already have: stored album and artist ids survive the reset, and only items

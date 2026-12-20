@@ -803,6 +803,9 @@ const CALLER_KEYED_OPERATIONS: &[(&str, &str)] = &[
     ("PUT", "/api/v3/me/layouts/{page}"),
     ("DELETE", "/api/v3/me/layouts/{page}"),
     ("GET", "/api/v3/me/layouts/{page}/inherited"),
+    ("PUT", "/api/v3/me/connections/scrobble-servers/{id}"),
+    ("PATCH", "/api/v3/me/connections/scrobble-servers/{id}"),
+    ("DELETE", "/api/v3/me/connections/scrobble-servers/{id}"),
 ];
 
 /// Operations that take a user-owned id in the body, each driven by
@@ -2750,6 +2753,45 @@ async fn caller_keyed_state_stays_with_its_caller() {
             "{what}: {body}"
         );
     }
+
+    // A's link to an admin-listed scrobble server stays A's: B's roster
+    // sees it unlinked, and B's switch or unlink answers 404 and leaves it.
+    app.seed(format!(
+        "INSERT INTO media_scrobblers (id, name, base_url, enabled, created_at, updated_at) \
+         VALUES ('s-own', 'Koito', 'https://koito.example', 1, 0, 0); \
+         INSERT INTO media_scrobbler_links \
+         (user_id, scrobbler_id, token_sealed, enabled, confirmed, created_at, updated_at) \
+         VALUES ('{id}', 's-own', 'v3:token', 1, 0, 0, 0)",
+        id = ada.id
+    ))
+    .await;
+    let roster = "/api/v3/me/connections/scrobble-servers";
+    let (status, body) = call(&app, &ada, "GET", roster, None).await;
+    ok(status, &body, "A reads their scrobble server roster");
+    assert_eq!(body[0]["linked"], json!(true), "{body}");
+    let (status, body) = call(&app, &bob, "GET", roster, None).await;
+    ok(status, &body, "B reads their scrobble server roster");
+    assert_eq!(body[0]["linked"], json!(false), "{body}");
+    let server = "/api/v3/me/connections/scrobble-servers/s-own";
+    let (status, body) = call(
+        &app,
+        &bob,
+        "PATCH",
+        server,
+        Some(json!({ "scrobbling": false })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
+    let (status, body) = call(&app, &bob, "DELETE", server, None).await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
+    let (status, body) = call(&app, &ada, "GET", roster, None).await;
+    ok(status, &body, "A reads their scrobble server roster again");
+    assert_eq!(body[0]["linked"], json!(true), "B changed A's link: {body}");
+    assert_eq!(
+        body[0]["scrobbling"],
+        json!(true),
+        "B changed A's link: {body}"
+    );
 
     // Forgetting takes the caller's history only: B's forget and an
     // admin's leave A's pick and listens, and A's takes them.

@@ -3,6 +3,59 @@
 // it, and the line about the listening history.
 import type { ServiceScrobbleStatus } from '$lib/features/profile/queries/scrobble-preferences.svelte';
 import type { ListeningHistory } from '$lib/features/profile/queries/listening-history.svelte';
+import type {
+	MyScrobbleServer,
+	ScrobblerProblem
+} from '$lib/features/profile/queries/scrobble-servers.svelte';
+
+/** The note under a linked server that could not check the token (404/405). */
+export const SERVER_UNCHECKED_NOTE =
+	"This server can't check tokens. Your first play will confirm it.";
+
+/** What a delivery problem on a custom scrobble server means, in one line. */
+export function serverProblemText(problem: ScrobblerProblem | null | undefined): string | null {
+	switch (problem) {
+		case 'token_refused':
+			return 'Token rejected · add it again';
+		case 'token_unreadable':
+			return "Token can't be read after a key reset · add it again";
+		case 'address_changed':
+			return "The server's address changed · add your token again";
+		case 'address_wrong':
+			return 'The server address looks wrong';
+		case 'unreachable':
+			return 'Waiting · server unreachable';
+		case 'rate_limited':
+			return 'Waiting · rate limited';
+		case 'page_answer':
+			return 'Waiting · the server answered with a web page';
+		case 'listen_refused':
+			return 'The server refused the last play';
+		default:
+			return null;
+	}
+}
+
+/** One custom server's status line, for its row and its switch description. */
+export function serverStatusLine(
+	server: Pick<
+		MyScrobbleServer,
+		'linked' | 'server_on' | 'scrobbling' | 'waiting' | 'last_sent_at' | 'problem'
+	>
+): string {
+	if (!server.server_on) return 'Off on this server';
+	if (!server.linked) return serverProblemText(server.problem) ?? 'Not linked';
+	const parts = [server.scrobbling ? 'Scrobbling' : 'Not scrobbling'];
+	const problem = serverProblemText(server.problem);
+	if (problem) parts.push(problem);
+	if (server.waiting > 0) {
+		parts.push(`${server.waiting} ${server.waiting === 1 ? 'scrobble' : 'scrobbles'} waiting`);
+	}
+	if (!problem && server.last_sent_at != null) {
+		parts.push(`Last sent ${checkedAgo(server.last_sent_at)}`);
+	}
+	return parts.join(' · ');
+}
 
 /** "5 minutes ago", from epoch seconds. */
 export function checkedAgo(seconds: number): string {

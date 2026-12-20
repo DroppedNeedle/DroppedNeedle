@@ -376,6 +376,12 @@ const SEARCH: Record<SettingsBlockId, SearchBlock> = {
 		words: 'recommendations scrobble popular lists genres',
 		settings: [['ListenBrainz recommendations']]
 	},
+	'scrobble-servers': {
+		label: 'Scrobble servers',
+		icon: AudioLines,
+		words: 'listenbrainz koito maloja scrobble scrobbling custom servers',
+		settings: [['Name'], ['Address', 'url'], ['Allow scrobbling', 'on off']]
+	},
 	spotify: {
 		label: 'Spotify',
 		icon: SpotifyIcon,

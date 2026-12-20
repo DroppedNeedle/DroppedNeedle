@@ -158,7 +158,11 @@ function createScrobbleManager() {
 		}
 		// A sign-out or another sign-in while this was in flight leaves the answer unused.
 		if (!active || authStore.user?.id !== userId) return;
-		enabled = !!(settings.scrobble_to_lastfm || settings.scrobble_to_listenbrainz);
+		enabled = !!(
+			settings.scrobble_to_lastfm ||
+			settings.scrobble_to_listenbrainz ||
+			settings.scrobble_to_servers
+		);
 	}
 
 	function stopInterval(): void {

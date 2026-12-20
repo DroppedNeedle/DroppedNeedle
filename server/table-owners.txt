@@ -181,6 +181,9 @@ media_imported_listens
 media_navidrome_folder_preferences
 media_playback_events
 media_scrobble_status
+media_scrobbler_links
+media_scrobbler_sends
+media_scrobblers
 media_server_play_counts
 user_listening_prefs
 

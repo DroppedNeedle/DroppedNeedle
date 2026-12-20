@@ -72,7 +72,7 @@ fn schema_rows(connection: &Connection) -> Vec<(String, String, String, Option<S
 fn fresh_migrate_marks_version_and_seeds() {
     let connection = migrated();
     assert_eq!(scalar(&connection, "PRAGMA user_version"), latest_version());
-    assert_eq!(table_names(&connection).len(), 234);
+    assert_eq!(table_names(&connection).len(), 237);
     assert_eq!(
         scalar(
             &connection,
@@ -716,6 +716,10 @@ const SHIPPED: &[(&str, &str)] = &[
         "0232_album_indexed_track_count.sql",
         "efacb7ed38fe135b628ef19432cd0c584856c96d62da8fd1b8973b76b56b7cb0",
     ),
+    (
+        "0233_scrobble_servers.sql",
+        "57385350d2cf6c2474feb6b00a09278e92072c8e0b28c28fd7a3c5f3b9246a81",
+    ),
 ];
 
 /// 0232 adds `local_albums.indexed_track_count`, backfills it from indexed
@@ -795,6 +799,151 @@ fn album_indexed_track_count_upgrade_and_triggers_match_tracks() {
     assert_eq!(
         mismatches, 0,
         "0232 backfill sets indexed_track_count and re-derives has_indexed_track"
+    );
+}
+
+/// 0233 adds the admin-listed scrobble servers, each person's link to one,
+/// and the counted plays waiting for them: all empty, STRICT, with the CHECKs
+/// and cascades the delivery pipeline relies on.
+#[test]
+fn scrobble_servers_upgrade_adds_three_empty_tables() {
+    let dir = ScratchDir::new("scrobble-servers-upgrade");
+    let path = dir.join("app.db");
+    let at = MIGRATIONS
+        .iter()
+        .position(|migration| migration.version == 233)
+        .expect("migration 233");
+    let connection = migrate(
+        Connection::open(&path).unwrap(),
+        &Chain::new(&MIGRATIONS[..at], None),
+    )
+    .unwrap();
+    assert_eq!(scalar(&connection, "PRAGMA user_version"), 232);
+    connection
+        .execute_batch(
+            "INSERT INTO auth_users (id, display_name, created_at) \
+             VALUES ('u1', 'One', 1), ('u2', 'Two', 1);",
+        )
+        .unwrap();
+    let before_schema = schema_rows(&connection);
+    let users = table_rows(&connection, "auth_users", "rowid, *");
+    drop(connection);
+
+    migrate_file(&path, &Chain::new(&MIGRATIONS[..=at], None)).unwrap();
+    let connection = Connection::open(&path).unwrap();
+    assert_eq!(scalar(&connection, "PRAGMA user_version"), 233);
+    assert_eq!(table_rows(&connection, "auth_users", "rowid, *"), users);
+    let mut after_schema = schema_rows(&connection);
+    let added_tables = [
+        "media_scrobblers",
+        "media_scrobbler_links",
+        "media_scrobbler_sends",
+    ];
+    for table in added_tables {
+        let sql = after_schema
+            .iter()
+            .find(|(kind, name, _, _)| kind == "table" && name == table)
+            .and_then(|(_, _, _, sql)| sql.clone());
+        assert!(
+            sql.as_deref().is_some_and(|sql| sql.contains("STRICT")),
+            "{table}: {sql:?}"
+        );
+        if table != "media_scrobblers" {
+            assert!(
+                sql.as_deref()
+                    .is_some_and(|sql| sql.ends_with("WITHOUT ROWID")),
+                "{table} is WITHOUT ROWID: {sql:?}"
+            );
+        }
+        assert_eq!(
+            scalar(&connection, &format!("SELECT COUNT(*) FROM {table}")),
+            0,
+            "{table} starts empty"
+        );
+    }
+    for table in added_tables {
+        after_schema.retain(|(_, name, _, _)| name != table);
+    }
+    for index in [
+        "media_scrobblers_name",
+        "media_scrobbler_links_scrobbler",
+        "sqlite_autoindex_media_scrobblers_1",
+    ] {
+        assert!(
+            after_schema
+                .iter()
+                .any(|(kind, name, _, _)| kind == "index" && name == index),
+            "index {index}"
+        );
+        after_schema.retain(|(_, name, _, _)| name != index);
+    }
+    let mut expected = before_schema;
+    expected.sort();
+    assert_eq!(after_schema, expected, "nothing else changes");
+
+    connection
+        .execute_batch(
+            "PRAGMA foreign_keys = ON;
+             INSERT INTO media_scrobblers (id, name, base_url, enabled, created_at, updated_at)
+             VALUES ('s1', 'Koito', 'https://koito.example/apis/listenbrainz', 1, 1, 1),
+                    ('s2', 'Maloja', 'http://maloja:42010/apis/listenbrainz', 1, 1, 1);
+             INSERT INTO media_scrobbler_links
+                 (user_id, scrobbler_id, token_sealed, enabled, confirmed, problem, problem_at,
+                  created_at, updated_at)
+             VALUES ('u1', 's1', 'v3:token', 1, 1, NULL, NULL, 1, 1),
+                    ('u1', 's2', NULL, 0, 0, 'address_changed', 2, 1, 2),
+                    ('u2', 's1', 'v3:other', 1, 0, 'unreachable', 3, 1, 3);
+             INSERT INTO media_scrobbler_sends (user_id, scrobbler_id, played_at, play_id)
+             VALUES ('u1', 's1', 1000, 'play-1');",
+        )
+        .unwrap();
+    for bad in [
+        "INSERT INTO media_scrobblers (id, name, base_url, created_at, updated_at) \
+             VALUES ('x', '  ', 'https://x.example', 1, 1)",
+        "INSERT INTO media_scrobblers (id, name, base_url, created_at, updated_at) \
+             VALUES ('x', 'K lip', 'ftp://x.example', 1, 1)",
+        "INSERT INTO media_scrobblers (id, name, base_url, created_at, updated_at) \
+             VALUES ('x', 'koito', 'https://x.example', 1, 1)",
+        "INSERT INTO media_scrobblers (id, name, base_url, enabled, created_at, updated_at) \
+             VALUES ('x', 'Other', 'https://x.example', 2, 1, 1)",
+        "INSERT INTO media_scrobbler_links \
+             (user_id, scrobbler_id, enabled, created_at, updated_at) \
+             VALUES ('u2', 's2', 2, 1, 1)",
+        "INSERT INTO media_scrobbler_links \
+             (user_id, scrobbler_id, enabled, problem, problem_at, created_at, updated_at) \
+             VALUES ('u2', 's2', 1, 'nope', 1, 1, 1)",
+        "INSERT INTO media_scrobbler_links \
+             (user_id, scrobbler_id, enabled, problem, created_at, updated_at) \
+             VALUES ('u2', 's2', 1, 'token_refused', 1, 1)",
+        "INSERT INTO media_scrobbler_sends (user_id, scrobbler_id, played_at, play_id) \
+             VALUES ('u2', 's2', 1000, 'play-x')",
+    ] {
+        assert!(connection.execute(bad, []).is_err(), "{bad}");
+    }
+    connection
+        .execute("DELETE FROM auth_users WHERE id = 'u1'", [])
+        .unwrap();
+    assert_eq!(
+        texts(
+            &connection,
+            "SELECT user_id || ':' || scrobbler_id FROM media_scrobbler_links ORDER BY 1",
+            []
+        ),
+        ["u2:s1"],
+        "links cascade with the account"
+    );
+    assert_eq!(
+        scalar(&connection, "SELECT COUNT(*) FROM media_scrobbler_sends"),
+        0,
+        "sends cascade with the link"
+    );
+    connection
+        .execute("DELETE FROM media_scrobblers WHERE id = 's1'", [])
+        .unwrap();
+    assert_eq!(
+        scalar(&connection, "SELECT COUNT(*) FROM media_scrobbler_links"),
+        0,
+        "links cascade with the server"
     );
 }
 
@@ -8633,6 +8782,9 @@ const FOREIGN_KEYS: &[(&str, &str, &str, &str)] = &[
     ("media_navidrome_folder_preferences", "user_id", "auth_users", "CASCADE"),
     ("media_playback_events", "user_id", "auth_users", "CASCADE"),
     ("media_scrobble_status", "user_id", "auth_users", "CASCADE"),
+    ("media_scrobbler_links", "scrobbler_id", "media_scrobblers", "CASCADE"),
+    ("media_scrobbler_links", "user_id", "auth_users", "CASCADE"),
+    ("media_scrobbler_sends", "user_id, scrobbler_id", "media_scrobbler_links", "CASCADE"),
     ("personal_mix_approvals", "reviewed_by_id", "auth_users", "SET NULL"),
     ("personal_mix_approvals", "user_id", "auth_users", "CASCADE"),
     ("request_history", "reviewed_by_id", "auth_users", "SET NULL"),
@@ -9099,6 +9251,7 @@ fn state_columns() -> Vec<StateColumn> {
     use droppedneedle_media::playback::events::{PlayClient, PlayEnd, PlayOrigin, PlaySource};
     use droppedneedle_media::playback::forwarding::Service as ScrobbleService;
     use droppedneedle_media::playback::ports::Visibility;
+    use droppedneedle_media::scrobblers::models::ScrobblerProblem;
     use droppedneedle_media::remotes::folders::FolderMode;
     use droppedneedle_tool::export::sections::{LinkMode, RefKind};
     use droppedneedle_tool::import::report::ExitCode;
@@ -9193,6 +9346,7 @@ fn state_columns() -> Vec<StateColumn> {
         state("media_playback_events", "ended_by", &PlayEnd::ALL, PlayEnd::as_str),
         state("media_playback_events", "source", &PlaySource::ALL, PlaySource::as_str),
         state("media_scrobble_status", "service", &ScrobbleService::ALL, ScrobbleService::as_str),
+        state("media_scrobbler_links", "problem", &ScrobblerProblem::ALL, ScrobblerProblem::as_str),
         state("user_listening_prefs", "now_playing_visibility", &Visibility::ALL, Visibility::as_str),
         // tool
         state("import_pending_links", "mode", &LinkMode::ALL, LinkMode::as_str),

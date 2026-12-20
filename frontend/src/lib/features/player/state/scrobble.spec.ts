@@ -170,6 +170,16 @@ describe('scrobbleManager settings', () => {
 		await scrobbleManager.refreshSettings();
 		expect(scrobbleManager.enabled).toBe(enabled);
 	});
+
+	it('enables forwarding for an admin-listed scrobble server alone', async () => {
+		mockGet.mockResolvedValueOnce({
+			scrobble_to_lastfm: false,
+			scrobble_to_listenbrainz: false,
+			scrobble_to_servers: true
+		});
+		await scrobbleManager.refreshSettings();
+		expect(scrobbleManager.enabled).toBe(true);
+	});
 });
 
 describe('scrobble rules', () => {

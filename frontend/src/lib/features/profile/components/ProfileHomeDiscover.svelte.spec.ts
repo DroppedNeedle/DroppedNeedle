@@ -33,6 +33,7 @@ it('keeps both of two quick changes in two rows, and a depth chosen in another t
 		},
 		'GET /api/v3/me/section-prefs': { pages: {} },
 		'GET /api/v3/me/connections': { connections: [] },
+		'GET /api/v3/me/connections/scrobble-servers': [],
 		'GET /api/v3/me/scrobble-preferences': {
 			scrobble_to_lastfm: false,
 			scrobble_to_listenbrainz: false,
@@ -98,6 +99,7 @@ it('keeps two quick scrobble changes from two sections, and one made in another 
 		'GET /api/v3/me/connections': {
 			connections: [{ service: 'listenbrainz', enabled: true, username: 'ada' }]
 		},
+		'GET /api/v3/me/connections/scrobble-servers': [],
 		'GET /api/v3/me/scrobble-status': {
 			lastfm: { last_scrobbled_at: null, waiting: 0, issue: null },
 			listenbrainz: { last_scrobbled_at: null, waiting: 0, issue: null }

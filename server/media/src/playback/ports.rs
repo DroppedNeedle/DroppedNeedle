@@ -73,12 +73,14 @@ pub struct ScrobbleTargets {
     pub lastfm: bool,
     /// Forward to ListenBrainz.
     pub listenbrainz: bool,
+    /// Forward to the admin-listed scrobble servers the user linked.
+    pub servers: bool,
 }
 
 impl ScrobbleTargets {
     /// True when no service is wanted.
     pub fn is_empty(self) -> bool {
-        !self.lastfm && !self.listenbrainz
+        !self.lastfm && !self.listenbrainz && !self.servers
     }
 
     /// Whether `service` is wanted.
@@ -95,6 +97,7 @@ impl ScrobbleTargets {
         Self {
             lastfm: self.lastfm && other.lastfm,
             listenbrainz: self.listenbrainz && other.listenbrainz,
+            servers: self.servers && other.servers,
         }
     }
 }

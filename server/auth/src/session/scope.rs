@@ -35,6 +35,7 @@ pub const GLOBAL_DENY_PREFIXES: &[&str] = &[
     "/api/v3/plugins",
     "/api/v3/admin/custom-cards",
     "/api/v3/admin/card-feeds",
+    "/api/v3/admin/scrobble-servers",
 ];
 
 /// Exact route templates denied to ALL API keys, including `full_access`.
@@ -194,6 +195,8 @@ mod tests {
             "/api/v3/admin/custom-cards/usage",
             "/api/v3/admin/card-feeds",
             "/api/v3/admin/card-feeds/{slug}",
+            "/api/v3/admin/scrobble-servers",
+            "/api/v3/admin/scrobble-servers/{id}",
             "/api/v3/custom-cards/runtime",
         ];
         for path in denied {

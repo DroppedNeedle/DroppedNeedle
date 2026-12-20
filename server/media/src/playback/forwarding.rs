@@ -77,6 +77,7 @@ use super::ports::{ReportTrack, ScrobbleSinks, ScrobbleTargets};
 use super::report::SCROBBLE_TIMESTAMP_MAX_AGE_SECS;
 use super::scrobble_models::{AdditionalInfo, Listen, SubmitListens, TrackMetadata};
 use super::sqlite::{PlaybackStore, StoredPlay};
+use crate::scrobblers::courier::ServerCourier;
 
 /// How long after a play its scrobble may still be sent, in seconds.
 pub const WINDOW_SECS: i64 = SCROBBLE_TIMESTAMP_MAX_AGE_SECS;
@@ -464,7 +465,7 @@ impl Courier {
 }
 
 /// The ladder's delay after the `attempt`th try, before jitter.
-fn step(attempt: u32) -> Duration {
+pub(crate) fn step(attempt: u32) -> Duration {
     BACKOFF_FIRST
         .saturating_mul(1_u32 << attempt.saturating_sub(1).min(30))
         .min(BACKOFF_CAP)
@@ -508,7 +509,7 @@ fn recording(mbid: Option<&str>) -> Option<String> {
     AdditionalInfo::of(0, mbid).and_then(|info| info.recording_mbid)
 }
 
-fn metadata(
+pub(crate) fn metadata(
     artist: &str,
     track: &str,
     album: Option<&str>,
@@ -559,6 +560,7 @@ impl Slot {
 /// latest report per user for [`NowPlayingWorker`] to send.
 pub struct NowPlayingSender {
     slots: [Arc<Slot>; 2],
+    servers: Arc<Slot>,
     store: Arc<PlaybackStore>,
     lastfm_switch: LastFmSwitch,
 }
@@ -566,6 +568,7 @@ pub struct NowPlayingSender {
 /// The slots the worker drains.
 pub struct NowPlayingSlots {
     slots: [Arc<Slot>; 2],
+    servers: Arc<Slot>,
 }
 
 impl NowPlayingSender {
@@ -576,13 +579,15 @@ impl NowPlayingSender {
         lastfm_switch: LastFmSwitch,
     ) -> (Self, NowPlayingSlots) {
         let slots = [Arc::new(Slot::default()), Arc::new(Slot::default())];
+        let servers = Arc::new(Slot::default());
         (
             Self {
                 slots: slots.clone(),
+                servers: servers.clone(),
                 store,
                 lastfm_switch,
             },
-            NowPlayingSlots { slots },
+            NowPlayingSlots { slots, servers },
         )
     }
 }
@@ -596,11 +601,18 @@ impl ScrobbleSinks for NowPlayingSender {
     ) -> ScrobbleTargets {
         let mut linked = self.store.linked(user_id);
         linked.lastfm &= self.lastfm_switch.enabled();
-        let handed = targets.and(linked);
+        let handed = ScrobbleTargets {
+            lastfm: targets.lastfm && linked.lastfm,
+            listenbrainz: targets.listenbrainz && linked.listenbrainz,
+            servers: targets.servers,
+        };
         for (service, slot) in Service::ALL.into_iter().zip(&self.slots) {
             if handed.wants(service) {
                 slot.put(user_id, track);
             }
+        }
+        if handed.servers {
+            self.servers.put(user_id, track);
         }
         handed
     }
@@ -610,23 +622,50 @@ impl ScrobbleSinks for NowPlayingSender {
 pub struct NowPlayingWorker {
     slots: NowPlayingSlots,
     courier: Arc<Courier>,
+    servers: Arc<ServerCourier>,
 }
 
 impl NowPlayingWorker {
-    /// The worker over the sender's slots, sending through `courier`.
-    pub fn new(slots: NowPlayingSlots, courier: Arc<Courier>) -> Self {
-        Self { slots, courier }
+    /// The worker over the sender's slots, sending through `courier` and
+    /// `servers`.
+    pub fn new(slots: NowPlayingSlots, courier: Arc<Courier>, servers: Arc<ServerCourier>) -> Self {
+        Self {
+            slots,
+            courier,
+            servers,
+        }
     }
 
     /// Send each service's reports side by side until `stop`; what is
     /// still waiting then is dropped.
     pub async fn run(self, stop: CancellationToken) {
-        let Self { slots, courier } = self;
+        let Self {
+            slots,
+            courier,
+            servers,
+        } = self;
         let [lastfm, listenbrainz] = slots.slots;
         tokio::join!(
             now_playing_lane(&courier, Service::LastFm, &lastfm, &stop),
             now_playing_lane(&courier, Service::ListenBrainz, &listenbrainz, &stop),
+            server_now_playing_lane(&servers, &slots.servers, &stop),
         );
+    }
+}
+
+async fn server_now_playing_lane(courier: &ServerCourier, slot: &Slot, stop: &CancellationToken) {
+    loop {
+        tokio::select! {
+            biased;
+            () = stop.cancelled() => return,
+            () = slot.ready.notified() => {}
+        }
+        for (user_id, track) in slot.take() {
+            if stop.is_cancelled() {
+                return;
+            }
+            courier.now_playing(&user_id, &track).await;
+        }
     }
 }
 

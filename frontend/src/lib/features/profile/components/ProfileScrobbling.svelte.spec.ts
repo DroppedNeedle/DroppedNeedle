@@ -9,6 +9,7 @@ import type {
 } from '$lib/features/profile/queries/scrobble-preferences.svelte';
 import type { IntegrationStatus } from '$lib/features/home/queries/home.svelte';
 import type { ListeningHistory } from '$lib/features/profile/queries/listening-history.svelte';
+import { confirmLeave, hasUnsavedSettings, unsavedLeave } from '$lib/ui/settingsSection.svelte';
 
 // The preferences read waits for a signed-in user.
 vi.mock('$lib/stores/authStore.svelte', () => ({
@@ -17,6 +18,11 @@ vi.mock('$lib/stores/authStore.svelte', () => ({
 }));
 
 import ProfileScrobbling from './ProfileScrobbling.svelte';
+
+// The scrobble-server roster is read alongside the other scrobbling rows;
+// tests about it override this route.
+const fakeApiWithServers = (routes: Parameters<typeof fakeApi>[0]) =>
+	fakeApi({ 'GET /api/v3/me/connections/scrobble-servers': [], ...routes });
 
 const prefs: ScrobblePreferences = {
 	scrobble_to_lastfm: false,
@@ -89,7 +95,7 @@ describe('Last.fm link on the profile', () => {
 	it('finishes a sign-in that saved the user’s own API key pair first', async () => {
 		const open = vi.spyOn(window, 'open').mockReturnValue(null);
 		const exchanged: unknown[] = [];
-		fakeApi({
+		fakeApiWithServers({
 			// The own key pair is stored as the Last.fm connection, without an
 			// account name until the session exists.
 			'GET /api/v3/me/connections': {
@@ -130,7 +136,7 @@ describe('Last.fm link on the profile', () => {
 	});
 
 	it('says Last.fm is off instead of offering Connect while the admin left it off', async () => {
-		fakeApi({
+		fakeApiWithServers({
 			'GET /api/v3/me/connections': { connections: [] },
 			'GET /api/v3/me/scrobble-preferences': prefs,
 			'GET /api/v3/home/integration-status': integrations(false),
@@ -151,7 +157,7 @@ describe('Last.fm link on the profile', () => {
 	});
 
 	it('asks for the user’s own key pair when no key pair is set up', async () => {
-		fakeApi({
+		fakeApiWithServers({
 			'GET /api/v3/me/connections': { connections: [] },
 			'GET /api/v3/me/scrobble-preferences': prefs,
 			'GET /api/v3/home/integration-status': integrations(true),
@@ -182,7 +188,7 @@ describe('Last.fm link on the profile', () => {
 
 describe('Your history on the profile', () => {
 	it('says what is kept and forgets it once confirmed', async () => {
-		const api = fakeApi({
+		const api = fakeApiWithServers({
 			'GET /api/v3/me/connections': { connections: [] },
 			'GET /api/v3/me/scrobble-preferences': prefs,
 			'GET /api/v3/home/integration-status': integrations(true),
@@ -223,7 +229,7 @@ describe('Your history on the profile', () => {
 		[500, 'INTERNAL_ERROR', 'Not all of it was removed. Forget again to finish.'],
 		[429, 'RATE_LIMITED', 'Too many tries just now. Try again in a minute.']
 	])('says what to do when the forget answers %i', async (status, code, line) => {
-		fakeApi({
+		fakeApiWithServers({
 			'GET /api/v3/me/connections': { connections: [] },
 			'GET /api/v3/me/scrobble-preferences': prefs,
 			'GET /api/v3/home/integration-status': integrations(true),
@@ -243,7 +249,7 @@ describe('Your history on the profile', () => {
 describe('Listening history on the profile', () => {
 	it('says what is imported and sends a chosen export file', async () => {
 		let uploaded = false;
-		const api = fakeApi({
+		const api = fakeApiWithServers({
 			'GET /api/v3/me/connections': { connections: [] },
 			'GET /api/v3/me/scrobble-preferences': prefs,
 			'GET /api/v3/home/integration-status': integrations(true),
@@ -276,7 +282,7 @@ describe('Listening history on the profile', () => {
 	});
 
 	it('says nothing is imported, and why a file was refused', async () => {
-		fakeApi({
+		fakeApiWithServers({
 			'GET /api/v3/me/connections': { connections: [] },
 			'GET /api/v3/me/scrobble-preferences': prefs,
 			'GET /api/v3/home/integration-status': integrations(true),
@@ -307,7 +313,7 @@ describe('Listening history on the profile', () => {
 	});
 
 	it('says an export from ListenBrainz is on its way', async () => {
-		fakeApi({
+		fakeApiWithServers({
 			'GET /api/v3/me/connections': linkedAs('ada'),
 			'GET /api/v3/me/scrobble-preferences': prefs,
 			'GET /api/v3/me/scrobble-status': emptyStatus,
@@ -326,7 +332,7 @@ describe('Listening history on the profile', () => {
 	});
 
 	it('says how many listens are kept and when they were last checked', async () => {
-		fakeApi({
+		fakeApiWithServers({
 			'GET /api/v3/me/connections': linkedAs('ada'),
 			'GET /api/v3/me/scrobble-preferences': prefs,
 			'GET /api/v3/me/scrobble-status': emptyStatus,
@@ -353,7 +359,7 @@ describe('Listening history on the profile', () => {
 
 	it('imports again after a forget', async () => {
 		let asked = false;
-		const api = fakeApi({
+		const api = fakeApiWithServers({
 			'GET /api/v3/me/connections': linkedAs('ada'),
 			'GET /api/v3/me/scrobble-preferences': prefs,
 			'GET /api/v3/me/scrobble-status': emptyStatus,
@@ -381,7 +387,7 @@ describe('Listening history on the profile', () => {
 
 	it('offers a bright Import from ListenBrainz button when linked with no history and starts the import on click', async () => {
 		let asked = false;
-		const api = fakeApi({
+		const api = fakeApiWithServers({
 			'GET /api/v3/me/connections': linkedAs('ada'),
 			'GET /api/v3/me/scrobble-preferences': prefs,
 			'GET /api/v3/me/scrobble-status': emptyStatus,
@@ -410,7 +416,7 @@ describe('Listening history on the profile', () => {
 	});
 
 	it('hides Import from ListenBrainz while ListenBrainz reads are off on the server', async () => {
-		fakeApi({
+		fakeApiWithServers({
 			'GET /api/v3/me/connections': linkedAs('ada'),
 			'GET /api/v3/me/scrobble-preferences': prefs,
 			'GET /api/v3/me/scrobble-status': emptyStatus,
@@ -432,7 +438,7 @@ describe('Listening history on the profile', () => {
 
 	it('keeps import_history unchecked by default on the Link ListenBrainz form and sends true when ticked', async () => {
 		const sent: unknown[] = [];
-		fakeApi({
+		fakeApiWithServers({
 			'GET /api/v3/me/connections': { connections: [] },
 			'GET /api/v3/me/scrobble-preferences': prefs,
 			'GET /api/v3/home/integration-status': integrations(true, true),
@@ -467,7 +473,7 @@ describe('Listening history on the profile', () => {
 
 	it('asks before a link to another account clears or replaces the kept history', async () => {
 		const sent: unknown[] = [];
-		fakeApi({
+		fakeApiWithServers({
 			'GET /api/v3/me/connections': { connections: [] },
 			'GET /api/v3/me/scrobble-preferences': prefs,
 			'GET /api/v3/home/integration-status': integrations(true, true),
@@ -509,7 +515,7 @@ describe('Listening history on the profile', () => {
 	});
 
 	it('says when the history could not be checked, and offers to try again', async () => {
-		fakeApi({
+		fakeApiWithServers({
 			'GET /api/v3/me/connections': { connections: [] },
 			'GET /api/v3/me/scrobble-preferences': prefs,
 			'GET /api/v3/home/integration-status': integrations(true),
@@ -525,7 +531,7 @@ describe('Listening history on the profile', () => {
 	});
 
 	it('links to the ListenBrainz Last.fm importer when no history is imported yet', async () => {
-		fakeApi({
+		fakeApiWithServers({
 			'GET /api/v3/me/connections': { connections: [] },
 			'GET /api/v3/me/scrobble-preferences': prefs,
 			'GET /api/v3/home/integration-status': integrations(false, true),
@@ -546,7 +552,7 @@ describe('Listening history on the profile', () => {
 	});
 
 	it('also shows the Last.fm importer hint when listening history was forgotten', async () => {
-		fakeApi({
+		fakeApiWithServers({
 			'GET /api/v3/me/connections': { connections: [] },
 			'GET /api/v3/me/scrobble-preferences': prefs,
 			'GET /api/v3/home/integration-status': integrations(false, true),
@@ -566,7 +572,7 @@ describe('Listening history on the profile', () => {
 	});
 
 	it('hides the Last.fm importer hint once listening history has a state', async () => {
-		fakeApi({
+		fakeApiWithServers({
 			'GET /api/v3/me/connections': linkedAs('ada'),
 			'GET /api/v3/me/scrobble-preferences': prefs,
 			'GET /api/v3/me/scrobble-status': emptyStatus,
@@ -600,7 +606,7 @@ describe('Scrobble health on the profile', () => {
 	};
 
 	it('shows last scrobbled time when healthy and retrying count when waiting', async () => {
-		fakeApi({
+		fakeApiWithServers({
 			'GET /api/v3/me/connections': bothLinked,
 			'GET /api/v3/me/scrobble-preferences': prefs,
 			'GET /api/v3/me/scrobble-status': {
@@ -626,7 +632,7 @@ describe('Scrobble health on the profile', () => {
 	});
 
 	it('warns with a chip on the closed row when sessions or tokens are rejected', async () => {
-		fakeApi({
+		fakeApiWithServers({
 			'GET /api/v3/me/connections': bothLinked,
 			'GET /api/v3/me/scrobble-preferences': prefs,
 			'GET /api/v3/me/scrobble-status': {
@@ -655,7 +661,7 @@ describe('Scrobble health on the profile', () => {
 	});
 
 	it('warns when Last.fm rejects the server API key with waiting scrobbles', async () => {
-		fakeApi({
+		fakeApiWithServers({
 			'GET /api/v3/me/connections': bothLinked,
 			'GET /api/v3/me/scrobble-preferences': prefs,
 			'GET /api/v3/me/scrobble-status': {
@@ -684,7 +690,7 @@ describe('Scrobble health on the profile', () => {
 	});
 
 	it('stays quiet when newly linked with no scrobbles or issues yet', async () => {
-		fakeApi({
+		fakeApiWithServers({
 			'GET /api/v3/me/connections': bothLinked,
 			'GET /api/v3/me/scrobble-preferences': prefs,
 			'GET /api/v3/me/scrobble-status': emptyStatus,
@@ -698,5 +704,170 @@ describe('Scrobble health on the profile', () => {
 		await expect.element(page.getByText('Last scrobbled')).not.toBeInTheDocument();
 		await expect.element(page.getByText('waiting')).not.toBeInTheDocument();
 		expect(page.getByText('Linked', { exact: true }).elements()).toHaveLength(2);
+	});
+});
+
+describe('Scrobble servers on the profile', () => {
+	it('links a server with no token check and shows the unconfirmed note', async () => {
+		let roster = [
+			{
+				id: 's1',
+				name: 'Koito',
+				server_on: true,
+				linked: false,
+				scrobbling: false,
+				confirmed: false,
+				last_sent_at: null,
+				problem: null,
+				waiting: 0
+			}
+		];
+		const api = fakeApiWithServers({
+			'GET /api/v3/me/connections': { connections: [] },
+			'GET /api/v3/me/scrobble-preferences': prefs,
+			'GET /api/v3/home/integration-status': integrations(true),
+			...navidromeOff,
+			'GET /api/v3/me/listening-history': nothing,
+			'GET /api/v3/me/connections/scrobble-servers': () => roster,
+			'PUT /api/v3/me/connections/scrobble-servers/{id}': (request: FakeRequest) => {
+				expect(request.body).toEqual({ user_token: 'tok' });
+				roster = [{ ...roster[0]!, linked: true, scrobbling: true }];
+				return { server: roster[0]!, token_check: 'unchecked' as const };
+			}
+		});
+		await renderWithQuery(ProfileScrobbling, {}, { client: queryClient });
+
+		await expect.element(page.getByText('1 server')).toBeVisible();
+		await page.getByRole('button', { name: 'Scrobble servers' }).click();
+		await page.getByRole('textbox', { name: 'Koito API token' }).fill('tok');
+		await page.getByRole('button', { name: 'Link' }).click();
+		await expect
+			.poll(() => api.calls('PUT /api/v3/me/connections/scrobble-servers/{id}').length)
+			.toBe(1);
+		await expect
+			.element(page.getByText("This server can't check tokens. Your first play will confirm it."))
+			.toBeVisible();
+	});
+
+	it('says a token cannot be read after a key reset and offers to relink it', async () => {
+		fakeApiWithServers({
+			'GET /api/v3/me/connections': { connections: [] },
+			'GET /api/v3/me/scrobble-preferences': prefs,
+			'GET /api/v3/home/integration-status': integrations(true),
+			...navidromeOff,
+			'GET /api/v3/me/listening-history': nothing,
+			'GET /api/v3/me/connections/scrobble-servers': [
+				{
+					id: 's1',
+					name: 'Koito',
+					server_on: true,
+					linked: true,
+					scrobbling: true,
+					confirmed: false,
+					last_sent_at: null,
+					problem: 'token_unreadable',
+					waiting: 0
+				}
+			]
+		});
+		await renderWithQuery(ProfileScrobbling, {});
+
+		await expect.element(page.getByText('Needs you')).toBeVisible();
+		await page.getByRole('button', { name: 'Scrobble servers' }).click();
+		await expect
+			.element(page.getByText("Token can't be read after a key reset · add it again"))
+			.toBeVisible();
+		await expect.element(page.getByRole('textbox', { name: 'Koito API token' })).toBeVisible();
+		await expect.element(page.getByRole('button', { name: 'Link' })).toBeVisible();
+		await expect.element(page.getByRole('button', { name: 'Disconnect' })).toBeVisible();
+	});
+
+	it('shows a server turned off by the admin without a token form', async () => {
+		fakeApiWithServers({
+			'GET /api/v3/me/connections': { connections: [] },
+			'GET /api/v3/me/scrobble-preferences': prefs,
+			'GET /api/v3/home/integration-status': integrations(true),
+			...navidromeOff,
+			'GET /api/v3/me/listening-history': nothing,
+			'GET /api/v3/me/connections/scrobble-servers': [
+				{
+					id: 's1',
+					name: 'Koito',
+					server_on: false,
+					linked: false,
+					scrobbling: false,
+					confirmed: false,
+					last_sent_at: null,
+					problem: null,
+					waiting: 0
+				}
+			]
+		});
+		await renderWithQuery(ProfileScrobbling, {});
+
+		await expect.element(page.getByText('1 server')).toBeVisible();
+		await page.getByRole('button', { name: 'Scrobble servers' }).click();
+		await expect.element(page.getByText('Off on this server')).toBeVisible();
+		await expect.element(page.getByRole('button', { name: 'Disconnect' })).toBeVisible();
+		await expect
+			.element(page.getByRole('textbox', { name: 'Koito API token' }))
+			.not.toBeInTheDocument();
+		await expect.element(page.getByRole('button', { name: 'Link' })).not.toBeInTheDocument();
+	});
+
+	it('shows the roster error and retries instead of hiding the row', async () => {
+		let calls = 0;
+		fakeApiWithServers({
+			'GET /api/v3/me/connections': { connections: [] },
+			'GET /api/v3/me/scrobble-preferences': prefs,
+			'GET /api/v3/home/integration-status': integrations(true),
+			...navidromeOff,
+			'GET /api/v3/me/listening-history': nothing,
+			'GET /api/v3/me/connections/scrobble-servers': () => {
+				calls += 1;
+				return apiError(500, 'INTERNAL_ERROR');
+			}
+		});
+		await renderWithQuery(ProfileScrobbling, {});
+
+		await expect.element(page.getByText('Not loaded', { exact: true })).toBeVisible();
+		await expect.element(page.getByText("Couldn't load", { exact: true })).toBeVisible();
+		await page.getByRole('button', { name: 'Scrobble servers' }).click();
+		await expect.element(page.getByText("Your scrobble servers didn't load")).toBeVisible();
+		await page.getByRole('button', { name: 'Try again' }).click();
+		await expect.poll(() => calls).toBeGreaterThan(1);
+	});
+
+	it('keeps a typed token under the unsaved guard and clears it when leaving', async () => {
+		fakeApiWithServers({
+			'GET /api/v3/me/connections': { connections: [] },
+			'GET /api/v3/me/scrobble-preferences': prefs,
+			'GET /api/v3/home/integration-status': integrations(true),
+			...navidromeOff,
+			'GET /api/v3/me/listening-history': nothing,
+			'GET /api/v3/me/connections/scrobble-servers': [
+				{
+					id: 's1',
+					name: 'Koito',
+					server_on: true,
+					linked: false,
+					scrobbling: false,
+					confirmed: false,
+					last_sent_at: null,
+					problem: null,
+					waiting: 0
+				}
+			]
+		});
+		await renderWithQuery(ProfileScrobbling, {});
+		await page.getByRole('button', { name: 'Scrobble servers' }).click();
+		const field = page.getByRole('textbox', { name: 'Koito API token' });
+		await field.fill('tok');
+		expect(hasUnsavedSettings()).toBe(true);
+
+		confirmLeave(() => {});
+		unsavedLeave.confirm();
+		expect(hasUnsavedSettings()).toBe(false);
+		await expect.element(field).toHaveValue('');
 	});
 });

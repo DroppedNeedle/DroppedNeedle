@@ -239,9 +239,9 @@ impl HttpClientFactory {
         &self.card_feed_public
     }
 
-    /// For admin-configured named card feeds with `allow_lan = true`:
-    /// redirects off, no proxy, tight 5 s total / 3 s connect timeouts, and
-    /// DNS resolution filtered to drop every [`is_always_blocked_ip`] address.
+    /// For admin-configured addresses (named card feeds with `allow_lan = true`
+    /// and scrobble servers): redirects off, no proxy, tight 5 s / 3 s timeouts,
+    /// and DNS resolution filtered to drop every [`is_always_blocked_ip`] address.
     pub fn card_feed(&self) -> &Client {
         &self.card_feed
     }

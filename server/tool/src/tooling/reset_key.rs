@@ -2,7 +2,9 @@
 //!
 //! Every stored secret was sealed with the lost key, so it cannot be read
 //! again. This command clears all of them, mints a new key and stores its
-//! check value, so the server starts again with the secrets empty. It only
+//! check value, so the server starts again with the secrets empty. A
+//! scrobble server token sealed under the old key reads as unreadable and
+//! is cleared by its owner job on the next run, never sent. It only
 //! destroys: it refuses while the key file is there and belongs to the
 //! database.
 //!

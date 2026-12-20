@@ -2478,6 +2478,54 @@ fn test_support_stays_in_named_places() {
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
+/// Admin-listed scrobble servers stay out of the providers crate: their
+/// client has its own wrapper over the kernel factory's `card_feed()`
+/// client, so no rate-table row, executor or MetaBrainz budget is reached.
+#[test]
+fn scrobble_servers_never_reach_the_providers_crate() {
+    let pattern = Regex::new(r"\bdroppedneedle_providers\b").unwrap();
+    let mut wrong = Vec::new();
+    for source in workspace_sources() {
+        if !source.path.starts_with("media/src/scrobblers/") {
+            continue;
+        }
+        let code = source.shipping_code();
+        for found in pattern.find_iter(&code) {
+            let line = code[..found.start()].matches('\n').count() + 1;
+            wrong.push(format!("{}:{line}: {}", source.path, found.as_str()));
+        }
+    }
+    assert!(
+        wrong.is_empty(),
+        "admin-listed scrobble servers must not reach droppedneedle_providers:\n{}",
+        wrong.join("\n")
+    );
+}
+
+/// Only the scrobble servers module names its three tables; every other
+/// area reaches them through its public functions so the isolation and the
+/// I1 invariant stay in one place.
+#[test]
+fn only_scrobble_servers_names_its_tables() {
+    let pattern = Regex::new(r"\bmedia_scrobbler(?:s|_links|_sends)?\b").unwrap();
+    let mut wrong = Vec::new();
+    for source in workspace_sources() {
+        if source.path.starts_with("media/src/scrobblers/") {
+            continue;
+        }
+        let code = source.shipping_code();
+        for found in pattern.find_iter(&code) {
+            let line = code[..found.start()].matches('\n').count() + 1;
+            wrong.push(format!("{}:{line}: {}", source.path, found.as_str()));
+        }
+    }
+    assert!(
+        wrong.is_empty(),
+        "scrobble server tables are named only under media/src/scrobblers/:\n{}",
+        wrong.join("\n")
+    );
+}
+
 /// A sound vector is never a track's identity. Only the sound module reads
 /// `library_sound_analyses`, and none of its statements compares or joins on
 /// the vector column: tracks are joined by id, and anything built on the

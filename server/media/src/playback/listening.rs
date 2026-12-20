@@ -49,6 +49,8 @@ pub struct ScrobblePrefs {
     pub scrobble_to_lastfm: bool,
     /// Forward plays to the user's linked ListenBrainz account.
     pub scrobble_to_listenbrainz: bool,
+    /// At least one admin-listed scrobble server is active for this user.
+    pub any_server: bool,
     /// Navidrome owns external scrobbles: skip our forwarding for
     /// Navidrome-sourced plays (history still records).
     pub navidrome_handles_external_scrobbles: bool,
@@ -66,6 +68,7 @@ impl Default for ScrobblePrefs {
         Self {
             scrobble_to_lastfm: false,
             scrobble_to_listenbrainz: false,
+            any_server: false,
             navidrome_handles_external_scrobbles: true,
             now_playing_visibility: Visibility::Full,
             auto_request_personal_mix: false,
@@ -340,6 +343,7 @@ impl ListeningStore {
                 .and_then(|data| parse_lastfm(&data))
                 .and_then(|link| link.session_key_encrypted)
                 .is_some_and(|key| !key.is_empty()),
+            servers: false,
         })
     }
 
@@ -537,21 +541,26 @@ impl ListeningStore {
     }
 }
 
-/// One user's preferences row, or the defaults when there is none.
+/// One user's preferences row, or the defaults when there is none. The
+/// active server link check rides in the same read so the track start
+/// needs no second closure.
 fn read_prefs(conn: &Connection, user_id: &str) -> Result<ScrobblePrefs, DbError> {
-    let prefs = conn
+    let mut prefs = conn
         .query_row(sql::PREFS.text(), [user_id], |row| {
             Ok(ScrobblePrefs {
                 scrobble_to_lastfm: row.get::<_, i64>(0)? != 0,
                 scrobble_to_listenbrainz: row.get::<_, i64>(1)? != 0,
+                any_server: false,
                 navidrome_handles_external_scrobbles: row.get::<_, i64>(2)? != 0,
                 now_playing_visibility: row.get(3)?,
                 auto_request_personal_mix: row.get::<_, i64>(4)? != 0,
                 year_review_include_listens: row.get::<_, i64>(5)? != 0,
             })
         })
-        .optional()?;
-    Ok(prefs.unwrap_or_default())
+        .optional()?
+        .unwrap_or_default();
+    prefs.any_server = crate::scrobblers::store::any_active(conn, user_id)?;
+    Ok(prefs)
 }
 
 /// The stored document of one user's link to `service`, with whether the

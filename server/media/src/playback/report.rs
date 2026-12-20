@@ -295,6 +295,7 @@ fn targets(prefs: &ScrobblePrefs) -> ScrobbleTargets {
     ScrobbleTargets {
         lastfm: prefs.scrobble_to_lastfm,
         listenbrainz: prefs.scrobble_to_listenbrainz,
+        servers: prefs.any_server,
     }
 }
 
@@ -337,6 +338,7 @@ fn submit_counted_play(
         targets(&prefs).and(ScrobbleTargets {
             lastfm: links.lastfm && lastfm_on,
             listenbrainz: links.listenbrainz,
+            servers: true,
         })
     } else {
         ScrobbleTargets::default()
@@ -382,10 +384,12 @@ fn forwarding(deps: &PlaybackDeps, user_id: &str) -> (ScrobblePrefs, ScrobbleTar
         let both = ScrobbleTargets {
             lastfm: true,
             listenbrainz: true,
+            servers: true,
         };
         let prefs = ScrobblePrefs {
             scrobble_to_lastfm: true,
             scrobble_to_listenbrainz: true,
+            any_server: true,
             ..ScrobblePrefs::default()
         };
         (prefs, both)

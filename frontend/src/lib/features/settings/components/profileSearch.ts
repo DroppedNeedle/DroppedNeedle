@@ -125,6 +125,12 @@ const SEARCH: Record<ProfileBlockId, SearchBlock> = {
 		words: 'scrobble scrobbling link account now playing lastfm',
 		settings: [['Scrobble to Last.fm'], ['Last.fm API key', 'shared secret']]
 	},
+	'my-scrobble-servers': {
+		label: 'Scrobble servers',
+		icon: AudioLines,
+		words: 'listenbrainz koito maloja custom scrobble scrobbling server token',
+		settings: [['API token'], ['Disconnect']]
+	},
 	'navidrome-scrobbles': {
 		label: 'Navidrome sends them',
 		icon: AudioLines,

@@ -796,6 +796,42 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v3/admin/scrobble-servers": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Every admin-configured scrobble server. */
+        get: operations["list_scrobble_servers"];
+        put?: never;
+        /** Create one admin-listed scrobble server. */
+        post: operations["create_scrobble_server"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v3/admin/scrobble-servers/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /** Replace one admin-listed scrobble server. */
+        put: operations["update_scrobble_server"];
+        post?: never;
+        /** Delete one admin-listed scrobble server. */
+        delete: operations["delete_scrobble_server"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v3/admin/support-bundle": {
         parameters: {
             query?: never;
@@ -7317,6 +7353,42 @@ export interface paths {
         options?: never;
         head?: never;
         patch?: never;
+        trace?: never;
+    };
+    "/api/v3/me/connections/scrobble-servers": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** The caller's scrobble server roster. */
+        get: operations["list_my_scrobble_servers"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v3/me/connections/scrobble-servers/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /** Link the caller's token to one admin-listed server. */
+        put: operations["link_scrobble_server"];
+        post?: never;
+        /** Remove the caller's link to one scrobble server. */
+        delete: operations["unlink_scrobble_server"];
+        options?: never;
+        head?: never;
+        /** Switch one linked scrobble server on or off. */
+        patch: operations["toggle_my_scrobble_server"];
         trace?: never;
     };
     "/api/v3/me/connections/spotify": {
@@ -23694,6 +23766,33 @@ export interface components {
              */
             jam?: null | components["schemas"]["JamChanged"];
         };
+        /** @description One admin-listed server as a person's Scrobbling roster shows it. */
+        MyScrobbleServer: {
+            /** @description Whether a listen has been delivered (or the token verified). */
+            confirmed: boolean;
+            /** @description Server id. */
+            id: string;
+            /**
+             * Format: int64
+             * @description Most recent successful send for this link, unix seconds.
+             */
+            last_sent_at?: number | null;
+            /** @description Whether the caller has a link holding a token. */
+            linked: boolean;
+            /** @description Display name. */
+            name: string;
+            /** @description The current problem, if any. */
+            problem?: null | components["schemas"]["ScrobblerProblem"];
+            /** @description Whether the caller's link is switched on. */
+            scrobbling: boolean;
+            /** @description Whether the server is on. */
+            server_on: boolean;
+            /**
+             * Format: int32
+             * @description Plays queued to send to this server.
+             */
+            waiting: number;
+        };
         /** @description One of the caller's shares. */
         MyShare: {
             /**
@@ -30019,6 +30118,11 @@ export interface components {
             scrobble_to_lastfm?: boolean;
             /** @description Forward plays to ListenBrainz. */
             scrobble_to_listenbrainz?: boolean;
+            /**
+             * @description Read-only: at least one admin-listed scrobble server is active for
+             *     this caller. Set from the same read as the preferences.
+             */
+            scrobble_to_servers?: boolean;
             /** @description Opt-in to count imported ListenBrainz listens in Your year. */
             year_review_include_listens?: boolean;
         };
@@ -30069,6 +30173,70 @@ export interface components {
                 [key: string]: components["schemas"]["ServiceResult"];
             };
         };
+        /** @description Request body for creating or replacing an admin-listed server. */
+        ScrobbleServerInput: {
+            /** @description Server base address, before endpoint paths. */
+            base_url: string;
+            /** @description Whether people may send plays to it. */
+            enabled?: boolean;
+            /** @description Display name, 1 to 48 characters. */
+            name: string;
+        };
+        /** @description Request body for linking a server with the caller's own token. */
+        ScrobbleServerLink: {
+            /** @description The server's API token. */
+            user_token: string;
+        };
+        /** @description Answer to linking a server. */
+        ScrobbleServerLinked: {
+            /** @description The link's roster row. */
+            server: components["schemas"]["MyScrobbleServer"];
+            /** @description What the server's token check found. */
+            token_check: components["schemas"]["TokenCheck"];
+        };
+        /** @description Answer to creating or updating an admin-listed server. */
+        ScrobbleServerSaved: {
+            /** @description Tokenless probe answer after a create or address change. */
+            check?: null | components["schemas"]["ServerCheck"];
+            /**
+             * Format: int32
+             * @description Links whose tokens were cleared by an address change.
+             */
+            links_reset: number;
+            /** @description The saved server. */
+            server: components["schemas"]["ScrobbleServerView"];
+        };
+        /** @description Request body for switching one link on or off. */
+        ScrobbleServerToggle: {
+            /** @description Whether the link sends plays. */
+            scrobbling: boolean;
+        };
+        /** @description Admin view of one configured scrobble server. */
+        ScrobbleServerView: {
+            /** @description Normalized base address. */
+            base_url: string;
+            /** @description Whether the server is on. */
+            enabled: boolean;
+            /** @description Server id. */
+            id: string;
+            /**
+             * Format: int64
+             * @description Most recent successful send by any linked person, unix seconds.
+             */
+            last_sent_at?: number | null;
+            /**
+             * Format: int32
+             * @description People whose link holds a token.
+             */
+            linked_users: number;
+            /** @description Display name. */
+            name: string;
+            /**
+             * Format: int64
+             * @description When the server row last changed, unix milliseconds.
+             */
+            updated_at: number;
+        };
         /** @description Per-service scrobble forwarding health for the caller. */
         ScrobbleStatus: {
             /** @description Last.fm scrobble health. */
@@ -30115,6 +30283,11 @@ export interface components {
             /** @description Track title. */
             track_name: string;
         };
+        /**
+         * @description The delivery problem last recorded for a link.
+         * @enum {string}
+         */
+        ScrobblerProblem: "token_refused" | "token_unreadable" | "address_changed" | "address_wrong" | "unreachable" | "rate_limited" | "page_answer" | "listen_refused";
         /** @description Start a manual search for one album. */
         SearchAlbumRequest: {
             /** @description Album title. */
@@ -30653,6 +30826,11 @@ export interface components {
              */
             min_password_length: number;
         };
+        /**
+         * @description How a tokenless probe of an admin-saved server answered.
+         * @enum {string}
+         */
+        ServerCheck: "answers" | "no_token_check" | "not_listenbrainz" | "unreachable";
         /** @description Server-wide year-in-review. */
         ServerWrappedResponse: {
             /** @description Per-user listener leaderboard. */
@@ -32184,6 +32362,11 @@ export interface components {
          * @enum {string}
          */
         ThemeChoice: "system" | "light" | "dark" | "midnight";
+        /**
+         * @description What a link's token check found.
+         * @enum {string}
+         */
+        TokenCheck: "verified" | "unchecked";
         /** @description The two supported token trades. */
         TokenRequest: components["schemas"]["AppConnectTokenRequest"] | components["schemas"]["DeviceTokenRequest"];
         /** @description `GET /artists/{artist_mbid}/top-albums`. */
@@ -36288,6 +36471,260 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["QueueStatsResponse"];
+                };
+            };
+        };
+    };
+    list_scrobble_servers: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Configured scrobble servers */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ScrobbleServerView"][];
+                };
+            };
+            /** @description Not authenticated */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Admin role required */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description The server is busy; try again */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    create_scrobble_server: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ScrobbleServerInput"];
+            };
+        };
+        responses: {
+            /** @description Scrobble server created */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ScrobbleServerSaved"];
+                };
+            };
+            /** @description Invalid name or address */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Not authenticated */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Admin role required */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Server limit reached or name already taken */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description The server is busy; try again */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    update_scrobble_server: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Scrobble server id */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ScrobbleServerInput"];
+            };
+        };
+        responses: {
+            /** @description Scrobble server saved */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ScrobbleServerSaved"];
+                };
+            };
+            /** @description Invalid name or address */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Not authenticated */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Admin role required */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Server not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Name already taken */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description The server is busy; try again */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    delete_scrobble_server: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Scrobble server id */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Scrobble server deleted */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Not authenticated */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Admin role required */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Server not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description The server is busy; try again */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
                 };
             };
         };
@@ -55232,6 +55669,227 @@ export interface operations {
                 };
             };
             /** @description No link */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description The server is busy; try again */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    list_my_scrobble_servers: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Scrobble servers for the caller */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MyScrobbleServer"][];
+                };
+            };
+            /** @description Not authenticated */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description The server is busy; try again */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    link_scrobble_server: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Scrobble server id */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ScrobbleServerLink"];
+            };
+        };
+        responses: {
+            /** @description Scrobble server linked */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ScrobbleServerLinked"];
+                };
+            };
+            /** @description Token refused or address is not an API */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Not authenticated */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Server not found or off */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Server address changed; connect again */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description The scrobble server is not answering or the server is busy */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    unlink_scrobble_server: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Scrobble server id */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Scrobble server unlinked */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Not authenticated */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description No link to that server */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description The server is busy; try again */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    toggle_my_scrobble_server: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Scrobble server id */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ScrobbleServerToggle"];
+            };
+        };
+        responses: {
+            /** @description Scrobble server link */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MyScrobbleServer"];
+                };
+            };
+            /** @description Bad request body */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Not authenticated */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description No link to that server */
             404: {
                 headers: {
                     [name: string]: unknown;

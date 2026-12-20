@@ -2384,6 +2384,332 @@
         ]
       }
     },
+    "/api/v3/admin/scrobble-servers": {
+      "get": {
+        "tags": [
+          "listening"
+        ],
+        "summary": "Every admin-configured scrobble server.",
+        "operationId": "list_scrobble_servers",
+        "responses": {
+          "200": {
+            "description": "Configured scrobble servers",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/ScrobbleServerView"
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not authenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Admin role required",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The server is busy; try again",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": [
+              "admin"
+            ]
+          }
+        ]
+      },
+      "post": {
+        "tags": [
+          "listening"
+        ],
+        "summary": "Create one admin-listed scrobble server.",
+        "operationId": "create_scrobble_server",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ScrobbleServerInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "Scrobble server created",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ScrobbleServerSaved"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid name or address",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not authenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Admin role required",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Server limit reached or name already taken",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The server is busy; try again",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": [
+              "admin"
+            ]
+          }
+        ]
+      }
+    },
+    "/api/v3/admin/scrobble-servers/{id}": {
+      "put": {
+        "tags": [
+          "listening"
+        ],
+        "summary": "Replace one admin-listed scrobble server.",
+        "operationId": "update_scrobble_server",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Scrobble server id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ScrobbleServerInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Scrobble server saved",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ScrobbleServerSaved"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid name or address",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not authenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Admin role required",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Server not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Name already taken",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The server is busy; try again",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": [
+              "admin"
+            ]
+          }
+        ]
+      },
+      "delete": {
+        "tags": [
+          "listening"
+        ],
+        "summary": "Delete one admin-listed scrobble server.",
+        "operationId": "delete_scrobble_server",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Scrobble server id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Scrobble server deleted"
+          },
+          "401": {
+            "description": "Not authenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Admin role required",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Server not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The server is busy; try again",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": [
+              "admin"
+            ]
+          }
+        ]
+      }
+    },
     "/api/v3/admin/support-bundle": {
       "get": {
         "tags": [
@@ -29707,6 +30033,303 @@
           },
           "404": {
             "description": "No link",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The server is busy; try again",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": [
+              "user"
+            ]
+          }
+        ]
+      }
+    },
+    "/api/v3/me/connections/scrobble-servers": {
+      "get": {
+        "tags": [
+          "listening"
+        ],
+        "summary": "The caller's scrobble server roster.",
+        "operationId": "list_my_scrobble_servers",
+        "responses": {
+          "200": {
+            "description": "Scrobble servers for the caller",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/MyScrobbleServer"
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not authenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The server is busy; try again",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": [
+              "user"
+            ]
+          }
+        ]
+      }
+    },
+    "/api/v3/me/connections/scrobble-servers/{id}": {
+      "put": {
+        "tags": [
+          "listening"
+        ],
+        "summary": "Link the caller's token to one admin-listed server.",
+        "operationId": "link_scrobble_server",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Scrobble server id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ScrobbleServerLink"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Scrobble server linked",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ScrobbleServerLinked"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Token refused or address is not an API",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not authenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Server not found or off",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Server address changed; connect again",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The scrobble server is not answering or the server is busy",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": [
+              "user"
+            ]
+          }
+        ]
+      },
+      "delete": {
+        "tags": [
+          "listening"
+        ],
+        "summary": "Remove the caller's link to one scrobble server.",
+        "operationId": "unlink_scrobble_server",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Scrobble server id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Scrobble server unlinked"
+          },
+          "401": {
+            "description": "Not authenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No link to that server",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The server is busy; try again",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": [
+              "user"
+            ]
+          }
+        ]
+      },
+      "patch": {
+        "tags": [
+          "listening"
+        ],
+        "summary": "Switch one linked scrobble server on or off.",
+        "operationId": "toggle_my_scrobble_server",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Scrobble server id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ScrobbleServerToggle"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Scrobble server link",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MyScrobbleServer"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad request body",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not authenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No link to that server",
             "content": {
               "application/json": {
                 "schema": {
@@ -71806,6 +72429,70 @@
           }
         }
       },
+      "MyScrobbleServer": {
+        "type": "object",
+        "description": "One admin-listed server as a person's Scrobbling roster shows it.",
+        "required": [
+          "id",
+          "name",
+          "server_on",
+          "linked",
+          "scrobbling",
+          "confirmed",
+          "waiting"
+        ],
+        "properties": {
+          "confirmed": {
+            "type": "boolean",
+            "description": "Whether a listen has been delivered (or the token verified)."
+          },
+          "id": {
+            "type": "string",
+            "description": "Server id."
+          },
+          "last_sent_at": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Most recent successful send for this link, unix seconds."
+          },
+          "linked": {
+            "type": "boolean",
+            "description": "Whether the caller has a link holding a token."
+          },
+          "name": {
+            "type": "string",
+            "description": "Display name."
+          },
+          "problem": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/ScrobblerProblem"
+              }
+            ],
+            "description": "The current problem, if any."
+          },
+          "scrobbling": {
+            "type": "boolean",
+            "description": "Whether the caller's link is switched on."
+          },
+          "server_on": {
+            "type": "boolean",
+            "description": "Whether the server is on."
+          },
+          "waiting": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Plays queued to send to this server.",
+            "minimum": 0
+          }
+        }
+      },
       "MyShare": {
         "type": "object",
         "description": "One of the caller's shares.",
@@ -86093,6 +86780,10 @@
             "type": "boolean",
             "description": "Forward plays to ListenBrainz."
           },
+          "scrobble_to_servers": {
+            "type": "boolean",
+            "description": "Read-only: at least one admin-listed scrobble server is active for\nthis caller. Set from the same read as the preferences."
+          },
           "year_review_include_listens": {
             "type": "boolean",
             "description": "Opt-in to count imported ListenBrainz listens in Your year."
@@ -86177,6 +86868,155 @@
             "propertyNames": {
               "type": "string"
             }
+          }
+        }
+      },
+      "ScrobbleServerInput": {
+        "type": "object",
+        "description": "Request body for creating or replacing an admin-listed server.",
+        "required": [
+          "name",
+          "base_url"
+        ],
+        "properties": {
+          "base_url": {
+            "type": "string",
+            "description": "Server base address, before endpoint paths."
+          },
+          "enabled": {
+            "type": "boolean",
+            "description": "Whether people may send plays to it."
+          },
+          "name": {
+            "type": "string",
+            "description": "Display name, 1 to 48 characters."
+          }
+        },
+        "additionalProperties": false
+      },
+      "ScrobbleServerLink": {
+        "type": "object",
+        "description": "Request body for linking a server with the caller's own token.",
+        "required": [
+          "user_token"
+        ],
+        "properties": {
+          "user_token": {
+            "type": "string",
+            "description": "The server's API token."
+          }
+        },
+        "additionalProperties": false
+      },
+      "ScrobbleServerLinked": {
+        "type": "object",
+        "description": "Answer to linking a server.",
+        "required": [
+          "server",
+          "token_check"
+        ],
+        "properties": {
+          "server": {
+            "$ref": "#/components/schemas/MyScrobbleServer",
+            "description": "The link's roster row."
+          },
+          "token_check": {
+            "$ref": "#/components/schemas/TokenCheck",
+            "description": "What the server's token check found."
+          }
+        }
+      },
+      "ScrobbleServerSaved": {
+        "type": "object",
+        "description": "Answer to creating or updating an admin-listed server.",
+        "required": [
+          "server",
+          "links_reset"
+        ],
+        "properties": {
+          "check": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/ServerCheck"
+              }
+            ],
+            "description": "Tokenless probe answer after a create or address change."
+          },
+          "links_reset": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Links whose tokens were cleared by an address change.",
+            "minimum": 0
+          },
+          "server": {
+            "$ref": "#/components/schemas/ScrobbleServerView",
+            "description": "The saved server."
+          }
+        }
+      },
+      "ScrobbleServerToggle": {
+        "type": "object",
+        "description": "Request body for switching one link on or off.",
+        "required": [
+          "scrobbling"
+        ],
+        "properties": {
+          "scrobbling": {
+            "type": "boolean",
+            "description": "Whether the link sends plays."
+          }
+        },
+        "additionalProperties": false
+      },
+      "ScrobbleServerView": {
+        "type": "object",
+        "description": "Admin view of one configured scrobble server.",
+        "required": [
+          "id",
+          "name",
+          "base_url",
+          "enabled",
+          "linked_users",
+          "updated_at"
+        ],
+        "properties": {
+          "base_url": {
+            "type": "string",
+            "description": "Normalized base address."
+          },
+          "enabled": {
+            "type": "boolean",
+            "description": "Whether the server is on."
+          },
+          "id": {
+            "type": "string",
+            "description": "Server id."
+          },
+          "last_sent_at": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Most recent successful send by any linked person, unix seconds."
+          },
+          "linked_users": {
+            "type": "integer",
+            "format": "int32",
+            "description": "People whose link holds a token.",
+            "minimum": 0
+          },
+          "name": {
+            "type": "string",
+            "description": "Display name."
+          },
+          "updated_at": {
+            "type": "integer",
+            "format": "int64",
+            "description": "When the server row last changed, unix milliseconds."
           }
         }
       },
@@ -86272,6 +87112,20 @@
             "description": "Track title."
           }
         }
+      },
+      "ScrobblerProblem": {
+        "type": "string",
+        "description": "The delivery problem last recorded for a link.",
+        "enum": [
+          "token_refused",
+          "token_unreadable",
+          "address_changed",
+          "address_wrong",
+          "unreachable",
+          "rate_limited",
+          "page_answer",
+          "listen_refused"
+        ]
       },
       "SearchAlbumRequest": {
         "type": "object",
@@ -87572,6 +88426,16 @@
             "minimum": 0
           }
         }
+      },
+      "ServerCheck": {
+        "type": "string",
+        "description": "How a tokenless probe of an admin-saved server answered.",
+        "enum": [
+          "answers",
+          "no_token_check",
+          "not_listenbrainz",
+          "unreachable"
+        ]
       },
       "ServerWrappedResponse": {
         "type": "object",
@@ -91003,6 +91867,14 @@
           "light",
           "dark",
           "midnight"
+        ]
+      },
+      "TokenCheck": {
+        "type": "string",
+        "description": "What a link's token check found.",
+        "enum": [
+          "verified",
+          "unchecked"
         ]
       },
       "TokenRequest": {

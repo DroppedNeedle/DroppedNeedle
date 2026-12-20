@@ -395,6 +395,10 @@ pub struct ScrobblePreferences {
     /// Forward plays to ListenBrainz.
     #[serde(default)]
     pub scrobble_to_listenbrainz: bool,
+    /// Read-only: at least one admin-listed scrobble server is active for
+    /// this caller. Set from the same read as the preferences.
+    #[serde(default)]
+    pub scrobble_to_servers: bool,
     /// Navidrome owns external forwarding for Navidrome plays.
     #[serde(default = "default_navidrome_delegation")]
     pub navidrome_handles_external_scrobbles: bool,

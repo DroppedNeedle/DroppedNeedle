@@ -8,10 +8,12 @@
 //! database through the one playback store. Remote attribution and
 //! now-playing reports drain through [`MediaWorkers`], one job on the loop
 //! supervisor. Scrobbles wait as jobs on the jobs table; their handlers are
-//! [`MediaSetup::scrobble_jobs`], registered by the builder. A person's
-//! ListenBrainz history, imported from an export file or through
-//! ListenBrainz's export and kept current with their link, is kept by the
-//! one [`history::HistoryStore`] and read in by its job kinds.
+//! [`MediaSetup::scrobble_jobs`], registered by the builder. Admin-listed
+//! ListenBrainz-compatible scrobble servers live in [`scrobblers`], isolated
+//! from the official services. A person's ListenBrainz history, imported from
+//! an export file or through ListenBrainz's export and kept current with
+//! their link, is kept by the one [`history::HistoryStore`] and read in by
+//! its job kinds.
 
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 #![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used, clippy::panic))]
@@ -19,6 +21,7 @@
 pub mod history;
 pub mod playback;
 pub mod remotes;
+pub mod scrobblers;
 pub mod stream;
 #[cfg(any(test, feature = "test-support"))]
 pub mod test_support;
@@ -48,6 +51,10 @@ use crate::remotes::reader::RemotesRemoteReader;
 use crate::remotes::service::RemotesService;
 use crate::remotes::source::ImportSink;
 use crate::remotes::warmup::{self, MbidIndex};
+use crate::scrobblers::client::ScrobblerClient;
+use crate::scrobblers::courier::ServerCourier;
+use crate::scrobblers::routes::ScrobblersDeps;
+use crate::scrobblers::store::ScrobblerStore;
 use crate::stream::download::DownloadState;
 use crate::stream::gateway::{Gateway, PluginStreams};
 use crate::stream::leases::TranscodeGate;
@@ -85,6 +92,8 @@ pub struct MediaSetup {
     pub history: Arc<HistoryStore>,
     /// The scrobble job handlers, one per service.
     scrobble_jobs: Vec<(KindSpec, Arc<dyn JobHandler>)>,
+    /// Admin-listed scrobble server routes.
+    scrobblers: ScrobblersDeps,
     /// The ffmpeg jobs' gate, for how many run now.
     transcodes: Arc<TranscodeGate>,
 }
@@ -268,6 +277,24 @@ impl MediaSetup {
             engine: Arc::new(gateway),
         };
         let (queue, rx) = ReportQueue::channel();
+        let scrobbler_store = Arc::new(ScrobblerStore::new(
+            db.clone(),
+            platform.crypto.clone(),
+            jobs_clock.clone(),
+            platform.ids.clone(),
+            store.jobs(),
+        ));
+        let scrobbler_client = ScrobblerClient::new(http_factory.card_feed().clone());
+        let server_courier = ServerCourier::new(
+            scrobbler_client.clone(),
+            scrobbler_store.clone(),
+            jobs_clock.clone(),
+        );
+        let scrobblers = ScrobblersDeps {
+            store: scrobbler_store.clone(),
+            client: scrobbler_client,
+            courier: server_courier.clone(),
+        };
         let courier = Courier::new(
             providers.listenbrainz.clone(),
             providers.lastfm.clone(),
@@ -297,12 +324,14 @@ impl MediaSetup {
             clock: platform.clock.clone(),
             events: Arc::new(crate::playback::plugin_events::PluginPlayEvents(plugins)),
         };
+        let mut scrobble_jobs = ScrobbleJobs::handlers(&courier);
+        scrobble_jobs.extend(ServerCourier::handlers(&server_courier));
         let worker = MediaWorkers {
             reports: rx,
             http,
             resolver,
             clock: platform.clock.clone(),
-            now_playing: NowPlayingWorker::new(slots, courier.clone()),
+            now_playing: NowPlayingWorker::new(slots, courier.clone(), server_courier),
             playback: store,
         };
         Ok((
@@ -313,7 +342,8 @@ impl MediaSetup {
                 playback,
                 listening,
                 history,
-                scrobble_jobs: ScrobbleJobs::handlers(&courier),
+                scrobble_jobs,
+                scrobblers,
                 transcodes,
             },
             worker,
@@ -369,6 +399,7 @@ pub fn routes() -> Routes<MediaSetup> {
         .merge(playback::routes())
         .merge(playback::listening_routes::routes())
         .merge(playback::listening_routes::history_routes())
+        .merge(scrobblers::routes::routes())
 }
 
 impl FromRef<MediaSetup> for RemotesDeps {
@@ -404,6 +435,12 @@ impl FromRef<MediaSetup> for ListeningDeps {
 impl FromRef<MediaSetup> for Arc<HistoryStore> {
     fn from_ref(setup: &MediaSetup) -> Self {
         setup.history.clone()
+    }
+}
+
+impl FromRef<MediaSetup> for ScrobblersDeps {
+    fn from_ref(setup: &MediaSetup) -> Self {
+        setup.scrobblers.clone()
     }
 }
 
