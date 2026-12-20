@@ -8336,6 +8336,36 @@ async fn time_views(fixture: &Fixture, deep: &(After, After, After)) -> Vec<Stri
             1.6,
             "narrowed genre index probes holdings per genre track; closing filters the person's albums first",
         ),
+        (
+            "discover_library_albums",
+            "whole_less_30",
+            1.56,
+            "a whole library's removed album ids are read into a set and the shared owner list filtered in Rust",
+        ),
+        (
+            "discover_library_albums",
+            "whole_5k_less_30",
+            1.53,
+            "a whole library's removed album ids are read into a set and the shared owner list filtered in Rust",
+        ),
+        (
+            "discover_library_albums",
+            "own_1000",
+            1.53,
+            "an own library's 1k member album ids are read into a set and the shared owner list filtered in Rust",
+        ),
+        (
+            "discover_library_albums",
+            "own_1001",
+            1.48,
+            "an own library's 1k member album ids are read into a set and the shared owner list filtered in Rust",
+        ),
+        (
+            "discover_library_albums",
+            "own_10000",
+            6.06,
+            "an own library's 10k member album ids are read into a set and the shared owner list filtered in Rust",
+        ),
         // Cold track totals for own_300..own_10000 and not_mine_own_1000 sum
         // local_albums.indexed_track_count (0232 closed whole_less_30,
         // whole_5k_less_30, own_10, and not_mine_wl30); closing the rest needs
@@ -9433,7 +9463,7 @@ async fn kept_read(fixture: &Fixture, view: &LibraryView, read: KeptRead, track_
         ),
         KeptRead::GenreArt => drop(home.art_candidates(view, &genres).await.expect("genre art")),
         KeptRead::DiscoverLibraryAlbums => drop(
-            LibraryReads::new(db.clone())
+            LibraryReads::with_memo(db.clone(), fixture.catalog.catalog_memo())
                 .owned_albums(view)
                 .await
                 .expect("library albums"),

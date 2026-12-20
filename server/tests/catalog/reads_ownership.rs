@@ -1681,6 +1681,8 @@ mod views {
         );
         let local =
             droppedneedle_catalog::metadata::library::LocalCatalog::new(runtime.db().clone());
+        let reads =
+            droppedneedle_catalog::discover::page::library::LibraryReads::with_catalog(&local);
         let player = droppedneedle_catalog::local::store::LocalCatalog::new(runtime.db().clone());
         for who in Who::ALL.into_iter().chain([Who::None]) {
             let view = droppedneedle_catalog::local::view::LibraryView::mine(
@@ -1724,10 +1726,7 @@ mod views {
                     .collect::<Vec<_>>(),
                 "{who:?} top artists limit 2"
             );
-            let groups: BTreeSet<String> =
-                droppedneedle_catalog::discover::page::library::LibraryReads::new(
-                    runtime.db().clone(),
-                )
+            let groups: BTreeSet<String> = reads
                 .owned_albums(&view)
                 .await
                 .expect("library albums")
@@ -1808,6 +1807,87 @@ mod views {
             );
             player_apps_keep_the_library(&player, who, &view, &albums).await;
         }
+
+        // One shared owner list answers every persona, and a catalog write
+        // moves it: a newly owned album shows and a detached identity goes.
+        let owned = |who: Who| {
+            let view = droppedneedle_catalog::local::view::LibraryView::mine(
+                &test_principal(who.id(), Role::User, "sess-1", SessionKind::Standard)
+                    .with_library(LibrarySetting::from_stored(who.mode(), false)),
+            );
+            let reads = reads.clone();
+            async move {
+                reads
+                    .owned_albums(&view)
+                    .await
+                    .expect("library albums")
+                    .into_iter()
+                    .map(|album| album.release_group_mbid)
+                    .collect::<BTreeSet<String>>()
+            }
+        };
+        let groups = |items: &[&str]| -> BTreeSet<String> {
+            items.iter().map(|item| (*item).to_owned()).collect()
+        };
+        runtime
+            .db()
+            .write(
+                droppedneedle_kernel::db::Lane::Foreground,
+                "owner changes",
+                |tx| {
+                    tx.execute_batch(
+                        "INSERT INTO library_user_albums (user_id, local_album_id, state, \
+                         changed_at) VALUES ('u-few', 'v-al0002', 'added', 1); \
+                         DELETE FROM local_album_external_identities \
+                         WHERE local_album_id = 'v-al0001'; \
+                         INSERT INTO local_album_external_identities (local_album_id, provider, \
+                         release_group_mbid, release_mbid, decision_source, selected_at) VALUES \
+                         ('v-al0002', 'musicbrainz', 'v-group-2', 'v-release-2', 'manual', 1); \
+                         UPDATE library_catalog_revision SET value = value + 1 WHERE singleton = 1",
+                    )
+                    .map_err(droppedneedle_kernel::db::DbError::from)
+                },
+            )
+            .await
+            .expect("catalog write");
+        assert_eq!(
+            owned(Who::Few).await,
+            groups(&["v-group-0", "v-group-2"]),
+            "a newly owned album shows and a detached one goes at the next revision"
+        );
+        assert_eq!(
+            owned(Who::Less).await,
+            groups(&["v-group-2"]),
+            "a whole library's owner list follows the same revision"
+        );
+        assert!(owned(Who::None).await.is_empty());
+        // Put the seed back for the rest of the journey.
+        runtime
+            .db()
+            .write(
+                droppedneedle_kernel::db::Lane::Foreground,
+                "owner restore",
+                |tx| {
+                    tx.execute_batch(
+                        "DELETE FROM library_user_albums WHERE user_id = 'u-few' \
+                         AND local_album_id = 'v-al0002'; \
+                         DELETE FROM local_album_external_identities \
+                         WHERE local_album_id = 'v-al0002'; \
+                         INSERT INTO local_album_external_identities (local_album_id, provider, \
+                         release_group_mbid, release_mbid, decision_source, selected_at) VALUES \
+                         ('v-al0001', 'musicbrainz', 'v-group-1', 'v-release-1', 'manual', 1); \
+                         UPDATE library_catalog_revision SET value = value + 1 WHERE singleton = 1",
+                    )
+                    .map_err(droppedneedle_kernel::db::DbError::from)
+                },
+            )
+            .await
+            .expect("catalog restore");
+        assert_eq!(
+            owned(Who::Few).await,
+            groups(&["v-group-0", "v-group-1"]),
+            "the restored owner list is read at the newer revision"
+        );
 
         // A restricted person's ask waits; promoted, it reads as theirs, with
         // no write, in the list, its count, letters and stats.

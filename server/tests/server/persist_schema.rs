@@ -9841,7 +9841,7 @@ const TRACK_WALKS: &[&str] = &[
     "droppedneedle_catalog::discover::radio::sql::RADIO_TRACKS_OF_ALBUMS",
     "droppedneedle_catalog::discover::sql::HAS_LOCAL_FILES",
     "droppedneedle_catalog::discover::sql::MIX_ARTIST_TRACKS",
-    "droppedneedle_catalog::discover::page::sql::LIBRARY_ALBUMS",
+    "droppedneedle_catalog::discover::page::sql::ALL_OWNERS",
     "droppedneedle::settings::sql::SCOPE_TOTALS",
     "droppedneedle::settings::sql::CATALOG_ROOTS",
     "droppedneedle::settings::sql::ANY_TRACK",
@@ -14712,6 +14712,11 @@ const NO_VIEW: &[(&[&str], &str)] = &[
     (
         &["droppedneedle_catalog::local::rules::sql::SMART_PLAYLIST_SEEDED_COUNT"],
         "the summary's complement fast path runs only where the view narrows nothing",
+    ),
+    (
+        &["droppedneedle_catalog::discover::page::sql::ALL_OWNERS"],
+        "server-wide owner list cached per catalog revision in CatalogMemo and filtered per \
+         person's LibraryView in discover/page/library.rs",
     ),
     (
         &["droppedneedle_catalog::search::"],

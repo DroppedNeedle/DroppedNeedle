@@ -726,7 +726,12 @@ droppedneedle_kernel::sql! {
          WHERE u.library_mode = 'whole' AND NOT EXISTS (SELECT 1 FROM library_user_albums m \
          WHERE m.user_id = u.id AND " + (hidden_from_whole!("m")) + "))";
     /// The album ids a whole library hides, read once per request.
-    pub(super) VIEW_HIDDEN_ALBUM_IDS = (whole_hidden_album_ids!());
+    pub(crate) VIEW_HIDDEN_ALBUM_IDS = (whole_hidden_album_ids!());
+    /// The albums an own library holds, read once per request.
+    pub(crate) VIEW_MEMBER_ALBUM_IDS = (concat!(
+        "SELECT vm.local_album_id FROM library_user_albums vm WHERE ",
+        member_rows!("vm")
+    ));
     /// Where each of a JSON list of albums (`?`) stands for the person:
     /// whether their library shows it, and whether they asked for it.
     pub(super) ALBUM_PLACES = (concat!(

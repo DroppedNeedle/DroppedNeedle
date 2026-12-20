@@ -169,9 +169,25 @@ struct Totals {
     counted: HashMap<String, Vec<u64>>,
     tallies: HashMap<String, Vec<Tally>>,
     genre_probes: HashMap<String, u64>,
+    owned_albums: Option<Arc<[(String, String)]>>,
 }
 
 impl Totals {
+    /// Move the memo to `revision` if it is newer; `false` when `revision`
+    /// is older than what is kept.
+    fn advance(&mut self, revision: i64) -> bool {
+        if revision < self.revision {
+            return false;
+        }
+        if self.revision != revision {
+            *self = Self {
+                revision,
+                ..Self::default()
+            };
+        }
+        true
+    }
+
     /// What `slot` remembers under `key` at `revision`.
     fn recall<T: Clone>(
         &mut self,
@@ -198,14 +214,8 @@ impl Totals {
         key: String,
         value: T,
     ) {
-        if revision < self.revision {
+        if !self.advance(revision) {
             return;
-        }
-        if self.revision != revision {
-            *self = Self {
-                revision,
-                ..Self::default()
-            };
         }
         let kept = slot(self);
         if let Some((person, generation)) = personal(&key) {
@@ -256,10 +266,28 @@ pub(crate) struct Tally {
 /// Shared handle to the per-revision memo, passed into read closures so a
 /// single WAL snapshot can recall or populate cached counts without an extra
 /// pooled read.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default)]
 pub(crate) struct CatalogMemo(Arc<Mutex<Totals>>);
 
 impl CatalogMemo {
+    /// Remembered owned library albums `(album_id, group_mbid)` at `revision`.
+    pub(crate) fn recall_owned_albums(&self, revision: i64) -> Option<Arc<[(String, String)]>> {
+        let memo = lock(&self.0);
+        if memo.revision != revision {
+            return None;
+        }
+        memo.owned_albums.clone()
+    }
+
+    /// Remember `owners` at `revision`, unless a later revision is already kept.
+    pub(crate) fn keep_owned_albums(&self, revision: i64, owners: Arc<[(String, String)]>) {
+        let mut memo = lock(&self.0);
+        if !memo.advance(revision) {
+            return;
+        }
+        memo.owned_albums = Some(owners);
+    }
+
     /// Remembered counted vector under `key` at `revision`.
     pub(crate) fn recall_counted(&self, revision: i64, key: &str) -> Option<Vec<u64>> {
         lock(&self.0).recall(revision, |memo| &mut memo.counted, key)
@@ -302,14 +330,8 @@ impl CatalogMemo {
     /// skipping storage when the full `library.genres` tally is already warm.
     pub(crate) fn keep_genre_tracks(&self, revision: i64, folded_genre: &str, tracks: u64) {
         let mut memo = lock(&self.0);
-        if revision < memo.revision {
+        if !memo.advance(revision) {
             return;
-        }
-        if memo.revision != revision {
-            *memo = Totals {
-                revision,
-                ..Totals::default()
-            };
         }
         if memo.tallies.contains_key("library.genres") {
             return;
