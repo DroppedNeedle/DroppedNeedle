@@ -117,6 +117,7 @@ pub fn statement_files() -> Vec<StatementFile> {
         crate::local::view::sql::registered(),
         crate::local::view::tallies::sql::registered(),
         crate::local::view::tracks::sql::registered(),
+        crate::metadata::sql::registered(),
         crate::search::sql::registered(),
         crate::sound::sql::registered(),
         crate::year::sql::registered(),

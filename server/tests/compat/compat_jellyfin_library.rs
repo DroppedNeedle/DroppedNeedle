@@ -3166,6 +3166,7 @@ async fn started_bounded_start_time_and_favorites_filters_and_hls_head() {
             library.scans.clone(),
             &catalog_setup,
             library.sound.clone(),
+            &droppedneedle_providers::Providers::closed(),
         );
         let compat = CompatSetup::build(deps);
         compat

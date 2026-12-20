@@ -20,8 +20,14 @@
 //! plays them. Its audio is the original file, streamed with ranges and
 //! never offered as a download. Every refusal is the same empty 404, which
 //! is not a failed sign-in.
+//!
+//! A "Save to" press ([`save`]) is the one share address that calls out:
+//! only for an album or playlist share while the admin's "Save to a music
+//! service" is on, and through a Soundiiz client that keeps each link it
+//! made, so a share costs at most one call per service a day however many
+//! open it.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use super::error::{GENERIC, NOT_AUTHORIZED, NOT_FOUND, SubsonicError};
@@ -40,6 +46,8 @@ use crate::shares::{MAX_SHARE_TRACKS, ShareKind, ShareRow};
 use crate::subsonic::store::{Kept, SubsonicStore};
 use droppedneedle_auth::session::tokens::secret_eq;
 use droppedneedle_kernel::runtime_config::Crypto;
+use droppedneedle_providers::RequestPriority;
+use droppedneedle_providers::soundiiz::{Destination, ImportSong, MAX_SONGS, SoundiizClient};
 
 /// Where share pages live. Only this prefix needs to be reachable from
 /// outside for links to work.
@@ -561,6 +569,42 @@ async fn song_at(
 /// again does not write each time.
 const VISIT_EVERY_MS: i64 = 60_000;
 
+/// A share's songs in its order and those of them still in the library.
+type ShareSongs = (Vec<String>, HashMap<String, ViewTrack>);
+
+/// The songs of share `row`, as [`ShareSongs`].
+async fn share_songs(store: &SubsonicStore, row: &ShareRow) -> Result<ShareSongs, ()> {
+    let read = async {
+        let songs = store
+            .shares()
+            .tracks(row.id)
+            .await
+            .map_err(|error| error.to_string())?;
+        let found = store
+            .get_tracks_by_file_ids(Kept::Any, &songs)
+            .await
+            .map_err(|error| error.to_string())?;
+        Ok::<_, String>((songs, found))
+    };
+    read.await.map_err(|error| {
+        tracing::error!(cause = %error, "share read failed");
+    })
+}
+
+/// The songs still in the library, each with its position in the share, so
+/// a song that left the library leaves a gap and the others' addresses stay
+/// the same.
+fn at_positions<'a>(
+    songs: &[String],
+    found: &'a HashMap<String, ViewTrack>,
+) -> Vec<(usize, &'a ViewTrack)> {
+    songs
+        .iter()
+        .enumerate()
+        .filter_map(|(index, fid)| found.get(fid).map(|track| (index, track)))
+        .collect()
+}
+
 /// The share's page. A GET counts as a visit.
 pub async fn page(
     store: &SubsonicStore,
@@ -575,24 +619,8 @@ pub async fn page(
         Ok(None) => return Opened::Closed,
         Err(()) => return Opened::Failed,
     };
-    let read = async {
-        let songs = store
-            .shares()
-            .tracks(row.id)
-            .await
-            .map_err(|error| error.to_string())?;
-        let found = store
-            .get_tracks_by_file_ids(Kept::Any, &songs)
-            .await
-            .map_err(|error| error.to_string())?;
-        Ok::<_, String>((songs, found))
-    };
-    let (songs, found) = match read.await {
-        Ok(read) => read,
-        Err(error) => {
-            tracing::error!(cause = %error, "share read failed");
-            return Opened::Failed;
-        }
+    let Ok((songs, found)) = share_songs(store, &row).await else {
+        return Opened::Failed;
     };
     let now_ms = store.clock().now_ms();
     let due = row
@@ -604,14 +632,126 @@ pub async fn page(
     {
         tracing::warn!(cause = %error, "share visit not counted");
     }
-    // Each song keeps its position, so a song that left the library leaves
-    // a gap and the others' addresses stay the same.
-    let tracks: Vec<(usize, &ViewTrack)> = songs
+    let tracks = at_positions(&songs, &found);
+    Opened::Page(super::share_page::render(
+        &row,
+        &tracks,
+        share_base,
+        sig,
+        settings.share_saves_enabled,
+        None,
+    ))
+}
+
+/// The service a "Save to" press names in its one `to` field: a
+/// destination, or `other` for the visitor to pick on Soundiiz's page.
+/// Anything else is `None`.
+pub fn save_to(body: &[u8]) -> Option<Option<Destination>> {
+    let pairs = super::params::decode_pairs(body).ok()?;
+    match pairs.as_slice() {
+        [(name, value)] if name == "to" => match value.as_str() {
+            "other" => Some(None),
+            corename => Destination::from_corename(corename).map(Some),
+        },
+        _ => None,
+    }
+}
+
+/// What the page says when Soundiiz could not make a link.
+const SAVE_FAILED: &str = "Soundiiz didn't answer. Try again in a minute.";
+
+/// A "Save to" press on an album or playlist share's page, while the admin
+/// has saves on: a 303 to a Soundiiz import link for its first
+/// [`MAX_SONGS`] songs, opening on `to`. When Soundiiz fails, the page
+/// again with a short note. Not a visit.
+pub async fn save(
+    store: &SubsonicStore,
+    soundiiz: &SoundiizClient,
+    settings: &Settings,
+    id: &str,
+    sig: &str,
+    to: Option<Destination>,
+    share_base: Option<&str>,
+) -> Opened {
+    if !settings.share_saves_enabled {
+        return Opened::Closed;
+    }
+    let row = match opened(store, settings, id, sig).await {
+        Ok(Some(row)) if matches!(row.kind, Some(ShareKind::Album | ShareKind::Playlist)) => row,
+        Ok(_) => return Opened::Closed,
+        Err(()) => return Opened::Failed,
+    };
+    let Ok((songs, found)) = share_songs(store, &row).await else {
+        return Opened::Failed;
+    };
+    let tracks = at_positions(&songs, &found);
+    let sent: Vec<&ViewTrack> = tracks
         .iter()
-        .enumerate()
-        .filter_map(|(index, fid)| found.get(fid).map(|track| (index, track)))
+        .take(MAX_SONGS)
+        .map(|(_, track)| *track)
         .collect();
-    Opened::Page(super::share_page::render(&row, &tracks, share_base, sig))
+    if sent.is_empty() {
+        return Opened::Closed;
+    }
+    let ids: Vec<String> = sent.iter().map(|track| track.file_id.clone()).collect();
+    let isrcs = match store.track_isrcs(&ids).await {
+        Ok(isrcs) => isrcs,
+        Err(error) => {
+            tracing::error!(cause = %error, "share read failed");
+            return Opened::Failed;
+        }
+    };
+    let list: Vec<ImportSong<'_>> = sent
+        .iter()
+        .map(|track| ImportSong {
+            title: &track.title,
+            artists: &track.artist_name,
+            album: track
+                .album_title
+                .as_deref()
+                .filter(|album| !album.trim().is_empty()),
+            isrc: isrcs.get(&track.file_id).map(String::as_str),
+        })
+        .collect();
+    let key = format!("{}:{}", row.id, to.map_or("other", Destination::corename));
+    let title = super::share_page::title(&row, sent.first().copied());
+    let made = soundiiz
+        .import_link(
+            &key,
+            store.clock().now_unix(),
+            &title,
+            to,
+            &list,
+            RequestPriority::UserInitiated,
+        )
+        .await;
+    match made {
+        Ok(link) => Opened::Page(Rendered {
+            status: 303,
+            content_type: "text/plain; charset=utf-8".to_owned(),
+            headers: [
+                ("Location".to_owned(), link.to_string()),
+                ("Cache-Control".to_owned(), "no-store".to_owned()),
+                ("Referrer-Policy".to_owned(), "no-referrer".to_owned()),
+            ]
+            .into_iter()
+            .chain(media_headers())
+            .collect(),
+            body: Vec::new(),
+            stream: None,
+        }),
+        Err(error) => {
+            tracing::warn!(%error, "soundiiz import link failed");
+            Opened::Page(super::share_page::render(
+                &row,
+                &tracks,
+                share_base,
+                sig,
+                true,
+                Some(SAVE_FAILED),
+            ))
+        }
+    }
 }
 
 /// One request for a share's song.

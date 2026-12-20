@@ -91,7 +91,8 @@ mod cases {
             spotify_accounts: unused.clone(),
             spotify_cover_cdn: None,
             plex_tv: unused.clone(),
-            pwned_passwords: unused,
+            pwned_passwords: unused.clone(),
+            soundiiz: unused,
         }
     }
 

@@ -76,6 +76,7 @@ impl LiveSettings {
             download_access: self.download_access(),
             shares_enabled: apps.shares_enabled,
             share_max_days: apps.share_max_days,
+            share_saves_enabled: apps.share_saves_enabled,
         }
     }
 

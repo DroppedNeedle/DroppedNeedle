@@ -32,6 +32,7 @@ pub mod ports;
 pub mod precache;
 pub mod search;
 pub mod song_links;
+pub(crate) mod sql;
 pub mod upstream;
 
 use std::collections::{HashMap, HashSet};
