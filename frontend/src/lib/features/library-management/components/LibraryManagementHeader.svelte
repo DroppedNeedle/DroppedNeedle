@@ -17,6 +17,7 @@
 		Wrench
 	} from 'lucide-svelte';
 
+	import { ApiError } from '$lib/api/errors';
 	import {
 		createControlLibraryManagementOperationMutation,
 		createResolveLibraryManagementImportBundleMutation
@@ -36,6 +37,8 @@
 	import { toastStore } from '$lib/stores/toast';
 	import AsyncButton from '$lib/ui/AsyncButton.svelte';
 	import Button from '$lib/ui/Button.svelte';
+	import Card from '$lib/ui/Card.svelte';
+	import ConfirmDialog from '$lib/ui/ConfirmDialog.svelte';
 	import ContextMenu, { type MenuItem } from '$lib/ui/ContextMenu.svelte';
 	import ListPageHeader from '$lib/ui/ListPageHeader.svelte';
 	import Modal from '$lib/ui/Modal.svelte';
@@ -67,6 +70,9 @@
 	let repairModalOpen = $state(false);
 	let restoreSheetOpen = $state(false);
 	let purgeDialog = $state<ReturnType<typeof LibraryManagementPurgeDialog> | null>(null);
+	let changedPaths = $state<string[]>([]);
+	let keepOpen = $state(false);
+	let pendingBundle = $state<string | null>(null);
 
 	const overviewQuery = getLibraryManagementOverviewQuery(
 		() => authStore.user?.id,
@@ -114,8 +120,20 @@
 	);
 
 	const unsettledBundles = $derived(recovery?.needs_attention_bundles ?? []);
-	const needsAttentionCount = $derived(recovery?.needs_attention_count ?? 0);
-	const hasRecoveryAttention = $derived(needsAttentionCount > 0 || unsettledBundles.length > 0);
+	const hasRecoveryAttention = $derived(unsettledBundles.length > 0);
+	const firstBundle = $derived(unsettledBundles[0] ?? null);
+	const firstBundleFolder = $derived.by(() => {
+		const sample = firstBundle?.sample_paths[0];
+		if (!sample) return null;
+		const slash = sample.lastIndexOf('/');
+		const folder = slash === -1 ? sample : sample.slice(0, slash);
+		return folder || null;
+	});
+	const recoveryTitle = $derived(
+		unsettledBundles.length === 1
+			? '1 interrupted write needs a check'
+			: `${unsettledBundles.length} interrupted writes need a check`
+	);
 
 	const pageTabs = $derived<PageTab[]>([
 		{
@@ -248,17 +266,42 @@
 		return `${runningWork.processed.toLocaleString()} / ${runningWork.total.toLocaleString()} ${unit}`;
 	});
 
+	function changedPathsFrom(error: unknown): string[] | null {
+		if (!(error instanceof ApiError) || error.code !== 'RECOVERY_FILES_CHANGED') return null;
+		const paths = (error.details as { paths?: unknown } | null)?.paths;
+		if (!Array.isArray(paths) || !paths.every((path): path is string => typeof path === 'string'))
+			return null;
+		return paths;
+	}
+
 	async function handleResolveBundle(bundleId: string): Promise<void> {
 		try {
 			await resolveBundle.mutateAsync({ bundleId });
-			toastStore.show({ message: 'Interrupted import marked handled', type: 'success' });
-			void recoveryQuery.refetch();
+			toastStore.show({ message: 'Write closed', type: 'success' });
 		} catch (error) {
+			const paths = changedPathsFrom(error);
+			if (paths) {
+				pendingBundle = bundleId;
+				changedPaths = paths;
+				keepOpen = true;
+				return;
+			}
 			toastStore.show({
-				message: error instanceof Error ? error.message : 'Could not resolve interrupted import',
+				message: error instanceof Error ? error.message : 'Could not close this write',
 				type: 'error'
 			});
 		}
+	}
+
+	async function keepChangedFiles(): Promise<void> {
+		if (!pendingBundle) return;
+		await resolveBundle.mutateAsync({
+			bundleId: pendingBundle,
+			keepCurrentFiles: true
+		});
+		toastStore.show({ message: 'Write closed', type: 'success' });
+		pendingBundle = null;
+		changedPaths = [];
 	}
 
 	const progressPct = $derived.by(() => {
@@ -396,42 +439,70 @@
 	{/if}
 
 	{#if hasRecoveryAttention}
-		<div
-			class="flex flex-wrap items-center justify-between gap-3 rounded-box border border-warning/45 bg-warning/10 px-3.5 py-2.5 text-sm"
-			role="status"
-		>
-			<div class="flex min-w-0 items-start gap-2.5">
-				<TriangleAlert class="mt-0.5 size-4 shrink-0 text-warning" aria-hidden="true" />
-				<div class="min-w-0">
-					<p class="font-medium text-title">Recovery needs attention</p>
-					<p class="text-xs text-muted">
-						{#if needsAttentionCount > 0}
-							{needsAttentionCount} unfinished {needsAttentionCount === 1
-								? 'file write needs'
-								: 'file writes need'}
-							attention before automatic work resumes.
-						{:else}
-							{unsettledBundles.length} interrupted {unsettledBundles.length === 1
-								? 'import needs'
-								: 'imports need'}
-							to be checked.
+		<Card variant="note" tone="warning" padding="sm" role="status">
+			<div class="flex flex-wrap items-center justify-between gap-x-3 gap-y-2">
+				<div class="flex min-w-0 items-start gap-2.5">
+					<TriangleAlert class="mt-0.5 size-4 shrink-0 text-warning" aria-hidden="true" />
+					<div class="min-w-0">
+						<p class="font-medium text-title">{recoveryTitle}</p>
+						{#if firstBundle}
+							<p class="font-mono text-xs tabular-nums text-muted">
+								{#if firstBundleFolder}
+									<span class="break-all">{firstBundleFolder}</span>
+									<span aria-hidden="true">&nbsp;·&nbsp;</span>
+								{/if}
+								{firstBundle.file_count}
+								{firstBundle.file_count === 1 ? 'file' : 'files'}
+							</p>
 						{/if}
-					</p>
+						<p class="text-xs text-muted">
+							Until then, scans leave {unsettledBundles.length === 1 ? 'its' : 'their'} tracks as they
+							are.
+						</p>
+					</div>
 				</div>
+				{#if firstBundle}
+					<AsyncButton
+						variant="outline"
+						size="xs"
+						pending={resolveBundle.isPending}
+						onclick={() => handleResolveBundle(firstBundle.bundle_id)}
+					>
+						Check and close
+					</AsyncButton>
+				{/if}
 			</div>
-			{#if unsettledBundles.length > 0}
-				<AsyncButton
-					variant="outline"
-					size="xs"
-					pending={resolveBundle.isPending}
-					onclick={() => handleResolveBundle(unsettledBundles[0].bundle_id)}
-				>
-					Resolve interrupted import
-				</AsyncButton>
-			{/if}
-		</div>
+		</Card>
 	{/if}
 </div>
+
+<ConfirmDialog
+	bind:open={keepOpen}
+	title="Keep these files as they are?"
+	confirmLabel="Keep as they are"
+	tone="warning"
+	focusTitle
+	onconfirm={keepChangedFiles}
+	onclose={() => {
+		pendingBundle = null;
+		changedPaths = [];
+	}}
+>
+	<p class="text-muted">
+		These files changed after the write stopped, and DroppedNeedle did not change them:
+	</p>
+	<ul class="mt-3 space-y-1 font-mono text-sm break-all">
+		{#each changedPaths.slice(0, 5) as path, index (`${index}-${path}`)}
+			<li>{path}</li>
+		{/each}
+	</ul>
+	{#if changedPaths.length > 5}
+		<p class="mt-2 text-sm text-muted">and {changedPaths.length - 5} more</p>
+	{/if}
+	<p class="mt-3 text-sm text-muted">
+		Nothing on disk changes. A scan then reads them as they are.
+	</p>
+</ConfirmDialog>
 
 <Modal
 	bind:open={repairModalOpen}

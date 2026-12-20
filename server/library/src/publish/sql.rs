@@ -693,6 +693,13 @@ droppedneedle_kernel::sql! {
     pub(crate) fragment HAS_BYTES_RECORD = "(s.written_sha256 IS NOT NULL OR (" + V2_ROW_SQL + "))";
     pub(super) TRACK_WRITTEN_STATE = "SELECT s.written_sha256, CASE WHEN " + V2_ROW_SQL + " THEN s.managed_path_revision END AS v2_path_revision \
              FROM library_track_management_state s WHERE s.local_track_id = ?1";
+    /// Which entries of the JSON array `?1` (`[root_id, relative_path, sha256]`)
+    /// name a track whose recorded bytes are that sha256.
+    pub(crate) WRITTEN_AT_PATHS = "SELECT CAST(f.key AS INTEGER) FROM json_each(?1) f \
+             CROSS JOIN local_tracks t ON t.root_id = json_extract(f.value, '$[0]') \
+               AND t.relative_path = json_extract(f.value, '$[1]') \
+             CROSS JOIN library_track_management_state s ON s.local_track_id = t.id \
+             WHERE s.written_sha256 = json_extract(f.value, '$[2]')";
     /// Cached hash and stat hint for a track during preview planning, plus
     /// whether a v2 record or missing-sibling stand-in requires full hashing.
     pub(super) TRACK_HASH_HINT = "SELECT s.written_sha256, s.applied_projection_hash, \

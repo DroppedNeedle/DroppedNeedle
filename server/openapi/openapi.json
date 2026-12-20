@@ -24179,6 +24179,16 @@
             }
           }
         ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ManagementResolveBody"
+              }
+            }
+          },
+          "required": true
+        },
         "responses": {
           "200": {
             "description": "Write closed",
@@ -24186,6 +24196,16 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ManagementResolveView"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid request body",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
                 }
               }
             }
@@ -24221,7 +24241,7 @@
             }
           },
           "409": {
-            "description": "A file is missing or different, or the write needs no attention",
+            "description": "Files cannot be checked, changed files need confirmation, or the write needs no attention",
             "content": {
               "application/json": {
                 "schema": {
@@ -69816,6 +69836,18 @@
         "properties": {
           "idempotency_key": {
             "type": "string"
+          }
+        }
+      },
+      "ManagementResolveBody": {
+        "type": "object",
+        "description": "Confirming changed files when closing a write that needs attention.\nNothing on disk changes either way.",
+        "required": [
+          "keep_current_files"
+        ],
+        "properties": {
+          "keep_current_files": {
+            "type": "boolean"
           }
         }
       },

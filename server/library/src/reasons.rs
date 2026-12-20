@@ -105,6 +105,13 @@ pub const UNDO_RUN_FROM_HISTORY: Reason = reason(
     "Undo this run from History.",
 );
 
+// Closing a write that needs attention.
+pub const RECOVERY_FILES_CHANGED: Reason = reason(
+    "RECOVERY_FILES_CHANGED",
+    "Some files changed after this write stopped, and DroppedNeedle did not change them.",
+    "Check the listed paths and confirm keeping them as they are, or restore the earlier files and try again.",
+);
+
 // Stale: the album or job moved since the caller read it.
 pub const OPERATION_CHANGED: Reason = reason(
     STALE,

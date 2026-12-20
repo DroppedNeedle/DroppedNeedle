@@ -1,5 +1,10 @@
 import { v3 } from '$lib/api/v3/endpoint';
-import { catalogChanged, createAppMutation, libraryPlacementChanged } from '$lib/queries/effects';
+import {
+	catalogChanged,
+	createAppMutation,
+	libraryOperationsChanged,
+	libraryPlacementChanged
+} from '$lib/queries/effects';
 import { authStore } from '$lib/stores/authStore.svelte';
 
 import { api } from '$lib/api/client';
@@ -397,12 +402,13 @@ export const createPurgeLibraryManagementBaselinesMutation = () =>
 
 export const createResolveLibraryManagementImportBundleMutation = () =>
 	createAppMutation(() => ({
-		effects: () => [],
-		mutationFn: (input: { bundleId: string }) =>
+		effects: () => [libraryOperationsChanged()],
+		mutationFn: (input: { bundleId: string; keepCurrentFiles?: boolean }) =>
 			api.v3.POST(
 				v3('/api/v3/library/management/recovery/import-bundles/{bundle_id}/resolve', {
 					path: { bundle_id: input.bundleId }
-				})
+				}),
+				{ keep_current_files: input.keepCurrentFiles ?? false }
 			)
 	}));
 

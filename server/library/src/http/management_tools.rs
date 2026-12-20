@@ -9,6 +9,7 @@ use std::collections::BTreeMap;
 use axum::{
     Json,
     extract::{Path, State},
+    http::StatusCode,
 };
 use droppedneedle_kernel::error::ApiError;
 use droppedneedle_kernel::extract::ValidJson;
@@ -24,7 +25,7 @@ use crate::management::activation::{
     ActivationPreflightResponse, ActivationProof, ActivationRequest,
 };
 use crate::management::models::{OverrideMode, Selection, TagCardinality, TagEditMode, TagScope};
-use crate::management::recovery::{AttentionBundle, Diagnostics, Resolved};
+use crate::management::recovery::{AttentionBundle, Diagnostics, Resolution, Resolved};
 use crate::management::restore::{PurgeImpact, PurgeOutcome, PurgeRequest, RestoreRequest};
 use crate::management::service::Management;
 use crate::management::tag_edit::{EditorContext, TagEditHandle, TagEditRequest};
@@ -527,6 +528,13 @@ pub async fn get_management_recovery_diagnostics(
     Ok(Json(diagnostics.into()))
 }
 
+/// Confirming changed files when closing a write that needs attention.
+/// Nothing on disk changes either way.
+#[derive(Debug, Clone, Deserialize, ToSchema)]
+pub struct ManagementResolveBody {
+    pub keep_current_files: bool,
+}
+
 /// Close a write that needs attention once its files check out. Nothing
 /// on disk changes.
 #[utoipa::path(
@@ -534,22 +542,38 @@ pub async fn get_management_recovery_diagnostics(
     tag = "library management",
     path = "/api/v3/library/management/recovery/import-bundles/{bundle_id}/resolve",
     params(("bundle_id" = String, Path, description = "Publish bundle id")),
+    request_body = ManagementResolveBody,
     responses(
         (status = 200, description = "Write closed", body = ManagementResolveView),
+        (status = 400, description = "Invalid request body"),
         (status = 401, description = "Not authenticated"),
         (status = 403, description = "Admin role required"),
         (status = 404, description = "Unknown write"),
-        (status = 409, description = "A file is missing or different, or the write needs no attention"),
+        (status = 409, description = "Files cannot be checked, changed files need confirmation, or the write needs no attention"),
     )
 )]
 pub async fn resolve_management_bundle(
     State(management): State<Management>,
     caller: Admin,
     Path(bundle_id): Path<String>,
+    ValidJson(body): ValidJson<ManagementResolveBody>,
 ) -> Result<Json<ManagementResolveView>, ApiError> {
-    let resolved =
-        blocking(move || management.resolve_bundle(&bundle_id, caller.user_id())).await?;
-    Ok(Json(resolved.into()))
+    let resolution = blocking(move || {
+        management.resolve_bundle(&bundle_id, caller.user_id(), body.keep_current_files)
+    })
+    .await?;
+    match resolution {
+        Resolution::Closed(resolved) => Ok(Json(resolved.into())),
+        Resolution::Changed(paths) => Err(ApiError::new(
+            StatusCode::CONFLICT,
+            crate::reasons::RECOVERY_FILES_CHANGED.code,
+            crate::reasons::RECOVERY_FILES_CHANGED.message,
+        )
+        .with_details(serde_json::json!({
+            "action": crate::reasons::RECOVERY_FILES_CHANGED.action,
+            "paths": paths,
+        }))),
+    }
 }
 
 // ---------------------------------------------------------------------------
