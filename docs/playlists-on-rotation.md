@@ -59,8 +59,8 @@ Turn off **Lists on rotation** under Profile > Home and Discover. That deletes t
 
 ## Smart playlists (web only)
 
-A smart playlist is a rule you save yourself: every song in the library you rated at least so many stars. Under **Playlists**, choose **New smart playlist** in the Smart playlists heading, name it and pick the lowest rating. Its songs follow your ratings: rate a song up and it joins, rate it down and it leaves.
+A smart playlist is a set of rules you save yourself: 1 to 8 rules, matching all of them or any of them, across your rating, favourite, artist, genre, track year, play count, and last played. Its songs are evaluated live against your library and personal listening history. Pick a sort order (`title`, `date added`, `artist`, or `album`) and, if you like, a track limit up to 10,000. You can keep up to 100 smart playlists. Under **Playlists**, choose **New smart playlist** in the Smart playlists heading and name it, or filter **Tracks** with **Rules** and choose **Save as smart playlist**.
 
-Open one to play or shuffle every song it matches. **Edit rule** changes its name or rating, and its menu deletes it. Deleting it keeps your songs and ratings.
+Open one to play or shuffle every song it matches. **Edit rules** changes its name and rules, sort order, and limit, and its menu deletes it. Deleting it keeps your songs and ratings.
 
-Smart playlists are private to your account and live in the web app and apps that use DroppedNeedle's own API. They don't show in Subsonic or Jellyfin apps.
+Smart playlists are private to your account and live in the web app and apps that use DroppedNeedle's own API. They don't show in Subsonic or Jellyfin apps. See [Tracks smart filters](library.md) and [Saved smart playlists](connect-your-app.md#saved-smart-playlists) for the rules and API details.
