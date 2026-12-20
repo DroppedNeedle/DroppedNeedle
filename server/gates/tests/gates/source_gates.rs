@@ -971,6 +971,11 @@ const EVERYONES_READERS: &[Place] = &[
         "a rule's track total over everything, the `ViewLead::Everything` arm",
     ),
     place(
+        "catalog/src/local/rules/summary.rs",
+        "a saved smart playlist's catalog complement count over everything, where the view \
+         narrows nothing",
+    ),
+    place(
         "catalog/src/local/rules/albums/eval.rs",
         "an album rule's count and letters over everything, the `ViewLead::Everything` arm",
     ),

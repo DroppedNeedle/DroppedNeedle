@@ -462,6 +462,6 @@ pub struct TrackQuery {
     /// Only the caller's favourites. Without `sort`, the newest favourite
     /// comes first, and `order=asc` puts the oldest first.
     pub favorites: Option<bool>,
-    /// JSON-encoded compound rule group (`TrackRuleGroup`, max 4096 bytes, 1-8 rules).
+    /// JSON-encoded compound rule group (`TrackRuleGroup`, max 4096 bytes, 1-16 rules).
     pub rule_group: Option<String>,
 }

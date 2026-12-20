@@ -1150,121 +1150,113 @@ impl LocalCatalog {
         limit: u64,
         after: &After,
     ) -> Result<KeyedPage<TrackRecord>, StoreError> {
-        let Some((short, filter_values)) = self.track_filter(filter).await? else {
-            return Ok(KeyedPage {
-                items: Vec::new(),
-                total: 0,
-                next: None,
-            });
-        };
-        let view = view.clone();
-        let filter = filter.clone();
         let after = after.clone();
-        let memo = self.catalog_memo();
-        self.read("library.tracks.list", move |conn| {
-            let seen = if filter.genre.is_some() {
-                Seen::read_in(conn, &view, &memo)?
-            } else {
-                Seen::read_totals_in(conn, &view, &memo)?
-            };
-            if !seen.is_everything() || filter.rules.is_some() {
-                return list_smart_tracks_on_conn(
-                    conn,
-                    &seen,
-                    &memo,
-                    view.user_id(),
-                    &filter,
-                    short,
-                    filter_values,
-                    sort,
-                    descending,
-                    limit,
-                    &after,
-                );
-            }
-            let keys = sql::track_keys(sort, descending);
-            let width = keys.len();
-            let favorites_of = filter.favorites_of.clone();
-            let favorites = favorites_of.is_some();
-            let mut walk = Vec::new();
-            walk.extend(favorites_value(
-                favorites_of.as_deref(),
-                sort == TrackSort::Favorited,
-            ));
-            if sort == TrackSort::Random {
-                walk.extend(sql::shuffle_values(after.seed));
-            }
-            walk.extend(filter_values.iter().cloned());
-            let start = page_start_on_conn(conn, &after, width, &walk, || match short {
-                Some(short) => sql::track_key_at_words(short, sort, descending, favorites),
-                None => sql::track_key_at_like(sort, descending, favorites),
-            })?;
-            let (items, next) = match start {
-                Start::PastEnd => (Vec::new(), None),
-                Start::Top | Start::After(_) => {
-                    let mut values = walk;
-                    if let Start::After(key) = &start {
-                        values.extend(sql::after_values(&keys, key));
-                    }
-                    values.push(count(limit.saturating_add(1)));
-                    let after_cursor = matches!(start, Start::After(_));
-                    let text = match (short, favorites) {
-                        (Some(short), false) => {
-                            sql::track_page_words(short, sort, descending, after_cursor)
-                        }
-                        (Some(short), true) => {
-                            sql::favorite_track_page_words(short, sort, descending, after_cursor)
-                        }
-                        (None, false) => sql::track_page_like(sort, descending, after_cursor),
-                        (None, true) => {
-                            sql::favorite_track_page_like(sort, descending, after_cursor)
-                        }
-                    };
-                    let keyed = rows(conn, &text, &values, |row| {
-                        Ok((track_row(row)?, key_of(row, width)?))
-                    })?;
-                    split_page(keyed, limit)
+        self.read_track_page(
+            view,
+            filter,
+            move |conn, seen, memo, user_id, short, filter_values, filter| {
+                if !seen.is_everything() || filter.rules.is_some() {
+                    return list_smart_tracks_on_conn(
+                        conn,
+                        seen,
+                        memo,
+                        user_id,
+                        filter,
+                        short,
+                        filter_values,
+                        sort.into(),
+                        descending,
+                        limit,
+                        &after,
+                    );
                 }
-            };
-            let unfiltered = filter.q.is_none()
-                && filter.album_id.is_none()
-                && filter.artist_id.is_none()
-                && filter.genre.is_none()
-                && filter.formats.is_empty()
-                && filter.lossless.is_none()
-                && filter.rating.is_none()
-                && favorites_of.is_none();
-            // Unfiltered, the maintained exact count of indexed tracks
-            // (`catalog_track_format_stats`) answers.
-            let total = if unfiltered {
-                unsigned(scalar::<i64>(conn, sql::TRACK_TOTAL.text(), &[])?)
-            } else {
-                let uncached = favorites || filter.rating.is_some();
-                let mut count_values: Vec<Value> =
-                    favorites_of.map(Value::Text).into_iter().collect();
-                count_values.extend(filter_values);
-                // The rule list's `total_key` shares this key; see there.
-                let totals = cached_counted_on_conn(
-                    conn,
-                    &memo,
-                    seen.revision(),
-                    format!("tracks {filter:?}"),
-                    uncached,
-                    |conn| {
+                let keys = sql::track_keys(sort, descending);
+                let width = keys.len();
+                let favorites_of = filter.favorites_of.clone();
+                let favorites = favorites_of.is_some();
+                let mut walk = Vec::new();
+                walk.extend(favorites_value(
+                    favorites_of.as_deref(),
+                    sort == TrackSort::Favorited,
+                ));
+                if sort == TrackSort::Random {
+                    walk.extend(sql::shuffle_values(after.seed));
+                }
+                walk.extend(filter_values.iter().cloned());
+                let start = page_start_on_conn(conn, &after, width, &walk, || match short {
+                    Some(short) => sql::track_key_at_words(short, sort, descending, favorites),
+                    None => sql::track_key_at_like(sort, descending, favorites),
+                })?;
+                let (items, next) = match start {
+                    Start::PastEnd => (Vec::new(), None),
+                    Start::Top | Start::After(_) => {
+                        let mut values = walk;
+                        if let Start::After(key) = &start {
+                            values.extend(sql::after_values(&keys, key));
+                        }
+                        values.push(count(limit.saturating_add(1)));
+                        let after_cursor = matches!(start, Start::After(_));
                         let text = match (short, favorites) {
-                            (Some(short), false) => sql::track_count_words(short),
-                            (Some(short), true) => sql::favorite_track_count_words(short),
-                            (None, false) => sql::TRACK_COUNT_LIKE.text().to_owned(),
-                            (None, true) => sql::FAVORITE_TRACK_COUNT_LIKE.text().to_owned(),
+                            (Some(short), false) => {
+                                sql::track_page_words(short, sort, descending, after_cursor)
+                            }
+                            (Some(short), true) => sql::favorite_track_page_words(
+                                short,
+                                sort,
+                                descending,
+                                after_cursor,
+                            ),
+                            (None, false) => sql::track_page_like(sort, descending, after_cursor),
+                            (None, true) => {
+                                sql::favorite_track_page_like(sort, descending, after_cursor)
+                            }
                         };
-                        let total: i64 = scalar(conn, &text, &count_values)?;
-                        Ok(vec![unsigned(total)])
-                    },
-                )?;
-                first_total(&totals)
-            };
-            Ok(KeyedPage { items, total, next })
-        })
+                        let keyed = rows(conn, &text, &values, |row| {
+                            Ok((track_row(row)?, key_of(row, width)?))
+                        })?;
+                        split_page(keyed, limit)
+                    }
+                };
+                let unfiltered = filter.q.is_none()
+                    && filter.album_id.is_none()
+                    && filter.artist_id.is_none()
+                    && filter.genre.is_none()
+                    && filter.formats.is_empty()
+                    && filter.lossless.is_none()
+                    && filter.rating.is_none()
+                    && favorites_of.is_none();
+                // Unfiltered, the maintained exact count of indexed tracks
+                // (`catalog_track_format_stats`) answers.
+                let total = if unfiltered {
+                    unsigned(scalar::<i64>(conn, sql::TRACK_TOTAL.text(), &[])?)
+                } else {
+                    let uncached = favorites || filter.rating.is_some();
+                    let mut count_values: Vec<Value> =
+                        favorites_of.map(Value::Text).into_iter().collect();
+                    count_values.extend(filter_values);
+                    // The rule list's `total_key` shares this key; see there.
+                    let totals = cached_counted_on_conn(
+                        conn,
+                        memo,
+                        seen.revision(),
+                        format!("tracks {filter:?}"),
+                        uncached,
+                        |conn| {
+                            let text = match (short, favorites) {
+                                (Some(short), false) => sql::track_count_words(short),
+                                (Some(short), true) => sql::favorite_track_count_words(short),
+                                (None, false) => sql::TRACK_COUNT_LIKE.text().to_owned(),
+                                (None, true) => sql::FAVORITE_TRACK_COUNT_LIKE.text().to_owned(),
+                            };
+                            let total: i64 = scalar(conn, &text, &count_values)?;
+                            Ok(vec![unsigned(total)])
+                        },
+                    )?;
+                    first_total(&totals)
+                };
+                Ok(KeyedPage { items, total, next })
+            },
+        )
         .await
     }
 

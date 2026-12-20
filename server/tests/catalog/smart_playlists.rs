@@ -51,13 +51,16 @@ async fn smart_playlists_scopes_cap_metadata_and_paging() {
     phase_per_user_cap(&app).await;
     phase_batched_track_counts_and_cover_urls(&app).await;
     phase_rule_groups_merges_limits_cache_and_corrupt_rows(&app).await;
+    phase_narrow_rules_nested_sorts_and_nsp_import(&app).await;
     app.seed(
-        "DELETE FROM catalog_user_ratings;
+        "DELETE FROM library_play_history;
+         DELETE FROM catalog_user_ratings;
          DELETE FROM catalog_user_favorites;
          DELETE FROM local_track_artists;
          DELETE FROM local_track_genres;
          DELETE FROM local_album_artwork;
          DELETE FROM local_album_external_identities;
+         DELETE FROM local_album_artists;
          DELETE FROM local_tracks;
          UPDATE local_albums SET retired_into_album_id = NULL;
          DELETE FROM local_albums;
@@ -472,11 +475,25 @@ async fn phase_api_key_scopes(app: &TestApp) {
         .call("DELETE", &format!("{BASE}/{id}"), &ro_auth, None)
         .await;
     assert_eq!(status, StatusCode::FORBIDDEN);
+    let (status, _) = app
+        .call(
+            "POST",
+            &format!("{BASE}/import"),
+            &ro_auth,
+            Some(json!({"content": "{\"all\":[]}", "file_name": "x.nsp"})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
 
     // stats_health denies all smart playlist routes.
     for (method, path, body) in [
         ("GET", BASE.to_owned(), None),
         ("POST", BASE.to_owned(), Some(rating_body("Blocked", 5))),
+        (
+            "POST",
+            format!("{BASE}/import"),
+            Some(json!({"content": "{\"all\":[]}", "file_name": "x.nsp"})),
+        ),
         ("GET", format!("{BASE}/{id}"), None),
         ("GET", format!("{BASE}/{id}/tracks"), None),
         (
@@ -1069,6 +1086,770 @@ async fn phase_rule_groups_merges_limits_cache_and_corrupt_rows(app: &TestApp) {
     assert_eq!(status, StatusCode::NO_CONTENT);
 }
 
+async fn phase_narrow_rules_nested_sorts_and_nsp_import(app: &TestApp) {
+    app.seed(
+        "DELETE FROM library_play_history;
+         DELETE FROM catalog_user_ratings;
+         DELETE FROM catalog_user_favorites;
+         DELETE FROM local_track_artists;
+         DELETE FROM local_track_genres;
+         DELETE FROM local_album_artwork;
+         DELETE FROM local_album_external_identities;
+         DELETE FROM local_album_artists;
+         DELETE FROM local_tracks;
+         UPDATE local_albums SET retired_into_album_id = NULL;
+         DELETE FROM local_albums;
+         DELETE FROM local_artist_aliases;
+         UPDATE local_artists SET retired_into_artist_id = NULL;
+         DELETE FROM local_artists;"
+            .to_owned(),
+    )
+    .await;
+    let ada = app.login_user("rules-nested").await;
+    let auth = [("authorization", ada.authorization.as_str())];
+    let now_ms = i64::try_from(
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_millis(),
+    )
+    .unwrap();
+    let day_ms = 86_400_000_i64;
+    let artists = [
+        ("nsp-art-a", "Aurora Test", "aurora test", "person"),
+        ("nsp-art-b", "Merged Band", "merged band", "person"),
+        ("nsp-art-old", "Old Name", "old name", "person"),
+        ("nsp-duo-1", "Duo Test", "duo test", "person"),
+        ("nsp-duo-2", "Duo Test", "duo test", "person"),
+        ("nsp-crowd-1", "Crowd", "crowd", "person"),
+        ("nsp-crowd-2", "Crowd", "crowd", "person"),
+        ("nsp-crowd-3", "Crowd", "crowd", "person"),
+        ("nsp-crowd-4", "Crowd", "crowd", "person"),
+        ("nsp-crowd-5", "Crowd", "crowd", "person"),
+    ];
+    let artist_values = artists
+        .iter()
+        .map(|(id, display, folded, kind)| {
+            format!("('{id}', '{display}', '{folded}', '{kind}', 1, 1)")
+        })
+        .collect::<Vec<_>>()
+        .join(",");
+    let albums = [
+        ("nsp-alb-1", "First", "first", "nsp-art-a", 2020),
+        ("nsp-alb-2", "Second", "second", "nsp-art-a", 2021),
+        ("nsp-alb-3", "Third", "third", "nsp-art-old", 2004),
+        ("nsp-alb-4", "Fourth", "fourth", "nsp-art-b", 1995),
+        ("nsp-alb-5", "Fifth", "fifth", "nsp-art-a", 2020),
+    ];
+    let album_values = albums
+        .iter()
+        .map(|(id, title, folded, artist, year)| {
+            format!("('{id}', 'r1', '{id}', '{title}', '{folded}', '{artist}', 'automatic', 1, 1, {year})")
+        })
+        .collect::<Vec<_>>()
+        .join(",");
+    let track_artist_roles = "('nsp-t3', 1, 'nsp-duo-1', 'guest'),
+         ('nsp-t5', 1, 'nsp-duo-2', 'guest'),
+         ('nsp-t6', 2, 'nsp-crowd-1', 'guest'),
+         ('nsp-t6', 3, 'nsp-crowd-2', 'guest'),
+         ('nsp-t6', 4, 'nsp-crowd-3', 'guest'),
+         ('nsp-t6', 5, 'nsp-crowd-4', 'guest'),
+         ('nsp-t6', 6, 'nsp-crowd-5', 'guest')";
+    let artwork = albums
+        .iter()
+        .map(|(id, ..)| format!("('{id}', 'folder', 1, 1)"))
+        .collect::<Vec<_>>()
+        .join(",");
+    let album_artists = [
+        ("nsp-alb-1", 0, "nsp-art-a"),
+        ("nsp-alb-2", 0, "nsp-art-a"),
+        ("nsp-alb-2", 1, "nsp-art-b"),
+        ("nsp-alb-3", 0, "nsp-art-old"),
+        ("nsp-alb-4", 0, "nsp-art-b"),
+        ("nsp-alb-5", 0, "nsp-art-a"),
+    ]
+    .iter()
+    .map(|(album, position, artist)| format!("('{album}', {position}, '{artist}', 'main')"))
+    .collect::<Vec<_>>()
+    .join(",");
+    let tracks = [
+        (
+            "nsp-t1",
+            "nsp-alb-1",
+            "Alpha",
+            "Aurora Test",
+            "First",
+            "nsp-art-a",
+            2020,
+            180.0_f64,
+            "flac",
+            "NULL",
+            now_ms - 40 * day_ms,
+        ),
+        (
+            "nsp-t2",
+            "nsp-alb-1",
+            "Beta",
+            "Aurora Test",
+            "First",
+            "nsp-art-a",
+            2020,
+            180.0,
+            "m4a",
+            "24",
+            now_ms - 50 * day_ms,
+        ),
+        (
+            "nsp-t3",
+            "nsp-alb-2",
+            "Gamma",
+            "Duo Test",
+            "Second",
+            "nsp-art-b",
+            2021,
+            180.7,
+            "m4a",
+            "NULL",
+            now_ms - 2 * day_ms,
+        ),
+        (
+            "nsp-t4",
+            "nsp-alb-3",
+            "Delta",
+            "Old Name",
+            "Third",
+            "nsp-art-old",
+            2004,
+            240.0,
+            "mp3",
+            "NULL",
+            now_ms - 5 * day_ms,
+        ),
+        (
+            "nsp-t5",
+            "nsp-alb-4",
+            "Epsilon",
+            "Duo Test",
+            "Fourth",
+            "nsp-art-b",
+            1995,
+            600.0,
+            "flac",
+            "NULL",
+            now_ms - 10 * day_ms,
+        ),
+        (
+            "nsp-t6",
+            "nsp-alb-5",
+            "Zeta",
+            "Aurora Test",
+            "Fifth",
+            "nsp-art-a",
+            2020,
+            60.0,
+            "aac",
+            "NULL",
+            now_ms - 90 * day_ms,
+        ),
+    ];
+    let track_values = tracks
+        .iter()
+        .map(
+            |(
+                id,
+                album,
+                title,
+                artist,
+                album_title,
+                _credit,
+                year,
+                duration,
+                format,
+                bit_depth,
+                imported,
+            )| {
+                let folded = title.to_ascii_lowercase();
+                format!(
+                    "('{id}', '{album}', 'r1', '/m/{id}', '{id}', 'h-{id}', 1000, 1, 's-{id}', \
+                 '{title}', '{folded}', '{artist}', '{folded}', '{album_title}', \
+                 '{album_folded}', '{artist}', '{folded}', 1, 1, {year}, {duration}, \
+                 '{format}', {bit_depth}, 'indexed', 'scan', {imported}, 'automatic')",
+                    album_folded = album_title.to_ascii_lowercase(),
+                )
+            },
+        )
+        .collect::<Vec<_>>()
+        .join(",");
+    let track_artists = format!(
+        "{},{}",
+        tracks
+            .iter()
+            .map(|(id, _album, _title, _artist, _album_title, credit, ..)| {
+                format!("('{id}', 0, '{credit}', 'main')")
+            })
+            .collect::<Vec<_>>()
+            .join(","),
+        track_artist_roles
+    );
+    let genres = [
+        ("nsp-t1", "NspOne"),
+        ("nsp-t2", "NspTwo"),
+        ("nsp-t3", "NspOne"),
+        ("nsp-t4", "NspTwo"),
+        ("nsp-t5", "NspThree"),
+        ("nsp-t6", "NspOne"),
+    ]
+    .iter()
+    .map(|(track, genre)| {
+        format!(
+            "('{track}', 0, '{genre}', '{genre_lower}', 'local')",
+            genre_lower = genre.to_ascii_lowercase()
+        )
+    })
+    .collect::<Vec<_>>()
+    .join(",");
+    app.seed(&format!(
+        "INSERT INTO local_artists (id, display_name, folded_name, kind, created_at, updated_at) VALUES {artist_values};
+         INSERT INTO local_albums (id, root_id, grouping_key, title, title_folded, album_artist_id, grouping_source, created_at, updated_at, year)
+         VALUES {album_values};
+         INSERT INTO local_album_artwork (local_album_id, source, version, updated_at) VALUES {artwork};
+         INSERT INTO local_album_artists (local_album_id, position, local_artist_id, role) VALUES {album_artists};
+         INSERT INTO local_tracks (id, local_album_id, root_id, file_path, relative_path, path_hash,
+             file_size_bytes, file_mtime_ns, stat_revision, title, title_folded, artist_name,
+             artist_name_folded, album_title, album_title_folded, album_artist_name,
+             album_artist_name_folded, disc_number, track_number, year, duration_seconds,
+             file_format, bit_depth, availability, ingest_source, imported_at, membership_source)
+         VALUES {track_values};
+         INSERT INTO local_track_artists (local_track_id, position, local_artist_id, role) VALUES {track_artists};
+         INSERT INTO local_track_genres (local_track_id, position, name, folded_name, source) VALUES {genres};"
+    ))
+    .await;
+    app.seed_with(
+        "INSERT INTO catalog_user_ratings (user_id, item_kind, item_id, rating, rated_at) VALUES
+             (?1, 'track', 'nsp-t1', 5, 1),
+             (?1, 'track', 'nsp-t2', 4, 1),
+             (?1, 'track', 'nsp-t3', 4, 2),
+             (?1, 'track', 'nsp-t4', 5, 3),
+             (?1, 'track', 'nsp-t5', 3, 4);",
+        [&ada.user_id],
+    )
+    .await;
+    app.seed_with(
+        "INSERT INTO catalog_user_favorites (user_id, item_kind, item_id, created_at) VALUES
+             (?1, 'track', 'nsp-t1', 1);",
+        [&ada.user_id],
+    )
+    .await;
+    let plays = [
+        ("ph-nsp-1", "nsp-t1", now_ms - 10_000),
+        ("ph-nsp-2", "nsp-t1", now_ms - 9_000),
+        ("ph-nsp-3", "nsp-t1", now_ms - 8_000),
+        ("ph-nsp-4", "nsp-t2", now_ms - 7_000),
+        ("ph-nsp-5", "nsp-t3", now_ms - 6_000),
+        ("ph-nsp-6", "nsp-t3", now_ms - 5_000),
+        ("ph-nsp-7", "nsp-t4", now_ms - 4_000),
+        ("ph-nsp-8", "nsp-t4", now_ms - 3_000),
+        ("ph-nsp-9", "nsp-t4", now_ms - 2_000),
+        ("ph-nsp-10", "nsp-t4", now_ms - 1_000),
+        ("ph-nsp-11", "nsp-t4", now_ms - 500),
+    ];
+    let play_values = plays
+        .iter()
+        .map(|(id, track, played)| {
+            let row = tracks.iter().find(|t| t.0 == *track).unwrap();
+            format!(
+                "('{id}', '{}', '{track}', '{}', '{}', 'Song', 'Artist', {played})",
+                ada.user_id, row.1, row.5
+            )
+        })
+        .collect::<Vec<_>>()
+        .join(",");
+    app.seed(&format!(
+        "INSERT INTO library_play_history
+             (id, user_id, local_track_id, local_album_id, local_artist_id, track_name, artist_name, played_at)
+         VALUES {play_values};"
+    ))
+    .await;
+
+    let create = |body: Value| {
+        let auth = [("authorization", ada.authorization.as_str())];
+        let app = app;
+        async move {
+            let (status, saved) = app.call("POST", BASE, &auth, Some(body)).await;
+            (status, saved)
+        }
+    };
+    let track_ids = |page: &Value| -> Vec<String> {
+        page["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|item| item["id"].as_str().unwrap().to_owned())
+            .collect()
+    };
+
+    // 1. Nested CNF (all of an any group with a 0-count member) and DNF.
+    let (status, cnf) = create(json!({
+        "name": "Nested CNF",
+        "rule_group": {
+            "match": "all",
+            "rules": [{"field": "rating", "op": "at_least", "value": 4}],
+            "groups": [{"match": "any", "rules": [
+                {"field": "genre", "op": "is", "value": "NoSuchGenre"},
+                {"field": "genre", "op": "is", "value": "NspOne"}
+            ]}]
+        },
+        "sort": "title",
+        "order": "asc"
+    }))
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{cnf}");
+    assert_eq!(cnf["track_count"], 2, "{cnf}"); // t1, t3 (rated at least 4, genre NspOne)
+    let cnf_id = cnf["id"].as_str().unwrap();
+    let (status, cnf_tracks) = app
+        .call(
+            "GET",
+            &format!("{BASE}/{cnf_id}/tracks?limit=50"),
+            &auth,
+            None,
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{cnf_tracks}");
+    assert_eq!(track_ids(&cnf_tracks), vec!["nsp-t1", "nsp-t3"]);
+
+    let (status, cnf_broad) = create(json!({
+        "name": "Nested CNF only any candidate",
+        "rule_group": {
+            "match": "all",
+            "rules": [{"field": "genre", "op": "is_not", "value": "NoSuchGenre"}],
+            "groups": [{"match": "any", "rules": [
+                {"field": "genre", "op": "is", "value": "NoSuchGenre"},
+                {"field": "genre", "op": "is", "value": "NspOne"}
+            ]}]
+        },
+        "sort": "title",
+        "order": "asc"
+    }))
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{cnf_broad}");
+    assert_eq!(cnf_broad["track_count"], 3, "{cnf_broad}");
+    let cnf_broad_id = cnf_broad["id"].as_str().unwrap();
+    let (status, cnf_broad_tracks) = app
+        .call(
+            "GET",
+            &format!("{BASE}/{cnf_broad_id}/tracks?limit=50"),
+            &auth,
+            None,
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{cnf_broad_tracks}");
+    assert_eq!(
+        track_ids(&cnf_broad_tracks),
+        vec!["nsp-t1", "nsp-t3", "nsp-t6"]
+    );
+
+    let (status, dnf) = create(json!({
+        "name": "Nested DNF",
+        "rule_group": {
+            "match": "any",
+            "rules": [{"field": "artist", "op": "is", "artist_id": "nsp-art-b"}],
+            "groups": [{"match": "all", "rules": [
+                {"field": "genre", "op": "is", "value": "NspOne"},
+                {"field": "year", "op": "is", "value": 2020}
+            ]}]
+        },
+        "sort": "title",
+        "order": "asc"
+    }))
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{dnf}");
+    assert_eq!(dnf["track_count"], 4, "{dnf}"); // t1,t6 from any group + t3,t5 artist b
+    let dnf_id = dnf["id"].as_str().unwrap();
+    let (status, dnf_tracks) = app
+        .call(
+            "GET",
+            &format!("{BASE}/{dnf_id}/tracks?limit=50"),
+            &auth,
+            None,
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{dnf_tracks}");
+    let mut dnf_ids = track_ids(&dnf_tracks);
+    dnf_ids.sort();
+    assert_eq!(dnf_ids, vec!["nsp-t1", "nsp-t3", "nsp-t5", "nsp-t6"]);
+    assert!(
+        dnf["rule_group"]["groups"].as_array().unwrap().len() == 1,
+        "nested group survives normalization: {dnf}"
+    );
+
+    // 2. date_added, duration inclusive edges, lossless (ALAC vs AAC), album_artist.
+    let rule_ids = |body: Value| {
+        let auth = [("authorization", ada.authorization.as_str())];
+        let app = app;
+        async move {
+            let (status, saved) = app.call("POST", BASE, &auth, Some(body)).await;
+            assert_eq!(status, StatusCode::CREATED, "{saved}");
+            let id = saved["id"].as_str().unwrap().to_owned();
+            let (status, page) = app
+                .call("GET", &format!("{BASE}/{id}/tracks?limit=50"), &auth, None)
+                .await;
+            assert_eq!(status, StatusCode::OK, "{page}");
+            (saved, track_ids(&page))
+        }
+    };
+    let (_saved, recent) = rule_ids(json!({
+        "name": "Added recently",
+        "rule_group": {"match": "all", "rules": [{"field": "date_added", "op": "in_last", "days": 30}]}
+    }))
+    .await;
+    assert_eq!(recent, vec!["nsp-t4", "nsp-t5", "nsp-t3"]);
+    let (_saved, older) = rule_ids(json!({
+        "name": "Added older",
+        "rule_group": {"match": "all", "rules": [{"field": "date_added", "op": "not_in_last", "days": 30}]}
+    }))
+    .await;
+    assert_eq!(older, vec!["nsp-t1", "nsp-t2", "nsp-t6"]);
+
+    let (_saved, at_least) = rule_ids(json!({
+        "name": "At least 180s",
+        "rule_group": {"match": "all", "rules": [{"field": "duration", "op": "at_least", "value": 180}]}
+    }))
+    .await;
+    assert_eq!(
+        at_least,
+        vec!["nsp-t1", "nsp-t2", "nsp-t4", "nsp-t5", "nsp-t3"],
+        "at_least includes 180.0, 180.7, 240 and 600 second tracks"
+    );
+    let (_saved, at_most) = rule_ids(json!({
+        "name": "At most 180s",
+        "rule_group": {"match": "all", "rules": [{"field": "duration", "op": "at_most", "value": 180}]}
+    }))
+    .await;
+    assert_eq!(
+        at_most,
+        vec!["nsp-t1", "nsp-t2", "nsp-t6"],
+        "at_most includes 60 and both exactly-180 second tracks"
+    );
+    let (_saved, between) = rule_ids(json!({
+        "name": "180 to 240s",
+        "rule_group": {"match": "all", "rules": [{"field": "duration", "op": "between", "min": 180, "max": 240}]}
+    }))
+    .await;
+    assert_eq!(
+        between,
+        vec!["nsp-t1", "nsp-t2", "nsp-t4", "nsp-t3"],
+        "inclusive duration edges include 180.7 and 240"
+    );
+
+    let (_saved, lossless) = rule_ids(json!({
+        "name": "Lossless",
+        "rule_group": {"match": "all", "rules": [{"field": "lossless", "value": true}]}
+    }))
+    .await;
+    assert_eq!(
+        lossless,
+        vec!["nsp-t1", "nsp-t2", "nsp-t5"],
+        "ALAC is lossless, AAC is not"
+    );
+    let (_saved, lossy) = rule_ids(json!({
+        "name": "Lossy",
+        "rule_group": {"match": "all", "rules": [{"field": "lossless", "value": false}]}
+    }))
+    .await;
+    assert_eq!(lossy, vec!["nsp-t4", "nsp-t3", "nsp-t6"]);
+
+    let (status, album_artist) = create(json!({
+        "name": "Album artist",
+        "rule_group": {"match": "all", "rules": [{"field": "album_artist", "op": "is", "artist_id": "nsp-art-old"}]},
+        "sort": "title",
+        "order": "asc"
+    }))
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{album_artist}");
+    assert_eq!(album_artist["track_count"], 1, "{album_artist}");
+    let album_artist_id = album_artist["id"].as_str().unwrap().to_owned();
+    app.seed(
+        "UPDATE local_artists SET retired_into_artist_id = 'nsp-art-b' WHERE id = 'nsp-art-old';
+         INSERT INTO local_artist_aliases (alias, local_artist_id, kind, created_at)
+         VALUES ('nsp-art-old', 'nsp-art-b', 'merged_artist', 2);
+         UPDATE local_album_artists SET local_artist_id = 'nsp-art-b' WHERE local_artist_id = 'nsp-art-old';
+         UPDATE local_albums SET album_artist_id = 'nsp-art-b' WHERE album_artist_id = 'nsp-art-old';
+         UPDATE local_track_artists SET local_artist_id = 'nsp-art-b' WHERE local_artist_id = 'nsp-art-old';"
+            .to_owned(),
+    )
+    .await;
+    let (status, merged_album_artist) = app
+        .call("GET", &format!("{BASE}/{album_artist_id}"), &auth, None)
+        .await;
+    assert_eq!(status, StatusCode::OK, "{merged_album_artist}");
+    assert_eq!(
+        merged_album_artist["track_count"], 3,
+        "{merged_album_artist}"
+    );
+    assert_eq!(
+        merged_album_artist["artist_names"]["nsp-art-old"], "Merged Band",
+        "album artist ids hydrate through merges: {merged_album_artist}"
+    );
+
+    // 3. Random paging seed stability and disjoint pages.
+    let (status, random) = create(json!({
+        "name": "Random One genre",
+        "rule_group": {"match": "all", "rules": [{"field": "genre", "op": "is", "value": "NspOne"}]},
+        "sort": "random",
+        "order": "asc"
+    }))
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{random}");
+    let random_id = random["id"].as_str().unwrap();
+    let (status, p1a) = app
+        .call(
+            "GET",
+            &format!("{BASE}/{random_id}/tracks?limit=1&seed=424242"),
+            &auth,
+            None,
+        )
+        .await;
+    let (status2, p1b) = app
+        .call(
+            "GET",
+            &format!("{BASE}/{random_id}/tracks?limit=1&seed=424242"),
+            &auth,
+            None,
+        )
+        .await;
+    assert_eq!((status, status2), (StatusCode::OK, StatusCode::OK));
+    assert_eq!(
+        p1a["items"], p1b["items"],
+        "same seed gives same first page"
+    );
+    let (status, seed_a) = app
+        .call(
+            "GET",
+            &format!("{BASE}/{random_id}/tracks?limit=3&seed=424242"),
+            &auth,
+            None,
+        )
+        .await;
+    let (status2, seed_b) = app
+        .call(
+            "GET",
+            &format!("{BASE}/{random_id}/tracks?limit=3&seed=7"),
+            &auth,
+            None,
+        )
+        .await;
+    assert_eq!((status, status2), (StatusCode::OK, StatusCode::OK));
+    assert_ne!(
+        track_ids(&seed_a),
+        track_ids(&seed_b),
+        "different seeds shuffle differently"
+    );
+    let mut seen = track_ids(&p1a);
+    let mut cursor = p1a["next_cursor"].as_str().map(str::to_owned);
+    while let Some(next) = cursor {
+        let (status, page) = app
+            .call(
+                "GET",
+                &format!("{BASE}/{random_id}/tracks?limit=1&cursor={next}"),
+                &auth,
+                None,
+            )
+            .await;
+        assert_eq!(status, StatusCode::OK, "{page}");
+        for id in track_ids(&page) {
+            assert!(
+                !seen.contains(&id),
+                "random pages are disjoint: {seen:?} {id}"
+            );
+            seen.push(id);
+        }
+        cursor = page["next_cursor"].as_str().map(str::to_owned);
+    }
+    seen.sort();
+    assert_eq!(seen, vec!["nsp-t1", "nsp-t3", "nsp-t6"]);
+
+    // 4. Personal play-count sort with a limit; covers and paging.
+    let (status, plays_pl) = create(json!({
+        "name": "Top plays",
+        "rule_group": {"match": "all", "rules": [{"field": "genre", "op": "is_not", "value": "NoSuchGenre"}]},
+        "sort": "play_count",
+        "order": "desc",
+        "limit": 3
+    }))
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{plays_pl}");
+    assert_eq!(plays_pl["track_count"], 3, "{plays_pl}");
+    let cover_urls = plays_pl["cover_urls"].as_array().unwrap();
+    assert_eq!(
+        cover_urls[0].as_str().unwrap(),
+        "/api/v3/covers/album/nsp-alb-3?size=250&v=1",
+        "limited personal-sort covers follow the playlist's top tracks: {plays_pl}"
+    );
+    let plays_id = plays_pl["id"].as_str().unwrap();
+    let (status, page1) = app
+        .call(
+            "GET",
+            &format!("{BASE}/{plays_id}/tracks?limit=2"),
+            &auth,
+            None,
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{page1}");
+    assert_eq!(track_ids(&page1), vec!["nsp-t4", "nsp-t1"]);
+    let cursor1 = page1["next_cursor"]
+        .as_str()
+        .expect("page 2 cursor")
+        .to_owned();
+    let (status, page2) = app
+        .call(
+            "GET",
+            &format!("{BASE}/{plays_id}/tracks?limit=2&cursor={cursor1}"),
+            &auth,
+            None,
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{page2}");
+    assert_eq!(page2["total"], 3, "limited personal sort total");
+    assert_eq!(
+        track_ids(&page2),
+        vec!["nsp-t3"],
+        "limited personal sort second page: {page2}"
+    );
+
+    // 5. Navidrome .nsp import reports and drafts.
+    let import = |content: &str, file_name: Option<&str>| {
+        let auth = [("authorization", ada.authorization.as_str())];
+        let app = app;
+        let body = json!({"content": content, "file_name": file_name});
+        async move {
+            app.call("POST", &format!("{BASE}/import"), &auth, Some(body))
+                .await
+        }
+    };
+    let nsp_file = r#"{
+        "name": "late-night",
+        "all": [
+            {"inTheLast": {"dateadded": 90}},
+            {"is": {"filetype": "flac"}},
+            {"is": {"artist": "Aurora Test"}},
+            {"lt": {"bpm": 110}}
+        ],
+        "sort": "-rating,title",
+        "limit": 25
+    }"#;
+    let (status, imported) = import(nsp_file, Some("late-night.nsp")).await;
+    assert_eq!(status, StatusCode::OK, "{imported}");
+    assert_eq!(imported["kept"], 3, "{imported}");
+    assert_eq!(imported["total"], 4, "{imported}");
+    assert_eq!(imported["direction"], "mixed", "{imported}");
+    assert_eq!(imported["artist_names"]["nsp-art-a"], "Aurora Test");
+    assert!(imported["draft"].is_object(), "{imported}");
+    assert_eq!(imported["draft"]["name"], "late-night");
+    assert_eq!(imported["draft"]["sort"], "rating");
+    assert_eq!(imported["draft"]["order"], "desc");
+    assert_eq!(imported["draft"]["limit"], 25);
+    let notes = imported["notes"].as_array().unwrap();
+    assert!(notes.iter().any(|note| note["reason"] == "unknown_field"));
+    assert!(
+        notes
+            .iter()
+            .any(|note| note["reason"] == "format_approximated")
+    );
+    assert!(
+        notes
+            .iter()
+            .any(|note| note["reason"] == "sort_keys_dropped")
+    );
+    let draft_input = json!({
+        "name": imported["draft"]["name"],
+        "rule_group": imported["draft"]["rule_group"],
+        "sort": imported["draft"]["sort"],
+        "order": imported["draft"]["order"],
+        "limit": imported["draft"]["limit"]
+    });
+    let (status, saved) = create(draft_input).await;
+    assert_eq!(status, StatusCode::CREATED, "{saved}");
+    assert_eq!(
+        saved["rule_group"], imported["draft"]["rule_group"],
+        "saved draft round-trips"
+    );
+    let (status, saved_tracks) = app
+        .call(
+            "GET",
+            &format!("{BASE}/{}/tracks?limit=50", saved["id"].as_str().unwrap()),
+            &auth,
+            None,
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{saved_tracks}");
+    assert_eq!(track_ids(&saved_tracks), vec!["nsp-t1", "nsp-t2"]);
+
+    let ambiguous = r#"{"all":[{"is":{"artist":"Duo Test"}}]}"#;
+    let (status, imported) = import(ambiguous, Some("duo.nsp")).await;
+    assert_eq!(status, StatusCode::OK, "{imported}");
+    assert_eq!(imported["draft"]["rule_group"]["match"], "any");
+    assert_eq!(
+        imported["draft"]["rule_group"]["rules"]
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
+    assert_eq!(imported["artist_names"]["nsp-duo-1"], "Duo Test");
+    assert_eq!(imported["artist_names"]["nsp-duo-2"], "Duo Test");
+
+    let unknown_artist = r#"{"all":[{"is":{"artist":"Nobody Here"}}]}"#;
+    let (status, imported) = import(unknown_artist, None).await;
+    assert_eq!(status, StatusCode::OK, "{imported}");
+    assert!(imported["draft"].is_null());
+    assert_eq!(imported["direction"], "exact");
+    assert_eq!(imported["kept"], 0);
+    assert_eq!(imported["total"], 1);
+    assert!(
+        imported["notes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|note| note["reason"] == "artist_not_found")
+    );
+
+    let crowd = r#"{"all":[{"is":{"artist":"Crowd"}}]}"#;
+    let (status, imported) = import(crowd, None).await;
+    assert_eq!(status, StatusCode::OK, "{imported}");
+    assert!(imported["draft"].is_null());
+    assert!(
+        imported["notes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|note| note["reason"] == "artist_ambiguous")
+    );
+
+    let unsupported_file = r#"{"all":[{"is":{"bpm":110}},{"is":{"comment":"x"}}]}"#;
+    let (status, imported) = import(unsupported_file, None).await;
+    assert_eq!(status, StatusCode::OK, "{imported}");
+    assert!(imported["draft"].is_null());
+    assert_eq!(imported["kept"], 0);
+    assert_eq!(imported["total"], 2);
+
+    let (status, malformed) = import("{not json", None).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{malformed}");
+    let huge = format!(
+        r#"{{"all":[{{"is":{{"genre":"{}"}}}}]}}"#,
+        "a".repeat(70_000)
+    );
+    let (status, oversized) = import(&huge, None).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{oversized}");
+    assert!(
+        oversized["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("64 KB")
+    );
+    let (status, missing_roots) = import(r#"{"name":"none"}"#, None).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{missing_roots}");
+}
+
 #[tokio::test]
 async fn deleted_create_key_prunes_after_30_day_ttl() {
     let rig = AuthRig::new("smart-ttl").await;
@@ -1213,7 +1994,11 @@ async fn deleted_create_key_prunes_after_30_day_ttl() {
                   ('th2', 'alh1', 'r1', '/m/th2.flac', 'th2.flac', 'hth2', 1000, 1, 'sth2', 'Beta', 'beta', \
                    'Aurora', 'aurora', 'History LP', 'history lp', 'Aurora', 'aurora', 1, 2, 2020, 180.0, 'flac', 'indexed', 'scan', 100, 'automatic'), \
                   ('th3', 'alh1', 'r1', '/m/th3.flac', 'th3.flac', 'hth3', 1000, 1, 'sth3', 'Gamma', 'gamma', \
-                   'Aurora', 'aurora', 'History LP', 'history lp', 'Aurora', 'aurora', 1, 3, 2020, 180.0, 'flac', 'indexed', 'scan', 100, 'automatic'); \
+                   'Aurora', 'aurora', 'History LP', 'history lp', 'Aurora', 'aurora', 1, 3, 2020, 180.0, 'flac', 'indexed', 'scan', 100, 'automatic'), \
+                  ('th4', 'alh1', 'r1', '/m/th4.flac', 'th4.flac', 'hth4', 1000, 1, 'sth4', 'Delta', 'delta', \
+                   'Aurora', 'aurora', 'History LP', 'history lp', 'Aurora', 'aurora', 1, 4, 2020, 180.0, 'flac', 'indexed', 'scan', {p3}, 'automatic'), \
+                  ('th5', 'alh1', 'r1', '/m/th5.flac', 'th5.flac', 'hth5', 1000, 1, 'sth5', 'Echo', 'echo', \
+                   'Aurora', 'aurora', 'History LP', 'history lp', 'Aurora', 'aurora', 1, 5, 2020, 180.0, 'flac', 'indexed', 'scan', {p2}, 'automatic'); \
                  INSERT INTO library_play_history \
                   (id, user_id, local_track_id, local_album_id, local_artist_id, track_name, artist_name, played_at) VALUES \
                   ('sh-1', '{uid}', 'th1', 'alh1', 'ah1', 'Alpha', 'Aurora', {p1}), \
@@ -1260,6 +2045,25 @@ async fn deleted_create_key_prunes_after_30_day_ttl() {
     assert_eq!(recent_pl["track_count"], 2);
     let recent_id = recent_pl["id"].as_str().unwrap().to_owned();
 
+    let (status, added_pl) = send(
+        "POST",
+        BASE,
+        Some(json!({
+            "name": "Added This Week",
+            "rule_group": {"match": "all", "rules": [{"field": "date_added", "op": "in_last", "days": 7}]},
+            "sort": "title",
+            "order": "asc"
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{added_pl}");
+    assert_eq!(added_pl["track_count"], 2, "{added_pl}");
+    let added_id = added_pl["id"].as_str().unwrap().to_owned();
+    let (status, added_page) =
+        send("GET", &format!("{BASE}/{added_id}/tracks?limit=1"), None).await;
+    assert_eq!(status, StatusCode::OK, "{added_page}");
+    assert_eq!(added_page["total"], 2);
+
     // Within the same 1-second clock bucket (t0 + 600ms), SmartSummaryCache serves the cached snapshot.
     rig.clock().set(t0 + 600);
     let (status, same_bucket) = send("GET", &format!("{BASE}/{recent_id}"), None).await;
@@ -1276,6 +2080,13 @@ async fn deleted_create_key_prunes_after_30_day_ttl() {
     assert_eq!(
         next_bucket["track_count"], 1,
         "1-second clock_bucket advance invalidates cached last_played summary"
+    );
+    let (status, added_later) =
+        send("GET", &format!("{BASE}/{added_id}/tracks?limit=1"), None).await;
+    assert_eq!(status, StatusCode::OK, "{added_later}");
+    assert_eq!(
+        added_later["total"], 1,
+        "clock-dependent rule total is never memoized stale across time"
     );
 
     // Recording a new play bumps Db::commits(), immediately invalidating both summaries in the same second.
@@ -1357,4 +2168,59 @@ async fn deleted_create_key_prunes_after_30_day_ttl() {
     .await;
     assert_eq!(status, StatusCode::BAD_REQUEST, "{future}");
     assert_eq!(future["error"]["code"], "INVALID_INPUT");
+
+    // Personal play-count order pins its play snapshot across pages: a play
+    // landing after page 1 must not reorder page 2.
+    rig.clock().set(t1);
+    let (status, pinned_pl) = send(
+        "POST",
+        BASE,
+        Some(json!({
+            "name": "Pinned plays",
+            "rule_group": {"match": "all", "rules": [{"field": "year", "op": "is", "value": 2020}]},
+            "sort": "play_count",
+            "order": "desc"
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{pinned_pl}");
+    assert_eq!(pinned_pl["track_count"], 5, "{pinned_pl}");
+    let pinned_id = pinned_pl["id"].as_str().unwrap().to_owned();
+    let (status, pin_page1) =
+        send("GET", &format!("{BASE}/{pinned_id}/tracks?limit=1"), None).await;
+    assert_eq!(status, StatusCode::OK, "{pin_page1}");
+    assert_eq!(pin_page1["items"][0]["id"], "th1", "{pin_page1}");
+    let pin_cursor = pin_page1["next_cursor"]
+        .as_str()
+        .expect("pin cursor")
+        .to_owned();
+
+    let pin_later = t1 + 60_000;
+    rig.clock().set(pin_later);
+    let uid3 = user.id.clone();
+    db.write(
+        droppedneedle_kernel::db::Lane::Foreground,
+        "record pinned play",
+        move |tx| -> Result<(), droppedneedle_kernel::db::DbError> {
+            tx.execute_batch(&format!(
+                "INSERT INTO library_play_history \
+                  (id, user_id, local_track_id, local_album_id, local_artist_id, track_name, artist_name, played_at) VALUES \
+                  ('sh-6', '{uid3}', 'th2', 'alh1', 'ah1', 'Beta', 'Aurora', {pin_later});"
+            ))?;
+            Ok(())
+        },
+    )
+    .await
+    .expect("record pinned play");
+    let (status, pin_page2) = send(
+        "GET",
+        &format!("{BASE}/{pinned_id}/tracks?limit=1&cursor={pin_cursor}"),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{pin_page2}");
+    assert_eq!(
+        pin_page2["items"][0]["id"], "th2",
+        "a play landing mid-walk does not reorder the pinned personal sort: {pin_page2}"
+    );
 }

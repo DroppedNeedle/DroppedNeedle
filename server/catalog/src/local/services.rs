@@ -19,6 +19,8 @@ use super::models::{
     SuggestionsResponse, TrackListPage, TrackListSort, TrackPage, TrackQuery, TrackView,
     TracksMode, UnlinkedCopies, UnlinkedCopiesQuery,
 };
+use super::rules::list::smart_page_start;
+use super::rules::sql::SmartSort;
 use super::rules::{AlbumRuleGroup, ArtistRuleGroup, TrackRuleGroup, validate_cursor_clock};
 use super::sql;
 use super::stores::{
@@ -296,7 +298,7 @@ fn start_after(
 /// after the cursor's row, or at a position. A random order reads its
 /// shuffle from the cursor, else from `seed`, else draws one. A cursor
 /// sent with a position or a seed, or a negative position, is bad input.
-fn start(
+pub(crate) fn start(
     page: &ListPageQuery,
     order: &str,
     width: usize,
@@ -1439,10 +1441,11 @@ pub(crate) async fn list_smart_tracks(
     view: &LibraryView,
     rule_group: &TrackRuleGroup,
     now_ms: i64,
-    sort: TrackSort,
+    sort: SmartSort,
     descending: bool,
     limit: u64,
     after: Option<String>,
+    seed: Option<u32>,
 ) -> Result<TrackListPage, LibraryFailure> {
     let filter = TrackFilter {
         rules: Some(TrackRulesFilter {
@@ -1452,22 +1455,16 @@ pub(crate) async fn list_smart_tracks(
         }),
         ..Default::default()
     };
-    let rule_tag = format!("/rg:{}", rule_group.canonical_hash());
-    let order = format!("tracks/{sort:?}/{descending}{rule_tag}");
     let paging = ListPageQuery {
         limit: Some(limit as i64),
         after,
+        seed,
         ..Default::default()
     };
-    let after = start(
-        &paging,
-        &order,
-        sql::track_keys(sort, descending).len(),
-        sort == TrackSort::Random,
-    )?;
+    let (order, after) = smart_page_start(&paging, sort, descending, &rule_group.canonical_hash())?;
     let page = deps
         .catalog
-        .list_tracks(view, &filter, sort, descending, limit, &after)
+        .list_rule_tracks(view, &filter, sort, descending, limit, &after)
         .await?;
     Ok(TrackListPage {
         server_plays: None,

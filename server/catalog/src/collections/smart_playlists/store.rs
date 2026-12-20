@@ -21,8 +21,8 @@ use crate::local::{
     rules::{
         MAX_PLAYLIST_LIMIT, MIN_PLAYLIST_LIMIT, RatingOperator, SmartPlaylistSort, TrackRule,
         TrackRuleGroup,
-        eval::evaluate_smart_playlist_summary,
         plan::{SmartPlan, plan_track_rules_with_artists, resolve_artists_on_conn},
+        summary::evaluate_smart_playlist_summary,
     },
 };
 use rusqlite::types::Value;
@@ -207,13 +207,11 @@ fn legacy_min_rating(def: &SmartPlaylistDef) -> Option<u8> {
     if def.sort != SmartPlaylistSort::Title || def.order != ListOrder::Asc || def.limit.is_some() {
         return None;
     }
-    match def.rule_group.rules.as_slice() {
-        [
-            TrackRule::Rating {
-                op: RatingOperator::AtLeast,
-                value: Some(stars @ 1..=5),
-            },
-        ] => Some(*stars),
+    match def.rule_group.single_leaf() {
+        Some(TrackRule::Rating {
+            op: RatingOperator::AtLeast,
+            value: Some(stars @ 1..=5),
+        }) => Some(*stars),
         _ => None,
     }
 }
@@ -332,14 +330,11 @@ fn evaluate_snapshot_on_conn(
 
     for (idx, plan) in planned_general {
         let def = &defs[idx];
+        let (sort, descending) = def
+            .sort
+            .summary_order(def.order.is_desc(), def.limit.is_some());
         let (track_count, raw_covers) = evaluate_smart_playlist_summary(
-            conn,
-            &seen,
-            user_id,
-            &plan,
-            def.sort,
-            def.order.is_desc(),
-            def.limit,
+            conn, &seen, user_id, &plan, sort, descending, def.limit, now_ms,
         )?;
         let covers = raw_covers
             .into_iter()

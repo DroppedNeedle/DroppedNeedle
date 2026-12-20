@@ -228,6 +228,180 @@ describe('the Playlists page', () => {
 		await expect.element(dialog.getByRole('button', { name: 'Choose a file' })).toBeVisible();
 	});
 
+	it('imports a Navidrome smart playlist into the editor, shows its report, and saves it', async () => {
+		const smart: RouteData<'GET /api/v3/smart-playlists'> = [];
+		const api = fakeApi({
+			'GET /api/v3/playlists': { playlists: LISTS },
+			'GET /api/v3/playlist-folders': NO_FOLDERS,
+			'GET /api/v3/smart-playlists': () => smart,
+			'GET /api/v3/me/connections': { connections: [] },
+			'GET /api/v3/me/rotation': { enabled: true, next_change_at: NEXT, waiting: [], thin: [] },
+			'GET /api/v3/playlists/{playlist_id}/sync': SYNC_OK,
+			'GET /api/v3/library/tracks': { items: [], total: 142, next: null },
+			'POST /api/v3/smart-playlists/import': ({
+				body
+			}): RouteData<'POST /api/v3/smart-playlists/import'> => {
+				const request = body as { content: string; file_name?: string | null };
+				expect(request.file_name).toBe('late-night.nsp');
+				if (request.content.includes('bpm')) {
+					return {
+						draft: null,
+						artist_names: {},
+						direction: 'exact',
+						kept: 0,
+						total: 1,
+						notes: [
+							{
+								source: '{"is":{"bpm":110}}',
+								outcome: 'dropped',
+								reason: 'unknown_field',
+								effect: 'same'
+							}
+						]
+					};
+				}
+				return {
+					draft: {
+						name: 'late-night',
+						rule_group: {
+							match: 'all',
+							rules: [
+								{ field: 'date_added', op: 'in_last', days: 90 },
+								{ field: 'lossless', value: true }
+							],
+							groups: [
+								{
+									match: 'any',
+									rules: [
+										{ field: 'duration', op: 'at_least', value: 360 },
+										{ field: 'album_artist', op: 'is', artist_id: 'art-1' }
+									]
+								}
+							]
+						},
+						sort: 'rating',
+						order: 'desc',
+						limit: 25
+					},
+					artist_names: { 'art-1': 'Aurora' },
+					direction: 'wider',
+					kept: 4,
+					total: 5,
+					notes: [
+						{
+							source: '{"lt":{"bpm":110}}',
+							outcome: 'dropped',
+							reason: 'unknown_field',
+							effect: 'wider'
+						}
+					]
+				};
+			},
+			'POST /api/v3/smart-playlists': ({ body }) => {
+				const payload = body as {
+					name: string;
+					rule_group: RouteData<'GET /api/v3/smart-playlists'>[number]['rule_group'];
+					sort: RouteData<'GET /api/v3/smart-playlists'>[number]['sort'];
+					order: RouteData<'GET /api/v3/smart-playlists'>[number]['order'];
+					limit?: number | null;
+				};
+				const saved: RouteData<'GET /api/v3/smart-playlists'>[number] = {
+					id: 'imported-1',
+					name: payload.name,
+					revision: 1,
+					rule_group: payload.rule_group,
+					sort: payload.sort,
+					order: payload.order,
+					limit: payload.limit ?? null,
+					track_count: 25,
+					cover_urls: [],
+					artist_names: { 'art-1': 'Aurora' }
+				};
+				smart.push(saved);
+				return saved;
+			}
+		});
+		await renderWithQuery(PlaylistsPage, {});
+		await page.getByText('Import', { exact: true }).click();
+		await expect
+			.element(page.getByRole('menuitem', { name: 'Navidrome smart playlist' }))
+			.toBeVisible();
+		await userEvent.keyboard('{Escape}');
+
+		const file = new File(['{"all":[{"is":{"loved":true}}]}'], 'late-night.nsp', {
+			type: 'application/json'
+		});
+		await userEvent.upload(page.getByLabelText('Navidrome smart playlist file'), file);
+		const dialog = page.getByRole('dialog', { name: 'New smart playlist' });
+		await expect.element(dialog).toBeVisible();
+		await expect
+			.element(dialog.getByRole('textbox', { name: 'Playlist name' }))
+			.toHaveValue('late-night');
+		await expect
+			.element(dialog.getByText('Kept 4 of 5 rules. May include more songs than in Navidrome.'))
+			.toBeVisible();
+		await expect.element(dialog.getByText('25 of 142 matching tracks')).toBeVisible();
+		await expect.element(dialog.getByRole('combobox', { name: 'Sort by' })).toHaveValue('rating');
+		await expect
+			.element(dialog.getByRole('checkbox', { name: 'Limit number of tracks' }))
+			.toBeChecked();
+		await expect
+			.element(dialog.getByRole('spinbutton', { name: 'Maximum tracks' }))
+			.toHaveValue(25);
+		await expect
+			.element(dialog.getByRole('combobox', { name: 'Rule 1 field', exact: true }))
+			.toHaveValue('date_added');
+		await expect
+			.element(dialog.getByRole('spinbutton', { name: 'Rule 1 days', exact: true }))
+			.toHaveValue(90);
+		await expect.element(dialog.getByText('Group 1', { exact: true })).toBeVisible();
+		await expect.element(dialog.getByLabelText('Group 1 rule 1 length')).toHaveValue('6:00');
+		await expect.element(dialog.getByText('Aurora', { exact: true })).toBeVisible();
+		await dialog.getByText('What changed during import (1)').click();
+		await expect.element(dialog.getByText('Field not supported (wider)')).toBeVisible();
+
+		await dialog.getByRole('button', { name: 'Create playlist' }).click();
+		await expect
+			.element(region('Smart playlists').getByRole('link', { name: 'late-night' }))
+			.toHaveAttribute('href', '/playlists/smart/imported-1');
+		expect(api.calls('POST /api/v3/smart-playlists')[0]?.body).toEqual({
+			name: 'late-night',
+			rule_group: {
+				match: 'all',
+				rules: [
+					{ field: 'date_added', op: 'in_last', days: 90 },
+					{ field: 'lossless', value: true }
+				],
+				groups: [
+					{
+						match: 'any',
+						rules: [
+							{ field: 'duration', op: 'at_least', value: 360 },
+							{ field: 'album_artist', op: 'is', artist_id: 'art-1' }
+						]
+					}
+				]
+			},
+			sort: 'rating',
+			order: 'desc',
+			limit: 25,
+			idempotency_key: expect.stringMatching(
+				/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i
+			)
+		});
+
+		const unusable = new File(['{"all":[{"is":{"bpm":110}}]}'], 'late-night.nsp', {
+			type: 'application/json'
+		});
+		await userEvent.upload(page.getByLabelText('Navidrome smart playlist file'), unusable);
+		const refused = page.getByRole('dialog', { name: 'Nothing in this file can be used here' });
+		await expect.element(refused).toBeVisible();
+		await expect.element(refused.getByText('No rules were kept.')).toBeVisible();
+		await expect.element(refused.getByText('Field not supported (same)')).toBeVisible();
+		await refused.getByRole('button', { name: 'Close' }).first().click();
+		await expect.element(refused).not.toBeInTheDocument();
+	});
+
 	it('files playlists in your own folders, which open in place and nest', async () => {
 		routes(LISTS, false, {
 			folders: [

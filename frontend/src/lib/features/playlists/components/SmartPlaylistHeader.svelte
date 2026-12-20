@@ -6,7 +6,8 @@
 -->
 <script lang="ts">
 	import { ArrowLeft, ListFilter, Pencil, Play, Shuffle, Trash2 } from 'lucide-svelte';
-	import { formatRule } from '$lib/features/library/state/rules/summary';
+	import { formatRule, summarizeRuleGroup } from '$lib/features/library/state/rules/summary';
+	import { leafCount } from '$lib/features/library/state/rules/types';
 	import PlaylistMosaic from '$lib/media/PlaylistMosaic.svelte';
 	import Button from '$lib/ui/Button.svelte';
 	import ContextMenu, { type MenuItem } from '$lib/ui/ContextMenu.svelte';
@@ -41,7 +42,15 @@
 		playlist.name.length > 40 ? 'long' : playlist.name.length > 16 ? 'mid' : 'short'
 	);
 
-	const multiRule = $derived(playlist.rule_group.rules.length > 1);
+	const multiRule = $derived(leafCount(playlist.rule_group) > 1);
+	const firstRule = $derived.by(() => {
+		const top = playlist.rule_group.rules[0];
+		if (top) return top;
+		for (const group of playlist.rule_group.groups ?? []) {
+			if (group.rules[0]) return group.rules[0];
+		}
+		return null;
+	});
 	const sortSummary = $derived(formatSmartPlaylistSort(playlist.sort, playlist.order));
 </script>
 
@@ -83,9 +92,17 @@
 								{formatRule(rule, playlist.artist_names)}
 							</StatusChip>
 						{/each}
-					{:else if playlist.rule_group.rules[0]}
+						{#each playlist.rule_group.groups ?? [] as group, groupIndex (`group-${groupIndex}`)}
+							<StatusChip tone="neutral" size="sm" wrap>
+								({summarizeRuleGroup(
+									{ match: group.match, rules: group.rules },
+									playlist.artist_names
+								)})
+							</StatusChip>
+						{/each}
+					{:else if firstRule}
 						<StatusChip tone="neutral" size="sm" wrap icon={ListFilter}>
-							{formatRule(playlist.rule_group.rules[0], playlist.artist_names)}
+							{formatRule(firstRule, playlist.artist_names)}
 						</StatusChip>
 					{/if}
 				</div>

@@ -19,7 +19,7 @@ use crate::local::rules::albums::eval::seen_album_count_on_conn;
 use crate::local::rules::artists::eval::seen_artist_count_on_conn;
 use crate::local::rules::eval::build_walk_binds;
 use crate::local::rules::plan::SmartPlan;
-use crate::local::rules::sql::{MatchMode, smart_track_catalog_key_at_like};
+use crate::local::rules::sql::{TrackMatch, smart_track_catalog_key_at_like};
 use crate::local::sql as base_sql;
 use crate::local::sqlite::{
     albums_by_id_on_conn, key_of, split_page, track_filter_values, tracks_for_ids_on_conn,
@@ -241,21 +241,22 @@ fn seen_suggestion_pools_on_conn(
             return held.rows(conn, &text, &[count(window), count(0)], |row| row.get(1));
         }
         let everything = SmartPlan::Catalog {
-            mode: MatchMode::All,
+            mode: TrackMatch::All,
             residual_json: "[]".to_owned(),
             complement: None,
         };
         let mut walk = build_walk_binds(
             &everything,
             held.view.user_id(),
-            TrackSort::DateAdded,
+            TrackSort::DateAdded.into(),
+            0,
             0,
             false,
             &track_filter_values(None, None, &TrackFilter::default(), None),
         );
         walk.extend([count(window), count(0)]);
         let text = smart_track_catalog_key_at_like(
-            MatchMode::All,
+            TrackMatch::All,
             TrackSort::DateAdded,
             descending,
             added,

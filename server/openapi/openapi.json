@@ -28331,7 +28331,7 @@
           {
             "name": "rule_group",
             "in": "query",
-            "description": "JSON-encoded compound rule group (`TrackRuleGroup`, max 4096 bytes, 1-8 rules).",
+            "description": "JSON-encoded compound rule group (`TrackRuleGroup`, max 4096 bytes, 1-16 rules).",
             "required": false,
             "schema": {
               "type": "string"
@@ -28538,7 +28538,7 @@
           {
             "name": "rule_group",
             "in": "query",
-            "description": "JSON-encoded compound rule group (`TrackRuleGroup`, max 4096 bytes, 1-8 rules).",
+            "description": "JSON-encoded compound rule group (`TrackRuleGroup`, max 4096 bytes, 1-16 rules).",
             "required": false,
             "schema": {
               "type": "string"
@@ -45259,6 +45259,64 @@
         ]
       }
     },
+    "/api/v3/smart-playlists/import": {
+      "post": {
+        "tags": [
+          "collections"
+        ],
+        "summary": "Read a Navidrome smart playlist (.nsp) into a draft and a report. Nothing is saved.",
+        "operationId": "import_smart_playlist",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/NspImportRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Draft and import report",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NspImport"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Not a readable .nsp file",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not authenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": [
+              "user"
+            ]
+          }
+        ]
+      }
+    },
     "/api/v3/smart-playlists/{playlist_id}": {
       "get": {
         "tags": [
@@ -45532,6 +45590,17 @@
             "required": false,
             "schema": {
               "type": "string"
+            }
+          },
+          {
+            "name": "seed",
+            "in": "query",
+            "description": "Shuffle seed for the first page of a random-order playlist; ignored for other orders.",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int32",
+              "minimum": 0
             }
           }
         ],
@@ -56372,7 +56441,7 @@
           },
           "rule_group": {
             "$ref": "#/components/schemas/TrackRuleGroup",
-            "description": "Compound track rule group (1-8 rules)."
+            "description": "Compound track rule group (up to 16 leaves; two levels of nested groups)."
           },
           "sort": {
             "$ref": "#/components/schemas/SmartPlaylistSort",
@@ -60419,6 +60488,15 @@
             "description": "The first copy's title, to name the group by."
           }
         }
+      },
+      "DurationOperator": {
+        "type": "string",
+        "description": "Comparison operator for track length rules (inclusive, in seconds).",
+        "enum": [
+          "at_least",
+          "at_most",
+          "between"
+        ]
       },
       "EditTarget": {
         "type": "string",
@@ -64667,6 +64745,15 @@
             "description": "The reason as a plain sentence."
           }
         }
+      },
+      "ImportDirection": {
+        "type": "string",
+        "enum": [
+          "exact",
+          "wider",
+          "narrower",
+          "mixed"
+        ]
       },
       "ImportFailureReason": {
         "type": "string",
@@ -73155,6 +73242,14 @@
           }
         }
       },
+      "NoteEffect": {
+        "type": "string",
+        "enum": [
+          "wider",
+          "narrower",
+          "same"
+        ]
+      },
       "NowPlayingEntry": {
         "type": "object",
         "description": "One live session, already privacy-projected (same JSON as the\n`discover` now-playing shape, so clients see no difference).",
@@ -73310,6 +73405,140 @@
           "full",
           "track_hidden",
           "offline"
+        ]
+      },
+      "NspImport": {
+        "type": "object",
+        "description": "The decoded draft and report for one `.nsp` file.",
+        "required": [
+          "artist_names",
+          "direction",
+          "kept",
+          "total",
+          "notes"
+        ],
+        "properties": {
+          "artist_names": {
+            "type": "object",
+            "description": "Live display names for the draft's artist ids.",
+            "additionalProperties": {
+              "type": "string"
+            },
+            "propertyNames": {
+              "type": "string"
+            }
+          },
+          "direction": {
+            "$ref": "#/components/schemas/ImportDirection",
+            "description": "How the draft's songs compare with the file's."
+          },
+          "draft": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/SmartPlaylistInput"
+              }
+            ],
+            "description": "Editor pre-fill; null when no rule in the file can be used."
+          },
+          "kept": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Source rules carried over, of `total` read.",
+            "minimum": 0
+          },
+          "notes": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/NspNote"
+            },
+            "description": "Every rule or setting that was dropped, approximated or ignored."
+          },
+          "total": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Source rules read from the file.",
+            "minimum": 0
+          }
+        }
+      },
+      "NspImportRequest": {
+        "type": "object",
+        "description": "A request to read a Navidrome `.nsp` smart playlist file into a draft.",
+        "required": [
+          "content"
+        ],
+        "properties": {
+          "content": {
+            "type": "string",
+            "description": "The file's text, at most 65,536 bytes."
+          },
+          "file_name": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "File name; its stem names the draft when the file has no name."
+          }
+        },
+        "additionalProperties": false
+      },
+      "NspNote": {
+        "type": "object",
+        "description": "One rule or setting to report to the person importing the file.",
+        "required": [
+          "source",
+          "outcome",
+          "reason",
+          "effect"
+        ],
+        "properties": {
+          "effect": {
+            "$ref": "#/components/schemas/NoteEffect"
+          },
+          "outcome": {
+            "$ref": "#/components/schemas/NspOutcome"
+          },
+          "reason": {
+            "$ref": "#/components/schemas/NspReason"
+          },
+          "source": {
+            "type": "string",
+            "description": "Compact JSON of the source node, at most 200 bytes (cut on a char boundary)."
+          }
+        }
+      },
+      "NspOutcome": {
+        "type": "string",
+        "enum": [
+          "dropped",
+          "approximated",
+          "ignored"
+        ]
+      },
+      "NspReason": {
+        "type": "string",
+        "enum": [
+          "unknown_field",
+          "unsupported_operator",
+          "invalid_value",
+          "fixed_date",
+          "artist_not_found",
+          "artist_ambiguous",
+          "playlist_reference",
+          "too_deep",
+          "too_many_rules",
+          "format_approximated",
+          "sort_not_supported",
+          "sort_keys_dropped",
+          "sort_approximated",
+          "limit_clamped",
+          "limit_percent",
+          "other_root_list",
+          "matches_everything",
+          "unused_setting"
         ]
       },
       "NumberRangeOperator": {
@@ -82926,7 +83155,7 @@
           },
           "is_smart": {
             "type": "boolean",
-            "description": "True for a smart (rule-based) playlist. Only Plex reports it."
+            "description": "True for a smart (rule-based) playlist. Plex and Navidrome report it."
           },
           "name": {
             "type": "string",
@@ -89609,7 +89838,7 @@
           },
           "rule_group": {
             "$ref": "#/components/schemas/TrackRuleGroup",
-            "description": "Compound track rule group (1-8 rules)."
+            "description": "Compound track rule group (up to 16 leaves; two levels of nested groups)."
           },
           "sort": {
             "$ref": "#/components/schemas/SmartPlaylistSort",
@@ -89651,7 +89880,7 @@
           },
           "rule_group": {
             "$ref": "#/components/schemas/TrackRuleGroup",
-            "description": "Compound track rule group (1-8 rules)."
+            "description": "Compound track rule group (up to 16 leaves; two levels of nested groups)."
           },
           "sort": {
             "$ref": "#/components/schemas/SmartPlaylistSort",
@@ -89667,7 +89896,11 @@
           "title",
           "date_added",
           "artist",
-          "album"
+          "album",
+          "random",
+          "play_count",
+          "rating",
+          "last_played"
         ]
       },
       "SoundAnalysisSettings": {
@@ -93007,18 +93240,139 @@
                 "$ref": "#/components/schemas/RecencyOperator"
               }
             }
+          },
+          {
+            "type": "object",
+            "description": "Filter by when the track was imported (`local_tracks.imported_at`).",
+            "required": [
+              "op",
+              "days",
+              "field"
+            ],
+            "properties": {
+              "days": {
+                "type": "integer",
+                "format": "int32",
+                "maximum": 36500,
+                "minimum": 1
+              },
+              "field": {
+                "type": "string",
+                "enum": [
+                  "date_added"
+                ]
+              },
+              "op": {
+                "$ref": "#/components/schemas/WindowOperator"
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "Filter by album artist, primary or co-credited (resolved through merged/retired aliases on read).",
+            "required": [
+              "op",
+              "artist_id",
+              "field"
+            ],
+            "properties": {
+              "artist_id": {
+                "type": "string"
+              },
+              "field": {
+                "type": "string",
+                "enum": [
+                  "album_artist"
+                ]
+              },
+              "op": {
+                "$ref": "#/components/schemas/MembershipOperator"
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "Filter by track length in seconds, bounds inclusive.",
+            "required": [
+              "op",
+              "field"
+            ],
+            "properties": {
+              "field": {
+                "type": "string",
+                "enum": [
+                  "duration"
+                ]
+              },
+              "max": {
+                "type": [
+                  "integer",
+                  "null"
+                ],
+                "format": "int32",
+                "maximum": 86400,
+                "minimum": 0
+              },
+              "min": {
+                "type": [
+                  "integer",
+                  "null"
+                ],
+                "format": "int32",
+                "maximum": 86400,
+                "minimum": 0
+              },
+              "op": {
+                "$ref": "#/components/schemas/DurationOperator"
+              },
+              "value": {
+                "type": [
+                  "integer",
+                  "null"
+                ],
+                "format": "int32",
+                "maximum": 86400,
+                "minimum": 0
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "Filter by lossless codec (`LOSSLESS_FORMATS`, ALAC told apart from AAC).",
+            "required": [
+              "value",
+              "field"
+            ],
+            "properties": {
+              "field": {
+                "type": "string",
+                "enum": [
+                  "lossless"
+                ]
+              },
+              "value": {
+                "type": "boolean"
+              }
+            }
           }
         ],
         "description": "One smart filter rule evaluated against a library track."
       },
       "TrackRuleGroup": {
         "type": "object",
-        "description": "A validated compound filter over library tracks.",
+        "description": "A validated compound filter over library tracks: leaf rules plus at most\none level of nested groups.",
         "required": [
           "match",
           "rules"
         ],
         "properties": {
+          "groups": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/TrackRuleSubgroup"
+            },
+            "description": "Nested groups; omitted when empty, so flat groups encode exactly as before."
+          },
           "match": {
             "$ref": "#/components/schemas/RuleMatch",
             "description": "Whether all rules or any rule must match."
@@ -93028,7 +93382,29 @@
             "items": {
               "$ref": "#/components/schemas/TrackRule"
             },
-            "description": "Between 1 and 8 rules."
+            "description": "Top-level leaf rules (0-16; may be empty when groups hold every rule)."
+          }
+        },
+        "additionalProperties": false
+      },
+      "TrackRuleSubgroup": {
+        "type": "object",
+        "description": "A nested group of leaf rules inside a track rule group.",
+        "required": [
+          "match",
+          "rules"
+        ],
+        "properties": {
+          "match": {
+            "$ref": "#/components/schemas/RuleMatch",
+            "description": "Whether all or any of its rules must match (the opposite of the top group once saved)."
+          },
+          "rules": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/TrackRule"
+            },
+            "description": "Leaf rules (two or more once saved; a one-rule group is unwrapped)."
           }
         },
         "additionalProperties": false
@@ -95753,6 +96129,14 @@
           "half",
           "three_quarter",
           "full"
+        ]
+      },
+      "WindowOperator": {
+        "type": "string",
+        "description": "Window operator for import-time rules over days.",
+        "enum": [
+          "in_last",
+          "not_in_last"
         ]
       },
       "WorkEffect": {

@@ -616,7 +616,7 @@ impl NavidromeAdapter {
             .unwrap_or_default()
             .playlist
             .iter()
-            .map(playlist_summary)
+            .map(|playlist| playlist_summary(playlist, &self.username))
             .collect())
     }
 
@@ -628,7 +628,7 @@ impl NavidromeAdapter {
             .await?;
         Ok(body.playlist.map(|playlist| PlaylistDetail {
             tracks: playlist.entry.iter().map(track_view).collect(),
-            playlist: playlist_summary(&playlist),
+            playlist: playlist_summary(&playlist, &self.username),
         }))
     }
 
@@ -1338,7 +1338,7 @@ fn track_view(song: &Song) -> TrackView {
     }
 }
 
-fn playlist_summary(playlist: &Playlist) -> PlaylistSummary {
+fn playlist_summary(playlist: &Playlist, username: &str) -> PlaylistSummary {
     let has_cover = playlist
         .cover_art
         .as_deref()
@@ -1353,7 +1353,7 @@ fn playlist_summary(playlist: &Playlist) -> PlaylistSummary {
         name: playlist.name.clone().unwrap_or_default(),
         track_count: playlist.song_count.unwrap_or(0),
         duration_secs: playlist.duration.unwrap_or(0),
-        is_smart: false,
+        is_smart: playlist.is_smart(username),
         is_imported: false,
     }
 }

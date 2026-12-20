@@ -316,7 +316,7 @@ pub struct PlaylistSummary {
     pub duration_secs: i64,
     /// Relative covers URL under `/api/v3`, when art exists.
     pub image_url: Option<String>,
-    /// True for a smart (rule-based) playlist. Only Plex reports it.
+    /// True for a smart (rule-based) playlist. Plex and Navidrome report it.
     pub is_smart: bool,
     /// True when the caller already imported this playlist.
     pub is_imported: bool,

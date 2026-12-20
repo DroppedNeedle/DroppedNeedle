@@ -12,16 +12,19 @@
 	import RuleGroupEditor from '$lib/features/library/components/rules/RuleGroupEditor.svelte';
 	import { getLibraryTrackMatchCountQuery } from '$lib/features/library/queries/LibraryQueries.svelte';
 	import {
-		MAX_RULES_PER_GROUP,
+		leafCount,
+		MAX_TRACK_RULES,
 		normalizeRule,
 		serializeRuleGroup,
 		validateRule,
 		type ArtistOption,
+		type RuleDraftGroup,
 		type RuleDraftRow,
 		type RuleMatch,
 		type SmartPlaylistSeed,
 		type TrackRule,
-		type TrackRuleGroup
+		type TrackRuleGroup,
+		type TrackRuleSubgroup
 	} from '$lib/features/library/state/rules/types';
 	import { authStore } from '$lib/stores/authStore.svelte';
 	import Button from '$lib/ui/Button.svelte';
@@ -33,6 +36,7 @@
 	import TextField from '$lib/ui/TextField.svelte';
 	import ToggleRow from '$lib/ui/ToggleRow.svelte';
 	import { createUuid } from '$lib/utils/uuid';
+	import NspImportReport from './NspImportReport.svelte';
 	import {
 		createSaveSmartPlaylistMutation,
 		fetchSmartPlaylist,
@@ -60,7 +64,11 @@
 		{ value: 'title', label: 'Title' },
 		{ value: 'date_added', label: 'Date added' },
 		{ value: 'artist', label: 'Artist' },
-		{ value: 'album', label: 'Album' }
+		{ value: 'album', label: 'Album' },
+		{ value: 'random', label: 'Random' },
+		{ value: 'play_count', label: 'Play count' },
+		{ value: 'rating', label: 'Rating' },
+		{ value: 'last_played', label: 'Last played' }
 	];
 
 	const directionOptions: { value: ListOrder; label: string }[] = [
@@ -69,10 +77,22 @@
 	];
 
 	let rowSeq = 0;
+	let groupSeq = 0;
 	function makeRows(rules: TrackRule[]): RuleDraftRow[] {
 		return rules.map((rule) => {
 			rowSeq += 1;
 			return { id: `sp-rule-${rowSeq}`, rule: { ...rule } };
+		});
+	}
+
+	function makeGroups(groups: TrackRuleSubgroup[] | undefined): RuleDraftGroup[] {
+		return (groups ?? []).map((group) => {
+			groupSeq += 1;
+			return {
+				id: `sp-group-${groupSeq}`,
+				match: group.match,
+				rows: makeRows(group.rules)
+			};
 		});
 	}
 
@@ -90,6 +110,7 @@
 				name: playlist.name,
 				match: playlist.rule_group.match,
 				rows: makeRows(playlist.rule_group.rules),
+				groups: makeGroups(playlist.rule_group.groups),
 				sort: playlist.sort,
 				order: playlist.order,
 				limitEnabled: playlist.limit != null,
@@ -97,37 +118,47 @@
 				revision: playlist.revision,
 				artists: artistsFromPlaylist(playlist),
 				favoritesNotSeeded: false,
-				hasUnsavedToolbarFilters: false
+				hasUnsavedToolbarFilters: false,
+				importReport: undefined
 			};
 		}
 		if (seed) {
 			let rules = seed.ruleGroup.rules.map((rule) => ({ ...rule }));
+			const groups = makeGroups(seed.ruleGroup.groups);
 			let favoritesNotSeeded = false;
-			if (seed.favoritesActive && !rules.some((rule) => rule.field === 'favorite')) {
-				if (seed.ruleGroup.match === 'all' && rules.length < MAX_RULES_PER_GROUP) {
+			const hasFavorite =
+				rules.some((rule) => rule.field === 'favorite') ||
+				(seed.ruleGroup.groups ?? []).some((group) =>
+					group.rules.some((rule) => rule.field === 'favorite')
+				);
+			if (seed.favoritesActive && !hasFavorite) {
+				if (seed.ruleGroup.match === 'all' && leafCount(seed.ruleGroup) < MAX_TRACK_RULES) {
 					rules = [{ field: 'favorite', value: true }, ...rules];
 				} else {
 					favoritesNotSeeded = true;
 				}
 			}
 			return {
-				name: '',
+				name: seed.name ?? '',
 				match: seed.ruleGroup.match,
 				rows: makeRows(rules),
-				sort: 'title' as SmartPlaylistSort,
-				order: 'asc' as ListOrder,
-				limitEnabled: false,
-				limitValue: DEFAULT_LIMIT,
+				groups,
+				sort: seed.sort ?? ('title' as SmartPlaylistSort),
+				order: seed.order ?? ('asc' as ListOrder),
+				limitEnabled: seed.limit != null,
+				limitValue: seed.limit ?? DEFAULT_LIMIT,
 				revision: undefined,
 				artists: { ...seed.artists },
 				favoritesNotSeeded,
-				hasUnsavedToolbarFilters: seed.hasUnsavedToolbarFilters
+				hasUnsavedToolbarFilters: seed.hasUnsavedToolbarFilters,
+				importReport: seed.importReport
 			};
 		}
 		return {
 			name: '',
 			match: 'all' as RuleMatch,
 			rows: makeRows([{ field: 'rating', op: 'at_least', value: 5 }]),
+			groups: [] as RuleDraftGroup[],
 			sort: 'title' as SmartPlaylistSort,
 			order: 'asc' as ListOrder,
 			limitEnabled: false,
@@ -135,7 +166,8 @@
 			revision: undefined,
 			artists: {} as Record<string, ArtistOption>,
 			favoritesNotSeeded: false,
-			hasUnsavedToolbarFilters: false
+			hasUnsavedToolbarFilters: false,
+			importReport: undefined
 		};
 	}
 
@@ -143,10 +175,12 @@
 	const editId = untrack(() => playlist?.id);
 	const editUserId = untrack(() => authStore.user?.id);
 	const isEdit = Boolean(editId);
+	const importReport = untrack(() => initial.importReport);
 
 	let name = $state(initial.name);
 	let match = $state<RuleMatch>(initial.match);
 	let rows = $state<RuleDraftRow[]>(initial.rows);
+	let groups = $state<RuleDraftGroup[]>(initial.groups);
 	let sort = $state<SmartPlaylistSort>(initial.sort);
 	let order = $state<ListOrder>(initial.order);
 	let limitEnabled = $state(initial.limitEnabled);
@@ -171,6 +205,10 @@
 			name,
 			match,
 			rules: rows.map((row) => row.rule),
+			groups: groups.map((group) => ({
+				match: group.match,
+				rules: group.rows.map((row) => row.rule)
+			})),
 			sort,
 			order,
 			limitEnabled,
@@ -181,8 +219,10 @@
 	let openedSnapshot = $state(untrack(() => draftSnapshot()));
 	const dirty = $derived(draftSnapshot() !== openedSnapshot);
 
+	const allRows = $derived([...rows, ...groups.flatMap((group) => group.rows)]);
+	const totalLeaves = $derived(allRows.length);
 	const invalidRuleCount = $derived(
-		rows.reduce((count, row) => count + (validateRule(row.rule) ? 1 : 0), 0)
+		allRows.reduce((count, row) => count + (validateRule(row.rule) ? 1 : 0), 0)
 	);
 	const limitError = $derived.by((): string | null => {
 		if (!limitEnabled) return null;
@@ -199,9 +239,21 @@
 	const effectiveLimit = $derived(limitEnabled && limitError === null ? limitValue : null);
 	const nameError = $derived(name.trim().length === 0 ? 'Enter a playlist name.' : null);
 
+	const normalizedGroups = $derived<TrackRuleSubgroup[]>(
+		groups
+			.filter((group) => group.rows.length > 0)
+			.map((group) => ({
+				match: group.match,
+				rules: group.rows.map((row) => normalizeRule(row.rule))
+			}))
+	);
 	const validDraftGroup = $derived<TrackRuleGroup | null>(
-		rows.length > 0 && invalidRuleCount === 0
-			? { match, rules: rows.map((row) => normalizeRule(row.rule)) }
+		totalLeaves > 0 && invalidRuleCount === 0
+			? {
+					match,
+					rules: rows.map((row) => normalizeRule(row.rule)),
+					...(normalizedGroups.length > 0 ? { groups: normalizedGroups } : {})
+				}
 			: null
 	);
 	const draftRuleJson = $derived(validDraftGroup ? serializeRuleGroup(validDraftGroup) : null);
@@ -303,6 +355,7 @@
 			name = fresh.name;
 			match = fresh.rule_group.match;
 			rows = makeRows(fresh.rule_group.rules);
+			groups = makeGroups(fresh.rule_group.groups);
 			sort = fresh.sort;
 			order = fresh.order;
 			limitEnabled = fresh.limit != null;
@@ -462,15 +515,22 @@
 			required
 		/>
 
+		{#if importReport}
+			<NspImportReport report={importReport} />
+		{/if}
+
 		<div class="space-y-2">
 			<h3 class="text-sm font-semibold">Rules</h3>
 			<RuleGroupEditor
 				entity="tracks"
 				bind:match
 				bind:rows
+				bind:groups
 				minRules={1}
 				{artistCache}
 				{showErrors}
+				allowGroups
+				allowExtendedTrackFields
 				onartistresolved={handleArtistResolved}
 			/>
 		</div>
@@ -486,18 +546,20 @@
 					bind:value={sort}
 					disabled={busy}
 				/>
-				<div class="space-y-1.5">
-					<span class="block text-sm font-medium">Direction</span>
-					<div class="flex max-sm:[&>*]:w-full">
-						<SegmentedChoice
-							label="Direction"
-							size="sm"
-							options={directionOptions}
-							bind:value={order}
-							disabled={busy}
-						/>
+				{#if sort !== 'random'}
+					<div class="space-y-1.5">
+						<span class="block text-sm font-medium">Direction</span>
+						<div class="flex max-sm:[&>*]:w-full">
+							<SegmentedChoice
+								label="Direction"
+								size="sm"
+								options={directionOptions}
+								bind:value={order}
+								disabled={busy}
+							/>
+						</div>
 					</div>
-				</div>
+				{/if}
 			</div>
 
 			<div class="space-y-1.5">
@@ -544,7 +606,9 @@
 				aria-live="polite"
 				class="flex min-h-5 min-w-[11rem] items-center gap-1.5 font-mono text-xs tabular-nums text-muted"
 			>
-				{#if invalidRuleCount > 0 || (limitEnabled && limitError)}
+				{#if totalLeaves === 0}
+					<span>Add at least one rule</span>
+				{:else if invalidRuleCount > 0 || (limitEnabled && limitError)}
 					<span>Finish highlighted rules</span>
 				{:else if countText !== null}
 					<span>{countText}</span>
@@ -569,7 +633,7 @@
 					variant="primary"
 					size="md"
 					loading={mutation.isPending && !savingAsNew}
-					disabled={busy || !name.trim()}
+					disabled={busy || !name.trim() || totalLeaves === 0}
 				>
 					{isEdit ? 'Save changes' : 'Create playlist'}
 				</Button>

@@ -15,6 +15,7 @@
 	import { withBasePath } from '$lib/utils/basePath';
 	import {
 		ChevronRight,
+		FileJson,
 		FileText,
 		FolderPlus,
 		Plus,
@@ -27,6 +28,7 @@
 	import MadeForYouShelf from '$lib/features/playlists/components/MadeForYouShelf.svelte';
 	import SmartPlaylistShelf from '$lib/features/playlists/components/SmartPlaylistShelf.svelte';
 	import PlaylistImport from '$lib/features/playlists/components/PlaylistImport.svelte';
+	import NspImport from '$lib/features/playlists/components/NspImport.svelte';
 	import PlaylistRow from '$lib/features/playlists/components/PlaylistRow.svelte';
 	import FolderRow from '$lib/features/playlists/components/FolderRow.svelte';
 	import FolderNameModal from '$lib/features/playlists/components/FolderNameModal.svelte';
@@ -147,8 +149,10 @@
 	let hasOwn = $derived(myPlaylists.length > 0 || folders.length > 0 || away.size > 0);
 
 	let importOpen = $state(false);
+	let nspImport = $state<ReturnType<typeof NspImport> | null>(null);
 	let importItems = $derived<MenuItem[]>([
 		{ label: 'From a file', icon: FileText, onclick: () => (importOpen = true) },
+		{ label: 'Navidrome smart playlist', icon: FileJson, onclick: () => nspImport?.pick() },
 		...(spotifyLinked
 			? [
 					{
@@ -214,6 +218,7 @@
 		{/snippet}
 	</ListPageHeader>
 	<PlaylistImport bind:open={importOpen} />
+	<NspImport bind:this={nspImport} />
 
 	<div class="space-y-9 px-4 pb-10 sm:px-6 lg:px-8">
 		{#if showNewInput}

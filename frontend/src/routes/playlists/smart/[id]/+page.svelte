@@ -55,6 +55,22 @@
 		void queue.playFrom(params.id, { tracks, next }, index);
 	}
 
+	function playAll() {
+		if (definition.data?.sort === 'random' && matches.data) {
+			playFrom(0);
+			return;
+		}
+		void queue.play(params.id);
+	}
+
+	function shuffleAll() {
+		if (definition.data?.sort === 'random' && matches.data) {
+			playFrom(0);
+			return;
+		}
+		void queue.shuffle(params.id);
+	}
+
 	async function confirmDelete() {
 		if (!deleteTarget) return;
 		await remove.mutateAsync(deleteTarget);
@@ -73,8 +89,8 @@
 			{coverUrls}
 			{total}
 			starting={queue.starting}
-			onplay={() => void queue.play(playlist.id)}
-			onshuffle={() => void queue.shuffle(playlist.id)}
+			onplay={playAll}
+			onshuffle={shuffleAll}
 			onedit={() => (editingId = currentId)}
 			ondelete={() => {
 				const userId = authStore.user?.id;

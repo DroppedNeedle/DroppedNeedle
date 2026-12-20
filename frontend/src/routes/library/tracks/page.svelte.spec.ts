@@ -790,7 +790,7 @@ describe('library tracks page', () => {
 				)
 			)
 			.toBeVisible();
-		await expect.element(dialog.getByText('2 / 8 rules')).toBeVisible();
+		await expect.element(dialog.getByText('2 / 16 rules')).toBeVisible();
 		await dialog.getByRole('textbox', { name: 'Playlist name' }).fill('Fav 4+');
 		await dialog.getByRole('button', { name: 'Create playlist' }).click();
 
@@ -838,6 +838,6 @@ describe('library tracks page', () => {
 				)
 			)
 			.toBeVisible();
-		await expect.element(dialog.getByText('1 / 8 rules')).toBeVisible();
+		await expect.element(dialog.getByText('1 / 16 rules')).toBeVisible();
 	});
 });

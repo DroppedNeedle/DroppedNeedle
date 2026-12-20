@@ -312,6 +312,30 @@ pub struct Playlist {
     /// Entries.
     #[serde(default)]
     pub entry: Vec<Song>,
+    /// True when Navidrome marks the playlist read-only.
+    #[serde(default)]
+    pub readonly: Option<bool>,
+    /// Owner's username.
+    #[serde(default)]
+    pub owner: Option<String>,
+    /// Evaluation expiry (`validUntil`), present once a smart playlist is evaluated.
+    #[serde(default)]
+    pub valid_until: Option<String>,
+}
+
+impl Playlist {
+    /// Navidrome marks smart playlists `readonly` even for their owner and
+    /// sets `validUntil` once evaluated.
+    pub fn is_smart(&self, username: &str) -> bool {
+        self.valid_until
+            .as_deref()
+            .is_some_and(|value| !value.is_empty())
+            || (self.readonly == Some(true)
+                && self
+                    .owner
+                    .as_deref()
+                    .is_some_and(|owner| owner.eq_ignore_ascii_case(username)))
+    }
 }
 
 /// `artistInfo2` / `albumInfo`.
@@ -452,6 +476,17 @@ fn folder_id<'de, D: Deserializer<'de>>(deserializer: D) -> Result<String, D::Er
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn empty_valid_until_does_not_mark_a_playlist_smart() {
+        let empty = serde_json::from_str::<Playlist>(r#"{"id":"p1","validUntil":""}"#)
+            .expect("empty validUntil decodes");
+        assert!(!empty.is_smart("ada"));
+        let dated =
+            serde_json::from_str::<Playlist>(r#"{"id":"p2","validUntil":"2026-03-01T00:00:00Z"}"#)
+                .expect("dated validUntil decodes");
+        assert!(dated.is_smart("ada"));
+    }
 
     /// A song without an id, or with an empty one, must not decode into an
     /// unplayable track, and

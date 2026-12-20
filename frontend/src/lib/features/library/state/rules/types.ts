@@ -5,12 +5,18 @@ export type RatingOperator = components['schemas']['RatingOperator'];
 export type MembershipOperator = components['schemas']['MembershipOperator'];
 export type NumberRangeOperator = components['schemas']['NumberRangeOperator'];
 export type RecencyOperator = components['schemas']['RecencyOperator'];
+export type WindowOperator = components['schemas']['WindowOperator'];
+export type DurationOperator = components['schemas']['DurationOperator'];
 export type TrackRule = components['schemas']['TrackRule'];
 export type TrackRuleGroup = components['schemas']['TrackRuleGroup'];
+export type TrackRuleSubgroup = components['schemas']['TrackRuleSubgroup'];
 export type AlbumRule = components['schemas']['AlbumRule'];
 export type AlbumRuleGroup = components['schemas']['AlbumRuleGroup'];
 export type ArtistRule = components['schemas']['ArtistRule'];
 export type ArtistRuleGroup = components['schemas']['ArtistRuleGroup'];
+export type SmartPlaylistSort = components['schemas']['SmartPlaylistSort'];
+export type ListOrder = components['schemas']['ListOrder'];
+export type NspImport = components['schemas']['NspImport'];
 
 export type AnyRule = TrackRule | AlbumRule | ArtistRule;
 export type AnyRuleGroup = TrackRuleGroup | AlbumRuleGroup | ArtistRuleGroup;
@@ -18,6 +24,7 @@ export type AnyRuleGroup = TrackRuleGroup | AlbumRuleGroup | ArtistRuleGroup;
 export type RuleEntity = 'tracks' | 'albums' | 'artists';
 
 export const MAX_RULES_PER_GROUP = 8;
+export const MAX_TRACK_RULES = 16;
 export const MAX_RULE_GROUP_QUERY_BYTES = 4096;
 export const MAX_GENRE_BYTES = 120;
 export const MAX_ARTIST_ID_BYTES = 120;
@@ -26,6 +33,7 @@ export const MAX_YEAR = 2100;
 export const MAX_PLAY_COUNT = 1_000_000;
 export const MIN_RECENCY_DAYS = 1;
 export const MAX_RECENCY_DAYS = 36_500;
+export const MAX_DURATION_SECONDS = 86_400;
 
 /** Display metadata for an artist selected in a rule or hydrated for an active rule pill. */
 export interface ArtistOption {
@@ -43,7 +51,14 @@ export interface RuleDraftRow {
 	rule: AnyRule;
 }
 
-/** Seed passed from Tracks / Favourite Tracks when opening `SmartPlaylistEditor`. */
+/** One editable nested rule group in `RuleGroupEditor`, keyed by a stable client id. */
+export interface RuleDraftGroup {
+	id: string;
+	match: RuleMatch;
+	rows: RuleDraftRow[];
+}
+
+/** Seed passed from Tracks / Favourite Tracks / an imported `.nsp` when opening `SmartPlaylistEditor`. */
 export interface SmartPlaylistSeed {
 	ruleGroup: TrackRuleGroup;
 	artists: Record<string, ArtistOption>;
@@ -51,6 +66,12 @@ export interface SmartPlaylistSeed {
 	favoritesActive: boolean;
 	/** Non-rule toolbar filters (`q`, `formats`, `rating`) are active and will not be saved. */
 	hasUnsavedToolbarFilters: boolean;
+	/** Imported draft settings, when seeded from a `.nsp` file. */
+	name?: string;
+	sort?: SmartPlaylistSort;
+	order?: ListOrder;
+	limit?: number | null;
+	importReport?: NspImport;
 }
 
 const encoder = new TextEncoder();
@@ -65,6 +86,41 @@ function hasControlChars(value: string): boolean {
 		if (code < 0x20 || code === 0x7f) return true;
 	}
 	return false;
+}
+
+/** Maximum leaf rules allowed for one entity's group. */
+export function maxRules(entity: RuleEntity): number {
+	return entity === 'tracks' ? MAX_TRACK_RULES : MAX_RULES_PER_GROUP;
+}
+
+/** Total leaf rules in a group, nested subgroup leaves included. */
+export function leafCount(group: AnyRuleGroup): number {
+	let count = group.rules.length;
+	if ('groups' in group && group.groups) {
+		for (const subgroup of group.groups) count += subgroup.rules.length;
+	}
+	return count;
+}
+
+/** Format seconds as `m:ss` (minutes may exceed 59). */
+export function formatClock(seconds: number): string {
+	if (!Number.isFinite(seconds)) return '';
+	const whole = Math.max(0, Math.round(seconds));
+	const minutes = Math.floor(whole / 60);
+	const rest = whole % 60;
+	return `${minutes}:${String(rest).padStart(2, '0')}`;
+}
+
+/** Parse `m:ss` (or plain seconds) into seconds; null when unreadable. */
+export function parseClock(raw: string): number | null {
+	const text = raw.trim();
+	if (!text) return null;
+	const match = /^(\d+)(?::([0-5]?\d))?$/.exec(text);
+	if (!match) return null;
+	const minutes = Number(match[1]);
+	const seconds = match[2] === undefined ? 0 : Number(match[2]);
+	const total = match[2] === undefined ? minutes : minutes * 60 + seconds;
+	return Number.isSafeInteger(total) ? total : null;
 }
 
 /** Normalize a rule before serializing to the URL or API. */
@@ -100,6 +156,18 @@ export function normalizeRule<R extends AnyRule>(rule: R): R {
 					? { field: 'last_played', op: 'never' }
 					: { field: 'last_played', op: rule.op, days: rule.days ?? null }
 			) as R;
+		case 'date_added':
+			return { field: 'date_added', op: rule.op, days: rule.days ?? 30 } as R;
+		case 'album_artist':
+			return { field: 'album_artist', op: rule.op, artist_id: rule.artist_id.trim() } as R;
+		case 'duration':
+			return (
+				rule.op === 'between'
+					? { field: 'duration', op: 'between', min: rule.min ?? null, max: rule.max ?? null }
+					: { field: 'duration', op: rule.op, value: rule.value ?? null }
+			) as R;
+		case 'lossless':
+			return { field: 'lossless', value: Boolean(rule.value) } as R;
 	}
 }
 
@@ -127,6 +195,15 @@ function isValidRecencyDays(value: number | null | undefined): value is number {
 	);
 }
 
+function isDurationSecond(value: number | null | undefined, minAllowed: number): value is number {
+	return (
+		typeof value === 'number' &&
+		Number.isInteger(value) &&
+		value >= minAllowed &&
+		value <= MAX_DURATION_SECONDS
+	);
+}
+
 /** Plain-English inline error for one rule, or `null` when valid. */
 export function validateRule(rule: AnyRule): string | null {
 	switch (rule.field) {
@@ -146,6 +223,13 @@ export function validateRule(rule: AnyRule): string | null {
 		case 'artist': {
 			const id = rule.artist_id.trim();
 			if (!id) return 'Choose an artist.';
+			if (utf8ByteLength(id) > MAX_ARTIST_ID_BYTES) return 'Artist id is too long.';
+			if (hasControlChars(id)) return 'Artist id contains invalid characters.';
+			return null;
+		}
+		case 'album_artist': {
+			const id = rule.artist_id.trim();
+			if (!id) return 'Choose an album artist.';
 			if (utf8ByteLength(id) > MAX_ARTIST_ID_BYTES) return 'Artist id is too long.';
 			if (hasControlChars(id)) return 'Artist id contains invalid characters.';
 			return null;
@@ -215,6 +299,29 @@ export function validateRule(rule: AnyRule): string | null {
 			}
 			return null;
 		}
+		case 'date_added': {
+			if (!isValidRecencyDays(rule.days)) {
+				return 'Enter a number of days from 1 to 36,500.';
+			}
+			return null;
+		}
+		case 'duration': {
+			if (rule.op === 'between') {
+				if (!isDurationSecond(rule.min, 0)) return 'Enter a start length up to 1,440:00.';
+				if (!isDurationSecond(rule.max, 0)) return 'Enter an end length up to 1,440:00.';
+				if (rule.min > rule.max) return 'Start length must be at most end length.';
+				return null;
+			}
+			const minAllowed = rule.op === 'at_least' ? 1 : 0;
+			if (!isDurationSecond(rule.value, minAllowed)) {
+				return rule.op === 'at_least'
+					? 'Enter a length of at least 1 second.'
+					: 'Enter a length up to 1,440:00.';
+			}
+			return null;
+		}
+		case 'lossless':
+			return typeof rule.value === 'boolean' ? null : 'Choose Yes or No.';
 	}
 }
 
@@ -235,13 +342,30 @@ export function defaultRuleForField(field: AnyRule['field']): AnyRule {
 			return { field: 'play_count', op: 'at_least', value: 1 };
 		case 'last_played':
 			return { field: 'last_played', op: 'not_in_last', days: 90 };
+		case 'date_added':
+			return { field: 'date_added', op: 'in_last', days: 30 };
+		case 'album_artist':
+			return { field: 'album_artist', op: 'is', artist_id: '' };
+		case 'duration':
+			return { field: 'duration', op: 'at_least', value: 180 };
+		case 'lossless':
+			return { field: 'lossless', value: true };
 	}
 }
 
 /** Deterministic JSON encoding for a validated rule group. */
 export function serializeRuleGroup(group: AnyRuleGroup): string {
-	return JSON.stringify({
+	const groups =
+		'groups' in group && group.groups && group.groups.length > 0
+			? group.groups.map((subgroup) => ({
+					match: subgroup.match,
+					rules: subgroup.rules.map(normalizeRule)
+				}))
+			: null;
+	const serialized: Record<string, unknown> = {
 		match: group.match,
 		rules: group.rules.map(normalizeRule)
-	});
+	};
+	if (groups) serialized.groups = groups;
+	return JSON.stringify(serialized);
 }

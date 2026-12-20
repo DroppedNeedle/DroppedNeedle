@@ -2,7 +2,9 @@
 	import { X } from 'lucide-svelte';
 	import IconButton from '$lib/ui/IconButton.svelte';
 	import NumberField from '$lib/ui/NumberField.svelte';
+	import SegmentedChoice from '$lib/ui/SegmentedChoice.svelte';
 	import SelectField from '$lib/ui/SelectField.svelte';
+	import DurationInput from './DurationInput.svelte';
 	import LibraryArtistPicker from './LibraryArtistPicker.svelte';
 	import LibraryGenrePicker from './LibraryGenrePicker.svelte';
 	import {
@@ -14,12 +16,14 @@
 		MIN_YEAR,
 		type AnyRule,
 		type ArtistOption,
+		type DurationOperator,
 		type MembershipOperator,
 		type NumberRangeOperator,
 		type RatingOperator,
 		type RecencyOperator,
 		type RuleDraftRow,
-		type RuleEntity
+		type RuleEntity,
+		type WindowOperator
 	} from '$lib/features/library/state/rules/types';
 
 	interface Props {
@@ -30,6 +34,8 @@
 		removeLockedReason?: string | null;
 		artistCache?: Readonly<Record<string, ArtistOption>>;
 		error?: string | null;
+		allowExtendedTrackFields?: boolean;
+		labelPrefix?: string;
 		onchange: (next: AnyRule) => void;
 		onartistresolved?: (artist: ArtistOption) => void;
 		onremove: () => void;
@@ -43,10 +49,26 @@
 		removeLockedReason = null,
 		artistCache = {},
 		error = null,
+		allowExtendedTrackFields = false,
+		labelPrefix = 'Rule',
 		onchange,
 		onartistresolved,
 		onremove
 	}: Props = $props();
+
+	const fieldLabels: Record<AnyRule['field'], string> = {
+		rating: 'My rating',
+		favorite: 'Favourite',
+		artist: 'Artist',
+		genre: 'Genre',
+		year: 'Track year',
+		play_count: 'My plays',
+		last_played: 'Last played',
+		date_added: 'Date added',
+		album_artist: 'Album artist',
+		duration: 'Duration',
+		lossless: 'Lossless'
+	};
 
 	const fieldOptions = $derived.by((): { value: AnyRule['field']; label: string }[] => {
 		const base: { value: AnyRule['field']; label: string }[] = [
@@ -65,6 +87,17 @@
 				{ value: 'play_count', label: 'My plays' },
 				{ value: 'last_played', label: 'Last played' }
 			);
+			if (allowExtendedTrackFields) {
+				base.push(
+					{ value: 'date_added', label: 'Date added' },
+					{ value: 'album_artist', label: 'Album artist' },
+					{ value: 'duration', label: 'Duration' },
+					{ value: 'lossless', label: 'Lossless' }
+				);
+			}
+		}
+		if (!base.some((option) => option.value === row.rule.field)) {
+			base.push({ value: row.rule.field, label: fieldLabels[row.rule.field] });
 		}
 		return base;
 	});
@@ -107,6 +140,22 @@
 		{ value: 'never', label: 'never' }
 	];
 
+	const windowOpOptions: { value: WindowOperator; label: string }[] = [
+		{ value: 'in_last', label: 'in the last' },
+		{ value: 'not_in_last', label: 'not in the last' }
+	];
+
+	const durationOpOptions: { value: DurationOperator; label: string }[] = [
+		{ value: 'at_least', label: 'at least' },
+		{ value: 'at_most', label: 'at most' },
+		{ value: 'between', label: 'between' }
+	];
+
+	const yesNoOptions: { value: 'yes' | 'no'; label: string }[] = [
+		{ value: 'yes', label: 'Yes' },
+		{ value: 'no', label: 'No' }
+	];
+
 	function handleFieldChange(nextField: AnyRule['field']) {
 		if (nextField === row.rule.field) return;
 		onchange(defaultRuleForField(nextField));
@@ -134,19 +183,19 @@
 	}
 
 	function handleArtistOpChange(op: MembershipOperator) {
-		if (row.rule.field !== 'artist') return;
-		onchange({ field: 'artist', op, artist_id: row.rule.artist_id });
+		if (row.rule.field !== 'artist' && row.rule.field !== 'album_artist') return;
+		onchange({ field: row.rule.field, op, artist_id: row.rule.artist_id });
 	}
 
 	function handleArtistSelect(artist: ArtistOption) {
-		if (row.rule.field !== 'artist') return;
+		if (row.rule.field !== 'artist' && row.rule.field !== 'album_artist') return;
 		onartistresolved?.(artist);
-		onchange({ field: 'artist', op: row.rule.op, artist_id: artist.id });
+		onchange({ field: row.rule.field, op: row.rule.op, artist_id: artist.id });
 	}
 
 	function handleArtistClear() {
-		if (row.rule.field !== 'artist') return;
-		onchange({ field: 'artist', op: row.rule.op, artist_id: '' });
+		if (row.rule.field !== 'artist' && row.rule.field !== 'album_artist') return;
+		onchange({ field: row.rule.field, op: row.rule.op, artist_id: '' });
 	}
 
 	function handleGenreOpChange(op: MembershipOperator) {
@@ -228,7 +277,48 @@
 		onchange({ field: 'last_played', op: row.rule.op, days });
 	}
 
-	const ruleLabel = $derived(`Rule ${index + 1}`);
+	function handleDateAddedOpChange(op: WindowOperator) {
+		if (row.rule.field !== 'date_added') return;
+		onchange({ field: 'date_added', op, days: row.rule.days });
+	}
+
+	function handleDateAddedDaysChange(days: number | null) {
+		if (row.rule.field !== 'date_added') return;
+		onchange({ field: 'date_added', op: row.rule.op, days: days ?? 0 });
+	}
+
+	function handleDurationOpChange(nextOp: DurationOperator) {
+		if (row.rule.field !== 'duration') return;
+		if (nextOp === 'between') {
+			const start = row.rule.min ?? row.rule.value ?? 180;
+			const end = row.rule.max ?? Math.max(start, 300);
+			onchange({ field: 'duration', op: 'between', min: start, max: end });
+		} else {
+			const value = row.rule.value ?? row.rule.min ?? (nextOp === 'at_least' ? 180 : 0);
+			onchange({ field: 'duration', op: nextOp, value });
+		}
+	}
+
+	function handleDurationValueChange(value: number | null) {
+		if (row.rule.field !== 'duration' || row.rule.op === 'between') return;
+		onchange({ field: 'duration', op: row.rule.op, value });
+	}
+
+	function handleDurationMinChange(min: number | null) {
+		if (row.rule.field !== 'duration' || row.rule.op !== 'between') return;
+		onchange({ field: 'duration', op: 'between', min, max: row.rule.max ?? null });
+	}
+
+	function handleDurationMaxChange(max: number | null) {
+		if (row.rule.field !== 'duration' || row.rule.op !== 'between') return;
+		onchange({ field: 'duration', op: 'between', min: row.rule.min ?? null, max });
+	}
+
+	function handleLosslessChange(raw: 'yes' | 'no') {
+		onchange({ field: 'lossless', value: raw === 'yes' });
+	}
+
+	const ruleLabel = $derived(`${labelPrefix} ${index + 1}`);
 	const hasValueControl = $derived(
 		!(row.rule.field === 'rating' && row.rule.op === 'is_unrated') &&
 			!(row.rule.field === 'last_played' && row.rule.op === 'never')
@@ -334,6 +424,42 @@
 						handleLastPlayedOpChange
 					}
 				/>
+			{:else if row.rule.field === 'date_added'}
+				<SelectField
+					label="{ruleLabel} date added operator"
+					bare
+					size="sm"
+					class="w-full"
+					options={windowOpOptions}
+					bind:value={
+						() => (row.rule.field === 'date_added' ? row.rule.op : 'in_last'),
+						handleDateAddedOpChange
+					}
+				/>
+			{:else if row.rule.field === 'album_artist'}
+				<SelectField
+					label="{ruleLabel} album artist operator"
+					bare
+					size="sm"
+					class="w-full"
+					options={membershipOpOptions}
+					bind:value={
+						() => (row.rule.field === 'album_artist' ? row.rule.op : 'is'), handleArtistOpChange
+					}
+				/>
+			{:else if row.rule.field === 'duration'}
+				<SelectField
+					label="{ruleLabel} duration operator"
+					bare
+					size="sm"
+					class="w-full"
+					options={durationOpOptions}
+					bind:value={
+						() => (row.rule.field === 'duration' ? row.rule.op : 'at_least'), handleDurationOpChange
+					}
+				/>
+			{:else if row.rule.field === 'lossless'}
+				<div class="flex min-h-8 items-center px-2 text-sm text-muted">is</div>
 			{/if}
 		</div>
 
@@ -373,6 +499,16 @@
 					selectedArtist={row.rule.artist_id ? (artistCache[row.rule.artist_id] ?? null) : null}
 					scope={entity === 'albums' ? 'album_artists' : 'all'}
 					countKind={entity === 'albums' ? 'albums' : 'tracks'}
+					error={Boolean(error)}
+					onselect={handleArtistSelect}
+					onclear={handleArtistClear}
+				/>
+			{:else if row.rule.field === 'album_artist'}
+				<LibraryArtistPicker
+					artistId={row.rule.artist_id}
+					selectedArtist={row.rule.artist_id ? (artistCache[row.rule.artist_id] ?? null) : null}
+					scope="all"
+					countKind="tracks"
 					error={Boolean(error)}
 					onselect={handleArtistSelect}
 					onclear={handleArtistClear}
@@ -518,6 +654,62 @@
 						}
 					/>
 				{/if}
+			{:else if row.rule.field === 'date_added'}
+				<NumberField
+					label="{ruleLabel} days"
+					bare
+					nullable
+					size="sm"
+					min={MIN_RECENCY_DAYS}
+					max={MAX_RECENCY_DAYS}
+					step={1}
+					unit="days"
+					placeholder="30"
+					{error}
+					class="w-full"
+					bind:value={
+						() => (row.rule.field === 'date_added' ? row.rule.days : null),
+						handleDateAddedDaysChange
+					}
+				/>
+			{:else if row.rule.field === 'duration'}
+				{#if row.rule.op === 'between'}
+					<div class="flex items-start gap-2">
+						<DurationInput
+							label="{ruleLabel} start length"
+							value={row.rule.min ?? null}
+							placeholder="3:00"
+							{error}
+							onchange={handleDurationMinChange}
+						/>
+						<span class="shrink-0 pt-2 text-xs text-muted">to</span>
+						<DurationInput
+							label="{ruleLabel} end length"
+							value={row.rule.max ?? null}
+							placeholder="10:00"
+							{error}
+							onchange={handleDurationMaxChange}
+						/>
+					</div>
+				{:else}
+					<DurationInput
+						label="{ruleLabel} length"
+						value={row.rule.value ?? null}
+						placeholder="3:00"
+						{error}
+						onchange={handleDurationValueChange}
+					/>
+				{/if}
+			{:else if row.rule.field === 'lossless'}
+				<SegmentedChoice
+					label="{ruleLabel} lossless value"
+					size="sm"
+					options={yesNoOptions}
+					bind:value={
+						() => (row.rule.field === 'lossless' && row.rule.value ? 'yes' : 'no'),
+						handleLosslessChange
+					}
+				/>
 			{/if}
 		</div>
 

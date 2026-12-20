@@ -175,3 +175,90 @@ it('discards an offline save when another listener signs in before reconnection'
 	await expect.poll(() => lastSave()?.status).toBe('error');
 	expect(api.calls('POST /api/v3/smart-playlists')).toHaveLength(0);
 });
+
+it('adds a nested group with an extended track field and saves it', async () => {
+	authStore.setUser(listener('owner'));
+	const lists: RouteData<'GET /api/v3/smart-playlists'> = [];
+	const api = fakeApi({
+		'GET /api/v3/smart-playlists': () => lists,
+		'GET /api/v3/library/tracks': { items: [], total: 3, next: null },
+		'POST /api/v3/smart-playlists': ({ body }) => {
+			const payload = body as {
+				name: string;
+				rule_group: RouteData<'GET /api/v3/smart-playlists'>[number]['rule_group'];
+				sort: RouteData<'GET /api/v3/smart-playlists'>[number]['sort'];
+				order: RouteData<'GET /api/v3/smart-playlists'>[number]['order'];
+				limit: number | null;
+			};
+			const saved: RouteData<'GET /api/v3/smart-playlists'>[number] = {
+				id: 'grouped',
+				name: payload.name,
+				revision: 1,
+				rule_group: payload.rule_group,
+				sort: payload.sort,
+				order: payload.order,
+				limit: payload.limit,
+				track_count: 3,
+				cover_urls: [],
+				artist_names: {}
+			};
+			lists.push(saved);
+			return saved;
+		}
+	});
+	await renderWithQuery(SmartPlaylistShelf, {});
+	await page.getByRole('button', { name: 'New smart playlist' }).first().click();
+	const dialog = page.getByRole('dialog', { name: 'New smart playlist' });
+	await dialog.getByRole('textbox', { name: 'Playlist name' }).fill('Grouped');
+	await dialog.getByRole('button', { name: 'Add group' }).click();
+	await dialog.getByRole('combobox', { name: 'Group 1 rule 1 field' }).selectOptions('lossless');
+	await dialog.getByRole('button', { name: 'Add rule to group 1' }).click();
+	await expect.element(dialog.getByText('3 / 16 rules')).toBeVisible();
+	await expect.element(dialog.getByText('3 tracks match')).toBeVisible();
+
+	await dialog.getByRole('button', { name: 'Create playlist' }).click();
+	await expect
+		.element(page.getByRole('link', { name: 'Grouped' }))
+		.toHaveAttribute('href', '/playlists/smart/grouped');
+	expect(api.calls('POST /api/v3/smart-playlists')[0]?.body).toEqual({
+		name: 'Grouped',
+		rule_group: {
+			match: 'all',
+			rules: [{ field: 'rating', op: 'at_least', value: 5 }],
+			groups: [
+				{
+					match: 'any',
+					rules: [
+						{ field: 'lossless', value: true },
+						{ field: 'rating', op: 'at_least', value: 4 }
+					]
+				}
+			]
+		},
+		sort: 'title',
+		order: 'asc',
+		limit: null,
+		idempotency_key: expect.stringMatching(
+			/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i
+		)
+	});
+	await expect
+		.element(page.getByText('3 tracks · 5+ stars · (Lossless or 4+ stars)'))
+		.toBeVisible();
+});
+
+it('locks removing a group when it would leave no rules', async () => {
+	authStore.setUser(listener('owner'));
+	fakeApi({
+		'GET /api/v3/smart-playlists': [],
+		'GET /api/v3/library/tracks': { items: [], total: 1, next: null }
+	});
+	await renderWithQuery(SmartPlaylistShelf, {});
+	await page.getByRole('button', { name: 'New smart playlist' }).first().click();
+	const dialog = page.getByRole('dialog', { name: 'New smart playlist' });
+	await dialog.getByRole('button', { name: 'Add group' }).click();
+	await dialog.getByRole('button', { name: 'Remove Rule 1', exact: true }).first().click();
+	await expect
+		.element(dialog.getByRole('button', { name: 'Remove group 1', exact: true }))
+		.toBeDisabled();
+});

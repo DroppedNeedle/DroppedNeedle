@@ -101,6 +101,16 @@ droppedneedle_kernel::sql! {
         release_group_mbid: Option<String>,
         sort_key: String,
     }
+
+    /// Live artists by folded name for `.nsp` imports. Binds one JSON array
+    /// of folded names.
+    family ARTISTS_BY_FOLDED_NAME = artists_by_folded_name;
+
+    pub(super) row FoldedArtist for family [artists_by_folded_name] {
+        folded: String,
+        id: String,
+        display_name: String,
+    }
 }
 
 /// `SMART_RATING_SUMMARY`: binds the person.
@@ -109,4 +119,21 @@ pub(crate) fn smart_rating_summary(rule: MineRule) -> String {
         "{SMART_RATING_SUMMARY_HEAD}{}{SMART_RATING_SUMMARY_TAIL}",
         rule.on("a", "id")
     ))
+}
+
+/// `ARTISTS_BY_FOLDED_NAME`: live artists matching the folded names on an
+/// album or track the reader's library shows.
+pub(crate) fn artists_by_folded_name(rule: MineRule) -> String {
+    let owned = crate::local::view::sql::owned_artist_kept("a", rule);
+    format!(
+        "SELECT q.value AS folded, a.id AS id, a.display_name AS display_name \
+         FROM json_each(?) q \
+         CROSS JOIN local_artists a INDEXED BY idx_local_artists_folded \
+             ON a.folded_name = q.value \
+         WHERE a.retired_into_artist_id IS NULL AND ({owned} OR EXISTS ( \
+             SELECT 1 FROM local_track_artists lta \
+             CROSS JOIN local_tracks lt ON lt.id = lta.local_track_id \
+             WHERE lta.local_artist_id = a.id AND lt.availability = 'indexed'{} ))",
+        rule.on("lt", "local_album_id")
+    )
 }

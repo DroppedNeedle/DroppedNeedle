@@ -394,6 +394,20 @@ async fn browse_pages_and_scopes_per_server() {
                 && params.contains(&("songOffset".to_owned(), "2".to_owned()))),
         "the second songs page spells songOffset=2"
     );
+    let playlists = handle.playlists().await.expect("playlists load");
+    assert_eq!(
+        playlists
+            .iter()
+            .map(|playlist| (playlist.id.as_str(), playlist.is_smart))
+            .collect::<Vec<_>>(),
+        [
+            ("nd-pl-1", false),
+            ("nd-smart-1", true),
+            ("nd-smart-2", true),
+            ("nd-other-readonly", false),
+        ],
+        "navidrome marks smart playlists from validUntil or owned readonly"
+    );
 
     // Plex: the music sections merge into one paged list.
     let plex = serve_plex().await.expect("mock serves");

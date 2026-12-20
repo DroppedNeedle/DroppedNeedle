@@ -1,0 +1,78 @@
+-- no-transaction
+PRAGMA foreign_keys=OFF;
+
+BEGIN IMMEDIATE;
+
+-- Widen catalog_smart_playlists.sort to the random and personal orders.
+-- Rows, rowids, revisions and catalog_smart_playlist_creates keys are kept;
+-- rules_json is not rewritten (flat groups stay valid under nested groups).
+
+CREATE TEMP TABLE smart_playlist_sorts_guard_keys (
+    ok INTEGER CONSTRAINT guard_foreign_keys_off CHECK (ok = 1)
+);
+INSERT INTO smart_playlist_sorts_guard_keys
+SELECT (SELECT foreign_keys FROM pragma_foreign_keys) = 0;
+
+CREATE TEMP TABLE smart_playlist_sorts_guard_version (
+    ok INTEGER CONSTRAINT guard_not_applied_yet CHECK (ok = 1)
+);
+INSERT INTO smart_playlist_sorts_guard_version
+SELECT (SELECT user_version FROM pragma_user_version) < 234;
+
+CREATE TEMP TABLE smart_playlist_sorts_orphans (child TEXT, child_rowid INTEGER, parent TEXT);
+INSERT INTO smart_playlist_sorts_orphans (child, child_rowid, parent)
+SELECT "table", "rowid", parent FROM pragma_foreign_key_check;
+CREATE INDEX smart_playlist_sorts_orphans_key
+    ON smart_playlist_sorts_orphans (child, child_rowid, parent);
+
+CREATE TABLE catalog_smart_playlists_new (
+    id TEXT PRIMARY KEY NOT NULL,
+    user_id TEXT NOT NULL REFERENCES auth_users(id) ON DELETE CASCADE,
+    name TEXT NOT NULL CHECK (length(trim(name)) > 0),
+    revision INTEGER NOT NULL DEFAULT 1 CHECK (revision >= 1),
+    rules_json TEXT NOT NULL CHECK (json_valid(rules_json)),
+    sort TEXT NOT NULL DEFAULT 'title'
+        CHECK (sort IN ('title', 'date_added', 'artist', 'album',
+                        'random', 'play_count', 'rating', 'last_played')),
+    sort_order TEXT NOT NULL DEFAULT 'asc'
+        CHECK (sort_order IN ('asc', 'desc')),
+    item_limit INTEGER
+        CHECK (item_limit IS NULL OR item_limit BETWEEN 1 AND 10000)
+) STRICT;
+
+INSERT INTO catalog_smart_playlists_new
+    (rowid, id, user_id, name, revision, rules_json, sort, sort_order, item_limit)
+SELECT rowid, id, user_id, name, revision, rules_json, sort, sort_order, item_limit
+FROM catalog_smart_playlists;
+
+DROP TABLE catalog_smart_playlists;
+ALTER TABLE catalog_smart_playlists_new RENAME TO catalog_smart_playlists;
+
+CREATE INDEX idx_catalog_smart_playlists_owner
+    ON catalog_smart_playlists(user_id, name COLLATE NOCASE, id);
+
+CREATE TEMP TABLE smart_playlist_sorts_guard_orphans (
+    ok INTEGER CONSTRAINT guard_no_new_orphans CHECK (ok = 1)
+);
+INSERT INTO smart_playlist_sorts_guard_orphans
+SELECT NOT EXISTS (
+    SELECT 1 FROM (
+        SELECT "table" AS child, "rowid" AS child_rowid, parent, COUNT(*) AS found
+        FROM pragma_foreign_key_check GROUP BY 1, 2, 3
+    ) AS now
+    WHERE now.found > (
+        SELECT COUNT(*) FROM smart_playlist_sorts_orphans saved
+        WHERE saved.child = now.child AND saved.child_rowid IS now.child_rowid
+          AND saved.parent = now.parent)
+);
+
+DROP TABLE smart_playlist_sorts_guard_keys;
+DROP TABLE smart_playlist_sorts_guard_version;
+DROP TABLE smart_playlist_sorts_orphans;
+DROP TABLE smart_playlist_sorts_guard_orphans;
+
+PRAGMA user_version = 234;
+
+COMMIT;
+
+PRAGMA foreign_keys=ON;

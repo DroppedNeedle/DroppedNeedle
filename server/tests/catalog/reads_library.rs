@@ -3885,10 +3885,10 @@ async fn tracks_smart_filters_cover_rules_paging_letters_shuffle_and_isolation()
     assert_eq!(sum_ada, 2);
     assert_eq!(sum_bob, 1);
 
-    // Validation rejects malformed, unknown-field, empty, out-of-range, >8 rules, and >4096 bytes.
-    let nine_rules = format!(
+    // Validation rejects malformed, unknown-field, empty, out-of-range, >16 rules, and >4096 bytes.
+    let seventeen_rules = format!(
         r#"{{"match":"all","rules":[{}]}}"#,
-        [r#"{"field":"favorite","value":true}"#; 9].join(",")
+        [r#"{"field":"favorite","value":true}"#; 17].join(",")
     );
     let oversized = format!(
         r#"{{"match":"all","rules":[{{"field":"genre","op":"is","value":"{}"}}]}}"#,
@@ -3901,7 +3901,7 @@ async fn tracks_smart_filters_cover_rules_paging_letters_shuffle_and_isolation()
         r#"{"match":"all","rules":[{"field":"rating","op":"at_least","value":6}]}"#,
         r#"{"match":"all","rules":[{"field":"genre","op":"is","value":"  "}]}"#,
         r#"{"match":"all","extra":true,"rules":[{"field":"favorite","value":true}]}"#,
-        nine_rules.as_str(),
+        seventeen_rules.as_str(),
         oversized.as_str(),
     ] {
         let (status, err) = get(

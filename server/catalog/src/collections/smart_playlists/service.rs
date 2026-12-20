@@ -5,13 +5,19 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use droppedneedle_kernel::page::{Page, PageRequest};
+use rusqlite::types::Value;
 
 use super::cache::{CachedSummary, UserSmartSnapshot};
+use super::nsp::{self, ArtistMatch, NspImport, NspImportRequest};
+use super::sql;
 use super::store::{
     self, CreateOutcome, DefinitionLookup, MAX_SMART_PLAYLISTS, SavePayload, SmartPlaylistDef,
 };
 use super::{CreateSmartPlaylist, MatchesCursor, SmartPlaylist, SmartPlaylistInput};
+use crate::collections::db::StoreError as DbStoreError;
 use crate::collections::error::CollectionsError;
+use crate::local::view::Seen;
+use crate::local::view::kept::kept_rows;
 use crate::local::{
     LibraryDeps,
     models::TrackView,
@@ -157,8 +163,10 @@ impl<'a> SmartPlaylistsService<'a> {
                 .resolve_current_artists(asked_artists)
                 .await
                 .map_err(|error| map_library_failure(LibraryFailure::from(error)))?;
-            for rule in &mut rule_group.rules {
-                if let TrackRule::Artist { artist_id, .. } = rule {
+            for rule in rule_group.leaves_mut() {
+                if let TrackRule::Artist { artist_id, .. }
+                | TrackRule::AlbumArtist { artist_id, .. } = rule
+                {
                     let Some(live_id) = resolved.get(artist_id.as_str()) else {
                         return Err(CollectionsError::invalid(
                             "One or more artists in this rule do not exist in your library.",
@@ -323,7 +331,11 @@ impl<'a> SmartPlaylistsService<'a> {
         view: &LibraryView,
         id: String,
         page: PageRequest<MatchesCursor>,
+        seed: Option<u32>,
     ) -> Result<Page<TrackView>, TracksError> {
+        if page.after.is_some() && seed.is_some() {
+            return Err(CollectionsError::invalid("Seed only applies to the first page.").into());
+        }
         let user_id = view.user_id();
         let playlist = match self
             .owned(user_id)
@@ -347,10 +359,10 @@ impl<'a> SmartPlaylistsService<'a> {
             }
         };
         let now_ms = self.deps.clock.now_ms();
-        let uses_clock = playlist.rule_group.uses_clock();
+        let pins = playlist.rule_group.uses_clock() || playlist.sort.reads_plays();
         let (yielded, after, snapshot_at, next_at) = match page.after {
             Some(cursor) if cursor.p == playlist.id && cursor.r == playlist.revision => {
-                if uses_clock {
+                if pins {
                     let Some(at) = cursor.at else {
                         return Err(CollectionsError::invalid(
                             "Start from the first page of this playlist.",
@@ -375,7 +387,7 @@ impl<'a> SmartPlaylistsService<'a> {
                 )
                 .into());
             }
-            None => (0, None, now_ms, uses_clock.then_some(now_ms)),
+            None => (0, None, now_ms, pins.then_some(now_ms)),
         };
         if let Some(cap) = playlist.limit {
             let cap_u64 = u64::from(cap);
@@ -388,15 +400,17 @@ impl<'a> SmartPlaylistsService<'a> {
             Some(cap) => page_limit.min(u64::from(cap).saturating_sub(yielded)),
             None => page_limit,
         };
+        let passes_seed = if after.is_some() { None } else { seed };
         let matches = list_smart_tracks(
             self.deps,
             view,
             &playlist.rule_group,
             snapshot_at,
-            playlist.sort.to_track_sort(),
+            playlist.sort.to_smart_sort(),
             playlist.order.is_desc(),
             fetch_limit,
             after,
+            passes_seed,
         )
         .await?;
         let total = playlist
@@ -418,5 +432,55 @@ impl<'a> SmartPlaylistsService<'a> {
             None
         };
         Ok(Page::new(matches.items, next).with_total(total))
+    }
+
+    /// Decode an uploaded Navidrome `.nsp` smart playlist into a draft and a
+    /// kept/skipped report. One batched artist lookup; nothing is saved.
+    pub async fn import_nsp(
+        &self,
+        view: &LibraryView,
+        request: NspImportRequest,
+    ) -> Result<NspImport, CollectionsError> {
+        let decoded = nsp::decode(&request.content, request.file_name.as_deref())
+            .map_err(|message| CollectionsError::invalid(&message))?;
+        let names = decoded.folded_names();
+        let lookup = if names.is_empty() {
+            HashMap::new()
+        } else {
+            let payload = serde_json::to_string(&names).unwrap_or_else(|_| "[]".to_owned());
+            let view = view.clone();
+            self.deps
+                .catalog
+                .db()
+                .read(
+                    "smart playlist nsp artists",
+                    move |conn| -> Result<HashMap<String, Vec<ArtistMatch>>, DbStoreError> {
+                        let seen = Seen::rule_in(conn, &view).map_err(DbStoreError::from)?;
+                        let found = kept_rows(
+                            conn,
+                            &seen,
+                            sql::artists_by_folded_name,
+                            &[Value::Text(payload)],
+                            sql::FoldedArtist::read,
+                        )
+                        .map_err(DbStoreError::from)?;
+                        let mut map: HashMap<String, Vec<ArtistMatch>> = HashMap::new();
+                        for row in found {
+                            map.entry(row.folded).or_default().push(ArtistMatch {
+                                id: row.id,
+                                display_name: row.display_name,
+                            });
+                        }
+                        Ok(map)
+                    },
+                )
+                .await?
+        };
+        nsp::convert(decoded, &lookup).map_err(|error| {
+            tracing::error!(%error, "smart playlist nsp draft failed validation");
+            CollectionsError::Internal {
+                cause: format!("smart playlist nsp draft failed validation: {error}"),
+            }
+        })
     }
 }

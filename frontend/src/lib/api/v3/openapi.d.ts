@@ -11813,6 +11813,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v3/smart-playlists/import": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Read a Navidrome smart playlist (.nsp) into a draft and a report. Nothing is saved. */
+        post: operations["import_smart_playlist"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v3/smart-playlists/{playlist_id}": {
         parameters: {
             query?: never;
@@ -16460,7 +16477,7 @@ export interface components {
             name: string;
             /** @description Sort direction (defaults to `asc`). */
             order?: components["schemas"]["ListOrder"];
-            /** @description Compound track rule group (1-8 rules). */
+            /** @description Compound track rule group (up to 16 leaves; two levels of nested groups). */
             rule_group: components["schemas"]["TrackRuleGroup"];
             /** @description Deterministic sort field (defaults to `title`). */
             sort?: components["schemas"]["SmartPlaylistSort"];
@@ -18200,6 +18217,11 @@ export interface components {
             /** @description The first copy's title, to name the group by. */
             title: string;
         };
+        /**
+         * @description Comparison operator for track length rules (inclusive, in seconds).
+         * @enum {string}
+         */
+        DurationOperator: "at_least" | "at_most" | "between";
         /**
          * @description Which layout target a caller may edit from the page chrome (e.g. the Home
          *     Arrange button). Admins can always edit the shared house layout from
@@ -20151,6 +20173,8 @@ export interface components {
             /** @description The reason as a plain sentence. */
             reason_text?: string | null;
         };
+        /** @enum {string} */
+        ImportDirection: "exact" | "wider" | "narrower" | "mixed";
         /**
          * @description Why an import failed, read from the job's code.
          * @enum {string}
@@ -24142,6 +24166,8 @@ export interface components {
             status: components["schemas"]["TaskStatus"];
             success: boolean;
         };
+        /** @enum {string} */
+        NoteEffect: "wider" | "narrower" | "same";
         /**
          * @description One live session, already privacy-projected (same JSON as the
          *     `discover` now-playing shape, so clients see no difference).
@@ -24224,6 +24250,48 @@ export interface components {
          * @enum {string}
          */
         NowPlayingVisibility: "full" | "track_hidden" | "offline";
+        /** @description The decoded draft and report for one `.nsp` file. */
+        NspImport: {
+            /** @description Live display names for the draft's artist ids. */
+            artist_names: {
+                [key: string]: string;
+            };
+            /** @description How the draft's songs compare with the file's. */
+            direction: components["schemas"]["ImportDirection"];
+            /** @description Editor pre-fill; null when no rule in the file can be used. */
+            draft?: null | components["schemas"]["SmartPlaylistInput"];
+            /**
+             * Format: int32
+             * @description Source rules carried over, of `total` read.
+             */
+            kept: number;
+            /** @description Every rule or setting that was dropped, approximated or ignored. */
+            notes: components["schemas"]["NspNote"][];
+            /**
+             * Format: int32
+             * @description Source rules read from the file.
+             */
+            total: number;
+        };
+        /** @description A request to read a Navidrome `.nsp` smart playlist file into a draft. */
+        NspImportRequest: {
+            /** @description The file's text, at most 65,536 bytes. */
+            content: string;
+            /** @description File name; its stem names the draft when the file has no name. */
+            file_name?: string | null;
+        };
+        /** @description One rule or setting to report to the person importing the file. */
+        NspNote: {
+            effect: components["schemas"]["NoteEffect"];
+            outcome: components["schemas"]["NspOutcome"];
+            reason: components["schemas"]["NspReason"];
+            /** @description Compact JSON of the source node, at most 200 bytes (cut on a char boundary). */
+            source: string;
+        };
+        /** @enum {string} */
+        NspOutcome: "dropped" | "approximated" | "ignored";
+        /** @enum {string} */
+        NspReason: "unknown_field" | "unsupported_operator" | "invalid_value" | "fixed_date" | "artist_not_found" | "artist_ambiguous" | "playlist_reference" | "too_deep" | "too_many_rules" | "format_approximated" | "sort_not_supported" | "sort_keys_dropped" | "sort_approximated" | "limit_clamped" | "limit_percent" | "other_root_list" | "matches_everything" | "unused_setting";
         /**
          * @description Comparison operator for numeric range rules (such as year or play count).
          * @enum {string}
@@ -28528,7 +28596,7 @@ export interface components {
             image_url?: string | null;
             /** @description True when the caller already imported this playlist. */
             is_imported: boolean;
-            /** @description True for a smart (rule-based) playlist. Only Plex reports it. */
+            /** @description True for a smart (rule-based) playlist. Plex and Navidrome report it. */
             is_smart: boolean;
             /** @description Playlist name. */
             name: string;
@@ -31391,7 +31459,7 @@ export interface components {
              * @description Current definition revision for conditional edits and deletes.
              */
             revision: number;
-            /** @description Compound track rule group (1-8 rules). */
+            /** @description Compound track rule group (up to 16 leaves; two levels of nested groups). */
             rule_group: components["schemas"]["TrackRuleGroup"];
             /** @description Deterministic sort field for matching tracks. */
             sort: components["schemas"]["SmartPlaylistSort"];
@@ -31412,7 +31480,7 @@ export interface components {
             name: string;
             /** @description Sort direction (defaults to `asc`). */
             order?: components["schemas"]["ListOrder"];
-            /** @description Compound track rule group (1-8 rules). */
+            /** @description Compound track rule group (up to 16 leaves; two levels of nested groups). */
             rule_group: components["schemas"]["TrackRuleGroup"];
             /** @description Deterministic sort field (defaults to `title`). */
             sort?: components["schemas"]["SmartPlaylistSort"];
@@ -31421,7 +31489,7 @@ export interface components {
          * @description Deterministic track order for a saved smart playlist.
          * @enum {string}
          */
-        SmartPlaylistSort: "title" | "date_added" | "artist" | "album";
+        SmartPlaylistSort: "title" | "date_added" | "artist" | "album" | "random" | "play_count" | "rating" | "last_played";
         /**
          * @description Sound analysis: the library's own files read once in the background to
          *     find songs that sound alike. Off by default.
@@ -32799,12 +32867,49 @@ export interface components {
             /** @enum {string} */
             field: "last_played";
             op: components["schemas"]["RecencyOperator"];
+        } | {
+            /** Format: int32 */
+            days: number;
+            /** @enum {string} */
+            field: "date_added";
+            op: components["schemas"]["WindowOperator"];
+        } | {
+            artist_id: string;
+            /** @enum {string} */
+            field: "album_artist";
+            op: components["schemas"]["MembershipOperator"];
+        } | {
+            /** @enum {string} */
+            field: "duration";
+            /** Format: int32 */
+            max?: number | null;
+            /** Format: int32 */
+            min?: number | null;
+            op: components["schemas"]["DurationOperator"];
+            /** Format: int32 */
+            value?: number | null;
+        } | {
+            /** @enum {string} */
+            field: "lossless";
+            value: boolean;
         };
-        /** @description A validated compound filter over library tracks. */
+        /**
+         * @description A validated compound filter over library tracks: leaf rules plus at most
+         *     one level of nested groups.
+         */
         TrackRuleGroup: {
+            /** @description Nested groups; omitted when empty, so flat groups encode exactly as before. */
+            groups?: components["schemas"]["TrackRuleSubgroup"][];
             /** @description Whether all rules or any rule must match. */
             match: components["schemas"]["RuleMatch"];
-            /** @description Between 1 and 8 rules. */
+            /** @description Top-level leaf rules (0-16; may be empty when groups hold every rule). */
+            rules: components["schemas"]["TrackRule"][];
+        };
+        /** @description A nested group of leaf rules inside a track rule group. */
+        TrackRuleSubgroup: {
+            /** @description Whether all or any of its rules must match (the opposite of the top group once saved). */
+            match: components["schemas"]["RuleMatch"];
+            /** @description Leaf rules (two or more once saved; a one-rule group is unwrapped). */
             rules: components["schemas"]["TrackRule"][];
         };
         /** @description One track's stored sound. */
@@ -33999,6 +34104,11 @@ export interface components {
          * @enum {string}
          */
         WidgetWidth: "quarter" | "half" | "three_quarter" | "full";
+        /**
+         * @description Window operator for import-time rules over days.
+         * @enum {string}
+         */
+        WindowOperator: "in_last" | "not_in_last";
         /**
          * @description What the work does to the library.
          * @enum {string}
@@ -54499,7 +54609,7 @@ export interface operations {
                  *     comes first, and `order=asc` puts the oldest first.
                  */
                 favorites?: boolean;
-                /** @description JSON-encoded compound rule group (`TrackRuleGroup`, max 4096 bytes, 1-8 rules). */
+                /** @description JSON-encoded compound rule group (`TrackRuleGroup`, max 4096 bytes, 1-16 rules). */
                 rule_group?: string;
                 /**
                  * @description Include the caller's play count and most recent play time for each
@@ -54597,7 +54707,7 @@ export interface operations {
                  *     comes first, and `order=asc` puts the oldest first.
                  */
                 favorites?: boolean;
-                /** @description JSON-encoded compound rule group (`TrackRuleGroup`, max 4096 bytes, 1-8 rules). */
+                /** @description JSON-encoded compound rule group (`TrackRuleGroup`, max 4096 bytes, 1-16 rules). */
                 rule_group?: string;
             };
             header?: never;
@@ -65872,6 +65982,48 @@ export interface operations {
             };
         };
     };
+    import_smart_playlist: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["NspImportRequest"];
+            };
+        };
+        responses: {
+            /** @description Draft and import report */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["NspImport"];
+                };
+            };
+            /** @description Not a readable .nsp file */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Not authenticated */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
     get_smart_playlist: {
         parameters: {
             query?: never;
@@ -66046,6 +66198,8 @@ export interface operations {
                 limit?: number;
                 /** @description The previous page's opaque `next_cursor`. */
                 cursor?: string;
+                /** @description Shuffle seed for the first page of a random-order playlist; ignored for other orders. */
+                seed?: number;
             };
             header?: never;
             path: {

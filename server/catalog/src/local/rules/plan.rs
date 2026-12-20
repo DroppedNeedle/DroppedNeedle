@@ -2,7 +2,9 @@
 //!
 //! Resolves retired/alias artist ids in one batched query, probes positive rule
 //! arms with covering-index `LIMIT 5001` queries, and picks `Empty`, `Seeded`,
-//! or `Catalog` so broad rules stay bounded by the sort-index walk.
+//! or `Catalog` so broad rules stay bounded by the sort-index walk. Nested
+//! track groups are compiled into CNF or DNF clauses: every top leaf is a
+//! one-rule clause and every subgroup is a multi-rule clause.
 
 use std::collections::HashMap;
 
@@ -11,10 +13,10 @@ use rusqlite::Connection;
 use rusqlite::types::Value;
 use serde::Serialize;
 
-use super::sql::{self, CURRENT_ARTISTS, MatchMode, ResolvedArtist, TrackSeedProbe};
+use super::sql::{self, CURRENT_ARTISTS, ResolvedArtist, TrackMatch, TrackSeedProbe};
 use super::{
     MS_PER_DAY, MembershipOperator, NumberRangeOperator, RatingOperator, RecencyOperator,
-    RuleMatch, TrackRule, TrackRuleGroup,
+    RuleMatch, TrackRule, TrackRuleGroup, WindowOperator,
 };
 use crate::local::store::{rows, scalar, unsigned};
 
@@ -22,7 +24,7 @@ use crate::local::store::{rows, scalar, unsigned};
 /// to a `Catalog` sort-index walk.
 pub(crate) const SEED_CAP: u64 = 5_000;
 
-/// Stop probing additional `ALL` positive arms once a very selective seed is found.
+/// Stop probing additional positive arms once a very selective seed is found.
 pub(crate) const EARLY_STOP_SEED: u64 = 64;
 
 /// Unbounded lower year bound for `at_most` track year rules (includes archival tracks < 1800).
@@ -31,7 +33,7 @@ const TRACK_YEAR_UNBOUNDED_MIN: i64 = 1;
 /// Unbounded upper year bound for `at_least` track year rules (includes tracks > 2100).
 const TRACK_YEAR_UNBOUNDED_MAX: i64 = 9999;
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub(crate) enum SeedArm {
     Favorite,
     Rating { low: u8, high: u8 },
@@ -40,6 +42,8 @@ pub(crate) enum SeedArm {
     Year { low: i64, high: i64 },
     PlayCount { low: i64, high: i64 },
     RecentPlay { cutoff_ms: i64 },
+    Added { cutoff_ms: i64 },
+    AlbumArtist(String),
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -51,6 +55,8 @@ pub(crate) struct SeedBinds {
     pub(crate) years: Vec<RangeJson>,
     pub(crate) plays: Vec<RangeJson>,
     pub(crate) recent: Vec<i64>,
+    pub(crate) added: Vec<i64>,
+    pub(crate) album_artists: Vec<String>,
 }
 
 impl SeedBinds {
@@ -96,6 +102,16 @@ impl SeedBinds {
                     self.recent.push(cutoff_ms);
                 }
             }
+            SeedArm::Added { cutoff_ms } => {
+                if !self.added.contains(&cutoff_ms) {
+                    self.added.push(cutoff_ms);
+                }
+            }
+            SeedArm::AlbumArtist(id) => {
+                if !self.album_artists.contains(&id) {
+                    self.album_artists.push(id);
+                }
+            }
         }
     }
 }
@@ -114,6 +130,7 @@ pub(crate) struct RangeJson {
 
 #[derive(Debug, Clone, Serialize)]
 struct ResidualRuleJson {
+    g: u32,
     k: &'static str,
     op: &'static str,
     n1: i64,
@@ -122,9 +139,20 @@ struct ResidualRuleJson {
 }
 
 impl ResidualRuleJson {
-    fn new(k: &'static str, op: &'static str, n1: i64, n2: i64, s: String) -> Self {
-        Self { k, op, n1, n2, s }
+    fn new(g: u32, k: &'static str, op: &'static str, n1: i64, n2: i64, s: String) -> Self {
+        Self {
+            g,
+            k,
+            op,
+            n1,
+            n2,
+            s,
+        }
     }
+}
+
+fn lossless_codec_list() -> String {
+    format!(",{},", crate::local::services::LOSSLESS_FORMATS.join(","))
 }
 
 #[derive(Debug, Clone)]
@@ -133,12 +161,17 @@ enum CompiledRule {
     RatingUnrated,
     Favorite(bool),
     Artist(bool, String),
+    AlbumArtist(bool, String),
     Genre(bool, String),
     Year(i64, i64),
     PlayCount(i64, i64),
     LastPlayedInLast(i64),
     LastPlayedNotInLast(i64),
     LastPlayedNever,
+    DateAddedInLast(i64),
+    DateAddedNotInLast(i64),
+    Duration(i64, i64),
+    Lossless(bool),
 }
 
 impl CompiledRule {
@@ -150,6 +183,7 @@ impl CompiledRule {
                 high: *high,
             }),
             Self::Artist(true, id) => Some(SeedArm::Artist(id.clone())),
+            Self::AlbumArtist(true, id) => Some(SeedArm::AlbumArtist(id.clone())),
             Self::Genre(true, folded) => Some(SeedArm::Genre(folded.clone())),
             Self::Year(low, high) => Some(SeedArm::Year {
                 low: *low,
@@ -162,13 +196,20 @@ impl CompiledRule {
             Self::LastPlayedInLast(cutoff_ms) => Some(SeedArm::RecentPlay {
                 cutoff_ms: *cutoff_ms,
             }),
+            Self::DateAddedInLast(cutoff_ms) => Some(SeedArm::Added {
+                cutoff_ms: *cutoff_ms,
+            }),
             Self::RatingUnrated
             | Self::Favorite(false)
             | Self::Artist(false, _)
+            | Self::AlbumArtist(false, _)
             | Self::Genre(false, _)
             | Self::PlayCount(_, _)
             | Self::LastPlayedNotInLast(_)
-            | Self::LastPlayedNever => None,
+            | Self::LastPlayedNever
+            | Self::DateAddedNotInLast(_)
+            | Self::Duration(_, _)
+            | Self::Lossless(_) => None,
         }
     }
 
@@ -177,6 +218,7 @@ impl CompiledRule {
             Self::Favorite(false) => Some(SeedArm::Favorite),
             Self::RatingUnrated => Some(SeedArm::Rating { low: 1, high: 5 }),
             Self::Artist(false, id) => Some(SeedArm::Artist(id.clone())),
+            Self::AlbumArtist(false, id) => Some(SeedArm::AlbumArtist(id.clone())),
             Self::Genre(false, folded) => Some(SeedArm::Genre(folded.clone())),
             Self::PlayCount(0, 0) | Self::LastPlayedNever => Some(SeedArm::PlayCount {
                 low: 1,
@@ -185,13 +227,17 @@ impl CompiledRule {
             Self::LastPlayedNotInLast(cutoff_ms) => Some(SeedArm::RecentPlay {
                 cutoff_ms: *cutoff_ms,
             }),
+            Self::DateAddedNotInLast(cutoff_ms) => Some(SeedArm::Added {
+                cutoff_ms: *cutoff_ms,
+            }),
             _ => None,
         }
     }
 
-    fn to_residual_json(&self) -> ResidualRuleJson {
+    fn to_residual_json(&self, g: u32) -> ResidualRuleJson {
         match self {
             Self::RatingRange(low, high) => ResidualRuleJson::new(
+                g,
                 "rating",
                 "range",
                 i64::from(*low),
@@ -199,29 +245,51 @@ impl CompiledRule {
                 String::new(),
             ),
             Self::RatingUnrated => {
-                ResidualRuleJson::new("rating", "is_unrated", 0, 0, String::new())
+                ResidualRuleJson::new(g, "rating", "is_unrated", 0, 0, String::new())
             }
             Self::Favorite(v) => {
-                ResidualRuleJson::new("favorite", "is", i64::from(*v), 0, String::new())
+                ResidualRuleJson::new(g, "favorite", "is", i64::from(*v), 0, String::new())
             }
             Self::Artist(m, id) => {
-                ResidualRuleJson::new("artist", "is", i64::from(*m), 0, id.clone())
+                ResidualRuleJson::new(g, "artist", "is", i64::from(*m), 0, id.clone())
             }
-            Self::Genre(m, g) => ResidualRuleJson::new("genre", "is", i64::from(*m), 0, g.clone()),
+            Self::AlbumArtist(m, id) => {
+                ResidualRuleJson::new(g, "album_artist", "is", i64::from(*m), 0, id.clone())
+            }
+            Self::Genre(m, genre) => {
+                ResidualRuleJson::new(g, "genre", "is", i64::from(*m), 0, genre.clone())
+            }
             Self::Year(low, high) => {
-                ResidualRuleJson::new("year", "range", *low, *high, String::new())
+                ResidualRuleJson::new(g, "year", "range", *low, *high, String::new())
             }
             Self::PlayCount(low, high) => {
-                ResidualRuleJson::new("play_count", "range", *low, *high, String::new())
+                ResidualRuleJson::new(g, "play_count", "range", *low, *high, String::new())
             }
             Self::LastPlayedInLast(cutoff_ms) => {
-                ResidualRuleJson::new("last_played", "in_last", *cutoff_ms, 0, String::new())
+                ResidualRuleJson::new(g, "last_played", "in_last", *cutoff_ms, 0, String::new())
             }
-            Self::LastPlayedNotInLast(cutoff_ms) => {
-                ResidualRuleJson::new("last_played", "not_in_last", *cutoff_ms, 0, String::new())
-            }
+            Self::LastPlayedNotInLast(cutoff_ms) => ResidualRuleJson::new(
+                g,
+                "last_played",
+                "not_in_last",
+                *cutoff_ms,
+                0,
+                String::new(),
+            ),
             Self::LastPlayedNever => {
-                ResidualRuleJson::new("last_played", "never", 0, 0, String::new())
+                ResidualRuleJson::new(g, "last_played", "never", 0, 0, String::new())
+            }
+            Self::DateAddedInLast(cutoff_ms) => {
+                ResidualRuleJson::new(g, "date_added", "in_last", *cutoff_ms, 0, String::new())
+            }
+            Self::DateAddedNotInLast(cutoff_ms) => {
+                ResidualRuleJson::new(g, "date_added", "not_in_last", *cutoff_ms, 0, String::new())
+            }
+            Self::Duration(low, high) => {
+                ResidualRuleJson::new(g, "duration", "range", *low, *high, String::new())
+            }
+            Self::Lossless(v) => {
+                ResidualRuleJson::new(g, "lossless", "is", i64::from(*v), 0, lossless_codec_list())
             }
         }
     }
@@ -231,19 +299,19 @@ impl CompiledRule {
 pub(crate) enum SmartPlan {
     Empty,
     Seeded {
-        mode: MatchMode,
+        mode: TrackMatch,
         seed: SeedBinds,
         residual_json: String,
     },
     Catalog {
-        mode: MatchMode,
+        mode: TrackMatch,
         residual_json: String,
         complement: Option<SeedArm>,
     },
 }
 
 impl SmartPlan {
-    pub(crate) fn active_dispatch(&self) -> Option<(bool, MatchMode)> {
+    pub(crate) fn active_dispatch(&self) -> Option<(bool, TrackMatch)> {
         match self {
             Self::Empty => None,
             Self::Seeded { mode, .. } => Some((true, *mode)),
@@ -252,9 +320,26 @@ impl SmartPlan {
     }
 }
 
-fn encode_residuals(rules: &[CompiledRule]) -> String {
-    let items: Vec<ResidualRuleJson> = rules.iter().map(CompiledRule::to_residual_json).collect();
+fn encode_residual_clauses(clauses: &[Vec<CompiledRule>]) -> String {
+    let items: Vec<ResidualRuleJson> = clauses
+        .iter()
+        .enumerate()
+        .flat_map(|(g, clause)| {
+            let g = u32::try_from(g).unwrap_or(u32::MAX);
+            clause.iter().map(move |rule| rule.to_residual_json(g))
+        })
+        .collect();
     serde_json::to_string(&items).unwrap_or_else(|_| "[]".to_owned())
+}
+
+fn track_match(top: RuleMatch, clauses: &[Vec<CompiledRule>]) -> TrackMatch {
+    let nested = clauses.iter().any(|clause| clause.len() >= 2);
+    match (top, nested) {
+        (RuleMatch::All, true) => TrackMatch::AllOfAny,
+        (RuleMatch::All, false) => TrackMatch::All,
+        (RuleMatch::Any, true) => TrackMatch::AnyOfAll,
+        (RuleMatch::Any, false) => TrackMatch::Any,
+    }
 }
 
 /// Resolve a deduplicated list of artist identifiers through live rows,
@@ -300,98 +385,139 @@ fn resolve_artist_ids(
     Ok(resolve_artists_on_conn(conn, &asked)?.0)
 }
 
-fn compile_rules(
+fn compile_rule(
+    rule: &TrackRule,
+    artist_map: &HashMap<String, String>,
+    now_ms: i64,
+) -> CompiledRule {
+    match rule {
+        TrackRule::Rating { op, value } => match op {
+            RatingOperator::IsUnrated => CompiledRule::RatingUnrated,
+            RatingOperator::Is => {
+                let s = value.unwrap_or(1);
+                CompiledRule::RatingRange(s, s)
+            }
+            RatingOperator::AtLeast => CompiledRule::RatingRange(value.unwrap_or(1), 5),
+            RatingOperator::AtMost => CompiledRule::RatingRange(1, value.unwrap_or(5)),
+        },
+        TrackRule::Favorite { value } => CompiledRule::Favorite(*value),
+        TrackRule::Artist { op, artist_id } => CompiledRule::Artist(
+            *op == MembershipOperator::Is,
+            artist_map
+                .get(artist_id)
+                .cloned()
+                .unwrap_or_else(|| artist_id.clone()),
+        ),
+        TrackRule::AlbumArtist { op, artist_id } => CompiledRule::AlbumArtist(
+            *op == MembershipOperator::Is,
+            artist_map
+                .get(artist_id)
+                .cloned()
+                .unwrap_or_else(|| artist_id.clone()),
+        ),
+        TrackRule::Genre { op, value } => {
+            CompiledRule::Genre(*op == MembershipOperator::Is, fold_text(value))
+        }
+        TrackRule::Year {
+            op,
+            value,
+            min,
+            max,
+        } => {
+            let (low, high) = match op {
+                NumberRangeOperator::Is => {
+                    let y = value.unwrap_or(super::MIN_YEAR);
+                    (y, y)
+                }
+                NumberRangeOperator::AtLeast => {
+                    (value.unwrap_or(super::MIN_YEAR), TRACK_YEAR_UNBOUNDED_MAX)
+                }
+                NumberRangeOperator::AtMost => {
+                    (TRACK_YEAR_UNBOUNDED_MIN, value.unwrap_or(super::MAX_YEAR))
+                }
+                NumberRangeOperator::Between => (
+                    min.unwrap_or(super::MIN_YEAR),
+                    max.unwrap_or(super::MAX_YEAR),
+                ),
+            };
+            CompiledRule::Year(low, high)
+        }
+        TrackRule::PlayCount {
+            op,
+            value,
+            min,
+            max,
+        } => {
+            let (low, high) = match op {
+                NumberRangeOperator::Is => {
+                    let count = i64::from(value.unwrap_or(0));
+                    (count, count)
+                }
+                NumberRangeOperator::AtLeast => (i64::from(value.unwrap_or(1)), i64::MAX),
+                NumberRangeOperator::AtMost => (0, i64::from(value.unwrap_or(0))),
+                NumberRangeOperator::Between => (
+                    i64::from(min.unwrap_or(0)),
+                    i64::from(max.unwrap_or(super::MAX_PLAY_COUNT)),
+                ),
+            };
+            CompiledRule::PlayCount(low, high)
+        }
+        TrackRule::LastPlayed { op, days } => {
+            let cutoff_ms = now_ms.saturating_sub(
+                i64::from(days.unwrap_or(super::MIN_RECENCY_DAYS)).saturating_mul(MS_PER_DAY),
+            );
+            match op {
+                RecencyOperator::InLast => CompiledRule::LastPlayedInLast(cutoff_ms),
+                RecencyOperator::NotInLast => CompiledRule::LastPlayedNotInLast(cutoff_ms),
+                RecencyOperator::Never => CompiledRule::LastPlayedNever,
+            }
+        }
+        TrackRule::DateAdded { op, days } => {
+            let cutoff_ms = now_ms.saturating_sub(i64::from(*days).saturating_mul(MS_PER_DAY));
+            match op {
+                WindowOperator::InLast => CompiledRule::DateAddedInLast(cutoff_ms),
+                WindowOperator::NotInLast => CompiledRule::DateAddedNotInLast(cutoff_ms),
+            }
+        }
+        TrackRule::Duration {
+            op,
+            value,
+            min,
+            max,
+        } => {
+            let (low, high) = match op {
+                super::DurationOperator::AtLeast => (i64::from(value.unwrap_or(1)), i64::MAX),
+                super::DurationOperator::AtMost => (0, i64::from(value.unwrap_or(0))),
+                super::DurationOperator::Between => {
+                    (i64::from(min.unwrap_or(0)), i64::from(max.unwrap_or(0)))
+                }
+            };
+            CompiledRule::Duration(low, high)
+        }
+        TrackRule::Lossless { value } => CompiledRule::Lossless(*value),
+    }
+}
+
+fn compile_clauses(
     group: &TrackRuleGroup,
     artist_map: &HashMap<String, String>,
     now_ms: i64,
-) -> Vec<CompiledRule> {
-    group
-        .rules
+) -> Vec<Vec<CompiledRule>> {
+    let mut clauses: Vec<Vec<CompiledRule>> = group
+        .rules()
         .iter()
-        .map(|rule| match rule {
-            TrackRule::Rating { op, value } => match op {
-                RatingOperator::IsUnrated => CompiledRule::RatingUnrated,
-                RatingOperator::Is => {
-                    let s = value.unwrap_or(1);
-                    CompiledRule::RatingRange(s, s)
-                }
-                RatingOperator::AtLeast => CompiledRule::RatingRange(value.unwrap_or(1), 5),
-                RatingOperator::AtMost => CompiledRule::RatingRange(1, value.unwrap_or(5)),
-            },
-            TrackRule::Favorite { value } => CompiledRule::Favorite(*value),
-            TrackRule::Artist { op, artist_id } => CompiledRule::Artist(
-                *op == MembershipOperator::Is,
-                artist_map
-                    .get(artist_id)
-                    .cloned()
-                    .unwrap_or_else(|| artist_id.clone()),
-            ),
-            TrackRule::Genre { op, value } => {
-                CompiledRule::Genre(*op == MembershipOperator::Is, fold_text(value))
-            }
-            TrackRule::Year {
-                op,
-                value,
-                min,
-                max,
-            } => {
-                let (low, high) = match op {
-                    NumberRangeOperator::Is => {
-                        let y = value.unwrap_or(super::MIN_YEAR);
-                        (y, y)
-                    }
-                    NumberRangeOperator::AtLeast => {
-                        (value.unwrap_or(super::MIN_YEAR), TRACK_YEAR_UNBOUNDED_MAX)
-                    }
-                    NumberRangeOperator::AtMost => {
-                        (TRACK_YEAR_UNBOUNDED_MIN, value.unwrap_or(super::MAX_YEAR))
-                    }
-                    NumberRangeOperator::Between => (
-                        min.unwrap_or(super::MIN_YEAR),
-                        max.unwrap_or(super::MAX_YEAR),
-                    ),
-                };
-                CompiledRule::Year(low, high)
-            }
-            TrackRule::PlayCount {
-                op,
-                value,
-                min,
-                max,
-            } => {
-                let (low, high) = match op {
-                    NumberRangeOperator::Is => {
-                        let count = i64::from(value.unwrap_or(0));
-                        (count, count)
-                    }
-                    NumberRangeOperator::AtLeast => (i64::from(value.unwrap_or(1)), i64::MAX),
-                    NumberRangeOperator::AtMost => (0, i64::from(value.unwrap_or(0))),
-                    NumberRangeOperator::Between => (
-                        i64::from(min.unwrap_or(0)),
-                        i64::from(max.unwrap_or(super::MAX_PLAY_COUNT)),
-                    ),
-                };
-                CompiledRule::PlayCount(low, high)
-            }
-            TrackRule::LastPlayed { op, days } => match op {
-                RecencyOperator::InLast => {
-                    let cutoff_ms = now_ms.saturating_sub(
-                        i64::from(days.unwrap_or(super::MIN_RECENCY_DAYS))
-                            .saturating_mul(MS_PER_DAY),
-                    );
-                    CompiledRule::LastPlayedInLast(cutoff_ms)
-                }
-                RecencyOperator::NotInLast => {
-                    let cutoff_ms = now_ms.saturating_sub(
-                        i64::from(days.unwrap_or(super::MIN_RECENCY_DAYS))
-                            .saturating_mul(MS_PER_DAY),
-                    );
-                    CompiledRule::LastPlayedNotInLast(cutoff_ms)
-                }
-                RecencyOperator::Never => CompiledRule::LastPlayedNever,
-            },
-        })
-        .collect()
+        .map(|rule| vec![compile_rule(rule, artist_map, now_ms)])
+        .collect();
+    for subgroup in group.groups() {
+        clauses.push(
+            subgroup
+                .rules()
+                .iter()
+                .map(|rule| compile_rule(rule, artist_map, now_ms))
+                .collect(),
+        );
+    }
+    clauses
 }
 
 pub(crate) fn probe_arm(conn: &Connection, user_id: &str, arm: &SeedArm) -> rusqlite::Result<u64> {
@@ -432,8 +558,30 @@ pub(crate) fn probe_arm(conn: &Connection, user_id: &str, arm: &SeedArm) -> rusq
             sql::track_seed_probe(TrackSeedProbe::Recent),
             vec![Value::Text(user_id.to_owned()), Value::Integer(*cutoff_ms)],
         ),
+        SeedArm::Added { cutoff_ms } => (
+            sql::track_seed_probe(TrackSeedProbe::Added),
+            vec![Value::Integer(*cutoff_ms)],
+        ),
+        SeedArm::AlbumArtist(id) => (
+            sql::track_seed_probe(TrackSeedProbe::AlbumArtist),
+            vec![Value::Text(id.clone()), Value::Text(id.clone())],
+        ),
     };
     scalar::<i64>(conn, &sql_text, &binds).map(unsigned)
+}
+
+fn probe_cached(
+    conn: &Connection,
+    user_id: &str,
+    arm: &SeedArm,
+    memo: &mut HashMap<SeedArm, u64>,
+) -> rusqlite::Result<u64> {
+    if let Some(count) = memo.get(arm) {
+        return Ok(*count);
+    }
+    let count = probe_arm(conn, user_id, arm)?;
+    memo.insert(arm.clone(), count);
+    Ok(count)
 }
 
 /// Resolve artists, probe positive seed arms (`LIMIT 5001`), and pick the
@@ -466,134 +614,209 @@ pub(crate) fn plan_track_rules_with_artists(
     artist_map: &HashMap<String, String>,
     now_ms: i64,
 ) -> rusqlite::Result<SmartPlan> {
-    let compiled = compile_rules(group, artist_map, now_ms);
-    match group.mode {
-        RuleMatch::All => plan_all(conn, user_id, compiled, effective_favorites),
-        RuleMatch::Any => plan_any(conn, user_id, compiled, effective_favorites),
+    let clauses = compile_clauses(group, artist_map, now_ms);
+    let mut probes = HashMap::new();
+    match group.mode() {
+        RuleMatch::All => plan_all(conn, user_id, clauses, effective_favorites, &mut probes),
+        RuleMatch::Any => plan_any(conn, user_id, clauses, effective_favorites, &mut probes),
     }
+}
+
+struct Candidate {
+    clause: Option<usize>,
+    arms: Vec<SeedArm>,
 }
 
 fn plan_all(
     conn: &Connection,
     user_id: &str,
-    compiled: Vec<CompiledRule>,
+    clauses: Vec<Vec<CompiledRule>>,
     effective_favorites: bool,
+    probes: &mut HashMap<SeedArm, u64>,
 ) -> rusqlite::Result<SmartPlan> {
-    let mut candidates: Vec<(Option<usize>, SeedArm)> = Vec::new();
+    let mut candidates: Vec<Candidate> = Vec::new();
     let mut has_fav_true = false;
-    for (idx, rule) in compiled.iter().enumerate() {
-        if let Some(arm) = rule.positive_arm() {
-            has_fav_true |= arm == SeedArm::Favorite;
-            candidates.push((Some(idx), arm));
+    for (index, clause) in clauses.iter().enumerate() {
+        if clause.len() == 1 {
+            if let Some(arm) = clause[0].positive_arm() {
+                if arm == SeedArm::Favorite {
+                    has_fav_true = true;
+                }
+                candidates.push(Candidate {
+                    clause: Some(index),
+                    arms: vec![arm],
+                });
+            }
+        } else if let Some(arms) = clause
+            .iter()
+            .map(CompiledRule::positive_arm)
+            .collect::<Option<Vec<_>>>()
+        {
+            candidates.push(Candidate {
+                clause: Some(index),
+                arms,
+            });
         }
     }
     if effective_favorites && !has_fav_true {
-        candidates.push((None, SeedArm::Favorite));
+        candidates.push(Candidate {
+            clause: None,
+            arms: vec![SeedArm::Favorite],
+        });
     }
     if candidates.is_empty() {
-        let complement = (compiled.len() == 1 && !effective_favorites)
-            .then(|| compiled[0].complement_arm())
+        let complement = (clauses.len() == 1 && clauses[0].len() == 1 && !effective_favorites)
+            .then(|| clauses[0][0].complement_arm())
             .flatten();
         return Ok(SmartPlan::Catalog {
-            mode: MatchMode::All,
-            residual_json: encode_residuals(&compiled),
+            mode: track_match(RuleMatch::All, &clauses),
+            residual_json: encode_residual_clauses(&clauses),
             complement,
         });
     }
-    let mut best: Option<(u64, Option<usize>, SeedArm)> = None;
-    for (rule_idx, arm) in candidates {
-        let n = probe_arm(conn, user_id, &arm)?;
-        if n == 0 {
+    let mut best: Option<(u64, usize)> = None;
+    for (candidate_idx, candidate) in candidates.iter().enumerate() {
+        let mut total = 0_u64;
+        let mut over_cap = false;
+        for arm in &candidate.arms {
+            total = total.saturating_add(probe_cached(conn, user_id, arm, probes)?);
+            if total > SEED_CAP {
+                over_cap = true;
+                break;
+            }
+        }
+        if total == 0 {
             return Ok(SmartPlan::Empty);
         }
-        if best.as_ref().is_none_or(|(best_n, _, _)| n < *best_n) {
-            best = Some((n, rule_idx, arm));
-            if n <= EARLY_STOP_SEED {
+        if !over_cap && best.is_none_or(|(best_n, _)| total < best_n) {
+            best = Some((total, candidate_idx));
+            if total <= EARLY_STOP_SEED {
                 break;
             }
         }
     }
-    if let Some((best_n, chosen_idx, chosen_arm)) = best
-        && best_n <= SEED_CAP
-    {
-        let chosen_is_fav = chosen_arm == SeedArm::Favorite;
-        let mut residuals: Vec<CompiledRule> = compiled
-            .into_iter()
-            .enumerate()
-            .filter(|(idx, _)| Some(*idx) != chosen_idx)
-            .map(|(_, rule)| rule)
-            .collect();
-        if effective_favorites && !chosen_is_fav {
-            residuals.push(CompiledRule::Favorite(true));
-        }
-        return Ok(SmartPlan::Seeded {
-            mode: MatchMode::All,
-            seed: SeedBinds::from_arm(chosen_arm),
-            residual_json: encode_residuals(&residuals),
+    let Some((_, candidate_idx)) = best.filter(|(best_n, _)| *best_n <= SEED_CAP) else {
+        return Ok(SmartPlan::Catalog {
+            mode: track_match(RuleMatch::All, &clauses),
+            residual_json: encode_residual_clauses(&clauses),
+            complement: None,
         });
+    };
+    let chosen = &candidates[candidate_idx];
+    let satisfied_favorites = chosen.clause.is_some_and(|index| {
+        clauses[index].len() == 1 && clauses[index][0].positive_arm() == Some(SeedArm::Favorite)
+    }) || (chosen.clause.is_none() && chosen.arms == [SeedArm::Favorite]);
+    let mut residuals: Vec<Vec<CompiledRule>> = clauses
+        .iter()
+        .enumerate()
+        .filter(|(index, _)| chosen.clause != Some(*index))
+        .map(|(_, clause)| clause.clone())
+        .collect();
+    if effective_favorites && !satisfied_favorites {
+        residuals.push(vec![CompiledRule::Favorite(true)]);
     }
-    Ok(SmartPlan::Catalog {
-        mode: MatchMode::All,
-        residual_json: encode_residuals(&compiled),
-        complement: None,
+    let mut seed = SeedBinds::default();
+    for arm in &chosen.arms {
+        seed.push(arm.clone());
+    }
+    Ok(SmartPlan::Seeded {
+        mode: track_match(RuleMatch::All, &residuals),
+        seed,
+        residual_json: encode_residual_clauses(&residuals),
     })
 }
 
 fn plan_any(
     conn: &Connection,
     user_id: &str,
-    compiled: Vec<CompiledRule>,
+    clauses: Vec<Vec<CompiledRule>>,
     effective_favorites: bool,
+    probes: &mut HashMap<SeedArm, u64>,
 ) -> rusqlite::Result<SmartPlan> {
     if effective_favorites {
-        let fav_n = probe_arm(conn, user_id, &SeedArm::Favorite)?;
+        let fav_n = probe_cached(conn, user_id, &SeedArm::Favorite, probes)?;
         if fav_n == 0 {
             return Ok(SmartPlan::Empty);
         }
+        let mode = track_match(RuleMatch::Any, &clauses);
+        let residual_json = encode_residual_clauses(&clauses);
         if fav_n <= SEED_CAP {
             return Ok(SmartPlan::Seeded {
-                mode: MatchMode::Any,
+                mode,
                 seed: SeedBinds::from_arm(SeedArm::Favorite),
-                residual_json: encode_residuals(&compiled),
+                residual_json,
             });
         }
         return Ok(SmartPlan::Catalog {
-            mode: MatchMode::Any,
-            residual_json: encode_residuals(&compiled),
+            mode,
+            residual_json,
             complement: None,
         });
     }
-    if let Some(arms) = compiled
-        .iter()
-        .map(CompiledRule::positive_arm)
-        .collect::<Option<Vec<_>>>()
-    {
-        let mut sum: u64 = 0;
-        let mut seed = SeedBinds::default();
-        for arm in arms {
-            sum = sum.saturating_add(probe_arm(conn, user_id, &arm)?);
-            if sum > SEED_CAP {
-                return Ok(SmartPlan::Catalog {
-                    mode: MatchMode::Any,
-                    residual_json: encode_residuals(&compiled),
-                    complement: None,
-                });
-            }
-            seed.push(arm);
+    let mut kept: Vec<(usize, SeedArm)> = Vec::new();
+    let mut sum = 0_u64;
+    for (index, clause) in clauses.iter().enumerate() {
+        let mut arms = clause
+            .iter()
+            .filter_map(CompiledRule::positive_arm)
+            .collect::<Vec<_>>();
+        if arms.is_empty() {
+            return Ok(SmartPlan::Catalog {
+                mode: track_match(RuleMatch::Any, &clauses),
+                residual_json: encode_residual_clauses(&clauses),
+                complement: None,
+            });
         }
-        return Ok(if sum == 0 {
-            SmartPlan::Empty
-        } else {
-            SmartPlan::Seeded {
-                mode: MatchMode::Any,
-                seed,
-                residual_json: "[]".to_owned(),
+        let mut chosen: Option<(SeedArm, u64)> = None;
+        for arm in arms.drain(..) {
+            let count = probe_cached(conn, user_id, &arm, probes)?;
+            if count == 0 {
+                chosen = Some((arm, 0));
+                break;
             }
-        });
+            if chosen.as_ref().is_none_or(|(_, best)| count < *best) {
+                chosen = Some((arm, count));
+            }
+        }
+        let Some((arm, count)) = chosen else {
+            continue;
+        };
+        if count == 0 {
+            continue;
+        }
+        sum = sum.saturating_add(count);
+        if sum > SEED_CAP {
+            return Ok(SmartPlan::Catalog {
+                mode: track_match(RuleMatch::Any, &clauses),
+                residual_json: encode_residual_clauses(&clauses),
+                complement: None,
+            });
+        }
+        kept.push((index, arm));
     }
-    Ok(SmartPlan::Catalog {
-        mode: MatchMode::Any,
-        residual_json: encode_residuals(&compiled),
-        complement: None,
+    if kept.is_empty() {
+        return Ok(SmartPlan::Empty);
+    }
+    let kept_clauses: Vec<Vec<CompiledRule>> = kept
+        .iter()
+        .map(|(index, _)| clauses[*index].clone())
+        .collect();
+    let mut seed = SeedBinds::default();
+    for (_, arm) in &kept {
+        seed.push(arm.clone());
+    }
+    let exact = kept_clauses.iter().all(|clause| clause.len() == 1);
+    Ok(SmartPlan::Seeded {
+        mode: if exact {
+            TrackMatch::Any
+        } else {
+            TrackMatch::AnyOfAll
+        },
+        seed,
+        residual_json: if exact {
+            "[]".to_owned()
+        } else {
+            encode_residual_clauses(&kept_clauses)
+        },
     })
 }

@@ -20,6 +20,10 @@ export type SmartPlaylistInput = components['schemas']['SmartPlaylistInput'];
 export type CreateSmartPlaylist = components['schemas']['CreateSmartPlaylist'];
 export type SmartPlaylistSort = components['schemas']['SmartPlaylistSort'];
 export type ListOrder = components['schemas']['ListOrder'];
+export type NspImport = components['schemas']['NspImport'];
+export type NspImportRequest = components['schemas']['NspImportRequest'];
+export type NspNote = components['schemas']['NspNote'];
+export type NspReason = components['schemas']['NspReason'];
 const userId = () => authStore.user?.id;
 
 /** Songs shown per read as the list scrolls. */
@@ -29,7 +33,11 @@ const SORT_LABELS: Record<SmartPlaylistSort, string> = {
 	title: 'Title',
 	date_added: 'Date added',
 	artist: 'Artist',
-	album: 'Album'
+	album: 'Album',
+	random: 'Random',
+	play_count: 'Play count',
+	rating: 'Rating',
+	last_played: 'Last played'
 };
 
 /** Short sort label for smart playlist facts lines (e.g. "Date added (desc)"). */
@@ -48,12 +56,17 @@ export const fetchSmartTracks = (
 	id: string,
 	cursor: string | null,
 	limit: number,
-	signal?: AbortSignal
+	signal?: AbortSignal,
+	seed?: number
 ) =>
 	api.v3.GET(
 		v3('/api/v3/smart-playlists/{playlist_id}/tracks', {
 			path: { playlist_id: id },
-			query: { cursor: cursor ?? undefined, limit }
+			query: {
+				cursor: cursor ?? undefined,
+				limit,
+				...(cursor === null && seed !== undefined ? { seed } : {})
+			}
 		}),
 		{ signal }
 	);
@@ -85,18 +98,43 @@ export const getSmartPlaylistQuery = (getId: Getter<string>) =>
 	});
 
 /** The matching tracks, read a page at a time as the list scrolls. */
-export const getSmartTracksQuery = (getId: Getter<string>) =>
-	createInfiniteQuery(() => {
+export const getSmartTracksQuery = (getId: Getter<string>) => {
+	// One shuffle seed per mount, outside the query key: refetches keep the
+	// same random order and non-random sorts ignore it.
+	const seed = Math.floor(Math.random() * 0x1_0000_0000);
+	return createInfiniteQuery(() => {
 		const id = getId();
 		return {
 			queryKey: keys.smartTracks(userId(), id),
 			enabled: Boolean(userId()),
 			staleTime: STALE_LIVE,
 			initialPageParam: null as string | null,
-			queryFn: ({ pageParam, signal }) => fetchSmartTracks(id, pageParam, SHOWN_PAGE, signal),
+			queryFn: ({ pageParam, signal }) =>
+				fetchSmartTracks(id, pageParam, SHOWN_PAGE, signal, pageParam === null ? seed : undefined),
 			getNextPageParam: (last: SmartTracksPage) => last.next_cursor ?? undefined
 		};
 	});
+};
+
+/** Read a `.nsp` file's text into a draft and report; nothing is saved. */
+export const createImportSmartPlaylistMutation = () =>
+	createAppMutation(() => ({
+		mutationFn: ({
+			content,
+			fileName,
+			signal
+		}: {
+			content: string;
+			fileName?: string | null;
+			signal?: AbortSignal;
+		}) =>
+			api.v3.POST(
+				v3('/api/v3/smart-playlists/import'),
+				{ content, ...(fileName ? { file_name: fileName } : {}) },
+				{ signal }
+			),
+		effects: () => []
+	}));
 
 function refreshOnConflict(
 	client: ReturnType<typeof useQueryClient>,

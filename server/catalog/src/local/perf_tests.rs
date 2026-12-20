@@ -259,10 +259,30 @@ async fn explain(db: &Db, text: &str, binds: &[ExplainBind<'_>]) -> Vec<String> 
     .await
 }
 
+/// Anonymous positional parameters in `text`, skipping `?` inside string
+/// literals (cover URLs carry `?size=250`).
+fn sql_parameters(text: &str) -> usize {
+    let mut count = 0;
+    let mut in_string = false;
+    let mut chars = text.chars().peekable();
+    while let Some(ch) = chars.next() {
+        if ch == '\'' {
+            if in_string && chars.peek() == Some(&'\'') {
+                chars.next();
+            } else {
+                in_string = !in_string;
+            }
+        } else if ch == '?' && !in_string {
+            count += 1;
+        }
+    }
+    count
+}
+
 /// The plan's detail lines for `text` with every parameter bound NULL: a
 /// plan does not depend on the values.
 async fn explain_unbound(db: &Db, text: &str) -> Vec<String> {
-    let binds = vec![Value::Null; text.matches('?').count()];
+    let binds = vec![Value::Null; sql_parameters(text)];
     fetch(db, &format!("EXPLAIN QUERY PLAN {text}"), binds, |row| {
         row.get(3)
     })
@@ -274,7 +294,7 @@ async fn explain_unbound(db: &Db, text: &str) -> Vec<String> {
 /// to NULL.
 async fn explain_view(db: &Db, text: &str) -> Vec<String> {
     let text = format!("EXPLAIN QUERY PLAN {text}");
-    let values = vec![Value::Null; text.matches('?').count()];
+    let values = vec![Value::Null; sql_parameters(&text)];
     db.read(
         "perf view plan",
         move |conn| -> Result<Vec<String>, DbError> {
@@ -289,7 +309,7 @@ async fn explain_view(db: &Db, text: &str) -> Vec<String> {
 /// The plan lines of `text`'s own query, without its subqueries', every
 /// parameter bound NULL.
 async fn explain_outer(db: &Db, text: &str) -> Vec<String> {
-    let binds = vec![Value::Null; text.matches('?').count()];
+    let binds = vec![Value::Null; sql_parameters(text)];
     let lines: Vec<(i64, String)> =
         fetch(db, &format!("EXPLAIN QUERY PLAN {text}"), binds, |row| {
             Ok((row.get(1)?, row.get(3)?))
@@ -305,7 +325,7 @@ async fn explain_outer(db: &Db, text: &str) -> Vec<String> {
 /// The plan lines of `text` outside its correlated subqueries, every
 /// parameter bound NULL.
 async fn explain_uncorrelated(db: &Db, text: &str) -> Vec<String> {
-    let binds = vec![Value::Null; text.matches('?').count()];
+    let binds = vec![Value::Null; sql_parameters(text)];
     let lines: Vec<(i64, i64, String)> =
         fetch(db, &format!("EXPLAIN QUERY PLAN {text}"), binds, |row| {
             Ok((row.get(0)?, row.get(1)?, row.get(3)?))
@@ -10552,11 +10572,14 @@ async fn perf_100k_player_pages_hold_p95() {
 async fn smart_track_rules_plans_seed_narrow_and_cap_broad_rules() {
     use local::rules::plan::{SmartPlan, plan_track_rules};
     use local::rules::sql::{
-        CURRENT_ARTISTS, MatchMode, SmartTrackShape, TrackSeedProbe, smart_track_seeded_count_like,
-        smart_track_seeded_page_like, track_seed_probe,
+        CURRENT_ARTISTS, SmartSort, SmartTrackShape, SummarySort, TrackMatch, TrackSeedProbe,
+        smart_playlist_catalog_count, smart_playlist_catalog_covers, smart_playlist_summary_seeded,
+        smart_track_catalog_page_like, smart_track_seeded_count_like, smart_track_seeded_page_like,
+        track_seed_probe,
     };
     use local::rules::{MembershipOperator, RatingOperator, RuleMatch, TrackRule, TrackRuleGroup};
     use local::stores::TrackRulesFilter;
+    use local::view::sql::MineRule;
 
     let fixture = seed_small().await;
     write_batch(
@@ -10573,8 +10596,20 @@ async fn smart_track_rules_plans_seed_narrow_and_cap_broad_rules() {
     .await;
 
     // 1. Seeded page & count plans MUST reach `local_tracks t` strictly by PK, never SCAN or availability walk.
-    for sort in [TrackSort::Title, TrackSort::Favorited] {
-        for mode in [MatchMode::All, MatchMode::Any] {
+    for sort in [
+        SmartSort::Title,
+        SmartSort::Favorited,
+        SmartSort::Random,
+        SmartSort::Plays,
+        SmartSort::Rating,
+        SmartSort::LastPlayed,
+    ] {
+        for mode in [
+            TrackMatch::All,
+            TrackMatch::Any,
+            TrackMatch::AllOfAny,
+            TrackMatch::AnyOfAll,
+        ] {
             let page_sql = smart_track_seeded_page_like(
                 sort,
                 SmartTrackShape {
@@ -10600,11 +10635,32 @@ async fn smart_track_rules_plans_seed_narrow_and_cap_broad_rules() {
                 }),
                 "sort={sort:?} mode={mode:?} must never scan local_tracks: {plan:?}"
             );
+            match sort {
+                SmartSort::Plays | SmartSort::LastPlayed => assert!(
+                    plan.iter()
+                        .any(|line| line.contains("idx_play_history_user_track")),
+                    "sort={sort:?} must join play history by covering index: {plan:?}"
+                ),
+                SmartSort::Rating => assert!(
+                    plan.iter().any(|line| line.contains("SEARCH ur_s USING")),
+                    "rating sort must probe catalog_user_ratings by key: {plan:?}"
+                ),
+                _ => {}
+            }
+            if matches!(mode, TrackMatch::AllOfAny | TrackMatch::AnyOfAll) {
+                assert_eq!(
+                    plan.iter()
+                        .filter(|line| line.starts_with("MATERIALIZE residual_clauses"))
+                        .count(),
+                    1,
+                    "seeded page sort={sort:?} mode={mode:?} must materialize residual_clauses once: {plan:?}"
+                );
+            }
         }
     }
     let count_plan = explain_unbound(
         fixture.db(),
-        &smart_track_seeded_count_like(MatchMode::All, ViewRule::Everything),
+        &smart_track_seeded_count_like(TrackMatch::All, ViewRule::Everything),
     )
     .await;
     assert!(
@@ -10613,26 +10669,113 @@ async fn smart_track_rules_plans_seed_narrow_and_cap_broad_rules() {
             .any(|line| line.starts_with("SEARCH t USING ") && line.contains("(id=?")),
         "seeded count must reach local_tracks by id key: {count_plan:?}"
     );
+    // Catalog personal-sort pages and summary counts stay index-driven;
+    // nested modes materialize residual_clauses once and catalog play order
+    // never builds a temp B-tree for GROUP BY.
+    for sort in [SmartSort::Plays, SmartSort::Rating, SmartSort::LastPlayed] {
+        for mode in [TrackMatch::AllOfAny, TrackMatch::AnyOfAll] {
+            let page = smart_track_catalog_page_like(
+                sort,
+                SmartTrackShape {
+                    mode,
+                    descending: false,
+                    after_cursor: false,
+                },
+                ViewLead::Everything,
+            );
+            let plan = explain_unbound(fixture.db(), &page).await;
+            assert_eq!(
+                plan.iter()
+                    .filter(|line| line.starts_with("MATERIALIZE residual_clauses"))
+                    .count(),
+                1,
+                "catalog page sort={sort:?} mode={mode:?} must materialize residual_clauses once: {plan:?}"
+            );
+            match sort {
+                SmartSort::Plays | SmartSort::LastPlayed => {
+                    assert!(
+                        plan.iter()
+                            .any(|line| line.contains("idx_play_history_user_track")),
+                        "catalog page sort={sort:?} must join play history by covering index: {plan:?}"
+                    );
+                    assert!(
+                        !plan
+                            .iter()
+                            .any(|line| line.contains("USE TEMP B-TREE FOR GROUP BY")),
+                        "catalog page sort={sort:?} must not build a temp B-tree for GROUP BY: {plan:?}"
+                    );
+                    assert!(
+                        !plan.iter().any(|line| line.starts_with("SCAN h")
+                            || line.starts_with("SCAN library_play_history")),
+                        "catalog page sort={sort:?} must never scan play history: {plan:?}"
+                    );
+                }
+                SmartSort::Rating => {
+                    assert!(
+                        plan.iter().any(|line| line.contains("SEARCH ur_s USING")),
+                        "catalog page rating sort must probe catalog_user_ratings by key: {plan:?}"
+                    );
+                    assert!(
+                        !plan.iter().any(|line| line.starts_with("SCAN ur_s")),
+                        "catalog page rating sort must never scan ratings: {plan:?}"
+                    );
+                }
+                _ => {}
+            }
+        }
+    }
+    let catalog_count = smart_playlist_catalog_count(TrackMatch::AnyOfAll, MineRule::Everything);
+    let count_plan = explain_unbound(fixture.db(), &catalog_count).await;
+    assert_eq!(
+        count_plan
+            .iter()
+            .filter(|line| line.starts_with("MATERIALIZE residual_clauses"))
+            .count(),
+        1,
+        "catalog summary count must materialize residual_clauses once: {count_plan:?}"
+    );
 
-    // 2. All 5 covering-index probes (including Year) and CURRENT_ARTISTS never scan large tables.
+    // 2. All covering-index probes (including Year, Added and AlbumArtist) and CURRENT_ARTISTS never scan large tables.
     for probe in [
         TrackSeedProbe::Favorite,
         TrackSeedProbe::Rating,
         TrackSeedProbe::Artist,
         TrackSeedProbe::Genre,
         TrackSeedProbe::Year,
+        TrackSeedProbe::Plays,
+        TrackSeedProbe::Recent,
+        TrackSeedProbe::Added,
+        TrackSeedProbe::AlbumArtist,
     ] {
         let plan = explain_unbound(fixture.db(), &track_seed_probe(probe)).await;
         assert!(
             plan.iter().any(|line| line.starts_with("SEARCH ")),
             "probe {probe:?} must SEARCH by index: {plan:?}"
         );
-        if probe == TrackSeedProbe::Year {
-            assert!(
+        match probe {
+            TrackSeedProbe::Year => assert!(
                 plan.iter()
                     .any(|line| line.contains("idx_local_tracks_year_id")),
                 "Year probe must use idx_local_tracks_year_id: {plan:?}"
-            );
+            ),
+            TrackSeedProbe::Added => assert!(
+                plan.iter()
+                    .any(|line| line.contains("idx_local_tracks_recent")),
+                "Added probe must use idx_local_tracks_recent: {plan:?}"
+            ),
+            TrackSeedProbe::AlbumArtist => {
+                assert!(
+                    plan.iter()
+                        .any(|line| line.contains("idx_local_albums_artist_id")),
+                    "AlbumArtist probe must use idx_local_albums_artist_id: {plan:?}"
+                );
+                assert!(
+                    plan.iter()
+                        .any(|line| line.contains("idx_local_album_artists_reverse")),
+                    "AlbumArtist probe must use idx_local_album_artists_reverse: {plan:?}"
+                );
+            }
+            _ => {}
         }
         assert!(
             !plan
@@ -10648,22 +10791,37 @@ async fn smart_track_rules_plans_seed_narrow_and_cap_broad_rules() {
             .any(|line| line.contains("SCAN local_artists") || line.contains("SCAN a")),
         "CURRENT_ARTISTS must probe local_artists by PK/alias: {artist_plan:?}"
     );
+    let folded_artists =
+        crate::collections::smart_playlists::sql::artists_by_folded_name(MineRule::Everything);
+    let folded_artists_plan = explain_unbound(fixture.db(), &folded_artists).await;
+    assert!(
+        folded_artists_plan
+            .iter()
+            .any(|line| line.contains("idx_local_artists_folded")),
+        "ARTISTS_BY_FOLDED_NAME must use idx_local_artists_folded: {folded_artists_plan:?}"
+    );
+    assert!(
+        !folded_artists_plan
+            .iter()
+            .any(|line| line.starts_with("SCAN a") || line.starts_with("SCAN local_artists")),
+        "ARTISTS_BY_FOLDED_NAME must never scan local_artists: {folded_artists_plan:?}"
+    );
 
     // 3. Planner chooses Seeded for selective `rating >= 4 AND favorite = false`
     //    and `rating >= 4 AND genre is_not Holiday` (so residuals run only on seeded tracks).
-    let rating_not_fav = TrackRuleGroup {
-        mode: RuleMatch::All,
-        rules: vec![
+    let rating_not_fav = TrackRuleGroup::flat(
+        RuleMatch::All,
+        vec![
             TrackRule::Rating {
                 op: RatingOperator::AtLeast,
                 value: Some(4),
             },
             TrackRule::Favorite { value: false },
         ],
-    };
-    let rating_not_holiday = TrackRuleGroup {
-        mode: RuleMatch::All,
-        rules: vec![
+    );
+    let rating_not_holiday = TrackRuleGroup::flat(
+        RuleMatch::All,
+        vec![
             TrackRule::Rating {
                 op: RatingOperator::AtLeast,
                 value: Some(4),
@@ -10673,7 +10831,7 @@ async fn smart_track_rules_plans_seed_narrow_and_cap_broad_rules() {
                 value: "Holiday".to_owned(),
             },
         ],
-    };
+    );
     for group in [rating_not_fav, rating_not_holiday] {
         let plan = fixture
             .db()
@@ -10686,7 +10844,7 @@ async fn smart_track_rules_plans_seed_narrow_and_cap_broad_rules() {
             matches!(
                 plan,
                 SmartPlan::Seeded {
-                    mode: MatchMode::All,
+                    mode: TrackMatch::All,
                     ..
                 }
             ),
@@ -10728,13 +10886,13 @@ async fn smart_track_rules_plans_seed_narrow_and_cap_broad_rules() {
     )
     .await;
 
-    let broad_group = TrackRuleGroup {
-        mode: RuleMatch::All,
-        rules: vec![TrackRule::Genre {
+    let broad_group = TrackRuleGroup::flat(
+        RuleMatch::All,
+        vec![TrackRule::Genre {
             op: MembershipOperator::Is,
             value: "BroadRock".to_owned(),
         }],
-    };
+    );
     let broad_check = broad_group.clone();
     let plan = fixture
         .db()
@@ -10747,7 +10905,7 @@ async fn smart_track_rules_plans_seed_narrow_and_cap_broad_rules() {
         matches!(
             plan,
             SmartPlan::Catalog {
-                mode: MatchMode::All,
+                mode: TrackMatch::All,
                 ..
             }
         ),
@@ -10775,6 +10933,100 @@ async fn smart_track_rules_plans_seed_narrow_and_cap_broad_rules() {
     assert_eq!(page.total, broad_count as u64);
     assert_eq!(page.items.len(), 25);
     assert!(page.next.is_some());
+
+    // 5. Saved-playlist summary families prepare for every mode and sort:
+    //    seeded summaries stay seed-driven, catalog personal covers use the
+    //    indexed history/rating joins when sorting by plays or rating.
+    for sort in [
+        SummarySort::Title,
+        SummarySort::DateAdded,
+        SummarySort::Artist,
+        SummarySort::Album,
+        SummarySort::Plays,
+        SummarySort::Rating,
+        SummarySort::LastPlayed,
+    ] {
+        for mode in [
+            TrackMatch::All,
+            TrackMatch::Any,
+            TrackMatch::AllOfAny,
+            TrackMatch::AnyOfAll,
+        ] {
+            let summary =
+                smart_playlist_summary_seeded(mode, sort, true, true, MineRule::Everything);
+            let plan = explain_unbound(fixture.db(), &summary).await;
+            assert!(
+                plan.iter()
+                    .any(|line| line.starts_with("SEARCH t USING ") && line.contains("(id=?")),
+                "summary sort={sort:?} mode={mode:?} must reach tracks by id key: {plan:?}"
+            );
+            assert!(
+                !plan.iter().any(|line| {
+                    let mut words = line.split_whitespace();
+                    let verb = words.next();
+                    let table = words.next();
+                    matches!(table, Some("t" | "local_tracks"))
+                        && (verb == Some("SCAN") || line.ends_with("(availability=?)"))
+                }),
+                "summary sort={sort:?} mode={mode:?} must never scan local_tracks: {plan:?}"
+            );
+            match sort {
+                SummarySort::Plays | SummarySort::LastPlayed => assert!(
+                    plan.iter()
+                        .any(|line| line.contains("idx_play_history_user_track")),
+                    "summary sort={sort:?} must join play history by covering index: {plan:?}"
+                ),
+                SummarySort::Rating => assert!(
+                    plan.iter().any(|line| line.contains("SEARCH ur_s USING")),
+                    "summary rating sort must probe catalog_user_ratings by key: {plan:?}"
+                ),
+                _ => {}
+            }
+            if matches!(mode, TrackMatch::AllOfAny | TrackMatch::AnyOfAll) {
+                assert_eq!(
+                    plan.iter()
+                        .filter(|line| line.starts_with("MATERIALIZE residual_clauses"))
+                        .count(),
+                    1,
+                    "summary sort={sort:?} mode={mode:?} must materialize residual_clauses once: {plan:?}"
+                );
+            }
+        }
+        let covers =
+            smart_playlist_catalog_covers(TrackMatch::AnyOfAll, sort, true, MineRule::Everything);
+        let plan = explain_unbound(fixture.db(), &covers).await;
+        match sort {
+            SummarySort::Plays | SummarySort::LastPlayed => {
+                assert!(
+                    plan.iter()
+                        .any(|line| line.contains("idx_play_history_user_track")),
+                    "catalog covers sort={sort:?} must join play history by covering index: {plan:?}"
+                );
+                assert!(
+                    !plan
+                        .iter()
+                        .any(|line| line.contains("USE TEMP B-TREE FOR GROUP BY")),
+                    "catalog covers sort={sort:?} must not build a temp B-tree for GROUP BY: {plan:?}"
+                );
+            }
+            SummarySort::Rating => assert!(
+                plan.iter().any(|line| line.contains("SEARCH ur_s USING")),
+                "catalog covers rating sort must probe catalog_user_ratings by key: {plan:?}"
+            ),
+            _ => {}
+        }
+        if matches!(
+            sort,
+            SummarySort::Plays | SummarySort::LastPlayed | SummarySort::Rating
+        ) {
+            assert!(
+                !plan.iter().any(|line| line.starts_with("SCAN h")
+                    || line.starts_with("SCAN library_play_history")
+                    || line.starts_with("SCAN ur_s")),
+                "catalog covers sort={sort:?} must never scan history or ratings: {plan:?}"
+            );
+        }
+    }
 }
 
 #[tokio::test]
@@ -10992,7 +11244,7 @@ async fn smart_album_and_artist_rule_plans_use_indexes_materialize_genre_and_cap
 async fn smart_track_listening_history_plans_use_covering_indexes_without_temp_group_by() {
     use local::rules::plan::{SmartPlan, plan_track_rules};
     use local::rules::sql::{
-        MatchMode, SmartTrackShape, TrackSeedProbe, smart_track_seeded_count_like,
+        SmartSort, SmartTrackShape, TrackMatch, TrackSeedProbe, smart_track_seeded_count_like,
         smart_track_seeded_page_like, track_seed_probe,
     };
     use local::rules::{
@@ -11027,9 +11279,9 @@ async fn smart_track_listening_history_plans_use_covering_indexes_without_temp_g
 
     // 1. rating >= 4 AND last_played not_in_last 90 seeds on ratings and checks
     //    library_play_history strictly via covering idx_play_history_user_track.
-    let rating_and_stale = TrackRuleGroup {
-        mode: RuleMatch::All,
-        rules: vec![
+    let rating_and_stale = TrackRuleGroup::flat(
+        RuleMatch::All,
+        vec![
             TrackRule::Rating {
                 op: RatingOperator::AtLeast,
                 value: Some(4),
@@ -11039,7 +11291,7 @@ async fn smart_track_listening_history_plans_use_covering_indexes_without_temp_g
                 days: Some(90),
             },
         ],
-    };
+    );
     let group_a = rating_and_stale.clone();
     let plan_a = fixture
         .db()
@@ -11050,7 +11302,7 @@ async fn smart_track_listening_history_plans_use_covering_indexes_without_temp_g
         .expect("plans");
     match &plan_a {
         SmartPlan::Seeded {
-            mode: MatchMode::All,
+            mode: TrackMatch::All,
             seed,
             ..
         } => {
@@ -11062,15 +11314,15 @@ async fn smart_track_listening_history_plans_use_covering_indexes_without_temp_g
 
     // 2. play_count >= 5 seeds via s_plays (CO-ROUTINE streaming idx_play_history_user_track,
     //    zero USE TEMP B-TREE FOR GROUP BY).
-    let plays_5 = TrackRuleGroup {
-        mode: RuleMatch::All,
-        rules: vec![TrackRule::PlayCount {
+    let plays_5 = TrackRuleGroup::flat(
+        RuleMatch::All,
+        vec![TrackRule::PlayCount {
             op: NumberRangeOperator::AtLeast,
             value: Some(5),
             min: None,
             max: None,
         }],
-    };
+    );
     let group_b = plays_5.clone();
     let plan_b = fixture
         .db()
@@ -11081,7 +11333,7 @@ async fn smart_track_listening_history_plans_use_covering_indexes_without_temp_g
         .expect("plans");
     match &plan_b {
         SmartPlan::Seeded {
-            mode: MatchMode::All,
+            mode: TrackMatch::All,
             seed,
             ..
         } => {
@@ -11091,13 +11343,13 @@ async fn smart_track_listening_history_plans_use_covering_indexes_without_temp_g
     }
 
     // 3. last_played in_last 30 seeds via s_recent (covering idx_play_history_user_played_track).
-    let recent_30 = TrackRuleGroup {
-        mode: RuleMatch::All,
-        rules: vec![TrackRule::LastPlayed {
+    let recent_30 = TrackRuleGroup::flat(
+        RuleMatch::All,
+        vec![TrackRule::LastPlayed {
             op: RecencyOperator::InLast,
             days: Some(30),
         }],
-    };
+    );
     let group_c = recent_30.clone();
     let plan_c = fixture
         .db()
@@ -11108,7 +11360,7 @@ async fn smart_track_listening_history_plans_use_covering_indexes_without_temp_g
         .expect("plans");
     match &plan_c {
         SmartPlan::Seeded {
-            mode: MatchMode::All,
+            mode: TrackMatch::All,
             seed,
             ..
         } => {
@@ -11122,18 +11374,64 @@ async fn smart_track_listening_history_plans_use_covering_indexes_without_temp_g
     //    - covering idx_play_history_user_played_track on s_recent
     //    - zero USE TEMP B-TREE FOR GROUP BY
     //    - zero SCAN local_tracks or SCAN library_play_history
-    for sql_text in [
-        smart_track_seeded_page_like(
-            TrackSort::Title,
-            SmartTrackShape {
-                mode: MatchMode::All,
-                descending: false,
-                after_cursor: false,
-            },
-            ViewRule::Everything,
-        ),
-        smart_track_seeded_count_like(MatchMode::All, ViewRule::Everything),
+    let mut plan_texts: Vec<String> = Vec::new();
+    for sort in [
+        SmartSort::Title,
+        SmartSort::Random,
+        SmartSort::Favorited,
+        SmartSort::Plays,
+        SmartSort::Rating,
+        SmartSort::LastPlayed,
     ] {
+        for mode in [
+            TrackMatch::All,
+            TrackMatch::Any,
+            TrackMatch::AllOfAny,
+            TrackMatch::AnyOfAll,
+        ] {
+            let sql_text = smart_track_seeded_page_like(
+                sort,
+                SmartTrackShape {
+                    mode,
+                    descending: false,
+                    after_cursor: false,
+                },
+                ViewRule::Everything,
+            );
+            let lines = explain_unbound(fixture.db(), &sql_text).await;
+            match sort {
+                SmartSort::Plays | SmartSort::LastPlayed => assert!(
+                    lines
+                        .iter()
+                        .any(|l| l.contains("COVERING INDEX idx_play_history_user_track")),
+                    "seeded page sort={sort:?} must use covering idx_play_history_user_track: {lines:?}"
+                ),
+                SmartSort::Rating => assert!(
+                    lines.iter().any(|l| l.contains("SEARCH ur_s USING")),
+                    "seeded page rating sort must probe catalog_user_ratings: {lines:?}"
+                ),
+                _ => {}
+            }
+            assert!(
+                !lines.iter().any(|l| {
+                    let mut words = l.split_whitespace();
+                    let verb = words.next();
+                    let table = words.next();
+                    matches!(
+                        table,
+                        Some("t" | "local_tracks" | "h" | "library_play_history")
+                    ) && (verb == Some("SCAN") || l.ends_with("(availability=?)"))
+                }),
+                "seeded page sort={sort:?} mode={mode:?} must never SCAN local_tracks or library_play_history: {lines:?}"
+            );
+            plan_texts.push(sql_text);
+        }
+    }
+    plan_texts.push(smart_track_seeded_count_like(
+        TrackMatch::All,
+        ViewRule::Everything,
+    ));
+    for sql_text in plan_texts {
         let lines = explain_unbound(fixture.db(), &sql_text).await;
         assert!(
             lines
@@ -11202,4 +11500,282 @@ async fn smart_track_listening_history_plans_use_covering_indexes_without_temp_g
             .any(|l| l.starts_with("SCAN h") || l.starts_with("SCAN library_play_history")),
         "Recent probe must never SCAN library_play_history: {recent_probe_plan:?}"
     );
+}
+
+/// One timed smart playlist or `.nsp` import read on the 100k fixture.
+async fn read_smart_perf(
+    fixture: &Fixture,
+    view: &LibraryView,
+    name: &str,
+    nested: &TrackFilter,
+    broad: &TrackFilter,
+    artist_names: &str,
+) {
+    use local::rules::sql::SmartSort;
+    let after = After::default();
+    let random_after = After {
+        seed: 42,
+        ..After::default()
+    };
+    let limit = 48;
+    match name {
+        "smart_rules_seeded_nested_page" => {
+            fixture
+                .catalog
+                .list_rule_tracks(view, nested, SmartSort::Title, false, limit, &after)
+                .await
+                .expect("lists seeded nested rules");
+        }
+        "smart_rules_catalog_duration_page" => {
+            fixture
+                .catalog
+                .list_rule_tracks(view, broad, SmartSort::Title, false, limit, &after)
+                .await
+                .expect("lists catalog duration rules");
+        }
+        "smart_playlist_seeded_play_count_page" => {
+            fixture
+                .catalog
+                .list_rule_tracks(view, nested, SmartSort::Plays, true, limit, &after)
+                .await
+                .expect("lists seeded play count");
+        }
+        "smart_playlist_seeded_last_played_page" => {
+            fixture
+                .catalog
+                .list_rule_tracks(view, nested, SmartSort::LastPlayed, true, limit, &after)
+                .await
+                .expect("lists seeded last played");
+        }
+        "smart_playlist_seeded_random_page" => {
+            fixture
+                .catalog
+                .list_rule_tracks(view, nested, SmartSort::Random, false, limit, &random_after)
+                .await
+                .expect("lists seeded random");
+        }
+        "smart_playlist_catalog_play_count_page" => {
+            fixture
+                .catalog
+                .list_rule_tracks(view, broad, SmartSort::Plays, true, limit, &after)
+                .await
+                .expect("lists catalog play count");
+        }
+        "smart_playlist_catalog_rating_page" => {
+            fixture
+                .catalog
+                .list_rule_tracks(view, broad, SmartSort::Rating, true, limit, &after)
+                .await
+                .expect("lists catalog rating");
+        }
+        "smart_playlist_catalog_last_played_page" => {
+            fixture
+                .catalog
+                .list_rule_tracks(view, broad, SmartSort::LastPlayed, true, limit, &after)
+                .await
+                .expect("lists catalog last played");
+        }
+        "smart_playlist_catalog_random_page" => {
+            fixture
+                .catalog
+                .list_rule_tracks(view, broad, SmartSort::Random, false, limit, &random_after)
+                .await
+                .expect("lists catalog random");
+        }
+        "smart_playlist_import_artist_lookup" => {
+            let text = crate::collections::smart_playlists::sql::artists_by_folded_name(
+                MineRule::Everything,
+            );
+            let found: Vec<String> = fetch(
+                fixture.db(),
+                &text,
+                vec![Value::Text(artist_names.to_owned())],
+                |row| row.get::<_, String>(0),
+            )
+            .await;
+            assert!(!found.is_empty(), "artist lookup finds fixture artists");
+        }
+        "library_tracks_random_reference" => {
+            fixture
+                .catalog
+                .list_tracks(
+                    view,
+                    &TrackFilter::default(),
+                    TrackSort::Random,
+                    false,
+                    limit,
+                    &random_after,
+                )
+                .await
+                .expect("lists library random");
+        }
+        other => panic!("unknown smart perf read: {other}"),
+    }
+}
+
+/// Acceptance: the new smart playlist rule, personal sort and `.nsp` import
+/// reads hold their budgets on a seeded 100k catalog. Ignored by default like
+/// the other timing tests; run with --profile local on a quiet host.
+#[tokio::test]
+#[ignore = "100k acceptance timing; run explicitly with --profile local: cargo test --profile local -p droppedneedle-catalog --lib perf_100k_smart_playlists -- --ignored --nocapture"]
+async fn perf_100k_smart_playlists_hold_p95() {
+    use local::rules::TrackRuleGroup;
+    use local::stores::{TrackFilter, TrackRulesFilter};
+
+    let fixture = seed_small().await;
+    seed_100k(&fixture).await;
+    seed_100k_plays(&fixture).await;
+    let mut ratings = String::from(
+        "INSERT INTO catalog_user_ratings (user_id, item_kind, item_id, rating, rated_at) VALUES ",
+    );
+    for index in 0..2000 {
+        if index > 0 {
+            ratings.push_str(", ");
+        }
+        let track = (index * 47) % 100_000;
+        ratings.push_str(&format!(
+            "('p-u1', 'track', 'p-t{track:06}', {}, {})",
+            4 + (index % 2),
+            1_700_000_000_000_i64 + index as i64
+        ));
+    }
+    ratings.push(';');
+    write_batch(&fixture, "perf smart ratings", ratings).await;
+    write_batch(
+        &fixture,
+        "perf smart statistics",
+        "ANALYZE; CREATE TABLE perf_reload_smart_stats (x); DROP TABLE perf_reload_smart_stats"
+            .to_owned(),
+    )
+    .await;
+    let checkpoint = fixture.runtime.checkpoint().clone();
+    for _ in 0..5 {
+        let pass = checkpoint.run_once();
+        if pass.active_bytes <= 0 {
+            break;
+        }
+    }
+
+    let now_ms = 2_000_000_000_000_i64;
+    let nested = TrackRuleGroup::parse_query(
+        r#"{"match":"all","rules":[{"field":"album_artist","op":"is","artist_id":"p-a0000"}],"groups":[{"match":"any","rules":[{"field":"year","op":"is","value":1994},{"field":"lossless","value":true}]}]}"#,
+    )
+    .expect("valid nested rules");
+    let broad = TrackRuleGroup::parse_query(
+        r#"{"match":"all","rules":[{"field":"duration","op":"at_least","value":200},{"field":"lossless","value":true}]}"#,
+    )
+    .expect("valid broad rules");
+    let nested_filter = TrackFilter {
+        rules: Some(TrackRulesFilter {
+            user_id: "p-u1".to_owned(),
+            group: nested,
+            now_ms,
+        }),
+        ..Default::default()
+    };
+    let broad_filter = TrackFilter {
+        rules: Some(TrackRulesFilter {
+            user_id: "p-u1".to_owned(),
+            group: broad,
+            now_ms,
+        }),
+        ..Default::default()
+    };
+    let view = server_of("p-u1");
+    let artist_names = format!(
+        "[{}, \"zzz missing artist\"]",
+        (0..16)
+            .map(|index| format!("\"perf artist {index:04}\""))
+            .collect::<Vec<_>>()
+            .join(",")
+    );
+    let mut rows: Vec<(&str, Vec<f64>)> = [
+        "smart_rules_seeded_nested_page",
+        "smart_rules_catalog_duration_page",
+        "smart_playlist_seeded_play_count_page",
+        "smart_playlist_seeded_last_played_page",
+        "smart_playlist_seeded_random_page",
+        "smart_playlist_catalog_play_count_page",
+        "smart_playlist_catalog_rating_page",
+        "smart_playlist_catalog_last_played_page",
+        "smart_playlist_catalog_random_page",
+        "smart_playlist_import_artist_lookup",
+        "library_tracks_random_reference",
+    ]
+    .into_iter()
+    .map(|name| (name, Vec::new()))
+    .collect();
+    for _ in 0..3 {
+        for (name, _) in &rows {
+            read_smart_perf(
+                &fixture,
+                &view,
+                name,
+                &nested_filter,
+                &broad_filter,
+                &artist_names,
+            )
+            .await;
+        }
+    }
+    for _ in 0..50 {
+        for (name, samples) in &mut rows {
+            let tick = std::time::Instant::now();
+            read_smart_perf(
+                &fixture,
+                &view,
+                name,
+                &nested_filter,
+                &broad_filter,
+                &artist_names,
+            )
+            .await;
+            samples.push(tick.elapsed().as_secs_f64() * 1000.0);
+        }
+    }
+    let mut report = Vec::with_capacity(rows.len());
+    let mut measured = Vec::with_capacity(rows.len());
+    let mut reference_random = 0.0_f64;
+    for (name, samples) in &mut rows {
+        let p50 = percentile(samples, 50.0);
+        let p95 = percentile(samples, 95.0);
+        if *name == "library_tracks_random_reference" {
+            reference_random = p95;
+        }
+        report.push(format!("{name}: p50 {p50:.2} ms, p95 {p95:.2} ms"));
+        measured.push((*name, p95));
+    }
+    eprintln!("100k smart playlists:\n{}", report.join("\n"));
+    let mut over = Vec::new();
+    for (name, p95) in measured {
+        let budget = match name {
+            "smart_rules_seeded_nested_page"
+            | "smart_rules_catalog_duration_page"
+            | "smart_playlist_seeded_play_count_page"
+            | "smart_playlist_seeded_last_played_page"
+            | "smart_playlist_seeded_random_page"
+            | "smart_playlist_import_artist_lookup" => 10.0,
+            "smart_playlist_catalog_play_count_page"
+            | "smart_playlist_catalog_rating_page"
+            | "smart_playlist_catalog_last_played_page"
+            | "smart_playlist_catalog_random_page" => {
+                (reference_random * 1.10).max(reference_random + 0.15)
+            }
+            "library_tracks_random_reference" => continue,
+            other => panic!("unknown smart perf row: {other}"),
+        };
+        if p95 >= budget {
+            over.push(format!("{name}: p95 {p95:.2} ms, budget {budget:.2} ms"));
+        }
+    }
+    // The budget binds release runs; debug runs report only.
+    if !cfg!(debug_assertions) {
+        assert!(reference_random > 0.0, "library random reference ran");
+        assert!(
+            over.is_empty(),
+            "over budget:\n{}\n\nall rows:\n{}",
+            over.join("\n"),
+            report.join("\n")
+        );
+    }
 }

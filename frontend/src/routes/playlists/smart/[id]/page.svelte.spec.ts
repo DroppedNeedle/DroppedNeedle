@@ -316,6 +316,71 @@ it('queues every match for Play All and Shuffle, not one page', async () => {
 	}
 });
 
+it('plays the displayed random order for Play All and Shuffle without drawing a new shuffle', async () => {
+	const calls: URLSearchParams[] = [];
+	const api = fakeApi({
+		'GET /api/v3/smart-playlists/{playlist_id}': {
+			id: 'ratings',
+			name: 'Random mix',
+			revision: 1,
+			rule_group: { match: 'all', rules: [{ field: 'rating', op: 'at_least', value: 4 }] },
+			sort: 'random',
+			order: 'asc',
+			limit: null,
+			track_count: 2,
+			cover_urls: [],
+			artist_names: {}
+		},
+		'GET /api/v3/smart-playlists/{playlist_id}/tracks': ({ query }) => {
+			calls.push(new URLSearchParams(query));
+			if (query.get('cursor') === 'next') {
+				return { items: [track('Side B')], next_cursor: null, total: 2 };
+			}
+			if (query.get('seed')) {
+				return { items: [track('Side A')], next_cursor: 'next', total: 2 };
+			}
+			return { items: [track('Side C')], next_cursor: null, total: 2 };
+		},
+		'POST /api/v3/ratings/lookup': { albums: {}, artists: {}, tracks: {} }
+	});
+	const play = vi.spyOn(playerStore, 'playQueue').mockImplementation(() => {});
+	const append = vi.spyOn(playerStore, 'appendQueueSilent').mockImplementation(() => {});
+	const shuffleOrder = vi.spyOn(playerStore, 'regenerateShuffleOrder').mockImplementation(() => {});
+	try {
+		await renderWithQuery(SmartPlaylistPage, props());
+		await expect.element(page.getByText('Side A', { exact: true })).toBeVisible();
+		const firstPage = calls.find((query) => !query.get('cursor'));
+		expect(firstPage?.get('seed')).toBeTruthy();
+
+		await page.getByRole('button', { name: 'Play All' }).click();
+		await expect.poll(() => play.mock.calls.length).toBe(1);
+		await expect
+			.poll(() => [
+				...play.mock.calls[0]![0].map((item) => item.trackName),
+				...append.mock.calls.flatMap((call) => call[0].map((item) => item.trackName))
+			])
+			.toEqual(['Side A', 'Side B']);
+		expect(play.mock.calls[0]?.[2]).toBe(false);
+
+		await page.getByRole('button', { name: 'Shuffle' }).click();
+		await expect.poll(() => play.mock.calls.length).toBe(2);
+		await expect
+			.poll(() => [
+				...play.mock.calls[1]![0].map((item) => item.trackName),
+				...append.mock.calls.slice(1).flatMap((call) => call[0].map((item) => item.trackName))
+			])
+			.toEqual(['Side A', 'Side B']);
+		expect(calls.filter((query) => !query.get('cursor')).every((query) => query.get('seed'))).toBe(
+			true
+		);
+		expect(calls.some((query) => query.get('limit') === '500')).toBe(false);
+		expect(api.calls('GET /api/v3/smart-playlists/{playlist_id}/tracks').length).toBeGreaterThan(0);
+		expect(shuffleOrder).not.toHaveBeenCalled();
+	} finally {
+		vi.restoreAllMocks();
+	}
+});
+
 it('deletes the playlist behind a plain confirm and goes back to Playlists', async () => {
 	const api = routes();
 	const { client } = await renderWithQuery(SmartPlaylistPage, props());

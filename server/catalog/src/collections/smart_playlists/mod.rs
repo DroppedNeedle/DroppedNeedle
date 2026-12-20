@@ -1,5 +1,8 @@
 //! Private rule-group library playlists evaluated live against the signed-in listener's library.
+//! `.nsp` imports only decode into a draft and report; nothing is saved until
+//! the normal create endpoint runs.
 mod cache;
+mod nsp;
 mod service;
 pub(crate) mod sql;
 mod store;
@@ -22,6 +25,7 @@ use serde::{Deserialize, Serialize};
 use utoipa::{IntoParams, ToSchema};
 
 pub use self::cache::SmartSummaryCache;
+use self::nsp::{NspImport, NspImportRequest};
 use self::service::{SmartPlaylistsService, TracksError};
 use super::http::HttpResult;
 use crate::local::{
@@ -41,7 +45,7 @@ pub struct SmartPlaylist {
     pub revision: i64,
     /// Listener-chosen display name.
     pub name: String,
-    /// Compound track rule group (1-8 rules).
+    /// Compound track rule group (up to 16 leaves; two levels of nested groups).
     pub rule_group: TrackRuleGroup,
     /// Deterministic sort field for matching tracks.
     pub sort: SmartPlaylistSort,
@@ -59,12 +63,12 @@ pub struct SmartPlaylist {
 }
 
 /// Create or replace a private smart playlist.
-#[derive(Deserialize, ToSchema)]
+#[derive(Debug, Serialize, Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct SmartPlaylistInput {
     /// Display name, up to 200 UTF-8 bytes after trimming.
     pub name: String,
-    /// Compound track rule group (1-8 rules).
+    /// Compound track rule group (up to 16 leaves; two levels of nested groups).
     pub rule_group: TrackRuleGroup,
     /// Deterministic sort field (defaults to `title`).
     #[serde(default)]
@@ -84,7 +88,7 @@ pub struct SmartPlaylistInput {
 struct CreateSmartPlaylist {
     /// Display name, up to 200 UTF-8 bytes after trimming.
     name: String,
-    /// Compound track rule group (1-8 rules).
+    /// Compound track rule group (up to 16 leaves; two levels of nested groups).
     rule_group: TrackRuleGroup,
     /// Deterministic sort field (defaults to `title`).
     #[serde(default)]
@@ -115,6 +119,8 @@ struct MatchesQuery {
     limit: Option<u32>,
     /// The previous page's opaque `next_cursor`.
     cursor: Option<String>,
+    /// Shuffle seed for the first page of a random-order playlist; ignored for other orders.
+    seed: Option<u32>,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -125,7 +131,7 @@ pub(super) struct MatchesCursor {
     r: i64,
     /// Tracks already yielded across earlier pages (enforces `playlist.limit`).
     y: u64,
-    /// Optional snapshot clock in ms (reserved for `last_played` rules).
+    /// Optional snapshot clock in ms (`last_played`/`date_added` rules and play-history sorts).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     at: Option<i64>,
     /// Inner library track cursor.
@@ -150,7 +156,7 @@ pub fn routes() -> Routes<LibraryDeps> {
             update_smart_playlist,
             delete_smart_playlist
         ))
-        .user(routes!(smart_playlist_tracks))
+        .user(routes!(smart_playlist_tracks, import_smart_playlist))
 }
 
 /// List the caller's private smart playlists, ordered by name.
@@ -305,7 +311,31 @@ async fn smart_playlist_tracks(
     let page = PageRequest::<MatchesCursor>::read(query.limit, query.cursor.as_deref(), 50, 500)?;
     Ok(Json(
         SmartPlaylistsService::new(&deps)
-            .tracks(&LibraryView::mine(&caller), id, page)
+            .tracks(&LibraryView::mine(&caller), id, page, query.seed)
+            .await?,
+    ))
+}
+
+/// Read a Navidrome smart playlist (.nsp) into a draft and a report. Nothing is saved.
+#[utoipa::path(
+    post,
+    path = "/api/v3/smart-playlists/import",
+    tag = "collections",
+    request_body = NspImportRequest,
+    responses(
+        (status = 200, description = "Draft and import report", body = NspImport),
+        (status = 400, description = "Not a readable .nsp file"),
+        (status = 401, description = "Not authenticated"),
+    )
+)]
+async fn import_smart_playlist(
+    State(deps): State<LibraryDeps>,
+    User(caller): User,
+    ValidJson(body): ValidJson<NspImportRequest>,
+) -> HttpResult<Json<NspImport>> {
+    Ok(Json(
+        SmartPlaylistsService::new(&deps)
+            .import_nsp(&LibraryView::mine(&caller), body)
             .await?,
     ))
 }

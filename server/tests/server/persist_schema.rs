@@ -720,6 +720,10 @@ const SHIPPED: &[(&str, &str)] = &[
         "0233_scrobble_servers.sql",
         "57385350d2cf6c2474feb6b00a09278e92072c8e0b28c28fd7a3c5f3b9246a81",
     ),
+    (
+        "0234_smart_playlist_sorts.sql",
+        "5f63cc24c87e7e95bb6ccfcac119dad72165dff298160bc24ea6f60af9815402",
+    ),
 ];
 
 /// 0232 adds `local_albums.indexed_track_count`, backfills it from indexed
@@ -2638,6 +2642,164 @@ fn smart_playlist_rules_upgrade_preserves_fks_and_converts_min_rating() {
         scalar(&conn, "SELECT count(*) FROM pragma_foreign_key_check"),
         0
     );
+}
+
+/// 0234 widens `catalog_smart_playlists.sort` for random and personal
+/// orders while preserving rows, rowids, revisions, rules JSON and 0219's
+/// create receipts. The rebuilt schema matches a fresh migration and the
+/// foreign-keys-off guard refuses running inside a transaction.
+#[test]
+fn smart_playlist_sorts_upgrade_keeps_rows_and_creates() {
+    let at = MIGRATIONS
+        .iter()
+        .position(|m| m.version == 234)
+        .expect("migration 234");
+    let conn = migrate(
+        Connection::open_in_memory().unwrap(),
+        &Chain::new(&MIGRATIONS[..at], None),
+    )
+    .unwrap();
+    let rules_a = r#"{"match":"all","rules":[{"field":"rating","op":"at_least","value":4}]}"#;
+    let rules_b = r#"{"match":"any","rules":[{"field":"genre","op":"is","value":"Rock"}]}"#;
+    conn.execute_batch(&format!(
+        "PRAGMA foreign_keys = ON;
+         INSERT INTO auth_users (id, display_name, role, created_at) VALUES ('u', 'Listener', 'trusted', 1);
+         INSERT INTO catalog_smart_playlists
+             (rowid, id, user_id, name, revision, rules_json, sort, sort_order, item_limit)
+         VALUES
+             (42, 'p1', 'u', 'Album order', 5, '{rules_a}', 'album', 'desc', 10),
+             (43, 'p2', 'u', 'Limited', 2, '{rules_b}', 'artist', 'asc', NULL);
+         INSERT INTO catalog_smart_playlist_creates
+             (user_id, idempotency_key, request_hash, playlist_id, created_at)
+         VALUES ('u', '11111111-1111-4111-8111-111111111111', 'legacyhash', 'p1', 1000);"
+    ))
+    .unwrap();
+
+    let before = schema_rows(&conn);
+    let conn = migrate(conn, &Chain::new(&MIGRATIONS[..=at], None)).unwrap();
+    conn.execute_batch("PRAGMA foreign_keys = ON").unwrap();
+    assert_eq!(scalar(&conn, "PRAGMA user_version"), 234);
+
+    let after = schema_rows(&conn);
+    let fresh = migrated();
+    assert_eq!(
+        after,
+        schema_rows(&fresh),
+        "upgrade schema equals fresh schema"
+    );
+    assert_eq!(
+        before.len(),
+        after.len(),
+        "0234 adds or drops no schema row"
+    );
+    let changed: Vec<_> = before
+        .iter()
+        .zip(&after)
+        .filter(|(old, new)| old != new)
+        .collect();
+    assert_eq!(changed.len(), 1, "only catalog_smart_playlists SQL changed");
+    assert_eq!(changed[0].1.0, "table");
+    assert_eq!(changed[0].1.1, "catalog_smart_playlists");
+    assert!(
+        !table_names(&conn)
+            .iter()
+            .any(|name| name.contains("smart_playlist_sorts")),
+        "temporary guard tables are dropped"
+    );
+
+    let (rowid, revision, rules_json, sort, sort_order, item_limit): (
+        i64,
+        i64,
+        String,
+        String,
+        String,
+        Option<i64>,
+    ) = conn
+        .query_row(
+            "SELECT rowid, revision, rules_json, sort, sort_order, item_limit
+             FROM catalog_smart_playlists WHERE id = 'p1'",
+            [],
+            |row| {
+                Ok((
+                    row.get(0)?,
+                    row.get(1)?,
+                    row.get(2)?,
+                    row.get(3)?,
+                    row.get(4)?,
+                    row.get(5)?,
+                ))
+            },
+        )
+        .unwrap();
+    assert_eq!(rowid, 42);
+    assert_eq!(revision, 5);
+    assert_eq!(rules_json, rules_a);
+    assert_eq!(
+        (sort.as_str(), sort_order.as_str(), item_limit),
+        ("album", "desc", Some(10))
+    );
+    assert_eq!(
+        scalar(
+            &conn,
+            "SELECT COUNT(*) FROM catalog_smart_playlist_creates
+             WHERE playlist_id = 'p1' AND user_id = 'u'"
+        ),
+        1,
+        "create receipt foreign key survives"
+    );
+
+    for sort in ["random", "play_count", "rating", "last_played"] {
+        conn.execute(
+            "UPDATE catalog_smart_playlists SET sort = ?1 WHERE id = 'p2'",
+            [sort],
+        )
+        .unwrap_or_else(|error| panic!("sort {sort} must be accepted: {error}"));
+    }
+    for bad_sql in [
+        "UPDATE catalog_smart_playlists SET sort = 'year' WHERE id = 'p1'",
+        "UPDATE catalog_smart_playlists SET sort_order = 'up' WHERE id = 'p1'",
+        "UPDATE catalog_smart_playlists SET item_limit = 0 WHERE id = 'p1'",
+        "UPDATE catalog_smart_playlists SET item_limit = 10001 WHERE id = 'p1'",
+        "UPDATE catalog_smart_playlists SET rules_json = 'not-json' WHERE id = 'p1'",
+        "UPDATE catalog_smart_playlists SET name = '   ' WHERE id = 'p1'",
+    ] {
+        assert!(
+            conn.execute(bad_sql, []).is_err(),
+            "expected failure: {bad_sql}"
+        );
+    }
+    assert_eq!(
+        scalar(
+            &conn,
+            "SELECT COUNT(*) FROM sqlite_master
+             WHERE type = 'index' AND name = 'idx_catalog_smart_playlists_owner'"
+        ),
+        1,
+        "owner index recreated"
+    );
+    assert_eq!(
+        scalar(&conn, "SELECT COUNT(*) FROM pragma_foreign_key_check"),
+        0
+    );
+
+    // Running the body inside an open transaction leaves foreign keys on, so
+    // the guard refuses before touching the table.
+    let guarded = migrate(
+        Connection::open_in_memory().unwrap(),
+        &Chain::new(&MIGRATIONS[..at], None),
+    )
+    .unwrap();
+    guarded.execute_batch("BEGIN IMMEDIATE;").unwrap();
+    let body = MIGRATIONS[at]
+        .sql
+        .replace("BEGIN IMMEDIATE;\n", "")
+        .replace("COMMIT;\n", "");
+    let error = guarded.execute_batch(&body).unwrap_err().to_string();
+    assert!(
+        error.contains("CHECK constraint failed"),
+        "foreign-keys-on guard must refuse: {error}"
+    );
+    let _ = guarded.execute_batch("ROLLBACK;");
 }
 
 /// 0217 adds `members_steer`: a live Jam defaults to off (0) and any value
@@ -15191,6 +15353,9 @@ fn sentinel_sees_only_its_album(kept: &[(String, String, String)]) {
                 Some("POOL_OWNED_AMONG") => {
                     text_of(&format!(r#"["{shown}-group","{hidden}-group"]"#))
                 }
+                Some("ARTISTS_BY_FOLDED_NAME") => text_of(&format!(
+                    r#"["{shown}-artist","{shown}-guest","{hidden}-artist","{hidden}-guest"]"#
+                )),
                 Some("MIX_TRACKS_BY_ID" | "TRACK_DISPLAYS") if nth == 0 => {
                     text_of(&format!(r#"["{shown}-t","{hidden}-t"]"#))
                 }

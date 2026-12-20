@@ -59,7 +59,7 @@ Turn off **Lists on rotation** under Profile > Home and Discover. That deletes t
 
 ## Smart playlists (web only)
 
-A smart playlist is a set of rules you save yourself: 1 to 8 rules, matching all of them or any of them, across your rating, favourite, artist, genre, track year, play count, and last played. Its songs are evaluated live against your library and personal listening history. Pick a sort order (`title`, `date added`, `artist`, or `album`) and, if you like, a track limit up to 10,000. You can keep up to 100 smart playlists. Under **Playlists**, choose **New smart playlist** in the Smart playlists heading and name it, or filter **Tracks** with **Rules** and choose **Save as smart playlist**.
+A smart playlist is a set of rules you save yourself: up to 16 rules, matching all of them or any of them, across your rating, favourite, artist, album artist, genre, track year, date added, duration, lossless, play count, and last played. Rules can also form one nested level of all/any groups. Its songs are evaluated live against your library and personal listening history. Pick a sort order (`title`, `date added`, `artist`, `album`, `random`, `play count`, `rating`, or `last played`) and, if you like, a track limit up to 10,000. You can keep up to 100 smart playlists. Under **Playlists**, choose **New smart playlist** in the Smart playlists heading and name it, filter **Tracks** with **Rules** and choose **Save as smart playlist**, or choose **Import** > **Navidrome smart playlist** to read a `.nsp` file into an editor draft with a kept/skipped report before saving.
 
 Open one to play or shuffle every song it matches. **Edit rules** changes its name and rules, sort order, and limit, and its menu deletes it. Deleting it keeps your songs and ratings.
 

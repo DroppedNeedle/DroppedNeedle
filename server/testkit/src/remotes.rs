@@ -1184,7 +1184,7 @@ async fn nd_handle(
                 .collect();
             nd_envelope(json!({"songsByGenre": {"song": songs}}))
         }
-        "getPlaylists" => nd_envelope(json!({"playlists": {"playlist": [nd_playlist_meta()]}})),
+        "getPlaylists" => nd_envelope(json!({"playlists": {"playlist": nd_playlist_metas()}})),
         "getPlaylist" => {
             let id = query.get("id").copied().unwrap_or("");
             if id != "nd-pl-1" {
@@ -1251,6 +1251,25 @@ fn nd_playlist_meta() -> Value {
         "owner": "Listener", "public": false,
         "created": "2026-01-01", "changed": "2026-02-01", "coverArt": "nd-pl-1",
     })
+}
+
+fn nd_playlist_metas() -> Vec<Value> {
+    let mut smart = nd_playlist_meta();
+    smart["id"] = json!("nd-smart-1");
+    smart["name"] = json!("Smart Mix");
+    smart["validUntil"] = json!("2026-03-01T00:00:00Z");
+    smart["readonly"] = json!(true);
+    let mut owned_readonly = nd_playlist_meta();
+    owned_readonly["id"] = json!("nd-smart-2");
+    owned_readonly["name"] = json!("Owned smart");
+    owned_readonly["owner"] = json!(NAVIDROME_USER);
+    owned_readonly["readonly"] = json!(true);
+    let mut foreign_readonly = nd_playlist_meta();
+    foreign_readonly["id"] = json!("nd-other-readonly");
+    foreign_readonly["name"] = json!("Someone else's");
+    foreign_readonly["owner"] = json!("Listener2");
+    foreign_readonly["readonly"] = json!(true);
+    vec![nd_playlist_meta(), smart, owned_readonly, foreign_readonly]
 }
 
 async fn nd_cover(
