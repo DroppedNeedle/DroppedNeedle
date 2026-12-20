@@ -20,14 +20,16 @@ function buildLocalSessionBase(): NowPlayingSession | null {
 	if (!LOCAL_SOURCES.has(src)) return null;
 
 	return {
-		id: `local-${src}-${np.trackSourceId ?? np.albumId}`,
+		// One local card, kept across songs so it updates in place.
+		id: 'local',
 		user_name: authStore.user?.display_name ?? '',
 		track_name: np.trackName ?? '',
 		artist_name: np.artistName,
 		album_name: np.albumName,
 		cover_url: np.coverUrl ?? '',
 		device_name: '',
-		is_paused: state !== 'playing',
+		// Loading or buffering the next song still reads as playing.
+		is_paused: state === 'paused' || state === 'ended',
 		source: src,
 		_isLocal: true
 	};
@@ -50,15 +52,10 @@ function createMergedStore() {
 		return [localWithProgress, ...mergedBase.slice(1)];
 	});
 
-	const activeSessions = $derived(mergedSessions.filter((s) => !s.is_paused));
-	const primarySession = $derived(activeSessions[0] ?? mergedSessions[0] ?? null);
+	const primarySession = $derived(mergedBase.find((s) => !s.is_paused) ?? mergedBase[0] ?? null);
 
 	function isSourcePlaying(src: string): boolean {
 		return mergedBase.some((s) => s.source === src && !s.is_paused);
-	}
-
-	function sourceHasSessions(src: string): boolean {
-		return mergedBase.some((s) => s.source === src);
 	}
 
 	function sessionsForSource(src: string): NowPlayingSession[] {
@@ -69,18 +66,11 @@ function createMergedStore() {
 		get sessions() {
 			return mergedSessions;
 		},
-		get activeSessions() {
-			return activeSessions;
-		},
 		get primarySession() {
 			return primarySession;
 		},
 		isSourcePlaying,
-		sourceHasSessions,
-		sessionsForSource,
-		start: nowPlayingStore.start,
-		stop: nowPlayingStore.stop,
-		refresh: nowPlayingStore.refresh
+		sessionsForSource
 	};
 }
 

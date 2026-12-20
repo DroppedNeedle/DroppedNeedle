@@ -10,7 +10,7 @@
 	import StatusChip from '$lib/ui/StatusChip.svelte';
 	import type { nowPlayingMerged } from '$lib/features/player/state/nowPlayingMerged.svelte';
 	import SectionHead from '$lib/ui/SectionHead.svelte';
-	import { formatDurationSec } from '$lib/utils/formatting';
+	import { sessionProgress } from '$lib/features/player/state/nowPlayingMerge';
 
 	type NowPlayingSession = ReturnType<typeof nowPlayingMerged.sessionsForSource>[number];
 
@@ -20,16 +20,6 @@
 	}
 
 	let { sessions, sourceLabel }: Props = $props();
-
-	function formatTime(ms: number): string {
-		return formatDurationSec(Math.floor(ms / 1000), '0:00');
-	}
-
-	function progressPercent(session: NowPlayingSession): number | null {
-		if (session.progress_ms == null || session.duration_ms == null || session.duration_ms <= 0)
-			return null;
-		return Math.min(100, (session.progress_ms / session.duration_ms) * 100);
-	}
 </script>
 
 {#if sessions.length > 0}
@@ -38,7 +28,7 @@
 
 		<div class="hub-panel hub-np__list">
 			{#each sessions as session (session.id)}
-				{@const progress = progressPercent(session)}
+				{@const progress = sessionProgress(session)}
 				<div class="hub-np__row" class:hub-np__row--paused={session.is_paused}>
 					<div class="hub-np__cover">
 						<AlbumImage
@@ -86,13 +76,13 @@
 							</p>
 						{/if}
 
-						{#if progress !== null && session.progress_ms != null && session.duration_ms != null}
+						{#if progress}
 							<div class="hub-np__progress">
-								<span>{formatTime(session.progress_ms)}</span>
+								<span>{progress.elapsed}</span>
 								<div class="hub-np__rail">
-									<div class="hub-np__fill" style:width="{progress}%"></div>
+									<div class="hub-np__fill" style:width="{progress.percent}%"></div>
 								</div>
-								<span>{formatTime(session.duration_ms)}</span>
+								{#if progress.total}<span>{progress.total}</span>{/if}
 							</div>
 						{/if}
 					</div>

@@ -10,7 +10,7 @@
 	import AudioQualityBadge from '$lib/features/player/components/AudioQualityBadge.svelte';
 	import SectionHead from '$lib/ui/SectionHead.svelte';
 	import StatusChip from '$lib/ui/StatusChip.svelte';
-	import { formatDurationSec } from '$lib/utils/formatting';
+	import { sessionProgress } from '$lib/features/player/state/nowPlayingMerge';
 	import type { NowPlayingSession } from '$lib/features/player/state/nowPlayingSessions.svelte';
 
 	interface Props {
@@ -18,16 +18,6 @@
 	}
 
 	let { sessions }: Props = $props();
-
-	function formatTime(ms: number): string {
-		return formatDurationSec(Math.floor(ms / 1000), '0:00');
-	}
-
-	function progressPercent(session: NowPlayingSession): number | null {
-		if (session.progress_ms == null || session.duration_ms == null || session.duration_ms <= 0)
-			return null;
-		return Math.min(100, (session.progress_ms / session.duration_ms) * 100);
-	}
 
 	const sourceLabels: Record<string, string> = {
 		jellyfin: 'Jellyfin',
@@ -55,7 +45,7 @@
 			class="grid grid-cols-[repeat(auto-fit,minmax(max(17rem,calc((100%_-_2.25rem)_/_4)),1fr))] gap-3"
 		>
 			{#each sessions as session (session.id)}
-				{@const progress = progressPercent(session)}
+				{@const progress = sessionProgress(session)}
 				<div class="dn-np-card" class:dn-np-card--paused={session.is_paused}>
 					<div class="relative shrink-0">
 						<AlbumImage
@@ -107,16 +97,14 @@
 							{/if}
 						</div>
 
-						{#if progress !== null}
+						{#if progress}
 							<div class="mt-1.5 flex items-center gap-2">
 								<div class="dn-np-card__rail">
-									<div class="dn-np-card__fill" style:width="{progress}%"></div>
+									<div class="dn-np-card__fill" style:width="{progress.percent}%"></div>
 								</div>
-								{#if session.progress_ms != null && session.duration_ms != null}
-									<span class="dn-np-card__time">
-										{formatTime(session.progress_ms)}/{formatTime(session.duration_ms)}
-									</span>
-								{/if}
+								<span class="dn-np-card__time">
+									{progress.elapsed}{#if progress.total}/{progress.total}{/if}
+								</span>
 							</div>
 						{/if}
 					</div>
