@@ -11,7 +11,7 @@ use std::collections::HashSet;
 use rusqlite::Connection;
 use rusqlite::types::Value;
 
-use super::sql::{RandomPick, ViewRule, view_random_tracks};
+use super::sql::{RandomPick, ViewRule, ViewWalkRule, view_random_tracks};
 use super::tracks::sql::{CheckpointOrder, view_track_marks, view_tracks_from};
 use super::{LibraryView, Seen, album_places_known_on_conn};
 use crate::local::models::LibraryPlace;
@@ -129,12 +129,12 @@ fn checkpoints(mut found: rusqlite::Rows<'_>, step: usize) -> rusqlite::Result<V
 impl LocalCatalog {
     /// A deep page in insertion or title order, for the player apps' full
     /// syncs, read with the head in one read. A view that narrows nothing
-    /// reads as before: its own page in title order, and in insertion order
-    /// the page from everyone's checkpoint at or before `offset` (every
-    /// `every`-th search key, remembered per catalog revision). A narrowed
-    /// view is empty at once past its last track, and otherwise starts from
-    /// its own checkpoint: every `every`-th track it keeps in that order,
-    /// remembered per catalog revision and change of the person's library.
+    /// starts from everyone's checkpoint in either order: every `every`-th
+    /// streamable track, remembered per catalog revision. A narrowed view
+    /// starts from its own checkpoint: every `every`-th track it keeps in
+    /// that order, remembered per catalog revision and change of the
+    /// person's library. A warm narrowed page reads its marks and its page
+    /// in one snapshot; a cold one is empty at once past its last track.
     /// Either way the page walks fewer than `every` tracks before it starts.
     #[allow(clippy::too_many_arguments)]
     pub(crate) async fn view_page_from(
@@ -155,42 +155,68 @@ impl LocalCatalog {
         let (everyone, seen, revision, page) = self
             .read("player.tracks", move |conn| {
                 let seen = Seen::rule_in(conn, &asked)?;
-                if seen.is_everything() && order == CheckpointOrder::Title {
-                    let ids = seen.rows(conn, &page(&seen), &values, first_text)?;
-                    return Ok((Some(ids), seen, 0, None));
-                }
                 let revision: i64 = scalar(conn, sql::CATALOG_REVISION.text(), &[])?;
-                if !seen.is_everything() {
-                    return Ok((None, seen, revision, Some((page, values))));
+                if seen.is_everything() {
+                    let key = format!("player.tracks.checkpoints {order:?} {step}");
+                    let marks = match memo.recall_counted(revision, &key) {
+                        Some(marks) => marks,
+                        None => {
+                            let marks = if order == CheckpointOrder::Title {
+                                let mut keys = conn.prepare_cached(&view_track_marks(
+                                    order,
+                                    ViewWalkRule::Everything,
+                                ))?;
+                                checkpoints(keys.raw_query(), step)?
+                            } else {
+                                let mut keys =
+                                    conn.prepare_cached(sql::PLAYER_NATURAL_KEYS.text())?;
+                                checkpoints(keys.raw_query(), step)?
+                            };
+                            memo.keep_counted(revision, key, marks.clone());
+                            marks
+                        }
+                    };
+                    // No checkpoint there: the offset is past the last track.
+                    let ids = match marks.get(at) {
+                        Some(&from) => seen.rows(
+                            conn,
+                            &view_tracks_from(order, ViewWalkRule::Everything),
+                            &[count(from), count(limit), count(skip)],
+                            first_text,
+                        )?,
+                        None => Vec::new(),
+                    };
+                    return Ok((Some(ids), seen, revision, None));
                 }
-                let key = format!("player.tracks.checkpoints {step}");
-                let marks = match memo.recall_counted(revision, &key) {
-                    Some(marks) => marks,
-                    None => {
-                        let mut keys = conn.prepare_cached(sql::PLAYER_NATURAL_KEYS.text())?;
-                        let marks = checkpoints(keys.raw_query(), step)?;
-                        memo.keep_counted(revision, key, marks.clone());
-                        marks
-                    }
-                };
-                // No checkpoint there: the offset is past the last track.
-                let ids = match marks.get(at) {
-                    Some(&from) => rows(
-                        conn,
-                        sql::PLAYER_NATURAL_PAGE_FROM.text(),
-                        &[count(from), count(from), count(limit), count(skip)],
-                        first_text,
-                    )?,
-                    None => Vec::new(),
-                };
-                Ok((Some(ids), seen, revision, None))
+                let key = seen.remembered_as(
+                    seen.rule(),
+                    &format!("player.tracks.marks {order:?} {step}"),
+                );
+                if let Some(key) = key.as_deref()
+                    && let Some(marks) = memo.recall_counted(revision, key)
+                {
+                    let ids = match marks.get(at) {
+                        Some(&from) => {
+                            let rule = seen.walk_rule(false);
+                            seen.rows(
+                                conn,
+                                &view_tracks_from(order, rule),
+                                &[count(from), count(limit), count(skip)],
+                                first_text,
+                            )?
+                        }
+                        None => Vec::new(),
+                    };
+                    return Ok((Some(ids), seen, revision, None));
+                }
+                Ok((None, seen, revision, Some((page, values))))
             })
             .await?;
         let (Some((page, values)), None) = (page, &everyone) else {
             return Ok((everyone.unwrap_or_default(), seen));
         };
-        let Some(key) = seen.remembered_as(seen.rule(), &format!("player.tracks.marks {order:?}"))
-        else {
+        let marks_key = format!("player.tracks.marks {order:?} {step}");
+        let Some(key) = seen.remembered_as(seen.rule(), &marks_key) else {
             let text = page(&seen);
             let ids = self.seen_ids("player.tracks", &seen, text, values).await?;
             return Ok((ids, seen));

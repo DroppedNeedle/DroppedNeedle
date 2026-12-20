@@ -45,16 +45,19 @@ droppedneedle_kernel::sql! {
     /// Streamable tracks picked at random, of any year or of some.
     family VIEW_RANDOM_TRACKS = view_random_tracks;
     family VIEW_RANDOM_YEAR_TRACKS = view_random_year_tracks;
-    /// Every streamable track a narrowed view keeps, by its search key, in
-    /// a player order: the checkpoints of the person's deep pages.
+    /// Every streamable track a view keeps, by its search key, in a player
+    /// order: the checkpoints of deep pages over the whole library and
+    /// narrowed views.
     family VIEW_TRACK_MARKS = view_track_marks;
-    /// A narrowed player page in a player order from a checkpoint's track
-    /// (its search key), at an offset counted from it.
+    /// A player page in a player order from a checkpoint's track (its
+    /// search key), at an offset counted from it, for the whole library
+    /// and narrowed views.
     family VIEW_TRACKS_FROM = view_tracks_from;
 }
 
 droppedneedle_kernel::sql_choice! {
-    /// The player orders a narrowed deep page starts from a checkpoint in.
+    /// The player orders a deep page starts from a checkpoint in, over the
+    /// whole library or a narrowed view.
     pub(crate) enum CheckpointOrder {
         /// Insertion order: by search key.
         Natural,

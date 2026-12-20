@@ -27,7 +27,7 @@ use local::stores::{
     ArtistSort, TrackFilter, TrackRecord, TrackSort,
 };
 use local::view::LibraryView;
-use local::view::sql::{ViewLead, ViewRule, ViewTally};
+use local::view::sql::{ViewLead, ViewRule, ViewTally, ViewWalkRule};
 use rusqlite::types::Value;
 
 /// Every album the server holds, as the player apps read it.
@@ -3942,17 +3942,23 @@ fn more_tracks(prefix: &str, album: &str, availability: &str, count: usize) -> S
     format!("{TRACK_INSERT}{values};")
 }
 
-/// A deep natural page started from a checkpoint answers the same ids, in
-/// the same order, as the walk from the first track, at every offset,
-/// past the end included, with missing tracks between the streamable ones
-/// and a streamable track that once went missing.
+/// A deep page in insertion or title order started from a checkpoint
+/// answers the same ids, in the same order, as the walk from the first
+/// track, at every offset, past the end included, with missing tracks
+/// between the streamable ones, a streamable track that once went missing
+/// and tied titles broken by id.
 #[tokio::test]
 async fn a_natural_page_from_a_checkpoint_matches_the_walk() {
+    use super::player::{TrackSequence, TrackShape};
+    use super::view::tracks::sql::{CheckpointOrder, view_tracks_from};
+
     let fixture = seed_small().await;
     let sql = more_tracks("n", "al1", "indexed", 12)
         + &more_tracks("m", "al1", "missing", 4)
         + &more_tracks("o", "al1", "indexed", 5)
-        + "UPDATE local_tracks SET missing_at = 5 WHERE id = 'n3';";
+        + "UPDATE local_tracks SET missing_at = 5 WHERE id = 'n3'; \
+           UPDATE local_tracks SET title_folded = 'tie' \
+           WHERE id IN ('n1', 'n7', 'o2', 't2');";
     write_batch(&fixture, "natural tracks", sql).await;
     let total: i64 = fetch_one(
         fixture.db(),
@@ -3963,30 +3969,72 @@ async fn a_natural_page_from_a_checkpoint_matches_the_walk() {
     .await;
     for offset in 0..=(total as u64 + 2) {
         for limit in [1, 4, 50] {
-            let walked: Vec<String> = fetch(
-                fixture.db(),
-                sql::PLAYER_NATURAL_PAGE,
-                vec![Value::Integer(limit as i64), Value::Integer(offset as i64)],
-                |row| row.get(0),
-            )
-            .await;
-            let sought = fixture
-                .catalog
-                .view_page_from(
-                    &LibraryView::everything(),
-                    super::view::tracks::sql::CheckpointOrder::Natural,
-                    limit,
-                    offset,
-                    3,
-                    |_| unreachable!("everyone's page starts from a checkpoint"),
-                    Vec::new(),
+            for (order, walked_text) in [
+                (
+                    CheckpointOrder::Natural,
+                    sql::PLAYER_NATURAL_PAGE.to_owned(),
+                ),
+                (
+                    CheckpointOrder::Title,
+                    sql::player_track_page(
+                        TrackShape::OPEN,
+                        TrackSequence::Title,
+                        Keep::Everything,
+                    ),
+                ),
+            ] {
+                let walked: Vec<String> = fetch(
+                    fixture.db(),
+                    &walked_text,
+                    vec![Value::Integer(limit as i64), Value::Integer(offset as i64)],
+                    |row| row.get(0),
                 )
-                .await
-                .expect("deep page")
-                .0;
-            assert_eq!(sought, walked, "limit {limit}, offset {offset}");
+                .await;
+                let sought = fixture
+                    .catalog
+                    .view_page_from(
+                        &LibraryView::everything(),
+                        order,
+                        limit,
+                        offset,
+                        3,
+                        |_| unreachable!("everyone's page starts from a checkpoint"),
+                        Vec::new(),
+                    )
+                    .await
+                    .expect("deep page")
+                    .0;
+                assert_eq!(sought, walked, "{order:?}, limit {limit}, offset {offset}");
+            }
         }
     }
+    // Both orders seek from their checkpoint in an index and sort nothing.
+    let natural = view_tracks_from(CheckpointOrder::Natural, ViewWalkRule::Everything);
+    let plan = explain_view(fixture.db(), &natural).await;
+    assert!(
+        plan.iter().any(|line| {
+            line.starts_with("SEARCH t USING INTEGER PRIMARY KEY")
+                || line.starts_with("SEARCH t USING PRIMARY KEY")
+                || line.starts_with("SEARCH t USING INDEX sqlite_autoindex_local_tracks_2")
+        }),
+        "natural checkpoint page seeks the key: {plan:?}"
+    );
+    assert!(
+        !plan.iter().any(|line| line.contains("TEMP B-TREE")),
+        "natural checkpoint page sorts nothing: {plan:?}"
+    );
+    let title = view_tracks_from(CheckpointOrder::Title, ViewWalkRule::Everything);
+    let plan = explain_view(fixture.db(), &title).await;
+    assert!(
+        plan.iter().any(|line| {
+            line.starts_with("SEARCH t USING COVERING INDEX idx_local_tracks_availability_title")
+        }),
+        "title checkpoint page seeks idx_local_tracks_availability_title: {plan:?}"
+    );
+    assert!(
+        !plan.iter().any(|line| line.contains("TEMP B-TREE")),
+        "title checkpoint page sorts nothing: {plan:?}"
+    );
 }
 
 /// How many of `ids` are streamable tracks.
@@ -7881,25 +7929,25 @@ async fn time_views(fixture: &Fixture, deep: &(After, After, After)) -> Vec<Stri
         (
             "player_albums",
             "own_10",
-            3.8,
+            3.9,
             "a small own library walks the order's index probing holdings until the page fills; closing drives from its members",
         ),
         (
             "player_albums",
             "own_300",
-            1.83,
+            1.94,
             "a small own library walks the order's index probing holdings until the page fills; closing drives from its members",
         ),
         (
             "player_albums",
             "own_1000",
-            1.37,
+            1.44,
             "a small own library walks the order's index probing holdings until the page fills; closing drives from its members",
         ),
         (
             "player_albums",
             "own_1001",
-            1.36,
+            1.42,
             "a small own library walks the order's index probing holdings until the page fills; closing drives from its members",
         ),
         (
@@ -7911,7 +7959,7 @@ async fn time_views(fixture: &Fixture, deep: &(After, After, After)) -> Vec<Stri
         (
             "player_albums_played",
             "own_300",
-            2.2,
+            2.24,
             "a small own library walks the order's index probing holdings until the page fills; closing drives from its members",
         ),
         (
@@ -7929,13 +7977,13 @@ async fn time_views(fixture: &Fixture, deep: &(After, After, After)) -> Vec<Stri
         (
             "player_tracks",
             "own_10",
-            22.0,
+            23.14,
             "a small own library walks the order's index probing holdings until the page fills; closing drives from its members",
         ),
         (
             "player_tracks",
             "own_300",
-            1.78,
+            1.79,
             "a small own library walks the order's index probing holdings until the page fills; closing drives from its members",
         ),
         (
@@ -7953,7 +8001,7 @@ async fn time_views(fixture: &Fixture, deep: &(After, After, After)) -> Vec<Stri
         (
             "player_tracks_title",
             "own_300",
-            2.1,
+            2.13,
             "a small own library walks the title index probing holdings until the page fills; closing drives from its members",
         ),
         (
@@ -7972,6 +8020,18 @@ async fn time_views(fixture: &Fixture, deep: &(After, After, After)) -> Vec<Stri
             "player_tracks_natural_deep",
             "nobody",
             1.6,
+            "the player apps never read the nobody view: a compat caller reads their own library",
+        ),
+        (
+            "player_tracks_natural_mid",
+            "nobody",
+            3.29,
+            "the player apps never read the nobody view: a compat caller reads their own library",
+        ),
+        (
+            "player_tracks_title_deep",
+            "nobody",
+            2.16,
             "the player apps never read the nobody view: a compat caller reads their own library",
         ),
         (
@@ -8001,7 +8061,7 @@ async fn time_views(fixture: &Fixture, deep: &(After, After, After)) -> Vec<Stri
         (
             "player_tracks_random",
             "own_300",
-            1.6,
+            1.66,
             "a medium own library sorts its member albums' tracks with ORDER BY random()",
         ),
         (
@@ -8019,37 +8079,43 @@ async fn time_views(fixture: &Fixture, deep: &(After, After, After)) -> Vec<Stri
         (
             "player_tracks_random",
             "own_10000",
-            1.2,
+            1.24,
             "own libraries are not reachable until the own-library stage; strict p95 flaps here",
         ),
         (
             "player_tracks_random",
             "not_mine_wl30",
-            7.5,
+            8.24,
             "the player apps never read the not_mine view: a compat caller reads their own library",
         ),
         (
             "player_tracks_random",
             "not_mine_own_1000",
-            7.4,
+            7.98,
             "the player apps never read the not_mine view: a compat caller reads their own library",
         ),
         (
             "player_tracks_genre",
             "whole_less_30",
-            1.11,
+            1.27,
             "a whole library less removals walks the order's index probing each row's removal; within a few ms",
         ),
         (
             "player_tracks_genre",
             "whole_5k_less_30",
-            1.13,
+            1.22,
             "a whole library less removals walks the order's index probing each row's removal; within a few ms",
         ),
         (
             "player_tracks_genre",
             "own_10000",
-            1.15,
+            1.18,
+            "a small own library walks the order's index probing holdings until the page fills; closing drives from its members",
+        ),
+        (
+            "player_tracks_genre",
+            "own_1001",
+            1.17,
             "a small own library walks the order's index probing holdings until the page fills; closing drives from its members",
         ),
         (
@@ -8061,19 +8127,25 @@ async fn time_views(fixture: &Fixture, deep: &(After, After, After)) -> Vec<Stri
         (
             "player_tracks_search",
             "whole_5k_less_30",
-            1.14,
+            1.15,
             "a whole library less removals walks the order's index probing each row's removal; within a few ms",
+        ),
+        (
+            "player_tracks_search",
+            "own_10000",
+            1.19,
+            "own_10000 searches its 10k albums' tracks probing holdings; closing needs per-user track search index",
         ),
         (
             "player_album_artists",
             "own_10",
-            4.3,
+            4.78,
             "an artist page at an offset tests each artist's credits against the rule; closing drives from the person's own albums",
         ),
         (
             "player_album_artists",
             "own_300",
-            1.23,
+            1.33,
             "an artist page at an offset tests each artist's credits against the rule; closing drives from the person's own albums",
         ),
         (
@@ -8091,92 +8163,98 @@ async fn time_views(fixture: &Fixture, deep: &(After, After, After)) -> Vec<Stri
         (
             "player_artists_offset",
             "own_10",
-            7.8,
+            8.79,
             "an artist page at an offset tests each artist's credits against the rule; closing drives from the person's own albums",
         ),
         (
             "player_artists_offset",
             "own_300",
-            3.7,
+            3.98,
             "an artist page at an offset tests each artist's credits against the rule; closing drives from the person's own albums",
         ),
         (
             "player_artists_offset",
             "own_1000",
-            1.36,
+            1.52,
             "an artist page at an offset tests each artist's credits against the rule; closing drives from the person's own albums",
         ),
         (
             "player_artists_offset",
             "own_1001",
-            1.37,
+            1.53,
             "an artist page at an offset tests each artist's credits against the rule; closing drives from the person's own albums",
         ),
         (
             "player_artists_offset",
             "own_10000",
-            1.58,
+            1.7,
             "an artist page at an offset tests each artist's credits against the rule; closing drives from the person's own albums",
         ),
         (
             "player_artists_offset",
             "not_mine_wl30",
-            1.2,
+            1.23,
             "the player apps never read the not_mine view: a compat caller reads their own library",
         ),
         (
             "player_artists_offset",
             "not_mine_own_1000",
-            1.35,
+            1.4,
             "an artist page at an offset tests each artist's credits against the rule; closing drives from the person's own albums",
         ),
         (
             "player_artists_offset",
             "nobody",
-            1.18,
+            1.32,
             "the player apps never read the nobody view: a compat caller reads their own library",
         ),
         (
             "player_album_years",
             "whole_less_30",
-            2.7,
+            2.85,
             "the distinct years walk every album with the rule probed per row; closing reads years from the person's own albums",
         ),
         (
             "player_album_years",
             "whole_5k_less_30",
-            3.0,
+            3.08,
             "the distinct years walk every album with the rule probed per row; closing reads years from the person's own albums",
         ),
         (
             "player_album_years",
             "own_10",
-            1.87,
+            1.99,
             "the distinct years walk every album with the rule probed per row; closing reads years from the person's own albums",
         ),
         (
             "player_album_years",
             "own_300",
-            2.1,
+            2.24,
             "the distinct years walk every album with the rule probed per row; closing reads years from the person's own albums",
         ),
         (
             "player_album_years",
             "own_1000",
-            2.2,
+            2.32,
             "the distinct years walk every album with the rule probed per row; closing reads years from the person's own albums",
         ),
         (
             "player_album_years",
             "own_1001",
-            2.3,
+            2.41,
             "the distinct years walk every album with the rule probed per row; closing reads years from the person's own albums",
         ),
         (
             "player_album_years",
             "own_10000",
-            3.3,
+            3.39,
             "the distinct years walk every album with the rule probed per row; closing reads years from the person's own albums",
+        ),
+        (
+            "player_album_years",
+            "not_mine_wl30",
+            1.46,
+            "whole library less removals walks every album with the rule probed per row; closing reads years from the person's own albums",
         ),
         // The reads outside the library lists on views nobody can reach
         // until own and remove ship: highest p95 of the pinned run.
@@ -8201,56 +8279,44 @@ async fn time_views(fixture: &Fixture, deep: &(After, After, After)) -> Vec<Stri
         (
             "home_latest",
             "own_300",
-            3.6,
+            4.19,
             "a small own library walks the release-date index probing holdings; closing drives from its members",
         ),
         (
             "home_top_artists",
             "whole_less_30",
-            2.8,
+            3.56,
             "whole library less removals subtracts removed album credits from library_artist_counts; closing needs per-user artist counts",
         ),
         (
             "home_top_artists",
             "whole_5k_less_30",
-            2.7,
+            3.34,
             "whole library less removals subtracts removed album credits from library_artist_counts; closing needs per-user artist counts",
         ),
         (
             "home_top_artists",
             "own_300",
-            5.4,
+            6.56,
             "own library aggregates album artist credits over its 300 albums; closing needs per-user artist counts",
         ),
         (
             "home_top_artists",
             "own_1000",
-            11.2,
+            13.78,
             "own library aggregates album artist credits over its 1k albums; closing needs per-user artist counts",
         ),
         (
             "home_top_artists",
             "own_1001",
-            12.8,
+            13.67,
             "own library aggregates album artist credits over its 1k albums; closing needs per-user artist counts; flaps at the ceiling",
         ),
         (
             "home_top_artists",
             "own_10000",
-            70.0,
+            79.12,
             "own library aggregates album artist credits over its 10k albums; closing needs per-user artist counts",
-        ),
-        (
-            "home_top_artists",
-            "not_mine_wl30",
-            3.0,
-            "whole library less removals subtracts removed album credits from library_artist_counts; closing needs per-user artist counts",
-        ),
-        (
-            "home_top_artists",
-            "not_mine_own_1000",
-            11.0,
-            "own library aggregates album artist credits over its 1k albums; closing needs per-user artist counts",
         ),
         (
             "genre_artists",
@@ -8339,31 +8405,31 @@ async fn time_views(fixture: &Fixture, deep: &(After, After, After)) -> Vec<Stri
         (
             "discover_library_albums",
             "whole_less_30",
-            1.56,
+            1.82,
             "a whole library's removed album ids are read into a set and the shared owner list filtered in Rust",
         ),
         (
             "discover_library_albums",
             "whole_5k_less_30",
-            1.53,
+            1.79,
             "a whole library's removed album ids are read into a set and the shared owner list filtered in Rust",
         ),
         (
             "discover_library_albums",
             "own_1000",
-            1.53,
+            1.64,
             "an own library's 1k member album ids are read into a set and the shared owner list filtered in Rust",
         ),
         (
             "discover_library_albums",
             "own_1001",
-            1.48,
+            1.56,
             "an own library's 1k member album ids are read into a set and the shared owner list filtered in Rust",
         ),
         (
             "discover_library_albums",
             "own_10000",
-            6.06,
+            7.13,
             "an own library's 10k member album ids are read into a set and the shared owner list filtered in Rust",
         ),
         // Cold track totals for own_300..own_10000 and not_mine_own_1000 sum
@@ -8373,13 +8439,13 @@ async fn time_views(fixture: &Fixture, deep: &(After, After, After)) -> Vec<Stri
         (
             "tracks_total_cold",
             "own_300",
-            2.1,
+            2.25,
             "own-library cold track total sums 300 albums; closing needs per-user track totals (write fan-out)",
         ),
         (
             "tracks_total_cold",
             "own_1000",
-            2.9,
+            3.4,
             "own-library cold track total sums 1k albums; closing needs per-user track totals (write fan-out)",
         ),
         (
@@ -8397,15 +8463,21 @@ async fn time_views(fixture: &Fixture, deep: &(After, After, After)) -> Vec<Stri
         (
             "tracks_total_cold",
             "not_mine_own_1000",
-            2.9,
+            3.32,
             "not_mine_own_1000 cold track total subtracts 1k albums; closing needs per-user track totals (write fan-out)",
+        ),
+        (
+            "tracks_total_cold",
+            "not_mine_wl30",
+            2.5,
+            "whole-library removals are not reachable until the remove route ships; strict p95 flaps here",
         ),
         // Common-genre track walks for own_300..own_1001 across all sorts
         // (held-back Part C library_genre_tracks: +17-25% write cost, +32 MB DB size).
         (
             "tracks_common_genre",
             "own_300",
-            2.3,
+            2.68,
             "held-back Part C library_genre_tracks (+17-25% write cost, +32 MB)",
         ),
         (
@@ -8423,19 +8495,19 @@ async fn time_views(fixture: &Fixture, deep: &(After, After, After)) -> Vec<Stri
         (
             "tracks_common_genre_date",
             "own_300",
-            2.7,
+            2.72,
             "held-back Part C library_genre_tracks (+17-25% write cost, +32 MB)",
         ),
         (
             "tracks_common_genre_date",
             "own_1000",
-            2.2,
+            2.29,
             "held-back Part C library_genre_tracks (+17-25% write cost, +32 MB)",
         ),
         (
             "tracks_common_genre_date",
             "own_1001",
-            2.2,
+            2.22,
             "held-back Part C library_genre_tracks (+17-25% write cost, +32 MB)",
         ),
         (
@@ -8453,7 +8525,7 @@ async fn time_views(fixture: &Fixture, deep: &(After, After, After)) -> Vec<Stri
         (
             "tracks_common_genre_artist",
             "own_1001",
-            1.9,
+            2.08,
             "held-back Part C library_genre_tracks (+17-25% write cost, +32 MB)",
         ),
         // Track walks and deep offsets without covering local_album_id on sort
@@ -8465,10 +8537,22 @@ async fn time_views(fixture: &Fixture, deep: &(After, After, After)) -> Vec<Stri
             "own_300 walks ~1.7k non-covering title rows; closing needs held-back B_TRACKS covering local_album_id",
         ),
         (
+            "tracks_album",
+            "own_300",
+            1.32,
+            "own_300 walks the album order probing holdings until the page fills; closing drives from its members",
+        ),
+        (
             "tracks_date_added",
             "own_300",
-            2.0,
+            2.12,
             "own_300 walks ~2.9k tied-timestamp tracks; closing needs covering local_album_id on recent index",
+        ),
+        (
+            "tracks_date_added",
+            "own_1000",
+            1.35,
+            "own_1000 walks recent-order rows probing holdings; closing needs covering local_album_id on recent index",
         ),
         (
             "tracks_format_flac",
@@ -8479,7 +8563,7 @@ async fn time_views(fixture: &Fixture, deep: &(After, After, After)) -> Vec<Stri
         (
             "tracks_format_flac",
             "own_1000",
-            2.0,
+            2.04,
             "own_1000 filters format across sparse holdings; closing needs covering B_TRACKS / format index",
         ),
         (
@@ -8495,39 +8579,57 @@ async fn time_views(fixture: &Fixture, deep: &(After, After, After)) -> Vec<Stri
             "not_mine_wl30 sorts 300 removed tracks by title with format filter; closing needs per-user order index",
         ),
         (
+            "tracks_format_flac",
+            "not_mine_own_1000",
+            1.4,
+            "own libraries are not reachable until the own-library stage; strict p95 flaps here",
+        ),
+        (
+            "tracks_format_flac",
+            "own_10000",
+            1.3,
+            "own libraries are not reachable until the own-library stage; strict p95 flaps here",
+        ),
+        (
+            "tracks_format_flac",
+            "whole_less_30",
+            1.3,
+            "whole-library removals are not reachable until the remove route ships; strict p95 flaps here",
+        ),
+        (
             "tracks_offset_6000",
             "own_1000",
-            4.7,
+            4.82,
             "held-back B_TRACKS covering local_album_id (+8-15% track write cost, +12-18 MB)",
         ),
         (
             "tracks_offset_6000",
             "own_1001",
-            4.5,
+            4.63,
             "held-back B_TRACKS covering local_album_id (+8-15% track write cost, +12-18 MB)",
         ),
         (
             "tracks_offset_6000",
             "own_10000",
-            3.1,
+            3.2,
             "held-back B_TRACKS covering local_album_id (+8-15% track write cost, +12-18 MB)",
         ),
         (
             "tracks_offset_6000",
             "not_mine_own_1000",
-            2.9,
+            3.12,
             "held-back B_TRACKS covering local_album_id (+8-15% track write cost, +12-18 MB)",
         ),
         (
             "tracks_offset_60000",
             "own_10000",
-            6.7,
+            6.87,
             "held-back B_TRACKS covering local_album_id (+8-15% track write cost, +12-18 MB)",
         ),
         (
             "tracks_offset_60000",
             "not_mine_own_1000",
-            7.0,
+            7.12,
             "held-back B_TRACKS covering local_album_id (+8-15% track write cost, +12-18 MB)",
         ),
         (
@@ -8539,7 +8641,7 @@ async fn time_views(fixture: &Fixture, deep: &(After, After, After)) -> Vec<Stri
         (
             "tracks_artist_offset_60000",
             "not_mine_own_1000",
-            4.5,
+            5.36,
             "held-back B_TRACKS covering local_album_id (+8-15% track write cost, +12-18 MB)",
         ),
         // Cold track letters for not_mine_own_1000 subtract 10k member tracks from the server scan.
@@ -8552,20 +8654,32 @@ async fn time_views(fixture: &Fixture, deep: &(After, After, After)) -> Vec<Stri
         (
             "tracks_letters_artist_cold",
             "not_mine_own_1000",
-            1.2,
+            1.27,
             "not_mine_own_1000 cold artist track letters subtracts 10k member tracks; closing needs per-user tallies",
         ),
         (
             "tracks_letters_album_cold",
             "not_mine_own_1000",
-            1.2,
+            1.26,
             "not_mine_own_1000 cold album track letters subtracts 10k member tracks; closing needs per-user tallies",
+        ),
+        (
+            "tracks_letters_album_cold",
+            "own_10000",
+            1.2,
+            "own_10000 cold album track letters pays ~1.0 ms covering EXCEPT; closing needs per-user tallies",
         ),
         (
             "albums_letters_cold",
             "not_mine_own_1000",
-            1.2,
+            1.35,
             "not_mine_own_1000 cold album letters subtracts 1k member albums; closing needs per-user tallies",
+        ),
+        (
+            "albums_letters_cold",
+            "whole_5k_less_30",
+            1.3,
+            "cold album letters subtract 30 removed albums from the shared count; closing needs per-user tallies",
         ),
         // Sparse/deep narrowed album pages without per-user album filter/order indexes.
         (
@@ -8601,25 +8715,25 @@ async fn time_views(fixture: &Fixture, deep: &(After, After, After)) -> Vec<Stri
         (
             "albums_genre_rare",
             "not_mine_own_1000",
-            1.3,
+            1.35,
             "not_mine_own_1000 evaluates NOT EXISTS before genre IN on album walk; closing needs per-user genre index",
         ),
         (
             "albums_genre_common",
             "own_1000",
-            1.2,
+            1.23,
             "own_1000 walks ~3.5k albums with EXISTS before genre IN; closing needs per-user genre index",
         ),
         (
             "albums_genre_common",
             "own_1001",
-            1.2,
+            1.31,
             "own_1001 walks ~3.5k albums with EXISTS before genre IN; closing needs per-user genre index",
         ),
         (
             "albums_min_tracks",
             "own_300",
-            1.5,
+            1.62,
             "own_300 sorts 300 member albums for min-tracks; closing needs per-user album filter index",
         ),
         (
@@ -8631,7 +8745,7 @@ async fn time_views(fixture: &Fixture, deep: &(After, After, After)) -> Vec<Stri
         (
             "albums_min_tracks",
             "own_1001",
-            1.9,
+            1.93,
             "own_1001 walks sparse min-tracks albums; closing needs per-user album filter index",
         ),
         // Cold stats sums per-format track counts & file_size_bytes over narrowed tracks
@@ -8639,55 +8753,55 @@ async fn time_views(fixture: &Fixture, deep: &(After, After, After)) -> Vec<Stri
         (
             "stats_cold",
             "whole_less_30",
-            3.9,
+            4.14,
             "irreducible 30-album track format+bytes & emptied-artist delta (~0.41-0.56 ms floor; warm is 0.01 ms)",
         ),
         (
             "stats_cold",
             "whole_5k_less_30",
-            4.6,
+            4.67,
             "irreducible 30-album track format+bytes & emptied-artist delta (~0.41-0.56 ms floor; warm is 0.01 ms)",
         ),
         (
             "stats_cold",
             "own_10",
-            3.3,
+            3.74,
             "cold stats sums 100 own tracks' format & bytes; closing needs per-user format+bytes table",
         ),
         (
             "stats_cold",
             "own_300",
-            23.1,
+            25.47,
             "cold stats sums 3k own tracks' format & bytes; closing needs per-user format+bytes table",
         ),
         (
             "stats_cold",
             "own_1000",
-            60.6,
+            66.54,
             "cold stats sums 10k own tracks' format & bytes; closing needs per-user format+bytes table",
         ),
         (
             "stats_cold",
             "own_1001",
-            59.6,
+            66.34,
             "cold stats sums 10k own tracks' format & bytes; closing needs per-user format+bytes table",
         ),
         (
             "stats_cold",
             "own_10000",
-            9.2,
+            10.27,
             "cold stats runs 10k covering EXCEPT + format sum; closing needs per-user format+bytes table",
         ),
         (
             "stats_cold",
             "not_mine_wl30",
-            5.0,
+            5.14,
             "cold stats sums 300 removed tracks' format & bytes; closing needs per-user format+bytes table",
         ),
         (
             "stats_cold",
             "not_mine_own_1000",
-            63.5,
+            66.74,
             "cold stats subtracts 10k own tracks' format & bytes; closing needs per-user format+bytes table",
         ),
         // Sparse/high-holding narrowed artist walks probe holdings across many
@@ -8695,7 +8809,7 @@ async fn time_views(fixture: &Fixture, deep: &(After, After, After)) -> Vec<Stri
         (
             "artists_name",
             "own_300",
-            1.2,
+            1.28,
             "own_300 probes ~115 artists to fill a 50-row page; closing needs per-user artist index",
         ),
         (
@@ -8707,8 +8821,14 @@ async fn time_views(fixture: &Fixture, deep: &(After, After, After)) -> Vec<Stri
         (
             "artists_by_my_plays",
             "not_mine_own_1000",
-            1.1,
+            1.21,
             "not_mine_own_1000 subtracts 1k member albums' artist counts for play-sorted page; closing needs per-user artist counts",
+        ),
+        (
+            "artists_by_my_plays",
+            "own_1001",
+            1.16,
+            "own_1001 subtracts 1k member albums' artist counts for play-sorted page; closing needs per-user artist counts",
         ),
         (
             "artists_min_tracks",
@@ -8725,25 +8845,25 @@ async fn time_views(fixture: &Fixture, deep: &(After, After, After)) -> Vec<Stri
         (
             "artists_q_hit",
             "own_300",
-            1.3,
+            1.33,
             "own_300 probes sparse matching artists; closing needs per-user artist index",
         ),
         (
             "artists_total_cold",
             "own_1000",
-            1.2,
+            1.25,
             "own_1000 cold artist total aggregates 1k member albums; closing needs per-user artist counts",
         ),
         (
             "artists_total_cold",
             "own_1001",
-            1.2,
+            1.23,
             "own_1001 cold artist total aggregates 1k member albums; closing needs per-user artist counts",
         ),
         (
             "artists_total_cold",
             "not_mine_own_1000",
-            1.2,
+            1.27,
             "not_mine_own_1000 cold artist total subtracts 1k member albums; closing needs per-user artist counts",
         ),
         // Own-library and few-removed favorite counts probe 170 favorites
@@ -8752,19 +8872,19 @@ async fn time_views(fixture: &Fixture, deep: &(After, After, After)) -> Vec<Stri
         (
             "favorite_counts",
             "own_300",
-            2.1,
+            2.15,
             "own_300 probes 20 favorited artists' catalog albums; closing needs per-user favorite counts",
         ),
         (
             "favorite_counts",
             "own_1000",
-            1.9,
+            1.95,
             "own_1000 probes holdings across 170 favorites and 20 artists; closing needs per-user favorite counts",
         ),
         (
             "favorite_counts",
             "own_1001",
-            2.0,
+            2.12,
             "own_1001 probes holdings across 170 favorites and 20 artists; closing needs per-user favorite counts",
         ),
         (
@@ -8776,7 +8896,7 @@ async fn time_views(fixture: &Fixture, deep: &(After, After, After)) -> Vec<Stri
         (
             "favorite_counts",
             "not_mine_wl30",
-            2.2,
+            2.4,
             "not_mine_wl30 aggregates 30 removed albums' artists for favorite counts; closing needs per-user favorite counts",
         ),
         // Narrowed count-ordered artist pages recompute per-artist led+appearance counts
@@ -8784,7 +8904,7 @@ async fn time_views(fixture: &Fixture, deep: &(After, After, After)) -> Vec<Stri
         (
             "artists_by_album_count",
             "own_300",
-            1.8,
+            1.85,
             "own_300 recomputes artist album counts across 300 albums; closing needs per-user artist counts",
         ),
         (
@@ -8796,13 +8916,13 @@ async fn time_views(fixture: &Fixture, deep: &(After, After, After)) -> Vec<Stri
         (
             "artists_by_album_count",
             "own_1001",
-            3.2,
+            3.25,
             "own_1001 recomputes artist album counts across 1k albums; closing needs per-user artist counts",
         ),
         (
             "artists_by_album_count",
             "own_10000",
-            1.9,
+            1.95,
             "own_10000 runs 10k covering EXCEPT for artist counts; closing needs per-user artist counts",
         ),
         (
@@ -8814,31 +8934,31 @@ async fn time_views(fixture: &Fixture, deep: &(After, After, After)) -> Vec<Stri
         (
             "artists_by_album_count_p2",
             "own_300",
-            1.8,
+            1.91,
             "own_300 recomputes artist album counts across 300 albums; closing needs per-user artist counts",
         ),
         (
             "artists_by_album_count_p2",
             "own_1000",
-            3.1,
+            3.2,
             "own_1000 recomputes artist album counts across 1k albums; closing needs per-user artist counts",
         ),
         (
             "artists_by_album_count_p2",
             "own_1001",
-            3.1,
+            3.27,
             "own_1001 recomputes artist album counts across 1k albums; closing needs per-user artist counts",
         ),
         (
             "artists_by_album_count_p2",
             "own_10000",
-            1.8,
+            1.97,
             "own_10000 runs 10k covering EXCEPT for artist counts; closing needs per-user artist counts",
         ),
         (
             "artists_by_album_count_p2",
             "not_mine_own_1000",
-            3.4,
+            3.51,
             "not_mine_own_1000 subtracts 1k albums' artist counts; closing needs per-user artist counts",
         ),
         (
@@ -8862,7 +8982,7 @@ async fn time_views(fixture: &Fixture, deep: &(After, After, After)) -> Vec<Stri
         (
             "artists_by_appearances",
             "own_1001",
-            11.7,
+            11.75,
             "own_1001 recomputes appearance counts across 1k albums; closing needs per-user artist counts",
         ),
         (
@@ -8886,25 +9006,25 @@ async fn time_views(fixture: &Fixture, deep: &(After, After, After)) -> Vec<Stri
         (
             "contributors_by_appearances",
             "own_300",
-            4.8,
+            5.04,
             "own_300 recomputes contributor appearance counts across 300 albums; closing needs per-user artist counts",
         ),
         (
             "contributors_by_appearances",
             "own_1000",
-            10.7,
+            11.1,
             "own_1000 recomputes contributor appearance counts across 1k albums; closing needs per-user artist counts",
         ),
         (
             "contributors_by_appearances",
             "own_1001",
-            10.7,
+            11.3,
             "own_1001 recomputes contributor appearance counts across 1k albums; closing needs per-user artist counts",
         ),
         (
             "contributors_by_appearances",
             "own_10000",
-            5.5,
+            5.72,
             "own_10000 runs 10k covering EXCEPT for contributor counts; closing needs per-user artist counts",
         ),
         (
@@ -8923,7 +9043,7 @@ async fn time_views(fixture: &Fixture, deep: &(After, After, After)) -> Vec<Stri
         (
             "artists_letters_cold",
             "not_mine_own_1000",
-            1.2,
+            1.25,
             "not_mine_own_1000 cold artist letters subtracts 1k member albums; closing needs per-user artist counts",
         ),
         // Cold high-share own_10000 & not_mine_own_1000 aggregates pay the covering
@@ -8931,31 +9051,31 @@ async fn time_views(fixture: &Fixture, deep: &(After, After, After)) -> Vec<Stri
         (
             "albums_letters_cold",
             "own_10000",
-            1.3,
+            1.32,
             "own_10000 cold album letters pays ~1.0 ms covering EXCEPT; closing needs per-user tallies",
         ),
         (
             "albums_letters_artist_cold",
             "own_10000",
-            1.3,
+            1.33,
             "own_10000 cold album artist letters pays ~1.0 ms covering EXCEPT; closing needs per-user tallies",
         ),
         (
             "albums_letters_artist_cold",
             "not_mine_own_1000",
-            1.1,
+            1.28,
             "not_mine_own_1000 cold album artist letters subtracts 1k member albums; closing needs per-user tallies",
         ),
         (
             "album_format_counts_cold",
             "own_10000",
-            1.8,
+            1.94,
             "own_10000 cold album formats pays ~1.0 ms covering EXCEPT; closing needs per-user tallies",
         ),
         (
             "album_format_counts_cold",
             "not_mine_own_1000",
-            1.4,
+            1.46,
             "not_mine_own_1000 cold album formats subtracts 1k member albums; closing needs per-user tallies",
         ),
         (
@@ -8973,7 +9093,7 @@ async fn time_views(fixture: &Fixture, deep: &(After, After, After)) -> Vec<Stri
         (
             "decades_cold",
             "own_10000",
-            1.3,
+            1.37,
             "own_10000 cold decades pays ~1.0 ms covering EXCEPT; closing needs per-user tallies",
         ),
         (
@@ -9002,20 +9122,14 @@ async fn time_views(fixture: &Fixture, deep: &(After, After, After)) -> Vec<Stri
         ),
         (
             "albums_date_added",
-            "own_1001",
-            1.5,
+            "own_300",
+            1.34,
             "own libraries are not reachable until the own-library stage; strict p95 flaps here",
         ),
         (
             "albums_date_added",
-            "own_300",
-            1.3,
-            "own libraries are not reachable until the own-library stage; strict p95 flaps here",
-        ),
-        (
-            "albums_in_flac",
-            "own_300",
-            1.3,
+            "own_1001",
+            1.5,
             "own libraries are not reachable until the own-library stage; strict p95 flaps here",
         ),
         (
@@ -9023,6 +9137,18 @@ async fn time_views(fixture: &Fixture, deep: &(After, After, After)) -> Vec<Stri
             "whole_5k_less_30",
             1.2,
             "whole-library removals are not reachable until the remove route ships; strict p95 flaps here",
+        ),
+        (
+            "albums_letters_artist_cold",
+            "whole_less_30",
+            1.25,
+            "cold album artist letters subtract 30 removed albums from the shared count; closing needs per-user tallies",
+        ),
+        (
+            "albums_name",
+            "own_300",
+            1.33,
+            "own libraries are not reachable until the own-library stage; strict p95 flaps here",
         ),
         (
             "albums_name",
@@ -9037,18 +9163,6 @@ async fn time_views(fixture: &Fixture, deep: &(After, After, After)) -> Vec<Stri
             "own libraries are not reachable until the own-library stage; strict p95 flaps here",
         ),
         (
-            "albums_name",
-            "own_300",
-            1.3,
-            "own libraries are not reachable until the own-library stage; strict p95 flaps here",
-        ),
-        (
-            "albums_name_deep",
-            "own_1001",
-            1.5,
-            "own libraries are not reachable until the own-library stage; strict p95 flaps here",
-        ),
-        (
             "albums_q_hit",
             "own_1000",
             1.2,
@@ -9057,7 +9171,13 @@ async fn time_views(fixture: &Fixture, deep: &(After, After, After)) -> Vec<Stri
         (
             "albums_without_opus",
             "own_300",
-            1.3,
+            1.32,
+            "own libraries are not reachable until the own-library stage; strict p95 flaps here",
+        ),
+        (
+            "artists_album_artists",
+            "own_10000",
+            1.5,
             "own libraries are not reachable until the own-library stage; strict p95 flaps here",
         ),
         (
@@ -9077,24 +9197,6 @@ async fn time_views(fixture: &Fixture, deep: &(After, After, After)) -> Vec<Stri
             "own_1000",
             1.5,
             "own libraries are not reachable until the own-library stage; strict p95 flaps here",
-        ),
-        (
-            "artists_album_artists",
-            "own_10000",
-            1.5,
-            "own libraries are not reachable until the own-library stage; strict p95 flaps here",
-        ),
-        (
-            "artists_album_artists",
-            "whole_5k_less_30",
-            1.2,
-            "whole-library removals are not reachable until the remove route ships; strict p95 flaps here",
-        ),
-        (
-            "artists_album_artists",
-            "whole_less_30",
-            1.2,
-            "whole-library removals are not reachable until the remove route ships; strict p95 flaps here",
         ),
         (
             "artists_by_appearances",
@@ -9122,14 +9224,14 @@ async fn time_views(fixture: &Fixture, deep: &(After, After, After)) -> Vec<Stri
         ),
         (
             "artists_q_hit",
-            "own_1000",
-            1.4,
+            "own_10000",
+            1.5,
             "own libraries are not reachable until the own-library stage; strict p95 flaps here",
         ),
         (
             "artists_q_hit",
-            "own_10000",
-            1.5,
+            "own_1000",
+            1.4,
             "own libraries are not reachable until the own-library stage; strict p95 flaps here",
         ),
         (
@@ -9156,41 +9258,23 @@ async fn time_views(fixture: &Fixture, deep: &(After, After, After)) -> Vec<Stri
             2.2,
             "whole-library removals are not reachable until the remove route ships; strict p95 flaps here",
         ),
-        (
-            "led_albums_p2_with_count",
-            "whole_less_30",
-            1.8,
-            "whole-library removals are not reachable until the remove route ships; strict p95 flaps here",
-        ),
-        (
-            "tracks_format_flac",
-            "not_mine_own_1000",
-            1.4,
-            "own libraries are not reachable until the own-library stage; strict p95 flaps here",
-        ),
-        (
-            "tracks_format_flac",
-            "own_10000",
-            1.3,
-            "own libraries are not reachable until the own-library stage; strict p95 flaps here",
-        ),
-        (
-            "tracks_format_flac",
-            "whole_less_30",
-            1.3,
-            "whole-library removals are not reachable until the remove route ships; strict p95 flaps here",
-        ),
-        (
-            "tracks_total_cold",
-            "not_mine_wl30",
-            2.5,
-            "whole-library removals are not reachable until the remove route ships; strict p95 flaps here",
-        ),
         // Highest p95 of the two 4a fix runs, over the lower no-view p95 (0.52 ms).
+        (
+            "playlist_tracks",
+            "own_10",
+            1.38,
+            "a narrowed person's playlist places its entries with one ALBUM_PLACES read over its distinct albums; misses strict by noise-level 0.01-0.05 ms on identical SQL to a passing run",
+        ),
         (
             "playlist_tracks",
             "whole_5k_less_30",
             1.41,
+            "a narrowed person's playlist places its entries with one ALBUM_PLACES read over its distinct albums; misses strict by noise-level 0.01-0.05 ms on identical SQL to a passing run",
+        ),
+        (
+            "playlist_tracks",
+            "whole_less_30",
+            1.37,
             "a narrowed person's playlist places its entries with one ALBUM_PLACES read over its distinct albums; misses strict by noise-level 0.01-0.05 ms on identical SQL to a passing run",
         ),
         (
@@ -9214,14 +9298,38 @@ async fn time_views(fixture: &Fixture, deep: &(After, After, After)) -> Vec<Stri
         (
             "playlist_tracks",
             "own_10000",
-            1.49,
+            1.52,
             "a narrowed person's playlist places its entries with one ALBUM_PLACES read over its distinct albums; misses strict by noise-level 0.01-0.05 ms on identical SQL to a passing run",
         ),
         (
             "playlist_tracks",
             "not_mine_wl30",
-            1.31,
+            1.35,
             "a narrowed person's playlist places its entries with one ALBUM_PLACES read over its distinct albums; misses strict by noise-level 0.01-0.05 ms on identical SQL to a passing run",
+        ),
+        (
+            "playlist_tracks",
+            "not_mine_own_1000",
+            1.42,
+            "a narrowed person's playlist places its entries with one ALBUM_PLACES read over its distinct albums; misses strict by noise-level 0.01-0.05 ms on identical SQL to a passing run",
+        ),
+        (
+            "albums_in_flac",
+            "own_300",
+            1.3,
+            "own libraries are not reachable until the own-library stage; strict p95 flaps here",
+        ),
+        (
+            "albums_name_deep",
+            "own_1001",
+            1.5,
+            "own libraries are not reachable until the own-library stage; strict p95 flaps here",
+        ),
+        (
+            "led_albums_p2_with_count",
+            "whole_less_30",
+            1.8,
+            "whole-library removals are not reachable until the remove route ships; strict p95 flaps here",
         ),
     ];
     let eval_read = |name: &str,

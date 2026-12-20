@@ -1283,16 +1283,6 @@ droppedneedle_kernel::sql! {
         UNION ALL SELECT t.search_key FROM local_tracks t \
         WHERE t.availability = 'indexed' AND t.missing_at IS NOT NULL \
         ORDER BY 1";
-    /// [`PLAYER_NATURAL_PAGE`] from a checkpoint: the page at an offset
-    /// counted from the streamable track with search key at least the
-    /// bound one. Binds: that key twice, limit, offset.
-    pub(super) PLAYER_NATURAL_PAGE_FROM = "SELECT pt.id FROM (\
-        SELECT t.search_key AS k FROM local_tracks t \
-        WHERE t.availability = 'indexed' AND t.missing_at IS NULL AND t.search_key >= ? \
-        UNION ALL SELECT t.search_key FROM local_tracks t \
-        WHERE t.availability = 'indexed' AND t.missing_at IS NOT NULL AND t.search_key >= ? \
-        ORDER BY 1 LIMIT ? OFFSET ?) p CROSS JOIN local_tracks pt \
-        WHERE pt.search_key = p.k ORDER BY p.k";
     /// The lowest and the highest search key, as two rows; none in an
     /// empty library. The bounds over the whole integer range make each
     /// side a seek on the key, not a walk of the table.

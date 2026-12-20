@@ -14546,7 +14546,6 @@ const NO_VIEW: &[(&[&str], &str)] = &[
             "droppedneedle_catalog::local::sql::LED_ALBUM_COUNT",
             "droppedneedle_catalog::local::sql::APPEARANCE_COUNT",
             "droppedneedle_catalog::local::sql::PLAYER_NATURAL_KEYS",
-            "droppedneedle_catalog::local::sql::PLAYER_NATURAL_PAGE_FROM",
             "droppedneedle_catalog::local::sql::TRACK_KEY_SPAN",
             "droppedneedle_catalog::local::sql::PLAYER_LISTED_TRACK_COUNT",
         ],
