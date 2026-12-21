@@ -615,7 +615,7 @@ pub(crate) async fn build_on(
         scans.clone(),
         handlers,
     );
-    let appearance = AppearanceStore::new(db.clone(), p.clock.clone());
+    let appearance = AppearanceStore::new(db.clone(), p.clock.clone(), p.ids.clone());
     let disk = crate::admin::disk::disk_watch(p);
     let admin = AdminSetup::new(
         auth.users.clone(),

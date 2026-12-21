@@ -157,6 +157,7 @@ plugin_tick_state
 
 [app]
 app_card_feeds
+app_css_themes
 app_custom_card_state
 app_custom_cards
 app_custom_css_saves

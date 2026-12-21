@@ -7207,6 +7207,72 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v3/me/appearance/css-themes": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List your CSS themes, alphabetical by name. Summaries never hold a sheet. */
+        get: operations["list_my_css_themes"];
+        put?: never;
+        /**
+         * Snapshot CSS as a new theme of yours, under a name no other theme of
+         *     yours folds to.
+         */
+        post: operations["create_my_css_theme"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v3/me/appearance/css-themes/{theme_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Read one of your CSS themes in full. Another person's id answers 404,
+         *     as an unknown one does.
+         */
+        get: operations["get_my_css_theme"];
+        /**
+         * Change one of your themes: a field left out keeps its value, and an
+         *     update that changes nothing writes nothing.
+         */
+        put: operations["update_my_css_theme"];
+        post?: never;
+        /** Delete one of your themes. Your current CSS and its saves stay. */
+        delete: operations["delete_my_css_theme"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v3/me/appearance/css-themes/{theme_id}/apply": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Apply one of your themes as your CSS, through the usual save. The
+         *     theme itself is unchanged, and its sheet is checked again first.
+         */
+        post: operations["apply_my_css_theme"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v3/me/appearance/import": {
         parameters: {
             query?: never;
@@ -16520,6 +16586,71 @@ export interface components {
              * @description When it was saved, unix milliseconds.
              */
             saved_at: number;
+        };
+        /** @description One of the caller's named snapshots of their CSS, in full. */
+        CssTheme: {
+            /** @description The lower-case SHA-256 of the exact sheet. */
+            content_hash: string;
+            /**
+             * Format: int64
+             * @description When it was created, unix milliseconds.
+             */
+            created_at: number;
+            /** @description The sheet it holds. */
+            css: string;
+            /** @description The theme's id. */
+            id: string;
+            /** @description The name they gave it, trimmed. */
+            name: string;
+            /**
+             * Format: int64
+             * @description 1 when created; up by one each time the sheet itself changes.
+             */
+            revision: number;
+            /**
+             * Format: int64
+             * @description When it last changed, unix milliseconds.
+             */
+            updated_at: number;
+        };
+        /** @description Save the caller's current CSS under a name, as a new theme. */
+        CssThemeCreate: {
+            /** @description The sheet to snapshot. */
+            css: string;
+            /** @description The theme's name; surrounding whitespace is trimmed. */
+            name: string;
+        };
+        /** @description One theme in a list: never the sheet itself. */
+        CssThemeSummary: {
+            /** @description The theme's id. */
+            id: string;
+            /**
+             * Format: int64
+             * @description The sheet's length in characters.
+             */
+            length: number;
+            /** @description The name they gave it. */
+            name: string;
+            /**
+             * Format: int64
+             * @description The theme's current revision.
+             */
+            revision: number;
+            /**
+             * Format: int64
+             * @description When it last changed, unix milliseconds.
+             */
+            updated_at: number;
+        };
+        /**
+         * @description A change to one of the caller's themes. A field left out keeps its
+         *     value; neither field may be null.
+         */
+        CssThemeUpdate: {
+            /** @description The theme's new sheet. */
+            css?: string;
+            /** @description The theme's new name, trimmed. */
+            name?: string;
         };
         /** @description Sealed HTML/CSS/JS payload and declared capabilities for a visual `custom` block. */
         CustomBlockCode: {
@@ -55472,6 +55603,254 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["CssSave"][];
+                };
+            };
+        };
+    };
+    list_my_css_themes: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Own CSS themes, alphabetical */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CssThemeSummary"][];
+                };
+            };
+        };
+    };
+    create_my_css_theme: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CssThemeCreate"];
+            };
+        };
+        responses: {
+            /** @description The new theme */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CssTheme"];
+                };
+            };
+            /** @description The name is invalid (`CSS_THEME_NAME_INVALID`), the CSS empty (`CSS_THEME_EMPTY`), refused (`CUSTOM_CSS_REFUSED`, its problems in `details`) or too long (`CUSTOM_CSS_TOO_LONG`) */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Custom CSS is turned off on this server (`CUSTOM_CSS_TURNED_OFF`) */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description The folded name is taken (`CSS_THEME_NAME_TAKEN`) or the theme limit is reached (`CSS_THEME_LIMIT_REACHED`) */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    get_my_css_theme: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The theme's id */
+                theme_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Own CSS theme */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CssTheme"];
+                };
+            };
+            /** @description No theme of yours has that id (`CSS_THEME_NOT_FOUND`) */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    update_my_css_theme: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The theme's id */
+                theme_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CssThemeUpdate"];
+            };
+        };
+        responses: {
+            /** @description The theme as stored */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CssTheme"];
+                };
+            };
+            /** @description The name is invalid (`CSS_THEME_NAME_INVALID`), the CSS empty (`CSS_THEME_EMPTY`), refused (`CUSTOM_CSS_REFUSED`, its problems in `details`) or too long (`CUSTOM_CSS_TOO_LONG`) */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Custom CSS is turned off on this server (`CUSTOM_CSS_TURNED_OFF`) */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description No theme of yours has that id (`CSS_THEME_NOT_FOUND`) */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description The folded name is taken (`CSS_THEME_NAME_TAKEN`) */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    delete_my_css_theme: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The theme's id */
+                theme_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Deleted */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OperationResult"];
+                };
+            };
+            /** @description No theme of yours has that id (`CSS_THEME_NOT_FOUND`) */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    apply_my_css_theme: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The theme's id */
+                theme_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Your appearance with the theme applied */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MyAppearance"];
+                };
+            };
+            /** @description The stored sheet is now refused (`CUSTOM_CSS_REFUSED`, its problems in `details`) or too long (`CUSTOM_CSS_TOO_LONG`) */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Custom CSS is turned off on this server (`CUSTOM_CSS_TURNED_OFF`) */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description No theme of yours has that id (`CSS_THEME_NOT_FOUND`) */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
                 };
             };
         };

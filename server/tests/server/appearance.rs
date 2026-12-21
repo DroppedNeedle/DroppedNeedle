@@ -12,6 +12,7 @@ use crate::common::TestApp;
 const MINE: &str = "/api/v3/me/appearance";
 const IMPORT: &str = "/api/v3/me/appearance/import";
 const SAVES: &str = "/api/v3/me/appearance/css-saves";
+const THEMES: &str = "/api/v3/me/appearance/css-themes";
 const SITE: &str = "/api/v3/settings/appearance";
 
 async fn call(
@@ -55,6 +56,7 @@ async fn appearance_preferences_css_history_imports_and_admin_controls() {
     assert_eq!(status, StatusCode::OK, "{body}");
 
     phase_sidebar_expanded(&app, &admin).await;
+    phase_css_themes(&app, &admin).await;
     let app = phase_direct_remote_images(app, &admin).await;
     app.stop().await;
 }
@@ -474,4 +476,734 @@ async fn phase_sidebar_expanded(app: &TestApp, admin: &str) {
     assert_eq!(body["sidebar_expanded"], json!(false));
     assert_eq!(body["theme"], json!("light"));
     assert_eq!(body["custom_css"]["text"], json!(":root { --a: 1px; }"));
+}
+
+/// A person's named CSS themes: own-only snapshots with folded-name
+/// uniqueness, a cap, revision and hash on CSS change only, no-op updates
+/// that write nothing, apply through the person's appearance alone, the
+/// site switch matrix, re-checks at apply, and delete preserving the
+/// current appearance and its saves.
+async fn phase_css_themes(app: &TestApp, admin: &str) {
+    const CSS_X: &str = ":root { --x: 1px; }";
+    const CSS_X_HASH: &str = "136f5a2da14493930caa24546a37030379a5543a8d417f5f3592fc8e319ff90a";
+    const CSS_Y: &str = ":root { --y: 2px; }";
+    const CSS_Y_HASH: &str = "4d8c6f5c70719a045d9f7c77ae40a1809a02ca18e3947e7faf538e19ed72bf24";
+    const CSS_BLUE: &str = "b { color: blue; }";
+    const CSS_BLUE_HASH: &str = "00946597f698bfcef2c553a0c9cbcce1f759ff84c8b4f812a7a738f5398c4190";
+    const SITE_CSS: &str = ":root { --site: 1px; }";
+
+    let theme_path = |id: &str| format!("{THEMES}/{id}");
+    let names = |list: &Value| -> Vec<String> {
+        list.as_array()
+            .unwrap()
+            .iter()
+            .map(|theme| theme["name"].as_str().unwrap().to_owned())
+            .collect()
+    };
+
+    let (status, body) = call(
+        app,
+        admin,
+        "PUT",
+        SITE,
+        Some(json!({"site_css": SITE_CSS, "allow_user_css": true})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+
+    let ada = app.login_user("themes-ada").await;
+    let bob = app.login_user("themes-bob").await;
+
+    let (status, body) = call(app, &ada.authorization, "GET", THEMES, None).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body, json!([]));
+
+    for bad_name in ["", "   ", &"a".repeat(65), "bad\tname", "bad\u{7}name"] {
+        let (status, body) = call(
+            app,
+            &ada.authorization,
+            "POST",
+            THEMES,
+            Some(json!({"name": bad_name, "css": CSS_X})),
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{bad_name:?}: {body}");
+        assert_eq!(body["error"]["code"], json!("CSS_THEME_NAME_INVALID"));
+    }
+    for empty_css in ["", "  \n"] {
+        let (status, body) = call(
+            app,
+            &ada.authorization,
+            "POST",
+            THEMES,
+            Some(json!({"name": "Empty", "css": empty_css})),
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{empty_css:?}: {body}");
+        assert_eq!(body["error"]["code"], json!("CSS_THEME_EMPTY"));
+    }
+    let (status, body) = call(
+        app,
+        &ada.authorization,
+        "POST",
+        THEMES,
+        Some(json!({"name": "Refused", "css": "a { b: url(x); }"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert_eq!(body["error"]["code"], json!("CUSTOM_CSS_REFUSED"));
+    assert_eq!(
+        body["error"]["details"]["problems"],
+        json!([{"what": "function:url", "line": 1}])
+    );
+    let (status, body) = call(
+        app,
+        &ada.authorization,
+        "POST",
+        THEMES,
+        Some(json!({"name": "Backslash", "css": "a { b: c\\d; }"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert_eq!(body["error"]["code"], json!("CUSTOM_CSS_REFUSED"));
+    let (status, body) = call(
+        app,
+        &ada.authorization,
+        "POST",
+        THEMES,
+        Some(json!({"name": "Long", "css": "a".repeat(20_001)})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert_eq!(body["error"]["code"], json!("CUSTOM_CSS_TOO_LONG"));
+    let (_, body) = call(app, &ada.authorization, "GET", THEMES, None).await;
+    assert_eq!(body, json!([]), "a refused create wrote a theme: {body}");
+
+    let (status, cafe) = call(
+        app,
+        &ada.authorization,
+        "POST",
+        THEMES,
+        Some(json!({"name": "  Café  ", "css": CSS_X})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{cafe}");
+    assert_eq!(cafe["name"], json!("Café"), "the name is trimmed: {cafe}");
+    assert_eq!(cafe["css"], json!(CSS_X));
+    assert_eq!(cafe["revision"], json!(1));
+    assert_eq!(cafe["content_hash"], json!(CSS_X_HASH));
+    assert_eq!(cafe["created_at"], cafe["updated_at"], "{cafe}");
+    assert!(
+        cafe["created_at"].as_i64().is_some_and(|at| at > 0),
+        "{cafe}"
+    );
+    let cafe_id = cafe["id"].as_str().unwrap().to_owned();
+    assert!(!cafe_id.is_empty(), "{cafe}");
+
+    let (status, body) = call(
+        app,
+        &ada.authorization,
+        "POST",
+        THEMES,
+        Some(json!({"name": "  CAFE  ", "css": CSS_Y})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert_eq!(body["error"]["code"], json!("CSS_THEME_NAME_TAKEN"));
+
+    let (status, body) = call(
+        app,
+        &bob.authorization,
+        "POST",
+        THEMES,
+        Some(json!({"name": "Café", "css": CSS_X})),
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::OK,
+        "another person may reuse it: {body}"
+    );
+
+    let (status, body) = call(app, &bob.authorization, "GET", &theme_path(&cafe_id), None).await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
+    let (status, body) = call(
+        app,
+        &bob.authorization,
+        "PUT",
+        &theme_path(&cafe_id),
+        Some(json!({"name": "Stolen"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
+    assert_eq!(body["error"]["code"], json!("CSS_THEME_NOT_FOUND"));
+    let (status, body) = call(
+        app,
+        &bob.authorization,
+        "DELETE",
+        &theme_path(&cafe_id),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
+    assert_eq!(body["error"]["code"], json!("CSS_THEME_NOT_FOUND"));
+    let (status, body) = call(
+        app,
+        &bob.authorization,
+        "POST",
+        &format!("{}/apply", theme_path(&cafe_id)),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
+    assert_eq!(body["error"]["code"], json!("CSS_THEME_NOT_FOUND"));
+    let unknown = "00000000-0000-0000-0000-000000000000";
+    for (method, uri, payload) in [
+        ("GET", theme_path(unknown), None),
+        ("PUT", theme_path(unknown), Some(json!({"name": "X"}))),
+        ("DELETE", theme_path(unknown), None),
+        ("POST", format!("{}/apply", theme_path(unknown)), None),
+    ] {
+        let (status, body) = call(app, &ada.authorization, method, &uri, payload).await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{method} {uri}: {body}");
+        assert_eq!(body["error"]["code"], json!("CSS_THEME_NOT_FOUND"));
+    }
+
+    for (name, css_text) in [("alpha", "a { color: red; }"), ("Zulu", CSS_Y)] {
+        let (status, body) = call(
+            app,
+            &ada.authorization,
+            "POST",
+            THEMES,
+            Some(json!({"name": name, "css": css_text})),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+    }
+
+    let (status, body) = call(app, &ada.authorization, "GET", THEMES, None).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(names(&body), ["alpha", "Café", "Zulu"], "{body}");
+    for summary in body.as_array().unwrap() {
+        let mut keys: Vec<&String> = summary.as_object().unwrap().keys().collect();
+        keys.sort();
+        assert_eq!(
+            keys,
+            ["id", "length", "name", "revision", "updated_at"],
+            "a summary hides the sheet: {summary}"
+        );
+    }
+    let cafe_summary = &body.as_array().unwrap()[1];
+    assert_eq!(cafe_summary["length"], json!(19), "{cafe_summary}");
+    assert_eq!(cafe_summary["revision"], json!(1));
+    let (_, body) = call(app, &bob.authorization, "GET", THEMES, None).await;
+    assert_eq!(names(&body), ["Café"], "{body}");
+
+    let (status, body) = call(app, &ada.authorization, "GET", &theme_path(&cafe_id), None).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let mut keys: Vec<&String> = body.as_object().unwrap().keys().collect();
+    keys.sort();
+    assert_eq!(
+        keys,
+        [
+            "content_hash",
+            "created_at",
+            "css",
+            "id",
+            "name",
+            "revision",
+            "updated_at"
+        ],
+        "{body}"
+    );
+    assert_eq!(body, cafe, "the read is the created theme: {body}");
+
+    let sixty_four = "a".repeat(64);
+    let (status, body) = call(
+        app,
+        &ada.authorization,
+        "POST",
+        THEMES,
+        Some(json!({"name": sixty_four, "css": CSS_X})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "64 chars is allowed: {body}");
+    assert_eq!(body["name"], json!(sixty_four));
+    let long_id = body["id"].as_str().unwrap().to_owned();
+    let (status, body) = call(
+        app,
+        &ada.authorization,
+        "DELETE",
+        &theme_path(&long_id),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body, json!({"success": true}));
+
+    for noop in [
+        json!({"name": " Café ", "css": CSS_X}),
+        json!({}),
+        json!({"name": "Café"}),
+        json!({"css": CSS_X}),
+    ] {
+        let (status, body) = call(
+            app,
+            &ada.authorization,
+            "PUT",
+            &theme_path(&cafe_id),
+            Some(noop.clone()),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{noop}: {body}");
+        assert_eq!(body, cafe, "a no-op update wrote: {noop}");
+    }
+    for null_field in [json!({"name": null}), json!({"css": null})] {
+        let (status, body) = call(
+            app,
+            &ada.authorization,
+            "PUT",
+            &theme_path(&cafe_id),
+            Some(null_field.clone()),
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{null_field}: {body}");
+    }
+
+    let (status, body) = call(
+        app,
+        &ada.authorization,
+        "PUT",
+        &theme_path(&cafe_id),
+        Some(json!({"name": "ALPHA"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert_eq!(body["error"]["code"], json!("CSS_THEME_NAME_TAKEN"));
+    let (_, body) = call(app, &ada.authorization, "GET", &theme_path(&cafe_id), None).await;
+    assert_eq!(body, cafe, "a refused rename changed it: {body}");
+
+    let (status, body) = call(
+        app,
+        &ada.authorization,
+        "PUT",
+        &theme_path(&cafe_id),
+        Some(json!({"name": "  Café Noir "})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["name"], json!("Café Noir"));
+    assert_eq!(body["css"], json!(CSS_X));
+    assert_eq!(body["revision"], json!(1), "a rename keeps the revision");
+    assert_eq!(body["content_hash"], json!(CSS_X_HASH));
+    assert!(
+        body["updated_at"].as_i64().unwrap() >= cafe["updated_at"].as_i64().unwrap(),
+        "{body}"
+    );
+
+    let (status, body) = call(
+        app,
+        &ada.authorization,
+        "PUT",
+        &theme_path(&cafe_id),
+        Some(json!({"name": "café noir"})),
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::OK,
+        "own folded name may change case: {body}"
+    );
+    assert_eq!(body["name"], json!("café noir"));
+    assert_eq!(body["revision"], json!(1));
+    assert_eq!(body["content_hash"], json!(CSS_X_HASH));
+
+    let (status, body) = call(
+        app,
+        &ada.authorization,
+        "PUT",
+        &theme_path(&cafe_id),
+        Some(json!({"css": CSS_Y})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["revision"], json!(2), "new CSS bumps the revision");
+    assert_eq!(body["content_hash"], json!(CSS_Y_HASH));
+    assert_eq!(body["name"], json!("café noir"));
+    let after_css_change = body["updated_at"].as_i64().unwrap();
+
+    let (status, body) = call(
+        app,
+        &ada.authorization,
+        "PUT",
+        &theme_path(&cafe_id),
+        Some(json!({"css": CSS_Y})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["revision"], json!(2));
+    assert_eq!(
+        body["updated_at"].as_i64().unwrap(),
+        after_css_change,
+        "the same CSS again writes nothing: {body}"
+    );
+
+    let (status, body) = call(
+        app,
+        &ada.authorization,
+        "PUT",
+        &theme_path(&cafe_id),
+        Some(json!({"name": "Styles", "css": CSS_BLUE})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["name"], json!("Styles"));
+    assert_eq!(body["revision"], json!(3));
+    assert_eq!(body["content_hash"], json!(CSS_BLUE_HASH));
+    let styled = body.clone();
+
+    let (status, body) = call(
+        app,
+        &ada.authorization,
+        "PUT",
+        &theme_path(&cafe_id),
+        Some(json!({"name": "Nope", "css": "a { b: url(x); }"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert_eq!(body["error"]["code"], json!("CUSTOM_CSS_REFUSED"));
+    let (_, body) = call(app, &ada.authorization, "GET", &theme_path(&cafe_id), None).await;
+    assert_eq!(body, styled, "a refused update changed part of it: {body}");
+
+    let (status, body) = call(
+        app,
+        &ada.authorization,
+        "PUT",
+        &theme_path(&cafe_id),
+        Some(json!({"css": "  "})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert_eq!(body["error"]["code"], json!("CSS_THEME_EMPTY"));
+    let (_, body) = call(app, &ada.authorization, "GET", &theme_path(&cafe_id), None).await;
+    assert_eq!(body, styled, "an empty update changed it: {body}");
+
+    let cap = app.login_user("themes-cap").await.authorization;
+    let mut cap_ids = Vec::new();
+    for at in 1..=50 {
+        let (status, body) = call(
+            app,
+            &cap,
+            "POST",
+            THEMES,
+            Some(json!({"name": format!("Theme {at:02}"), "css": "a { color: red; }"})),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "theme {at}: {body}");
+        cap_ids.push(body["id"].as_str().unwrap().to_owned());
+    }
+    let (status, body) = call(
+        app,
+        &cap,
+        "POST",
+        THEMES,
+        Some(json!({"name": "Theme 51", "css": "a { color: red; }"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert_eq!(body["error"]["code"], json!("CSS_THEME_LIMIT_REACHED"));
+    let (_, body) = call(app, &cap, "GET", THEMES, None).await;
+    assert_eq!(body.as_array().unwrap().len(), 50, "{body}");
+    let (status, body) = call(
+        app,
+        &cap,
+        "PUT",
+        &theme_path(&cap_ids[0]),
+        Some(json!({"name": "Theme One Renamed"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "a rename at the cap: {body}");
+    let (status, body) = call(
+        app,
+        &cap,
+        "PUT",
+        &theme_path(&cap_ids[1]),
+        Some(json!({"css": CSS_Y})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "an update at the cap: {body}");
+    assert_eq!(body["revision"], json!(2));
+    let (status, body) = call(
+        app,
+        &cap,
+        "POST",
+        &format!("{}/apply", theme_path(&cap_ids[2])),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "an apply at the cap: {body}");
+    assert_eq!(body["custom_css"]["text"], json!("a { color: red; }"));
+
+    let (status, body) = call(
+        app,
+        &ada.authorization,
+        "PUT",
+        MINE,
+        Some(json!({
+            "theme": "midnight",
+            "sidebar_expanded": true,
+            "track_popularity_flames": "off",
+            "custom_css": {"text": "old { color: black; }", "enabled": true}
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let (_, saves_before) = call(app, &ada.authorization, "GET", SAVES, None).await;
+    let (_, theme_before) = call(app, &ada.authorization, "GET", &theme_path(&cafe_id), None).await;
+
+    let (status, body) = call(
+        app,
+        &ada.authorization,
+        "POST",
+        &format!("{}/apply", theme_path(&cafe_id)),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["custom_css"]["text"], json!(CSS_BLUE), "{body}");
+    assert_eq!(body["custom_css"]["enabled"], json!(true));
+    assert!(body["custom_css"]["saved_at"].is_i64(), "{body}");
+    let applied_saved_at = body["custom_css"]["saved_at"].clone();
+    assert_eq!(
+        body["theme"],
+        json!("midnight"),
+        "apply keeps the theme: {body}"
+    );
+    assert_eq!(body["sidebar_expanded"], json!(true), "{body}");
+    assert_eq!(body["track_popularity_flames"], json!("off"), "{body}");
+    assert_eq!(
+        body["site"]["css"],
+        json!(SITE_CSS),
+        "site CSS untouched: {body}"
+    );
+    assert_eq!(body["site"]["allow_user_css"], json!(true));
+
+    let (_, theme_after) = call(app, &ada.authorization, "GET", &theme_path(&cafe_id), None).await;
+    assert_eq!(theme_after, theme_before, "apply changed the theme row");
+    let (_, saves_after) = call(app, &ada.authorization, "GET", SAVES, None).await;
+    assert_eq!(
+        saves_after.as_array().unwrap()[0]["css"],
+        json!(CSS_BLUE),
+        "{saves_after}"
+    );
+    assert_eq!(
+        saves_after.as_array().unwrap().len(),
+        saves_before.as_array().unwrap().len() + 1,
+        "apply keeps the usual save history: {saves_after}"
+    );
+
+    let (status, body) = call(
+        app,
+        &ada.authorization,
+        "POST",
+        &format!("{}/apply", theme_path(&cafe_id)),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["custom_css"]["saved_at"], applied_saved_at, "{body}");
+    let (_, saves_again) = call(app, &ada.authorization, "GET", SAVES, None).await;
+    assert_eq!(
+        saves_again, saves_after,
+        "re-applying the same CSS adds no save"
+    );
+
+    app.seed_with(
+        "INSERT INTO app_css_themes (id, user_id, name, name_folded, css, revision, \
+         content_hash, created_at, updated_at) VALUES (?, ?, ?, ?, ?, 1, 'seeded', 1, 1)",
+        rusqlite::params![
+            "seeded-bad",
+            ada.user_id,
+            "Seeded Bad",
+            "seeded bad",
+            "a { b: url(x); }"
+        ],
+    )
+    .await;
+    let (status, body) = call(
+        app,
+        &ada.authorization,
+        "POST",
+        &format!("{}/apply", theme_path("seeded-bad")),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert_eq!(body["error"]["code"], json!("CUSTOM_CSS_REFUSED"));
+    let (_, body) = call(app, &ada.authorization, "GET", MINE, None).await;
+    assert_eq!(
+        body["custom_css"]["text"],
+        json!(CSS_BLUE),
+        "a refused apply changed it: {body}"
+    );
+
+    app.seed_with(
+        "INSERT INTO app_css_themes (id, user_id, name, name_folded, css, revision, \
+         content_hash, created_at, updated_at) VALUES (?, ?, ?, ?, ?, 1, 'seeded', 1, 1)",
+        rusqlite::params![
+            "seeded-long",
+            ada.user_id,
+            "Seeded Long",
+            "seeded long",
+            "a".repeat(20_001)
+        ],
+    )
+    .await;
+    let (status, body) = call(
+        app,
+        &ada.authorization,
+        "POST",
+        &format!("{}/apply", theme_path("seeded-long")),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert_eq!(body["error"]["code"], json!("CUSTOM_CSS_TOO_LONG"));
+    let (_, body) = call(app, &ada.authorization, "GET", MINE, None).await;
+    assert_eq!(body["custom_css"]["text"], json!(CSS_BLUE), "{body}");
+
+    let (status, body) = call(
+        app,
+        admin,
+        "PUT",
+        SITE,
+        Some(json!({"site_css": SITE_CSS, "allow_user_css": false})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let (status, body) = call(app, &ada.authorization, "GET", THEMES, None).await;
+    assert_eq!(status, StatusCode::OK, "reads stay allowed: {body}");
+    assert!(names(&body).iter().any(|name| name == "Styles"), "{body}");
+    let (status, body) = call(app, &ada.authorization, "GET", &theme_path(&cafe_id), None).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let (status, body) = call(
+        app,
+        &ada.authorization,
+        "PUT",
+        &theme_path(&cafe_id),
+        Some(json!({"name": "Styles Off"})),
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::OK,
+        "a name-only rename stays allowed: {body}"
+    );
+    assert_eq!(body["name"], json!("Styles Off"));
+    for (what, method, uri, payload) in [
+        (
+            "create",
+            "POST",
+            THEMES.to_owned(),
+            Some(json!({"name": "New", "css": CSS_X})),
+        ),
+        (
+            "update with CSS",
+            "PUT",
+            theme_path(&cafe_id),
+            Some(json!({"css": CSS_Y})),
+        ),
+        (
+            "update carrying the same CSS",
+            "PUT",
+            theme_path(&cafe_id),
+            Some(json!({"css": CSS_BLUE})),
+        ),
+        (
+            "apply",
+            "POST",
+            format!("{}/apply", theme_path(&cafe_id)),
+            None,
+        ),
+    ] {
+        let (status, body) = call(app, &ada.authorization, method, &uri, payload).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{what}: {body}");
+        assert_eq!(
+            body["error"]["code"],
+            json!("CUSTOM_CSS_TURNED_OFF"),
+            "{what}"
+        );
+    }
+    let (_, body) = call(app, &ada.authorization, "GET", &theme_path(&cafe_id), None).await;
+    assert_eq!(body["name"], json!("Styles Off"), "{body}");
+    assert_eq!(body["css"], json!(CSS_BLUE), "{body}");
+    let (_, body) = call(app, &ada.authorization, "GET", MINE, None).await;
+    assert_eq!(body["custom_css"]["text"], json!(CSS_BLUE), "{body}");
+    assert_eq!(body["custom_css"]["enabled"], json!(true), "{body}");
+
+    let (status, body) = call(
+        app,
+        admin,
+        "PUT",
+        SITE,
+        Some(json!({"site_css": SITE_CSS, "allow_user_css": true})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+
+    let (status, _) = call(
+        app,
+        &ada.authorization,
+        "POST",
+        &format!("{}/apply", theme_path(&cafe_id)),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let (_, appearance_before) = call(app, &ada.authorization, "GET", MINE, None).await;
+    let (_, saves_before) = call(app, &ada.authorization, "GET", SAVES, None).await;
+    let (status, body) = call(
+        app,
+        &ada.authorization,
+        "DELETE",
+        &theme_path(&cafe_id),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body, json!({"success": true}));
+    let (status, body) = call(app, &ada.authorization, "GET", &theme_path(&cafe_id), None).await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
+    assert_eq!(body["error"]["code"], json!("CSS_THEME_NOT_FOUND"));
+    let (_, body) = call(app, &ada.authorization, "GET", THEMES, None).await;
+    assert!(
+        !names(&body).iter().any(|name| name == "Styles Off"),
+        "{body}"
+    );
+    let (_, body) = call(app, &ada.authorization, "GET", MINE, None).await;
+    assert_eq!(
+        body, appearance_before,
+        "delete changed the appearance: {body}"
+    );
+    let (_, body) = call(app, &ada.authorization, "GET", SAVES, None).await;
+    assert_eq!(body, saves_before, "delete changed the saves: {body}");
+    let (status, body) = call(
+        app,
+        &ada.authorization,
+        "DELETE",
+        &theme_path(&cafe_id),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
+
+    let (status, body) = call(
+        app,
+        admin,
+        "PUT",
+        SITE,
+        Some(json!({"site_css": "", "allow_user_css": true})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "site reset: {body}");
 }

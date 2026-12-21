@@ -72,7 +72,7 @@ fn schema_rows(connection: &Connection) -> Vec<(String, String, String, Option<S
 fn fresh_migrate_marks_version_and_seeds() {
     let connection = migrated();
     assert_eq!(scalar(&connection, "PRAGMA user_version"), latest_version());
-    assert_eq!(table_names(&connection).len(), 237);
+    assert_eq!(table_names(&connection).len(), 238);
     assert_eq!(
         scalar(
             &connection,
@@ -727,6 +727,10 @@ const SHIPPED: &[(&str, &str)] = &[
     (
         "0235_compat_smart_playlists_switch.sql",
         "ba427ce0640d1caca2d1bf131e9ae5a0a1c25db153c75fd6bb160faac74a8ed9",
+    ),
+    (
+        "0236_css_themes.sql",
+        "8a82097fcd5c815a5527c34ce62eeb380fb1a09f08cb806b2cabff214225c2ea",
     ),
 ];
 
@@ -2695,6 +2699,102 @@ fn compat_smart_playlists_switch_upgrade_defaults_on_and_checks_bool() {
         [],
     )
     .unwrap();
+}
+
+/// 0236 adds `app_css_themes`, empty: appearance and CSS-save rows carried
+/// from 0235 stay as they were, empty sheets and revision 0 are refused,
+/// one person cannot hold two themes under one folded name (another can),
+/// and a person's themes go with their account.
+#[test]
+fn css_themes_upgrade_keeps_appearance_rows() {
+    let at = MIGRATIONS
+        .iter()
+        .position(|m| m.version == 236)
+        .expect("migration 236");
+    let conn = migrate(
+        Connection::open_in_memory().unwrap(),
+        &Chain::new(&MIGRATIONS[..at], None),
+    )
+    .unwrap();
+    assert_eq!(scalar(&conn, "PRAGMA user_version"), 235);
+    conn.execute_batch(
+        "INSERT INTO auth_users (id, display_name, created_at) VALUES ('u1', 'U', 1);
+         INSERT INTO auth_users (id, display_name, created_at) VALUES ('u2', 'V', 2);
+         INSERT INTO app_user_appearances (user_id, theme, custom_css, updated_at)
+             VALUES ('u1', 'dark', 'a { color: red; }', 3);
+         INSERT INTO app_custom_css_saves (user_id, css, saved_at)
+             VALUES ('u1', 'a { color: red; }', 4);",
+    )
+    .unwrap();
+    let conn = migrate(conn, &Chain::new(&MIGRATIONS[..=at], None)).unwrap();
+    assert_eq!(scalar(&conn, "PRAGMA user_version"), 236);
+    assert_eq!(
+        texts(
+            &conn,
+            "SELECT theme || ':' || custom_css FROM app_user_appearances WHERE user_id = 'u1'",
+            []
+        ),
+        ["dark:a { color: red; }"],
+        "the appearance row is unchanged"
+    );
+    assert_eq!(
+        texts(
+            &conn,
+            "SELECT css FROM app_custom_css_saves WHERE user_id = 'u1'",
+            []
+        ),
+        ["a { color: red; }"],
+        "the CSS save row is unchanged"
+    );
+    assert_eq!(
+        scalar(&conn, "SELECT COUNT(*) FROM app_css_themes"),
+        0,
+        "the new table starts empty"
+    );
+    let insert_theme = |id: &str, user: &str, folded: &str, css: &str, revision: i64| {
+        conn.execute(
+            "INSERT INTO app_css_themes \
+             (id, user_id, name, name_folded, css, revision, content_hash, created_at, updated_at) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'hash', 5, 5)",
+            rusqlite::params![id, user, folded, folded, css, revision],
+        )
+    };
+    assert!(insert_theme("t1", "u1", "cafe", "a {}", 1).is_ok());
+    assert!(
+        insert_theme("t2", "u1", "cafe", "b {}", 1).is_err(),
+        "one folded name per person"
+    );
+    assert!(
+        insert_theme("t3", "u2", "cafe", "b {}", 1).is_ok(),
+        "another person may hold the same folded name"
+    );
+    assert!(
+        insert_theme("t4", "u1", "empty", "", 1).is_err(),
+        "an empty sheet is refused"
+    );
+    assert!(
+        insert_theme("t5", "u1", "rev0", "a {}", 0).is_err(),
+        "revision 0 is refused"
+    );
+    assert_eq!(
+        scalar(&conn, "SELECT COUNT(*) FROM app_css_themes"),
+        2,
+        "only the two valid themes landed"
+    );
+    conn.execute_batch(
+        "PRAGMA foreign_keys = ON;
+         DELETE FROM auth_users WHERE id = 'u1';",
+    )
+    .unwrap();
+    assert_eq!(
+        texts(
+            &conn,
+            "SELECT id || ':' || user_id FROM app_css_themes ORDER BY id",
+            []
+        ),
+        ["t3:u2"],
+        "a person's themes go with their account"
+    );
 }
 
 /// 0234 widens `catalog_smart_playlists.sort` for random and personal
@@ -8767,6 +8867,7 @@ const FOREIGN_KEYS: &[(&str, &str, &str, &str)] = &[
     ("app_custom_card_state", "user_id", "auth_users", "CASCADE"),
     ("app_custom_cards", "owner_user_id", "auth_users", "CASCADE"),
     ("app_custom_cards", "updated_by_user_id", "auth_users", "SET NULL"),
+    ("app_css_themes", "user_id", "auth_users", "CASCADE"),
     ("app_custom_css_saves", "user_id", "auth_users", "CASCADE"),
     ("app_page_layouts", "user_id", "auth_users", "CASCADE"),
     ("app_section_prefs", "user_id", "auth_users", "CASCADE"),

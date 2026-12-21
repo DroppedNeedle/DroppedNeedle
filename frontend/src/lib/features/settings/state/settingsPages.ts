@@ -240,6 +240,7 @@ const profileBlocks = {
 	'popular-tracks': 'appearance',
 	sidebar: 'appearance',
 	'custom-css': 'appearance',
+	'css-themes': 'appearance',
 	'discover-sections': 'discover',
 	'weekly-set': 'discover',
 	'weekly-mix': 'discover',

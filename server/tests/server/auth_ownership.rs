@@ -120,6 +120,8 @@ enum Owned {
     CustomCard,
     /// A Jam: its host's, with a guest who joined and whose song waits.
     Jam,
+    /// A named snapshot of the owner's custom CSS.
+    CssTheme,
 }
 
 const ADMITTED: u16 = 0;
@@ -562,6 +564,35 @@ const PATH_ID_ROWS: &[(Owned, &str, &str, u16, u16)] = &[
         Owned::CustomCard,
         "DELETE",
         "/api/v3/custom-cards/{card_id}",
+        404,
+        404,
+    ),
+    // CSS themes: own-only; another person's id answers 404 to everyone else.
+    (
+        Owned::CssTheme,
+        "GET",
+        "/api/v3/me/appearance/css-themes/{theme_id}",
+        404,
+        404,
+    ),
+    (
+        Owned::CssTheme,
+        "PUT",
+        "/api/v3/me/appearance/css-themes/{theme_id}",
+        404,
+        404,
+    ),
+    (
+        Owned::CssTheme,
+        "POST",
+        "/api/v3/me/appearance/css-themes/{theme_id}/apply",
+        404,
+        404,
+    ),
+    (
+        Owned::CssTheme,
+        "DELETE",
+        "/api/v3/me/appearance/css-themes/{theme_id}",
         404,
         404,
     ),
@@ -1462,6 +1493,21 @@ async fn seed(app: &TestApp, kind: Owned, owner: &Who, n: u32) -> Ids {
             ids.insert("card_id", card_id);
             ids.insert("key", "pref".to_owned());
         }
+        Owned::CssTheme => {
+            let (status, theme) = call(
+                app,
+                owner,
+                "POST",
+                "/api/v3/me/appearance/css-themes",
+                Some(json!({"name": format!("Theme {n}"), "css": "a { color: red; }"})),
+            )
+            .await;
+            assert_eq!(status, StatusCode::OK, "{theme}");
+            ids.insert(
+                "theme_id",
+                theme["id"].as_str().expect("theme id").to_owned(),
+            );
+        }
         Owned::Share => {
             let id = 5000 + n;
             app.seed(format!(
@@ -1817,6 +1863,7 @@ async fn look(app: &TestApp, kind: Owned, owner: &Who, ids: &Ids) -> Value {
             read(fill("/api/v3/custom-cards/{card_id}", ids)).await,
             read(fill("/api/v3/custom-cards/{card_id}/state", ids)).await,
         ]),
+        Owned::CssTheme => read(fill("/api/v3/me/appearance/css-themes/{theme_id}", ids)).await,
         Owned::Session => {
             let sessions = read("/api/v3/auth/sessions".to_owned()).await;
             json!(
@@ -1985,6 +2032,7 @@ async fn another_users_resources_stay_out_of_reach() {
         Owned::PlaylistFolder,
         Owned::CustomCard,
         Owned::Jam,
+        Owned::CssTheme,
     ];
     let mut wrong = Vec::new();
     for (n, kind) in (0u32..).step_by(2).zip(families) {

@@ -894,6 +894,7 @@ pub fn settings_at(
         droppedneedle::appearance::store::AppearanceStore::new(
             platform.db.clone(),
             platform.clock.clone(),
+            platform.ids.clone(),
         ),
         droppedneedle_acquire::wiring::DeemixWiring::build(
             platform,

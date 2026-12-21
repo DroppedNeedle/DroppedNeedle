@@ -96,6 +96,7 @@ impl Rig {
             droppedneedle::appearance::store::AppearanceStore::new(
                 runtime.db().clone(),
                 platform.clock.clone(),
+                platform.ids.clone(),
             ),
             droppedneedle::admin::disk::disk_watch(&platform),
             droppedneedle_kernel::problems_ring::RecentProblems::new(),
