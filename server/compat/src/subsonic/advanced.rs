@@ -7,13 +7,17 @@
 //! name the user and the file, so they cannot be replayed for another
 //! track or account.
 
+use base64::{
+    Engine as _,
+    engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD},
+};
 use serde::{Deserialize, Serialize};
 
 use super::error::SubsonicError;
 use super::media::client_info::{CodecLimitation, DirectPlayProfile};
 use super::records::{ClientInfo, StreamDetailsData, TranscodeDecisionData};
 use super::views::ViewTrack;
-use droppedneedle_kernel::runtime_config::Crypto;
+use droppedneedle_kernel::runtime_config::{Crypto, crypto::CIPHER_PREFIX};
 use droppedneedle_media::stream::transcode::{MIN_BITRATE_KBPS, OutFormat};
 
 /// How long sealed parameters stay valid.
@@ -321,8 +325,9 @@ pub fn negotiate(track: &ViewTrack, client: &ClientInfo, policy: Policy) -> Deci
     }
 }
 
-/// Seal the grant for one user and file. `None` when the key refuses,
-/// which the caller logs: the decision then ships without parameters.
+/// Seal the grant for one user and file as unpadded base64url so query
+/// parameters never need escaping. `None` when the key refuses, which the
+/// caller logs: the decision then ships without parameters.
 pub fn seal(
     crypto: &Crypto,
     user_id: &str,
@@ -339,13 +344,21 @@ pub fn seal(
         expires_at: now_unix + TOKEN_TTL_SECONDS,
     };
     let json = serde_json::to_string(&token).ok()?;
-    match crypto.encrypt(&json) {
-        Ok(sealed) => Some(sealed),
+    let stored = match crypto.encrypt(&json) {
+        Ok(stored) => stored,
         Err(error) => {
             tracing::error!(?error, "transcode parameters could not be sealed");
-            None
+            return None;
         }
-    }
+    };
+    let Some(blob) = stored
+        .strip_prefix(CIPHER_PREFIX)
+        .and_then(|encoded| STANDARD.decode(encoded).ok())
+    else {
+        tracing::error!("transcode parameters had unexpected cipher encoding");
+        return None;
+    };
+    Some(URL_SAFE_NO_PAD.encode(blob))
 }
 
 /// Open sealed parameters for one user and file. Anything forged, expired,
@@ -357,7 +370,9 @@ pub fn open(
     file_id: &str,
     now_unix: i64,
 ) -> Option<(bool, Option<String>, Option<i64>)> {
-    let json = crypto.decrypt(sealed).ok()?;
+    let blob = URL_SAFE_NO_PAD.decode(sealed).ok()?;
+    let stored = format!("{CIPHER_PREFIX}{}", STANDARD.encode(blob));
+    let json = crypto.decrypt(&stored).ok()?;
     let token: Token = serde_json::from_str(&json).ok()?;
     let consistent = if token.direct {
         token.out_format.is_none() && token.bitrate_kbps.is_none()
@@ -432,7 +447,22 @@ mod tests {
     fn sealed_parameters_bind_user_file_and_time() {
         let crypto = Crypto::from_key_bytes(&[3u8; 32]).unwrap();
         let grant = (false, Some("mp3".to_owned()), Some(192));
+        let url_safe = |value: &str| {
+            !value.is_empty()
+                && value
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+        };
         let sealed = seal(&crypto, "u1", "t1", grant.clone(), 1_000).unwrap();
+        assert!(url_safe(&sealed), "token not unpadded base64url: {sealed}");
+        for round in 0..16 {
+            let token = seal(&crypto, "u1", "t1", grant.clone(), 1_000 + round).unwrap();
+            assert!(url_safe(&token), "token not unpadded base64url: {token}");
+            assert_eq!(
+                open(&crypto, &token, "u1", "t1", 1_100),
+                Some(grant.clone())
+            );
+        }
         assert_eq!(open(&crypto, &sealed, "u1", "t1", 1_100), Some(grant));
         assert_eq!(
             open(&crypto, &sealed, "u2", "t1", 1_100),
@@ -445,7 +475,34 @@ mod tests {
             "other file"
         );
         assert_eq!(open(&crypto, &sealed, "u1", "t1", 2_000), None, "expired");
-        assert_eq!(open(&crypto, "v3:forged", "u1", "t1", 1_100), None);
+        let blob = URL_SAFE_NO_PAD.decode(&sealed).unwrap();
+        let legacy = format!("{CIPHER_PREFIX}{}", STANDARD.encode(&blob));
+        let standard_bare = STANDARD.encode(&blob);
+        let padded = format!("{sealed}=");
+        let with_plus = format!("{sealed}+");
+        let with_slash = format!("{sealed}/");
+        let with_space = format!(" {sealed}");
+        let mut tampered_bytes = blob;
+        let last = tampered_bytes.len() - 1;
+        tampered_bytes[last] ^= 1;
+        let tampered = URL_SAFE_NO_PAD.encode(&tampered_bytes);
+        for bad in [
+            "",
+            "v3:forged",
+            legacy.as_str(),
+            standard_bare.as_str(),
+            padded.as_str(),
+            with_plus.as_str(),
+            with_slash.as_str(),
+            with_space.as_str(),
+            tampered.as_str(),
+        ] {
+            assert_eq!(
+                open(&crypto, bad, "u1", "t1", 1_100),
+                None,
+                "accepted {bad}"
+            );
+        }
     }
 
     fn policy() -> Policy {

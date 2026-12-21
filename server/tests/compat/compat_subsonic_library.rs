@@ -2955,6 +2955,12 @@ async fn transcoding_streams() {
         .captures(&text)
         .unwrap_or_else(|| panic!("no transcodeParams: {text}"))[1]
         .to_owned();
+    assert!(
+        mp3_params
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_'),
+        "{mp3_params}"
+    );
     let mp3_stream = client
         .get(
             "getTranscodeStream",

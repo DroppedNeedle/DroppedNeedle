@@ -523,7 +523,7 @@
               "container": "mp3",
               "protocol": "http"
             },
-            "transcodeParams": "re:v3:[A-Za-z0-9+/]+=*",
+            "transcodeParams": "re:[A-Za-z0-9_-]+",
             "transcodeReason": []
           },
           "type": "DroppedNeedle",
