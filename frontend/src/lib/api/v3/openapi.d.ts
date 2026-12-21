@@ -27369,7 +27369,7 @@ export interface components {
          * @description The service a preview clip comes from.
          * @enum {string}
          */
-        PreviewSource: "deezer" | "itunes";
+        PreviewSource: "itunes";
         /** @description One previewed track. */
         PreviewTrackItem: {
             /** @description Artist name. */

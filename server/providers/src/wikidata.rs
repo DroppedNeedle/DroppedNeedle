@@ -7,7 +7,7 @@
 //! reuse the same claims path with a caller-chosen property. An artist's
 //! picture can also be found from its MusicBrainz id alone: a statement
 //! search finds the one item carrying that id (P434), and one claims call
-//! reads its Commons image (P18) and Deezer artist id (P2722). A Commons
+//! reads its Commons image (P18) and Apple Music artist id (P2850). A Commons
 //! picture comes with its credit: the author and licence its file page
 //! states, as plain text, and a link to that page.
 //!
@@ -71,8 +71,8 @@ pub const COMMONS_BASE: &str = "https://commons.wikimedia.org";
 pub const PROPERTY_IMAGE: &str = "P18";
 /// The property holding an item's MusicBrainz artist id.
 pub const PROPERTY_MUSICBRAINZ_ARTIST: &str = "P434";
-/// The property holding an item's Deezer artist id.
-pub const PROPERTY_DEEZER_ARTIST: &str = "P2722";
+/// The property holding an item's Apple Music artist id.
+pub const PROPERTY_APPLE_MUSIC_ARTIST: &str = "P2850";
 
 /// Width Commons scales artist portraits to: big enough for any artist
 /// header, without downloading multi-megabyte originals. A standard Commons
@@ -370,13 +370,14 @@ fn reads_as_absent(code: &str) -> bool {
     )
 }
 
-/// The ids an artist's picture is found by, read from its Wikidata item.
+/// The ids an artist's picture and top songs are found by, read from its
+/// Wikidata item.
 #[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct ArtistPictureIds {
     /// The Commons file name (P18).
     pub commons_file: Option<String>,
-    /// The Deezer artist id (P2722).
-    pub deezer_artist: Option<u64>,
+    /// The Apple Music artist id (P2850).
+    pub apple_music_artist: Option<u64>,
 }
 
 /// The one item a P434 search found. No hit, or more than one, is no match:
@@ -395,7 +396,7 @@ fn single_item(answer: &SearchAnswer) -> Option<String> {
         .map(str::to_owned)
 }
 
-/// The first usable P18 and P2722 values among an item's claims.
+/// The first usable P18 and P2850 values among an item's claims.
 fn picture_ids(claims: &HashMap<String, Vec<Claim>>) -> ArtistPictureIds {
     let texts = |property: &str| {
         claims
@@ -408,14 +409,14 @@ fn picture_ids(claims: &HashMap<String, Vec<Claim>>) -> ArtistPictureIds {
         commons_file: texts(PROPERTY_IMAGE)
             .find(|name| !name.is_empty())
             .map(str::to_owned),
-        deezer_artist: texts(PROPERTY_DEEZER_ARTIST).find_map(deezer_artist_id),
+        apple_music_artist: texts(PROPERTY_APPLE_MUSIC_ARTIST).find_map(apple_music_artist_id),
     }
 }
 
-/// A Deezer artist id: a plain positive integer, digits only. Anything else
-/// is ignored.
+/// An Apple Music artist id: a plain positive integer, digits only. Anything
+/// else is ignored.
 #[must_use]
-pub fn deezer_artist_id(raw: &str) -> Option<u64> {
+pub fn apple_music_artist_id(raw: &str) -> Option<u64> {
     if raw.is_empty() || !raw.bytes().all(|b| b.is_ascii_digit()) {
         return None;
     }
@@ -498,9 +499,9 @@ impl WikidataClient {
     }
 
     /// Resolve a Wikidata id to its Wikipedia title in one language and, when
-    /// the entity payload carries claims, its P18 image filename and P2722
-    /// Deezer artist id in the same round-trip (`Some(ids)` when claims were
-    /// present, `None` when absent).
+    /// the entity payload carries claims, its P18 image filename and P2850
+    /// Apple Music artist id in the same round-trip (`Some(ids)` when claims
+    /// were present, `None` when absent).
     ///
     /// # Errors
     ///
@@ -761,7 +762,7 @@ impl WikidataClient {
         Ok(single_item(&answer))
     }
 
-    /// The Commons file (P18) and Deezer artist id (P2722) of one item, in
+    /// The Commons file (P18) and Apple Music artist id (P2850) of one item, in
     /// one claims call for all its properties. Absent as `fetch_claims` reads
     /// it.
     ///

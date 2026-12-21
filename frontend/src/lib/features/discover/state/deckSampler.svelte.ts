@@ -1,5 +1,5 @@
 /**
- * Global preview player: plays 30s Deezer/iTunes clips with short crossfades -
+ * Global preview player: plays 30s iTunes clips with short crossfades -
  * a record-shop listening booth that follows you across the app via the floating
  * PreviewWidget.
  *
@@ -101,7 +101,7 @@ export interface SamplerLockScreen {
 	duration: number;
 }
 
-const SOURCES: Record<string, PreviewSource> = { deezer: 'deezer', itunes: 'itunes' };
+const SOURCES: Record<string, PreviewSource> = { itunes: 'itunes' };
 
 function createDeckSampler() {
 	let status = $state<SamplerStatus>('idle');

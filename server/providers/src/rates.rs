@@ -178,22 +178,14 @@ pub const RATES: &[RateRow] = &[
     },
     RateRow {
         source: "itunes",
-        per_second: Rate::Fixed(0.3),
-        burst: 2,
-        max_in_flight: None,
-        verified_on: "2026-10-18",
-        basis: "Limited to approximately 20 calls per minute (subject to change).",
-        url: "https://performance-partners.apple.com/search-api",
-    },
-    RateRow {
-        source: "deezer",
-        per_second: Rate::Fixed(5.0),
+        per_second: Rate::Fixed(0.25),
         burst: 5,
         max_in_flight: None,
-        verified_on: "2026-10-18",
-        basis: "No number on the official page; a third-party copy cites 50 requests \
-                per 5 seconds. Held at half that.",
-        url: "https://developers.deezer.com/api",
+        verified_on: "2026-12-21",
+        basis: "Limited to approximately 20 calls per minute (subject to change). \
+                Burst of 5 at 0.25/s caps any 60s window at 20 calls while letting \
+                short interactive preview bursts through.",
+        url: "https://performance-partners.apple.com/search-api",
     },
     RateRow {
         source: "lrclib",

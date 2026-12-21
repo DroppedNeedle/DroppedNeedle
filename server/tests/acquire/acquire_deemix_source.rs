@@ -1,6 +1,5 @@
 //! The Deezer source over the Deemix mock, which answers from the
-//! recordings in `tests/fixtures/deemix/`, Deezer's barcode lookup over
-//! its recorded answers, and a real download journal. Each test drives
+//! recordings in `tests/fixtures/deemix/`, and a real download journal. Each test drives
 //! the source the way the worker does: enqueue, poll, landed, discard,
 //! abort.
 
@@ -8,9 +7,6 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use axum::Router;
-use axum::http::{Uri, header};
-use axum::response::IntoResponse;
 use droppedneedle_acquire::db::AcquireDb;
 use droppedneedle_acquire::deemix::client::DeemixClient;
 use droppedneedle_acquire::deemix::session::DeemixSession;
@@ -29,7 +25,6 @@ use droppedneedle_kernel::http_client::HttpClientFactory;
 use droppedneedle_kernel::runtime_config::ConfigStore;
 use droppedneedle_kernel::runtime_config::sections::{DownloadPolicy, recipe_for_range};
 use droppedneedle_kernel::test_support::ManualClock;
-use droppedneedle_providers::Providers;
 use droppedneedle_testkit::deemix::DeemixMock;
 use droppedneedle_testkit::usenet::{ServerGuard, serve_loopback};
 use serde_json::{Value, json};
@@ -83,18 +78,6 @@ fn plan(tracks: Vec<ExpectedTrack>, barcode: Option<&str>) -> TaskPlan {
     }
 }
 
-/// Deezer's public API: the recorded barcode answers.
-fn deezer_api() -> Router {
-    Router::new().fallback(|uri: Uri| async move {
-        let body = if uri.path() == format!("/deezer/album/upc:{IN_RAINBOWS_BARCODE}") {
-            fixture("deezer/album_upc_12.json")
-        } else {
-            fixture("deezer/album_upc_unknown.json")
-        };
-        ([(header::CONTENT_TYPE, "application/json")], body).into_response()
-    })
-}
-
 /// Deemix's "Overwrite files" on every `/connect` answer.
 fn overwrite(mock: &DeemixMock, value: &str) {
     let mut state = mock.state();
@@ -110,7 +93,7 @@ struct Rig {
     mount: ScratchDir,
     overlaps: Arc<Mutex<Vec<PathBuf>>>,
     source: DeemixSource,
-    _servers: (ServerGuard, ServerGuard),
+    _server: ServerGuard,
     _settings_dir: ScratchDir,
 }
 
@@ -121,16 +104,8 @@ async fn rig_at(path: &str) -> Rig {
     mock.offer_saved_login();
     overwrite(&mock, "y");
     let (base, deemix) = serve_loopback(mock.router()).await.expect("Deemix mock");
-    let (deezer_base, deezer) = serve_loopback(deezer_api()).await.expect("Deezer mock");
     let db = AcquireDb::scratch().expect("scratch db");
     db.add_user("u1", "U", "user").await.expect("user seeds");
-    let dir = db.path().parent().expect("scratch dir").to_path_buf();
-    let platform = crate::common::TestPlatform::on(db.db(), &dir).build().await;
-    let providers = Providers::build(
-        &platform,
-        crate::common::outbound_at(&deezer_base).providers(),
-        droppedneedle_kernel::db::cache::CacheDb::scratch(),
-    );
     let journal = Arc::new(Journal::new(db, quiet_ticks()));
     let settings_dir = ScratchDir::new("deemix-settings");
     let settings =
@@ -157,7 +132,6 @@ async fn rig_at(path: &str) -> Rig {
     .expect("a usable base URL");
     let source = DeemixSource::new(DeemixParts {
         client,
-        previews: providers.previews.clone(),
         journal: journal.clone(),
         targets: no_targets(&journal).await,
         policy: settings.live(),
@@ -174,7 +148,7 @@ async fn rig_at(path: &str) -> Rig {
         mount,
         overlaps,
         source,
-        _servers: (deemix, deezer),
+        _server: deemix,
         _settings_dir: settings_dir,
     }
 }
@@ -496,57 +470,40 @@ async fn what_deemix_or_the_settings_must_fix_waits() {
     assert_eq!(rig.calls("/api/addToQueue"), 1);
 }
 
-/// The barcode finds the album through Deezer's API, and a fitting barcode
-/// hit (with or without MusicBrainz ISRCs) is taken without a name search.
-/// Without a barcode the name search finds it. Either way the add sends the
-/// album's link at the account's bitrate.
+/// Deemix searches by artist and album (with or without a barcode on the
+/// plan), matches the tracklist (with or without MusicBrainz ISRCs), caches
+/// tracklists in memory, and adds the album's link at the account's bitrate.
 #[tokio::test]
-async fn an_album_is_found_by_barcode_else_by_name() {
-    let barcode = rig().await;
-    barcode.allow_low();
-    barcode
-        .album_task("t1", plan(in_rainbows(), Some(IN_RAINBOWS_BARCODE)))
+async fn an_album_is_found_by_name_search_and_tracklist_fit() {
+    let rig = rig().await;
+    rig.allow_low();
+    rig.album_task("t1", plan(in_rainbows(), Some(IN_RAINBOWS_BARCODE)))
         .await;
-    let handle = barcode.enqueue("t1").await.expect("barcode pick");
-    assert_eq!(barcode.calls("/api/search"), 0);
-    assert_eq!(barcode.calls("/api/getTracklist"), 1);
+    let handle = rig.enqueue("t1").await.expect("name pick");
+    let searched = rig.mock.calls_to("/api/search");
+    assert_eq!(searched.len(), 1);
+    assert_eq!(searched[0].query["term"], "Radiohead In Rainbows");
+    let tracklists_after_first = rig.calls("/api/getTracklist");
+    assert!(tracklists_after_first <= 5);
     assert_eq!(
-        barcode.adds()[0],
+        rig.adds()[0],
         json!({"url": "https://www.deezer.com/album/14880659", "bitrate": 1})
     );
     assert_eq!(handle.job_name, "album_14880659_1:t1:0");
     assert_eq!(handle.release_identity, "deezer:album:14880659");
     assert!(!handle.adopted);
-    barcode
-        .journal_attempt_in("a-t1", "t1", &handle, AttemptState::Complete)
+    rig.journal_attempt_in("a-t1", "t1", &handle, AttemptState::Complete)
         .await;
 
-    // A fitting barcode hit still short-circuits name search when MusicBrainz
-    // lacks ISRCs, and reuses the in-memory tracklist cache on the same source.
+    // Without ISRCs, tracklist fit still matches and reuses cached tracklists.
     let mut no_isrcs = in_rainbows();
     for track in &mut no_isrcs {
         track.isrcs.clear();
     }
-    barcode
-        .album_task("t2", plan(no_isrcs, Some(IN_RAINBOWS_BARCODE)))
-        .await;
-    let handle2 = barcode
-        .enqueue("t2")
-        .await
-        .expect("barcode pick without isrcs");
-    assert_eq!(barcode.calls("/api/search"), 0);
-    assert_eq!(barcode.calls("/api/getTracklist"), 1);
+    rig.album_task("t2", plan(no_isrcs, None)).await;
+    let handle2 = rig.enqueue("t2").await.expect("name pick without isrcs");
+    assert_eq!(rig.calls("/api/getTracklist"), tracklists_after_first);
     assert_eq!(handle2.release_identity, "deezer:album:14880659");
-
-    let rig = rig().await;
-    rig.allow_low();
-    rig.album_task("t1", plan(in_rainbows(), None)).await;
-    let handle = rig.enqueue("t1").await.expect("name pick");
-    let searched = rig.mock.calls_to("/api/search");
-    assert_eq!(searched.len(), 1);
-    assert_eq!(searched[0].query["term"], "Radiohead In Rainbows");
-    assert!(rig.calls("/api/getTracklist") <= 5);
-    assert_eq!(handle.release_identity, "deezer:album:14880659");
 }
 
 /// A pinned edition without the bonus track Deezer's album has is not
@@ -1481,7 +1438,6 @@ async fn deemix_upgrade_bitrate_returns_no_better_copy_not_unavailable_and_step_
     .expect("client");
     let track_source = DeemixSource::new(DeemixParts {
         client: track_client,
-        previews: Providers::closed().previews,
         journal: rig.journal.clone(),
         targets: track_targets,
         policy: rig.settings.live(),

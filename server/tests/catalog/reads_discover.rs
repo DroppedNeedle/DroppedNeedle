@@ -7,7 +7,7 @@
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
-use axum::{Json, Router, extract::Query, http::StatusCode, routing::get};
+use axum::{Json, Router, extract::Query, http::StatusCode, response::IntoResponse, routing::get};
 use droppedneedle_auth::Role;
 use droppedneedle_catalog::discover::models::{ListenSource, StatsRange};
 use droppedneedle_catalog::discover::services::DiscoverDeps;
@@ -381,74 +381,38 @@ async fn playlist_artists_resolve_media_server_ids_to_musicbrainz() {
 // Album previews: the first tracks, and the audition's three clips
 // ---------------------------------------------------------------------------
 
-/// Deezer's and iTunes' recorded answers on a local stub. Deezer knows
-/// "A Night At The Opera" (twelve ranked tracks), "Two Songs" (its first
-/// two rows) and "Two Discs" (its first six rows as two discs of three,
-/// the fifth ranked highest) and has nothing else, so "Nevermind" falls to
-/// iTunes. Answers
-/// the origin and every Deezer track-list query string asked.
-async fn preview_stub() -> (String, Arc<Mutex<Vec<String>>>) {
-    let queries: Arc<Mutex<Vec<String>>> = Arc::default();
-    let seen = queries.clone();
+/// iTunes' recorded answers on a local stub for "Nevermind" (tracks with
+/// previews) and a two-track album "Two Songs".
+async fn preview_stub() -> String {
     let tracks: Value =
-        serde_json::from_str(include_str!("../fixtures/deezer/album_tracks.json")).unwrap();
-    let rows = tracks["data"].as_array().unwrap();
-    let two_rows = json!({"data": rows[..2], "total": 2});
-    let two_discs: Vec<Value> = rows[..6]
-        .iter()
-        .enumerate()
-        .map(|(i, row)| {
-            let mut row = row.clone();
-            row["disk_number"] = json!(i / 3 + 1);
-            row["track_position"] = json!(i % 3 + 1);
-            row["rank"] = json!(if i == 4 { 999_999 } else { 1_000 });
-            row
-        })
-        .collect();
-    let two_discs = json!({"data": two_discs, "total": 6});
-    let stub = Router::new()
-        .route(
-            "/deezer/search/album",
-            get(|Query(query): Query<HashMap<String, String>>| async move {
-                let q = query.get("q").cloned().unwrap_or_default();
-                if q.contains(r#"album:"A Night At The Opera""#) {
-                    include_str!("../fixtures/deezer/search_album.json").to_owned()
-                } else if q.contains(r#"album:"Two Songs""#) {
-                    json!({"data": [{"id": 42, "artist": {"name": "Queen"}}]}).to_string()
-                } else if q.contains(r#"album:"Two Discs""#) {
-                    json!({"data": [{"id": 43, "artist": {"name": "Queen"}}]}).to_string()
+        serde_json::from_str(include_str!("../fixtures/itunes/search_album_tracks.json")).unwrap();
+    let mut two_songs = Vec::new();
+    for hit in tracks["results"].as_array().unwrap() {
+        if hit["collectionName"].as_str() == Some("Nevermind") && hit["previewUrl"].is_string() {
+            let mut copy = hit.clone();
+            copy["collectionName"] = json!("Two Songs");
+            two_songs.push(copy);
+            if two_songs.len() == 2 {
+                break;
+            }
+        }
+    }
+    let two_songs = json!({"resultCount": two_songs.len(), "results": two_songs});
+    let stub = Router::new().route(
+        "/itunes/search",
+        get(move |Query(query): Query<HashMap<String, String>>| {
+            let two_songs = two_songs.clone();
+            async move {
+                let term = query.get("term").cloned().unwrap_or_default();
+                if term.contains("Two Songs") {
+                    Json(two_songs).into_response()
                 } else {
-                    include_str!("../fixtures/deezer/search_track_no_hits.json").to_owned()
+                    include_str!("../fixtures/itunes/search_album_tracks.json").into_response()
                 }
-            }),
-        )
-        .route(
-            "/deezer/album/{id}/tracks",
-            get(
-                move |axum::extract::Path(id): axum::extract::Path<String>,
-                      uri: axum::http::Uri| {
-                    let seen = seen.clone();
-                    let tracks = tracks.clone();
-                    let two_rows = two_rows.clone();
-                    let two_discs = two_discs.clone();
-                    async move {
-                        seen.lock()
-                            .unwrap()
-                            .push(uri.query().unwrap_or_default().to_owned());
-                        Json(match id.as_str() {
-                            "42" => two_rows,
-                            "43" => two_discs,
-                            _ => tracks,
-                        })
-                    }
-                },
-            ),
-        )
-        .route(
-            "/itunes/search",
-            get(|| async { include_str!("../fixtures/itunes/search_album_tracks.json") }),
-        );
-    (serve(stub).await, queries)
+            }
+        }),
+    );
+    serve(stub).await
 }
 
 /// The titles, roles and sources an album preview answers.
@@ -477,54 +441,36 @@ async fn previewed(app: &TestApp, auth: &str, query: &str) -> Vec<(String, Value
 }
 
 /// Album previews in both `first` (default) and `audition` modes share one
-/// boot over the Deezer/iTunes stub.
+/// boot over the iTunes stub.
 #[tokio::test]
 async fn album_preview_first_and_audition_modes() {
-    let (origin, queries) = preview_stub().await;
+    let origin = preview_stub().await;
     let app = TestApp::start_with("album-preview", crate::common::outbound_at(&origin)).await;
     let user = app.login_user("audition").await;
     let auth = user.authorization.as_str();
 
-    // 1. With no mode, or `first`, the preview is the album's first tracks in
-    // album order, read as before, with no role.
-    let first = |title: &str| (title.to_owned(), Value::Null, json!("deezer"));
+    // 1. With no mode, or `first`, the preview is the first 4 matching iTunes
+    // hits sorted by position (Apple's search returns popularity order, so
+    // "Drain You" is the 4th matching hit ahead of "Breed"), with no role.
+    let first = |title: &str| (title.to_owned(), Value::Null, json!("itunes"));
     let expected = [
-        first("Death On Two Legs (Dedicated To...)"),
-        first("Lazing On A Sunday Afternoon"),
-        first("I'm In Love With My Car"),
-        first("You're My Best Friend"),
+        first("Smells Like Teen Spirit"),
+        first("In Bloom"),
+        first("Come As You Are"),
+        first("Drain You"),
     ];
     for query in [
-        "artist=Queen&album=A%20Night%20At%20The%20Opera",
-        "artist=Queen&album=A%20Night%20At%20The%20Opera&mode=first",
+        "artist=Nirvana&album=Nevermind",
+        "artist=Nirvana&album=Nevermind&mode=first",
     ] {
         assert_eq!(previewed(&app, auth, query).await, expected);
     }
-    assert_eq!(*queries.lock().unwrap(), ["limit=4", "limit=4"]);
-    queries.lock().unwrap().clear();
 
-    // 2. The audition reads the whole track list in its one tracks call and
-    // answers the opener, the highest-ranked other track and the track nearest
-    // two thirds through. Without a rank (iTunes) the second track stands in
-    // for the best known; an album with two previews answers two. Positions
-    // start again on each disc, and the clips come from the whole album.
+    // 2. The audition answers the opener, the second track with a preview
+    // (since iTunes publishes no ranking) and the track nearest two thirds
+    // through; an album with two previews answers two.
     let row =
         |title: &str, role: &str, source: &str| (title.to_owned(), json!(role), json!(source));
-
-    assert_eq!(
-        previewed(
-            &app,
-            auth,
-            "artist=Queen&album=A%20Night%20At%20The%20Opera&mode=audition"
-        )
-        .await,
-        [
-            row("Death On Two Legs (Dedicated To...)", "opener", "deezer"),
-            row("Bohemian Rhapsody", "best_known", "deezer"),
-            row("The Prophet's Song", "deep_cut", "deezer"),
-        ]
-    );
-    assert_eq!(*queries.lock().unwrap(), ["limit=100"]);
 
     assert_eq!(
         previewed(&app, auth, "artist=Nirvana&album=Nevermind&mode=audition").await,
@@ -536,19 +482,10 @@ async fn album_preview_first_and_audition_modes() {
     );
 
     assert_eq!(
-        previewed(&app, auth, "artist=Queen&album=Two%20Songs&mode=audition").await,
+        previewed(&app, auth, "artist=Nirvana&album=Two%20Songs&mode=audition").await,
         [
-            row("Death On Two Legs (Dedicated To...)", "opener", "deezer"),
-            row("Lazing On A Sunday Afternoon", "best_known", "deezer"),
-        ]
-    );
-
-    assert_eq!(
-        previewed(&app, auth, "artist=Queen&album=Two%20Discs&mode=audition").await,
-        [
-            row("Death On Two Legs (Dedicated To...)", "opener", "deezer"),
-            row("'39", "best_known", "deezer"),
-            row("You're My Best Friend", "deep_cut", "deezer"),
+            row("Smells Like Teen Spirit", "opener", "itunes"),
+            row("In Bloom", "best_known", "itunes"),
         ]
     );
 

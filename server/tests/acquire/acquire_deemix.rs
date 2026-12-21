@@ -274,8 +274,8 @@ fn musicbrainz(path: &str, query: &str) -> Option<Value> {
     None
 }
 
-/// MusicBrainz (and its mirror) and Deezer's API at one origin, as the
-/// app's outbound addresses place them. Every request is recorded.
+/// MusicBrainz (and its mirror) at one origin, as the app's outbound
+/// addresses place them. Every request is recorded.
 fn providers(calls: Arc<Mutex<Vec<String>>>) -> Router {
     Router::new().fallback(move |uri: Uri| {
         let calls = calls.clone();
@@ -286,16 +286,11 @@ fn providers(calls: Arc<Mutex<Vec<String>>>) -> Router {
                     .unwrap_or_default(),
             );
             let path = uri.path();
-            let body = if path == format!("/deezer/album/upc:{IN_RAINBOWS_BARCODE}") {
-                Some(fixture("deezer/album_upc_12.json"))
-            } else if path.starts_with("/deezer/") {
-                Some(fixture("deezer/album_upc_unknown.json"))
-            } else {
-                path.strip_prefix("/musicbrainz")
-                    .or_else(|| path.strip_prefix("/brainzmash"))
-                    .and_then(|path| musicbrainz(path, uri.query().unwrap_or_default()))
-                    .map(|answer| answer.to_string())
-            };
+            let body = path
+                .strip_prefix("/musicbrainz")
+                .or_else(|| path.strip_prefix("/brainzmash"))
+                .and_then(|path| musicbrainz(path, uri.query().unwrap_or_default()))
+                .map(|answer| answer.to_string());
             let (status, body) = match body {
                 Some(body) => (StatusCode::OK, body),
                 None => (
@@ -543,9 +538,9 @@ impl Journey {
 }
 
 /// A request made while no source is on waits for one; saving a turned-on
-/// Deemix starts it by itself. The edition's barcode finds the Deezer album
-/// through Deezer's API, its tracklist fits, and the album is added at the
-/// free account's MP3 128 on the one session the status probe signed in.
+/// Deemix starts it by itself. Deemix searches by artist and album, reads
+/// the candidate tracklist that fits, and adds the album at the free
+/// account's MP3 128 on the one session the status probe signed in.
 /// Deemix's files are read where its folder is mounted, land in the
 /// library, and the item leaves Deemix's queue. The status card shows the
 /// account from the probe cache.
@@ -595,25 +590,21 @@ async fn a_held_album_request_lands_from_deezer_once_deemix_is_on() {
         journey.adds(),
         [json!({"url": "https://www.deezer.com/album/14880659", "bitrate": 1})]
     );
-    let deezer_api: Vec<String> = journey
-        .providers
-        .lock()
-        .expect("calls")
-        .iter()
-        .filter(|call| call.starts_with("/deezer/"))
-        .cloned()
-        .collect();
-    assert_eq!(
-        deezer_api,
-        [format!("/deezer/album/upc:{IN_RAINBOWS_BARCODE}")]
+    assert!(
+        !journey.mock.calls_to("/api/search").is_empty(),
+        "Deemix searches by name without any public Deezer API call"
+    );
+    let provider_calls = journey.providers.lock().expect("calls").clone();
+    assert!(
+        provider_calls.iter().all(|path| !path.contains("deezer")),
+        "expected no public Deezer API calls, got {provider_calls:?}"
     );
     let tracklists = journey.mock.calls_to("/api/getTracklist");
-    assert_eq!(tracklists.len(), 1);
-    assert_eq!(
-        tracklists[0].query.get("id").map(String::as_str),
-        Some("14880659")
+    assert!(
+        tracklists
+            .iter()
+            .any(|call| call.query.get("id").map(String::as_str) == Some("14880659"))
     );
-    assert!(journey.mock.calls_to("/api/search").is_empty());
     assert_eq!(
         journey.mock.calls_to("/api/loginArl").len(),
         1,
@@ -1280,12 +1271,8 @@ async fn a_rebuild_of_the_clients_keeps_what_the_deezer_source_remembers() {
         journal.clone(),
         targets,
         crate::common::bundles::idle_host_over(&db).await,
-        droppedneedle_acquire::test_support::deemix_wiring(
-            &settings,
-            Arc::new(clock.clone()),
-            &Providers::closed(),
-        )
-        .expect("Deemix wiring"),
+        droppedneedle_acquire::test_support::deemix_wiring(&settings, Arc::new(clock.clone()))
+            .expect("Deemix wiring"),
     );
     let deezer = || {
         clients

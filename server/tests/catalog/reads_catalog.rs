@@ -187,7 +187,6 @@ impl Fixtures {
                 wikipedia: format!("{}/wikipedia-{{lang}}", self.base),
                 commons: format!("{}/commons", self.base),
                 itunes: format!("{}/itunes/search", self.base),
-                deezer: format!("{}/deezer", self.base),
                 lrclib: format!("{}/lrclib", self.base),
                 ..droppedneedle_providers::ProviderEndpoints::closed()
             },
@@ -3773,24 +3772,29 @@ async fn keyless_top_albums_ranks_via_anonymous_popularity_with_prolific_and_com
 }
 
 /// Artist `TopSongs` with NO ListenBrainz token and NO Last.fm key:
-/// - uses Wikidata `P2722` Deezer artist ID -> `GET /artist/{id}/top`,
-///   returns songs with `listen_count: None` and `release_name`,
-/// - falls back to strict exact-name Deezer search when no `P2722` ID exists
+/// - prefers the exact Apple Music artist ID from MusicBrainz links (0 Wikidata calls)
+///   -> `GET /lookup?id={id}&entity=song`,
+/// - otherwise resolves Wikidata `P2850` -> `GET /lookup?id={id}&entity=song`,
+///   reusing the cached Wikidata entry across counts,
+/// - falls back to strict exact-name iTunes search when no Apple Music ID exists
 ///   (filtering out substring artists like `"Slowdive"` for `"Low"`),
-/// - reports `needs_account` only when Deezer also returns 0 tracks.
+/// - reports `needs_account` only when iTunes also returns 0 tracks.
 #[tokio::test]
-async fn keyless_top_songs_uses_wikidata_deezer_id_and_falls_back_to_strict_search() {
+async fn keyless_top_songs_uses_apple_music_id_and_falls_back_to_strict_search() {
     use droppedneedle_kernel::runtime_config::sections::ListenSource;
     use droppedneedle_providers::test_support::ScriptedWire;
     use droppedneedle_providers::{
-        ProviderEndpoints, RequestPriority, listenbrainz, musicbrainz, preview, wikidata,
+        ProviderEndpoints, RequestPriority, itunes, listenbrainz, musicbrainz, wikidata,
     };
 
+    let wd_artist = "11111111-2222-4333-8444-555555555555";
     let low_artist = "22222222-3333-4444-8555-666666666666";
     let empty_artist = "77777777-8888-4999-8aaa-bbbbbbbbbbbb";
     let wire = Arc::new(ScriptedWire::new());
+    let itunes_lookup = "https://itunes.apple.com/lookup";
 
-    // 1. Radiohead: MusicBrainz artist has Wikidata Q44190 -> P2722 = "399" -> /artist/399/top.
+    // 1. Radiohead: MusicBrainz artist carries an Apple Music link (id 657515)
+    // directly, so 0 Wikidata calls are made.
     wire.answer(
         &format!("{}/artist/{ARTIST}", musicbrainz::MB_API_BASE),
         200,
@@ -3799,7 +3803,29 @@ async fn keyless_top_songs_uses_wikidata_deezer_id_and_falls_back_to_strict_sear
             "id": ARTIST,
             "name": "Radiohead",
             "relations": [
+                {"type": "streaming music", "type-id": "rel-am", "url": {"resource": "https://music.apple.com/us/artist/radiohead/657515"}},
                 {"type": "wikidata", "type-id": "rel-wd", "url": {"resource": "https://www.wikidata.org/wiki/Q44190"}}
+            ]
+        })
+        .to_string(),
+    );
+    wire.answer(
+        itunes_lookup,
+        200,
+        &[],
+        recorded("itunes", "lookup_artist_radiohead.json"),
+    );
+
+    // 2. Wikidata-only artist: no Apple Music link in MusicBrainz -> P2850 = "112018".
+    wire.answer(
+        &format!("{}/artist/{wd_artist}", musicbrainz::MB_API_BASE),
+        200,
+        &[],
+        json!({
+            "id": wd_artist,
+            "name": "Nirvana",
+            "relations": [
+                {"type": "wikidata", "type-id": "rel-wd", "url": {"resource": "https://www.wikidata.org/wiki/Q11649"}}
             ]
         })
         .to_string(),
@@ -3810,9 +3836,9 @@ async fn keyless_top_songs_uses_wikidata_deezer_id_and_falls_back_to_strict_sear
         &[],
         json!({
             "claims": {
-                "P2722": [{
+                "P2850": [{
                     "mainsnak": {
-                        "datavalue": { "type": "string", "value": "399" }
+                        "datavalue": { "type": "string", "value": "112018" }
                     }
                 }]
             }
@@ -3820,13 +3846,47 @@ async fn keyless_top_songs_uses_wikidata_deezer_id_and_falls_back_to_strict_sear
         .to_string(),
     );
     wire.answer(
-        &format!("{}/artist/399/top", preview::DEEZER_API_BASE),
+        itunes_lookup,
         200,
         &[],
-        recorded("deezer", "artist_top_radiohead.json"),
+        json!({
+            "resultCount": 2,
+            "results": [
+                {"wrapperType": "artist", "artistId": 112_018, "artistName": "Nirvana"},
+                {
+                    "wrapperType": "track",
+                    "trackId": 1_440_783_625,
+                    "trackName": "Smells Like Teen Spirit",
+                    "artistName": "Nirvana",
+                    "collectionName": "Nevermind",
+                    "trackTimeMillis": 301_920
+                }
+            ]
+        })
+        .to_string(),
+    );
+    wire.answer(
+        itunes_lookup,
+        200,
+        &[],
+        json!({
+            "resultCount": 2,
+            "results": [
+                {"wrapperType": "artist", "artistId": 112_018, "artistName": "Nirvana"},
+                {
+                    "wrapperType": "track",
+                    "trackId": 1_440_783_625,
+                    "trackName": "Smells Like Teen Spirit",
+                    "artistName": "Nirvana",
+                    "collectionName": "Nevermind",
+                    "trackTimeMillis": 301_920
+                }
+            ]
+        })
+        .to_string(),
     );
 
-    // 2. "Low": no Wikidata link -> falls back to strict Deezer search,
+    // 3. "Low": no Apple Music or Wikidata link -> falls back to strict iTunes search,
     // filtering out "Slowdive" and keeping "Low".
     wire.answer(
         &format!("{}/artist/{low_artist}", musicbrainz::MB_API_BASE),
@@ -3840,35 +3900,34 @@ async fn keyless_top_songs_uses_wikidata_deezer_id_and_falls_back_to_strict_sear
         .to_string(),
     );
     wire.answer(
-        &format!("{}/search", preview::DEEZER_API_BASE),
+        itunes::SEARCH_URL,
         200,
         &[],
         json!({
-            "data": [
+            "resultCount": 2,
+            "results": [
                 {
-                    "id": 10,
-                    "title": "Alison",
-                    "title_short": "Alison",
-                    "duration": 231,
-                    "rank": 800000,
-                    "artist": {"name": "Slowdive"},
-                    "album": {"title": "Souvlaki"}
+                    "wrapperType": "track",
+                    "trackId": 10,
+                    "trackName": "Alison",
+                    "trackTimeMillis": 231_000,
+                    "artistName": "Slowdive",
+                    "collectionName": "Souvlaki"
                 },
                 {
-                    "id": 11,
-                    "title": "Lullaby",
-                    "title_short": "Lullaby",
-                    "duration": 586,
-                    "rank": 600000,
-                    "artist": {"name": "Low"},
-                    "album": {"title": "I Could Live in Hope"}
+                    "wrapperType": "track",
+                    "trackId": 11,
+                    "trackName": "Lullaby",
+                    "trackTimeMillis": 586_000,
+                    "artistName": "Low",
+                    "collectionName": "I Could Live in Hope"
                 }
             ]
         })
         .to_string(),
     );
 
-    // 3. Unknown to Deezer: returns empty -> needs_account includes Listenbrainz.
+    // 4. Unknown to iTunes: returns empty -> needs_account includes Listenbrainz.
     wire.answer(
         &format!("{}/artist/{empty_artist}", musicbrainz::MB_API_BASE),
         200,
@@ -3881,10 +3940,10 @@ async fn keyless_top_songs_uses_wikidata_deezer_id_and_falls_back_to_strict_sear
         .to_string(),
     );
     wire.answer(
-        &format!("{}/search", preview::DEEZER_API_BASE),
+        itunes::SEARCH_URL,
         200,
         &[],
-        json!({"data": []}).to_string(),
+        json!({"resultCount": 0, "results": []}).to_string(),
     );
 
     let dir = crate::common::ScratchDir::new("reads-catalog-keyless-songs");
@@ -3898,7 +3957,7 @@ async fn keyless_top_songs_uses_wikidata_deezer_id_and_falls_back_to_strict_sear
                     musicbrainz: musicbrainz::MB_API_BASE.to_owned(),
                     listenbrainz: listenbrainz::DEFAULT_BASE_URL.to_owned(),
                     wikidata: wikidata::WIKIDATA_BASE.to_owned(),
-                    deezer: preview::DEEZER_API_BASE.to_owned(),
+                    itunes: itunes::SEARCH_URL.to_owned(),
                     ..ProviderEndpoints::closed()
                 },
             )),
@@ -3908,8 +3967,8 @@ async fn keyless_top_songs_uses_wikidata_deezer_id_and_falls_back_to_strict_sear
         &dir,
     );
 
-    // Case 1: exact Deezer artist id from Wikidata P2722.
-    let by_id = catalog
+    // Case 1: Apple Music link straight from MusicBrainz -> 0 Wikidata calls.
+    let by_mb_link = catalog
         .top_songs(
             "unlinked-user",
             ARTIST,
@@ -3918,20 +3977,47 @@ async fn keyless_top_songs_uses_wikidata_deezer_id_and_falls_back_to_strict_sear
             RequestPriority::UserInitiated,
         )
         .await
-        .expect("keyless top songs by id");
-    assert!(by_id.needs_account.is_empty(), "{by_id:?}");
-    let titles: Vec<&str> = by_id.songs.iter().map(|s| s.title.as_str()).collect();
-    assert_eq!(titles, ["Creep", "No Surprises", "Karma Police"]);
-    assert_eq!(by_id.songs[0].release_name.as_deref(), Some("Pablo Honey"));
-    assert!(
-        by_id.songs.iter().all(|s| s.listen_count.is_none()),
-        "Deezer rank must never be placed in listen_count"
+        .expect("keyless top songs by mb link");
+    assert!(by_mb_link.needs_account.is_empty(), "{by_mb_link:?}");
+    let titles: Vec<&str> = by_mb_link.songs.iter().map(|s| s.title.as_str()).collect();
+    assert_eq!(titles, ["Creep", "Karma Police", "High and Dry"]);
+    assert_eq!(
+        by_mb_link.songs[0].release_name.as_deref(),
+        Some("Pablo Honey")
     );
-    // Asking for a different count reuses cached Wikidata P2722 without a second Wikidata call.
-    let _by_id_2 = catalog
+    assert!(by_mb_link.songs.iter().all(|s| s.listen_count.is_none()));
+    assert_eq!(
+        wire.sent()
+            .iter()
+            .filter(|s| s.url.as_str().starts_with(wikidata::WIKIDATA_BASE))
+            .count(),
+        0,
+        "MusicBrainz Apple Music link must avoid Wikidata"
+    );
+    assert!(
+        wire.sent()
+            .iter()
+            .any(|s| s.url.path() == "/lookup" && s.query("id").as_deref() == Some("657515"))
+    );
+
+    // Case 2: Wikidata P2850 fallback and caching across counts.
+    let by_wd = catalog
         .top_songs(
             "unlinked-user",
-            ARTIST,
+            wd_artist,
+            3,
+            Some(ListenSource::Listenbrainz),
+            RequestPriority::UserInitiated,
+        )
+        .await
+        .expect("keyless top songs by wikidata P2850");
+    assert!(by_wd.needs_account.is_empty(), "{by_wd:?}");
+    assert_eq!(by_wd.songs[0].title, "Smells Like Teen Spirit");
+    assert_eq!(by_wd.songs[0].release_name.as_deref(), Some("Nevermind"));
+    let _by_wd_2 = catalog
+        .top_songs(
+            "unlinked-user",
+            wd_artist,
             2,
             Some(ListenSource::Listenbrainz),
             RequestPriority::UserInitiated,
@@ -3945,10 +4031,10 @@ async fn keyless_top_songs_uses_wikidata_deezer_id_and_falls_back_to_strict_sear
         .count();
     assert_eq!(
         wikidata_hits, 1,
-        "Wikidata P2722 lookup must be cached across counts"
+        "Wikidata P2850 lookup must be cached across counts"
     );
 
-    // Case 2: no P2722 -> strict search filters out "Slowdive".
+    // Case 3: no ID -> strict search filters out "Slowdive".
     let strict = catalog
         .top_songs(
             "unlinked-user",
@@ -3969,7 +4055,7 @@ async fn keyless_top_songs_uses_wikidata_deezer_id_and_falls_back_to_strict_sear
     );
     assert_eq!(strict.songs[0].listen_count, None);
 
-    // Case 3: Deezer also empty -> needs_account marks Listenbrainz.
+    // Case 4: iTunes also empty -> needs_account marks Listenbrainz.
     let empty = catalog
         .top_songs(
             "unlinked-user",

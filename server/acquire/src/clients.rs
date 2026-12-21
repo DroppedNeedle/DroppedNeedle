@@ -319,7 +319,6 @@ impl LiveClients {
         )?;
         Ok(DeemixSource::new(DeemixParts {
             client,
-            previews: self.deemix.previews.clone(),
             journal: self.journal.clone(),
             targets: self.targets.clone(),
             policy: self.deemix.policy.clone(),

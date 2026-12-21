@@ -412,7 +412,7 @@ describe('the listening post', () => {
 		fakeApi({
 			...routes(ready()),
 			'GET /api/v3/discover/album-preview': ({ query }) => ({
-				provider: 'deezer',
+				provider: 'itunes',
 				tracks: ['opener', 'best_known', 'deep_cut'].map((role, i) => ({
 					title: `${query.get('album')} ${role}`,
 					artist_name: 'Artist',
@@ -420,7 +420,7 @@ describe('the listening post', () => {
 					duration_s: 30,
 					position: i + 1,
 					role: role as 'opener',
-					source: 'deezer' as const
+					source: 'itunes' as const
 				}))
 			})
 		});

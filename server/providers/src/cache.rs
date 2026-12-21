@@ -62,10 +62,10 @@ pub enum Source {
     YouTube,
     /// LRCLIB lyrics.
     Lrclib,
-    /// Deezer and iTunes 30-second previews (titles only, never the
+    /// iTunes 30-second previews and keyless top songs (titles only, never the
     /// short-lived preview links).
     Previews,
-    /// What a song link's service (Deezer, Apple Music, Spotify) says
+    /// What a song link's service (Apple Music, Spotify, YouTube) says
     /// about its song.
     SongLinks,
 }
@@ -277,9 +277,9 @@ impl Policy {
         fresh: Duration::from_secs(7 * 24 * HOUR),
         miss: Duration::from_secs(24 * HOUR),
     };
-    /// Deezer barcode (GTIN-14) to album id lookup: barcodes are immutable,
-    /// and a miss is re-checked after a day in case Deezer adds the release.
-    pub const DEEZER_UPC: Self = Self {
+    /// Keyless iTunes artist top songs: cached for a week to stay gentle on
+    /// Apple's rate budget, with misses re-checked after a day.
+    pub const ITUNES_TOP_SONGS: Self = Self {
         fresh: Duration::from_secs(7 * 24 * HOUR),
         miss: Duration::from_secs(24 * HOUR),
     };

@@ -125,7 +125,7 @@ describe('search page song links', () => {
 	it('says why a link found nothing, and searches no artists or albums', async () => {
 		fakeApi({ 'GET /api/v3/search': { ...empty, link: 'unreadable' } });
 		await renderWithQuery(SearchPage, {
-			data: { query: 'https://www.deezer.com/track/1' }
+			data: { query: 'https://music.apple.com/us/song/1' }
 		});
 
 		await expect.element(page.getByText("Couldn't read this link")).toBeInTheDocument();
@@ -150,7 +150,7 @@ describe('search page song links', () => {
 	it('says when MusicBrainz has no song for a link', async () => {
 		fakeApi({ 'GET /api/v3/search': { ...empty, link: 'no_match' } });
 		await renderWithQuery(SearchPage, {
-			data: { query: 'https://www.deezer.com/track/1' }
+			data: { query: 'https://music.apple.com/us/song/1' }
 		});
 
 		await expect

@@ -193,7 +193,6 @@ fn rig_with(
         droppedneedle_acquire::test_support::deemix_wiring(
             &platform.settings,
             platform.clock.clone(),
-            &droppedneedle_providers::Providers::closed(),
         )
         .expect("deemix wiring"),
     ));

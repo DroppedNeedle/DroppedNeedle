@@ -1125,24 +1125,34 @@ async fn search3_counts_go_up_to_the_cap() {
     rig.stop().await;
 }
 
-/// Deezer and MusicBrainz as a song link sees them: Deezer's recorded
-/// track 13791930 (ISRC USGF19942501), and a recording search that names
-/// `rec-link-one` for that ISRC and nothing for any other query.
+/// iTunes and MusicBrainz as an Apple Music song link sees them: iTunes'
+/// recorded lookup answer for `1440783625` (rewritten to "One" by U2 for the
+/// seeded library track), and a recording search that names `rec-link-one`
+/// for that title and artist and nothing for any other query.
 async fn song_link_server() -> (String, droppedneedle_testkit::usenet::ServerGuard) {
     use axum::extract::Query;
     use axum::http::header::CONTENT_TYPE;
     use axum::response::IntoResponse;
     use std::collections::HashMap;
 
-    let deezer = || async {
-        (
-            [(CONTENT_TYPE, "application/json")],
-            include_str!("../fixtures/deezer/track.json"),
-        )
-            .into_response()
+    let itunes_lookup = |Query(query): Query<HashMap<String, String>>| async move {
+        let answer = if query.get("id").map(String::as_str) == Some("1440783625") {
+            let mut body: serde_json::Value =
+                serde_json::from_str(include_str!("../fixtures/itunes/lookup_song.json"))
+                    .expect("itunes fixture");
+            body["results"][0]["trackName"] = json!("One");
+            body["results"][0]["artistName"] = json!("U2");
+            body["results"][0]["trackTimeMillis"] = json!(276_000);
+            body
+        } else {
+            json!({"resultCount": 0, "results": []})
+        };
+        ([(CONTENT_TYPE, "application/json")], answer.to_string()).into_response()
     };
     let recordings = |Query(query): Query<HashMap<String, String>>| async move {
-        let found = query.get("query").map(String::as_str) == Some("isrc:USGF19942501");
+        let found = query
+            .get("query")
+            .is_some_and(|q| q.contains(r#"recording:"One" AND artist:"U2""#));
         let hits = if found {
             json!([{
                 "id": "rec-link-one",
@@ -1168,7 +1178,7 @@ async fn song_link_server() -> (String, droppedneedle_testkit::usenet::ServerGua
             .into_response()
     };
     let router = axum::Router::new()
-        .route("/deezer/track/13791930", axum::routing::get(deezer))
+        .route("/itunes/lookup", axum::routing::get(itunes_lookup))
         // The app reads MusicBrainz through BrainzMash, its default source.
         .route("/brainzmash/recording", axum::routing::get(recordings));
     droppedneedle_testkit::usenet::serve_loopback(router)
@@ -1198,10 +1208,7 @@ async fn search3_finds_a_song_links_library_copy() {
     let found = client
         .ok(
             "search3",
-            &[(
-                "query",
-                "https://www.deezer.com/track/13791930?utm_source=x",
-            )],
+            &[("query", "https://music.apple.com/us/song/one/1440783625")],
         )
         .await;
     let result = &found["searchResult3"];
@@ -1227,7 +1234,7 @@ async fn search3_finds_a_song_links_library_copy() {
     let other = client
         .ok(
             "search3",
-            &[("query", "https://www.deezer.com/track/99999999999")],
+            &[("query", "https://music.apple.com/us/song/99999999999")],
         )
         .await;
     assert!(

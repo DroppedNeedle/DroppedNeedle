@@ -1,6 +1,6 @@
 //! The builder that wires the discover services.
 //!
-//! ListenBrainz and Last.fm charts, Deezer/iTunes previews, YouTube search
+//! ListenBrainz and Last.fm charts, iTunes previews, YouTube search
 //! when a key is set, the weekly set and radio. A part
 //! that cannot run answers empty or with a typed "not available", never
 //! with invented rows.

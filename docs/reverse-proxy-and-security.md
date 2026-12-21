@@ -49,7 +49,7 @@ Setting the max-age back to 0 stops the header but does not make browsers forget
 
 ## Content-security policy
 
-The web UI is served with a content-security policy: a header that tells the browser what the page may load and run. Scripts, styles, fonts, audio, frames and connections come only from DroppedNeedle itself, plus YouTube's player and the preview clips from Deezer and iTunes, and pictures may come from any web address, so artist art and account pictures from Plex, Jellyfin or single sign-on keep showing.
+The web UI is served with a content-security policy: a header that tells the browser what the page may load and run. Scripts, styles, fonts, audio, frames and connections come only from DroppedNeedle itself, plus YouTube's player and the preview clips from iTunes, and pictures may come from any web address, so artist art and account pictures from Plex, Jellyfin or single sign-on keep showing.
 
 Settings > Network > Content policy has two settings. "Policy" is `Enforce` (the default: the browser refuses what the policy does not allow), `Report only` (the browser lists in its console what the policy would refuse and refuses nothing, except for frames: who may show DroppedNeedle in a frame, and what its own frames may open) or `Off` (no policy is sent). A change applies from the next page load.
 

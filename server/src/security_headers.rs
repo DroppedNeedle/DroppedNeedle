@@ -78,8 +78,7 @@ fn shell_policy_header(mode: ContentSecurityPolicyMode) -> Option<HeaderName> {
 ///   www-widgetapi.js`. Both are listed by path so nothing else on that host
 ///   runs. A source path ending in `/` matches everything under it.
 /// - `https://www.youtube.com/embed/<id>` is the only outside frame.
-/// - 30-second previews play from `cdnt-preview.dzcdn.net` (Deezer, whose
-///   host prefix changes) and `audio-ssl.itunes.apple.com`.
+/// - 30-second previews play from `audio-ssl.itunes.apple.com`.
 /// - `https://musicbrainz.org/release/add` takes the one form that leaves
 ///   the app, the release editor seed.
 ///
@@ -125,8 +124,8 @@ const SHELL_DIRECTIVES: &[&str] = &[
     // runs before it stores a sheet, is the only thing keeping those
     // sheets from loading from anywhere (`src/appearance/check.rs`).
     "img-src 'self' data: blob: https: http:",
-    // The app's streams, the silent `data:` unlock clip, the preview hosts.
-    "media-src 'self' data: https://*.dzcdn.net https://audio-ssl.itunes.apple.com",
+    // The app's streams, the silent `data:` unlock clip, the preview host.
+    "media-src 'self' data: https://audio-ssl.itunes.apple.com",
     "font-src 'self'",
     // Every request the app makes goes to its own address.
     "connect-src 'self'",

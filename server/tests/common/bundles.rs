@@ -897,7 +897,6 @@ pub fn settings_at(
         ),
         droppedneedle_acquire::wiring::DeemixWiring::build(
             platform,
-            Providers::closed().previews,
             Arc::new(tokio::sync::watch::Sender::new(0)),
         )
         .checks()

@@ -1,8 +1,7 @@
 //! Deezer, through the user's Deemix, behind the download source seam.
 //!
-//! A pick finds the Deezer album that is the task's edition: the plan's
-//! barcode through Deezer's own API first, else Deemix's album search, each
-//! candidate's tracklist judged by [`pick::fit`]. It is queued at the best
+//! A pick finds the Deezer album that is the task's edition via Deemix's
+//! album search, each candidate's tracklist judged by [`pick::fit`]. It is queued at the best
 //! bitrate the account and the quality settings allow, as the whole album,
 //! or as one track for a song or a one-track album. One Deezer item is
 //! fetched by one task at a time: while another task's attempt holds it,
@@ -59,8 +58,6 @@ use droppedneedle_kernel::clock::Clock;
 use droppedneedle_kernel::runtime_config::Live;
 use droppedneedle_kernel::runtime_config::sections::DownloadPolicy;
 use droppedneedle_library::matching::strings::{string_dist, strip_edition_words};
-use droppedneedle_providers::RequestPriority;
-use droppedneedle_providers::preview::PreviewClient;
 
 /// How long one `/connect` or `getQueue` answer serves every caller.
 const MEMO_MS: i64 = 1_000;
@@ -104,8 +101,6 @@ pub type MountNeighbours = Arc<dyn Fn() -> Option<Vec<(&'static str, Vec<PathBuf
 pub struct DeemixParts {
     /// The client for the configured Deemix, on the one shared session.
     pub client: DeemixClient,
-    /// Deezer's public API, for the barcode lookup.
-    pub previews: PreviewClient,
     pub journal: Arc<Journal>,
     pub targets: Arc<Targets>,
     /// The quality settings the bitrate is chosen against.
@@ -638,51 +633,20 @@ impl DeemixSource {
         Ok(fetched)
     }
 
-    /// The albums that may be `target`'s edition, barcode hit first plus the
-    /// closest search hits. A barcode hit `take_at_once` accepts is the only
-    /// one read.
-    async fn candidates(
-        &self,
-        target: &SearchTarget,
-        priority: RequestPriority,
-        take_at_once: impl Fn(&Tracklist) -> bool,
-    ) -> Result<Vec<Tracklist>, SourceError> {
-        let mut albums = Vec::new();
-        if let Some(barcode) = target.barcode.as_deref() {
-            match self
-                .parts
-                .previews
-                .deezer_album_by_upc(barcode, priority)
-                .await
-            {
-                Ok(Some(id)) => {
-                    if let Some(album) = self.tracklist(id).await? {
-                        if take_at_once(&album) {
-                            return Ok(vec![album]);
-                        }
-                        albums.push(album);
-                    }
-                }
-                Ok(None) => {}
-                Err(error) => {
-                    tracing::warn!(%error, "Deezer barcode lookup failed; searching Deemix by name");
-                }
-            }
-        }
+    /// The albums that may be `target`'s edition from Deemix's search hits.
+    async fn candidates(&self, target: &SearchTarget) -> Result<Vec<Tracklist>, SourceError> {
         let primary = crate::slskd::query::primary_artist(&target.artist).trim();
         let term = if primary.is_empty() {
             target.album_title.clone()
         } else {
             format!("{primary} {}", target.album_title)
         };
-        let mut hits = match self.parts.client.search_albums(&term, SEARCH_HITS).await {
-            Ok(hits) => hits,
-            Err(error) if !albums.is_empty() => {
-                tracing::warn!(%error, "Deemix search failed; judging the barcode hit alone");
-                return Ok(albums);
-            }
-            Err(error) => return Err(self.failed(&error)),
-        };
+        let mut hits = self
+            .parts
+            .client
+            .search_albums(&term, SEARCH_HITS)
+            .await
+            .map_err(|error| self.failed(&error))?;
         let stripped_target = strip_edition_words(&target.album_title);
         let has_plausible = |hits: &[super::models::SearchAlbum]| {
             hits.iter().any(|hit| {
@@ -750,7 +714,6 @@ impl DeemixSource {
         }
         let mut ranked: Vec<(f64, u64)> = hits
             .iter()
-            .filter(|hit| !albums.iter().any(|album| album.id == hit.id))
             .map(|hit| {
                 let title_dist = string_dist(&hit.title, &target.album_title)
                     .min(string_dist(&strip_edition_words(&hit.title), &stripped_target) + 0.02);
@@ -770,6 +733,7 @@ impl DeemixSource {
             })
             .collect();
         ranked.sort_by(|left, right| left.0.total_cmp(&right.0));
+        let mut albums = Vec::new();
         for (_, id) in ranked.into_iter().take(CLOSEST_HITS) {
             if let Some(album) = self.tracklist(id).await? {
                 albums.push(album);
@@ -853,9 +817,8 @@ impl DeemixSource {
             }
             | JobCandidatePlan::LiveSearch => {}
         }
-        let at_once = |album: &Tracklist| usable(album) && pick::fit(target, album).is_ok();
         let albums: Vec<Tracklist> = self
-            .candidates(target, RequestPriority::BackgroundSync, at_once)
+            .candidates(target)
             .await?
             .into_iter()
             .filter(usable)
@@ -1595,9 +1558,7 @@ impl DeemixSource {
         }
         let shown = waived_choice.unwrap_or(Bitrate::Mp3At128);
         let blocked = blocklist(&self.parts.journal, &SourceTag::Deezer).await?;
-        let albums = self
-            .candidates(target, RequestPriority::UserInitiated, |_| false)
-            .await?;
+        let albums = self.candidates(target).await?;
         let mut judged: Vec<(&Tracklist, Result<Score, Misfit>)> = albums
             .iter()
             .filter(|album| {

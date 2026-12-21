@@ -80488,7 +80488,6 @@
         "type": "string",
         "description": "The service a preview clip comes from.",
         "enum": [
-          "deezer",
           "itunes"
         ]
       },

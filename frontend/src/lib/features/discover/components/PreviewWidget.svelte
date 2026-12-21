@@ -28,11 +28,11 @@
 	const entry = $derived(deckSampler.currentEntry);
 	const albumHref = $derived(albumHrefOrNull(entry?.albumMbid));
 	const artistHref = $derived(artistHrefOrNull(entry?.artistMbid));
-	const SOURCES = { deezer: 'Deezer', itunes: 'iTunes' } as const;
+	const SOURCES = { itunes: 'iTunes' } as const;
 	const ROLES = { opener: 'Opener', best_known: 'Best known', deep_cut: 'Deep cut' } as const;
 	const providerLabel = $derived.by(() => {
 		const from = deckSampler.currentTrack?.source ?? deckSampler.provider;
-		return from === 'deezer' || from === 'itunes' ? SOURCES[from] : null;
+		return from === 'itunes' ? SOURCES[from] : null;
 	});
 	const role = $derived.by(() => {
 		const of = deckSampler.currentTrack?.role;

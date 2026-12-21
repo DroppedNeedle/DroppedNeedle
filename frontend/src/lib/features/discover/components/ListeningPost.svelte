@@ -23,7 +23,7 @@
 
 	let { weekPlaying = false, weekPosition = null, weekOff = false, onweek }: Props = $props();
 
-	const SOURCES = { deezer: 'Deezer', itunes: 'iTunes' } as const;
+	const SOURCES = { itunes: 'iTunes' } as const;
 
 	const playing = $derived(deckSampler.status === 'playing' || deckSampler.status === 'paused');
 	// the week paused: the key resumes it
@@ -32,7 +32,7 @@
 	const loading = $derived(deckSampler.status === 'loading');
 	const source = $derived.by(() => {
 		const from = deckSampler.currentTrack?.source ?? deckSampler.provider;
-		return from === 'deezer' || from === 'itunes' ? SOURCES[from] : '';
+		return from === 'itunes' ? SOURCES[from] : '';
 	});
 	const head = $derived.by(() => {
 		if (weekPlaying) {

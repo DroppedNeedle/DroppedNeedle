@@ -259,14 +259,13 @@ impl Catalog {
     }
 
     /// Candidate image URLs for an artist, best first, the providers asked
-    /// at `priority`: TheAudioDB's thumbnail, else the pictures of the one
-    /// Wikidata item carrying the artist's MBID (Deezer's, then Commons'),
-    /// else, when no single item carries it, the portrait MusicBrainz's
-    /// Wikidata link leads to. A page reads TheAudioDB from the cache only
-    /// and queues a fill on a miss, so a cold page asks neither MusicBrainz
-    /// nor TheAudioDB when Wikidata knows the MBID; background work asks
-    /// TheAudioDB directly only with a custom API key, and otherwise reuses
-    /// any cached TheAudioDB answer.
+    /// at `priority`: TheAudioDB's thumbnail, else the Commons portrait of
+    /// the one Wikidata item carrying the artist's MBID, else, when no single
+    /// item carries it, the portrait MusicBrainz's Wikidata link leads to. A
+    /// page reads TheAudioDB from the cache only and queues a fill on a miss,
+    /// so a cold page asks neither MusicBrainz nor TheAudioDB when Wikidata
+    /// knows the MBID; background work asks TheAudioDB directly only with a
+    /// custom API key, and otherwise reuses any cached TheAudioDB answer.
     pub async fn artist_image_candidates(
         &self,
         mbid: &str,
@@ -354,8 +353,8 @@ impl Catalog {
 
     /// The pictures of the artist's Wikidata item: prefers the cached
     /// `artist_detail.wikidata_id` when present, else falls back to a cached
-    /// P434 MusicBrainz-id lookup. Reads P2722 (Deezer) and P18 (Commons) from
-    /// the shared `wikidata:artist_picture_ids:<qid>` cache.
+    /// P434 MusicBrainz-id lookup. Reads P18 (Commons) from the shared
+    /// `wikidata:artist_wikidata_ids:<qid>` cache.
     async fn wikidata_artist_pictures(
         &self,
         mbid: &str,
@@ -398,26 +397,6 @@ impl Catalog {
             }
         };
         let mut failed = false;
-        if let Some(deezer_id) = ids.deezer_artist {
-            match self
-                .upstream()
-                .deezer()
-                .deezer_artist_picture(deezer_id, priority)
-                .await
-            {
-                Ok(Some(url)) => {
-                    return WikidataPictures::Matched {
-                        images: vec![ArtistImageCandidate::uncredited(url)],
-                        failed: false,
-                    };
-                }
-                Ok(None) => {}
-                Err(error) => {
-                    tracing::debug!(artist = mbid, %error, "artist image: Deezer failed");
-                    failed = true;
-                }
-            }
-        }
         let mut images = Vec::new();
         if let Some(file) = &ids.commons_file {
             match wiki.commons_image(file, priority).await {

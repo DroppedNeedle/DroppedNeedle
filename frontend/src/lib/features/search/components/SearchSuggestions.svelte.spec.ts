@@ -180,7 +180,7 @@ describe('SearchSuggestions.svelte', () => {
 
 	it('pastes a link from the clipboard and searches it', async () => {
 		globalThis.fetch = mockFetchSuccess();
-		const link = 'https://www.deezer.com/track/13791930';
+		const link = 'https://music.apple.com/us/song/smells-like-teen-spirit/1440783625';
 		vi.spyOn(navigator.clipboard, 'readText').mockResolvedValue(`  ${link}\n`);
 		const onSearch = vi.fn();
 		await renderComponent({ onSearch });

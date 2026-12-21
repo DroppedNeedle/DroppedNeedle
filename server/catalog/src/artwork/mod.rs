@@ -39,10 +39,9 @@
 //! may take up to [`ORIGINAL_DEADLINE`] to arrive, background originals
 //! at most [`ORIGINAL_PERMITS`] at a time.
 //!
-//! Artist images come from TheAudioDB's artist thumbnail, else the Deezer
-//! picture and then the Commons portrait of the one Wikidata item carrying
-//! the artist's MBID, matched by exact id. A page reads TheAudioDB from the
-//! cache only; a miss queues a background fill (see [`warm`]) and the page
+//! Artist images come from TheAudioDB's artist thumbnail, else the Commons
+//! portrait of the one Wikidata item carrying the artist's MBID, matched by
+//! exact id. A page reads TheAudioDB from the cache only; a miss queues a background fill (see [`warm`]) and the page
 //! goes on to Wikidata. A Commons portrait keeps its author and licence in
 //! its cache record, which the credit route reads. The catalog names the
 //! candidate URLs through
@@ -151,7 +150,7 @@ const MOSAIC_CANDIDATES: usize = 8;
 /// fetch keeps going in the background).
 pub const PRECACHE_WAIT: Duration = Duration::from_secs(60);
 /// Artist images resolved at once. Each resolve asks Wikidata, which takes
-/// one request at a time, and then Deezer or Commons (MusicBrainz too when
+/// one request at a time, and then Wikimedia Commons (MusicBrainz too when
 /// Wikidata has no match), so more would only queue.
 pub const ARTIST_RESOLVE_PERMITS: usize = 4;
 
@@ -257,8 +256,8 @@ impl ArtistImageCandidate {
 /// Candidate artist images, best first.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ArtistImageCandidates {
-    /// Pictures to try in order: TheAudioDB thumbnail, then the Deezer
-    /// picture, then the Commons portrait.
+    /// Pictures to try in order: TheAudioDB thumbnail, then the Wikimedia
+    /// Commons portrait.
     pub images: Vec<ArtistImageCandidate>,
     /// A source could not answer, so "no image" is not settled yet and is
     /// asked again sooner.

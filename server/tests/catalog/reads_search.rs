@@ -2547,12 +2547,10 @@ async fn a_query_asks_musicbrainz_once_per_endpoint() {
     );
 }
 
-/// Where Deezer, iTunes and Spotify answer in [`scripted_catalog`].
-const DEEZER: &str = "http://127.0.0.1:9/deezer";
+/// Where iTunes and Spotify answer in [`scripted_catalog`].
 const ITUNES_LOOKUP: &str = "http://127.0.0.1:9/itunes/lookup";
 const SPOTIFY_TOKEN: &str = "http://127.0.0.1:9/spotify-accounts/api/token";
 const SPOTIFY_API: &str = "http://127.0.0.1:9/spotify";
-const DEEZER_LINKS: &str = "http://127.0.0.1:9/deezer-links";
 const YOUTUBE_OEMBED: &str = "http://127.0.0.1:9/youtube-oembed";
 
 /// A full search for `query` on `app`, with the answer's body.
@@ -2579,18 +2577,35 @@ fn musicbrainz_queries(wire: &ScriptedWire) -> Vec<String> {
         .collect()
 }
 
-/// A Deezer song link is read for its ISRC, and the search shows the
+/// A Spotify song link is read for its ISRC, and the search shows the
 /// songs MusicBrainz files under it: the library's copy where it holds
 /// one, the others to request. Nothing else is searched, and the
 /// dropdown stays quiet.
 #[tokio::test]
-async fn a_deezer_link_shows_the_songs_its_isrc_names() {
+async fn a_spotify_link_shows_the_songs_its_isrc_names() {
     let wire = Arc::new(ScriptedWire::new());
+    wire.on(
+        droppedneedle_providers::executor::Method::Post,
+        SPOTIFY_TOKEN,
+        Scripted::Answer {
+            status: 200,
+            headers: Vec::new(),
+            body: br#"{"access_token":"app-token","token_type":"Bearer","expires_in":3600}"#
+                .to_vec(),
+        },
+    );
     wire.answer(
-        &format!("{DEEZER}/track/13791930"),
+        &format!("{SPOTIFY_API}/tracks/1a2B3c4D5e6F7g8H9i0JkL"),
         200,
         &[],
-        include_str!("../fixtures/deezer/track.json"),
+        serde_json::to_vec(&serde_json::json!({
+            "id": "1a2B3c4D5e6F7g8H9i0JkL",
+            "name": "Opener",
+            "artists": [{"name": "Aurora"}],
+            "duration_ms": 248_000,
+            "external_ids": {"isrc": "USGF19942501"},
+        }))
+        .unwrap(),
     );
     wire.answer(
         &format!("{MUSICBRAINZ}/recording"),
@@ -2616,7 +2631,7 @@ async fn a_deezer_link_shows_the_songs_its_isrc_names() {
             ],
         ),
     );
-    let (app_db, _dir) = crate::common::migrated_file("reads-search-deezer-link");
+    let (app_db, _dir) = crate::common::migrated_file("reads-search-spotify-link");
     seed_catalog(&app_db);
     seed_track(
         &app_db,
@@ -2640,7 +2655,7 @@ async fn a_deezer_link_shows_the_songs_its_isrc_names() {
 
     let body = search_for(
         app.clone(),
-        "https://www.deezer.com/en/track/13791930?utm_source=deezer",
+        "https://open.spotify.com/track/1a2B3c4D5e6F7g8H9i0JkL?si=abc",
     )
     .await;
     assert_eq!(body["link"], "read", "{body}");
@@ -2660,17 +2675,22 @@ async fn a_deezer_link_shows_the_songs_its_isrc_names() {
     assert!(body["albums"].as_array().unwrap().is_empty());
     assert_eq!(musicbrainz_queries(&wire), vec!["isrc:USGF19942501"]);
 
+    let sent_before_suggest = wire.sent().len();
     let (status, _, bytes) = call(
         app,
         Method::GET,
-        "/api/v3/search/suggest?q=https%3A%2F%2Fwww.deezer.com%2Ftrack%2F13791930",
+        "/api/v3/search/suggest?q=https%3A%2F%2Fopen.spotify.com%2Ftrack%2F1a2B3c4D5e6F7g8H9i0JkL",
         Some(TEST_TOKEN),
         None,
     )
     .await;
     assert_eq!(status, StatusCode::OK);
     assert!(json(&bytes)["results"].as_array().unwrap().is_empty());
-    assert_eq!(wire.sent().len(), 2, "the dropdown sends nothing");
+    assert_eq!(
+        wire.sent().len(),
+        sent_before_suggest,
+        "the dropdown sends nothing"
+    );
 }
 
 /// An Apple Music link carries no ISRC, so its song is found by title and
@@ -2834,31 +2854,60 @@ async fn a_spotify_link_is_read_with_the_servers_app() {
 #[tokio::test]
 async fn a_link_that_finds_nothing_says_why() {
     let wire = Arc::new(ScriptedWire::new());
-    wire.answer(
-        &format!("{DEEZER}/track/99999999999"),
-        200,
-        &[],
-        include_str!("../fixtures/deezer/track_not_found.json"),
+    wire.on(
+        droppedneedle_providers::executor::Method::Post,
+        SPOTIFY_TOKEN,
+        Scripted::Answer {
+            status: 200,
+            headers: Vec::new(),
+            body: br#"{"access_token":"app-token","token_type":"Bearer","expires_in":3600}"#
+                .to_vec(),
+        },
     );
     wire.answer(
-        &format!("{DEEZER}/track/13791930"),
-        200,
+        &format!("{SPOTIFY_API}/tracks/0000000000000000000000"),
+        404,
         &[],
-        include_str!("../fixtures/deezer/track.json"),
+        "{}",
     );
     wire.answer(
-        &format!("{DEEZER}/track/2"),
+        &format!("{SPOTIFY_API}/tracks/1111111111111111111111"),
         200,
         &[],
-        r#"{"id": 2, "title": "Opener", "title_short": "Opener", "isrc": "QZAAA2600002",
-            "duration": 248, "artist": {"id": 7, "name": "Aurora"}}"#,
+        serde_json::to_vec(&serde_json::json!({
+            "id": "1111111111111111111111",
+            "name": "Smells Like Teen Spirit",
+            "artists": [{"name": "Nirvana"}],
+            "duration_ms": 301_000,
+            "external_ids": {"isrc": "USGF19942501"},
+        }))
+        .unwrap(),
     );
     wire.answer(
-        &format!("{DEEZER}/track/3"),
+        &format!("{SPOTIFY_API}/tracks/2222222222222222222222"),
         200,
         &[],
-        r#"{"id": 3, "title": "Third", "title_short": "Third", "isrc": "QZAAA2600003",
-            "duration": 248, "artist": {"id": 7, "name": "Aurora"}}"#,
+        serde_json::to_vec(&serde_json::json!({
+            "id": "2222222222222222222222",
+            "name": "Opener",
+            "artists": [{"name": "Aurora"}],
+            "duration_ms": 248_000,
+            "external_ids": {"isrc": "QZAAA2600002"},
+        }))
+        .unwrap(),
+    );
+    wire.answer(
+        &format!("{SPOTIFY_API}/tracks/3333333333333333333333"),
+        200,
+        &[],
+        serde_json::to_vec(&serde_json::json!({
+            "id": "3333333333333333333333",
+            "name": "Third",
+            "artists": [{"name": "Aurora"}],
+            "duration_ms": 248_000,
+            "external_ids": {"isrc": "QZAAA2600003"},
+        }))
+        .unwrap(),
     );
     // Each link's ISRC finds nothing; by name, the first link's song runs
     // too long to count, and the second's matches. After those, MusicBrainz
@@ -2916,12 +2965,20 @@ async fn a_link_that_finds_nothing_says_why() {
         .fallback(droppedneedle::handlers::fallback_404)
         .method_not_allowed_fallback(droppedneedle::handlers::fallback_405);
 
-    let body = search_for(app.clone(), "https://www.deezer.com/track/99999999999").await;
+    let body = search_for(
+        app.clone(),
+        "https://open.spotify.com/track/0000000000000000000000",
+    )
+    .await;
     assert_eq!(body["link"], "unreadable", "{body}");
     assert!(body["tracks"].as_array().unwrap().is_empty());
     assert!(musicbrainz_queries(&wire).is_empty());
 
-    let body = search_for(app.clone(), "https://www.deezer.com/track/13791930").await;
+    let body = search_for(
+        app.clone(),
+        "https://open.spotify.com/track/1111111111111111111111",
+    )
+    .await;
     assert_eq!(body["link"], "no_match", "{body}");
     assert!(body["tracks"].as_array().unwrap().is_empty());
     assert_eq!(
@@ -2932,7 +2989,11 @@ async fn a_link_that_finds_nothing_says_why() {
         ]
     );
 
-    let body = search_for(app.clone(), "https://www.deezer.com/track/2").await;
+    let body = search_for(
+        app.clone(),
+        "https://open.spotify.com/track/2222222222222222222222",
+    )
+    .await;
     assert_eq!(body["link"], "read", "{body}");
     assert_eq!(body["top_track"]["musicbrainz_id"], "rec-named", "{body}");
     assert_eq!(
@@ -2947,7 +3008,11 @@ async fn a_link_that_finds_nothing_says_why() {
     // the fallback-matched link sends zero MusicBrainz requests and keeps
     // its cached match even while MusicBrainz answers 503.
     clock.advance(11 * 60 * 1_000);
-    let body = search_for(app.clone(), "https://www.deezer.com/track/2").await;
+    let body = search_for(
+        app.clone(),
+        "https://open.spotify.com/track/2222222222222222222222",
+    )
+    .await;
     assert_eq!(body["link"], "read", "{body}");
     assert_eq!(body["top_track"]["musicbrainz_id"], "rec-named", "{body}");
     assert_eq!(
@@ -2958,7 +3023,7 @@ async fn a_link_that_finds_nothing_says_why() {
     );
 
     // A fresh ISRC search that fails with 503 stops without guessing by name.
-    let body = search_for(app, "https://www.deezer.com/track/3").await;
+    let body = search_for(app, "https://open.spotify.com/track/3333333333333333333333").await;
     assert_eq!(body["link"], "read", "{body}");
     assert_eq!(body["track_status"], "error", "{body}");
     assert!(body["tracks"].as_array().unwrap().is_empty(), "{body}");
@@ -3058,7 +3123,9 @@ async fn a_link_search_without_songs_sends_nothing() {
         let (status, _, bytes) = call(
             app.clone(),
             Method::GET,
-            &format!("/api/v3/search?q=https%3A%2F%2Fwww.deezer.com%2Ftrack%2F13791930&{filter}"),
+            &format!(
+                "/api/v3/search?q=https%3A%2F%2Fmusic.apple.com%2Fus%2Fsong%2F1440783625&{filter}"
+            ),
             Some(TEST_TOKEN),
             None,
         )
@@ -3123,60 +3190,6 @@ async fn a_youtube_link_is_searched_by_its_video_title() {
     assert_eq!(
         oembed.query("url").as_deref(),
         Some("https://www.youtube.com/watch?v=hTWKbfoikeg")
-    );
-}
-
-/// A Deezer short link is followed one hop, read from its redirect, never
-/// fetched further; it counts only when it lands on a Deezer track.
-#[tokio::test]
-async fn a_deezer_short_link_is_read_from_its_redirect() {
-    let wire = Arc::new(ScriptedWire::new());
-    let dest = "https://link.deezer.com/?dest=https%3A%2F%2Fwww.deezer.com%2Ftrack%2F13791930%3Fhost%3D1&gwf=x";
-    wire.answer(
-        &format!("{DEEZER_LINKS}/s/TrackCode1"),
-        301,
-        &[("location", dest)],
-        Vec::new(),
-    );
-    let artist = "https://link.deezer.com/?dest=https%3A%2F%2Fwww.deezer.com%2Fartist%2F415";
-    wire.answer(
-        &format!("{DEEZER_LINKS}/s/ArtistCode1"),
-        301,
-        &[("location", artist)],
-        Vec::new(),
-    );
-    wire.answer(
-        &format!("{DEEZER}/track/13791930"),
-        200,
-        &[],
-        include_str!("../fixtures/deezer/track.json"),
-    );
-    wire.answer(
-        &format!("{MUSICBRAINZ}/recording"),
-        200,
-        &[],
-        teen_spirit_answer(),
-    );
-    let (app_db, _dir) = crate::common::migrated_file("reads-search-deezer-short-link");
-    let (app, _held) = app_on(
-        app_db,
-        Arc::new(droppedneedle_catalog::test_support::UnconfiguredEnrichment),
-        Some(wire.clone()),
-    )
-    .await;
-
-    let body = search_for(app.clone(), "https://link.deezer.com/s/TrackCode1").await;
-    assert_eq!(body["link"], "read", "{body}");
-    assert_eq!(musicbrainz_queries(&wire), vec!["isrc:USGF19942501"]);
-
-    let body = search_for(app, "https://link.deezer.com/s/ArtistCode1").await;
-    assert_eq!(body["link"], "unreadable", "{body}");
-    assert!(
-        wire.sent()
-            .iter()
-            .all(|sent| !sent.url.as_str().contains("link.deezer.com")
-                && !sent.url.path().contains("/artist/")),
-        "nothing past the redirect is fetched"
     );
 }
 

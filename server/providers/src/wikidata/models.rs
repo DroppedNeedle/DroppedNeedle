@@ -48,7 +48,7 @@ pub struct Sitelink {
 
 /// A claims answer, `GET /w/api.php?action=wbgetclaims` on www.wikidata.org,
 /// for one property or, with no `property`, for all of them. `wbgetclaims`
-/// takes one property or none: `property=P18|P2722` is refused with an error
+/// takes one property or none: `property=P18|P2850` is refused with an error
 /// answer, so the artist picture lookup reads every claim in one call.
 ///
 /// Verified against www.wikidata.org/w/api.php on 2026-10-20: tests/fixtures/wikidata/claims_p18_found.json.
@@ -119,7 +119,7 @@ pub struct DataValue {
 }
 
 /// A datavalue's value. A `commonsMedia` statement carries its file name as a
-/// string, and an `external-id` statement (such as P2722, the Deezer artist id)
+/// string, and an `external-id` statement (such as P2850, the Apple Music artist id)
 /// its id. Entity references, quantities and times decode as `Other` and are
 /// not read.
 #[derive(Debug, Clone, Deserialize)]

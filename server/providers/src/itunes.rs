@@ -23,7 +23,7 @@ use crate::executor::{Backoff, Executor, Reply, Request, Spec, Url, standard_cla
 pub(crate) mod models;
 
 pub use self::models::SongHit;
-use self::models::{AlbumHit, AlbumSearch, SongSearch};
+use self::models::{AlbumHit, AlbumSearch, ArtistLookupRow, ArtistLookupSearch, SongSearch};
 
 /// The Search API endpoint the client sends to.
 pub const SEARCH_URL: &str = "https://itunes.apple.com/search";
@@ -53,6 +53,40 @@ pub const ARTIST_MATCH_THRESHOLD: f64 = 80.0;
 // ---------------------------------------------------------------------------
 // Normalized model
 // ---------------------------------------------------------------------------
+
+/// Parse a positive Apple Music artist id from a store artist URL
+/// (`music.apple.com`, `itunes.apple.com`, or `geo.music.apple.com`).
+#[must_use]
+pub fn artist_id_from_url(raw: &str) -> Option<u64> {
+    let url = Url::parse(raw.trim()).ok()?;
+    if !matches!(url.scheme(), "http" | "https") {
+        return None;
+    }
+    if !matches!(
+        url.host_str(),
+        Some("music.apple.com" | "itunes.apple.com" | "geo.music.apple.com")
+    ) {
+        return None;
+    }
+    let segments: Vec<&str> = url
+        .path_segments()?
+        .filter(|segment| !segment.is_empty())
+        .collect();
+    let tail = match segments.as_slice() {
+        ["artist", id] | ["artist", _, id] => *id,
+        [country, "artist", id] | [country, "artist", _, id]
+            if country.len() == 2 && country.bytes().all(|b| b.is_ascii_alphabetic()) =>
+        {
+            *id
+        }
+        _ => return None,
+    };
+    let digits = tail.strip_prefix("id").unwrap_or(tail);
+    if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    digits.parse::<u64>().ok().filter(|id| *id > 0)
+}
 
 /// One matched album on the iTunes/Apple Music store.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -330,6 +364,50 @@ impl ITunesClient {
             .find(|hit| u64::try_from(hit.track_id).ok() == Some(track_id)))
     }
 
+    /// An artist's popular songs by store artist id
+    /// (`GET /lookup?id={artist_id}&entity=song&limit={limit}`). Returns an
+    /// empty list when the store has no matching artist header row or answers
+    /// a different artist id.
+    ///
+    /// # Errors
+    ///
+    /// The typed failure of the call or of its answer.
+    pub async fn lookup_artist_songs(
+        &self,
+        artist_id: u64,
+        limit: usize,
+        priority: RequestPriority,
+    ) -> Result<Vec<SongHit>, ProviderError> {
+        if limit == 0 {
+            return Ok(Vec::new());
+        }
+        let id = artist_id.to_string();
+        let limit_s = limit.to_string();
+        let query = [
+            ("id", id.as_str()),
+            ("entity", "song"),
+            ("limit", limit_s.as_str()),
+        ];
+        let Some(reply) = self.get(self.lookup_url.as_ref(), &query, priority).await? else {
+            return Ok(Vec::new());
+        };
+        let page: ArtistLookupSearch = decode(&reply)?;
+        let mut matched_artist = false;
+        let mut tracks = Vec::new();
+        for row in page.results {
+            match row {
+                ArtistLookupRow::Artist { artist_id: got } => {
+                    if u64::try_from(got).ok() == Some(artist_id) {
+                        matched_artist = true;
+                    }
+                }
+                ArtistLookupRow::Track(hit) => tracks.push(hit),
+                ArtistLookupRow::Other => {}
+            }
+        }
+        Ok(if matched_artist { tracks } else { Vec::new() })
+    }
+
     /// One GET of `url` with `query`, or `None` on a 404.
     async fn get(
         &self,
@@ -350,6 +428,53 @@ impl ITunesClient {
                 Err(error)
             }
             Err(error) => Err(error),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::artist_id_from_url;
+
+    #[test]
+    fn artist_id_from_url_parses_supported_apple_hosts_and_rejects_invalid() {
+        let cases = [
+            (
+                "https://music.apple.com/us/artist/radiohead/657515?uo=4",
+                Some(657_515),
+            ),
+            (
+                "https://music.apple.com/gb/artist/low/id4055318/",
+                Some(4_055_318),
+            ),
+            ("https://itunes.apple.com/artist/657515", Some(657_515)),
+            (
+                "https://geo.music.apple.com/us/artist/id657515",
+                Some(657_515),
+            ),
+            (
+                "http://music.apple.com/us/artist/radiohead/657515",
+                Some(657_515),
+            ),
+            (
+                "https://music.apple.com/us/album/ok-computer/1097861387",
+                None,
+            ),
+            ("https://music.apple.com/us/album/artist/1085156540", None),
+            ("https://music.apple.com/usa/artist/radiohead/657515", None),
+            (
+                "https://music.apple.com/us/artist/radiohead/657515/extra",
+                None,
+            ),
+            ("https://music.apple.com/us/artist/radiohead/0", None),
+            ("https://music.apple.com/us/artist/radiohead/id", None),
+            ("https://music.apple.com/us/artist/radiohead/65ab", None),
+            ("https://evil.example/us/artist/radiohead/657515", None),
+            ("ftp://music.apple.com/us/artist/radiohead/657515", None),
+            ("not a url", None),
+        ];
+        for (raw, expected) in cases {
+            assert_eq!(artist_id_from_url(raw), expected, "{raw}");
         }
     }
 }

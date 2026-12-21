@@ -532,13 +532,20 @@ async fn hybrid_stations_add_unowned_tracks_only_with_a_source() {
     let hits: Vec<Value> = ["Not Owned One", "Not Owned Two"]
         .iter()
         .enumerate()
-        .map(|(n, title)| json!({"id": n + 1, "title": title, "artist": {"name": "artist-0"}}))
+        .map(|(n, title)| {
+            json!({
+                "wrapperType": "track",
+                "trackId": n + 1,
+                "trackName": title,
+                "artistName": "artist-0",
+            })
+        })
         .collect();
     wire.answer(
-        "http://127.0.0.1:9/deezer/search",
+        "http://127.0.0.1:9/itunes/search",
         200,
         &[("content-type", "application/json")],
-        json!({ "data": hits }).to_string(),
+        json!({ "resultCount": hits.len(), "results": hits }).to_string(),
     );
     let dir = crate::common::ScratchDir::new("radio-hybrid");
     let app = discover_routes(discover_deps(
@@ -548,10 +555,10 @@ async fn hybrid_stations_add_unowned_tracks_only_with_a_source() {
         |_| {},
     ));
     let hybrid = || from_the_seed(json!({"mode": "hybrid", "count": 10}));
-    let deezer_reads = || {
+    let itunes_reads = || {
         wire.sent()
             .iter()
-            .filter(|sent| sent.url.path().ends_with("/deezer/search"))
+            .filter(|sent| sent.url.path().ends_with("/itunes/search"))
             .count()
     };
 
@@ -561,7 +568,7 @@ async fn hybrid_stations_add_unowned_tracks_only_with_a_source() {
     let tracks = alone["tracks"].as_array().expect("tracks");
     assert!(tracks.iter().all(|track| track["in_library"] == true));
     assert_eq!(
-        deezer_reads(),
+        itunes_reads(),
         0,
         "nothing is read for tracks that cannot play"
     );
@@ -622,6 +629,81 @@ async fn hybrid_stations_add_unowned_tracks_only_with_a_source() {
         .filter(|track| titles.contains(&track["track_name"].as_str().unwrap_or("")))
         .collect();
     assert!(repeated.is_empty(), "{repeated:?}");
+}
+
+/// When an unlinked user's MusicBrainz artist exists and keyless iTunes top
+/// songs already answered empty (cached as a 24h miss), hybrid radio skips
+/// the duplicate name-only iTunes search.
+#[tokio::test]
+async fn hybrid_radio_does_not_repeat_empty_keyless_itunes_search() {
+    use droppedneedle_kernel::runtime_config::Secret;
+    use droppedneedle_kernel::runtime_config::secret_sections::YouTubeConnection;
+    use droppedneedle_providers::test_support::ScriptedWire;
+    use std::sync::Arc;
+
+    let rig = AuthRig::new("radio-hybrid-no-dup").await;
+    plant(&rig, circle()).await;
+    sound_on(&rig, true);
+    rig.config
+        .save_secret_blocking(YouTubeConnection {
+            api_key: Secret::new("youtube-key"),
+            enabled: true,
+            api_enabled: true,
+            daily_quota_limit: 10_000,
+        })
+        .expect("youtube settings save");
+    let wire = Arc::new(ScriptedWire::new());
+    let seed_mbid = mbid(0);
+    wire.answer(
+        &format!("http://127.0.0.1:9/brainzmash/ws/2/artist/{seed_mbid}"),
+        200,
+        &[("content-type", "application/json")],
+        json!({ "id": seed_mbid, "name": "artist-0", "relations": [] }).to_string(),
+    );
+    wire.answer(
+        "http://127.0.0.1:9/itunes/search",
+        200,
+        &[("content-type", "application/json")],
+        json!({ "resultCount": 0, "results": [] }).to_string(),
+    );
+    let dir = crate::common::ScratchDir::new("radio-hybrid-no-dup");
+    let app = discover_routes(discover_deps(
+        &rig,
+        &dir,
+        Providers::unpaced(wire.clone()),
+        |_| {},
+    ));
+    let (status, mixed) = call(
+        &app,
+        "POST",
+        "/api/v3/discover/radio/plan",
+        Some(from_the_seed(json!({"mode": "hybrid", "count": 10}))),
+    )
+    .await;
+    assert_eq!(status, 200, "{mixed}");
+    let sent_urls: Vec<String> = wire
+        .sent()
+        .iter()
+        .map(|sent| sent.url.as_str().to_owned())
+        .collect();
+    let mb_reads = wire
+        .sent()
+        .iter()
+        .filter(|sent| sent.url.path().ends_with(&format!("/artist/{seed_mbid}")))
+        .count();
+    let itunes_reads = wire
+        .sent()
+        .iter()
+        .filter(|sent| sent.url.path().ends_with("/itunes/search"))
+        .count();
+    assert_eq!(
+        mb_reads, 1,
+        "expected MusicBrainz lookup, got {sent_urls:?}"
+    );
+    assert_eq!(
+        itunes_reads, 1,
+        "expected one iTunes search from keyless top songs, got {itunes_reads} ({sent_urls:?})"
+    );
 }
 
 /// The station's library tracks as a plan request names them, by id only.

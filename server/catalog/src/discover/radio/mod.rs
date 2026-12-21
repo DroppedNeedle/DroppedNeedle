@@ -14,7 +14,7 @@
 //!   for a genre or a shelf, owned tracks by the seed artists and their
 //!   similar artists. In hybrid mode, with a source an admin set up for
 //!   tracks the library lacks, they are mixed about half and half with
-//!   popular tracks (ListenBrainz, then Last.fm, then Deezer) of the seed
+//!   popular tracks (ListenBrainz, then iTunes) of the seed
 //!   artists and their neighbours. A shelf of albums plays its owned tracks
 //!   and album samples in shelf order. Every track carries its reason
 //!   ([`reasons`]);
@@ -178,7 +178,7 @@ pub struct RadioInputs {
     pub db: droppedneedle_kernel::db::Db,
     /// Album pages: similar albums, more by the artist, top songs.
     pub catalog: Catalog,
-    /// Keyless previews (Deezer, then iTunes).
+    /// Keyless previews via iTunes.
     pub previews: PreviewClient,
     /// The provider cache, which keeps preview titles.
     pub cache: ProviderCacheStore,
@@ -909,9 +909,14 @@ impl LiveRadio {
         (seeds, title)
     }
 
-    /// Preview titles under `key`, through the provider cache. A failed
-    /// fetch is an empty answer and keeps nothing.
-    async fn preview_titles<F, Fut>(&self, key: CacheKey, fetch: F) -> Vec<PreviewTitle>
+    /// Preview titles under `key`, through the provider cache under `policy`.
+    /// A failed fetch is an empty answer and keeps nothing.
+    async fn preview_titles<F, Fut>(
+        &self,
+        key: CacheKey,
+        policy: Policy,
+        fetch: F,
+    ) -> Vec<PreviewTitle>
     where
         F: FnOnce(PreviewClient, RequestPriority) -> Fut + Clone + Send + 'static,
         Fut: Future<Output = Result<Fetched<Vec<PreviewTitle>>, ProviderError>> + Send + 'static,
@@ -921,7 +926,7 @@ impl LiveRadio {
             .cache
             .get_or_fetch(
                 &key,
-                PREVIEWS,
+                policy,
                 RequestPriority::UserInitiated,
                 move |priority| fetch(previews, priority),
             )
@@ -935,8 +940,8 @@ impl LiveRadio {
         }
     }
 
-    /// One artist's popular tracks: ListenBrainz, then Last.fm (both
-    /// through the catalog), then Deezer by name.
+    /// One artist's popular tracks: ListenBrainz (through the catalog, with
+    /// keyless iTunes fallback), then iTunes by name when needed.
     async fn top_tracks(&self, user_id: &str, mbid: &str, name: &str) -> Vec<RadioPlanTrack> {
         timed("radio top tracks", async {
             Ok::<_, std::convert::Infallible>(self.fetch_top_tracks(user_id, mbid, name).await)
@@ -963,6 +968,7 @@ impl LiveRadio {
             duration_s: None,
             reason: None,
         };
+        let mut skip_name_fallback = false;
         match self
             .catalog
             .top_songs(
@@ -981,24 +987,44 @@ impl LiveRadio {
                     .map(|song| track(song.title, song.artist_name, song.recording_mbid))
                     .collect();
             }
-            Ok(_) => {}
+            Ok(found) => {
+                skip_name_fallback = found.configured
+                    && found.needs_account.contains(&ListenSource::Listenbrainz)
+                    && self
+                        .catalog
+                        .keyless_itunes_top_songs_settled(mbid, TRACKS_PER_ARTIST as u32)
+                        .await;
+            }
             Err(error) => tracing::debug!(%error, "radio top songs unavailable"),
         }
-        if name.is_empty() {
+        if skip_name_fallback || name.is_empty() {
             return Vec::new();
         }
         let key = CacheKey::hashed(
             Source::Previews,
-            "artist_top_tracks",
+            "itunes_artist_top_tracks",
             &[name, &TRACKS_PER_ARTIST.to_string()],
         );
         let name = name.to_owned();
-        self.preview_titles(key, move |previews, priority| async move {
-            previews
-                .artist_top_tracks_leg(&name, TRACKS_PER_ARTIST, priority)
-                .await
-                .map(titles)
-        })
+        self.preview_titles(
+            key,
+            Policy::ITUNES_TOP_SONGS,
+            move |previews, priority| async move {
+                let tracks = previews
+                    .artist_top_tracks_strict(&name, TRACKS_PER_ARTIST, priority)
+                    .await?;
+                Ok(if tracks.is_empty() {
+                    Fetched::Missing
+                } else {
+                    Fetched::Found(
+                        tracks
+                            .into_iter()
+                            .map(|track| (track.title, track.artist_name))
+                            .collect(),
+                    )
+                })
+            },
+        )
         .await
         .into_iter()
         .map(|(title, artist)| track(title, artist, None))
@@ -1364,23 +1390,11 @@ impl LiveRadio {
         let (artist, title) = (item.artist_name.clone(), item.album_name.clone());
         let found = timed("radio album samples", async {
             Ok::<_, std::convert::Infallible>(
-                self.preview_titles(key, move |previews, priority| async move {
-                    let deezer = previews
-                        .deezer_album_tracks(&artist, &title, per_album, priority)
-                        .await;
-                    if let Ok(tracks) = &deezer
-                        && !tracks.is_empty()
-                    {
-                        return deezer.map(titles);
-                    }
-                    let itunes = previews
+                self.preview_titles(key, PREVIEWS, move |previews, priority| async move {
+                    previews
                         .itunes_album_tracks(&artist, &title, per_album, priority)
-                        .await;
-                    match (deezer, itunes) {
-                        (_, Ok(tracks)) if !tracks.is_empty() => Ok(titles(tracks)),
-                        (Err(error), _) | (_, Err(error)) => Err(error),
-                        _ => Ok(Fetched::Missing),
-                    }
+                        .await
+                        .map(titles)
                 })
                 .await,
             )

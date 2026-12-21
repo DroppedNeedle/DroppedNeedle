@@ -1,4 +1,4 @@
-//! Discogs, iTunes, preview (Deezer and iTunes), LRCLIB and Wikidata
+//! Discogs, iTunes, preview (iTunes), LRCLIB and Wikidata
 //! clients against the scripted provider wire: the decode of each real
 //! wire shape, identity gates, absence, the exact-id artist picture match,
 //! LRCLIB's word timing and the lyrics it gives, and each provider's own
@@ -20,7 +20,6 @@ const PRIORITY: RequestPriority = RequestPriority::UserInitiated;
 
 const DISCOGS: &str = "http://fake/discogs";
 const ITUNES: &str = "http://fake/itunes/search";
-const DEEZER: &str = "http://fake/deezer";
 const LRCLIB: &str = "http://fake/lrclib/api/get";
 
 /// The providers over `wire`, unpaced, with the catalog family on a fake
@@ -31,7 +30,6 @@ fn catalog_providers(wire: &Arc<ScriptedWire>) -> Providers {
         ProviderEndpoints {
             discogs: DISCOGS.to_owned(),
             itunes: ITUNES.to_owned(),
-            deezer: DEEZER.to_owned(),
             lrclib: "http://fake/lrclib".to_owned(),
             wikidata: "http://fake/data".to_owned(),
             wikipedia: "http://fake/{lang}.wiki".to_owned(),
@@ -92,16 +90,11 @@ fn release_url(id: &str) -> String {
     format!("{DISCOGS}/releases/{id}")
 }
 
-fn deezer_search() -> String {
-    format!("{DEEZER}/search")
-}
-
 /// One catalog call, reduced to whether it found something.
 #[derive(Clone, Copy, Debug)]
 enum Ask {
     DiscogsRelease,
     ItunesAlbum,
-    DeezerPreview,
     ItunesPreview,
     ItunesAlbumTracks,
     Lyrics,
@@ -115,7 +108,6 @@ impl Ask {
         match self {
             Ask::DiscogsRelease => release_url("1"),
             Ask::ItunesAlbum | Ask::ItunesPreview | Ask::ItunesAlbumTracks => ITUNES.to_owned(),
-            Ask::DeezerPreview => deezer_search(),
             Ask::Lyrics => LRCLIB.to_owned(),
             Ask::WikidataTitle => ENTITY.to_owned(),
             Ask::WikipediaExtract => EXTRACT.to_owned(),
@@ -133,11 +125,6 @@ impl Ask {
             Ask::ItunesAlbum => providers
                 .itunes
                 .find_album("A", "B", "US", PRIORITY)
-                .await
-                .map(|found| found.is_some()),
-            Ask::DeezerPreview => providers
-                .previews
-                .deezer_track_preview("A", "T", PRIORITY)
                 .await
                 .map(|found| found.is_some()),
             Ask::ItunesPreview => providers
@@ -252,21 +239,7 @@ async fn recorded_catalog_answers_read_as_answered() {
         .unwrap();
     assert!(candidates.is_empty(), "discogs search with no results");
 
-    // Deezer and iTunes previews.
-    let body = include_str!("../fixtures/deezer/search_artist.json");
-    let wire = scripted(&deezer_search(), &[(200, &[], body)]);
-    let found = catalog_providers(&wire)
-        .previews
-        .deezer_track_preview("A", "T", PRIORITY)
-        .await
-        .unwrap()
-        .unwrap();
-    assert_eq!(
-        found.title, "Boggling Queen (feat. Sister smurf & simple simon)",
-        "deezer preview"
-    );
-    assert_eq!(found.duration_s, Some(30), "deezer preview");
-
+    // iTunes previews.
     let wire = scripted(ITUNES, &[(200, &[], ITUNES_SONG)]);
     let found = catalog_providers(&wire)
         .previews
@@ -893,20 +866,6 @@ async fn catalog_statuses_keep_their_meaning() {
             rest: None,
         },
         StatusRow {
-            case: "deezer preview 429 with a wait",
-            ask: Ask::DeezerPreview,
-            reply: Reply::Status(429, &[("retry-after", "1")], "{}"),
-            expect: |r| matches!(r, Err(ProviderError::RateLimited { retry_after: Some(wait), .. }) if *wait == Duration::from_secs(1)),
-            rest: None,
-        },
-        StatusRow {
-            case: "deezer preview 429 without a wait rests five seconds",
-            ask: Ask::DeezerPreview,
-            reply: Reply::Status(429, &[], "{}"),
-            expect: |r| matches!(r, Err(ProviderError::RateLimited { .. })),
-            rest: Some(Rest::Within("deezer", 4, 5)),
-        },
-        StatusRow {
             case: "itunes preview 429 without a wait rests a minute",
             ask: Ask::ItunesPreview,
             reply: Reply::Status(429, &[], "{}"),
@@ -914,24 +873,10 @@ async fn catalog_statuses_keep_their_meaning() {
             rest: Some(Rest::AMinute(itunes::SOURCE)),
         },
         StatusRow {
-            case: "deezer preview 404 is absence",
-            ask: Ask::DeezerPreview,
-            reply: Reply::Status(404, &[], "{}"),
-            expect: |r| matches!(r, Ok(false)),
-            rest: None,
-        },
-        StatusRow {
             case: "itunes album tracks 404 is absence",
             ask: Ask::ItunesAlbumTracks,
             reply: Reply::Status(404, &[], "{}"),
             expect: |r| matches!(r, Ok(false)),
-            rest: None,
-        },
-        StatusRow {
-            case: "deezer preview 500",
-            ask: Ask::DeezerPreview,
-            reply: Reply::Status(500, &[], "{}"),
-            expect: |r| matches!(r, Err(ProviderError::Server { status: 500, .. })),
             rest: None,
         },
         StatusRow {
@@ -1134,99 +1079,35 @@ async fn itunes_link_names_the_album_asked_for_or_none() {
     assert!(itunes::token_set_ratio("Nirvana", "Piano Tribute Players") < 80.0);
 }
 
-/// The Deezer and iTunes preview legs tell absence from refusal: an album
-/// Deezer does not know is absence, any other error object is a refusal, a
-/// hit without a preview gives way to the next, and a dead or empty leg falls
-/// through to the other.
+/// iTunes previews tell an empty answer from an unreachable upstream.
 #[tokio::test(start_paused = true)]
 async fn preview_answers_tell_absence_from_refusal() {
-    // The recorded not-found answer, given for an album's track list, is absence.
-    let album_search = format!("{DEEZER}/search/album");
-    let album_tracks = format!("{DEEZER}/album/1007321681/tracks");
-    let albums = include_str!("../fixtures/deezer/search_album.json");
-    let wire = scripted(&album_search, &[(200, &[], albums)]);
-    wire.answer(
-        &album_tracks,
-        200,
-        &[],
-        include_str!("../fixtures/deezer/album_not_found.json"),
-    );
-    let tracks = catalog_providers(&wire)
-        .previews
-        .deezer_album_tracks("Queen", "A Night At The Opera", 4, PRIORITY)
-        .await
-        .unwrap();
-    assert!(tracks.is_empty(), "deezer album not found");
-
-    // Any other code is a refusal, never absence.
-    let body = r#"{"error": {"type": "ParameterException",
-        "message": "Wrong parameter", "code": 700}}"#;
-    let wire = scripted(&deezer_search(), &[(200, &[], body)]);
-    let error = catalog_providers(&wire)
-        .previews
-        .deezer_track_preview("A", "T", PRIORITY)
-        .await
-        .expect_err("an error object");
-    assert!(
-        matches!(error, ProviderError::BadRequest { status: 200, .. }),
-        "deezer error object: {error:?}"
-    );
-
-    // The first hit's preview is null: the next hit with one wins.
-    let body = r#"{"data": [
-        {"id": 1, "title": "T", "preview": null, "artist": {"name": "A"}},
-        {"id": 2, "title": "T", "preview": "https://cdn/t.mp3", "artist": {"name": "A"}}
-    ]}"#;
-    let wire = scripted(&deezer_search(), &[(200, &[], body)]);
+    let wire = scripted(ITUNES, &[(200, &[], ITUNES_SONG)]);
     let found = catalog_providers(&wire)
         .previews
-        .deezer_track_preview("A", "T", PRIORITY)
+        .itunes_track_preview("Nirvana", "Smells Like Teen Spirit", PRIORITY)
         .await
-        .unwrap()
         .unwrap();
-    assert_eq!(
-        found.preview_url, "https://cdn/t.mp3",
-        "hit without a preview"
-    );
-
-    // Deezer empty, iTunes hit.
-    let no_hits = include_str!("../fixtures/deezer/search_track_no_hits.json");
-    let wire = scripted(&deezer_search(), &[(200, &[], no_hits)]);
-    wire.answer(ITUNES, 200, &[], ITUNES_SONG);
-    let (found, provider) = catalog_providers(&wire)
-        .previews
-        .get_track_preview("Nirvana", "Smells Like Teen Spirit", PRIORITY)
-        .await;
     assert_eq!(
         found.unwrap().title,
         "Smells Like Teen Spirit",
-        "deezer empty"
+        "itunes hit"
     );
-    assert_eq!(provider, Some("itunes"), "deezer empty");
 
-    // Deezer error still falls through to iTunes.
-    let wire = unreachable(&deezer_search());
-    wire.answer(ITUNES, 200, &[], ITUNES_SONG);
-    let (found, provider) = catalog_providers(&wire)
+    let wire = scripted(ITUNES, &[(200, &[], r#"{"resultCount":0,"results":[]}"#)]);
+    let found = catalog_providers(&wire)
         .previews
-        .get_track_preview("Nirvana", "Smells Like Teen Spirit", PRIORITY)
-        .await;
-    assert!(found.is_some(), "deezer unreachable");
-    assert_eq!(provider, Some("itunes"), "deezer unreachable");
+        .itunes_track_preview("Nirvana", "No Such Track", PRIORITY)
+        .await
+        .unwrap();
+    assert_eq!(found, None, "itunes empty");
 
-    // Both legs dead is quiet absence.
-    let wire = unreachable(&deezer_search());
-    wire.on(
-        Method::Get,
-        ITUNES,
-        Scripted::Transport(TransportKind::Connect),
-    );
-    let (found, provider) = catalog_providers(&wire)
+    let wire = unreachable(ITUNES);
+    let found = catalog_providers(&wire)
         .previews
-        .get_track_preview("Nirvana", "Smells Like Teen Spirit", PRIORITY)
+        .itunes_track_preview("Nirvana", "Smells Like Teen Spirit", PRIORITY)
         .await;
-    assert_eq!(found, None, "both legs dead");
-    assert_eq!(provider, None, "both legs dead");
+    assert!(found.is_err(), "itunes dead must error, got {found:?}");
 }
 
 #[tokio::test]
@@ -1271,7 +1152,7 @@ async fn wikidata_quirk_bio_hop() {
 
 /// An artist's picture is found by exact id, never by name: only the one
 /// item whose MusicBrainz artist id (P434) is the artist's matches, and only
-/// a plain positive integer is taken as its Deezer artist id (P2722).
+/// a plain positive integer is taken as its Apple Music artist id (P2850).
 #[tokio::test]
 async fn wikidata_artist_picture_matches_by_exact_id() {
     const NIRVANA: &str = "5b11f4ce-a62d-471e-81fc-a69a8278c7da";
@@ -1336,31 +1217,31 @@ async fn wikidata_artist_picture_matches_by_exact_id() {
             .unwrap()
             .unwrap()
     };
-    let deezer_ids = [
-        ("415", Some(415)),
+    let apple_ids = [
+        ("112018", Some(112_018)),
         ("0", None),
-        ("-415", None),
-        ("+415", None),
-        (" 415", None),
-        ("4.15", None),
-        ("415a", None),
+        ("-112018", None),
+        ("+112018", None),
+        (" 112018", None),
+        ("112.018", None),
+        ("112018a", None),
         ("", None),
         ("99999999999999999999999", None),
     ];
-    for (value, id) in deezer_ids {
-        let body = serde_json::json!({"claims": {"P2722": [claim(value.into(), "normal")]}});
+    for (value, id) in apple_ids {
+        let body = serde_json::json!({"claims": {"P2850": [claim(value.into(), "normal")]}});
         let ids = picture_ids(body.to_string()).await;
-        assert_eq!(ids.deezer_artist, id, "P2722 {value:?}");
+        assert_eq!(ids.apple_music_artist, id, "P2850 {value:?}");
     }
-    let body = serde_json::json!({"claims": {"P2722": [
+    let body = serde_json::json!({"claims": {"P2850": [
         claim("1".into(), "deprecated"),
         claim(serde_json::json!({"id": "Q1"}), "normal"),
-        claim("415".into(), "normal"),
+        claim("112018".into(), "normal"),
     ]}});
     let ids = picture_ids(body.to_string()).await;
     assert_eq!(
-        ids.deezer_artist,
-        Some(415),
+        ids.apple_music_artist,
+        Some(112_018),
         "deprecated and non-text claims are skipped"
     );
 
@@ -1378,7 +1259,7 @@ async fn wikidata_artist_picture_matches_by_exact_id() {
         .await
         .unwrap()
         .unwrap();
-    assert_eq!(ids.deezer_artist, Some(415));
+    assert_eq!(ids.apple_music_artist, Some(112_018));
     assert_eq!(ids.commons_file.as_deref(), Some("Nirvana around 1992.jpg"));
     assert_eq!(
         wire.sent()[0].query("property"),

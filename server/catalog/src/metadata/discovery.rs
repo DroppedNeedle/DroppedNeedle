@@ -1,7 +1,7 @@
 //! Discovery sections on artist and album pages: similar artists, top
 //! songs, top albums, similar albums, and more by the same artist.
 //!
-//! ListenBrainz answers by default, with keyless MusicBrainz/Deezer fallbacks
+//! ListenBrainz answers by default, with keyless MusicBrainz/iTunes fallbacks
 //! where a person has not linked a ListenBrainz account.
 
 use std::collections::HashMap;
@@ -267,7 +267,7 @@ impl Catalog {
                     };
                 }
                 Section::TopSongs => {
-                    let songs = self.keyless_deezer_top_songs(mbid, count, priority).await;
+                    let songs = self.keyless_itunes_top_songs(mbid, count, priority).await;
                     if !songs.is_empty() {
                         return answer_from(
                             source,
@@ -367,11 +367,11 @@ impl Catalog {
             {
                 match section {
                     Section::TopSongs => {
-                        let deezer_key = self.deezer_top_songs_key(mbid, count);
+                        let itunes_key = self.itunes_top_songs_key(mbid, count);
                         if self
                             .upstream()
                             .cache()
-                            .peek::<Vec<TopSong>>(&deezer_key)
+                            .peek::<Vec<TopSong>>(&itunes_key)
                             .await
                             .is_none()
                         {
@@ -795,21 +795,37 @@ impl Catalog {
         }
     }
 
-    /// Cache key for keyless Deezer artist top songs.
-    fn deezer_top_songs_key(&self, mbid: &str, count: u32) -> CacheKey {
+    /// Cache key for keyless iTunes artist top songs.
+    fn itunes_top_songs_key(&self, mbid: &str, count: u32) -> CacheKey {
         CacheKey::new(
             Source::Previews,
             &[
-                "artist_top_songs",
+                "itunes_artist_top_songs",
                 &mbid.to_ascii_lowercase(),
                 &count.to_string(),
             ],
         )
     }
 
-    /// Cached Wikidata `P2722` Deezer artist id for `qid`, reading from the
-    /// shared `wikidata:artist_picture_ids:<qid>` cache entry.
-    async fn artist_deezer_id(
+    /// Whether `keyless_itunes_top_songs` holds a fresh cached answer or miss
+    /// from an iTunes lookup for `(mbid, count)` rather than only a missing
+    /// MusicBrainz artist row.
+    pub(crate) async fn keyless_itunes_top_songs_settled(&self, mbid: &str, count: u32) -> bool {
+        let cache = self.upstream().cache();
+        let detail_key = self.artist_detail_key(mbid);
+        if matches!(
+            cache.peek::<serde::de::IgnoredAny>(&detail_key).await,
+            Some(None)
+        ) {
+            return false;
+        }
+        let key = self.itunes_top_songs_key(mbid, count);
+        cache.settled::<Vec<TopSong>>(&key).await
+    }
+
+    /// Cached Wikidata `P2850` Apple Music artist id for `qid`, reading from
+    /// the shared `wikidata:artist_wikidata_ids:<qid>` cache entry.
+    async fn artist_apple_music_id(
         &self,
         qid: &str,
         priority: RequestPriority,
@@ -817,60 +833,67 @@ impl Catalog {
         Ok(self
             .wikidata_picture_ids(qid, priority)
             .await?
-            .and_then(|ids| ids.deezer_artist))
+            .and_then(|ids| ids.apple_music_artist))
     }
 
-    /// Keyless artist top songs via Deezer: prefers exact Deezer artist id
-    /// from Wikidata (`P2722`) -> `GET /artist/{id}/top`, falling back to
-    /// strict exact-name Deezer search when no `P2722` id exists or the by-id
-    /// endpoint returns empty. Never places Deezer's opaque `rank` in
-    /// `listen_count`.
-    async fn keyless_deezer_top_songs(
+    /// Keyless artist top songs via iTunes: prefers an exact Apple Music
+    /// artist id from MusicBrainz links (zero Wikidata calls), then Wikidata
+    /// `P2850`, falling back to strict exact-name iTunes song search when no
+    /// Apple Music id exists or the lookup returns empty.
+    async fn keyless_itunes_top_songs(
         &self,
         mbid: &str,
         count: u32,
         priority: RequestPriority,
     ) -> Vec<TopSong> {
-        let key = self.deezer_top_songs_key(mbid, count);
+        let key = self.itunes_top_songs_key(mbid, count);
         let catalog = self.clone();
         let mbid = mbid.to_owned();
         let fetched = self
             .cached(
                 &key,
-                Policy::DISCOVERY,
+                Policy::ITUNES_TOP_SONGS,
                 priority,
                 move |priority| async move {
                     let Some(detail) = catalog.artist_detail(&mbid, priority).await? else {
                         return Ok(Fetched::Missing);
                     };
                     let artist_name = detail.name;
-                    let qid = detail.wikidata_id.or_else(|| {
-                        detail
-                            .wiki_url
-                            .as_deref()
-                            .and_then(wikidata::extract_wikidata_id)
-                    });
-                    let previews = catalog.upstream().deezer();
-                    let mut tracks = Vec::new();
+                    let mut apple_id = detail
+                        .store_links
+                        .iter()
+                        .map(|link| link.url.as_str())
+                        .chain(detail.external_links.iter().map(|link| link.url.as_str()))
+                        .find_map(droppedneedle_providers::itunes::artist_id_from_url);
                     let mut wikidata_failed = false;
-                    if let Some(qid) = qid {
-                        match catalog.artist_deezer_id(&qid, priority).await {
-                            Ok(Some(deezer_id)) => {
-                                tracks = previews
-                                    .artist_top_tracks_by_id(deezer_id, count as usize, priority)
-                                    .await
-                                    .map_err(CatalogError::Unavailable)?;
-                            }
-                            Ok(None) => {}
-                            Err(error) => {
-                                tracing::debug!(
-                                    artist = %mbid,
-                                    %error,
-                                    "wikidata deezer artist id unavailable"
-                                );
-                                wikidata_failed = true;
+                    if apple_id.is_none() {
+                        let qid = detail.wikidata_id.or_else(|| {
+                            detail
+                                .wiki_url
+                                .as_deref()
+                                .and_then(wikidata::extract_wikidata_id)
+                        });
+                        if let Some(qid) = qid {
+                            match catalog.artist_apple_music_id(&qid, priority).await {
+                                Ok(found) => apple_id = found,
+                                Err(error) => {
+                                    tracing::debug!(
+                                        artist = %mbid,
+                                        %error,
+                                        "wikidata apple music artist id unavailable"
+                                    );
+                                    wikidata_failed = true;
+                                }
                             }
                         }
+                    }
+                    let previews = catalog.upstream().previews();
+                    let mut tracks = Vec::new();
+                    if let Some(apple_id) = apple_id {
+                        tracks = previews
+                            .artist_top_tracks_by_id(apple_id, count as usize, priority)
+                            .await
+                            .map_err(CatalogError::Unavailable)?;
                     }
                     if tracks.is_empty() && !artist_name.trim().is_empty() {
                         tracks = previews
@@ -909,7 +932,7 @@ impl Catalog {
             )
             .await;
         if let Err(error) = &fetched {
-            tracing::debug!(%error, "keyless Deezer top songs unavailable");
+            tracing::debug!(%error, "keyless iTunes top songs unavailable");
         }
         fetched.ok().flatten().unwrap_or_default()
     }

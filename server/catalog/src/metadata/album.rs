@@ -1821,8 +1821,6 @@ mod tests {
             acoustid: unused.clone(),
             discogs: unused.clone(),
             itunes: unused.clone(),
-            deezer: unused.clone(),
-            deezer_links: unused.clone(),
             lrclib: unused.clone(),
             wikidata: unused.clone(),
             wikipedia: "http://127.0.0.1:1/{lang}".to_owned(),
@@ -1839,7 +1837,6 @@ mod tests {
             spotify_api: unused.clone(),
             spotify_accounts: unused.clone(),
             spotify_cover_cdn: None,
-            deezer_images: unused.clone(),
             plex_tv: unused.clone(),
             pwned_passwords: unused,
         }

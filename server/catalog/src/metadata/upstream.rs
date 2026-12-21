@@ -312,8 +312,8 @@ impl Upstream {
         &self.providers.wikidata
     }
 
-    /// The Deezer client behind artist pictures.
-    pub fn deezer(&self) -> &PreviewClient {
+    /// The iTunes preview and keyless top-tracks client.
+    pub fn previews(&self) -> &PreviewClient {
         &self.providers.previews
     }
 

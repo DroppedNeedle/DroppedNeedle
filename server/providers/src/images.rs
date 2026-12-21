@@ -2,13 +2,12 @@
 //! fetched by the URL a provider's own data names.
 //!
 //! The URLs come from upstream answers, so only https addresses on the
-//! hosts TheAudioDB, Wikimedia and Deezer serve images from are fetched
+//! hosts TheAudioDB and Wikimedia serve images from are fetched
 //! ([`check_image_url`]), and every redirect hop is checked the same way.
-//! TheAudioDB's image host paces at the `audiodb-media` row, the Wikimedia
-//! hosts at the `wikimedia-media` row, with its documented concurrency, and
-//! Deezer's image host at the `deezer` row its API shares. Spotify playlist
-//! covers come only from Spotify's CDN ([`check_spotify_cover_url`]), with
-//! no redirect followed, at the `spotify` row its API shares.
+//! TheAudioDB's image host paces at the `audiodb-media` row and the Wikimedia
+//! hosts at the `wikimedia-media` row, with its documented concurrency. Spotify
+//! playlist covers come only from Spotify's CDN ([`check_spotify_cover_url`]),
+//! with no redirect followed, at the `spotify` row its API shares.
 
 use std::time::Duration;
 
@@ -23,10 +22,6 @@ use crate::executor::{
 pub const AUDIODB_MEDIA: &str = "audiodb-media";
 /// The rate row and provider name of the Wikimedia image hosts.
 pub const WIKIMEDIA_MEDIA: &str = "wikimedia-media";
-/// The origin Deezer serves artist pictures from. Checked 2026-10-20: every
-/// picture URL of `api.deezer.com/artist/415` was on this host, and the
-/// 1000 px one answered 200 image/jpeg with no redirect. Exact origin only.
-pub const DEEZER_CDN: &str = "https://cdn-images.dzcdn.net";
 /// The domain Spotify serves playlist covers from: any host under it, over
 /// https.
 const SPOTIFY_CDN_SUFFIX: &str = ".scdn.co";
@@ -39,8 +34,6 @@ const MAX_IMAGE_BYTES: usize = 20 * 1024 * 1024;
 pub static AUDIODB_SPEC: Spec = spec(AUDIODB_MEDIA);
 /// The Wikimedia image hosts on the wire.
 pub static WIKIMEDIA_SPEC: Spec = spec(WIKIMEDIA_MEDIA);
-/// Deezer's image host on the wire, paced at the `deezer` row.
-pub static DEEZER_SPEC: Spec = spec(crate::preview::DEEZER);
 /// Spotify's CDN on the wire, paced at the `spotify` row.
 pub static SPOTIFY_SPEC: Spec = spec(crate::spotify::SOURCE);
 
@@ -57,20 +50,19 @@ const fn spec(source: &'static str) -> Spec {
 }
 
 /// A redirect is followed only to a TheAudioDB or Wikimedia address
-/// [`check_image_url`] allows. Deezer's pictures answer directly, so no hop
-/// goes to its origin.
+/// [`check_image_url`] allows.
 static HOPS: RedirectRule = RedirectRule {
     max_hops: MAX_IMAGE_REDIRECTS,
-    next: |_, next| check_image_url(next.as_str(), None),
+    next: |_, next| check_image_url(next.as_str()),
     foreign: crate::executor::never_foreign,
 };
 
-/// Validate a third-party image URL: no credentials, and either an https
-/// address on the default port on a host TheAudioDB or Wikimedia serves
-/// images from, or one on the `deezer` origin. The URLs come from upstream
-/// data, so this keeps the server from being pointed anywhere else.
+/// Validate a third-party image URL: no credentials, and an https address on
+/// the default port on a host TheAudioDB or Wikimedia serves images from. The
+/// URLs come from upstream data, so this keeps the server from being pointed
+/// anywhere else.
 #[must_use]
-pub fn check_image_url(raw: &str, deezer: Option<&Url>) -> Option<Url> {
+pub fn check_image_url(raw: &str) -> Option<Url> {
     let mut url = Url::parse(raw.trim()).ok()?;
     // TheAudioDB still names some pictures over http. Its host serves the
     // same path over https (the http address answers 301 to it; checked
@@ -85,9 +77,6 @@ pub fn check_image_url(raw: &str, deezer: Option<&Url>) -> Option<Url> {
     }
     if !url.username().is_empty() || url.password().is_some() {
         return None;
-    }
-    if deezer.is_some_and(|deezer| deezer.origin() == url.origin()) {
-        return Some(url);
     }
     if url.scheme() != "https" || url.port().is_some_and(|port| port != 443) {
         return None;
@@ -132,19 +121,15 @@ fn is_audiodb(host: &str) -> bool {
 /// The image origins set at boot.
 #[derive(Debug, Clone, Default)]
 pub struct ImageHosts {
-    /// The origin Deezer serves pictures from.
-    pub deezer: Option<Url>,
     /// A Spotify cover origin allowed beside Spotify's CDN; tests only.
     pub spotify_extra: Option<Url>,
 }
 
 impl ImageHosts {
-    /// Deezer's pictures at `deezer` and, for tests, Spotify covers also
-    /// at `spotify_extra`.
+    /// For tests, Spotify covers also at `spotify_extra`.
     #[must_use]
-    pub fn new(deezer: &str, spotify_extra: Option<&str>) -> Self {
+    pub fn new(spotify_extra: Option<&str>) -> Self {
         Self {
-            deezer: parse_base(deezer, crate::preview::DEEZER),
             spotify_extra: spotify_extra
                 .and_then(|extra| parse_base(extra, crate::spotify::SOURCE)),
         }
@@ -158,8 +143,6 @@ pub struct ImageExecutors {
     pub audiodb: Executor,
     /// The Wikimedia image hosts.
     pub wikimedia: Executor,
-    /// Deezer's image host.
-    pub deezer: Executor,
     /// Spotify's CDN.
     pub spotify: Executor,
 }
@@ -192,16 +175,13 @@ impl ImageClient {
         max_body: usize,
         priority: RequestPriority,
     ) -> Result<Vec<u8>, ProviderError> {
-        let deezer = self.hosts.deezer.as_ref();
-        let Some(url) = check_image_url(raw, deezer) else {
+        let Some(url) = check_image_url(raw) else {
             return Err(ProviderError::Invalid {
                 provider: WIKIMEDIA_MEDIA,
                 reason: "the image address is outside the allowed hosts",
             });
         };
-        let executor = if deezer.is_some_and(|deezer| deezer.origin() == url.origin()) {
-            &self.executors.deezer
-        } else if url
+        let executor = if url
             .domain()
             .is_some_and(|host| is_audiodb(&host.to_ascii_lowercase()))
         {
@@ -269,8 +249,7 @@ impl ImageClient {
 
 #[cfg(test)]
 mod tests {
-    use super::{DEEZER_CDN, check_image_url};
-    use crate::executor::Url;
+    use super::check_image_url;
 
     /// Only the listed hosts, over https on the default port, without
     /// credentials. A host that merely starts or ends like a listed one is
@@ -320,54 +299,18 @@ mod tests {
             ),
             (
                 "https://cdn-images.dzcdn.net/images/artist/3ec5542ff520ee74e2befdaba32ef2ef/1000x1000-000000-80-0-0.jpg",
-                true,
-            ),
-            (
-                "https://CDN-IMAGES.DZCDN.NET/images/artist/3ec5542ff520ee74e2befdaba32ef2ef/1000x1000-000000-80-0-0.jpg",
-                true,
-            ),
-            (
-                "https://user@cdn-images.dzcdn.net/images/artist/x/1000x1000-000000-80-0-0.jpg",
-                false,
-            ),
-            (
-                "https://cdn-images.dzcdn.net.example.com/images/artist/x/1000x1000-000000-80-0-0.jpg",
-                false,
-            ),
-            (
-                "https://evil-cdn-images.dzcdn.net/images/artist/x/1000x1000-000000-80-0-0.jpg",
-                false,
-            ),
-            (
-                "https://e-cdns-images.dzcdn.net/images/artist/x/1000x1000-000000-80-0-0.jpg",
-                false,
-            ),
-            (
-                "https://dzcdn.net/images/artist/x/1000x1000-000000-80-0-0.jpg",
-                false,
-            ),
-            (
-                "http://cdn-images.dzcdn.net/images/artist/x/1000x1000-000000-80-0-0.jpg",
                 false,
             ),
         ];
-        let deezer = Url::parse(DEEZER_CDN).unwrap();
         for (raw, allowed) in cases {
-            assert_eq!(
-                check_image_url(raw, Some(&deezer)).is_some(),
-                allowed,
-                "{raw}"
-            );
+            assert_eq!(check_image_url(raw).is_some(), allowed, "{raw}");
         }
 
         // TheAudioDB still names some pictures over http; they are fetched
         // over https from the same host and path.
         assert_eq!(
-            check_image_url(
-                "http://r2.theaudiodb.com/images/media/artist/thumb/radiohead.jpg",
-                Some(&deezer)
-            )
-            .map(|url| url.to_string()),
+            check_image_url("http://r2.theaudiodb.com/images/media/artist/thumb/radiohead.jpg")
+                .map(|url| url.to_string()),
             Some("https://r2.theaudiodb.com/images/media/artist/thumb/radiohead.jpg".to_owned()),
             "an http TheAudioDB picture is upgraded to https"
         );

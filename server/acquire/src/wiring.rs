@@ -88,7 +88,6 @@ use droppedneedle_library::removal::Mutations;
 use droppedneedle_media::playback::listening::ListeningStore;
 use droppedneedle_plugins::host::PluginHost;
 use droppedneedle_providers::Providers;
-use droppedneedle_providers::preview::PreviewClient;
 use tokio::sync::watch;
 
 /// Every loop [`AcquireSetup::spawn_loops`] starts, by job name.
@@ -746,7 +745,6 @@ impl DeemixNeighbours {
 pub struct DeemixWiring {
     pub(crate) session: Arc<DeemixSession>,
     pub(crate) checks: Arc<DeemixChecks>,
-    pub(crate) previews: PreviewClient,
     pub(crate) policy: Live<DownloadPolicy>,
     pub(crate) neighbours: MountNeighbours,
     pub(crate) clock: Arc<dyn Clock>,
@@ -755,18 +753,12 @@ pub struct DeemixWiring {
 
 impl DeemixWiring {
     /// Over the platform's settings, folders, clock and the factory's
-    /// client that follows no redirect, with Deezer's barcode lookups
-    /// through `previews`.
-    pub fn build(
-        platform: &Platform,
-        previews: PreviewClient,
-        probe_wake: Arc<watch::Sender<u64>>,
-    ) -> Self {
+    /// client that follows no redirect.
+    pub fn build(platform: &Platform, probe_wake: Arc<watch::Sender<u64>>) -> Self {
         Self::over(
             &platform.settings,
             platform.http.no_redirect().clone(),
             platform.clock.clone(),
-            previews,
             AppFolders::of(platform),
             probe_wake,
         )
@@ -778,7 +770,6 @@ impl DeemixWiring {
         store: &ConfigStore,
         no_redirect: reqwest::Client,
         clock: Arc<dyn Clock>,
-        previews: PreviewClient,
         folders: AppFolders,
         probe_wake: Arc<watch::Sender<u64>>,
     ) -> Self {
@@ -815,7 +806,6 @@ impl DeemixWiring {
                 probe_wake,
             )),
             session,
-            previews,
             policy: store.live(),
             neighbours: Arc::new(move || neighbours.sets()),
             clock,
@@ -852,11 +842,7 @@ impl AcquireSetup {
         let staging_root = config.imports_dir();
         let quota = Arc::new(QuotaLedger::new(config_store.live(), db.clone()));
         let probe_wake = Arc::new(watch::Sender::new(0));
-        let deemix = DeemixWiring::build(
-            platform,
-            ports.providers.previews.clone(),
-            probe_wake.clone(),
-        );
+        let deemix = DeemixWiring::build(platform, probe_wake.clone());
         let deemix_checks = deemix.checks().clone();
         let clients = Arc::new(LiveClients::new(
             platform.http.no_redirect().clone(),

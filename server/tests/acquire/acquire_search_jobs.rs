@@ -3172,7 +3172,6 @@ async fn failover_skips_refused_expired_and_mutated_source_initial_candidate() {
     use droppedneedle_acquire::downloads::{ExpectedTrack, TaskPlan};
     use droppedneedle_kernel::http_client::HttpClientFactory;
     use droppedneedle_kernel::test_support::ManualClock;
-    use droppedneedle_providers::Providers;
     use droppedneedle_testkit::deemix::DeemixMock;
     use droppedneedle_testkit::usenet::serve_loopback;
 
@@ -3521,13 +3520,6 @@ async fn failover_skips_refused_expired_and_mutated_source_initial_candidate() {
         let scratch = AcquireDb::scratch().expect("scratch db");
         let db = AcquireDb::new(scratch.db().clone(), clock.clone());
         db.add_user("u1", "U", "user").await.expect("user seeds");
-        let dir = scratch.path().parent().expect("scratch dir").to_path_buf();
-        let platform = crate::common::TestPlatform::on(db.db(), &dir).build().await;
-        let providers = Providers::build(
-            &platform,
-            crate::common::outbound_at("http://127.0.0.1:9").providers(),
-            droppedneedle_kernel::db::cache::CacheDb::scratch(),
-        );
         let journal = Arc::new(Journal::new(db.clone(), quiet_ticks()));
         let settings_dir = crate::common::ScratchDir::new("deemix-waive-settings");
         let settings =
@@ -3543,7 +3535,6 @@ async fn failover_skips_refused_expired_and_mutated_source_initial_candidate() {
         .expect("deemix client");
         let source = DeemixSource::new(DeemixParts {
             client,
-            previews: providers.previews.clone(),
             journal: journal.clone(),
             targets: crate::common::acquire::no_targets(&journal).await,
             policy: settings.live(),
@@ -3687,7 +3678,6 @@ async fn cross_source_failover_reuses_cached_other_source_candidates() {
     use droppedneedle_kernel::http_client::HttpClientFactory;
     use droppedneedle_kernel::runtime_config::sections::{DownloadPolicy, recipe_for_range};
     use droppedneedle_kernel::test_support::ManualClock;
-    use droppedneedle_providers::Providers;
     use droppedneedle_testkit::deemix::DeemixMock;
     use droppedneedle_testkit::usenet::serve_loopback;
 
@@ -3703,13 +3693,6 @@ async fn cross_source_failover_reuses_cached_other_source_candidates() {
     let scratch = AcquireDb::scratch().expect("scratch db");
     let db = AcquireDb::new(scratch.db().clone(), clock.clone());
     db.add_user("u1", "U", "user").await.expect("user seeds");
-    let dir = scratch.path().parent().expect("scratch dir").to_path_buf();
-    let platform = crate::common::TestPlatform::on(db.db(), &dir).build().await;
-    let providers = Providers::build(
-        &platform,
-        crate::common::outbound_at("http://127.0.0.1:9").providers(),
-        droppedneedle_kernel::db::cache::CacheDb::scratch(),
-    );
     let journal = Arc::new(Journal::new(db.clone(), quiet_ticks()));
     let settings_dir = crate::common::ScratchDir::new("deemix-cross-settings");
     let settings =
@@ -3731,7 +3714,6 @@ async fn cross_source_failover_reuses_cached_other_source_candidates() {
     .expect("deemix client");
     let source = DeemixSource::new(DeemixParts {
         client,
-        previews: providers.previews.clone(),
         journal: journal.clone(),
         targets: crate::common::acquire::no_targets(&journal).await,
         policy: settings.live(),
@@ -4316,12 +4298,8 @@ async fn upgrade_review_omits_non_upgrade_candidates_and_settles_unserved_as_no_
         journal.clone(),
         targets.clone(),
         plugins.clone(),
-        droppedneedle_acquire::test_support::deemix_wiring(
-            &settings,
-            clock.clone(),
-            &Providers::closed(),
-        )
-        .expect("deemix wiring"),
+        droppedneedle_acquire::test_support::deemix_wiring(&settings, clock.clone())
+            .expect("deemix wiring"),
     ));
     let worker_settings = Arc::new(WorkerSettings::new(&settings, clients));
     let worker = Arc::new(DownloadWorker::new(
@@ -4624,12 +4602,8 @@ async fn multi_source_rejection_precedence_prefers_nothing_allowed_over_no_bette
             journal.clone(),
             targets.clone(),
             plugins.clone(),
-            droppedneedle_acquire::test_support::deemix_wiring(
-                &settings,
-                clock.clone(),
-                &Providers::closed(),
-            )
-            .expect("deemix"),
+            droppedneedle_acquire::test_support::deemix_wiring(&settings, clock.clone())
+                .expect("deemix"),
         ));
         let worker_settings = Arc::new(WorkerSettings::new(&settings, clients));
         let worker = Arc::new(DownloadWorker::new(

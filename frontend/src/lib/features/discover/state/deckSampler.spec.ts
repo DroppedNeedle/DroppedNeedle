@@ -77,7 +77,7 @@ class FakeAudio extends EventTarget {
 import { deckSampler, type SampleEntry } from './deckSampler.svelte';
 import { pickAnswers } from './pickAnswers.svelte';
 
-function albumPreview(n: number, provider = 'deezer') {
+function albumPreview(n: number, provider = 'itunes') {
 	return {
 		provider,
 		tracks: Array.from({ length: n }, (_, i) => ({
@@ -211,7 +211,7 @@ const ROLES = ['opener', 'best_known', 'deep_cut'] as const;
 /** An audition answer: up to three clips named `<album> <role>`. */
 function audition(album: string, count = 3) {
 	return {
-		provider: 'deezer',
+		provider: 'itunes',
 		tracks: ROLES.slice(0, count).map((role, i) => ({
 			title: `${album} ${role}`,
 			artist_name: 'Artist',
@@ -219,7 +219,7 @@ function audition(album: string, count = 3) {
 			duration_s: 30,
 			position: i + 1,
 			role,
-			source: 'deezer'
+			source: 'itunes'
 		}))
 	};
 }

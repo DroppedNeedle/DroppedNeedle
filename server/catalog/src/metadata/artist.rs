@@ -332,13 +332,14 @@ impl Catalog {
         )
     }
 
-    /// Cache key for Wikidata artist picture ids (`P18` + `P2722`).
+    /// Cache key for Wikidata artist ids (`P18` + `P2850`).
     pub(super) fn artist_picture_ids_key(qid: &str) -> CacheKey {
-        CacheKey::new(Source::Wikidata, &["artist_picture_ids", qid])
+        CacheKey::new(Source::Wikidata, &["artist_wikidata_ids", qid])
     }
 
-    /// Cached Wikidata `P18` (Commons filename) and `P2722` (Deezer artist id)
-    /// for `qid`, shared between biography, top-songs, and artwork lookup.
+    /// Cached Wikidata `P18` (Commons filename) and `P2850` (Apple Music
+    /// artist id) for `qid`, shared between biography, top-songs, and artwork
+    /// lookup.
     pub(super) async fn wikidata_picture_ids(
         &self,
         qid: &str,
@@ -810,7 +811,7 @@ impl Catalog {
             .cached(&key, BIOGRAPHY, priority, move |priority| async move {
                 let wiki = catalog.upstream().wikidata();
                 // When wiki_url points at the same Wikidata entity as wikidata_id,
-                // read sitelink, P18 and P2722 in one EntityData round-trip instead
+                // read sitelink, P18 and P2850 in one EntityData round-trip instead
                 // of making separate wbgetclaims calls.
                 let shared_qid = detail
                     .wiki_url

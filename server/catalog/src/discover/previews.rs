@@ -1,6 +1,6 @@
-//! 30-second previews from Deezer, then iTunes, for tracks and albums. Both
-//! services are keyless. Preview URLs expire, so
-//! they are resolved for every request and never cached here.
+//! 30-second previews from iTunes for tracks and albums. The service is
+//! keyless. Preview URLs expire, so they are resolved for every request and
+//! never cached here.
 
 use std::collections::HashSet;
 
@@ -11,7 +11,7 @@ use crate::discover::{
     ports::{AlbumSamples, BoxFuture, ProviderFailure},
 };
 use droppedneedle_providers::RequestPriority;
-use droppedneedle_providers::preview::{PreviewClient, PreviewProvider, PreviewTrack};
+use droppedneedle_providers::preview::{PreviewClient, PreviewTrack};
 
 /// Live previews over the one preview client. A person pressed play, so
 /// every lookup goes at user priority.
@@ -42,20 +42,13 @@ fn item(track: PreviewTrack, source: PreviewSource, role: Option<PreviewRole>) -
     }
 }
 
-fn source_of(provider: PreviewProvider) -> PreviewSource {
-    match provider {
-        PreviewProvider::Deezer => PreviewSource::Deezer,
-        PreviewProvider::Itunes => PreviewSource::Itunes,
-    }
-}
-
 /// Up to three clips that show an album, from its tracks with a preview in
 /// album order (disc, then position on it; no disc reads as disc 1): the
-/// opener, the best-known other track (the highest rank, else the second
-/// track), then the track nearest two thirds of the way through that is
-/// neither (the earlier one on a tie). A place on a disc already seen is
-/// another edition's copy of a song (iTunes' search mixes in the deluxe
-/// one), so only its first track counts.
+/// opener, the second track with a preview (iTunes publishes no ranking), then
+/// the track nearest two thirds of the way through that is neither (the
+/// earlier one on a tie). A place on a disc already seen is another edition's
+/// copy of a song (iTunes' search mixes in the deluxe one), so only its first
+/// track counts.
 fn audition(mut tracks: Vec<PreviewTrack>) -> Vec<(PreviewTrack, PreviewRole)> {
     let place = |track: &PreviewTrack| (track.disc.unwrap_or(1), track.position);
     tracks.sort_by_key(|track| {
@@ -71,17 +64,7 @@ fn audition(mut tracks: Vec<PreviewTrack>) -> Vec<(PreviewTrack, PreviewRole)> {
     if count == 0 {
         return Vec::new();
     }
-    let ranked = tracks[1..].iter().any(|track| track.rank.is_some());
-    let best_known = (1..count).max_by_key(|&index| {
-        (
-            if ranked {
-                tracks[index].rank.unwrap_or(i64::MIN)
-            } else {
-                0
-            },
-            std::cmp::Reverse(index),
-        )
-    });
+    let best_known = (count > 1).then_some(1);
     let target = ((count - 1) * 2 + 1) / 3;
     let deep_cut = (1..count)
         .filter(|&index| Some(index) != best_known)
@@ -104,16 +87,17 @@ impl LivePreviews {
         track: &'a str,
     ) -> BoxFuture<'a, Result<TrackPreviewResponse, ProviderFailure>> {
         Box::pin(async move {
-            let (found, provider) = self
+            let found = self
                 .client
-                .get_track_preview(artist, track, RequestPriority::UserInitiated)
-                .await;
+                .itunes_track_preview(artist, track, RequestPriority::UserInitiated)
+                .await
+                .map_err(ProviderFailure::Provider)?;
             Ok(match found {
                 Some(found) => TrackPreviewResponse {
                     preview_url: Some(found.preview_url),
                     title: Some(found.title),
                     duration_s: found.duration_s.map(i64::from),
-                    provider: provider.map(str::to_owned),
+                    provider: Some("itunes".to_owned()),
                 },
                 None => TrackPreviewResponse {
                     preview_url: None,
@@ -139,14 +123,15 @@ impl LivePreviews {
                 AlbumPreviewMode::First => usize::try_from(count).unwrap_or(0),
                 AlbumPreviewMode::Audition => AUDITION_ROWS,
             };
-            let (tracks, provider) = self
+            let tracks = self
                 .client
-                .get_album_preview_tracks(artist, album, limit, RequestPriority::UserInitiated)
-                .await;
-            let Some(provider) = provider else {
+                .itunes_album_tracks(artist, album, limit, RequestPriority::UserInitiated)
+                .await
+                .map_err(ProviderFailure::Provider)?;
+            if tracks.is_empty() {
                 return Ok((Vec::new(), None));
-            };
-            let source = source_of(provider);
+            }
+            let source = PreviewSource::Itunes;
             let items = match mode {
                 AlbumPreviewMode::First => tracks
                     .into_iter()

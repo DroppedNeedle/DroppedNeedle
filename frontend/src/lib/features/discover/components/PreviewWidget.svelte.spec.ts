@@ -50,7 +50,7 @@ describe('the floating sample player', () => {
 	it('shows the week still playing once the Discover page has gone', async () => {
 		fakeApi({
 			'GET /api/v3/discover/album-preview': () => ({
-				provider: 'deezer',
+				provider: 'itunes',
 				tracks: [
 					{
 						title: 'Opener',
@@ -59,7 +59,7 @@ describe('the floating sample player', () => {
 						duration_s: 30,
 						position: 1,
 						role: 'opener',
-						source: 'deezer'
+						source: 'itunes'
 					}
 				]
 			})

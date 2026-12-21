@@ -29,18 +29,13 @@ const PRIORITY: RequestPriority = RequestPriority::UserInitiated;
 enum Provider {
     Lrclib,
     Geocoding,
-    DeezerTrack,
-    DeezerAlbumSearch,
-    DeezerAlbumTracks,
-    DeezerArtist,
-    DeezerArtistTop,
-    DeezerSong,
     WikidataSearch,
     WikidataPictureClaims,
     ItunesAlbum,
     ItunesTrack,
     ItunesAlbumTracks,
     ItunesSong,
+    ItunesArtistSongs,
     WikidataEntity,
     WikidataClaims,
     WikipediaExtract,
@@ -100,11 +95,6 @@ enum ListenBrainzRead {
     RecordingTracks,
     GenreActivity,
 }
-
-/// The album the Deezer album search fixture names first, and its track list.
-const DEEZER_ALBUM_PATH: &str = "/album/1007321681/tracks";
-const DEEZER_ALBUM_SEARCH_BODY: &str = include_str!("../fixtures/deezer/search_album.json");
-const DEEZER_ALBUM_TRACKS_BODY: &str = include_str!("../fixtures/deezer/album_tracks.json");
 
 /// The origins the Wikidata rows answer from, and the claim and image info
 /// the Commons row reads before its own answer.
@@ -215,46 +205,11 @@ const ROWS: &[Row] = &[
         identity: "/results/0/longitude",
     },
     Row {
-        name: "deezer /search, track id",
-        provider: Provider::DeezerTrack,
-        body: include_str!("../fixtures/deezer/search_artist.json"),
+        name: "itunes /lookup artist songs, artist id",
+        provider: Provider::ItunesArtistSongs,
+        body: include_str!("../fixtures/itunes/lookup_artist_radiohead.json"),
         kind: PayloadKind::Decode,
-        identity: "/data/0/id",
-    },
-    Row {
-        name: "deezer /search/album, album id",
-        provider: Provider::DeezerAlbumSearch,
-        body: DEEZER_ALBUM_SEARCH_BODY,
-        kind: PayloadKind::Decode,
-        identity: "/data/0/id",
-    },
-    Row {
-        name: "deezer /album/{id}/tracks, track id",
-        provider: Provider::DeezerAlbumTracks,
-        body: DEEZER_ALBUM_TRACKS_BODY,
-        kind: PayloadKind::Decode,
-        identity: "/data/0/id",
-    },
-    Row {
-        name: "deezer /artist/{id}, artist id",
-        provider: Provider::DeezerArtist,
-        body: include_str!("../fixtures/deezer/artist.json"),
-        kind: PayloadKind::Decode,
-        identity: "/id",
-    },
-    Row {
-        name: "deezer /artist/{id}/top, track id",
-        provider: Provider::DeezerArtistTop,
-        body: include_str!("../fixtures/deezer/artist_top_radiohead.json"),
-        kind: PayloadKind::Decode,
-        identity: "/data/0/id",
-    },
-    Row {
-        name: "deezer /track/{id}, track id",
-        provider: Provider::DeezerSong,
-        body: include_str!("../fixtures/deezer/track.json"),
-        kind: PayloadKind::Decode,
-        identity: "/id",
+        identity: "/results/0/artistId",
     },
     Row {
         name: "wikidata list=search, item id",
@@ -1058,36 +1013,6 @@ async fn read(provider: Provider, body: &str) -> Result<bool, ProviderError> {
                 .await?;
             Ok(!page.events.is_empty())
         }
-        Provider::DeezerTrack => {
-            let providers = deezer(&[("/search", body)]);
-            let found = providers
-                .previews
-                .deezer_track_preview("Queen", "Bohemian Rhapsody", PRIORITY)
-                .await?;
-            Ok(found.is_some())
-        }
-        Provider::DeezerAlbumSearch => {
-            let providers = deezer(&[
-                ("/search/album", body),
-                (DEEZER_ALBUM_PATH, DEEZER_ALBUM_TRACKS_BODY),
-            ]);
-            let tracks = providers
-                .previews
-                .deezer_album_tracks("Queen", "A Night At The Opera", 4, PRIORITY)
-                .await?;
-            Ok(!tracks.is_empty())
-        }
-        Provider::DeezerAlbumTracks => {
-            let providers = deezer(&[
-                ("/search/album", DEEZER_ALBUM_SEARCH_BODY),
-                (DEEZER_ALBUM_PATH, body),
-            ]);
-            let tracks = providers
-                .previews
-                .deezer_album_tracks("Queen", "A Night At The Opera", 4, PRIORITY)
-                .await?;
-            Ok(!tracks.is_empty())
-        }
         Provider::ItunesAlbum => {
             let found = itunes(body)
                 .itunes
@@ -1102,13 +1027,6 @@ async fn read(provider: Provider, body: &str) -> Result<bool, ProviderError> {
                 .await?;
             Ok(found.is_some())
         }
-        Provider::DeezerSong => {
-            let track = deezer(&[("/track/13791930", body)])
-                .previews
-                .deezer_track(13_791_930, PRIORITY)
-                .await?;
-            Ok(track.is_some())
-        }
         Provider::ItunesSong => {
             let song = itunes(body)
                 .itunes
@@ -1116,17 +1034,10 @@ async fn read(provider: Provider, body: &str) -> Result<bool, ProviderError> {
                 .await?;
             Ok(song.is_some())
         }
-        Provider::DeezerArtist => {
-            let picture = deezer(&[("/artist/415", body)])
+        Provider::ItunesArtistSongs => {
+            let tracks = itunes(body)
                 .previews
-                .deezer_artist_picture(415, PRIORITY)
-                .await?;
-            Ok(picture.is_some())
-        }
-        Provider::DeezerArtistTop => {
-            let tracks = deezer(&[("/artist/399/top", body)])
-                .previews
-                .artist_top_tracks_by_id(399, 3, PRIORITY)
+                .artist_top_tracks_by_id(657_515, 5, PRIORITY)
                 .await?;
             Ok(!tracks.is_empty())
         }
@@ -1142,7 +1053,7 @@ async fn read(provider: Provider, body: &str) -> Result<bool, ProviderError> {
                 .wikidata
                 .artist_picture_ids("Q11649", PRIORITY)
                 .await?;
-            Ok(ids.is_some_and(|ids| ids.deezer_artist.is_some()))
+            Ok(ids.is_some_and(|ids| ids.apple_music_artist.is_some()))
         }
         Provider::ItunesAlbumTracks => {
             let tracks = itunes(body)
@@ -1791,27 +1702,6 @@ fn audiodb(endpoint: &str, body: &str) -> Providers {
         wire,
         ProviderEndpoints {
             audiodb: "http://fake/audiodb".to_owned(),
-            ..ProviderEndpoints::closed()
-        },
-    )
-}
-
-/// Serves each `(path, body)` from the Deezer origin and returns the providers
-/// that read them.
-fn deezer(answers: &[(&str, &str)]) -> Providers {
-    let wire = Arc::new(ScriptedWire::new());
-    for (path, body) in answers {
-        wire.answer(
-            &format!("http://fake/deezer{path}"),
-            200,
-            &[],
-            body.as_bytes().to_vec(),
-        );
-    }
-    Providers::unpaced_at(
-        wire,
-        ProviderEndpoints {
-            deezer: "http://fake/deezer".to_owned(),
             ..ProviderEndpoints::closed()
         },
     )
@@ -2482,78 +2372,42 @@ fn listenbrainz_export_lines_decode_and_need_their_identity() {
     );
 }
 
-/// Each row of Deezer's recorded album track list carries its rank, which
-/// the album leg reads; a row without one still decodes, as unranked.
-#[tokio::test]
-async fn a_deezer_album_track_reads_its_rank_and_decodes_without_one() {
-    let tracks = deezer(&[
-        ("/search/album", DEEZER_ALBUM_SEARCH_BODY),
-        (DEEZER_ALBUM_PATH, DEEZER_ALBUM_TRACKS_BODY),
-    ])
-    .previews
-    .deezer_album_tracks("Queen", "A Night At The Opera", 12, PRIORITY)
-    .await
-    .expect("decodes");
-    let bohemian = tracks
-        .iter()
-        .find(|track| track.title == "Bohemian Rhapsody")
-        .expect("on the album");
-    assert_eq!(bohemian.rank, Some(958_949));
-    assert!(tracks.iter().all(|track| track.rank.is_some()));
-
-    let mut answer: serde_json::Value =
-        serde_json::from_str(DEEZER_ALBUM_TRACKS_BODY).expect("json");
-    for row in answer["data"].as_array_mut().expect("rows") {
-        row.as_object_mut().expect("row").remove("rank");
-    }
-    let unranked = answer.to_string();
-    let tracks = deezer(&[
-        ("/search/album", DEEZER_ALBUM_SEARCH_BODY),
-        (DEEZER_ALBUM_PATH, unranked.as_str()),
-    ])
-    .previews
-    .deezer_album_tracks("Queen", "A Night At The Opera", 12, PRIORITY)
-    .await
-    .expect("decodes without a rank");
-    assert_eq!(tracks.len(), 12);
-    assert!(tracks.iter().all(|track| track.rank.is_none()));
-}
-
-/// Deezer's artist top-tracks endpoint decodes album title, duration and rank,
+/// iTunes' artist top-tracks lookup decodes album title and duration,
 /// deduplicates titles case-insensitively and still decodes when optional
 /// fields are absent.
 #[tokio::test]
-async fn deezer_artist_top_tracks_decodes_and_tolerates_missing_optional_fields() {
-    let body = include_str!("../fixtures/deezer/artist_top_radiohead.json");
-    let tracks = deezer(&[("/artist/399/top", body)])
+async fn itunes_artist_top_tracks_decodes_and_tolerates_missing_optional_fields() {
+    let body = include_str!("../fixtures/itunes/lookup_artist_radiohead.json");
+    let tracks = itunes(body)
         .previews
-        .artist_top_tracks_by_id(399, 3, PRIORITY)
+        .artist_top_tracks_by_id(657_515, 5, PRIORITY)
         .await
         .expect("decodes");
-    assert_eq!(tracks.len(), 3);
+    assert_eq!(tracks.len(), 4);
     assert_eq!(tracks[0].title, "Creep");
     assert_eq!(tracks[0].artist_name, "Radiohead");
     assert_eq!(tracks[0].album_title.as_deref(), Some("Pablo Honey"));
     assert_eq!(tracks[0].duration_s, Some(238));
-    assert_eq!(tracks[0].rank, Some(978_547));
-    assert_eq!(tracks[1].title, "No Surprises");
-    assert_eq!(tracks[2].title, "Karma Police");
+    assert_eq!(tracks[1].title, "Karma Police");
+    assert_eq!(tracks[2].title, "High and Dry");
+    assert_eq!(tracks[3].title, "Fake Plastic Trees");
 
     let mut stripped: serde_json::Value = serde_json::from_str(body).expect("json");
-    for row in stripped["data"].as_array_mut().expect("rows") {
-        let obj = row.as_object_mut().expect("row");
-        obj.remove("album");
-        obj.remove("duration");
-        obj.remove("rank");
+    for row in stripped["results"].as_array_mut().expect("rows") {
+        if row["wrapperType"] == "track" {
+            let obj = row.as_object_mut().expect("row");
+            obj.remove("collectionName");
+            obj.remove("trackTimeMillis");
+            obj.remove("previewUrl");
+        }
     }
     let stripped = stripped.to_string();
-    let tracks = deezer(&[("/artist/399/top", stripped.as_str())])
+    let tracks = itunes(stripped.as_str())
         .previews
-        .artist_top_tracks_by_id(399, 3, PRIORITY)
+        .artist_top_tracks_by_id(657_515, 5, PRIORITY)
         .await
         .expect("decodes without optional fields");
-    assert_eq!(tracks.len(), 3);
+    assert_eq!(tracks.len(), 4);
     assert!(tracks.iter().all(|track| track.album_title.is_none()));
     assert!(tracks.iter().all(|track| track.duration_s.is_none()));
-    assert!(tracks.iter().all(|track| track.rank.is_none()));
 }

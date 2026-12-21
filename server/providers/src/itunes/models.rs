@@ -94,3 +94,31 @@ pub struct SongHit {
     #[serde(default, rename = "trackTimeMillis")]
     pub track_time_millis: Option<i64>,
 }
+
+/// An artist song lookup, `GET /lookup?id={artist_id}&entity=song`.
+///
+/// Verified against itunes.apple.com/lookup on 2026-12-21: tests/fixtures/itunes/lookup_artist_radiohead.json.
+#[derive(Debug, Deserialize)]
+pub struct ArtistLookupSearch {
+    /// Row 0 is the `artist` header; following rows are `track` hits.
+    pub results: Vec<ArtistLookupRow>,
+}
+
+/// One row of an artist song lookup response.
+#[derive(Debug, Deserialize)]
+#[serde(tag = "wrapperType")]
+pub enum ArtistLookupRow {
+    /// The artist header row; its `artistId` must match the id requested.
+    #[serde(rename = "artist")]
+    Artist {
+        /// Store artist id.
+        #[serde(rename = "artistId")]
+        artist_id: i64,
+    },
+    /// A popular song hit for that artist.
+    #[serde(rename = "track")]
+    Track(SongHit),
+    /// Any other wrapper type Apple may include in a lookup answer.
+    #[serde(other)]
+    Other,
+}

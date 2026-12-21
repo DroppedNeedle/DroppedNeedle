@@ -24,6 +24,14 @@ song-link read:
 - `lookup_song.json`: HTTP 200 for `GET /lookup?id=1440783625&country=us`, the
   song in `search_track.json`. One `track` result with `trackTimeMillis`.
 
+One artist lookup, fetched on 2026-12-21 from `https://itunes.apple.com/lookup`,
+is the keyless top-songs read:
+
+- `lookup_artist_radiohead.json`: HTTP 200 for
+  `GET /lookup?id=657515&entity=song&limit=5`. Row 0 is `wrapperType` `artist`
+  with `artistId` `657515`; rows 1 to 5 are `wrapperType` `track` song hits
+  (with `Creep` appearing twice across `Pablo Honey` and `Creep - EP`).
+
 Each answer is sent as `content-type: text/javascript; charset=utf-8`, but the
 body is plain JSON.
 

@@ -162,7 +162,7 @@ On Best available, a shown higher resolution beats a faster CD folder, because F
 
 Deezer is a download source once Deemix is turned on (see [Deemix](download-clients.md#deemix)). It comes last in the source order until you move it.
 
-DroppedNeedle looks up the album by its barcode first, on Deezer's public API. A barcode match whose tracks all match the edition by ISRC is taken at once. Otherwise it also searches Deezer by artist and album, reads the tracklists of the closest results through Deemix, and takes the one that fits best.
+DroppedNeedle searches Deezer by artist and album, reads the tracklists of the closest results through Deemix, and takes the one that fits best.
 
 An album fits when every track of the edition pairs with one of its tracks and it has no extra tracks. Where any edition will do, an album with bonus tracks is taken too, if its title contains the album's title, the artist agrees and its extra tracks come after the rest. Where the edition is fixed (you picked it, your library holds the album in that edition, or the download is for missing tracks or an upgrade), the tracks must match exactly. When more than one album fits, the one whose tracks match best by ISRC and length wins. On a tie, the explicit album is taken.
 

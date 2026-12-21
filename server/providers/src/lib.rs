@@ -3,7 +3,7 @@
 //!
 //! [`Providers`] is built once at boot and handed to every area. It holds
 //! one client per service (MusicBrainz, the Cover Art Archive,
-//! ListenBrainz, Last.fm, TheAudioDB, AcoustID, Discogs, iTunes, Deezer,
+//! ListenBrainz, Last.fm, TheAudioDB, AcoustID, Discogs, iTunes,
 //! LRCLIB, Wikidata, Ticketmaster, Skiddle, JamBase, Open-Meteo, YouTube,
 //! GitHub, Spotify, plex.tv, Pwned Passwords, the configured OIDC provider,
 //! the user's Newznab indexers and the image hosts), the limiters, the
@@ -116,11 +116,6 @@ pub struct ProviderEndpoints {
     pub discogs: String,
     /// iTunes Search endpoint.
     pub itunes: String,
-    /// Deezer API origin.
-    pub deezer: String,
-    /// Deezer's short-link origin (`link.deezer.com`), which song links
-    /// follow one hop.
-    pub deezer_links: String,
     /// LRCLIB origin.
     pub lrclib: String,
     /// Wikidata origin.
@@ -155,8 +150,6 @@ pub struct ProviderEndpoints {
     /// A playlist cover origin allowed beside Spotify's CDN: the tests'
     /// mock CDN. `None` in production.
     pub spotify_cover_cdn: Option<String>,
-    /// The origin Deezer serves artist pictures from.
-    pub deezer_images: String,
     /// plex.tv account API root.
     pub plex_tv: String,
     /// The Pwned Passwords range API, up to the hash prefix.
@@ -196,7 +189,7 @@ pub struct Providers {
     pub discogs: discogs::DiscogsClient,
     /// iTunes purchase links; the preview leg shares its bucket.
     pub itunes: itunes::ITunesClient,
-    /// 30-second previews: Deezer, then iTunes.
+    /// 30-second previews and keyless top tracks via iTunes.
     pub previews: preview::PreviewClient,
     /// LRCLIB lyrics.
     pub lrclib: lrclib::LrclibClient,
@@ -304,13 +297,9 @@ impl Providers {
             images::ImageExecutors {
                 audiodb: executor(&images::AUDIODB_SPEC, images::AUDIODB_MEDIA),
                 wikimedia: executor(&images::WIKIMEDIA_SPEC, images::WIKIMEDIA_MEDIA),
-                deezer: executor(&images::DEEZER_SPEC, preview::DEEZER),
                 spotify: executor(&images::SPOTIFY_SPEC, spotify::SOURCE),
             },
-            images::ImageHosts::new(
-                &endpoints.deezer_images,
-                endpoints.spotify_cover_cdn.as_deref(),
-            ),
+            images::ImageHosts::new(endpoints.spotify_cover_cdn.as_deref()),
         );
         let discogs = discogs::DiscogsClient::new(
             executor(&discogs::SPEC, discogs::SOURCE),
@@ -318,13 +307,7 @@ impl Providers {
         );
         let itunes =
             itunes::ITunesClient::new(executor(&itunes::SPEC, itunes::SOURCE), &endpoints.itunes);
-        let previews = preview::PreviewClient::new(
-            executor(&preview::DEEZER_SPEC, preview::DEEZER),
-            &endpoints.deezer,
-            &endpoints.deezer_links,
-            itunes.clone(),
-            cache.clone(),
-        );
+        let previews = preview::PreviewClient::new(itunes.clone());
         let lrclib =
             lrclib::LrclibClient::new(executor(&lrclib::SPEC, lrclib::SOURCE), &endpoints.lrclib);
         let wikidata = wikidata::WikidataClient::new(

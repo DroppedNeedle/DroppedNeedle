@@ -394,7 +394,6 @@ async fn a_usenet_job_stays_with_the_client_that_took_it() {
         droppedneedle_acquire::test_support::deemix_wiring(
             &rig.settings,
             journal.db().clock().clone(),
-            &Providers::closed(),
         )
         .expect("deemix wiring"),
     );
@@ -1233,12 +1232,8 @@ async fn a_redirect_takes_no_key_elsewhere() {
         journal.clone(),
         no_targets(&journal).await,
         crate::common::bundles::idle_host_over(&db).await,
-        droppedneedle_acquire::test_support::deemix_wiring(
-            &settings,
-            db.clock().clone(),
-            &Providers::closed(),
-        )
-        .expect("deemix wiring"),
+        droppedneedle_acquire::test_support::deemix_wiring(&settings, db.clock().clone())
+            .expect("deemix wiring"),
     );
     let repo = clients
         .current()
