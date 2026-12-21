@@ -16,10 +16,13 @@
 	} from '$lib/features/profile/queries/appearance.svelte';
 	import {
 		createApplyCssThemeMutation,
+		createApplySharedCssThemeMutation,
 		createCssThemeMutation,
 		cssThemeError,
 		getMyCssThemesQuery,
-		type CssThemeSummary
+		getSharedCssThemesQuery,
+		type CssThemeSummary,
+		type SharedCssThemeSummary
 	} from '$lib/features/profile/queries/cssThemes.svelte';
 	import {
 		customCssProblems,
@@ -55,10 +58,12 @@
 
 	const appearance = getMyAppearanceQuery();
 	const themes = getMyCssThemesQuery();
+	const sharedThemes = getSharedCssThemesQuery();
 	const saveText = createSaveAppearanceMutation();
 	const saveSwitch = createSaveAppearanceMutation();
 	const createTheme = createCssThemeMutation();
 	const applyTheme = createApplyCssThemeMutation();
+	const applySharedTheme = createApplySharedCssThemeMutation();
 
 	const saved = $derived<Sheet | undefined>(
 		appearance.data ? { text: appearance.data.custom_css.text } : undefined
@@ -155,14 +160,14 @@
 		}
 	}
 
-	async function applyThemeToAccount(theme: CssThemeSummary): Promise<void> {
+	async function applyToAccount(name: string, apply: () => Promise<MyAppearance>): Promise<void> {
 		const before = {
 			text: saved?.text ?? '',
 			enabled: appearance.data?.custom_css.enabled ?? true
 		};
 		let answer: MyAppearance;
 		try {
-			answer = await applyTheme.mutateAsync(theme.id);
+			answer = await apply();
 		} catch (error) {
 			throw new Error(cssThemeError(error), { cause: error });
 		}
@@ -170,11 +175,19 @@
 		customCssStore.preview(null);
 		revision++;
 		toastStore.show({
-			message: `Applied "${theme.name}".`,
+			message: `Applied "${name}".`,
 			type: 'success',
 			duration: UNDO_FOR_MS,
 			action: { label: 'Undo', run: () => undoApply(before) }
 		});
+	}
+
+	async function applyThemeToAccount(theme: CssThemeSummary): Promise<void> {
+		await applyToAccount(theme.name, () => applyTheme.mutateAsync(theme.id));
+	}
+
+	async function applySharedThemeToAccount(theme: SharedCssThemeSummary): Promise<void> {
+		await applyToAccount(theme.name, () => applySharedTheme.mutateAsync(theme.id));
 	}
 
 	async function undoApply(before: { text: string; enabled: boolean }): Promise<void> {
@@ -376,12 +389,14 @@
 						{#if rail === 'themes'}
 							<CssThemesList
 								{themes}
+								{sharedThemes}
 								draftText={draft.text}
 								dirty={section.dirty}
 								{allowed}
 								{refused}
-								applying={applyTheme.isPending}
+								applying={applyTheme.isPending || applySharedTheme.isPending}
 								onapply={applyThemeToAccount}
+								onapplyshared={applySharedThemeToAccount}
 							/>
 						{:else if rail === 'variables'}
 							<CssVariablesPanel oninsert={insert} disabled={!allowed} {revision} />

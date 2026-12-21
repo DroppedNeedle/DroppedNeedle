@@ -29,6 +29,7 @@
 	import { createSettingsSection } from '$lib/ui/settingsSection.svelte';
 	import Tabs from '$lib/ui/Tabs.svelte';
 	import ToggleRow from '$lib/ui/ToggleRow.svelte';
+	import SharedCssThemesAdmin from './SharedCssThemesAdmin.svelte';
 
 	type CssProblem = components['schemas']['CssProblem'];
 	type RailTab = 'variables' | 'snippets';
@@ -144,6 +145,8 @@
 		<SaveBar {...section.bar} />
 	{/snippet}
 </QueryBoundary>
+
+<SharedCssThemesAdmin />
 
 <style>
 	.site-css-root {

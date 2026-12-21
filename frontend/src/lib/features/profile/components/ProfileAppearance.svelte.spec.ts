@@ -20,10 +20,25 @@ type CssSave = components['schemas']['CssSave'];
 type CssTheme = components['schemas']['CssTheme'];
 type CssThemeCreate = components['schemas']['CssThemeCreate'];
 type CssThemeUpdate = components['schemas']['CssThemeUpdate'];
+type SharedCssThemeSummary = components['schemas']['SharedCssThemeSummary'];
+
+/** A shared theme as the fake server holds it: the summary fields plus the sheet Apply and Fork read. */
+interface SharedThemeFixture {
+	id: string;
+	name: string;
+	css: string;
+	revision: number;
+	content_hash: string;
+	created_at: number;
+	updated_at: number;
+	owner_display_name: string;
+}
+type CssThemeFork = components['schemas']['CssThemeFork'];
 
 let stored: MyAppearance;
 let saves: CssSave[];
 let themes: CssTheme[];
+let shared: SharedThemeFixture[];
 let themeSeq: number;
 let api: FakeApi;
 
@@ -31,6 +46,19 @@ function themeSummary(theme: CssTheme): components['schemas']['CssThemeSummary']
 	return {
 		id: theme.id,
 		name: theme.name,
+		revision: theme.revision,
+		updated_at: theme.updated_at,
+		length: theme.css.length,
+		visibility: theme.visibility,
+		disabled: theme.disabled
+	};
+}
+
+function sharedSummary(theme: SharedThemeFixture): SharedCssThemeSummary {
+	return {
+		id: theme.id,
+		name: theme.name,
+		owner_display_name: theme.owner_display_name,
 		revision: theme.revision,
 		updated_at: theme.updated_at,
 		length: theme.css.length
@@ -69,6 +97,7 @@ beforeEach(async () => {
 	};
 	saves = [{ id: 1, css: ':root { --dn-spec-old: 3px; }', saved_at: Date.now() - 60_000 }];
 	themes = [];
+	shared = [];
 	themeSeq = 0;
 	api = fakeApi({
 		'GET /api/v3/me/appearance': () => stored,
@@ -108,7 +137,9 @@ beforeEach(async () => {
 				revision: 1,
 				content_hash: 'fake-hash',
 				created_at: Date.now(),
-				updated_at: Date.now()
+				updated_at: Date.now(),
+				visibility: 'private',
+				disabled: false
 			};
 			themes = [...themes, theme];
 			return theme;
@@ -117,10 +148,18 @@ beforeEach(async () => {
 			const update = body as CssThemeUpdate;
 			const theme = themes.find((candidate) => candidate.id === params.theme_id);
 			if (!theme) return themeNotFound();
+			if (update.visibility === 'shared' && theme.disabled) {
+				return apiError(
+					409,
+					'CSS_THEME_DISABLED',
+					'An admin has disabled this theme, so it cannot be shared again.'
+				);
+			}
 			const next: CssTheme = {
 				...theme,
 				name: update.name?.trim() ?? theme.name,
 				css: update.css ?? theme.css,
+				visibility: update.visibility ?? theme.visibility,
 				revision:
 					update.css !== undefined && update.css !== theme.css
 						? theme.revision + 1
@@ -144,6 +183,45 @@ beforeEach(async () => {
 				custom_css: { text: theme.css, enabled: true, saved_at: Date.now() }
 			};
 			return stored;
+		},
+		'GET /api/v3/me/appearance/shared-css-themes': () => shared.map(sharedSummary),
+		'POST /api/v3/me/appearance/shared-css-themes/{theme_id}/apply': ({ params }) => {
+			const theme = shared.find((candidate) => candidate.id === params.theme_id);
+			if (!theme) return themeNotFound();
+			if (!stored.site.allow_user_css) {
+				return apiError(403, 'CUSTOM_CSS_TURNED_OFF', 'Custom CSS is turned off.');
+			}
+			stored = {
+				...stored,
+				stored: true,
+				custom_css: { text: theme.css, enabled: true, saved_at: Date.now() }
+			};
+			return stored;
+		},
+		'POST /api/v3/me/appearance/shared-css-themes/{theme_id}/fork': ({ params, body }) => {
+			const theme = shared.find((candidate) => candidate.id === params.theme_id);
+			if (!theme) return themeNotFound();
+			const fork = body as CssThemeFork;
+			const name = (fork.name ?? theme.name).trim();
+			if (themes.some((candidate) => candidate.name.toLowerCase() === name.toLowerCase())) {
+				return apiError(409, 'CSS_THEME_NAME_TAKEN', 'You already have a theme with that name.');
+			}
+			if (!stored.site.allow_user_css) {
+				return apiError(403, 'CUSTOM_CSS_TURNED_OFF', 'Custom CSS is turned off.');
+			}
+			const forked: CssTheme = {
+				id: `theme-${++themeSeq}`,
+				name,
+				css: theme.css,
+				revision: 1,
+				content_hash: theme.content_hash,
+				created_at: Date.now(),
+				updated_at: Date.now(),
+				visibility: 'private',
+				disabled: false
+			};
+			themes = [...themes, forked];
+			return forked;
 		}
 	});
 	authStore.setUser({
@@ -354,5 +432,152 @@ describe('CSS themes', () => {
 		await expect.element(page.getByText('No themes saved yet.')).toBeVisible();
 		expect(api.calls('DELETE /api/v3/me/appearance/css-themes/{theme_id}')).toHaveLength(1);
 		expect(stored.custom_css.text).toBe(':root { --dn-theme-a: 1px; }');
+	});
+
+	it('shares and unshares a theme from its menu, marking Shared and Disabled', async () => {
+		themes = [
+			{
+				id: 'theme-own',
+				name: 'Alpha',
+				css: ':root { --dn-theme-a: 1px; }',
+				revision: 1,
+				content_hash: 'fake-hash',
+				created_at: Date.now() - 60_000,
+				updated_at: Date.now() - 60_000,
+				visibility: 'private',
+				disabled: false
+			}
+		];
+		await queryClient.invalidateQueries({
+			queryKey: AppearanceQueryKeyFactory.cssThemes('user-css')
+		});
+		await page.getByRole('tab', { name: /^Themes\b/ }).click();
+		const themeList = page.getByRole('list', { name: 'Saved CSS themes' });
+		await expect.element(themeList.getByText('Alpha', { exact: true })).toBeVisible();
+
+		await page.getByLabelText('Actions for Alpha').click();
+		await page.getByRole('menuitem', { name: 'Share' }).click();
+		await expect
+			.poll(() => api.calls('PUT /api/v3/me/appearance/css-themes/{theme_id}').at(-1)?.body)
+			.toEqual({ visibility: 'shared' });
+		await expect.element(themeList.getByText('Shared', { exact: true })).toBeVisible();
+
+		await page.getByLabelText('Actions for Alpha').click();
+		await page.getByRole('menuitem', { name: 'Unshare' }).click();
+		await expect
+			.poll(() => api.calls('PUT /api/v3/me/appearance/css-themes/{theme_id}').at(-1)?.body)
+			.toEqual({ visibility: 'private' });
+		await expect.element(themeList.getByText('Shared', { exact: true })).not.toBeInTheDocument();
+
+		// An admin-disabled theme still unshares and renames, but its Share
+		// item is off while it is private.
+		themes = themes.map((theme) => ({ ...theme, visibility: 'shared' as const, disabled: true }));
+		await queryClient.invalidateQueries({
+			queryKey: AppearanceQueryKeyFactory.cssThemes('user-css')
+		});
+		await expect.element(themeList.getByText('Disabled', { exact: true })).toBeVisible();
+		await page.getByLabelText('Actions for Alpha').click();
+		await expect.element(page.getByRole('menuitem', { name: 'Unshare' })).toBeEnabled();
+		await page.getByRole('menuitem', { name: 'Unshare' }).click();
+		await expect
+			.poll(() => api.calls('PUT /api/v3/me/appearance/css-themes/{theme_id}').at(-1)?.body)
+			.toEqual({ visibility: 'private' });
+		await page.getByLabelText('Actions for Alpha').click();
+		await expect.element(page.getByRole('menuitem', { name: 'Share' })).toBeDisabled();
+	});
+
+	it('applies a shared theme after confirming unsaved edits, and forks it under a chosen name', async () => {
+		shared = [
+			{
+				id: 'shared-1',
+				name: 'House Panels',
+				css: ':root { --dn-shared: 4px; }',
+				revision: 3,
+				content_hash: 'shared-hash',
+				created_at: Date.now() - 120_000,
+				updated_at: Date.now() - 60_000,
+				owner_display_name: 'ada'
+			}
+		];
+		await queryClient.invalidateQueries({
+			queryKey: AppearanceQueryKeyFactory.sharedCssThemes('user-css')
+		});
+		await page.getByRole('tab', { name: /^Themes\b/ }).click();
+		const sharedList = page.getByRole('list', { name: 'Shared CSS themes' });
+		await expect.element(sharedList.getByText('House Panels', { exact: true })).toBeVisible();
+		await expect.element(sharedList.getByText(/ada/)).toBeVisible();
+
+		await editor().fill(':root { --dn-draft: 9px; }');
+		await page.getByRole('button', { name: 'Apply shared House Panels' }).click();
+		const discardDialog = page.getByRole('dialog', { name: 'Discard unsaved CSS?' });
+		await expect
+			.element(
+				discardDialog.getByText(
+					'Applying "House Panels" replaces your unsaved edits in the editor.'
+				)
+			)
+			.toBeVisible();
+		expect(api.calls('POST /api/v3/me/appearance/shared-css-themes/{theme_id}/apply')).toEqual([]);
+		await discardDialog.getByRole('button', { name: 'Discard and apply' }).click();
+		await expect
+			.poll(() => api.calls('POST /api/v3/me/appearance/shared-css-themes/{theme_id}/apply').length)
+			.toBe(1);
+		await expect.element(page.getByText('Applied "House Panels".')).toBeVisible();
+		await expect.poll(() => token('--dn-shared')).toBe('4px');
+
+		await page.getByRole('button', { name: 'Fork House Panels' }).click();
+		const forkDialog = page.getByRole('dialog', { name: 'Fork shared CSS theme' });
+		const forkInput = forkDialog.getByRole('textbox', { name: 'Theme name' });
+		await expect.element(forkInput).toHaveValue('House Panels');
+		await forkInput.fill('My Panels');
+		await forkDialog.getByRole('button', { name: 'Fork theme' }).click();
+		await expect.element(page.getByText('Forked as "My Panels".')).toBeVisible();
+		expect(
+			api
+				.calls('POST /api/v3/me/appearance/shared-css-themes/{theme_id}/fork')
+				.map((call) => call.body)
+		).toEqual([{ name: 'My Panels' }]);
+		const themeList = page.getByRole('list', { name: 'Saved CSS themes' });
+		await expect.element(themeList.getByText('My Panels', { exact: true })).toBeVisible();
+
+		// Forking again under the same folded name refuses in the dialog.
+		await page.getByRole('button', { name: 'Fork House Panels' }).click();
+		await forkInput.fill('my panels');
+		await forkDialog.getByRole('button', { name: 'Fork theme' }).click();
+		await expect
+			.element(forkDialog.getByText('You already have a theme with that name.'))
+			.toBeVisible();
+	});
+
+	it('disables shared Apply and Fork while custom CSS is turned off', async () => {
+		shared = [
+			{
+				id: 'shared-1',
+				name: 'House Panels',
+				css: ':root { --dn-shared: 4px; }',
+				revision: 1,
+				content_hash: 'shared-hash',
+				created_at: Date.now() - 60_000,
+				updated_at: Date.now() - 60_000,
+				owner_display_name: 'ada'
+			}
+		];
+		await queryClient.invalidateQueries({
+			queryKey: AppearanceQueryKeyFactory.sharedCssThemes('user-css')
+		});
+		stored = {
+			...stored,
+			site: { css: '', allow_user_css: false, direct_remote_images: true }
+		};
+		await queryClient.invalidateQueries({
+			queryKey: AppearanceQueryKeyFactory.mine('user-css')
+		});
+		await page.getByRole('tab', { name: /^Themes\b/ }).click();
+		await expect
+			.element(page.getByRole('button', { name: 'Apply shared House Panels' }))
+			.toBeDisabled();
+		await expect.element(page.getByRole('button', { name: 'Fork House Panels' })).toBeDisabled();
+		expect(api.calls('POST /api/v3/me/appearance/shared-css-themes/{theme_id}/apply')).toEqual([]);
+		expect(api.calls('POST /api/v3/me/appearance/shared-css-themes/{theme_id}/fork')).toEqual([]);
 	});
 });

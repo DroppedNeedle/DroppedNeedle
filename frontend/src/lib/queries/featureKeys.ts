@@ -17,6 +17,12 @@ export const AppearanceQueryKeyFactory = {
 	mine: (userId: UserId) => key(userScope(userId), 'appearance', 'mine'),
 	cssSaves: (userId: UserId) => key(userScope(userId), 'appearance', 'mine', 'css-saves'),
 	cssThemes: (userId: UserId) => key(userScope(userId), 'appearance', 'css-themes'),
+	// Shared themes are other people's, so the list differs per caller and
+	// is the caller's; an admin's moderation list and reviews are the admins'.
+	sharedCssThemes: (userId: UserId) => key(userScope(userId), 'appearance', 'shared-css-themes'),
+	adminCssThemes: () => key(ADMIN, 'appearance', 'css-themes'),
+	adminCssTheme: (themeId: string) =>
+		[...AppearanceQueryKeyFactory.adminCssThemes(), themeId] as const,
 	site: () => key(ADMIN, 'appearance', 'site'),
 	userCustomCss: (accountId: string) => key(ADMIN, 'appearance', 'user-custom-css', accountId)
 };

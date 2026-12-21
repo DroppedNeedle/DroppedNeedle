@@ -13,6 +13,8 @@ const MINE: &str = "/api/v3/me/appearance";
 const IMPORT: &str = "/api/v3/me/appearance/import";
 const SAVES: &str = "/api/v3/me/appearance/css-saves";
 const THEMES: &str = "/api/v3/me/appearance/css-themes";
+const SHARED_THEMES: &str = "/api/v3/me/appearance/shared-css-themes";
+const ADMIN_THEMES: &str = "/api/v3/admin/css-themes";
 const SITE: &str = "/api/v3/settings/appearance";
 
 async fn call(
@@ -57,6 +59,7 @@ async fn appearance_preferences_css_history_imports_and_admin_controls() {
 
     phase_sidebar_expanded(&app, &admin).await;
     phase_css_themes(&app, &admin).await;
+    phase_css_theme_sharing(&app, &admin).await;
     let app = phase_direct_remote_images(app, &admin).await;
     app.stop().await;
 }
@@ -808,6 +811,717 @@ async fn phase_css_themes(app: &TestApp, admin: &str) {
     assert_eq!(body, appearance_before);
     let (_, body) = call(app, &ada.authorization, "GET", SAVES, None).await;
     assert_eq!(body, saves_before);
+
+    let (status, body) = call(
+        app,
+        admin,
+        "PUT",
+        SITE,
+        Some(json!({"site_css": "", "allow_user_css": true})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "site reset: {body}");
+}
+
+/// Shared themes: an owner shares and unshares explicitly, a private theme
+/// answers 404 to everyone else on every shared and admin path, signed-in
+/// users browse, apply and fork shared themes, and an admin lists, reviews,
+/// disables and deletes shared themes without touching anyone's current CSS
+/// or save history. A disabled theme stays visible to its owner, cannot be
+/// re-shared, and still renames, updates, applies as the owner's own and
+/// deletes; sharing is allowed while the site switch is off, like a rename,
+/// while apply and fork are refused.
+async fn phase_css_theme_sharing(app: &TestApp, admin: &str) {
+    const CSS_X: &str = ":root { --x: 1px; }";
+    const CSS_Y: &str = ":root { --y: 2px; }";
+    const SITE_CSS: &str = ":root { --site: 1px; }";
+
+    let theme_path = |id: &str| format!("{THEMES}/{id}");
+    let shared_path = |id: &str| format!("{SHARED_THEMES}/{id}");
+    let admin_path = |id: &str| format!("{ADMIN_THEMES}/{id}");
+    let names = |list: &Value| -> Vec<String> {
+        list.as_array()
+            .unwrap()
+            .iter()
+            .map(|theme| theme["name"].as_str().unwrap().to_owned())
+            .collect()
+    };
+    let not_found = |body: &Value| {
+        assert_eq!(
+            body["error"]["code"],
+            json!("CSS_THEME_NOT_FOUND"),
+            "{body}"
+        );
+    };
+
+    let (status, body) = call(
+        app,
+        admin,
+        "PUT",
+        SITE,
+        Some(json!({"site_css": SITE_CSS, "allow_user_css": true})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+
+    let ada = app.login_user("share-ada").await;
+    let bob = app.login_user("share-bob").await;
+
+    let (status, created) = call(
+        app,
+        &ada.authorization,
+        "POST",
+        THEMES,
+        Some(json!({"name": "Shared One", "css": CSS_X})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{created}");
+    assert_eq!(created["visibility"], json!("private"), "{created}");
+    assert_eq!(created["disabled"], json!(false), "{created}");
+    let created_id = created["id"].as_str().unwrap().to_owned();
+    let hash_x = created["content_hash"].as_str().unwrap().to_owned();
+
+    let (status, secret) = call(
+        app,
+        &ada.authorization,
+        "POST",
+        THEMES,
+        Some(json!({"name": "Secret Drawer", "css": CSS_Y})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{secret}");
+    let secret_id = secret["id"].as_str().unwrap().to_owned();
+
+    let (status, zebra) = call(
+        app,
+        &ada.authorization,
+        "POST",
+        THEMES,
+        Some(json!({"name": "Zebra Share", "css": CSS_Y})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{zebra}");
+    let zebra_id = zebra["id"].as_str().unwrap().to_owned();
+
+    // A seeded theme carries a stamp the clock cannot confuse with now, so
+    // the visibility bumps and no-ops below read exactly.
+    app.seed_with(
+        "INSERT INTO app_css_themes (id, user_id, name, name_folded, css, revision, \
+         content_hash, created_at, updated_at) VALUES (?, ?, ?, ?, ?, 1, 'seeded', 1000, 1000)",
+        rusqlite::params![
+            "seed-shared",
+            ada.user_id,
+            "Seed Shared",
+            "seed shared",
+            CSS_X
+        ],
+    )
+    .await;
+
+    // Nothing is shared yet: the shared list is empty, the admin list is
+    // empty, and every non-owner path to a private id answers 404.
+    let (status, body) = call(app, &bob.authorization, "GET", SHARED_THEMES, None).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body, json!([]), "{body}");
+    let (status, body) = call(app, admin, "GET", ADMIN_THEMES, None).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body, json!([]), "{body}");
+    for (method, uri, payload) in [
+        ("POST", format!("{}/apply", shared_path(&created_id)), None),
+        (
+            "POST",
+            format!("{}/fork", shared_path(&created_id)),
+            Some(json!({})),
+        ),
+        (
+            "POST",
+            format!("{}/apply", shared_path("missing-theme")),
+            None,
+        ),
+        (
+            "POST",
+            format!("{}/fork", shared_path("missing-theme")),
+            Some(json!({})),
+        ),
+    ] {
+        let (status, body) = call(app, &bob.authorization, method, &uri, payload).await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{method} {uri}: {body}");
+        not_found(&body);
+    }
+    for (method, uri, payload) in [
+        (
+            "PUT",
+            theme_path(&created_id),
+            Some(json!({"visibility": "shared"})),
+        ),
+        ("GET", theme_path(&created_id), None),
+        ("DELETE", theme_path(&created_id), None),
+    ] {
+        let (status, body) = call(app, &bob.authorization, method, &uri, payload).await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{method} {uri}: {body}");
+        not_found(&body);
+    }
+    for (method, uri) in [
+        ("GET", admin_path(&created_id)),
+        ("GET", admin_path("missing-theme")),
+        ("POST", format!("{}/disable", admin_path("missing-theme"))),
+        ("DELETE", admin_path("missing-theme")),
+    ] {
+        let (status, body) = call(app, admin, method, &uri, None).await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{method} {uri}: {body}");
+        not_found(&body);
+    }
+
+    // Sharing bumps updated_at only on a real change; revision and hash stay.
+    let (status, body) = call(
+        app,
+        &ada.authorization,
+        "PUT",
+        &theme_path("seed-shared"),
+        Some(json!({"visibility": "shared"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["visibility"], json!("shared"), "{body}");
+    assert_eq!(body["disabled"], json!(false), "{body}");
+    assert_eq!(body["revision"], json!(1), "{body}");
+    assert_eq!(body["content_hash"], json!("seeded"), "{body}");
+    let shared_at = body["updated_at"].as_i64().unwrap();
+    assert!(shared_at > 1000, "sharing did not stamp: {body}");
+    let (status, body) = call(
+        app,
+        &ada.authorization,
+        "PUT",
+        &theme_path("seed-shared"),
+        Some(json!({"visibility": "shared"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(
+        body["updated_at"],
+        json!(shared_at),
+        "a no-op wrote: {body}"
+    );
+    // Bob sees it in his shared list; ada does not see her own there.
+    let (status, list) = call(app, &bob.authorization, "GET", SHARED_THEMES, None).await;
+    assert_eq!(status, StatusCode::OK, "{list}");
+    assert_eq!(names(&list), ["Seed Shared"], "{list}");
+    let (status, list) = call(app, &ada.authorization, "GET", SHARED_THEMES, None).await;
+    assert_eq!(status, StatusCode::OK, "{list}");
+    assert_eq!(list, json!([]), "{list}");
+    let (status, body) = call(
+        app,
+        &ada.authorization,
+        "PUT",
+        &theme_path("seed-shared"),
+        Some(json!({"visibility": "private"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["visibility"], json!("private"), "{body}");
+    let private_at = body["updated_at"].clone();
+    let (status, body) = call(
+        app,
+        &ada.authorization,
+        "PUT",
+        &theme_path("seed-shared"),
+        Some(json!({"visibility": "private"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["updated_at"], private_at, "a no-op wrote: {body}");
+    // Unshared, it leaves bob's shared list too.
+    let (status, list) = call(app, &bob.authorization, "GET", SHARED_THEMES, None).await;
+    assert_eq!(status, StatusCode::OK, "{list}");
+    assert_eq!(list, json!([]), "{list}");
+    // Share it again for the browse below.
+    let (status, _) = call(
+        app,
+        &ada.authorization,
+        "PUT",
+        &theme_path("seed-shared"),
+        Some(json!({"visibility": "shared"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    for id in [&created_id, &zebra_id] {
+        let (status, body) = call(
+            app,
+            &ada.authorization,
+            "PUT",
+            &theme_path(id),
+            Some(json!({"visibility": "shared"})),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["visibility"], json!("shared"), "{body}");
+        assert_eq!(body["revision"], json!(1), "{body}");
+    }
+
+    // The shared list: shared and not disabled only, alphabetical, summaries
+    // with the owner's display name and no sheet, user id or email.
+    let (status, list) = call(app, &bob.authorization, "GET", SHARED_THEMES, None).await;
+    assert_eq!(status, StatusCode::OK, "{list}");
+    assert_eq!(names(&list), ["Seed Shared", "Shared One", "Zebra Share"]);
+    for summary in list.as_array().unwrap() {
+        let mut keys: Vec<&String> = summary.as_object().unwrap().keys().collect();
+        keys.sort();
+        assert_eq!(
+            keys,
+            [
+                "id",
+                "length",
+                "name",
+                "owner_display_name",
+                "revision",
+                "updated_at"
+            ]
+        );
+        assert_eq!(
+            summary["owner_display_name"],
+            json!("share-ada"),
+            "{summary}"
+        );
+    }
+    assert_eq!(list[1]["length"], json!(CSS_X.len()), "{list}");
+    // Ada's own shared themes are not in her shared list; they stay in her
+    // own list, marked shared.
+    let (status, own_shared) = call(app, &ada.authorization, "GET", SHARED_THEMES, None).await;
+    assert_eq!(status, StatusCode::OK, "{own_shared}");
+    assert_eq!(own_shared, json!([]), "{own_shared}");
+    let (status, own) = call(app, &ada.authorization, "GET", THEMES, None).await;
+    assert_eq!(status, StatusCode::OK, "{own}");
+    assert!(names(&own).iter().any(|name| name == "Shared One"), "{own}");
+    assert_eq!(
+        own.as_array()
+            .unwrap()
+            .iter()
+            .find(|theme| theme["name"] == "Shared One")
+            .unwrap()["visibility"],
+        json!("shared"),
+        "{own}"
+    );
+
+    // Applying a shared theme goes through the usual save: only the CSS and
+    // its switch change, the shared row is untouched, history is kept.
+    let (status, body) = call(
+        app,
+        &bob.authorization,
+        "PUT",
+        MINE,
+        Some(json!({
+            "theme": "midnight",
+            "sidebar_expanded": true,
+            "track_popularity_flames": "off",
+            "custom_css": {"text": "old { color: black; }", "enabled": false}
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let (_, saves_before) = call(app, &bob.authorization, "GET", SAVES, None).await;
+    let (_, theme_before) = call(
+        app,
+        &ada.authorization,
+        "GET",
+        &theme_path(&created_id),
+        None,
+    )
+    .await;
+    let (status, body) = call(
+        app,
+        &bob.authorization,
+        "POST",
+        &format!("{}/apply", shared_path(&created_id)),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["custom_css"]["text"], json!(CSS_X), "{body}");
+    assert_eq!(body["custom_css"]["enabled"], json!(true), "{body}");
+    assert_eq!(body["theme"], json!("midnight"), "{body}");
+    assert_eq!(body["sidebar_expanded"], json!(true), "{body}");
+    assert_eq!(body["track_popularity_flames"], json!("off"), "{body}");
+    assert_eq!(body["site"]["css"], json!(SITE_CSS), "{body}");
+    let (_, theme_after) = call(
+        app,
+        &ada.authorization,
+        "GET",
+        &theme_path(&created_id),
+        None,
+    )
+    .await;
+    assert_eq!(
+        theme_after, theme_before,
+        "applying rewrote the shared theme"
+    );
+    let (_, saves_after) = call(app, &bob.authorization, "GET", SAVES, None).await;
+    assert_eq!(saves_after.as_array().unwrap()[0]["css"], json!(CSS_X));
+    assert_eq!(
+        saves_after.as_array().unwrap().len(),
+        saves_before.as_array().unwrap().len() + 1
+    );
+
+    // Forking makes a new private theme of the caller's; the original is
+    // unchanged, and the name rules of a fresh save apply.
+    let (status, fork) = call(
+        app,
+        &bob.authorization,
+        "POST",
+        &format!("{}/fork", shared_path(&created_id)),
+        Some(json!({})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{fork}");
+    assert_ne!(fork["id"], json!(created_id), "{fork}");
+    assert_eq!(fork["name"], json!("Shared One"), "{fork}");
+    assert_eq!(fork["css"], json!(CSS_X), "{fork}");
+    assert_eq!(fork["revision"], json!(1), "{fork}");
+    assert_eq!(fork["content_hash"], json!(hash_x), "{fork}");
+    assert_eq!(fork["visibility"], json!("private"), "{fork}");
+    assert_eq!(fork["disabled"], json!(false), "{fork}");
+    let fork_id = fork["id"].as_str().unwrap().to_owned();
+    let (status, body) = call(app, &bob.authorization, "GET", &theme_path(&fork_id), None).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let (status, body) = call(
+        app,
+        &bob.authorization,
+        "POST",
+        &format!("{}/fork", shared_path(&created_id)),
+        Some(json!({})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert_eq!(body["error"]["code"], json!("CSS_THEME_NAME_TAKEN"));
+    let (status, body) = call(
+        app,
+        &bob.authorization,
+        "POST",
+        &format!("{}/fork", shared_path(&created_id)),
+        Some(json!({"name": "  My Copy  "})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["name"], json!("My Copy"), "{body}");
+    let (status, body) = call(
+        app,
+        &bob.authorization,
+        "POST",
+        &format!("{}/fork", shared_path(&created_id)),
+        Some(json!({"name": "my copy"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert_eq!(body["error"]["code"], json!("CSS_THEME_NAME_TAKEN"));
+    let (status, body) = call(
+        app,
+        &bob.authorization,
+        "POST",
+        &format!("{}/fork", shared_path(&created_id)),
+        Some(json!({"name": "bad\tname"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert_eq!(body["error"]["code"], json!("CSS_THEME_NAME_INVALID"));
+    let (_, theme_after) = call(
+        app,
+        &ada.authorization,
+        "GET",
+        &theme_path(&created_id),
+        None,
+    )
+    .await;
+    assert_eq!(
+        theme_after, theme_before,
+        "forking rewrote the shared theme"
+    );
+
+    // The 50-theme cap binds a fork like a fresh save.
+    let cap_user = app.login_user("share-cap").await;
+    app.seed_with(
+        "WITH RECURSIVE cnt(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM cnt WHERE n < 50) \
+         INSERT INTO app_css_themes (id, user_id, name, name_folded, css, revision, \
+         content_hash, created_at, updated_at) \
+         SELECT 'share-cap-' || n, ?, 'Cap ' || n, 'cap ' || n, ':root { --c: 1px; }', \
+         1, 'seeded', 1, 1 FROM cnt",
+        rusqlite::params![cap_user.user_id],
+    )
+    .await;
+    let (status, body) = call(
+        app,
+        &cap_user.authorization,
+        "POST",
+        &format!("{}/fork", shared_path(&created_id)),
+        Some(json!({})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert_eq!(body["error"]["code"], json!("CSS_THEME_LIMIT_REACHED"));
+
+    // Admins list and review shared themes only; a private theme answers 404
+    // and a plain user answers 403.
+    let (status, body) = call(app, &bob.authorization, "GET", ADMIN_THEMES, None).await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+    let (status, list) = call(app, admin, "GET", ADMIN_THEMES, None).await;
+    assert_eq!(status, StatusCode::OK, "{list}");
+    assert_eq!(names(&list), ["Seed Shared", "Shared One", "Zebra Share"]);
+    for summary in list.as_array().unwrap() {
+        assert_eq!(summary["disabled"], json!(false), "{summary}");
+        assert_eq!(
+            summary["owner_display_name"],
+            json!("share-ada"),
+            "{summary}"
+        );
+        assert!(summary.get("css").is_none(), "{summary}");
+    }
+    let (status, detail) = call(app, admin, "GET", &admin_path(&created_id), None).await;
+    assert_eq!(status, StatusCode::OK, "{detail}");
+    assert_eq!(detail["css"], json!(CSS_X), "{detail}");
+    assert_eq!(detail["disabled"], json!(false), "{detail}");
+    let (status, body) = call(
+        app,
+        &bob.authorization,
+        "GET",
+        &admin_path(&created_id),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+    let (status, body) = call(app, admin, "GET", &admin_path(&secret_id), None).await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
+    not_found(&body);
+
+    // Disabling hides the theme from every shared path, idempotently; the
+    // owner still sees it, can rename, update and delete it, and unshare it,
+    // but cannot share it again. Nobody's current CSS or saves change.
+    let (_, appearance_before) = call(app, &bob.authorization, "GET", MINE, None).await;
+    let (_, saves_before) = call(app, &bob.authorization, "GET", SAVES, None).await;
+    let (status, body) = call(
+        app,
+        admin,
+        "POST",
+        &format!("{}/disable", admin_path(&created_id)),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["disabled"], json!(true), "{body}");
+    assert_eq!(body["css"], json!(CSS_X), "{body}");
+    let disabled_at = body["updated_at"].clone();
+    let (status, body) = call(
+        app,
+        admin,
+        "POST",
+        &format!("{}/disable", admin_path(&created_id)),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["disabled"], json!(true), "{body}");
+    assert_eq!(
+        body["updated_at"], disabled_at,
+        "a second disable wrote: {body}"
+    );
+
+    let (status, list) = call(app, &bob.authorization, "GET", SHARED_THEMES, None).await;
+    assert_eq!(status, StatusCode::OK, "{list}");
+    assert_eq!(names(&list), ["Seed Shared", "Zebra Share"]);
+    for (method, uri, payload) in [
+        ("POST", format!("{}/apply", shared_path(&created_id)), None),
+        (
+            "POST",
+            format!("{}/fork", shared_path(&created_id)),
+            Some(json!({})),
+        ),
+    ] {
+        let (status, body) = call(app, &bob.authorization, method, &uri, payload).await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{method} {uri}: {body}");
+        not_found(&body);
+    }
+    let (status, body) = call(
+        app,
+        &ada.authorization,
+        "GET",
+        &theme_path(&created_id),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["visibility"], json!("shared"), "{body}");
+    assert_eq!(body["disabled"], json!(true), "{body}");
+    let (status, body) = call(
+        app,
+        &ada.authorization,
+        "PUT",
+        &theme_path(&created_id),
+        Some(json!({"name": "Shared One Renamed"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "rename while disabled: {body}");
+    assert_eq!(body["disabled"], json!(true), "{body}");
+    let (status, body) = call(
+        app,
+        &ada.authorization,
+        "PUT",
+        &theme_path(&created_id),
+        Some(json!({"css": CSS_Y})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "CSS update while disabled: {body}");
+    assert_eq!(body["revision"], json!(2), "{body}");
+    // The owner may still apply it as her own theme while it is disabled.
+    let (status, body) = call(
+        app,
+        &ada.authorization,
+        "POST",
+        &format!("{}/apply", theme_path(&created_id)),
+        None,
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::OK,
+        "owner applies own disabled theme: {body}"
+    );
+    assert_eq!(body["custom_css"]["text"], json!(CSS_Y), "{body}");
+    assert_eq!(body["custom_css"]["enabled"], json!(true), "{body}");
+    let (status, body) = call(
+        app,
+        &ada.authorization,
+        "PUT",
+        &theme_path(&created_id),
+        Some(json!({"visibility": "shared"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert_eq!(body["error"]["code"], json!("CSS_THEME_DISABLED"), "{body}");
+    let (status, body) = call(
+        app,
+        &ada.authorization,
+        "PUT",
+        &theme_path(&created_id),
+        Some(json!({"visibility": "private"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "unshare while disabled: {body}");
+    assert_eq!(body["visibility"], json!("private"), "{body}");
+    assert_eq!(body["disabled"], json!(true), "{body}");
+    let (status, body) = call(
+        app,
+        &ada.authorization,
+        "PUT",
+        &theme_path(&created_id),
+        Some(json!({"visibility": "shared"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert_eq!(body["error"]["code"], json!("CSS_THEME_DISABLED"), "{body}");
+    let (_, body) = call(app, &bob.authorization, "GET", MINE, None).await;
+    assert_eq!(body, appearance_before, "disabling rewrote a current CSS");
+    let (_, body) = call(app, &bob.authorization, "GET", SAVES, None).await;
+    assert_eq!(body, saves_before, "disabling rewrote save history");
+
+    // Deleting a shared theme as an admin removes the row and nothing else;
+    // a private theme answers 404 and a plain user 403.
+    let (status, body) = call(app, admin, "DELETE", &admin_path("seed-shared"), None).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body, json!({"success": true}), "{body}");
+    let (status, body) = call(
+        app,
+        &bob.authorization,
+        "POST",
+        &format!("{}/apply", shared_path("seed-shared")),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
+    not_found(&body);
+    // Gone from the shared list too: only Zebra Share remains shared.
+    let (status, list) = call(app, &bob.authorization, "GET", SHARED_THEMES, None).await;
+    assert_eq!(status, StatusCode::OK, "{list}");
+    assert_eq!(names(&list), ["Zebra Share"], "{list}");
+    let (status, body) = call(
+        app,
+        &ada.authorization,
+        "GET",
+        &theme_path("seed-shared"),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
+    let (status, body) = call(app, admin, "DELETE", &admin_path("seed-shared"), None).await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
+    let (status, body) = call(app, admin, "DELETE", &admin_path(&secret_id), None).await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
+    not_found(&body);
+    let (status, body) = call(
+        app,
+        &bob.authorization,
+        "DELETE",
+        &admin_path(&zebra_id),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+    let (_, body) = call(app, &bob.authorization, "GET", MINE, None).await;
+    assert_eq!(body, appearance_before, "deleting rewrote a current CSS");
+    let (_, body) = call(app, &bob.authorization, "GET", SAVES, None).await;
+    assert_eq!(body, saves_before, "deleting rewrote save history");
+
+    // While the site switch is off, shared themes stay readable, apply and
+    // fork refuse, and the owner may still share and unshare.
+    let (status, body) = call(
+        app,
+        admin,
+        "PUT",
+        SITE,
+        Some(json!({"site_css": SITE_CSS, "allow_user_css": false})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let (status, body) = call(app, &bob.authorization, "GET", SHARED_THEMES, None).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(names(&body), ["Zebra Share"]);
+    for (method, uri, payload) in [
+        ("POST", format!("{}/apply", shared_path(&zebra_id)), None),
+        (
+            "POST",
+            format!("{}/fork", shared_path(&zebra_id)),
+            Some(json!({})),
+        ),
+    ] {
+        let (status, body) = call(app, &bob.authorization, method, &uri, payload).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{method} {uri}: {body}");
+        assert_eq!(body["error"]["code"], json!("CUSTOM_CSS_TURNED_OFF"));
+    }
+    for visibility in ["private", "shared"] {
+        let (status, body) = call(
+            app,
+            &ada.authorization,
+            "PUT",
+            &theme_path(&zebra_id),
+            Some(json!({"visibility": visibility})),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "share while off: {body}");
+        assert_eq!(body["visibility"], json!(visibility), "{body}");
+        let (status, list) = call(app, &bob.authorization, "GET", SHARED_THEMES, None).await;
+        assert_eq!(status, StatusCode::OK, "{list}");
+        if visibility == "private" {
+            assert_eq!(list, json!([]), "{list}");
+        } else {
+            assert_eq!(names(&list), ["Zebra Share"], "{list}");
+        }
+    }
+    let (status, body) = call(
+        app,
+        &ada.authorization,
+        "PUT",
+        &theme_path(&zebra_id),
+        Some(json!({"css": CSS_X})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+    assert_eq!(body["error"]["code"], json!("CUSTOM_CSS_TURNED_OFF"));
 
     let (status, body) = call(
         app,

@@ -122,6 +122,9 @@ enum Owned {
     Jam,
     /// A named snapshot of the owner's custom CSS.
     CssTheme,
+    /// A CSS theme its owner has shared: every signed-in person reads,
+    /// applies and forks it, so the other user is admitted, not refused.
+    SharedCssTheme,
 }
 
 const ADMITTED: u16 = 0;
@@ -595,6 +598,24 @@ const PATH_ID_ROWS: &[(Owned, &str, &str, u16, u16)] = &[
         "/api/v3/me/appearance/css-themes/{theme_id}",
         404,
         404,
+    ),
+    // Shared CSS themes by id: admitted for every signed-in person, owner,
+    // other user and admin alike; the appearance journey pins the 404 a
+    // private, disabled or unknown id answers on these paths, and that the
+    // shared list itself holds only other people's themes.
+    (
+        Owned::SharedCssTheme,
+        "POST",
+        "/api/v3/me/appearance/shared-css-themes/{theme_id}/apply",
+        ADMITTED,
+        ADMITTED,
+    ),
+    (
+        Owned::SharedCssTheme,
+        "POST",
+        "/api/v3/me/appearance/shared-css-themes/{theme_id}/fork",
+        ADMITTED,
+        ADMITTED,
     ),
     (
         Owned::Session,
@@ -1293,6 +1314,13 @@ fn body(method: &str, template: &str, ids: &Ids) -> Option<Value> {
             "expected_row_revision": 0,
             "idempotency_key": format!("undo-{}", id("job_id")),
         })),
+        ("POST", "/api/v3/me/appearance/shared-css-themes/{theme_id}/fork") => {
+            // A name of the caller's own, so the owner's fork of their own
+            // shared theme is not refused for reusing the original's name.
+            let theme_id = id("theme_id");
+            let stamp: String = theme_id.chars().take(8).collect();
+            Some(json!({"name": format!("Forked {stamp}")}))
+        }
         ("POST" | "PUT" | "PATCH", _) => Some(json!({})),
         _ => None,
     }
@@ -1507,6 +1535,28 @@ async fn seed(app: &TestApp, kind: Owned, owner: &Who, n: u32) -> Ids {
                 "theme_id",
                 theme["id"].as_str().expect("theme id").to_owned(),
             );
+        }
+        Owned::SharedCssTheme => {
+            let (status, theme) = call(
+                app,
+                owner,
+                "POST",
+                "/api/v3/me/appearance/css-themes",
+                Some(json!({"name": format!("Theme {n}"), "css": "a { color: red; }"})),
+            )
+            .await;
+            assert_eq!(status, StatusCode::OK, "{theme}");
+            let theme_id = theme["id"].as_str().expect("theme id").to_owned();
+            let (status, shared) = call(
+                app,
+                owner,
+                "PUT",
+                &format!("/api/v3/me/appearance/css-themes/{theme_id}"),
+                Some(json!({"visibility": "shared"})),
+            )
+            .await;
+            assert_eq!(status, StatusCode::OK, "{shared}");
+            ids.insert("theme_id", theme_id);
         }
         Owned::Share => {
             let id = 5000 + n;
@@ -1863,7 +1913,9 @@ async fn look(app: &TestApp, kind: Owned, owner: &Who, ids: &Ids) -> Value {
             read(fill("/api/v3/custom-cards/{card_id}", ids)).await,
             read(fill("/api/v3/custom-cards/{card_id}/state", ids)).await,
         ]),
-        Owned::CssTheme => read(fill("/api/v3/me/appearance/css-themes/{theme_id}", ids)).await,
+        Owned::CssTheme | Owned::SharedCssTheme => {
+            read(fill("/api/v3/me/appearance/css-themes/{theme_id}", ids)).await
+        }
         Owned::Session => {
             let sessions = read("/api/v3/auth/sessions".to_owned()).await;
             json!(
@@ -2033,6 +2085,7 @@ async fn another_users_resources_stay_out_of_reach() {
         Owned::CustomCard,
         Owned::Jam,
         Owned::CssTheme,
+        Owned::SharedCssTheme,
     ];
     let mut wrong = Vec::new();
     for (n, kind) in (0u32..).step_by(2).zip(families) {
@@ -3654,4 +3707,159 @@ async fn deleting_a_user_deletes_their_playlists() {
 
     assert_eq!(rows_of(&app, &adas), [0, 0, 0]);
     assert_eq!(rows_of(&app, &bobs), [1, 2, 1]);
+}
+
+/// The admin CSS theme routes reach shared themes only: a plain user is
+/// refused by role, an admin gets 404 for a private or unknown id, and
+/// disabling or deleting a shared theme leaves its owner's own rows and
+/// current CSS as they were. The admin routes take the `Admin` posture, so
+/// they hold no path-id rows above; this pins them directly.
+#[tokio::test]
+async fn admin_css_theme_routes_reach_shared_themes_only() {
+    let app = TestApp::start("auth-css-theme-admin").await;
+    let admin = Who {
+        id: String::new(),
+        username: "admin".to_owned(),
+        auth: app.login_admin().await,
+    };
+    let ada = user(&app, "ada").await;
+    let bob = user(&app, "bob").await;
+
+    let ids = seed(&app, Owned::SharedCssTheme, &ada, 0).await;
+    let shared_id = ids["theme_id"].clone();
+    let before = look(&app, Owned::SharedCssTheme, &ada, &ids).await;
+    let admin_uri = |id: &str| format!("/api/v3/admin/css-themes/{id}");
+    let shared_uri = format!("/api/v3/me/appearance/shared-css-themes/{shared_id}");
+
+    // A plain user is refused by role on every admin route, and the owner's
+    // theme is unchanged.
+    for (method, uri) in [
+        ("GET", "/api/v3/admin/css-themes".to_owned()),
+        ("GET", admin_uri(&shared_id)),
+        ("POST", format!("{}/disable", admin_uri(&shared_id))),
+        ("DELETE", admin_uri(&shared_id)),
+    ] {
+        let (status, body) = call(&app, &bob, method, &uri, None).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{method} {uri}: {body}");
+    }
+    assert_eq!(look(&app, Owned::SharedCssTheme, &ada, &ids).await, before);
+
+    // The admin reviews the shared theme in full, disabled or not.
+    let (status, body) = call(&app, &admin, "GET", &admin_uri(&shared_id), None).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["disabled"], json!(false), "{body}");
+    assert!(
+        body["css"].as_str().is_some_and(|css| !css.is_empty()),
+        "{body}"
+    );
+
+    // A private theme of ada's answers 404 to the admin on every route.
+    let (status, made) = call(
+        &app,
+        &ada,
+        "POST",
+        "/api/v3/me/appearance/css-themes",
+        Some(json!({"name": "Private Theme", "css": "a { color: red; }"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{made}");
+    let private_id = made["id"].as_str().expect("theme id");
+    for (method, uri) in [
+        ("GET", admin_uri(private_id)),
+        ("POST", format!("{}/disable", admin_uri(private_id))),
+        ("DELETE", admin_uri(private_id)),
+    ] {
+        let (status, body) = call(&app, &admin, method, &uri, None).await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{method} {uri}: {body}");
+        assert_eq!(
+            body["error"]["code"],
+            json!("CSS_THEME_NOT_FOUND"),
+            "{body}"
+        );
+    }
+
+    // Bob's shared list holds ada's shared theme; ada's own shared list
+    // does not hold her own.
+    let (status, list) = call(
+        &app,
+        &bob,
+        "GET",
+        "/api/v3/me/appearance/shared-css-themes",
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{list}");
+    assert!(
+        list.as_array()
+            .unwrap()
+            .iter()
+            .any(|theme| theme["id"] == json!(shared_id)),
+        "{list}"
+    );
+    let (status, list) = call(
+        &app,
+        &ada,
+        "GET",
+        "/api/v3/me/appearance/shared-css-themes",
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{list}");
+    assert!(
+        list.as_array()
+            .unwrap()
+            .iter()
+            .all(|theme| theme["id"] != json!(shared_id)),
+        "{list}"
+    );
+
+    // Disabling hides the theme from shared readers; the owner still sees
+    // it, now marked disabled.
+    let (status, body) = call(
+        &app,
+        &admin,
+        "POST",
+        &format!("{}/disable", admin_uri(&shared_id)),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["disabled"], json!(true), "{body}");
+    let (status, list) = call(
+        &app,
+        &bob,
+        "GET",
+        "/api/v3/me/appearance/shared-css-themes",
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{list}");
+    assert!(
+        list.as_array()
+            .unwrap()
+            .iter()
+            .all(|theme| theme["id"] != json!(shared_id)),
+        "{list}"
+    );
+    let (status, body) = call(&app, &bob, "POST", &format!("{shared_uri}/apply"), None).await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
+    let owned = look(&app, Owned::SharedCssTheme, &ada, &ids).await;
+    assert_eq!(owned["disabled"], json!(true), "{owned}");
+    assert_eq!(owned["visibility"], json!("shared"), "{owned}");
+
+    // Deleting it takes the row; the owner's other theme stays.
+    let (status, body) = call(&app, &admin, "DELETE", &admin_uri(&shared_id), None).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let (status, _) = call(&app, &ada, "GET", &admin_uri(private_id), None).await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "ada is no admin: {status}");
+    let (status, body) = call(
+        &app,
+        &ada,
+        "GET",
+        &format!("/api/v3/me/appearance/css-themes/{private_id}"),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "the private theme went too: {body}");
+    app.stop().await;
 }
