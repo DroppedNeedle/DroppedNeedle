@@ -732,6 +732,10 @@ const SHIPPED: &[(&str, &str)] = &[
         "0236_css_themes.sql",
         "8a82097fcd5c815a5527c34ce62eeb380fb1a09f08cb806b2cabff214225c2ea",
     ),
+    (
+        "0237_css_theme_sharing.sql",
+        "97c6d173b4c6d7ca7f53f39ef18b66bd5a85a289fc37382cf90391574d229ae5",
+    ),
 ];
 
 /// 0232 adds `local_albums.indexed_track_count`, backfills it from indexed
@@ -2794,6 +2798,101 @@ fn css_themes_upgrade_keeps_appearance_rows() {
         ),
         ["t3:u2"],
         "a person's themes go with their account"
+    );
+}
+
+/// 0237 adds `visibility` and `disabled_at` to `app_css_themes`: Phase 1
+/// rows at 0236 carry over private and not disabled, appearance and CSS-save
+/// rows stay, the CHECK refuses a visibility outside the enum's, and the
+/// shared-browse index lands.
+#[test]
+fn css_theme_sharing_upgrade_keeps_phase_one_themes_private() {
+    let at = MIGRATIONS
+        .iter()
+        .position(|m| m.version == 237)
+        .expect("migration 237");
+    let conn = migrate(
+        Connection::open_in_memory().unwrap(),
+        &Chain::new(&MIGRATIONS[..at], None),
+    )
+    .unwrap();
+    assert_eq!(scalar(&conn, "PRAGMA user_version"), 236);
+    conn.execute_batch(
+        "INSERT INTO auth_users (id, display_name, created_at) VALUES ('u1', 'U', 1);
+         INSERT INTO app_user_appearances (user_id, theme, custom_css, updated_at)
+             VALUES ('u1', 'dark', 'a { color: red; }', 3);
+         INSERT INTO app_custom_css_saves (user_id, css, saved_at)
+             VALUES ('u1', 'a { color: red; }', 4);
+         INSERT INTO app_css_themes \
+             (id, user_id, name, name_folded, css, revision, content_hash, created_at, updated_at) \
+             VALUES ('t1', 'u1', 'Café', 'cafe', 'a { color: red; }', 2, 'hash', 5, 6);",
+    )
+    .unwrap();
+    let conn = migrate(conn, &Chain::new(&MIGRATIONS[..=at], None)).unwrap();
+    assert_eq!(scalar(&conn, "PRAGMA user_version"), 237);
+    assert_eq!(
+        texts(
+            &conn,
+            "SELECT theme || ':' || custom_css FROM app_user_appearances WHERE user_id = 'u1'",
+            []
+        ),
+        ["dark:a { color: red; }"],
+        "the appearance row is unchanged"
+    );
+    assert_eq!(
+        texts(
+            &conn,
+            "SELECT css FROM app_custom_css_saves WHERE user_id = 'u1'",
+            []
+        ),
+        ["a { color: red; }"],
+        "the CSS save row is unchanged"
+    );
+    assert_eq!(
+        texts(
+            &conn,
+            "SELECT name || ':' || revision || ':' || visibility || ':' || \
+             CASE WHEN disabled_at IS NULL THEN 'enabled' ELSE 'disabled' END \
+             FROM app_css_themes WHERE id = 't1'",
+            []
+        ),
+        ["Café:2:private:enabled"],
+        "the Phase 1 theme carries over private and not disabled"
+    );
+    let refused = conn
+        .execute(
+            "UPDATE app_css_themes SET visibility = 'everyone' WHERE id = 't1'",
+            [],
+        )
+        .unwrap_err()
+        .to_string();
+    assert!(refused.contains("CHECK"), "{refused}");
+    conn.execute(
+        "UPDATE app_css_themes SET visibility = 'shared', disabled_at = 7 WHERE id = 't1'",
+        [],
+    )
+    .unwrap();
+    assert_eq!(
+        texts(
+            &conn,
+            "SELECT visibility || ':' || disabled_at FROM app_css_themes WHERE id = 't1'",
+            []
+        ),
+        ["shared:7"]
+    );
+    let index_sql: Vec<String> = texts(
+        &conn,
+        "SELECT sql FROM sqlite_master WHERE type = 'index' AND name = 'app_css_themes_shared'",
+        [],
+    );
+    let index_sql = index_sql[0]
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    assert_eq!(
+        index_sql,
+        "CREATE INDEX app_css_themes_shared ON app_css_themes (visibility, disabled_at, name_folded, id)",
+        "the shared-browse index lands"
     );
 }
 
@@ -9485,7 +9584,7 @@ fn state<T: Copy>(
 /// Every state column held to its enum.
 #[rustfmt::skip]
 fn state_columns() -> Vec<StateColumn> {
-    use droppedneedle::appearance::{ThemeChoice, TrackPopularityFlames};
+    use droppedneedle::appearance::{CssThemeVisibility, ThemeChoice, TrackPopularityFlames};
     use droppedneedle::cards::models::{
         CardFeedFormat, CardStock, CustomCardKind, CustomCardScope, CustomCardSource,
     };
@@ -9683,6 +9782,7 @@ fn state_columns() -> Vec<StateColumn> {
         state("app_shared_page_layouts", "page", &PageKey::ALL, PageKey::as_str),
         state("app_user_appearances", "theme", &ThemeChoice::ALL, ThemeChoice::as_str),
         state("app_user_appearances", "track_popularity_flames", &TrackPopularityFlames::ALL, TrackPopularityFlames::as_str),
+        state("app_css_themes", "visibility", &CssThemeVisibility::ALL, CssThemeVisibility::as_str),
         // auth
         state("auth_api_keys", "scope", &ApiKeyScope::ALL, ApiKeyScope::as_str),
         state("auth_providers", "hash_scheme", &HashScheme::ALL, |scheme| scheme.as_tag()),

@@ -19,6 +19,11 @@
 //!   the stored sheets, running its copy of the check again first.
 //! - An admin can switch a person's CSS off and see a summary of it, never
 //!   its text (`crate::admin`).
+//! - A theme is private until its owner shares it. Other signed-in people
+//!   can then browse, apply and fork it by its display name only; an admin
+//!   can review,
+//!   disable and delete shared themes, never private ones, without changing
+//!   anyone's current CSS.
 
 pub mod check;
 pub mod handlers;
@@ -70,4 +75,20 @@ droppedneedle_kernel::spelled!(TrackPopularityFlames {
     Off => "off",
     Standouts => "standouts",
     All => "all",
+});
+
+/// Who may read a CSS theme besides its owner. Private until shared.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum CssThemeVisibility {
+    /// Only the owner reads, applies and forks it.
+    #[default]
+    Private,
+    /// Every other signed-in person may browse, apply and fork it.
+    Shared,
+}
+
+droppedneedle_kernel::spelled!(CssThemeVisibility {
+    Private => "private",
+    Shared => "shared",
 });

@@ -504,6 +504,72 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v3/admin/css-themes": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List every shared CSS theme for moderation, disabled ones included,
+         *     alphabetical by name. Private themes are never listed.
+         */
+        get: operations["list_admin_css_themes"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v3/admin/css-themes/{theme_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Read one shared CSS theme in full for review, disabled or not. A private
+         *     or unknown id answers 404.
+         */
+        get: operations["get_admin_css_theme"];
+        put?: never;
+        post?: never;
+        /**
+         * Delete one shared theme. Nobody's current CSS or save history changes;
+         *     a private or unknown id answers 404.
+         */
+        delete: operations["delete_admin_css_theme"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v3/admin/css-themes/{theme_id}/disable": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Disable one shared theme: it leaves every shared list and answers 404
+         *     to everyone but its owner, and cannot be shared again. Disabling
+         *     twice changes nothing the second time, and nobody's current CSS or
+         *     save history is touched.
+         */
+        post: operations["disable_admin_css_theme"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v3/admin/custom-cards": {
         parameters: {
             query?: never;
@@ -7293,6 +7359,67 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v3/me/appearance/shared-css-themes": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List the CSS themes other people on this server have shared,
+         *     alphabetical by name. The caller's own shared themes stay in their own
+         *     list. Summaries never hold a sheet, a user id or an email.
+         */
+        get: operations["list_shared_css_themes"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v3/me/appearance/shared-css-themes/{theme_id}/apply": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Apply one shared CSS theme as your CSS, through the usual save. The
+         *     shared theme itself is unchanged.
+         */
+        post: operations["apply_shared_css_theme"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v3/me/appearance/shared-css-themes/{theme_id}/fork": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Fork one shared CSS theme as a new private theme of yours. Left out,
+         *     the copy takes the shared theme's name; the original is unchanged.
+         */
+        post: operations["fork_shared_css_theme"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v3/me/avatar": {
         parameters: {
             query?: never;
@@ -12662,6 +12789,65 @@ export interface components {
             /** @description Owning user id. */
             user_id: string;
         };
+        /** @description One shared theme in full, for an admin's review, disabled ones included. */
+        AdminCssTheme: {
+            /** @description The lower-case SHA-256 of the exact sheet. */
+            content_hash: string;
+            /**
+             * Format: int64
+             * @description When it was created, unix milliseconds.
+             */
+            created_at: number;
+            /** @description The sheet it holds. */
+            css: string;
+            /** @description True while an admin has disabled this theme. */
+            disabled: boolean;
+            /** @description The theme's id. */
+            id: string;
+            /** @description The name its owner gave it. */
+            name: string;
+            /** @description The owner's display name. */
+            owner_display_name: string;
+            /**
+             * Format: int64
+             * @description 1 when created; up by one each time the sheet itself changes.
+             */
+            revision: number;
+            /**
+             * Format: int64
+             * @description When it last changed, unix milliseconds.
+             */
+            updated_at: number;
+        };
+        /**
+         * @description One shared theme in an admin's list, disabled ones included: never a
+         *     private theme, and never the sheet itself.
+         */
+        AdminCssThemeSummary: {
+            /** @description True while an admin has disabled this theme. */
+            disabled: boolean;
+            /** @description The theme's id. */
+            id: string;
+            /**
+             * Format: int64
+             * @description The sheet's length in characters.
+             */
+            length: number;
+            /** @description The name its owner gave it. */
+            name: string;
+            /** @description The owner's display name. */
+            owner_display_name: string;
+            /**
+             * Format: int64
+             * @description The theme's current revision.
+             */
+            revision: number;
+            /**
+             * Format: int64
+             * @description When it last changed, unix milliseconds.
+             */
+            updated_at: number;
+        };
         /** @description Albums an admin adds to people's libraries. */
         AdminLibraryAdd: {
             /** @description Local album ids, 1-100. */
@@ -16598,6 +16784,11 @@ export interface components {
             created_at: number;
             /** @description The sheet it holds. */
             css: string;
+            /**
+             * @description True while an admin has disabled this shared theme, so it answers
+             *     404 to everyone but its owner and cannot be shared again.
+             */
+            disabled: boolean;
             /** @description The theme's id. */
             id: string;
             /** @description The name they gave it, trimmed. */
@@ -16612,6 +16803,8 @@ export interface components {
              * @description When it last changed, unix milliseconds.
              */
             updated_at: number;
+            /** @description Who besides the owner may read it; private until shared. */
+            visibility: components["schemas"]["CssThemeVisibility"];
         };
         /** @description Save the caller's current CSS under a name, as a new theme. */
         CssThemeCreate: {
@@ -16620,8 +16813,18 @@ export interface components {
             /** @description The theme's name; surrounding whitespace is trimmed. */
             name: string;
         };
+        /**
+         * @description Fork a shared theme as a new private theme of the caller's. Left out,
+         *     the copy takes the shared theme's name.
+         */
+        CssThemeFork: {
+            /** @description The new theme's name; surrounding whitespace is trimmed. */
+            name?: string;
+        };
         /** @description One theme in a list: never the sheet itself. */
         CssThemeSummary: {
+            /** @description True while an admin has disabled this shared theme. */
+            disabled: boolean;
             /** @description The theme's id. */
             id: string;
             /**
@@ -16641,6 +16844,8 @@ export interface components {
              * @description When it last changed, unix milliseconds.
              */
             updated_at: number;
+            /** @description Who besides the owner may read it; private until shared. */
+            visibility: components["schemas"]["CssThemeVisibility"];
         };
         /**
          * @description A change to one of the caller's themes. A field left out keeps its
@@ -16651,7 +16856,17 @@ export interface components {
             css?: string;
             /** @description The theme's new name, trimmed. */
             name?: string;
+            /**
+             * @description Who may read it besides the owner. Sharing never changes the sheet,
+             *     its revision or its hash.
+             */
+            visibility?: components["schemas"]["CssThemeVisibility"];
         };
+        /**
+         * @description Who may read a CSS theme besides its owner. Private until shared.
+         * @enum {string}
+         */
+        CssThemeVisibility: "private" | "shared";
         /** @description Sealed HTML/CSS/JS payload and declared capabilities for a visual `custom` block. */
         CustomBlockCode: {
             /** @description Declared click-gated bridge actions. */
@@ -31404,6 +31619,33 @@ export interface components {
             release_group_mbid: string;
             release_mbid?: string | null;
         };
+        /**
+         * @description One shared theme in a list: how its owner is named, never their id or
+         *     email, and never the sheet itself.
+         */
+        SharedCssThemeSummary: {
+            /** @description The theme's id. */
+            id: string;
+            /**
+             * Format: int64
+             * @description The sheet's length in characters.
+             */
+            length: number;
+            /** @description The name its owner gave it. */
+            name: string;
+            /** @description The owner's display name. */
+            owner_display_name: string;
+            /**
+             * Format: int64
+             * @description The theme's current revision.
+             */
+            revision: number;
+            /**
+             * Format: int64
+             * @description When it last changed, unix milliseconds.
+             */
+            updated_at: number;
+        };
         /** @description Shared house layout answer for `GET / PUT / DELETE /api/v3/admin/layouts/{page}`. */
         SharedPageLayoutResponse: {
             /** @description Availability and catalog metadata for every built-in widget on this page. */
@@ -36030,6 +36272,122 @@ export interface operations {
                 };
             };
             /** @description Feed not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    list_admin_css_themes: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Shared CSS themes, alphabetical */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AdminCssThemeSummary"][];
+                };
+            };
+        };
+    };
+    get_admin_css_theme: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The theme's id */
+                theme_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Shared CSS theme */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AdminCssTheme"];
+                };
+            };
+            /** @description No shared theme has that id (`CSS_THEME_NOT_FOUND`) */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    delete_admin_css_theme: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The theme's id */
+                theme_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Deleted */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OperationResult"];
+                };
+            };
+            /** @description No shared theme has that id (`CSS_THEME_NOT_FOUND`) */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    disable_admin_css_theme: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The theme's id */
+                theme_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The theme as it stands */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AdminCssTheme"];
+                };
+            };
+            /** @description No shared theme has that id (`CSS_THEME_NOT_FOUND`) */
             404: {
                 headers: {
                     [name: string]: unknown;
@@ -55762,7 +56120,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorEnvelope"];
                 };
             };
-            /** @description The folded name is taken (`CSS_THEME_NAME_TAKEN`) */
+            /** @description The folded name is taken (`CSS_THEME_NAME_TAKEN`) or the theme is disabled by an admin (`CSS_THEME_DISABLED`) */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -55888,6 +56246,139 @@ export interface operations {
             };
             /** @description Custom CSS is turned off on this server (`CUSTOM_CSS_TURNED_OFF`) */
             403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    list_shared_css_themes: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Shared CSS themes, alphabetical */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SharedCssThemeSummary"][];
+                };
+            };
+        };
+    };
+    apply_shared_css_theme: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The theme's id */
+                theme_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Your appearance with the shared theme applied */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MyAppearance"];
+                };
+            };
+            /** @description The stored sheet is now refused (`CUSTOM_CSS_REFUSED`, its problems in `details`) or too long (`CUSTOM_CSS_TOO_LONG`) */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Custom CSS is turned off on this server (`CUSTOM_CSS_TURNED_OFF`) */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description No shared theme has that id (`CSS_THEME_NOT_FOUND`) */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    fork_shared_css_theme: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The theme's id */
+                theme_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CssThemeFork"];
+            };
+        };
+        responses: {
+            /** @description The new private theme */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CssTheme"];
+                };
+            };
+            /** @description The name is invalid (`CSS_THEME_NAME_INVALID`), the stored sheet empty (`CSS_THEME_EMPTY`), refused (`CUSTOM_CSS_REFUSED`, its problems in `details`) or too long (`CUSTOM_CSS_TOO_LONG`) */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Custom CSS is turned off on this server (`CUSTOM_CSS_TURNED_OFF`) */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description No shared theme has that id (`CSS_THEME_NOT_FOUND`) */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description The folded name is taken (`CSS_THEME_NAME_TAKEN`) or the theme limit is reached (`CSS_THEME_LIMIT_REACHED`) */
+            409: {
                 headers: {
                     [name: string]: unknown;
                 };

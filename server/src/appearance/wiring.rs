@@ -67,5 +67,11 @@ pub fn routes() -> Routes<AppearanceSetup> {
             h::delete_my_css_theme
         ))
         .user(routes!(h::apply_my_css_theme))
+        .user(routes!(h::list_shared_css_themes))
+        .user(routes!(h::apply_shared_css_theme))
+        .user(routes!(h::fork_shared_css_theme))
+        .admin(routes!(h::list_admin_css_themes))
+        .admin(routes!(h::get_admin_css_theme, h::delete_admin_css_theme))
+        .admin(routes!(h::disable_admin_css_theme))
         .admin(routes!(h::get_site_appearance, h::put_site_appearance))
 }

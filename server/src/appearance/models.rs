@@ -3,7 +3,7 @@
 use serde::{Deserialize, Deserializer, Serialize};
 use utoipa::ToSchema;
 
-use super::{ThemeChoice, TrackPopularityFlames};
+use super::{CssThemeVisibility, ThemeChoice, TrackPopularityFlames};
 
 /// Everything the browser needs to paint the caller's pages.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, ToSchema)]
@@ -148,6 +148,11 @@ pub struct CssTheme {
     pub created_at: i64,
     /// When it last changed, unix milliseconds.
     pub updated_at: i64,
+    /// Who besides the owner may read it; private until shared.
+    pub visibility: CssThemeVisibility,
+    /// True while an admin has disabled this shared theme, so it answers
+    /// 404 to everyone but its owner and cannot be shared again.
+    pub disabled: bool,
 }
 
 /// One theme in a list: never the sheet itself.
@@ -163,6 +168,81 @@ pub struct CssThemeSummary {
     pub updated_at: i64,
     /// The sheet's length in characters.
     pub length: u64,
+    /// Who besides the owner may read it; private until shared.
+    pub visibility: CssThemeVisibility,
+    /// True while an admin has disabled this shared theme.
+    pub disabled: bool,
+}
+
+/// One shared theme in a list: how its owner is named, never their id or
+/// email, and never the sheet itself.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, ToSchema)]
+pub struct SharedCssThemeSummary {
+    /// The theme's id.
+    pub id: String,
+    /// The name its owner gave it.
+    pub name: String,
+    /// The owner's display name.
+    pub owner_display_name: String,
+    /// The theme's current revision.
+    pub revision: i64,
+    /// When it last changed, unix milliseconds.
+    pub updated_at: i64,
+    /// The sheet's length in characters.
+    pub length: u64,
+}
+
+/// Fork a shared theme as a new private theme of the caller's. Left out,
+/// the copy takes the shared theme's name.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, ToSchema)]
+pub struct CssThemeFork {
+    /// The new theme's name; surrounding whitespace is trimmed.
+    #[serde(default, deserialize_with = "present")]
+    #[schema(nullable = false)]
+    pub name: Option<String>,
+}
+
+/// One shared theme in an admin's list, disabled ones included: never a
+/// private theme, and never the sheet itself.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, ToSchema)]
+pub struct AdminCssThemeSummary {
+    /// The theme's id.
+    pub id: String,
+    /// The name its owner gave it.
+    pub name: String,
+    /// The owner's display name.
+    pub owner_display_name: String,
+    /// The theme's current revision.
+    pub revision: i64,
+    /// When it last changed, unix milliseconds.
+    pub updated_at: i64,
+    /// True while an admin has disabled this theme.
+    pub disabled: bool,
+    /// The sheet's length in characters.
+    pub length: u64,
+}
+
+/// One shared theme in full, for an admin's review, disabled ones included.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, ToSchema)]
+pub struct AdminCssTheme {
+    /// The theme's id.
+    pub id: String,
+    /// The name its owner gave it.
+    pub name: String,
+    /// The sheet it holds.
+    pub css: String,
+    /// 1 when created; up by one each time the sheet itself changes.
+    pub revision: i64,
+    /// The lower-case SHA-256 of the exact sheet.
+    pub content_hash: String,
+    /// When it was created, unix milliseconds.
+    pub created_at: i64,
+    /// When it last changed, unix milliseconds.
+    pub updated_at: i64,
+    /// The owner's display name.
+    pub owner_display_name: String,
+    /// True while an admin has disabled this theme.
+    pub disabled: bool,
 }
 
 /// Save the caller's current CSS under a name, as a new theme.
@@ -186,4 +266,9 @@ pub struct CssThemeUpdate {
     #[serde(default, deserialize_with = "present")]
     #[schema(nullable = false)]
     pub css: Option<String>,
+    /// Who may read it besides the owner. Sharing never changes the sheet,
+    /// its revision or its hash.
+    #[serde(default, deserialize_with = "present")]
+    #[schema(nullable = false)]
+    pub visibility: Option<CssThemeVisibility>,
 }

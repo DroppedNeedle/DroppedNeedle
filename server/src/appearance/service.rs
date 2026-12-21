@@ -12,10 +12,15 @@ use sha2::{Digest as _, Sha256};
 
 use super::check::{self, CssProblem, CssRules, Limit};
 use super::models::{
-    AppearanceImported, AppearanceUpdate, CssSave, CssTheme, CssThemeCreate, CssThemeSummary,
-    CssThemeUpdate, CustomCssSummary, CustomCssUpdate, MyAppearance, MyCustomCss, SiteAppearance,
+    AdminCssTheme, AdminCssThemeSummary, AppearanceImported, AppearanceUpdate, CssSave, CssTheme,
+    CssThemeCreate, CssThemeFork, CssThemeSummary, CssThemeUpdate, CustomCssSummary,
+    CustomCssUpdate, MyAppearance, MyCustomCss, SharedCssThemeSummary, SiteAppearance,
 };
-use super::store::{AppearanceStore, Change, Stored, StoredTheme, StoredThemeSummary, Written};
+use super::store::{
+    AppearanceStore, Change, Stored, StoredAdminTheme, StoredAdminThemeSummary,
+    StoredSharedThemeSummary, StoredTheme, StoredThemeSummary, Written,
+};
+use crate::appearance::CssThemeVisibility;
 
 /// Why a change was not saved.
 #[derive(Debug)]
@@ -39,6 +44,8 @@ pub enum AppearanceError {
     ThemeLimitReached,
     /// A theme's sheet is empty or only whitespace.
     ThemeCssEmpty,
+    /// An admin has disabled the theme, so it cannot be shared again.
+    ThemeDisabled,
     /// The database could not answer.
     Store(DbError),
 }
@@ -60,6 +67,7 @@ impl fmt::Display for AppearanceError {
             Self::ThemeNameTaken => write!(f, "CSS theme name taken"),
             Self::ThemeLimitReached => write!(f, "CSS theme limit reached"),
             Self::ThemeCssEmpty => write!(f, "empty CSS theme sheet"),
+            Self::ThemeDisabled => write!(f, "CSS theme disabled by an admin"),
             Self::Store(error) => write!(f, "appearance store failed: {error}"),
         }
     }
@@ -284,6 +292,8 @@ fn theme_view(theme: StoredTheme) -> CssTheme {
         content_hash: theme.content_hash,
         created_at: theme.created_at,
         updated_at: theme.updated_at,
+        visibility: theme.visibility,
+        disabled: theme.disabled_at.is_some(),
     }
 }
 
@@ -294,6 +304,45 @@ fn theme_summary_view(theme: StoredThemeSummary) -> CssThemeSummary {
         revision: theme.revision,
         updated_at: theme.updated_at,
         length: u64::try_from(theme.length).unwrap_or(u64::MAX),
+        visibility: theme.visibility,
+        disabled: theme.disabled,
+    }
+}
+
+fn shared_summary_view(theme: StoredSharedThemeSummary) -> SharedCssThemeSummary {
+    SharedCssThemeSummary {
+        id: theme.id,
+        name: theme.name,
+        owner_display_name: theme.owner_display_name,
+        revision: theme.revision,
+        updated_at: theme.updated_at,
+        length: u64::try_from(theme.length).unwrap_or(u64::MAX),
+    }
+}
+
+fn admin_summary_view(theme: StoredAdminThemeSummary) -> AdminCssThemeSummary {
+    AdminCssThemeSummary {
+        id: theme.id,
+        name: theme.name,
+        owner_display_name: theme.owner_display_name,
+        revision: theme.revision,
+        updated_at: theme.updated_at,
+        disabled: theme.disabled,
+        length: u64::try_from(theme.length).unwrap_or(u64::MAX),
+    }
+}
+
+fn admin_view(theme: StoredAdminTheme) -> AdminCssTheme {
+    AdminCssTheme {
+        id: theme.id,
+        name: theme.name,
+        css: theme.css,
+        revision: theme.revision,
+        content_hash: theme.content_hash,
+        created_at: theme.created_at,
+        updated_at: theme.updated_at,
+        owner_display_name: theme.owner_display_name,
+        disabled: theme.disabled,
     }
 }
 
@@ -344,9 +393,14 @@ pub async fn create_theme(
     Ok(theme_view(theme))
 }
 
-/// Change one of the caller's themes: its name, its sheet, or both. A
-/// field left out keeps its value; an update that changes nothing writes
-/// nothing. Ownership answers first, before any field is checked.
+/// Change one of the caller's themes: its name, its sheet, its sharing, or
+/// any of them. A field left out keeps its value; an update that changes
+/// nothing writes nothing. Ownership answers first, before any field is
+/// checked, then the name, then the disabled re-share refusal, then the
+/// site switch before the sheet check on a CSS-carrying write. Sharing is
+/// metadata like a rename: it is allowed while the site switch is off, and
+/// while an admin has the theme disabled the owner may still rename it,
+/// change its sheet, unshare and delete it, but not share it again.
 pub async fn update_theme(
     store: &AppearanceStore,
     site: &SiteAppearance,
@@ -356,12 +410,16 @@ pub async fn update_theme(
     update: CssThemeUpdate,
 ) -> Result<CssTheme, AppearanceError> {
     // Ownership answers first; the write below re-reads the row in its
-    // transaction, so this read decides only the 404.
-    let _current = store
+    // transaction, so this read decides only the 404 (and the disabled
+    // refusal the write then re-checks).
+    let current = store
         .get_theme(user_id, theme_id)
         .await?
         .ok_or(AppearanceError::ThemeNotFound)?;
     let name = update.name.as_deref().map(checked_theme_name).transpose()?;
+    if update.visibility == Some(CssThemeVisibility::Shared) && current.disabled_at.is_some() {
+        return Err(AppearanceError::ThemeDisabled);
+    }
     if update.css.is_some() && !site.allow_user_css {
         return Err(AppearanceError::TurnedOff);
     }
@@ -372,7 +430,9 @@ pub async fn update_theme(
         .css
         .as_ref()
         .map(|css| (css.clone(), theme_hash(css)));
-    let theme = store.update_theme(user_id, theme_id, name, css).await?;
+    let theme = store
+        .update_theme(user_id, theme_id, name, css, update.visibility)
+        .await?;
     Ok(theme_view(theme))
 }
 
@@ -384,6 +444,32 @@ pub async fn delete_theme(
     theme_id: &str,
 ) -> Result<(), AppearanceError> {
     store.delete_theme(user_id, theme_id).await
+}
+
+/// Put `css` on as the caller's CSS through the usual save, which checks
+/// the site switch and the sheet once so only their CSS (and its switch)
+/// changes.
+async fn apply_sheet(
+    store: &AppearanceStore,
+    site: SiteAppearance,
+    rules: &CssRules,
+    user_id: &str,
+    css: String,
+) -> Result<MyAppearance, AppearanceError> {
+    save(
+        store,
+        site,
+        rules,
+        user_id,
+        AppearanceUpdate {
+            custom_css: Some(CustomCssUpdate {
+                text: Some(css),
+                enabled: Some(true),
+            }),
+            ..AppearanceUpdate::default()
+        },
+    )
+    .await
 }
 
 /// Put one of the caller's themes on as their CSS through the usual save,
@@ -400,20 +486,112 @@ pub async fn apply_theme(
         .get_theme(user_id, theme_id)
         .await?
         .ok_or(AppearanceError::ThemeNotFound)?;
-    save(
+    apply_sheet(store, site, rules, user_id, theme.css).await
+}
+
+/// Other people's shared themes as summaries, alphabetical by folded
+/// name: shared and not disabled only, and never the caller's own, which
+/// stay in their own list.
+pub async fn list_shared_themes(
+    store: &AppearanceStore,
+    user_id: &str,
+) -> Result<Vec<SharedCssThemeSummary>, AppearanceError> {
+    Ok(store
+        .list_shared_themes(user_id)
+        .await?
+        .into_iter()
+        .map(shared_summary_view)
+        .collect())
+}
+
+/// Put a shared theme on as the caller's CSS through the usual save, which
+/// checks the site switch and the sheet once. The shared row is never
+/// written, and no duplicate check is made against the caller's themes.
+pub async fn apply_shared_theme(
+    store: &AppearanceStore,
+    site: SiteAppearance,
+    rules: &CssRules,
+    user_id: &str,
+    theme_id: &str,
+) -> Result<MyAppearance, AppearanceError> {
+    let theme = store
+        .get_shared_theme(theme_id)
+        .await?
+        .ok_or(AppearanceError::ThemeNotFound)?;
+    apply_sheet(store, site, rules, user_id, theme.css).await
+}
+
+/// Fork a shared theme as a new private theme of the caller's. The name
+/// defaults to the shared theme's; the name rules, the site switch and the
+/// sheet check run as for a fresh save, in that order, after the shared
+/// lookup. The shared original is never written.
+pub async fn fork_shared_theme(
+    store: &AppearanceStore,
+    site: &SiteAppearance,
+    rules: &CssRules,
+    user_id: &str,
+    theme_id: &str,
+    fork: CssThemeFork,
+) -> Result<CssTheme, AppearanceError> {
+    let theme = store
+        .get_shared_theme(theme_id)
+        .await?
+        .ok_or(AppearanceError::ThemeNotFound)?;
+    create_theme(
         store,
         site,
         rules,
         user_id,
-        AppearanceUpdate {
-            custom_css: Some(CustomCssUpdate {
-                text: Some(theme.css),
-                enabled: Some(true),
-            }),
-            ..AppearanceUpdate::default()
+        CssThemeCreate {
+            name: fork.name.unwrap_or(theme.name),
+            css: theme.css,
         },
     )
     .await
+}
+
+/// Every shared theme as an admin summary, disabled ones included. Private
+/// themes are never listed.
+pub async fn list_admin_themes(
+    store: &AppearanceStore,
+) -> Result<Vec<AdminCssThemeSummary>, AppearanceError> {
+    Ok(store
+        .list_admin_themes()
+        .await?
+        .into_iter()
+        .map(admin_summary_view)
+        .collect())
+}
+
+/// One shared theme in full for an admin, disabled or not. A private or
+/// unknown id answers as unknown.
+pub async fn get_admin_theme(
+    store: &AppearanceStore,
+    theme_id: &str,
+) -> Result<AdminCssTheme, AppearanceError> {
+    let theme = store
+        .get_admin_theme(theme_id)
+        .await?
+        .ok_or(AppearanceError::ThemeNotFound)?;
+    Ok(admin_view(theme))
+}
+
+/// Disable one shared theme. Disabling again changes nothing. No one's
+/// current CSS or save history is touched.
+pub async fn disable_admin_theme(
+    store: &AppearanceStore,
+    theme_id: &str,
+) -> Result<AdminCssTheme, AppearanceError> {
+    Ok(admin_view(store.disable_theme(theme_id).await?))
+}
+
+/// Delete one shared theme. No one's current CSS or save history is
+/// touched; a private or unknown id answers as unknown.
+pub async fn delete_admin_theme(
+    store: &AppearanceStore,
+    theme_id: &str,
+) -> Result<(), AppearanceError> {
+    store.delete_admin_theme(theme_id).await
 }
 
 /// What an admin sees of a person's CSS.
