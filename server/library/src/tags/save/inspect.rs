@@ -22,7 +22,10 @@ use super::id3_upgrade::is_mixed_v23;
 use super::kept::{PicturesPlan, TagsKept};
 use super::mp4::{Mp4, Mp4AtomTruth, parse_mp4_atoms_from_moov};
 use super::raw_header;
-use super::vorbis::{Vorbis, VorbisTruth, parse_vorbis_payload, without_empty_values};
+use super::vorbis::{
+    Vorbis, VorbisTruth, parse_vorbis_payload, parse_vorbis_payload_healed, payload_has_non_utf8,
+    without_empty_values,
+};
 use super::{PictureSpec, Refusal, TagEdit, TagFormat, check_writable, refused};
 use crate::tags::{AudioFormat, TagsError, TrackFile, format_for_path};
 
@@ -138,7 +141,7 @@ impl InspectedFile {
                 Id3::kept_for_edits(truth.clone(), pictures, edits).map_err(unreadable)?
             }
             ParsedTruth::Vorbis(Some(truth)) => {
-                Vorbis::kept(truth.clone(), pictures).map_err(unreadable)?
+                Vorbis::kept_for_edits(truth.clone(), pictures, edits).map_err(unreadable)?
             }
             ParsedTruth::Mp4(Some(truth)) => {
                 Mp4::kept(truth.clone(), pictures).map_err(unreadable)?
@@ -821,7 +824,8 @@ struct OggScan {
     packet0: Result<Vec<u8>, String>,
     comment_payload: Result<Vec<u8>, String>,
     audio_bounds: Result<(), String>,
-    needs_healing: bool,
+    layout_healable: bool,
+    has_trailing_garbage: bool,
 }
 
 fn inspect_ogg(
@@ -833,12 +837,25 @@ fn inspect_ogg(
 ) -> std::io::Result<InspectedFile> {
     let scan = scan_ogg_file(file, file_len, check_healing)?;
     let no_inventory = |detail: String| Refusal::NoByteInventory { detail };
+    let comment_needs_heal = check_healing
+        && scan.layout_healable
+        && scan
+            .comment_payload
+            .as_ref()
+            .is_ok_and(|payload| payload_has_non_utf8(payload));
+    let needs_healing = (check_healing && scan.has_trailing_garbage) || comment_needs_heal;
     let parsed = scan
         .comment_payload
-        .and_then(|payload| parse_vorbis_payload(&payload))
+        .and_then(|payload| {
+            if comment_needs_heal {
+                parse_vorbis_payload_healed(&payload)
+            } else {
+                parse_vorbis_payload(&payload)
+            }
+        })
         .map(|truth| ParsedTruth::Vorbis(Some(without_empty_values(truth))))
         .map_err(no_inventory);
-    let audio_bounds = if scan.needs_healing {
+    let audio_bounds = if check_healing && scan.has_trailing_garbage {
         Ok(())
     } else {
         scan.audio_bounds
@@ -862,7 +879,7 @@ fn inspect_ogg(
         parsed,
         pictures,
         audio_bounds,
-        needs_healing: scan.needs_healing,
+        needs_healing,
     })
 }
 
@@ -1085,13 +1102,14 @@ fn scan_ogg_file(file: &mut File, file_len: u64, check_healing: bool) -> std::io
         Some(err) => Err(err),
     };
 
-    let needs_healing =
-        check_healing && layout_valid && layout_audio_started && layout_ogg_end < file_len;
+    let layout_healable = layout_valid && layout_audio_started;
+    let has_trailing_garbage = layout_healable && layout_ogg_end < file_len;
 
     Ok(OggScan {
         packet0: packet0_res,
         comment_payload,
         audio_bounds,
-        needs_healing,
+        layout_healable,
+        has_trailing_garbage,
     })
 }

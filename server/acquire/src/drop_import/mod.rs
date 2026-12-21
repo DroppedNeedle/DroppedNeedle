@@ -2220,6 +2220,7 @@ fn put_off(deferred: intake::Deferred) -> (Reason, Option<String>, Reason) {
         Reason::LibraryFolderMissing => (Reason::LibraryFolderMissing, Some(deferred.detail)),
         Reason::LibraryOff => (Reason::LibraryOff, None),
         Reason::AcoustidUnavailable => (Reason::AcoustidUnavailable, None),
+        Reason::Corrupt => (Reason::Corrupt, None),
         _ => (Reason::LibraryUnavailable, None),
     };
     let told = match deferred.reason {
@@ -2402,5 +2403,22 @@ fn remove_empty_dirs(root: &Path) {
     walk(root);
     if std::fs::remove_dir(root).is_err() {
         tracing::debug!(dir = %root.display(), "drop staging folder kept: files remain");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn put_off_preserves_corrupt_without_leaking_temp_path() {
+        let (reason, specifics, told) = put_off(intake::Deferred {
+            reason: Reason::Corrupt,
+            detail: "tag write refused for '.droppedneedle-management-1.tmp.flac': no byte inventory possible: comment 'COMMENT' is not UTF-8".to_owned(),
+            outage: false,
+        });
+        assert_eq!(reason, Reason::Corrupt);
+        assert_eq!(specifics, None);
+        assert_eq!(told, Reason::Corrupt);
     }
 }

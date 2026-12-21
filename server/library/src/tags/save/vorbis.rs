@@ -3,6 +3,7 @@
 //! post-save verify.
 
 use std::collections::BTreeMap;
+use std::io::Write;
 use std::path::Path;
 
 use lofty::config::WriteOptions;
@@ -11,7 +12,7 @@ use lofty::ogg::tag::VorbisComments;
 use lofty::tag::{TagExt as _, TagType};
 
 use super::document::{FieldDocument, FieldRead, collect_reads};
-use super::edit::{foreign, supersede};
+use super::edit::{foreign, resolve_edits, supersede};
 use super::kept::{PicturesPlan, TagsKept};
 use super::{PictureSpec, Refusal, TagEdit, TagFormat, lofty_picture, mismatch, save_failed};
 use crate::tags::AudioFormat;
@@ -66,22 +67,36 @@ impl TagFormat for Vorbis {
                 detail: TWO_BLOCKS_REFUSAL.to_owned(),
             });
         }
+        if truth.non_utf8_vendor.is_some() {
+            return Err(Refusal::NoByteInventory {
+                detail: "vendor is not UTF-8".to_owned(),
+            });
+        }
         Ok(truth)
+    }
+
+    fn check_edits(
+        truth: Option<&VorbisTruth>,
+        edits: &[VorbisEdit],
+        _pictures_edited: bool,
+    ) -> Result<(), Refusal> {
+        let Some(truth) = truth else {
+            return Ok(());
+        };
+        for (key, _) in &truth.non_utf8 {
+            if !edits.iter().any(|edit| edit.key.eq_ignore_ascii_case(key)) {
+                return Err(Refusal::NoByteInventory {
+                    detail: format!("comment '{key}' is not UTF-8"),
+                });
+            }
+        }
+        Ok(())
     }
 
     /// Every item is listed or owned by a field, so nothing is left
     /// alone; a comment the save would refuse is named instead.
-    fn kept(truth: VorbisTruth, _pictures: PicturesPlan) -> Result<TagsKept, Refusal> {
-        if let Some((upper, variants)) = mixed_spelling(&truth) {
-            return Ok(TagsKept::refused(format!(
-                "The file spells its {upper} tag more than one way ({}), so saving its tags would merge them.",
-                variants.join(", ")
-            )));
-        }
-        if truth.earlier_block_lost {
-            return Ok(TagsKept::refused(TWO_BLOCKS_REFUSAL.to_owned()));
-        }
-        Ok(TagsKept::default())
+    fn kept(truth: VorbisTruth, pictures: PicturesPlan) -> Result<TagsKept, Refusal> {
+        Self::kept_for_edits(truth, pictures, &[])
     }
 
     /// lofty's `insert_picture` keeps one picture of type 1 or 2 (the file
@@ -141,10 +156,7 @@ impl TagFormat for Vorbis {
         // Spellings are matched without case on write, so a key the file
         // also spells another way is refused rather than touched.
         let blocked = truth.is_some_and(|truth| {
-            truth
-                .pairs
-                .iter()
-                .any(|(held, _)| held.eq_ignore_ascii_case(rest) && held != rest)
+            truth_keys(truth).any(|held| held.eq_ignore_ascii_case(rest) && held != rest)
         });
         if blocked {
             return Err(Refusal::NoByteInventory {
@@ -244,6 +256,54 @@ impl TagFormat for Vorbis {
     }
 }
 
+impl Vorbis {
+    /// What a save applying `edits` and `pictures` can keep of `truth`.
+    pub(super) fn kept_for_edits(
+        truth: VorbisTruth,
+        _pictures: PicturesPlan,
+        edits: &[TagEdit],
+    ) -> Result<TagsKept, Refusal> {
+        if let Some((upper, variants)) = mixed_spelling(&truth) {
+            return Ok(TagsKept::refused(format!(
+                "The file spells its {upper} tag more than one way ({}), so saving its tags would merge them.",
+                variants.join(", ")
+            )));
+        }
+        if truth.earlier_block_lost {
+            return Ok(TagsKept::refused(TWO_BLOCKS_REFUSAL.to_owned()));
+        }
+        if truth.non_utf8_vendor.is_some() {
+            return Ok(TagsKept::refused(
+                "The file's vendor tag is not valid UTF-8, so saving its tags would lose it."
+                    .to_owned(),
+            ));
+        }
+        if !truth.non_utf8.is_empty() {
+            let resolved = resolve_edits::<Self>(Some(&truth), edits)?;
+            for (key, _) in &truth.non_utf8 {
+                if !resolved
+                    .iter()
+                    .any(|edit| edit.key.eq_ignore_ascii_case(key))
+                {
+                    return Ok(TagsKept::refused(format!(
+                        "The file's {key} tag is not valid UTF-8, so saving other tags would lose it."
+                    )));
+                }
+            }
+        }
+        Ok(TagsKept::default())
+    }
+}
+
+/// Every key present in `truth`, across valid UTF-8 and non-UTF-8 comments.
+fn truth_keys(truth: &VorbisTruth) -> impl Iterator<Item = &str> {
+    truth
+        .pairs
+        .iter()
+        .map(|(k, _)| k.as_str())
+        .chain(truth.non_utf8.iter().map(|(k, _)| k.as_str()))
+}
+
 /// The tag without its empty comments (`LYRICS=`, `BAND=`), which lofty
 /// drops on save.
 pub(super) fn without_empty_values(mut truth: VorbisTruth) -> VorbisTruth {
@@ -256,10 +316,10 @@ pub(super) fn without_empty_values(mut truth: VorbisTruth) -> VorbisTruth {
 /// keys with one spelling are ordinary multi-values.
 fn mixed_spelling(truth: &VorbisTruth) -> Option<(String, Vec<String>)> {
     let mut spellings: BTreeMap<String, Vec<String>> = BTreeMap::new();
-    for (key, _) in &truth.pairs {
+    for key in truth_keys(truth) {
         let entry = spellings.entry(key.to_ascii_uppercase()).or_default();
-        if !entry.contains(key) {
-            entry.push(key.clone());
+        if !entry.iter().any(|known| known == key) {
+            entry.push(key.to_owned());
         }
     }
     spellings
@@ -305,9 +365,21 @@ fn vorbis_native(truth: &VorbisTruth) -> BTreeMap<String, Vec<String>> {
 pub(super) struct VorbisTruth {
     pub(super) vendor: String,
     pub(super) pairs: Vec<(String, String)>,
+    /// Comments with valid ASCII Vorbis keys whose raw value bytes are not UTF-8.
+    pub(super) non_utf8: Vec<(String, Vec<u8>)>,
+    /// Raw vendor bytes when the vendor string itself is not UTF-8.
+    pub(super) non_utf8_vendor: Option<Vec<u8>>,
     /// A FLAC stream holds an earlier comment block with a tag this one
     /// lacks (or one that does not read), which a save would drop.
     pub(super) earlier_block_lost: bool,
+}
+
+/// True when `bytes` holds a structurally valid Vorbis comment with non-UTF-8
+/// comment value or vendor bytes (so non-import edits can capture raw-header Undo).
+pub(crate) fn file_has_non_utf8_vorbis(format: AudioFormat, bytes: &[u8]) -> bool {
+    parse_vorbis_truth(format, bytes).is_ok_and(|truth| {
+        truth.is_some_and(|truth| truth.non_utf8_vendor.is_some() || !truth.non_utf8.is_empty())
+    })
 }
 
 /// Vorbis field rule, mirroring lofty's own check: ASCII 0x20-0x7D
@@ -351,18 +423,20 @@ fn parse_vorbis_truth(format: AudioFormat, bytes: &[u8]) -> Result<Option<Vorbis
 
 /// Whether every non-empty pair of an earlier comment block is also in
 /// the last block's `pairs`, its key matched without case. A block that
-/// does not read is not.
+/// does not read or holds non-UTF-8 bytes is not.
 fn block_kept_in(block: &[u8], pairs: &[(String, String)]) -> bool {
     parse_vorbis_payload(block).is_ok_and(|earlier| {
-        earlier
-            .pairs
-            .iter()
-            .filter(|(_, value)| !value.is_empty())
-            .all(|(key, value)| {
-                pairs
-                    .iter()
-                    .any(|(held, held_value)| held.eq_ignore_ascii_case(key) && held_value == value)
-            })
+        earlier.non_utf8_vendor.is_none()
+            && earlier.non_utf8.is_empty()
+            && earlier
+                .pairs
+                .iter()
+                .filter(|(_, value)| !value.is_empty())
+                .all(|(key, value)| {
+                    pairs.iter().any(|(held, held_value)| {
+                        held.eq_ignore_ascii_case(key) && held_value == value
+                    })
+                })
     })
 }
 
@@ -440,7 +514,7 @@ pub(super) fn ogg_is_opus(bytes: &[u8]) -> Result<bool, String> {
 /// Sniffs the packet's own magic prefix (`OpusTags` vs `\x03vorbis`) rather
 /// than relying on the extension, since `.ogg` containers can carry Opus
 /// streams as well as Vorbis.
-fn ogg_comment_packet(bytes: &[u8]) -> Result<Option<Vec<u8>>, String> {
+pub(super) fn ogg_comment_packet(bytes: &[u8]) -> Result<Option<Vec<u8>>, String> {
     let mut comment = None;
     ogg_packets(bytes, |stream, index, data| {
         if stream == 0 && index == 1 {
@@ -551,7 +625,69 @@ pub(super) fn ogg_packets(
     Ok(())
 }
 
+/// Decode valid UTF-8 unchanged; otherwise map bytes through WHATWG
+/// Windows-1252 (`0x80..=0x9F` table, 1:1 Unicode code point elsewhere).
+pub(super) fn decode_legacy_vorbis_bytes(bytes: &[u8]) -> String {
+    const WIN1252_80_9F: [char; 32] = [
+        '\u{20AC}', '\u{0081}', '\u{201A}', '\u{0192}', '\u{201E}', '\u{2026}', '\u{2020}',
+        '\u{2021}', '\u{02C6}', '\u{2030}', '\u{0160}', '\u{2039}', '\u{0152}', '\u{008D}',
+        '\u{017D}', '\u{008F}', '\u{0090}', '\u{2018}', '\u{2019}', '\u{201C}', '\u{201D}',
+        '\u{2022}', '\u{2013}', '\u{2014}', '\u{02DC}', '\u{2122}', '\u{0161}', '\u{203A}',
+        '\u{0153}', '\u{009D}', '\u{017E}', '\u{0178}',
+    ];
+    if let Ok(text) = std::str::from_utf8(bytes) {
+        return text.to_owned();
+    }
+    let mut out = String::with_capacity(bytes.len());
+    for &byte in bytes {
+        let ch = if (0x80..=0x9F).contains(&byte) {
+            WIN1252_80_9F[usize::from(byte - 0x80)]
+        } else {
+            char::from(byte)
+        };
+        out.push(ch);
+    }
+    out
+}
+
+pub(super) fn encode_vorbis_comment_block(
+    vendor: &str,
+    pairs: &[(String, String)],
+) -> Result<Vec<u8>, String> {
+    let vendor_bytes = vendor.as_bytes();
+    let vendor_len = u32::try_from(vendor_bytes.len())
+        .map_err(|_| "Vorbis vendor string too long".to_owned())?;
+    let count = u32::try_from(pairs.len()).map_err(|_| "too many Vorbis comments".to_owned())?;
+    let mut out = Vec::new();
+    out.extend_from_slice(&vendor_len.to_le_bytes());
+    out.extend_from_slice(vendor_bytes);
+    out.extend_from_slice(&count.to_le_bytes());
+    for (key, value) in pairs {
+        let entry = format!("{key}={value}");
+        let entry_len =
+            u32::try_from(entry.len()).map_err(|_| "Vorbis comment too long".to_owned())?;
+        out.extend_from_slice(&entry_len.to_le_bytes());
+        out.extend_from_slice(entry.as_bytes());
+    }
+    Ok(out)
+}
+
 pub(super) fn parse_vorbis_payload(payload: &[u8]) -> Result<VorbisTruth, String> {
+    parse_vorbis_payload_inner(payload, false)
+}
+
+pub(super) fn parse_vorbis_payload_healed(payload: &[u8]) -> Result<VorbisTruth, String> {
+    parse_vorbis_payload_inner(payload, true)
+}
+
+/// True only when `payload` parses structurally and carries non-UTF-8 vendor
+/// or comment value bytes (returns `false` on structurally corrupt blocks).
+pub(super) fn payload_has_non_utf8(payload: &[u8]) -> bool {
+    parse_vorbis_payload(payload)
+        .is_ok_and(|truth| truth.non_utf8_vendor.is_some() || !truth.non_utf8.is_empty())
+}
+
+fn parse_vorbis_payload_inner(payload: &[u8], heal: bool) -> Result<VorbisTruth, String> {
     let mut cursor = 0;
     let take = |cursor: &mut usize, len: usize| -> Result<&[u8], String> {
         if *cursor + len > payload.len() {
@@ -569,25 +705,35 @@ pub(super) fn parse_vorbis_payload(payload: &[u8]) -> Result<VorbisTruth, String
         ) as usize)
     };
     let vendor_len = take_u32(&mut cursor)?;
-    let vendor = std::str::from_utf8(take(&mut cursor, vendor_len)?)
-        .map_err(|_| "vendor is not UTF-8".to_owned())?
-        .to_owned();
+    let raw_vendor = take(&mut cursor, vendor_len)?;
+    let (vendor, non_utf8_vendor) = match std::str::from_utf8(raw_vendor) {
+        Ok(text) => (text.to_owned(), None),
+        Err(_) if heal => (decode_legacy_vorbis_bytes(raw_vendor), None),
+        Err(_) => (String::new(), Some(raw_vendor.to_vec())),
+    };
     let count = take_u32(&mut cursor)?;
     if count > 4096 {
         return Err("absurd comment count".to_owned());
     }
     let mut pairs = Vec::with_capacity(count.min(512));
+    let mut non_utf8 = Vec::new();
     for _ in 0..count {
         let len = take_u32(&mut cursor)?;
-        let raw = std::str::from_utf8(take(&mut cursor, len)?)
-            .map_err(|_| "comment is not UTF-8".to_owned())?;
-        let Some((key, value)) = raw.split_once('=') else {
+        let raw_entry = take(&mut cursor, len)?;
+        let Some(eq) = raw_entry.iter().position(|&byte| byte == b'=') else {
             return Err("comment without '=' cannot be inventoried".to_owned());
         };
+        let key = std::str::from_utf8(&raw_entry[..eq])
+            .map_err(|_| "comment key is not UTF-8".to_owned())?;
         if !valid_vorbis_key(key) {
             return Err(format!("invalid comment key '{key}'"));
         }
-        pairs.push((key.to_owned(), value.to_owned()));
+        let raw_value = &raw_entry[eq + 1..];
+        match std::str::from_utf8(raw_value) {
+            Ok(value) => pairs.push((key.to_owned(), value.to_owned())),
+            Err(_) if heal => pairs.push((key.to_owned(), decode_legacy_vorbis_bytes(raw_value))),
+            Err(_) => non_utf8.push((key.to_owned(), raw_value.to_vec())),
+        }
     }
     // A framing bit plus zero padding may follow Vorbis comments
     // (mutagen pads OGG comment packets); anything else is garbage.
@@ -601,17 +747,233 @@ pub(super) fn parse_vorbis_payload(payload: &[u8]) -> Result<VorbisTruth, String
     Ok(VorbisTruth {
         vendor,
         pairs,
+        non_utf8,
+        non_utf8_vendor,
         earlier_block_lost: false,
     })
 }
 
-fn vorbis_present(truth: Option<&VorbisTruth>, key: &str) -> bool {
-    truth.is_some_and(|truth| {
-        truth
-            .pairs
+/// Copy stream-0 audio pages (renumbering sequence numbers by `delta` and
+/// recomputing CRC-32) and copy any chained logical streams verbatim.
+pub(super) fn copy_ogg_audio_pages<W: Write>(
+    bytes: &[u8],
+    audio_pages_start: usize,
+    ogg_end: usize,
+    stream0_serial: u32,
+    delta: u32,
+    out: &mut W,
+) -> Result<(), String> {
+    let mut offset = audio_pages_start;
+    let mut in_stream0 = true;
+    let mut scratch = Vec::new();
+    while offset < ogg_end {
+        if offset + 27 > ogg_end || &bytes[offset..offset + 4] != b"OggS" {
+            return Err("corrupt Ogg page during rewrite".to_owned());
+        }
+        let header_type = bytes[offset + 5];
+        let serial = u32::from_le_bytes([
+            bytes[offset + 14],
+            bytes[offset + 15],
+            bytes[offset + 16],
+            bytes[offset + 17],
+        ]);
+        let seg_count = bytes[offset + 26] as usize;
+        let seg_end = offset + 27 + seg_count;
+        if seg_end > ogg_end {
+            return Err("truncated Ogg segment table".to_owned());
+        }
+        let body_len: usize = bytes[offset + 27..seg_end]
             .iter()
-            .any(|(name, _)| name.eq_ignore_ascii_case(key))
-    })
+            .map(|&l| usize::from(l))
+            .sum();
+        let page_end = seg_end + body_len;
+        if page_end > ogg_end {
+            return Err("truncated Ogg page during rewrite".to_owned());
+        }
+        if header_type & 0x02 != 0 {
+            // A chained logical stream started; leave it and everything after verbatim.
+            in_stream0 = false;
+        }
+        let page = &bytes[offset..page_end];
+        if in_stream0 && serial == stream0_serial && delta != 0 {
+            scratch.clear();
+            scratch.extend_from_slice(page);
+            let cur_seq = u32::from_le_bytes([scratch[18], scratch[19], scratch[20], scratch[21]]);
+            let new_seq = cur_seq.wrapping_add(delta);
+            scratch[18..22].copy_from_slice(&new_seq.to_le_bytes());
+            let crc = super::raw_header::ogg_page_crc32(&scratch);
+            scratch[22..26].copy_from_slice(&crc.to_le_bytes());
+            out.write_all(&scratch)
+                .map_err(|error| format!("Ogg rewrite failed: {error}"))?;
+        } else {
+            out.write_all(page)
+                .map_err(|error| format!("Ogg rewrite failed: {error}"))?;
+        }
+        offset = page_end;
+    }
+    Ok(())
+}
+
+fn write_ogg_packet_pages(
+    out: &mut Vec<u8>,
+    serial: u32,
+    seqno: &mut u32,
+    is_bos: bool,
+    is_eos: bool,
+    packet: &[u8],
+) {
+    let mut segments = Vec::with_capacity(packet.len() / 255 + 1);
+    let mut rem = packet.len();
+    while rem >= 255 {
+        segments.push(255u8);
+        rem -= 255;
+    }
+    segments.push(rem as u8);
+    let chunks: Vec<&[u8]> = segments.chunks(255).collect();
+    let mut data_offset = 0usize;
+    for (chunk_idx, table) in chunks.iter().enumerate() {
+        let is_first = chunk_idx == 0;
+        let is_last = chunk_idx + 1 == chunks.len();
+        let mut header_type = 0u8;
+        if is_first && is_bos {
+            header_type |= 0x02;
+        }
+        if !is_first {
+            header_type |= 0x01;
+        }
+        if is_last && is_eos {
+            header_type |= 0x04;
+        }
+        let granule: u64 = if is_last { 0 } else { u64::MAX };
+        let body_len: usize = table.iter().map(|&s| usize::from(s)).sum();
+        let page_start = out.len();
+        out.extend_from_slice(b"OggS");
+        out.push(0);
+        out.push(header_type);
+        out.extend_from_slice(&granule.to_le_bytes());
+        out.extend_from_slice(&serial.to_le_bytes());
+        out.extend_from_slice(&seqno.to_le_bytes());
+        out.extend_from_slice(&[0; 4]);
+        out.push(table.len() as u8);
+        out.extend_from_slice(table);
+        out.extend_from_slice(&packet[data_offset..data_offset + body_len]);
+        let crc = super::raw_header::ogg_page_crc32(&out[page_start..]);
+        out[page_start + 22..page_start + 26].copy_from_slice(&crc.to_le_bytes());
+        *seqno = seqno.wrapping_add(1);
+        data_offset += body_len;
+    }
+}
+
+/// Pure byte-level rewrite of stream 0's comment packet (`OpusTags` or
+/// `\x03vorbis`) with Windows-1252 healing, keeping packet 0, any Vorbis
+/// setup packet, embedded pictures, and chained logical streams untouched.
+pub(super) fn rewrite_ogg_comment_packet(
+    bytes: &[u8],
+    audio_pages_start: usize,
+    stream0_serial: u32,
+    orig_next_seqno: u32,
+) -> Result<Vec<u8>, String> {
+    let mut header_had_eos = false;
+    let mut scan = 0usize;
+    while scan < audio_pages_start {
+        if scan + 27 > audio_pages_start || &bytes[scan..scan + 4] != b"OggS" {
+            return Err("broken Ogg header page".to_owned());
+        }
+        let segs = bytes[scan + 26] as usize;
+        let seg_end = scan + 27 + segs;
+        if seg_end > audio_pages_start {
+            return Err("truncated Ogg header segment table".to_owned());
+        }
+        let body_len: usize = bytes[scan + 27..seg_end]
+            .iter()
+            .map(|&s| usize::from(s))
+            .sum();
+        let page_end = seg_end + body_len;
+        if page_end > audio_pages_start {
+            return Err("truncated Ogg header page body".to_owned());
+        }
+        header_had_eos = bytes[scan + 5] & 0x04 != 0;
+        scan = page_end;
+    }
+
+    let mut packet0 = None;
+    let mut packet1 = None;
+    let mut packet2 = None;
+    ogg_packets(&bytes[..audio_pages_start], |stream, index, data| {
+        if stream != 0 {
+            return false;
+        }
+        match index {
+            0 => packet0 = Some(data),
+            1 => packet1 = Some(data),
+            2 => {
+                packet2 = Some(data);
+                return false;
+            }
+            _ => return false,
+        }
+        true
+    })?;
+    let packet0 = packet0.ok_or_else(|| "Ogg identification packet missing".to_owned())?;
+    let packet1 = packet1.ok_or_else(|| "comment packet missing".to_owned())?;
+    let (is_opus, magic): (bool, &[u8]) = if packet0.starts_with(b"OpusHead") {
+        if !packet1.starts_with(b"OpusTags") {
+            return Err("second Opus packet is not OpusTags".to_owned());
+        }
+        (true, b"OpusTags")
+    } else if packet0.starts_with(b"\x01vorbis") {
+        if !packet1.starts_with(b"\x03vorbis") {
+            return Err("second Vorbis packet is not comments".to_owned());
+        }
+        (false, b"\x03vorbis")
+    } else {
+        return Err("Ogg stream 0 is neither Opus nor Vorbis".to_owned());
+    };
+    let mut healed = parse_vorbis_payload_healed(&packet1[magic.len()..])?;
+    healed.pairs.retain(|(_, value)| !value.is_empty());
+    let mut new_packet1 = Vec::with_capacity(packet1.len());
+    new_packet1.extend_from_slice(magic);
+    new_packet1.extend_from_slice(&encode_vorbis_comment_block(&healed.vendor, &healed.pairs)?);
+    if !is_opus {
+        new_packet1.push(0x01);
+    }
+
+    let mut out = Vec::with_capacity(bytes.len() + 64);
+    let mut seqno = 0u32;
+    write_ogg_packet_pages(&mut out, stream0_serial, &mut seqno, true, false, &packet0);
+    write_ogg_packet_pages(
+        &mut out,
+        stream0_serial,
+        &mut seqno,
+        false,
+        is_opus && header_had_eos,
+        &new_packet1,
+    );
+    if !is_opus {
+        let setup = packet2.ok_or_else(|| "Vorbis setup packet missing".to_owned())?;
+        write_ogg_packet_pages(
+            &mut out,
+            stream0_serial,
+            &mut seqno,
+            false,
+            header_had_eos,
+            &setup,
+        );
+    }
+    let delta = seqno.wrapping_sub(orig_next_seqno);
+    copy_ogg_audio_pages(
+        bytes,
+        audio_pages_start,
+        bytes.len(),
+        stream0_serial,
+        delta,
+        &mut out,
+    )?;
+    Ok(out)
+}
+
+fn vorbis_present(truth: Option<&VorbisTruth>, key: &str) -> bool {
+    truth.is_some_and(|truth| truth_keys(truth).any(|name| name.eq_ignore_ascii_case(key)))
 }
 
 /// The Vorbis keys a write of `field` updates: every spelling the file
@@ -688,6 +1050,14 @@ fn verify_vorbis(
         .map(|edit| (edit.key.to_ascii_uppercase(), &edit.values))
         .collect();
     let edited_keys: Vec<&str> = expected.iter().map(|(key, _)| key.as_str()).collect();
+    if let Some(after) = after {
+        if after.non_utf8_vendor.is_some() {
+            return mismatch("vendor is not UTF-8".to_owned());
+        }
+        if let Some((key, _)) = after.non_utf8.first() {
+            return mismatch(format!("comment '{key}' is not UTF-8"));
+        }
+    }
     match (had_tag, before, after) {
         (false, _, None) if expected.iter().all(|(_, values)| values.is_empty()) => {
             return Ok(());

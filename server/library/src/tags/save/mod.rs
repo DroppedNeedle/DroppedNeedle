@@ -72,6 +72,7 @@ pub use v2_captured::{CapturedAtom, CapturedTags, CapturedValue, document_from_c
 pub(crate) use id3::mixed_v23_date;
 pub(crate) use id3_edit::{as_v23_holds, joined_on_v23};
 pub(crate) use inspect::inspect_opened;
+pub(crate) use vorbis::file_has_non_utf8_vorbis;
 
 use std::fs::{self, File, OpenOptions};
 use std::io::ErrorKind;

@@ -99,7 +99,11 @@ first.
   values on text/`TXXX` frames other than `TSRC` (refusing cleanly if unmovable
   `LINK`/chapter frames block upgrade). Unrelated tags survive every mutation
   except empty Vorbis comments (`NAME=`), which read as absent and are dropped
-  on write.
+  on write. Edits replacing non-UTF-8 Vorbis values succeed cleanly (capturing
+  raw-header Undo for existing library tracks), untouched non-UTF-8 Vorbis
+  values or vendors refuse unless `normalize_tags` heals them via pure
+  byte-level FLAC/Ogg rewrite (Windows-1252 with raw-header Undo), and
+  `drop_import::put_off` preserves `Reason::Corrupt` without temp paths.
 - **Previews & Undo**: manual Apply uses the exact sealed preview and rejects
   stale state. Sole exception (`management/fill_in.rs`): applying a person's
   cache-only preview may add the `listenbrainz`, `lrclib`, `cover` and

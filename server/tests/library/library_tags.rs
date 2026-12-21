@@ -1915,6 +1915,380 @@ fn vorbis_total_spellings_update_and_restore() {
     assert_eq!(vorbis_values(&path, "TRACKTOTAL"), vec!["9"], "restore");
 }
 
+fn vorbis_raw_comment_block(vendor: &[u8], pairs: &[&[u8]], framing_bit: bool) -> Vec<u8> {
+    let mut out = Vec::new();
+    out.extend_from_slice(&(vendor.len() as u32).to_le_bytes());
+    out.extend_from_slice(vendor);
+    out.extend_from_slice(&(pairs.len() as u32).to_le_bytes());
+    for pair in pairs {
+        out.extend_from_slice(&(pair.len() as u32).to_le_bytes());
+        out.extend_from_slice(pair);
+    }
+    if framing_bit {
+        out.push(0x01);
+    }
+    out
+}
+
+fn flac_replace_comment_block(
+    path: &Path,
+    vendor: &[u8],
+    extra_raw_pairs: &[&[u8]],
+    drop_keys: &[&str],
+) {
+    let bytes = std::fs::read(path).unwrap();
+    assert_eq!(&bytes[..4], b"fLaC");
+    let mut blocks: Vec<(u8, Vec<u8>)> = Vec::new();
+    let mut offset = 4;
+    loop {
+        let header = bytes[offset];
+        let len = u32::from_be_bytes([0, bytes[offset + 1], bytes[offset + 2], bytes[offset + 3]])
+            as usize;
+        blocks.push((header & 0x7F, bytes[offset + 4..offset + 4 + len].to_vec()));
+        offset += 4 + len;
+        if header & 0x80 != 0 {
+            break;
+        }
+    }
+    let audio = bytes[offset..].to_vec();
+    let comments = blocks.iter_mut().find(|(kind, _)| *kind == 4).unwrap();
+    let payload = &comments.1;
+    let mut cursor = 0;
+    let old_vendor_len =
+        u32::from_le_bytes(payload[cursor..cursor + 4].try_into().unwrap()) as usize;
+    cursor += 4 + old_vendor_len;
+    let count = u32::from_le_bytes(payload[cursor..cursor + 4].try_into().unwrap()) as usize;
+    cursor += 4;
+    let mut pairs: Vec<Vec<u8>> = Vec::new();
+    for _ in 0..count {
+        let len = u32::from_le_bytes(payload[cursor..cursor + 4].try_into().unwrap()) as usize;
+        cursor += 4;
+        let pair = &payload[cursor..cursor + len];
+        cursor += len;
+        let keep = pair
+            .split(|&b| b == b'=')
+            .next()
+            .and_then(|k| std::str::from_utf8(k).ok())
+            .is_none_or(|k| !drop_keys.iter().any(|d| d.eq_ignore_ascii_case(k)));
+        if keep {
+            pairs.push(pair.to_vec());
+        }
+    }
+    for pair in extra_raw_pairs {
+        pairs.push(pair.to_vec());
+    }
+    let pair_refs: Vec<&[u8]> = pairs.iter().map(Vec::as_slice).collect();
+    comments.1 = vorbis_raw_comment_block(vendor, &pair_refs, false);
+    let mut out = b"fLaC".to_vec();
+    for (index, (kind, payload)) in blocks.iter().enumerate() {
+        let last = index + 1 == blocks.len();
+        out.push(kind | if last { 0x80 } else { 0 });
+        let len = payload.len() as u32;
+        out.extend_from_slice(&len.to_be_bytes()[1..]);
+        out.extend_from_slice(payload);
+    }
+    out.extend_from_slice(&audio);
+    std::fs::write(path, out).unwrap();
+}
+
+fn test_ogg_crc32(page: &[u8]) -> u32 {
+    let mut crc = 0u32;
+    for (idx, &byte) in page.iter().enumerate() {
+        let b = if (22..26).contains(&idx) { 0 } else { byte };
+        crc ^= u32::from(b) << 24;
+        for _ in 0..8 {
+            crc = if crc & 0x8000_0000 != 0 {
+                (crc << 1) ^ 0x04C1_1DB7
+            } else {
+                crc << 1
+            };
+        }
+    }
+    crc
+}
+
+fn ogg_replace_comment_raw(path: &Path, extra_raw_pairs: &[&[u8]], drop_keys: &[&str]) {
+    let bytes = std::fs::read(path).unwrap();
+    let packets = ogg_packets(&bytes);
+    let is_opus = packets[0].starts_with(b"OpusHead");
+    let magic: &[u8] = if is_opus { b"OpusTags" } else { b"\x03vorbis" };
+    let payload = &packets[1][magic.len()..];
+    let mut cursor = 0;
+    let vendor_len = u32::from_le_bytes(payload[cursor..cursor + 4].try_into().unwrap()) as usize;
+    cursor += 4;
+    let vendor = &payload[cursor..cursor + vendor_len];
+    cursor += vendor_len;
+    let count = u32::from_le_bytes(payload[cursor..cursor + 4].try_into().unwrap()) as usize;
+    cursor += 4;
+    let mut pairs: Vec<Vec<u8>> = Vec::new();
+    for _ in 0..count {
+        let len = u32::from_le_bytes(payload[cursor..cursor + 4].try_into().unwrap()) as usize;
+        cursor += 4;
+        let pair = &payload[cursor..cursor + len];
+        cursor += len;
+        let keep = pair
+            .split(|&b| b == b'=')
+            .next()
+            .and_then(|k| std::str::from_utf8(k).ok())
+            .is_none_or(|k| !drop_keys.iter().any(|d| d.eq_ignore_ascii_case(k)));
+        if keep {
+            pairs.push(pair.to_vec());
+        }
+    }
+    for pair in extra_raw_pairs {
+        pairs.push(pair.to_vec());
+    }
+    let pair_refs: Vec<&[u8]> = pairs.iter().map(Vec::as_slice).collect();
+    let mut new_comment = magic.to_vec();
+    new_comment.extend_from_slice(&vorbis_raw_comment_block(vendor, &pair_refs, !is_opus));
+    let header_packets: Vec<&[u8]> = if is_opus {
+        vec![&packets[0], &new_comment]
+    } else {
+        vec![&packets[0], &new_comment, &packets[2]]
+    };
+    let needed_headers = header_packets.len();
+    let serial = u32::from_le_bytes(bytes[14..18].try_into().unwrap());
+    // Skip original header pages.
+    let mut offset = 0usize;
+    let mut completed = 0usize;
+    let mut last_hdr_seq = 0u32;
+    while completed < needed_headers {
+        let segs = bytes[offset + 26] as usize;
+        let table = &bytes[offset + 27..offset + 27 + segs];
+        last_hdr_seq = u32::from_le_bytes(bytes[offset + 18..offset + 22].try_into().unwrap());
+        let body_len: usize = table.iter().map(|&s| usize::from(s)).sum();
+        for &l in table {
+            if l < 255 {
+                completed += 1;
+            }
+        }
+        offset += 27 + segs + body_len;
+    }
+    let audio_pages = &bytes[offset..];
+    let mut out = Vec::new();
+    let mut seq = 0u32;
+    for (pidx, pkt) in header_packets.iter().enumerate() {
+        let mut rem = *pkt;
+        let mut lacing = Vec::new();
+        while rem.len() >= 255 {
+            lacing.push(255u8);
+            rem = &rem[255..];
+        }
+        lacing.push(rem.len() as u8);
+        assert!(lacing.len() <= 255);
+        let mut page = Vec::new();
+        page.extend_from_slice(b"OggS");
+        page.push(0);
+        page.push(if pidx == 0 { 0x02 } else { 0x00 });
+        page.extend_from_slice(&0u64.to_le_bytes());
+        page.extend_from_slice(&serial.to_le_bytes());
+        page.extend_from_slice(&seq.to_le_bytes());
+        page.extend_from_slice(&[0; 4]);
+        page.push(lacing.len() as u8);
+        page.extend_from_slice(&lacing);
+        page.extend_from_slice(pkt);
+        let crc = test_ogg_crc32(&page);
+        page[22..26].copy_from_slice(&crc.to_le_bytes());
+        out.extend_from_slice(&page);
+        seq += 1;
+    }
+    let orig_next = if !audio_pages.is_empty() {
+        u32::from_le_bytes(audio_pages[18..22].try_into().unwrap())
+    } else {
+        last_hdr_seq.wrapping_add(1)
+    };
+    let delta = seq.wrapping_sub(orig_next);
+    let mut cur = 0usize;
+    while cur < audio_pages.len() {
+        let segs = audio_pages[cur + 26] as usize;
+        let body_len: usize = audio_pages[cur + 27..cur + 27 + segs]
+            .iter()
+            .map(|&s| usize::from(s))
+            .sum();
+        let end = cur + 27 + segs + body_len;
+        let mut page = audio_pages[cur..end].to_vec();
+        if delta != 0 {
+            let old_seq = u32::from_le_bytes(page[18..22].try_into().unwrap());
+            page[18..22].copy_from_slice(&old_seq.wrapping_add(delta).to_le_bytes());
+            let crc = test_ogg_crc32(&page);
+            page[22..26].copy_from_slice(&crc.to_le_bytes());
+        }
+        out.extend_from_slice(&page);
+        cur = end;
+    }
+    std::fs::write(path, out).unwrap();
+}
+
+/// Non-UTF-8 Vorbis comments can be overwritten cleanly by an edit covering
+/// their key (primary, secondary spelling, or duplicate valid+invalid key)
+/// while keeping unrelated tags and audio untouched; untouched non-UTF-8
+/// comments, mixed-case collisions with non-UTF-8 keys, and non-UTF-8 vendor
+/// strings are still refused.
+#[test]
+fn vorbis_non_utf8_comments_replace_edited_and_refuse_untouched() {
+    use droppedneedle_library::tags::save::{PicturesPlan, inspect_file};
+
+    // 1. FLAC primary TITLE non-UTF-8: refuse unrelated edit, allow replacing TITLE.
+    let (_scratch, path) = temp_copy("management_full.flac", "non-utf8-primary");
+    let orig_audio = audio_bytes(&path);
+    flac_replace_comment_block(
+        &path,
+        b"libFLAC test",
+        &[b"TITLE=Coca\xEFne", b"UNRELATED_KEEP=StayPut"],
+        &["TITLE"],
+    );
+    let inspected = inspect_file(track_file(&path), false).unwrap();
+    let refused_kept = inspected
+        .tags_kept_for_edits(
+            PicturesPlan::Untouched,
+            &[TagEdit::new(TagField::Artist, vec!["Other".to_owned()])],
+        )
+        .unwrap();
+    assert!(
+        refused_kept
+            .refusal
+            .as_deref()
+            .is_some_and(|msg| msg.contains("TITLE")),
+        "untouched non-UTF-8 TITLE must refuse in tags_kept_for_edits: {refused_kept:?}"
+    );
+    let allowed_kept = inspected
+        .tags_kept_for_edits(PicturesPlan::Untouched, &[TagEdit::set_title("Cocaïne")])
+        .unwrap();
+    assert_eq!(allowed_kept.refusal, None, "{allowed_kept:?}");
+    let err = tags::save_tags(
+        &path,
+        &[TagEdit::new(TagField::Artist, vec!["Other".to_owned()])],
+    )
+    .unwrap_err();
+    assert!(
+        matches!(err, TagsError::SaveRefused { refusal: Refusal::NoByteInventory { ref detail }, .. } if detail.contains("TITLE")),
+        "expected NoByteInventory naming TITLE, got {err:?}"
+    );
+    tags::save_tags(&path, &[TagEdit::set_title("Cocaïne")]).unwrap();
+    assert_eq!(vorbis_values(&path, "TITLE"), vec!["Cocaïne"]);
+    assert_eq!(
+        vorbis_values(&path, "CUSTOM_KEEP"),
+        vec!["opaque local value"]
+    );
+    assert_eq!(vorbis_values(&path, "UNRELATED_KEEP"), vec!["StayPut"]);
+    assert_eq!(audio_bytes(&path), orig_audio);
+
+    // 2. FLAC secondary spelling UNSYNCEDLYRICS non-UTF-8 (no LYRICS): editing Lyrics resolves UNSYNCEDLYRICS.
+    let (_scratch, path) = temp_copy("management_full.flac", "non-utf8-secondary");
+    let orig_audio = audio_bytes(&path);
+    flac_replace_comment_block(
+        &path,
+        b"libFLAC test",
+        &[b"UNSYNCEDLYRICS=Coca\xEFne", b"UNRELATED_KEEP=StayPut"],
+        &["LYRICS", "UNSYNCEDLYRICS"],
+    );
+    let inspected = inspect_file(track_file(&path), false).unwrap();
+    assert_eq!(
+        inspected
+            .tags_kept_for_edits(
+                PicturesPlan::Untouched,
+                &[TagEdit::new(TagField::Lyrics, vec!["Fixed".to_owned()])],
+            )
+            .unwrap()
+            .refusal,
+        None
+    );
+    tags::save_tags(
+        &path,
+        &[TagEdit::new(TagField::Lyrics, vec!["Fixed".to_owned()])],
+    )
+    .unwrap();
+    assert_eq!(vorbis_values(&path, "UNSYNCEDLYRICS"), vec!["Fixed"]);
+    assert!(vorbis_values(&path, "LYRICS").is_empty());
+    assert_eq!(
+        vorbis_values(&path, "CUSTOM_KEEP"),
+        vec!["opaque local value"]
+    );
+    assert_eq!(vorbis_values(&path, "UNRELATED_KEEP"), vec!["StayPut"]);
+    assert_eq!(audio_bytes(&path), orig_audio);
+
+    // 3. FLAC duplicate valid + non-UTF-8 TITLE: editing to the valid value still rewrites and cleans it.
+    let (_scratch, path) = temp_copy("management_full.flac", "non-utf8-dup");
+    flac_replace_comment_block(
+        &path,
+        b"libFLAC test",
+        &[b"TITLE=Good", b"TITLE=Coca\xEFne"],
+        &["TITLE"],
+    );
+    tags::save_tags(&path, &[TagEdit::set_title("Good")]).unwrap();
+    assert_eq!(vorbis_values(&path, "TITLE"), vec!["Good"]);
+
+    // 4. FLAC mixed-case collision with non-UTF-8 key refuses even when editing TITLE.
+    let (_scratch, path) = temp_copy("management_full.flac", "non-utf8-mixed-case");
+    flac_replace_comment_block(
+        &path,
+        b"libFLAC test",
+        &[b"title=Good", b"TITLE=Coca\xEFne"],
+        &["TITLE"],
+    );
+    let err = tags::save_tags(&path, &[TagEdit::set_title("Fixed")]).unwrap_err();
+    assert!(
+        matches!(err, TagsError::SaveRefused { refusal: Refusal::NoByteInventory { ref detail }, .. } if detail.contains("mixed spellings")),
+        "expected mixed spellings refusal, got {err:?}"
+    );
+
+    // 5. FLAC non-UTF-8 vendor refuses even when editing TITLE.
+    let (_scratch, path) = temp_copy("management_full.flac", "non-utf8-vendor");
+    flac_replace_comment_block(&path, b"v\xEFndor", &[b"TITLE=Good"], &["TITLE"]);
+    let err = tags::save_tags(&path, &[TagEdit::set_title("Fixed")]).unwrap_err();
+    assert!(
+        matches!(err, TagsError::SaveRefused { refusal: Refusal::NoByteInventory { ref detail }, .. } if detail.contains("vendor")),
+        "expected vendor refusal, got {err:?}"
+    );
+
+    // 6. Ogg Vorbis and Opus: refuse unrelated edit, allow replacing TITLE.
+    for fixture in ["management_full.ogg", "management_full.opus"] {
+        let (_scratch, path) = temp_copy(fixture, "non-utf8-ogg");
+        let orig_audio = audio_bytes(&path);
+        ogg_replace_comment_raw(
+            &path,
+            &[b"TITLE=Coca\xEFne", b"UNRELATED_KEEP=StayPut"],
+            &["TITLE"],
+        );
+        let err = tags::save_tags(
+            &path,
+            &[TagEdit::new(TagField::Artist, vec!["Other".to_owned()])],
+        )
+        .unwrap_err();
+        assert!(
+            matches!(err, TagsError::SaveRefused { refusal: Refusal::NoByteInventory { ref detail }, .. } if detail.contains("TITLE")),
+            "{fixture}: expected NoByteInventory naming TITLE, got {err:?}"
+        );
+        tags::save_tags(&path, &[TagEdit::set_title("Cocaïne")]).unwrap();
+        assert_eq!(vorbis_key_values(&path, "TITLE"), vec!["Cocaïne"]);
+        assert_eq!(
+            vorbis_key_values(&path, "CUSTOM_KEEP"),
+            vec!["opaque local value"]
+        );
+        assert_eq!(vorbis_key_values(&path, "UNRELATED_KEEP"), vec!["StayPut"]);
+        assert_eq!(audio_bytes(&path), orig_audio);
+    }
+
+    // 7. Ogg with non-UTF-8 comment + truncated trailing Ogg page preserves
+    //    audio_bounds error and does not claim structural healing is possible.
+    let (_scratch, path) = temp_copy("management_full.opus", "non-utf8-bad-tail");
+    ogg_replace_comment_raw(&path, &[b"TITLE=Coca\xEFne"], &["TITLE"]);
+    let mut bad_tail = std::fs::read(&path).unwrap();
+    bad_tail.extend_from_slice(
+        b"OggS\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x01\x00\x00\x00\x03\x00\x00\x00\x00\x00\x00\x00\x01\x0a123",
+    );
+    std::fs::write(&path, &bad_tail).unwrap();
+    let inspected = inspect_file(track_file(&path), true).unwrap();
+    assert!(!inspected.needs_structural_healing());
+    let err = inspected
+        .check_writable(&[TagEdit::set_title("Cocaïne")], None)
+        .unwrap_err();
+    assert!(
+        format!("{err}").contains("audio unreadable"),
+        "truncated trailing Ogg page must preserve audio_bounds error, got {err}"
+    );
+}
+
 /// A restore removes fields the baseline lacked, except ones the file
 /// holds opaquely now; an older-shaped baseline removes nothing.
 #[test]

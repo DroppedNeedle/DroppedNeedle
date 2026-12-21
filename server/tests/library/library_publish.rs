@@ -10812,6 +10812,184 @@ fn normalize_tags_heals_flac_and_undo_and_baseline_restore_exact_bytes() {
     );
 }
 
+/// Editing an existing library FLAC to replace a non-UTF-8 Vorbis field with
+/// `normalize_tags: false` captures a raw header Undo blob so Undo restores
+/// the exact original bytes instead of deleting the replaced tag.
+#[test]
+fn undo_restores_exact_bytes_for_non_utf8_vorbis_edit() {
+    let fix = fixture("undo-non-utf8-vorbis");
+    let raw_flac = std::fs::read(fixtures_dir().join("management_full.flac")).unwrap();
+    let mut blocks: Vec<(u8, Vec<u8>)> = Vec::new();
+    let mut offset = 4;
+    loop {
+        let header = raw_flac[offset];
+        let len = u32::from_be_bytes([
+            0,
+            raw_flac[offset + 1],
+            raw_flac[offset + 2],
+            raw_flac[offset + 3],
+        ]) as usize;
+        blocks.push((
+            header & 0x7F,
+            raw_flac[offset + 4..offset + 4 + len].to_vec(),
+        ));
+        offset += 4 + len;
+        if header & 0x80 != 0 {
+            break;
+        }
+    }
+    let audio = &raw_flac[offset..];
+    let comments = blocks.iter_mut().find(|(kind, _)| *kind == 4).unwrap();
+    let mut rebuilt = Vec::new();
+    let vendor = b"libFLAC test";
+    let pairs: &[&[u8]] = &[b"TITLE=Coca\xEFne", b"CUSTOM_KEEP=StayPut"];
+    rebuilt.extend_from_slice(&(vendor.len() as u32).to_le_bytes());
+    rebuilt.extend_from_slice(vendor);
+    rebuilt.extend_from_slice(&(pairs.len() as u32).to_le_bytes());
+    for pair in pairs {
+        rebuilt.extend_from_slice(&(pair.len() as u32).to_le_bytes());
+        rebuilt.extend_from_slice(pair);
+    }
+    comments.1 = rebuilt;
+    let mut original_bytes = b"fLaC".to_vec();
+    for (index, (kind, payload)) in blocks.iter().enumerate() {
+        let last = index + 1 == blocks.len();
+        original_bytes.push(kind | if last { 0x80 } else { 0 });
+        let len = payload.len() as u32;
+        original_bytes.extend_from_slice(&len.to_be_bytes()[1..]);
+        original_bytes.extend_from_slice(payload);
+    }
+    original_bytes.extend_from_slice(audio);
+    let orig_sha = sha256_hex(&original_bytes);
+
+    let fp = write_source(&fix, "music", "staging/a.flac", &original_bytes);
+    let file_path = fix.sandbox.resolve("music", "staging/a.flac").unwrap();
+    let mut item = plan_item(
+        "track-a",
+        "staging/a.flac",
+        "staging/a.flac",
+        fp,
+        PlanKind::SamePath,
+    );
+    item.normalize_tags = false;
+    item.managed_updates = TagUpdates::from_fields(BTreeMap::from([(
+        "title".to_owned(),
+        vec!["Cocaïne".to_owned()],
+    )]))
+    .unwrap();
+    let bundle = PlanBundle {
+        id: "bundle-non-utf8-1".to_owned(),
+        items: vec![item],
+        profile_revision: 7,
+        naming_revision: 3,
+        policy_revision: 5,
+        put_back: None,
+        added: None,
+        removal: None,
+        from_match: false,
+        commit_as_undone: false,
+    };
+    let docs = BTreeMap::from([(
+        "track-a".to_owned(),
+        publish::staging::document_for_write(
+            track_file(&file_path),
+            &bundle.items[0].managed_updates,
+            false,
+        )
+        .unwrap(),
+    )]);
+    let (sealed, live) = seal(&bundle);
+    let publisher = open_publisher(&fix);
+    publisher.publish(&sealed, &live, &docs).unwrap();
+
+    let edited_bytes = std::fs::read(&file_path).unwrap();
+    assert_ne!(sha256_hex(&edited_bytes), orig_sha);
+    let edited_doc = tags::read_document(track_file(&file_path)).unwrap();
+    assert_eq!(
+        edited_doc.values.get(&TagField::Title),
+        Some(&vec!["Cocaïne".to_owned()])
+    );
+
+    let conn = open_db(&fix);
+    let snap = SnapshotStore::new(&conn)
+        .get("bundle-non-utf8-1-track-a")
+        .unwrap()
+        .expect("snapshot recorded");
+    let before_bytes = blobs(&fix).get(&conn, &snap.1).unwrap();
+    let before: BeforeState = serde_json::from_slice(&before_bytes).unwrap();
+    assert!(
+        before.raw_header_blob.is_some(),
+        "raw header blob must be captured when replacing a non-UTF-8 Vorbis field on an existing library file"
+    );
+
+    let edited_fp = FileFingerprint {
+        size: edited_bytes.len() as u64,
+        sha256: sha256_hex(&edited_bytes),
+        stat: None,
+    };
+    let undo_plan = plan_undo(
+        "bundle-non-utf8-1",
+        &[UndoInput {
+            track_id: "track-a".to_owned(),
+            before,
+            published: edited_fp.clone(),
+            published_root: "music".to_owned(),
+            published_rel: "staging/a.flac".to_owned(),
+            identity: test_identity(),
+            override_revision: 2,
+            expires_day: 140,
+        }],
+        &UndoLive {
+            fingerprints: BTreeMap::from([("track-a".to_owned(), edited_fp.clone())]),
+            locations: BTreeMap::from([(
+                "track-a".to_owned(),
+                ("music".to_owned(), "staging/a.flac".to_owned()),
+            )]),
+            identities: BTreeMap::from([("track-a".to_owned(), test_identity())]),
+            overrides: BTreeMap::from([("track-a".to_owned(), 2)]),
+            today_day: 50,
+        },
+        &|_, _| false,
+    );
+    assert!(undo_plan.writable(), "{:?}", undo_plan.blocked);
+    let undo_raw = undo_plan.eligible[0]
+        .raw_header_blob
+        .clone()
+        .expect("undo item carries raw_header_blob");
+    let mut undo_item = plan_item(
+        "track-a",
+        "staging/a.flac",
+        "staging/a.flac",
+        edited_fp,
+        PlanKind::SamePath,
+    );
+    undo_item.managed_updates = TagUpdates::new();
+    undo_item.raw_header_restore = Some(publish::planner::RawHeaderRestore {
+        snapshot: undo_raw,
+        expected_source_sha256: undo_plan.eligible[0].source_sha256.clone(),
+    });
+    let undo_bundle = PlanBundle {
+        id: "bundle-non-utf8-undo".to_owned(),
+        items: vec![undo_item],
+        profile_revision: 7,
+        naming_revision: 3,
+        policy_revision: 5,
+        put_back: None,
+        added: None,
+        removal: None,
+        from_match: false,
+        commit_as_undone: false,
+    };
+    let (sealed_undo, live_undo) = seal(&undo_bundle);
+    publisher.publish(&sealed_undo, &live_undo, &docs).unwrap();
+    let after_undo_bytes = std::fs::read(&file_path).unwrap();
+    assert_eq!(
+        sha256_hex(&after_undo_bytes),
+        orig_sha,
+        "Undo must reconstruct the exact original bytes bit-for-bit"
+    );
+}
+
 /// Publishing a mixed ID3v2.3 MP3 with `normalize_tags: true` and empty
 /// `managed_updates` upgrades it to ID3v2.4 (ending the healing loop), and raw
 /// header restore verifies `expected_source_sha256` fail-closed before restoring

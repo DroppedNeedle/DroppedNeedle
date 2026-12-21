@@ -2266,6 +2266,34 @@ impl<P: SpaceProbe> PublishRun<'_, P> {
                         captured_raw_header = Some((snap, raw_blob));
                         saved
                     } else {
+                        let is_existing_vorbis = item.adopt.is_none()
+                            && matches!(
+                                item.format,
+                                crate::tags::AudioFormat::Flac
+                                    | crate::tags::AudioFormat::Ogg
+                                    | crate::tags::AudioFormat::Opus
+                            );
+                        let original_bytes = if is_existing_vorbis && original_bytes.is_none() {
+                            Some(std::fs::read(&temp)?)
+                        } else {
+                            original_bytes
+                        };
+                        if is_existing_vorbis
+                            && let Some(bytes) = original_bytes.as_deref()
+                            && crate::tags::save::file_has_non_utf8_vorbis(item.format, bytes)
+                        {
+                            let (snap, raw_blob) =
+                                crate::tags::save::raw_header::capture_raw_header(
+                                    item.format,
+                                    bytes,
+                                )
+                                .map_err(|refusal| {
+                                    PublishError::TagRefused(refusal.to_string().into())
+                                        .track(&item.track_id)
+                                        .file(&item.source_root, &item.source_rel)
+                                })?;
+                            captured_raw_header = Some((snap, raw_blob));
+                        }
                         super::staging::stage_tags_with_bytes(
                             &temp,
                             &item.managed_updates,
