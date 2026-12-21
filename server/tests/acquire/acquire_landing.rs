@@ -459,112 +459,9 @@ async fn a_blocklisted_source_says_which_check_failed() {
 }
 
 /// A download whose files sit outside the quality range blocklists its
-/// release as it fails over, so the retry of the album does not fetch the
-/// same files again; retrying the album by hand lifts the blocks.
-#[tokio::test]
-async fn a_copy_outside_the_quality_range_is_blocklisted_until_a_hand_retry() {
-    let db = AcquireDb::scratch().expect("scratch db");
-    db.add_user("u-ada", "Ada", "user").await.expect("user");
-    let dir = db.path().parent().expect("scratch dir").to_path_buf();
-    let config = Arc::new(
-        ConfigStore::scratch(&dir, Crypto::from_key_bytes(&[7u8; 32]).expect("key"))
-            .expect("config"),
-    );
-    let platform = TestPlatform::on(db.db(), &dir)
-        .settings(config)
-        .build()
-        .await;
-    let (library, _) = library_at(&platform);
-    let music = dir.join("music");
-    std::fs::create_dir_all(&music).expect("music root");
-    library
-        .scans
-        .add_root(
-            Some("music".to_owned()),
-            music.to_string_lossy().into_owned(),
-            EffectivePolicy::Automatic,
-        )
-        .expect("root adds");
-    let (acquire, fixed) = acquire_serving(
-        &platform,
-        &library,
-        Arc::new(LibraryLanding::new(
-            &library,
-            every_priority(Arc::new(Releases(Vec::new()))),
-        )),
-    );
-    let downloads = dir.join("downloads");
-    // The default range starts at MP3 320; these files are 192.
-    let mp3 = land_file(
-        &downloads.join("job"),
-        "01.mp3",
-        "management_full.mp3",
-        "Mysterons",
-        1,
-    );
-    fixed.serve(&downloads, &[mp3]);
-    acquire
-        .journal
-        .run("test.seed", |store| {
-            store.insert_task(&new_task("t-low", GOOD_GROUP), 1.0)
-        })
-        .await
-        .expect("task");
-
-    // The first copy is turned down and its release blocklisted at once.
-    acquire.worker.run_once(1).await;
-    acquire.worker.wait_for_landings().await;
-    let blocked: Vec<(String, String, String)> = acquire.db.db().rows(
-        "SELECT reason, reason_code, release_group_mbid FROM download_quarantine",
-        [],
-    );
-    assert_eq!(
-        blocked,
-        [(
-            "verify_failed".to_owned(),
-            "quality_rejected".to_owned(),
-            GOOD_GROUP.to_owned()
-        )],
-        "{blocked:?}"
-    );
-    let detail: String = acquire
-        .db
-        .db()
-        .one("SELECT detail FROM download_quarantine", []);
-    assert!(detail.contains("outside mp3_320 to lossless"), "{detail}");
-
-    // The other candidates fail the same way until the task has failed.
-    for pass in 2..10 {
-        acquire.worker.run_once(pass).await;
-        acquire.worker.wait_for_landings().await;
-        let task = acquire.journal.read_task("t-low").await.unwrap().unwrap();
-        if task.status.is_terminal() {
-            break;
-        }
-    }
-    let failed = acquire.journal.read_task("t-low").await.unwrap().unwrap();
-    assert_eq!(failed.status, TaskStatus::Failed);
-    let blocked: i64 = acquire
-        .db
-        .db()
-        .one("SELECT COUNT(*) FROM download_quarantine", []);
-    assert_eq!(blocked, 3, "one block for each copy tried");
-
-    // A hand retry of the album lifts them, for a quality range widened.
-    acquire
-        .worker
-        .retry_now(&failed, false)
-        .await
-        .expect("a hand retry starts");
-    let blocked: i64 = acquire
-        .db
-        .db()
-        .one("SELECT COUNT(*) FROM download_quarantine", []);
-    assert_eq!(blocked, 0, "the retry lifts the album's blocks");
-}
-
-/// The retry of a task whose copy was turned down for its quality takes
-/// the other release on offer, not the blocklisted one again.
+/// release as it fails over, so the retry takes the other release on offer
+/// instead of the blocklisted one again; retrying the album by hand lifts
+/// the blocks.
 #[tokio::test]
 async fn the_retry_of_a_copy_outside_the_quality_range_takes_another_release() {
     let db = AcquireDb::scratch().expect("scratch db");
@@ -615,10 +512,33 @@ async fn the_retry_of_a_copy_outside_the_quality_range_takes_another_release() {
         .await
         .expect("task");
 
+    // The first copy is turned down and its release blocklisted at once.
+    acquire.worker.run_once(1).await;
+    acquire.worker.wait_for_landings().await;
+    let blocked: Vec<(String, String, String)> = acquire.db.db().rows(
+        "SELECT reason, reason_code, release_group_mbid FROM download_quarantine",
+        [],
+    );
+    assert_eq!(
+        blocked,
+        [(
+            "verify_failed".to_owned(),
+            "quality_rejected".to_owned(),
+            GOOD_GROUP.to_owned()
+        )],
+        "{blocked:?}"
+    );
+    let detail: String = acquire
+        .db
+        .db()
+        .one("SELECT detail FROM download_quarantine", []);
+    assert!(detail.contains("outside mp3_320 to lossless"), "{detail}");
+    clock.advance(30 * 60_000);
+
     // With one attempt each, the task fails on the first copy and its
     // automatic retry starts a new task, which has no list of tried
     // releases of its own.
-    for pass in 1..10 {
+    for pass in 2..10 {
         acquire.worker.run_once(pass).await;
         acquire.worker.wait_for_landings().await;
         clock.advance(30 * 60_000);
@@ -629,6 +549,41 @@ async fn the_retry_of_a_copy_outside_the_quality_range_takes_another_release() {
         [],
     );
     assert_eq!(tried, ["rel-a", "rel-b"], "each release is fetched once");
+    let blocked: i64 = acquire
+        .db
+        .db()
+        .one("SELECT COUNT(*) FROM download_quarantine", []);
+    assert_eq!(blocked, 2, "one block for each release tried");
+
+    // A hand retry of the album lifts them, for a quality range widened.
+    let newest_id: String = acquire.db.db().one(
+        "SELECT id FROM download_tasks ORDER BY rowid DESC LIMIT 1",
+        [],
+    );
+    let failed = acquire
+        .journal
+        .read_task(&newest_id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(failed.status, TaskStatus::Failed);
+    acquire
+        .worker
+        .retry_now(
+            &failed,
+            false,
+            &droppedneedle_acquire::downloads::queue_rows::Viewer {
+                user_id: failed.user_id.clone(),
+                admin: false,
+            },
+        )
+        .await
+        .expect("a hand retry starts");
+    let blocked: i64 = acquire
+        .db
+        .db()
+        .one("SELECT COUNT(*) FROM download_quarantine", []);
+    assert_eq!(blocked, 0, "the retry lifts the album's blocks");
 }
 
 /// MusicBrainz as [`Releases`], where one retired recording id was merged
