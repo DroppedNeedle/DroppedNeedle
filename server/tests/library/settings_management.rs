@@ -2064,6 +2064,7 @@ fn unconfirmed_automatic_widening_returns_activation_confirmation_required() {
 fn service_with_an_assignment_for_a_removed_folder(
     tag: &str,
     live_automatic: bool,
+    custom_on_gone: bool,
 ) -> (
     common::ScratchDir,
     droppedneedle_library::management::settings::service::LibraryManagementService,
@@ -2096,7 +2097,17 @@ fn service_with_an_assignment_for_a_removed_folder(
         ..LibraryManagementRootAssignment::default()
     };
     let mut management = initial_settings();
-    management.root_assignments = vec![automatic("root-gone")];
+    let mut gone = automatic("root-gone");
+    if custom_on_gone {
+        let mut custom = management.profiles[0].clone();
+        custom.id = "11111111-1111-4111-8111-111111111111".to_owned();
+        custom.name = "Gone folder rules".to_owned();
+        custom.preset_origin = None;
+        custom.preset_version = None;
+        gone.profile_id = Some(custom.id.clone());
+        management.profiles.push(custom);
+    }
+    management.root_assignments = vec![gone];
     if live_automatic {
         management.root_assignments.push(automatic("root-music"));
     }
@@ -2122,7 +2133,7 @@ fn a_save_drops_the_assignment_of_a_removed_folder() {
     use droppedneedle_kernel::runtime_config::settings_error::SettingsError;
 
     let (_dir, service) =
-        service_with_an_assignment_for_a_removed_folder("management-gone-save", false);
+        service_with_an_assignment_for_a_removed_folder("management-gone-save", false, false);
     let read = service.get_settings().expect("settings read");
     assert_eq!(read.settings.root_assignments.len(), 1);
 
@@ -2163,14 +2174,43 @@ fn a_save_drops_the_assignment_of_a_removed_folder() {
     let reread = service.get_settings().expect("settings read again");
     assert!(reread.settings.root_assignments.is_empty());
     assert_eq!(reread.settings.default_profile_id, other_profile);
+
+    // A custom rule set assigned only to the removed folder can be deleted,
+    // and the delete drops the leftover assignment.
+    let (_del_dir, del_service) =
+        service_with_an_assignment_for_a_removed_folder("management-gone-delete", false, true);
+    let del_read = del_service.get_settings().expect("settings read");
+    assert_eq!(del_read.settings.root_assignments.len(), 1);
+    let custom_id = "11111111-1111-4111-8111-111111111111";
+    let deleted = del_service
+        .delete_profile(custom_id, &del_read.settings_revision)
+        .expect("custom profile assigned only to a removed folder deletes");
+    assert!(deleted.settings.root_assignments.is_empty());
+    assert!(
+        deleted
+            .settings
+            .profiles
+            .iter()
+            .all(|profile| profile.id != custom_id)
+    );
+    let del_reread = del_service.get_settings().expect("settings read again");
+    assert!(del_reread.settings.root_assignments.is_empty());
+    assert!(
+        del_reread
+            .settings
+            .profiles
+            .iter()
+            .all(|profile| profile.id != custom_id)
+    );
 }
 
 #[test]
 fn checks_skip_the_assignment_of_a_removed_folder_and_keep_it() {
+    use droppedneedle_kernel::runtime_config::settings_error::SettingsError;
     use droppedneedle_library::management::settings::ActivationHealth;
 
     let (_dir, service) =
-        service_with_an_assignment_for_a_removed_folder("management-gone-check", true);
+        service_with_an_assignment_for_a_removed_folder("management-gone-check", true, false);
     let read = service.get_settings().expect("settings read");
     assert_eq!(read.settings.root_assignments.len(), 2);
 
@@ -2182,6 +2222,14 @@ fn checks_skip_the_assignment_of_a_removed_folder_and_keep_it() {
             ..ActivationHealth::default()
         }
     );
+
+    // Starting a dry run targeting the removed folder is still refused.
+    match service.prepare_activation(read.settings.clone(), "root-gone", &read.settings_revision) {
+        Err(SettingsError::InvalidInput { message }) => {
+            assert!(message.contains("unknown root"), "{message}");
+        }
+        other => panic!("expected the unknown-root refusal, got {other:?}"),
+    }
 
     // A widening edit to the default rule set, which both folders follow, is
     // judged without the removed folder: it asks for a dry run of the folder

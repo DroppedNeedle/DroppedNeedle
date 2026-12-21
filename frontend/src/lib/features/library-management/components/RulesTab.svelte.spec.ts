@@ -19,8 +19,7 @@ import {
 	ALL_RELATIONSHIP_TYPES,
 	DEFAULT_LOCAL_ARTWORK_PATTERNS,
 	DEFAULT_RELATIONSHIP_TYPES,
-	DEFAULT_SIDECAR_PATTERNS,
-	widenedAutomaticRootIds
+	DEFAULT_SIDECAR_PATTERNS
 } from './managementSettingsDraft.svelte';
 import RulesTab from './RulesTab.svelte';
 
@@ -711,6 +710,8 @@ describe('RulesTab', () => {
 
 	it('leaves a folder the library no longer has out of the Sample Check and saves', async () => {
 		const initial = makeSettingsResponse();
+		// Start with embedded art off so clicking the checkbox widens the default rule set.
+		initial.profiles[1].artwork.embedded_enabled = false;
 		const music = initial.root_assignments[0];
 		// The leftover of a removed folder: automatic, with a dry run of its own.
 		initial.root_assignments = [
@@ -753,22 +754,6 @@ describe('RulesTab', () => {
 		await expect
 			.element(page.getByRole('heading', { name: 'Review and turn on' }))
 			.not.toBeInTheDocument();
-	});
-
-	it('does not ask for a Sample Check on a folder that is gone', () => {
-		const settings = (assignmentIds: string[]) =>
-			({
-				root_assignments: assignmentIds.map((root_id) => ({
-					root_id,
-					enabled: true,
-					automatic_acquisitions: true
-				}))
-			}) as unknown as LibraryManagementSettings;
-		const saved = settings([]);
-		const draft = settings(['root-music', 'root-gone']);
-
-		expect(widenedAutomaticRootIds(saved, draft)).toEqual(['root-music', 'root-gone']);
-		expect(widenedAutomaticRootIds(saved, draft, ['root-music'])).toEqual(['root-music']);
 	});
 
 	it('keeps Rules clean after importing a rule set when there were no unsaved edits', async () => {

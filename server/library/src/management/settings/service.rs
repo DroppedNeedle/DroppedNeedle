@@ -341,7 +341,17 @@ impl LibraryManagementService {
         let current = self.load()?;
         self.require_current(&current, expected_settings_revision)?;
         let candidate = self.normalized_candidate(&current, proposed)?;
-        validate_root_assignments(&candidate, &current, &self.library()?)?;
+        let library = self.library()?;
+        validate_root_assignments(&candidate, &current, &library)?;
+        if !crate::policy::normalize(&library)?
+            .library_roots
+            .iter()
+            .any(|root| root.id == root_id)
+        {
+            return Err(invalid(
+                "A Library Management assignment references an unknown root.",
+            ));
+        }
         let assignment = candidate
             .root_assignments
             .iter()
@@ -542,6 +552,9 @@ impl LibraryManagementService {
         if settings.default_profile_id == profile_id {
             return Err(invalid("The default profile cannot be deleted."));
         }
+        let library = self.library()?;
+        let stored = settings.clone();
+        drop_gone_root_assignments(&mut settings, &stored, &library);
         if settings
             .root_assignments
             .iter()
