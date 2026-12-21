@@ -6,6 +6,7 @@ import type { components } from '$lib/api/v3/openapi';
 import { LibraryQueryKeyFactory } from '$lib/features/library/queries/LibraryQueryKeyFactory';
 import { authStore } from '$lib/stores/authStore.svelte';
 
+export type DuplicateKind = components['schemas']['DuplicateKind'];
 export type DuplicateGroup = components['schemas']['DuplicateGroupView'];
 export type DuplicateCopy = components['schemas']['DuplicateCopyView'];
 export type DuplicateClass = components['schemas']['DuplicateClass'];
@@ -15,18 +16,22 @@ export type DuplicateGroupPage = components['schemas']['Page_DuplicateGroupView'
 
 const PAGE_SIZE = 24;
 
-// Albums the library lists more than once, a page of groups at a time.
-// Read-only: the page links to each copy and offers no action.
-export const getDuplicateAlbumsQuery = () =>
-	createInfiniteQuery(() => ({
-		queryKey: LibraryQueryKeyFactory.catalog.duplicates(authStore.user?.id),
-		initialPageParam: null as string | null,
-		queryFn: ({ pageParam, signal }) =>
-			api.v3.GET(
-				v3('/api/v3/library/duplicates', {
-					query: { limit: PAGE_SIZE, ...(pageParam ? { cursor: pageParam } : {}) }
-				}),
-				{ signal }
-			),
-		getNextPageParam: (lastPage: DuplicateGroupPage) => lastPage.next_cursor ?? undefined
-	}));
+// Albums held more than once or verified recordings held across two or more
+// distinct release groups, a page of groups at a time. Read-only: the page
+// links to each copy and offers no action.
+export const getDuplicateAlbumsQuery = (getKind: () => DuplicateKind = () => 'albums') =>
+	createInfiniteQuery(() => {
+		const kind = getKind();
+		return {
+			queryKey: LibraryQueryKeyFactory.catalog.duplicates(authStore.user?.id, kind),
+			initialPageParam: null as string | null,
+			queryFn: ({ pageParam, signal }) =>
+				api.v3.GET(
+					v3('/api/v3/library/duplicates', {
+						query: { kind, limit: PAGE_SIZE, ...(pageParam ? { cursor: pageParam } : {}) }
+					}),
+					{ signal }
+				),
+			getNextPageParam: (lastPage: DuplicateGroupPage) => lastPage.next_cursor ?? undefined
+		};
+	});

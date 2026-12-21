@@ -21631,9 +21631,18 @@
         "tags": [
           "library management"
         ],
-        "summary": "Albums the library holds more than once, a page of groups at a time.",
+        "summary": "Albums or repeated recordings the library holds more than once, a page of\ngroups at a time.",
         "operationId": "list_duplicate_albums",
         "parameters": [
+          {
+            "name": "kind",
+            "in": "query",
+            "description": "Whether to list duplicate albums or repeated recordings (`albums` by\ndefault).",
+            "required": false,
+            "schema": {
+              "$ref": "#/components/schemas/DuplicateKind"
+            }
+          },
           {
             "name": "cursor",
             "in": "query",
@@ -60386,7 +60395,7 @@
           },
           "evidence": {
             "$ref": "#/components/schemas/DuplicateEvidence",
-            "description": "How the copy names its group: its match row, its files' tags, or\nits title and album artist."
+            "description": "How the copy names its group: its match row, its files' tags, its\ntitle and album artist, or a verified recording."
           },
           "formats": {
             "type": "array",
@@ -60394,6 +60403,13 @@
               "type": "string"
             },
             "description": "The distinct file formats of its indexed tracks, sorted."
+          },
+          "release_group_mbid": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The release group its match row names, when it matches this group."
           },
           "release_mbid": {
             "type": [
@@ -60438,7 +60454,8 @@
         "enum": [
           "stored_match",
           "file_tags",
-          "same_names"
+          "same_names",
+          "recording"
         ]
       },
       "DuplicateEvidenceKind": {
@@ -60453,9 +60470,10 @@
       },
       "DuplicateGroupView": {
         "type": "object",
-        "description": "Albums the library lists more than once.",
+        "description": "Albums or verified recordings the library lists more than once.",
         "required": [
           "id",
+          "kind",
           "title",
           "artist",
           "classes",
@@ -60464,14 +60482,14 @@
         "properties": {
           "artist": {
             "type": "string",
-            "description": "The first copy's artist."
+            "description": "The first copy's artist (or the recording's artist from the earliest\nholding album, falling back to the album artist)."
           },
           "classes": {
             "type": "array",
             "items": {
               "$ref": "#/components/schemas/DuplicateClass"
             },
-            "description": "What the copies show: a shared release, different releases, a copy\nwith fewer tracks. Empty when none applies."
+            "description": "What the copies show: a shared release, different releases, a copy\nwith fewer tracks. Empty for recordings or when none applies."
           },
           "copies": {
             "type": "array",
@@ -60481,13 +60499,25 @@
           },
           "id": {
             "type": "string",
-            "description": "The release group the copies share, or `local:<album id>` for\nsame-named albums that own none."
+            "description": "The release group the copies share, `local:<album id>` for same-named\nalbums that own none, or `recording:<recording mbid>` for a repeated\nrecording."
+          },
+          "kind": {
+            "$ref": "#/components/schemas/DuplicateKind",
+            "description": "Whether this group lists duplicate albums or a repeated recording."
           },
           "title": {
             "type": "string",
-            "description": "The first copy's title, to name the group by."
+            "description": "The first copy's title (or the recording's title from the earliest\nholding album), to name the group by."
           }
         }
+      },
+      "DuplicateKind": {
+        "type": "string",
+        "description": "Which duplicates list to return.",
+        "enum": [
+          "albums",
+          "recordings"
+        ]
       },
       "DurationOperator": {
         "type": "string",
@@ -75087,9 +75117,10 @@
             "type": "array",
             "items": {
               "type": "object",
-              "description": "Albums the library lists more than once.",
+              "description": "Albums or verified recordings the library lists more than once.",
               "required": [
                 "id",
+                "kind",
                 "title",
                 "artist",
                 "classes",
@@ -75098,14 +75129,14 @@
               "properties": {
                 "artist": {
                   "type": "string",
-                  "description": "The first copy's artist."
+                  "description": "The first copy's artist (or the recording's artist from the earliest\nholding album, falling back to the album artist)."
                 },
                 "classes": {
                   "type": "array",
                   "items": {
                     "$ref": "#/components/schemas/DuplicateClass"
                   },
-                  "description": "What the copies show: a shared release, different releases, a copy\nwith fewer tracks. Empty when none applies."
+                  "description": "What the copies show: a shared release, different releases, a copy\nwith fewer tracks. Empty for recordings or when none applies."
                 },
                 "copies": {
                   "type": "array",
@@ -75115,11 +75146,15 @@
                 },
                 "id": {
                   "type": "string",
-                  "description": "The release group the copies share, or `local:<album id>` for\nsame-named albums that own none."
+                  "description": "The release group the copies share, `local:<album id>` for same-named\nalbums that own none, or `recording:<recording mbid>` for a repeated\nrecording."
+                },
+                "kind": {
+                  "$ref": "#/components/schemas/DuplicateKind",
+                  "description": "Whether this group lists duplicate albums or a repeated recording."
                 },
                 "title": {
                   "type": "string",
-                  "description": "The first copy's title, to name the group by."
+                  "description": "The first copy's title (or the recording's title from the earliest\nholding album), to name the group by."
                 }
               }
             }

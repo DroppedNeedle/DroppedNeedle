@@ -1,5 +1,5 @@
-//! The duplicates page's route: albums the library holds more than once,
-//! with the copies and the evidence that groups them. Read-only.
+//! The duplicates page's route: albums the library holds more than once, and
+//! verified recordings held on two or more distinct release groups. Read-only.
 
 use axum::{Json, extract::State};
 use droppedneedle_auth::Curator;
@@ -12,7 +12,7 @@ use utoipa::{IntoParams, ToSchema};
 
 use super::blocking;
 use crate::duplicates::{
-    DuplicateClass, DuplicateCopy, DuplicateEvidence, DuplicateGroup, Duplicates,
+    DuplicateClass, DuplicateCopy, DuplicateEvidence, DuplicateGroup, DuplicateKind, Duplicates,
 };
 use crate::identity::DecisionSource;
 
@@ -24,10 +24,14 @@ pub fn routes() -> Routes<crate::wiring::LibraryServices> {
     Routes::new().curator(routes!(list_duplicate_albums))
 }
 
-/// Paging for the duplicates list.
+/// Paging and kind filter for the duplicates list.
 #[derive(Debug, Deserialize, IntoParams)]
 #[into_params(parameter_in = Query)]
 pub struct DuplicatesQuery {
+    /// Whether to list duplicate albums or repeated recordings (`albums` by
+    /// default).
+    #[serde(default)]
+    pub kind: DuplicateKind,
     /// The previous page's `next_cursor`.
     pub cursor: Option<String>,
     /// Groups per page, 1 to 100 (50 by default); more is read as 100.
@@ -50,12 +54,14 @@ pub struct DuplicateCopyView {
     /// It has cover art of its own; otherwise a release group's cover
     /// stands in, and a `local:` group has none.
     pub cover_available: bool,
+    /// The release group its match row names, when it matches this group.
+    pub release_group_mbid: Option<String>,
     /// The release its match row names, when the row names this group.
     pub release_mbid: Option<String>,
     /// Who set that match.
     pub decision_source: Option<DecisionSource>,
-    /// How the copy names its group: its match row, its files' tags, or
-    /// its title and album artist.
+    /// How the copy names its group: its match row, its files' tags, its
+    /// title and album artist, or a verified recording.
     pub evidence: DuplicateEvidence,
     /// Its match is a guess its files contradict.
     pub doubted: bool,
@@ -71,6 +77,7 @@ impl From<&DuplicateCopy> for DuplicateCopyView {
             total_size_bytes: copy.total_size_bytes,
             formats: copy.formats.clone(),
             cover_available: copy.cover_available,
+            release_group_mbid: copy.release_group_mbid.clone(),
             release_mbid: copy.release_mbid.clone(),
             decision_source: copy.decision_source,
             evidence: copy.evidence,
@@ -79,18 +86,23 @@ impl From<&DuplicateCopy> for DuplicateCopyView {
     }
 }
 
-/// Albums the library lists more than once.
+/// Albums or verified recordings the library lists more than once.
 #[derive(Debug, Serialize, ToSchema)]
 pub struct DuplicateGroupView {
-    /// The release group the copies share, or `local:<album id>` for
-    /// same-named albums that own none.
+    /// The release group the copies share, `local:<album id>` for same-named
+    /// albums that own none, or `recording:<recording mbid>` for a repeated
+    /// recording.
     pub id: String,
-    /// The first copy's title, to name the group by.
+    /// Whether this group lists duplicate albums or a repeated recording.
+    pub kind: DuplicateKind,
+    /// The first copy's title (or the recording's title from the earliest
+    /// holding album), to name the group by.
     pub title: String,
-    /// The first copy's artist.
+    /// The first copy's artist (or the recording's artist from the earliest
+    /// holding album, falling back to the album artist).
     pub artist: String,
     /// What the copies show: a shared release, different releases, a copy
-    /// with fewer tracks. Empty when none applies.
+    /// with fewer tracks. Empty for recordings or when none applies.
     pub classes: Vec<DuplicateClass>,
     pub copies: Vec<DuplicateCopyView>,
 }
@@ -99,6 +111,7 @@ impl From<&DuplicateGroup> for DuplicateGroupView {
     fn from(group: &DuplicateGroup) -> Self {
         Self {
             id: group.id.clone(),
+            kind: group.kind,
             title: group.title.clone(),
             artist: group.artist.clone(),
             classes: group.classes.clone(),
@@ -107,7 +120,8 @@ impl From<&DuplicateGroup> for DuplicateGroupView {
     }
 }
 
-/// Albums the library holds more than once, a page of groups at a time.
+/// Albums or repeated recordings the library holds more than once, a page of
+/// groups at a time.
 #[utoipa::path(
     get,
     tag = "library management",
@@ -127,7 +141,8 @@ pub async fn list_duplicate_albums(
 ) -> Result<Json<Page<DuplicateGroupView>>, ApiError> {
     let paging =
         PageRequest::<String>::read(query.limit, query.cursor.as_deref(), PAGE_DEFAULT, PAGE_MAX)?;
-    let page = blocking(move || duplicates.page(paging.limit, paging.after)).await?;
+    let kind = query.kind;
+    let page = blocking(move || duplicates.page(kind, paging.limit, paging.after)).await?;
     Ok(Json(Page::new(
         page.groups.iter().map(Into::into).collect(),
         page.next,

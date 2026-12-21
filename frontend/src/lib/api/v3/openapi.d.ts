@@ -5496,7 +5496,10 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Albums the library holds more than once, a page of groups at a time. */
+        /**
+         * Albums or repeated recordings the library holds more than once, a page of
+         *     groups at a time.
+         */
         get: operations["list_duplicate_albums"];
         put?: never;
         post?: never;
@@ -18164,12 +18167,14 @@ export interface components {
             /** @description Its match is a guess its files contradict. */
             doubted: boolean;
             /**
-             * @description How the copy names its group: its match row, its files' tags, or
-             *     its title and album artist.
+             * @description How the copy names its group: its match row, its files' tags, its
+             *     title and album artist, or a verified recording.
              */
             evidence: components["schemas"]["DuplicateEvidence"];
             /** @description The distinct file formats of its indexed tracks, sorted. */
             formats: string[];
+            /** @description The release group its match row names, when it matches this group. */
+            release_group_mbid?: string | null;
             /** @description The release its match row names, when the row names this group. */
             release_mbid?: string | null;
             title: string;
@@ -18192,31 +18197,45 @@ export interface components {
          * @description How one copy names its group.
          * @enum {string}
          */
-        DuplicateEvidence: "stored_match" | "file_tags" | "same_names";
+        DuplicateEvidence: "stored_match" | "file_tags" | "same_names" | "recording";
         /**
          * @description Duplicate evidence kinds, ordered weakest-last:
          *     exact_discogs_url < release_group < barcode < similar.
          * @enum {string}
          */
         DuplicateEvidenceKind: "exact_discogs_url" | "release_group" | "barcode" | "similar";
-        /** @description Albums the library lists more than once. */
+        /** @description Albums or verified recordings the library lists more than once. */
         DuplicateGroupView: {
-            /** @description The first copy's artist. */
+            /**
+             * @description The first copy's artist (or the recording's artist from the earliest
+             *     holding album, falling back to the album artist).
+             */
             artist: string;
             /**
              * @description What the copies show: a shared release, different releases, a copy
-             *     with fewer tracks. Empty when none applies.
+             *     with fewer tracks. Empty for recordings or when none applies.
              */
             classes: components["schemas"]["DuplicateClass"][];
             copies: components["schemas"]["DuplicateCopyView"][];
             /**
-             * @description The release group the copies share, or `local:<album id>` for
-             *     same-named albums that own none.
+             * @description The release group the copies share, `local:<album id>` for same-named
+             *     albums that own none, or `recording:<recording mbid>` for a repeated
+             *     recording.
              */
             id: string;
-            /** @description The first copy's title, to name the group by. */
+            /** @description Whether this group lists duplicate albums or a repeated recording. */
+            kind: components["schemas"]["DuplicateKind"];
+            /**
+             * @description The first copy's title (or the recording's title from the earliest
+             *     holding album), to name the group by.
+             */
             title: string;
         };
+        /**
+         * @description Which duplicates list to return.
+         * @enum {string}
+         */
+        DuplicateKind: "albums" | "recordings";
         /**
          * @description Comparison operator for track length rules (inclusive, in seconds).
          * @enum {string}
@@ -24988,20 +25007,29 @@ export interface components {
         /** @description One page of a list. */
         Page_DuplicateGroupView: {
             items: {
-                /** @description The first copy's artist. */
+                /**
+                 * @description The first copy's artist (or the recording's artist from the earliest
+                 *     holding album, falling back to the album artist).
+                 */
                 artist: string;
                 /**
                  * @description What the copies show: a shared release, different releases, a copy
-                 *     with fewer tracks. Empty when none applies.
+                 *     with fewer tracks. Empty for recordings or when none applies.
                  */
                 classes: components["schemas"]["DuplicateClass"][];
                 copies: components["schemas"]["DuplicateCopyView"][];
                 /**
-                 * @description The release group the copies share, or `local:<album id>` for
-                 *     same-named albums that own none.
+                 * @description The release group the copies share, `local:<album id>` for same-named
+                 *     albums that own none, or `recording:<recording mbid>` for a repeated
+                 *     recording.
                  */
                 id: string;
-                /** @description The first copy's title, to name the group by. */
+                /** @description Whether this group lists duplicate albums or a repeated recording. */
+                kind: components["schemas"]["DuplicateKind"];
+                /**
+                 * @description The first copy's title (or the recording's title from the earliest
+                 *     holding album), to name the group by.
+                 */
                 title: string;
             }[];
             /** @description Pass back as `cursor` for the next page; null on the last. */
@@ -50046,6 +50074,11 @@ export interface operations {
     list_duplicate_albums: {
         parameters: {
             query?: {
+                /**
+                 * @description Whether to list duplicate albums or repeated recordings (`albums` by
+                 *     default).
+                 */
+                kind?: components["schemas"]["DuplicateKind"];
                 /** @description The previous page's `next_cursor`. */
                 cursor?: string;
                 /** @description Groups per page, 1 to 100 (50 by default); more is read as 100. */

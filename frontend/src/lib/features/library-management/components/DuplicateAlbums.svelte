@@ -1,9 +1,8 @@
 <!--
-	Albums the library holds more than once: every release group two or more
-	albums own, unmatched albums beside same-named ones, marked when two
-	copies share a release, the copies name different releases, or one has
-	fewer tracks. Each copy opens its album page. Nothing here deletes or
-	merges.
+	Duplicate albums (a release group held more than once or unmatched albums
+	sharing a title and album artist) and repeated recordings (verified
+	recordings held across two or more distinct release groups). Each copy
+	opens its album page. Nothing here deletes or merges.
 -->
 <script lang="ts">
 	import { CopyCheck, GitMerge } from 'lucide-svelte';
@@ -13,7 +12,8 @@
 		type DuplicateClass,
 		type DuplicateCopy,
 		type DuplicateDecisionSource,
-		type DuplicateGroup
+		type DuplicateGroup,
+		type DuplicateKind
 	} from '../queries/DuplicateQueries.svelte';
 	import AlbumImage from '$lib/media/AlbumImage.svelte';
 	import { authStore } from '$lib/stores/authStore.svelte';
@@ -24,6 +24,7 @@
 	import CardTitle from '$lib/ui/CardTitle.svelte';
 	import PageShell from '$lib/ui/PageShell.svelte';
 	import QueryBoundary from '$lib/ui/QueryBoundary.svelte';
+	import SegmentedChoice from '$lib/ui/SegmentedChoice.svelte';
 	import StatusChip from '$lib/ui/StatusChip.svelte';
 
 	interface Props {
@@ -33,8 +34,15 @@
 
 	let { embedded = false }: Props = $props();
 
-	const duplicates = getDuplicateAlbumsQuery();
+	let kind = $state<DuplicateKind>('albums');
+	const duplicates = getDuplicateAlbumsQuery(() => kind);
 	const groups = $derived(duplicates.data?.pages.flatMap((page) => page.items) ?? []);
+	const isRecordings = $derived(kind === 'recordings');
+
+	const kindOptions: { value: DuplicateKind; label: string }[] = [
+		{ value: 'albums', label: 'Albums' },
+		{ value: 'recordings', label: 'Repeated recordings' }
+	];
 
 	const classLabels: Record<DuplicateClass, string> = {
 		same_release: 'Same release',
@@ -49,13 +57,21 @@
 		embedded: 'from the tags'
 	};
 
-	function classTone(kind: DuplicateClass): 'warning' | 'info' | 'neutral' {
-		if (kind === 'incomplete_copy') return 'warning';
-		return kind === 'different_releases' ? 'info' : 'neutral';
+	function classTone(groupClass: DuplicateClass): 'warning' | 'info' | 'neutral' {
+		if (groupClass === 'incomplete_copy') return 'warning';
+		return groupClass === 'different_releases' ? 'info' : 'neutral';
 	}
 
 	function mostTracks(group: DuplicateGroup): number {
 		return Math.max(...group.copies.map((copy) => copy.track_count));
+	}
+
+	function groupSubtitle(group: DuplicateGroup): string {
+		const count =
+			group.kind === 'recordings'
+				? `on ${group.copies.length} albums`
+				: `${group.copies.length} copies`;
+		return group.artist ? `${group.artist} · ${count}` : count;
 	}
 
 	function tracksLine(copy: DuplicateCopy): string {
@@ -64,20 +80,31 @@
 	}
 
 	function evidenceLine(copy: DuplicateCopy): string {
+		if (copy.evidence === 'recording') {
+			return copy.decision_source
+				? `Verified recording, ${sourceLabels[copy.decision_source]}`
+				: 'Verified recording';
+		}
 		if (copy.evidence === 'file_tags') return 'Grouped by its tags';
 		if (copy.evidence === 'same_names') return 'Same title and artist';
 		return copy.decision_source ? `Matched, ${sourceLabels[copy.decision_source]}` : 'Matched';
 	}
 
-	function copyHref(group: DuplicateGroup, copy: DuplicateCopy): string {
-		if (copy.evidence === 'stored_match' && !copy.doubted && isValidMbid(group.id)) {
-			return albumCopyHref(group.id, copy.album_id);
+	function copyHref(copy: DuplicateCopy): string {
+		if (copy.release_group_mbid && !copy.doubted) {
+			return albumCopyHref(copy.release_group_mbid, copy.album_id);
 		}
 		return albumHref(copy.album_id);
 	}
 
+	function coverMbid(group: DuplicateGroup, copy: DuplicateCopy): string {
+		return (
+			copy.release_group_mbid ?? (group.kind === 'albums' && isValidMbid(group.id) ? group.id : '')
+		);
+	}
+
 	function mergeHref(group: DuplicateGroup): string | null {
-		if (!isValidMbid(group.id) || group.copies.length < 2) return null;
+		if (group.kind !== 'albums' || !isValidMbid(group.id) || group.copies.length < 2) return null;
 		const matched = group.copies.find((copy) => copy.evidence === 'stored_match' && !copy.doubted);
 		const target = matched ?? group.copies[0];
 		return albumCopyHref(group.id, target.album_id, { merge: '1' });
@@ -85,16 +112,35 @@
 </script>
 
 {#snippet content()}
-	<QueryBoundary query={duplicates} what="the duplicates list" isEmpty={() => groups.length === 0}>
+	<div class="mb-4 flex flex-col gap-x-4 gap-y-2 sm:flex-row sm:flex-wrap sm:items-center">
+		<SegmentedChoice label="Duplicate type" size="sm" options={kindOptions} bind:value={kind} />
+		<p class="min-h-10 text-sm text-muted sm:min-h-5 sm:leading-5">
+			{isRecordings
+				? 'Verified recordings held on two or more different albums.'
+				: 'Albums held more than once.'}
+		</p>
+	</div>
+	<QueryBoundary
+		query={duplicates}
+		what={isRecordings ? 'the repeated recordings list' : 'the duplicates list'}
+		isEmpty={() => groups.length === 0}
+	>
 		{#snippet empty()}
 			<Card variant="bordered" padding="lg">
 				<CopyCheck class="mx-auto h-8 w-8 text-success" />
-				<p class="mt-3 text-center text-muted">No album is listed twice.</p>
+				<p class="mt-3 text-center text-muted">
+					{isRecordings
+						? 'No verified recording appears on more than one album.'
+						: 'No album is listed twice.'}
+				</p>
 			</Card>
 		{/snippet}
-		<ul class="flex flex-col gap-3" aria-label="Duplicate groups">
+		<ul
+			class="flex flex-col gap-3"
+			aria-label={isRecordings ? 'Repeated recordings' : 'Duplicate groups'}
+		>
 			{#each groups as group, index (group.id)}
-				{@const most = mostTracks(group)}
+				{@const most = group.kind === 'albums' ? mostTracks(group) : 0}
 				{@const mergeUrl = authStore.isAdmin ? mergeHref(group) : null}
 				<li>
 					<Card variant="bordered" padding="md" as="section" aria-labelledby={`duplicate-${index}`}>
@@ -102,36 +148,38 @@
 							<div class="flex flex-wrap items-start justify-between gap-3">
 								<div class="min-w-0">
 									<CardTitle id={`duplicate-${index}`}>{group.title}</CardTitle>
-									<p class="truncate text-sm text-muted">
-										{group.artist} · {group.copies.length} copies
-									</p>
+									<p class="truncate text-sm text-muted">{groupSubtitle(group)}</p>
 								</div>
-								<div class="flex flex-wrap items-center gap-2">
-									{#each group.classes as kind (kind)}
-										<StatusChip tone={classTone(kind)}>{classLabels[kind]}</StatusChip>
-									{/each}
-									{#if mergeUrl}
-										<Button variant="outline" size="xs" icon={GitMerge} href={mergeUrl}>
-											Merge copies...
-										</Button>
-									{/if}
-								</div>
+								{#if group.classes.length > 0 || mergeUrl}
+									<div class="flex flex-wrap items-center gap-2">
+										{#each group.classes as groupClass (groupClass)}
+											<StatusChip tone={classTone(groupClass)}>
+												{classLabels[groupClass]}
+											</StatusChip>
+										{/each}
+										{#if mergeUrl}
+											<Button variant="outline" size="xs" icon={GitMerge} href={mergeUrl}>
+												Merge copies...
+											</Button>
+										{/if}
+									</div>
+								{/if}
 							</div>
 						{/snippet}
-						<ul class="mt-2 grid gap-2 sm:grid-cols-2">
+						<ul class="mt-2 grid grid-cols-1 gap-2 sm:grid-cols-2">
 							{#each group.copies as copy (copy.album_id)}
-								<li>
+								<li class="min-w-0">
 									<Card
 										variant="flat"
 										padding="sm"
-										href={copyHref(group, copy)}
+										href={copyHref(copy)}
 										aria-label={`Open ${copy.title}`}
 									>
 										<div class="flex min-w-0 items-start gap-3">
 											<div class="size-14 shrink-0 overflow-hidden rounded-lg">
 												<AlbumImage
 													albumId={copy.album_id}
-													mbid={group.id}
+													mbid={coverMbid(group, copy)}
 													available={copy.cover_available}
 													alt={copy.title}
 													size="full"
@@ -148,7 +196,7 @@
 													{#each copy.formats as format (format)}
 														<StatusChip size="xs">{format.toUpperCase()}</StatusChip>
 													{/each}
-													{#if copy.track_count < most}
+													{#if group.kind === 'albums' && copy.track_count < most}
 														<StatusChip size="xs" tone="warning">Fewer tracks</StatusChip>
 													{/if}
 													{#if copy.doubted}
@@ -186,8 +234,8 @@
 	<PageShell
 		title="Duplicates"
 		subtitle={authStore.isAdmin
-			? 'Albums you have more than once. Open any copy or merge copies on the album page.'
-			: 'Albums you have more than once. Nothing here changes them.'}
+			? 'Duplicate albums and repeated recordings. Open any copy, or merge duplicate albums on the album page.'
+			: 'Duplicate albums and repeated recordings. Nothing here changes them.'}
 	>
 		{@render content()}
 	</PageShell>

@@ -95,4 +95,80 @@ droppedneedle_kernel::sql! {
         by_names: bool,
         doubted: bool,
     }
+
+    /// Verified recordings held on two or more distinct release groups across
+    /// indexed tracks, one row per `(recording_mbid, album_id)`. Reads from
+    /// the trigger-maintained `library_track_recordings` table in cursor order
+    /// so singletons short-circuit in-index and only the asked recordings'
+    /// tracks and albums are touched. Binds the cursor recording MBID (`?1`,
+    /// empty string on the first page) and the groups to read (`?2`).
+    pub(super) REPEATED_RECORDINGS = "WITH asked AS MATERIALIZED ( \
+        SELECT r.recording_mbid \
+        FROM library_track_recordings r INDEXED BY idx_library_track_recordings_recording \
+        WHERE r.recording_mbid > ?1 \
+        GROUP BY r.recording_mbid \
+        HAVING COUNT(*) > 1 AND ( \
+            SELECT COUNT(DISTINCT NULLIF(trim(lower(ae.release_group_mbid)), '')) \
+            FROM library_track_recordings r2 INDEXED BY idx_library_track_recordings_recording \
+            CROSS JOIN local_tracks t INDEXED BY idx_local_tracks_id_availability_album \
+            ON t.id = r2.local_track_id AND t.availability = 'indexed' \
+            CROSS JOIN local_album_external_identities ae \
+            ON ae.local_album_id = t.local_album_id AND ae.provider = 'musicbrainz' \
+            WHERE r2.recording_mbid = r.recording_mbid \
+        ) > 1 \
+        ORDER BY r.recording_mbid \
+        LIMIT ?2), \
+        copies AS MATERIALIZED ( \
+        SELECT r.recording_mbid, t.local_album_id AS album_id, MIN(t.id) AS first_track_id \
+        FROM asked x \
+        CROSS JOIN library_track_recordings r INDEXED BY idx_library_track_recordings_recording \
+        ON r.recording_mbid = x.recording_mbid \
+        CROSS JOIN local_tracks t INDEXED BY idx_local_tracks_id_availability_album \
+        ON t.id = r.local_track_id AND t.availability = 'indexed' \
+        GROUP BY r.recording_mbid, t.local_album_id), \
+        album_stats AS MATERIALIZED ( \
+        SELECT ca.album_id, COUNT(*) AS track_count, \
+        COALESCE(SUM(t.file_size_bytes), 0) AS total_size_bytes, \
+        GROUP_CONCAT(DISTINCT t.file_format) AS formats \
+        FROM (SELECT DISTINCT album_id FROM copies) ca \
+        CROSS JOIN local_tracks t INDEXED BY idx_local_tracks_album_availability \
+        ON t.local_album_id = ca.album_id AND t.availability = 'indexed' \
+        GROUP BY ca.album_id) \
+        SELECT c.recording_mbid AS recording_mbid, \
+        rep.title AS track_title, \
+        COALESCE(NULLIF(trim(rep.artist_name), ''), NULLIF(trim(an.display_name), ''), \
+        NULLIF(trim(a.album_artist_name), ''), '') AS track_artist, \
+        a.id AS album_id, a.title AS title, \
+        COALESCE(an.display_name, a.album_artist_name, '') AS artist_name, \
+        s.track_count AS track_count, s.total_size_bytes AS total_size_bytes, \
+        s.formats AS formats, \
+        EXISTS (SELECT 1 FROM local_album_artwork w WHERE w.local_album_id = a.id \
+        AND w.source IN ('folder', 'embedded')) AS cover_available, \
+        lower(ae.release_mbid) AS release_mbid, \
+        NULLIF(trim(lower(ae.release_group_mbid)), '') AS release_group_mbid, \
+        ae.decision_source AS decision_source \
+        FROM copies c \
+        CROSS JOIN local_albums a ON a.id = c.album_id \
+        CROSS JOIN local_tracks rep ON rep.id = c.first_track_id \
+        LEFT JOIN local_artists an ON an.id = a.album_artist_id \
+        CROSS JOIN album_stats s ON s.album_id = a.id \
+        CROSS JOIN local_album_external_identities ae \
+        ON ae.local_album_id = a.id AND ae.provider = 'musicbrainz' \
+        ORDER BY c.recording_mbid, a.created_at, a.id";
+    /// One album holding a verified repeated recording.
+    pub(super) row RepeatedRecordingRow for [REPEATED_RECORDINGS] {
+        recording_mbid: String,
+        track_title: String,
+        track_artist: String,
+        album_id: String,
+        title: String,
+        artist_name: String,
+        track_count: u64,
+        total_size_bytes: u64,
+        formats: Option<String>,
+        cover_available: bool,
+        release_mbid: Option<String>,
+        release_group_mbid: Option<String>,
+        decision_source: Option<DecisionSource>,
+    }
 }

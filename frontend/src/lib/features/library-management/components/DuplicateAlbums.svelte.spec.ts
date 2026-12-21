@@ -10,6 +10,10 @@ import DuplicateAlbums from './DuplicateAlbums.svelte';
 afterEach(() => authStore.clear());
 
 const GROUP_MBID = '3f3a6d95-326e-4384-80b0-0744f20f24ff';
+const REC_MBID = '4f3a6d95-326e-4384-80b0-0744f20f2401';
+const REC_NO_ARTIST_MBID = '4f3a6d95-326e-4384-80b0-0744f20f2402';
+const RG_A = '5f3a6d95-326e-4384-80b0-0744f20f2401';
+const RG_B = '5f3a6d95-326e-4384-80b0-0744f20f2402';
 
 function signIn(role: 'admin' | 'trusted'): void {
 	authStore.setUser(
@@ -29,6 +33,7 @@ const duplicatesPage: RouteData<'GET /api/v3/library/duplicates'> = {
 	items: [
 		{
 			id: GROUP_MBID,
+			kind: 'albums',
 			title: 'Stunt',
 			artist: 'Barenaked Ladies',
 			classes: ['different_releases', 'incomplete_copy'],
@@ -42,6 +47,7 @@ const duplicatesPage: RouteData<'GET /api/v3/library/duplicates'> = {
 					doubted: false,
 					evidence: 'stored_match',
 					formats: ['flac'],
+					release_group_mbid: GROUP_MBID,
 					release_mbid: 'rel-13',
 					total_size_bytes: 30_000_000,
 					track_count: 1
@@ -55,6 +61,7 @@ const duplicatesPage: RouteData<'GET /api/v3/library/duplicates'> = {
 					doubted: false,
 					evidence: 'stored_match',
 					formats: ['flac'],
+					release_group_mbid: GROUP_MBID,
 					release_mbid: 'rel-16',
 					total_size_bytes: 32_000_000,
 					track_count: 1
@@ -68,6 +75,7 @@ const duplicatesPage: RouteData<'GET /api/v3/library/duplicates'> = {
 					doubted: true,
 					evidence: 'file_tags',
 					formats: ['mp3'],
+					release_group_mbid: null,
 					release_mbid: null,
 					total_size_bytes: 12_000_000,
 					track_count: 1
@@ -81,6 +89,7 @@ const duplicatesPage: RouteData<'GET /api/v3/library/duplicates'> = {
 					doubted: false,
 					evidence: 'same_names',
 					formats: ['flac'],
+					release_group_mbid: null,
 					release_mbid: null,
 					total_size_bytes: 30_000_000,
 					track_count: 1
@@ -90,6 +99,87 @@ const duplicatesPage: RouteData<'GET /api/v3/library/duplicates'> = {
 	],
 	next_cursor: null,
 	total: 1
+};
+
+const recordingsPage: RouteData<'GET /api/v3/library/duplicates'> = {
+	items: [
+		{
+			id: `recording:${REC_MBID}`,
+			kind: 'recordings',
+			title: 'Paranoid Android',
+			artist: 'Radiohead',
+			classes: [],
+			copies: [
+				{
+					album_id: 'album-a',
+					title: 'Paranoid Android (Single)',
+					artist: 'Radiohead',
+					cover_available: false,
+					decision_source: 'automatic',
+					doubted: false,
+					evidence: 'recording',
+					formats: ['flac'],
+					release_group_mbid: RG_A,
+					release_mbid: 'rel-single',
+					total_size_bytes: 20_000_000,
+					track_count: 1
+				},
+				{
+					album_id: 'album-b',
+					title: 'OK Computer',
+					artist: 'Radiohead',
+					cover_available: false,
+					decision_source: 'manual',
+					doubted: false,
+					evidence: 'recording',
+					formats: ['flac'],
+					release_group_mbid: RG_B,
+					release_mbid: 'rel-album',
+					total_size_bytes: 318_000_000,
+					track_count: 12
+				}
+			]
+		},
+		{
+			id: `recording:${REC_NO_ARTIST_MBID}`,
+			kind: 'recordings',
+			title: 'Untitled Instrumental',
+			artist: '',
+			classes: [],
+			copies: [
+				{
+					album_id: 'album-c',
+					title: 'Archive A',
+					artist: '',
+					cover_available: false,
+					decision_source: 'automatic',
+					doubted: false,
+					evidence: 'recording',
+					formats: ['flac'],
+					release_group_mbid: RG_A,
+					release_mbid: 'rel-c',
+					total_size_bytes: 10_000_000,
+					track_count: 2
+				},
+				{
+					album_id: 'album-d',
+					title: 'Archive B',
+					artist: '',
+					cover_available: false,
+					decision_source: 'automatic',
+					doubted: false,
+					evidence: 'recording',
+					formats: ['mp3'],
+					release_group_mbid: RG_B,
+					release_mbid: 'rel-d',
+					total_size_bytes: 5_000_000,
+					track_count: 5
+				}
+			]
+		}
+	],
+	next_cursor: null,
+	total: 2
 };
 
 describe('DuplicateAlbums', () => {
@@ -127,5 +217,49 @@ describe('DuplicateAlbums', () => {
 		await expect
 			.element(page.getByRole('link', { name: 'Merge copies...' }))
 			.not.toBeInTheDocument();
+	});
+
+	it('switches to Repeated recordings with quiet headers, copy links, and no merge or fewer-tracks warnings', async () => {
+		signIn('admin');
+		const api = fakeApi({
+			'GET /api/v3/library/duplicates': (req) =>
+				req.query.get('kind') === 'recordings' ? recordingsPage : duplicatesPage
+		});
+
+		await renderWithQuery(DuplicateAlbums, {});
+
+		await expect.element(page.getByRole('link', { name: 'Merge copies...' })).toBeVisible();
+		await page.getByRole('radio', { name: 'Repeated recordings' }).click();
+
+		await expect.element(page.getByRole('list', { name: 'Repeated recordings' })).toBeVisible();
+		await expect.element(page.getByText('Radiohead · on 2 albums')).toBeVisible();
+		await expect.element(page.getByText('on 2 albums', { exact: true })).toBeVisible();
+		await expect
+			.element(page.getByText('Verified recording, found automatically').first())
+			.toBeVisible();
+		await expect.element(page.getByText('Verified recording, chosen by hand')).toBeVisible();
+
+		await expect
+			.element(page.getByRole('link', { name: 'Open Paranoid Android (Single)' }))
+			.toHaveAttribute('href', `/album/${RG_A}?copy=album-a`);
+		await expect
+			.element(page.getByRole('link', { name: 'Open OK Computer' }))
+			.toHaveAttribute('href', `/album/${RG_B}?copy=album-b`);
+		await expect
+			.element(page.getByRole('img', { name: 'OK Computer' }))
+			.toHaveAttribute('data-src', '/api/v3/covers/album/album-b?size=250');
+
+		await expect
+			.element(page.getByRole('link', { name: 'Merge copies...' }))
+			.not.toBeInTheDocument();
+		await expect.element(page.getByText('Fewer tracks')).not.toBeInTheDocument();
+		await expect
+			.element(page.getByText('Repeated recording', { exact: true }))
+			.not.toBeInTheDocument();
+
+		const requestedKinds = api
+			.calls('GET /api/v3/library/duplicates')
+			.map((req) => req.query.get('kind'));
+		expect(requestedKinds).toContain('recordings');
 	});
 });

@@ -1,9 +1,11 @@
-//! Albums the library holds more than once: every release group two or
-//! more albums own, marked when two copies name one release, when the
+//! Albums the library holds more than once, and verified recordings held on
+//! two or more distinct release groups. For albums, every release group two
+//! or more albums own is marked when two copies name one release, when the
 //! copies name different releases, or when a copy has fewer indexed tracks
-//! than another. An album that owns no group is listed beside albums with
-//! its title and album artist. Read-only: nothing here writes, plans a
-//! write or asks a provider.
+//! than another; an album that owns no group is listed beside albums with
+//! its title and album artist. For recordings, rows come from the
+//! trigger-maintained `library_track_recordings` table. Read-only: nothing
+//! here writes, plans a write or asks a provider.
 
 use std::collections::BTreeMap;
 
@@ -13,6 +15,29 @@ use crate::identity::DecisionSource;
 use crate::jobs::models::OperationError;
 
 pub mod sql;
+
+const RECORDING_PREFIX: &str = "recording:";
+
+/// Which duplicates list to return.
+#[derive(
+    Debug,
+    Clone,
+    Copy,
+    Default,
+    PartialEq,
+    Eq,
+    serde::Deserialize,
+    serde::Serialize,
+    utoipa::ToSchema,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum DuplicateKind {
+    /// Albums held more than once (same release group or same names).
+    #[default]
+    Albums,
+    /// Verified recordings held on two or more distinct release groups.
+    Recordings,
+}
 
 /// What a group's copies show. A group lists every one that applies.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, utoipa::ToSchema)]
@@ -37,6 +62,8 @@ pub enum DuplicateEvidence {
     /// It owns no group, and its title and album artist match an album in
     /// the group.
     SameNames,
+    /// It holds a verified recording on an accepted release.
+    Recording,
 }
 
 /// One album in a duplicate group.
@@ -53,6 +80,8 @@ pub struct DuplicateCopy {
     pub formats: Vec<String>,
     /// It has cover art of its own (a folder image or an embedded picture).
     pub cover_available: bool,
+    /// The release group its match row names, when it matches this group.
+    pub release_group_mbid: Option<String>,
     /// The release its match row names, when the row names this group.
     pub release_mbid: Option<String>,
     /// Who set that match.
@@ -62,15 +91,21 @@ pub struct DuplicateCopy {
     pub doubted: bool,
 }
 
-/// Albums the library lists more than once, with their copies.
+/// Albums or verified recordings the library lists more than once, with
+/// their copies.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DuplicateGroup {
-    /// The release group the copies share, or `local:<album id>` for
-    /// same-named albums that own none.
+    /// The release group the copies share, `local:<album id>` for same-named
+    /// albums that own none, or `recording:<recording mbid>` for a repeated
+    /// recording.
     pub id: String,
-    /// The first copy's title, to name the group by.
+    /// Whether this group lists duplicate albums or a repeated recording.
+    pub kind: DuplicateKind,
+    /// The first copy's title (or the recording's title from the earliest
+    /// holding album), to name the group by.
     pub title: String,
-    /// The first copy's artist.
+    /// The first copy's artist (or the recording's artist from the earliest
+    /// holding album, falling back to the album artist).
     pub artist: String,
     pub classes: Vec<DuplicateClass>,
     pub copies: Vec<DuplicateCopy>,
@@ -80,7 +115,7 @@ pub struct DuplicateGroup {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DuplicatePage {
     pub groups: Vec<DuplicateGroup>,
-    /// The group the next page starts after.
+    /// The cursor the next page starts after.
     pub next: Option<String>,
 }
 
@@ -95,33 +130,63 @@ impl Duplicates {
         Self { db }
     }
 
-    /// One page of groups, starting after the `after` group id.
+    /// One page of groups of `kind`, starting after the `after` cursor.
     pub fn page(
         &self,
+        kind: DuplicateKind,
         limit: usize,
         after: Option<String>,
     ) -> Result<DuplicatePage, OperationError> {
         let limit = limit.max(1);
-        let rows = self
-            .db
-            .read_long("library.duplicate_albums", &CancelFlag::never(), |conn| {
-                let mut statement = conn.prepare_cached(sql::DUPLICATE_ALBUMS.text())?;
-                let rows = statement
-                    .query_map(
-                        rusqlite::params![after.as_deref(), limit as i64 + 1],
-                        sql::DuplicateAlbumRow::read,
-                    )?
-                    .collect::<Result<Vec<_>, _>>()?;
-                Ok::<_, OperationError>(rows)
-            })?;
-        Ok(fold(rows, limit))
+        match kind {
+            DuplicateKind::Albums => {
+                let rows = self.db.read_long(
+                    "library.duplicate_albums",
+                    &CancelFlag::never(),
+                    |conn| {
+                        let mut statement = conn.prepare_cached(sql::DUPLICATE_ALBUMS.text())?;
+                        let rows = statement
+                            .query_map(
+                                rusqlite::params![after.as_deref(), limit as i64 + 1],
+                                sql::DuplicateAlbumRow::read,
+                            )?
+                            .collect::<Result<Vec<_>, _>>()?;
+                        Ok::<_, OperationError>(rows)
+                    },
+                )?;
+                Ok(fold_albums(rows, limit))
+            }
+            DuplicateKind::Recordings => {
+                let cursor = after
+                    .as_deref()
+                    .map(|cursor| cursor.strip_prefix(RECORDING_PREFIX).unwrap_or(cursor))
+                    .unwrap_or("");
+                let rows = self.db.read_long(
+                    "library.repeated_recordings",
+                    &CancelFlag::never(),
+                    |conn| {
+                        let mut statement = conn.prepare_cached(sql::REPEATED_RECORDINGS.text())?;
+                        let rows = statement
+                            .query_map(
+                                rusqlite::params![cursor, limit as i64 + 1],
+                                sql::RepeatedRecordingRow::read,
+                            )?
+                            .collect::<Result<Vec<_>, _>>()?;
+                        Ok::<_, OperationError>(rows)
+                    },
+                )?;
+                Ok(fold_recordings(rows, limit))
+            }
+        }
     }
 }
 
-/// The page's groups, built from rows ordered by group, then album.
-fn fold(rows: Vec<sql::DuplicateAlbumRow>, limit: usize) -> DuplicatePage {
+/// The album duplicate page's groups, built from rows ordered by group, then
+/// album.
+fn fold_albums(rows: Vec<sql::DuplicateAlbumRow>, limit: usize) -> DuplicatePage {
     let mut groups: Vec<DuplicateGroup> = Vec::new();
     for row in rows {
+        let release_group_mbid = row.stored_match.then(|| row.group_id.clone());
         let copy = DuplicateCopy {
             album_id: row.album_id,
             title: row.title,
@@ -130,6 +195,7 @@ fn fold(rows: Vec<sql::DuplicateAlbumRow>, limit: usize) -> DuplicatePage {
             total_size_bytes: row.total_size_bytes,
             formats: formats(row.formats),
             cover_available: row.cover_available,
+            release_group_mbid,
             release_mbid: row.release_mbid,
             decision_source: row.decision_source,
             evidence: if row.by_names {
@@ -145,6 +211,7 @@ fn fold(rows: Vec<sql::DuplicateAlbumRow>, limit: usize) -> DuplicatePage {
             Some(group) if group.id == row.group_id => group.copies.push(copy),
             _ => groups.push(DuplicateGroup {
                 id: row.group_id.clone(),
+                kind: DuplicateKind::Albums,
                 title: copy.title.clone(),
                 artist: copy.artist.clone(),
                 classes: Vec::new(),
@@ -159,6 +226,54 @@ fn fold(rows: Vec<sql::DuplicateAlbumRow>, limit: usize) -> DuplicatePage {
     groups.truncate(limit);
     let next = if more {
         groups.last().map(|group| group.id.clone())
+    } else {
+        None
+    };
+    DuplicatePage { groups, next }
+}
+
+/// The repeated recordings page's groups, built from rows ordered by
+/// recording MBID, then earliest holding album.
+fn fold_recordings(rows: Vec<sql::RepeatedRecordingRow>, limit: usize) -> DuplicatePage {
+    let mut groups: Vec<DuplicateGroup> = Vec::new();
+    for row in rows {
+        let group_id = format!("{RECORDING_PREFIX}{}", row.recording_mbid);
+        let copy = DuplicateCopy {
+            album_id: row.album_id,
+            title: row.title,
+            artist: row.artist_name,
+            track_count: row.track_count,
+            total_size_bytes: row.total_size_bytes,
+            formats: formats(row.formats),
+            cover_available: row.cover_available,
+            release_group_mbid: row.release_group_mbid,
+            release_mbid: row.release_mbid,
+            decision_source: row.decision_source,
+            evidence: DuplicateEvidence::Recording,
+            doubted: false,
+        };
+        match groups.last_mut() {
+            Some(group) if group.id == group_id => group.copies.push(copy),
+            _ => groups.push(DuplicateGroup {
+                id: group_id,
+                kind: DuplicateKind::Recordings,
+                title: row.track_title,
+                artist: row.track_artist,
+                classes: Vec::new(),
+                copies: vec![copy],
+            }),
+        }
+    }
+    let more = groups.len() > limit;
+    groups.truncate(limit);
+    let next = if more {
+        groups.last().map(|group| {
+            group
+                .id
+                .strip_prefix(RECORDING_PREFIX)
+                .unwrap_or(&group.id)
+                .to_owned()
+        })
     } else {
         None
     };
