@@ -114,7 +114,7 @@ Settings holds what applies to everyone on the server and is for admins. What ap
 | MusicBrainz server (BrainzMash, official, your own mirror or a community server) | Settings > Metadata > MusicBrainz source |
 | AcoustID application and user keys | Settings > Metadata > AcoustID |
 | AudioDB artist images: on or off, key, name search fallback, direct remote images | Settings > Metadata > Artist images |
-| Local covers first (your own cover art before online covers), online lyrics (LRCLIB) | Settings > Metadata > Local covers first, Online lyrics |
+| Local covers first (your own cover art before online covers), online lyrics (LRCLIB switch and optional self-hosted server address; self-hosted skips public 1 req/s and 60/hr app limits) | Settings > Metadata > Local covers first, Online lyrics |
 | Edition preferences, release types | Settings > Editions and types |
 | The source order, download clients (slskd, SABnzbd, NZBGet), Deemix ([below](#deemix)) | Settings > Sources |
 | Newznab indexers or Prowlarr | Settings > Sources > Usenet search |

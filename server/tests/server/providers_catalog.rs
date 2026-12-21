@@ -1267,3 +1267,189 @@ async fn wikidata_artist_picture_matches_by_exact_id() {
         "one call reads both"
     );
 }
+
+/// Custom LRCLIB origins route through the `lrclib-custom` limiter,
+/// refuse blocked addresses without sending, and `verify_connection`
+/// accepts LRCLIB 200/404 JSON while rejecting HTML or unrelated 404s.
+#[tokio::test]
+async fn lrclib_custom_base_routes_separately_and_verifies_lrclib_answers() {
+    let custom_base = "http://127.0.0.1:3300";
+    let custom_get = "http://127.0.0.1:3300/api/get";
+    let public_get = "https://lrclib.net/api/get";
+    let not_found = include_str!("../fixtures/lrclib/get_not_found.json");
+
+    // 429 on custom host rests `lrclib-custom`, leaving `lrclib` clear.
+    let wire = scripted(custom_get, &[(429, &[("retry-after", "5")], "{}")]);
+    let providers = catalog_providers(&wire);
+    let err = providers
+        .lrclib
+        .get_exact_lyrics_at(Some(custom_base), "T", "A", "C", 180, PRIORITY)
+        .await
+        .expect_err("429 errors");
+    assert!(matches!(err, ProviderError::RateLimited { .. }), "{err:?}");
+    assert!(
+        wire.sent()[0].safe_lan,
+        "custom LRCLIB must use safe_lan direct resolver"
+    );
+    assert!(!resting(&providers, "lrclib-custom").is_zero());
+    assert!(resting(&providers, "lrclib").is_zero());
+    assert!(std::ptr::eq(
+        providers.lrclib.limiter_for(Some(custom_base)),
+        providers.limiter("lrclib-custom").expect("custom row")
+    ));
+    assert!(std::ptr::eq(
+        providers.lrclib.limiter_for(Some("https://lrclib.net")),
+        providers.limiter("lrclib").expect("public row")
+    ));
+    assert!(std::ptr::eq(
+        providers.lrclib.limiter_for(None),
+        providers.limiter("lrclib").expect("public row")
+    ));
+
+    // Public lrclib.net override still routes through the `lrclib` row.
+    let wire = scripted(public_get, &[(429, &[("retry-after", "5")], "{}")]);
+    let providers = catalog_providers(&wire);
+    let err = providers
+        .lrclib
+        .get_exact_lyrics_at(Some("https://lrclib.net"), "T", "A", "C", 180, PRIORITY)
+        .await
+        .expect_err("429 errors");
+    assert!(matches!(err, ProviderError::RateLimited { .. }), "{err:?}");
+    assert!(
+        !wire.sent()[0].safe_lan,
+        "public lrclib.net keeps the standard client"
+    );
+    assert!(!resting(&providers, "lrclib").is_zero());
+    assert!(resting(&providers, "lrclib-custom").is_zero());
+
+    // Blocked or non-http overrides refuse before sending anything.
+    for blocked in ["http://169.254.169.254", "file:///etc/passwd"] {
+        let wire = Arc::new(ScriptedWire::new());
+        let providers = catalog_providers(&wire);
+        let err = providers
+            .lrclib
+            .get_exact_lyrics_at(Some(blocked), "T", "A", "C", 180, PRIORITY)
+            .await
+            .expect_err("blocked refuses");
+        assert!(
+            matches!(err, ProviderError::Invalid { .. }),
+            "{blocked}: {err:?}"
+        );
+        assert!(wire.sent().is_empty(), "{blocked}: nothing sent");
+    }
+
+    // verify_connection accepts 200 valid Lyrics JSON and 404 TrackNotFound JSON.
+    for (status, headers, body, want_ok) in [
+        (200, &[][..], LRCLIB_FOUND, true),
+        (
+            404,
+            &[("content-type", "application/json")][..],
+            not_found,
+            true,
+        ),
+        (
+            404,
+            &[("content-type", "text/html")][..],
+            "<html>404 Not Found</html>",
+            false,
+        ),
+        (
+            404,
+            &[("content-type", "application/json")][..],
+            r#"{"error":"not found"}"#,
+            false,
+        ),
+        (
+            404,
+            &[("content-type", "application/json")][..],
+            r#"{"statusCode": 404, "message": "Cannot GET /api/get"}"#,
+            false,
+        ),
+        (
+            200,
+            &[("content-type", "text/html")][..],
+            "<html>Welcome</html>",
+            false,
+        ),
+    ] {
+        let wire = scripted(custom_get, &[(status, headers, body)]);
+        let providers = catalog_providers(&wire);
+        let result = providers
+            .lrclib
+            .verify_connection(Some("http://127.0.0.1:3300/api/get/"), PRIORITY)
+            .await;
+        assert!(wire.sent()[0].safe_lan, "verify custom uses safe_lan");
+        if want_ok {
+            assert_eq!(result.as_deref(), Ok(custom_base), "{status} {body}");
+        } else {
+            assert!(
+                matches!(result, Err(ProviderError::Payload { .. })),
+                "{status} {body}: {result:?}"
+            );
+        }
+    }
+
+    // Real ReqwestWire path: loopback succeeds on lrclib-custom (safe_lan),
+    // while always-blocked literals are refused before any socket opens.
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("loopback binds");
+    let addr = listener.local_addr().expect("loopback addr");
+    let server = tokio::spawn(async move {
+        use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+        let (mut socket, _) = listener.accept().await.expect("accept");
+        let mut buf = [0u8; 1024];
+        let _ = socket.read(&mut buf).await;
+        let reply = format!(
+            "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{LRCLIB_FOUND}",
+            LRCLIB_FOUND.len()
+        );
+        socket.write_all(reply.as_bytes()).await.expect("write");
+    });
+    let http = droppedneedle_kernel::http_client::HttpClientFactory::new().expect("http");
+    let real_providers = Providers::unpaced_at(
+        Arc::new(droppedneedle_providers::ReqwestWire::new(&http)),
+        ProviderEndpoints::closed(),
+    );
+    let loopback_base = format!("http://{addr}");
+    let found = real_providers
+        .lrclib
+        .get_exact_lyrics_at(Some(&loopback_base), "T", "A", "C", 355, PRIORITY)
+        .await
+        .expect("loopback lrclib-custom succeeds through safe_lan_client");
+    assert!(found.found);
+    server.await.expect("server finishes");
+    for blocked in [
+        "http://169.254.169.254",
+        "http://0.0.0.0",
+        "http://100.100.100.200",
+        "http://[fe80::1]",
+    ] {
+        let err = real_providers
+            .lrclib
+            .get_exact_lyrics_at(Some(blocked), "T", "A", "C", 180, PRIORITY)
+            .await
+            .expect_err("blocked literal refused");
+        assert!(
+            matches!(err, ProviderError::Invalid { .. }),
+            "{blocked}: {err:?}"
+        );
+    }
+
+    // Missing identity on custom host carries `lrclib-custom` as its source.
+    let wire = scripted(
+        custom_get,
+        &[(
+            200,
+            &[("content-type", "application/json")],
+            r#"{"id": 0, "trackName": "T", "artistName": "A", "albumName": "C", "duration": 180.0}"#,
+        )],
+    );
+    let providers = catalog_providers(&wire);
+    let err = providers
+        .lrclib
+        .get_exact_lyrics_at(Some(custom_base), "T", "A", "C", 180, PRIORITY)
+        .await
+        .expect_err("id 0 rejected");
+    assert_eq!(err.source(), "lrclib-custom");
+}

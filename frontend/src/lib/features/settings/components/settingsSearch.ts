@@ -168,7 +168,11 @@ const SEARCH: Record<SettingsBlockId, SearchBlock> = {
 	'online-lyrics': {
 		label: 'Online lyrics',
 		icon: MicVocal,
-		words: 'look up lyrics lrclib synced'
+		words: 'look up lyrics lrclib synced self-hosted url',
+		settings: [
+			['Look up lyrics online', 'lrclib enabled'],
+			['LRCLIB server address', 'self-hosted url custom server']
+		]
 	},
 	'edition-choice': {
 		label: 'Edition choice',

@@ -308,8 +308,11 @@ impl Providers {
         let itunes =
             itunes::ITunesClient::new(executor(&itunes::SPEC, itunes::SOURCE), &endpoints.itunes);
         let previews = preview::PreviewClient::new(itunes.clone());
-        let lrclib =
-            lrclib::LrclibClient::new(executor(&lrclib::SPEC, lrclib::SOURCE), &endpoints.lrclib);
+        let lrclib = lrclib::LrclibClient::new(
+            executor(&lrclib::SPEC, lrclib::SOURCE),
+            executor(&lrclib::CUSTOM_SPEC, lrclib::CUSTOM_SOURCE),
+            &endpoints.lrclib,
+        );
         let wikidata = wikidata::WikidataClient::new(
             executor(&wikidata::SPEC, wikidata::RATE_ROW),
             &endpoints.wikidata,

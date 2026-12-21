@@ -198,6 +198,16 @@ pub const RATES: &[RateRow] = &[
         url: "https://lrclib.net/docs",
     },
     RateRow {
+        source: "lrclib-custom",
+        per_second: Rate::Setting,
+        burst: 1,
+        max_in_flight: Some(4),
+        verified_on: "2026-12-21",
+        basis: "Self-hosted LRCLIB server set in Settings: unpaced with at most 4 in flight \
+                and 429 cooldown. Public lrclib.net hosts use the paced lrclib row instead.",
+        url: "",
+    },
+    RateRow {
         source: "youtube",
         per_second: Rate::Fixed(1.0),
         burst: 2,

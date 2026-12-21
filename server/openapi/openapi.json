@@ -44106,11 +44106,11 @@
         "tags": [
           "settings"
         ],
-        "summary": "Read the online lyrics lookup switch.",
+        "summary": "Read the online lyrics lookup switch and optional server address.",
         "operationId": "get_lyrics_settings",
         "responses": {
           "200": {
-            "description": "Lyrics lookup switch",
+            "description": "Lyrics lookup settings",
             "content": {
               "application/json": {
                 "schema": {
@@ -44132,7 +44132,7 @@
         "tags": [
           "settings"
         ],
-        "summary": "Save the online lyrics lookup switch.",
+        "summary": "Save the online lyrics lookup switch and optional server address.",
         "operationId": "put_lyrics_settings",
         "requestBody": {
           "content": {
@@ -44146,11 +44146,69 @@
         },
         "responses": {
           "200": {
-            "description": "Saved switch",
+            "description": "Saved settings",
             "content": {
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/LyricsSettings"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid or blocked LRCLIB server address",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": [
+              "admin"
+            ]
+          }
+        ]
+      }
+    },
+    "/api/v3/settings/lyrics/test": {
+      "post": {
+        "tags": [
+          "settings"
+        ],
+        "summary": "Test the submitted LRCLIB server address (blank checks lrclib.net).",
+        "operationId": "test_lyrics_settings",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/LyricsSettings"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Verify verdict",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VerifyConnectionResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid or blocked LRCLIB server address",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
                 }
               }
             }
@@ -69486,8 +69544,16 @@
       },
       "LyricsSettings": {
         "type": "object",
-        "description": "Lyrics settings: the switch for the online LRCLIB lookup.",
+        "description": "Lyrics settings: the switch and optional server address for online LRCLIB\nlookups.",
         "properties": {
+          "base_url": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Optional self-hosted LRCLIB server address; blank or absent uses\n`https://lrclib.net`. Also used by Library Management lyrics lookups.",
+            "default": null
+          },
           "enabled": {
             "type": "boolean",
             "description": "Look up lyrics on LRCLIB when the server has none for a track.",

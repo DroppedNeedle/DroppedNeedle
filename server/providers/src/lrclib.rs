@@ -7,31 +7,41 @@
 //! A record's `lyricsfile` (YAML) is read for word timings only, under a
 //! tight budget; when it cannot be used the synced text still stands.
 //!
-//! Requests go through the executor at the `lrclib` row, one a second: a
-//! volunteer service with no published limit. Response caching (7d
-//! positive, 6h negative) stays with wiring. A 404 is absence; every
-//! failure is a typed [`ProviderError`].
+//! Requests to the default origin or `lrclib.net` go through the executor at
+//! the `lrclib` row, one a second: a volunteer service with no published limit.
+//! Self-hosted overrides go through `lrclib-custom`: unpaced, capped at four in
+//! flight, respecting `429 Retry-After` cooldowns, and sent direct (no proxy)
+//! with `SafeFeedResolver` and connected-peer checks against always-blocked
+//! addresses. Response caching (30d positive, 24h negative, isolated per custom
+//! origin) stays with wiring. A 404 is absence; every failure is a typed
+//! [`ProviderError`].
 
 mod models;
 
 use std::panic::AssertUnwindSafe;
 use std::time::Duration;
 
+use droppedneedle_kernel::http_client::check_web_url;
+use droppedneedle_kernel::runtime_config::sections::{
+    is_public_lrclib_host, normalize_lrclib_base_url,
+};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use crate::RequestPriority;
 use crate::client::{decode, parse_base, payload, unusable_base};
-use crate::error::{PayloadKind, ProviderError};
-use crate::executor::{Backoff, Executor, Reply, Request, Spec, Url, standard_classify};
+use crate::error::{PayloadKind, ProviderError, TransportKind};
+use crate::executor::{Answer, Backoff, Executor, Reply, Request, Spec, Url, standard_classify};
 use crate::limiter::RateLimiter;
 
-use self::models::{Lyrics, Lyricsfile};
+use self::models::{Lyrics, Lyricsfile, NotFoundError};
 
 /// Live API origin.
 pub const API_BASE: &str = "https://lrclib.net";
 /// The provider name errors carry, and its rate row.
 pub const SOURCE: &str = "lrclib";
+/// The rate row for a self-hosted LRCLIB server (unpaced, max 4 in flight).
+pub const CUSTOM_SOURCE: &str = "lrclib-custom";
 /// Largest response body accepted before the lookup is rejected.
 pub const MAX_LYRICS_BYTES: usize = 2 * 1024 * 1024;
 /// Largest lyrics text accepted per field.
@@ -48,6 +58,84 @@ pub static SPEC: Spec = Spec {
     retry_after_cap: Duration::from_secs(30),
     classify: standard_classify,
 };
+
+/// Self-hosted LRCLIB on the wire: same rules, paced under `lrclib-custom`.
+pub static CUSTOM_SPEC: Spec = Spec {
+    source: CUSTOM_SOURCE,
+    health_key: CUSTOM_SOURCE,
+    ..SPEC
+};
+
+/// Connection probe specs accepting HTTP 200 or valid LRCLIB JSON 404.
+static VERIFY_SPEC: Spec = Spec {
+    classify: verify_classify,
+    ..SPEC
+};
+static CUSTOM_VERIFY_SPEC: Spec = Spec {
+    classify: verify_classify,
+    ..CUSTOM_SPEC
+};
+
+fn verify_classify(answer: &Answer<'_>) -> Result<(), ProviderError> {
+    if answer.reply.status() == 404 {
+        let valid_not_found = !answer.reply.is_web_page()
+            && answer
+                .reply
+                .json::<NotFoundError>()
+                .is_ok_and(|body| body.name.as_deref() == Some("TrackNotFound"));
+        return if valid_not_found {
+            Ok(())
+        } else {
+            Err(payload(
+                answer.reply.provider(),
+                PayloadKind::Contract,
+                "404 answer is not an LRCLIB track-not-found response",
+            ))
+        };
+    }
+    standard_classify(answer)
+}
+
+/// Fixed user-facing message for a failed LRCLIB connection test.
+/// Never includes raw transport text, upstream bodies, or resolved IPs.
+#[must_use]
+pub fn verify_failure(error: &ProviderError) -> String {
+    match error {
+        ProviderError::RateLimited {
+            retry_after: Some(wait),
+            ..
+        } => {
+            let minutes = wait.as_secs().div_ceil(60).max(1);
+            let unit = if minutes == 1 { "minute" } else { "minutes" };
+            format!("LRCLIB asked us to wait; try again in about {minutes} {unit}.")
+        }
+        ProviderError::RateLimited {
+            retry_after: None, ..
+        } => "LRCLIB asked us to wait; try again shortly.".to_owned(),
+        ProviderError::Payload { .. } => {
+            "The address did not answer as an LRCLIB server.".to_owned()
+        }
+        ProviderError::Invalid { .. } => "LRCLIB server address is not usable.".to_owned(),
+        ProviderError::Redirect { .. } => {
+            "The server answered with a redirect. Use its final address.".to_owned()
+        }
+        ProviderError::Transport {
+            kind: TransportKind::Timeout,
+            ..
+        } => "Connection to LRCLIB timed out.".to_owned(),
+        ProviderError::Transport { .. } => {
+            "Could not connect to LRCLIB. Check the address and ensure the server is running."
+                .to_owned()
+        }
+        ProviderError::Unauthorized { .. } | ProviderError::Forbidden { .. } => {
+            "LRCLIB refused the request.".to_owned()
+        }
+        ProviderError::Unavailable { .. } | ProviderError::Server { .. } => {
+            "LRCLIB returned a server error. Try again shortly.".to_owned()
+        }
+        _ => "LRCLIB answered in a way the check did not expect.".to_owned(),
+    }
+}
 
 // ---------------------------------------------------------------------------
 // Normalized models
@@ -181,7 +269,7 @@ pub fn normalize_exact(reply: &Reply) -> Result<LyricsLookup, ProviderError> {
         || raw.duration <= 0.0
     {
         return Err(payload(
-            SOURCE,
+            reply.provider(),
             PayloadKind::Contract,
             "lyrics answer without a complete identity",
         ));
@@ -204,7 +292,7 @@ pub fn normalize_exact(reply: &Reply) -> Result<LyricsLookup, ProviderError> {
         .any(|text| text.chars().count() > MAX_LYRICS_CHARACTERS)
     {
         return Err(payload(
-            SOURCE,
+            reply.provider(),
             PayloadKind::Contract,
             "lyrics text over the size limit",
         ));
@@ -339,31 +427,66 @@ fn lyricsfile_options() -> serde_saphyr::Options {
 
 /// LRCLIB client. The caller passes the duration rounded to whole seconds.
 ///
-/// Built once with the providers; cheap to clone.
+/// Holds both the paced `lrclib` executor (for the default origin and
+/// `lrclib.net` overrides) and the unpaced `lrclib-custom` executor (for
+/// self-hosted overrides). Built once with the providers; cheap to clone.
 #[derive(Debug, Clone)]
 pub struct LrclibClient {
     executor: Executor,
+    custom_executor: Executor,
     base: Option<Url>,
 }
 
 impl LrclibClient {
-    /// The client sending through `executor` to the origin at `base_url`.
+    /// The client sending through `executor` for the default origin and
+    /// `lrclib.net`, and `custom_executor` for self-hosted overrides.
     #[must_use]
-    pub fn new(executor: Executor, base_url: &str) -> Self {
+    pub fn new(executor: Executor, custom_executor: Executor, base_url: &str) -> Self {
         Self {
             executor,
+            custom_executor,
             base: parse_base(base_url, SOURCE),
         }
     }
 
-    /// The limiter the client paces through, for a caller that will not
-    /// wait out a rest.
+    /// The limiter the client paces through for the default origin.
     #[must_use]
     pub fn limiter(&self) -> &RateLimiter {
         self.executor.limiter()
     }
 
-    /// Exact lyrics lookup at `priority`. A 404 is absence.
+    /// The limiter used for `base_override`: `lrclib-custom` when it parses to
+    /// a non-`lrclib.net` host, otherwise `lrclib`.
+    #[must_use]
+    pub fn limiter_for(&self, base_override: Option<&str>) -> &RateLimiter {
+        let is_custom = base_override
+            .and_then(|raw| normalize_lrclib_base_url(raw).ok().flatten())
+            .and_then(|normalized| Url::parse(&normalized).ok())
+            .is_some_and(|url| !is_public_lrclib_host(&url));
+        if is_custom {
+            self.custom_executor.limiter()
+        } else {
+            self.executor.limiter()
+        }
+    }
+
+    fn resolve_target(&self, base_override: Option<&str>) -> Result<(Url, bool), ProviderError> {
+        let Some(raw) = base_override else {
+            let base = self.base.clone().ok_or_else(|| unusable_base(SOURCE))?;
+            return Ok((base, false));
+        };
+        let normalized = normalize_lrclib_base_url(raw).map_err(|_| unusable_base(SOURCE))?;
+        let Some(normalized) = normalized else {
+            let base = self.base.clone().ok_or_else(|| unusable_base(SOURCE))?;
+            return Ok((base, false));
+        };
+        let parsed = Url::parse(&normalized).map_err(|_| unusable_base(SOURCE))?;
+        let url = check_web_url(&parsed).ok_or_else(|| unusable_base(SOURCE))?;
+        let is_custom = !is_public_lrclib_host(&url);
+        Ok((url, is_custom))
+    }
+
+    /// Exact lyrics lookup at `priority` against the default origin.
     ///
     /// Verified against lrclib.net/api/get on 2026-10-20: tests/fixtures/lrclib/get_not_found.json.
     ///
@@ -378,10 +501,42 @@ impl LrclibClient {
         duration_secs: u32,
         priority: RequestPriority,
     ) -> Result<LyricsLookup, ProviderError> {
-        let base = self.base.as_ref().ok_or_else(|| unusable_base(SOURCE))?;
+        self.get_exact_lyrics_at(
+            None,
+            track_name,
+            artist_name,
+            album_name,
+            duration_secs,
+            priority,
+        )
+        .await
+    }
+
+    /// Exact lyrics lookup at `priority`, optionally against a custom server
+    /// address. A non-`lrclib.net` override routes through `lrclib-custom`;
+    /// blocked or invalid overrides are refused before sending.
+    ///
+    /// # Errors
+    ///
+    /// The typed failure of the call or of its answer.
+    pub async fn get_exact_lyrics_at(
+        &self,
+        base_override: Option<&str>,
+        track_name: &str,
+        artist_name: &str,
+        album_name: &str,
+        duration_secs: u32,
+        priority: RequestPriority,
+    ) -> Result<LyricsLookup, ProviderError> {
+        let (base, is_custom) = self.resolve_target(base_override)?;
+        let executor = if is_custom {
+            &self.custom_executor
+        } else {
+            &self.executor
+        };
         let duration = duration_secs.to_string();
-        let request = Request::get(
-            base,
+        let mut request = Request::get(
+            &base,
             &["api", "get"],
             &[
                 ("track_name", track_name),
@@ -391,10 +546,72 @@ impl LrclibClient {
             ],
         )
         .map_err(|_| unusable_base(SOURCE))?;
-        match self.executor.send(request, priority).await {
+        if is_custom {
+            // Direct (no proxy) with SafeFeedResolver + connected-peer check,
+            // keeping the LRCLIB timeout instead of card_feed's 5 s default.
+            request = request
+                .safe_lan(true)
+                .large_answer(MAX_LYRICS_BYTES, CUSTOM_SPEC.timeout);
+        }
+        match executor.send(request, priority).await {
             Ok(reply) => normalize_exact(&reply),
             Err(ProviderError::NotFound { .. }) => Ok(LyricsLookup::not_found()),
             Err(error) => Err(error),
+        }
+    }
+
+    /// Probe `base_override` (or the default origin) by sending a single
+    /// `/api/get` lookup. Accepts HTTP 200 with valid LRCLIB `Lyrics` JSON or
+    /// HTTP 404 with valid LRCLIB `TrackNotFound` JSON; rejects HTML 404s and
+    /// unrelated responses as [`ProviderError::Payload`]. Returns the
+    /// normalized base address checked.
+    ///
+    /// # Errors
+    ///
+    /// The typed failure of the override check, call, or answer shape.
+    pub async fn verify_connection(
+        &self,
+        base_override: Option<&str>,
+        priority: RequestPriority,
+    ) -> Result<String, ProviderError> {
+        let (base, is_custom) = self.resolve_target(base_override)?;
+        let (executor, source) = if is_custom {
+            (
+                self.custom_executor.with_spec(&CUSTOM_VERIFY_SPEC),
+                CUSTOM_SOURCE,
+            )
+        } else {
+            (self.executor.with_spec(&VERIFY_SPEC), SOURCE)
+        };
+        let target = base.as_str().trim_end_matches('/').to_owned();
+        let mut request = Request::get(
+            &base,
+            &["api", "get"],
+            &[
+                ("track_name", "test"),
+                ("artist_name", "test"),
+                ("album_name", "test"),
+                ("duration", "180"),
+            ],
+        )
+        .map_err(|_| unusable_base(source))?;
+        if is_custom {
+            request = request
+                .safe_lan(true)
+                .large_answer(MAX_LYRICS_BYTES, CUSTOM_SPEC.timeout);
+        }
+        let reply = executor.send(request, priority).await?;
+        match reply.status() {
+            200 => {
+                normalize_exact(&reply)?;
+                Ok(target)
+            }
+            404 => Ok(target),
+            _ => Err(payload(
+                source,
+                PayloadKind::Contract,
+                "unexpected status from LRCLIB",
+            )),
         }
     }
 }

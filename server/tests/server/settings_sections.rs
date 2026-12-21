@@ -291,6 +291,13 @@ impl VerifyProbes for FakeProbes {
             self.verdict("oidc")
         })
     }
+
+    fn lyrics<'a>(&'a self, base: Option<&'a str>) -> BoxFuture<'a, ProbeVerdict> {
+        Box::pin(async move {
+            self.recorded("lyrics", &[base.unwrap_or("default")]);
+            self.verdict("lyrics")
+        })
+    }
 }
 
 // --- service round-trips -----------------------------------------------------
@@ -855,26 +862,105 @@ async fn verify_resolves_masks_and_maps_verdicts() {
     assert_eq!(verdict["valid"], false);
 }
 
-/// The online lyrics lookup is on until an admin turns it off, and a
-/// saved "off" stays off.
+/// The online lyrics lookup is on until an admin turns it off, a saved
+/// "off" stays off, custom LRCLIB addresses validate and normalize, and
+/// the test route checks submitted values without persisting them.
 #[tokio::test]
 async fn lyrics_lookup_on_by_default_off_stays_off() {
     let rig = Rig::open(true).await;
     let (status, read) = call(rig.admin_app(), "GET", "/api/v3/settings/lyrics", None).await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(read["enabled"], true);
+    assert!(read.get("base_url").is_none(), "{read}");
+
     let (status, saved) = call(
         rig.admin_app(),
         "PUT",
         "/api/v3/settings/lyrics",
-        Some(json!({"enabled": false})),
+        Some(json!({"enabled": false, "base_url": "http://lrclib:3300/api/get/"})),
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{saved}");
     assert_eq!(saved["enabled"], false);
+    assert_eq!(saved["base_url"], "http://lrclib:3300");
+
     let (status, read) = call(rig.admin_app(), "GET", "/api/v3/settings/lyrics", None).await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(read["enabled"], false);
+    assert_eq!(read["base_url"], "http://lrclib:3300");
+
+    for bad in [
+        "file:///etc/passwd",
+        "http://169.254.169.254",
+        "http://user:pass@lrclib:3300",
+        "http://lrclib:3300?a=1",
+    ] {
+        let (status, body) = call(
+            rig.admin_app(),
+            "PUT",
+            "/api/v3/settings/lyrics",
+            Some(json!({"enabled": true, "base_url": bad})),
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{bad}: {body}");
+        assert_eq!(body["error"]["details"]["field"], "base_url", "{body}");
+
+        let (status, body) = call(
+            rig.admin_app(),
+            "POST",
+            "/api/v3/settings/lyrics/test",
+            Some(json!({"enabled": true, "base_url": bad})),
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "test {bad}: {body}");
+        assert_eq!(body["error"]["details"]["field"], "base_url", "{body}");
+    }
+
+    let (status, verdict) = call(
+        rig.admin_app(),
+        "POST",
+        "/api/v3/settings/lyrics/test",
+        Some(json!({"enabled": true, "base_url": "http://lrclib-alt:3300/api/"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{verdict}");
+    assert_eq!(verdict["valid"], true);
+    let (status, verdict) = call(
+        rig.admin_app(),
+        "POST",
+        "/api/v3/settings/lyrics/test",
+        Some(json!({"enabled": true, "base_url": "   "})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{verdict}");
+    assert_eq!(verdict["valid"], true);
+    assert!(
+        rig.probes
+            .calls()
+            .iter()
+            .any(|call| call == "lyrics(http://lrclib-alt:3300)"),
+        "{:?}",
+        rig.probes.calls()
+    );
+    assert!(
+        rig.probes
+            .calls()
+            .iter()
+            .any(|call| call == "lyrics(default)"),
+        "{:?}",
+        rig.probes.calls()
+    );
+
+    let (status, cleared) = call(
+        rig.admin_app(),
+        "PUT",
+        "/api/v3/settings/lyrics",
+        Some(json!({"enabled": true, "base_url": "   "})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{cleared}");
+    assert_eq!(cleared["enabled"], true);
+    assert!(cleared.get("base_url").is_none(), "{cleared}");
 }
 
 /// Saving Plex settings requires a valid http/https URL and a non-blank
@@ -1273,6 +1359,42 @@ fn stub_app(lastfm_hits: Arc<std::sync::atomic::AtomicUsize>) -> Router {
             "/.well-known/openid-configuration",
             axum::routing::get(|| async { Json(json!({"issuer": "https://stub.example"})) }),
         )
+        .route(
+            "/lrclib-ok/api/get",
+            axum::routing::get(|| async {
+                Json(json!({
+                    "id": 1,
+                    "trackName": "test",
+                    "artistName": "test",
+                    "albumName": "test",
+                    "duration": 180.0,
+                    "instrumental": true
+                }))
+            }),
+        )
+        .route(
+            "/lrclib-404/api/get",
+            axum::routing::get(|| async {
+                (
+                    StatusCode::NOT_FOUND,
+                    Json(json!({
+                        "message": "Failed to find specified track",
+                        "name": "TrackNotFound",
+                        "statusCode": 404
+                    })),
+                )
+            }),
+        )
+        .route(
+            "/lrclib-html404/api/get",
+            axum::routing::get(|| async {
+                (
+                    StatusCode::NOT_FOUND,
+                    [(axum::http::header::CONTENT_TYPE, "text/html; charset=utf-8")],
+                    "<html>404 Not Found</html>",
+                )
+            }),
+        )
         .merge(lastfm_stub(lastfm_hits))
 }
 
@@ -1527,6 +1649,18 @@ async fn live_probes_answer_honest_verdicts() {
     assert!(oidc.valid);
     assert!(!probes.oidc(&format!("{base}/noidc")).await.valid);
     assert!(!probes.oidc("  ").await.valid);
+
+    let lrclib_ok = probes.lyrics(Some(&format!("{base}/lrclib-ok"))).await;
+    assert!(lrclib_ok.valid, "{}", lrclib_ok.message);
+    assert_eq!(lrclib_ok.message, format!("Connected to {base}/lrclib-ok"));
+    let lrclib_404 = probes.lyrics(Some(&format!("{base}/lrclib-404"))).await;
+    assert!(lrclib_404.valid, "{}", lrclib_404.message);
+    let lrclib_html = probes.lyrics(Some(&format!("{base}/lrclib-html404"))).await;
+    assert!(!lrclib_html.valid);
+    assert_eq!(
+        lrclib_html.message,
+        "The address did not answer as an LRCLIB server."
+    );
 
     let blank = probes.lastfm("  ", "lfm-secret").await;
     assert!(!blank.valid, "lastfm blank key");

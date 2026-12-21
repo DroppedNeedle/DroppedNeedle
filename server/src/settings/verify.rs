@@ -31,6 +31,7 @@ use droppedneedle_media::remotes::models::SourceName;
 use droppedneedle_media::remotes::source::RemoteHandle;
 use droppedneedle_providers::jambase::JamBaseClient;
 use droppedneedle_providers::lastfm::{self, LastFmClient, LastFmCredentials};
+use droppedneedle_providers::lrclib::verify_failure;
 use droppedneedle_providers::musicbrainz::{MbSource, MusicBrainzClient};
 use droppedneedle_providers::oidc::OidcClient;
 use droppedneedle_providers::skiddle::SkiddleClient;
@@ -243,6 +244,8 @@ pub trait VerifyProbes: Send + Sync {
     fn musicbrainz<'a>(&'a self, source: &'a MbSource) -> BoxFuture<'a, ProbeVerdict>;
     /// OIDC issuer discovery document.
     fn oidc<'a>(&'a self, issuer: &'a str) -> BoxFuture<'a, ProbeVerdict>;
+    /// LRCLIB `/api/get` probe against `base` or the default service.
+    fn lyrics<'a>(&'a self, base: Option<&'a str>) -> BoxFuture<'a, ProbeVerdict>;
 }
 
 /// Live probes over the factory's HTTP clients and the provider clients.
@@ -276,6 +279,8 @@ pub struct LiveProbes {
     pub jambase: JamBaseClient,
     /// The OIDC client, which reads the issuer's discovery document.
     pub oidc: OidcClient,
+    /// The LRCLIB client.
+    pub lrclib: droppedneedle_providers::lrclib::LrclibClient,
     /// The install ids presented to Plex.
     install: InstallIds,
     /// Shared kernel clock for probe clients that require one.
@@ -307,6 +312,7 @@ impl LiveProbes {
             skiddle: providers.skiddle.clone(),
             jambase: providers.jambase.clone(),
             oidc: providers.oidc.clone(),
+            lrclib: providers.lrclib.clone(),
             install,
             clock,
         }
@@ -959,6 +965,16 @@ impl VerifyProbes for LiveProbes {
                         .unwrap_or_else(|| "Failed to fetch OIDC discovery document.".to_owned()),
                 ),
             }
+        })
+    }
+
+    fn lyrics<'a>(&'a self, base: Option<&'a str>) -> BoxFuture<'a, ProbeVerdict> {
+        Box::pin(async move {
+            let p = RequestPriority::UserInitiated;
+            self.lrclib.verify_connection(base, p).await.map_or_else(
+                |e| ProbeVerdict::failed(verify_failure(&e)),
+                |t| ProbeVerdict::ok(format!("Connected to {t}")),
+            )
         })
     }
 }

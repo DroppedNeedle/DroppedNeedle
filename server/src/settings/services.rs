@@ -33,8 +33,9 @@ use droppedneedle_kernel::runtime_config::secret_sections::{
     SabnzbdConnection, SlskdConnection, TypedLibrary, YouTubeConnection,
 };
 use droppedneedle_kernel::runtime_config::sections::{
-    DeemixConnection, DownloadPolicy, LibraryScanSchedule, PlainSection, SecuritySettings,
-    SourcePriority, UsenetBackendSetting, validate_quality_recipe,
+    DeemixConnection, DownloadPolicy, LibraryScanSchedule, LyricsSettings, PlainSection,
+    SecuritySettings, SourcePriority, UsenetBackendSetting, normalize_lrclib_base_url,
+    validate_quality_recipe,
 };
 use droppedneedle_kernel::runtime_config::settings_error::SettingsError;
 use droppedneedle_kernel::runtime_config::{
@@ -568,6 +569,20 @@ impl SettingsService {
         incoming: Masked<OidcConnection>,
     ) -> Result<VerifyConnectionResponse, SettingsError> {
         let verdict = self.probes.oidc(&incoming.issuer).await;
+        Ok(verdict_response(verdict.valid, verdict.message))
+    }
+
+    /// Test the submitted LRCLIB server address (blank checks `lrclib.net`).
+    pub async fn verify_lyrics(
+        &self,
+        incoming: LyricsSettings,
+    ) -> Result<VerifyConnectionResponse, SettingsError> {
+        incoming.validate().map_err(|error| self.config(error))?;
+        let base = incoming
+            .base_url
+            .as_deref()
+            .and_then(|raw| normalize_lrclib_base_url(raw).ok().flatten());
+        let verdict = self.probes.lyrics(base.as_deref()).await;
         Ok(verdict_response(verdict.valid, verdict.message))
     }
 

@@ -2819,6 +2819,7 @@ async fn a_page_at_a_position_is_where_the_walk_puts_it() {
 struct CountedOnline {
     asked: std::sync::atomic::AtomicUsize,
     kept: Option<LyricsCandidate>,
+    self_hosted: bool,
 }
 
 fn candidate() -> LyricsCandidate {
@@ -2839,6 +2840,10 @@ fn candidate() -> LyricsCandidate {
 impl OnlineLyricsSource for CountedOnline {
     fn switched_on(&self) -> bool {
         true
+    }
+
+    fn is_self_hosted(&self) -> bool {
+        self.self_hosted
     }
 
     fn lookup<'a>(
@@ -2870,10 +2875,11 @@ async fn app_lyrics_lookups_are_capped_per_person_per_hour() {
     let fixture = sqlite_fixture().await;
     let db = fixture.runtime.db();
     let clock = ManualClock::at(1_000_000);
-    let service = |kept| {
+    let service = |kept, self_hosted| {
         let online = Arc::new(CountedOnline {
             asked: std::sync::atomic::AtomicUsize::new(0),
             kept,
+            self_hosted,
         });
         let service = LyricsService::new(
             LocalCatalog::new(db.clone()),
@@ -2889,7 +2895,7 @@ async fn app_lyrics_lookups_are_capped_per_person_per_hour() {
     };
     let asked = |online: &CountedOnline| online.asked.load(Ordering::SeqCst);
 
-    let (lyrics, online) = service(None);
+    let (lyrics, online) = service(None, false);
     for _ in 0..APP_LOOKUPS_PER_HOUR {
         let found = lyrics.get_for_app("t1", "u1").await.expect("lyrics read");
         assert!(found.is_some(), "under the cap the lookup answers");
@@ -2917,12 +2923,136 @@ async fn app_lyrics_lookups_are_capped_per_person_per_hour() {
     );
     assert_eq!(asked(&online), 63);
 
-    let (lyrics, online) = service(Some(candidate()));
+    let (lyrics, online) = service(Some(candidate()), false);
     for _ in 0..=APP_LOOKUPS_PER_HOUR {
         let found = lyrics.get_for_app("t1", "u1").await.expect("lyrics read");
         assert!(found.is_some(), "a kept answer is served");
     }
     assert_eq!(asked(&online), 0, "a kept answer asks nothing");
+
+    // Self-hosted LRCLIB bypasses the per-person hourly cap.
+    let (lyrics, online) = service(None, true);
+    for _ in 0..=(APP_LOOKUPS_PER_HOUR + 5) {
+        let found = lyrics.get_for_app("t1", "u1").await.expect("lyrics read");
+        assert!(found.is_some(), "self-hosted lookup is not capped");
+    }
+    assert_eq!(asked(&online), (APP_LOOKUPS_PER_HOUR + 6) as usize);
+}
+
+/// Custom LRCLIB origins keep separate cache entries from `lrclib.net` and
+/// from each other, and invalid stored addresses fail closed without calling out.
+#[tokio::test]
+async fn online_lyrics_isolates_cache_per_custom_origin_and_fails_closed() {
+    use droppedneedle_catalog::lyrics::OnlineLyrics;
+    use droppedneedle_kernel::runtime_config::sections::LyricsSettings;
+    use droppedneedle_providers::test_support::ScriptedWire;
+    use droppedneedle_providers::{ProviderEndpoints, Providers, RequestPriority};
+
+    let rig = crate::common::auth::AuthRig::new("lyrics-cache-origin").await;
+    let wire = Arc::new(ScriptedWire::new());
+    let found_body = include_bytes!("../fixtures/lrclib/get_found.json").to_vec();
+    let missing_body = include_bytes!("../fixtures/lrclib/get_not_found.json").to_vec();
+    wire.answer("https://lrclib.net/api/get", 404, &[], missing_body);
+    wire.answer(
+        "http://127.0.0.1:3301/api/get",
+        200,
+        &[],
+        found_body.clone(),
+    );
+    wire.answer("http://127.0.0.1:3302/api/get", 200, &[], found_body);
+
+    let providers = Providers::unpaced_at(
+        wire.clone(),
+        ProviderEndpoints {
+            lrclib: "https://lrclib.net".to_owned(),
+            ..ProviderEndpoints::closed()
+        },
+    );
+    let online = OnlineLyrics::new(&providers, rig.config.live());
+    let query = LyricsQuery {
+        title: "Bohemian Rhapsody",
+        artist: "Queen",
+        album: "A Night at the Opera",
+        duration_secs: 355.0,
+    };
+
+    // Default lrclib.net caches a miss.
+    assert!(
+        online
+            .lookup(query, RequestPriority::UserInitiated)
+            .await
+            .expect("default lookup")
+            .is_none()
+    );
+    assert!(!online.is_self_hosted());
+    assert_eq!(wire.sent().len(), 1);
+
+    // Explicit https://lrclib.net reuses the exact same default cache key.
+    rig.config
+        .save_blocking(LyricsSettings {
+            enabled: true,
+            base_url: Some("https://lrclib.net".to_owned()),
+        })
+        .expect("save public");
+    assert!(
+        online
+            .lookup(query, RequestPriority::UserInitiated)
+            .await
+            .expect("explicit public lookup")
+            .is_none()
+    );
+    assert!(!online.is_self_hosted());
+    assert_eq!(
+        wire.sent().len(),
+        1,
+        "explicit lrclib.net hits default cache"
+    );
+
+    // Switching to self-hosted origin 1 does not reuse the lrclib.net miss.
+    rig.config
+        .save_blocking(LyricsSettings {
+            enabled: true,
+            base_url: Some("http://127.0.0.1:3301".to_owned()),
+        })
+        .expect("save custom 1");
+    assert!(online.is_self_hosted());
+    let first_custom = online
+        .lookup(query, RequestPriority::UserInitiated)
+        .await
+        .expect("custom 1 lookup");
+    assert!(first_custom.is_some());
+    assert_eq!(wire.sent().len(), 2);
+
+    // Switching to a second custom origin gets its own cache key too.
+    rig.config
+        .save_blocking(LyricsSettings {
+            enabled: true,
+            base_url: Some("http://127.0.0.1:3302".to_owned()),
+        })
+        .expect("save custom 2");
+    assert!(online.is_self_hosted());
+    let second_custom = online
+        .lookup(query, RequestPriority::UserInitiated)
+        .await
+        .expect("custom 2 lookup");
+    assert!(second_custom.is_some());
+    assert_eq!(wire.sent().len(), 3);
+
+    // An invalid stored address fails closed without dialing out.
+    rig.config
+        .replace_stored_for_test(
+            "lyrics_settings",
+            r#"{"enabled":true,"base_url":"http://169.254.169.254"}"#,
+        )
+        .expect("inject invalid");
+    assert!(!online.is_self_hosted());
+    assert!(
+        online
+            .lookup(query, RequestPriority::UserInitiated)
+            .await
+            .is_err()
+    );
+    assert_eq!(wire.sent().len(), 3, "invalid stored url never dials out");
 }
 
 #[tokio::test]

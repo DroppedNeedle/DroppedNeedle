@@ -87,3 +87,13 @@ pub struct LyricsfileWord {
     #[serde(default)]
     pub end_ms: Option<i64>,
 }
+
+/// The error body LRCLIB returns on a 404 exact lookup.
+///
+/// Verified against lrclib.net/api/get on 2026-10-20: tests/fixtures/lrclib/get_not_found.json.
+#[derive(Debug, Deserialize)]
+pub struct NotFoundError {
+    /// Error name (`"TrackNotFound"` on a missing track).
+    #[serde(default)]
+    pub name: Option<String>,
+}

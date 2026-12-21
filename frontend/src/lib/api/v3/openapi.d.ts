@@ -11383,11 +11383,28 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Read the online lyrics lookup switch. */
+        /** Read the online lyrics lookup switch and optional server address. */
         get: operations["get_lyrics_settings"];
-        /** Save the online lyrics lookup switch. */
+        /** Save the online lyrics lookup switch and optional server address. */
         put: operations["put_lyrics_settings"];
         post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v3/settings/lyrics/test": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Test the submitted LRCLIB server address (blank checks lrclib.net). */
+        post: operations["test_lyrics_settings"];
         delete?: never;
         options?: never;
         head?: never;
@@ -22570,8 +22587,17 @@ export interface components {
              */
             write_synced: boolean;
         };
-        /** @description Lyrics settings: the switch for the online LRCLIB lookup. */
+        /**
+         * @description Lyrics settings: the switch and optional server address for online LRCLIB
+         *     lookups.
+         */
         LyricsSettings: {
+            /**
+             * @description Optional self-hosted LRCLIB server address; blank or absent uses
+             *     `https://lrclib.net`. Also used by Library Management lyrics lookups.
+             * @default null
+             */
+            base_url: string | null;
             /**
              * @description Look up lyrics on LRCLIB when the server has none for a track.
              * @default true
@@ -65351,7 +65377,7 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description Lyrics lookup switch */
+            /** @description Lyrics lookup settings */
             200: {
                 headers: {
                     [name: string]: unknown;
@@ -65375,13 +65401,55 @@ export interface operations {
             };
         };
         responses: {
-            /** @description Saved switch */
+            /** @description Saved settings */
             200: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
                     "application/json": components["schemas"]["LyricsSettings"];
+                };
+            };
+            /** @description Invalid or blocked LRCLIB server address */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    test_lyrics_settings: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["LyricsSettings"];
+            };
+        };
+        responses: {
+            /** @description Verify verdict */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["VerifyConnectionResponse"];
+                };
+            };
+            /** @description Invalid or blocked LRCLIB server address */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
                 };
             };
         };

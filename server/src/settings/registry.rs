@@ -12,6 +12,7 @@
 
 use axum::{Json, extract::State};
 
+use super::models::VerifyConnectionResponse;
 use super::wiring::SettingsSetup;
 use droppedneedle_auth::{Admin, User};
 use droppedneedle_kernel::error::ApiError;
@@ -164,7 +165,7 @@ macro_rules! section_routes {
         )*
 
         /// Every registry route, each in the group its row names.
-        pub fn routes() -> Routes<SettingsSetup> {
+        fn section_routes() -> Routes<SettingsSetup> {
             Routes::new()
                 $(
                     .$read(routes!($get))
@@ -227,10 +228,11 @@ section_routes! {
             => "Saved switch";
     }
     plain LyricsSettings at "/api/v3/settings/lyrics", read admin, write admin {
-        get get_lyrics_settings: "Read the online lyrics lookup switch."
-            => "Lyrics lookup switch";
-        put put_lyrics_settings: "Save the online lyrics lookup switch."
-            => "Saved switch";
+        get get_lyrics_settings: "Read the online lyrics lookup switch and optional server address."
+            => "Lyrics lookup settings";
+        put put_lyrics_settings: "Save the online lyrics lookup switch and optional server address."
+            => "Saved settings",
+            (status = 400, description = "Invalid or blocked LRCLIB server address");
     }
     plain PublicAddress at "/api/v3/settings/public-address", read admin, write admin {
         get get_public_address: "Read the addresses stated as this server's own."
@@ -369,6 +371,36 @@ section_routes! {
         put put_youtube: "Save the YouTube connection (a masked key keeps the stored one)."
             => "Saved connection";
     }
+}
+
+/// Test the submitted LRCLIB server address (blank checks lrclib.net).
+#[utoipa::path(
+    post,
+    tag = "settings",
+    path = "/api/v3/settings/lyrics/test",
+    request_body = LyricsSettings,
+    responses(
+        (status = 200, description = "Verify verdict", body = VerifyConnectionResponse),
+        (status = 400, description = "Invalid or blocked LRCLIB server address")
+    )
+)]
+async fn test_lyrics_settings(
+    State(settings): State<SettingsSetup>,
+    _caller: Admin,
+    ValidJson(body): ValidJson<LyricsSettings>,
+) -> JsonResult<VerifyConnectionResponse> {
+    settings
+        .service()
+        .verify_lyrics(body)
+        .await
+        .map(Json)
+        .map_err(ApiError::from)
+}
+
+/// Every registry route, each in the group its row names, plus the LRCLIB
+/// connection test.
+pub fn routes() -> Routes<SettingsSetup> {
+    section_routes().admin(routes!(test_lyrics_settings))
 }
 
 #[cfg(test)]

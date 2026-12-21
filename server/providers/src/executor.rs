@@ -16,8 +16,9 @@ use std::{path::Path, sync::Arc, time::Duration};
 
 use droppedneedle_kernel::clock::Clock;
 use droppedneedle_kernel::http_client::{
-    BodyError, FileBodyError, HttpClientFactory, is_public_ip, is_public_lookup_error, read_capped,
-    read_capped_to, url_is_always_blocked_literal, url_is_non_public_literal,
+    BodyError, FileBodyError, HttpClientFactory, is_always_blocked_ip, is_card_feed_lookup_error,
+    is_public_ip, is_public_lookup_error, read_capped, read_capped_to,
+    url_is_always_blocked_literal, url_is_non_public_literal,
 };
 use futures_util::future::BoxFuture;
 use serde::de::DeserializeOwned;
@@ -126,6 +127,10 @@ pub struct Request {
     redirects: Redirects,
     /// Whether only a publicly routable address may be reached.
     pub public_only: bool,
+    /// Whether to send direct (no proxy) with `SafeFeedResolver` and
+    /// connected-peer filtering against always-blocked addresses (LAN and
+    /// loopback stay allowed for self-hosted services).
+    pub safe_lan: bool,
 }
 
 impl std::fmt::Debug for Request {
@@ -209,6 +214,7 @@ impl Request {
             large: None,
             redirects: Redirects::Refuse,
             public_only: false,
+            safe_lan: false,
         }
     }
 
@@ -266,6 +272,14 @@ impl Request {
     #[must_use]
     pub fn public_only(mut self, public_only: bool) -> Self {
         self.public_only = public_only;
+        self
+    }
+
+    /// Send direct (no proxy) through the factory's always-blocked-filtered
+    /// resolver, keeping LAN and loopback reachable for self-hosted services.
+    #[must_use]
+    pub fn safe_lan(mut self, safe_lan: bool) -> Self {
+        self.safe_lan = safe_lan;
         self
     }
 }
@@ -425,6 +439,12 @@ pub struct Reply {
 }
 
 impl Reply {
+    /// The provider name carried on this reply.
+    #[must_use]
+    pub(crate) fn provider(&self) -> &'static str {
+        self.provider
+    }
+
     /// The status code.
     #[must_use]
     pub fn status(&self) -> u16 {
@@ -553,6 +573,9 @@ pub struct Prepared<'a> {
     pub max_body: usize,
     /// Whether only a publicly routable address may be reached.
     pub public_only: bool,
+    /// Whether to send direct (no proxy) through the always-blocked-filtered
+    /// client for self-hosted LAN/loopback services.
+    pub safe_lan: bool,
 }
 
 impl std::fmt::Debug for Prepared<'_> {
@@ -640,12 +663,14 @@ pub struct WireDownload {
 }
 
 /// The production wire: the factory's client that never follows a
-/// redirect, since redirects are the executor's job, and the public one for
-/// a hop that must stay on the internet.
+/// redirect, since redirects are the executor's job, the public one for a
+/// hop that must stay on the internet, and the direct always-blocked-filtered
+/// client for admin-configured self-hosted addresses.
 #[derive(Debug, Clone)]
 pub struct ReqwestWire {
     client: reqwest::Client,
     public_client: reqwest::Client,
+    safe_lan_client: reqwest::Client,
 }
 
 impl ReqwestWire {
@@ -655,6 +680,7 @@ impl ReqwestWire {
         Self {
             client: http.no_redirect().clone(),
             public_client: http.public_no_redirect().clone(),
+            safe_lan_client: http.card_feed().clone(),
         }
     }
 }
@@ -683,6 +709,8 @@ impl ReqwestWire {
         };
         let client = if prepared.public_only {
             &self.public_client
+        } else if prepared.safe_lan {
+            &self.safe_lan_client
         } else {
             &self.client
         };
@@ -704,6 +732,9 @@ impl ReqwestWire {
             if prepared.public_only && is_public_lookup_error(&error) {
                 return WireError::Refused("the name has no public address");
             }
+            if prepared.safe_lan && is_card_feed_lookup_error(&error) {
+                return WireError::Refused("the address is never allowed");
+            }
             let kind = if error.is_timeout() {
                 TransportKind::Timeout
             } else if error.is_connect() {
@@ -718,6 +749,13 @@ impl ReqwestWire {
             );
             WireError::Transport(kind)
         })?;
+        if prepared.safe_lan
+            && response
+                .remote_addr()
+                .is_some_and(|peer| is_always_blocked_ip(peer.ip()))
+        {
+            return Err(WireError::Refused("the address is never allowed"));
+        }
         let status = response.status().as_u16();
         let headers = response
             .headers()
@@ -889,6 +927,19 @@ impl Executor {
         &self.limiter
     }
 
+    /// This executor's limiter, wire, health and clock under a different
+    /// wire `spec` (for a probe that classifies statuses differently).
+    #[must_use]
+    pub(crate) fn with_spec(&self, spec: &'static Spec) -> Self {
+        Self {
+            spec,
+            limiter: Arc::clone(&self.limiter),
+            wire: Arc::clone(&self.wire),
+            health: Arc::clone(&self.health),
+            clock: Arc::clone(&self.clock),
+        }
+    }
+
     /// Now, in milliseconds, from the clock this executor reads.
     pub(crate) fn now_ms(&self) -> i64 {
         self.clock.now_ms()
@@ -1022,6 +1073,7 @@ impl Executor {
                     url: &request.url,
                     max_body: self.spec.max_body,
                     public_only: request.public_only,
+                    safe_lan: request.safe_lan,
                 },
                 to,
                 (cap, deadline),
@@ -1154,6 +1206,7 @@ impl Executor {
                     url: &url,
                     max_body,
                     public_only,
+                    safe_lan: request.safe_lan,
                 })
                 .await;
             let raw = answer.map_err(|error| wire_failure(provider, error, max_body as u64))?;
@@ -1425,6 +1478,7 @@ mod tests {
             url,
             max_body: CAP,
             public_only: false,
+            safe_lan: false,
         })
         .await
     }

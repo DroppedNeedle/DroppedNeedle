@@ -4,18 +4,20 @@
 //! lyrics a track's file carries first, then, while the lyrics switch is
 //! on, the online answer. [`OnlineLyrics`] is that online answer, and
 //! Library Management asks it directly: LRCLIB's answer kept in the
-//! metadata cache (found seven days, missing six hours), else LRCLIB
-//! through its executor. A 429 cools LRCLIB's limiter, and every caller
-//! is held until the wait it named has passed. A lookup that failed
-//! stores nothing. An answer with word timings is served with them
+//! metadata cache (found 30 days, missing a day; separate entries per custom
+//! self-hosted origin), else LRCLIB through its executor. Self-hosted servers
+//! configured in Settings run unpaced under `lrclib-custom` (up to 4 in flight,
+//! still respecting `429 Retry-After` pauses). A 429 cools that row's limiter,
+//! and every caller is held until the wait it named has passed. A lookup that
+//! failed stores nothing. An answer with word timings is served with them
 //! ([`candidate_lyrics`]); Library Management reads only its text.
 //!
 //! A player app asks for lyrics once per track whenever it syncs (Music
-//! Assistant every 12 hours), so the lookups an app starts are capped per
-//! person ([`APP_LOOKUPS_PER_HOUR`]): an answer the cache keeps is used
-//! as it is, and past the cap a track with neither has none until the
+//! Assistant every 12 hours), so on `lrclib.net` the lookups an app starts are
+//! capped per person ([`APP_LOOKUPS_PER_HOUR`]): an answer the cache keeps is
+//! used as it is, and past the cap a track with neither has none until the
 //! hour turns. At most 1,440 LRCLIB calls a day per person from the apps.
-//! The web player's lookups are not capped.
+//! Self-hosted servers and the web player are not capped.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, PoisonError};
@@ -23,7 +25,9 @@ use std::time::Duration;
 
 use droppedneedle_kernel::clock::Clock;
 use droppedneedle_kernel::runtime_config::Live;
-use droppedneedle_kernel::runtime_config::sections::LyricsSettings;
+use droppedneedle_kernel::runtime_config::sections::{
+    LyricsSettings, is_public_lrclib_host, normalize_lrclib_base_url,
+};
 use droppedneedle_library::tags::lyrics::{LineInput, Lyrics, LyricsRefused, Piece, parse_lyrics};
 use droppedneedle_media::stream::local_files::LibraryFiles;
 use droppedneedle_providers::degradation::{IntegrationStatus, record_current};
@@ -94,20 +98,54 @@ impl OnlineLyrics {
         }
     }
 
+    /// Whether the configured LRCLIB server is a self-hosted host (not
+    /// `lrclib.net`).
+    #[must_use]
+    pub fn is_self_hosted(&self) -> bool {
+        let Ok(settings) = self.switch.get() else {
+            return false;
+        };
+        settings
+            .base_url
+            .as_deref()
+            .and_then(|raw| normalize_lrclib_base_url(raw).ok().flatten())
+            .is_some_and(|normalized| custom_origin(Some(&normalized)).is_some())
+    }
+
+    fn custom_base(&self) -> Result<Option<String>, LyricsError> {
+        let settings = self.switch.get().map_err(|error| {
+            tracing::warn!(%error, "cannot read lyrics settings; online lyrics unavailable");
+            LyricsError::Failed(ProviderError::Invalid {
+                provider: LRCLIB,
+                reason: "lyrics settings could not be read",
+            })
+        })?;
+        match settings.base_url.as_deref() {
+            Some(raw) => normalize_lrclib_base_url(raw).map_err(|_| {
+                LyricsError::Failed(ProviderError::Invalid {
+                    provider: LRCLIB,
+                    reason: "the provider address is not usable",
+                })
+            }),
+            None => Ok(None),
+        }
+    }
+
     /// LRCLIB's exact match for `query` at `priority`. `None` when LRCLIB
     /// has none, and without asking when the length rounds to nothing or
     /// the title or artist is blank: the length is a required match key.
     ///
     /// # Errors
     ///
-    /// [`LyricsError`] when LRCLIB is resting or failed and no kept answer
-    /// stands in.
+    /// [`LyricsError`] when settings are unreadable or invalid, or when
+    /// LRCLIB is resting or failed and no kept answer stands in.
     pub async fn lookup(
         &self,
         query: LyricsQuery<'_>,
         priority: RequestPriority,
     ) -> Result<Option<LyricsCandidate>, LyricsError> {
-        let Some((key, duration)) = cache_key(query) else {
+        let custom_base = self.custom_base()?;
+        let Some((key, duration)) = cache_key(query, custom_base.as_deref()) else {
             return Ok(None);
         };
         let client = self.lrclib.clone();
@@ -119,11 +157,22 @@ impl OnlineLyrics {
         self.cache
             .get_or_fetch(&key, LYRICS_POLICY, priority, move |priority| async move {
                 // A resting LRCLIB is not waited out.
-                if !client.limiter().cooling_for().is_zero() {
+                if !client
+                    .limiter_for(custom_base.as_deref())
+                    .cooling_for()
+                    .is_zero()
+                {
                     return Err(LyricsError::Resting);
                 }
                 match client
-                    .get_exact_lyrics(&title, &artist, &album, duration, priority)
+                    .get_exact_lyrics_at(
+                        custom_base.as_deref(),
+                        &title,
+                        &artist,
+                        &album,
+                        duration,
+                        priority,
+                    )
                     .await
                 {
                     Ok(found) => Ok(match found.candidate.filter(|_| found.found) {
@@ -138,19 +187,29 @@ impl OnlineLyrics {
     }
 
     /// The answer the cache keeps for `query`, found or "nothing there",
-    /// fresh or stale; `None` when it keeps none. Never dials out.
+    /// fresh or stale; `None` when it keeps none or settings cannot be read.
+    /// Never dials out.
     pub async fn kept(&self, query: LyricsQuery<'_>) -> Option<Option<LyricsCandidate>> {
-        let Some((key, _)) = cache_key(query) else {
+        let custom_base = self.custom_base().ok()?;
+        let Some((key, _)) = cache_key(query, custom_base.as_deref()) else {
             return Some(None);
         };
         self.cache.peek(&key).await
     }
 }
 
+/// The custom origin string to isolate cache keys by, or `None` when using
+/// the default/public `lrclib.net` host (preserving existing cache keys).
+fn custom_origin(base: Option<&str>) -> Option<&str> {
+    let raw = base?.trim();
+    let parsed = reqwest::Url::parse(raw).ok()?;
+    (!is_public_lrclib_host(&parsed)).then_some(raw)
+}
+
 /// The cache key and whole-second length LRCLIB matches `query` by;
 /// `None` when the length rounds to nothing or the title or artist is
 /// blank, so there is nothing to ask.
-fn cache_key(query: LyricsQuery<'_>) -> Option<(CacheKey, u32)> {
+fn cache_key(query: LyricsQuery<'_>, custom_base: Option<&str>) -> Option<(CacheKey, u32)> {
     let duration = query.duration_secs.round();
     if !duration.is_finite()
         || duration < 1.0
@@ -160,16 +219,22 @@ fn cache_key(query: LyricsQuery<'_>) -> Option<(CacheKey, u32)> {
         return None;
     }
     let duration = duration as u32;
-    let key = CacheKey::hashed(
-        Source::Lrclib,
-        "get",
-        &[
-            &signature_text(query.title),
-            &signature_text(query.artist),
-            &signature_text(query.album),
-            &duration.to_string(),
-        ],
-    );
+    let title = signature_text(query.title);
+    let artist = signature_text(query.artist);
+    let album = signature_text(query.album);
+    let duration_str = duration.to_string();
+    let key = match custom_origin(custom_base) {
+        Some(origin) => CacheKey::hashed(
+            Source::Lrclib,
+            "get",
+            &[origin, &title, &artist, &album, &duration_str],
+        ),
+        None => CacheKey::hashed(
+            Source::Lrclib,
+            "get",
+            &[&title, &artist, &album, &duration_str],
+        ),
+    };
     Some((key, duration))
 }
 
@@ -179,6 +244,11 @@ fn cache_key(query: LyricsQuery<'_>) -> Option<(CacheKey, u32)> {
 pub trait OnlineLyricsSource: Send + Sync {
     /// Whether online lookups are on now.
     fn switched_on(&self) -> bool;
+
+    /// Whether lookups target a self-hosted server instead of `lrclib.net`.
+    fn is_self_hosted(&self) -> bool {
+        false
+    }
 
     /// The match for `query` at `priority` (see [`OnlineLyrics::lookup`]).
     fn lookup<'a>(
@@ -207,6 +277,10 @@ impl OnlineLyricsSource for OnlineLyrics {
                 tracing::warn!(%error, "cannot read lyrics settings; online lyrics off");
                 false
             })
+    }
+
+    fn is_self_hosted(&self) -> bool {
+        OnlineLyrics::is_self_hosted(self)
     }
 
     fn lookup<'a>(
@@ -333,7 +407,7 @@ impl LyricsService {
             }
             Some(user_id) => match self.online.kept(query).await {
                 Some(kept) => Ok(kept),
-                None if self.app_lookups.take(user_id) => {
+                None if self.online.is_self_hosted() || self.app_lookups.take(user_id) => {
                     self.online
                         .lookup(query, RequestPriority::UserInitiated)
                         .await

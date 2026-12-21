@@ -26,7 +26,9 @@
 	} from '$lib/features/settings/queries/SectionSettingsQueries.svelte';
 	import {
 		createSaveLyricsSettingsMutation,
-		getLyricsSettingsQuery
+		createTestLyricsSettingsMutation,
+		getLyricsSettingsQuery,
+		type LyricsSettings
 	} from '$lib/features/settings/queries/LyricsSettingsQueries.svelte';
 	import { getMusicBrainzSettingsQuery } from '$lib/features/settings/queries/musicbrainz/MusicBrainzQueries.svelte';
 	import type { MusicBrainzSourceMode } from '$lib/features/settings/queries/musicbrainz/types';
@@ -37,6 +39,7 @@
 	import SettingsAudioDB from './SettingsAudioDB.svelte';
 	import SettingsLibraryCard from './SettingsLibraryCard.svelte';
 	import SettingsMusicBrainz from './SettingsMusicBrainz.svelte';
+	import SettingsOnlineLyrics from './SettingsOnlineLyrics.svelte';
 	import SettingsPageBar from './SettingsPageBar.svelte';
 	import SettingsPaneHeader from './SettingsPaneHeader.svelte';
 	import SettingsRow from './SettingsRow.svelte';
@@ -58,6 +61,24 @@
 				read: () => readAgain(() => advancedQuery.refetch())
 			},
 			rowOf: (field) => (field === 'prefer_local_cover_art' ? 'local-covers' : 'artist-images')
+		}
+	);
+	const cleanLyrics = (draft: LyricsSettings): LyricsSettings => {
+		const trimmed = draft.base_url?.trim() ?? '';
+		return { enabled: draft.enabled, base_url: trimmed || null };
+	};
+	const lyricsQuery = getLyricsSettingsQuery();
+	const testLyrics = createTestLyricsSettingsMutation();
+	const lyrics = createSettingsSection<LyricsSettings>(
+		lyricsQuery,
+		createSaveLyricsSettingsMutation(),
+		{
+			normalize: cleanLyrics,
+			test: async (draft) => {
+				const result = await testLyrics.mutateAsync(cleanLyrics(draft));
+				return { passed: result.valid, message: result.message };
+			},
+			rowOf: () => 'online-lyrics'
 		}
 	);
 
@@ -88,6 +109,17 @@
 		};
 	});
 	const advanced = $derived(advancedQuery.data);
+	const lyricsData = $derived(lyricsQuery.data);
+	const lyricsSummary = $derived.by(() => {
+		if (!lyricsData) return null;
+		if (lyricsData.enabled) {
+			return { text: 'LRCLIB', quiet: lyricsData.base_url || 'lrclib.net' };
+		}
+		return {
+			text: 'Off',
+			quiet: lyricsData.base_url ? `Library Management uses ${lyricsData.base_url}` : undefined
+		};
+	});
 
 	const NEEDS_YOU = { label: 'Needs you', tone: 'warning' } as const;
 	const NOT_LOADED = { label: 'Not loaded', tone: 'error' } as const;
@@ -158,15 +190,19 @@
 				/>
 			{/snippet}
 		</SettingsRow>
-		<SettingsRow block="online-lyrics" note="Asks LRCLIB when a track has none.">
-			{#snippet control()}
-				<SettingsSwitch
-					read={getLyricsSettingsQuery}
-					save={createSaveLyricsSettingsMutation}
-					field="enabled"
-					label="Online lyrics"
+		<SettingsRow
+			block="online-lyrics"
+			chip={!lyricsData && lyricsQuery.isError ? NOT_LOADED : null}
+		>
+			{#snippet value()}
+				<SettingsValue
+					loading={!lyricsSummary}
+					failed={!lyricsSummary && lyricsQuery.isError}
+					text={lyricsSummary?.text}
+					quiet={lyricsSummary?.quiet}
 				/>
 			{/snippet}
+			<SettingsOnlineLyrics section={lyrics} />
 		</SettingsRow>
 	</div>
 

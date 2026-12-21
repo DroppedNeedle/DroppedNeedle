@@ -38,6 +38,7 @@ export const PROVIDER_NAMES: Readonly<Record<string, string>> = {
 	itunes: 'iTunes',
 	deezer: 'Deezer',
 	lrclib: 'LRCLIB',
+	'lrclib-custom': 'LRCLIB',
 	wikidata: 'Wikidata',
 	youtube: 'YouTube',
 	jambase: 'JamBase',

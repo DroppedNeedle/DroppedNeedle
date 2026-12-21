@@ -46,7 +46,7 @@ describe('Settings > Metadata', () => {
 			'PUT /api/v3/settings/advanced': ({ body }) => body as Advanced,
 			'GET /api/v3/settings/library': LOADING,
 			'GET /api/v3/settings/musicbrainz': LOADING,
-			'GET /api/v3/settings/lyrics': { enabled: true }
+			'GET /api/v3/settings/lyrics': { enabled: true, base_url: null }
 		});
 		await renderWithQuery(SettingsMetadata, {});
 
@@ -64,5 +64,44 @@ describe('Settings > Metadata', () => {
 			audiodb_name_search_fallback: true,
 			prefer_local_cover_art: false
 		});
+	});
+
+	it('opens Online lyrics, tests a custom server, and saves it', async () => {
+		const api = fakeApi({
+			'GET /api/v3/settings/advanced': ADVANCED,
+			'GET /api/v3/settings/library': LOADING,
+			'GET /api/v3/settings/musicbrainz': LOADING,
+			'GET /api/v3/settings/lyrics': { enabled: true, base_url: null },
+			'POST /api/v3/settings/lyrics/test': ({ body }) => {
+				const submitted = body as { base_url?: string | null };
+				return {
+					valid: true,
+					message: `Connected to ${submitted.base_url ?? 'https://lrclib.net'}`
+				};
+			},
+			'PUT /api/v3/settings/lyrics': ({ body }) => body as RouteData<'GET /api/v3/settings/lyrics'>
+		});
+		await renderWithQuery(SettingsMetadata, {});
+
+		await expect.element(page.getByText('LRCLIB lrclib.net')).toBeVisible();
+		await page.getByRole('button', { name: 'Online lyrics', exact: true }).click();
+		const address = page.getByLabelText('LRCLIB server address');
+		await address.fill('http://lrclib:3300');
+		await page.getByRole('button', { name: 'Test connection' }).click();
+		await expect.element(page.getByText('Connected to http://lrclib:3300')).toBeVisible();
+		expect(api.calls('POST /api/v3/settings/lyrics/test')[0].body).toEqual({
+			enabled: true,
+			base_url: 'http://lrclib:3300'
+		});
+
+		await expect.element(page.getByText('Unsaved: Online lyrics')).toBeVisible();
+		await page.getByRole('button', { name: 'Save', exact: true }).click();
+
+		await expect.poll(() => api.calls('PUT /api/v3/settings/lyrics').length).toBe(1);
+		expect(api.calls('PUT /api/v3/settings/lyrics')[0].body).toEqual({
+			enabled: true,
+			base_url: 'http://lrclib:3300'
+		});
+		await expect.element(page.getByText('LRCLIB http://lrclib:3300')).toBeVisible();
 	});
 });
