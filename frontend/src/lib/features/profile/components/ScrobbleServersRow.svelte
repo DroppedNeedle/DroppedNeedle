@@ -143,84 +143,35 @@
 	}
 </script>
 
-{#if servers.data && servers.data.length > 0}
-	<SettingsRow block="my-scrobble-servers" {chip}>
+{#if (servers.data && servers.data.length > 0) || servers.isError}
+	<SettingsRow
+		block="my-scrobble-servers"
+		chip={servers.isError ? { label: 'Not loaded', tone: 'error' } : chip}
+	>
 		{#snippet value()}
-			<SettingsValue
-				text={linked.length > 0
-					? `${linked.length} of ${roster.length} linked`
-					: `${roster.length} ${roster.length === 1 ? 'server' : 'servers'}`}
-				{quiet}
-			/>
+			{#if servers.isError}
+				<SettingsValue failed />
+			{:else}
+				<SettingsValue
+					text={linked.length > 0
+						? `${linked.length} of ${roster.length} linked`
+						: `${roster.length} ${roster.length === 1 ? 'server' : 'servers'}`}
+					{quiet}
+				/>
+			{/if}
 		{/snippet}
-		<div class="flex flex-col">
-			{#each roster as server (server.id)}
-				<div class="border-t border-line py-3 first:border-t-0 first:pt-0 last:pb-0">
-					{#if !server.server_on}
-						<p class="text-sm text-muted">Off on this server</p>
-						<div class="mt-2">
-							<Button
-								variant="outline"
-								size="sm"
-								loading={unlinkingId === server.id}
-								onclick={() => void unlink(server)}
-							>
-								Disconnect
-							</Button>
-						</div>
-					{:else if server.linked && server.problem !== 'token_unreadable'}
-						<ToggleRow
-							label={`Scrobble to ${server.name}`}
-							description={serverStatusLine(server)}
-							disabled={togglingId === server.id}
-							bind:checked={
-								() => isChecked(server), (on: boolean) => void setScrobbling(server, on)
-							}
-						/>
-						{#if !server.confirmed && !server.problem}
-							<p class="mt-1 text-sm text-muted">{SERVER_UNCHECKED_NOTE}</p>
-						{/if}
-						<div class="mt-2">
-							<Button
-								variant="outline"
-								size="sm"
-								loading={unlinkingId === server.id}
-								onclick={() => void unlink(server)}
-							>
-								Disconnect
-							</Button>
-						</div>
-					{:else}
-						{#if server.problem}
-							<p class="mb-2 text-sm text-warning" role="status">
-								{serverProblemText(server.problem)}
-							</p>
-						{/if}
-						<form
-							class="flex max-w-xl flex-col gap-2 sm:flex-row sm:items-end"
-							onsubmit={(event) => {
-								event.preventDefault();
-								void link(server);
-							}}
-						>
-							<div class="min-w-0 flex-1">
-								<SecretField
-									label={`${server.name} API token`}
-									autocomplete="off"
-									bind:value={() => tokenOf(server.id), (next: string) => setToken(server.id, next)}
-								/>
-							</div>
-							<AsyncButton
-								type="submit"
-								variant="outline"
-								size="sm"
-								pending={linkingId === server.id}
-								disabled={!tokenOf(server.id).trim()}
-							>
-								Link
-							</AsyncButton>
-						</form>
-						{#if server.linked}
+		{#if servers.isError}
+			<ServiceErrorState
+				error={servers.error}
+				what="Your scrobble servers"
+				onretry={() => void servers.refetch()}
+			/>
+		{:else}
+			<div class="flex flex-col">
+				{#each roster as server (server.id)}
+					<div class="border-t border-line py-3 first:border-t-0 first:pt-0 last:pb-0">
+						{#if !server.server_on}
+							<p class="text-sm text-muted">Off on this server</p>
 							<div class="mt-2">
 								<Button
 									variant="outline"
@@ -231,24 +182,79 @@
 									Disconnect
 								</Button>
 							</div>
+						{:else if server.linked && server.problem !== 'token_unreadable'}
+							<ToggleRow
+								label={`Scrobble to ${server.name}`}
+								description={serverStatusLine(server)}
+								disabled={togglingId === server.id}
+								bind:checked={
+									() => isChecked(server), (on: boolean) => void setScrobbling(server, on)
+								}
+							/>
+							{#if !server.confirmed && !server.problem}
+								<p class="mt-1 text-sm text-muted">{SERVER_UNCHECKED_NOTE}</p>
+							{/if}
+							<div class="mt-2">
+								<Button
+									variant="outline"
+									size="sm"
+									loading={unlinkingId === server.id}
+									onclick={() => void unlink(server)}
+								>
+									Disconnect
+								</Button>
+							</div>
+						{:else}
+							{#if server.problem}
+								<p class="mb-2 text-sm text-warning" role="status">
+									{serverProblemText(server.problem)}
+								</p>
+							{/if}
+							<form
+								class="flex max-w-xl flex-col gap-2 sm:flex-row sm:items-end"
+								onsubmit={(event) => {
+									event.preventDefault();
+									void link(server);
+								}}
+							>
+								<div class="min-w-0 flex-1">
+									<SecretField
+										label={`${server.name} API token`}
+										autocomplete="off"
+										bind:value={
+											() => tokenOf(server.id), (next: string) => setToken(server.id, next)
+										}
+									/>
+								</div>
+								<AsyncButton
+									type="submit"
+									variant="outline"
+									size="sm"
+									pending={linkingId === server.id}
+									disabled={!tokenOf(server.id).trim()}
+								>
+									Link
+								</AsyncButton>
+							</form>
+							{#if server.linked}
+								<div class="mt-2">
+									<Button
+										variant="outline"
+										size="sm"
+										loading={unlinkingId === server.id}
+										onclick={() => void unlink(server)}
+									>
+										Disconnect
+									</Button>
+								</div>
+							{/if}
 						{/if}
-					{/if}
-					{#if errorOf(server.id)}
-						<p class="mt-2 text-sm text-error" role="alert">{errorOf(server.id)}</p>
-					{/if}
-				</div>
-			{/each}
-		</div>
-	</SettingsRow>
-{:else if servers.isError}
-	<SettingsRow block="my-scrobble-servers" chip={{ label: 'Not loaded', tone: 'error' }}>
-		{#snippet value()}
-			<SettingsValue failed />
-		{/snippet}
-		<ServiceErrorState
-			error={servers.error}
-			what="Your scrobble servers"
-			onretry={() => void servers.refetch()}
-		/>
+						{#if errorOf(server.id)}
+							<p class="mt-2 text-sm text-error" role="alert">{errorOf(server.id)}</p>
+						{/if}
+					</div>
+				{/each}
+			</div>
+		{/if}
 	</SettingsRow>
 {/if}
