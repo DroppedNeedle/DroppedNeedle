@@ -83,7 +83,8 @@ droppedneedle_kernel::spelled!(Source {
 pub struct LiveSources(u8);
 
 impl LiveSources {
-    pub const ALL: Self = Self(u8::MAX);
+    const ALL_MASK: u8 = 0b0011_1111;
+    pub const ALL: Self = Self(Self::ALL_MASK);
     pub const NONE: Self = Self(0);
 
     pub fn of(sources: impl IntoIterator<Item = Source>) -> Self {
@@ -104,7 +105,7 @@ impl LiveSources {
 
     /// The sources `self` leaves out.
     pub fn others(self) -> Self {
-        Self(!self.0)
+        Self(!self.0 & Self::ALL_MASK)
     }
 
     /// How a plan reads `source`.
@@ -804,26 +805,33 @@ pub const LRCLIB_UNANSWERED: &str = "LRCLIB could not be reached, so no lyrics w
 pub const COVER_UNANSWERED: &str =
     "The cover could not be fetched right now, so the embedded art is left as it is.";
 
+const GENRES_UNANSWERED_KEPT: &str = "genres could not be read, so the file keeps its genres.";
+const GENRES_UNANSWERED_OTHER: &str =
+    "genres could not be read; the genres come from the other sources.";
+
 /// The warning a file carries when a genre source was asked and did not
 /// answer. `kept`: the file keeps the genres it has.
 pub fn genres_unanswered(source: &str, kept: bool) -> String {
-    if kept {
-        format!("{source} genres could not be read, so the file keeps its genres.")
+    let tail = if kept {
+        GENRES_UNANSWERED_KEPT
     } else {
-        format!("{source} genres could not be read; the genres come from the other sources.")
-    }
+        GENRES_UNANSWERED_OTHER
+    };
+    format!("{source} {tail}")
 }
 
 /// How the warning for a ReplayGain value that was not written begins when
 /// a reason is known.
 const REPLAYGAIN_NOT_WRITTEN: &str = "ReplayGain was not written: ";
+const REPLAYGAIN_UNMEASURED: &str =
+    "ReplayGain could not be measured for this file, so it was not written.";
 
 /// The warning a file carries when ReplayGain was asked for and could not
 /// be measured (`note` says why, when it is known).
 pub fn replaygain_unmeasured(note: Option<&str>) -> String {
     match note {
         Some(note) => format!("{REPLAYGAIN_NOT_WRITTEN}{note}"),
-        None => "ReplayGain could not be measured for this file, so it was not written.".to_owned(),
+        None => REPLAYGAIN_UNMEASURED.to_owned(),
     }
 }
 
@@ -833,12 +841,12 @@ pub fn replaygain_unmeasured(note: Option<&str>) -> String {
 pub fn is_unanswered_warning(warning: &str) -> bool {
     warning == LRCLIB_UNANSWERED
         || warning == COVER_UNANSWERED
-        || warning == replaygain_unmeasured(None)
+        || warning == REPLAYGAIN_UNMEASURED
         || warning.starts_with(REPLAYGAIN_NOT_WRITTEN)
-        || ["ListenBrainz", "Last.fm"].into_iter().any(|source| {
-            warning == genres_unanswered(source, true)
-                || warning == genres_unanswered(source, false)
-        })
+        || warning
+            .strip_prefix("ListenBrainz ")
+            .or_else(|| warning.strip_prefix("Last.fm "))
+            .is_some_and(|rest| rest == GENRES_UNANSWERED_KEPT || rest == GENRES_UNANSWERED_OTHER)
 }
 
 /// What LRCLIB said about one file's lyrics.

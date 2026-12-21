@@ -22688,6 +22688,8 @@ export interface components {
             external_refreshes: components["schemas"]["ExternalRefresh"][];
             /** Format: int64 */
             failed_count: number;
+            /** @description True for a manual cache-only preview whose uncached sources Apply looks up. */
+            fills_in_on_apply: boolean;
             job_id: string;
             /** @description For an undo: the operation it puts back. */
             linked_job_id?: string | null;

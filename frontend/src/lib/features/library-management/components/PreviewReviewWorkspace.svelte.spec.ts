@@ -88,6 +88,7 @@ const h = vi.hoisted(() => ({
 			operation_row_revision: 7,
 			state: 'ready',
 			ready_for_confirmation: true,
+			fills_in_on_apply: true,
 			stale: false,
 			expired: false,
 			summary: {
@@ -192,6 +193,7 @@ beforeEach(() => {
 		operation_row_revision: 7,
 		state: 'ready',
 		ready_for_confirmation: true,
+		fills_in_on_apply: true,
 		stale: false,
 		expired: false,
 		summary: {
@@ -733,7 +735,7 @@ describe('PreviewReviewWorkspace', () => {
 			.toBeVisible();
 	});
 
-	it('keeps that line off a review that deferred nothing an apply looks up, and off an undo preview', async () => {
+	it('keeps that line off a review that deferred nothing an apply looks up, off a live preview, and off an undo preview', async () => {
 		const line = /looked up when you organize/;
 		h.preview.data = {
 			...h.preview.data,
@@ -745,7 +747,16 @@ describe('PreviewReviewWorkspace', () => {
 
 		h.preview.data = {
 			...h.preview.data,
+			fills_in_on_apply: false,
+			summary: { ...h.preview.data.summary, deferred_sources: { lrclib: 3 } }
+		};
+		await render(PreviewReviewWorkspace, { jobId: 'prev-1' });
+		await expect.element(page.getByText(line)).not.toBeInTheDocument();
+
+		h.preview.data = {
+			...h.preview.data,
 			mode: 'undo',
+			fills_in_on_apply: false,
 			summary: { ...h.preview.data.summary, deferred_sources: { lrclib: 3 } }
 		};
 		await render(PreviewReviewWorkspace, { jobId: 'prev-1' });

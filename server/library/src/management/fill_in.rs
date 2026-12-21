@@ -74,6 +74,19 @@ const UNTOUCHED: Filled = Filled::Done {
     left_out: None,
 };
 
+/// Whether `snapshot` is a person's cache-only profile plan whose uncached
+/// sources applying it looks up.
+pub(super) fn snapshot_fills_in_on_apply(snapshot: &Snapshot) -> bool {
+    let intent = snapshot.intent();
+    snapshot.origin == Origin::Manual.as_str()
+        && snapshot.proposed_settings_revision.is_none()
+        && !intent.fetch_online
+        && !intent.direct_apply
+        && intent.tag_edit.is_none()
+        && intent.edition.is_none()
+        && intent.duplicate.is_none()
+}
+
 impl Management {
     /// The fill-in for applying `snapshot`, or `None` unless it is a
     /// person's Apply of a profile preview planned from caches.
@@ -81,22 +94,15 @@ impl Management {
         &self,
         snapshot: &Snapshot,
     ) -> Result<Option<FillIn>, ManagementError> {
-        let intent = snapshot.intent();
-        let from_caches = snapshot.origin == Origin::Manual.as_str()
-            && snapshot.job_mode() == Some(JobMode::Apply)
-            && snapshot.proposed_settings_revision.is_none()
-            && !intent.fetch_online
-            && !intent.direct_apply
-            && intent.tag_edit.is_none()
-            && intent.edition.is_none()
-            && intent.duplicate.is_none();
+        let from_caches =
+            snapshot.job_mode() == Some(JobMode::Apply) && snapshot_fills_in_on_apply(snapshot);
         if !from_caches {
             return Ok(None);
         }
         Ok(Some(FillIn {
             pinned: Self::pinned(snapshot)?,
             wide: preview_was_wide(snapshot)?,
-            intent,
+            intent: snapshot.intent(),
             claims: None,
             analysis_left: RUN_ANALYSIS_BUDGET,
         }))

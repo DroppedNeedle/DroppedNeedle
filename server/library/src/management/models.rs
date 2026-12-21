@@ -991,6 +991,8 @@ pub struct JobDetail {
     pub baseline_available_count: i64,
     /// For an activation dry run: the settings revision it proves.
     pub proposed_settings_revision: Option<String>,
+    /// True for a manual cache-only preview whose uncached sources Apply looks up.
+    pub fills_in_on_apply: bool,
     /// The rescans the apply queued, by media server: their jobs-table
     /// rows.
     pub refresh_jobs: Vec<(super::after_apply::RefreshTarget, i64)>,

@@ -209,6 +209,13 @@ async fn preview_local_cache_only_marks_will_fetch_on_apply_without_network() {
         "fetch_online=false must make zero live network/decode enrichment calls, got: {:?}",
         enrichment.live_calls.lock().expect("live_calls")
     );
+    assert!(
+        management
+            .detail(&handle.job_id)
+            .expect("cache-only detail")
+            .fills_in_on_apply,
+        "cache-only manual preview should report fills_in_on_apply=true"
+    );
     let page = management
         .albums(&handle.job_id, -1, 10, &Default::default())
         .expect("albums page");
@@ -284,6 +291,13 @@ async fn preview_local_cache_only_marks_will_fetch_on_apply_without_network() {
     assert!(
         !enrichment.live_calls.lock().expect("live_calls").is_empty(),
         "fetch_online=true should invoke live enrichment"
+    );
+    assert!(
+        !management
+            .detail(&live_handle.job_id)
+            .expect("live detail")
+            .fills_in_on_apply,
+        "live preview should report fills_in_on_apply=false"
     );
     let asked = management
         .items(&live_handle.job_id, -1, 50, &Default::default())

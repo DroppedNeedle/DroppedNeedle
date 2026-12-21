@@ -12,7 +12,7 @@ use std::sync::Arc;
 use droppedneedle_kernel::db::Lane;
 
 use super::enrich::LiveSources;
-use super::fill_in::Filled;
+use super::fill_in::{self, Filled};
 use super::models::{
     AlbumBucket, AlbumFilter, AlbumPage, ApplySelection, Eligibility, HistoryFilter, HistoryItem,
     ItemFilter, ItemPage, ItemScope, JobDetail, JobIntent, JobMode, MAX_SELECTION_IDS,
@@ -1248,6 +1248,8 @@ impl Management {
                 })?
                 .items
                 .is_empty();
+        let fills_in_on_apply = snapshot.job_mode() == Some(JobMode::Preview)
+            && fill_in::snapshot_fills_in_on_apply(&snapshot);
         Ok(JobDetail {
             ready_for_confirmation: ready && !expired && stale_reasons.is_empty(),
             summary,
@@ -1277,6 +1279,7 @@ impl Management {
             undo_expires_at: undo.first_expiry_day.map(|day| day as f64 * 86_400.0),
             baseline_available_count,
             proposed_settings_revision: snapshot.proposed_settings_revision,
+            fills_in_on_apply,
             refresh_jobs,
             job: snapshot.job,
         })

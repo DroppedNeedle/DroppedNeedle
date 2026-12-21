@@ -178,6 +178,7 @@ describe('ActivationSampleSheet', () => {
 				profile_revision: 'prof-rev-1',
 				settings_revision: 'set-1',
 				proposed_settings_revision: 'prop-rev-1',
+				fills_in_on_apply: false,
 				selection: {},
 				ready_for_confirmation: true,
 				stale: false,

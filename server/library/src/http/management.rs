@@ -178,6 +178,8 @@ pub struct ManagementJobView {
     pub settings_revision: String,
     pub catalog_revision: i64,
     pub proposed_settings_revision: Option<String>,
+    /// True for a manual cache-only preview whose uncached sources Apply looks up.
+    pub fills_in_on_apply: bool,
     pub target_root_id: Option<String>,
     /// For an undo: the operation it puts back.
     pub linked_job_id: Option<String>,
@@ -235,6 +237,7 @@ impl From<JobDetail> for ManagementJobView {
             settings_revision: detail.settings_revision,
             catalog_revision: detail.catalog_revision,
             proposed_settings_revision: detail.proposed_settings_revision,
+            fills_in_on_apply: detail.fills_in_on_apply,
             target_root_id: detail.target_root_id,
             linked_job_id: detail.linked_job_id,
             selection: detail.selection,

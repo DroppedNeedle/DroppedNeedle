@@ -236,9 +236,7 @@
 
 	// A cache-only review defers what its caches lack; applying it looks that up.
 	const lookedUpLine = $derived(
-		preview?.mode === 'preview' && !preview.proposed_settings_revision
-			? lookedUpOnApplySentence(preview.summary?.deferred_sources)
-			: null
+		preview?.fills_in_on_apply ? lookedUpOnApplySentence(preview.summary?.deferred_sources) : null
 	);
 
 	// A warning every listed album carries is said once above the list.

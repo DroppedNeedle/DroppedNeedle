@@ -69666,6 +69666,7 @@
           "profile_revision",
           "settings_revision",
           "catalog_revision",
+          "fills_in_on_apply",
           "selection",
           "summary",
           "created_at",
@@ -69735,6 +69736,10 @@
           "failed_count": {
             "type": "integer",
             "format": "int64"
+          },
+          "fills_in_on_apply": {
+            "type": "boolean",
+            "description": "True for a manual cache-only preview whose uncached sources Apply looks up."
           },
           "job_id": {
             "type": "string"
