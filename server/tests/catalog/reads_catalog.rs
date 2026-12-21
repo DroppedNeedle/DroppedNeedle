@@ -4385,3 +4385,81 @@ async fn co_album_artist_owns_joint_album_on_catalog_artist_page() {
     assert!(owned.contains_key(CO_MBID));
     assert!(owned.contains_key(LEGACY_MBID));
 }
+
+/// A warming artist page polls its first page every 2 s. Each poll must not
+/// re-dial MusicBrainz: the first partial answer has to be reused until the
+/// background walker stores the complete discography.
+#[tokio::test]
+async fn warming_artist_polls_do_not_redial_musicbrainz() {
+    let body = json!({
+        "release-group-count": 101,
+        "release-group-offset": 0,
+        "release-groups": [
+            {
+                "id": OK_COMPUTER,
+                "title": "OK Computer",
+                "primary-type": "Album",
+                "secondary-types": [],
+                "first-release-date": "1997-05-21",
+                "artist-credit": [{
+                    "name": "Radiohead",
+                    "joinphrase": "",
+                    "artist": {"id": ARTIST, "name": "Radiohead", "sort-name": "Radiohead"}
+                }]
+            },
+            {
+                "id": KID_A,
+                "title": "Kid A",
+                "primary-type": "Album",
+                "secondary-types": [],
+                "first-release-date": "2000-10-02",
+                "artist-credit": [{
+                    "name": "Radiohead",
+                    "joinphrase": "",
+                    "artist": {"id": ARTIST, "name": "Radiohead", "sort-name": "Radiohead"}
+                }]
+            }
+        ]
+    })
+    .to_string();
+    let mut custom = routes();
+    // First match wins: page 0 answers the two-item partial; the walker's
+    // next page fails, leaving the artist warming without a stored list.
+    custom.insert(
+        0,
+        Route {
+            path: "/mb/ws/2/release-group".to_owned(),
+            param: Some(("offset", "100")),
+            status: 200,
+            body: "not-json".to_owned(),
+        },
+    );
+    custom.insert(
+        1,
+        Route {
+            path: "/mb/ws/2/release-group".to_owned(),
+            param: Some(("offset", "0")),
+            status: 200,
+            body,
+        },
+    );
+    let fixtures = Fixtures::start_with(custom).await;
+    let (app, _auth) = app(&fixtures).await;
+
+    let first = get(&app, &format!("/api/v3/artists/{ARTIST}/releases?limit=3")).await;
+    assert_eq!(first["warming"], true, "large artist is warming: {first}");
+    tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+    let before = fixtures.hits("/mb/ws/2/release-group");
+
+    let second = get(&app, &format!("/api/v3/artists/{ARTIST}/releases?limit=3")).await;
+    assert_eq!(second["warming"], true, "still warming: {second}");
+    assert_eq!(
+        second["albums"], first["albums"],
+        "the warming poll serves the same first page: {second}"
+    );
+    let after = fixtures.hits("/mb/ws/2/release-group");
+    assert_eq!(
+        after, before,
+        "a warming poll must reuse the first page, not dial MusicBrainz again"
+    );
+}
