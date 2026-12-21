@@ -20,7 +20,7 @@ use rusqlite::{Connection, OptionalExtension as _, Row};
 use tokio::sync::watch;
 
 use super::sql;
-use super::stores::{AlbumRecord, ArtistRecord, StoreError, TrackRecord};
+use super::stores::{AlbumRecord, ArtistRecord, StoreError, TrackRecord, WindowTrack};
 
 /// The local catalog. `Clone` is cheap; clones share the database and the
 /// remembered totals.
@@ -727,6 +727,14 @@ pub(crate) fn track_row(row: &Row<'_>) -> rusqlite::Result<TrackRecord> {
         date_added: row.get("date_added")?,
         cover_available: row.get("cover_available")?,
         row_revision: row.get("row_revision")?,
+    })
+}
+
+/// The two columns a served app window reads from a track projection row.
+pub(crate) fn window_row(row: &Row<'_>) -> rusqlite::Result<WindowTrack> {
+    Ok(WindowTrack {
+        id: row.get("id")?,
+        duration_seconds: row.get("duration_seconds")?,
     })
 }
 

@@ -30,6 +30,11 @@ droppedneedle_kernel::sql! {
     pub(super) NEW_PLAYLISTS = "SELECT p.id FROM catalog_playlists p \
         WHERE NOT EXISTS (SELECT 1 FROM compat_jellyfin_ids j \
         WHERE j.kind = 'playlist' AND j.internal_id = p.id AND j.current = 1)";
+    /// Saved smart playlists with no current id stored; apps see them as
+    /// playlists under the `smart:` internal id prefix.
+    pub(super) NEW_SMART_PLAYLISTS = "SELECT 'smart:' || s.id FROM catalog_smart_playlists s \
+        WHERE NOT EXISTS (SELECT 1 FROM compat_jellyfin_ids j \
+        WHERE j.kind = 'playlist' AND j.internal_id = 'smart:' || s.id AND j.current = 1)";
     /// Every genre name an answer can carry: tracks, albums, and the genre
     /// lists all read `local_track_genres` alone.
     pub(super) GENRE_NAMES = "SELECT DISTINCT name FROM local_track_genres";

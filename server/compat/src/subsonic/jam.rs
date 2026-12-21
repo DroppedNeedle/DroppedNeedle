@@ -10,8 +10,8 @@ use droppedneedle_catalog::jam::{JamPlaylist, Who};
 
 use super::error::{NOT_AUTHORIZED, NOT_FOUND, SubsonicError};
 use super::ids::{IdKind, encode};
-use super::library::{served_tracks, song_ids, with_songs};
 use super::models::SPlaylist;
+use super::playlists::{served_tracks, song_ids, with_songs};
 use super::views::iso;
 use super::{Ctx, Outcome};
 

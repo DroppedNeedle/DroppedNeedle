@@ -301,6 +301,7 @@ async fn songs_of(ctx: &Ctx<'_>, ids: &[String]) -> Result<Shared, SubsonicError
         .iter()
         .map(|sid| decode(sid))
         .collect::<Result<Vec<_>, _>>()?;
+    super::smart::refuse_share(ctx, &items).await?;
     songs_for(ctx.store, ctx.user()?.user_id(), items)
         .await
         .map_err(|why| match why {

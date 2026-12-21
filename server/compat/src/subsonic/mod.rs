@@ -29,9 +29,9 @@
 //! | stream/download | bytes | yes | decide() policy; ranges; 416; HEAD |
 //! | getTranscodeDecision | transcodeDecision | yes | POST-only, JSON-only |
 //! | getTranscodeStream | bytes | yes | signed params |
-//! | getPlaylists/getPlaylist | playlists/playlist | yes | streamable-only counts (#181); the Jam the caller is in is one ([`jam`]) |
-//! | createPlaylist | playlist | yes | with playlistId = rewrite the served songs, hidden ones kept; a Jam: 50 |
-//! | updatePlaylist/deletePlaylist | ok | yes | rename/public/add/remove-by-index (served songs); a Jam: add, the rest 50 |
+//! | getPlaylists/getPlaylist | playlists/playlist | yes | streamable-only counts (#181); saved smart playlists (`sp-`) read-only, at most 10,000 songs ([`smart`]); the Jam the caller is in is one ([`jam`]) |
+//! | createPlaylist | playlist | yes | with playlistId = rewrite the served songs, hidden ones kept; a Jam or smart playlist: 50 |
+//! | updatePlaylist/deletePlaylist | ok | yes | rename/public/add/remove-by-index (served songs); a Jam: add, the rest 50; a smart playlist: no-op update ok, reads-only else 50 |
 //! | star/unstar | ok | yes | prefix-routed, deduped; empty -> 10 |
 //! | getStarred2/getStarred | starred2/starred | yes | ID3 vs file shapes |
 //! | setRating | ok | yes | per user, 1-5; 0 clears; unknown target 70 |
@@ -41,7 +41,7 @@
 //! | getPlayQueue/savePlayQueue | playQueue/ok | yes | <=500; current consistency |
 //! | getPlayQueueByIndex/savePlayQueueByIndex | playQueueByIndex/ok | yes | extension indexBasedQueue:1 |
 //! | getBookmarks/createBookmark/deleteBookmark | bookmarks/ok | yes | pinned bookmark fields |
-//! | createShare/getShares/updateShare/deleteShare | shares/ok | yes | off until an admin turns shares on; admins and trusted users make them ([`share`]) |
+//! | createShare/getShares/updateShare/deleteShare | shares/ok | yes | off until an admin turns shares on; admins and trusted users make them ([`share`]); smart playlists: 50 |
 //! | getArtistInfo[2]/getAlbumInfo[2] | artistInfo[2]/albumInfo | yes | projected MBIDs + sized open picture links; similar artists the library holds, from kept rows |
 //! | getAvatar | bytes | yes, self-only | non-self -> 403-as-text |
 //! | getLyricsBySongId | lyricsList | yes | extension songLyrics:1; `enhanced` gives songLyrics:2 |
@@ -80,6 +80,11 @@
 //!   `userRating`, which is 0. `highest` lists only the albums the
 //!   caller rated.
 //! - Streamable-only playlist counts (#181).
+//! - Saved smart playlists (`sp-`): listed after ordinary playlists and
+//!   before the Jam while Profile > Apps and sharing lists them; read-only,
+//!   at most 10,000 songs, count and length matching the served songs;
+//!   writes, deletes and createShare refused with 50 once ownership is
+//!   checked, and a no-op updatePlaylist answers ok.
 //! - getAvatar 403-as-text for non-self usernames: the only 403-as-text;
 //!   code 50 anywhere in the dispatch path stays enveloped.
 //! - Binary-vs-envelope split: binary dispatch errors outside
@@ -125,10 +130,12 @@ pub mod media;
 pub mod models;
 pub mod params;
 pub mod picture;
+mod playlists;
 pub mod principal;
 pub mod records;
 pub mod share;
 pub(crate) mod share_page;
+mod smart;
 pub mod store;
 pub mod stream;
 pub mod value;
@@ -246,11 +253,17 @@ pub static ENDPOINTS: &[Endpoint] = &[
     Endpoint::binary("gettranscodestream", |c| {
         Box::pin(media::transcode_stream(c))
     }),
-    Endpoint::envelope("getplaylists", |c| Box::pin(library::playlists(c))),
-    Endpoint::envelope("getplaylist", |c| Box::pin(library::playlist(c))),
-    Endpoint::envelope("createplaylist", |c| Box::pin(library::create_playlist(c))),
-    Endpoint::envelope("updateplaylist", |c| Box::pin(library::update_playlist(c))),
-    Endpoint::envelope("deleteplaylist", |c| Box::pin(library::delete_playlist(c))),
+    Endpoint::envelope("getplaylists", |c| Box::pin(playlists::playlists(c))),
+    Endpoint::envelope("getplaylist", |c| Box::pin(playlists::playlist(c))),
+    Endpoint::envelope("createplaylist", |c| {
+        Box::pin(playlists::create_playlist(c))
+    }),
+    Endpoint::envelope("updateplaylist", |c| {
+        Box::pin(playlists::update_playlist(c))
+    }),
+    Endpoint::envelope("deleteplaylist", |c| {
+        Box::pin(playlists::delete_playlist(c))
+    }),
     Endpoint::envelope("star", |c| Box::pin(library::star(c, true))),
     Endpoint::envelope("unstar", |c| Box::pin(library::star(c, false))),
     Endpoint::envelope("getstarred2", |c| Box::pin(library::starred2(c))),

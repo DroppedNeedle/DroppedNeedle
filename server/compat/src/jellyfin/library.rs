@@ -24,6 +24,7 @@ use crate::jellyfin::views::{
 use crate::library::{CompatError, CompatLibrary, SoundSeed, cover_version};
 use crate::subsonic::views::song_path;
 use droppedneedle_catalog::collections::service::Visible;
+use droppedneedle_catalog::collections::smart_playlists::app::AppSmartPlaylist;
 use droppedneedle_catalog::collections::store::play_marks::MarkScope;
 use droppedneedle_catalog::local::player::{
     AlbumOrder, AlbumQuery, OrderKey, PlayerAlbum, PlayerTrack, TrackOrder, TrackQuery,
@@ -194,6 +195,15 @@ fn playlist_view(visible: Visible) -> PlaylistView {
         name: visible.row.name,
         track_count: visible.row.streamable_count,
         total_duration_seconds: Some(visible.row.streamable_duration),
+    }
+}
+
+fn smart_playlist_view(id: String, playlist: AppSmartPlaylist) -> PlaylistView {
+    PlaylistView {
+        id,
+        name: playlist.name,
+        track_count: usize::try_from(playlist.track_count).unwrap_or(usize::MAX),
+        total_duration_seconds: Some(playlist.seconds as f64),
     }
 }
 
@@ -725,31 +735,111 @@ impl JellyfinLibrary {
             .collect())
     }
 
-    pub async fn playlists(&self, user_id: &str) -> Result<Vec<PlaylistView>, ReadFailed> {
-        Ok(self
-            .library
-            .playlists(user_id)
-            .await?
-            .into_iter()
-            .map(playlist_view)
-            .collect())
+    pub async fn playlists(&self, view: &LibraryView) -> Result<Vec<PlaylistView>, ReadFailed> {
+        let playlists = self.library.playlists(view).await?;
+        let mut out: Vec<PlaylistView> = playlists.shared.into_iter().map(playlist_view).collect();
+        out.extend(playlists.smart.into_iter().map(|playlist| {
+            let id = format!("smart:{}", playlist.id);
+            smart_playlist_view(id, playlist)
+        }));
+        Ok(out)
     }
 
     /// One readable playlist by id, whether or not the user's list shows it.
     pub async fn playlist_item(
         &self,
-        user_id: &str,
+        view: &LibraryView,
         id: &str,
     ) -> Result<Option<PlaylistView>, ReadFailed> {
-        Ok(self.library.playlist(user_id, id).await?.map(playlist_view))
+        if let Some(smart_id) = id.strip_prefix("smart:") {
+            let found = self
+                .library
+                .smart
+                .get(view, smart_id)
+                .await
+                .map_err(CompatError::from)?;
+            return Ok(found.map(|playlist| smart_playlist_view(id.to_owned(), playlist)));
+        }
+        Ok(self
+            .library
+            .playlist(view.user_id(), id)
+            .await?
+            .map(playlist_view))
     }
 
     pub async fn playlist(
         &self,
-        user_id: &str,
+        view: &LibraryView,
         id: &str,
     ) -> Result<Option<PlaylistDetail>, ReadFailed> {
-        Ok(self.readable_entries(user_id, id).await?)
+        let Some(smart_id) = id.strip_prefix("smart:") else {
+            return Ok(self.readable_entries(view.user_id(), id).await?);
+        };
+        let Some((playlist, ids)) = self
+            .library
+            .smart
+            .track_ids(view, smart_id, 0, u64::MAX)
+            .await
+            .map_err(CompatError::from)?
+        else {
+            return Ok(None);
+        };
+        let entries = ids
+            .into_iter()
+            .map(|file_id| PlaylistEntry {
+                id: file_id.clone(),
+                file_id: Some(file_id),
+            })
+            .collect();
+        Ok(Some(PlaylistDetail {
+            id: id.to_owned(),
+            name: playlist.name,
+            entries,
+            open_access: false,
+        }))
+    }
+
+    /// Whether the caller owns a saved smart playlist, without reading its
+    /// songs.
+    pub async fn owns_smart_playlist(
+        &self,
+        view: &LibraryView,
+        id: &str,
+    ) -> Result<bool, ReadFailed> {
+        Ok(self
+            .library
+            .smart
+            .metadata(view, id)
+            .await
+            .map_err(CompatError::from)?
+            .is_some())
+    }
+
+    /// One page of an owned saved smart playlist's served tracks, read only
+    /// for that window.
+    pub async fn smart_tracks(
+        &self,
+        view: &LibraryView,
+        id: &str,
+        start: u64,
+        limit: u64,
+    ) -> Result<Option<(AppSmartPlaylist, Vec<TrackView>)>, ReadFailed> {
+        let Some((playlist, ids)) = self
+            .library
+            .smart
+            .track_ids(view, id, start, limit)
+            .await
+            .map_err(CompatError::from)?
+        else {
+            return Ok(None);
+        };
+        if ids.is_empty() {
+            return Ok(Some((playlist, Vec::new())));
+        }
+        let tracks = self
+            .tracks_by_ids(view.user_id(), &LibraryView::everything(), &ids)
+            .await?;
+        Ok(Some((playlist, tracks)))
     }
 
     /// Create a playlist holding the library files `file_ids`, as one

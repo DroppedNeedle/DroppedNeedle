@@ -18,6 +18,17 @@ use utoipa::ToSchema;
 pub struct MyConnectApps {
     /// Apps list other people's public playlists as well as the caller's.
     pub include_public_playlists: bool,
+    /// Apps list your saved smart playlists, read-only.
+    pub include_smart_playlists: bool,
+}
+
+impl Default for MyConnectApps {
+    fn default() -> Self {
+        Self {
+            include_public_playlists: false,
+            include_smart_playlists: true,
+        }
+    }
 }
 
 /// The store behind the switch.
@@ -32,33 +43,39 @@ impl UserSettings {
         Self { db }
     }
 
-    /// Whether the user's apps list other people's public playlists.
-    pub async fn include_public_playlists(&self, user_id: &str) -> Result<bool, DbError> {
+    /// The user's choices for their apps; a missing row means public off,
+    /// smart on.
+    pub async fn choices(&self, user_id: &str) -> Result<MyConnectApps, DbError> {
         let user_id = user_id.to_owned();
         self.db
             .read("compat.user_settings.read", move |conn| {
                 let stored = conn
-                    .query_row(sql::INCLUDE_PUBLIC_PLAYLISTS.text(), [&user_id], |row| {
-                        row.get::<_, bool>(0)
-                    })
+                    .query_row(sql::CHOICES.text(), [&user_id], sql::Choices::read)
                     .optional()?;
-                Ok::<_, DbError>(stored.unwrap_or(false))
+                Ok::<_, DbError>(
+                    stored
+                        .map(|row| MyConnectApps {
+                            include_public_playlists: row.include_public_playlists,
+                            include_smart_playlists: row.include_smart_playlists,
+                        })
+                        .unwrap_or_default(),
+                )
             })
             .await
     }
 
-    /// Save the choice.
-    pub async fn set_include_public_playlists(
-        &self,
-        user_id: &str,
-        include: bool,
-    ) -> Result<(), DbError> {
+    /// Save both choices.
+    pub async fn set_choices(&self, user_id: &str, choices: MyConnectApps) -> Result<(), DbError> {
         let user_id = user_id.to_owned();
         self.db
             .write(Lane::Foreground, "compat.user_settings.write", move |tx| {
                 tx.execute(
-                    sql::SET_INCLUDE_PUBLIC_PLAYLISTS.text(),
-                    params![user_id, include],
+                    sql::SET_CHOICES.text(),
+                    params![
+                        user_id,
+                        choices.include_public_playlists,
+                        choices.include_smart_playlists
+                    ],
                 )?;
                 Ok::<_, DbError>(())
             })
@@ -87,13 +104,8 @@ pub async fn get_my_connect_apps(
     State(store): State<UserSettings>,
     User(caller): User,
 ) -> Result<Json<MyConnectApps>, ApiError> {
-    let include_public_playlists = store
-        .include_public_playlists(caller.user_id())
-        .await
-        .map_err(api_error)?;
-    Ok(Json(MyConnectApps {
-        include_public_playlists,
-    }))
+    let choices = store.choices(caller.user_id()).await.map_err(api_error)?;
+    Ok(Json(choices))
 }
 
 /// Save your own Connect Apps choices.
@@ -110,7 +122,7 @@ pub async fn put_my_connect_apps(
     ValidJson(body): ValidJson<MyConnectApps>,
 ) -> Result<Json<MyConnectApps>, ApiError> {
     store
-        .set_include_public_playlists(caller.user_id(), body.include_public_playlists)
+        .set_choices(caller.user_id(), body)
         .await
         .map_err(api_error)?;
     Ok(Json(body))

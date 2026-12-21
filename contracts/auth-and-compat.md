@@ -95,7 +95,9 @@ readiness/held-queue change. Read `AGENTS.md` first.
 - **Each person's library in the apps.** Every Subsonic and Jellyfin list
   keeps the caller's own library (`LibraryView::of_app`, from the account
   the app password proved); an item opened by id (album, song, playlist
-  entry, queue, share) reads `LibraryView::everything()`. Subsonic
+  entry, queue, share) reads `LibraryView::everything()`. Saved smart
+  playlists are the exception: their list, detail and served songs all
+  evaluate the caller's own library. Subsonic
   `lastModified` is kept per change key (`subsonic/changed.rs`).
 - **Playback rule.** A restricted person (an own library whose adds wait)
   plays a local track only when its album is `added` for them, it is in a
@@ -123,6 +125,12 @@ readiness/held-queue change. Read `AGENTS.md` first.
   >= 90% of indexed tracks; otherwise album artist's tracks. Discover app
   playlists carry `discover-list:` source, read-only, hidden on web, written
   only by `collections/discover_lists.rs`.
+- Saved smart playlists reach apps read-only only through
+  `collections/smart_playlists/app.rs` (Subsonic `sp-<id>`, Jellyfin kind
+  `playlist`, internal `smart:<id>`): same songs and order as the web, at
+  most 10,000, count and length always equal to the songs served, every
+  write refused (Subsonic 50, Jellyfin 403), listed while
+  `compat_user_settings.include_smart_playlists` is on.
 - Plugins are trusted unsandboxed code, disabled until admin-enabled. Changes
   to manifest, protocol, or limits update `PLUGINS.md` in the same branch.
 - v2 exports use stable keys (MBIDs), never v2 integer IDs or plaintext

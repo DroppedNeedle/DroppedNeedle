@@ -1840,6 +1840,16 @@ async fn subsonic_playlists(rig: &CompatApp, auth: &str) -> Vec<(String, String)
     )
 }
 
+/// The `subsonic-response` envelope of one Subsonic call.
+async fn subsonic_body(rig: &CompatApp, call: &str, auth: &str) -> Value {
+    let (status, body) = rig
+        .app
+        .call_through_busy("GET", &rest(call, auth), &[], None)
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    body["subsonic-response"].clone()
+}
+
 /// `(name, id)` of each playlist a user's Jellyfin app lists, by name.
 async fn jellyfin_playlists(rig: &CompatApp, auth: &str) -> Vec<(String, String)> {
     let (status, body) = rig
@@ -2026,7 +2036,10 @@ async fn apps_list_other_peoples_public_playlists_only_on_request() {
         .call_through_busy("GET", "/api/v3/me/connect-apps", &bob_headers, None)
         .await;
     assert_eq!(status, StatusCode::OK, "{mine}");
-    assert_eq!(mine, json!({"include_public_playlists": false}));
+    assert_eq!(
+        mine,
+        json!({"include_public_playlists": false, "include_smart_playlists": true})
+    );
     assert_eq!(
         names(&subsonic_playlists(&rig, &bob_subsonic).await),
         ["BobOwn"]
@@ -2043,11 +2056,14 @@ async fn apps_list_other_peoples_public_playlists_only_on_request() {
             "PUT",
             "/api/v3/me/connect-apps",
             &bob_headers,
-            Some(json!({"include_public_playlists": true})),
+            Some(json!({"include_public_playlists": true, "include_smart_playlists": true})),
         )
         .await;
     assert_eq!(status, StatusCode::OK, "{saved}");
-    assert_eq!(saved, json!({"include_public_playlists": true}));
+    assert_eq!(
+        saved,
+        json!({"include_public_playlists": true, "include_smart_playlists": true})
+    );
     assert_eq!(
         names(&subsonic_playlists(&rig, &bob_subsonic).await),
         ["AdaPublic", "BobOwn"]
@@ -2060,7 +2076,10 @@ async fn apps_list_other_peoples_public_playlists_only_on_request() {
     let (_, ada_mine) = app
         .call_through_busy("GET", "/api/v3/me/connect-apps", &ada_headers, None)
         .await;
-    assert_eq!(ada_mine, json!({"include_public_playlists": false}));
+    assert_eq!(
+        ada_mine,
+        json!({"include_public_playlists": false, "include_smart_playlists": true})
+    );
     assert_eq!(
         names(&subsonic_playlists(&rig, &ada_subsonic).await),
         ["AdaPrivate", "AdaPublic"]
@@ -2072,7 +2091,7 @@ async fn apps_list_other_peoples_public_playlists_only_on_request() {
             "PUT",
             "/api/v3/me/connect-apps",
             &bob_headers,
-            Some(json!({"include_public_playlists": false})),
+            Some(json!({"include_public_playlists": false, "include_smart_playlists": true})),
         )
         .await;
     assert_eq!(status, StatusCode::OK, "{saved}");
@@ -2178,6 +2197,819 @@ async fn apps_list_other_peoples_public_playlists_only_on_request() {
         names(&subsonic_playlists(&rig, &ada_subsonic).await),
         ["AdaPrivate", "AdaPublic"]
     );
+
+    // Bob's saved smart playlists: shaped by seeded rules, complement, the
+    // legacy rating batch, a saved limit and a limited random order. Three
+    // tracks match `rating at_least 4`, with a fractional duration so
+    // duration always sums rounded per-track seconds.
+    app.seed(
+        "UPDATE local_tracks SET duration_seconds = 180.7
+         WHERE relative_path IN (
+             'Radiohead/OK Computer/01 Airbag.flac',
+             'U2/Achtung Baby/03 One.mp3',
+             'Covered/Sleeve/01 Sleeve.flac'
+         )"
+        .to_owned(),
+    )
+    .await;
+    app.seed_with(
+        "INSERT INTO catalog_user_ratings (user_id, item_kind, item_id, rating, rated_at)
+         SELECT ?1, 'track', id, 5, 1 FROM local_tracks
+         WHERE relative_path IN (
+             'Radiohead/OK Computer/01 Airbag.flac',
+             'U2/Achtung Baby/03 One.mp3',
+             'Covered/Sleeve/01 Sleeve.flac'
+         )",
+        [&bob.user_id],
+    )
+    .await;
+    let rating_rule = json!({
+        "match": "all",
+        "rules": [{"field": "rating", "op": "at_least", "value": 4}]
+    });
+    let not_rock_rule = json!({
+        "match": "all",
+        "rules": [{"field": "genre", "op": "is_not", "value": "Rock"}]
+    });
+    let smart_bodies = [
+        (
+            "BobSeed",
+            json!({
+                "name": "BobSeed", "rule_group": rating_rule.clone(),
+                "sort": "title", "order": "desc", "limit": null
+            }),
+        ),
+        (
+            "BobLegacy",
+            json!({
+                "name": "BobLegacy", "rule_group": rating_rule.clone(),
+                "sort": "title", "order": "asc", "limit": null
+            }),
+        ),
+        (
+            "BobNotRock",
+            json!({
+                "name": "BobNotRock", "rule_group": not_rock_rule.clone(),
+                "sort": "title", "order": "asc", "limit": null
+            }),
+        ),
+        (
+            "BobLimit",
+            json!({
+                "name": "BobLimit", "rule_group": rating_rule.clone(),
+                "sort": "title", "order": "asc", "limit": 2
+            }),
+        ),
+        (
+            "BobRandom",
+            json!({
+                "name": "BobRandom", "rule_group": rating_rule.clone(),
+                "sort": "random", "order": "asc", "limit": 2
+            }),
+        ),
+        (
+            "BobRated",
+            json!({
+                "name": "BobRated", "rule_group": rating_rule.clone(),
+                "sort": "rating", "order": "desc", "limit": null
+            }),
+        ),
+    ];
+    let mut smart_rows: Vec<(String, String)> = Vec::new();
+    for (name, body) in smart_bodies {
+        let (status, made) = app
+            .call_through_busy("POST", "/api/v3/smart-playlists", &bob_headers, Some(body))
+            .await;
+        assert_eq!(status, StatusCode::CREATED, "{name}: {made}");
+        smart_rows.push((
+            name.to_owned(),
+            made["id"].as_str().expect("smart playlist id").to_owned(),
+        ));
+    }
+    let smart_id = |name: &str| id_named(&smart_rows, name).to_owned();
+    rig.jellyfin_ids_caught_up().await;
+    let (one_track_id, one_album_id, _) = catalog_ids(&rig, "U2/Achtung Baby/03 One.mp3");
+    let expected_not_rock: Vec<String> = {
+        let conn = app.db();
+        let mut stmt = conn
+            .prepare(
+                "SELECT t.id FROM local_tracks t WHERE t.availability = 'indexed' \
+                 AND NOT EXISTS (SELECT 1 FROM local_track_genres g \
+                 WHERE g.local_track_id = t.id AND g.folded_name = 'rock') \
+                 ORDER BY t.title_folded ASC, t.id ASC",
+            )
+            .expect("non-rock query");
+        let rows = stmt.query_map([], |row| row.get(0)).expect("non-rock rows");
+        rows.map(|row| row.expect("non-rock id")).collect()
+    };
+    assert_eq!(expected_not_rock.len(), 6);
+    let rock_ids: Vec<String> = {
+        let conn = app.db();
+        let mut stmt = conn
+            .prepare(
+                "SELECT DISTINCT t.id FROM local_tracks t JOIN local_track_genres g \
+                 ON g.local_track_id = t.id WHERE g.folded_name = 'rock'",
+            )
+            .expect("rock query");
+        let rows = stmt.query_map([], |row| row.get(0)).expect("rock rows");
+        rows.map(|row| row.expect("rock id")).collect()
+    };
+    assert!(rock_ids.contains(&one_track_id));
+    // One song is in a second library folder; both folders are complete.
+    assert_eq!(expected_not_rock.len() + rock_ids.len(), 7);
+    let smart_names = [
+        "BobSeed",
+        "BobLegacy",
+        "BobNotRock",
+        "BobLimit",
+        "BobRandom",
+        "BobRated",
+    ];
+    let mut expected = vec!["AdaPrivate", "BobOwn"];
+    expected.extend(smart_names);
+    expected.sort();
+
+    // Listed on both protocols while the switch is on, after ordinary
+    // playlists and in name order in Subsonic.
+    let bob_sub = subsonic_playlists(&rig, &bob_subsonic).await;
+    assert_eq!(names(&bob_sub), expected);
+    let bob_jf = jellyfin_playlists(&rig, &bob_jellyfin).await;
+    assert_eq!(names(&bob_jf), expected);
+    let ordered = subsonic_body(&rig, "getPlaylists", &bob_subsonic).await;
+    let ordered_rows = ordered["playlists"]["playlist"]
+        .as_array()
+        .expect("playlists");
+    let mut smart_order = Vec::new();
+    let mut seen_smart = false;
+    for row in ordered_rows {
+        let id = row["id"].as_str().expect("id");
+        let name = row["name"].as_str().expect("name");
+        if id.starts_with("sp-") {
+            seen_smart = true;
+            smart_order.push(name);
+            assert_eq!(row["owner"], "bob", "{row}");
+            assert_eq!(row["public"], false, "{row}");
+            assert_eq!(row["readonly"], true, "{row}");
+            assert_eq!(row["coverArt"], id, "{row}");
+            assert!(row["created"].is_string(), "{row}");
+            assert!(row["changed"].is_string(), "{row}");
+        } else {
+            assert!(
+                !seen_smart,
+                "smart playlist {name} listed before ordinary ones"
+            );
+        }
+    }
+    assert_eq!(
+        smart_order,
+        [
+            "BobLegacy",
+            "BobLimit",
+            "BobNotRock",
+            "BobRandom",
+            "BobRated",
+            "BobSeed"
+        ]
+    );
+    let (_, jf_lists) = app
+        .call_through_busy(
+            "GET",
+            "/jellyfin/Items?IncludeItemTypes=Playlist",
+            &[("authorization", bob_jellyfin.as_str())],
+            None,
+        )
+        .await;
+    let jf_rows = jf_lists["Items"].as_array().expect("jellyfin playlists");
+    let first_smart = jf_rows
+        .iter()
+        .position(|row| smart_names.iter().any(|name| row["Name"] == *name))
+        .expect("a smart playlist listed");
+    assert!(
+        jf_rows[first_smart..]
+            .iter()
+            .all(|row| smart_names.iter().any(|name| row["Name"] == *name)),
+        "Jellyfin lists smart playlists after ordinary ones: {jf_lists}"
+    );
+
+    // Each shape's count and length match its served songs on both protocols.
+    for name in smart_names {
+        let id = smart_id(name);
+        let sub_id = format!("sp-{id}");
+        let list_row = ordered_rows
+            .iter()
+            .find(|row| row["name"] == name)
+            .expect("listed smart playlist");
+        assert_eq!(list_row["id"], sub_id, "{list_row}");
+        let listed_count = list_row["songCount"].as_i64().expect("songCount");
+        let listed_duration = list_row["duration"].as_i64().expect("duration");
+        let detail = subsonic_body(&rig, &format!("getPlaylist?id={sub_id}"), &bob_subsonic).await;
+        assert_eq!(detail["status"], "ok", "{name}: {detail}");
+        let playlist = &detail["playlist"];
+        let entries = playlist["entry"].as_array().cloned().unwrap_or_default();
+        assert_eq!(playlist["id"], sub_id, "{name}: {playlist}");
+        assert_eq!(playlist["readonly"], true, "{name}: {playlist}");
+        assert_eq!(playlist["public"], false, "{name}: {playlist}");
+        assert_eq!(playlist["owner"], "bob", "{name}: {playlist}");
+        assert_eq!(
+            playlist["songCount"],
+            entries.len() as i64,
+            "{name}: {playlist}"
+        );
+        let entries_duration: i64 = entries
+            .iter()
+            .map(|entry| entry["duration"].as_i64().expect("entry duration"))
+            .sum();
+        assert_eq!(playlist["duration"], entries_duration, "{name}: {playlist}");
+        assert_eq!(listed_count, entries.len() as i64, "{name}");
+        assert_eq!(listed_duration, entries_duration, "{name}");
+        match name {
+            "BobSeed" | "BobLegacy" | "BobRated" => assert_eq!(listed_count, 3, "{name}"),
+            "BobLimit" | "BobRandom" => {
+                assert_eq!(listed_count, 2, "{name} saved limit 2 of 3")
+            }
+            _ => {}
+        }
+        let (status, web) = app
+            .call_through_busy(
+                "GET",
+                &format!("/api/v3/smart-playlists/{id}"),
+                &bob_headers,
+                None,
+            )
+            .await;
+        assert_eq!(status, StatusCode::OK, "{name}: {web}");
+        assert_eq!(web["track_count"], listed_count, "{name}: {web}");
+        let (status, web_tracks) = app
+            .call_through_busy(
+                "GET",
+                &format!("/api/v3/smart-playlists/{id}/tracks?limit=50"),
+                &bob_headers,
+                None,
+            )
+            .await;
+        assert_eq!(status, StatusCode::OK, "{name}: {web_tracks}");
+        let web_ids: Vec<String> = web_tracks["items"]
+            .as_array()
+            .expect("web track items")
+            .iter()
+            .map(|item| item["id"].as_str().expect("web track id").to_owned())
+            .collect();
+        let sub_order: Vec<String> = entries
+            .iter()
+            .map(|entry| {
+                entry["id"]
+                    .as_str()
+                    .expect("entry id")
+                    .strip_prefix("tr-")
+                    .expect("track prefix")
+                    .to_owned()
+            })
+            .collect();
+        if name != "BobRandom" {
+            assert_eq!(
+                sub_order, web_ids,
+                "{name}: Subsonic follows the web track order"
+            );
+            if matches!(name, "BobSeed" | "BobLegacy") {
+                let titles: Vec<String> = web_tracks["items"]
+                    .as_array()
+                    .expect("web track items")
+                    .iter()
+                    .map(|item| item["title"].as_str().expect("web title").to_lowercase())
+                    .collect();
+                let mut sorted = titles.clone();
+                sorted.sort();
+                if name == "BobSeed" {
+                    sorted.reverse();
+                }
+                assert_eq!(titles, sorted, "{name}: served order follows saved sort");
+            }
+        }
+        if name == "BobNotRock" {
+            assert_eq!(
+                listed_count,
+                expected_not_rock.len() as i64,
+                "{name}: exact non-Rock count"
+            );
+            assert_eq!(
+                web_ids, expected_not_rock,
+                "{name}: exact non-Rock set and order"
+            );
+            assert!(
+                web_ids.iter().all(|track| !rock_ids.contains(track)),
+                "{name} excludes Rock tracks"
+            );
+        }
+
+        let jf_row = jf_rows
+            .iter()
+            .find(|row| row["Name"] == name)
+            .expect("jellyfin smart playlist row");
+        let jf_id = jf_row["Id"].as_str().expect("jellyfin id");
+        assert_eq!(jf_row["ChildCount"], listed_count, "{name}: {jf_row}");
+        let expected_ticks = listed_duration * 10_000_000;
+        assert_eq!(jf_row["RunTimeTicks"], expected_ticks, "{name}: {jf_row}");
+        let (status, jf_detail) = app
+            .call_through_busy(
+                "GET",
+                &format!("/jellyfin/Playlists/{jf_id}"),
+                &[("authorization", bob_jellyfin.as_str())],
+                None,
+            )
+            .await;
+        assert_eq!(status, StatusCode::OK, "{name}: {jf_detail}");
+        assert_eq!(jf_detail["Name"], name, "{name}: {jf_detail}");
+        assert_eq!(jf_detail["OpenAccess"], false, "{name}: {jf_detail}");
+        assert_eq!(
+            jf_detail["ItemIds"].as_array().map(Vec::len),
+            Some(entries.len()),
+            "{name}: {jf_detail}"
+        );
+        let (status, jf_items) = app
+            .call_through_busy(
+                "GET",
+                &format!("/jellyfin/Playlists/{jf_id}/Items"),
+                &[("authorization", bob_jellyfin.as_str())],
+                None,
+            )
+            .await;
+        assert_eq!(status, StatusCode::OK, "{name}: {jf_items}");
+        let items = jf_items["Items"].as_array().expect("jellyfin items");
+        assert_eq!(
+            jf_items["TotalRecordCount"],
+            items.len(),
+            "{name}: {jf_items}"
+        );
+        let items_duration: i64 = items
+            .iter()
+            .map(|item| {
+                let ticks = item["RunTimeTicks"].as_i64().expect("item duration");
+                (ticks as f64 / 10_000_000.0).round() as i64
+            })
+            .sum();
+        assert_eq!(
+            items_duration, listed_duration,
+            "{name}: Jellyfin served songs sum to the listed duration"
+        );
+        let jf_order: Vec<String> = items
+            .iter()
+            .map(|item| {
+                item["PlaylistItemId"]
+                    .as_str()
+                    .expect("jellyfin playlist item id")
+                    .to_owned()
+            })
+            .collect();
+        if name != "BobRandom" {
+            assert_eq!(
+                jf_order, web_ids,
+                "{name}: Jellyfin follows the web track order"
+            );
+        }
+
+        if name == "BobRandom" {
+            // Paged walks stay deterministic and match the Subsonic detail's
+            // order across requests, the daily revision seed holding still.
+            let jf_page = |start: usize, limit: usize| {
+                format!("/jellyfin/Playlists/{jf_id}/Items?StartIndex={start}&Limit={limit}")
+            };
+            let (status, page0) = app
+                .call_through_busy(
+                    "GET",
+                    &jf_page(0, 1),
+                    &[("authorization", bob_jellyfin.as_str())],
+                    None,
+                )
+                .await;
+            assert_eq!(status, StatusCode::OK, "{page0}");
+            let (status, page1) = app
+                .call_through_busy(
+                    "GET",
+                    &jf_page(1, 1),
+                    &[("authorization", bob_jellyfin.as_str())],
+                    None,
+                )
+                .await;
+            assert_eq!(status, StatusCode::OK, "{page1}");
+            let (_, again) = app
+                .call_through_busy(
+                    "GET",
+                    &jf_page(0, 1),
+                    &[("authorization", bob_jellyfin.as_str())],
+                    None,
+                )
+                .await;
+            assert_eq!(page0["TotalRecordCount"], 2, "{page0}");
+            assert_eq!(page1["TotalRecordCount"], 2, "{page1}");
+            assert_eq!(page0["Items"].as_array().map(Vec::len), Some(1));
+            assert_eq!(page1["Items"].as_array().map(Vec::len), Some(1));
+            assert_eq!(
+                page0["Items"][0]["PlaylistItemId"],
+                sub_order[0].as_str(),
+                "Jellyfin page 0 matches the Subsonic served order"
+            );
+            assert_eq!(
+                page1["Items"][0]["PlaylistItemId"],
+                sub_order[1].as_str(),
+                "Jellyfin page 1 matches the Subsonic served order"
+            );
+            assert_eq!(
+                again["Items"][0]["Id"], page0["Items"][0]["Id"],
+                "a repeated page keeps the same shuffled track"
+            );
+        }
+        if name == "BobRated" {
+            // Personal sorts page by StartIndex too.
+            let (status, page) = app
+                .call_through_busy(
+                    "GET",
+                    &format!("/jellyfin/Playlists/{jf_id}/Items?StartIndex=1&Limit=1"),
+                    &[("authorization", bob_jellyfin.as_str())],
+                    None,
+                )
+                .await;
+            assert_eq!(status, StatusCode::OK, "{name}: {page}");
+            assert_eq!(page["TotalRecordCount"], 3, "{name}: {page}");
+            let page_items = page["Items"].as_array().expect("jellyfin page items");
+            assert_eq!(page_items.len(), 1, "{name}: {page}");
+            assert_eq!(
+                page_items[0]["PlaylistItemId"], web_ids[1],
+                "{name}: StartIndex=1 returns the second rated track"
+            );
+        }
+    }
+
+    // The seeded playlist's cover is made from its covered album, not the
+    // placeholder.
+    let seed_id = smart_id("BobSeed");
+    let cover = cover_type(&rig, &format!("sp-{seed_id}"), &bob_subsonic).await;
+    assert_ne!(cover, "image/webp", "smart playlist cover is made art");
+
+    // Switch off removes them from both lists; opening by id still works.
+    let (status, saved) = app
+        .call_through_busy(
+            "PUT",
+            "/api/v3/me/connect-apps",
+            &bob_headers,
+            Some(json!({"include_public_playlists": false, "include_smart_playlists": false})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{saved}");
+    assert_eq!(
+        names(&subsonic_playlists(&rig, &bob_subsonic).await),
+        ["AdaPrivate", "BobOwn"]
+    );
+    assert_eq!(
+        names(&jellyfin_playlists(&rig, &bob_jellyfin).await),
+        ["AdaPrivate", "BobOwn"]
+    );
+    let seed_jf_id = id_named(&bob_jf, "BobSeed").to_owned();
+    assert_eq!(
+        opens_by_id(
+            &rig,
+            (&bob_subsonic, &format!("sp-{seed_id}")),
+            (&bob_jellyfin, &seed_jf_id),
+        )
+        .await,
+        (true, true),
+        "smart playlist stays open by id with the switch off"
+    );
+    let (status, saved) = app
+        .call_through_busy(
+            "PUT",
+            "/api/v3/me/connect-apps",
+            &bob_headers,
+            Some(json!({"include_public_playlists": false, "include_smart_playlists": true})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{saved}");
+    assert_eq!(
+        names(&subsonic_playlists(&rig, &bob_subsonic).await),
+        expected
+    );
+    assert_eq!(
+        names(&jellyfin_playlists(&rig, &bob_jellyfin).await),
+        expected
+    );
+
+    // Ada never sees or opens Bob's smart playlists.
+    assert_eq!(
+        names(&subsonic_playlists(&rig, &ada_subsonic).await),
+        ["AdaPrivate", "AdaPublic"]
+    );
+    assert_eq!(
+        names(&jellyfin_playlists(&rig, &ada_jellyfin).await),
+        ["AdaPrivate", "AdaPublic"]
+    );
+    let foreign = subsonic_body(&rig, &format!("getPlaylist?id=sp-{seed_id}"), &ada_subsonic).await;
+    assert_eq!(foreign["status"], "failed", "{foreign}");
+    assert_eq!(foreign["error"]["code"], 70, "{foreign}");
+    let missing = subsonic_body(&rig, "getPlaylist?id=sp-missing", &bob_subsonic).await;
+    assert_eq!(missing["error"]["code"], 70, "{missing}");
+    let (status, _) = app
+        .call_through_busy(
+            "GET",
+            &format!("/jellyfin/Items/{seed_jf_id}"),
+            &[("authorization", ada_jellyfin.as_str())],
+            None,
+        )
+        .await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "foreign smart playlist 404");
+
+    // Subsonic writes, deletes and shares refuse with code 50 for the owner
+    // and 70 for someone else; a no-op update answers ok.
+    for (call, label) in [
+        (
+            format!("createPlaylist?playlistId=sp-{seed_id}&songId={song}"),
+            "create",
+        ),
+        (
+            format!("updatePlaylist?playlistId=sp-{seed_id}&name=Changed"),
+            "rename",
+        ),
+        (
+            format!("updatePlaylist?playlistId=sp-{seed_id}&public=true"),
+            "public",
+        ),
+        (
+            format!("updatePlaylist?playlistId=sp-{seed_id}&songIdToAdd={song}"),
+            "add",
+        ),
+        (
+            format!("updatePlaylist?playlistId=sp-{seed_id}&songIndexToRemove=0"),
+            "remove",
+        ),
+        (format!("deletePlaylist?id=sp-{seed_id}"), "delete"),
+    ] {
+        let refused = subsonic_body(&rig, &call, &bob_subsonic).await;
+        assert_eq!(refused["status"], "failed", "{label}: {refused}");
+        assert_eq!(refused["error"]["code"], 50, "{label}: {refused}");
+        assert_eq!(
+            refused["error"]["message"], "Edit smart playlists in DroppedNeedle",
+            "{label}: {refused}"
+        );
+        let foreign = subsonic_body(&rig, &call, &ada_subsonic).await;
+        assert_eq!(foreign["error"]["code"], 70, "foreign {label}: {foreign}");
+    }
+    let noop = subsonic_body(
+        &rig,
+        &format!("updatePlaylist?playlistId=sp-{seed_id}&name=BobSeed&public=false"),
+        &bob_subsonic,
+    )
+    .await;
+    assert_eq!(noop["status"], "ok", "{noop}");
+
+    app.seed_with(
+        "UPDATE auth_users SET role = 'trusted' WHERE id = ?1",
+        [&bob.user_id],
+    )
+    .await;
+    app.seed_with(
+        "UPDATE auth_users SET role = 'trusted' WHERE id = ?1",
+        [&ada.user_id],
+    )
+    .await;
+    rig.set_connect_apps(json!({"shares_enabled": true})).await;
+    let share = subsonic_body(&rig, &format!("createShare?id=sp-{seed_id}"), &bob_subsonic).await;
+    assert_eq!(share["status"], "failed", "{share}");
+    assert_eq!(share["error"]["code"], 50, "{share}");
+    assert_eq!(
+        share["error"]["message"], "Smart playlists can't be shared",
+        "{share}"
+    );
+    let foreign_share =
+        subsonic_body(&rig, &format!("createShare?id=sp-{seed_id}"), &ada_subsonic).await;
+    assert_eq!(foreign_share["status"], "failed", "{foreign_share}");
+    assert_eq!(
+        foreign_share["error"]["code"], 70,
+        "foreign createShare checks ownership before refusal: {foreign_share}"
+    );
+
+    // Jellyfin add, remove and move answer bare 403 for the owner, 404 for
+    // someone else.
+    let add = format!("/jellyfin/Playlists/{seed_jf_id}/Items");
+    let remove = format!("/jellyfin/Playlists/{seed_jf_id}/Items?EntryIds=x");
+    let moved = format!("/jellyfin/Playlists/{seed_jf_id}/Items/x/Move/0");
+    for (method, uri) in [
+        ("POST", add.as_str()),
+        ("DELETE", remove.as_str()),
+        ("POST", moved.as_str()),
+    ] {
+        let (status, _) = app
+            .call(
+                method,
+                uri,
+                &[("authorization", bob_jellyfin.as_str())],
+                None,
+            )
+            .await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "owner {method} {uri}");
+        let (status, _) = app
+            .call(
+                method,
+                uri,
+                &[("authorization", ada_jellyfin.as_str())],
+                None,
+            )
+            .await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "foreign {method} {uri}");
+    }
+
+    // A catalog-plan personal sort pages by StartIndex too.
+    let (status, made) = app
+        .call_through_busy(
+            "POST",
+            "/api/v3/smart-playlists",
+            &bob_headers,
+            Some(json!({
+                "name": "BobBroadPlays",
+                "rule_group": {
+                    "match": "all",
+                    "rules": [{"field": "duration", "op": "at_least", "value": 1}]
+                },
+                "sort": "play_count",
+                "order": "desc",
+                "limit": null
+            })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{made}");
+    let broad_id = made["id"].as_str().expect("broad smart id").to_owned();
+    rig.jellyfin_ids_caught_up().await;
+    let (_, broad_jf) = app
+        .call_through_busy(
+            "GET",
+            "/jellyfin/Items?IncludeItemTypes=Playlist",
+            &[("authorization", bob_jellyfin.as_str())],
+            None,
+        )
+        .await;
+    let broad_jf_id = broad_jf["Items"]
+        .as_array()
+        .expect("jellyfin playlists")
+        .iter()
+        .find(|row| row["Name"] == "BobBroadPlays")
+        .and_then(|row| row["Id"].as_str())
+        .expect("BobBroadPlays listed in Jellyfin")
+        .to_owned();
+    let (status, broad_web) = app
+        .call_through_busy(
+            "GET",
+            &format!("/api/v3/smart-playlists/{broad_id}/tracks?limit=50"),
+            &bob_headers,
+            None,
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{broad_web}");
+    let broad_ids: Vec<String> = broad_web["items"]
+        .as_array()
+        .expect("broad web tracks")
+        .iter()
+        .map(|item| item["id"].as_str().expect("broad track id").to_owned())
+        .collect();
+    assert!(broad_ids.len() > 2, "{broad_web}");
+    let (status, broad_page) = app
+        .call_through_busy(
+            "GET",
+            &format!("/jellyfin/Playlists/{broad_jf_id}/Items?StartIndex=1&Limit=1"),
+            &[("authorization", bob_jellyfin.as_str())],
+            None,
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{broad_page}");
+    assert_eq!(
+        broad_page["TotalRecordCount"],
+        broad_ids.len(),
+        "{broad_page}"
+    );
+    let broad_items = broad_page["Items"].as_array().expect("broad page items");
+    assert_eq!(broad_items.len(), 1, "{broad_page}");
+    assert_eq!(
+        broad_items[0]["PlaylistItemId"], broad_ids[1],
+        "catalog personal sort StartIndex=1 returns the second track"
+    );
+
+    // A restricted own library limits saved smart playlists too: removing an
+    // album drops its songs from counts, durations and served entries.
+    app.seed_with(
+        "UPDATE auth_users SET library_mode = 'own', adds_need_approval = 1 WHERE id = ?1",
+        [&bob.user_id],
+    )
+    .await;
+    app.seed_with(
+        "INSERT INTO library_user_albums (user_id, local_album_id, state, changed_at) \
+         SELECT ?1, id, 'added', 1 FROM local_albums",
+        [&bob.user_id],
+    )
+    .await;
+    let removal = Some(json!({"album_ids": [one_album_id]}));
+    let (status, _, removed) = crate::common::through_busy(|| {
+        app.raw(
+            "DELETE",
+            "/api/v3/me/library/albums",
+            &bob_headers,
+            removal.clone(),
+        )
+    })
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::NO_CONTENT,
+        "remove One's album: {}",
+        String::from_utf8_lossy(&removed)
+    );
+    let (airbag_track, _, _) = catalog_ids(&rig, "Radiohead/OK Computer/01 Airbag.flac");
+    let (sleeve_track, _, _) = catalog_ids(&rig, "Covered/Sleeve/01 Sleeve.flac");
+
+    let listed_seed = subsonic_body(&rig, "getPlaylists", &bob_subsonic).await;
+    let listed_row = listed_seed["playlists"]["playlist"]
+        .as_array()
+        .expect("playlists")
+        .iter()
+        .find(|row| row["name"] == "BobSeed")
+        .expect("BobSeed listed");
+    assert_eq!(listed_row["songCount"], 2, "{listed_row}");
+    assert_eq!(listed_row["duration"], 362, "{listed_row}");
+    let detail = subsonic_body(&rig, &format!("getPlaylist?id=sp-{seed_id}"), &bob_subsonic).await;
+    assert_eq!(detail["status"], "ok", "{detail}");
+    let playlist = &detail["playlist"];
+    assert_eq!(playlist["songCount"], 2, "{playlist}");
+    assert_eq!(playlist["duration"], 362, "{playlist}");
+    let entries = playlist["entry"].as_array().expect("entries");
+    assert_eq!(entries.len(), 2, "{playlist}");
+    let served_ids: Vec<String> = entries
+        .iter()
+        .map(|entry| {
+            entry["id"]
+                .as_str()
+                .expect("entry id")
+                .strip_prefix("tr-")
+                .expect("track prefix")
+                .to_owned()
+        })
+        .collect();
+    assert!(
+        served_ids.contains(&airbag_track) && served_ids.contains(&sleeve_track),
+        "{served_ids:?}"
+    );
+    assert!(
+        !served_ids.contains(&one_track_id),
+        "removed album's song leaves the served entries: {served_ids:?}"
+    );
+
+    let (_, jf_now) = app
+        .call_through_busy(
+            "GET",
+            "/jellyfin/Items?IncludeItemTypes=Playlist",
+            &[("authorization", bob_jellyfin.as_str())],
+            None,
+        )
+        .await;
+    let jf_row = jf_now["Items"]
+        .as_array()
+        .expect("jellyfin playlists")
+        .iter()
+        .find(|row| row["Name"] == "BobSeed")
+        .expect("BobSeed listed in Jellyfin");
+    assert_eq!(jf_row["ChildCount"], 2, "{jf_row}");
+    assert_eq!(jf_row["RunTimeTicks"], 362 * 10_000_000_i64, "{jf_row}");
+    let (status, jf_items) = app
+        .call_through_busy(
+            "GET",
+            &format!("/jellyfin/Playlists/{seed_jf_id}/Items"),
+            &[("authorization", bob_jellyfin.as_str())],
+            None,
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{jf_items}");
+    assert_eq!(jf_items["TotalRecordCount"], 2, "{jf_items}");
+    let jf_items = jf_items["Items"].as_array().expect("jellyfin items");
+    assert_eq!(jf_items.len(), 2, "{jf_items:?}");
+    let jf_ids: Vec<String> = jf_items
+        .iter()
+        .map(|item| {
+            item["PlaylistItemId"]
+                .as_str()
+                .expect("jellyfin playlist item id")
+                .to_owned()
+        })
+        .collect();
+    assert!(
+        jf_ids.contains(&airbag_track) && jf_ids.contains(&sleeve_track),
+        "{jf_ids:?}"
+    );
+    assert!(
+        !jf_ids.contains(&one_track_id),
+        "removed album's song leaves Jellyfin served entries: {jf_ids:?}"
+    );
+    let jf_duration: i64 = jf_items
+        .iter()
+        .map(|item| {
+            (item["RunTimeTicks"].as_i64().expect("item ticks") as f64 / 10_000_000.0).round()
+                as i64
+        })
+        .sum();
+    assert_eq!(jf_duration, 362, "Jellyfin served durations drop the album");
     rig.stop().await;
 }
 
@@ -2227,7 +3059,7 @@ async fn other_peoples_playlists_name_their_owner_only_by_a_chosen_name() {
             "PUT",
             "/api/v3/me/connect-apps",
             &bob_headers,
-            Some(json!({"include_public_playlists": true})),
+            Some(json!({"include_public_playlists": true, "include_smart_playlists": true})),
         )
         .await;
     assert_eq!(status, StatusCode::OK, "{saved}");

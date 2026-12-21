@@ -24,6 +24,7 @@ const h = vi.hoisted(() => ({
 		}
 	] as Array<Record<string, unknown>>,
 	includePublic: false,
+	includeSmart: true,
 	saveChoices: vi.fn().mockResolvedValue(undefined),
 	createMutate: vi.fn().mockResolvedValue({
 		id: 'ap-2',
@@ -40,7 +41,10 @@ vi.mock('$lib/features/profile/queries/connect-apps.svelte', () => ({
 	createRevokeAppPasswordMutation: () => ({ mutateAsync: h.revokeMutate, isPending: false }),
 	createSaveMyConnectAppsMutation: () => ({ mutateAsync: h.saveChoices, isPending: false }),
 	getMyConnectAppsQuery: () => ({
-		data: { include_public_playlists: h.includePublic },
+		data: {
+			include_public_playlists: h.includePublic,
+			include_smart_playlists: h.includeSmart
+		},
 		isLoading: false,
 		isError: false,
 		refetch: vi.fn()
@@ -68,14 +72,32 @@ vi.mock('$lib/stores/authStore.svelte', () => ({
 	}
 }));
 
+vi.mock('$lib/features/profile/queries/shares.svelte', () => ({
+	copyLink: vi.fn().mockResolvedValue(true),
+	createDeleteShareMutation: () => ({ mutateAsync: vi.fn(), isPending: false }),
+	formatShareDate: (ms: number) => `${ms}`,
+	getMySharesQuery: () => ({
+		data: { shares: [], can_share: false },
+		isLoading: false,
+		isError: false,
+		refetch: vi.fn()
+	}),
+	hasShareSheet: () => false,
+	sendLink: vi.fn().mockResolvedValue(undefined),
+	shareTitle: (share: { title?: string }) => share.title || 'Shared songs',
+	shareUrl: (share: { url?: string; path?: string }) => share.url ?? share.path ?? ''
+}));
+
 vi.mock('$lib/stores/toast', () => ({ toastStore: { show: vi.fn() } }));
 
 import AppPasswords from './AppPasswords.svelte';
+import ProfileApps from './ProfileApps.svelte';
 
 beforeEach(() => {
 	h.isAdmin = false;
 	h.isError = false;
 	h.includePublic = false;
+	h.includeSmart = true;
 	h.settings = {
 		subsonic_enabled: true,
 		jellyfin_enabled: true,
@@ -120,5 +142,19 @@ describe('AppPasswords.svelte', () => {
 		// the dialog's confirm button (accessible name exactly "Revoke") does the deed
 		await page.getByRole('button', { name: 'Revoke', exact: true }).click();
 		expect(h.revokeMutate).toHaveBeenCalledWith('ap-1');
+	});
+});
+
+describe('ProfileApps.svelte', () => {
+	it("toggling smart playlists sends the other switch's current value", async () => {
+		h.includePublic = true;
+		h.includeSmart = true;
+		await render(ProfileApps);
+		const smart = page.getByLabelText('Smart playlists');
+		await expect.element(smart).toBeChecked();
+		await smart.click();
+		await expect
+			.poll(() => h.saveChoices.mock.calls)
+			.toEqual([[{ include_public_playlists: true, include_smart_playlists: false }]]);
 	});
 });

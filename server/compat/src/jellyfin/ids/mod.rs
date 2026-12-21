@@ -4,8 +4,8 @@
 //! Album and artist ids are a MAC under the data key, so nobody without an
 //! account can work one out; every other id is `sha256("kind:internal")`.
 //! Every id handed out has a row, written by the fill loop
-//! ([`JOB_NAME`]) after the catalog or the playlists change, never by a
-//! request, or carried from v2 by the upgrade. So an id an app cached before
+//! ([`JOB_NAME`]) after the catalog, playlists or saved smart playlists
+//! change, never by a request, or carried from v2 by the upgrade. So an id an app cached before
 //! a restart resolves with one read by primary key, and nothing on a request
 //! path lists the catalog.
 //!
@@ -436,8 +436,10 @@ impl Fill {
             self.catalog_items(&mut pictures, &mut others, &mut aliases)
                 .await?;
         }
-        for id in self.list(sql::NEW_PLAYLISTS).await? {
-            others.push(vec![self.current(IdKind::Playlist, id)]);
+        for statement in [sql::NEW_PLAYLISTS, sql::NEW_SMART_PLAYLISTS] {
+            for id in self.list(statement).await? {
+                others.push(vec![self.current(IdKind::Playlist, id)]);
+            }
         }
         let mut rows = 0;
         for mut items in [pictures, others, aliases] {

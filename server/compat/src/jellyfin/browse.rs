@@ -123,7 +123,7 @@ async fn fetch_items(
         playlist_ids.sort();
         playlist_ids.dedup();
         for id in &playlist_ids {
-            if let Some(found) = state.library.playlist_item(user_id, id).await? {
+            if let Some(found) = state.library.playlist_item(view, id).await? {
                 playlists.insert(id.clone(), found);
             }
         }
@@ -174,6 +174,7 @@ async fn fetch_full_item(
     internal: &str,
 ) -> Result<Option<BaseItemDto>, ReadFailed> {
     let mut b = builder(state);
+    let view = user.view();
     Ok(match kind {
         "track" => match state.library.track(&user.id, internal).await? {
             Some(t) => {
@@ -198,12 +199,10 @@ async fn fetch_full_item(
         },
         "playlist" => state
             .library
-            .playlist_item(&user.id, internal)
+            .playlist_item(&view, internal)
             .await?
             .map(|found| b.playlist_full(&found)),
-        "library" if internal == LIBRARY_INTERNAL_ID => {
-            Some(library_view(state, &user.view()).await?)
-        }
+        "library" if internal == LIBRARY_INTERNAL_ID => Some(library_view(state, &view).await?),
         _ => None,
     })
 }
@@ -302,7 +301,6 @@ pub(super) async fn browse(
 ) -> Result<Response, ApiError> {
     let raw_query = request.uri().query().map(str::to_owned);
     let view = authed.principal.view();
-    let user_id = view.user_id();
     let q = CiParams::parse(raw_query.as_deref());
     let mut b = builder(&state);
     let start = params::qint(&q, "StartIndex", 0).max(0) as usize;
@@ -404,7 +402,7 @@ pub(super) async fn browse(
             Ok(result(built, counted.then_some(total), start))
         }
         "Playlist" => {
-            let views = state.library.playlists(user_id).await?;
+            let views = state.library.playlists(&view).await?;
             let (views, total) = page(&views, start, limit);
             let mut built = Vec::with_capacity(views.len());
             for v in &views {

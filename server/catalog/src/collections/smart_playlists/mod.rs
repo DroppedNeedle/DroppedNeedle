@@ -1,6 +1,7 @@
 //! Private rule-group library playlists evaluated live against the signed-in listener's library.
 //! `.nsp` imports only decode into a draft and report; nothing is saved until
 //! the normal create endpoint runs.
+pub mod app;
 mod cache;
 mod nsp;
 mod service;

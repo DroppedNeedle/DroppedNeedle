@@ -44,6 +44,7 @@ mod playstate;
 mod query;
 mod router;
 pub mod settings;
+mod smart;
 mod system;
 pub mod views;
 

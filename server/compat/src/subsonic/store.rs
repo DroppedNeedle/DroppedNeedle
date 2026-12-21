@@ -30,6 +30,9 @@ use crate::subsonic::views::{
 };
 use droppedneedle_auth::users::UsersDeps;
 use droppedneedle_catalog::collections::service::{SavedPlaylist, Visible};
+use droppedneedle_catalog::collections::smart_playlists::app::{
+    AppSmartPlaylist, AppSmartPlaylists,
+};
 use droppedneedle_catalog::collections::store::ratings::{ItemRating, RatedKind};
 use droppedneedle_catalog::jam::JamService;
 use droppedneedle_catalog::local::player::{
@@ -73,7 +76,7 @@ fn rated_kind(kind: IdKind) -> Option<RatedKind> {
         IdKind::Artist => Some(RatedKind::Artist),
         IdKind::Album => Some(RatedKind::Album),
         IdKind::Track => Some(RatedKind::Track),
-        IdKind::Playlist | IdKind::Jam | IdKind::Genre => None,
+        IdKind::Playlist | IdKind::SmartPlaylist | IdKind::Jam | IdKind::Genre => None,
     }
 }
 
@@ -83,6 +86,7 @@ fn kind_name(kind: IdKind) -> &'static str {
         IdKind::Album => "album",
         IdKind::Track => "track",
         IdKind::Playlist => "playlist",
+        IdKind::SmartPlaylist => "smart_playlist",
         IdKind::Jam => "jam",
         IdKind::Genre => "genre",
     }
@@ -1004,7 +1008,7 @@ impl SubsonicStore {
             let present = match kind {
                 // Never a favourite or rating target: `setRating` refuses
                 // the kind whatever this answers.
-                IdKind::Playlist | IdKind::Jam => false,
+                IdKind::Playlist | IdKind::SmartPlaylist | IdKind::Jam => false,
                 IdKind::Genre => true,
                 other => existing
                     .get(kind_name(*other))
@@ -1106,17 +1110,32 @@ impl SubsonicStore {
         self.tracks_for_caller(tracks).await
     }
 
+    /// Saved smart playlists, as apps see them.
+    pub fn smart(&self) -> &AppSmartPlaylists {
+        &self.library.smart
+    }
+
+    /// Cover of a saved smart playlist the caller owns, tiled like an
+    /// ordinary playlist's; `None` when it is not theirs or has no cover.
+    pub async fn smart_cover(
+        &self,
+        view: &LibraryView,
+        id: &str,
+    ) -> Result<Option<ImageBytes>, CompatError> {
+        self.library.smart_cover(view, id).await
+    }
+
     /// The playlists the user may read, with streamable counts (#181).
     /// `owner_name` is the owner's chosen name, the only one another user
-    /// may see; the owner's own reads use their username.
+    /// may see; the owner's own reads use their username. Also returns
+    /// the caller's saved smart playlists when the Connect Apps switch is
+    /// on.
     pub async fn get_all_playlists(
         &self,
-        user_id: &str,
-    ) -> Result<Vec<PlaylistSummary>, CompatError> {
-        Ok(self
-            .library
-            .playlists(user_id)
-            .await?
+    ) -> Result<(Vec<PlaylistSummary>, Vec<AppSmartPlaylist>), CompatError> {
+        let playlists = self.library.playlists(self.view()?).await?;
+        let summaries = playlists
+            .shared
             .iter()
             .map(|visible| PlaylistSummary {
                 record: record(visible),
@@ -1126,7 +1145,8 @@ impl SubsonicStore {
                 song_count: visible.row.streamable_count as i64,
                 duration: visible.row.streamable_duration.round() as i64,
             })
-            .collect())
+            .collect();
+        Ok((summaries, playlists.smart))
     }
 
     /// The chosen name of the owner of a playlist that is someone else's

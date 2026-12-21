@@ -15,6 +15,7 @@ use std::sync::Arc;
 use droppedneedle_catalog::artwork::ArtworkService;
 use droppedneedle_catalog::artwork::covers::{CoverArt, CoverLookup};
 use droppedneedle_catalog::collections::service::{CollectionsService, SavedPlaylist, Visible};
+use droppedneedle_catalog::collections::smart_playlists::app::AppSmartPlaylists;
 use droppedneedle_catalog::collections::store::play_marks::MarkScope;
 use droppedneedle_catalog::collections::store::playlists::NewEntry;
 use droppedneedle_catalog::collections::store::ratings::{ItemRating, RatedKind};
@@ -230,6 +231,8 @@ pub struct CompatLibrary {
     pub collections: CollectionsState,
     /// Jams, which a Subsonic app sees as a playlist.
     pub jams: JamService,
+    /// Saved smart playlists, as both apps list and open them.
+    pub smart: AppSmartPlaylists,
     /// Stored or fetched lyrics.
     pub lyrics: Arc<dyn LyricsPort>,
     /// Cover art by MBID.
@@ -347,6 +350,7 @@ impl CompatLibrary {
             catalog: catalog_setup.local.catalog.clone(),
             collections: catalog_setup.collections.clone(),
             jams: catalog_setup.jams.clone(),
+            smart: AppSmartPlaylists::new(&catalog_setup.local),
             lyrics: catalog_setup.local.lyrics.clone(),
             covers: catalog_setup.covers.covers.clone(),
             artwork: catalog_setup.artwork.clone(),
@@ -832,19 +836,6 @@ impl CompatLibrary {
         Ok(self.catalog.playable_counts().await?)
     }
 
-    /// The playlists the user's apps list: their own, those shared with
-    /// them, and other people's public ones when they asked for those.
-    /// Opening one by id does not pass through here, so an app keeps a
-    /// public playlist it already holds.
-    pub async fn playlists(&self, user_id: &str) -> Result<Vec<Visible>, CompatError> {
-        let include_public = self.user_settings.include_public_playlists(user_id).await?;
-        let mut playlists = self.service().visible_playlists(user_id).await?;
-        playlists.retain(|playlist| {
-            playlist.is_owner || playlist.row.shared_with_caller || include_public
-        });
-        Ok(playlists)
-    }
-
     /// A readable playlist, or None.
     pub async fn playlist(
         &self,
@@ -1079,6 +1070,15 @@ impl CompatLibrary {
                 albums.push(album_id);
             }
         }
+        self.tiled_cover(albums.into_iter().map(String::as_str))
+            .await
+    }
+
+    /// A playlist-style picture from album covers (four tiled, else the first).
+    pub async fn tiled_cover<'a>(
+        &self,
+        albums: impl IntoIterator<Item = &'a str>,
+    ) -> Result<Option<ImageBytes>, CompatError> {
         let mut covers = Vec::new();
         for album_id in albums.into_iter().take(TILE_ALBUMS) {
             if let Some(cover) = self.album_cover(album_id, Some(TILE_SOURCE_SIZE)).await? {

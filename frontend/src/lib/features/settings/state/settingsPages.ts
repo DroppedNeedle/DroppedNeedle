@@ -258,6 +258,7 @@ const profileBlocks = {
 	'my-app-passwords': 'apps',
 	'connect-app': 'apps',
 	'public-playlists': 'apps',
+	'smart-playlists': 'apps',
 	'my-share-links': 'apps',
 	libraries: 'music',
 	'shared-ratings': 'music'

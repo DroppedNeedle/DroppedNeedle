@@ -20,10 +20,11 @@ use super::sql::{self, SmartLetterCount, SmartSort, SmartTrackShape, TrackMatch}
 use crate::local::sql as base_sql;
 use crate::local::sqlite::{Start, first_total, key_of, split_page};
 use crate::local::store::{
-    CatalogMemo, LocalCatalog, count, rows, scalar, text, track_row, unsigned,
+    CatalogMemo, LocalCatalog, count, rows, scalar, text, track_row, unsigned, window_row,
 };
 use crate::local::stores::{
     After, KeyedPage, LETTERS, StoreError, TrackFilter, TrackRecord, TrackRulesFilter, TrackSort,
+    WindowTrack,
 };
 use crate::local::view::sql::{
     ViewCountLead, ViewFavTrackSort, ViewFewRemoved, ViewLead, ViewOffsetLead, ViewPageShape,
@@ -344,7 +345,7 @@ fn smart_key_at_sql(
     seeded: bool,
     mode: TrackMatch,
     short: Option<ListLen>,
-    sort: TrackSort,
+    sort: SmartSort,
     descending: bool,
     lead: ViewLead,
 ) -> String {
@@ -581,6 +582,76 @@ pub(crate) fn list_smart_tracks_on_conn(
     limit: u64,
     after: &After,
 ) -> rusqlite::Result<KeyedPage<TrackRecord>> {
+    list_smart_tracks_with_total(
+        conn,
+        seen,
+        memo,
+        user_id,
+        filter,
+        short,
+        filter_values,
+        sort,
+        descending,
+        limit,
+        after,
+        track_row,
+        true,
+    )
+}
+
+/// [`list_smart_tracks_on_conn`] for a served window: only the id and
+/// duration are mapped, and the caller's known length skips the count walk.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn list_smart_tracks_window_on_conn(
+    conn: &Connection,
+    seen: &Seen,
+    memo: &CatalogMemo,
+    user_id: &str,
+    filter: &TrackFilter,
+    short: Option<ListLen>,
+    filter_values: Vec<Value>,
+    sort: SmartSort,
+    descending: bool,
+    limit: u64,
+    after: &After,
+) -> rusqlite::Result<KeyedPage<WindowTrack>> {
+    list_smart_tracks_with_total(
+        conn,
+        seen,
+        memo,
+        user_id,
+        filter,
+        short,
+        filter_values,
+        sort,
+        descending,
+        limit,
+        after,
+        window_row,
+        false,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn list_smart_tracks_with_total<T, R>(
+    conn: &Connection,
+    seen: &Seen,
+    memo: &CatalogMemo,
+    user_id: &str,
+    filter: &TrackFilter,
+    short: Option<ListLen>,
+    filter_values: Vec<Value>,
+    sort: SmartSort,
+    descending: bool,
+    limit: u64,
+    after: &After,
+    read_row: R,
+    count_total: bool,
+) -> rusqlite::Result<KeyedPage<T>>
+where
+    T: Send,
+    R: Fn(&rusqlite::Row<'_>) -> rusqlite::Result<T>,
+{
     if seen.is_empty() {
         return Ok(KeyedPage {
             items: Vec::new(),
@@ -588,7 +659,7 @@ pub(crate) fn list_smart_tracks_on_conn(
             next: None,
         });
     }
-    if sort.base().is_none() && (short.is_some() || after.offset > 0) {
+    if sort.base().is_none() && short.is_some() {
         return Err(rusqlite::Error::InvalidQuery);
     }
     let (read, personal) = Counted::from_parts(user_id, filter, sort, short, filter_values, memo);
@@ -617,10 +688,10 @@ pub(crate) fn list_smart_tracks_on_conn(
         binds.push(one_past(limit));
         let page_sql = crate::local::view::sql::view_favorite_track_page(fav_sort, shape, rule);
         let keyed = seen.rows(conn, &page_sql, &binds, |row| {
-            Ok((track_row(row)?, key_of(row, width)?))
+            Ok((read_row(row)?, key_of(row, width)?))
         })?;
         let (items, next) = split_page(keyed, limit);
-        let total = if !after_cursor && next.is_none() {
+        let total = if !count_total || (!after_cursor && next.is_none()) {
             items.len() as u64
         } else {
             let count_sql = crate::local::view::sql::view_favorite_track_count(rule);
@@ -652,11 +723,11 @@ pub(crate) fn list_smart_tracks_on_conn(
         let page_sql =
             crate::local::view::sql::view_track_words_page(short_len, lean_sort, shape, rule);
         let keyed = seen.rows(conn, &page_sql, &binds, |row| {
-            Ok((track_row(row)?, key_of(row, width)?))
+            Ok((read_row(row)?, key_of(row, width)?))
         })?;
         let (items, next) = split_page(keyed, limit);
         let key = total_key("tracks", filter, &read.group, None);
-        let total = if !after_cursor && next.is_none() {
+        let total = if !count_total || (!after_cursor && next.is_none()) {
             items.len() as u64
         } else {
             let count_sql = crate::local::view::sql::view_track_words_count(short_len, rule);
@@ -730,7 +801,7 @@ pub(crate) fn list_smart_tracks_on_conn(
     };
     // When paging by offset, compute total first so offsets past the end skip
     // scanning/sorting completely (and reuse that total below).
-    let total = if after.key.is_none() && after.offset > 0 {
+    let total = if count_total && after.key.is_none() && after.offset > 0 {
         let computed = if personal {
             seen.total(conn, |conn, seen, lead| {
                 read.count_planned(conn, seen, lead, &plan)
@@ -768,7 +839,7 @@ pub(crate) fn list_smart_tracks_on_conn(
             crate::local::view::sql::view_track_offset_page(lean_sort, descending, offset_lead);
         let page_binds = [one_past(limit), count(after.offset)];
         let keyed = seen.rows(conn, &page_sql, &page_binds, |row| {
-            Ok((track_row(row)?, key_of(row, width)?))
+            Ok((read_row(row)?, key_of(row, width)?))
         })?;
         split_page(keyed, limit)
     } else if after.key.is_none()
@@ -785,7 +856,7 @@ pub(crate) fn list_smart_tracks_on_conn(
         );
         let page_binds = [count(after.offset), one_past(limit)];
         let keyed = seen.rows(conn, &page_sql, &page_binds, |row| {
-            Ok((track_row(row)?, key_of(row, width)?))
+            Ok((read_row(row)?, key_of(row, width)?))
         })?;
         split_page(keyed, limit)
     } else {
@@ -806,8 +877,7 @@ pub(crate) fn list_smart_tracks_on_conn(
                 .next()
                 .map_or(Start::PastEnd, Start::After)
         } else {
-            let base_sort = sort.base().ok_or(rusqlite::Error::InvalidQuery)?;
-            let key_sql = smart_key_at_sql(seeded, mode, short, base_sort, descending, lead);
+            let key_sql = smart_key_at_sql(seeded, mode, short, sort, descending, lead);
             let mut key_binds = walk();
             key_binds.extend([count(1), count(after.offset - 1)]);
             seen.rows(conn, &key_sql, &key_binds, |row| key_of(row, width))?
@@ -896,23 +966,30 @@ pub(crate) fn list_smart_tracks_on_conn(
                     (smart_page_sql(seeded, short, sort, shape, lead), binds)
                 };
                 let keyed = seen.rows(conn, &page_sql, &page_binds, |row| {
-                    Ok((track_row(row)?, key_of(row, width)?))
+                    Ok((read_row(row)?, key_of(row, width)?))
                 })?;
                 split_page(keyed, limit)
             }
         }
     };
-    let total = match total {
-        Some(total) => total,
-        None if personal => seen.total(conn, |conn, seen, lead| {
-            read.count_planned(conn, seen, lead, &plan)
-        })?,
-        None => {
-            let totals =
-                seen.totals_on_conn(conn, &read.memo, &key, false, |conn, seen, lead| {
-                    Ok(vec![read.count(conn, seen, lead)?])
-                })?;
-            first_total(&totals)
+    let total = if !count_total {
+        items.len() as u64
+    } else {
+        match total {
+            Some(total) => total,
+            None if after.key.is_none() && after.offset == 0 && next.is_none() => {
+                items.len() as u64
+            }
+            None if personal => seen.total(conn, |conn, seen, lead| {
+                read.count_planned(conn, seen, lead, &plan)
+            })?,
+            None => {
+                let totals =
+                    seen.totals_on_conn(conn, &read.memo, &key, false, |conn, seen, lead| {
+                        Ok(vec![read.count(conn, seen, lead)?])
+                    })?;
+                first_total(&totals)
+            }
         }
     };
     Ok(KeyedPage { items, total, next })

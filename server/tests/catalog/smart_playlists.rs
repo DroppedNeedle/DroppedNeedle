@@ -72,6 +72,47 @@ async fn smart_playlists_scopes_cap_metadata_and_paging() {
     .await;
     phase_rated_tracks_paging_and_rating_changes(&app).await;
 
+    // Saved smart playlists with no Jellyfin id yet are found by a scan of
+    // the small playlist table and a probe of the playlist-kind partial
+    // index, not a scan of every stored Jellyfin id.
+    {
+        use droppedneedle_kernel::db::statement::Declared;
+        let text = droppedneedle_compat::test_support::statement_files()
+            .into_iter()
+            .flat_map(|file| file.declared)
+            .find_map(|declared| match declared {
+                Declared::Statement(one)
+                    if one
+                        .name()
+                        .ends_with("::jellyfin::ids::sql::NEW_SMART_PLAYLISTS") =>
+                {
+                    Some(one.text())
+                }
+                _ => None,
+            })
+            .expect("NEW_SMART_PLAYLISTS is registered");
+        let plan: Vec<String> = app
+            .db()
+            .prepare(&format!("EXPLAIN QUERY PLAN {text}"))
+            .unwrap()
+            .query_map([], |row| row.get::<_, String>(3))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        assert!(
+            plan.iter()
+                .any(|line| line.contains("idx_compat_jellyfin_ids_current")),
+            "NEW_SMART_PLAYLISTS must probe the playlist-kind index: {plan:?}"
+        );
+        assert!(
+            !plan
+                .iter()
+                .any(|line| line.starts_with("SCAN j")
+                    || line.starts_with("SCAN compat_jellyfin_ids")),
+            "NEW_SMART_PLAYLISTS must never scan compat_jellyfin_ids: {plan:?}"
+        );
+    }
+
     app.stop().await;
 }
 

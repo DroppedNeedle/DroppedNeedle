@@ -127,13 +127,15 @@ pub(super) enum DefinitionLookup {
 struct RatingCover {
     sort_key: String,
     cover_url: String,
+    album_id: String,
     release_group_mbid: Option<String>,
 }
 
-/// Per-rating-tier track counts and top candidate cover URLs for one user,
-/// rolled up in memory across tiers `min_rating..=5`.
+/// Per-rating-tier track counts, rounded track seconds, and top candidate
+/// cover URLs for one user, rolled up in memory across tiers `min_rating..=5`.
 struct RatingSummary {
     tier_counts: [u64; 6],
+    tier_seconds: [u64; 6],
     tier_covers: [Vec<RatingCover>; 6],
 }
 
@@ -141,6 +143,7 @@ impl RatingSummary {
     fn read(conn: &Connection, seen: &Seen, user_id: &str) -> rusqlite::Result<Self> {
         let mut summary = Self {
             tier_counts: [0; 6],
+            tier_seconds: [0; 6],
             tier_covers: std::array::from_fn(|_| Vec::new()),
         };
         let rows = kept_rows(
@@ -159,10 +162,12 @@ impl RatingSummary {
                 summary.tier_covers[tier].push(RatingCover {
                     sort_key: row.sort_key,
                     cover_url,
+                    album_id: row.album_id.unwrap_or_default(),
                     release_group_mbid: row.release_group_mbid,
                 });
             } else {
                 summary.tier_counts[tier] = u64::try_from(row.track_count).unwrap_or(0);
+                summary.tier_seconds[tier] = u64::try_from(row.seconds).unwrap_or(0);
             }
         }
         Ok(summary)
@@ -171,6 +176,7 @@ impl RatingSummary {
     fn summary_for(&self, min_rating: u8) -> CachedSummary {
         let low = usize::from(min_rating.clamp(1, 5));
         let track_count: u64 = self.tier_counts[low..=5].iter().sum();
+        let seconds: u64 = self.tier_seconds[low..=5].iter().sum();
         let mut candidates: Vec<(&str, &RatingCover)> = Vec::new();
         for covers in &self.tier_covers[low..=5] {
             for cover in covers {
@@ -187,6 +193,7 @@ impl RatingSummary {
             {
                 covers.push(CoverCandidate {
                     cover_url: candidate.cover_url.clone(),
+                    album_id: candidate.album_id.clone(),
                     release_group_mbid: candidate.release_group_mbid.clone(),
                 });
                 if covers.len() == 8 {
@@ -196,6 +203,7 @@ impl RatingSummary {
         }
         CachedSummary {
             track_count,
+            seconds: Some(seconds),
             covers,
         }
     }
@@ -333,13 +341,23 @@ fn evaluate_snapshot_on_conn(
         let (sort, descending) = def
             .sort
             .summary_order(def.order.is_desc(), def.limit.is_some());
-        let (track_count, raw_covers) = evaluate_smart_playlist_summary(
-            conn, &seen, user_id, &plan, sort, descending, def.limit, now_ms,
+        let saved_order = def.sort != SmartPlaylistSort::Random;
+        let (track_count, seconds, raw_covers) = evaluate_smart_playlist_summary(
+            conn,
+            &seen,
+            user_id,
+            &plan,
+            sort,
+            descending,
+            def.limit,
+            now_ms,
+            saved_order,
         )?;
         let covers = raw_covers
             .into_iter()
-            .map(|(cover_url, release_group_mbid)| CoverCandidate {
+            .map(|(cover_url, album_id, release_group_mbid)| CoverCandidate {
                 cover_url,
+                album_id,
                 release_group_mbid,
             })
             .collect();
@@ -347,6 +365,7 @@ fn evaluate_snapshot_on_conn(
             def.id.clone(),
             CachedSummary {
                 track_count,
+                seconds,
                 covers,
             },
         );

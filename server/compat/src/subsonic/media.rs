@@ -225,36 +225,45 @@ pub async fn cover_art(ctx: &Ctx<'_>) -> Result<Outcome, SubsonicError> {
                 .playlist_cover(&internal, &user_id)
                 .await
                 .map_err(Ctx::store_err)?;
-            match art {
-                // Playlists without a cover get the neutral pair, as on the web.
-                None => placeholder("")
-                    .ok_or_else(|| SubsonicError::new(NOT_FOUND, "Playlist not found")),
-                Some((body, content_type)) => {
-                    let headers = vec![
-                        ("Content-Length".to_owned(), body.len().to_string()),
-                        (
-                            "Cache-Control".to_owned(),
-                            "private, max-age=3600".to_owned(),
-                        ),
-                    ];
-                    if ctx.method == "HEAD" {
-                        return Ok(Outcome::Binary {
-                            status: 200,
-                            content_type,
-                            headers,
-                            body: Vec::new(),
-                        });
-                    }
-                    Ok(Outcome::Binary {
-                        status: 200,
-                        content_type,
-                        headers,
-                        body,
-                    })
-                }
-            }
+            playlist_cover_outcome(ctx, art)
         }
+        IdKind::SmartPlaylist => super::smart::cover(ctx, &internal).await,
         _ => Err(SubsonicError::new(NOT_FOUND, "Cover art target not found")),
+    }
+}
+
+/// Binary outcome for a playlist-style cover: made art with private cache
+/// headers and HEAD support, or the neutral placeholder for a miss.
+pub(super) fn playlist_cover_outcome(
+    ctx: &Ctx<'_>,
+    art: Option<(Vec<u8>, String)>,
+) -> Result<Outcome, SubsonicError> {
+    match art {
+        // Playlists without a cover get the neutral pair, as on the web.
+        None => placeholder("").ok_or_else(|| SubsonicError::new(NOT_FOUND, "Playlist not found")),
+        Some((body, content_type)) => {
+            let headers = vec![
+                ("Content-Length".to_owned(), body.len().to_string()),
+                (
+                    "Cache-Control".to_owned(),
+                    "private, max-age=3600".to_owned(),
+                ),
+            ];
+            if ctx.method == "HEAD" {
+                return Ok(Outcome::Binary {
+                    status: 200,
+                    content_type,
+                    headers,
+                    body: Vec::new(),
+                });
+            }
+            Ok(Outcome::Binary {
+                status: 200,
+                content_type,
+                headers,
+                body,
+            })
+        }
     }
 }
 

@@ -1,9 +1,9 @@
 <!--
 	Profile > Apps and sharing as folded rows: the person's app-passwords,
 	how to connect an app, whether their apps list other people's public
-	playlists, then the share links they have given out. An address for an API
-	that is off is not shown as if it worked; an admin gets the link to turn it
-	on.
+	playlists or their own saved smart playlists read-only, then the share
+	links they have given out. An address for an API that is off is not shown
+	as if it worked; an admin gets the link to turn it on.
 -->
 <script lang="ts">
 	import { Copy } from 'lucide-svelte';
@@ -13,7 +13,8 @@
 		createSaveMyConnectAppsMutation,
 		getAppPasswordsQuery,
 		getConnectAppsSettingsQuery,
-		getMyConnectAppsQuery
+		getMyConnectAppsQuery,
+		type MyConnectApps
 	} from '$lib/features/profile/queries/connect-apps.svelte';
 	import { formatShareDate, getMySharesQuery } from '$lib/features/profile/queries/shares.svelte';
 	import { createProfileSection } from '$lib/features/settings/components/profileSection.svelte';
@@ -66,19 +67,25 @@
 	);
 
 	// The switch just moved shows while it saves; a failed save goes back.
-	let publicChosen = $state<boolean | null>(null);
-	const includePublic = $derived(publicChosen ?? choices.data?.include_public_playlists ?? false);
-	async function setIncludePublic(include: boolean) {
-		publicChosen = include;
+	// Both switches stay disabled while a save is pending so a save can
+	// never send a stale value of the other switch.
+	let chosen = $state<Partial<MyConnectApps> | null>(null);
+	const current = $derived<MyConnectApps>({
+		include_public_playlists: choices.data?.include_public_playlists ?? false,
+		include_smart_playlists: choices.data?.include_smart_playlists ?? true,
+		...(chosen ?? {})
+	});
+	async function save(patch: Partial<MyConnectApps>) {
+		chosen = { ...(chosen ?? {}), ...patch };
 		try {
-			await saveChoices.mutateAsync({ include_public_playlists: include });
+			await saveChoices.mutateAsync({ ...current });
 		} catch {
 			toastStore.show({
 				message: "Couldn't change which playlists your apps list.",
 				type: 'error'
 			});
 		} finally {
-			publicChosen = null;
+			chosen = null;
 		}
 	}
 
@@ -171,8 +178,24 @@
 			<ToggleRow
 				bare
 				label="Other people's playlists"
-				disabled={!choices.data}
-				bind:checked={() => includePublic, (include) => void setIncludePublic(include)}
+				disabled={!choices.data || saveChoices.isPending}
+				bind:checked={
+					() => current.include_public_playlists,
+					(include) => void save({ include_public_playlists: include })
+				}
+			/>
+		{/snippet}
+	</SettingsRow>
+	<SettingsRow block="smart-playlists" note="Show your smart playlists in your apps, read-only.">
+		{#snippet control()}
+			<ToggleRow
+				bare
+				label="Smart playlists"
+				disabled={!choices.data || saveChoices.isPending}
+				bind:checked={
+					() => current.include_smart_playlists,
+					(include) => void save({ include_smart_playlists: include })
+				}
 			/>
 		{/snippet}
 	</SettingsRow>

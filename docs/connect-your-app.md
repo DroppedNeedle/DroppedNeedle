@@ -61,7 +61,7 @@ An admin registers the app once under Settings > Apps and keys > Sign-in from ap
 
 ## What apps get
 
-Apps list your own playlists and those shared with you, plus other people's public playlists if you turn on the switch under Profile > Apps and sharing. Plays in an app count like plays in the web player, and ratings sync with Subsonic apps. Stars and ratings from an app are the same hearts and ratings as in the web UI, so Discover learns from them too. A track rating set from an app follows your **One rating for every copy** setting under Profile > Your music, so with it on every verified copy of the song gets it.
+Apps list your own playlists and those shared with you, plus other people's public playlists if you turn on the switch under Profile > Apps and sharing, and your saved smart playlists read-only under their own switch there (on by default; a smart playlist with no limit shows its first 10,000 songs; edit them in DroppedNeedle). Plays in an app count like plays in the web player, and ratings sync with Subsonic apps. Stars and ratings from an app are the same hearts and ratings as in the web UI, so Discover learns from them too. A track rating set from an app follows your **One rating for every copy** setting under Profile > Your music, so with it on every verified copy of the song gets it.
 
 Administrators can look up server play counts with
 `POST /api/v3/library/play-totals`. Send up to 250 local IDs across the
@@ -114,7 +114,7 @@ A client signed in to the native v3 API reads and replaces the same queue with `
 
 ### Saved smart playlists
 
-Saved smart playlists are available over the native v3 API only and are not exposed in OpenSubsonic or Jellyfin apps.
+Saved smart playlists show in your OpenSubsonic and Jellyfin apps as read-only playlists while **Smart playlists** is on under Profile > Apps and sharing (on by default). A smart playlist with no limit shows its first 10,000 songs, and its song count and length match the songs shown. Apps can't edit, delete or share them; edit them in DroppedNeedle. A smart playlist an app already holds still opens by id with the switch off.
 
 A client signed in to the native v3 API can save up to 100 private smart playlists built from track rule groups. Send a `name`, a `rule_group` (`match`: `"all"` or `"any"`, with 1 to 16 rules across `rating`, `favorite`, `artist`, `album_artist`, `genre`, `year`, `date_added`, `duration`, `lossless`, `play_count`, and `last_played`, and optionally one nested level of `all`/`any` subgroups in `groups`), an optional `sort` (`title`, `date_added`, `artist`, `album`, `random`, `play_count`, `rating`, or `last_played`; default `title`), an optional `order` (`asc` or `desc`; default `asc`), and an optional `limit` (`1` to `10000`) to `POST /api/v3/smart-playlists`. For example:
 

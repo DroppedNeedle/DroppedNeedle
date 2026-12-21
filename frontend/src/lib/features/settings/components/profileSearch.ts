@@ -17,6 +17,7 @@ import {
 	Flame,
 	Library,
 	Link2,
+	ListFilter,
 	ListMusic,
 	ListRestart,
 	LockKeyhole,
@@ -182,6 +183,11 @@ const SEARCH: Record<ProfileBlockId, SearchBlock> = {
 		label: "Other people's playlists",
 		icon: ListMusic,
 		words: 'public playlists apps shared others'
+	},
+	'smart-playlists': {
+		label: 'Smart playlists',
+		icon: ListFilter,
+		words: 'smart playlists rules apps read-only subsonic jellyfin'
 	},
 	'my-share-links': {
 		label: 'Share links',

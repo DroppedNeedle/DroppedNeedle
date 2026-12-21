@@ -4,14 +4,16 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
+use droppedneedle_kernel::clock::Clock;
 use droppedneedle_kernel::page::{Page, PageRequest};
 use rusqlite::types::Value;
 
-use super::cache::{CachedSummary, UserSmartSnapshot};
+use super::cache::{CachedSummary, SmartSummaryCache, UserSmartSnapshot};
 use super::nsp::{self, ArtistMatch, NspImport, NspImportRequest};
 use super::sql;
 use super::store::{
-    self, CreateOutcome, DefinitionLookup, MAX_SMART_PLAYLISTS, SavePayload, SmartPlaylistDef,
+    self, CreateOutcome, DefinitionLookup, MAX_SMART_PLAYLISTS, Owned, SavePayload,
+    SmartPlaylistDef,
 };
 use super::{CreateSmartPlaylist, MatchesCursor, SmartPlaylist, SmartPlaylistInput};
 use crate::collections::db::StoreError as DbStoreError;
@@ -23,6 +25,7 @@ use crate::local::{
     models::TrackView,
     rules::{MAX_PLAYLIST_LIMIT, MIN_PLAYLIST_LIMIT, TrackRule, validate_cursor_clock},
     services::{LibraryFailure, albums_without_art, list_smart_tracks},
+    store::LocalCatalog,
     view::LibraryView,
 };
 
@@ -44,7 +47,7 @@ impl From<LibraryFailure> for TracksError {
     }
 }
 
-fn map_library_failure(error: LibraryFailure) -> CollectionsError {
+pub(super) fn map_library_failure(error: LibraryFailure) -> CollectionsError {
     match error {
         LibraryFailure::NotFound => CollectionsError::NotFound,
         LibraryFailure::InvalidInput(message) => CollectionsError::InvalidInput { message },
@@ -52,6 +55,26 @@ fn map_library_failure(error: LibraryFailure) -> CollectionsError {
         LibraryFailure::Busy(operation) => CollectionsError::Busy { operation },
         LibraryFailure::Internal(cause) => CollectionsError::Internal { cause },
     }
+}
+
+/// The shared snapshot read used by the saved-playlist service and app port.
+pub(super) async fn snapshot_for(
+    catalog: &LocalCatalog,
+    clock: &dyn Clock,
+    summaries: &SmartSummaryCache,
+    user_id: &str,
+) -> Result<Arc<UserSmartSnapshot>, CollectionsError> {
+    summaries
+        .get_or_compute(user_id, catalog.db(), clock, |commit, now_ms| {
+            Owned {
+                db: catalog.db(),
+                clock,
+                user_id: user_id.to_owned(),
+            }
+            .compute_snapshot(commit, now_ms)
+        })
+        .await
+        .map_err(CollectionsError::from)
 }
 
 fn build_playlist(
@@ -186,17 +209,17 @@ impl<'a> SmartPlaylistsService<'a> {
         })
     }
 
-    async fn snapshot(&self, user_id: &str) -> Result<Arc<UserSmartSnapshot>, CollectionsError> {
-        self.deps
-            .smart_summaries
-            .get_or_compute(
-                user_id,
-                self.deps.catalog.db(),
-                self.deps.clock.as_ref(),
-                |commit, now_ms| self.owned(user_id).compute_snapshot(commit, now_ms),
-            )
-            .await
-            .map_err(CollectionsError::from)
+    pub(super) async fn snapshot(
+        &self,
+        user_id: &str,
+    ) -> Result<Arc<UserSmartSnapshot>, CollectionsError> {
+        snapshot_for(
+            &self.deps.catalog,
+            self.deps.clock.as_ref(),
+            &self.deps.smart_summaries,
+            user_id,
+        )
+        .await
     }
 
     async fn missing_cover_groups<'b>(

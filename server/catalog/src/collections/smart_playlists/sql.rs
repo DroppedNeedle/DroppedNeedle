@@ -57,6 +57,8 @@ droppedneedle_kernel::sql! {
            t.id AS track_id, "
         + (preferred_album_cover_expr!("a", "w", "ae"))
         + " AS cover_url, \
+           a.id AS album_id, \
+           CAST(ROUND(t.duration_seconds) AS INTEGER) AS seconds, \
            CASE \
              WHEN w.local_album_id IS NULL AND trim(COALESCE(ae.release_group_mbid, '')) != '' \
                THEN lower(trim(ae.release_group_mbid)) \
@@ -73,22 +75,25 @@ droppedneedle_kernel::sql! {
          WHERE ur.user_id = ?1 AND ur.item_kind = 'track' AND ur.rating BETWEEN 1 AND 5 \
        ), \
        tier_counts AS ( \
-         SELECT rating AS tier, COUNT(*) AS cnt FROM rated GROUP BY rating \
+         SELECT rating AS tier, COUNT(*) AS cnt, COALESCE(SUM(seconds), 0) AS secs \
+         FROM rated GROUP BY rating \
        ), \
        distinct_covers AS ( \
          SELECT rating AS tier, cover_url, release_group_mbid, \
+           MIN(album_id) AS album_id, \
            MIN(title_folded || char(1) || track_id) AS sort_key \
          FROM rated WHERE cover_url IS NOT NULL GROUP BY rating, cover_url, release_group_mbid \
        ), \
        top_covers AS ( \
-         SELECT tier, cover_url, release_group_mbid, sort_key, \
+         SELECT tier, cover_url, release_group_mbid, album_id, sort_key, \
            ROW_NUMBER() OVER (PARTITION BY tier ORDER BY sort_key, cover_url) AS rn \
          FROM distinct_covers \
        ) \
-       SELECT tier, cnt AS track_count, NULL AS cover_url, NULL AS release_group_mbid, '' AS sort_key \
+       SELECT tier, cnt AS track_count, secs AS seconds, NULL AS cover_url, \
+         NULL AS album_id, NULL AS release_group_mbid, '' AS sort_key \
          FROM tier_counts \
        UNION ALL \
-       SELECT tier, 0 AS track_count, cover_url, release_group_mbid, sort_key \
+       SELECT tier, 0 AS track_count, 0 AS seconds, cover_url, album_id, release_group_mbid, sort_key \
          FROM top_covers WHERE rn <= 8 \
        ORDER BY tier DESC, track_count DESC, sort_key ASC, cover_url ASC";
     /// The rating batch over the person's library.
@@ -97,7 +102,9 @@ droppedneedle_kernel::sql! {
     pub(super) row SmartRatingSummaryRow for family [smart_rating_summary] {
         tier: u8,
         track_count: i64,
+        seconds: i64,
         cover_url: Option<String>,
+        album_id: Option<String>,
         release_group_mbid: Option<String>,
         sort_key: String,
     }

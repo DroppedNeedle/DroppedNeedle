@@ -23,6 +23,7 @@ const MAX_CACHED_USERS: usize = 64;
 #[derive(Debug, Clone)]
 pub(super) struct CoverCandidate {
     pub cover_url: String,
+    pub album_id: String,
     pub release_group_mbid: Option<String>,
 }
 
@@ -30,6 +31,9 @@ pub(super) struct CoverCandidate {
 #[derive(Debug, Clone, Default)]
 pub(super) struct CachedSummary {
     pub track_count: u64,
+    /// Summed rounded track seconds when the summary covers the playlist's
+    /// own served tracks; `None` when it cannot know that for free.
+    pub seconds: Option<u64>,
     pub covers: Vec<CoverCandidate>,
 }
 

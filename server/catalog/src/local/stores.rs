@@ -420,6 +420,19 @@ pub struct TrackRecord {
     pub row_revision: i64,
 }
 
+/// The served window fields a music app port reads: the track id and its
+/// duration, without hydrating the full track projection. On the 100k broad
+/// 10k window it measured 30.17/31.32 ms p50/p95 against 66.92/68.39 ms for
+/// full `TrackRecord` rows and the count walk (66.65/68.25 ms on the long
+/// pool), keeping that 50 ms budget.
+#[derive(Debug, Clone, PartialEq)]
+pub struct WindowTrack {
+    /// Local track id.
+    pub id: String,
+    /// Duration, seconds.
+    pub duration_seconds: Option<f64>,
+}
+
 /// Library totals. Track and size totals count streamable tracks only.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct StatsRecord {

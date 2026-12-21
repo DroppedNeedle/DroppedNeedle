@@ -6195,6 +6195,9 @@ async fn perf_100k_endpoints_hold_p95() {
     let views_over = time_views(&fixture, &deep).await;
     full_syncs(&fixture).await;
     admin_add_cost(&fixture).await;
+    let (smart_report, smart_over) = time_smart_app_port(&fixture).await;
+    eprintln!("100k smart app port:\n{}", smart_report.join("\n"));
+    report.extend(smart_report);
     // A cold read is paid once per catalog revision, so it is held to the
     // 100 ms budget of a whole page rather than the 10 ms of a warm read.
     let budgets = endpoints
@@ -6202,6 +6205,7 @@ async fn perf_100k_endpoints_hold_p95() {
         .map(|endpoint| (endpoint, 10.0))
         .chain(cold.iter_mut().map(|endpoint| (endpoint, 100.0)));
     let mut over = views_over;
+    over.extend(smart_over);
     for ((name, samples), budget) in budgets {
         let p95 = percentile(samples, 95.0);
         if p95 >= budget {
@@ -11027,6 +11031,70 @@ async fn smart_track_rules_plans_seed_narrow_and_cap_broad_rules() {
             );
         }
     }
+
+    // Exact plans of the summary families and the legacy rating batch stay
+    // pinned as the summary columns grow.
+    {
+        use sha2::{Digest, Sha256};
+        let seeded = smart_playlist_summary_seeded(
+            TrackMatch::All,
+            SummarySort::Title,
+            false,
+            false,
+            MineRule::Everything,
+        );
+        let seeded_limit = smart_playlist_summary_seeded(
+            TrackMatch::AnyOfAll,
+            SummarySort::Rating,
+            true,
+            true,
+            MineRule::Everything,
+        );
+        let count = smart_playlist_catalog_count(TrackMatch::AnyOfAll, MineRule::Everything);
+        let covers = smart_playlist_catalog_covers(
+            TrackMatch::AllOfAny,
+            SummarySort::Title,
+            false,
+            MineRule::Everything,
+        );
+        let rating =
+            crate::collections::smart_playlists::sql::smart_rating_summary(MineRule::Everything);
+        for (name, text, expected) in [
+            (
+                "smart_playlist_summary_seeded",
+                &seeded,
+                "7cba2ed36f09cb030fe349a5fd1b8fb6a4398560886f2f1c77e74c852e061cc4",
+            ),
+            (
+                "smart_playlist_summary_seeded_limited",
+                &seeded_limit,
+                "5185f9649c30752ad16c7a019f979883f29d691812b0d27b47e5092848746564",
+            ),
+            (
+                "smart_playlist_catalog_count",
+                &count,
+                "ba751c5778372451f56f629dc960da02e1ed5f42c3f9c46202b4e00a5cf1f8a1",
+            ),
+            (
+                "smart_playlist_catalog_covers",
+                &covers,
+                "bb4fa6fc3ea4d15fbc5dfacbbd8d03889a93415ffb52e6a1440b1cf627fa2fa9",
+            ),
+            (
+                "SMART_RATING_SUMMARY",
+                &rating,
+                "e3fa74a0a846c8ea306a9b8166617a2d25733dfeb1f602786b55aadd69c48f27",
+            ),
+        ] {
+            let plan = explain_unbound(fixture.db(), text).await;
+            let digest = Sha256::digest(plan.join("\n").as_bytes());
+            assert_eq!(
+                hex::encode(digest),
+                expected,
+                "{name} SQL plan changed:\n{plan:#?}"
+            );
+        }
+    }
 }
 
 #[tokio::test]
@@ -11778,4 +11846,384 @@ async fn perf_100k_smart_playlists_hold_p95() {
             report.join("\n")
         );
     }
+}
+
+/// The six app-port timing rows on the 100k catalog: empty and ten-list
+/// snapshots, served 5k and 10k windows, and a deep personal offset page.
+/// Every row reports its p50 and p95; release runs enforce the budgets.
+async fn time_smart_app_port(fixture: &Fixture) -> (Vec<String>, Vec<String>) {
+    use crate::collections::smart_playlists::SmartSummaryCache;
+    use crate::collections::smart_playlists::app::AppSmartPlaylists;
+    use local::rules::TrackRuleGroup;
+    use local::rules::sql::SmartSort;
+    use std::sync::Arc;
+
+    const SEEDED: &str =
+        r#"{"match":"all","rules":[{"field":"genre","op":"is","value":"perf app seeded"}]}"#;
+    const BROAD: &str =
+        r#"{"match":"all","rules":[{"field":"duration","op":"at_least","value":1}]}"#;
+    const COMPLEMENT: &str =
+        r#"{"match":"all","rules":[{"field":"genre","op":"is_not","value":"perf app seeded"}]}"#;
+    const PERSONAL: &str = r#"{"match":"all","rules":[{"field":"favorite","value":false}]}"#;
+    const LOSSLESS: &str = r#"{"match":"all","rules":[{"field":"lossless","value":true}]}"#;
+
+    write_batch(
+        fixture,
+        "perf smart app genres",
+        "INSERT INTO local_track_genres (local_track_id, position, name, folded_name, source) \
+         SELECT id, 99, 'perf app seeded', 'perf app seeded', 'local' FROM local_tracks \
+         WHERE id >= 'p-t000000' AND id <= 'p-t004999';"
+            .to_owned(),
+    )
+    .await;
+    write_batch(
+        fixture,
+        "perf smart app playlists",
+        format!(
+            "DELETE FROM catalog_smart_playlists WHERE user_id = 'p-u1';
+             INSERT INTO catalog_smart_playlists
+                 (id, user_id, name, rules_json, sort, sort_order, item_limit)
+             VALUES
+                 ('p-sa01', 'p-u1', 'App Seeded All', '{SEEDED}', 'title', 'asc', NULL),
+                 ('p-sa02', 'p-u1', 'App Seeded 100', '{SEEDED}', 'title', 'asc', 100),
+                 ('p-sa03', 'p-u1', 'App Seeded Random 50', '{SEEDED}', 'random', 'asc', 50),
+                 ('p-sa04', 'p-u1', 'App Seeded Recent 200', '{SEEDED}', 'date_added', 'desc', 200),
+                 ('p-sa05', 'p-u1', 'App Seeded Desc 250', '{SEEDED}', 'title', 'desc', 250),
+                 ('p-sa06', 'p-u1', 'App Broad All', '{BROAD}', 'title', 'asc', NULL),
+                 ('p-sa07', 'p-u1', 'App Broad 100', '{BROAD}', 'title', 'asc', 100),
+                 ('p-sa08', 'p-u1', 'App Complement 50', '{COMPLEMENT}', 'title', 'asc', 50),
+                 ('p-sa09', 'p-u1', 'App Personal Catalog', '{PERSONAL}', 'title', 'asc', 10000),
+                 ('p-sa10', 'p-u1', 'App Lossless 150', '{LOSSLESS}', 'album', 'asc', 150);"
+        ),
+    )
+    .await;
+
+    let view = server_of("p-u1");
+    let empty_view = server_of("p-u-empty");
+    let clock: Arc<dyn droppedneedle_kernel::clock::Clock> =
+        Arc::new(droppedneedle_kernel::clock::SystemClock);
+    let new_port = || {
+        AppSmartPlaylists::for_test(
+            fixture.catalog.clone(),
+            Arc::clone(&clock),
+            Arc::new(SmartSummaryCache::new()),
+        )
+    };
+    let make_filter = |user_id: &str, rule: &str| {
+        let group = TrackRuleGroup::parse_query(rule).expect("perf smart app rule");
+        TrackFilter {
+            rules: Some(local::stores::TrackRulesFilter {
+                user_id: user_id.to_owned(),
+                group,
+                now_ms: 0,
+            }),
+            ..TrackFilter::default()
+        }
+    };
+    let seeded_filter = make_filter("p-u1", SEEDED);
+    let broad_filter = make_filter("p-u1", BROAD);
+    let complement_filter = make_filter("p-u1", COMPLEMENT);
+    let personal_filter = make_filter("p-u1", PERSONAL);
+    let lossless_filter = make_filter("p-u1", LOSSLESS);
+    let first = After::default();
+    let random = After {
+        seed: 1,
+        ..After::default()
+    };
+    let deep_window = After {
+        offset: 9900,
+        ..After::default()
+    };
+    let served_refs: [(&TrackFilter, SmartSort, bool, u64, &After); 6] = [
+        (&seeded_filter, SmartSort::Random, false, 50, &random),
+        (&broad_filter, SmartSort::Title, false, 10000, &first),
+        (&broad_filter, SmartSort::Title, false, 100, &first),
+        (&complement_filter, SmartSort::Title, false, 50, &first),
+        (&personal_filter, SmartSort::Title, false, 10000, &first),
+        (&lossless_filter, SmartSort::Album, false, 150, &first),
+    ];
+
+    // Empty user, warm and cold.
+    let empty_warm_port = new_port();
+    for _ in 0..3 {
+        empty_warm_port.list(&empty_view).await.expect("empty warm");
+    }
+    let mut empty_warm = Vec::with_capacity(50);
+    for _ in 0..50 {
+        let tick = std::time::Instant::now();
+        empty_warm_port.list(&empty_view).await.expect("empty warm");
+        empty_warm.push(tick.elapsed().as_secs_f64() * 1000.0);
+    }
+    let mut empty_cold = Vec::with_capacity(50);
+    for _ in 0..3 {
+        new_port()
+            .list(&empty_view)
+            .await
+            .expect("empty cold warmup");
+    }
+    for _ in 0..50 {
+        let port = new_port();
+        let tick = std::time::Instant::now();
+        port.list(&empty_view).await.expect("empty cold");
+        empty_cold.push(tick.elapsed().as_secs_f64() * 1000.0);
+    }
+
+    // Ten mixed lists, warm.
+    let ten_port = new_port();
+    for _ in 0..3 {
+        ten_port.list(&view).await.expect("ten warm");
+    }
+    let mut ten_warm = Vec::with_capacity(50);
+    for _ in 0..50 {
+        let tick = std::time::Instant::now();
+        ten_port.list(&view).await.expect("ten warm");
+        ten_warm.push(tick.elapsed().as_secs_f64() * 1000.0);
+    }
+
+    // Today's web cold snapshot (without covers) and the served reads the
+    // ten lists add when summaries cannot know their lengths.
+    let mut snapshot_cold = Vec::with_capacity(50);
+    for _ in 0..3 {
+        new_port()
+            .snapshot_only_for_test(&view)
+            .await
+            .expect("snapshot ref warmup");
+    }
+    for _ in 0..50 {
+        let port = new_port();
+        let tick = std::time::Instant::now();
+        port.snapshot_only_for_test(&view)
+            .await
+            .expect("snapshot ref");
+        snapshot_cold.push(tick.elapsed().as_secs_f64() * 1000.0);
+    }
+    let mut served_sum = Vec::with_capacity(50);
+    for _ in 0..3 {
+        for (filter, sort, descending, limit, after) in served_refs {
+            if limit > 500 {
+                fixture
+                    .catalog
+                    .list_rule_tracks_window_long(&view, filter, sort, descending, limit, after)
+                    .await
+                    .expect("served ref warmup");
+            } else {
+                fixture
+                    .catalog
+                    .list_rule_tracks_window(&view, filter, sort, descending, limit, after)
+                    .await
+                    .expect("served ref warmup");
+            }
+        }
+    }
+    for _ in 0..50 {
+        let tick = std::time::Instant::now();
+        for (filter, sort, descending, limit, after) in served_refs {
+            if limit > 500 {
+                fixture
+                    .catalog
+                    .list_rule_tracks_window_long(&view, filter, sort, descending, limit, after)
+                    .await
+                    .expect("served ref");
+            } else {
+                fixture
+                    .catalog
+                    .list_rule_tracks_window(&view, filter, sort, descending, limit, after)
+                    .await
+                    .expect("served ref");
+            }
+        }
+        served_sum.push(tick.elapsed().as_secs_f64() * 1000.0);
+    }
+
+    // Ten mixed lists, cold: fresh snapshot cache per sample.
+    let mut ten_cold = Vec::with_capacity(50);
+    for _ in 0..3 {
+        new_port().list(&view).await.expect("ten cold warmup");
+    }
+    for _ in 0..50 {
+        let port = new_port();
+        let tick = std::time::Instant::now();
+        port.list(&view).await.expect("ten cold");
+        ten_cold.push(tick.elapsed().as_secs_f64() * 1000.0);
+    }
+
+    // Seeded 5,000-track served window and its 500-row web page reference.
+    let seeded_port = new_port();
+    for _ in 0..3 {
+        let _ = seeded_port
+            .track_ids(&view, "p-sa01", 0, 5000)
+            .await
+            .expect("seeded window warmup");
+    }
+    let mut seeded_page = Vec::with_capacity(50);
+    for _ in 0..50 {
+        let tick = std::time::Instant::now();
+        let _ = seeded_port
+            .track_ids(&view, "p-sa01", 0, 5000)
+            .await
+            .expect("seeded window");
+        seeded_page.push(tick.elapsed().as_secs_f64() * 1000.0);
+    }
+    let mut seeded_500 = Vec::with_capacity(50);
+    for _ in 0..3 {
+        fixture
+            .catalog
+            .list_rule_tracks(&view, &seeded_filter, SmartSort::Title, false, 500, &first)
+            .await
+            .expect("seeded 500 warmup");
+    }
+    for _ in 0..50 {
+        let tick = std::time::Instant::now();
+        fixture
+            .catalog
+            .list_rule_tracks(&view, &seeded_filter, SmartSort::Title, false, 500, &first)
+            .await
+            .expect("seeded 500");
+        seeded_500.push(tick.elapsed().as_secs_f64() * 1000.0);
+    }
+
+    // Broad unlimited 10,000-track served window.
+    let broad_port = new_port();
+    for _ in 0..3 {
+        let _ = broad_port
+            .track_ids(&view, "p-sa06", 0, 10000)
+            .await
+            .expect("broad 10k warmup");
+    }
+    let mut broad_10k = Vec::with_capacity(50);
+    for _ in 0..50 {
+        let tick = std::time::Instant::now();
+        let _ = broad_port
+            .track_ids(&view, "p-sa06", 0, 10000)
+            .await
+            .expect("broad 10k");
+        broad_10k.push(tick.elapsed().as_secs_f64() * 1000.0);
+    }
+
+    // Jellyfin window at offset 9,900 of the personal catalog list, and the
+    // web offset page it must match.
+    let personal_port = new_port();
+    for _ in 0..3 {
+        let _ = personal_port
+            .track_ids(&view, "p-sa09", 9900, 100)
+            .await
+            .expect("window warmup");
+    }
+    let mut window = Vec::with_capacity(50);
+    for _ in 0..50 {
+        let tick = std::time::Instant::now();
+        let _ = personal_port
+            .track_ids(&view, "p-sa09", 9900, 100)
+            .await
+            .expect("window");
+        window.push(tick.elapsed().as_secs_f64() * 1000.0);
+    }
+    let mut window_ref = Vec::with_capacity(50);
+    for _ in 0..3 {
+        fixture
+            .catalog
+            .list_rule_tracks(
+                &view,
+                &personal_filter,
+                SmartSort::Title,
+                false,
+                100,
+                &deep_window,
+            )
+            .await
+            .expect("window ref warmup");
+    }
+    for _ in 0..50 {
+        let tick = std::time::Instant::now();
+        fixture
+            .catalog
+            .list_rule_tracks(
+                &view,
+                &personal_filter,
+                SmartSort::Title,
+                false,
+                100,
+                &deep_window,
+            )
+            .await
+            .expect("window ref");
+        window_ref.push(tick.elapsed().as_secs_f64() * 1000.0);
+    }
+
+    let mut report = Vec::new();
+    let mut over = Vec::new();
+    let pct = |samples: &mut Vec<f64>| (percentile(samples, 50.0), percentile(samples, 95.0));
+    let (empty_warm_p50, empty_warm_p95) = pct(&mut empty_warm);
+    let (empty_cold_p50, empty_cold_p95) = pct(&mut empty_cold);
+    report.push(format!(
+        "smart_app_list_empty: warm p50 {empty_warm_p50:.2} ms, p95 {empty_warm_p95:.2} ms; \
+         cold p50 {empty_cold_p50:.2} ms, p95 {empty_cold_p95:.2} ms"
+    ));
+    if empty_warm_p95 >= 0.1 {
+        over.push(format!(
+            "smart_app_list_empty_warm: p95 {empty_warm_p95:.2} ms, budget 0.10 ms"
+        ));
+    }
+    if empty_cold_p95 >= 0.1 {
+        over.push(format!(
+            "smart_app_list_empty_cold: p95 {empty_cold_p95:.2} ms, budget 0.10 ms"
+        ));
+    }
+    let (ten_warm_p50, ten_warm_p95) = pct(&mut ten_warm);
+    let (ten_cold_p50, ten_cold_p95) = pct(&mut ten_cold);
+    let (snapshot_p50, snapshot_p95) = pct(&mut snapshot_cold);
+    let (served_p50, served_p95) = pct(&mut served_sum);
+    let cold_budget = (snapshot_p95 + served_p95) * 1.03;
+    report.push(format!(
+        "smart_app_list_ten_warm: p50 {ten_warm_p50:.2} ms, p95 {ten_warm_p95:.2} ms"
+    ));
+    report.push(format!(
+        "smart_app_list_ten_cold: p50 {ten_cold_p50:.2} ms, p95 {ten_cold_p95:.2} ms \
+         (snapshot p50 {snapshot_p50:.2} ms, p95 {snapshot_p95:.2} ms; served sum p50 {served_p50:.2} ms, \
+         p95 {served_p95:.2} ms; budget {cold_budget:.2} ms)"
+    ));
+    if ten_warm_p95 >= 0.2 {
+        over.push(format!(
+            "smart_app_list_ten_warm: p95 {ten_warm_p95:.2} ms, budget 0.20 ms"
+        ));
+    }
+    if ten_cold_p95 >= cold_budget {
+        over.push(format!(
+            "smart_app_list_ten_cold: p95 {ten_cold_p95:.2} ms, budget {cold_budget:.2} ms"
+        ));
+    }
+    let (seeded_p50, seeded_p95) = pct(&mut seeded_page);
+    let (seeded500_p50, seeded500_p95) = pct(&mut seeded_500);
+    let seeded_budget = seeded500_p95 * 10.0;
+    report.push(format!(
+        "smart_app_track_ids_seeded_5k: p50 {seeded_p50:.2} ms, p95 {seeded_p95:.2} ms; \
+         web 500 ref p50 {seeded500_p50:.2} ms, p95 {seeded500_p95:.2} ms; budget {seeded_budget:.2} ms"
+    ));
+    if seeded_p95 >= seeded_budget {
+        over.push(format!(
+            "smart_app_track_ids_seeded_5k: p95 {seeded_p95:.2} ms, budget {seeded_budget:.2} ms"
+        ));
+    }
+    let (broad_p50, broad_p95) = pct(&mut broad_10k);
+    report.push(format!(
+        "smart_app_track_ids_broad_10k: p50 {broad_p50:.2} ms, p95 {broad_p95:.2} ms; budget 50.00 ms"
+    ));
+    if broad_p95 >= 50.0 {
+        over.push(format!(
+            "smart_app_track_ids_broad_10k: p95 {broad_p95:.2} ms, budget 50.00 ms"
+        ));
+    }
+    let (window_p50, window_p95) = pct(&mut window);
+    let (window_ref_p50, window_ref_p95) = pct(&mut window_ref);
+    let window_budget = (window_ref_p95 * 1.10).max(window_ref_p95 + 0.15);
+    report.push(format!(
+        "smart_app_jellyfin_window_offset_9900: p50 {window_p50:.2} ms, p95 {window_p95:.2} ms; \
+         web offset ref p50 {window_ref_p50:.2} ms, p95 {window_ref_p95:.2} ms; budget {window_budget:.2} ms"
+    ));
+    if window_p95 >= window_budget {
+        over.push(format!(
+            "smart_app_jellyfin_window_offset_9900: p95 {window_p95:.2} ms, budget {window_budget:.2} ms"
+        ));
+    }
+    (report, over)
 }

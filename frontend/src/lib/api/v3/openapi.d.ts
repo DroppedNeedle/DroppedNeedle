@@ -23767,6 +23767,8 @@ export interface components {
         MyConnectApps: {
             /** @description Apps list other people's public playlists as well as the caller's. */
             include_public_playlists: boolean;
+            /** @description Apps list your saved smart playlists, read-only. */
+            include_smart_playlists: boolean;
         };
         /** @description A person's own CSS. */
         MyCustomCss: {

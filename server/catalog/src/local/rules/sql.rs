@@ -340,12 +340,20 @@ droppedneedle_kernel::sql! {
         row_kind: i64,
         track_count: i64,
         cover_url: Option<String>,
+        album_id: Option<String>,
         release_group_mbid: Option<String>,
         first_pos: i64,
+        seconds: i64,
     }
 
-    /// Streaming track count for a `Catalog` saved smart playlist.
+    /// Streaming track count and duration for a `Catalog` saved smart playlist.
     family SMART_PLAYLIST_CATALOG_COUNT = smart_playlist_catalog_count;
+
+    /// Row returned by [`SMART_PLAYLIST_CATALOG_COUNT`].
+    pub(crate) row SmartPlaylistCount for family [smart_playlist_catalog_count] {
+        track_count: i64,
+        seconds: i64,
+    }
 
     /// Sort-index cover walk for a `Catalog` saved smart playlist (stopped in
     /// Rust once 8 distinct album cover candidates or `item_limit` tracks are
@@ -355,6 +363,7 @@ droppedneedle_kernel::sql! {
     /// Row returned by [`SMART_PLAYLIST_CATALOG_COVERS`].
     pub(crate) row SmartPlaylistCoverRow for family [smart_playlist_catalog_covers] {
         cover_url: Option<String>,
+        album_id: String,
         release_group_mbid: Option<String>,
     }
 
@@ -726,7 +735,7 @@ fn seeded_page(sort: SmartSort, shape: SmartTrackShape, rule: ViewRule, text: &s
 fn catalog_page(sort: SmartSort, shape: SmartTrackShape, lead: ViewLead, text: &str) -> String {
     let keys = smart_sort_keys(sort, shape.descending);
     if lead != ViewLead::Everything {
-        let inner = catalog_walk_inner_smart(shape, sort, lead, text);
+        let inner = catalog_walk_inner(shape, sort, lead, text);
         return format!("{TRACK_CATALOG_WITH}{}", hydrate_track_page(&keys, &inner));
     }
     let (from, _) = catalog_from(sort, true, lead);
@@ -742,41 +751,23 @@ fn catalog_page(sort: SmartSort, shape: SmartTrackShape, lead: ViewLead, text: &
 
 fn seeded_walk_inner(
     mode: TrackMatch,
-    sort: TrackSort,
+    sort: SmartSort,
     descending: bool,
     rule: ViewRule,
     text: &str,
 ) -> String {
-    let keys = track_keys(sort, descending);
+    let keys = smart_sort_keys(sort, descending);
     let residual = residual_clause(mode);
     format!(
         "SELECT {} {} WHERE {text}{TRACK_SCOPE}{residual}{} ORDER BY {} LIMIT ?",
         key_columns(&keys),
-        seeded_from(sort.into(), false),
+        seeded_from(sort, false),
         rule.on("t.local_album_id"),
         order_by(&keys),
     )
 }
 
 fn catalog_walk_inner(
-    shape: SmartTrackShape,
-    sort: TrackSort,
-    lead: ViewLead,
-    text: &str,
-) -> String {
-    let keys = track_keys(sort, shape.descending);
-    let (from, view) = catalog_from(sort.into(), false, lead);
-    let fav = catalog_fav_pred(sort.into());
-    let residual = residual_clause(shape.mode);
-    format!(
-        "SELECT {} {from} WHERE {text}{TRACK_SCOPE}{fav}{residual}{view}{} ORDER BY {} LIMIT ?",
-        key_columns(&keys),
-        after(&keys, shape.after_cursor),
-        order_by(&keys),
-    )
-}
-
-fn catalog_walk_inner_smart(
     shape: SmartTrackShape,
     sort: SmartSort,
     lead: ViewLead,
@@ -797,7 +788,7 @@ fn catalog_walk_inner_smart(
 /// A catalog walk from the top, for a key at a position or the letters.
 fn catalog_top(
     mode: TrackMatch,
-    sort: TrackSort,
+    sort: SmartSort,
     descending: bool,
     lead: ViewLead,
     text: &str,
@@ -829,7 +820,7 @@ pub(crate) fn smart_track_seeded_page_words(
 
 pub(crate) fn smart_track_seeded_key_at_like(
     mode: TrackMatch,
-    sort: TrackSort,
+    sort: SmartSort,
     descending: bool,
     rule: ViewRule,
 ) -> String {
@@ -842,7 +833,7 @@ pub(crate) fn smart_track_seeded_key_at_like(
 pub(crate) fn smart_track_seeded_key_at_words(
     short: ListLen,
     mode: TrackMatch,
-    sort: TrackSort,
+    sort: SmartSort,
     descending: bool,
     rule: ViewRule,
 ) -> String {
@@ -863,7 +854,7 @@ pub(crate) fn smart_track_seeded_letters_like(
     sort: TrackSort,
     rule: ViewRule,
 ) -> String {
-    let walk = seeded_walk_inner(mode, sort, false, rule, TRACK_LIKE);
+    let walk = seeded_walk_inner(mode, sort.into(), false, rule, TRACK_LIKE);
     format!(
         "{TRACK_SEED_WITH}SELECT {LETTER_BUCKET} AS letter, COUNT(*) AS counted FROM ({walk}) GROUP BY letter"
     )
@@ -875,7 +866,7 @@ pub(crate) fn smart_track_seeded_letters_words(
     sort: TrackSort,
     rule: ViewRule,
 ) -> String {
-    let walk = seeded_walk_inner(mode, sort, false, rule, &track_words(short));
+    let walk = seeded_walk_inner(mode, sort.into(), false, rule, &track_words(short));
     format!(
         "{TRACK_SEED_WITH}SELECT {LETTER_BUCKET} AS letter, COUNT(*) AS counted FROM ({walk}) GROUP BY letter"
     )
@@ -926,7 +917,7 @@ pub(crate) fn smart_track_catalog_page_words(
 
 pub(crate) fn smart_track_catalog_key_at_like(
     mode: TrackMatch,
-    sort: TrackSort,
+    sort: SmartSort,
     descending: bool,
     lead: ViewLead,
 ) -> String {
@@ -940,7 +931,7 @@ pub(crate) fn smart_track_catalog_key_at_like(
 pub(crate) fn smart_track_catalog_key_at_words(
     short: ListLen,
     mode: TrackMatch,
-    sort: TrackSort,
+    sort: SmartSort,
     descending: bool,
     lead: ViewLead,
 ) -> String {
@@ -957,7 +948,7 @@ pub(crate) fn smart_track_catalog_letters_like(
     lead: ViewLead,
 ) -> String {
     let text = format!("{LIVE_TRACK_WALK}{TRACK_TEXT_LIKE}");
-    let walk = catalog_top(mode, sort, false, lead, &text);
+    let walk = catalog_top(mode, sort.into(), false, lead, &text);
     format!(
         "{TRACK_CATALOG_WITH}SELECT {LETTER_BUCKET} AS letter, COUNT(*) AS counted FROM ({walk}) GROUP BY letter"
     )
@@ -970,7 +961,7 @@ pub(crate) fn smart_track_catalog_letters_words(
     lead: ViewLead,
 ) -> String {
     let text = live_track_words(LIVE_TRACK_WALK, short);
-    let walk = catalog_top(mode, sort, false, lead, &text);
+    let walk = catalog_top(mode, sort.into(), false, lead, &text);
     format!(
         "{TRACK_CATALOG_WITH}SELECT {LETTER_BUCKET} AS letter, COUNT(*) AS counted FROM ({walk}) GROUP BY letter"
     )
@@ -1017,11 +1008,13 @@ pub(crate) fn smart_playlist_summary_seeded(
         matched AS MATERIALIZED ( \
             SELECT \
                 {cover_expr} AS cover_url, \
+                a.id AS album_id, \
                 CASE \
                     WHEN w.local_album_id IS NULL AND trim(COALESCE(ae.release_group_mbid, '')) != '' \
                         THEN lower(trim(ae.release_group_mbid)) \
                     ELSE NULL \
                 END AS release_group_mbid, \
+                CAST(ROUND(t.duration_seconds) AS INTEGER) AS seconds, \
                 ROW_NUMBER() OVER (ORDER BY {order}) AS pos \
             FROM seed \
             CROSS JOIN local_tracks t ON t.id = seed.track_id AND +t.availability = 'indexed' \
@@ -1035,21 +1028,23 @@ pub(crate) fn smart_playlist_summary_seeded(
             ORDER BY {order}{limit_clause} \
         ), \
         distinct_covers AS ( \
-            SELECT cover_url, release_group_mbid, MIN(pos) AS first_pos \
+            SELECT cover_url, release_group_mbid, MIN(album_id) AS album_id, MIN(pos) AS first_pos \
             FROM matched \
             WHERE cover_url IS NOT NULL \
             GROUP BY cover_url, release_group_mbid \
         ), \
         top_covers AS ( \
-            SELECT cover_url, release_group_mbid, first_pos \
+            SELECT cover_url, release_group_mbid, album_id, first_pos \
             FROM distinct_covers \
             ORDER BY first_pos ASC, cover_url ASC \
             LIMIT 8 \
         ) \
-        SELECT 0 AS row_kind, COUNT(*) AS track_count, NULL AS cover_url, NULL AS release_group_mbid, 0 AS first_pos \
+        SELECT 0 AS row_kind, COUNT(*) AS track_count, NULL AS cover_url, NULL AS album_id, \
+            NULL AS release_group_mbid, 0 AS first_pos, COALESCE(SUM(seconds), 0) AS seconds \
             FROM matched \
         UNION ALL \
-        SELECT 1 AS row_kind, 0 AS track_count, cover_url, release_group_mbid, first_pos \
+        SELECT 1 AS row_kind, 0 AS track_count, cover_url, album_id, release_group_mbid, \
+            first_pos, 0 AS seconds \
             FROM top_covers \
         ORDER BY row_kind ASC, first_pos ASC, cover_url ASC"
     )
@@ -1059,7 +1054,9 @@ pub(crate) fn smart_playlist_catalog_count(mode: TrackMatch, rule: MineRule) -> 
     let residual = residual_clause(mode);
     let kept = rule.on("t", "local_album_id");
     format!(
-        "{TRACK_CATALOG_WITH}SELECT COUNT(*) FROM local_tracks t WHERE {LIVE_TRACK_WALK}{residual}{kept}"
+        "{TRACK_CATALOG_WITH}SELECT COUNT(*) AS track_count, \
+            COALESCE(SUM(CAST(ROUND(t.duration_seconds) AS INTEGER)), 0) AS seconds \
+         FROM local_tracks t WHERE {LIVE_TRACK_WALK}{residual}{kept}"
     )
 }
 
@@ -1077,6 +1074,7 @@ pub(crate) fn smart_playlist_catalog_covers(
     format!(
         "{TRACK_CATALOG_WITH}SELECT \
             {cover_expr} AS cover_url, \
+            a.id AS album_id, \
             CASE \
                 WHEN w.local_album_id IS NULL AND trim(COALESCE(ae.release_group_mbid, '')) != '' \
                     THEN lower(trim(ae.release_group_mbid)) \

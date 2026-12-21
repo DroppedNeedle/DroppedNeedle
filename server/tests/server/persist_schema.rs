@@ -724,6 +724,10 @@ const SHIPPED: &[(&str, &str)] = &[
         "0234_smart_playlist_sorts.sql",
         "5f63cc24c87e7e95bb6ccfcac119dad72165dff298160bc24ea6f60af9815402",
     ),
+    (
+        "0235_compat_smart_playlists_switch.sql",
+        "ba427ce0640d1caca2d1bf131e9ae5a0a1c25db153c75fd6bb160faac74a8ed9",
+    ),
 ];
 
 /// 0232 adds `local_albums.indexed_track_count`, backfills it from indexed
@@ -2644,6 +2648,55 @@ fn smart_playlist_rules_upgrade_preserves_fks_and_converts_min_rating() {
     );
 }
 
+/// 0235 adds `include_smart_playlists`: a saved choice keeps its public
+/// switch and reads on (1); any value outside 0..=1 is refused.
+#[test]
+fn compat_smart_playlists_switch_upgrade_defaults_on_and_checks_bool() {
+    let at = MIGRATIONS
+        .iter()
+        .position(|m| m.version == 235)
+        .expect("migration 235");
+    let conn = migrate(
+        Connection::open_in_memory().unwrap(),
+        &Chain::new(&MIGRATIONS[..at], None),
+    )
+    .unwrap();
+    conn.execute_batch(
+        "INSERT INTO auth_users (id, display_name, created_at) VALUES ('u1', 'U', 1);
+         INSERT INTO compat_user_settings (user_id, include_public_playlists) VALUES ('u1', 1);",
+    )
+    .unwrap();
+    let conn = migrate(conn, &Chain::new(&MIGRATIONS[..=at], None)).unwrap();
+    assert_eq!(scalar(&conn, "PRAGMA user_version"), 235);
+    assert_eq!(
+        scalar(
+            &conn,
+            "SELECT include_public_playlists FROM compat_user_settings WHERE user_id = 'u1'"
+        ),
+        1
+    );
+    assert_eq!(
+        scalar(
+            &conn,
+            "SELECT include_smart_playlists FROM compat_user_settings WHERE user_id = 'u1'"
+        ),
+        1
+    );
+    let refused = conn
+        .execute(
+            "UPDATE compat_user_settings SET include_smart_playlists = 2 WHERE user_id = 'u1'",
+            [],
+        )
+        .unwrap_err()
+        .to_string();
+    assert!(refused.contains("CHECK"), "{refused}");
+    conn.execute(
+        "UPDATE compat_user_settings SET include_smart_playlists = 0 WHERE user_id = 'u1'",
+        [],
+    )
+    .unwrap();
+}
+
 /// 0234 widens `catalog_smart_playlists.sort` for random and personal
 /// orders while preserving rows, rowids, revisions, rules JSON and 0219's
 /// create receipts. The rebuilt schema matches a fresh migration and the
@@ -2681,7 +2734,11 @@ fn smart_playlist_sorts_upgrade_keeps_rows_and_creates() {
     assert_eq!(scalar(&conn, "PRAGMA user_version"), 234);
 
     let after = schema_rows(&conn);
-    let fresh = migrated();
+    let fresh = migrate(
+        Connection::open_in_memory().unwrap(),
+        &Chain::new(&MIGRATIONS[..=at], None),
+    )
+    .unwrap();
     assert_eq!(
         after,
         schema_rows(&fresh),

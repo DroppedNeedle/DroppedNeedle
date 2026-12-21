@@ -257,7 +257,7 @@ fn seen_suggestion_pools_on_conn(
         walk.extend([count(window), count(0)]);
         let text = smart_track_catalog_key_at_like(
             TrackMatch::All,
-            TrackSort::DateAdded,
+            TrackSort::DateAdded.into(),
             descending,
             added,
         );
