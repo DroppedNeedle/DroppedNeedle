@@ -43,7 +43,7 @@ import { RemoteQueryKeyFactory } from '$lib/features/remote-library/queries/Remo
 import { SessionsQueryKeyFactory } from '$lib/queries/featureKeys';
 import { SettingsQueryKeyFactory } from '$lib/features/settings/queries/SettingsQueryKeyFactory';
 import { SourcePlaylistQueryKeyFactory } from '$lib/queries/featureKeys';
-import { SpotifyQueryKeyFactory } from '$lib/queries/featureKeys';
+import { ListenBrainzQueryKeyFactory, SpotifyQueryKeyFactory } from '$lib/queries/featureKeys';
 import { PlaylistSyncApprovalsQueryKeyFactory } from '$lib/queries/featureKeys';
 import { ProblemsQueryKeyFactory, SystemQueryKeyFactory } from '$lib/queries/featureKeys';
 import { PlaylistQueryKeyFactory } from '$lib/features/playlists/queries/PlaylistQueryKeyFactory';
@@ -383,6 +383,10 @@ export const EFFECTS = {
 	/** The caller's Spotify playlists. */
 	spotifyPlaylistsChanged: (userId: UserId): Sweep[] => [
 		{ key: SpotifyQueryKeyFactory.playlists(userId) }
+	],
+	/** The caller's ListenBrainz playlists. */
+	listenBrainzPlaylistsChanged: (userId: UserId): Sweep[] => [
+		{ key: ListenBrainzQueryKeyFactory.playlists(userId) }
 	],
 	/** One playlist's Spotify sync, and what its missing songs wait for. */
 	playlistSyncChanged: (userId: UserId, playlistId: string): Sweep[] => [
@@ -870,6 +874,7 @@ export const myScrobbleServersChanged = fact('myScrobbleServersChanged');
 export const scrobbleServersChanged = fact('scrobbleServersChanged');
 export const sourcePlaylistsChanged = fact('sourcePlaylistsChanged');
 export const spotifyPlaylistsChanged = fact('spotifyPlaylistsChanged');
+export const listenBrainzPlaylistsChanged = fact('listenBrainzPlaylistsChanged');
 export const playlistSyncChanged = fact('playlistSyncChanged');
 export const playlistSyncApprovalsChanged = fact('playlistSyncApprovalsChanged');
 export const discoverHomeChanged = fact('discoverHomeChanged');

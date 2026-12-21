@@ -23,8 +23,9 @@ use super::error::RequestsError;
 use super::http::{decided_reply, mix_reply};
 use super::models::{
     ActionResponse, ActiveCountResponse, ActiveRequestsQuery, ActiveRequestsResponse, HistoryQuery,
-    HistoryResponse, KindQuery, PersonalMixApprovalsResponse, RefreshResponse, RequestKind,
-    WantedActionResponse, WantedRemovalResponse, WantedResponse,
+    HistoryResponse, KindQuery, ListenBrainzImportResponse, ListenBrainzPlaylistsResponse,
+    PersonalMixApprovalsResponse, RefreshResponse, RequestKind, WantedActionResponse,
+    WantedRemovalResponse, WantedResponse,
 };
 use super::service::RequestsService;
 use super::state::{MixRoutes, RequestsState};
@@ -476,4 +477,54 @@ pub async fn refresh_mix_handler(
             .refresh_personal_mix(&principal, &state.mixer)
             .await?,
     ))
+}
+
+/// The caller's own ListenBrainz playlists, each with the playlist here it
+/// was imported to. `GET /api/v3/acquire/listenbrainz/playlists`.
+#[utoipa::path(
+    get,
+    tag = "imports",
+    path = "/api/v3/acquire/listenbrainz/playlists",
+    responses(
+        (status = 200, body = ListenBrainzPlaylistsResponse),
+        (status = 400, description = "ListenBrainz is off or not connected"),
+        (status = 503, description = "ListenBrainz did not answer"),
+    )
+)]
+pub async fn listenbrainz_playlists_handler(
+    State(state): State<MixRoutes>,
+    User(principal): User,
+) -> Result<impl IntoResponse, ApiError> {
+    Ok(Json(
+        state
+            .mixer
+            .listenbrainz_playlists(principal.user_id())
+            .await?,
+    ))
+}
+
+/// Import one of the caller's ListenBrainz playlists; one imported before
+/// answers the playlist it became.
+/// `POST /api/v3/acquire/listenbrainz/playlists/{id}/import`.
+#[utoipa::path(
+    post,
+    tag = "imports",
+    path = "/api/v3/acquire/listenbrainz/playlists/{id}/import",
+    params(("id" = String, Path, description = "ListenBrainz playlist id")),
+    responses(
+        (status = 200, body = ListenBrainzImportResponse),
+        (status = 400, description = "Not a playlist the caller can import"),
+        (status = 503, description = "ListenBrainz did not answer"),
+    )
+)]
+pub async fn import_listenbrainz_playlist_handler(
+    State(state): State<MixRoutes>,
+    User(principal): User,
+    Path(id): Path<String>,
+) -> Result<impl IntoResponse, ApiError> {
+    let playlist_id = state
+        .mixer
+        .import_listenbrainz_playlist(principal.user_id(), &id)
+        .await?;
+    Ok(Json(ListenBrainzImportResponse { playlist_id }))
 }

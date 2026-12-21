@@ -21,8 +21,9 @@ use droppedneedle_kernel::runtime_config::{ConfigStore, Live};
 use droppedneedle_media::playback::listening::{ListeningStore, PrefsPatch};
 use droppedneedle_media::playback::listening_routes::MixGrants as _;
 use droppedneedle_media::playback::models::MixGrantState;
+use droppedneedle_providers::RequestPriority;
 use droppedneedle_providers::listenbrainz::playlists::{
-    RecommendationPlaylist, RecommendationTrack, RecommendedRecording,
+    PlaylistPage, RecommendationPlaylist, RecommendationTrack, RecommendedRecording, UserPlaylist,
 };
 use droppedneedle_providers::listenbrainz::{ListenBrainzCredentials, SimilarArtist, TopRecording};
 use futures_util::future::BoxFuture;
@@ -1919,11 +1920,19 @@ impl MixSources for FakeMix {
             }])
         })
     }
-    fn playlist_tracks<'a>(
+    fn user_playlists<'a>(
+        &'a self,
+        _creds: &'a ListenBrainzCredentials,
+        _priority: RequestPriority,
+    ) -> BoxFuture<'a, Result<Vec<UserPlaylist>, String>> {
+        Box::pin(async { Ok(Vec::new()) })
+    }
+    fn playlist<'a>(
         &'a self,
         _id: &'a str,
         _creds: &'a ListenBrainzCredentials,
-    ) -> BoxFuture<'a, Result<Vec<RecommendationTrack>, String>> {
+        _priority: RequestPriority,
+    ) -> BoxFuture<'a, Result<PlaylistPage, String>> {
         let track = |title: &str, rec: &str, artists: &[&str]| RecommendationTrack {
             title: title.to_owned(),
             creator: "Band".to_owned(),
@@ -1935,10 +1944,13 @@ impl MixSources for FakeMix {
             release_group_mbid: None,
         };
         Box::pin(async move {
-            Ok(vec![
-                track("One", MIX_REC_A, &[]),
-                track("Two", MIX_REC_B, &[MIX_ARTIST]),
-            ])
+            Ok(PlaylistPage {
+                tracks: vec![
+                    track("One", MIX_REC_A, &[]),
+                    track("Two", MIX_REC_B, &[MIX_ARTIST]),
+                ],
+                ..PlaylistPage::default()
+            })
         })
     }
     fn recommended_recordings<'a>(
@@ -1958,6 +1970,7 @@ impl MixSources for FakeMix {
         &'a self,
         _recs: &'a [String],
         _creds: &'a ListenBrainzCredentials,
+        _priority: RequestPriority,
     ) -> BoxFuture<'a, Result<HashMap<String, String>, String>> {
         Box::pin(async {
             Ok(HashMap::from([
@@ -2257,6 +2270,142 @@ async fn a_weekly_mix_tops_up_with_the_persons_own_link() {
     let unlinked = builder.build_for_user("u-bob", true).await.unwrap();
     assert_eq!(unlinked.skipped, Some(SkipReason::NotLinked));
     assert_eq!(wire.sent().len(), sent.len(), "nothing was sent for Bob");
+}
+
+/// A linked person's own ListenBrainz playlists, the ones they made and
+/// the ones they edit, are listed with their own token, and one is
+/// imported once: its songs in order, each keeping its recording and the
+/// album ListenBrainz places it on, so the link pass and Request missing
+/// can find them. Pressing again answers the same playlist with no call,
+/// and the list then names it. Someone unlinked is told to connect first,
+/// and a playlist ListenBrainz doesn't answer is its 503.
+#[tokio::test]
+async fn a_listenbrainz_playlist_is_imported_once_with_its_songs() {
+    use droppedneedle_providers::listenbrainz::DEFAULT_BASE_URL;
+    use droppedneedle_providers::test_support::{Scripted, ScriptedWire};
+
+    const ROAD_TRIP: &str = "11111111-1111-4111-8111-111111111111";
+    const BAND_NIGHT: &str = "22222222-2222-4222-8222-222222222222";
+    const UNPLACED: &str = "33333333-3333-4333-8333-333333333333";
+    let (state, db, _) = setup().await;
+    let lb = |path: &str| format!("{DEFAULT_BASE_URL}/1/{path}");
+    let wire = Arc::new(ScriptedWire::new());
+    // Written to the shape of a public account's recorded list.
+    let list = |id: &str, title: &str, creator: &str| {
+        json!({"count": 100, "offset": 0, "playlist_count": 1, "playlists": [{"playlist": {
+            "identifier": format!("https://listenbrainz.org/playlist/{id}"),
+            "title": title, "creator": creator, "track": []}}]})
+        .to_string()
+    };
+    wire.answer(
+        &lb("user/ada-lb/playlists"),
+        200,
+        &[],
+        list(ROAD_TRIP, "Road trip", "ada-lb"),
+    );
+    wire.answer(
+        &lb("user/ada-lb/playlists/collaborator"),
+        200,
+        &[],
+        list(BAND_NIGHT, "Band night", "someone"),
+    );
+    let road_trip = json!({"playlist": {"title": " Road trip ", "creator": "ada-lb", "track": [
+        {"title": "Karma Police", "creator": "Radiohead", "album": "OK Computer",
+         "duration": 264_000,
+         "identifier": [format!("https://musicbrainz.org/recording/{KARMA_POLICE}")],
+         "extension": {"https://musicbrainz.org/doc/jspf#track": {"additional_metadata":
+             {"artists": [{"artist_mbid": RADIOHEAD}]}}}},
+        {"title": "Somewhere", "creator": "Someone",
+         "identifier": [format!("https://musicbrainz.org/recording/{UNPLACED}")]}]}});
+    wire.answer(
+        &lb(&format!("playlist/{ROAD_TRIP}")),
+        200,
+        &[],
+        road_trip.to_string(),
+    );
+    wire.on(
+        droppedneedle_providers::executor::Method::Post,
+        &lb("metadata/recording/"),
+        Scripted::Answer {
+            status: 200,
+            headers: Vec::new(),
+            body: include_bytes!("../fixtures/listenbrainz/recording_metadata_post.json").to_vec(),
+        },
+    );
+    let (_, playlists, builder) = live_mix(&state, &db, &wire).await;
+    let mix = MixRoutes {
+        requests: state.clone(),
+        mixer: builder,
+    };
+    let ada = Some(("u-ada", Role::User, "Ada"));
+    let listing = "/api/v3/acquire/listenbrainz/playlists";
+
+    let (status, listed) = call_mix(&mix, Method::GET, listing, ada, None).await;
+    assert_eq!(status, StatusCode::OK, "{listed}");
+    assert_eq!(
+        listed["playlists"],
+        json!([
+            {"id": ROAD_TRIP, "title": "Road trip", "creator": "ada-lb", "imported_as": null},
+            {"id": BAND_NIGHT, "title": "Band night", "creator": "someone", "imported_as": null},
+        ])
+    );
+    let import = |id: &str| format!("{listing}/{id}/import");
+    let (status, made) = call_mix(&mix, Method::POST, &import(ROAD_TRIP), ada, None).await;
+    assert_eq!(status, StatusCode::OK, "{made}");
+    let id = made["playlist_id"]
+        .as_str()
+        .expect("playlist id")
+        .to_owned();
+    let entries = playlists.owned_by("u-ada").tracks(&id).await.unwrap();
+    let songs: Vec<_> = entries
+        .iter()
+        .map(|entry| {
+            (
+                entry.track_name.as_str(),
+                entry.recording_mbid.as_deref(),
+                entry.album_id.as_deref(),
+                entry.library_file_id.as_deref(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        songs,
+        [
+            ("Karma Police", Some(KARMA_POLICE), Some(OK_COMPUTER), None),
+            ("Somewhere", Some(UNPLACED), None, None),
+        ],
+        "in order, each with its recording and the album ListenBrainz places it on"
+    );
+    let sent = wire.sent();
+    for sent in &sent {
+        let token = sent
+            .headers
+            .iter()
+            .find(|(name, _)| name.eq_ignore_ascii_case("authorization"))
+            .map(|(_, value)| value.as_str());
+        assert_eq!(token, Some("Token ada-token"), "{}", sent.url);
+    }
+
+    let (status, again) = call_mix(&mix, Method::POST, &import(ROAD_TRIP), ada, None).await;
+    assert_eq!(
+        (status, &again["playlist_id"]),
+        (StatusCode::OK, &json!(id))
+    );
+    assert_eq!(
+        wire.sent().len(),
+        sent.len(),
+        "a playlist imported before makes no call"
+    );
+    let (_, listed) = call_mix(&mix, Method::GET, listing, ada, None).await;
+    assert_eq!(listed["playlists"][0]["imported_as"], json!(id));
+
+    let bob = Some(("u-bob", Role::User, "Bob"));
+    let (status, refused) = call_mix(&mix, Method::GET, listing, bob, None).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{refused}");
+    let (status, refused) = call_mix(&mix, Method::POST, &import("not-an-id"), ada, None).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{refused}");
+    let (status, _) = call_mix(&mix, Method::POST, &import(BAND_NIGHT), ada, None).await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
 }
 
 /// With no playlist of this week listed, only old ones, the Weekly Mix is

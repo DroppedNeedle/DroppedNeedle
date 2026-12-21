@@ -19,6 +19,7 @@ Home, Discover, radio and mixes, where covers and artist pictures come from, and
 - [Last.fm and ListenBrainz](#lastfm-and-listenbrainz)
 - [Music apps](#music-apps)
 - [Spotify playlist import](#spotify-playlist-import)
+- [ListenBrainz playlist import](#listenbrainz-playlist-import)
 - [Playlist files](#playlist-files)
 - [Playlist folders](#playlist-folders)
 - [Song links](#song-links)
@@ -304,6 +305,10 @@ A song's album is found the way an import finds it, by proof and never by name. 
 Sync goes at a steady pace: each pass requests at most 25 songs, looks up at most 25 albums and checks at most 25 songs with MusicBrainz before requesting them, so a large playlist or Liked Songs catches up over days, with "Requesting missing songs" and how many are left on the playlist. Once caught up, a sync costs MusicBrainz about 10 to 30 lookups a day for a typical install; songs the library already holds cost none. A large first catch-up costs more: about one lookup per missing song, plus up to a few for an album MusicBrainz has no ISRC for. A 3,000-song Liked Songs catches up over about five days at about 600 a day on average, and up to about 2,000 on the first days.
 
 Liked Songs has no version for Spotify to compare, so each pass reads it newest first and stops at the first song already taken. A song unliked on Spotify while that read runs can, rarely, hide one new song from it.
+
+## ListenBrainz playlist import
+
+With your ListenBrainz account linked (Profile > Scrobbling > ListenBrainz) and ListenBrainz on for the server, **Import** > **From ListenBrainz** on the Playlists page lists the playlists you made on ListenBrainz and the ones you can edit, private ones too. **Import** makes a private playlist of yours with the same name and the same songs in order. Each song keeps its MusicBrainz recording and, where ListenBrainz places it on one, its album, so it plays from your library once you have it, and [Request missing](#kept-songs-and-request-missing) can ask for the albums you don't. A playlist you imported before shows **Open** instead. The playlists ListenBrainz makes for you each week aren't listed, since your [Weekly Mix](#weekly-mix) reads those. An import is a copy: songs added on ListenBrainz afterwards don't come over.
 
 ## Playlist files
 

@@ -23,6 +23,8 @@
 //! serialized: the daily sweep and a manual refresh never race to create the
 //! same playlist.
 
+pub mod import;
+
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
@@ -51,16 +53,19 @@ use droppedneedle_kernel::events::{
 };
 use droppedneedle_media::playback::listening::{ListeningStore, PrefsPatch};
 use droppedneedle_media::playback::models::MixGrantState;
-use droppedneedle_providers::ProviderError;
 use droppedneedle_providers::listenbrainz::playlists::{
-    RecommendationPlaylist, RecommendationTrack, RecommendedRecording,
+    PlaylistPage, RecommendationPlaylist, RecommendationTrack, RecommendedRecording, UserPlaylist,
 };
 use droppedneedle_providers::listenbrainz::{
     ListenBrainzCredentials, RECORDING_BATCH, SimilarArtist, TopRecording,
 };
+use droppedneedle_providers::{ProviderError, RequestPriority};
 
 /// The playlist's display name.
 pub const PLAYLIST_NAME: &str = "Your Weekly Mix";
+/// The priority of a build's playlist and album reads: the weekly sweep is
+/// scheduled and a manual refresh runs in a spawned task.
+const BUILD: RequestPriority = RequestPriority::BackgroundSync;
 /// Source-ref prefix that marks a user's mix playlist.
 pub const SOURCE_REF_PREFIX: &str = "personal-mix:";
 /// A mix younger than this is fresh; the daily sweep leaves it alone.
@@ -177,8 +182,9 @@ pub struct MixSweep {
     pub errors: u32,
 }
 
-/// The ListenBrainz reads a build needs. Errors carry a log-only cause;
-/// the builder treats every read as optional and carries on without it.
+/// The ListenBrainz reads a build and a playlist import need. Errors carry
+/// a log-only cause; the builder treats every read as optional and carries
+/// on without it.
 /// The artist reads lend `user_id`'s own link: ListenBrainz answers an
 /// artist's top songs only to a linked account.
 pub trait MixSources: Send + Sync {
@@ -195,12 +201,19 @@ pub trait MixSources: Send + Sync {
         &'a self,
         creds: &'a ListenBrainzCredentials,
     ) -> BoxFuture<'a, Result<Vec<RecommendationPlaylist>, String>>;
-    /// One playlist's tracks.
-    fn playlist_tracks<'a>(
+    /// The playlists the user made and the ones they edit, without tracks.
+    fn user_playlists<'a>(
+        &'a self,
+        creds: &'a ListenBrainzCredentials,
+        priority: RequestPriority,
+    ) -> BoxFuture<'a, Result<Vec<UserPlaylist>, String>>;
+    /// One playlist with its title and tracks; a missing one is empty.
+    fn playlist<'a>(
         &'a self,
         playlist_id: &'a str,
         creds: &'a ListenBrainzCredentials,
-    ) -> BoxFuture<'a, Result<Vec<RecommendationTrack>, String>>;
+        priority: RequestPriority,
+    ) -> BoxFuture<'a, Result<PlaylistPage, String>>;
     /// The recordings ListenBrainz recommends to the user, each with when
     /// they last heard it.
     fn recommended_recordings<'a>(
@@ -219,6 +232,7 @@ pub trait MixSources: Send + Sync {
         &'a self,
         recording_mbids: &'a [String],
         creds: &'a ListenBrainzCredentials,
+        priority: RequestPriority,
     ) -> BoxFuture<'a, Result<HashMap<String, String>, String>>;
     /// Artists similar to each of `artist_mbids`, best first, in their
     /// order: one pass, so every neighbour is counted in one read. A seed
@@ -591,10 +605,10 @@ impl PersonalMixBuilder {
         for playlist in playlists {
             match self
                 .sources
-                .playlist_tracks(&playlist.playlist_id, creds)
+                .playlist(&playlist.playlist_id, creds, BUILD)
                 .await
             {
-                Ok(found) => tracks.extend(found),
+                Ok(found) => tracks.extend(found.tracks),
                 Err(cause) => {
                     let patch = &playlist.source_patch;
                     tracing::warn!(%cause, %patch, "personal mix: playlist unavailable");
@@ -609,7 +623,7 @@ impl PersonalMixBuilder {
             .iter()
             .filter_map(|track| track.recording_mbid.clone())
             .collect();
-        let groups = match self.sources.release_groups(&recordings, creds).await {
+        let groups = match self.sources.release_groups(&recordings, creds, BUILD).await {
             Ok(groups) => groups,
             Err(cause) => {
                 tracing::warn!(%cause, "personal mix: album lookup unavailable");
@@ -753,7 +767,7 @@ impl PersonalMixBuilder {
             return Vec::new();
         }
         let ids: Vec<String> = picks.iter().map(|(_, _, id)| id.clone()).collect();
-        let groups = match self.sources.release_groups(&ids, creds).await {
+        let groups = match self.sources.release_groups(&ids, creds, BUILD).await {
             Ok(groups) => groups,
             Err(cause) => {
                 tracing::warn!(%cause, "personal mix: top-up album lookup unavailable");

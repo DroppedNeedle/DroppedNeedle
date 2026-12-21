@@ -246,6 +246,11 @@ export const SpotifyQueryKeyFactory = {
 		key(userScope(userId), 'spotify', 'redirect-uri', origin)
 };
 
+export const ListenBrainzQueryKeyFactory = {
+	// The caller's own ListenBrainz playlists, made and edited.
+	playlists: (userId: UserId) => key(userScope(userId), 'listenbrainz', 'playlists')
+};
+
 // Service health is the server's, the same for everyone.
 export const SystemQueryKeyFactory = {
 	health: () => key(SHARED, 'system', 'health'),

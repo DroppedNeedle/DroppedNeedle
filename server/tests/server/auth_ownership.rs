@@ -1119,6 +1119,11 @@ const EXACT_EXEMPTIONS: &[(&str, &str, &str)] = &[
         "/api/v3/acquire/spotify/playlists/{id}/import",
         "imports from the caller's own Spotify account into a playlist of their own",
     ),
+    (
+        "POST",
+        "/api/v3/acquire/listenbrainz/playlists/{id}/import",
+        "imports from the caller's own ListenBrainz account into a playlist of their own",
+    ),
     ("PUT", "/api/v3/youtube/link/{album_id}", SHARED_LINK),
     ("DELETE", "/api/v3/youtube/link/{album_id}", SHARED_LINK),
     (

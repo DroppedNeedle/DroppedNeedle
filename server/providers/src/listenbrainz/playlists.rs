@@ -36,6 +36,23 @@ pub struct RecommendationPlaylist {
     pub date: String,
 }
 
+/// Playlists one list call asks for.
+const PLAYLIST_PAGE: usize = 100;
+/// Pages read of each list: shortcut, a user with more than 1,000
+/// playlists of one kind sees the newest 1,000; page on if one asks.
+const PLAYLIST_PAGES: usize = 10;
+
+/// One playlist a user made or edits, without its tracks.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UserPlaylist {
+    /// Playlist id (the last segment of its identifier URL).
+    pub playlist_id: String,
+    /// Playlist title, empty when absent.
+    pub title: String,
+    /// The ListenBrainz user who made it, empty when absent.
+    pub creator: String,
+}
+
 /// One playlist with its header fields.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct PlaylistPage {
@@ -113,23 +130,55 @@ impl ListenBrainzClient {
             .collect())
     }
 
-    /// One playlist's tracks (`GET /1/playlist/{id}`). A missing playlist
-    /// reads as no tracks.
+    /// The playlists `username` made, then the ones they edit
+    /// (`GET /1/user/{user}/playlists` and `.../playlists/collaborator`),
+    /// private ones too when `creds` are theirs, without tracks. Each list
+    /// is read [`PLAYLIST_PAGE`] at a time until a page comes back short.
     ///
     /// # Errors
     ///
-    /// The typed failure of the call.
-    pub async fn playlist_tracks(
+    /// The typed failure of the first call that failed.
+    pub async fn user_playlists(
         &self,
-        playlist_id: &str,
+        username: &str,
         creds: &ListenBrainzCredentials,
         priority: RequestPriority,
-    ) -> Result<Vec<RecommendationTrack>, ProviderError> {
-        Ok(self.playlist(playlist_id, creds, priority).await?.tracks)
+    ) -> Result<Vec<UserPlaylist>, ProviderError> {
+        let mut found = Vec::new();
+        if username.is_empty() {
+            return Ok(found);
+        }
+        let count = PLAYLIST_PAGE.to_string();
+        for list in [
+            &["1", "user", username, "playlists"][..],
+            &["1", "user", username, "playlists", "collaborator"],
+        ] {
+            for page in 0..PLAYLIST_PAGES {
+                let offset = (page * PLAYLIST_PAGE).to_string();
+                let request = self.get(list, &[("count", &count), ("offset", &offset)], creds)?;
+                let answer = self
+                    .read::<RecommendationPlaylistsAnswer>(request, priority)
+                    .await;
+                let Some(answer) = absent_on_404(answer)? else {
+                    break;
+                };
+                let read = answer.playlists.len();
+                found.extend(
+                    answer
+                        .playlists
+                        .into_iter()
+                        .filter_map(|entry| user_playlist(entry.playlist)),
+                );
+                if read < PLAYLIST_PAGE {
+                    break;
+                }
+            }
+        }
+        Ok(found)
     }
 
-    /// One playlist with its title and date (`GET /1/playlist/{id}`). A
-    /// missing playlist reads as an empty page.
+    /// One playlist with its title, date and tracks (`GET /1/playlist/{id}`).
+    /// A missing playlist reads as an empty page.
     ///
     /// # Errors
     ///
@@ -278,13 +327,25 @@ fn absent_on_404<T>(read: Result<Option<T>, ProviderError>) -> Result<Option<T>,
     }
 }
 
+/// The id that ends a playlist's identifier URL; `None` when blank.
+fn id_from(identifier: &str) -> Option<String> {
+    let id = identifier.rsplit('/').next()?.trim();
+    (!id.is_empty()).then(|| id.to_owned())
+}
+
+/// Id, title and creator of one listed playlist. No usable id means skip.
+fn user_playlist(playlist: PlaylistHeader) -> Option<UserPlaylist> {
+    Some(UserPlaylist {
+        playlist_id: id_from(playlist.identifier.as_deref()?)?,
+        title: playlist.title.unwrap_or_default(),
+        creator: playlist.creator.unwrap_or_default(),
+    })
+}
+
 /// Id and algorithm of one playlist header. No usable id means skip.
 fn playlist_header(playlist: PlaylistHeader) -> Option<RecommendationPlaylist> {
     let identifier = playlist.identifier?;
-    let playlist_id = identifier.rsplit('/').next()?.trim().to_owned();
-    if playlist_id.is_empty() {
-        return None;
-    }
+    let playlist_id = id_from(&identifier)?;
     let source_patch = playlist
         .extension
         .and_then(|extension| extension.musicbrainz)

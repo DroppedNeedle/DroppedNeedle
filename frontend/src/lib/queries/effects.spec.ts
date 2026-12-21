@@ -194,6 +194,7 @@ const EXPECTED: Record<keyof typeof EFFECTS, Sweep[]> = {
 	],
 	sourcePlaylistsChanged: [key(U, 'source-playlists', 'job')],
 	spotifyPlaylistsChanged: [key(U, 'spotify', 'playlists')],
+	listenBrainzPlaylistsChanged: [key(U, 'listenbrainz', 'playlists')],
 	playlistSyncChanged: [
 		key(U, 'playlists', 'sync', 'job'),
 		key(U, 'playlists', 'request-state', 'job')

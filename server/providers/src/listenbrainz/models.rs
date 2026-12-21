@@ -667,11 +667,16 @@ pub struct FeedbackMetadata {
     pub mbid_mapping: Option<MbidMapping>,
 }
 
-/// `GET /1/user/{user}/playlists/recommendations`.
+/// `GET /1/user/{user}/playlists/recommendations`, and the user's own and
+/// collaborator lists (`/playlists`, `/playlists/collaborator`), which
+/// answer the same shape.
 ///
 /// Verified against api.listenbrainz.org/1/user/{user}/playlists/recommendations on 2026-11-03: tests/fixtures/listenbrainz/recommendation_playlists_account.json (an empty list, for a new account).
-/// Not verified: an entry of `playlists`. The older code read a 404 as "none
-/// yet"; no 404 is recorded for this endpoint.
+/// Verified against api.listenbrainz.org/1/user/{user}/playlists on
+/// 2026-12-20, a public account's list: `count`, `offset`,
+/// `playlist_count` and `playlists`, each entry's `playlist` a JSPF header
+/// with an empty `track`. The older code read a 404 as "none yet"; no 404
+/// is recorded for these endpoints.
 #[derive(Debug, Clone, Deserialize)]
 pub struct RecommendationPlaylistsAnswer {
     /// The playlists. Required: an answer without the list is not "none".
@@ -692,6 +697,12 @@ pub struct PlaylistHeader {
     /// is skipped if it is null or blank.
     #[serde(deserialize_with = "loose_text")]
     pub identifier: Option<String>,
+    /// Playlist title.
+    #[serde(default, deserialize_with = "loose_text")]
+    pub title: Option<String>,
+    /// The ListenBrainz user who made it.
+    #[serde(default, deserialize_with = "loose_text")]
+    pub creator: Option<String>,
     /// Creation date as ListenBrainz sends it.
     #[serde(default, deserialize_with = "loose_text")]
     pub date: Option<String>,
@@ -732,10 +743,12 @@ pub struct AlgorithmMetadata {
     pub source_patch: Option<String>,
 }
 
-/// `GET /1/playlist/{id}`. A 404 is a playlist that was replaced.
+/// `GET /1/playlist/{id}`. A 404 is a playlist that was replaced or is
+/// private to someone else.
 ///
-/// Not verified: no playlist id to record. The account has no recommended
-/// playlist to take one from (2026-11-03).
+/// Verified against a public playlist on 2026-12-20: `playlist` with
+/// `title`, `creator`, `date` and `track`, each track's `identifier` a
+/// list holding its `musicbrainz.org/recording/` URL.
 #[derive(Debug, Clone, Deserialize)]
 pub struct PlaylistAnswer {
     /// The JSPF playlist.

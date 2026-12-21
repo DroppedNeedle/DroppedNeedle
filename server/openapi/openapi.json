@@ -226,6 +226,113 @@
         ]
       }
     },
+    "/api/v3/acquire/listenbrainz/playlists": {
+      "get": {
+        "tags": [
+          "imports"
+        ],
+        "summary": "The caller's own ListenBrainz playlists, each with the playlist here it\nwas imported to. `GET /api/v3/acquire/listenbrainz/playlists`.",
+        "operationId": "listenbrainz_playlists_handler",
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ListenBrainzPlaylistsResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "ListenBrainz is off or not connected",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "ListenBrainz did not answer",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": [
+              "user"
+            ]
+          }
+        ]
+      }
+    },
+    "/api/v3/acquire/listenbrainz/playlists/{id}/import": {
+      "post": {
+        "tags": [
+          "imports"
+        ],
+        "summary": "Import one of the caller's ListenBrainz playlists; one imported before\nanswers the playlist it became.\n`POST /api/v3/acquire/listenbrainz/playlists/{id}/import`.",
+        "operationId": "import_listenbrainz_playlist_handler",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "ListenBrainz playlist id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ListenBrainzImportResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Not a playlist the caller can import",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "ListenBrainz did not answer",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": [
+              "user"
+            ]
+          }
+        ]
+      }
+    },
     "/api/v3/acquire/nzbget/status": {
       "get": {
         "tags": [
@@ -71846,6 +71953,63 @@
           "username": {
             "type": "string",
             "description": "ListenBrainz username."
+          }
+        }
+      },
+      "ListenBrainzImportResponse": {
+        "type": "object",
+        "description": "The playlist a ListenBrainz import made, or made before.",
+        "required": [
+          "playlist_id"
+        ],
+        "properties": {
+          "playlist_id": {
+            "type": "string"
+          }
+        }
+      },
+      "ListenBrainzPlaylist": {
+        "type": "object",
+        "description": "One ListenBrainz playlist, without its songs.",
+        "required": [
+          "id",
+          "title",
+          "creator"
+        ],
+        "properties": {
+          "creator": {
+            "type": "string",
+            "description": "The ListenBrainz user who made it."
+          },
+          "id": {
+            "type": "string",
+            "description": "Its ListenBrainz id, an MBID."
+          },
+          "imported_as": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The playlist here it was imported to, when it was."
+          },
+          "title": {
+            "type": "string",
+            "description": "Its title, empty when it has none."
+          }
+        }
+      },
+      "ListenBrainzPlaylistsResponse": {
+        "type": "object",
+        "description": "The caller's own ListenBrainz playlists: the ones they made, then the\nones they edit.",
+        "required": [
+          "playlists"
+        ],
+        "properties": {
+          "playlists": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ListenBrainzPlaylist"
+            }
           }
         }
       },

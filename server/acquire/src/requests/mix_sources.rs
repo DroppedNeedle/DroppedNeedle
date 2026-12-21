@@ -6,9 +6,11 @@
 //! kept facts, read from their rows only and never fetched here; a
 //! recording's album shares the rows Discover keeps.
 //!
-//! Every read runs at background priority: the weekly sweep is scheduled,
-//! and a manual refresh runs in a spawned task whose result reaches the
-//! user as an event, so no request waits on it.
+//! A mix's reads run at background priority: the weekly sweep is
+//! scheduled, and a manual refresh runs in a spawned task whose result
+//! reaches the user as an event, so no request waits on it. The playlist
+//! reads take their caller's priority: a playlist import is a person's
+//! own press.
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -24,7 +26,7 @@ use droppedneedle_kernel::runtime_config::Live;
 use droppedneedle_kernel::runtime_config::sections::{ListenBrainzSettings, listenbrainz_reads_on};
 use droppedneedle_media::playback::listening::ListeningStore;
 use droppedneedle_providers::listenbrainz::playlists::{
-    RecommendationPlaylist, RecommendationTrack, RecommendedRecording,
+    PlaylistPage, RecommendationPlaylist, RecommendationTrack, RecommendedRecording, UserPlaylist,
 };
 use droppedneedle_providers::listenbrainz::{
     ListenBrainzClient, ListenBrainzCredentials, SimilarArtist, TopRecording,
@@ -33,7 +35,7 @@ use droppedneedle_providers::{
     CacheKey, Fetched, Policy, ProviderCacheStore, ProviderError, RequestPriority, Source,
 };
 
-/// The priority of every Weekly Mix read.
+/// The priority of the Weekly Mix's other reads.
 const PRIORITY: RequestPriority = RequestPriority::BackgroundSync;
 
 /// Live ListenBrainz reads for the mix builder.
@@ -118,18 +120,24 @@ impl MixSources for LiveMixSources {
         })
     }
 
-    fn playlist_tracks<'a>(
+    fn user_playlists<'a>(
+        &'a self,
+        creds: &'a ListenBrainzCredentials,
+        priority: RequestPriority,
+    ) -> BoxFuture<'a, Result<Vec<UserPlaylist>, String>> {
+        Box::pin(async move {
+            let username = creds.username.as_deref().unwrap_or_default();
+            settle(self.client.user_playlists(username, creds, priority).await)
+        })
+    }
+
+    fn playlist<'a>(
         &'a self,
         playlist_id: &'a str,
         creds: &'a ListenBrainzCredentials,
-    ) -> BoxFuture<'a, Result<Vec<RecommendationTrack>, String>> {
-        Box::pin(async move {
-            settle(
-                self.client
-                    .playlist_tracks(playlist_id, creds, PRIORITY)
-                    .await,
-            )
-        })
+        priority: RequestPriority,
+    ) -> BoxFuture<'a, Result<PlaylistPage, String>> {
+        Box::pin(async move { settle(self.client.playlist(playlist_id, creds, priority).await) })
     }
 
     fn recommended_recordings<'a>(
@@ -172,11 +180,12 @@ impl MixSources for LiveMixSources {
         &'a self,
         recording_mbids: &'a [String],
         creds: &'a ListenBrainzCredentials,
+        priority: RequestPriority,
     ) -> BoxFuture<'a, Result<HashMap<String, String>, String>> {
         Box::pin(async move {
             settle(
                 self.client
-                    .cached_recording_groups(&self.cache, recording_mbids, creds, PRIORITY)
+                    .cached_recording_groups(&self.cache, recording_mbids, creds, priority)
                     .await,
             )
         })

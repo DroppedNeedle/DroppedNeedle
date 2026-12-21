@@ -18,6 +18,7 @@
 		FileJson,
 		FileText,
 		FolderPlus,
+		ListMusic,
 		Plus,
 		RefreshCw,
 		Search,
@@ -59,9 +60,10 @@
 	type Sort = 'recent' | 'name';
 
 	const connectionsQuery = getConnectionsQuery();
-	const spotifyLinked = $derived(
-		connectionsQuery.data?.connections.some((c) => c.service === 'spotify') ?? false
-	);
+	const linked = (service: string) =>
+		connectionsQuery.data?.connections.some((c) => c.service === service) ?? false;
+	const spotifyLinked = $derived(linked('spotify'));
+	const listenBrainzLinked = $derived(linked('listenbrainz'));
 
 	const query = getPlaylistListV3Query(() => authStore.isAuthenticated);
 	const createMutation = createPlaylistV3Mutation();
@@ -159,6 +161,15 @@
 						label: 'From Spotify',
 						icon: SpotifyIcon,
 						onclick: () => void goto(withBasePath('/playlists/spotify'))
+					}
+				]
+			: []),
+		...(listenBrainzLinked
+			? [
+					{
+						label: 'From ListenBrainz',
+						icon: ListMusic,
+						onclick: () => void goto(withBasePath('/playlists/listenbrainz'))
 					}
 				]
 			: [])
