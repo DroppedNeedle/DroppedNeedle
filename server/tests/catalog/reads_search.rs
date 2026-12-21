@@ -2828,7 +2828,9 @@ async fn a_spotify_link_is_read_with_the_servers_app() {
 /// A link whose service does not hold the song is unreadable. A song
 /// whose ISRC MusicBrainz files under nothing is looked for by title and
 /// artist, and shows when a close match turns up; when none does, it is no
-/// match. None of them falls back to a text search.
+/// match. A fallback match stays cached past ten minutes even during a
+/// MusicBrainz outage, and a failed ISRC search stops without guessing by
+/// name. None of them falls back to a text search.
 #[tokio::test]
 async fn a_link_that_finds_nothing_says_why() {
     let wire = Arc::new(ScriptedWire::new());
@@ -2851,8 +2853,16 @@ async fn a_link_that_finds_nothing_says_why() {
         r#"{"id": 2, "title": "Opener", "title_short": "Opener", "isrc": "QZAAA2600002",
             "duration": 248, "artist": {"id": 7, "name": "Aurora"}}"#,
     );
+    wire.answer(
+        &format!("{DEEZER}/track/3"),
+        200,
+        &[],
+        r#"{"id": 3, "title": "Third", "title_short": "Third", "isrc": "QZAAA2600003",
+            "duration": 248, "artist": {"id": 7, "name": "Aurora"}}"#,
+    );
     // Each link's ISRC finds nothing; by name, the first link's song runs
-    // too long to count, and the second's matches.
+    // too long to count, and the second's matches. After those, MusicBrainz
+    // answers 503.
     let none = search_answer("recordings", Vec::new());
     let named = |title: &str, artist: &str| {
         search_answer(
@@ -2874,13 +2884,37 @@ async fn a_link_that_finds_nothing_says_why() {
     ] {
         wire.answer(&format!("{MUSICBRAINZ}/recording"), 200, &[], answer);
     }
+    wire.answer(&format!("{MUSICBRAINZ}/recording"), 503, &[], Vec::new());
+    let clock = Arc::new(droppedneedle_kernel::test_support::ManualClock::at(
+        1_790_000_000_000,
+    ));
     let (app_db, _dir) = crate::common::migrated_file("reads-search-link-nothing");
-    let (app, _held) = app_on(
-        app_db,
+    let rig = AuthRig::new("reads-search").await;
+    let user = rig.seed_user("ada", Role::User).await;
+    rig.sign_in(&user.id, TEST_TOKEN).await;
+    let db = droppedneedle_kernel::db::Db::open_for_tests(&app_db).expect("search database opens");
+    let providers = Arc::new(Providers::unpaced_on(
+        wire.clone(),
+        clock.clone(),
+        droppedneedle_providers::ProviderEndpoints::closed(),
+    ));
+    let remote = scripted_catalog_over(
+        &db,
+        rig.deps.clone(),
+        providers,
+        official_musicbrainz(false, true),
+    );
+    let deps = SearchDeps::new(
+        SearchService::new(db, remote),
         Arc::new(droppedneedle_catalog::test_support::UnconfiguredEnrichment),
-        Some(wire.clone()),
-    )
-    .await;
+    );
+    let scope = TestApp::start("reads-search").await;
+    let app = scope
+        .request_scope(search::routes().with_state(deps).into_router().layer(
+            middleware::from_fn_with_state(rig.session_gate(), require_session),
+        ))
+        .fallback(droppedneedle::handlers::fallback_404)
+        .method_not_allowed_fallback(droppedneedle::handlers::fallback_405);
 
     let body = search_for(app.clone(), "https://www.deezer.com/track/99999999999").await;
     assert_eq!(body["link"], "unreadable", "{body}");
@@ -2898,7 +2932,7 @@ async fn a_link_that_finds_nothing_says_why() {
         ]
     );
 
-    let body = search_for(app, "https://www.deezer.com/track/2").await;
+    let body = search_for(app.clone(), "https://www.deezer.com/track/2").await;
     assert_eq!(body["link"], "read", "{body}");
     assert_eq!(body["top_track"]["musicbrainz_id"], "rec-named", "{body}");
     assert_eq!(
@@ -2907,6 +2941,32 @@ async fn a_link_that_finds_nothing_says_why() {
             "isrc:QZAAA2600002",
             r#"recording:"Opener" AND artist:"Aurora""#
         ]
+    );
+
+    // Past Policy::SEARCH's 10-minute miss TTL but within a day, repeating
+    // the fallback-matched link sends zero MusicBrainz requests and keeps
+    // its cached match even while MusicBrainz answers 503.
+    clock.advance(11 * 60 * 1_000);
+    let body = search_for(app.clone(), "https://www.deezer.com/track/2").await;
+    assert_eq!(body["link"], "read", "{body}");
+    assert_eq!(body["top_track"]["musicbrainz_id"], "rec-named", "{body}");
+    assert_eq!(
+        musicbrainz_queries(&wire).len(),
+        4,
+        "{:?}",
+        musicbrainz_queries(&wire)
+    );
+
+    // A fresh ISRC search that fails with 503 stops without guessing by name.
+    let body = search_for(app, "https://www.deezer.com/track/3").await;
+    assert_eq!(body["link"], "read", "{body}");
+    assert_eq!(body["track_status"], "error", "{body}");
+    assert!(body["tracks"].as_array().unwrap().is_empty(), "{body}");
+    let after = &musicbrainz_queries(&wire)[4..];
+    assert!(!after.is_empty(), "{body}");
+    assert!(
+        after.iter().all(|q| q == "isrc:QZAAA2600003"),
+        "expected only ISRC query after 503, got {after:?}"
     );
 }
 

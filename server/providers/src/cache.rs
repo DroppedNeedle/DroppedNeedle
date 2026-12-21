@@ -243,6 +243,13 @@ impl Policy {
         fresh: Duration::from_secs(24 * HOUR),
         miss: MB_MISS,
     };
+    /// A song link's MusicBrainz lookup: a day for both hits and misses,
+    /// so a fallback-matched link does not re-ask a missing ISRC after
+    /// ten minutes or lose its cached match during an outage.
+    pub const SONG_LINK: Self = Self {
+        fresh: Duration::from_secs(24 * HOUR),
+        miss: Duration::from_secs(24 * HOUR),
+    };
     /// An artist page's discovery sections.
     pub const DISCOVERY: Self = Self {
         fresh: Duration::from_secs(6 * HOUR),

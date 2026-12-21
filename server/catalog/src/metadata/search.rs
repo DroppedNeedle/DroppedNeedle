@@ -249,7 +249,8 @@ impl Catalog {
                 .collect();
             Ok(found_hits(items))
         };
-        self.remote_bucket(key, deadline, fetch).await
+        self.remote_bucket(key, Policy::SEARCH, deadline, fetch)
+            .await
     }
 
     /// Search MusicBrainz release groups for a page of `limit`, keeping the
@@ -363,7 +364,8 @@ impl Catalog {
                 .collect();
             Ok(found_hits(items))
         };
-        self.remote_bucket(key, deadline, fetch).await
+        self.remote_bucket(key, Policy::SEARCH, deadline, fetch)
+            .await
     }
 
     /// Search MusicBrainz recordings for a page of `limit`: songs, not
@@ -422,7 +424,8 @@ impl Catalog {
                 .map_err(mb_search_error)?;
             Ok(found_hits(song_hits(page.items)))
         };
-        self.remote_bucket(key, deadline, fetch).await
+        self.remote_bucket(key, Policy::SEARCH, deadline, fetch)
+            .await
     }
 
     /// Run one bucket under its deadline. A failed search falls back to
@@ -430,6 +433,7 @@ impl Catalog {
     pub(super) async fn remote_bucket<F, Fut>(
         &self,
         key: CacheKey,
+        policy: Policy,
         deadline: Duration,
         fetch: F,
     ) -> RemoteBucket
@@ -441,7 +445,7 @@ impl Catalog {
     {
         let (outcome, context) = scoped(tokio::time::timeout(
             deadline,
-            self.cached(&key, Policy::SEARCH, RequestPriority::UserInitiated, fetch),
+            self.cached(&key, policy, RequestPriority::UserInitiated, fetch),
         ))
         .await;
         // The cache notes a kept answer served in place of a failed search

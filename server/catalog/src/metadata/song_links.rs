@@ -8,11 +8,11 @@
 //! name finds the recordings that score at least [`NAME_SCORE`] and run
 //! within [`LENGTH_SLACK_SECS`] of it, so a weak match shows nothing rather
 //! than a guess. A song whose ISRC MusicBrainz files under nothing is
-//! looked for by name too, as many are listed without their ISRCs. Spotify is read with the server's Spotify app, without
-//! anyone's sign-in, and YouTube only while it is switched on. A Deezer
-//! short link is followed one hop and counts only when it lands on a
-//! Deezer track. Ids must match each service's pattern, and logs carry
-//! `service:id`, never the link.
+//! looked for by name too, as many are listed without their ISRCs. Spotify
+//! is read with the server's Spotify app, without anyone's sign-in, and
+//! YouTube only while it is switched on. A Deezer short link is followed one
+//! hop and counts only when it lands on a Deezer track. Ids must match each
+//! service's pattern, and logs carry `service:id`, never the link.
 
 use std::fmt;
 use std::time::Duration;
@@ -340,15 +340,16 @@ impl Catalog {
                 Ok(found_hits(song_hits(page.items)))
             };
             let left = deadline.saturating_sub(started.elapsed());
-            let mut bucket = self.remote_bucket(key, left, fetch).await;
+            let mut bucket = self
+                .remote_bucket(key, Policy::SONG_LINK, left, fetch)
+                .await;
             if by_name {
                 bucket
                     .hits
                     .retain(|hit| hit.score >= NAME_SCORE && length_fits(hit, clue.duration_secs));
             }
             // Only an answer with nothing in it is worth asking by name.
-            let nothing = bucket.hits.is_empty()
-                && matches!(bucket.state, RemoteState::Ok | RemoteState::Stale);
+            let nothing = bucket.hits.is_empty() && bucket.state == RemoteState::Ok;
             found = Some(bucket);
             if !nothing {
                 break;
