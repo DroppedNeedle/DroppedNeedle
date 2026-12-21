@@ -230,16 +230,14 @@ fn recording_album(
     rg: &str,
     release: &str,
     source: &str,
-    retired_into: Option<&str>,
     tracks: &[TrackSeed<'_>],
 ) -> String {
     let folded = title.to_lowercase();
-    let retired = retired_into.map_or("NULL".to_owned(), |target| format!("'{target}'"));
     let mut sql = format!(
         "INSERT INTO local_albums (id, root_id, grouping_key, title, title_folded, \
          album_artist_name, album_artist_name_folded, album_artist_id, year, grouping_source, \
          retired_into_album_id, created_at, updated_at) VALUES ('{id}', 'r1', '{id}', '{title}', \
-         '{folded}', 'Aurora', 'aurora', 'a1', 1994, 'automatic', {retired}, {created_at}, \
+         '{folded}', 'Aurora', 'aurora', 'a1', 1994, 'automatic', NULL, {created_at}, \
          {created_at});"
     );
     sql.push_str(&format!(
@@ -312,7 +310,6 @@ async fn repeated_recordings_require_verified_distinct_release_groups_and_page_b
             &rg(1),
             R1,
             "automatic",
-            None,
             &[
                 TrackSeed {
                     id: "ra1-1",
@@ -343,7 +340,6 @@ async fn repeated_recordings_require_verified_distinct_release_groups_and_page_b
             &rg(2),
             R2,
             "manual",
-            None,
             &[TrackSeed {
                 id: "ra2-1",
                 title: "Signal Fire Comp",
@@ -363,7 +359,6 @@ async fn repeated_recordings_require_verified_distinct_release_groups_and_page_b
             &rg(3),
             R1,
             "automatic",
-            None,
             &[TrackSeed {
                 id: "rb1-1",
                 title: "Quiet Harbor",
@@ -382,7 +377,6 @@ async fn repeated_recordings_require_verified_distinct_release_groups_and_page_b
             &rg(4),
             R2,
             "automatic",
-            None,
             &[TrackSeed {
                 id: "rb2-1",
                 title: "Quiet Harbor Single",
@@ -402,7 +396,6 @@ async fn repeated_recordings_require_verified_distinct_release_groups_and_page_b
             &rg(5),
             R1,
             "automatic",
-            None,
             &[TrackSeed {
                 id: "rs1-1",
                 title: "Same Group",
@@ -421,7 +414,6 @@ async fn repeated_recordings_require_verified_distinct_release_groups_and_page_b
             &rg(5),
             R2,
             "automatic",
-            None,
             &[TrackSeed {
                 id: "rs2-1",
                 title: "Same Group",
@@ -441,7 +433,6 @@ async fn repeated_recordings_require_verified_distinct_release_groups_and_page_b
             &rg(6),
             R1,
             "automatic",
-            None,
             &[TrackSeed {
                 id: "rm1-1",
                 title: "Missing Twin",
@@ -460,7 +451,6 @@ async fn repeated_recordings_require_verified_distinct_release_groups_and_page_b
             &rg(7),
             R2,
             "automatic",
-            None,
             &[TrackSeed {
                 id: "rm2-1",
                 title: "Missing Twin",
@@ -480,7 +470,6 @@ async fn repeated_recordings_require_verified_distinct_release_groups_and_page_b
             &rg(8),
             R1,
             "automatic",
-            None,
             &[TrackSeed {
                 id: "rd1-1",
                 title: "Detached Song",
@@ -499,7 +488,6 @@ async fn repeated_recordings_require_verified_distinct_release_groups_and_page_b
             &rg(9),
             R2,
             "automatic",
-            None,
             &[TrackSeed {
                 id: "rd2-1",
                 title: "Detached Song",
@@ -521,7 +509,6 @@ async fn repeated_recordings_require_verified_distinct_release_groups_and_page_b
             &rg(10),
             R1,
             "automatic",
-            None,
             &[TrackSeed {
                 id: "ru1-1",
                 title: "Undone Song",
@@ -540,7 +527,6 @@ async fn repeated_recordings_require_verified_distinct_release_groups_and_page_b
             &rg(11),
             R2,
             "automatic",
-            None,
             &[TrackSeed {
                 id: "ru2-1",
                 title: "Undone Song",
@@ -562,7 +548,6 @@ async fn repeated_recordings_require_verified_distinct_release_groups_and_page_b
             &rg(12),
             R1,
             "automatic",
-            None,
             &[TrackSeed {
                 id: "rc1-1",
                 title: "Custom Song",
@@ -581,7 +566,6 @@ async fn repeated_recordings_require_verified_distinct_release_groups_and_page_b
             &rg(13),
             R2,
             "automatic",
-            None,
             &[TrackSeed {
                 id: "rc2-1",
                 title: "Custom Song",
@@ -611,7 +595,6 @@ async fn repeated_recordings_require_verified_distinct_release_groups_and_page_b
             &rg(14),
             R1,
             "automatic",
-            None,
             &[TrackSeed {
                 id: "rg1-1",
                 title: "Guess Song",
@@ -630,7 +613,6 @@ async fn repeated_recordings_require_verified_distinct_release_groups_and_page_b
             &rg(15),
             R2,
             "automatic",
-            None,
             &[TrackSeed {
                 id: "rg2-1",
                 title: "Guess Song",
@@ -652,7 +634,6 @@ async fn repeated_recordings_require_verified_distinct_release_groups_and_page_b
             &rg(16),
             R1,
             "automatic",
-            None,
             &[TrackSeed {
                 id: "re1-1",
                 title: "Tag Song",
@@ -671,7 +652,6 @@ async fn repeated_recordings_require_verified_distinct_release_groups_and_page_b
             &rg(17),
             R2,
             "automatic",
-            None,
             &[TrackSeed {
                 id: "re2-1",
                 title: "Tag Song",
@@ -691,7 +671,6 @@ async fn repeated_recordings_require_verified_distinct_release_groups_and_page_b
             &rg(18),
             R1,
             "automatic",
-            None,
             &[TrackSeed {
                 id: "rw1-1",
                 title: "Wrong Rel",
@@ -710,7 +689,6 @@ async fn repeated_recordings_require_verified_distinct_release_groups_and_page_b
             &rg(19),
             R2,
             "automatic",
-            None,
             &[TrackSeed {
                 id: "rw2-1",
                 title: "Wrong Rel",
@@ -730,7 +708,6 @@ async fn repeated_recordings_require_verified_distinct_release_groups_and_page_b
             &rg(20),
             R1,
             "automatic",
-            None,
             &[TrackSeed {
                 id: "rn1-1",
                 title: "No Track Id",
@@ -749,7 +726,6 @@ async fn repeated_recordings_require_verified_distinct_release_groups_and_page_b
             &rg(21),
             R2,
             "automatic",
-            None,
             &[TrackSeed {
                 id: "rn2-1",
                 title: "No Track Id",
@@ -769,7 +745,6 @@ async fn repeated_recordings_require_verified_distinct_release_groups_and_page_b
             &rg(22),
             R1,
             "automatic",
-            None,
             &[TrackSeed {
                 id: "rr1-1",
                 title: "Retired Song",
@@ -788,7 +763,6 @@ async fn repeated_recordings_require_verified_distinct_release_groups_and_page_b
             &rg(23),
             R2,
             "automatic",
-            Some("ra1"),
             &[TrackSeed {
                 id: "rr2-1",
                 title: "Retired Song",
@@ -800,6 +774,7 @@ async fn repeated_recordings_require_verified_distinct_release_groups_and_page_b
                 verified: Some((REC_RETIRED, R2, Some("rt-22"))),
             }],
         )
+        + "UPDATE local_albums SET retired_into_album_id = 'ra1' WHERE id = 'rr2';"
         // Excluded: two tracks on one single album.
         + &recording_album(
             "rt1",
@@ -808,7 +783,6 @@ async fn repeated_recordings_require_verified_distinct_release_groups_and_page_b
             &rg(24),
             R1,
             "automatic",
-            None,
             &[
                 TrackSeed {
                     id: "rt1-1",

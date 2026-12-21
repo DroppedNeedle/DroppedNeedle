@@ -1460,8 +1460,8 @@ mod tests {
         );
         match conflict_import {
             Err(PublishError::Collision(detail)) => assert_eq!(
-                detail.folder_case,
-                Some(crate::publish::FolderCase {
+                detail.folder_case.as_deref(),
+                Some(&crate::publish::FolderCase {
                     wanted: "Beabadoobee".to_owned(),
                     existing: "beabadoobee".to_owned(),
                 })
@@ -1479,8 +1479,8 @@ mod tests {
         );
         match registry.try_claim_bundle(&bundle_conflict) {
             Err(PublishError::Collision(detail)) => assert_eq!(
-                detail.folder_case,
-                Some(crate::publish::FolderCase {
+                detail.folder_case.as_deref(),
+                Some(&crate::publish::FolderCase {
                     wanted: "Beabadoobee".to_owned(),
                     existing: "beabadoobee".to_owned(),
                 })
@@ -1492,8 +1492,8 @@ mod tests {
         drop(g1);
         match registry.try_claim_bundle(&bundle_conflict) {
             Err(PublishError::Collision(detail)) => assert_eq!(
-                detail.folder_case,
-                Some(crate::publish::FolderCase {
+                detail.folder_case.as_deref(),
+                Some(&crate::publish::FolderCase {
                     wanted: "Beabadoobee".to_owned(),
                     existing: "beabadoobee".to_owned(),
                 })
@@ -1520,8 +1520,8 @@ mod tests {
             self_conflict,
         ) {
             Err(PublishError::Collision(detail)) => assert_eq!(
-                detail.folder_case,
-                Some(crate::publish::FolderCase {
+                detail.folder_case.as_deref(),
+                Some(&crate::publish::FolderCase {
                     wanted: "beabadoobee/a".to_owned(),
                     existing: "beabadoobee/A".to_owned(),
                 })

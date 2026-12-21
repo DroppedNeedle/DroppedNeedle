@@ -7763,8 +7763,8 @@ fn case_only_sidecar_and_ancestor_fold_sibling_checks() {
     write_source(&fix2, "music", "artist/other/02.flac", b"staying");
     match CollisionGate::check_bundle(&fix2.sandbox, &move_bundle) {
         Err(PublishError::Collision(detail)) => assert_eq!(
-            detail.folder_case,
-            Some(publish::FolderCase {
+            detail.folder_case.as_deref(),
+            Some(&publish::FolderCase {
                 wanted: "Artist".to_owned(),
                 existing: "artist".to_owned(),
             })

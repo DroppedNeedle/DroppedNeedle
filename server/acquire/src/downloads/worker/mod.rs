@@ -230,7 +230,7 @@ impl Attempt {
 pub struct DownloadWorker {
     journal: Arc<Journal>,
     /// Sources and tuning, read once per pass.
-    settings: Arc<WorkerSettings>,
+    pub(crate) settings: Arc<WorkerSettings>,
     ownership: JournalOwnership,
     /// Poll memory per live attempt id.
     poll_cache: Mutex<HashMap<String, PollMemory>>,
@@ -380,11 +380,6 @@ impl DownloadWorker {
     /// The download journal the worker writes.
     pub fn journal(&self) -> &Arc<Journal> {
         &self.journal
-    }
-
-    /// The clients the worker builds its sources from.
-    pub(crate) fn clients(&self) -> Arc<crate::clients::LiveClients> {
-        self.settings.clients()
     }
 
     /// The worker tuning as saved right now, or `None` while the download

@@ -1414,7 +1414,6 @@ async fn phase_narrow_rules_nested_sorts_and_nsp_import(app: &TestApp) {
 
     let create = |body: Value| {
         let auth = [("authorization", ada.authorization.as_str())];
-        let app = app;
         async move {
             let (status, saved) = app.call("POST", BASE, &auth, Some(body)).await;
             (status, saved)
@@ -1526,7 +1525,6 @@ async fn phase_narrow_rules_nested_sorts_and_nsp_import(app: &TestApp) {
     // 2. date_added, duration inclusive edges, lossless (ALAC vs AAC), album_artist.
     let rule_ids = |body: Value| {
         let auth = [("authorization", ada.authorization.as_str())];
-        let app = app;
         async move {
             let (status, saved) = app.call("POST", BASE, &auth, Some(body)).await;
             assert_eq!(status, StatusCode::CREATED, "{saved}");
@@ -1760,7 +1758,6 @@ async fn phase_narrow_rules_nested_sorts_and_nsp_import(app: &TestApp) {
     // 5. Navidrome .nsp import reports and drafts.
     let import = |content: &str, file_name: Option<&str>| {
         let auth = [("authorization", ada.authorization.as_str())];
-        let app = app;
         let body = json!({"content": content, "file_name": file_name});
         async move {
             app.call("POST", &format!("{BASE}/import"), &auth, Some(body))

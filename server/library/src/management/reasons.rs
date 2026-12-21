@@ -685,10 +685,10 @@ mod tests {
                 root_id: "root-uuid-1234".to_owned(),
                 rel: "Artist/Live At X/01.flac".to_owned(),
             }),
-            folder_case: Some(crate::publish::FolderCase {
+            folder_case: Some(Box::new(crate::publish::FolderCase {
                 wanted: "Artist/Live At X".to_owned(),
                 existing: "Artist/Live at X".to_owned(),
-            }),
+            })),
         });
         let folder_reason = from_publish(&folder_case);
         assert_eq!(folder_reason.code, "FOLDER_CASE_COLLISION");

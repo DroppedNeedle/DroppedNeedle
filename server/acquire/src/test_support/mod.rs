@@ -131,7 +131,9 @@ pub fn downloads_router(worker: Arc<DownloadWorker>) -> Result<axum::Router, Str
         settings.live(),
         Arc::new(dispatch),
     );
-    let probes = Arc::new(crate::probes::ProbeCache::new(worker.clients()));
+    let probes = Arc::new(crate::probes::ProbeCache::new(
+        worker.settings.clients.clone(),
+    ));
     Ok(routes()
         .with_state(DownloadsRoutes::new(
             worker.journal().clone(),

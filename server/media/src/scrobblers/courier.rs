@@ -229,14 +229,13 @@ impl ServerCourier {
                 valid.push(row);
             }
         }
-        if prune {
-            if let Err(error) = self
+        if prune
+            && let Err(error) = self
                 .store
                 .prune_rows(&user_id, &scrobbler_id, cutoff_ms, &gone)
                 .await
-            {
-                return store_failed(&error);
-            }
+        {
+            return store_failed(&error);
         }
         if valid.is_empty() {
             if full {

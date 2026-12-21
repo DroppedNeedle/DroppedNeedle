@@ -370,7 +370,7 @@ impl ScrobblerClient {
                 }
             }
             429 | 500..=599 => ServerCheck::Unreachable,
-            300..=399 | 400..=499 => ServerCheck::NotListenbrainz,
+            300..=499 => ServerCheck::NotListenbrainz,
             _ => ServerCheck::NotListenbrainz,
         }
     }

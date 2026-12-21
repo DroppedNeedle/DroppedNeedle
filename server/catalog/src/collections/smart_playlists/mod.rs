@@ -157,7 +157,8 @@ pub fn routes() -> Routes<LibraryDeps> {
             update_smart_playlist,
             delete_smart_playlist
         ))
-        .user(routes!(smart_playlist_tracks, import_smart_playlist))
+        .user(routes!(smart_playlist_tracks))
+        .user(routes!(import_smart_playlist))
 }
 
 /// List the caller's private smart playlists, ordered by name.

@@ -18,7 +18,7 @@ use tokio::sync::watch;
 
 /// The sections the download worker reads, once per pass.
 pub struct WorkerSettings {
-    clients: Arc<LiveClients>,
+    pub(crate) clients: Arc<LiveClients>,
     policy: Live<DownloadPolicy>,
     source_priority: Live<SourcePriority>,
     usenet: Live<DownloadClients>,
@@ -37,11 +37,6 @@ impl WorkerSettings {
             library: store.live(),
             musicbrainz: store.live(),
         }
-    }
-
-    /// The clients the worker's sources are built from.
-    pub(crate) fn clients(&self) -> Arc<LiveClients> {
-        self.clients.clone()
     }
 
     /// The sources turned on right now, plugin download clients included.

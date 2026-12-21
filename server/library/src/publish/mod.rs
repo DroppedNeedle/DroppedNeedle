@@ -174,7 +174,7 @@ pub struct Detail {
     pub message: String,
     pub track_id: Option<String>,
     pub file: Option<FileAt>,
-    pub folder_case: Option<FolderCase>,
+    pub folder_case: Option<Box<FolderCase>>,
 }
 
 /// A file inside a library folder or bin.
@@ -213,10 +213,10 @@ pub(crate) fn folder_case(wanted: &str, existing: &str) -> PublishError {
         message: format!("folder {wanted} differs only in letter case from {existing}"),
         track_id: None,
         file: None,
-        folder_case: Some(FolderCase {
+        folder_case: Some(Box::new(FolderCase {
             wanted: wanted.to_owned(),
             existing: existing.to_owned(),
-        }),
+        })),
     })
 }
 

@@ -723,10 +723,10 @@ fn open_token(crypto: &Crypto, sealed: &str) -> Option<String> {
 fn build_my_server(row: sql::MyServerRow, waiting: i64, crypto: &Crypto) -> MyScrobbleServer {
     let linked = row.has_link && row.token_sealed.is_some();
     let mut problem = row.problem;
-    if let Some(sealed) = row.token_sealed.as_deref() {
-        if open_token(crypto, sealed).is_none() {
-            problem = Some(ScrobblerProblem::TokenUnreadable);
-        }
+    if let Some(sealed) = row.token_sealed.as_deref()
+        && open_token(crypto, sealed).is_none()
+    {
+        problem = Some(ScrobblerProblem::TokenUnreadable);
     }
     MyScrobbleServer {
         id: row.id,

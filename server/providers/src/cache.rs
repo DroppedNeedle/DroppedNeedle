@@ -250,11 +250,6 @@ impl Policy {
         fresh: Duration::from_secs(24 * HOUR),
         miss: Duration::from_secs(24 * HOUR),
     };
-    /// An artist page's discovery sections.
-    pub const DISCOVERY: Self = Self {
-        fresh: Duration::from_secs(6 * HOUR),
-        miss: MB_MISS,
-    };
     /// ListenBrainz's lists about one artist (similar artists, top albums
     /// and recordings, popularity): they move over weeks, and every install
     /// reading them daily adds up at MetaBrainz. A "nothing there" is asked
