@@ -531,8 +531,13 @@ const SEARCH: Record<SettingsBlockId, SearchBlock> = {
 	'site-css': {
 		label: 'Site CSS',
 		icon: Palette,
-		words: 'appearance custom css style theme',
-		settings: [['Let people add their own CSS', 'user css'], ['Site CSS'], ['Editor helpers']]
+		words: 'appearance custom css style theme moderate',
+		settings: [
+			['Let people add their own CSS', 'user css'],
+			['Site CSS'],
+			['Editor helpers'],
+			['Shared CSS themes', 'shared moderate disable']
+		]
 	},
 	'buy-links': {
 		label: 'Buy links',

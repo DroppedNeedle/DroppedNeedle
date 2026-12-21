@@ -93,6 +93,7 @@ function write(id: string, update: AppearanceUpdate): MyAppearance {
 function serve(): FakeApi {
 	return fakeApi({
 		'GET /api/v3/me/appearance': () => ({ ...account(authStore.user?.id ?? ''), site }),
+		'GET /api/v3/me/appearance/css-themes': () => [],
 		'PUT /api/v3/me/appearance': ({ body }) => write(authStore.user?.id ?? '', body as never),
 		'POST /api/v3/me/appearance/import': ({ body }) => {
 			const id = authStore.user?.id ?? '';

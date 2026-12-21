@@ -1,12 +1,13 @@
 <!--
-	The Themes tab in the custom CSS rail: lists the person's named CSS
-	snapshots with Apply and a menu for Update with current CSS, Rename,
-	Share, and Delete, then the themes people on this server have shared,
-	with Apply and Fork. Applying asks once if the editor has unsaved edits;
-	Undo lives on the toast owned by CustomCssSection.
+	The Themes tab in the custom CSS rail: switches between the person's own
+	CSS snapshots (Mine) and themes other signed-in people have shared
+	(Shared) inside one scrolling list. Mine offers Apply and a menu for
+	Update with current CSS, Rename, Share/Unshare, and Delete; Shared offers
+	Apply and a menu with Fork as my theme. Applying asks once if the editor
+	has unsaved edits; Undo lives on the toast owned by CustomCssSection.
 -->
 <script lang="ts">
-	import { EyeOff, Pencil, RefreshCw, Share2, Trash2 } from 'lucide-svelte';
+	import { EyeOff, GitFork, Pencil, RefreshCw, Share2, Trash2, TriangleAlert } from 'lucide-svelte';
 	import {
 		createDeleteCssThemeMutation,
 		createForkSharedCssThemeMutation,
@@ -23,6 +24,8 @@
 	import ContextMenu, { type MenuItem } from '$lib/ui/ContextMenu.svelte';
 	import Modal from '$lib/ui/Modal.svelte';
 	import QueryBoundary from '$lib/ui/QueryBoundary.svelte';
+	import SegmentedChoice from '$lib/ui/SegmentedChoice.svelte';
+	import StatusChip from '$lib/ui/StatusChip.svelte';
 	import TextField from '$lib/ui/TextField.svelte';
 	import { formatRelativeTime } from '$lib/utils/formatting';
 
@@ -56,6 +59,7 @@
 	const deleteMutation = createDeleteCssThemeMutation();
 	const forkMutation = createForkSharedCssThemeMutation();
 
+	let scope = $state<'mine' | 'shared'>('mine');
 	let renameTarget = $state<CssThemeSummary | null>(null);
 	let renameName = $state('');
 	let renameError = $state<string | null>(null);
@@ -70,6 +74,16 @@
 	const deleting = $derived(deleteMutation.isPending);
 	const forking = $derived(forkMutation.isPending);
 	const busy = $derived(applying || renaming || deleting || forking);
+	const scopeOptions = $derived([
+		{
+			value: 'mine' as const,
+			label: themes.data ? `Mine (${themes.data.length})` : 'Mine'
+		},
+		{
+			value: 'shared' as const,
+			label: sharedThemes.data ? `Shared (${sharedThemes.data.length})` : 'Shared'
+		}
+	]);
 
 	function openRename(theme: CssThemeSummary): void {
 		renameTarget = theme;
@@ -212,78 +226,101 @@
 			}
 		];
 	}
+
+	function sharedMenuItems(theme: SharedCssThemeSummary): MenuItem[] {
+		return [
+			{
+				label: 'Fork as my theme',
+				icon: GitFork,
+				disabled: !allowed || busy,
+				onclick: () => openFork(theme)
+			}
+		];
+	}
 </script>
 
+<div class="mb-2 flex items-center px-2">
+	<SegmentedChoice label="Theme list" size="xs" options={scopeOptions} bind:value={scope} />
+</div>
+
 {#if !allowed}
-	<p class="px-2 pb-2 text-xs text-muted">Rename, sharing changes and delete stay available.</p>
+	<p class="px-2 pb-2 text-xs text-muted">
+		{scope === 'mine'
+			? 'Rename, sharing changes and delete stay available.'
+			: 'Shared themes stay readable while custom CSS is turned off.'}
+	</p>
 {/if}
 
-<QueryBoundary query={themes} what="your CSS themes">
-	{#snippet loading()}
-		<ul class="css-rail-list" aria-label="Loading saved CSS themes">
-			{#each [1, 2, 3] as row (row)}
-				<li class="css-history-row" aria-hidden="true">
-					<span class="min-w-0 flex-1 space-y-1.5">
-						<span class="skeleton block h-4 w-28 rounded"></span>
-						<span class="skeleton block h-3 w-20 rounded"></span>
-					</span>
-					<span class="flex shrink-0 items-center gap-1">
-						<span class="skeleton h-8 w-16 rounded"></span>
-						<span class="skeleton size-8 rounded-full"></span>
-					</span>
-				</li>
-			{/each}
-		</ul>
-	{/snippet}
-	{#snippet empty()}
-		<p class="px-2 py-3 text-sm text-muted">
-			No themes saved yet. Use Save as theme to keep a named copy of your CSS.
-		</p>
-	{/snippet}
-	{#snippet children(list)}
-		<ul class="css-rail-list" aria-label="Saved CSS themes">
-			{#each list as theme (theme.id)}
-				<li class="css-history-row">
-					<span class="min-w-0 flex-1">
-						<span class="block truncate text-sm" title={theme.name}>{theme.name}</span>
-						<span class="block font-mono text-xs text-muted tabular-nums">
-							{theme.length.toLocaleString()}
-							{theme.length === 1 ? 'char' : 'chars'}<span aria-hidden="true">
-								&nbsp;·&nbsp;
-							</span>{formatRelativeTime(
-								new Date(theme.updated_at)
-							)}{#if theme.visibility === 'shared'}<span aria-hidden="true">
-									&nbsp;·&nbsp;
-								</span><span>Shared</span>{/if}{#if theme.disabled}<span aria-hidden="true">
-									&nbsp;·&nbsp;
-								</span><span class="text-warning">Disabled</span>{/if}
+{#if scope === 'mine'}
+	<QueryBoundary query={themes} what="your CSS themes">
+		{#snippet loading()}
+			<ul class="css-rail-list" aria-label="Loading saved CSS themes">
+				{#each [1, 2, 3] as row (row)}
+					<li class="css-history-row" aria-hidden="true">
+						<span class="min-w-0 flex-1 space-y-1.5">
+							<span class="skeleton block h-4 w-28 rounded"></span>
+							<span class="skeleton block h-3 w-20 rounded"></span>
 						</span>
-					</span>
-					<span class="flex shrink-0 items-center gap-1">
-						<Button
-							variant="ghost"
-							size="sm"
-							disabled={!allowed || busy}
-							aria-label="Apply {theme.name}"
-							onclick={() => void requestApply(theme.name, () => onapply(theme))}
-						>
-							Apply
-						</Button>
-						<ContextMenu
-							trigger="icon"
-							size="sm"
-							label="Actions for {theme.name}"
-							items={menuItems(theme)}
-						/>
-					</span>
-				</li>
-			{/each}
-		</ul>
-	{/snippet}
-</QueryBoundary>
-
-<section aria-label="Shared CSS themes" class="pt-3">
-	<h3 class="px-2 pb-1 text-xs font-semibold tracking-wide text-muted uppercase">Shared themes</h3>
+						<span class="flex shrink-0 items-center gap-1">
+							<span class="skeleton h-8 w-16 rounded"></span>
+							<span class="skeleton size-8 rounded-full"></span>
+						</span>
+					</li>
+				{/each}
+			</ul>
+		{/snippet}
+		{#snippet empty()}
+			<p class="px-2 py-3 text-sm text-muted">
+				No themes saved yet. Use Save as theme to keep a named copy of your CSS.
+			</p>
+		{/snippet}
+		{#snippet children(list)}
+			<ul class="css-rail-list" aria-label="Saved CSS themes">
+				{#each list as theme (theme.id)}
+					<li class="css-history-row">
+						<span class="min-w-0 flex-1">
+							<span class="flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-0.5">
+								<span class="max-w-full truncate text-sm" title={theme.name}>{theme.name}</span>
+								{#if theme.disabled}
+									<StatusChip size="xs" tone="warning" icon={TriangleAlert} class="shrink-0">
+										Disabled
+									</StatusChip>
+								{/if}
+							</span>
+							<span class="block font-mono text-xs text-muted tabular-nums">
+								{theme.length.toLocaleString()}
+								{theme.length === 1 ? 'char' : 'chars'}<span aria-hidden="true">
+									&nbsp;·&nbsp;
+								</span>{formatRelativeTime(
+									new Date(theme.updated_at)
+								)}{#if theme.visibility === 'shared'}<span aria-hidden="true">
+										&nbsp;·&nbsp;
+									</span><span>Shared</span>{/if}
+							</span>
+						</span>
+						<span class="flex shrink-0 items-center gap-1">
+							<Button
+								variant="ghost"
+								size="sm"
+								disabled={!allowed || busy}
+								aria-label="Apply {theme.name}"
+								onclick={() => void requestApply(theme.name, () => onapply(theme))}
+							>
+								Apply
+							</Button>
+							<ContextMenu
+								trigger="icon"
+								size="sm"
+								label="Actions for {theme.name}"
+								items={menuItems(theme)}
+							/>
+						</span>
+					</li>
+				{/each}
+			</ul>
+		{/snippet}
+	</QueryBoundary>
+{:else}
 	<QueryBoundary query={sharedThemes} what="shared CSS themes">
 		{#snippet loading()}
 			<ul class="css-rail-list" aria-label="Loading shared CSS themes">
@@ -295,7 +332,7 @@
 						</span>
 						<span class="flex shrink-0 items-center gap-1">
 							<span class="skeleton h-8 w-16 rounded"></span>
-							<span class="skeleton h-8 w-14 rounded"></span>
+							<span class="skeleton size-8 rounded-full"></span>
 						</span>
 					</li>
 				{/each}
@@ -329,22 +366,19 @@
 							>
 								Apply
 							</Button>
-							<Button
-								variant="ghost"
+							<ContextMenu
+								trigger="icon"
 								size="sm"
-								disabled={!allowed || busy}
-								aria-label="Fork {theme.name}"
-								onclick={() => openFork(theme)}
-							>
-								Fork
-							</Button>
+								label="Actions for shared {theme.name}"
+								items={sharedMenuItems(theme)}
+							/>
 						</span>
 					</li>
 				{/each}
 			</ul>
 		{/snippet}
 	</QueryBoundary>
-</section>
+{/if}
 
 <Modal
 	bind:open={

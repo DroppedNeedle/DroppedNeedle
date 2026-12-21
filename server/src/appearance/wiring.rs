@@ -73,5 +73,6 @@ pub fn routes() -> Routes<AppearanceSetup> {
         .admin(routes!(h::list_admin_css_themes))
         .admin(routes!(h::get_admin_css_theme, h::delete_admin_css_theme))
         .admin(routes!(h::disable_admin_css_theme))
+        .admin(routes!(h::enable_admin_css_theme))
         .admin(routes!(h::get_site_appearance, h::put_site_appearance))
 }

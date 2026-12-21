@@ -168,10 +168,11 @@ const EXPECTED: Record<keyof typeof EFFECTS, Sweep[]> = {
 	appConnectSettingsChanged: [key('admin', 'connect-apps', 'app-connect')],
 	myConnectAppsChanged: [key(U, 'connect-apps', 'mine')],
 	myAppearanceChanged: [key(U, 'appearance', 'mine')],
-	cssThemesChanged: [key(U, 'appearance', 'css-themes'), key(U, 'appearance', 'shared-css-themes')],
+	cssThemesChanged: [key(U, 'appearance', 'css-themes'), key('admin', 'appearance', 'css-themes')],
 	adminCssThemesChanged: [
 		key('admin', 'appearance', 'css-themes'),
-		key(U, 'appearance', 'shared-css-themes')
+		key(U, 'appearance', 'shared-css-themes'),
+		key(U, 'appearance', 'css-themes')
 	],
 	siteAppearanceChanged: [key('admin', 'appearance', 'site'), every('appearance', 'mine')],
 	userCustomCssChanged: [key('admin', 'appearance', 'user-custom-css', 'u')],

@@ -92,5 +92,5 @@ export const ROUTE_REASONS: readonly { method: string; path: string; reason: str
 		method: 'GET',
 		path: '/api/v3/me/appearance/css-themes/{theme_id}',
 		reason: 'the web UI works from list summaries; API clients read one theme in full'
-	},
+	}
 ];

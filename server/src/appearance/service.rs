@@ -4,6 +4,7 @@
 
 use std::fmt::{self, Write as _};
 
+use droppedneedle_auth::Admin;
 use droppedneedle_kernel::db::{DbError, fold_text};
 use droppedneedle_kernel::runtime_config::Live;
 use droppedneedle_kernel::runtime_config::secret_sections::AdvancedSettings;
@@ -554,6 +555,7 @@ pub async fn fork_shared_theme(
 /// themes are never listed.
 pub async fn list_admin_themes(
     store: &AppearanceStore,
+    _admin: &Admin,
 ) -> Result<Vec<AdminCssThemeSummary>, AppearanceError> {
     Ok(store
         .list_admin_themes()
@@ -567,6 +569,7 @@ pub async fn list_admin_themes(
 /// unknown id answers as unknown.
 pub async fn get_admin_theme(
     store: &AppearanceStore,
+    _admin: &Admin,
     theme_id: &str,
 ) -> Result<AdminCssTheme, AppearanceError> {
     let theme = store
@@ -580,15 +583,27 @@ pub async fn get_admin_theme(
 /// current CSS or save history is touched.
 pub async fn disable_admin_theme(
     store: &AppearanceStore,
+    _admin: &Admin,
     theme_id: &str,
 ) -> Result<AdminCssTheme, AppearanceError> {
     Ok(admin_view(store.disable_theme(theme_id).await?))
+}
+
+/// Re-enable one disabled shared theme. Enabling again changes nothing. No
+/// one's current CSS or save history is touched.
+pub async fn enable_admin_theme(
+    store: &AppearanceStore,
+    _admin: &Admin,
+    theme_id: &str,
+) -> Result<AdminCssTheme, AppearanceError> {
+    Ok(admin_view(store.enable_theme(theme_id).await?))
 }
 
 /// Delete one shared theme. No one's current CSS or save history is
 /// touched; a private or unknown id answers as unknown.
 pub async fn delete_admin_theme(
     store: &AppearanceStore,
+    _admin: &Admin,
     theme_id: &str,
 ) -> Result<(), AppearanceError> {
     store.delete_admin_theme(theme_id).await

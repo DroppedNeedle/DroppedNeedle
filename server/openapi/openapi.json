@@ -1547,8 +1547,57 @@
         "tags": [
           "admin"
         ],
-        "summary": "Disable one shared theme: it leaves every shared list and answers 404\nto everyone but its owner, and cannot be shared again. Disabling\ntwice changes nothing the second time, and nobody's current CSS or\nsave history is touched.",
+        "summary": "Disable one shared theme: it leaves every shared list and answers 404\nto everyone but its owner, and cannot be shared again until re-enabled.\nDisabling twice changes nothing the second time, and nobody's current\nCSS or save history is touched.",
         "operationId": "disable_admin_css_theme",
+        "parameters": [
+          {
+            "name": "theme_id",
+            "in": "path",
+            "description": "The theme's id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The theme as it stands",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdminCssTheme"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No shared theme has that id (`CSS_THEME_NOT_FOUND`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": [
+              "admin"
+            ]
+          }
+        ]
+      }
+    },
+    "/api/v3/admin/css-themes/{theme_id}/enable": {
+      "post": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "Re-enable one disabled shared theme: it returns to every shared list.\nEnabling twice changes nothing the second time, and nobody's current\nCSS or save history is touched.",
+        "operationId": "enable_admin_css_theme",
         "parameters": [
           {
             "name": "theme_id",
@@ -30173,7 +30222,7 @@
         "tags": [
           "users"
         ],
-        "summary": "List the CSS themes other people on this server have shared,\nalphabetical by name. The caller's own shared themes stay in their own\nlist. Summaries never hold a sheet, a user id or an email.",
+        "summary": "List the CSS themes other people on this server have shared,\nalphabetical by name. The caller's own shared themes stay in their own\nlist. Summaries never hold a sheet, a login username, a user id or an email.",
         "operationId": "list_shared_css_themes",
         "responses": {
           "200": {
@@ -48730,7 +48779,7 @@
           },
           "owner_display_name": {
             "type": "string",
-            "description": "The owner's display name."
+            "description": "The owner's chosen display name, or \"No display name\"."
           },
           "revision": {
             "type": "integer",
@@ -48777,7 +48826,7 @@
           },
           "owner_display_name": {
             "type": "string",
-            "description": "The owner's display name."
+            "description": "The owner's chosen display name, or \"No display name\"."
           },
           "revision": {
             "type": "integer",
@@ -90456,7 +90505,7 @@
       },
       "SharedCssThemeSummary": {
         "type": "object",
-        "description": "One shared theme in a list: how its owner is named, never their id or\nemail, and never the sheet itself.",
+        "description": "One shared theme in a list: how its owner is named (chosen display name or\n\"No display name\"), never their login username, id or email, and never the\nsheet itself.",
         "required": [
           "id",
           "name",
@@ -90482,7 +90531,7 @@
           },
           "owner_display_name": {
             "type": "string",
-            "description": "The owner's display name."
+            "description": "The owner's chosen display name, or \"No display name\"."
           },
           "revision": {
             "type": "integer",

@@ -194,26 +194,14 @@ pub struct StoredSharedThemeSummary {
     pub length: i64,
 }
 
-/// One shared theme in full, as the store reads it for apply and fork:
-/// never a private or disabled one.
+/// One shared theme's name and sheet, as the store reads it for apply and
+/// fork: never a private or disabled one.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StoredSharedTheme {
-    /// The theme's id.
-    pub id: String,
     /// The name its owner gave it.
     pub name: String,
     /// The sheet it holds.
     pub css: String,
-    /// The theme's current revision.
-    pub revision: i64,
-    /// The lower-case SHA-256 of the exact sheet.
-    pub content_hash: String,
-    /// When it was created, unix milliseconds.
-    pub created_at: i64,
-    /// When it last changed, unix milliseconds.
-    pub updated_at: i64,
-    /// The owner's display name.
-    pub owner_display_name: String,
 }
 
 /// One shared theme as an admin list shows it: never the sheet.
@@ -261,14 +249,8 @@ pub struct StoredAdminTheme {
 impl From<SharedCssThemeRow> for StoredSharedTheme {
     fn from(row: SharedCssThemeRow) -> Self {
         Self {
-            id: row.id,
             name: row.name,
             css: row.css,
-            revision: row.revision,
-            content_hash: row.content_hash,
-            created_at: row.created_at.0,
-            updated_at: row.updated_at.0,
-            owner_display_name: row.owner_display_name,
         }
     }
 }
@@ -730,6 +712,36 @@ impl AppearanceStore {
                 Ok(StoredAdminTheme {
                     updated_at: now,
                     disabled: true,
+                    ..current
+                })
+            })
+            .await
+    }
+
+    /// Re-enable one disabled shared theme, clearing its stamp. An already
+    /// enabled theme is answered unchanged and writes nothing. Private and
+    /// unknown ids are `ThemeNotFound`; no appearance or save row is touched.
+    pub async fn enable_theme(&self, theme_id: &str) -> Result<StoredAdminTheme, AppearanceError> {
+        let theme_id = theme_id.to_owned();
+        let now = self.clock.now_ms();
+        self.db
+            .write(Lane::Foreground, "appearance.enable_theme", move |tx| {
+                let current: StoredAdminTheme = tx
+                    .prepare_cached(sql::ADMIN_CSS_THEME.text())?
+                    .query_row([&theme_id], AdminCssThemeRow::read)
+                    .optional()?
+                    .map(StoredAdminTheme::from)
+                    .ok_or(AppearanceError::ThemeNotFound)?;
+                if !current.disabled {
+                    return Ok(current);
+                }
+                tx.execute(
+                    sql::ENABLE_CSS_THEME.text(),
+                    params![&theme_id, Millis(now)],
+                )?;
+                Ok(StoredAdminTheme {
+                    updated_at: now,
+                    disabled: false,
                     ..current
                 })
             })

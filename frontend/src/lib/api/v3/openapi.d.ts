@@ -559,11 +559,32 @@ export interface paths {
         put?: never;
         /**
          * Disable one shared theme: it leaves every shared list and answers 404
-         *     to everyone but its owner, and cannot be shared again. Disabling
-         *     twice changes nothing the second time, and nobody's current CSS or
-         *     save history is touched.
+         *     to everyone but its owner, and cannot be shared again until re-enabled.
+         *     Disabling twice changes nothing the second time, and nobody's current
+         *     CSS or save history is touched.
          */
         post: operations["disable_admin_css_theme"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v3/admin/css-themes/{theme_id}/enable": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Re-enable one disabled shared theme: it returns to every shared list.
+         *     Enabling twice changes nothing the second time, and nobody's current
+         *     CSS or save history is touched.
+         */
+        post: operations["enable_admin_css_theme"];
         delete?: never;
         options?: never;
         head?: never;
@@ -7369,7 +7390,7 @@ export interface paths {
         /**
          * List the CSS themes other people on this server have shared,
          *     alphabetical by name. The caller's own shared themes stay in their own
-         *     list. Summaries never hold a sheet, a user id or an email.
+         *     list. Summaries never hold a sheet, a login username, a user id or an email.
          */
         get: operations["list_shared_css_themes"];
         put?: never;
@@ -12823,7 +12844,7 @@ export interface components {
             id: string;
             /** @description The name its owner gave it. */
             name: string;
-            /** @description The owner's display name. */
+            /** @description The owner's chosen display name, or "No display name". */
             owner_display_name: string;
             /**
              * Format: int64
@@ -12852,7 +12873,7 @@ export interface components {
             length: number;
             /** @description The name its owner gave it. */
             name: string;
-            /** @description The owner's display name. */
+            /** @description The owner's chosen display name, or "No display name". */
             owner_display_name: string;
             /**
              * Format: int64
@@ -31646,8 +31667,9 @@ export interface components {
             release_mbid?: string | null;
         };
         /**
-         * @description One shared theme in a list: how its owner is named, never their id or
-         *     email, and never the sheet itself.
+         * @description One shared theme in a list: how its owner is named (chosen display name or
+         *     "No display name"), never their login username, id or email, and never the
+         *     sheet itself.
          */
         SharedCssThemeSummary: {
             /** @description The theme's id. */
@@ -31659,7 +31681,7 @@ export interface components {
             length: number;
             /** @description The name its owner gave it. */
             name: string;
-            /** @description The owner's display name. */
+            /** @description The owner's chosen display name, or "No display name". */
             owner_display_name: string;
             /**
              * Format: int64
@@ -36393,6 +36415,38 @@ export interface operations {
         };
     };
     disable_admin_css_theme: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The theme's id */
+                theme_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The theme as it stands */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AdminCssTheme"];
+                };
+            };
+            /** @description No shared theme has that id (`CSS_THEME_NOT_FOUND`) */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    enable_admin_css_theme: {
         parameters: {
             query?: never;
             header?: never;

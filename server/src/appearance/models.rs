@@ -174,15 +174,16 @@ pub struct CssThemeSummary {
     pub disabled: bool,
 }
 
-/// One shared theme in a list: how its owner is named, never their id or
-/// email, and never the sheet itself.
+/// One shared theme in a list: how its owner is named (chosen display name or
+/// "No display name"), never their login username, id or email, and never the
+/// sheet itself.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, ToSchema)]
 pub struct SharedCssThemeSummary {
     /// The theme's id.
     pub id: String,
     /// The name its owner gave it.
     pub name: String,
-    /// The owner's display name.
+    /// The owner's chosen display name, or "No display name".
     pub owner_display_name: String,
     /// The theme's current revision.
     pub revision: i64,
@@ -210,7 +211,7 @@ pub struct AdminCssThemeSummary {
     pub id: String,
     /// The name its owner gave it.
     pub name: String,
-    /// The owner's display name.
+    /// The owner's chosen display name, or "No display name".
     pub owner_display_name: String,
     /// The theme's current revision.
     pub revision: i64,
@@ -239,7 +240,7 @@ pub struct AdminCssTheme {
     pub created_at: i64,
     /// When it last changed, unix milliseconds.
     pub updated_at: i64,
-    /// The owner's display name.
+    /// The owner's chosen display name, or "No display name".
     pub owner_display_name: String,
     /// True while an admin has disabled this theme.
     pub disabled: bool,

@@ -78,6 +78,19 @@ export const createDisableAdminCssThemeMutation = () =>
 		effects: (_answer, _themeId, context) => [adminCssThemesChanged(context?.userId)]
 	}));
 
+/** Re-enable a disabled shared theme. Nobody's current CSS or saves change. */
+export const createEnableAdminCssThemeMutation = () =>
+	createAppMutation(() => ({
+		mutationFn: (themeId: string) =>
+			api.v3.POST(
+				v3('/api/v3/admin/css-themes/{theme_id}/enable', { path: { theme_id: themeId } })
+			),
+		onMutate: () => ({ userId: authStore.user?.id }),
+		onSuccess: (answer, themeId) =>
+			setQueryDataWithPersister(AppearanceQueryKeyFactory.adminCssTheme(themeId), answer),
+		effects: (_answer, _themeId, context) => [adminCssThemesChanged(context?.userId)]
+	}));
+
 /** Delete a shared theme. Nobody's current CSS or saves change. */
 export const createDeleteAdminCssThemeMutation = () =>
 	createAppMutation(() => ({

@@ -56,9 +56,10 @@
 	const UNDO_FOR_MS = 8000;
 	const createThemeFormId = $props.id();
 
+	let rail = $state<RailTab>('variables');
 	const appearance = getMyAppearanceQuery();
 	const themes = getMyCssThemesQuery();
-	const sharedThemes = getSharedCssThemesQuery();
+	const sharedThemes = getSharedCssThemesQuery(() => rail === 'themes');
 	const saveText = createSaveAppearanceMutation();
 	const saveSwitch = createSaveAppearanceMutation();
 	const createTheme = createCssThemeMutation();
@@ -99,7 +100,6 @@
 	let editor = $state<CustomCssEditor | null>(null);
 	let fileInput = $state<HTMLInputElement | null>(null);
 	let live = $state(true);
-	let rail = $state<RailTab>('variables');
 	let revision = $state(0);
 	let localError = $state<string | null>(null);
 	let createThemeOpen = $state(false);

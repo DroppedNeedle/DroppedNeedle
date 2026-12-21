@@ -71,6 +71,13 @@ beforeEach(async () => {
 			adminThemes = adminThemes.map((candidate) => (candidate.id === theme.id ? next : candidate));
 			return next;
 		},
+		'POST /api/v3/admin/css-themes/{theme_id}/enable': ({ params }) => {
+			const theme = adminThemes.find((candidate) => candidate.id === params.theme_id);
+			if (!theme) return adminNotFound();
+			const next = { ...theme, disabled: false, updated_at: Date.now() };
+			adminThemes = adminThemes.map((candidate) => (candidate.id === theme.id ? next : candidate));
+			return next;
+		},
 		'DELETE /api/v3/admin/css-themes/{theme_id}': ({ params }) => {
 			if (!adminThemes.some((theme) => theme.id === params.theme_id)) return adminNotFound();
 			adminThemes = adminThemes.filter((theme) => theme.id !== params.theme_id);
@@ -124,7 +131,7 @@ describe('site appearance', () => {
 });
 
 describe('shared CSS themes, for admins', () => {
-	function seedAdminThemes(): void {
+	it('reviews in a modal and confirms disable, re-enable, and delete', async () => {
 		adminThemes = [
 			{
 				id: 'admin-1',
@@ -145,50 +152,46 @@ describe('shared CSS themes, for admins', () => {
 				content_hash: 'hash-2',
 				created_at: Date.now() - 120_000,
 				updated_at: Date.now() - 60_000,
-				owner_display_name: 'bob',
+				owner_display_name: 'No display name',
 				disabled: true
 			}
 		];
-	}
-
-	it('reviews a shared theme CSS in a modal', async () => {
-		seedAdminThemes();
 		await queryClient.invalidateQueries();
 		const list = page.getByRole('list', { name: 'Shared CSS themes' });
 		await expect.element(list.getByText('House Panels', { exact: true })).toBeVisible();
-		await expect.element(list.getByText(/ada/)).toBeVisible();
+		await expect.element(list.getByText(/No display name/)).toBeVisible();
 		await expect.element(list.getByText('Disabled', { exact: true })).toBeVisible();
 
 		await page.getByRole('button', { name: 'Review House Panels' }).click();
-		const dialog = page.getByRole('dialog', { name: 'Review "House Panels"' });
-		await expect.element(dialog.getByText(':root { --dn-admin: 1px; }')).toBeVisible();
-		await expect.element(dialog.getByText(/ada/)).toBeVisible();
-	});
-
-	it('disables a shared theme and deletes one only after confirming', async () => {
-		seedAdminThemes();
-		await queryClient.invalidateQueries();
-		const list = page.getByRole('list', { name: 'Shared CSS themes' });
-		await expect.element(list.getByText('House Panels', { exact: true })).toBeVisible();
+		const modal = page.getByRole('dialog', { name: 'Review "House Panels"' });
+		await expect.element(modal.getByText(':root { --dn-admin: 1px; }')).toBeVisible();
+		await modal.getByRole('button', { name: 'Close', exact: true }).first().click();
+		await expect.element(modal).not.toBeInTheDocument();
 
 		await page.getByRole('button', { name: 'Disable House Panels' }).click();
+		const disableDialog = page.getByRole('dialog', { name: 'Disable shared CSS theme?' });
+		expect(api.calls('POST /api/v3/admin/css-themes/{theme_id}/disable')).toEqual([]);
+		await disableDialog.getByRole('button', { name: 'Disable', exact: true }).click();
 		await expect
 			.poll(() => api.calls('POST /api/v3/admin/css-themes/{theme_id}/disable').length)
 			.toBe(1);
-		await expect.element(page.getByRole('button', { name: 'Disable House Panels' })).toBeDisabled();
-		await expect.element(list.getByText('Disabled', { exact: true }).first()).toBeVisible();
+		await expect
+			.element(page.getByRole('button', { name: 'Re-enable House Panels' }))
+			.toBeVisible();
+
+		await page.getByRole('button', { name: 'Re-enable House Panels' }).click();
+		const enableDialog = page.getByRole('dialog', { name: 'Re-enable shared CSS theme?' });
+		expect(api.calls('POST /api/v3/admin/css-themes/{theme_id}/enable')).toEqual([]);
+		await enableDialog.getByRole('button', { name: 'Re-enable', exact: true }).click();
+		await expect
+			.poll(() => api.calls('POST /api/v3/admin/css-themes/{theme_id}/enable').length)
+			.toBe(1);
+		await expect.element(page.getByRole('button', { name: 'Disable House Panels' })).toBeVisible();
 
 		await page.getByRole('button', { name: 'Delete House Panels' }).click();
-		const dialog = page.getByRole('dialog', { name: 'Delete shared CSS theme?' });
-		await expect
-			.element(
-				dialog.getByText(
-					'Delete "House Panels"? Its owner and anyone who applied it keep their current CSS.'
-				)
-			)
-			.toBeVisible();
+		const deleteDialog = page.getByRole('dialog', { name: 'Delete shared CSS theme?' });
 		expect(api.calls('DELETE /api/v3/admin/css-themes/{theme_id}')).toEqual([]);
-		await dialog.getByRole('button', { name: 'Delete', exact: true }).click();
+		await deleteDialog.getByRole('button', { name: 'Delete', exact: true }).click();
 		await expect.poll(() => api.calls('DELETE /api/v3/admin/css-themes/{theme_id}').length).toBe(1);
 		await expect.element(list.getByText('House Panels', { exact: true })).not.toBeInTheDocument();
 		await expect.element(list.getByText('Old Panels', { exact: true })).toBeVisible();

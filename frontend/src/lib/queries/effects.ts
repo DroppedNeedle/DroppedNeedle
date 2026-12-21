@@ -349,15 +349,16 @@ export const EFFECTS = {
 	myAppearanceChanged: (userId: UserId): Sweep[] => [
 		{ key: AppearanceQueryKeyFactory.mine(userId) }
 	],
-	/** The caller's named CSS themes and their details, and the shared list. */
+	/** The caller's named CSS themes and the admin moderation list. */
 	cssThemesChanged: (userId: UserId): Sweep[] => [
 		{ key: AppearanceQueryKeyFactory.cssThemes(userId) },
-		{ key: AppearanceQueryKeyFactory.sharedCssThemes(userId) }
+		{ key: AppearanceQueryKeyFactory.adminCssThemes() }
 	],
-	/** The admin's shared CSS theme list and reviews, and the admin's shared list. */
+	/** The admin moderation list, reviews, and the caller's own and shared theme lists. */
 	adminCssThemesChanged: (userId: UserId): Sweep[] => [
 		{ key: AppearanceQueryKeyFactory.adminCssThemes() },
-		{ key: AppearanceQueryKeyFactory.sharedCssThemes(userId) }
+		{ key: AppearanceQueryKeyFactory.sharedCssThemes(userId) },
+		{ key: AppearanceQueryKeyFactory.cssThemes(userId) }
 	],
 	/** The site CSS or its switch, which every person's appearance carries. */
 	siteAppearanceChanged: (): Sweep[] => [

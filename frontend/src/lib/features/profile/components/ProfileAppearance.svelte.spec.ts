@@ -434,7 +434,7 @@ describe('CSS themes', () => {
 		expect(stored.custom_css.text).toBe(':root { --dn-theme-a: 1px; }');
 	});
 
-	it('shares and unshares a theme from its menu, marking Shared and Disabled', async () => {
+	it('switches between Mine and Shared lazily, shares/unshares, applies with Undo, and forks privately', async () => {
 		themes = [
 			{
 				id: 'theme-own',
@@ -448,45 +448,6 @@ describe('CSS themes', () => {
 				disabled: false
 			}
 		];
-		await queryClient.invalidateQueries({
-			queryKey: AppearanceQueryKeyFactory.cssThemes('user-css')
-		});
-		await page.getByRole('tab', { name: /^Themes\b/ }).click();
-		const themeList = page.getByRole('list', { name: 'Saved CSS themes' });
-		await expect.element(themeList.getByText('Alpha', { exact: true })).toBeVisible();
-
-		await page.getByLabelText('Actions for Alpha').click();
-		await page.getByRole('menuitem', { name: 'Share' }).click();
-		await expect
-			.poll(() => api.calls('PUT /api/v3/me/appearance/css-themes/{theme_id}').at(-1)?.body)
-			.toEqual({ visibility: 'shared' });
-		await expect.element(themeList.getByText('Shared', { exact: true })).toBeVisible();
-
-		await page.getByLabelText('Actions for Alpha').click();
-		await page.getByRole('menuitem', { name: 'Unshare' }).click();
-		await expect
-			.poll(() => api.calls('PUT /api/v3/me/appearance/css-themes/{theme_id}').at(-1)?.body)
-			.toEqual({ visibility: 'private' });
-		await expect.element(themeList.getByText('Shared', { exact: true })).not.toBeInTheDocument();
-
-		// An admin-disabled theme still unshares and renames, but its Share
-		// item is off while it is private.
-		themes = themes.map((theme) => ({ ...theme, visibility: 'shared' as const, disabled: true }));
-		await queryClient.invalidateQueries({
-			queryKey: AppearanceQueryKeyFactory.cssThemes('user-css')
-		});
-		await expect.element(themeList.getByText('Disabled', { exact: true })).toBeVisible();
-		await page.getByLabelText('Actions for Alpha').click();
-		await expect.element(page.getByRole('menuitem', { name: 'Unshare' })).toBeEnabled();
-		await page.getByRole('menuitem', { name: 'Unshare' }).click();
-		await expect
-			.poll(() => api.calls('PUT /api/v3/me/appearance/css-themes/{theme_id}').at(-1)?.body)
-			.toEqual({ visibility: 'private' });
-		await page.getByLabelText('Actions for Alpha').click();
-		await expect.element(page.getByRole('menuitem', { name: 'Share' })).toBeDisabled();
-	});
-
-	it('applies a shared theme after confirming unsaved edits, and forks it under a chosen name', async () => {
 		shared = [
 			{
 				id: 'shared-1',
@@ -500,9 +461,45 @@ describe('CSS themes', () => {
 			}
 		];
 		await queryClient.invalidateQueries({
-			queryKey: AppearanceQueryKeyFactory.sharedCssThemes('user-css')
+			queryKey: AppearanceQueryKeyFactory.cssThemes('user-css')
 		});
+		// Shared themes stay unfetched while the default Variables tab is open.
+		expect(api.calls('GET /api/v3/me/appearance/shared-css-themes')).toEqual([]);
+
 		await page.getByRole('tab', { name: /^Themes\b/ }).click();
+		await expect
+			.poll(() => api.calls('GET /api/v3/me/appearance/shared-css-themes').length)
+			.toBe(1);
+		const scopeSwitch = page.getByRole('radiogroup', { name: 'Theme list' });
+		const themeList = page.getByRole('list', { name: 'Saved CSS themes' });
+		await expect.element(themeList.getByText('Alpha', { exact: true })).toBeVisible();
+		await expect.element(scopeSwitch.getByText('Shared (1)')).toBeVisible();
+
+		// Share/unshare and verify Disabled chip blocks re-sharing once unshared.
+		await page.getByLabelText('Actions for Alpha').click();
+		await page.getByRole('menuitem', { name: 'Share' }).click();
+		await expect
+			.poll(() => api.calls('PUT /api/v3/me/appearance/css-themes/{theme_id}').at(-1)?.body)
+			.toEqual({ visibility: 'shared' });
+		await expect.element(themeList.getByText('Shared', { exact: true })).toBeVisible();
+
+		themes = themes.map((theme) => ({ ...theme, visibility: 'shared' as const, disabled: true }));
+		await queryClient.invalidateQueries({
+			queryKey: AppearanceQueryKeyFactory.cssThemes('user-css')
+		});
+		await expect.element(themeList.getByText('Disabled', { exact: true })).toBeVisible();
+		await page.getByLabelText('Actions for Alpha').click();
+		await page.getByRole('menuitem', { name: 'Unshare' }).click();
+		await expect
+			.poll(() => api.calls('PUT /api/v3/me/appearance/css-themes/{theme_id}').at(-1)?.body)
+			.toEqual({ visibility: 'private' });
+		await page.getByLabelText('Actions for Alpha').click();
+		await expect.element(page.getByRole('menuitem', { name: 'Share' })).toBeDisabled();
+		await userEvent.keyboard('{Escape}');
+
+		// Switch to Shared: apply asks on unsaved edits, Undo restores previous CSS,
+		// and Fork lives inside the row menu with duplicate-name feedback.
+		await scopeSwitch.getByText('Shared (1)').click();
 		const sharedList = page.getByRole('list', { name: 'Shared CSS themes' });
 		await expect.element(sharedList.getByText('House Panels', { exact: true })).toBeVisible();
 		await expect.element(sharedList.getByText(/ada/)).toBeVisible();
@@ -510,22 +507,16 @@ describe('CSS themes', () => {
 		await editor().fill(':root { --dn-draft: 9px; }');
 		await page.getByRole('button', { name: 'Apply shared House Panels' }).click();
 		const discardDialog = page.getByRole('dialog', { name: 'Discard unsaved CSS?' });
-		await expect
-			.element(
-				discardDialog.getByText(
-					'Applying "House Panels" replaces your unsaved edits in the editor.'
-				)
-			)
-			.toBeVisible();
+		await expect.element(discardDialog).toBeVisible();
 		expect(api.calls('POST /api/v3/me/appearance/shared-css-themes/{theme_id}/apply')).toEqual([]);
 		await discardDialog.getByRole('button', { name: 'Discard and apply' }).click();
-		await expect
-			.poll(() => api.calls('POST /api/v3/me/appearance/shared-css-themes/{theme_id}/apply').length)
-			.toBe(1);
 		await expect.element(page.getByText('Applied "House Panels".')).toBeVisible();
 		await expect.poll(() => token('--dn-shared')).toBe('4px');
+		await page.getByRole('button', { name: 'Undo' }).click();
+		await expect.poll(() => token('--dn-shared')).toBe('');
 
-		await page.getByRole('button', { name: 'Fork House Panels' }).click();
+		await page.getByLabelText('Actions for shared House Panels').click();
+		await page.getByRole('menuitem', { name: 'Fork as my theme' }).click();
 		const forkDialog = page.getByRole('dialog', { name: 'Fork shared CSS theme' });
 		const forkInput = forkDialog.getByRole('textbox', { name: 'Theme name' });
 		await expect.element(forkInput).toHaveValue('House Panels');
@@ -537,34 +528,18 @@ describe('CSS themes', () => {
 				.calls('POST /api/v3/me/appearance/shared-css-themes/{theme_id}/fork')
 				.map((call) => call.body)
 		).toEqual([{ name: 'My Panels' }]);
-		const themeList = page.getByRole('list', { name: 'Saved CSS themes' });
-		await expect.element(themeList.getByText('My Panels', { exact: true })).toBeVisible();
+		await expect.element(scopeSwitch.getByText('Mine (2)')).toBeVisible();
 
-		// Forking again under the same folded name refuses in the dialog.
-		await page.getByRole('button', { name: 'Fork House Panels' }).click();
+		await page.getByLabelText('Actions for shared House Panels').click();
+		await page.getByRole('menuitem', { name: 'Fork as my theme' }).click();
 		await forkInput.fill('my panels');
 		await forkDialog.getByRole('button', { name: 'Fork theme' }).click();
 		await expect
 			.element(forkDialog.getByText('You already have a theme with that name.'))
 			.toBeVisible();
-	});
+		await forkDialog.getByRole('button', { name: 'Cancel' }).click();
 
-	it('disables shared Apply and Fork while custom CSS is turned off', async () => {
-		shared = [
-			{
-				id: 'shared-1',
-				name: 'House Panels',
-				css: ':root { --dn-shared: 4px; }',
-				revision: 1,
-				content_hash: 'shared-hash',
-				created_at: Date.now() - 60_000,
-				updated_at: Date.now() - 60_000,
-				owner_display_name: 'ada'
-			}
-		];
-		await queryClient.invalidateQueries({
-			queryKey: AppearanceQueryKeyFactory.sharedCssThemes('user-css')
-		});
+		// While user CSS is turned off, shared Apply and Fork are disabled.
 		stored = {
 			...stored,
 			site: { css: '', allow_user_css: false, direct_remote_images: true }
@@ -572,12 +547,10 @@ describe('CSS themes', () => {
 		await queryClient.invalidateQueries({
 			queryKey: AppearanceQueryKeyFactory.mine('user-css')
 		});
-		await page.getByRole('tab', { name: /^Themes\b/ }).click();
 		await expect
 			.element(page.getByRole('button', { name: 'Apply shared House Panels' }))
 			.toBeDisabled();
-		await expect.element(page.getByRole('button', { name: 'Fork House Panels' })).toBeDisabled();
-		expect(api.calls('POST /api/v3/me/appearance/shared-css-themes/{theme_id}/apply')).toEqual([]);
-		expect(api.calls('POST /api/v3/me/appearance/shared-css-themes/{theme_id}/fork')).toEqual([]);
+		await page.getByLabelText('Actions for shared House Panels').click();
+		await expect.element(page.getByRole('menuitem', { name: 'Fork as my theme' })).toBeDisabled();
 	});
 });

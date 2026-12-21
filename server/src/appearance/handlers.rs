@@ -402,7 +402,7 @@ pub async fn apply_my_css_theme(
 
 /// List the CSS themes other people on this server have shared,
 /// alphabetical by name. The caller's own shared themes stay in their own
-/// list. Summaries never hold a sheet, a user id or an email.
+/// list. Summaries never hold a sheet, a login username, a user id or an email.
 #[utoipa::path(
     get,
     tag = "users",
@@ -495,9 +495,9 @@ pub async fn fork_shared_css_theme(
 )]
 pub async fn list_admin_css_themes(
     State(setup): State<AppearanceSetup>,
-    _caller: Admin,
+    caller: Admin,
 ) -> Result<Json<Vec<AdminCssThemeSummary>>, ApiError> {
-    service::list_admin_themes(&setup.store)
+    service::list_admin_themes(&setup.store, &caller)
         .await
         .map(Json)
         .map_err(ApiError::from)
@@ -517,19 +517,19 @@ pub async fn list_admin_css_themes(
 )]
 pub async fn get_admin_css_theme(
     State(setup): State<AppearanceSetup>,
-    _caller: Admin,
+    caller: Admin,
     Path(theme_id): Path<String>,
 ) -> Result<Json<AdminCssTheme>, ApiError> {
-    service::get_admin_theme(&setup.store, &theme_id)
+    service::get_admin_theme(&setup.store, &caller, &theme_id)
         .await
         .map(Json)
         .map_err(ApiError::from)
 }
 
 /// Disable one shared theme: it leaves every shared list and answers 404
-/// to everyone but its owner, and cannot be shared again. Disabling
-/// twice changes nothing the second time, and nobody's current CSS or
-/// save history is touched.
+/// to everyone but its owner, and cannot be shared again until re-enabled.
+/// Disabling twice changes nothing the second time, and nobody's current
+/// CSS or save history is touched.
 #[utoipa::path(
     post,
     tag = "admin",
@@ -542,10 +542,34 @@ pub async fn get_admin_css_theme(
 )]
 pub async fn disable_admin_css_theme(
     State(setup): State<AppearanceSetup>,
-    _caller: Admin,
+    caller: Admin,
     Path(theme_id): Path<String>,
 ) -> Result<Json<AdminCssTheme>, ApiError> {
-    service::disable_admin_theme(&setup.store, &theme_id)
+    service::disable_admin_theme(&setup.store, &caller, &theme_id)
+        .await
+        .map(Json)
+        .map_err(ApiError::from)
+}
+
+/// Re-enable one disabled shared theme: it returns to every shared list.
+/// Enabling twice changes nothing the second time, and nobody's current
+/// CSS or save history is touched.
+#[utoipa::path(
+    post,
+    tag = "admin",
+    path = "/api/v3/admin/css-themes/{theme_id}/enable",
+    params(("theme_id" = String, Path, description = "The theme's id")),
+    responses(
+        (status = 200, description = "The theme as it stands", body = AdminCssTheme),
+        (status = 404, description = "No shared theme has that id (`CSS_THEME_NOT_FOUND`)"),
+    )
+)]
+pub async fn enable_admin_css_theme(
+    State(setup): State<AppearanceSetup>,
+    caller: Admin,
+    Path(theme_id): Path<String>,
+) -> Result<Json<AdminCssTheme>, ApiError> {
+    service::enable_admin_theme(&setup.store, &caller, &theme_id)
         .await
         .map(Json)
         .map_err(ApiError::from)
@@ -565,10 +589,10 @@ pub async fn disable_admin_css_theme(
 )]
 pub async fn delete_admin_css_theme(
     State(setup): State<AppearanceSetup>,
-    _caller: Admin,
+    caller: Admin,
     Path(theme_id): Path<String>,
 ) -> Result<Json<OperationResult>, ApiError> {
-    service::delete_admin_theme(&setup.store, &theme_id)
+    service::delete_admin_theme(&setup.store, &caller, &theme_id)
         .await
         .map(|()| Json(OperationResult { success: true }))
         .map_err(ApiError::from)

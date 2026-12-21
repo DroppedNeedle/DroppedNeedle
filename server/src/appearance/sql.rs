@@ -1,15 +1,15 @@
 //! The statements of `app_user_appearances`, `app_custom_css_saves` and
 //! `app_css_themes`.
 
+// `sql!` joins one token per part, so a part built by a definition macro
+// is written in parentheses.
+#![allow(unused_parens, clippy::double_parens)]
+
 use super::{CssThemeVisibility, ThemeChoice, TrackPopularityFlames};
+use droppedneedle_auth::shown_name;
 use droppedneedle_kernel::db::time::Millis;
 
 droppedneedle_kernel::sql! {
-    /// The owner's display name for a shared or admin theme view: their
-    /// chosen name, else their username as shown, else their username. Never
-    /// their id or email.
-    fragment OWNER_DISPLAY_NAME = "COALESCE(NULLIF(u.display_name, ''), \
-        u.username_display, u.username, '')";
     /// User `?1`'s appearance, when they saved one.
     pub(super) APPEARANCE = "SELECT theme, custom_css, custom_css_enabled, css_saved_at, \
         sidebar_expanded, track_popularity_flames FROM app_user_appearances WHERE user_id = ?1";
@@ -71,24 +71,22 @@ droppedneedle_kernel::sql! {
     /// name: shared, not disabled, and not caller `?1`'s own. The sheet
     /// itself is never read for a list.
     pub(super) SHARED_CSS_THEMES = "SELECT t.id, t.name, t.revision, t.updated_at, \
-        LENGTH(t.css) AS length, " + OWNER_DISPLAY_NAME + " AS owner_display_name \
+        LENGTH(t.css) AS length, " + (shown_name!("u")) + " AS owner_display_name \
         FROM app_css_themes t JOIN auth_users u ON u.id = t.user_id \
         WHERE t.visibility = 'shared' AND t.disabled_at IS NULL AND t.user_id <> ?1 \
         ORDER BY t.name_folded ASC, t.id ASC";
-    /// Shared theme `?1` in full, while it is not disabled, for apply and fork.
-    pub(super) SHARED_CSS_THEME = "SELECT t.id, t.name, t.css, t.revision, t.content_hash, \
-        t.created_at, t.updated_at, " + OWNER_DISPLAY_NAME + " AS owner_display_name \
-        FROM app_css_themes t JOIN auth_users u ON u.id = t.user_id \
-        WHERE t.id = ?1 AND t.visibility = 'shared' AND t.disabled_at IS NULL";
+    /// Shared theme `?1` name and sheet, while it is not disabled, for apply and fork.
+    pub(super) SHARED_CSS_THEME = "SELECT name, css FROM app_css_themes \
+        WHERE id = ?1 AND visibility = 'shared' AND disabled_at IS NULL";
     /// Every shared theme as an admin summary, disabled ones included,
     /// alphabetical by folded name. The sheet itself is never read.
     pub(super) ADMIN_CSS_THEMES = "SELECT t.id, t.name, t.revision, t.updated_at, \
-        LENGTH(t.css) AS length, " + OWNER_DISPLAY_NAME + " AS owner_display_name, \
+        LENGTH(t.css) AS length, " + (shown_name!("u")) + " AS owner_display_name, \
         t.disabled_at FROM app_css_themes t JOIN auth_users u ON u.id = t.user_id \
         WHERE t.visibility = 'shared' ORDER BY t.name_folded ASC, t.id ASC";
     /// Shared theme `?1` in full for an admin, disabled or not.
     pub(super) ADMIN_CSS_THEME = "SELECT t.id, t.name, t.css, t.revision, t.content_hash, \
-        t.created_at, t.updated_at, " + OWNER_DISPLAY_NAME + " AS owner_display_name, \
+        t.created_at, t.updated_at, " + (shown_name!("u")) + " AS owner_display_name, \
         t.disabled_at FROM app_css_themes t JOIN auth_users u ON u.id = t.user_id \
         WHERE t.id = ?1 AND t.visibility = 'shared'";
     /// Disable shared theme `?1` at `?2`. An already disabled theme matches
@@ -96,6 +94,11 @@ droppedneedle_kernel::sql! {
     pub(super) DISABLE_CSS_THEME = "UPDATE app_css_themes \
         SET disabled_at = ?2, updated_at = ?2 \
         WHERE id = ?1 AND visibility = 'shared' AND disabled_at IS NULL";
+    /// Re-enable shared theme `?1` at `?2`. An already enabled theme matches
+    /// nothing and is answered unchanged by the caller.
+    pub(super) ENABLE_CSS_THEME = "UPDATE app_css_themes \
+        SET disabled_at = NULL, updated_at = ?2 \
+        WHERE id = ?1 AND visibility = 'shared' AND disabled_at IS NOT NULL";
     /// Delete shared theme `?1`, whoever owns it.
     pub(super) DELETE_ADMIN_CSS_THEME = "DELETE FROM app_css_themes \
         WHERE id = ?1 AND visibility = 'shared'";
@@ -147,16 +150,10 @@ droppedneedle_kernel::sql! {
         length: i64,
         owner_display_name: String,
     }
-    /// One shared theme in full.
+    /// One shared theme's name and sheet for apply and fork.
     pub(super) row SharedCssThemeRow for [SHARED_CSS_THEME] {
-        id: String,
         name: String,
         css: String,
-        revision: i64,
-        content_hash: String,
-        created_at: Millis,
-        updated_at: Millis,
-        owner_display_name: String,
     }
     /// One shared theme as an admin list shows it: never the sheet.
     pub(super) row AdminCssThemeSummaryRow for [ADMIN_CSS_THEMES] {

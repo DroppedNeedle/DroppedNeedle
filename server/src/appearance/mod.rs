@@ -20,10 +20,10 @@
 //! - An admin can switch a person's CSS off and see a summary of it, never
 //!   its text (`crate::admin`).
 //! - A theme is private until its owner shares it. Other signed-in people
-//!   can then browse, apply and fork it by its display name only; an admin
-//!   can review,
-//!   disable and delete shared themes, never private ones, without changing
-//!   anyone's current CSS.
+//!   can then browse, apply and fork it under the owner's chosen display name
+//!   (or "No display name"); an admin can review, disable, re-enable and
+//!   delete shared themes, never private ones, without changing anyone's
+//!   current CSS.
 
 pub mod check;
 pub mod handlers;

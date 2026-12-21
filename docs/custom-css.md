@@ -31,7 +31,7 @@ Each part the check would refuse (see below) is underlined on its own line, with
 
 The rail beside the editor (under it on a phone) has four tabs:
 
-- **Themes** lists your saved named CSS themes with Apply and a menu to update, rename, share, or delete each one, and below them the themes other people on this server have shared, with Apply and Fork.
+- **Themes** switches between **Mine** (your saved named CSS themes with Apply and a menu to update, rename, share, or delete each one) and **Shared** (themes other people on this server have shared, with Apply and a menu to fork a private copy).
 - **Variables** lists the theme's variables with their values in the theme you are using now, and a swatch for each colour. Type in the filter to narrow the list, and click one to insert `var(--name)` at the cursor.
 - **Snippets** inserts a starter rule at the cursor: square corners, compact lists, larger text and no decorations. Each one only uses the style hooks and variables, so it keeps working across releases.
 - **History** lists your last 10 saves, newest first, with when each was saved and its length. Restore loads one into the editor without saving it, so you can look at it with live preview and then save or cancel.
@@ -48,14 +48,14 @@ Use **Save as theme** in Profile > Appearance > Custom CSS to snapshot whatever 
 
 A theme is private until you share it: its menu's **Share** item does that, and **Unshare** makes it private again. Nothing else shares a theme for you - saving, importing, or applying one never does. A shared theme shows a "Shared" mark in your list.
 
-Every other signed-in person on the server then sees it in the **Themes** tab's shared list, under your display name (never your account id or email); your own shared themes are not in that list, and stay in your own list marked "Shared":
+Every other signed-in person on the server then sees it under **Shared** in the **Themes** tab, attributed only to your chosen display name (or "No display name" if you have not set one; never your login username, account id, or email). Your own shared themes stay in **Mine**, marked "Shared":
 
 - **Apply** puts it on as their current CSS, exactly like applying one of their own themes, Undo toast and all. If their editor has unsaved edits, it asks first.
-- **Fork** saves a copy as a new private theme of their own. The copy starts with the shared theme's name, which they can change in the dialog; the usual name rules apply, and the original theme never changes.
+- **Fork as my theme** (in the row's menu) saves a copy as a new private theme of their own. The copy starts with the shared theme's name, which they can change in the dialog; the usual name rules apply, and the original theme never changes.
 
 Only the owner can edit, share, unshare, or delete a theme. A private theme is invisible to everyone else, admins included: its id answers "not found" on every shared path.
 
-An admin can moderate shared themes under Settings > Home and look > Site CSS, in the "Shared CSS themes" list below the site editor. **Review** shows the theme's CSS, **Disable** takes it out of every shared list at once - it then answers "not found" to everyone but its owner, who still sees it marked "Disabled", can rename, update, unshare or delete it, but cannot share it again - and **Delete** removes it after a confirm. Disabling or deleting a shared theme never changes anyone's current CSS or save history, including the owner's: a sheet someone already applied stays applied. While an admin has turned people's own CSS off, shared themes stay readable, but Apply and Fork are refused, as are saving a new theme or updating a theme's CSS.
+An admin can moderate shared themes under Settings > Home and look > Site CSS, in the "Shared CSS themes" card below the site editor. **Review** opens the theme's CSS in a read-only modal. **Disable** (confirmed first) takes it out of every shared list at once - it then answers "not found" to everyone but its owner, who still sees it marked "Disabled" and can rename, update, unshare or delete it, but cannot share it again until an admin presses **Re-enable** (also confirmed first). Because admin moderation only lists shared themes, unsharing a disabled theme hides it from admins too, so it stays disabled unless deleted. **Delete** removes it after a confirm. Disabling, re-enabling, or deleting a shared theme never changes anyone's current CSS or save history, including the owner's: a sheet someone already applied stays applied. While an admin has turned people's own CSS off, shared themes stay readable, but Apply and Fork are refused, as are saving a new theme or updating a theme's CSS.
 
 ## Import and download
 

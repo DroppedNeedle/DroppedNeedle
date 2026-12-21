@@ -85,7 +85,12 @@ const SEARCH: Record<ProfileBlockId, SearchBlock> = {
 		label: 'Custom CSS',
 		icon: Code,
 		words: 'style stylesheet theme look',
-		settings: [['Use my CSS'], ['Live preview'], ['Save as theme', 'css themes presets saved']]
+		settings: [
+			['Use my CSS'],
+			['Live preview'],
+			['Save as theme', 'css themes presets saved'],
+			['Shared themes', 'share unshare fork']
+		]
 	},
 	'discover-sections': {
 		label: 'Discover sections',
