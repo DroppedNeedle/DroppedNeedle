@@ -20,6 +20,7 @@
 //! is checked row by row during an UPDATE, so every reorder writes the new
 //! order in two passes: first to negative slots, then to the final ones.
 
+use std::borrow::Cow;
 use std::collections::HashSet;
 
 use rusqlite::{Connection, OptionalExtension, Row, Transaction, params};
@@ -527,50 +528,66 @@ fn encode_sources(sources: Option<&Vec<String>>) -> Option<String> {
     sources.map(|list| serde_json::Value::from(list.clone()).to_string())
 }
 
+/// Replace spacing acute (`´`) before [`fold_text`], which reads it as a
+/// space.
+fn pre_fold_apostrophe(title: &str) -> Cow<'_, str> {
+    if title.contains('\u{00b4}') {
+        Cow::Owned(title.replace('\u{00b4}', "'"))
+    } else {
+        Cow::Borrowed(title)
+    }
+}
+
 /// A title as linking compares it: folded, marks stores use for an
 /// apostrophe read as plain ones, and dashes, brackets and punctuation as
 /// spaces, so "Opener - Live" keys as "Opener (Live)" does and "Opener?"
-/// as "Opener".
+/// as "Opener". Punctuation-only titles keep their folded form so "?" and
+/// "!" stay distinct while blank titles stay empty.
 fn title_key(title: &str) -> String {
-    // Before folding, which reads a spacing acute as a space.
-    let marked: String = title
+    let folded = fold_text(&pre_fold_apostrophe(title));
+    let spaced: String = folded
         .chars()
         .map(|character| match character {
-            '\u{00b4}' | '\u{02bb}' | '`' => '\'',
-            other => other,
-        })
-        .collect();
-    let spaced: String = fold_text(&marked)
-        .chars()
-        .map(|character| match character {
-            '\u{2018}' | '\u{2019}' | '\u{02bc}' => '\'',
+            '\u{2018}' | '\u{2019}' | '\u{02bc}' | '\u{02bb}' | '`' => '\'',
             '-' | '\u{2010}'..='\u{2015}' | '\u{2212}' | '(' | ')' | '[' | ']' => ' ',
             '?' | '!' | '.' | ',' | ';' | ':' | '|' => ' ',
             other => other,
         })
         .collect();
-    spaced.split_whitespace().collect::<Vec<_>>().join(" ")
+    let words = spaced.split_whitespace().collect::<Vec<_>>().join(" ");
+    if words.is_empty() { folded } else { words }
 }
 
 /// A [`title_key`] without a closing note that names no other recording:
 /// a remaster, with or without its year, or a bonus track. A note such as
 /// "acoustic" or "live" stays, as that is another recording.
-fn reissue_bare(key: &str) -> String {
-    let mut words: Vec<&str> = key.split(' ').collect();
-    let year = |word: &str| word.len() == 4 && word.bytes().all(|byte| byte.is_ascii_digit());
-    let remaster = |word: &str| matches!(word, "remaster" | "remastered");
-    if words.len() > 2 && year(words[words.len() - 1]) && remaster(words[words.len() - 2]) {
-        words.pop();
+fn reissue_bare(key: &str) -> &str {
+    let is_year = |word: &str| word.len() == 4 && matches!(word.parse::<u16>(), Ok(1900..=2099));
+    let is_remaster = |word: &str| matches!(word, "remaster" | "remastered");
+    let mut bare = key;
+    if let Some((before_last, last)) = bare.rsplit_once(' ')
+        && is_year(last)
+        && before_last
+            .rsplit_once(' ')
+            .is_some_and(|(_, prev)| is_remaster(prev))
+    {
+        bare = before_last;
     }
-    if words.len() > 1 && remaster(words[words.len() - 1]) {
-        words.pop();
-        if words.len() > 1 && year(words[words.len() - 1]) {
-            words.pop();
+    if let Some((before_last, last)) = bare.rsplit_once(' ') {
+        if is_remaster(last) {
+            bare = before_last;
+            if let Some((head, prev)) = bare.rsplit_once(' ')
+                && is_year(prev)
+            {
+                bare = head;
+            }
+        } else if last == "track"
+            && let Some((head, "bonus")) = before_last.rsplit_once(' ')
+        {
+            bare = head;
         }
-    } else if words.len() > 2 && words.ends_with(&["bonus", "track"]) {
-        words.truncate(words.len() - 2);
     }
-    words.join(" ")
+    bare
 }
 
 /// [`title_key`] for a title at an entry's own place on its album, where
@@ -580,7 +597,7 @@ fn reissue_bare(key: &str) -> String {
 /// fullwidth forms read as their plain ones. Also says whether a credit
 /// was dropped.
 fn place_key(title: &str) -> (String, bool) {
-    let folded = fold_text(title);
+    let folded = fold_text(&pre_fold_apostrophe(title));
     let mut kept = String::with_capacity(folded.len());
     let mut dropped = false;
     let mut rest = folded.as_str();
@@ -606,10 +623,9 @@ fn place_key(title: &str) -> (String, bool) {
     let plain: String = kept
         .replace('&', " and ")
         .chars()
-        .filter(|character| !matches!(character, '\'' | '\u{2018}' | '\u{2019}' | '\u{02bc}'))
         .map(|character| if character == '/' { ' ' } else { character })
         .collect();
-    (title_key(&plain), dropped)
+    (title_key(&plain).replace('\'', ""), dropped)
 }
 
 /// Whether a bracket's text credits artists: it holds the word "feat",
@@ -672,21 +688,27 @@ fn library_links(candidates: &[sql::LibraryCopyCandidate]) -> Vec<(String, Strin
                         && agree(&copy.entry_title, &copy.track_title)
                 })
             };
-            let same_title = || {
-                copies
-                    .iter()
-                    .find(|copy| title_key(&copy.entry_title) == title_key(&copy.track_title))
-            };
-            let same_bare_title = || {
-                copies.iter().find(|copy| {
-                    reissue_bare(&title_key(&copy.entry_title))
-                        == reissue_bare(&title_key(&copy.track_title))
-                })
-            };
-            at_place(titles_agree)
-                .or_else(same_title)
+            if let Some(copy) = at_place(titles_agree) {
+                return Some((copy.entry_id.clone(), copy.track_id.clone()));
+            }
+            let entry_key = title_key(&copies.first()?.entry_title);
+            let (mut same_title, mut same_bare_title) = (None, None);
+            if !entry_key.is_empty() {
+                let entry_bare = reissue_bare(&entry_key);
+                for copy in copies {
+                    let track_key = title_key(&copy.track_title);
+                    if track_key == entry_key {
+                        same_title = Some(copy);
+                        break;
+                    }
+                    if same_bare_title.is_none() && reissue_bare(&track_key) == entry_bare {
+                        same_bare_title = Some(copy);
+                    }
+                }
+            }
+            same_title
                 .or_else(|| at_place(titles_agree_at_place))
-                .or_else(same_bare_title)
+                .or(same_bare_title)
                 .map(|copy| (copy.entry_id.clone(), copy.track_id.clone()))
         })
         .collect()
@@ -2627,6 +2649,20 @@ mod tests {
                 "{entry:?}"
             );
         }
+        // Punctuation-only titles stay distinct and blank entries stay unlinked.
+        let punctuation_only = [
+            candidate(("!", 2), ("t1", "?", 1)),
+            candidate(("!", 2), ("t2", "!", 2)),
+        ];
+        assert_eq!(
+            library_links(&punctuation_only),
+            [("entry".to_owned(), "t2".to_owned())]
+        );
+        let blank_entry = [
+            candidate(("", 1), ("t1", "?", 1)),
+            candidate(("", 1), ("t2", "!", 2)),
+        ];
+        assert_eq!(library_links(&blank_entry), []);
     }
 
     #[test]
@@ -2648,6 +2684,9 @@ mod tests {
             ("the countdown\u{2026}", "the countdown"),
             ("Oh, Happy Day", "Oh Happy Day"),
             ("Opener (SOUND | SPIRIT)", "Opener (SOUND SPIRIT)"),
+            ("?", "?"),
+            ("!", "!"),
+            ("...", "\u{2026}"),
         ] {
             assert!(titles_agree(entry, track), "{entry:?} / {track:?}");
         }
@@ -2663,6 +2702,8 @@ mod tests {
             ("Dawn / Dusk 12/24", "Dawn/Dusk 12/24"),
             ("Song (feat. A)", "Song (feat. B)"),
             ("Night ＆ Day（feat. Aurora）", "Night and Day"),
+            ("It\u{00b4}s Raining", "It's Raining"),
+            ("Ka Pua U'i", "Ka Pua U\u{02bb}i"),
         ] {
             assert!(titles_agree_at_place(entry, track), "{entry:?} / {track:?}");
         }
@@ -2670,6 +2711,7 @@ mod tests {
             ("Opener", "Second Song"),
             ("", "Second Song"),
             ("Intro", ""),
+            ("?", "!"),
             ("Go", "Gone"),
             ("Love", "Lovesong"),
             ("Lovesong", "Love"),
