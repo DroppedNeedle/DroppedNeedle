@@ -12,11 +12,9 @@
 	import LiveUpdatingBadge from '$lib/ui/LiveUpdatingBadge.svelte';
 	import { formatLastUpdated, getGreeting } from '$lib/utils/formatting';
 	import { isDismissed } from '$lib/features/discover/state/dismissedPrompts';
-	import HomeEmptyLibrary from '$lib/features/home/components/HomeEmptyLibrary.svelte';
 	import HomeBuiltinWidget from '$lib/features/home/components/HomeBuiltinWidget.svelte';
 	import CustomWidget from '$lib/features/home/components/CustomWidget.svelte';
 	import CardSlot from '$lib/features/home/components/CardSlot.svelte';
-	import YearHomeTicket from '$lib/features/year/components/YearHomeTicket.svelte';
 	import { getHomeQuery } from '$lib/features/home/queries/home.svelte';
 	import {
 		fetchHouseLayout,
@@ -423,12 +421,18 @@
 			</div>
 			{#if session}
 				{#if showYear}
-					<div class="year-slot order-2 md:order-1"><YearHomeTicket /></div>
+					<div class="year-slot order-2 md:order-1">
+						{#await import('$lib/features/year/components/YearHomeTicket.svelte') then { default: YearHomeTicket }}
+							<YearHomeTicket />
+						{/await}
+					</div>
 				{:else}
 					<p class="year-ghost order-2 md:order-1">Year ticket hidden</p>
 				{/if}
 			{:else if showYear}
-				<YearHomeTicket class="order-2 md:order-1" />
+				{#await import('$lib/features/year/components/YearHomeTicket.svelte') then { default: YearHomeTicket }}
+					<YearHomeTicket class="order-2 md:order-1" />
+				{/await}
 			{/if}
 		</div>
 	</header>
@@ -499,7 +503,9 @@
 
 		<!-- every shelf off is the person's choice, not an empty library -->
 		{#if !session && shelvesShown && !loading && homeData && homeData.sections.length === 0 && servicePrompts.length === 0}
-			<HomeEmptyLibrary />
+			{#await import('$lib/features/home/components/HomeEmptyLibrary.svelte') then { default: HomeEmptyLibrary }}
+				<HomeEmptyLibrary />
+			{/await}
 		{/if}
 	</div>
 </div>

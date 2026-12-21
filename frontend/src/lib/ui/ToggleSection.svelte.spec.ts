@@ -1,3 +1,4 @@
+import { tick } from 'svelte';
 import { page, userEvent } from 'vitest/browser';
 import { describe, expect, it } from 'vitest';
 import { render } from 'vitest-browser-svelte';
@@ -13,12 +14,6 @@ function bodyOf(toggle: HTMLInputElement): HTMLElement {
 	const body = document.getElementById(toggle.getAttribute('aria-controls') ?? '');
 	if (!body) throw new Error('The section body is not mounted');
 	return body;
-}
-
-// A click made in the page and one frame, so the check runs well inside the
-// slide's 180 ms instead of after a driver round trip.
-function nextFrame(): Promise<void> {
-	return new Promise((resolve) => requestAnimationFrame(() => resolve()));
 }
 
 describe('ToggleSection', () => {
@@ -114,12 +109,17 @@ describe('ToggleSection', () => {
 		expect(bodyOf(toggle).getAnimations()).toHaveLength(0);
 
 		toggle.click();
-		await nextFrame();
+		await expect.element(page.getByRole('textbox', { name: 'Scan time' })).not.toBeInTheDocument();
 		expect(toggle.hasAttribute('aria-controls')).toBe(false);
 
 		toggle.click();
-		await nextFrame();
-		expect(bodyOf(toggle).getAnimations().length).toBeGreaterThan(0);
+		await tick();
+		const body = bodyOf(toggle);
+		await new Promise<void>((resolve) =>
+			body.addEventListener('introstart', () => resolve(), { once: true })
+		);
+		await Promise.resolve();
+		expect(body.getAnimations().length).toBeGreaterThan(0);
 	});
 
 	it("keeps the caller's draft through off and back on", async () => {
