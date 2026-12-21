@@ -1,6 +1,7 @@
 //! Artist pages: header, biography, discography and store links.
 
 use std::collections::HashSet;
+use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
@@ -29,6 +30,10 @@ use droppedneedle_kernel::runtime_config::sections::MbSourceMode;
 
 /// Most discography pages fetched per artist.
 const MAX_RELEASE_GROUP_PAGES: u32 = 10;
+/// How long the first page of a warming discography answers the artist
+/// page's polls before MusicBrainz is dialed again. The page polls every
+/// 2 s while warming; a failed walker is retried once this lapses.
+const WARMING_PARTIAL_FRESH: Duration = Duration::from_secs(30);
 /// Wikipedia edition for biographies.
 const BIO_LANGUAGE: &str = "en";
 /// Most tags and most aliases shown on the header.
@@ -180,7 +185,8 @@ pub struct ReleaseGroupList {
     #[serde(default)]
     pub total: u64,
     /// Whether the walker is still fetching the rest. Such a list is never
-    /// stored.
+    /// stored as a complete answer; a warming copy holds only its first
+    /// page, and `walking` is rebuilt when that copy is read.
     #[serde(skip)]
     pub walking: bool,
 }
@@ -254,6 +260,17 @@ impl Catalog {
         CacheKey::new(
             Source::MusicBrainz,
             &[&namespace, "artist_rgs", &mbid.to_ascii_lowercase()],
+        )
+    }
+
+    /// Cache key of a warming discography's first page: a short-lived copy
+    /// beside the main list, so the artist page's polls do not re-dial
+    /// MusicBrainz while the walker fetches the rest.
+    pub(super) fn release_groups_warming_key(&self, mbid: &str) -> CacheKey {
+        let (_, namespace) = self.upstream().musicbrainz(RequestPriority::UserInitiated);
+        CacheKey::new(
+            Source::MusicBrainz,
+            &[&namespace, "artist_rgs_warming", &mbid.to_ascii_lowercase()],
         )
     }
 
@@ -788,13 +805,16 @@ impl Catalog {
     }
 
     /// An artist's release groups at `priority`: the first page right away,
-    /// the rest by a background walker (cached when complete).
+    /// the rest by a background walker (cached when complete). While the
+    /// walker runs, a short-lived copy of the first page answers the artist
+    /// page's polls without dialing MusicBrainz again.
     pub(crate) async fn release_groups(
         &self,
         mbid: &str,
         priority: RequestPriority,
     ) -> Result<ReleaseGroupList, CatalogError> {
         let key = self.release_groups_key(mbid);
+        let warming_key = self.release_groups_warming_key(mbid);
         let catalog = self.clone();
         let artist = mbid.to_owned();
         let store_key = key.clone();
@@ -803,6 +823,14 @@ impl Catalog {
             Policy::DISCOGRAPHY,
             priority,
             move |priority| async move {
+                if let Some(bytes) = catalog.upstream().cache().get_bytes(&warming_key).await
+                    && let Ok(mut list) = serde_json::from_slice::<ReleaseGroupList>(&bytes)
+                {
+                    // The copy holds the first page only: it is still a
+                    // warming answer even after its walker has gone.
+                    list.walking = true;
+                    return Ok(Fetched::Partial(list));
+                }
                 let (client, _) = catalog.upstream().musicbrainz(priority);
                 let page = client
                     .browse_artist_release_groups(
@@ -833,15 +861,25 @@ impl Catalog {
                         walking: false,
                     }));
                 }
-                // The first page stands in, unstored, until the walker
-                // stores the whole list.
-                catalog.spawn_discography_walker(artist, store_key, items.clone(), total);
-                Ok(Fetched::Partial(ReleaseGroupList {
+                let partial = ReleaseGroupList {
                     items,
                     complete: false,
                     total,
                     walking: true,
-                }))
+                };
+                // Keep the first page for a short window so the artist
+                // page's polls reuse it instead of dialing MusicBrainz
+                // again; the walker still stores the whole list on the
+                // main key.
+                if let Ok(bytes) = serde_json::to_vec(&partial) {
+                    catalog.upstream().cache().set_bytes(
+                        &warming_key,
+                        bytes,
+                        WARMING_PARTIAL_FRESH,
+                    );
+                }
+                catalog.spawn_discography_walker(artist, store_key, partial.items.clone(), total);
+                Ok(Fetched::Partial(partial))
             },
         )
         .await
