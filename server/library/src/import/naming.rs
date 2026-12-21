@@ -1,8 +1,8 @@
 //! Where an imported file goes: the library's import naming script,
 //! rendered by the one script language (`management::script`) over the
 //! variables Library Management names files with, built from the tags the
-//! import writes. The same release and script give the same path here and
-//! in a management preview with default path settings.
+//! import writes. Callers with a destination folder pass its
+//! `PathCompatibilitySettings` via [`render_with`]; [`render`] uses defaults.
 
 use droppedneedle_kernel::runtime_config::sections::{ExtensionCase, PathCompatibilitySettings};
 use droppedneedle_kernel::runtime_config::settings_error::SettingsError;
@@ -74,12 +74,22 @@ pub fn variables_with_extension_case(
 /// must be a name followed by `.{ext}`: a file without its audio
 /// extension could be neither placed nor scanned.
 pub fn render(script: &str, variables: &Variables, root: &str) -> Result<String, ScriptFault> {
-    let path = render_path(
+    render_with(
         script,
         variables,
         &PathCompatibilitySettings::default(),
         root,
-    )?;
+    )
+}
+
+/// Like [`render`], cleaning the path with `compat` instead of defaults.
+pub fn render_with(
+    script: &str,
+    variables: &Variables,
+    compat: &PathCompatibilitySettings,
+    root: &str,
+) -> Result<String, ScriptFault> {
+    let path = render_path(script, variables, compat, root)?;
     let ext = variables.get("ext").map(Value::text).unwrap_or_default();
     let file_name = path.rsplit('/').next().unwrap_or_default();
     let named = file_name

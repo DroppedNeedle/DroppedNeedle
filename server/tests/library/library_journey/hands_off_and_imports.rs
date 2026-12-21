@@ -3953,14 +3953,17 @@ async fn an_import_that_cannot_read_the_albums_match_leaves_it_alone() {
 /// give the file the same path, so Library Management never moves what an
 /// import placed: for the default import script, Picard's single-disc
 /// script, an `{initial}` one and one naming the file's stream values, with a
-/// title long enough to be cut.
+/// title long enough to be cut, plus a folder profile with custom path
+/// compatibility settings and an unreadable `library_management` row.
 #[tokio::test]
 async fn import_and_management_name_a_file_alike() {
     use droppedneedle_kernel::runtime_config::secret_sections::{
         DEFAULT_NAMING_SCRIPT, TypedLibrary,
     };
-    use droppedneedle_kernel::runtime_config::sections::NamingScript;
-    use droppedneedle_library::import::{DownloadImport, ImportOrigin, ImportSource};
+    use droppedneedle_kernel::runtime_config::sections::{
+        ExtensionCase, LibraryManagementRootAssignment, NamingScript,
+    };
+    use droppedneedle_library::import::{DownloadImport, ImportError, ImportOrigin, ImportSource};
     use droppedneedle_library::management::models::{ItemFilter, Selection, SelectionKind};
     use droppedneedle_library::management::service::{Management, PreviewRequest};
     use droppedneedle_library::management::settings as lm;
@@ -4122,6 +4125,189 @@ async fn import_and_management_name_a_file_alike() {
             item.facts.reason
         );
     }
+
+    let mut settings = settings;
+    settings.naming_scripts.push(NamingScript {
+        id: "script-compat".to_owned(),
+        name: "Script compat".to_owned(),
+        source: "{albumartist}/{album}/{title}.{ext}".to_owned(),
+        ..NamingScript::default()
+    });
+    let mut compat_profile = picard.clone();
+    compat_profile.id = "profile-compat".to_owned();
+    compat_profile.name = "Profile compat".to_owned();
+    compat_profile.preset_origin = None;
+    compat_profile.organization.naming_script_id = "script-compat".to_owned();
+    compat_profile.organization.multi_disc_naming_script_id = None;
+    compat_profile
+        .organization
+        .compatibility
+        .separator_replacement = "-".to_owned();
+    compat_profile.organization.compatibility.extension_case = ExtensionCase::Upper;
+    settings.profiles.push(compat_profile);
+    settings
+        .root_assignments
+        .push(LibraryManagementRootAssignment {
+            root_id: "music".to_owned(),
+            profile_id: Some("profile-compat".to_owned()),
+            enabled: true,
+            ..LibraryManagementRootAssignment::default()
+        });
+    let settings = library
+        .settings
+        .store()
+        .save_blocking(settings)
+        .expect("compat settings saved");
+    library
+        .settings
+        .store()
+        .update_secret_blocking::<TypedLibrary, String, _>(|stored| {
+            let mut library = stored.into_inner();
+            library.naming_script = "{albumartist}/{album}/{title}.{ext}".to_owned();
+            Ok(library)
+        })
+        .expect("compat import script saved");
+
+    let compat_release = Release {
+        id: "f0000000-0000-4000-8000-00000000000d".to_owned(),
+        release_group_id: "f0000000-0000-4000-8000-00000000000e".to_owned(),
+        title: "Why: Waste Time?".to_owned(),
+        artists: vec![CreditedArtist {
+            id: "f0000000-0000-4000-8000-00000000000a".to_owned(),
+            name: "Alpha".to_owned(),
+            sort_name: None,
+            join: String::new(),
+            disambiguation: None,
+        }],
+        media: vec![ReleaseMedium {
+            position: 1,
+            format: Some("CD".to_owned()),
+            track_count: 1,
+            ..ReleaseMedium::default()
+        }],
+        tracks: vec![ReleaseTrack {
+            id: "f0000000-0000-4000-8000-00000000000b".to_owned(),
+            recording_id: "f0000000-0000-4000-8000-00000000000c".to_owned(),
+            title: "Together?".to_owned(),
+            disc: 1,
+            position: 1,
+            absolute_position: 1,
+            ..ReleaseTrack::default()
+        }],
+        ..Release::default()
+    };
+    let compat_source = scratch.to_path_buf().join("incoming/compat/01.flac");
+    std::fs::create_dir_all(compat_source.parent().expect("parent")).expect("mkdir");
+    std::fs::copy(fixtures_dir().join("flac_full_02.flac"), &compat_source)
+        .expect("download planted");
+    let compat_imported = library
+        .imports
+        .import_download(&DownloadImport {
+            task_id: "task-compat".to_owned(),
+            origin: ImportOrigin::Download,
+            staging: None,
+            release: compat_release.clone(),
+            files: vec![ImportSource {
+                path: compat_source,
+                track: 0,
+                replaces: Vec::new(),
+                set_aside: false,
+            }],
+            extras: Vec::new(),
+            actor: None,
+            holders: Vec::new(),
+            require_tag_write: false,
+        })
+        .expect("compat imported");
+    let compat_placed = compat_imported.paths[0]
+        .strip_prefix(&music)
+        .expect("under the root")
+        .to_string_lossy()
+        .into_owned();
+    assert_eq!(compat_placed, "Alpha/Why- Waste Time-/Together-.FLAC");
+    let compat_handle = management
+        .create_preview(
+            PreviewRequest {
+                selection: Selection {
+                    kind: SelectionKind::Albums,
+                    ids: vec![compat_imported.album_id.clone()],
+                    catalog_filter: None,
+                },
+                profile_id: Some("profile-compat".to_owned()),
+                expected_settings_revision: lm::settings_revision(&settings),
+                expected_policy_revision: library.core.policy_revision().expect("policy revision"),
+                idempotency_key: Some("alike-compat".to_owned()),
+                target_root_id: None,
+                overrides: None,
+                include_organized: false,
+                fetch_online: true,
+                stale_rules_only: false,
+            },
+            "admin",
+        )
+        .expect("compat preview queued");
+    assert!(management_step(&library).await, "compat planning runs");
+    let compat_page = management
+        .items(&compat_handle.job_id, -1, 100, &ItemFilter::default())
+        .expect("compat items page");
+    let compat_item = compat_page
+        .items
+        .iter()
+        .find(|item| item.source_rel == compat_placed)
+        .expect("the compat imported file is planned");
+    assert_eq!(
+        compat_item.dest_rel.as_deref(),
+        Some(compat_placed.as_str()),
+        "{:?}",
+        compat_item.facts.reason
+    );
+
+    library
+        .settings
+        .store()
+        .replace_stored_for_test("library_management", r#"{"profiles":"corrupt"}"#)
+        .expect("corrupt library_management");
+    let unreadable_source = scratch.to_path_buf().join("incoming/unreadable/01.flac");
+    std::fs::create_dir_all(unreadable_source.parent().expect("parent")).expect("mkdir");
+    std::fs::copy(fixtures_dir().join("flac_full_02.flac"), &unreadable_source)
+        .expect("download planted");
+    let err = library
+        .imports
+        .import_download(&DownloadImport {
+            task_id: "task-unreadable".to_owned(),
+            origin: ImportOrigin::Download,
+            staging: None,
+            release: Release {
+                id: "e0000000-0000-4000-8000-00000000000d".to_owned(),
+                release_group_id: "e0000000-0000-4000-8000-00000000000e".to_owned(),
+                title: "Unreadable Album".to_owned(),
+                tracks: vec![ReleaseTrack {
+                    id: "e0000000-0000-4000-8000-00000000000b".to_owned(),
+                    recording_id: "e0000000-0000-4000-8000-00000000000c".to_owned(),
+                    ..compat_release.tracks[0].clone()
+                }],
+                artists: vec![CreditedArtist {
+                    id: "e0000000-0000-4000-8000-00000000000a".to_owned(),
+                    ..compat_release.artists[0].clone()
+                }],
+                ..compat_release
+            },
+            files: vec![ImportSource {
+                path: unreadable_source,
+                track: 0,
+                replaces: Vec::new(),
+                set_aside: false,
+            }],
+            extras: Vec::new(),
+            actor: None,
+            holders: Vec::new(),
+            require_tag_write: false,
+        })
+        .expect_err("unreadable library_management must fail closed");
+    assert!(
+        matches!(err, ImportError::LocalFault(_)),
+        "expected LocalFault for unreadable library_management, got {err:?}"
+    );
 }
 
 /// Add an Excluded path rule at `relative` to the `music` library folder.

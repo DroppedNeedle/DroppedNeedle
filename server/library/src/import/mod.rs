@@ -83,6 +83,9 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use droppedneedle_kernel::db::{CancelFlag, Db, Lane};
+use droppedneedle_kernel::runtime_config::sections::{
+    LibraryManagement, PathCompatibilitySettings,
+};
 
 use super::identify::stores::StoreError;
 use super::matching::Release;
@@ -494,6 +497,10 @@ impl Imports {
             .library
             .read()
             .ok_or_else(|| fault("the library settings cannot be read".to_owned()))?;
+        let management =
+            self.settings.management.read().ok_or_else(|| {
+                fault("the library management settings cannot be read".to_owned())
+            })?;
         let script = library_settings.naming_script.clone();
         let import_write_tags = library_settings.import_write_tags;
         let import_embed_artwork = library_settings.import_embed_artwork;
@@ -518,6 +525,7 @@ impl Imports {
             release: initial_release,
             registry: &registry,
             script: &script,
+            management: &management,
             task_dir: &task_dir,
             local,
             left_out: &left_out,
@@ -562,6 +570,7 @@ impl Imports {
             release,
             registry: &registry,
             script: &script,
+            management: &management,
             task_dir: &task_dir,
             local,
             left_out: &left_out,
@@ -1044,12 +1053,30 @@ impl Imports {
     ) -> Result<(LibraryRoot, Vec<String>), ImportError> {
         let fault = |message: String| ImportError::LocalFault(message);
         let render_logged = |root: &LibraryRoot| {
+            let compat =
+                super::management::profile::root_path_compatibility(ctx.management, &root.id)
+                    .map_err(|error| fault(error.to_string()))
+                    .inspect_err(|error| {
+                        tracing::warn!(
+                            root = root.id,
+                            ?error,
+                            "an import skips a folder whose management profile cannot be read"
+                        );
+                    })?;
             prepared
                 .sources
                 .iter()
                 .zip(prepared.formats.iter().zip(&prepared.headers))
                 .map(|((_, track, _), (format, header))| {
-                    render_dest_name(ctx.script, ctx.release, root, track, *format, header)
+                    render_dest_name(
+                        ctx.script,
+                        ctx.release,
+                        root,
+                        track,
+                        *format,
+                        header,
+                        &compat,
+                    )
                 })
                 .collect::<Result<Vec<String>, ImportError>>()
                 .inspect_err(|error| {
@@ -2498,6 +2525,7 @@ struct ImportPlanContext<'a> {
     release: &'a Release,
     registry: &'a RootRegistry,
     script: &'a str,
+    management: &'a LibraryManagement,
     task_dir: &'a str,
     local: Option<&'a LocalOnlyAlbum>,
     left_out: &'a [String],
@@ -2645,14 +2673,22 @@ fn render_dest_name(
     track: &super::matching::ReleaseTrack,
     format: AudioFormat,
     header: &HeaderInfo,
+    compat: &PathCompatibilitySettings,
 ) -> Result<String, ImportError> {
     let named = super::matching::ReleaseTrack {
         disc: track.disc.max(1),
         ..track.clone()
     };
-    naming::render(
+    naming::render_with(
         script,
-        &naming::variables(release, &named, format.as_str(), header),
+        &naming::variables_with_extension_case(
+            release,
+            &named,
+            format.as_str(),
+            header,
+            compat.extension_case,
+        ),
+        compat,
         &root.path.to_string_lossy(),
     )
     .map_err(|error| ImportError::NamingScript(error.to_string()))
@@ -2771,6 +2807,20 @@ fn finalize_root_and_policies(
             .resolve(copy_root)
             .filter(|other| !ctx.left_out.contains(&other.id))
             .and_then(|other| {
+                let compat = match super::management::profile::root_path_compatibility(
+                    ctx.management,
+                    &other.id,
+                ) {
+                    Ok(compat) => compat,
+                    Err(error) => {
+                        tracing::warn!(
+                            root = other.id,
+                            %error,
+                            "a join stays off a folder whose management profile cannot be read"
+                        );
+                        return None;
+                    }
+                };
                 let dests = placements
                     .iter()
                     .zip(folders)
@@ -2782,6 +2832,7 @@ fn finalize_root_and_policies(
                             &placement.track,
                             placement.format,
                             &placement.header,
+                            &compat,
                         )
                         .ok()?;
                         Some(beside_copy(other, &rendered, folder).unwrap_or(rendered))

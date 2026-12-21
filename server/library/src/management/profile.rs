@@ -15,7 +15,7 @@ use crate::tags::{TagEdit, TagField, picard, save};
 use droppedneedle_kernel::runtime_config::sections::{
     FieldMode, GenreMode, LibraryManagement, LibraryManagementProfile,
     LibraryManagementRootAssignment, LibraryManagementRootOverrides, LyricsManagementSettings,
-    MultiDiscNamingMode, TaggingScript,
+    MultiDiscNamingMode, PathCompatibilitySettings, TaggingScript,
 };
 
 /// Freeze the profile a manual preview runs with: the stored profile with
@@ -217,6 +217,35 @@ pub fn pin_assignment(
         overrides: assignment.overrides.clone(),
         root_profiles: BTreeMap::new(),
     })
+}
+
+/// Path compatibility settings for `root_id`'s assigned profile, or the
+/// default profile when unassigned. Returns defaults when no profile is set up
+/// (empty profile id) and fails closed if a non-empty profile id is missing.
+/// Looks up the profile directly without calling [`pin_assignment`], so
+/// unrelated script errors and profile hashing do not affect import naming.
+pub fn root_path_compatibility(
+    stored: &LibraryManagement,
+    root_id: &str,
+) -> Result<PathCompatibilitySettings, ManagementError> {
+    let assignment = root_assignment(stored, root_id);
+    let profile_id = assignment
+        .profile_id
+        .as_deref()
+        .unwrap_or(&stored.default_profile_id);
+    if profile_id.is_empty() {
+        return Ok(PathCompatibilitySettings::default());
+    }
+    stored
+        .profiles
+        .iter()
+        .find(|profile| profile.id == profile_id)
+        .map(|profile| profile.organization.compatibility.clone())
+        .ok_or_else(|| {
+            ManagementError::Invalid(format!(
+                "Library Management profile {profile_id:?} was not found"
+            ))
+        })
 }
 
 /// The revisions `profile` had before a default-only migration: the same
@@ -4580,5 +4609,72 @@ mod tests {
             render(&live_release, 2),
             "Demos/Johnny Cash/At Folsom Prison/01 - Folsom Prison Blues.flac"
         );
+    }
+
+    #[test]
+    fn root_path_compatibility_reads_folder_profile_and_fails_closed_on_missing() {
+        use droppedneedle_kernel::runtime_config::sections::ExtensionCase;
+
+        let empty = LibraryManagement::default();
+        assert_eq!(
+            root_path_compatibility(&empty, "music").expect("unset profile uses defaults"),
+            PathCompatibilitySettings::default()
+        );
+
+        let mut stored = settings::initial_settings();
+        let default_id = stored.default_profile_id.clone();
+        let default_compat = PathCompatibilitySettings {
+            separator_replacement: "~".to_owned(),
+            extension_case: ExtensionCase::Lower,
+            ..PathCompatibilitySettings::default()
+        };
+        stored
+            .profiles
+            .iter_mut()
+            .find(|p| p.id == default_id)
+            .expect("default profile")
+            .organization
+            .compatibility = default_compat.clone();
+
+        let mut assigned = settings::picard_style_organizer_profile();
+        assigned.id = "custom-compat".to_owned();
+        assigned.metadata.tagging_script_ids = vec!["deleted-tagging-script".to_owned()];
+        let assigned_compat = PathCompatibilitySettings {
+            separator_replacement: "-".to_owned(),
+            extension_case: ExtensionCase::Upper,
+            ..PathCompatibilitySettings::default()
+        };
+        assigned.organization.compatibility = assigned_compat.clone();
+        stored.profiles.push(assigned);
+        stored
+            .root_assignments
+            .push(LibraryManagementRootAssignment {
+                root_id: "music-custom".to_owned(),
+                profile_id: Some("custom-compat".to_owned()),
+                enabled: true,
+                ..LibraryManagementRootAssignment::default()
+            });
+        stored
+            .root_assignments
+            .push(LibraryManagementRootAssignment {
+                root_id: "music-missing".to_owned(),
+                profile_id: Some("missing-profile".to_owned()),
+                enabled: true,
+                ..LibraryManagementRootAssignment::default()
+            });
+
+        assert_eq!(
+            root_path_compatibility(&stored, "music-unassigned").expect("default profile"),
+            default_compat
+        );
+        assert_eq!(
+            root_path_compatibility(&stored, "music-custom")
+                .expect("dangling tagging script must not block compatibility lookup"),
+            assigned_compat
+        );
+        assert!(matches!(
+            root_path_compatibility(&stored, "music-missing"),
+            Err(ManagementError::Invalid(_))
+        ));
     }
 }
