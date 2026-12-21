@@ -4495,3 +4495,321 @@ async fn co_album_artist_owns_joint_album_on_catalog_artist_page() {
     assert!(owned.contains_key(CO_MBID));
     assert!(owned.contains_key(LEGACY_MBID));
 }
+
+#[tokio::test]
+async fn warming_artist_polls_reuse_page_zero_across_walk_and_failure_cooldown() {
+    use droppedneedle_kernel::test_support::ManualClock;
+    use droppedneedle_providers::executor::{Prepared, Wire, WireAnswer, WireError};
+    use droppedneedle_providers::{ProviderEndpoints, Source};
+    use std::sync::atomic::{AtomicBool, AtomicU16, AtomicUsize, Ordering};
+    use tokio::sync::Notify;
+
+    const LARGE_ARTIST: &str = "11111111-2222-4333-8444-555555555555";
+    const COOLDOWN_MS: i64 = 30_000;
+    const FRESH_MS: i64 = 3 * 24 * 3_600 * 1_000;
+
+    fn page_json(total: usize, offset: usize, count: usize) -> Vec<u8> {
+        let groups: Vec<Value> = (offset..offset + count)
+            .map(|idx| {
+                json!({
+                    "id": format!("00000000-0000-4000-8000-{idx:012x}"),
+                    "title": format!("Album {idx:03}"),
+                    "primary-type": "Album",
+                    "secondary-types": [],
+                    "first-release-date": "2020-01-01",
+                    "artist-credit": [{
+                        "name": "Prolific",
+                        "joinphrase": "",
+                        "artist": {
+                            "id": LARGE_ARTIST,
+                            "name": "Prolific",
+                            "sort-name": "Prolific"
+                        }
+                    }]
+                })
+            })
+            .collect();
+        serde_json::to_vec(&json!({
+            "release-group-count": total,
+            "release-group-offset": offset,
+            "release-groups": groups,
+        }))
+        .unwrap()
+    }
+
+    struct DiscographyWire {
+        page0_calls: AtomicUsize,
+        page1_calls: AtomicUsize,
+        page1_entered: Notify,
+        page1_release: Notify,
+        hold_page1: AtomicBool,
+        page1_status: AtomicU16,
+        page0_body: Mutex<Vec<u8>>,
+        page1_body: Mutex<Vec<u8>>,
+    }
+
+    impl DiscographyWire {
+        fn new(page0_body: Vec<u8>, page1_body: Vec<u8>) -> Self {
+            Self {
+                page0_calls: AtomicUsize::new(0),
+                page1_calls: AtomicUsize::new(0),
+                page1_entered: Notify::new(),
+                page1_release: Notify::new(),
+                hold_page1: AtomicBool::new(true),
+                page1_status: AtomicU16::new(400),
+                page0_body: Mutex::new(page0_body),
+                page1_body: Mutex::new(page1_body),
+            }
+        }
+
+        fn page0_calls(&self) -> usize {
+            self.page0_calls.load(Ordering::SeqCst)
+        }
+
+        fn page1_calls(&self) -> usize {
+            self.page1_calls.load(Ordering::SeqCst)
+        }
+    }
+
+    impl Wire for DiscographyWire {
+        fn send<'a>(
+            &'a self,
+            prepared: Prepared<'a>,
+        ) -> std::pin::Pin<
+            Box<dyn std::future::Future<Output = Result<WireAnswer, WireError>> + Send + 'a>,
+        > {
+            Box::pin(async move {
+                let offset = prepared
+                    .url
+                    .query_pairs()
+                    .find(|(key, _)| key == "offset")
+                    .map(|(_, value)| value.into_owned())
+                    .unwrap_or_default();
+                let headers = vec![("content-type".to_owned(), "application/json".to_owned())];
+                if offset == "0" {
+                    self.page0_calls.fetch_add(1, Ordering::SeqCst);
+                    return Ok(WireAnswer {
+                        status: 200,
+                        headers,
+                        body: self.page0_body.lock().unwrap().clone(),
+                        peer_public: None,
+                    });
+                }
+                self.page1_calls.fetch_add(1, Ordering::SeqCst);
+                if self.hold_page1.load(Ordering::SeqCst) {
+                    self.page1_entered.notify_one();
+                    self.page1_release.notified().await;
+                }
+                let status = self.page1_status.load(Ordering::SeqCst);
+                let body = if status == 200 {
+                    self.page1_body.lock().unwrap().clone()
+                } else {
+                    br#"{"error":"bad request"}"#.to_vec()
+                };
+                Ok(WireAnswer {
+                    status,
+                    headers,
+                    body,
+                    peer_public: None,
+                })
+            })
+        }
+    }
+
+    let mb = "http://127.0.0.1:9/ws/2";
+    let wire = Arc::new(DiscographyWire::new(
+        page_json(105, 0, 100),
+        page_json(105, 100, 5),
+    ));
+    let clock = Arc::new(ManualClock::at(1_790_000_000_000));
+    let providers = Arc::new(Providers::unpaced_on(
+        wire.clone(),
+        clock.clone(),
+        ProviderEndpoints::closed(),
+    ));
+    let dir = crate::common::ScratchDir::new("reads-catalog-warming-page0");
+    crate::common::migrated_db(&dir.join("app.db"));
+    let rig = AuthRig::new("reads-catalog-warming-page0").await;
+    rig.seed_user("ada", Role::User).await;
+    let catalog = catalog_on(
+        Upstream::new(
+            providers.clone(),
+            Arc::new(test_settings(mb)),
+            crate::common::listening_store(&rig.platform),
+        ),
+        &dir,
+    );
+    let view = user_view();
+    let mb_rows = || {
+        let cache = providers.cache.clone();
+        async move {
+            cache.forget(&[]).await;
+            cache
+                .stats()
+                .await
+                .into_iter()
+                .find(|stats| stats.source == Source::MusicBrainz)
+                .map_or(0, |stats| stats.rows)
+        }
+    };
+
+    // 1. Active walk lasting longer than 30 s reuses page 0 in memory without
+    //    re-dialing MusicBrainz or persisting a partial row.
+    let first = catalog
+        .artist_releases(&view, LARGE_ARTIST, 0, 200)
+        .await
+        .expect("initial warming poll");
+    assert!(first.warming);
+    assert_eq!(first.source_total_count, None);
+    assert_eq!(first.albums.len(), 100);
+    assert_eq!(wire.page0_calls(), 1);
+
+    wire.page1_entered.notified().await;
+    assert_eq!(wire.page1_calls(), 1);
+
+    clock.advance(45_000);
+    for _ in 0..2 {
+        let poll = catalog
+            .artist_releases(&view, LARGE_ARTIST, 0, 200)
+            .await
+            .expect("poll during active walk");
+        assert!(poll.warming);
+        assert_eq!(poll.source_total_count, None);
+        assert_eq!(poll.albums.len(), 100);
+    }
+    assert_eq!(
+        wire.page0_calls(),
+        1,
+        "warming polls must reuse page 0 while the walker is running"
+    );
+    assert_eq!(wire.page1_calls(), 1);
+    assert_eq!(mb_rows().await, 0, "partial page 0 must never be persisted");
+
+    // 2. Walker failure (HTTP 400) enters a 30 s cooldown that keeps serving
+    //    page 0 from memory without re-dialing MusicBrainz.
+    wire.page1_release.notify_one();
+    for _ in 0..32 {
+        tokio::task::yield_now().await;
+    }
+
+    let during_cooldown = catalog
+        .artist_releases(&view, LARGE_ARTIST, 0, 200)
+        .await
+        .expect("poll right after walker failure");
+    assert!(during_cooldown.warming);
+    assert_eq!(during_cooldown.albums.len(), 100);
+    assert_eq!(wire.page0_calls(), 1);
+    assert_eq!(wire.page1_calls(), 1);
+
+    clock.advance(COOLDOWN_MS - 1);
+    let late_cooldown = catalog
+        .artist_releases(&view, LARGE_ARTIST, 0, 200)
+        .await
+        .expect("poll just before cooldown expiry");
+    assert!(late_cooldown.warming);
+    assert_eq!(late_cooldown.albums.len(), 100);
+    assert_eq!(
+        wire.page0_calls(),
+        1,
+        "failure cooldown must suppress page 0 refetches for 30 s"
+    );
+    assert_eq!(wire.page1_calls(), 1);
+    assert_eq!(mb_rows().await, 0);
+
+    // 3. After cooldown expiry, retry walks to completion and hands off the
+    //    complete discography immediately with zero extra calls.
+    wire.page1_status.store(200, Ordering::SeqCst);
+    wire.hold_page1.store(true, Ordering::SeqCst);
+    clock.advance(1);
+
+    let retry = catalog
+        .artist_releases(&view, LARGE_ARTIST, 0, 200)
+        .await
+        .expect("retry after cooldown expiry");
+    assert!(retry.warming);
+    assert_eq!(retry.albums.len(), 100);
+    assert_eq!(wire.page0_calls(), 2);
+
+    wire.page1_entered.notified().await;
+    assert_eq!(wire.page1_calls(), 2);
+
+    wire.page1_release.notify_one();
+    let mut done = catalog
+        .artist_releases(&view, LARGE_ARTIST, 0, 200)
+        .await
+        .expect("completion poll");
+    for _ in 0..64 {
+        if !done.warming {
+            break;
+        }
+        tokio::task::yield_now().await;
+        done = catalog
+            .artist_releases(&view, LARGE_ARTIST, 0, 200)
+            .await
+            .expect("completion poll");
+    }
+    assert!(!done.warming);
+    assert_eq!(done.source_total_count, Some(105));
+    assert_eq!(done.albums.len(), 105);
+    assert_eq!(wire.page0_calls(), 2);
+    assert_eq!(wire.page1_calls(), 2);
+    assert_eq!(mb_rows().await, 1);
+
+    // 4. Stale complete cache rows stay served over partial page 0 while a
+    //    refresh walk runs, and polls during the refresh reuse warming page 0.
+    *wire.page0_body.lock().unwrap() = page_json(106, 0, 100);
+    *wire.page1_body.lock().unwrap() = page_json(106, 100, 6);
+    wire.hold_page1.store(true, Ordering::SeqCst);
+    wire.page1_status.store(200, Ordering::SeqCst);
+    clock.advance(FRESH_MS + 1);
+
+    let stale = catalog
+        .artist_releases(&view, LARGE_ARTIST, 0, 200)
+        .await
+        .expect("stale refresh start");
+    assert!(
+        !stale.warming,
+        "stale complete row must beat partial page 0"
+    );
+    assert_eq!(stale.source_total_count, Some(105));
+    assert_eq!(stale.albums.len(), 105);
+    assert_eq!(wire.page0_calls(), 3);
+
+    wire.page1_entered.notified().await;
+    assert_eq!(wire.page1_calls(), 3);
+
+    let stale_poll = catalog
+        .artist_releases(&view, LARGE_ARTIST, 0, 200)
+        .await
+        .expect("stale poll while warming");
+    assert!(!stale_poll.warming, "stale complete row must stay served");
+    assert_eq!(stale_poll.source_total_count, Some(105));
+    assert_eq!(stale_poll.albums.len(), 105);
+    assert_eq!(
+        wire.page0_calls(),
+        3,
+        "stale refresh polls must reuse warming page 0"
+    );
+    assert_eq!(wire.page1_calls(), 3);
+
+    wire.page1_release.notify_one();
+    let mut refreshed = catalog
+        .artist_releases(&view, LARGE_ARTIST, 0, 200)
+        .await
+        .expect("refreshed poll");
+    for _ in 0..64 {
+        if refreshed.albums.len() == 106 {
+            break;
+        }
+        tokio::task::yield_now().await;
+        refreshed = catalog
+            .artist_releases(&view, LARGE_ARTIST, 0, 200)
+            .await
+            .expect("refreshed poll");
+    }
+    assert!(!refreshed.warming);
+    assert_eq!(refreshed.source_total_count, Some(106));
+    assert_eq!(refreshed.albums.len(), 106);
+    assert_eq!(wire.page0_calls(), 3);
+    assert_eq!(wire.page1_calls(), 3);
+}

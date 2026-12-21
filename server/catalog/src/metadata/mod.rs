@@ -85,9 +85,11 @@ pub struct PageSources {
 struct Inner {
     upstream: Upstream,
     local: LocalCatalog,
-    /// Discographies, tracklists and search listen counts being fetched
-    /// in the background.
+    /// Tracklists and search listen counts being fetched in the background.
     warming: Mutex<HashSet<String>>,
+    /// Large discographies being walked in the background (or cooling down
+    /// after a failed walk), holding page 0 so warming polls reuse it.
+    warming_discographies: Mutex<HashMap<String, artist::WarmingDiscography>>,
     /// While background fetches of search listen counts fail: when the
     /// last one started, so the next waits, and its failure is not logged
     /// again.
@@ -109,6 +111,7 @@ impl Catalog {
                 upstream,
                 local,
                 warming: Mutex::new(HashSet::new()),
+                warming_discographies: Mutex::new(HashMap::new()),
                 listens_failing: Mutex::new(None),
             }),
             follows,

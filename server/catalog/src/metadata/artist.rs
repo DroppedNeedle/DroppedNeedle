@@ -35,6 +35,10 @@ const MAX_RELEASE_GROUP_PAGES: u32 = 10;
 const BIO_LANGUAGE: &str = "en";
 /// Most tags and most aliases shown on the header.
 const MAX_TAGS: usize = 10;
+/// How long a failed discography walk keeps serving page 0 before retrying.
+const WARMING_FAILURE_COOLDOWN_MS: i64 = 30_000;
+/// Most in-memory warming or cooling-down discographies held at once.
+const MAX_WARMING_DISCOGRAPHIES: usize = 64;
 
 /// The cached projection of one MusicBrainz artist lookup. `None` is a
 /// definitive miss.
@@ -181,10 +185,76 @@ pub struct ReleaseGroupList {
     /// Release groups MusicBrainz lists for the artist, before filtering.
     #[serde(default)]
     pub total: u64,
-    /// Whether the walker is still fetching the rest. Such a list is never
-    /// stored.
+    /// Whether the walker is still fetching the rest (or cooling down after a
+    /// failure). True for in-memory warming page 0, which is never stored.
     #[serde(skip)]
     pub walking: bool,
+}
+
+/// In-memory page 0 held while a large discography walks or cools down after a
+/// failure. Both variants carry `complete: false, walking: true` so
+/// `complete_release_groups` returns `Ok(None)` and Discover never stores a
+/// partial page-0 list as complete.
+pub(super) enum WarmingDiscography {
+    Running(ReleaseGroupList),
+    Failed {
+        list: ReleaseGroupList,
+        until_ms: i64,
+    },
+}
+
+/// Removes a discography's `Running` entry if the walker panics or is dropped
+/// before polling to completion.
+struct WarmingGuard {
+    catalog: Catalog,
+    key: String,
+    armed: bool,
+}
+
+impl WarmingGuard {
+    /// Clear the entry after `walk_discography` has already queued the
+    /// complete row in `CacheDb`.
+    fn complete(mut self) {
+        self.armed = false;
+        self.catalog
+            .inner
+            .warming_discographies
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .remove(&self.key);
+    }
+
+    /// Transition `Running(list)` to a cooldown `Failed` entry in place so
+    /// polls keep reusing page 0 until `until_ms`.
+    fn fail(mut self, now_ms: i64) {
+        self.armed = false;
+        let until_ms = now_ms.saturating_add(WARMING_FAILURE_COOLDOWN_MS);
+        let mut warming = self
+            .catalog
+            .inner
+            .warming_discographies
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
+        if let Some(entry) = warming.get_mut(&self.key)
+            && let WarmingDiscography::Running(list) = entry
+        {
+            let list = std::mem::take(list);
+            *entry = WarmingDiscography::Failed { list, until_ms };
+        }
+    }
+}
+
+impl Drop for WarmingGuard {
+    fn drop(&mut self) {
+        if self.armed {
+            self.catalog
+                .inner
+                .warming_discographies
+                .lock()
+                .unwrap_or_else(|poison| poison.into_inner())
+                .remove(&self.key);
+        }
+    }
 }
 
 /// A discography split into the three sections the pages show, each
@@ -831,6 +901,16 @@ impl Catalog {
             Policy::DISCOGRAPHY,
             priority,
             move |priority| async move {
+                if let Some(list) = catalog.warming_discography(&store_key) {
+                    return Ok(Fetched::Partial(list));
+                }
+                // A walker may finish and queue the complete row between
+                // `get_or_fetch`'s cache read and this spawned flight running.
+                if let Some(bytes) = catalog.upstream().cache().get_bytes(&store_key).await
+                    && let Ok(list) = serde_json::from_slice::<ReleaseGroupList>(&bytes)
+                {
+                    return Ok(Fetched::Found(list));
+                }
                 let (client, _) = catalog.upstream().musicbrainz(priority);
                 let page = client
                     .browse_artist_release_groups(
@@ -863,13 +943,14 @@ impl Catalog {
                 }
                 // The first page stands in, unstored, until the walker
                 // stores the whole list.
-                catalog.spawn_discography_walker(artist, store_key, items.clone(), total);
-                Ok(Fetched::Partial(ReleaseGroupList {
+                let page0 = ReleaseGroupList {
                     items,
                     complete: false,
                     total,
                     walking: true,
-                }))
+                };
+                catalog.spawn_discography_walker(artist, store_key, page0.clone());
+                Ok(Fetched::Partial(page0))
             },
         )
         .await
@@ -946,39 +1027,83 @@ impl Catalog {
         }
     }
 
+    /// In-memory page 0 for an active walk or unexpired failure cooldown.
+    /// Expired `Failed` entries are removed on sight.
+    fn warming_discography(&self, key: &CacheKey) -> Option<ReleaseGroupList> {
+        let now_ms = self.upstream().cache().clock().now_ms();
+        let mut warming = self
+            .inner
+            .warming_discographies
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
+        match warming.get(key.as_str()) {
+            Some(WarmingDiscography::Running(list)) => Some(list.clone()),
+            Some(WarmingDiscography::Failed { list, until_ms }) if now_ms < *until_ms => {
+                Some(list.clone())
+            }
+            Some(WarmingDiscography::Failed { .. }) => {
+                warming.remove(key.as_str());
+                None
+            }
+            None => None,
+        }
+    }
+
     /// Fetch the rest of a large discography at background priority and
-    /// cache the whole list. One walker per artist; a failure logs and
-    /// stores nothing, so the next visit tries again. Each page is counted
-    /// against Discover's daily ceiling.
-    fn spawn_discography_walker(
-        &self,
-        artist: String,
-        key: CacheKey,
-        seed: Vec<ReleaseGroupItem>,
-        total: u64,
-    ) {
-        {
+    /// cache the whole list. One walker per artist; page 0 stays in memory
+    /// for the life of the walk and across a short cooldown after failure.
+    /// Each page is counted against Discover's daily ceiling.
+    fn spawn_discography_walker(&self, artist: String, key: CacheKey, page0: ReleaseGroupList) {
+        let now_ms = self.upstream().cache().clock().now_ms();
+        let (seed, total) = {
             let mut warming = self
                 .inner
-                .warming
+                .warming_discographies
                 .lock()
                 .unwrap_or_else(|poison| poison.into_inner());
-            if !warming.insert(key.as_str().to_owned()) {
-                return;
+            match warming.get(key.as_str()) {
+                Some(WarmingDiscography::Running(_)) => return,
+                Some(WarmingDiscography::Failed { until_ms, .. }) if now_ms < *until_ms => return,
+                Some(WarmingDiscography::Failed { .. }) | None => {}
             }
-        }
+            warming.retain(|_, entry| {
+                !matches!(entry, WarmingDiscography::Failed { until_ms, .. } if *until_ms <= now_ms)
+            });
+            if warming.len() >= MAX_WARMING_DISCOGRAPHIES {
+                let oldest_failed = warming
+                    .iter()
+                    .filter_map(|(entry_key, entry)| match entry {
+                        WarmingDiscography::Failed { until_ms, .. } => Some((*until_ms, entry_key)),
+                        WarmingDiscography::Running(_) => None,
+                    })
+                    .min_by_key(|(until_ms, _)| *until_ms)
+                    .map(|(_, entry_key)| entry_key.clone());
+                if let Some(evicted) = oldest_failed {
+                    warming.remove(&evicted);
+                } else {
+                    tracing::debug!(artist = %artist, "warming discographies full; skipping walk");
+                    return;
+                }
+            }
+            let seed = page0.items.clone();
+            let total = page0.total;
+            warming.insert(key.as_str().to_owned(), WarmingDiscography::Running(page0));
+            (seed, total)
+        };
+        let guard = WarmingGuard {
+            catalog: self.clone(),
+            key: key.as_str().to_owned(),
+            armed: true,
+        };
         let catalog = self.clone();
         tokio::spawn(async move {
-            let outcome = catalog.walk_discography(&artist, &key, seed, total).await;
-            if let Err(error) = outcome {
-                tracing::warn!(artist = %artist, %error, "discography walk failed; nothing stored");
+            match catalog.walk_discography(&artist, &key, seed, total).await {
+                Ok(()) => guard.complete(),
+                Err(error) => {
+                    tracing::warn!(artist = %artist, %error, "discography walk failed; nothing stored");
+                    guard.fail(catalog.upstream().cache().clock().now_ms());
+                }
             }
-            catalog
-                .inner
-                .warming
-                .lock()
-                .unwrap_or_else(|poison| poison.into_inner())
-                .remove(key.as_str());
         });
     }
 
