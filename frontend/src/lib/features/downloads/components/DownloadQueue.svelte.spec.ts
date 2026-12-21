@@ -160,6 +160,15 @@ describe('the held list on the Downloads queue', () => {
 		await renderWithQuery(DownloadQueue, {});
 
 		await expect.element(page.getByText('2 to decide', { exact: true })).toBeVisible();
+		const decideJump = page
+			.getByRole('navigation', { name: 'Jump to queue section' })
+			.getByRole('link', { name: '2 to decide' });
+		await expect.element(decideJump).toHaveAttribute('href', '#queue-to-decide');
+		onTestFinished(() =>
+			history.replaceState(history.state, '', `${location.pathname}${location.search}`)
+		);
+		await decideJump.click();
+		await expect.poll(() => location.hash).toBe('#queue-to-decide');
 
 		for (const [title, expires] of [
 			['Drift', DOWNLOAD_EXPIRES],
@@ -222,6 +231,20 @@ describe('finished downloads on the Downloads queue', () => {
 		await expect
 			.element(page.getByRole('button', { name: /^History/ }))
 			.toHaveTextContent("1 in your crate · 2 didn't make it");
+
+		const crateJump = page
+			.getByRole('navigation', { name: 'Jump to queue section' })
+			.getByRole('link', { name: '1 in your crate' });
+		await expect.element(crateJump).toHaveAttribute('href', '#queue-history');
+		await expect
+			.element(page.getByRole('article').filter({ hasText: 'Album done' }))
+			.not.toBeInTheDocument();
+		onTestFinished(() =>
+			history.replaceState(history.state, '', `${location.pathname}${location.search}`)
+		);
+		await crateJump.click();
+		await expect.element(page.getByRole('article').filter({ hasText: 'Album done' })).toBeVisible();
+		await expect.poll(() => location.hash).toBe('#queue-history');
 	});
 
 	it("links a stop to another user's download fetching the same album", async () => {

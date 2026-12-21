@@ -21,9 +21,11 @@
 		entries: HeldEntry[];
 		/** The download an entry can hunt again from, when it grabbed the wrong edition. */
 		retryTaskOf?: (entry: HeldEntry) => string | null;
+		/** Optional section anchor id for jump links. */
+		id?: string;
 	}
 
-	let { entries, retryTaskOf = () => null }: Props = $props();
+	let { entries, retryTaskOf = () => null, id }: Props = $props();
 
 	const recheckAll = createRecheckAllHeldMutation();
 	const recheckEntryIds = $derived(
@@ -169,7 +171,7 @@
 	}
 </script>
 
-<section>
+<section {id} class="scroll-mt-24">
 	<QueueSectionHead title="To decide" aside="files kept" count={entries.length}>
 		{#snippet actions()}
 			{#if recheckEntryIds.length > 0}

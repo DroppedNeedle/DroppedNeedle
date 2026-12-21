@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { tick } from 'svelte';
 	import { Download, RotateCcw, Square, Trash2 } from 'lucide-svelte';
 
 	import EmptyState from '$lib/ui/EmptyState.svelte';
@@ -108,20 +109,49 @@
 			.join(' · ')
 	);
 
+	type PulseItem = {
+		id: string;
+		n: number;
+		label: string;
+		tone: 'live' | 'wait' | 'quiet' | 'done';
+		opensHistory?: boolean;
+	};
+
 	const pulse = $derived(
-		[
-			{ n: sections.now_spinning.length, label: 'spinning', tone: 'live' },
-			{ n: sections.wanted.length, label: 'still hunting', tone: 'wait' },
-			{ n: sections.needs_you.length, label: 'needs you', tone: 'wait' },
-			{ n: held.length, label: 'to decide', tone: 'wait' },
-			{ n: sections.cueing.length, label: 'cueing up', tone: 'quiet' },
-			{ n: crateCount, label: 'in your crate', tone: 'done' }
-		].filter((p) => p.n > 0)
+		(
+			[
+				{ id: 'queue-spinning', n: sections.now_spinning.length, label: 'spinning', tone: 'live' },
+				{ id: 'queue-hunting', n: sections.wanted.length, label: 'still hunting', tone: 'wait' },
+				{ id: 'queue-needs-you', n: sections.needs_you.length, label: 'needs you', tone: 'wait' },
+				{ id: 'queue-to-decide', n: held.length, label: 'to decide', tone: 'wait' },
+				{ id: 'queue-cueing', n: sections.cueing.length, label: 'cueing up', tone: 'quiet' },
+				{
+					id: 'queue-history',
+					n: crateCount,
+					label: 'in your crate',
+					tone: 'done',
+					opensHistory: true
+				}
+			] satisfies PulseItem[]
+		).filter((p) => p.n > 0)
 	);
 
 	let historyOpen = $state(false);
 	let quarantineOpen = $state(false);
 	let clearQuarantineOpen = $state(false);
+
+	async function jumpTo(event: MouseEvent, item: PulseItem) {
+		event.preventDefault();
+		if (item.opensHistory && !historyOpen) {
+			historyOpen = true;
+			await tick();
+		}
+		const target = document.getElementById(item.id);
+		if (!target) return;
+		const still = matchMedia('(prefers-reduced-motion: reduce)').matches;
+		target.scrollIntoView({ behavior: still ? 'auto' : 'smooth', block: 'start' });
+		history.replaceState(history.state, '', `#${item.id}`);
+	}
 </script>
 
 <div class="space-y-9">
@@ -146,20 +176,24 @@
 			/>
 		{:else}
 			{#if pulse.length > 0}
-				<p class="dl-pulse">
-					{#each pulse as p, i (p.label)}
+				<nav class="dl-pulse" aria-label="Jump to queue section">
+					{#each pulse as p, i (p.id)}
 						{#if i > 0}<span class="dl-pulse__dot" aria-hidden="true">·</span>{/if}
-						<span class="dl-pulse__part" data-tone={p.tone}>
-							<span class="dl-pulse__n">{p.n}</span>
-							{p.label}
-						</span>
+						<a
+							href="#{p.id}"
+							class="dl-pulse__part"
+							data-tone={p.tone}
+							onclick={(e) => jumpTo(e, p)}
+						>
+							<span class="dl-pulse__text"><span class="dl-pulse__n">{p.n}</span> {p.label}</span>
+						</a>
 					{/each}
-				</p>
+				</nav>
 			{/if}
 
 			<!-- NOW SPINNING -->
 			{#if sections.now_spinning.length > 0}
-				<section>
+				<section id="queue-spinning" class="scroll-mt-24">
 					<QueueSectionHead title="Now spinning" count={sections.now_spinning.length} />
 					<div class="space-y-3">
 						{#if hero}<NowPressingHero task={hero} />{/if}
@@ -172,7 +206,7 @@
 
 			<!-- STILL HUNTING (auto-retry ladder; "Wanted" is the requests page's word) -->
 			{#if sections.wanted.length > 0}
-				<section>
+				<section id="queue-hunting" class="scroll-mt-24">
 					<QueueSectionHead
 						title="Still hunting"
 						aside="auto-retrying"
@@ -201,7 +235,7 @@
 
 			<!-- NEEDS YOU -->
 			{#if sections.needs_you.length > 0}
-				<section>
+				<section id="queue-needs-you" class="scroll-mt-24">
 					<QueueSectionHead
 						title="Needs you"
 						aside="pick a release"
@@ -217,12 +251,12 @@
 
 			<!-- HELD: files waiting for a decision -->
 			{#if held.length > 0}
-				<HeldSection entries={held} retryTaskOf={verdictTaskOf} />
+				<HeldSection id="queue-to-decide" entries={held} retryTaskOf={verdictTaskOf} />
 			{/if}
 
 			<!-- CUEING UP -->
 			{#if sections.cueing.length > 0}
-				<section>
+				<section id="queue-cueing" class="scroll-mt-24">
 					<QueueSectionHead title="Cueing up" count={sections.cueing.length} />
 					<div class="space-y-3">
 						{#each sections.cueing as task (task.id)}
@@ -236,7 +270,7 @@
 			{#if sections.history.length > 0 || quarantineCount > 0}
 				<div class={historyOpen || quarantineOpen ? 'space-y-9' : 'space-y-4'}>
 					{#if sections.history.length > 0}
-						<section>
+						<section id="queue-history" class="scroll-mt-24">
 							<QueueSectionHead
 								title="History"
 								note={historyLabel}
@@ -343,9 +377,32 @@
 	}
 	.dl-pulse__dot {
 		color: var(--dn-muted);
+		user-select: none;
 	}
 	.dl-pulse__part {
+		display: inline-flex;
+		align-items: baseline;
 		white-space: nowrap;
+		color: inherit;
+		border-radius: 3px;
+		padding: 0.125rem 0.0625rem;
+		text-decoration: none;
+		cursor: pointer;
+	}
+	.dl-pulse__text {
+		text-decoration: underline;
+		text-decoration-color: transparent;
+		text-underline-offset: 0.3em;
+		text-decoration-thickness: 1.5px;
+		transition: text-decoration-color 140ms ease;
+	}
+	.dl-pulse__part:hover .dl-pulse__text,
+	.dl-pulse__part:focus-visible .dl-pulse__text {
+		text-decoration-color: currentColor;
+	}
+	.dl-pulse__part:focus-visible {
+		outline: 2px solid var(--dn-focus);
+		outline-offset: 3px;
 	}
 	.dl-pulse__part[data-tone='live'],
 	.dl-pulse__n {
@@ -360,9 +417,14 @@
 	}
 	@media (max-width: 639px) {
 		.dl-pulse {
+			align-items: center;
 			gap: 0.125rem 0.625rem;
 			font-size: 0.8125rem;
 			letter-spacing: 0.08em;
+		}
+		.dl-pulse__part {
+			align-items: center;
+			min-height: 2.75rem;
 		}
 	}
 </style>
