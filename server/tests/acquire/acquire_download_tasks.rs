@@ -703,9 +703,33 @@ async fn queue_journey_scopes_explains_retries_and_clears() {
         "the done task, the cancelled retry and the failure it retried"
     );
 
+    let now_ms = (now_f64() * 1000.0) as i64;
+    journal
+        .db()
+        .write("test.seed_held", move |tx| {
+            tx.execute_batch(&format!(
+                "INSERT INTO acquire_held_entries (id, user_id, origin, group_key, \
+                   release_group_mbid, state, created_at, expires_at) \
+                 VALUES (1, 'u-bob', 'download', 'album:rg-bob-held', 'rg-bob-held', 'held', \
+                   {now_ms}, {now_ms} + 86400000);"
+            ))?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+
     let (_, body) = send(&journal, get("/api/v3/downloads/activity-summary", USER)).await;
     assert_eq!(body["failed_count"], 0);
     assert_eq!(body["active_count"], 0);
+    assert_eq!(
+        body["held_count"], 0,
+        "a non-admin's held count excludes another user's held entry: {body}"
+    );
+    let (_, body) = send(&journal, get("/api/v3/downloads/activity-summary", ADMIN)).await;
+    assert_eq!(
+        body["held_count"], 1,
+        "an admin's held count includes another user's held entry: {body}"
+    );
 }
 
 // Quarantine grouping, opaque plugin identities, keyset paging and group

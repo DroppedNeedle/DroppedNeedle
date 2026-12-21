@@ -319,7 +319,7 @@ export function createAlbumPageState(
 	// keyed both ways so a track row can find its held candidate the same way owned files match;
 	// asked whether or not a download source is on, as held files outlast one
 	const heldQuery = getHeldEntriesQuery(
-		() => ({ releaseGroupMbid: albumIdGetter() }),
+		() => ({ releaseGroupMbid: albumIdGetter(), all: authStore.isAdmin }),
 		() => !!albumIdGetter()
 	);
 	const heldFiles = $derived(

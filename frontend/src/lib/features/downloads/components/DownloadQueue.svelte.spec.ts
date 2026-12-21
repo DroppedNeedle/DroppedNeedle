@@ -153,7 +153,7 @@ beforeEach(() => {
 
 describe('the held list on the Downloads queue', () => {
 	it('shows a held download and a held upload as two entries with the same actions', async () => {
-		fakeApi({
+		const api = fakeApi({
 			'GET /api/v3/downloads/tasks': { items: [], page: 1, page_size: 100 },
 			'GET /api/v3/held': { entries: [download, upload] }
 		});
@@ -171,6 +171,9 @@ describe('the held list on the Downloads queue', () => {
 			await expect.element(card.getByRole('button', { name: 'Match…' })).toBeVisible();
 			await expect.element(card.getByRole('button', { name: 'Discard all' })).toBeVisible();
 		}
+
+		await expect.poll(() => api.calls('GET /api/v3/held').length).toBe(1);
+		expect(api.calls('GET /api/v3/held')[0]?.query.get('all')).toBeNull();
 	});
 });
 
@@ -726,7 +729,7 @@ describe('why a source was turned down', () => {
 });
 
 describe("an admin seeing another user's album-version hold", () => {
-	const RECORDING = '6d0b7a1e-0000-4000-8000-0000000001081';
+	const RECORDING = '6d0b7a1e-0000-4000-8000-000000001081';
 
 	it('asks for every held entry and offers Get it from the album', async () => {
 		authStore.setUser(
@@ -757,16 +760,43 @@ describe("an admin seeing another user's album-version hold", () => {
 			]
 		};
 		const api = fakeApi({
-			'GET /api/v3/downloads/tasks': { items: [], page: 1, page_size: 100 },
-			'GET /api/v3/held': { entries: [albumOnly] },
+			'GET /api/v3/downloads/tasks': {
+				items: [
+					task('task-1', {
+						user_id: 'listener-2',
+						download_type: 'track',
+						recording_mbid: RECORDING,
+						held_for_review: true
+					})
+				],
+				page: 1,
+				page_size: 100
+			},
+			'GET /api/v3/held': ({ query }) => ({
+				entries: query.get('all') === 'true' ? [albumOnly] : []
+			}),
+			'POST /api/v3/requests/tracks/{musicbrainz_id}/from-album': {
+				success: true,
+				message: 'Getting it from the album'
+			},
 			'GET /api/v3/downloads/quarantine': { items: [], next_cursor: null, total: null }
 		});
+		onTestFinished(() => toastStore.hide());
 
 		await renderWithQuery(DownloadQueue, {});
 
 		await expect.element(page.getByRole('button', { name: 'Get it from the album' })).toBeVisible();
+		await expect.element(page.getByRole('button', { name: /^Discard/ })).toBeVisible();
+		await expect.element(page.getByText("(another user's download)")).not.toBeInTheDocument();
 		await expect.poll(() => api.calls('GET /api/v3/held').length).toBe(1);
-		const [call] = api.calls('GET /api/v3/held');
-		expect(call?.query.get('all')).toBe('true');
+		expect(api.calls('GET /api/v3/held')[0]?.query.get('all')).toBe('true');
+
+		await page.getByRole('button', { name: 'Get it from the album' }).click();
+
+		await expect
+			.poll(() => api.calls('POST /api/v3/requests/tracks/{musicbrainz_id}/from-album').length)
+			.toBe(1);
+		const [fromAlbumCall] = api.calls('POST /api/v3/requests/tracks/{musicbrainz_id}/from-album');
+		expect(fromAlbumCall?.params).toEqual({ musicbrainz_id: RECORDING });
 	});
 });

@@ -715,10 +715,9 @@ impl DownloadStore<'_> {
                 .query_row(sql::ACTIVITY_COUNTS.text(), params![owner], |row| {
                     Ok((row.get(0)?, row.get(1)?))
                 })?;
-        // What the Downloads page lists: the viewer's own, plus the import
-        // folder's owner-less entries for an admin.
-        let held_count =
-            HeldRows::new(self.conn).count_open(Some(viewer.user_id.as_str()), viewer.admin)?;
+        // What the Downloads page lists: every user's open held entries (and
+        // owner-less import-folder ones) for an admin, or the viewer's own.
+        let held_count = HeldRows::new(self.conn).count_open(owner, viewer.admin)?;
         let mut stmt = self.conn.prepare_cached(sql::LANDED_ALBUMS.text())?;
         let landed = stmt
             .query_map(params![owner], |row| row.get::<_, String>(0))?
