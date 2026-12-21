@@ -245,13 +245,15 @@ const MAX_THEME_NAME_CHARS: usize = 64;
 /// do not make two names.
 fn checked_theme_name(raw: &str) -> Result<(String, String), AppearanceError> {
     let name = raw.trim();
+    let folded = fold_text(name);
     if name.is_empty()
+        || folded.is_empty()
         || name.chars().count() > MAX_THEME_NAME_CHARS
         || name.chars().any(char::is_control)
     {
         return Err(AppearanceError::ThemeNameInvalid);
     }
-    Ok((name.to_owned(), fold_text(name)))
+    Ok((name.to_owned(), folded))
 }
 
 /// A theme's sheet as stored: never empty, and through the same check (and
@@ -331,10 +333,10 @@ pub async fn create_theme(
     create: CssThemeCreate,
 ) -> Result<CssTheme, AppearanceError> {
     let (name, folded) = checked_theme_name(&create.name)?;
-    checked_theme_css(&create.css, rules)?;
     if !site.allow_user_css {
         return Err(AppearanceError::TurnedOff);
     }
+    checked_theme_css(&create.css, rules)?;
     let hash = theme_hash(&create.css);
     let theme = store
         .create_theme(user_id, &name, &folded, &create.css, &hash)
@@ -360,11 +362,11 @@ pub async fn update_theme(
         .await?
         .ok_or(AppearanceError::ThemeNotFound)?;
     let name = update.name.as_deref().map(checked_theme_name).transpose()?;
-    if let Some(css) = &update.css {
-        checked_theme_css(css, rules)?;
-    }
     if update.css.is_some() && !site.allow_user_css {
         return Err(AppearanceError::TurnedOff);
+    }
+    if let Some(css) = &update.css {
+        checked_theme_css(css, rules)?;
     }
     let css = update
         .css
@@ -384,10 +386,9 @@ pub async fn delete_theme(
     store.delete_theme(user_id, theme_id).await
 }
 
-/// Put one of the caller's themes on as their CSS: the stored sheet is
-/// checked again under the current rules, then saved through the usual
-/// path, so only their CSS (and its switch) changes. The theme row itself
-/// is never written.
+/// Put one of the caller's themes on as their CSS through the usual save,
+/// which checks the site switch and the sheet once so only their CSS (and
+/// its switch) changes. The theme row itself is never written.
 pub async fn apply_theme(
     store: &AppearanceStore,
     site: SiteAppearance,
@@ -399,10 +400,6 @@ pub async fn apply_theme(
         .get_theme(user_id, theme_id)
         .await?
         .ok_or(AppearanceError::ThemeNotFound)?;
-    check_sheet(&theme.css, Limit::User, rules)?;
-    if !site.allow_user_css {
-        return Err(AppearanceError::TurnedOff);
-    }
     save(
         store,
         site,

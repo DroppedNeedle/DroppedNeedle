@@ -29,17 +29,20 @@ Each part the check would refuse (see below) is underlined on its own line, with
 - **Save** stores the sheet. The message that confirms it has an Undo button, which puts back the sheet you had before.
 - If you leave the page with unsaved changes, the app asks first.
 
-The rail beside the editor (under it on a phone) has three tabs:
+The rail beside the editor (under it on a phone) has four tabs:
 
+- **Themes** lists your saved named CSS themes with Apply and a menu to update, rename, or delete each one.
 - **Variables** lists the theme's variables with their values in the theme you are using now, and a swatch for each colour. Type in the filter to narrow the list, and click one to insert `var(--name)` at the cursor.
 - **Snippets** inserts a starter rule at the cursor: square corners, compact lists, larger text and no decorations. Each one only uses the style hooks and variables, so it keeps working across releases.
 - **History** lists your last 10 saves, newest first, with when each was saved and its length. Restore loads one into the editor without saving it, so you can look at it with live preview and then save or cancel.
 
 ## CSS themes
 
-Profile > Appearance > CSS themes keeps named snapshots of your saved CSS: up to 50, listed by name. **Save current CSS as theme** stores the sheet you have saved, under a name you choose (1 to 64 characters; two of your themes cannot share a name that differs only by case, accents or spacing). **Apply** puts a snapshot back as your current CSS and switches it on, without changing the snapshot itself, your site CSS or anything else; the usual save history still records the change. Later edits to your current CSS never change a snapshot. **Rename** changes only the name, and **Delete** removes the snapshot while your current CSS stays as it is.
+Use **Save as theme** in Profile > Appearance > Custom CSS to snapshot whatever CSS is currently in the editor under a name (1 to 64 visible characters, up to 50 per person; two of your themes cannot share a name that differs only by case, accents, or spacing). Saved themes appear in the **Themes** tab of the editor rail.
 
-While the editor holds unsaved changes, applying a theme asks you to save or cancel them first, so a draft is never quietly replaced. While an admin has turned people's own CSS off, you can still list, rename and delete your themes, but you cannot save a new one or apply one.
+- **Apply** puts a snapshot back as your current CSS, switches **Use my CSS** on, records it in History, updates the editor, and shows an 8-second **Undo** toast to restore your previous CSS and enabled state. If the editor has unsaved edits, Apply asks once before replacing them.
+- Each theme's menu offers **Update with current CSS** (with a confirm), **Rename**, and **Delete**. Later edits to your current CSS never change a snapshot, and deleting a theme leaves your active CSS and save history as they are.
+- Your built-in theme (Dark, Light, Midnight, System), site CSS, and other appearance choices never change when you apply a theme. While an admin has turned people's own CSS off, you can still list, rename, and delete your themes, while **Save as theme**, **Apply**, and **Update with current CSS** are disabled and refused.
 
 ## Import and download
 

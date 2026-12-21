@@ -3,7 +3,7 @@
 // saved version comes back into the editor without being saved again.
 import { flushSync } from 'svelte';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { page } from 'vitest/browser';
+import { page, userEvent } from 'vitest/browser';
 import type { components } from '$lib/api/v3/openapi';
 import { AppearanceQueryKeyFactory } from '$lib/queries/featureKeys';
 import { queryClient } from '$lib/queries/QueryClient';
@@ -80,6 +80,7 @@ beforeEach(async () => {
 				custom_css: {
 					...stored.custom_css,
 					text: update.custom_css?.text ?? stored.custom_css.text,
+					enabled: update.custom_css?.enabled ?? stored.custom_css.enabled,
 					saved_at: Date.now()
 				}
 			};
@@ -96,9 +97,13 @@ beforeEach(async () => {
 					problems: [{ what: 'function:url', line: 1 }]
 				});
 			}
+			const name = create.name.trim();
+			if (themes.some((candidate) => candidate.name.toLowerCase() === name.toLowerCase())) {
+				return apiError(409, 'CSS_THEME_NAME_TAKEN', 'You already have a theme with that name.');
+			}
 			const theme: CssTheme = {
 				id: `theme-${++themeSeq}`,
-				name: create.name.trim(),
+				name,
 				css: create.css,
 				revision: 1,
 				content_hash: 'fake-hash',
@@ -222,110 +227,107 @@ async function saveCss(text: string): Promise<void> {
 	await expect.element(page.getByText('CSS saved.')).toBeVisible();
 }
 
-async function saveCurrentAsTheme(name: string): Promise<void> {
-	await page.getByRole('button', { name: 'Save current CSS as theme' }).click();
-	const dialog = page.getByRole('dialog', { name: 'Save current CSS as a theme' });
-	await dialog.getByRole('textbox', { name: 'Theme name' }).fill(name);
-	await dialog.getByRole('button', { name: 'Save theme' }).click();
-}
-
 describe('CSS themes', () => {
-	it('shows the empty state and cannot save an empty sheet', async () => {
-		await expect.element(page.getByText('No CSS themes yet.')).toBeVisible();
-		await expect
-			.element(page.getByRole('button', { name: 'Save current CSS as theme' }))
-			.toBeDisabled();
-	});
+	it('saves a draft via Enter, confirms discarding unsaved edits on Apply, and Undo restores CSS and enabled state', async () => {
+		const saveAsTheme = page.getByRole('button', { name: 'Save as theme' });
+		await expect.element(saveAsTheme).toBeDisabled();
 
-	it('creates a theme from the saved CSS and applying it updates the editor', async () => {
-		await saveCss(':root { --dn-theme-a: 1px; }');
-		await saveCurrentAsTheme('Alpha');
-		await expect.element(page.getByText('Alpha')).toBeVisible();
-		expect(api.calls('POST /api/v3/me/appearance/css-themes').map((call) => call.body)).toEqual([
-			{ name: 'Alpha', css: ':root { --dn-theme-a: 1px; }' }
-		]);
-
-		await saveCss(':root { --dn-theme-b: 2px; }');
-		await page.getByRole('button', { name: 'Apply Alpha' }).click();
-		await expect
-			.poll(() => api.calls('POST /api/v3/me/appearance/css-themes/{theme_id}/apply').length)
-			.toBe(1);
-		await expect.element(page.getByText('CSS theme applied.')).toBeVisible();
-		await expect.element(editor()).toHaveTextContent(':root { --dn-theme-a: 1px; }');
-		await expect.poll(() => token('--dn-theme-a')).toBe('1px');
-	});
-
-	it('blocks applying while the CSS editor holds unsaved edits', async () => {
-		await saveCss(':root { --dn-theme-a: 1px; }');
-		await saveCurrentAsTheme('Alpha');
-		await expect.element(page.getByText('Alpha')).toBeVisible();
-
-		await editor().fill(':root { --dn-theme-draft: 9px; }');
-		await page.getByRole('button', { name: 'Apply Alpha' }).click();
-		await expect
-			.element(page.getByText('Save or cancel your unsaved CSS changes before applying a theme.'))
-			.toBeVisible();
-		expect(api.calls('POST /api/v3/me/appearance/css-themes/{theme_id}/apply')).toEqual([]);
-
-		await page.getByRole('button', { name: 'Cancel' }).click();
-		await page.getByRole('button', { name: 'Apply Alpha' }).click();
-		await expect
-			.poll(() => api.calls('POST /api/v3/me/appearance/css-themes/{theme_id}/apply').length)
-			.toBe(1);
-	});
-
-	it('renames a theme in place', async () => {
-		await saveCss(':root { --dn-theme-a: 1px; }');
-		await saveCurrentAsTheme('Alpha');
-		await page.getByRole('button', { name: 'Rename Alpha' }).click();
-		const dialog = page.getByRole('dialog', { name: 'Rename CSS theme' });
-		await dialog.getByRole('textbox', { name: 'Theme name' }).fill('Beta');
-		await dialog.getByRole('button', { name: 'Save name' }).click();
-
-		await expect.element(page.getByText('Beta')).toBeVisible();
-		await expect.element(page.getByText('Alpha')).not.toBeInTheDocument();
-		const renames = api.calls('PUT /api/v3/me/appearance/css-themes/{theme_id}');
-		expect(renames.map((call) => call.body)).toEqual([{ name: 'Beta' }]);
-		expect(renames[0].params).toEqual({ theme_id: 'theme-1' });
-	});
-
-	it('deletes a theme only after confirming', async () => {
-		await saveCss(':root { --dn-theme-a: 1px; }');
-		await saveCurrentAsTheme('Alpha');
-		await page.getByRole('button', { name: 'Delete Alpha' }).click();
-		const dialog = page.getByRole('dialog', { name: 'Delete this CSS theme?' });
-		await expect
-			.element(dialog.getByText('Delete "Alpha"? Your current CSS stays as it is.'))
-			.toBeVisible();
-		await dialog.getByRole('button', { name: 'Delete theme' }).click();
-
-		await expect.element(page.getByText('No CSS themes yet.')).toBeVisible();
-		expect(api.calls('DELETE /api/v3/me/appearance/css-themes/{theme_id}')).toHaveLength(1);
-		expect(themes).toEqual([]);
-	});
-
-	it('shows the refusal when the saved sheet is refused as a theme', async () => {
+		// Turn Use my CSS off and save an initial sheet so Undo verifies both text and enabled.
 		stored = {
 			...stored,
-			custom_css: { text: 'b { background: url(x.png); }', enabled: true, saved_at: Date.now() }
+			custom_css: { text: ':root { --dn-theme-old: 9px; }', enabled: false, saved_at: Date.now() }
 		};
 		await queryClient.invalidateQueries({
 			queryKey: AppearanceQueryKeyFactory.mine('user-css')
 		});
+		await expect.element(page.getByRole('checkbox', { name: 'Use my CSS' })).not.toBeChecked();
+
+		await editor().fill(':root { --dn-theme-a: 1px; }');
+		await saveAsTheme.click();
+		const createDialog = page.getByRole('dialog', { name: 'Save CSS theme' });
+		const nameInput = createDialog.getByRole('textbox', { name: 'Theme name' });
+		await nameInput.fill('Alpha');
+		await userEvent.keyboard('{Enter}');
+
+		const themeList = page.getByRole('list', { name: 'Saved CSS themes' });
 		await expect
-			.element(page.getByRole('button', { name: 'Save current CSS as theme' }))
-			.toBeEnabled();
-		await saveCurrentAsTheme('Bad');
-		const dialog = page.getByRole('dialog', { name: 'Save current CSS as a theme' });
-		await expect.element(dialog.getByText('Not allowed: url().')).toBeVisible();
-		expect(themes).toEqual([]);
+			.element(page.getByRole('tab', { name: /^Themes\b/ }))
+			.toHaveAttribute('aria-selected', 'true');
+		await expect.element(themeList.getByText('Alpha', { exact: true })).toBeVisible();
+		expect(api.calls('POST /api/v3/me/appearance/css-themes').map((call) => call.body)).toEqual([
+			{ name: 'Alpha', css: ':root { --dn-theme-a: 1px; }' }
+		]);
+
+		// Submitting a duplicate name shows an error; Cancel and reopening clears input and error.
+		await saveAsTheme.click();
+		await nameInput.fill('Alpha');
+		await userEvent.keyboard('{Enter}');
+		await expect
+			.element(createDialog.getByText('You already have a theme with that name.'))
+			.toBeVisible();
+		await createDialog.getByRole('button', { name: 'Cancel' }).click();
+		await saveAsTheme.click();
+		await expect.element(nameInput).toHaveValue('');
+		await expect
+			.element(createDialog.getByText('You already have a theme with that name.'))
+			.not.toBeInTheDocument();
+		await createDialog.getByRole('button', { name: 'Cancel' }).click();
+
+		// Keep unsaved edits in the editor so Apply asks before replacing them.
+		await editor().fill(':root { --dn-theme-draft: 5px; }');
+		await page.getByRole('button', { name: 'Apply Alpha' }).click();
+		const discardDialog = page.getByRole('dialog', { name: 'Discard unsaved CSS?' });
+		await expect.element(discardDialog).toBeVisible();
+		expect(api.calls('POST /api/v3/me/appearance/css-themes/{theme_id}/apply')).toEqual([]);
+
+		await discardDialog.getByRole('button', { name: 'Discard and apply' }).click();
+		await expect
+			.poll(() => api.calls('POST /api/v3/me/appearance/css-themes/{theme_id}/apply').length)
+			.toBe(1);
+		await expect.element(page.getByText('Applied "Alpha".')).toBeVisible();
+		await expect.element(editor()).toHaveTextContent(':root { --dn-theme-a: 1px; }');
+		await expect.poll(() => token('--dn-theme-a')).toBe('1px');
+		await expect.element(page.getByRole('checkbox', { name: 'Use my CSS' })).toBeChecked();
+
+		await page.getByRole('button', { name: 'Undo' }).click();
+		await expect
+			.poll(() => api.calls('PUT /api/v3/me/appearance').at(-1)?.body)
+			.toEqual({ custom_css: { text: ':root { --dn-theme-old: 9px; }', enabled: false } });
+		await expect.poll(() => token('--dn-theme-a')).toBe('');
+		await expect.element(page.getByRole('checkbox', { name: 'Use my CSS' })).not.toBeChecked();
 	});
 
-	it('turned off: saving and applying are disabled, renaming stays', async () => {
+	it('updates, renames via Enter, enforces allow_user_css off, and deletes while keeping active CSS', async () => {
 		await saveCss(':root { --dn-theme-a: 1px; }');
-		await saveCurrentAsTheme('Alpha');
-		await expect.element(page.getByText('Alpha')).toBeVisible();
+		await page.getByRole('button', { name: 'Save as theme' }).click();
+		const createDialog = page.getByRole('dialog', { name: 'Save CSS theme' });
+		const createInput = createDialog.getByRole('textbox', { name: 'Theme name' });
+		await createInput.fill('Alpha');
+		await userEvent.keyboard('{Enter}');
+		const themeList = page.getByRole('list', { name: 'Saved CSS themes' });
+		await expect.element(themeList.getByText('Alpha', { exact: true })).toBeVisible();
 
+		await editor().fill(':root { --dn-theme-b: 2px; }');
+		await page.getByLabelText('Actions for Alpha').click();
+		await page.getByRole('menuitem', { name: 'Update with current CSS' }).click();
+		const updateDialog = page.getByRole('dialog', { name: 'Update CSS theme?' });
+		await updateDialog.getByRole('button', { name: 'Update theme' }).click();
+		await expect.element(page.getByText('Updated "Alpha".')).toBeVisible();
+
+		await page.getByLabelText('Actions for Alpha').click();
+		await page.getByRole('menuitem', { name: 'Rename' }).click();
+		const renameDialog = page.getByRole('dialog', { name: 'Rename CSS theme' });
+		const renameInput = renameDialog.getByRole('textbox', { name: 'Theme name' });
+		await renameInput.fill('Beta');
+		await userEvent.keyboard('{Enter}');
+		await expect.element(themeList.getByText('Beta', { exact: true })).toBeVisible();
+		await expect.element(themeList.getByText('Alpha', { exact: true })).not.toBeInTheDocument();
+
+		expect(
+			api.calls('PUT /api/v3/me/appearance/css-themes/{theme_id}').map((call) => call.body)
+		).toEqual([{ css: ':root { --dn-theme-b: 2px; }' }, { name: 'Beta' }]);
+
+		// When user CSS is turned off, Save/Apply/Update disable while Rename/Delete stay usable.
 		stored = {
 			...stored,
 			site: { css: '', allow_user_css: false, direct_remote_images: true }
@@ -333,11 +335,24 @@ describe('CSS themes', () => {
 		await queryClient.invalidateQueries({
 			queryKey: AppearanceQueryKeyFactory.mine('user-css')
 		});
-		await expect.element(page.getByText('You can rename or delete your themes')).toBeVisible();
+		await expect.element(page.getByRole('button', { name: 'Save as theme' })).toBeDisabled();
+		await expect.element(page.getByRole('button', { name: 'Apply Beta' })).toBeDisabled();
+		await page.getByLabelText('Actions for Beta').click();
 		await expect
-			.element(page.getByRole('button', { name: 'Save current CSS as theme' }))
+			.element(page.getByRole('menuitem', { name: 'Update with current CSS' }))
 			.toBeDisabled();
-		await expect.element(page.getByRole('button', { name: 'Apply Alpha' })).toBeDisabled();
-		await expect.element(page.getByRole('button', { name: 'Rename Alpha' })).toBeEnabled();
+		await expect.element(page.getByRole('menuitem', { name: 'Rename' })).toBeEnabled();
+		await page.getByRole('menuitem', { name: 'Delete' }).click();
+
+		const deleteDialog = page.getByRole('dialog', { name: 'Delete CSS theme?' });
+		await expect
+			.element(
+				deleteDialog.getByText('Delete "Beta"? Your current CSS and save history will not change.')
+			)
+			.toBeVisible();
+		await deleteDialog.getByRole('button', { name: 'Delete', exact: true }).click();
+		await expect.element(page.getByText('No themes saved yet.')).toBeVisible();
+		expect(api.calls('DELETE /api/v3/me/appearance/css-themes/{theme_id}')).toHaveLength(1);
+		expect(stored.custom_css.text).toBe(':root { --dn-theme-a: 1px; }');
 	});
 });

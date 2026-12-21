@@ -7,7 +7,6 @@
 <script lang="ts">
 	import {
 		getMyAppearanceQuery,
-		getMyCssThemesQuery,
 		trackPopularityFlames
 	} from '$lib/features/profile/queries/appearance.svelte';
 	import { flamesSaveFailed } from '$lib/features/profile/state/appearance.svelte';
@@ -17,7 +16,6 @@
 	import { getSectionPrefsQuery } from '$lib/features/settings/queries/section-prefs.svelte';
 	import { authStore } from '$lib/stores/authStore.svelte';
 	import { themeStore } from '$lib/stores/theme.svelte';
-	import CssThemesSection from './CssThemesSection.svelte';
 	import CustomCssSection from './CustomCssSection.svelte';
 	import SectionPrefsManager from './SectionPrefsManager.svelte';
 	import ThemeChooser from './ThemeChooser.svelte';
@@ -26,7 +24,6 @@
 	createProfileSection('appearance');
 
 	const appearance = getMyAppearanceQuery();
-	const themes = getMyCssThemesQuery();
 	const prefsQuery = getSectionPrefsQuery();
 
 	const THEMES = { dark: 'Dark', light: 'Light', midnight: 'Midnight', system: 'System' };
@@ -95,27 +92,6 @@
 		{/snippet}
 		{#key authStore.user?.id}
 			{#if authStore.user}<CustomCssSection />{/if}
-		{/key}
-	</SettingsRow>
-	<SettingsRow block="css-themes">
-		{#snippet value()}
-			{#if !appearance.data}
-				<SettingsValue loading={!appearance.isError} failed={appearance.isError} />
-			{:else if !appearance.data.site.allow_user_css}
-				<SettingsValue quiet="Turned off on this server" />
-			{:else if !themes.data}
-				<SettingsValue loading={!themes.isError} failed={themes.isError} />
-			{:else if themes.data.length === 0}
-				<SettingsValue quiet="None" />
-			{:else}
-				<SettingsValue
-					text={themes.data.length === 1 ? '1 theme' : `${themes.data.length} themes`}
-					quiet="saved"
-				/>
-			{/if}
-		{/snippet}
-		{#key authStore.user?.id}
-			{#if authStore.user}<CssThemesSection />{/if}
 		{/key}
 	</SettingsRow>
 </div>

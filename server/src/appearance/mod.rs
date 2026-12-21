@@ -7,6 +7,7 @@
 //!   every flame on album pages).
 //!   Each save that changes the CSS to something not empty is kept in
 //!   `app_custom_css_saves`, the newest ten per person.
+//!   Each person's named CSS snapshots (up to 50) live in `app_css_themes`.
 //! - The site CSS and the switch that lets people add their own are the
 //!   `appearance` settings section. It controls none of the work a section
 //!   that cannot be read holds back, so such a section reads as no site CSS

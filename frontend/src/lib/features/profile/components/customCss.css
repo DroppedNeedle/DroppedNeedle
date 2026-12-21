@@ -19,6 +19,9 @@
 	gap: 1rem;
 	margin-top: 0.75rem;
 }
+.css-top {
+	display: contents;
+}
 .css-switches {
 	grid-area: switches;
 	display: flex;
@@ -102,16 +105,27 @@
 	.css-rail [role='tab'] {
 		min-height: 2.75rem;
 	}
+	.css-rail-list .btn-circle {
+		min-width: 2.75rem;
+	}
 }
 
 @container (min-width: 40rem) {
 	.css-layout {
 		grid-template-columns: minmax(0, 1fr) 18rem;
 		grid-template-areas:
-			'switches files'
+			'top top'
 			'editor rail'
 			'footer footer';
 		align-items: start;
+	}
+	.css-top {
+		grid-area: top;
+		display: flex;
+		flex-wrap: wrap;
+		align-items: center;
+		justify-content: space-between;
+		gap: 0.5rem 1rem;
 	}
 	.css-files {
 		justify-content: flex-end;
