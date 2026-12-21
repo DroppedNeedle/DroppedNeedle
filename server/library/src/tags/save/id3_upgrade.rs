@@ -525,7 +525,7 @@ pub(super) fn upgrade_to_v24(tag: &DeepId3) -> Result<Upgrade, Refusal> {
         }
         for index in &sources {
             let src_key = frame_key(&tag.frames[*index]);
-            if tag.conflicting_text_keys.contains(&src_key) {
+            if tag.is_conflicting_key(&src_key) {
                 return Err(Refusal::NoByteInventory {
                     detail: format!("duplicate conflicting {src_key} frames cannot be upgraded"),
                 });

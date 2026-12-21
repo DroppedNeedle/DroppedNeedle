@@ -6147,6 +6147,156 @@ fn mixed_v23_duplicates_and_case_colliding_txxx_handling() {
         .expect("editing case-colliding TXXX saves and verifies without VerifyMismatch");
     let after = tags::read_document(track_file(&txxx_case)).expect("read after TXXX save");
     assert_eq!(after.values[&TagField::Barcode], vec!["999".to_owned()]);
+
+    // 4. Equal-value, equal-status case-variant `TXXX` frames merge into one,
+    //    keeping the canonical Picard spelling regardless of frame order.
+    let artists_first = [
+        ("TIT2", latin1(&["Equal TXXX"])),
+        ("TXXX", txxx("ARTISTS", "Alpha\0Beta")),
+        ("TXXX", txxx("Artists", "Alpha\0Beta")),
+    ];
+    let mixed_first = [
+        ("TIT2", latin1(&["Equal TXXX"])),
+        ("TXXX", txxx("Artists", "Alpha\0Beta")),
+        ("TXXX", txxx("ARTISTS", "Alpha\0Beta")),
+    ];
+    for (name, frames) in [
+        ("equal-txxx-canonical-first", artists_first.as_slice()),
+        ("equal-txxx-mixed-first", mixed_first.as_slice()),
+    ] {
+        let (_d, path) = raw_id3_mp3(name, 4, frames);
+        let edit_equal_title = [TagEdit::set_title("Equal TXXX Updated")];
+        tags::save::check_file_writable(track_file(&path), &edit_equal_title, None)
+            .unwrap_or_else(|err| panic!("{name} passes preflight: {err}"));
+        tags::save_tags(&path, &edit_equal_title)
+            .unwrap_or_else(|err| panic!("{name} saves: {err}"));
+        let doc = tags::read_document(track_file(&path)).expect("read saved equal TXXX");
+        assert_eq!(
+            doc.values[&TagField::Artists],
+            vec!["Alpha".to_owned(), "Beta".to_owned()],
+            "{name}"
+        );
+        assert_eq!(
+            id3_txxx_values(&path, "ARTISTS"),
+            vec!["Alpha".to_owned(), "Beta".to_owned()],
+            "{name}: canonical ARTISTS survives"
+        );
+        assert!(
+            id3_txxx_values(&path, "Artists").is_empty(),
+            "{name}: non-canonical Artists removed"
+        );
+    }
+
+    //    Pure ID3v2.3 single-valued equal-value case variants stay ID3v2.3 and
+    //    preserve the canonical spelling.
+    let (_d_v23_eq, v23_equal) = raw_id3_mp3(
+        "equal-txxx-v23-mixed-first",
+        3,
+        &[
+            ("TIT2", latin1(&["Equal v23 TXXX"])),
+            ("TXXX", txxx("Artists", "Alpha")),
+            ("TXXX", txxx("ARTISTS", "Alpha")),
+        ],
+    );
+    let edit_v23_title = [TagEdit::set_title("Equal v23 TXXX Updated")];
+    tags::save::check_file_writable(track_file(&v23_equal), &edit_v23_title, None)
+        .expect("v2.3 equal-value case-variant TXXX passes preflight");
+    tags::save_tags(&v23_equal, &edit_v23_title).expect("v2.3 equal-value case-variant TXXX saves");
+    assert_eq!(
+        inspect_id3_bytes(&std::fs::read(&v23_equal).expect("read v23 bytes"))
+            .expect("inspect v23")
+            .version_major,
+        3,
+        "single-valued equal-value merge stays ID3v2.3"
+    );
+    assert_eq!(
+        id3_txxx_values(&v23_equal, "ARTISTS"),
+        vec!["Alpha".to_owned()]
+    );
+    assert!(id3_txxx_values(&v23_equal, "Artists").is_empty());
+
+    // 5. 3+ frame mixed case-variant conflicts keep every frame intact and
+    //    refuse untouched saves until the field itself is edited.
+    let (_d_multi, multi_conflict) = raw_id3_mp3(
+        "multi-frame-case-variant-txxx-conflict",
+        4,
+        &[
+            ("TIT2", latin1(&["Multi Conflict"])),
+            ("TXXX", txxx("ARTISTS", "A")),
+            ("TXXX", txxx("Artists", "B")),
+            ("TXXX", txxx("artists", "A")),
+            ("TXXX", txxx("ArTiStS", "A")),
+        ],
+    );
+    let err = tags::save::check_file_writable(track_file(&multi_conflict), &edit_title, None)
+        .expect_err("3+ frame case-variant conflict refuses at preflight");
+    assert!(matches!(err, TagsError::SaveRefused { .. }), "{err:?}");
+    let save_err = tags::save_tags(&multi_conflict, &edit_title)
+        .expect_err("3+ frame case-variant conflict refuses on save");
+    assert!(
+        matches!(save_err, TagsError::SaveRefused { .. }),
+        "{save_err:?}"
+    );
+    let multi_doc =
+        tags::read_document(track_file(&multi_conflict)).expect("read conflicting multi TXXX");
+    assert_eq!(multi_doc.values[&TagField::Artists], vec!["A".to_owned()]);
+    assert_eq!(
+        id3_frames(&multi_conflict)
+            .1
+            .iter()
+            .filter(|(id, _)| id == "TXXX")
+            .count(),
+        4,
+        "all 4 conflicting TXXX frames stay intact on disk"
+    );
+    let (_d_custom, custom_conflict) = raw_id3_mp3(
+        "multi-frame-custom-txxx-conflict",
+        4,
+        &[
+            ("TIT2", latin1(&["Custom Conflict"])),
+            ("TXXX", txxx("CUSTOM", "A")),
+            ("TXXX", txxx("Custom", "B")),
+            ("TXXX", txxx("custom", "A")),
+            ("TXXX", txxx("CuStOm", "A")),
+        ],
+    );
+    let custom_doc =
+        tags::read_document(track_file(&custom_conflict)).expect("read custom multi conflict");
+    for key in [
+        "id3:TXXX:CUSTOM",
+        "id3:TXXX:Custom",
+        "id3:TXXX:custom",
+        "id3:TXXX:CuStOm",
+    ] {
+        assert!(
+            custom_doc.native.contains_key(key),
+            "read_document must keep conflicting frame {key}: {:?}",
+            custom_doc.native
+        );
+    }
+    let edit_artists = [
+        TagEdit::set_title("Multi Conflict Updated"),
+        TagEdit::new(TagField::Artists, vec!["New Artist".to_owned()]),
+    ];
+    tags::save::check_file_writable(track_file(&multi_conflict), &edit_artists, None)
+        .expect("editing Artists covers the 3+ frame case-variant conflict");
+    tags::save_tags(&multi_conflict, &edit_artists)
+        .expect("editing Artists saves all 3+ case variants away");
+    let resolved =
+        tags::read_document(track_file(&multi_conflict)).expect("read resolved multi conflict");
+    assert_eq!(
+        resolved.values[&TagField::Artists],
+        vec!["New Artist".to_owned()]
+    );
+    assert_eq!(
+        id3_frames(&multi_conflict)
+            .1
+            .iter()
+            .filter(|(id, _)| id == "TXXX")
+            .count(),
+        1,
+        "editing Artists collapses all 4 conflicting frames to one"
+    );
 }
 
 /// An Ogg stream whose extension names the other codec (Opus in `.ogg`,
@@ -6958,70 +7108,4 @@ fn mp3_leading_tags_over_max_raw_header_bytes_refused_before_reading() {
             .unwrap_err();
         assert!(err.to_string().contains("exceeds"), "{name}: {err}");
     }
-}
-
-/// Two `TXXX` frames whose descriptions differ only in case and whose values
-/// are identical merge like exact duplicates, so a title-only save no longer
-/// refuses the album for "duplicate conflicting TXXX frames".
-#[test]
-fn case_variant_txxx_with_equal_values_merges() {
-    let txxx = |desc: &str, val: &str| {
-        let mut payload = vec![3u8]; // UTF-8
-        payload.extend_from_slice(desc.as_bytes());
-        payload.push(0);
-        payload.extend_from_slice(val.as_bytes());
-        payload
-    };
-    let (_d, equal) = raw_id3_mp3(
-        "case-variant-txxx-equal",
-        4,
-        &[
-            ("TIT2", latin1(&["Equal TXXX"])),
-            ("TXXX", txxx("ARTISTS", "Alpha\0Beta")),
-            ("TXXX", txxx("Artists", "Alpha\0Beta")),
-        ],
-    );
-    let edit_title = [TagEdit::set_title("Equal TXXX Updated")];
-    tags::save::check_file_writable(track_file(&equal), &edit_title, None)
-        .expect("case-variant TXXX with equal values passes preflight");
-    tags::save_tags(&equal, &edit_title).expect("case-variant TXXX with equal values saves");
-    let doc = tags::read_document(track_file(&equal)).expect("read saved equal TXXX");
-    assert_eq!(
-        doc.values[&TagField::Artists],
-        vec!["Alpha".to_owned(), "Beta".to_owned()]
-    );
-    let upper = id3_txxx_values(&equal, "ARTISTS");
-    let lower = id3_txxx_values(&equal, "Artists");
-    assert_eq!(
-        upper.len() + lower.len(),
-        2,
-        "one merged frame keeps both values"
-    );
-
-    // Different values stay a conflict: an unedited save refuses, and editing
-    // the field replaces both case variants with the new value.
-    let (_d2, different) = raw_id3_mp3(
-        "case-variant-txxx-different",
-        4,
-        &[
-            ("TIT2", latin1(&["Different TXXX"])),
-            ("TXXX", txxx("ARTISTS", "Alpha\0Beta")),
-            ("TXXX", txxx("Artists", "Gamma")),
-        ],
-    );
-    let err = tags::save::check_file_writable(track_file(&different), &edit_title, None)
-        .expect_err("case-variant TXXX with different values refuses at preflight");
-    assert!(matches!(err, TagsError::SaveRefused { .. }), "{err:?}");
-    let edit_artists = [
-        TagEdit::set_title("Different TXXX Updated"),
-        TagEdit::new(TagField::Artists, vec!["New Artist".to_owned()]),
-    ];
-    tags::save::check_file_writable(track_file(&different), &edit_artists, None)
-        .expect("editing Artists covers the case-variant conflict");
-    tags::save_tags(&different, &edit_artists).expect("editing Artists saves both variants away");
-    let doc = tags::read_document(track_file(&different)).expect("read saved different TXXX");
-    assert_eq!(
-        doc.values[&TagField::Artists],
-        vec!["New Artist".to_owned()]
-    );
 }

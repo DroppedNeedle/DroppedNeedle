@@ -9,8 +9,8 @@ use lofty::file::TaggedFile;
 use super::document::{FieldDocument, FieldRead, collect_reads, values_or_absent};
 use super::id3_bytes::{
     DeepId3, FrameStatus, Id3FrameTruth, Id3TextTruth, comment_description, comment_owned,
-    decode_lang_text, decode_uslt, parse_id3_deep, people_pairs, people_sources, performer_pair,
-    performer_text, role_owns,
+    decode_lang_text, decode_uslt, norm_text_key, parse_id3_deep, people_pairs, people_sources,
+    performer_pair, performer_text, role_owns,
 };
 use super::id3_edit::{self, Id3Edit};
 use super::id3_upgrade::{
@@ -255,38 +255,65 @@ impl Id3 {
 }
 
 /// Deduplicate non-conflicting text frames with matching status (the `TXXX`
-/// dedup key folds the description to upper case, so equal-value case
-/// variants merge) and exact byte-identical raw frames (matching status),
-/// pictures included, keeping the last copy of each duplicate so surviving
-/// frame order matches lofty's `FrameList::insert` (for example, interleaved
-/// `[A, B, A]` pictures keep `[B, A]`). `verify_id3` then proves zero
-/// information loss. Two pictures that differ only in text encoding are not
-/// byte-identical and stay two.
+/// dedup key folds the description to ASCII lower case, so equal-value case
+/// variants merge, preferring a canonical `TagField` `TXXX` spelling when
+/// present and the first occurrence in file order otherwise) and exact
+/// byte-identical raw frames (matching status), pictures included, keeping
+/// the last copy of each duplicate raw frame so surviving frame order
+/// matches lofty's `FrameList::insert` (for example, interleaved `[A, B, A]`
+/// pictures keep `[B, A]`). `verify_id3` then proves zero information loss.
+/// Two pictures that differ only in text encoding are not byte-identical and
+/// stay two.
 fn dedup_identical_frames(tag: &mut DeepId3) {
     let mut keep = vec![false; tag.frames.len()];
     {
-        let mut seen_text: std::collections::HashSet<(String, FrameStatus)> =
-            std::collections::HashSet::new();
         let mut seen_raw: std::collections::HashSet<(&str, &[u8], FrameStatus)> =
             std::collections::HashSet::new();
         for (index, frame) in tag.frames.iter().enumerate().rev() {
-            keep[index] = if let Some(text) = &frame.text {
-                let key = frame_key(frame);
-                if tag.conflicting_text_keys.contains(&key) {
-                    true
-                } else {
-                    // The writer treats case-variant `TXXX` descriptions as
-                    // one key, so the dedup key folds them; the conflict check
-                    // above stays exact.
-                    let dedup_key = match &text.desc {
-                        Some(desc) => format!("TXXX:{}", desc.to_ascii_uppercase()),
-                        None => key,
-                    };
-                    seen_text.insert((dedup_key, frame.status))
+            if frame.text.is_none() {
+                keep[index] =
+                    seen_raw.insert((frame.id.as_str(), frame.payload.as_slice(), frame.status));
+            }
+        }
+        let is_canonical = |frame: &Id3FrameTruth| {
+            frame
+                .text
+                .as_ref()
+                .and_then(|text| text.desc.as_deref())
+                .is_some_and(|desc| {
+                    TagField::ALL.into_iter().any(|field| {
+                        [false, true].into_iter().any(|v23| {
+                            matches!(field.id3(v23), Id3Target::User(canonical) if canonical == desc)
+                        })
+                    })
+                })
+        };
+        let mut winners: std::collections::HashMap<(String, FrameStatus), (usize, bool)> =
+            std::collections::HashMap::new();
+        for (index, frame) in tag.frames.iter().enumerate() {
+            if frame.text.is_none() {
+                continue;
+            }
+            let key = frame_key(frame);
+            if tag.is_conflicting_key(&key) {
+                keep[index] = true;
+                continue;
+            }
+            let dedup_key = (norm_text_key(frame), frame.status);
+            let canonical = is_canonical(frame);
+            match winners.get_mut(&dedup_key) {
+                None => {
+                    winners.insert(dedup_key, (index, canonical));
+                    keep[index] = true;
                 }
-            } else {
-                seen_raw.insert((frame.id.as_str(), frame.payload.as_slice(), frame.status))
-            };
+                Some((winner, winner_canonical)) if canonical && !*winner_canonical => {
+                    keep[*winner] = false;
+                    *winner = index;
+                    *winner_canonical = true;
+                    keep[index] = true;
+                }
+                Some(_) => {}
+            }
         }
     }
     let mut index = 0;

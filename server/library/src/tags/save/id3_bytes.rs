@@ -136,8 +136,29 @@ pub(super) struct DeepId3 {
     /// Text/`TXXX` frame keys that appeared multiple times with conflicting
     /// decoded values or differing frame status flags; a case-colliding
     /// `TXXX` description conflicts only when its values or status differ
-    /// (allowed only when the key itself is replaced by an edit).
+    /// (allowed only when the key itself is replaced by an edit). Exact frame
+    /// spellings are kept here for readable refusal messages.
     pub(super) conflicting_text_keys: std::collections::HashSet<String>,
+}
+
+impl DeepId3 {
+    /// Whether `key` (or a case-variant `TXXX` spelling of it) appeared with
+    /// conflicting values or frame status flags.
+    pub(super) fn is_conflicting_key(&self, key: &str) -> bool {
+        self.conflicting_text_keys
+            .iter()
+            .any(|held| super::id3::same_key(held, key))
+    }
+}
+
+/// Normalized dedup/conflict key for a text/`TXXX` frame: `TXXX` descriptions
+/// fold to ASCII lower case so case variants share one key; plain text frames
+/// keep their id.
+pub(super) fn norm_text_key(frame: &Id3FrameTruth) -> String {
+    match frame.text.as_ref().and_then(|text| text.desc.as_deref()) {
+        Some(desc) => format!("TXXX:{}", desc.to_ascii_lowercase()),
+        None => frame.id.clone(),
+    }
 }
 
 /// Key-value list ids, which are not text despite the `T` prefix.
@@ -290,13 +311,11 @@ pub(super) fn parse_id3_deep(data: &[u8]) -> Result<Option<DeepId3>, Refusal> {
     let mut conflicting_text_keys = std::collections::HashSet::new();
     for frame in &frames {
         if let Some(text) = &frame.text {
-            let (exact_key, norm_key) = match &text.desc {
-                Some(desc) => (
-                    format!("TXXX:{desc}"),
-                    format!("TXXX:{}", desc.to_ascii_lowercase()),
-                ),
-                None => (frame.id.clone(), frame.id.clone()),
+            let exact_key = match &text.desc {
+                Some(desc) => format!("TXXX:{desc}"),
+                None => frame.id.clone(),
             };
+            let norm_key = norm_text_key(frame);
             match seen_text.get(&norm_key) {
                 None => {
                     seen_text.insert(norm_key, (exact_key, text.values.clone(), frame.status));
