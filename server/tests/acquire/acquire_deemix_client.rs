@@ -683,7 +683,8 @@ async fn sign_in_statuses_decode_without_the_arl() {
 async fn signed_in_connects_decode_from_the_recordings() {
     let mock = DeemixMock::new();
     let (base, _server) = serve_loopback(mock.router()).await.expect("mock serves");
-    let client = client_for(&base, &Arc::new(DeemixSession::new()));
+    let session = Arc::new(DeemixSession::new());
+    let client = client_for(&base, &session);
 
     for name in ["connect_signed_in.json", "connect_with_queue.json"] {
         mock.state().connect = fixture(name);
@@ -698,6 +699,66 @@ async fn signed_in_connects_decode_from_the_recordings() {
     assert!(!connect.signed_in());
     assert_eq!(connect.can_stream_hq(), None);
     assert!(connect.take_arl().is_some());
+
+    // deemix-webui 5+ sends `singleUser` as a boolean and signs in server-side.
+    let mut v5_signed_in = fixture("connect_signed_in.json");
+    v5_signed_in["update"]["webuiVersion"] = json!("5.0.2");
+    v5_signed_in["singleUser"] = json!(true);
+    mock.state().connect = v5_signed_in.clone();
+    let mut connect = client.connect().await.expect("v5 signed in");
+    assert!(connect.signed_in());
+    assert!(connect.single_user_mode());
+    assert_eq!(connect.can_stream_hq(), Some(false));
+    assert_eq!(connect.can_stream_lossless(), Some(false));
+    assert!(connect.take_arl().is_none());
+
+    let clock = ManualClock::at(1_700_000_000_000);
+    let signed_in = sign_in_if_needed(&client, &clock)
+        .await
+        .expect("v5 sign-in");
+    assert!(matches!(signed_in, SignIn::SignedIn(_)), "{signed_in:?}");
+    assert!(mock.calls_to("/api/loginArl").is_empty());
+
+    let mut v5_signed_out = fixture("connect_signed_out.json");
+    v5_signed_out["update"]["webuiVersion"] = json!("5.0.2");
+    v5_signed_out["singleUser"] = json!(true);
+    mock.state().connect = v5_signed_out.clone();
+    let mut connect = client.connect().await.expect("v5 signed out single-user");
+    assert!(!connect.signed_in());
+    assert!(connect.single_user_mode());
+    assert!(connect.take_arl().is_none());
+
+    v5_signed_out["singleUser"] = json!(false);
+    mock.state().connect = v5_signed_out.clone();
+    let mut connect = client.connect().await.expect("v5 signed out multi-user");
+    assert!(!connect.signed_in());
+    assert!(!connect.single_user_mode());
+    assert!(connect.take_arl().is_none());
+
+    v5_signed_out["singleUser"] = json!(123);
+    mock.state().connect = v5_signed_out;
+    assert!(matches!(
+        client.connect().await,
+        Err(DeemixError::Shape {
+            route: Route::Connect,
+            ..
+        })
+    ));
+
+    // A v4 lost sign-in clears once v5 answers signed in without an ARL.
+    mock.state().connect = fixture("connect_signed_out.json");
+    mock.offer_saved_login();
+    mock.state().login_fails = true;
+    let lost = sign_in_if_needed(&client, &clock).await.expect("lost");
+    assert!(matches!(lost, SignIn::Lost), "{lost:?}");
+    assert!(session.sign_in_lost(client.base_url()));
+    mock.state().connect = v5_signed_in;
+    let recovered = sign_in_if_needed(&client, &clock)
+        .await
+        .expect("v5 recovered");
+    assert!(matches!(recovered, SignIn::SignedIn(_)), "{recovered:?}");
+    assert_eq!(mock.calls_to("/api/loginArl").len(), 1);
+    assert!(!session.sign_in_lost(client.base_url()));
 }
 
 /// A sign-in replays the offered ARL only when the session is signed out,

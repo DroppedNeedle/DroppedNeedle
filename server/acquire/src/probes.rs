@@ -904,6 +904,9 @@ impl DeemixChecks {
     async fn read(&self, client: &DeemixClient, on: CheckOn) -> Result<Reading, DeemixError> {
         let mut connect = client.connect().await?;
         let arl_offered = connect.take_arl().is_some();
+        if connect.signed_in() {
+            client.session().clear_lost(client.base_url());
+        }
         let wants_sign_in = on == CheckOn::KeptSigningIn
             && !connect.signed_in()
             && arl_offered
@@ -1073,10 +1076,10 @@ fn reading_message(
 ) -> &'static str {
     if !status.deezer_reachable {
         "Deemix can't reach Deezer: restart it."
-    } else if on == CheckOn::Fresh {
-        "Save to see your Deezer account."
     } else if status.signed_in {
         "Connected"
+    } else if on == CheckOn::Fresh && reading.arl_offered {
+        "Save to see your Deezer account."
     } else if lost || reading.tried == Some(Tried::Lost) {
         "Deemix lost its Deezer sign-in. Sign in on Deemix's page."
     } else if !reading.arl_offered {

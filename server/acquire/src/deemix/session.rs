@@ -15,8 +15,10 @@
 //! unavailable erases that saved sign-in, so [`sign_in_if_needed`] tries
 //! one only when the session is signed out, Deezer is reachable and an ARL
 //! is offered, at most once per 15 minutes plus up to 5 more per base URL.
-//! After a failed one it tries none until `/connect` offers an ARL again,
-//! which means someone signed in on Deemix's page.
+//! After a failed one it tries none until `/connect` answers signed in or
+//! offers an ARL again, which means someone signed in on Deemix's page.
+//! On deemix-webui 5.x, single-user sign-in happens server-side during
+//! `/connect` and no ARL is sent.
 
 use std::collections::HashMap;
 use std::fmt;
@@ -76,7 +78,8 @@ impl Default for SignIns {
 struct SignInState {
     /// No sign-in before this time, in unix milliseconds.
     next_at_ms: Option<i64>,
-    /// A sign-in failed, and `/connect` has offered no ARL since.
+    /// A sign-in failed, and `/connect` has neither answered signed in nor
+    /// offered an ARL since.
     lost: bool,
 }
 
@@ -187,7 +190,8 @@ impl DeemixSession {
     }
 
     /// Whether the Deemix at `base` lost its Deezer sign-in: a sign-in
-    /// failed there and no ARL has been offered since.
+    /// failed there and `/connect` has neither answered signed in nor
+    /// offered an ARL since.
     #[must_use]
     pub fn sign_in_lost(&self, base: &Url) -> bool {
         self.sign_ins()
@@ -196,7 +200,7 @@ impl DeemixSession {
             .is_some_and(|state| state.lost)
     }
 
-    fn arl_offered(&self, base: &Url) {
+    pub(crate) fn clear_lost(&self, base: &Url) {
         if let Some(state) = self.sign_ins().by_base.get_mut(base) {
             state.lost = false;
         }
@@ -237,6 +241,7 @@ pub async fn sign_in_if_needed(
     let mut connect = client.connect().await?;
     let arl = connect.take_arl();
     if connect.signed_in() {
+        session.clear_lost(base);
         return Ok(SignIn::SignedIn(Box::new(connect)));
     }
     let Some(arl) = arl else {
@@ -246,7 +251,7 @@ pub async fn sign_in_if_needed(
             SignIn::NotNow(NotNow::NoArlOffered)
         });
     };
-    session.arl_offered(base);
+    session.clear_lost(base);
     if connect.deezer_available != DeezerAvailable::Yes {
         return Ok(SignIn::NotNow(NotNow::DeezerUnavailable));
     }

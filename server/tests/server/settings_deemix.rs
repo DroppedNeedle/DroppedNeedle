@@ -347,4 +347,46 @@ async fn test_warns_of_what_to_change() {
     let answer = rig.test(&rig.base, &rig.mount).await;
     assert_eq!(warnings(&answer), ["single_user_off"]);
     assert_eq!(rig.mock.calls_to("/api/loginArl").len(), 0);
+
+    // deemix-webui 5+ sends `singleUser` as a boolean and signs in server-side.
+    let mut v5_signed_in = rig.mock.state().connect_signed_in.clone();
+    v5_signed_in["update"]["webuiVersion"] = json!("5.0.2");
+    v5_signed_in["singleUser"] = json!(true);
+    v5_signed_in["currentUser"]["can_stream_hq"] = json!(true);
+    v5_signed_in["settingsData"]["settings"]["overwriteFile"] = json!("y");
+    rig.mock.state().connect = v5_signed_in;
+    let other = rig.base.replace("127.0.0.1", "localhost");
+    for url in [rig.base.as_str(), other.as_str()] {
+        let answer = rig.test(url, &rig.mount).await;
+        assert_eq!(answer["reachable"], true, "{url}: {answer}");
+        assert_eq!(answer["signed_in"], true, "{url}: {answer}");
+        assert_eq!(answer["sign_in_offered"], false, "{url}: {answer}");
+        assert_eq!(answer["account_quality"], "mp3_320", "{url}: {answer}");
+        assert_eq!(answer["message"], "Connected", "{url}: {answer}");
+        assert_eq!(warnings(&answer), Vec::<String>::new(), "{url}: {answer}");
+    }
+    assert_eq!(rig.mock.calls_to("/api/loginArl").len(), 0);
+
+    let mut v5_signed_out = rig.mock.state().connect_signed_in.clone();
+    v5_signed_out["update"]["webuiVersion"] = json!("5.0.2");
+    v5_signed_out["autologin"] = json!(true);
+    v5_signed_out["currentUser"] = json!({});
+    v5_signed_out["settingsData"]["settings"]["overwriteFile"] = json!("y");
+    v5_signed_out["singleUser"] = json!(true);
+    rig.mock.state().connect = v5_signed_out.clone();
+    let answer = rig.test(&rig.base, &rig.mount).await;
+    assert_eq!(answer["reachable"], true, "{answer}");
+    assert_eq!(answer["signed_in"], false, "{answer}");
+    assert_eq!(answer["sign_in_offered"], false, "{answer}");
+    assert_eq!(warnings(&answer), Vec::<String>::new(), "{answer}");
+    assert_eq!(
+        answer["message"],
+        "Not signed in to Deezer. Sign in on Deemix's page."
+    );
+
+    v5_signed_out["singleUser"] = json!(false);
+    rig.mock.state().connect = v5_signed_out;
+    let answer = rig.test(&rig.base, &rig.mount).await;
+    assert_eq!(warnings(&answer), ["single_user_off"]);
+    assert_eq!(rig.mock.calls_to("/api/loginArl").len(), 0);
 }

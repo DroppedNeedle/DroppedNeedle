@@ -82,7 +82,7 @@ Indexers added one by one are asked at most about once a second each. Many cap A
 
 ## Deemix
 
-Deemix is a program that downloads albums and songs from Deezer. You run its container yourself, as you would slskd. DroppedNeedle asks Deemix for an album or a song, Deemix saves the files to a folder DroppedNeedle reads, and DroppedNeedle checks and files them like any other download. This page uses the `ghcr.io/bambanah/deemix` image. DroppedNeedle is checked against deemix-webui 4.8.0 with deemix 3.14.1. After you update Deemix, press **Test connection** under Settings > Sources.
+Deemix is a program that downloads albums and songs from Deezer. You run its container yourself, as you would slskd. DroppedNeedle asks Deemix for an album or a song, Deemix saves the files to a folder DroppedNeedle reads, and DroppedNeedle checks and files them like any other download. This page uses the `ghcr.io/bambanah/deemix` image. DroppedNeedle's recorded checks are against deemix-webui 4.8.0 with deemix 3.14.1, and it also works with deemix-webui 5.x (`v5.0.2+`), where `/api/connect` signs single-user sessions in server-side and returns `singleUser` as a boolean. After you update Deemix, press **Test connection** under Settings > Sources.
 
 Put Deemix on a Docker network that only it and DroppedNeedle share, with no published port. Set `PUID` and `PGID` to the same values as DroppedNeedle's (1000 by default, as in the example compose), so the files Deemix writes are ones DroppedNeedle can read and remove.
 
@@ -96,7 +96,7 @@ services:
       - /path/to/media:/data:rw
 
   deemix:
-    image: ghcr.io/bambanah/deemix:v4.8.0   # the version DroppedNeedle is checked against
+    image: ghcr.io/bambanah/deemix:v4.8.0   # the version recorded in tests; v5.0.2+ works too
     restart: unless-stopped
     environment:
       - PUID=1000
@@ -120,13 +120,13 @@ networks:
 4. Under Settings > Sources, turn on Deemix, set URL to `http://deemix:6595` and Downloads folder to `/data/deemix`, then **Test connection** and Save. `/data/deemix` is the same host folder as Deemix's `/downloads`, seen through DroppedNeedle's shared mount. **Test connection** shows Deemix's version, whether it reaches Deezer, the quality your Deezer account gives, and anything still to change.
 
 > [!IMPORTANT]
-> Deemix has no password. Anyone who can reach its port can read your Deezer sign-in and run commands on its machine. Keep it on the private network, and publish its port only to `127.0.0.1`, only while you sign in.
+> Deemix has no password. Anyone who can reach its port can use your Deezer sign-in and queue downloads (on v4.x, they can also read the saved sign-in and run commands on its machine; v5 restricts post-download commands to `config.json`). Keep it on the private network, and publish its port only to `127.0.0.1`, only while you sign in.
 
 Deemix's download folder belongs to DroppedNeedle, never to your library. A download there replaces a file with the same name, your own included, and imported files are removed from it. Albums you downloaded there yourself are taken over when DroppedNeedle wants them. Keep your own music in another folder.
 
 Keep Overwrite files on Yes and the fallback options off. Without Overwrite files on Yes, Deezer waits and the Deemix card says why. **Test connection** also warns about single-user mode being off and a command set after downloads.
 
-DroppedNeedle keeps no Deezer sign-in of its own. When it needs one, it gives Deemix the sign-in Deemix saved, in memory only. If Deemix loses that sign-in, Downloads, Settings > Health, and the Deemix card all say so, and downloads resume after you sign in again on Deemix's page.
+DroppedNeedle keeps no Deezer sign-in of its own. On deemix-webui 4.x, when it needs a session, it gives Deemix the sign-in Deemix saved, in memory only; on 5.x, Deemix signs the session in itself during `/api/connect` without sending the sign-in. If Deemix loses that sign-in, Downloads, Settings > Health, and the Deemix card all say so, and downloads resume after you sign in again on Deemix's page.
 
 Signing out on Deemix's page does not stop DroppedNeedle until Deemix restarts. To stop DroppedNeedle using your account, sign out there and restart Deemix. After you upgrade your Deezer plan, restart Deemix: DroppedNeedle signs in again and reads the new plan. A downgrade is noticed by itself.
 
