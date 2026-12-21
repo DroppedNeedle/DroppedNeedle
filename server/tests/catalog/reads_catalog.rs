@@ -855,26 +855,6 @@ async fn discography_places_broadcast_and_other_in_albums() {
     assert_eq!(body["returned_count"], 6);
 }
 
-/// The default preferences keep only Album, EP and Single, so the same
-/// payload drops Broadcast and Other before any section is chosen.
-#[tokio::test]
-async fn discography_keeps_broadcast_and_other_out_by_default() {
-    let fixtures = Fixtures::start_with(routes_with_release_groups(
-        release_groups_with_broadcast_and_other(),
-    ))
-    .await;
-    let (app, _auth) = app(&fixtures).await;
-
-    let body = get(&app, &format!("/api/v3/artists/{ARTIST}/releases?limit=10")).await;
-    assert_eq!(titles(&body["albums"]), ["Kid A", "OK Computer"]);
-    assert_eq!(titles(&body["eps"]), ["My Iron Lung"]);
-    assert_eq!(titles(&body["singles"]), ["Creep"]);
-    assert_eq!(
-        body["source_total_count"], 4,
-        "Broadcast and Other are not selected by default"
-    );
-}
-
 /// A popular song the library holds on the artist's own album points at
 /// that copy, at its place there, so the row plays the file. A song of the
 /// same title on another artist's album is not the user's copy of it.

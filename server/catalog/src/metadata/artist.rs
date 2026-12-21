@@ -17,7 +17,7 @@ use super::mapping;
 use super::models::{
     ArtistExtendedInfo, ArtistImages, ArtistInfo, ArtistPurchaseOptionsResponse, ArtistReleases,
     CatalogSource, ExternalLink, LifeSpan, OwnedRelease, OwnedReleases, PluginDetails,
-    PurchaseLink, ReleaseItem,
+    PurchaseLink, ReleaseItem, ReleaseType,
 };
 use super::{Answer, BIOGRAPHY, Catalog, is_mbid, mb_error, mb_search_error, record_mb_down};
 use crate::artwork::ArtistImageCandidate;
@@ -1164,19 +1164,16 @@ impl Catalog {
                 local_album_id: None,
                 requested: false,
             };
-            match item
-                .primary_type
-                .as_deref()
-                .map(str::to_lowercase)
-                .as_deref()
-            {
-                Some("ep") => sections.eps.push(release),
-                Some("single") => sections.singles.push(release),
+            match ReleaseType::from_primary_type(item.primary_type.as_deref()) {
+                Some(ReleaseType::Ep) => sections.eps.push(release),
+                Some(ReleaseType::Single) => sections.singles.push(release),
                 // Everything else the preference filter kept is album-like:
                 // Album, and Broadcast/Other (both selectable in Settings),
                 // which have no section of their own. The item keeps its real
                 // MusicBrainz type.
-                _ => sections.albums.push(release),
+                Some(ReleaseType::Album | ReleaseType::Other) | None => {
+                    sections.albums.push(release)
+                }
             }
         }
         for section in [

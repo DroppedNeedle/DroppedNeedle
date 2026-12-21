@@ -2,6 +2,7 @@
 	import { Bell, Clock, Download, Disc3, Check, LoaderCircle, Library } from 'lucide-svelte';
 	import {
 		discographyDownloadStore,
+		releaseKind,
 		type DiscographyRelease
 	} from '$lib/features/downloads/state/discographyDownload.svelte';
 	import { placeOf } from '$lib/features/library/state/place';
@@ -18,12 +19,6 @@
 	import Modal from '$lib/ui/Modal.svelte';
 	import StatusChip from '$lib/ui/StatusChip.svelte';
 	import ToggleRow from '$lib/ui/ToggleRow.svelte';
-
-	// The server has no Broadcast or Other section: it lists those primary
-	// types under Albums, so the modal treats them as album-like.
-	const ALBUM_LIKE_TYPES = ['Album', 'Broadcast', 'Other'];
-	const isAlbumLike = (type: string | null | undefined) =>
-		type == null || ALBUM_LIKE_TYPES.includes(type);
 
 	let submitting = $state(false);
 	let submitProgress = $state<{ done: number; total: number } | null>(null);
@@ -70,16 +65,17 @@
 		}
 	});
 
-	let filteredReleases = $derived.by(() => {
-		const types = new Set<string>(); // eslint-disable-line svelte/prefer-svelte-reactivity
-		if (includeAlbums) ALBUM_LIKE_TYPES.forEach((type) => types.add(type));
-		if (includeEPs) types.add('EP');
-		if (includeSingles) types.add('Single');
+	let filteredReleases = $derived(
 		// What the caller lacks: an album only on the server joins their library.
-		return discographyDownloadStore.releases.filter(
-			(r) => types.has(r.type ?? 'Album') && !mine(r) && !r.requested
-		);
-	});
+		discographyDownloadStore.releases.filter((r) => {
+			const kind = releaseKind(r.type);
+			const included =
+				(kind === 'Album' && includeAlbums) ||
+				(kind === 'EP' && includeEPs) ||
+				(kind === 'Single' && includeSingles);
+			return included && !mine(r) && !r.requested;
+		})
+	);
 
 	function mine(release: DiscographyRelease): boolean {
 		const place = placeOf(release);
@@ -93,11 +89,13 @@
 	let totalReleases = $derived(discographyDownloadStore.releases.length);
 
 	let albumCount = $derived(
-		discographyDownloadStore.releases.filter((r) => isAlbumLike(r.type)).length
+		discographyDownloadStore.releases.filter((r) => releaseKind(r.type) === 'Album').length
 	);
-	let epCount = $derived(discographyDownloadStore.releases.filter((r) => r.type === 'EP').length);
+	let epCount = $derived(
+		discographyDownloadStore.releases.filter((r) => releaseKind(r.type) === 'EP').length
+	);
 	let singleCount = $derived(
-		discographyDownloadStore.releases.filter((r) => r.type === 'Single').length
+		discographyDownloadStore.releases.filter((r) => releaseKind(r.type) === 'Single').length
 	);
 
 	function handleClose() {

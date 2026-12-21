@@ -7,6 +7,18 @@ import type { LibraryPlace } from '$lib/features/library/state/place';
 
 export type DiscographyReleaseKind = 'Album' | 'EP' | 'Single';
 
+/** Maps a release primary type to its discography section, matching the server partition. */
+export function releaseKind(type: string | null | undefined): DiscographyReleaseKind {
+	switch (type?.trim().toLowerCase()) {
+		case 'ep':
+			return 'EP';
+		case 'single':
+			return 'Single';
+		default:
+			return 'Album';
+	}
+}
+
 export type DiscographyRelease = {
 	id: string;
 	title: string;
@@ -33,7 +45,7 @@ export function toDiscographyReleases(grouped: {
 		items.map((r) => ({
 			id: r.id,
 			title: r.title,
-			type: r.type ?? fallbackType,
+			type: r.type?.trim() || fallbackType,
 			year: r.year,
 			in_library: libraryStore.isInLibrary(r.id) || r.in_library,
 			requested: r.requested || libraryStore.isRequested(r.id),

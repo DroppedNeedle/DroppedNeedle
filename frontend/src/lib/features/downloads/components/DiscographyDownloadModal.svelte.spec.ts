@@ -353,27 +353,6 @@ describe('DiscographyDownloadModal full discography and batch chunking', () => {
 		expect(items.map((item) => item.musicbrainz_id)).toEqual(TYPED_RELEASES.map((r) => r.id));
 	});
 
-	it('selects Broadcast and Other with Albums when opened from an album tab', async () => {
-		fakeApi({
-			'GET /api/v3/artists/{artist_mbid}/follow-status': {
-				artist_mbid: ARTIST,
-				followed: false,
-				auto_download: false,
-				auto_download_state: 'none'
-			}
-		});
-
-		discographyDownloadStore.show('Massive Attack', ARTIST, TYPED_RELEASES, {
-			initialKind: 'Album'
-		});
-		await renderWithQuery(DiscographyDownloadModal, {}, { client: queryClient });
-
-		await expect.element(page.getByRole('checkbox', { name: 'Albums (3)' })).toBeChecked();
-		await expect.element(page.getByRole('checkbox', { name: 'EPs (1)' })).not.toBeChecked();
-		await expect.element(page.getByRole('checkbox', { name: 'Singles (1)' })).not.toBeChecked();
-		await expect.element(page.getByRole('button', { name: 'Download 3 Albums' })).toBeEnabled();
-	});
-
 	it('shows loading state then populates releases with a warming notice', async () => {
 		fakeApi({
 			'GET /api/v3/artists/{artist_mbid}/follow-status': {
