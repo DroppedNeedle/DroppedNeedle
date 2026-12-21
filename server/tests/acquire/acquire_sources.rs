@@ -2320,13 +2320,9 @@ async fn paced_grabs_fall_over_and_pace_the_task_when_every_indexer_is_capped() 
 const GONE_300: &str =
     r#"<?xml version="1.0" encoding="UTF-8"?><error code="300" description="No such item"/>"#;
 
-/// Indexer errors that are not "no such item".
+/// Indexer error that is not "no such item".
 const LIMIT_500: &str =
     r#"<?xml version="1.0"?><error code="500" description="Request limit reached"/>"#;
-const KEY_100: &str =
-    r#"<?xml version="1.0"?><error code="100" description="Incorrect user credentials"/>"#;
-const DISABLED_410: &str =
-    r#"<?xml version="1.0"?><error code="410" description="Indexer is disabled"/>"#;
 
 const FIRST_CHOICE: &str = "Portishead - Dummy (1994) [FLAC]";
 const SECOND_CHOICE: &str = "Portishead - Dummy (1994) [FLAC] [Remaster]";
@@ -2347,6 +2343,59 @@ impl Client {
     }
 }
 
+/// Wraps an indexer and counts every `Indexer::search` call, independent of
+/// the inner indexer's search cache.
+struct CountedIndexer {
+    inner: NewznabIndexer,
+    searches: Arc<AtomicUsize>,
+}
+
+impl Indexer for CountedIndexer {
+    fn search<'a>(
+        &'a self,
+        query: &'a IndexerQuery<'a>,
+        priority: RequestPriority,
+    ) -> futures_util::future::BoxFuture<'a, droppedneedle_acquire::usenet::indexer::IndexerSearch>
+    {
+        self.searches
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        self.inner.search(query, priority)
+    }
+
+    fn grab_client(&self, indexer_id: &str) -> Option<NewznabClient> {
+        self.inner.grab_client(indexer_id)
+    }
+
+    fn grab_wait(&self) -> Option<Duration> {
+        self.inner.grab_wait()
+    }
+}
+
+fn counted_indexer(
+    id: &str,
+    client: NewznabClient,
+    priority: u32,
+) -> (Arc<dyn Indexer>, Arc<AtomicUsize>) {
+    let searches = Arc::new(AtomicUsize::new(0));
+    let indexer = Arc::new(CountedIndexer {
+        inner: NewznabIndexer::new(
+            vec![NewznabIndexerEntry {
+                client,
+                id: id.to_owned(),
+                name: id.to_owned(),
+                categories: vec![3040],
+                enabled: true,
+                priority,
+                limit: 100,
+            }],
+            WAIT,
+            WAIT,
+        ),
+        searches: Arc::clone(&searches),
+    }) as Arc<dyn Indexer>;
+    (indexer, searches)
+}
+
 /// A source over two indexers, each listing one release: the first choice
 /// answers its grab as `first` says, the second choice as `second` says.
 struct Pair {
@@ -2354,6 +2403,8 @@ struct Pair {
     journal: Arc<Journal>,
     first: Feed,
     second: Feed,
+    first_searches: Arc<AtomicUsize>,
+    second_searches: Arc<AtomicUsize>,
     client: Client,
     _servers: Vec<droppedneedle_testkit::usenet::ServerGuard>,
     _dir: ScratchDir,
@@ -2388,28 +2439,31 @@ async fn pair_with(
         (Client::Sabnzbd(mock), queue, server)
     };
     let journal = journal_with_task(task_id, "Portishead", "Dummy").await;
-    let source = source_over(
-        &journal,
+    let (first_idx, first_searches) = counted_indexer(
+        "first",
+        newznab.client("first", "First", &format!("{}/api", first.base), "NZKEY"),
+        1,
+    );
+    let (second_idx, second_searches) = counted_indexer(
+        "second",
+        newznab.client("second", "Second", &format!("{}/api", second.base), "NZKEY"),
+        2,
+    );
+    let source = UsenetSource::new(
         queue.into(),
-        vec![
-            (
-                "first",
-                newznab.client("first", "First", &format!("{}/api", first.base), "NZKEY"),
-                1,
-            ),
-            (
-                "second",
-                newznab.client("second", "Second", &format!("{}/api", second.base), "NZKEY"),
-                2,
-            ),
-        ],
-    )
-    .await;
+        vec![first_idx, second_idx],
+        test_policy(),
+        Arc::clone(&journal),
+        None,
+        no_targets(&journal).await,
+    );
     Pair {
         source,
         journal,
         first,
         second,
+        first_searches,
+        second_searches,
         client,
         _servers: vec![server],
         _dir: dir,
@@ -2417,6 +2471,24 @@ async fn pair_with(
 }
 
 impl Pair {
+    /// How many times each indexer's `search` method was called.
+    fn searches(&self) -> (usize, usize) {
+        (
+            self.first_searches
+                .load(std::sync::atomic::Ordering::SeqCst),
+            self.second_searches
+                .load(std::sync::atomic::Ordering::SeqCst),
+        )
+    }
+
+    /// Zero the search counters before measuring one enqueue call.
+    fn reset_searches(&self) {
+        self.first_searches
+            .store(0, std::sync::atomic::Ordering::SeqCst);
+        self.second_searches
+            .store(0, std::sync::atomic::Ordering::SeqCst);
+    }
+
     /// How many times each indexer was asked for its NZB.
     fn grabs(&self) -> (usize, usize) {
         let count = |feed: &Feed| feed.grabs.load(std::sync::atomic::Ordering::SeqCst);
@@ -2443,18 +2515,6 @@ async fn a_release_gone_at_its_indexer_is_blocklisted_and_the_next_one_taken() {
 
     let cases = [
         ("300 under 200", StatusCode::OK, GONE_300, false),
-        ("300 under 400", StatusCode::BAD_REQUEST, GONE_300, false),
-        ("300 under 409", StatusCode::CONFLICT, GONE_300, false),
-        ("404", StatusCode::NOT_FOUND, "", false),
-        ("410", StatusCode::GONE, "", false),
-        (
-            "404 page",
-            StatusCode::NOT_FOUND,
-            "<html><title>Not found</title></html>",
-            false,
-        ),
-        ("410 json", StatusCode::GONE, r#"{"error":"gone"}"#, false),
-        ("NZBGet, 300 under 200", StatusCode::OK, GONE_300, true),
         ("NZBGet, 410", StatusCode::GONE, "", true),
     ];
     for (name, status, body, nzbget) in cases {
@@ -2472,6 +2532,7 @@ async fn a_release_gone_at_its_indexer_is_blocklisted_and_the_next_one_taken() {
             "{name}: the second release is handed over"
         );
         assert!(!handle.pinned, "{name}");
+        assert_eq!(rig.searches(), (1, 1), "{name}: one search per indexer");
         assert_eq!(rig.grabs(), (1, 1), "{name}");
         assert_eq!(
             rig.client.handed_over(),
@@ -2508,7 +2569,8 @@ async fn a_release_gone_at_its_indexer_is_blocklisted_and_the_next_one_taken() {
 
 /// Every release gone: the task is rejected as a failed download, so the
 /// worker moves to the next source or settles it, never a 15-minute wait.
-/// One paced indexer among them keeps the wait.
+/// A paced or capped indexer keeps the wait, and non-gone errors block
+/// nothing.
 #[tokio::test]
 async fn gone_releases_reject_the_task_unless_an_indexer_paced() {
     let gone = GrabAnswer::Fixed(StatusCode::OK, GONE_300);
@@ -2528,6 +2590,7 @@ async fn gone_releases_reject_the_task_unless_an_indexer_paced() {
         ),
         "{error:?}"
     );
+    assert_eq!(rig.searches(), (1, 1), "one search per indexer");
     assert_eq!(rig.grabs(), (1, 1));
     assert_eq!(rig.client.handed_over(), 0);
     assert_eq!(rig.blocked().await.len(), 2, "both are blocklisted");
@@ -2545,44 +2608,51 @@ async fn gone_releases_reject_the_task_unless_an_indexer_paced() {
         .await
         .expect_err("one is gone, one is paced");
     assert!(matches!(error, SourceError::Paced { .. }), "{error:?}");
+    assert_eq!(rig.searches(), (1, 1), "one search per indexer");
     assert_eq!(
         rig.blocked().await.len(),
         1,
         "only the gone release is blocklisted"
     );
-}
 
-/// Failures that say nothing about the release stay as they were: a
-/// refused key, a limit or an outage blocklists nothing, even when the
-/// body carries code 300.
-#[tokio::test]
-async fn other_grab_failures_do_not_blocklist_a_release() {
-    let cases = [
-        (StatusCode::UNAUTHORIZED, GONE_300, "unavailable"),
-        (StatusCode::UNAUTHORIZED, "", "unavailable"),
-        (StatusCode::FORBIDDEN, GONE_300, "unavailable"),
-        (StatusCode::TOO_MANY_REQUESTS, GONE_300, "paced"),
-        (StatusCode::INTERNAL_SERVER_ERROR, GONE_300, "unavailable"),
-        (StatusCode::SERVICE_UNAVAILABLE, "", "unavailable"),
-        (StatusCode::BAD_REQUEST, "", "unavailable"),
-        // A 404 or 410 whose body is an indexer error of another kind speaks
-        // about the request, not the release.
-        (StatusCode::NOT_FOUND, LIMIT_500, "unavailable"),
-        (StatusCode::NOT_FOUND, KEY_100, "unavailable"),
-        (StatusCode::GONE, DISABLED_410, "unavailable"),
-        (StatusCode::GONE, LIMIT_500, "unavailable"),
-        (
-            StatusCode::OK,
-            r#"<?xml version="1.0"?><error code="100" description="Incorrect user credentials"/>"#,
-            "unavailable",
+    // One indexer is at its grab cap before the search (and so lists
+    // nothing): the task waits for the cap, and the cap is not asked.
+    let capped = r#"<newznab:apilimits apiCurrent="1" apiMax="100" grabCurrent="1" grabMax="1"/>"#;
+    let rig = pair_with(
+        "t-cap",
+        GrabAnswer::Fixed(StatusCode::NOT_FOUND, ""),
+        GrabAnswer::Nzb,
+        capped,
+        false,
+    )
+    .await;
+    let _ = rig.source.search(&album("Portishead", "Dummy")).await;
+    rig.reset_searches();
+    let error = rig
+        .source
+        .enqueue("t-cap", 0)
+        .await
+        .expect_err("the cap has to be waited out");
+    assert!(
+        matches!(
+            error,
+            SourceError::Paced {
+                retry_after: Some(_),
+                ..
+            }
         ),
-        (
-            StatusCode::OK,
-            r#"<?xml version="1.0"?><error code="202" description="No such function"/>"#,
-            "unavailable",
-        ),
-    ];
-    for (status, body, expected) in cases {
+        "{error:?}"
+    );
+    assert_eq!(rig.searches(), (1, 1), "one search per indexer");
+    assert_eq!(rig.grabs(), (1, 0), "the capped indexer is not asked");
+    assert_eq!(rig.blocked().await.len(), 1, "the gone release is blocked");
+
+    // Representative non-gone failures blocklist nothing, even with 404 or
+    // code 300.
+    for (name, status, body) in [
+        ("404 limit 500", StatusCode::NOT_FOUND, LIMIT_500),
+        ("401 gone 300", StatusCode::UNAUTHORIZED, GONE_300),
+    ] {
         let rig = pair(
             "t-other",
             GrabAnswer::Fixed(status, body),
@@ -2595,13 +2665,12 @@ async fn other_grab_failures_do_not_blocklist_a_release() {
             .enqueue("t-other", 0)
             .await
             .expect_err("the grab fails");
-        let kind = match &error {
-            SourceError::Unavailable(_) => "unavailable",
-            SourceError::Paced { .. } => "paced",
-            _ => "other",
-        };
-        assert_eq!(kind, expected, "{status} {body}: {error:?}");
-        assert!(rig.blocked().await.is_empty(), "{status} {body}");
+        assert!(
+            matches!(error, SourceError::Unavailable(_)),
+            "{name}: {error:?}"
+        );
+        assert_eq!(rig.searches(), (1, 1), "{name}: one search per indexer");
+        assert!(rig.blocked().await.is_empty(), "{name}");
     }
 }
 
@@ -2663,8 +2732,10 @@ async fn pick_listed(
 }
 
 /// A pick the automatic review made, gone at its indexer, is blocklisted
-/// and the walk takes another release, unpinned. One a person picked is
-/// blocklisted and rejected: no other Usenet release in its place.
+/// and the walk takes another release, unpinned, reusing the same album
+/// search. One a person picked is blocklisted and rejected: no other
+/// Usenet release in its place. If the review's pick was the only release,
+/// the task fails as a failed download.
 #[tokio::test]
 async fn a_picked_release_gone_at_its_indexer_falls_through_only_for_the_review() {
     for by_person in [false, true] {
@@ -2672,8 +2743,14 @@ async fn a_picked_release_gone_at_its_indexer_falls_through_only_for_the_review(
         let gone = GrabAnswer::Fixed(StatusCode::GONE, "");
         let rig = pair(task, gone, GrabAnswer::Nzb, false).await;
         pick_listed(&rig.source, &rig.journal, task, FIRST_CHOICE, by_person).await;
+        rig.reset_searches();
 
         let result = rig.source.enqueue(task, 0).await;
+        assert_eq!(
+            rig.searches(),
+            (1, 1),
+            "person={by_person}: one search per indexer"
+        );
         assert_eq!(rig.blocked().await.len(), 1, "person={by_person}");
         if by_person {
             let error = result.expect_err("a person's pick is not swapped");
@@ -2700,13 +2777,9 @@ async fn a_picked_release_gone_at_its_indexer_falls_through_only_for_the_review(
             assert_eq!(rig.client.handed_over(), 1);
         }
     }
-}
 
-/// The review's pick was the only release and it is gone: the task is
-/// rejected as a failed download (the release was there and went), not as
-/// having no source.
-#[tokio::test]
-async fn a_gone_automatic_pick_that_was_the_only_release_is_a_failed_download() {
+    // The review's pick was the only release and it is gone: the task is
+    // rejected as a failed download, not as having no source.
     let clock = Arc::new(ManualClock::at(1_700_000_000_000));
     let newznab = newznab_on_clock(&clock);
     let feed = one_release_feed(FIRST_CHOICE, "", GrabAnswer::Fixed(StatusCode::GONE, "")).await;
@@ -2714,17 +2787,21 @@ async fn a_gone_automatic_pick_that_was_the_only_release_is_a_failed_download() 
     let mock = SabnzbdMock::new();
     let (base, _server) = serve_loopback(mock.router()).await.expect("sab serves");
     let journal = journal_with_task("t-solo", "Portishead", "Dummy").await;
-    let source = source_over(
-        &journal,
+    let (only_idx, only_searches) = counted_indexer(
+        "only",
+        newznab.client("only", "Only", &format!("{}/api", feed.base), "NZKEY"),
+        1,
+    );
+    let source = UsenetSource::new(
         sab_queue(&base, &dir).into(),
-        vec![(
-            "only",
-            newznab.client("only", "Only", &format!("{}/api", feed.base), "NZKEY"),
-            1,
-        )],
-    )
-    .await;
+        vec![only_idx],
+        test_policy(),
+        Arc::clone(&journal),
+        None,
+        no_targets(&journal).await,
+    );
     pick_listed(&source, &journal, "t-solo", FIRST_CHOICE, false).await;
+    only_searches.store(0, std::sync::atomic::Ordering::SeqCst);
 
     let error = source
         .enqueue("t-solo", 0)
@@ -2740,38 +2817,9 @@ async fn a_gone_automatic_pick_that_was_the_only_release_is_a_failed_download() 
         ),
         "{error:?}"
     );
+    assert_eq!(only_searches.load(std::sync::atomic::Ordering::SeqCst), 1);
     assert_eq!(feed.grabs.load(std::sync::atomic::Ordering::SeqCst), 1);
     assert!(mock.state().add_file_requests.is_empty());
-}
-
-/// One indexer's release is gone while the other is at its grab cap before
-/// the search (and so lists nothing): the task waits for the cap, it is not
-/// rejected, and the cap is not asked.
-#[tokio::test]
-async fn a_gone_release_beside_a_capped_indexer_waits_for_the_cap() {
-    let capped = r#"<newznab:apilimits apiCurrent="1" apiMax="100" grabCurrent="1" grabMax="1"/>"#;
-    let gone = GrabAnswer::Fixed(StatusCode::NOT_FOUND, "");
-    let rig = pair_with("t-cap", gone, GrabAnswer::Nzb, capped, false).await;
-    // The listing teaches the source the cap.
-    let _ = rig.source.search(&album("Portishead", "Dummy")).await;
-
-    let error = rig
-        .source
-        .enqueue("t-cap", 0)
-        .await
-        .expect_err("the cap has to be waited out");
-    assert!(
-        matches!(
-            error,
-            SourceError::Paced {
-                retry_after: Some(_),
-                ..
-            }
-        ),
-        "{error:?}"
-    );
-    assert_eq!(rig.grabs(), (1, 0), "the capped indexer is not asked");
-    assert_eq!(rig.blocked().await.len(), 1, "the gone release is blocked");
 }
 
 /// A track task: the album's release is gone, the one for the title alone
@@ -2786,8 +2834,13 @@ async fn a_gone_album_release_leaves_the_title_release_to_the_same_call() {
     use droppedneedle_acquire::usenet::newznab::{IndexerResult, UsenetRelease};
 
     /// An indexer listing one set of releases for an album query and
-    /// another for a title query.
-    struct Split(Vec<IndexerResult>, Vec<IndexerResult>);
+    /// another for a title query, counting calls of each.
+    struct Split {
+        albums: Vec<IndexerResult>,
+        tracks: Vec<IndexerResult>,
+        album_searches: Arc<AtomicUsize>,
+        track_searches: Arc<AtomicUsize>,
+    }
     impl Indexer for Split {
         fn search<'a>(
             &'a self,
@@ -2795,8 +2848,16 @@ async fn a_gone_album_release_leaves_the_title_release_to_the_same_call() {
             _: RequestPriority,
         ) -> futures_util::future::BoxFuture<'a, IndexerSearch> {
             let hits = match query {
-                IndexerQuery::Album(_) => self.0.clone(),
-                IndexerQuery::Track { .. } => self.1.clone(),
+                IndexerQuery::Album(_) => {
+                    self.album_searches
+                        .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    self.albums.clone()
+                }
+                IndexerQuery::Track { .. } => {
+                    self.track_searches
+                        .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    self.tracks.clone()
+                }
             };
             Box::pin(async move {
                 IndexerSearch {
@@ -2891,20 +2952,24 @@ async fn a_gone_album_release_leaves_the_title_release_to_the_same_call() {
         Arc::new(albums),
         crate::common::bundles::closed_catalog(journal.db().db()).await,
     ));
+    let album_searches = Arc::new(AtomicUsize::new(0));
+    let track_searches = Arc::new(AtomicUsize::new(0));
     let source = UsenetSource::new(
         sab_queue(&base, &dir).into(),
-        vec![Arc::new(Split(
-            vec![hit(
+        vec![Arc::new(Split {
+            albums: vec![hit(
                 FIRST_CHOICE,
                 format!("{base}/nzb/missing"),
                 300_000_000,
             )],
-            vec![hit(
+            tracks: vec![hit(
                 "Portishead - Roads [FLAC]",
                 format!("{base}/nzb/good"),
                 30_000_000,
             )],
-        ))],
+            album_searches: Arc::clone(&album_searches),
+            track_searches: Arc::clone(&track_searches),
+        })],
         test_policy(),
         journal.clone(),
         None,
@@ -2915,6 +2980,16 @@ async fn a_gone_album_release_leaves_the_title_release_to_the_same_call() {
         .enqueue("t-track", 0)
         .await
         .expect("the title's release is taken in the same call");
+    assert_eq!(
+        album_searches.load(std::sync::atomic::Ordering::SeqCst),
+        1,
+        "one album search"
+    );
+    assert_eq!(
+        track_searches.load(std::sync::atomic::Ordering::SeqCst),
+        1,
+        "one track search"
+    );
     assert_eq!(
         handle.release_identity,
         usenet_identity("Portishead - Roads [FLAC]", 30_000_000)

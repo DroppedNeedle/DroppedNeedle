@@ -1022,9 +1022,10 @@ fn release_gone_status(status: u16, body: &[u8]) -> bool {
 /// is a document whose root element is `nzb` (any prefix, any case), after
 /// its declaration, comments and doctype. A document with another root,
 /// such as an indexer's `<error>`, is not one, whatever it starts with.
-/// When the head ends before a root element shows (a very long prologue,
-/// or text ahead of the document), the earlier test decides: `<?xml` or
-/// `<nzb` up front, or `<nzb` anywhere in the head.
+/// When the head ends before a root element shows (a prologue spanning
+/// [`NZB_HEAD_BYTES`], or text ahead of the document), the earlier test
+/// decides: `<?xml` up front when truncated at [`NZB_HEAD_BYTES`], or `<nzb`
+/// anywhere in the head.
 fn looks_like_nzb(head: &[u8]) -> bool {
     if let Some(root) = root_element(head) {
         return root.eq_ignore_ascii_case(b"nzb");
@@ -1034,7 +1035,7 @@ fn looks_like_nzb(head: &[u8]) -> bool {
         .unwrap_or(head)
         .trim_ascii_start()
         .to_ascii_lowercase();
-    lower.starts_with(b"<?xml")
+    (head.len() == NZB_HEAD_BYTES && lower.starts_with(b"<?xml"))
         || lower.starts_with(b"<nzb")
         || lower.windows(4).any(|w| w == b"<nzb")
 }
@@ -2239,6 +2240,10 @@ mod tests {
     fn only_a_document_rooted_in_nzb_looks_like_one() {
         const DOCTYPE: &str = r#"<!DOCTYPE nzb PUBLIC "-//newzBin//DTD NZB 1.1//EN" "http://www.newzbin.com/DTD/nzb/nzb-1.1.dtd">"#;
         let long_comment = format!("<!-- {} -->", "x".repeat(2_000));
+        let truncated_prologue = format!(
+            r#"<?xml version="1.0"?><!-- {}"#,
+            "x".repeat(NZB_HEAD_BYTES)
+        );
         let nzbs = [
             r#"<nzb xmlns="http://www.newzbin.com/DTD/2003/nzb"><file/></nzb>"#.to_owned(),
             format!(r#"<?xml version="1.0" encoding="utf-8"?>{DOCTYPE}<nzb>"#),
@@ -2250,8 +2255,8 @@ mod tests {
             r#"<?xml version="1.0"?><!-- <error code="300"/> --><nzb>"#.to_owned(),
             format!(r#"<?xml version="1.0"?>{long_comment}{DOCTYPE}<nzb>"#),
             r#"<?xml version="1.0"?><!DOCTYPE nzb [ <!ENTITY a "x>y"> ]><nzb>"#.to_owned(),
-            // The head ends inside the prologue: the earlier test decides.
-            format!(r#"<?xml version="1.0"?>{}"#, &long_comment[..1_000]),
+            // The head fills NZB_HEAD_BYTES inside the prologue: the earlier test decides.
+            truncated_prologue[..NZB_HEAD_BYTES].to_owned(),
             "text ahead <nzb>".to_owned(),
         ];
         for nzb in &nzbs {
@@ -2263,6 +2268,7 @@ mod tests {
             "\u{feff}<?xml version=\"1.0\"?><ERROR code=\"300\"/>".to_owned(),
             r#"<?xml version="1.0"?><newznab:error code="300"/>"#.to_owned(),
             format!(r#"<?xml version="1.0"?>{long_comment}<error code="300"/>"#),
+            r#"<?xml version="1.0"?>No such item"#.to_owned(),
             r#"<?xml version="1.0"?><rss><nzb/></rss>"#.to_owned(),
             "<html><body>API limit reached</body></html>".to_owned(),
             r#"{"error":"nzb"}"#.to_owned(),
@@ -2278,12 +2284,20 @@ mod tests {
         let gone = br#"<?xml version="1.0"?><error code="300" description="No such item"/>"#;
         let key =
             br#"<?xml version="1.0"?><error code="100" description="Incorrect user credentials"/>"#;
+        let limit =
+            br#"<?xml version="1.0"?><error code="500" description="Request limit reached"/>"#;
+        let disabled =
+            br#"<?xml version="1.0"?><error code="410" description="Indexer is disabled"/>"#;
         for (status, body, expected) in [
             (404, &b""[..], true),
             (410, b"", true),
             (404, b"<html>", true),
             (400, gone, true),
             (422, gone, true),
+            (404, limit, false),
+            (404, key, false),
+            (410, disabled, false),
+            (410, limit, false),
             (400, key, false),
             (400, b"", false),
             (401, gone, false),

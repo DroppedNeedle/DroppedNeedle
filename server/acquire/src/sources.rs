@@ -1395,35 +1395,6 @@ impl UsenetSource {
         .await
     }
 
-    /// The best releases for a task that are neither blocklisted nor
-    /// already tried, in preference order. Usenet has no folder search, so
-    /// a single track is fetched as part of an album release; only when
-    /// every album release is used up does the walk go on to releases
-    /// found for the track alone, ordered by size against the track's
-    /// length, with the reason recorded. Nothing to take answers why:
-    /// [`Reason::NothingAllowed`] when what was listed was refused.
-    async fn pick(
-        &self,
-        task: &TaskRow,
-        target: &SearchTarget,
-        blocked: &Blocklist,
-        tried: &HashSet<String>,
-    ) -> Result<Vec<IndexerResult>, Reason> {
-        let (found, lone_reason) = pick_usenet_releases(
-            &self.indexers,
-            &self.policy,
-            self.journal.db().now_unix_f64(),
-            target,
-            blocked,
-            tried,
-        )
-        .await?;
-        if let Some(reason) = lone_reason {
-            self.targets.record_lone_track(task, reason);
-        }
-        Ok(found)
-    }
-
     /// The shortest grab wait any configured indexer asks for right now.
     fn indexer_wait(&self) -> Option<Duration> {
         self.indexers
@@ -1534,7 +1505,7 @@ impl UsenetSource {
         let index = candidate_index.max(0) as usize;
         // The automatic search review's pick of a copy a landing turned
         // down for the album is dropped: the walk below finds another.
-        let mut automatic = automatic_blocklist(&self.journal, &task, &SourceTag::Usenet).await?;
+        let automatic = automatic_blocklist(&self.journal, &task, &SourceTag::Usenet).await?;
         let pin = match job_candidates(
             &self.journal,
             &task,
@@ -1597,15 +1568,20 @@ impl UsenetSource {
         // outside the download settings: they judged it): the NZB link is
         // never stored. A paced grab waits for that release; no other Usenet
         // release is fetched in its place.
-        let mut pin_gone = false;
+        let mut tried = tried_releases(&self.journal, task_id, &SourceTag::Usenet).await?;
+        let mut gone = false;
+        let mut prefetched_albums: Option<IndexerSearch> = None;
         if let Some(Pin::Release { identity }) = &pin {
             let search = self
-                .unblocked_albums(&target, &blocked, RequestPriority::BackgroundSync)
+                .listed(
+                    &IndexerQuery::Album(&target),
+                    RequestPriority::BackgroundSync,
+                )
                 .await;
-            let found = search
-                .hits
-                .into_iter()
-                .find(|hit| usenet_identity(&hit.usenet.title, hit.usenet.size_bytes) == *identity);
+            let found = search.hits.iter().find(|hit| {
+                let id = usenet_identity(&hit.usenet.title, hit.usenet.size_bytes);
+                !blocked.blocks(&id) && id == *identity
+            });
             let Some(pick) = found else {
                 // A capped indexer lists nothing, the picked release
                 // included: wait for its cap rather than call it gone.
@@ -1630,7 +1606,7 @@ impl UsenetSource {
             };
             check_before_enqueue(&self.journal, task_id).await?;
             match self
-                .add_release(adds, &task, &job_name, &pick, category)
+                .add_release(adds, &task, &job_name, pick, category)
                 .await
             {
                 Ok(handle) => {
@@ -1646,7 +1622,7 @@ impl UsenetSource {
                     });
                 }
                 Err(error) if error.is_gone() => {
-                    self.block_gone(&task, &pick).await?;
+                    self.block_gone(&task, pick).await?;
                     // No other Usenet release takes the place of the one a
                     // person picked; the worker still asks the other
                     // download sources.
@@ -1656,76 +1632,127 @@ impl UsenetSource {
                             "The Usenet release you picked is no longer at its indexer.",
                         ));
                     }
-                    // The review's pick is gone: the walk below takes
-                    // another, and the blocklist it reads now holds this one.
-                    automatic =
-                        automatic_blocklist(&self.journal, &task, &SourceTag::Usenet).await?;
-                    pin_gone = true;
+                    // The review's pick is gone: reuse this album search so
+                    // the walk below tries another release without searching
+                    // indexers again.
+                    gone = true;
+                    tried.insert(identity.clone());
+                    prefetched_albums = Some(search);
                 }
                 Err(error) => return Err(usenet_error(error)),
             }
         }
-        let mut tried = tried_releases(&self.journal, task_id, &SourceTag::Usenet).await?;
+        let usable = |hit: &IndexerResult, tried: &HashSet<String>| {
+            let identity = usenet_identity(&hit.usenet.title, hit.usenet.size_bytes);
+            !automatic.blocks(&identity) && !tried.contains(&identity)
+        };
         let mut pacing = Pacing::default();
-        // Whether this call found a release its indexer no longer has,
-        // the review's pick above included.
-        let mut gone = pin_gone;
-        loop {
-            let hits = match self.pick(&task, &target, &automatic, &tried).await {
-                Ok(hits) => hits,
-                Err(reason) => {
-                    // A capped indexer may hold the release; wait it out
-                    // instead of failing the task as having no source.
-                    if let Some(wait) = self.indexer_wait() {
-                        return Err(SourceError::Paced {
-                            detail: format!("usenet indexers are at their grab caps for {task_id}"),
-                            retry_after: Some(wait.as_secs()),
-                        });
-                    }
-                    // Nothing is left because the releases were gone, not
-                    // because there never was one.
-                    let reason = match reason {
-                        Reason::NoSource if gone => Reason::DownloadFailed,
-                        other => other,
-                    };
-                    return Err(SourceError::rejected(
-                        reason,
-                        format!("usenet has no candidate {candidate_index} for {task_id}"),
-                    ));
-                }
-            };
-            let seen = pacing.gone.len();
-            if let Some(handle) = self
-                .enqueue_hits(&task, &job_name, category, hits, &mut pacing)
+        let mut album_hits = if let Some(search) = prefetched_albums {
+            partition_candidates(search, &self.policy, &IndexerQuery::Album(&target), &target)
+        } else if target.has_album() {
+            let query = IndexerQuery::Album(&target);
+            let search = self.listed(&query, RequestPriority::BackgroundSync).await;
+            partition_candidates(search, &self.policy, &query, &target)
+        } else {
+            UsenetCandidates {
+                allowed: Vec::new(),
+                refused: Vec::new(),
+                not_upgrade: Vec::new(),
+                complete: true,
+            }
+        };
+        let album_count = album_hits.allowed.len();
+        let albums: Vec<IndexerResult> = std::mem::take(&mut album_hits.allowed)
+            .into_iter()
+            .filter(|hit| usable(hit, &tried))
+            .collect();
+        if !albums.is_empty()
+            && let Some(handle) = self
+                .enqueue_hits(
+                    &task,
+                    &job_name,
+                    category,
+                    albums,
+                    &mut pacing,
+                    &mut tried,
+                    &mut gone,
+                )
                 .await?
-            {
-                return Ok(handle);
-            }
-            let found = pacing.gone.len() > seen;
-            gone |= found;
-            // Waiting helps only when an indexer paced, so an indexer that
-            // paced ends the call. Otherwise, when this round blocklisted
-            // releases, the selection is read again: it may hold the
-            // release for the title alone, or one an indexer that listed
-            // nothing before has. Every round adds a release to the
-            // blocklist and to `tried`, so the walk ends.
-            if !found || !pacing.indexers.is_empty() {
-                break;
-            }
-            tried.extend(pacing.gone.iter().cloned());
-            automatic = automatic_blocklist(&self.journal, &task, &SourceTag::Usenet).await?;
+        {
+            return Ok(handle);
         }
-        // Every release was paced, gone or both.
-        if pacing.indexers.is_empty() {
-            return Err(SourceError::rejected(
-                Reason::DownloadFailed,
-                format!("usenet indexers no longer have the releases for {task_id}"),
-            ));
+        if pacing.indexers.is_empty()
+            && let Some(track) = target.track.as_ref()
+        {
+            let query = IndexerQuery::Track {
+                artist: &track.artist,
+                title: &track.title,
+            };
+            let search = self.listed(&query, RequestPriority::BackgroundSync).await;
+            let track_hits = partition_candidates(search, &self.policy, &query, &target);
+            album_hits.complete &= track_hits.complete;
+            album_hits.refused.extend(track_hits.refused);
+            album_hits.not_upgrade.extend(track_hits.not_upgrade);
+            let found: Vec<IndexerResult> = track_hits
+                .allowed
+                .into_iter()
+                .filter(|hit| usable(hit, &tried))
+                .collect();
+            if !found.is_empty() {
+                let found = order_track_releases(found, track);
+                let reason = match (track.no_album, album_count) {
+                    (Some(reason), _) => reason,
+                    (None, 0) => TrackReason::NoAlbumRelease,
+                    (None, _) => TrackReason::AlbumReleasesExhausted,
+                };
+                self.targets.record_lone_track(&task, reason);
+                if let Some(handle) = self
+                    .enqueue_hits(
+                        &task,
+                        &job_name,
+                        category,
+                        found,
+                        &mut pacing,
+                        &mut tried,
+                        &mut gone,
+                    )
+                    .await?
+                {
+                    return Ok(handle);
+                }
+            }
         }
-        Err(SourceError::Paced {
-            detail: format!("usenet indexers are pacing grabs for {task_id}"),
-            retry_after: pacing.shortest,
-        })
+        if !pacing.indexers.is_empty() {
+            return Err(SourceError::Paced {
+                detail: format!("usenet indexers are pacing grabs for {task_id}"),
+                retry_after: pacing.shortest,
+            });
+        }
+        // A capped indexer may hold the release; wait it out instead of
+        // failing the task as having no source.
+        if let Some(wait) = self.indexer_wait() {
+            return Err(SourceError::Paced {
+                detail: format!("usenet indexers are at their grab caps for {task_id}"),
+                retry_after: Some(wait.as_secs()),
+            });
+        }
+        let reason = if album_hits.refused.iter().any(|hit| usable(hit, &tried)) {
+            Reason::NothingAllowed
+        } else if !album_hits.complete {
+            Reason::SourceUnanswered
+        } else if album_hits.not_upgrade.iter().any(|hit| usable(hit, &tried)) {
+            Reason::NoBetterCopy
+        } else if gone {
+            Reason::DownloadFailed
+        } else {
+            Reason::NoSource
+        };
+        let detail = if reason == Reason::DownloadFailed {
+            format!("usenet indexers no longer have the releases for {task_id}")
+        } else {
+            format!("usenet has no candidate {candidate_index} for {task_id}")
+        };
+        Err(SourceError::rejected(reason, detail))
     }
 
     /// Blocklist a release its indexer no longer has, as a failed download
@@ -1811,8 +1838,10 @@ impl UsenetSource {
     /// Enqueue the first release that can be grabbed now. A release whose
     /// indexer is at its cap or resting is left for another indexer's; a
     /// grab the indexer paces moves on the same way, and one its indexer no
-    /// longer has is blocklisted and passed over. `None` when none was
-    /// taken, with `pacing` naming the indexers that paced and the wait.
+    /// longer has is blocklisted, added to `tried`, and noted in `gone`.
+    /// `None` when none was taken, with `pacing` naming the indexers that
+    /// paced and the shortest wait.
+    #[allow(clippy::too_many_arguments)]
     async fn enqueue_hits(
         &self,
         task: &TaskRow,
@@ -1820,6 +1849,8 @@ impl UsenetSource {
         category: Option<&str>,
         hits: Vec<IndexerResult>,
         pacing: &mut Pacing,
+        tried: &mut HashSet<String>,
+        gone: &mut bool,
     ) -> Result<Option<SourceHandle>, SourceError> {
         let adds = self.clients.adds();
         for hit in hits {
@@ -1854,9 +1885,8 @@ impl UsenetSource {
                 }
                 Err(error) if error.is_gone() => {
                     self.block_gone(task, &hit).await?;
-                    pacing
-                        .gone
-                        .push(usenet_identity(&hit.usenet.title, hit.usenet.size_bytes));
+                    tried.insert(usenet_identity(&hit.usenet.title, hit.usenet.size_bytes));
+                    *gone = true;
                 }
                 Err(error) => return Err(usenet_error(error)),
             }
@@ -2022,13 +2052,11 @@ impl UsenetSource {
 }
 
 /// What one enqueue walk found: the indexers pacing grabs and the shortest
-/// wait any of them named, and the releases blocklisted as gone.
+/// wait any of them named.
 #[derive(Default)]
 struct Pacing {
     indexers: HashSet<String>,
     shortest: Option<u64>,
-    /// The identities of the releases blocklisted as gone, in this call.
-    gone: Vec<String>,
 }
 
 impl Pacing {
@@ -2242,10 +2270,9 @@ struct UsenetCandidates {
     complete: bool,
 }
 
-async fn usenet_candidates(
-    indexers: &[Arc<dyn Indexer>],
+fn partition_candidates(
+    search: IndexerSearch,
     policy: &UsenetPolicy,
-    now: f64,
     query: &IndexerQuery<'_>,
     target: &SearchTarget,
 ) -> UsenetCandidates {
@@ -2259,14 +2286,6 @@ async fn usenet_candidates(
         }
         IndexerQuery::Track { artist, title } => vec![*artist, *title],
     };
-    let search = list_usenet_releases(
-        indexers,
-        policy,
-        now,
-        query,
-        RequestPriority::BackgroundSync,
-    )
-    .await;
     let listed = search.hits.into_iter().filter(|hit| match query {
         IndexerQuery::Album(target) => !matches!(
             super::landing::specs::preflight_edition_marker(
@@ -2291,6 +2310,26 @@ async fn usenet_candidates(
     }
 }
 
+#[cfg(test)]
+async fn usenet_candidates(
+    indexers: &[Arc<dyn Indexer>],
+    policy: &UsenetPolicy,
+    now: f64,
+    query: &IndexerQuery<'_>,
+    target: &SearchTarget,
+) -> UsenetCandidates {
+    let search = list_usenet_releases(
+        indexers,
+        policy,
+        now,
+        query,
+        RequestPriority::BackgroundSync,
+    )
+    .await;
+    partition_candidates(search, policy, query, target)
+}
+
+#[cfg(test)]
 async fn pick_usenet_releases(
     indexers: &[Arc<dyn Indexer>],
     policy: &UsenetPolicy,
