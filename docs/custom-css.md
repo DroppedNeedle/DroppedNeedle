@@ -35,6 +35,12 @@ The rail beside the editor (under it on a phone) has three tabs:
 - **Snippets** inserts a starter rule at the cursor: square corners, compact lists, larger text and no decorations. Each one only uses the style hooks and variables, so it keeps working across releases.
 - **History** lists your last 10 saves, newest first, with when each was saved and its length. Restore loads one into the editor without saving it, so you can look at it with live preview and then save or cancel.
 
+## CSS themes
+
+Profile > Appearance > CSS themes keeps named snapshots of your saved CSS: up to 50, listed by name. **Save current CSS as theme** stores the sheet you have saved, under a name you choose (1 to 64 characters; two of your themes cannot share a name that differs only by case, accents or spacing). **Apply** puts a snapshot back as your current CSS and switches it on, without changing the snapshot itself, your site CSS or anything else; the usual save history still records the change. Later edits to your current CSS never change a snapshot. **Rename** changes only the name, and **Delete** removes the snapshot while your current CSS stays as it is.
+
+While the editor holds unsaved changes, applying a theme asks you to save or cancel them first, so a draft is never quietly replaced. While an admin has turned people's own CSS off, you can still list, rename and delete your themes, but you cannot save a new one or apply one.
+
 ## Import and download
 
 Import loads a `.css` file from your device into the editor. It replaces what is there but is not saved until you press Save. A file longer than 20,000 characters is refused.

@@ -87,5 +87,10 @@ export const ROUTE_REASONS: readonly { method: string; path: string; reason: str
 		method: 'POST',
 		path: '/api/v3/library/albums/{album_id}/undo-automatic-edition',
 		reason: 'kept while awaiting album-page undo UI so automatic scan editions stay undoable'
+	},
+	{
+		method: 'GET',
+		path: '/api/v3/me/appearance/css-themes/{theme_id}',
+		reason: 'the web UI works from list summaries; API clients read one theme in full'
 	}
 ];

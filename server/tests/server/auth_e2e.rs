@@ -336,7 +336,11 @@ impl E2e {
             p.supervisor.clone(),
             jobs.precache_trigger(),
             crate::common::bundles::covers_at(p),
-            droppedneedle::appearance::store::AppearanceStore::new(p.db.clone(), p.clock.clone()),
+            droppedneedle::appearance::store::AppearanceStore::new(
+                p.db.clone(),
+                p.clock.clone(),
+                p.ids.clone(),
+            ),
             droppedneedle::admin::disk::disk_watch(p),
             droppedneedle_kernel::problems_ring::RecentProblems::new(),
         );

@@ -1,4 +1,5 @@
-//! The statements of `app_user_appearances` and `app_custom_css_saves`.
+//! The statements of `app_user_appearances`, `app_custom_css_saves` and
+//! `app_css_themes`.
 
 use super::{ThemeChoice, TrackPopularityFlames};
 use droppedneedle_kernel::db::time::Millis;
@@ -30,6 +31,35 @@ droppedneedle_kernel::sql! {
     /// User `?1`'s saves, newest first.
     pub(super) CSS_SAVES = "SELECT id, css, saved_at FROM app_custom_css_saves \
         WHERE user_id = ?1 ORDER BY saved_at DESC, id DESC";
+    /// User `?1`'s themes as summaries, alphabetical by folded name. The
+    /// sheet itself is never read for a list.
+    pub(super) CSS_THEMES = "SELECT id, name, revision, updated_at, LENGTH(css) AS length \
+        FROM app_css_themes WHERE user_id = ?1 ORDER BY name_folded ASC, id ASC";
+    /// Theme `?2` of user `?1`, in full.
+    pub(super) CSS_THEME = "SELECT id, name, name_folded, css, revision, content_hash, \
+        created_at, updated_at FROM app_css_themes WHERE user_id = ?1 AND id = ?2";
+    /// How many themes user `?1` holds.
+    pub(super) CSS_THEME_COUNT = "SELECT COUNT(*) FROM app_css_themes WHERE user_id = ?1";
+    /// The id of user `?1`'s theme folded as `?2`, when they have one: the
+    /// folded-name uniqueness check for a new theme.
+    pub(super) CSS_THEME_BY_FOLDED_NAME = "SELECT id FROM app_css_themes \
+        WHERE user_id = ?1 AND name_folded = ?2";
+    /// The id of another of user `?1`'s themes folded as `?2`, when one
+    /// holds it: the same check for a rename, leaving theme `?3` itself out.
+    pub(super) CSS_THEME_BY_FOLDED_NAME_ELSEWHERE = "SELECT id FROM app_css_themes \
+        WHERE user_id = ?1 AND name_folded = ?2 AND id <> ?3";
+    /// Save theme `?1` for user `?2`.
+    pub(super) INSERT_CSS_THEME = "INSERT INTO app_css_themes \
+        (id, user_id, name, name_folded, css, revision, content_hash, created_at, updated_at) \
+        VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)";
+    /// Rewrite theme `?1` of user `?2`: name `?3`, folded `?4`, sheet `?5`,
+    /// revision `?6`, hash `?7`, at `?8`.
+    pub(super) UPDATE_CSS_THEME = "UPDATE app_css_themes \
+        SET name = ?3, name_folded = ?4, css = ?5, revision = ?6, content_hash = ?7, \
+        updated_at = ?8 WHERE id = ?1 AND user_id = ?2";
+    /// Delete theme `?2` of user `?1`.
+    pub(super) DELETE_CSS_THEME = "DELETE FROM app_css_themes \
+        WHERE id = ?2 AND user_id = ?1";
 
     /// One person's stored appearance.
     pub(super) row AppearanceRow for [APPEARANCE] {
@@ -45,5 +75,24 @@ droppedneedle_kernel::sql! {
         id: i64,
         css: String,
         saved_at: Millis,
+    }
+    /// One of a person's CSS themes, in full.
+    pub(super) row CssThemeRow for [CSS_THEME] {
+        id: String,
+        name: String,
+        name_folded: String,
+        css: String,
+        revision: i64,
+        content_hash: String,
+        created_at: Millis,
+        updated_at: Millis,
+    }
+    /// One theme as a list shows it: never the sheet.
+    pub(super) row CssThemeSummaryRow for [CSS_THEMES] {
+        id: String,
+        name: String,
+        revision: i64,
+        updated_at: Millis,
+        length: i64,
     }
 }

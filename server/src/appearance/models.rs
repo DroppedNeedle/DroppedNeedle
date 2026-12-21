@@ -130,3 +130,60 @@ pub struct CssRefusal {
     /// them.
     pub problems: Vec<super::check::CssProblem>,
 }
+
+/// One of the caller's named snapshots of their CSS, in full.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, ToSchema)]
+pub struct CssTheme {
+    /// The theme's id.
+    pub id: String,
+    /// The name they gave it, trimmed.
+    pub name: String,
+    /// The sheet it holds.
+    pub css: String,
+    /// 1 when created; up by one each time the sheet itself changes.
+    pub revision: i64,
+    /// The lower-case SHA-256 of the exact sheet.
+    pub content_hash: String,
+    /// When it was created, unix milliseconds.
+    pub created_at: i64,
+    /// When it last changed, unix milliseconds.
+    pub updated_at: i64,
+}
+
+/// One theme in a list: never the sheet itself.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, ToSchema)]
+pub struct CssThemeSummary {
+    /// The theme's id.
+    pub id: String,
+    /// The name they gave it.
+    pub name: String,
+    /// The theme's current revision.
+    pub revision: i64,
+    /// When it last changed, unix milliseconds.
+    pub updated_at: i64,
+    /// The sheet's length in characters.
+    pub length: u64,
+}
+
+/// Save the caller's current CSS under a name, as a new theme.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, ToSchema)]
+pub struct CssThemeCreate {
+    /// The theme's name; surrounding whitespace is trimmed.
+    pub name: String,
+    /// The sheet to snapshot.
+    pub css: String,
+}
+
+/// A change to one of the caller's themes. A field left out keeps its
+/// value; neither field may be null.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, ToSchema)]
+pub struct CssThemeUpdate {
+    /// The theme's new name, trimmed.
+    #[serde(default, deserialize_with = "present")]
+    #[schema(nullable = false)]
+    pub name: Option<String>,
+    /// The theme's new sheet.
+    #[serde(default, deserialize_with = "present")]
+    #[schema(nullable = false)]
+    pub css: Option<String>,
+}

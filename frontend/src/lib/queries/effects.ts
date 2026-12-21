@@ -349,6 +349,10 @@ export const EFFECTS = {
 	myAppearanceChanged: (userId: UserId): Sweep[] => [
 		{ key: AppearanceQueryKeyFactory.mine(userId) }
 	],
+	/** The caller's named CSS themes and their details. */
+	cssThemesChanged: (userId: UserId): Sweep[] => [
+		{ key: AppearanceQueryKeyFactory.cssThemes(userId) }
+	],
 	/** The site CSS or its switch, which every person's appearance carries. */
 	siteAppearanceChanged: (): Sweep[] => [
 		{ key: AppearanceQueryKeyFactory.site() },
@@ -846,6 +850,7 @@ export const connectAppsSettingsChanged = fact('connectAppsSettingsChanged');
 export const appConnectSettingsChanged = fact('appConnectSettingsChanged');
 export const myConnectAppsChanged = fact('myConnectAppsChanged');
 export const myAppearanceChanged = fact('myAppearanceChanged');
+export const cssThemesChanged = fact('cssThemesChanged');
 export const siteAppearanceChanged = fact('siteAppearanceChanged');
 export const userCustomCssChanged = fact('userCustomCssChanged');
 export const connectionsChanged = fact('connectionsChanged');

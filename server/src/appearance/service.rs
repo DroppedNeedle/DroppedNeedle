@@ -2,17 +2,20 @@
 //! a change, the one-time move from the browser, and the admin's summary
 //! and switch.
 
-use droppedneedle_kernel::db::DbError;
+use std::fmt::{self, Write as _};
+
+use droppedneedle_kernel::db::{DbError, fold_text};
 use droppedneedle_kernel::runtime_config::Live;
 use droppedneedle_kernel::runtime_config::secret_sections::AdvancedSettings;
 use droppedneedle_kernel::runtime_config::sections::Appearance;
+use sha2::{Digest as _, Sha256};
 
 use super::check::{self, CssProblem, CssRules, Limit};
 use super::models::{
-    AppearanceImported, AppearanceUpdate, CssSave, CustomCssSummary, MyAppearance, MyCustomCss,
-    SiteAppearance,
+    AppearanceImported, AppearanceUpdate, CssSave, CssTheme, CssThemeCreate, CssThemeSummary,
+    CssThemeUpdate, CustomCssSummary, CustomCssUpdate, MyAppearance, MyCustomCss, SiteAppearance,
 };
-use super::store::{AppearanceStore, Change, Stored, Written};
+use super::store::{AppearanceStore, Change, Stored, StoredTheme, StoredThemeSummary, Written};
 
 /// Why a change was not saved.
 #[derive(Debug)]
@@ -26,6 +29,16 @@ pub enum AppearanceError {
     },
     /// The site does not let people add their own CSS.
     TurnedOff,
+    /// No theme of the caller's has that id.
+    ThemeNotFound,
+    /// A theme name is empty, holds a control character, or is too long.
+    ThemeNameInvalid,
+    /// The caller already holds a theme under that folded name.
+    ThemeNameTaken,
+    /// The caller already holds the most themes allowed.
+    ThemeLimitReached,
+    /// A theme's sheet is empty or only whitespace.
+    ThemeCssEmpty,
     /// The database could not answer.
     Store(DbError),
 }
@@ -33,6 +46,22 @@ pub enum AppearanceError {
 impl From<DbError> for AppearanceError {
     fn from(error: DbError) -> Self {
         Self::Store(error)
+    }
+}
+
+impl fmt::Display for AppearanceError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Refused(_) => write!(f, "CSS refused"),
+            Self::TooLong { limit } => write!(f, "CSS longer than {limit} characters"),
+            Self::TurnedOff => write!(f, "custom CSS is turned off"),
+            Self::ThemeNotFound => write!(f, "no such CSS theme"),
+            Self::ThemeNameInvalid => write!(f, "invalid CSS theme name"),
+            Self::ThemeNameTaken => write!(f, "CSS theme name taken"),
+            Self::ThemeLimitReached => write!(f, "CSS theme limit reached"),
+            Self::ThemeCssEmpty => write!(f, "empty CSS theme sheet"),
+            Self::Store(error) => write!(f, "appearance store failed: {error}"),
+        }
     }
 }
 
@@ -206,6 +235,188 @@ pub async fn saves(
             saved_at: save.saved_at,
         })
         .collect())
+}
+
+/// The longest a theme's name may be, in characters after trimming.
+const MAX_THEME_NAME_CHARS: usize = 64;
+
+/// A theme name as stored: trimmed, or why it is refused. The folded form
+/// is what uniqueness compares, so case, accents and runs of whitespace
+/// do not make two names.
+fn checked_theme_name(raw: &str) -> Result<(String, String), AppearanceError> {
+    let name = raw.trim();
+    if name.is_empty()
+        || name.chars().count() > MAX_THEME_NAME_CHARS
+        || name.chars().any(char::is_control)
+    {
+        return Err(AppearanceError::ThemeNameInvalid);
+    }
+    Ok((name.to_owned(), fold_text(name)))
+}
+
+/// A theme's sheet as stored: never empty, and through the same check (and
+/// the same person limit) as the caller's own CSS.
+fn checked_theme_css(css: &str, rules: &CssRules) -> Result<(), AppearanceError> {
+    if js_trim(css).is_empty() {
+        return Err(AppearanceError::ThemeCssEmpty);
+    }
+    check_sheet(css, Limit::User, rules)
+}
+
+/// The theme's content hash: lower-case SHA-256 of the exact sheet.
+fn theme_hash(css: &str) -> String {
+    let digest = Sha256::digest(css.as_bytes());
+    let mut out = String::with_capacity(64);
+    for byte in digest {
+        let _ = write!(out, "{byte:02x}");
+    }
+    out
+}
+
+fn theme_view(theme: StoredTheme) -> CssTheme {
+    CssTheme {
+        id: theme.id,
+        name: theme.name,
+        css: theme.css,
+        revision: theme.revision,
+        content_hash: theme.content_hash,
+        created_at: theme.created_at,
+        updated_at: theme.updated_at,
+    }
+}
+
+fn theme_summary_view(theme: StoredThemeSummary) -> CssThemeSummary {
+    CssThemeSummary {
+        id: theme.id,
+        name: theme.name,
+        revision: theme.revision,
+        updated_at: theme.updated_at,
+        length: u64::try_from(theme.length).unwrap_or(u64::MAX),
+    }
+}
+
+/// The caller's themes as summaries, alphabetical by folded name.
+pub async fn list_themes(
+    store: &AppearanceStore,
+    user_id: &str,
+) -> Result<Vec<CssThemeSummary>, AppearanceError> {
+    Ok(store
+        .list_themes(user_id)
+        .await?
+        .into_iter()
+        .map(theme_summary_view)
+        .collect())
+}
+
+/// One of the caller's themes, in full. Another person's id answers as
+/// unknown: ownership is never leaked.
+pub async fn get_theme(
+    store: &AppearanceStore,
+    user_id: &str,
+    theme_id: &str,
+) -> Result<CssTheme, AppearanceError> {
+    let theme = store
+        .get_theme(user_id, theme_id)
+        .await?
+        .ok_or(AppearanceError::ThemeNotFound)?;
+    Ok(theme_view(theme))
+}
+
+/// Snapshot `css` as a new theme of the caller's, under `create.name`.
+pub async fn create_theme(
+    store: &AppearanceStore,
+    site: &SiteAppearance,
+    rules: &CssRules,
+    user_id: &str,
+    create: CssThemeCreate,
+) -> Result<CssTheme, AppearanceError> {
+    let (name, folded) = checked_theme_name(&create.name)?;
+    checked_theme_css(&create.css, rules)?;
+    if !site.allow_user_css {
+        return Err(AppearanceError::TurnedOff);
+    }
+    let hash = theme_hash(&create.css);
+    let theme = store
+        .create_theme(user_id, &name, &folded, &create.css, &hash)
+        .await?;
+    Ok(theme_view(theme))
+}
+
+/// Change one of the caller's themes: its name, its sheet, or both. A
+/// field left out keeps its value; an update that changes nothing writes
+/// nothing. Ownership answers first, before any field is checked.
+pub async fn update_theme(
+    store: &AppearanceStore,
+    site: &SiteAppearance,
+    rules: &CssRules,
+    user_id: &str,
+    theme_id: &str,
+    update: CssThemeUpdate,
+) -> Result<CssTheme, AppearanceError> {
+    // Ownership answers first; the write below re-reads the row in its
+    // transaction, so this read decides only the 404.
+    let _current = store
+        .get_theme(user_id, theme_id)
+        .await?
+        .ok_or(AppearanceError::ThemeNotFound)?;
+    let name = update.name.as_deref().map(checked_theme_name).transpose()?;
+    if let Some(css) = &update.css {
+        checked_theme_css(css, rules)?;
+    }
+    if update.css.is_some() && !site.allow_user_css {
+        return Err(AppearanceError::TurnedOff);
+    }
+    let css = update
+        .css
+        .as_ref()
+        .map(|css| (css.clone(), theme_hash(css)));
+    let theme = store.update_theme(user_id, theme_id, name, css).await?;
+    Ok(theme_view(theme))
+}
+
+/// Delete one of the caller's themes. Their current appearance and its
+/// saves are untouched.
+pub async fn delete_theme(
+    store: &AppearanceStore,
+    user_id: &str,
+    theme_id: &str,
+) -> Result<(), AppearanceError> {
+    store.delete_theme(user_id, theme_id).await
+}
+
+/// Put one of the caller's themes on as their CSS: the stored sheet is
+/// checked again under the current rules, then saved through the usual
+/// path, so only their CSS (and its switch) changes. The theme row itself
+/// is never written.
+pub async fn apply_theme(
+    store: &AppearanceStore,
+    site: SiteAppearance,
+    rules: &CssRules,
+    user_id: &str,
+    theme_id: &str,
+) -> Result<MyAppearance, AppearanceError> {
+    let theme = store
+        .get_theme(user_id, theme_id)
+        .await?
+        .ok_or(AppearanceError::ThemeNotFound)?;
+    check_sheet(&theme.css, Limit::User, rules)?;
+    if !site.allow_user_css {
+        return Err(AppearanceError::TurnedOff);
+    }
+    save(
+        store,
+        site,
+        rules,
+        user_id,
+        AppearanceUpdate {
+            custom_css: Some(CustomCssUpdate {
+                text: Some(theme.css),
+                enabled: Some(true),
+            }),
+            ..AppearanceUpdate::default()
+        },
+    )
+    .await
 }
 
 /// What an admin sees of a person's CSS.

@@ -16,6 +16,9 @@ export const AppearanceQueryKeyFactory = {
 	feature: 'appearance',
 	mine: (userId: UserId) => key(userScope(userId), 'appearance', 'mine'),
 	cssSaves: (userId: UserId) => key(userScope(userId), 'appearance', 'mine', 'css-saves'),
+	cssThemes: (userId: UserId) => key(userScope(userId), 'appearance', 'mine', 'css-themes'),
+	cssTheme: (userId: UserId, themeId: string) =>
+		key(userScope(userId), 'appearance', 'mine', 'css-themes', themeId),
 	site: () => key(ADMIN, 'appearance', 'site'),
 	userCustomCss: (accountId: string) => key(ADMIN, 'appearance', 'user-custom-css', accountId)
 };
