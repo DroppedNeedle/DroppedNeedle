@@ -1461,6 +1461,57 @@ async fn a_hidden_retry_still_masks_the_failure_it_retried() {
     assert_eq!(task_count(&db), 3, "the retry pass starts nothing");
 }
 
+// A failure waiting on a held file stays due until a person decides, so the
+// retry pass's read leaves it out: hundreds of them must not each take a
+// turn on the writer every pass. Once the file is decided it is back.
+#[tokio::test]
+async fn a_held_failure_stays_off_the_retry_pass() {
+    let db = AcquireDb::scratch().unwrap();
+    db.add_user("u-ada", "Ada", "user").await.unwrap();
+    let journal = Arc::new(Journal::new(db.clone(), quiet_ticks()));
+    journal
+        .run("test.seed", |store| {
+            for (id, recording) in [("r-held", "rec-1"), ("r-free", "rec-2")] {
+                store.insert_track_task(&task(id), recording, 1_000.0)?;
+                store.transition_task(id, TaskStatus::Failed, 1_000.0, None)?;
+            }
+            Ok(())
+        })
+        .await
+        .unwrap();
+    db.write("test.hold", |tx| {
+        tx.execute_batch(
+            "INSERT INTO acquire_held_entries \
+             (id, user_id, origin, group_key, state, created_at, expires_at) \
+             VALUES (1, 'u-ada', 'download', 'held-song', 'held', 1, 2000000000000); \
+             INSERT INTO acquire_held_files \
+             (entry_id, root, path, original_name, source, source_task_id, reason, state, \
+              created_at) \
+             VALUES (1, 'held', 'a.flac', 'a.flac', 'soulseek', 'r-held', 'weak_match', \
+              'held', 1)",
+        )?;
+        Ok(())
+    })
+    .await
+    .unwrap();
+    let retryable = async || -> Vec<String> {
+        let tasks = journal.read_retryable(6).await.unwrap();
+        tasks.into_iter().map(|task| task.id).collect()
+    };
+    assert_eq!(retryable().await, ["r-free"]);
+
+    db.write("test.decide", |tx| {
+        tx.execute_batch(
+            "UPDATE acquire_held_files SET state = 'discarded'; \
+             UPDATE acquire_held_entries SET state = 'resolved'",
+        )?;
+        Ok(())
+    })
+    .await
+    .unwrap();
+    assert_eq!(retryable().await, ["r-held", "r-free"]);
+}
+
 // While the download settings don't read, Clear refuses and hides nothing:
 // which failures still retry can't be told.
 #[tokio::test]

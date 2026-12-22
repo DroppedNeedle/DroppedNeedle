@@ -138,24 +138,27 @@ droppedneedle_kernel::sql! {
     /// same ask (owner and track, or owner and album, grouped as the retry
     /// pass groups them). A copy of a track already held is not held twice,
     /// so a later task for it owns no held file and waits on the earlier one.
-    /// Upgrades take no part across tasks, either way. The tasks with open
-    /// held files (`h`) are worked out once, from the open entries, and
-    /// each `t` is found by its id, so a user's whole task history is never
-    /// walked; the caller adds the `t.id` condition.
-    pub(super) fragment ASK_HELD = "WITH h AS MATERIALIZED ( \
-               SELECT DISTINCT o.id, o.user_id, o.download_type, o.release_group_mbid, \
-                 COALESCE(o.recording_mbid, '') AS recording, o.origin \
-               FROM acquire_held_entries e \
-               CROSS JOIN acquire_held_files f ON f.entry_id = e.id \
-               CROSS JOIN download_tasks o ON o.id = f.source_task_id \
-               WHERE e.state IN " + OPEN + " AND f.state = 'held') \
-             SELECT t.id FROM download_tasks t \
-             WHERE (EXISTS (SELECT 1 FROM h WHERE h.id = t.id) \
+    /// Upgrades take no part across tasks, either way. Each `t` is found by
+    /// its id and the tasks of its ask by `idx_download_tasks_ask`, so the
+    /// cost follows neither the held list nor a user's task history; the
+    /// caller adds the `t.id` condition.
+    pub(super) fragment ASK_HELD = "SELECT t.id FROM download_tasks t \
+             WHERE (EXISTS (SELECT 1 FROM acquire_held_files f \
+                 CROSS JOIN acquire_held_entries e ON e.id = f.entry_id \
+                 WHERE f.source_task_id = t.id AND f.state = 'held' AND e.state IN " + OPEN + ") \
                OR (t.status IN ('failed', 'partial') AND t.origin != 'upgrade' \
-                 AND EXISTS (SELECT 1 FROM h WHERE h.origin != 'upgrade' \
-                   AND h.user_id = t.user_id AND h.download_type = t.download_type \
-                   AND (t.download_type = 'track' OR h.release_group_mbid = t.release_group_mbid) \
-                   AND h.recording = COALESCE(t.recording_mbid, ''))))";
+                 AND ((t.download_type = 'track' AND " + ASK_TWIN_HELD + ")) \
+                   OR (t.download_type != 'track' AND " + ASK_TWIN_HELD + " \
+                     AND o.release_group_mbid = t.release_group_mbid)))))";
+    /// A task `o` for the ask of `t`, album aside, with a file held in an
+    /// open entry. Left open: an album ask adds its release group, which
+    /// the index reads after the recording.
+    fragment ASK_TWIN_HELD = "EXISTS (SELECT 1 FROM download_tasks o \
+                 CROSS JOIN acquire_held_files f ON f.source_task_id = o.id \
+                 CROSS JOIN acquire_held_entries e ON e.id = f.entry_id \
+                 WHERE o.user_id = t.user_id AND o.download_type = t.download_type \
+                   AND COALESCE(o.recording_mbid, '') = COALESCE(t.recording_mbid, '') \
+                   AND o.origin != 'upgrade' AND f.state = 'held' AND e.state IN " + OPEN;
     /// Whether download task `?1` waits on a file held in an open entry,
     /// its own or another task's for the same ask.
     pub(super) ASK_HOLDS = "SELECT EXISTS (" + ASK_HELD + " AND t.id = ?1)";
@@ -185,14 +188,18 @@ droppedneedle_kernel::sql! {
                AND e.state IN " + OPEN + " AND f.root = 'held' AND f.state = 'held' \
                AND f.created_at <= ?2";
     /// Owner `?1`'s files held as only the album version by their other
-    /// track downloads (not `?3`) of recording `?2`.
+    /// track downloads (not `?3`) of recording `?2`. Read from those
+    /// downloads, never from the owner's held list. The recording is spelled
+    /// as `idx_download_tasks_ask` stores it; a plain `=` walks every track
+    /// the owner ever asked for.
     pub(super) ALBUM_VERSION_FILES = FILE_ROW + " f WHERE f.state = 'held' \
              AND f.reason = 'album_version_only' \
-             AND f.entry_id IN (SELECT id FROM acquire_held_entries \
-                 WHERE user_id = ?1 AND state IN " + OPEN + ") \
+             AND EXISTS (SELECT 1 FROM acquire_held_entries e \
+                 WHERE e.id = f.entry_id AND e.user_id = ?1 AND e.state IN " + OPEN + ") \
              AND f.source_task_id IN (SELECT id FROM download_tasks \
                  WHERE user_id = ?1 AND download_type = 'track' \
-                   AND recording_mbid = ?2 AND id != ?3)";
+                   AND COALESCE(recording_mbid, '') = ?2 \
+                   AND recording_mbid IS NOT NULL AND id != ?3)";
     /// The files user `?1` holds under group `?2` because the recipe does
     /// not list them.
     pub(super) FORMAT_SET_FILES = FILE_ROW + " f WHERE f.state = 'held' \

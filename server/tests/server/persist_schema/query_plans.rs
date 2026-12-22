@@ -695,6 +695,65 @@ fn scan_lookups_reach_albums_and_moves_by_key() {
     );
 }
 
+/// The held-file checks run once per failed task on every retry pass and
+/// history page, so each reaches its rows by key with no statistics: never
+/// the whole held list (entries by state or owner), and never every task a
+/// user asked for (`idx_download_tasks_ask` without its recording term).
+#[test]
+fn held_asks_reach_tasks_and_files_by_key() {
+    let dir = crate::common::ScratchDir::new("held-plans");
+    let path = dir.join("app.db");
+    crate::common::migrated_db(&path);
+    let app = rusqlite::Connection::open(&path).expect("template copy opens");
+    let by_ask =
+        Regex::new(r"INDEX idx_download_tasks_ask \(user_id=\? AND download_type=\? AND <expr>=\?")
+            .unwrap();
+    let by_id =
+        Regex::new(r"^SEARCH t USING INDEX sqlite_autoindex_download_tasks_1 \(id=\?\)$").unwrap();
+    let held = Regex::new(
+        r"INDEX idx_acquire_held_files_task \(source_task_id=\?|^SEARCH e (EXISTS )?USING INTEGER PRIMARY KEY",
+    )
+    .unwrap();
+    let texts: BTreeMap<&str, String> = droppedneedle_acquire::test_support::statement_files()
+        .into_iter()
+        .flat_map(|file| file.declared)
+        .filter_map(|declared| match declared {
+            Declared::Statement(one) => Some((one.name(), one.text().to_owned())),
+            _ => None,
+        })
+        .collect();
+    let mut wrong = Vec::new();
+    for name in [
+        "droppedneedle_acquire::held::sql::ASK_HOLDS",
+        "droppedneedle_acquire::held::sql::ALBUM_VERSION_FILES",
+    ] {
+        let text = &texts[name];
+        let mut statement = app
+            .prepare(&format!("EXPLAIN QUERY PLAN {text}"))
+            .expect("registered statement prepares");
+        let mut rows = statement.raw_query();
+        let mut asks = 0;
+        while let Some(row) = rows.next().expect("plan row reads") {
+            let detail: String = row.get(3).expect("plan detail reads");
+            if by_ask.is_match(&detail) {
+                asks += 1;
+            } else if (detail.starts_with("SEARCH") || detail.starts_with("SCAN"))
+                && detail != "SCAN CONSTANT ROW"
+                && !by_id.is_match(&detail)
+                && !held.is_match(&detail)
+            {
+                wrong.push(format!("{name}: {detail}"));
+            }
+        }
+        assert!(asks > 0, "{name} never reads tasks by their ask");
+    }
+    assert!(
+        wrong.is_empty(),
+        "held checks that walk:\n{}",
+        wrong.join("\n")
+    );
+}
+
 /// `TRACK_FILE_BY_PATH` must seek `local_tracks` via its unique
 /// `(root_id, relative_path)` index (`sqlite_autoindex_local_tracks_2`) both
 /// before `ANALYZE` (no `sqlite_stat1`) and after `sqlite_stat1` carries

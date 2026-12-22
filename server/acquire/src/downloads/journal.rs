@@ -21,6 +21,7 @@ use super::store::{
 use crate::db::AcquireDb;
 use crate::dispatch::DispatchOrigin;
 use crate::flows::seams::TickSink;
+use crate::held::store::HeldRows;
 use crate::requests::settle::announce_fulfilled;
 
 /// The download journal. Every write is one transaction on the shared
@@ -205,10 +206,17 @@ impl Journal {
         .await
     }
 
-    /// Retryable tasks (see [`DownloadStore::list_retryable`]).
+    /// Retryable tasks (see [`DownloadStore::list_retryable`]) that wait on
+    /// no held file. A held task stays due until a person decides, so it is
+    /// left out here rather than costing every pass a turn on the writer;
+    /// the write that starts a retry asks again.
     pub async fn read_retryable(&self, max_retry_count: i64) -> Result<Vec<TaskRow>, StoreError> {
         self.read("downloads.retryable", move |store| {
-            store.list_retryable(max_retry_count)
+            let mut tasks = store.list_retryable(max_retry_count)?;
+            let ids: Vec<String> = tasks.iter().map(|task| task.id.clone()).collect();
+            let held = HeldRows::new(store.conn()).asks_holding(&ids)?;
+            tasks.retain(|task| !held.contains(&task.id));
+            Ok(tasks)
         })
         .await
     }

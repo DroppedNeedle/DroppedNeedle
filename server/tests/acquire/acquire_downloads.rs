@@ -594,11 +594,74 @@ fn a_held_track_pauses_later_tasks_for_its_album() {
         !held.ask_holds("asked").unwrap(),
         "an upgrade's held file never pauses a request"
     );
-    let ids = ["again", "elsewhere", "live", "up", "asked"].map(str::to_owned);
-    let holding = held.asks_holding(&ids).unwrap();
+
+    // A single waits on a held copy of its recording, whatever album either
+    // download names.
+    for (id, group, recording) in [
+        ("song", "rg-single", "rec-1"),
+        ("song-again", "rg-best-of", "rec-1"),
+        ("other-song", "rg-single", "rec-2"),
+    ] {
+        let mut task = new_task(id);
+        task.release_group_mbid = group.to_owned();
+        store.insert_track_task(&task, recording, now).unwrap();
+        store
+            .transition_task(id, TaskStatus::Failed, now, None)
+            .unwrap();
+    }
+    held.hold(
+        &NewEntry {
+            user_id: Some("u1".to_owned()),
+            origin: EntryOrigin::Download,
+            key: GroupKey::Album("rg-single".to_owned()),
+            release_group_mbid: Some("rg-single".to_owned()),
+            recording_mbid: Some("rec-1".to_owned()),
+            drop_item_id: None,
+            artist_name: None,
+            album_title: None,
+        },
+        &[NewFile {
+            source_task_id: Some("song".to_owned()),
+            ..NewFile::new(
+                HeldRoot::Held,
+                "song.flac",
+                Reason::AlbumVersionOnly,
+                "soulseek",
+            )
+        }],
+        1,
+    )
+    .unwrap();
     assert_eq!(
-        holding,
-        ["again", "up"].map(str::to_owned).into_iter().collect()
+        held.album_version_files("u1", "rec-1", "").unwrap().len(),
+        1
+    );
+    for (recording, not) in [("rec-1", "song"), ("rec-2", ""), ("", "")] {
+        let files = held.album_version_files("u1", recording, not).unwrap();
+        assert!(files.is_empty(), "{recording:?} {not:?}: {files:?}");
+    }
+
+    // The list answers as the single reads do, across its statement chunks.
+    let mut ids: Vec<String> = (0..500).map(|n| format!("unknown-{n}")).collect();
+    ids.extend(
+        [
+            "again",
+            "elsewhere",
+            "live",
+            "up",
+            "asked",
+            "song",
+            "song-again",
+            "other-song",
+        ]
+        .map(str::to_owned),
+    );
+    assert_eq!(
+        held.asks_holding(&ids).unwrap(),
+        ["again", "up", "song", "song-again"]
+            .map(str::to_owned)
+            .into_iter()
+            .collect()
     );
 }
 

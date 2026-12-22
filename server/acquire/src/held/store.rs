@@ -23,6 +23,10 @@ use crate::reason::Reason;
 /// arrived: 90 days.
 pub const KEEP_MS: i64 = 90 * 86_400_000;
 
+/// Tasks asked about held files per statement, well under SQLite's limit
+/// on bound values.
+const ASKS_CHUNK: usize = 500;
+
 /// The gaps between automatic retries of an entry whose files our side
 /// could not take: 5 and 15 minutes, half an hour, then 1, 2, 4, 8 and 24
 /// hours, then daily until the entry expires.
@@ -664,16 +668,16 @@ impl<'c> HeldRows<'c> {
     /// The tasks among `task_ids` that [`Self::ask_holds`] holds, for a
     /// list of tasks.
     pub fn asks_holding(&self, task_ids: &[String]) -> rusqlite::Result<HashSet<String>> {
-        if task_ids.is_empty() {
-            return Ok(HashSet::new());
+        let mut holding = HashSet::new();
+        for chunk in task_ids.chunks(ASKS_CHUNK) {
+            let mut statement = self
+                .conn
+                .prepare_cached(&sql::asks_holding(ListLen::new(chunk.len())))?;
+            for id in statement.query_map(rusqlite::params_from_iter(chunk), |row| row.get(0))? {
+                holding.insert(id?);
+            }
         }
-        let mut statement = self
-            .conn
-            .prepare_cached(&sql::asks_holding(ListLen::new(task_ids.len())))?;
-        let rows = statement
-            .query_map(rusqlite::params_from_iter(task_ids), |row| row.get(0))?
-            .collect::<Result<_, _>>()?;
-        Ok(rows)
+        Ok(holding)
     }
 
     /// The owner (`None` for no user) and lowercased release group of
