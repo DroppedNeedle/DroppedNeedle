@@ -558,7 +558,7 @@ const HOLDINGS_CALLERS: &[Place] = &[
     ),
     place(
         "catalog/src/local/admin_library/mod.rs",
-        "an admin adds albums to people's libraries, or switches one to an own library, which starts it (admin_add, seed_on_switch)",
+        "an admin adds albums to people's libraries or switches one to an own library, and a person bulk-adds matching albums from the server view (add, admin_add, seed_on_switch)",
     ),
 ];
 

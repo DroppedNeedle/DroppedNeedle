@@ -776,7 +776,10 @@ async fn artist_record(
 }
 
 /// The album list's filter, checked.
-fn album_filter(query: &AlbumQuery, user_id: &str) -> Result<AlbumFilter, LibraryFailure> {
+pub(crate) fn album_filter(
+    query: &AlbumQuery,
+    user_id: &str,
+) -> Result<AlbumFilter, LibraryFailure> {
     let (year_from, year_to) = check_year_range(query.year_from, query.year_to)?;
     let rules = match query.rule_group.as_deref() {
         None => None,

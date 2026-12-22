@@ -259,24 +259,23 @@ where
 /// skipped) from the server, under [`state_for`]: an album with no row
 /// joins, one they removed comes back, and one already theirs or asked for
 /// stays as it is. So a removal followed by an Add asks again while their
-/// adds wait.
+/// adds wait. Answers how many rows were inserted or updated.
 pub fn add(
     tx: &Connection,
     person: &Principal,
     album_ids: &[String],
     approval: bool,
     at: i64,
-) -> rusqlite::Result<()> {
+) -> rusqlite::Result<usize> {
     if album_ids.is_empty() {
-        return Ok(());
+        return Ok(0);
     }
     tx.prepare_cached(sql::ADD.text())?.execute(params![
         person.user_id(),
         at,
         json_ids(album_ids)?,
         state_for(person, approval)
-    ])?;
-    Ok(())
+    ])
 }
 
 /// `person` takes `album_ids` out of their library. Files never move. An

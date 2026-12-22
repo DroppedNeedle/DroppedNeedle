@@ -829,6 +829,55 @@ async fn asks_for_what_the_server_holds_join_the_library() {
         None,
         "a declined ask can be asked again"
     );
+
+    // An Approvals card with more than 100 waiting asks decides cleanly in chunks.
+    db.write("test.seed_bulk_asks", |tx| {
+        for i in 0..120 {
+            let id = format!("bulk-{i:03}");
+            tx.execute(
+                "INSERT INTO local_albums (id, root_id, grouping_key, title, title_folded, \
+                 album_artist_name, album_artist_name_folded, album_artist_id, grouping_source, \
+                 created_at, updated_at) VALUES (?1, 'r1', ?1, ?1, ?1, 'Artist', 'artist', 'ar1', \
+                 'automatic', 1000, 1000)",
+                [&id],
+            )?;
+            tx.execute(
+                "INSERT INTO local_tracks (id, local_album_id, root_id, file_path, relative_path, \
+                 path_hash, file_size_bytes, file_mtime_ns, stat_revision, title, title_folded, \
+                 artist_name, artist_name_folded, album_title, album_title_folded, \
+                 album_artist_name, album_artist_name_folded, disc_number, track_number, \
+                 duration_seconds, file_format, availability, ingest_source, imported_at, \
+                 membership_source) VALUES (?1, ?2, 'r1', ?3, ?3, ?1, 1000, 1, 's', 'T', 't', \
+                 'Artist', 'artist', ?2, ?2, 'Artist', 'artist', 1, 1, 180.0, 'flac', 'indexed', \
+                 'scan', 1000.0, 'automatic')",
+                rusqlite::params![format!("bulk-t-{i:03}"), &id, format!("/m/{id}.flac")],
+            )?;
+            tx.execute(
+                "INSERT INTO library_user_albums (user_id, local_album_id, state, changed_at) \
+                 VALUES (?1, ?2, 'asked', 1000)",
+                rusqlite::params![ADA.0, &id],
+            )?;
+        }
+        Ok(())
+    })
+    .await
+    .unwrap();
+    let approve_ids: Vec<String> = (0..105).map(|i| format!("bulk-{i:03}")).collect();
+    let reject_ids: Vec<String> = (105..120).map(|i| format!("bulk-{i:03}")).collect();
+    let (status, body) = call(
+        &state,
+        Method::POST,
+        decide,
+        Some(ADMIN),
+        Some(json!({"approve_ids": approve_ids, "reject_ids": reject_ids})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body, json!({"approved": 105, "rejected": 15, "skipped": 0}));
+    assert_eq!(holding(&db, ADA, "bulk-000").as_deref(), Some("added"));
+    assert_eq!(holding(&db, ADA, "bulk-104").as_deref(), Some("added"));
+    assert_eq!(holding(&db, ADA, "bulk-105"), None);
+    assert_eq!(holding(&db, ADA, "bulk-119"), None);
 }
 
 /// A song the library gains after its download failed is not fetched

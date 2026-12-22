@@ -794,6 +794,7 @@ fn openapi_routes_align_with_api_key_scope_policy() {
     for path in [
         "/api/v3/admin/users/{id}/library",
         "/api/v3/admin/users/library/albums",
+        "/api/v3/admin/users/library/albums/from-view",
         "/api/v3/admin/users/library/albums/{album_id}",
     ] {
         assert!(

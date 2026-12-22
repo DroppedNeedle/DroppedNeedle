@@ -2128,6 +2128,142 @@ mod views {
             .await
             .expect("seeded rows");
         assert_eq!(seeded, ["v-al0000 added", "v-al0001 asked"]);
+
+        // Bulk add from view: admin nobody view (>100 albums, filtered + exclude_ids + non-admin 403),
+        // and user not_mine view (unrestricted + restricted + exclude_ids + idempotent re-run).
+        let (status, _) = post(
+            as_who(Who::Many)(),
+            "/api/v3/admin/users/library/albums/from-view",
+            serde_json::json!({"user_ids": ["u-few"]}),
+        )
+        .await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+        runtime
+            .db()
+            .write(
+                droppedneedle_kernel::db::Lane::Foreground,
+                "admin own for nobody bulk",
+                |tx| {
+                    tx.execute_batch(
+                        "UPDATE auth_users SET library_mode = 'own' WHERE id = 'u-admin'; \
+                         DELETE FROM library_user_albums WHERE user_id = 'u-many';",
+                    )
+                    .map_err(droppedneedle_kernel::db::DbError::from)
+                },
+            )
+            .await
+            .expect("admin own");
+        let nobody_flac_page = read(
+            admin(),
+            "/api/v3/library/albums?view=nobody&formats=flac&limit=5",
+        )
+        .await;
+        let nobody_flac_total = nobody_flac_page["total"].as_u64().unwrap();
+        assert!(
+            nobody_flac_total > 100,
+            "need >100 nobody flac albums to exercise chunked writes, got {nobody_flac_total}"
+        );
+        let excluded_nobody = nobody_flac_page["items"][0]["id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let (status, body) = post(
+            admin(),
+            "/api/v3/admin/users/library/albums/from-view",
+            serde_json::json!({
+                "user_ids": ["u-few"],
+                "filter": {"formats": "flac"},
+                "exclude_ids": [excluded_nobody],
+            }),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["albums"], nobody_flac_total - 1);
+        assert_eq!(body["users"], 1);
+        assert_eq!(body["added"], nobody_flac_total - 1);
+        let remaining = read(
+            admin(),
+            "/api/v3/library/albums?view=nobody&formats=flac&limit=5",
+        )
+        .await;
+        assert_eq!(remaining["total"], 1);
+        assert_eq!(remaining["items"][0]["id"], excluded_nobody);
+
+        // Unrestricted own-library user bulk-adds matching albums from On the server (not_mine).
+        let none_user = as_who(Who::None);
+        let not_mine_page = read(
+            none_user(),
+            "/api/v3/library/albums?view=not_mine&formats=flac&limit=5",
+        )
+        .await;
+        let not_mine_total = not_mine_page["total"].as_u64().unwrap();
+        assert!(
+            not_mine_total > 100,
+            "need >100 not_mine flac albums, got {not_mine_total}"
+        );
+        let excluded_mine = not_mine_page["items"][0]["id"].as_str().unwrap().to_owned();
+        let bulk_body = serde_json::json!({
+            "filter": {"formats": "flac"},
+            "exclude_ids": [excluded_mine],
+        });
+        let (status, body) = post(
+            none_user(),
+            "/api/v3/me/library/albums/from-view",
+            bulk_body.clone(),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["added"], not_mine_total - 1);
+        assert_eq!(body["waiting"], 0);
+        // Re-running the same bulk add is idempotent and writes nothing more.
+        let (status, body) = post(
+            none_user(),
+            "/api/v3/me/library/albums/from-view",
+            bulk_body,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["added"], 0);
+        assert_eq!(body["waiting"], 0);
+        let after_not_mine = read(
+            none_user(),
+            "/api/v3/library/albums?view=not_mine&formats=flac&limit=5",
+        )
+        .await;
+        assert_eq!(after_not_mine["total"], 1);
+        assert_eq!(after_not_mine["items"][0]["id"], excluded_mine);
+
+        // Restricted own-library user bulk-asks matching albums: lands as waiting, idempotent re-run.
+        let restricted_user = ask(Role::User);
+        let restricted_page = read(
+            restricted_user(),
+            "/api/v3/library/albums?view=not_mine&formats=mp3&limit=5",
+        )
+        .await;
+        let restricted_total = restricted_page["total"].as_u64().unwrap();
+        assert!(restricted_total > 0);
+        let (status, body) = post(
+            restricted_user(),
+            "/api/v3/me/library/albums/from-view",
+            serde_json::json!({"filter": {"formats": "mp3"}}),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["added"], 0);
+        assert!(
+            body["waiting"].as_u64().unwrap() > 0
+                && body["waiting"].as_u64().unwrap() <= restricted_total
+        );
+        let (status, body) = post(
+            restricted_user(),
+            "/api/v3/me/library/albums/from-view",
+            serde_json::json!({"filter": {"formats": "mp3"}}),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["added"], 0);
+        assert_eq!(body["waiting"], 0);
+
         drop(dir);
     }
 }

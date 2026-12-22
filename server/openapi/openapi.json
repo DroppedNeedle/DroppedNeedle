@@ -3119,6 +3119,54 @@
         ]
       }
     },
+    "/api/v3/admin/users/library/albums/from-view": {
+      "post": {
+        "tags": [
+          "users"
+        ],
+        "summary": "Add every album matching the \"In nobody's library\" view (filtered by the\nactive search, filters and Smart Rules, minus optional unticked exceptions)\nto 1-50 accounts. Writes in chunks of 100 so large libraries stay responsive;\neach changed account hears `library_changed` once.",
+        "operationId": "add_to_libraries_from_view",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AdminLibraryAddFromView"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Counts of albums and accounts updated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdminLibraryBulkAddResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid filter, account count, or exclusion count (INVALID_INPUT)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": [
+              "admin"
+            ]
+          }
+        ]
+      }
+    },
     "/api/v3/admin/users/library/albums/{album_id}": {
       "get": {
         "tags": [
@@ -32260,6 +32308,54 @@
         ]
       }
     },
+    "/api/v3/me/library/albums/from-view": {
+      "post": {
+        "tags": [
+          "library"
+        ],
+        "summary": "Add every album on the server not yet in the caller's library matching the\nactive search, filters and Smart Rules (minus optional unticked exceptions).\nWrites in chunks of 100 without filing background downloads for partial\ncopies; for a restricted account, matching albums land as asks waiting for\nan administrator.",
+        "operationId": "add_my_library_from_view",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MyLibraryAddFromView"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "How many albums joined or await approval",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MyLibraryBulkAddResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid filter or exclusion count (INVALID_INPUT)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": [
+              "user"
+            ]
+          }
+        ]
+      }
+    },
     "/api/v3/me/listening-history": {
       "get": {
         "tags": [
@@ -39749,7 +39845,7 @@
             }
           },
           "400": {
-            "description": "More than 100 ids (INVALID_INPUT)",
+            "description": "No ids, or more than 50,000 (INVALID_INPUT)",
             "content": {
               "application/json": {
                 "schema": {
@@ -49556,6 +49652,40 @@
           }
         }
       },
+      "AdminLibraryAddFromView": {
+        "type": "object",
+        "description": "Bulk admin add of every album matching the \"In nobody's library\" view\n(minus optional unticked exceptions) to 1-50 accounts.",
+        "required": [
+          "user_ids"
+        ],
+        "properties": {
+          "exclude_ids": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Local album ids to leave out (0-1000)."
+          },
+          "filter": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/AlbumSelectionFilter"
+              }
+            ],
+            "description": "Active album list filters."
+          },
+          "user_ids": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Account ids, 1-50."
+          }
+        }
+      },
       "AdminLibraryAddResponse": {
         "type": "object",
         "description": "What an admin add did: each named account and album, accounts in the\norder given, each with the albums in the order given. Unknown accounts\nare left out.",
@@ -49569,6 +49699,35 @@
               "$ref": "#/components/schemas/PersonAlbumPlace"
             },
             "description": "Each account and album and where it stands now."
+          }
+        }
+      },
+      "AdminLibraryBulkAddResponse": {
+        "type": "object",
+        "description": "What a bulk admin add from \"In nobody's library\" did.",
+        "required": [
+          "albums",
+          "users",
+          "added"
+        ],
+        "properties": {
+          "added": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Total account-album entries added or updated.",
+            "minimum": 0
+          },
+          "albums": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Matching albums considered after exclusions.",
+            "minimum": 0
+          },
+          "users": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Existing accounts whose library changed.",
+            "minimum": 0
           }
         }
       },
@@ -51049,6 +51208,150 @@
           }
         },
         "additionalProperties": false
+      },
+      "AlbumSelectionFilter": {
+        "type": "object",
+        "description": "Album list filters carried by a bulk add-from-view request. Mirrors the\nfilter fields of [`AlbumQuery`]; the view itself is fixed by the route.",
+        "properties": {
+          "artist_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Restrict to one album artist."
+          },
+          "decade": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Restrict to one decade start year, e.g. 1990."
+          },
+          "favorites": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "Only the caller's favourites."
+          },
+          "format": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Restrict to one primary track format, e.g. `flac`."
+          },
+          "format_mode": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/FormatMode"
+              }
+            ],
+            "description": "Default `with`."
+          },
+          "formats": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Primary track formats, comma-separated, e.g. `flac,mp3`."
+          },
+          "genre": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Restrict to albums holding an indexed track tagged with this genre."
+          },
+          "lossless": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "Restrict to albums whose primary track format is lossless (`true`) or lossy (`false`)."
+          },
+          "min_tracks": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "Only albums with at least this many indexed tracks, 1-10000.",
+            "minimum": 0
+          },
+          "missing_tracks": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "Only copies whose accepted edition has tracks no file holds."
+          },
+          "q": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Title/artist substring filter, case folded."
+          },
+          "rating": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "Only albums the caller rated, 1-5 stars.",
+            "minimum": 0
+          },
+          "rating_mode": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/RatingMode"
+              }
+            ],
+            "description": "Default `at_least`."
+          },
+          "rule_group": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "JSON-encoded compound rule group (`AlbumRuleGroup`, max 4096 bytes, 1-8 rules)."
+          },
+          "tracks_mode": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/TracksMode"
+              }
+            ],
+            "description": "Default `at_least`."
+          },
+          "year_from": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Restrict to albums released in or after this year (1800-2100)."
+          },
+          "year_to": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Restrict to albums released in or before this year (1800-2100)."
+          }
+        }
       },
       "AlbumTrack": {
         "type": "object",
@@ -75426,6 +75729,52 @@
               }
             ],
             "description": "The Jam they are in, with nothing left out. A song whose file has\ngone is in its lists and has no entry in `songs`."
+          }
+        }
+      },
+      "MyLibraryAddFromView": {
+        "type": "object",
+        "description": "Bulk add of every album on the server not yet in the caller's library\nmatching the active filters (minus optional unticked exceptions).",
+        "properties": {
+          "exclude_ids": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Local album ids to leave out (0-1000)."
+          },
+          "filter": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/AlbumSelectionFilter"
+              }
+            ],
+            "description": "Active album list filters."
+          }
+        }
+      },
+      "MyLibraryBulkAddResponse": {
+        "type": "object",
+        "description": "What a bulk add from the server view did for the caller.",
+        "required": [
+          "added",
+          "waiting"
+        ],
+        "properties": {
+          "added": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Albums that joined the caller's library at once.",
+            "minimum": 0
+          },
+          "waiting": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Albums filed as asks waiting for an administrator.",
+            "minimum": 0
           }
         }
       },

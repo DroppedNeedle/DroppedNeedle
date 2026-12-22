@@ -12,15 +12,17 @@
 
 pub(crate) mod sql;
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 
 use axum::{
     Json,
     extract::{Path, State},
 };
 use droppedneedle_auth::sqlite::{Users, WriteError};
-use droppedneedle_auth::{Admin, LibraryMode, LibrarySetting};
-use droppedneedle_kernel::db::Lane;
+use droppedneedle_auth::{Admin, LibraryMode, LibrarySetting, Principal, User};
+use droppedneedle_kernel::db::{CancelFlag, ChunkedError, Lane};
 use droppedneedle_kernel::error::ApiError;
 use droppedneedle_kernel::events::{LibraryChangeReason, LibraryChanged, UserNotice, new_event_id};
 use droppedneedle_kernel::extract::ValidJson;
@@ -29,12 +31,16 @@ use rusqlite::params;
 
 use super::LibraryDeps;
 use super::models::{
-    AccountLibrary, AccountLibraryUpdate, AdminLibraryAdd, AdminLibraryAddResponse,
-    AlbumPeopleResponse, AlbumPerson, LibraryPlace, MAX_LIBRARY_ALBUMS, MAX_LIBRARY_PEOPLE,
+    AccountLibrary, AccountLibraryUpdate, AdminLibraryAdd, AdminLibraryAddFromView,
+    AdminLibraryAddResponse, AdminLibraryBulkAddResponse, AlbumPeopleResponse, AlbumPerson,
+    AlbumQuery, AlbumSelectionFilter, LibraryPlace, LibraryViewKind, MAX_LIBRARY_ALBUMS,
+    MAX_LIBRARY_EXCLUDE_ALBUMS, MAX_LIBRARY_PEOPLE, MyLibraryAddFromView, MyLibraryBulkAddResponse,
     PersonAlbumPlace,
 };
-use super::services::LibraryFailure;
+use super::rules::albums::list::list_matching_album_ids_on_conn;
+use super::services::{LibraryFailure, album_filter};
 use super::stores::StoreError;
+use super::view::{LibraryView, Seen};
 
 /// Set one account's library setting: which albums its library shows and
 /// whether its adds wait for an admin. A switch from the whole library to
@@ -87,6 +93,57 @@ pub async fn add_to_libraries(
     ValidJson(body): ValidJson<AdminLibraryAdd>,
 ) -> Result<Json<AdminLibraryAddResponse>, ApiError> {
     admin_add(&deps, &admin, &body)
+        .await
+        .map(Json)
+        .map_err(ApiError::from)
+}
+
+/// Add every album matching the "In nobody's library" view (filtered by the
+/// active search, filters and Smart Rules, minus optional unticked exceptions)
+/// to 1-50 accounts. Writes in chunks of 100 so large libraries stay responsive;
+/// each changed account hears `library_changed` once.
+#[utoipa::path(
+    post,
+    tag = "users",
+    path = "/api/v3/admin/users/library/albums/from-view",
+    request_body = AdminLibraryAddFromView,
+    responses(
+        (status = 200, description = "Counts of albums and accounts updated", body = AdminLibraryBulkAddResponse),
+        (status = 400, description = "Invalid filter, account count, or exclusion count (INVALID_INPUT)"),
+    )
+)]
+pub async fn add_to_libraries_from_view(
+    State(deps): State<LibraryDeps>,
+    admin: Admin,
+    ValidJson(body): ValidJson<AdminLibraryAddFromView>,
+) -> Result<Json<AdminLibraryBulkAddResponse>, ApiError> {
+    admin_add_from_view(&deps, &admin, &body)
+        .await
+        .map(Json)
+        .map_err(ApiError::from)
+}
+
+/// Add every album on the server not yet in the caller's library matching the
+/// active search, filters and Smart Rules (minus optional unticked exceptions).
+/// Writes in chunks of 100 without filing background downloads for partial
+/// copies; for a restricted account, matching albums land as asks waiting for
+/// an administrator.
+#[utoipa::path(
+    post,
+    tag = "library",
+    path = "/api/v3/me/library/albums/from-view",
+    request_body = MyLibraryAddFromView,
+    responses(
+        (status = 200, description = "How many albums joined or await approval", body = MyLibraryBulkAddResponse),
+        (status = 400, description = "Invalid filter or exclusion count (INVALID_INPUT)"),
+    )
+)]
+pub async fn add_my_library_from_view(
+    State(deps): State<LibraryDeps>,
+    User(caller): User,
+    ValidJson(body): ValidJson<MyLibraryAddFromView>,
+) -> Result<Json<MyLibraryBulkAddResponse>, ApiError> {
+    my_add_from_view(&deps, &caller, &body)
         .await
         .map(Json)
         .map_err(ApiError::from)
@@ -278,6 +335,191 @@ async fn admin_add(
         notify(deps, &user_id, LibraryChangeReason::AdminAdded, count, None);
     }
     Ok(AdminLibraryAddResponse { added })
+}
+
+/// Resolve all matching album ids for `view` and `filter_body` on the long
+/// read pool, removing any live ids in `exclude_ids`.
+async fn resolve_view_album_ids(
+    deps: &LibraryDeps,
+    view: &LibraryView,
+    filter_body: Option<&AlbumSelectionFilter>,
+    exclude_ids: &[String],
+) -> Result<Vec<String>, LibraryFailure> {
+    if exclude_ids.len() > MAX_LIBRARY_EXCLUDE_ALBUMS {
+        return Err(LibraryFailure::InvalidInput(format!(
+            "Exclude at most {MAX_LIBRARY_EXCLUDE_ALBUMS} albums."
+        )));
+    }
+    let query = filter_body
+        .cloned()
+        .map(AlbumQuery::from)
+        .unwrap_or_default();
+    let mut filter = album_filter(&query, view.user_id())?;
+    if query.missing_tracks == Some(true) {
+        let missing = deps.catalog.missing_albums().await?;
+        filter.missing_album_ids = Some(missing.ids_json);
+    }
+    let excluded: HashSet<String> = if exclude_ids.is_empty() {
+        HashSet::new()
+    } else {
+        let asked = unique(exclude_ids);
+        let resolved = deps.catalog.resolve_albums(&asked).await?;
+        asked
+            .into_iter()
+            .map(|id| resolved.get(&id).cloned().unwrap_or(id))
+            .collect()
+    };
+    let view = view.clone();
+    let memo = deps.catalog.catalog_memo();
+    let matching = deps
+        .catalog
+        .read_long("library.albums.matching_ids", move |conn| {
+            let seen = Seen::read_in(conn, &view, &memo)?;
+            list_matching_album_ids_on_conn(conn, &seen, &memo, view.user_id(), &filter)
+        })
+        .await?;
+    if excluded.is_empty() {
+        return Ok(matching);
+    }
+    Ok(matching
+        .into_iter()
+        .filter(|id| !excluded.contains(id))
+        .collect())
+}
+
+/// Bulk-add matching albums from "In nobody's library" to the named accounts.
+async fn admin_add_from_view(
+    deps: &LibraryDeps,
+    admin: &Admin,
+    body: &AdminLibraryAddFromView,
+) -> Result<AdminLibraryBulkAddResponse, LibraryFailure> {
+    check_count(&body.user_ids, "accounts", MAX_LIBRARY_PEOPLE)?;
+    let view = LibraryView::of(admin.principal(), LibraryViewKind::Nobody).map_err(|_| {
+        LibraryFailure::Forbidden(
+            "Only administrators can read albums in nobody's library.".to_owned(),
+        )
+    })?;
+    let albums =
+        resolve_view_album_ids(deps, &view, body.filter.as_ref(), &body.exclude_ids).await?;
+    if albums.is_empty() {
+        return Ok(AdminLibraryBulkAddResponse {
+            albums: 0,
+            users: 0,
+            added: 0,
+        });
+    }
+    let users = unique(&body.user_ids);
+    let album_count = u32::try_from(albums.len()).unwrap_or(u32::MAX);
+    let at = deps.clock.now_ms();
+    let changed: Arc<Mutex<HashMap<String, u32>>> = Arc::default();
+    let write_changed = Arc::clone(&changed);
+    let write_result = deps
+        .catalog
+        .db()
+        .write_chunked(
+            "admin_library.add_from_view",
+            albums,
+            MAX_LIBRARY_ALBUMS,
+            &CancelFlag::never(),
+            move |chunk, tx| {
+                let chunk_changed = holdings::admin_add(tx, &users, chunk, at)?;
+                let mut totals = write_changed
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                for (user_id, count) in chunk_changed {
+                    let entry = totals.entry(user_id).or_insert(0);
+                    *entry = entry.saturating_add(count);
+                }
+                Ok::<_, WriteError>(())
+            },
+        )
+        .await;
+    // Notify every account that gained committed chunks, even if a later chunk failed.
+    let changed_map = std::mem::take(
+        &mut *changed
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()),
+    );
+    let users_changed = u32::try_from(changed_map.len()).unwrap_or(u32::MAX);
+    let total_added = changed_map
+        .values()
+        .copied()
+        .fold(0u32, u32::saturating_add);
+    for (user_id, count) in changed_map {
+        notify(deps, &user_id, LibraryChangeReason::AdminAdded, count, None);
+    }
+    match write_result {
+        Ok(_) => Ok(AdminLibraryBulkAddResponse {
+            albums: album_count,
+            users: users_changed,
+            added: total_added,
+        }),
+        Err(ChunkedError::Failed { error, .. }) => {
+            Err(write_failure("admin_library.add_from_view", error))
+        }
+        Err(ChunkedError::Cancelled { .. }) => Err(LibraryFailure::Internal(
+            "admin_library.add_from_view: cancelled".to_owned(),
+        )),
+    }
+}
+
+/// Bulk-add matching albums on the server not yet in `caller`'s library.
+async fn my_add_from_view(
+    deps: &LibraryDeps,
+    caller: &Principal,
+    body: &MyLibraryAddFromView,
+) -> Result<MyLibraryBulkAddResponse, LibraryFailure> {
+    let view = LibraryView::of(caller, LibraryViewKind::NotMine)
+        .map_err(|_| LibraryFailure::Forbidden("Unable to open server library view.".to_owned()))?;
+    let albums =
+        resolve_view_album_ids(deps, &view, body.filter.as_ref(), &body.exclude_ids).await?;
+    if albums.is_empty() {
+        return Ok(MyLibraryBulkAddResponse {
+            added: 0,
+            waiting: 0,
+        });
+    }
+    let person = caller.clone();
+    let at = deps.clock.now_ms();
+    let written = Arc::new(AtomicUsize::new(0));
+    let write_count = Arc::clone(&written);
+    let write_result = deps
+        .catalog
+        .db()
+        .write_chunked(
+            "my_library.add_from_view",
+            albums,
+            MAX_LIBRARY_ALBUMS,
+            &CancelFlag::never(),
+            move |chunk, tx| {
+                let count = holdings::add(tx, &person, chunk, false, at)?;
+                write_count.fetch_add(count, Ordering::Relaxed);
+                Ok::<_, WriteError>(())
+            },
+        )
+        .await;
+    match write_result {
+        Ok(_) => {
+            let count = u32::try_from(written.load(Ordering::Relaxed)).unwrap_or(u32::MAX);
+            Ok(if caller.restricted() {
+                MyLibraryBulkAddResponse {
+                    added: 0,
+                    waiting: count,
+                }
+            } else {
+                MyLibraryBulkAddResponse {
+                    added: count,
+                    waiting: 0,
+                }
+            })
+        }
+        Err(ChunkedError::Failed { error, .. }) => {
+            Err(write_failure("my_library.add_from_view", error))
+        }
+        Err(ChunkedError::Cancelled { .. }) => Err(LibraryFailure::Internal(
+            "my_library.add_from_view: cancelled".to_owned(),
+        )),
+    }
 }
 
 /// `ids` without repeats, first one kept.

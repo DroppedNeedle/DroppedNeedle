@@ -193,7 +193,7 @@ pub async fn decide_card_handler(
     request_body = LibraryAddsDecision,
     responses(
         (status = 200, body = CardDecisionResult),
-        (status = 400, description = "More than 100 ids (INVALID_INPUT)"),
+        (status = 400, description = "No ids, or more than 50,000 (INVALID_INPUT)"),
     )
 )]
 pub async fn decide_library_adds_handler(

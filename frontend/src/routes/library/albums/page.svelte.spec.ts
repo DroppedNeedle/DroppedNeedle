@@ -1,3 +1,4 @@
+import '../../../app.css';
 import { page, userEvent } from 'vitest/browser';
 import { beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { fakeApi, type RouteData } from '$lib/test/api';
@@ -630,5 +631,245 @@ describe('library albums page', () => {
 			await expect.element(page.getByLabelText('Active smart filters')).not.toBeInTheDocument();
 			badView.unmount();
 		}
+	});
+
+	it("mass-selects in In nobody's library (Select all + exclude, Shift+click, List view & 390px phone)", async () => {
+		await screen(1280, 900);
+		authStore.setUser({ ...authStore.user!, id: 'admin-1', role: 'admin' });
+		testPage.url = new URL('http://localhost/library/albums?show=nobody&formats=flac');
+		const nobodyItems = [
+			album('a1', 'Alpha LP', 2020, { place: 'on_server' }),
+			album('a2', 'Beta LP', 2021, { place: 'on_server' }),
+			album('a3', 'Gamma LP', 2022, { place: 'on_server' }),
+			album('a4', 'Delta LP', 2023, { place: 'on_server' })
+		];
+		const api = fakeApi({
+			'GET /api/v3/library/albums': {
+				items: nobodyItems,
+				total: 4,
+				next: null
+			},
+			'GET /api/v3/library/albums/formats': { items: [{ format: 'flac', album_count: 4 }] },
+			'GET /api/v3/admin/users/library/albums/{album_id}': {
+				people: [
+					{
+						user_id: 'u-ada',
+						display_name: 'Ada',
+						library_mode: 'own',
+						place: 'on_server'
+					}
+				]
+			},
+			'POST /api/v3/admin/users/library/albums': {
+				added: [{ user_id: 'u-ada', album_id: 'a1', place: 'yours' }]
+			},
+			'POST /api/v3/admin/users/library/albums/from-view': {
+				albums: 3,
+				users: 1,
+				added: 3
+			}
+		});
+
+		const view = await renderWithQuery(AlbumsPage, {});
+		await expect.element(page.getByText('Alpha LP')).toBeVisible();
+
+		// Sticky bar is visible immediately with Select all (4) and disabled primary button.
+		const bar = page.getByRole('region', { name: 'Picked albums' });
+		await expect.element(bar).toBeVisible();
+		await expect.element(bar.getByText('None selected')).toBeVisible();
+		await expect
+			.element(bar.getByRole('button', { name: "Add to someone's library" }))
+			.toBeDisabled();
+
+		// Select all, untick one exception -> Select all stays reachable, dialog sends from-view.
+		await bar.getByRole('button', { name: 'Select all (4)' }).click();
+		await expect.element(bar.getByText('All 4 selected')).toBeVisible();
+		await page.getByRole('checkbox', { name: 'Pick Beta LP' }).click();
+		await expect.element(bar.getByText('3 of 4 selected')).toBeVisible();
+		await expect.element(bar.getByRole('button', { name: 'Select all (4)' })).toBeVisible();
+
+		await bar.getByRole('button', { name: "Add to someone's library" }).click();
+		const dialog = page.getByRole('dialog', { name: "Add to someone's library" });
+		await expect.element(dialog.getByText('3 of 4 matching albums')).toBeVisible();
+		await dialog.getByRole('checkbox', { name: /Ada/ }).click();
+		await dialog.getByRole('button', { name: 'Add for 1 person' }).click();
+		await expect
+			.poll(() => api.calls('POST /api/v3/admin/users/library/albums/from-view').length)
+			.toBe(1);
+		expect(api.calls('POST /api/v3/admin/users/library/albums/from-view')[0]?.body).toEqual({
+			user_ids: ['u-ada'],
+			filter: { formats: 'flac' },
+			exclude_ids: ['a2']
+		});
+		await expect.element(bar.getByText('None selected')).toBeVisible();
+
+		// Unticking every album after Select all resets allMatching and keeps Select all reachable;
+		// re-picking one album sends explicit album_ids instead of from-view with N-1 exclusions.
+		await bar.getByRole('button', { name: 'Select all (4)' }).click();
+		for (const title of ['Alpha LP', 'Beta LP', 'Gamma LP', 'Delta LP']) {
+			await page.getByRole('checkbox', { name: `Pick ${title}` }).click();
+		}
+		await expect.element(bar.getByText('None selected')).toBeVisible();
+		await expect.element(bar.getByRole('button', { name: 'Select all (4)' })).toBeVisible();
+		await page.getByRole('checkbox', { name: 'Pick Alpha LP' }).click();
+		await expect.element(bar.getByText('1 selected')).toBeVisible();
+		await bar.getByRole('button', { name: "Add to someone's library" }).click();
+		const singleDialog = page.getByRole('dialog', { name: "Add to someone's library" });
+		await singleDialog.getByRole('checkbox', { name: /Ada/ }).click();
+		await singleDialog.getByRole('button', { name: 'Add for 1 person' }).click();
+		await expect.poll(() => api.calls('POST /api/v3/admin/users/library/albums').length).toBe(1);
+		expect(api.calls('POST /api/v3/admin/users/library/albums')[0]?.body).toEqual({
+			album_ids: ['a1'],
+			user_ids: ['u-ada']
+		});
+
+		// Shift+click range selection across 4 tiles -> dialog caps summary at 3 + ", and 1 more".
+		await page.getByRole('checkbox', { name: 'Pick Alpha LP' }).click();
+		await expect.element(bar.getByText('1 selected')).toBeVisible();
+		await userEvent.click(page.getByRole('checkbox', { name: 'Pick Delta LP' }), {
+			modifiers: ['Shift']
+		});
+		await expect.element(bar.getByText('4 selected')).toBeVisible();
+		await bar.getByRole('button', { name: "Add to someone's library" }).click();
+		const manyDialog = page.getByRole('dialog', { name: "Add to someone's library" });
+		await expect
+			.element(manyDialog.getByText(/4 albums.*Alpha LP, Beta LP, Gamma LP, and 1 more/))
+			.toBeVisible();
+		await manyDialog.getByRole('button', { name: 'Cancel' }).click();
+		await bar.getByRole('button', { name: 'Clear' }).click();
+		await expect.element(bar.getByText('None selected')).toBeVisible();
+
+		// List view carries checkboxes and per-album action menu on desktop and 390px phone.
+		await page.getByRole('button', { name: 'Show album list' }).click();
+		const list = page.getByRole('table', { name: 'All albums' });
+		await expect.element(list.getByRole('checkbox', { name: 'Pick Alpha LP' })).toBeVisible();
+		const alphaMenu = list.getByLabelText('Actions for Alpha LP');
+		await expect.element(alphaMenu).toBeVisible();
+		await alphaMenu.click();
+		await expect
+			.element(page.getByRole('menuitem', { name: "Add to someone's library..." }))
+			.toBeVisible();
+		await expect
+			.element(page.getByRole('menuitem', { name: 'Remove from server...' }))
+			.toBeVisible();
+		await userEvent.keyboard('{Escape}');
+		await list.getByRole('checkbox', { name: 'Pick Alpha LP' }).click();
+		await expect.element(bar.getByText('1 selected')).toBeVisible();
+
+		// Browser Back/Forward across views clears picked selection so it never leaks to another view.
+		testPage.url = new URL('http://localhost/library/albums?show=server&layout=list');
+		await expect.element(page.getByRole('button', { name: 'Select', exact: true })).toBeVisible();
+		testPage.url = new URL('http://localhost/library/albums?show=nobody&layout=list');
+		await expect.element(bar.getByText('None selected')).toBeVisible();
+
+		await screen(390, 844);
+		await expect.element(list.getByRole('checkbox', { name: 'Pick Alpha LP' })).toBeVisible();
+		await expect.element(list.getByLabelText('Actions for Alpha LP')).toBeVisible();
+		expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(window.innerWidth);
+		view.unmount();
+	});
+
+	it('filters Not in my library and bulk-adds or asks in On the server view', async () => {
+		await screen(1280, 900);
+		testPage.url = new URL('http://localhost/library/albums?show=server');
+		const serverItems = [
+			album('s1', 'Yours LP', 2020, { place: 'yours' }),
+			album('s2', 'Server One', 2021, { place: 'on_server' }),
+			album('s3', 'Server Two', 2022, { place: 'on_server' }),
+			album('s4', 'Pending LP', 2023, { place: 'waiting' })
+		];
+		const api = fakeApi({
+			'GET /api/v3/library/albums': ({ query }) => {
+				if (query.get('view') === 'not_mine') {
+					const notMine = serverItems.filter((item) =>
+						authStore.restricted ? item.place !== 'yours' : item.place === 'on_server'
+					);
+					return { items: notMine, total: notMine.length, next: null };
+				}
+				return { items: serverItems, total: serverItems.length, next: null };
+			},
+			'GET /api/v3/library/albums/formats': { items: [] },
+			'POST /api/v3/me/library/albums/from-view': { added: 2, waiting: 0 }
+		});
+
+		const view = await renderWithQuery(AlbumsPage, {});
+		await expect.element(page.getByText('Server One')).toBeVisible();
+
+		// Browse tiles stay clean before Select mode; Not in my library and Select carry aria-pressed.
+		const notMineBtn = page.getByRole('button', { name: /Not in my library/ });
+		await expect.element(notMineBtn).toBeVisible();
+		await expect.element(notMineBtn).toHaveAttribute('aria-pressed', 'false');
+		const selectBtn = page.getByRole('button', { name: 'Select', exact: true });
+		await expect.element(selectBtn).toBeVisible();
+		await expect.element(selectBtn).toHaveAttribute('aria-pressed', 'false');
+		expect(page.getByRole('checkbox', { name: 'Pick Server One' }).elements()).toHaveLength(0);
+
+		// Toggle Not in my library filter -> URL ?not_mine=1, aria-pressed=true, and view=not_mine query.
+		await notMineBtn.click();
+		await expect.poll(() => testPage.url.searchParams.get('not_mine')).toBe('1');
+		await expect.element(notMineBtn).toHaveAttribute('aria-pressed', 'true');
+		await expect.element(page.getByText('Yours LP')).not.toBeInTheDocument();
+		await expect.element(page.getByText('Server One')).toBeVisible();
+
+		// Enter Select mode, Select all, and Add to my library -> POST /api/v3/me/library/albums/from-view.
+		await selectBtn.click();
+		await expect
+			.element(page.getByRole('button', { name: 'Selecting', exact: true }))
+			.toHaveAttribute('aria-pressed', 'true');
+		await expect.element(page.getByRole('checkbox', { name: 'Pick Server One' })).toBeVisible();
+		const bar = page.getByRole('region', { name: 'Selected albums' });
+		await bar.getByRole('button', { name: 'Select all (2)' }).click();
+		await expect.element(bar.getByText('All 2 selected')).toBeVisible();
+		await bar.getByRole('button', { name: 'Add to my library' }).click();
+		await expect.poll(() => api.calls('POST /api/v3/me/library/albums/from-view').length).toBe(1);
+		expect(api.calls('POST /api/v3/me/library/albums/from-view')[0]?.body).toEqual({
+			filter: {},
+			exclude_ids: []
+		});
+		view.unmount();
+
+		// Restricted user sees "Ask to add" in Select mode; waiting rows stay untickable even when view=not_mine includes them.
+		authStore.setUser({
+			...authStore.user!,
+			library_mode: 'own',
+			adds_need_approval: true
+		});
+		testPage.url = new URL('http://localhost/library/albums?show=server');
+		const restrictedView = await renderWithQuery(AlbumsPage, {});
+		await expect.element(page.getByText('Server One')).toBeVisible();
+		await page.getByRole('button', { name: 'Select', exact: true }).click();
+		const restrictedBar = page.getByRole('region', { name: 'Selected albums' });
+		await expect.element(restrictedBar.getByRole('button', { name: 'Ask to add' })).toBeVisible();
+		// Non-selectable tiles keep no checkbox while on_server tiles show checkboxes.
+		await expect.element(page.getByRole('checkbox', { name: 'Pick Server One' })).toBeVisible();
+		expect(page.getByRole('checkbox', { name: 'Pick Yours LP' }).elements()).toHaveLength(0);
+		expect(page.getByRole('checkbox', { name: 'Pick Pending LP' }).elements()).toHaveLength(0);
+		restrictedView.unmount();
+
+		// When 0 albums are unowned (e.g. whole library with nothing removed), hide Not in my library and Select.
+		authStore.setUser({
+			...authStore.user!,
+			library_mode: 'whole',
+			adds_need_approval: false
+		});
+		testPage.url = new URL('http://localhost/library/albums?show=server');
+		fakeApi({
+			'GET /api/v3/library/albums': ({ query }) => {
+				if (query.get('view') === 'not_mine') {
+					return { items: [], total: 0, next: null };
+				}
+				return { items: [album('s1', 'Yours LP', 2020, { place: 'yours' })], total: 1, next: null };
+			},
+			'GET /api/v3/library/albums/formats': { items: [] }
+		});
+		const wholeView = await renderWithQuery(AlbumsPage, {});
+		await expect.element(page.getByText('Yours LP')).toBeVisible();
+		await expect
+			.element(page.getByRole('button', { name: /Not in my library/ }))
+			.not.toBeInTheDocument();
+		await expect
+			.element(page.getByRole('button', { name: 'Select', exact: true }))
+			.not.toBeInTheDocument();
+		wholeView.unmount();
 	});
 });

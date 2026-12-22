@@ -983,6 +983,28 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v3/admin/users/library/albums/from-view": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Add every album matching the "In nobody's library" view (filtered by the
+         *     active search, filters and Smart Rules, minus optional unticked exceptions)
+         *     to 1-50 accounts. Writes in chunks of 100 so large libraries stay responsive;
+         *     each changed account hears `library_changed` once.
+         */
+        post: operations["add_to_libraries_from_view"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v3/admin/users/library/albums/{album_id}": {
         parameters: {
             query?: never;
@@ -7894,6 +7916,29 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v3/me/library/albums/from-view": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Add every album on the server not yet in the caller's library matching the
+         *     active search, filters and Smart Rules (minus optional unticked exceptions).
+         *     Writes in chunks of 100 without filing background downloads for partial
+         *     copies; for a restricted account, matching albums land as asks waiting for
+         *     an administrator.
+         */
+        post: operations["add_my_library_from_view"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v3/me/listening-history": {
         parameters: {
             query?: never;
@@ -13068,6 +13113,18 @@ export interface components {
             user_ids: string[];
         };
         /**
+         * @description Bulk admin add of every album matching the "In nobody's library" view
+         *     (minus optional unticked exceptions) to 1-50 accounts.
+         */
+        AdminLibraryAddFromView: {
+            /** @description Local album ids to leave out (0-1000). */
+            exclude_ids?: string[];
+            /** @description Active album list filters. */
+            filter?: null | components["schemas"]["AlbumSelectionFilter"];
+            /** @description Account ids, 1-50. */
+            user_ids: string[];
+        };
+        /**
          * @description What an admin add did: each named account and album, accounts in the
          *     order given, each with the albums in the order given. Unknown accounts
          *     are left out.
@@ -13075,6 +13132,24 @@ export interface components {
         AdminLibraryAddResponse: {
             /** @description Each account and album and where it stands now. */
             added: components["schemas"]["PersonAlbumPlace"][];
+        };
+        /** @description What a bulk admin add from "In nobody's library" did. */
+        AdminLibraryBulkAddResponse: {
+            /**
+             * Format: int32
+             * @description Total account-album entries added or updated.
+             */
+            added: number;
+            /**
+             * Format: int32
+             * @description Matching albums considered after exclusions.
+             */
+            albums: number;
+            /**
+             * Format: int32
+             * @description Existing accounts whose library changed.
+             */
+            users: number;
         };
         /** @description Admin user creation. */
         AdminUserCreate: {
@@ -13649,6 +13724,61 @@ export interface components {
             match: components["schemas"]["RuleMatch"];
             /** @description Between 1 and 8 rules. */
             rules: components["schemas"]["AlbumRule"][];
+        };
+        /**
+         * @description Album list filters carried by a bulk add-from-view request. Mirrors the
+         *     filter fields of [`AlbumQuery`]; the view itself is fixed by the route.
+         */
+        AlbumSelectionFilter: {
+            /** @description Restrict to one album artist. */
+            artist_id?: string | null;
+            /**
+             * Format: int64
+             * @description Restrict to one decade start year, e.g. 1990.
+             */
+            decade?: number | null;
+            /** @description Only the caller's favourites. */
+            favorites?: boolean | null;
+            /** @description Restrict to one primary track format, e.g. `flac`. */
+            format?: string | null;
+            /** @description Default `with`. */
+            format_mode?: null | components["schemas"]["FormatMode"];
+            /** @description Primary track formats, comma-separated, e.g. `flac,mp3`. */
+            formats?: string | null;
+            /** @description Restrict to albums holding an indexed track tagged with this genre. */
+            genre?: string | null;
+            /** @description Restrict to albums whose primary track format is lossless (`true`) or lossy (`false`). */
+            lossless?: boolean | null;
+            /**
+             * Format: int32
+             * @description Only albums with at least this many indexed tracks, 1-10000.
+             */
+            min_tracks?: number | null;
+            /** @description Only copies whose accepted edition has tracks no file holds. */
+            missing_tracks?: boolean | null;
+            /** @description Title/artist substring filter, case folded. */
+            q?: string | null;
+            /**
+             * Format: int32
+             * @description Only albums the caller rated, 1-5 stars.
+             */
+            rating?: number | null;
+            /** @description Default `at_least`. */
+            rating_mode?: null | components["schemas"]["RatingMode"];
+            /** @description JSON-encoded compound rule group (`AlbumRuleGroup`, max 4096 bytes, 1-8 rules). */
+            rule_group?: string | null;
+            /** @description Default `at_least`. */
+            tracks_mode?: null | components["schemas"]["TracksMode"];
+            /**
+             * Format: int64
+             * @description Restrict to albums released in or after this year (1800-2100).
+             */
+            year_from?: number | null;
+            /**
+             * Format: int64
+             * @description Restrict to albums released in or before this year (1800-2100).
+             */
+            year_to?: number | null;
         };
         /** @description One track on an album page. */
         AlbumTrack: {
@@ -24688,6 +24818,29 @@ export interface components {
              *     gone is in its lists and has no entry in `songs`.
              */
             jam?: null | components["schemas"]["JamChanged"];
+        };
+        /**
+         * @description Bulk add of every album on the server not yet in the caller's library
+         *     matching the active filters (minus optional unticked exceptions).
+         */
+        MyLibraryAddFromView: {
+            /** @description Local album ids to leave out (0-1000). */
+            exclude_ids?: string[];
+            /** @description Active album list filters. */
+            filter?: null | components["schemas"]["AlbumSelectionFilter"];
+        };
+        /** @description What a bulk add from the server view did for the caller. */
+        MyLibraryBulkAddResponse: {
+            /**
+             * Format: int32
+             * @description Albums that joined the caller's library at once.
+             */
+            added: number;
+            /**
+             * Format: int32
+             * @description Albums filed as asks waiting for an administrator.
+             */
+            waiting: number;
         };
         /** @description One admin-listed server as a person's Scrobbling roster shows it. */
         MyScrobbleServer: {
@@ -38078,6 +38231,39 @@ export interface operations {
                 };
             };
             /** @description No ids, more than 100 albums or more than 50 accounts (INVALID_INPUT) */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    add_to_libraries_from_view: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AdminLibraryAddFromView"];
+            };
+        };
+        responses: {
+            /** @description Counts of albums and accounts updated */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AdminLibraryBulkAddResponse"];
+                };
+            };
+            /** @description Invalid filter, account count, or exclusion count (INVALID_INPUT) */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -58327,6 +58513,39 @@ export interface operations {
             };
         };
     };
+    add_my_library_from_view: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["MyLibraryAddFromView"];
+            };
+        };
+        responses: {
+            /** @description How many albums joined or await approval */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MyLibraryBulkAddResponse"];
+                };
+            };
+            /** @description Invalid filter or exclusion count (INVALID_INPUT) */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
     get_listening_history: {
         parameters: {
             query?: never;
@@ -63317,7 +63536,7 @@ export interface operations {
                     "application/json": components["schemas"]["CardDecisionResult"];
                 };
             };
-            /** @description More than 100 ids (INVALID_INPUT) */
+            /** @description No ids, or more than 50,000 (INVALID_INPUT) */
             400: {
                 headers: {
                     [name: string]: unknown;

@@ -13,7 +13,7 @@ import {
 	libraryPlacesChanged,
 	requestsChanged
 } from '$lib/queries/effects';
-import { placeToast } from '../state/place';
+import { bulkPlaceToast, placeToast } from '../state/place';
 import { LibraryQueryKeyFactory } from './LibraryQueryKeyFactory';
 
 // A person's own library: Add and Remove act on albums the server holds,
@@ -21,9 +21,22 @@ import { LibraryQueryKeyFactory } from './LibraryQueryKeyFactory';
 // picker of who has an album.
 
 export type AlbumPerson = components['schemas']['AlbumPerson'];
+export type AlbumSelectionFilter = components['schemas']['AlbumSelectionFilter'];
 
-function addAlbums(albumIds: string[]) {
-	return api.v3.POST(v3('/api/v3/me/library/albums'), { album_ids: albumIds });
+const LIBRARY_CHUNK = 100;
+
+async function addAlbums(albumIds: string[]) {
+	if (albumIds.length <= LIBRARY_CHUNK) {
+		return api.v3.POST(v3('/api/v3/me/library/albums'), { album_ids: albumIds });
+	}
+	const albums: components['schemas']['AlbumPlace'][] = [];
+	for (let i = 0; i < albumIds.length; i += LIBRARY_CHUNK) {
+		const res = await api.v3.POST(v3('/api/v3/me/library/albums'), {
+			album_ids: albumIds.slice(i, i + LIBRARY_CHUNK)
+		});
+		albums.push(...res.albums);
+	}
+	return { albums };
 }
 
 /** Add albums the server holds to the caller's library, or ask to when their adds wait. */
@@ -35,6 +48,23 @@ export const createAddToLibraryMutation = () =>
 			toastStore.show({ message: errorMessage(err, "Couldn't add that."), type: 'error' }),
 		// What a partly held album lacks is requested.
 		effects: () => [libraryPlacesChanged(authStore.user?.id), requestsChanged(authStore.user?.id)]
+	}));
+
+/** Bulk-add every matching unowned album on the server (minus optional exclusions). */
+export const createAddMyLibraryFromViewMutation = () =>
+	createAppMutation(() => ({
+		mutationFn: (vars: { filter: AlbumSelectionFilter; excludeIds: string[] }) =>
+			api.v3.POST(v3('/api/v3/me/library/albums/from-view'), {
+				filter: vars.filter,
+				exclude_ids: vars.excludeIds
+			}),
+		onSuccess: (data) => toastStore.show(bulkPlaceToast(data.added, data.waiting)),
+		onError: (err) =>
+			toastStore.show({
+				message: errorMessage(err, "Couldn't add those albums."),
+				type: 'error'
+			}),
+		effects: () => [libraryPlacesChanged(authStore.user?.id)]
 	}));
 
 /**
@@ -90,11 +120,23 @@ export const getAlbumPeopleQuery = (getAlbumId: Getter<string>) =>
 /** An admin adds albums to people's libraries at once; nothing waits for approval. */
 export const createAdminLibraryAddMutation = () =>
 	createAppMutation(() => ({
-		mutationFn: (vars: { albumIds: string[]; userIds: string[] }) =>
-			api.v3.POST(v3('/api/v3/admin/users/library/albums'), {
-				album_ids: vars.albumIds,
-				user_ids: vars.userIds
-			}),
+		mutationFn: async (vars: { albumIds: string[]; userIds: string[] }) => {
+			if (vars.albumIds.length <= LIBRARY_CHUNK) {
+				return api.v3.POST(v3('/api/v3/admin/users/library/albums'), {
+					album_ids: vars.albumIds,
+					user_ids: vars.userIds
+				});
+			}
+			const added: components['schemas']['PersonAlbumPlace'][] = [];
+			for (let i = 0; i < vars.albumIds.length; i += LIBRARY_CHUNK) {
+				const res = await api.v3.POST(v3('/api/v3/admin/users/library/albums'), {
+					album_ids: vars.albumIds.slice(i, i + LIBRARY_CHUNK),
+					user_ids: vars.userIds
+				});
+				added.push(...res.added);
+			}
+			return { added };
+		},
 		onSuccess: (_data, vars) =>
 			toastStore.show({
 				message:
@@ -105,5 +147,34 @@ export const createAdminLibraryAddMutation = () =>
 			}),
 		onError: (err) =>
 			toastStore.show({ message: errorMessage(err, "Couldn't add that."), type: 'error' }),
+		effects: (_data, vars) => [libraryAdminActed(authStore.user?.id, vars.userIds)]
+	}));
+
+/** An admin bulk-adds every matching album from "In nobody's library" to people's libraries. */
+export const createAdminLibraryAddFromViewMutation = () =>
+	createAppMutation(() => ({
+		mutationFn: (vars: { userIds: string[]; filter: AlbumSelectionFilter; excludeIds: string[] }) =>
+			api.v3.POST(v3('/api/v3/admin/users/library/albums/from-view'), {
+				user_ids: vars.userIds,
+				filter: vars.filter,
+				exclude_ids: vars.excludeIds
+			}),
+		onSuccess: (data, vars) =>
+			toastStore.show(
+				data.albums === 0
+					? { message: 'No matching albums to add.', type: 'info' }
+					: {
+							message:
+								vars.userIds.length === 1
+									? `Added ${data.albums.toLocaleString()} ${data.albums === 1 ? 'album' : 'albums'} for 1 person.`
+									: `Added ${data.albums.toLocaleString()} ${data.albums === 1 ? 'album' : 'albums'} for ${vars.userIds.length} people.`,
+							type: 'success'
+						}
+			),
+		onError: (err) =>
+			toastStore.show({
+				message: errorMessage(err, "Couldn't add those albums."),
+				type: 'error'
+			}),
 		effects: (_data, vars) => [libraryAdminActed(authStore.user?.id, vars.userIds)]
 	}));

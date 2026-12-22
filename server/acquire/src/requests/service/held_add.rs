@@ -22,13 +22,14 @@
 //! door: they skip what the server holds and add nothing.
 
 use std::collections::{HashMap, HashSet};
+use std::sync::{Arc, Mutex};
 
 use droppedneedle_auth::{Admin, Principal};
 use droppedneedle_catalog::local::models::{
     AlbumPlace, LibraryAddResponse, LibraryPlace, MAX_LIBRARY_ALBUMS,
 };
 use droppedneedle_catalog::local::view::{LibraryView, album_places_on_conn};
-use droppedneedle_kernel::db::DbError;
+use droppedneedle_kernel::db::{CancelFlag, ChunkedError, DbError};
 use droppedneedle_kernel::events::{LibraryChangeReason, LibraryChanged, UserNotice, new_event_id};
 use droppedneedle_library::edition::coverage::{CopyCoverage, judge_copy};
 use droppedneedle_library::holdings;
@@ -444,47 +445,113 @@ impl RequestsService {
     }
 
     /// An admin decides account `user_id`'s "Add from the server" card:
-    /// only the albums named are decided. The person hears once.
+    /// only the albums named are decided, written in chunks of 100. The
+    /// person hears once.
     pub async fn decide_library_adds(
         &self,
         _admin: &Admin,
         user_id: &str,
         decision: &LibraryAddsDecision,
     ) -> Result<CardDecisionResult, RequestsError> {
-        let named = decision.approve_ids.len() + decision.reject_ids.len();
-        if named > MAX_LIBRARY_ALBUMS {
+        const MAX_DECIDE_ALBUMS: usize = 50_000;
+        enum DecideItem {
+            Approve(String),
+            Reject(String),
+        }
+        let mut seen = HashSet::new();
+        let mut items = Vec::with_capacity(decision.approve_ids.len() + decision.reject_ids.len());
+        let mut approve_total = 0usize;
+        for id in &decision.approve_ids {
+            if seen.insert(id.as_str()) {
+                items.push(DecideItem::Approve(id.clone()));
+                approve_total += 1;
+            }
+        }
+        let mut reject_total = 0usize;
+        for id in &decision.reject_ids {
+            if seen.insert(id.as_str()) {
+                items.push(DecideItem::Reject(id.clone()));
+                reject_total += 1;
+            }
+        }
+        let named = items.len();
+        if named == 0 || named > MAX_DECIDE_ALBUMS {
             return Err(RequestsError::InvalidInput {
-                message: format!("Name at most {MAX_LIBRARY_ALBUMS} albums."),
+                message: format!("Name 1 to {MAX_DECIDE_ALBUMS} albums."),
             });
         }
-        let (user, approve, reject) = (
-            user_id.to_owned(),
-            decision.approve_ids.clone(),
-            decision.reject_ids.clone(),
-        );
+        #[derive(Default)]
+        struct Progress {
+            approved: usize,
+            rejected: usize,
+            title: Option<(String, String)>,
+        }
+        let user = user_id.to_owned();
         let at = self.library.clock().now_ms();
-        let (approved, rejected, title) = self
+        let progress = Arc::new(Mutex::new(Progress::default()));
+        let write_progress = Arc::clone(&progress);
+        let write_result = self
             .library
-            .write("requests.library_adds_decide", move |tx| {
-                let (approved, declined) = holdings::decide(tx, &user, &approve, &reject, at)?;
-                end_album_waits(tx, &user, &declined)?;
-                let rejected = declined.len();
-                let only = match (approved, rejected, approve.as_slice(), reject.as_slice()) {
-                    (1, 0, [one], _) | (0, 1, _, [one]) => tx
-                        .prepare_cached(sql::ALBUM_TITLE.text())?
-                        .query_map(params![one], |row| {
-                            Ok((one.clone(), row.get::<_, String>(0)?))
-                        })?
-                        .next()
-                        .transpose()?,
-                    _ => None,
-                };
-                Ok::<_, DbError>((approved, rejected, only))
-            })
-            .await
-            .map_err(|error| lane_error("requests.library_adds_decide", error))?;
-        let approved = u32::try_from(approved).unwrap_or(u32::MAX);
-        let rejected = u32::try_from(rejected).unwrap_or(u32::MAX);
+            .db()
+            .write_chunked(
+                "requests.library_adds_decide",
+                items,
+                MAX_LIBRARY_ALBUMS,
+                &CancelFlag::never(),
+                move |chunk, tx| {
+                    let mut chunk_approve = Vec::new();
+                    let mut chunk_reject = Vec::new();
+                    for item in chunk {
+                        match item {
+                            DecideItem::Approve(id) => chunk_approve.push(id.clone()),
+                            DecideItem::Reject(id) => chunk_reject.push(id.clone()),
+                        }
+                    }
+                    let (chunk_approved, declined) =
+                        holdings::decide(tx, &user, &chunk_approve, &chunk_reject, at)?;
+                    end_album_waits(tx, &user, &declined)?;
+                    let chunk_rejected = declined.len();
+                    let only = match (
+                        approve_total,
+                        reject_total,
+                        chunk_approved,
+                        chunk_rejected,
+                        chunk_approve.as_slice(),
+                        chunk_reject.as_slice(),
+                    ) {
+                        (1, _, 1, 0, [one], _) | (_, 1, 0, 1, _, [one]) => tx
+                            .prepare_cached(sql::ALBUM_TITLE.text())?
+                            .query_map(params![one], |row| {
+                                Ok((one.clone(), row.get::<_, String>(0)?))
+                            })?
+                            .next()
+                            .transpose()?,
+                        _ => None,
+                    };
+                    let mut state = write_progress
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner());
+                    state.approved += chunk_approved;
+                    state.rejected += chunk_rejected;
+                    if let Some(found) = only {
+                        state.title = Some(found);
+                    }
+                    Ok::<_, DbError>(())
+                },
+            )
+            .await;
+        let state = std::mem::take(
+            &mut *progress
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner()),
+        );
+        let approved = u32::try_from(state.approved).unwrap_or(u32::MAX);
+        let rejected = u32::try_from(state.rejected).unwrap_or(u32::MAX);
+        let title = if (approved, rejected) == (1, 0) || (approved, rejected) == (0, 1) {
+            state.title
+        } else {
+            None
+        };
         if approved > 0 || rejected > 0 {
             let (album_id, album_title) = title.unzip();
             self.events.notify(
@@ -499,14 +566,24 @@ impl RequestsService {
                 }),
             );
         }
-        let decided = approved.saturating_add(rejected);
-        Ok(CardDecisionResult {
-            approved,
-            rejected,
-            skipped: u32::try_from(named)
-                .unwrap_or(u32::MAX)
-                .saturating_sub(decided),
-        })
+        match write_result {
+            Ok(_) => {
+                let decided = approved.saturating_add(rejected);
+                Ok(CardDecisionResult {
+                    approved,
+                    rejected,
+                    skipped: u32::try_from(named)
+                        .unwrap_or(u32::MAX)
+                        .saturating_sub(decided),
+                })
+            }
+            Err(ChunkedError::Failed { error, .. }) => {
+                Err(lane_error("requests.library_adds_decide", error))
+            }
+            Err(ChunkedError::Cancelled { .. }) => Err(RequestsError::internal(
+                &"requests.library_adds_decide cancelled",
+            )),
+        }
     }
 
     /// One "Add from the server" card per person whose adds wait now and

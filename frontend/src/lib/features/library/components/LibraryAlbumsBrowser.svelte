@@ -5,13 +5,35 @@
 	import { page } from '$app/state';
 	import { goto } from '$app/navigation';
 	import { withBasePath } from '$lib/utils/basePath';
-	import { Disc3, LayoutGrid, List, Search, SlidersHorizontal, X } from 'lucide-svelte';
+	import {
+		Check,
+		CheckSquare,
+		Disc3,
+		LayoutGrid,
+		List,
+		Search,
+		SlidersHorizontal,
+		Trash2,
+		UserPlus,
+		X
+	} from 'lucide-svelte';
 	import {
 		getLibraryAlbumBlocksQuery,
 		getLibraryAlbumFormatsQuery,
 		getLibraryAlbumLettersQuery,
+		getLibraryAlbumMatchCountQuery,
 		getLibraryArtistDetailsQuery
 	} from '$lib/features/library/queries/LibraryQueries.svelte';
+	import { albumSelectionFilter } from '$lib/features/library/queries/listQueries';
+	import {
+		createAddMyLibraryFromViewMutation,
+		createAddToLibraryMutation
+	} from '$lib/features/library/queries/LibraryPlaces.svelte';
+	import {
+		AlbumSelection,
+		type PickedAlbum
+	} from '$lib/features/library/state/albumSelection.svelte';
+	import type { AdminAddSelection } from './AddForPeopleDialog.svelte';
 	import ActiveRuleStrip from '$lib/features/library/components/rules/ActiveRuleStrip.svelte';
 	import RuleFilterSheet from '$lib/features/library/components/rules/RuleFilterSheet.svelte';
 	import type { AnyRuleGroup, ArtistOption } from '$lib/features/library/state/rules/types';
@@ -35,6 +57,7 @@
 	import LibraryColumns, { readColumns } from './LibraryColumns.svelte';
 	import LibraryFormatBadge from './LibraryFormatBadge.svelte';
 	import ColumnHeading from '$lib/ui/ColumnHeading.svelte';
+	import ContextMenu from '$lib/ui/ContextMenu.svelte';
 	import EmptyState from '$lib/ui/EmptyState.svelte';
 	import IconButton from '$lib/ui/IconButton.svelte';
 	import ListPageHeader from '$lib/ui/ListPageHeader.svelte';
@@ -44,7 +67,6 @@
 	import VirtualRows, { type VirtualRange } from '$lib/ui/VirtualRows.svelte';
 	import type { AlbumView } from '$lib/features/library/queries/types';
 	import { libraryAlbumHref, localAlbumHref } from '$lib/utils/entityRoutes';
-	import { SvelteMap } from 'svelte/reactivity';
 	import DeleteAlbumModal from '$lib/features/album/components/DeleteAlbumModal.svelte';
 	import SelectionBar from '$lib/ui/SelectionBar.svelte';
 	import LibraryViewSwitch, { readView, type LibraryView } from './LibraryViewSwitch.svelte';
@@ -118,9 +140,6 @@
 			'tracks',
 			'added'
 		]).filter((column) => column !== 'serverPlays' || canSeeServerPlays)
-	);
-	const tableColumns = $derived(
-		`minmax(12rem, 2fr) ${columns.map(() => 'minmax(6.5rem, 1fr)').join(' ')}`
 	);
 	const date = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium' });
 	const columnSorts: Partial<Record<Column, readonly [Sort, Sort]>> = {
@@ -244,9 +263,11 @@
 
 	// Favourites are always the caller's own.
 	const view = $derived(mode === 'all' ? readView(page.url.searchParams) : undefined);
+	const notMineOnly = $derived(view === 'server' && page.url.searchParams.get('not_mine') === '1');
+	const effectiveView = $derived(notMineOnly ? ('not_mine' as const) : view);
 	const albumParams = $derived<LibraryV3AlbumsParams>({
 		limit: BLOCK,
-		view,
+		view: effectiveView,
 		...SORT_MAP[params.sort],
 		...(params.q ? { q: params.q } : {}),
 		...(params.formats.length ? { formats: params.formats, formatMode: params.formatMode } : {}),
@@ -264,6 +285,10 @@
 		...(encodedRuleGroup ? { ruleGroup: encodedRuleGroup } : {})
 	});
 	const named = $derived(albumParams.sort === 'name' || albumParams.sort === 'artist');
+	const notMineCountQuery = getLibraryAlbumMatchCountQuery(
+		() => ({ ...albumParams, view: 'not_mine' }),
+		() => view === 'server' && !notMineOnly
+	);
 
 	let range = $state<VirtualRange>({ start: 0, end: 0, top: 0 });
 	// The blocks the mounted tiles fall in, and always the first, which
@@ -330,16 +355,30 @@
 
 	let list = $state<VirtualRows>();
 
-	// A new search, order or filter starts the list at the top.
+	// A new search, order or filter starts the list at the top; view changes
+	// clear selection/selectMode (including browser Back/Forward), and filter
+	// changes drop any active all-matching selection so it never applies to a new set.
 	let shownList = '';
+	let shownFilter = '';
+	let shownView: LibraryView | undefined = untrack(() => view);
 	$effect(() => {
 		const key = JSON.stringify([albumParams, tableLayout]);
+		const filterKey = JSON.stringify([effectiveView, albumSelectionFilter(albumParams)]);
+		if (view !== shownView) {
+			untrack(() => exitSelectMode());
+			shownView = view;
+		}
 		if (shownList && key !== shownList) {
 			untrack(() => {
 				if (range.top > 0) list?.scrollToIndex(0);
+				selection.lastIndex = null;
 			});
 		}
+		if (shownFilter && filterKey !== shownFilter) {
+			untrack(() => selection.resetMatching());
+		}
 		shownList = key;
+		shownFilter = filterKey;
 	});
 
 	// Back to the list lands on the album that was at the top.
@@ -434,25 +473,115 @@
 		setParams({ rules: null });
 	}
 
-	// The nobody view's picks, by id, kept with what the dialogs show.
-	type Picked = { id: string; title: string; artist: string };
-	const picked = new SvelteMap<string, Picked>();
-	let addFor = $state<Picked[]>([]);
+	// Selection state for "In nobody's library" and "On the server" Select mode.
+	const selection = new AlbumSelection();
+	let selectMode = $state(false);
+	let addFor = $state<AdminAddSelection>({ kind: 'picked', albums: [] });
 	let addForOpen = $state(false);
-	let removing = $state<Picked | null>(null);
+	let removing = $state<PickedAlbum | null>(null);
+	let lastRowShift = false;
 
-	function pick(album: AlbumView): Picked {
+	const addToMine = createAddToLibraryMutation();
+	const addMineFromView = createAddMyLibraryFromViewMutation();
+	const bulkWorking = $derived(addToMine.isPending || addMineFromView.isPending);
+
+	const notMineTotal = $derived(notMineOnly ? total : (notMineCountQuery.data?.total ?? 0));
+	const selectableTotal = $derived(
+		view === 'nobody' ? total : view === 'server' ? notMineTotal : 0
+	);
+	const showTicks = $derived(view === 'nobody' || (view === 'server' && selectMode));
+	const tableColumns = $derived(
+		`${showTicks ? '2rem ' : ''}minmax(12rem, 2fr) ${columns.map(() => 'minmax(6.5rem, 1fr)').join(' ')}${view === 'nobody' ? ' 2.5rem' : ''}`
+	);
+	const selectedCount = $derived(selection.count(selectableTotal));
+	const showSelectionBar = $derived(
+		(view === 'nobody' && total > 0) || (view === 'server' && selectMode && selectableTotal > 0)
+	);
+	const sampleAlbumId = $derived(firstBlock?.data?.items[0]?.id ?? '');
+
+	const selectAllLabel = $derived(
+		view === 'server' && !notMineOnly
+			? `Select all ${selectableTotal.toLocaleString()} not in my library`
+			: `Select all (${selectableTotal.toLocaleString()})`
+	);
+	const selectAllShortLabel = $derived(`Select all (${selectableTotal.toLocaleString()})`);
+	const selectionStatusText = $derived(selection.statusText(selectableTotal));
+
+	function pick(album: AlbumView): PickedAlbum {
 		return { id: album.id, title: album.title, artist: album.artist_name ?? '' };
 	}
 
-	function openAddFor(albums: Picked[]) {
-		addFor = albums;
+	function isSelectable(album: AlbumView): boolean {
+		if (view === 'nobody') return true;
+		if (view === 'server' && selectMode) return album.place === 'on_server';
+		return false;
+	}
+
+	function selectableAt(index: number): PickedAlbum | undefined {
+		const album = albumAt(index);
+		if (!album || !isSelectable(album)) return undefined;
+		return pick(album);
+	}
+
+	function toggleAlbum(album: AlbumView, index: number, on: boolean, shiftKey: boolean) {
+		selection.toggle(pick(album), index, on, shiftKey, selectableTotal, selectableAt);
+	}
+
+	function openAddFor(next: AdminAddSelection) {
+		addFor = next;
 		addForOpen = true;
 	}
 
+	function openAddForSelected() {
+		if (selection.allMatching) {
+			openAddFor({
+				kind: 'matching',
+				total: selectableTotal,
+				sampleAlbumId,
+				excludedCount: selection.excluded.size,
+				filter: albumSelectionFilter(albumParams),
+				excludeIds: [...selection.excluded]
+			});
+		} else {
+			openAddFor({
+				kind: 'picked',
+				albums: [...selection.picked.values()]
+			});
+		}
+	}
+
+	async function addSelectedToMine(): Promise<void> {
+		if (selectedCount === 0) return;
+		if (selection.allMatching) {
+			await addMineFromView.mutateAsync({
+				filter: albumSelectionFilter(albumParams),
+				excludeIds: [...selection.excluded]
+			});
+		} else {
+			await addToMine.mutateAsync([...selection.picked.keys()]);
+		}
+		selection.clear();
+		selectMode = false;
+	}
+
+	function exitSelectMode() {
+		selectMode = false;
+		selection.clear();
+	}
+
+	function toggleSelectMode() {
+		if (selectMode) exitSelectMode();
+		else selectMode = true;
+	}
+
+	function toggleNotMine() {
+		selection.resetMatching();
+		setParams({ not_mine: notMineOnly ? null : '1' });
+	}
+
 	function setView(show: LibraryView | null) {
-		picked.clear();
-		setParams({ show });
+		exitSelectMode();
+		setParams({ show, not_mine: null });
 	}
 </script>
 
@@ -466,7 +595,37 @@
 />
 
 {#snippet viewSwitch()}
-	<LibraryViewSwitch value={view} onchange={setView} />
+	<div class="flex flex-wrap items-center gap-2">
+		<LibraryViewSwitch value={view} onchange={setView} />
+		{#if view === 'server' && (notMineOnly || notMineTotal > 0)}
+			<Button
+				variant="outline"
+				size="sm"
+				icon={notMineOnly ? Check : undefined}
+				active={notMineOnly}
+				aria-pressed={notMineOnly}
+				class="max-sm:min-h-11"
+				onclick={toggleNotMine}
+			>
+				Not in my library{#if notMineTotal > 0}
+					<span class="font-mono text-xs tabular-nums">({notMineTotal.toLocaleString()})</span>
+				{/if}
+			</Button>
+		{/if}
+		{#if view === 'server' && (selectMode || selectableTotal > 0)}
+			<Button
+				variant="outline"
+				size="sm"
+				icon={CheckSquare}
+				active={selectMode}
+				aria-pressed={selectMode}
+				class="max-sm:min-h-11"
+				onclick={toggleSelectMode}
+			>
+				{selectMode ? 'Selecting' : 'Select'}
+			</Button>
+		{/if}
+	</div>
 {/snippet}
 
 {#snippet albumCell(
@@ -490,12 +649,65 @@
 			: date.format(album.date_added * 1000)}{/if}
 {/snippet}
 
+{#snippet rowCover(album: AlbumView)}
+	<AlbumImage
+		albumId={album.id}
+		mbid={album.release_group_mbid ?? ''}
+		available={album.cover_available}
+		artMissing={album.art_missing}
+		alt=""
+		size="full"
+		requestSize={250}
+		className="size-8 shrink-0 rounded"
+	/>
+{/snippet}
+
 {#snippet placeCell(album: AlbumView)}
-	{#if view === 'server' && album.place === 'on_server'}
+	{#if view === 'server' && album.place === 'on_server' && !selectMode}
 		<AddToLibraryButton title={album.title} albumId={album.id} class="relative z-10 shrink-0" />
-	{:else if view === 'server'}
+	{:else if view === 'server' && album.place !== 'on_server'}
 		<PlaceMark place={album.place} class="shrink-0" />
 	{/if}
+{/snippet}
+
+{#snippet rowCheckbox(album: AlbumView, index: number, isPicked: boolean)}
+	<input
+		type="checkbox"
+		class="checkbox checkbox-sm checkbox-primary"
+		aria-label="Pick {album.title}"
+		checked={isPicked}
+		onpointerdown={(event) => {
+			lastRowShift = event.shiftKey;
+		}}
+		onclick={(event) => {
+			if (event.shiftKey) lastRowShift = true;
+		}}
+		onchange={(event) => {
+			const shift = lastRowShift;
+			lastRowShift = false;
+			toggleAlbum(album, index, event.currentTarget.checked, shift);
+		}}
+	/>
+{/snippet}
+
+{#snippet nobodyActions(album: AlbumView)}
+	<ContextMenu
+		label="Actions for {album.title}"
+		size="xs"
+		items={[
+			{
+				label: "Add to someone's library...",
+				icon: UserPlus,
+				onclick: () => openAddFor({ kind: 'picked', albums: [pick(album)] })
+			},
+			{
+				label: 'Remove from server...',
+				icon: Trash2,
+				className: 'text-error',
+				onclick: () => (removing = pick(album))
+			}
+		]}
+	/>
 {/snippet}
 
 <div class="px-4 pb-10 sm:px-6 lg:px-8">
@@ -618,6 +830,64 @@
 		/>
 	{/if}
 
+	{#if showSelectionBar}
+		{#if selectedCount === 0}
+			<div class="mb-3 flex flex-wrap items-center justify-between gap-2 md:hidden">
+				<Button variant="outline" size="sm" class="min-h-11" onclick={() => selection.selectAll()}>
+					{selectAllShortLabel}
+				</Button>
+				{#if view === 'server'}
+					<Button variant="ghost" size="sm" class="min-h-11" onclick={exitSelectMode}>Done</Button>
+				{:else}
+					<span class="font-mono text-xs text-muted">Tap ticks to pick</span>
+				{/if}
+			</div>
+		{/if}
+		<SelectionBar
+			count={selectedCount}
+			statusText={selectionStatusText}
+			label={view === 'nobody' ? 'Picked albums' : 'Selected albums'}
+			alwaysShow
+			working={bulkWorking}
+			workingLabel={authStore.restricted ? 'Asking' : 'Adding'}
+			onclear={() => selection.clear()}
+		>
+			{#snippet meta()}
+				{#if selectableTotal > 0 && selectedCount < selectableTotal}
+					<Button variant="outline" size="sm" onclick={() => selection.selectAll()}>
+						<span class="max-md:hidden">{selectAllLabel}</span>
+						<span class="md:hidden">Select all</span>
+					</Button>
+				{/if}
+			{/snippet}
+			{#snippet actions()}
+				{#if view === 'nobody'}
+					<Button
+						size="sm"
+						variant="primary"
+						disabled={selectedCount === 0}
+						onclick={openAddForSelected}
+					>
+						Add to someone's library
+					</Button>
+				{:else}
+					<Button variant="ghost" size="sm" class="max-md:hidden" onclick={exitSelectMode}>
+						Done
+					</Button>
+					<Button
+						size="sm"
+						variant="primary"
+						disabled={selectedCount === 0}
+						loading={bulkWorking}
+						onclick={() => void addSelectedToMine().catch(() => undefined)}
+					>
+						{authStore.restricted ? 'Ask to add' : 'Add to my library'}
+					</Button>
+				{/if}
+			{/snippet}
+		</SelectionBar>
+	{/if}
+
 	<QueryBoundary query={firstBlock} what="your albums" isEmpty={(data) => data.items.length === 0}>
 		{#snippet loading()}
 			{#if tableLayout}
@@ -658,6 +928,12 @@
 						</Button>
 					{/snippet}
 				</EmptyState>
+			{:else if notMineOnly && !params.q && !filtered}
+				<EmptyState
+					icon={Disc3}
+					title="All caught up"
+					description="Every album on the server is already in your library."
+				/>
 			{:else}
 				<EmptyState
 					icon={Disc3}
@@ -683,6 +959,9 @@
 						class="grid gap-3 rounded-t-xl border border-b-0 border-line bg-base-300 px-3 text-xs"
 						style:grid-template-columns={tableColumns}
 					>
+						{#if showTicks}
+							<div role="columnheader" aria-label="Select"></div>
+						{/if}
 						<ColumnHeading
 							label="Album"
 							order={columnOrder(['title', 'title_desc'])}
@@ -696,6 +975,9 @@
 								onsort={sorts ? () => sortColumn(sorts, column !== 'artist') : undefined}
 							/>
 						{/each}
+						{#if view === 'nobody'}
+							<div role="columnheader" aria-label="Actions"></div>
+						{/if}
 					</div>
 				{/snippet}
 				<VirtualRows
@@ -704,7 +986,9 @@
 					pitch={tableLayout ? (showHeaders ? 49 : 57) : LINE_PITCH}
 					layout={tableLayout ? 'rows' : 'grid'}
 					header={showHeaders ? tableHeader : undefined}
-					minWidth={showHeaders ? `${14 + columns.length * 7}rem` : undefined}
+					minWidth={showHeaders
+						? `${14 + columns.length * 7 + (showTicks ? 2 : 0) + (view === 'nobody' ? 3 : 0)}rem`
+						: undefined}
 					label={params.favorites ? 'Favourite albums' : 'All albums'}
 					class={tableLayout
 						? `divide-y divide-line/60 overflow-hidden border border-line bg-base-200 ${showHeaders ? 'rounded-b-xl' : 'rounded-xl'}`
@@ -721,24 +1005,24 @@
 							{@const href = album.unowned_count
 								? localAlbumHref(album.id)
 								: libraryAlbumHref(album)}
+							{@const canPick = isSelectable(album)}
+							{@const isPicked = canPick && selection.isSelected(album.id)}
 							{#if showHeaders}
 								<div
 									role="presentation"
-									class="grid h-12 items-center gap-3 px-3 text-sm"
+									class="grid h-12 items-center gap-3 px-3 text-sm {isPicked ? 'bg-selected' : ''}"
 									style:grid-template-columns={tableColumns}
 								>
+									{#if showTicks}
+										<div role="cell" class="flex items-center">
+											{#if canPick}
+												{@render rowCheckbox(album, index, isPicked)}
+											{/if}
+										</div>
+									{/if}
 									<div role="cell" class="flex min-w-0 items-center gap-2">
 										<a class="flex min-w-0 items-center gap-2 hover:underline" {href}>
-											<AlbumImage
-												albumId={album.id}
-												mbid={album.release_group_mbid ?? ''}
-												available={album.cover_available}
-												artMissing={album.art_missing}
-												alt=""
-												size="full"
-												requestSize={250}
-												className="size-8 shrink-0 rounded"
-											/>
+											{@render rowCover(album)}
 											<span class="min-w-0 truncate font-semibold">{album.title}</span>
 										</a>
 										{@render placeCell(album)}
@@ -753,22 +1037,37 @@
 											{@render albumCell(column, album, serverPlays)}
 										</div>
 									{/each}
+									{#if view === 'nobody'}
+										<div role="cell" class="flex justify-end">
+											{@render nobodyActions(album)}
+										</div>
+									{/if}
 								</div>
 							{:else}
 								{@const shown = columns.filter((column) =>
 									compactColumnShown(column, album, serverPlays)
 								)}
-								<div role="presentation" class="relative flex h-14 items-center gap-2.5 px-3">
-									<AlbumImage
-										albumId={album.id}
-										mbid={album.release_group_mbid ?? ''}
-										available={album.cover_available}
-										artMissing={album.art_missing}
-										alt=""
-										size="full"
-										requestSize={250}
-										className="size-8 shrink-0 rounded"
-									/>
+								<div
+									role="presentation"
+									class="relative flex h-14 items-center gap-2.5 px-3 {isPicked
+										? 'bg-selected'
+										: ''}"
+								>
+									{#if showTicks}
+										{#if canPick}
+											<label
+												class="relative z-10 -ml-1.5 flex size-11 shrink-0 cursor-pointer items-center justify-center"
+												onpointerdown={(event) => {
+													lastRowShift = event.shiftKey;
+												}}
+											>
+												{@render rowCheckbox(album, index, isPicked)}
+											</label>
+										{:else}
+											<span class="-ml-1.5 size-11 shrink-0" aria-hidden="true"></span>
+										{/if}
+									{/if}
+									{@render rowCover(album)}
 									<div role="presentation" class="min-w-0 flex-1">
 										<div role="cell" class="min-w-0">
 											<a
@@ -794,16 +1093,23 @@
 										{/if}
 									</div>
 									{@render placeCell(album)}
+									{#if view === 'nobody'}
+										<div class="relative z-10 shrink-0">
+											{@render nobodyActions(album)}
+										</div>
+									{/if}
 								</div>
 							{/if}
 						{:else if album}
+							{@const canPick = isSelectable(album)}
 							<LibraryAlbumCard
 								{album}
 								{view}
-								selected={picked.has(album.id)}
-								onselect={(on) =>
-									on ? picked.set(album.id, pick(album)) : picked.delete(album.id)}
-								onaddfor={() => openAddFor([pick(album)])}
+								selectable={canPick}
+								selecting={view === 'server' && selectMode}
+								selected={canPick && selection.isSelected(album.id)}
+								onselect={(on, shiftKey) => toggleAlbum(album, index, on, shiftKey)}
+								onaddfor={() => openAddFor({ kind: 'picked', albums: [pick(album)] })}
 								onremove={() => (removing = pick(album))}
 							/>
 						{:else if tableLayout}
@@ -840,16 +1146,13 @@
 </div>
 
 {#if view === 'nobody'}
-	<SelectionBar count={picked.size} label="Picked albums" onclear={() => picked.clear()}>
-		{#snippet actions()}
-			<Button size="sm" variant="primary" onclick={() => openAddFor([...picked.values()])}>
-				Add to someone's library
-			</Button>
-		{/snippet}
-	</SelectionBar>
 	{#if addForOpen}
 		{#await import('./AddForPeopleDialog.svelte') then { default: AddForPeopleDialog }}
-			<AddForPeopleDialog bind:open={addForOpen} albums={addFor} onadded={() => picked.clear()} />
+			<AddForPeopleDialog
+				bind:open={addForOpen}
+				selection={addFor}
+				onadded={() => selection.clear()}
+			/>
 		{/await}
 	{/if}
 	{#if removing}

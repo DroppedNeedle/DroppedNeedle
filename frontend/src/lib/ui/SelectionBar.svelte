@@ -1,14 +1,16 @@
 <!--
-	A flat bar for bulk actions on a ticked list: how many are ticked, Clear,
-	and the caller's actions at the right. While `working` it shows the run's
-	progress in place of the count. On a desktop it sits sticky under the
-	list's toolbar, a direct child of the list's section; `alwaysShow` keeps
-	its row with nothing ticked, so the first tick does not move the list.
-	On a phone it shows only while something is ticked or working, docked at
-	the foot clear of the bottom bar and the player, with the actions side
-	by side at 44px, and its parent keeps room so the last row scrolls clear.
-	A 1px edge on a solid surface, no shadow. Replaces the hand-made
-	selection bars a list drew for itself. `class` is for layout only.
+	A flat bar for bulk actions on a ticked list: how many are ticked (or
+	custom `statusText`), optional `meta` controls (such as "Select all"),
+	Clear, and the caller's actions at the right. While `working` it shows
+	the run's progress in place of the count. On a desktop it sits sticky
+	under the list's toolbar, a direct child of the list's section;
+	`alwaysShow` keeps its row with nothing ticked, so the first tick does
+	not move the list. On a phone it shows only while something is ticked or
+	working, docked at the foot clear of the bottom bar and the player, with
+	the actions side by side at 44px, and its parent keeps room so the last
+	row scrolls clear. A 1px edge on a solid surface, no shadow. Replaces the
+	hand-made selection bars a list drew for itself. `class` is for layout
+	only.
 -->
 <script lang="ts">
 	import { X } from 'lucide-svelte';
@@ -18,6 +20,8 @@
 	interface Props {
 		/** How many are ticked. */
 		count: number;
+		/** Optional override for the count label while not `working`. */
+		statusText?: string;
 		/** The bar's accessible name. */
 		label?: string;
 		/** A run is under way: the count gives way to its progress. */
@@ -29,6 +33,8 @@
 		/** Keep the row on a desktop while nothing is ticked. */
 		alwaysShow?: boolean;
 		onclear: () => void;
+		/** Optional controls beside Clear when not `working` (e.g. "Select all"). */
+		meta?: Snippet;
 		/** The bulk actions, at the right. */
 		actions: Snippet;
 		class?: string;
@@ -36,12 +42,14 @@
 
 	let {
 		count,
+		statusText,
 		label = 'Selection',
 		working = false,
 		workingLabel = 'Working',
 		progress = null,
 		alwaysShow = false,
 		onclear,
+		meta,
 		actions,
 		class: className = ''
 	}: Props = $props();
@@ -52,9 +60,11 @@
 			? progress
 				? `${workingLabel}... ${progress.done} of ${progress.total}`
 				: `${workingLabel}...`
-			: count > 0
-				? `${count} selected`
-				: 'None selected'
+			: statusText
+				? statusText
+				: count > 0
+					? `${count} selected`
+					: 'None selected'
 	);
 </script>
 
@@ -67,11 +77,19 @@
 		aria-busy={working || undefined}
 	>
 		<div class="dn-selectionbar-top flex min-w-0 items-center gap-2">
-			<span class="font-mono text-sm tabular-nums {active ? '' : 'text-muted'}" role="status">
+			<span
+				class="min-w-0 truncate font-mono text-sm tabular-nums {active ? '' : 'text-muted'}"
+				role="status"
+			>
 				{text}
 			</span>
-			{#if count > 0 && !working}
-				<Button variant="ghost" size="sm" icon={X} onclick={onclear}>Clear</Button>
+			{#if !working && (meta || count > 0)}
+				<div class="dn-selectionbar-meta flex shrink-0 items-center gap-1.5">
+					{@render meta?.()}
+					{#if count > 0}
+						<Button variant="ghost" size="sm" icon={X} onclick={onclear}>Clear</Button>
+					{/if}
+				</div>
 			{/if}
 		</div>
 		<div class="dn-selectionbar-actions ml-auto flex items-center gap-2">
@@ -112,7 +130,7 @@
 			justify-content: space-between;
 			padding-left: 0.375rem;
 		}
-		.dn-selectionbar-top > :global(.btn) {
+		.dn-selectionbar-top :global(.btn) {
 			min-height: 2.75rem;
 		}
 		.dn-selectionbar-actions {

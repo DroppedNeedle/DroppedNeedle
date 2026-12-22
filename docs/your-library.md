@@ -37,7 +37,9 @@ Library > Albums, Artists and Tracks show your library. The switch under the tit
 
 Press **Add to my library** on an album page, or **Add** on an album on the server: in the Library's On the server view, in search, in an artist's Discography, and on Discover and Home. Nothing downloads. On Discover, a pick the server already holds carries an "On the server" sticker, and **Keep** adds it.
 
-When the server holds only part of an album, Add adds what is there and requests the rest, which counts against your request quota and waits for approval like any request of yours. Requesting an album the server already holds in full adds it the same way.
+To add many albums at once from **Library > Albums > On the server**, use **Not in my library** to narrow the list to albums you don't have yet, press **Select** beside it, and tick albums individually, hold **Shift** to select a range, or press **Select all** to add every album matching your current search, filters, and Smart Rules (you can still untick exceptions). Adding everything matching adds what the server already holds without starting background downloads for partial albums.
+
+When the server holds only part of an album, adding a single album or explicit pick adds what is there and requests the rest, which counts against your request quota and waits for approval like any request of yours. Requesting an album the server already holds in full adds it the same way.
 
 ## Removing albums
 
@@ -74,7 +76,7 @@ Subsonic and Jellyfin apps show only your library. They have no way to add an al
 
 **In nobody's library** is a third view on Library > Albums, Artists and Tracks, for admins: the albums nobody can browse to. Anyone on a whole library counts as having every album they haven't removed, so while one such person hasn't removed an album, it isn't listed. The view is usually empty, and says who has the whole library when it is. Albums in it stay on disk until you remove them.
 
-**Add to someone's library...** is in an album's menu, and in the nobody view on each album and on albums you tick. Tick the people to add it for. It never waits for approval, and it brings back an album a person removed; they can remove it again. People who already have it show ticked and locked.
+**Add to someone's library...** is in an album's menu, and in the nobody view on each album (in both Grid and List views) and on albums you select. You can tick individual albums, hold **Shift** to select a range, or press **Select all** to pick every album matching your active search, filters, and Smart Rules (unticking any exceptions). Tick the people to add them for. It never waits for approval, and it brings back an album a person removed; they can remove it again. People who already have a single album show ticked and locked.
 
 ## For apps and scripts
 
@@ -83,7 +85,7 @@ The [OpenAPI document](accounts-and-sign-in.md#scripts-and-the-api) has the full
 - **`place`** says where an album stands in the caller's library: `yours`, `waiting` (an ask an admin decides), `on_server` (the server holds it, the caller doesn't), or `not_held`. It is on library albums and tracks, search and suggest rows, album and artist pages, releases, Home and Discover rows, and library membership (`places`). Request answers carry it when the server already held the album.
 - **`in_library`** keeps its meaning, "the server holds it", and is superseded by `place`. New code should read `place`.
 - **`view`** on `GET /api/v3/library/albums`, `/artists`, `/tracks`, their letters, `/albums/formats`, `/genres` and `/decades`: `mine` (the default), `server`, `not_mine`, or `nobody` (admins only, 403 otherwise).
-- **`POST /api/v3/me/library/albums`** with `{ "album_ids": [...] }` (1 to 100 local album ids) adds albums, and answers each id's `place` in the order given; an id the server holds nothing of answers `not_held`. **`DELETE`** with the same body removes them, or cancels an ask still waiting.
+- **`POST /api/v3/me/library/albums`** with `{ "album_ids": [...] }` (1 to 100 local album ids) adds albums, and answers each id's `place` in the order given; an id the server holds nothing of answers `not_held`. **`POST /api/v3/me/library/albums/from-view`** with `{ "filter": { ... }, "exclude_ids": [...] }` bulk-adds every album on the server not yet in the caller's library matching the active filters (up to 1,000 exclusions), without starting downloads for partial copies. **`DELETE /api/v3/me/library/albums`** with `{ "album_ids": [...] }` removes them, or cancels an ask still waiting.
 - **`GET /api/v3/me`** and the admin account list carry `library_mode` (`whole` or `own`) and `adds_need_approval`.
 - The event stream sends **`library_changed`** to a person when an admin decides their asks, adds albums for them or changes their library setting.
-- Admin only: `PUT /api/v3/admin/users/{id}/library`, `POST /api/v3/admin/users/library/albums` (1 to 100 albums for 1 to 50 accounts) and `GET /api/v3/admin/users/library/albums/{album_id}` (every account and its place), which API keys can't reach; `GET`/`PUT /api/v3/settings/new-accounts`; and `POST /api/v3/requests/approvals/library-adds/{user_id}/decide` with `approve_ids` and `reject_ids`.
+- Admin only: `PUT /api/v3/admin/users/{id}/library`, `POST /api/v3/admin/users/library/albums` (1 to 100 albums for 1 to 50 accounts), `POST /api/v3/admin/users/library/albums/from-view` (every matching album in nobody's library minus up to 1,000 `exclude_ids`, for 1 to 50 accounts), and `GET /api/v3/admin/users/library/albums/{album_id}` (every account and its place), which API keys can't reach; `GET`/`PUT /api/v3/settings/new-accounts`; and `POST /api/v3/requests/approvals/library-adds/{user_id}/decide` with `approve_ids` and `reject_ids` (chunked for large cards).

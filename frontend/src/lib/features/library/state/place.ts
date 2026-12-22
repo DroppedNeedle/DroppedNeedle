@@ -38,8 +38,51 @@ export function placeToast(places: LibraryPlace[]): {
 } {
 	const held = places.filter((place) => place !== 'not_held');
 	if (held.length === 0) return { message: "The server doesn't have that album.", type: 'info' };
-	if (held.every((place) => place === 'waiting')) {
-		return { message: 'Waiting for approval.', type: 'info' };
+	if (held.length === 1) {
+		if (held[0] === 'waiting') return { message: 'Waiting for approval.', type: 'info' };
+		return { message: 'Added to your library.', type: 'success' };
 	}
-	return { message: 'Added to your library.', type: 'success' };
+	const added = held.filter((place) => place === 'yours').length;
+	const waiting = held.filter((place) => place === 'waiting').length;
+	return bulkPlaceToast(added, waiting);
+}
+
+/** What a bulk add from the server view says from its counts. */
+export function bulkPlaceToast(
+	added: number,
+	waiting: number
+): {
+	message: string;
+	type: 'success' | 'info';
+} {
+	if (added === 0 && waiting === 0) {
+		return {
+			message: authStore.restricted
+				? 'Everything matching is already in your library or waiting for approval.'
+				: 'Everything matching is already in your library.',
+			type: 'info'
+		};
+	}
+	if (waiting > 0 && added === 0) {
+		return {
+			message:
+				waiting === 1
+					? 'Waiting for approval.'
+					: `Asked to add ${waiting.toLocaleString()} albums. Waiting for approval.`,
+			type: 'info'
+		};
+	}
+	if (added > 0 && waiting === 0) {
+		return {
+			message:
+				added === 1
+					? 'Added to your library.'
+					: `Added ${added.toLocaleString()} albums to your library.`,
+			type: 'success'
+		};
+	}
+	return {
+		message: `Added ${added.toLocaleString()} ${added === 1 ? 'album' : 'albums'}, ${waiting.toLocaleString()} waiting for approval.`,
+		type: 'success'
+	};
 }

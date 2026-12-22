@@ -5,7 +5,9 @@
 use rusqlite::types::Value;
 use rusqlite::{Connection, Row};
 
-use super::eval::{AlbumField, Counted, build_walk_binds, choose_genre_exists, total_key, walked};
+use super::eval::{
+    AlbumField, AlbumSmartPlan, Counted, build_walk_binds, choose_genre_exists, total_key, walked,
+};
 use super::sql::{self as albums_sql, SmartAlbumShape};
 use crate::local::sql as base_sql;
 use crate::local::sqlite::{Start, albums_by_id_on_conn, first_total, key_of, split_page};
@@ -25,28 +27,33 @@ fn keyed_id(width: usize) -> impl Fn(&Row<'_>) -> rusqlite::Result<(String, Vec<
     }
 }
 
-/// One page of owned albums the view keeps inside an already-open WAL snapshot,
-/// filtered by the filter's smart [`AlbumRuleGroup`] when present.
+/// Which total-count path matches the page query that ran in [`list_smart_album_ids_page`].
+enum PageTotalMode {
+    Empty,
+    Favorites,
+    Missing,
+    Planned { lead: ViewLead },
+}
+
+/// One keyset/offset page of matching album ids inside an already-open WAL
+/// snapshot, caching `read.plan(conn)` into `cached_plan` so callers paging
+/// across keysets or computing totals never plan the query twice.
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn list_smart_albums_on_conn(
+fn list_smart_album_ids_page(
     conn: &Connection,
     seen: &Seen,
     memo: &CatalogMemo,
-    user_id: &str,
+    read: &Counted,
+    cached_plan: &mut Option<AlbumSmartPlan>,
     filter: &AlbumFilter,
     sort: AlbumSort,
     descending: bool,
     limit: u64,
     after: &After,
-) -> rusqlite::Result<KeyedPage<AlbumRecord>> {
+) -> rusqlite::Result<(Vec<String>, Option<Vec<Value>>, PageTotalMode)> {
     if seen.is_empty() {
-        return Ok(KeyedPage {
-            items: Vec::new(),
-            total: 0,
-            next: None,
-        });
+        return Ok((Vec::new(), None, PageTotalMode::Empty));
     }
-    let (read, personal) = Counted::of(user_id, filter, sort);
     let keys = base_sql::album_keys(sort, descending);
     let width = keys.len();
     // Lean favorites path: skips `plan_album_rules` probe, 5-way seed UNION,
@@ -71,14 +78,7 @@ pub(crate) fn list_smart_albums_on_conn(
         let page_sql = crate::local::view::sql::view_favorite_album_page(fav_sort, shape, rule);
         let keyed = seen.rows(conn, &page_sql, &binds, keyed_id(width))?;
         let (ids, next) = split_page(keyed, limit);
-        let items = albums_by_id_on_conn(conn, &ids)?;
-        let total = if !after_cursor && next.is_none() {
-            items.len() as u64
-        } else {
-            let count_sql = crate::local::view::sql::view_favorite_album_count(rule);
-            unsigned(seen.scalar::<i64>(conn, &count_sql, &[Value::Text(read.user_id)])?)
-        };
-        return Ok(KeyedPage { items, total, next });
+        return Ok((ids, next, PageTotalMode::Favorites));
     }
     // Lean missing-tracks path: drives directly from the JSON id list via PK
     // lookups instead of walking every album in the catalog.
@@ -103,30 +103,22 @@ pub(crate) fn list_smart_albums_on_conn(
         let page_sql = crate::local::view::sql::view_album_missing_page(lean_sort, shape, rule);
         let keyed = seen.rows(conn, &page_sql, &binds, keyed_id(width))?;
         let (ids, next) = split_page(keyed, limit);
-        let items = albums_by_id_on_conn(conn, &ids)?;
-        let total = if !after_cursor && next.is_none() {
-            items.len() as u64
-        } else {
-            let count_sql = crate::local::view::sql::view_album_missing_count(rule);
-            unsigned(seen.scalar::<i64>(conn, &count_sql, &[Value::Text(missing_json.clone())])?)
-        };
-        return Ok(KeyedPage { items, total, next });
+        return Ok((ids, next, PageTotalMode::Missing));
     }
     let walked = walked(
         filter,
-        &read,
+        read,
         seen,
         memo,
         sort,
         after.offset.saturating_add(limit),
     );
-    let plan = read.plan(conn)?;
+    let plan = match cached_plan {
+        Some(plan) => plan,
+        None => cached_plan.insert(read.plan(conn)?),
+    };
     let Some((seeded, mode)) = plan.active_dispatch() else {
-        return Ok(KeyedPage {
-            items: Vec::new(),
-            total: 0,
-            next: None,
-        });
+        return Ok((Vec::new(), None, PageTotalMode::Empty));
     };
     let covered = matches!(sort, AlbumSort::Year | AlbumSort::DateAdded);
     let (lead, _) = seen.album_page(walked, covered);
@@ -188,7 +180,7 @@ pub(crate) fn list_smart_albums_on_conn(
     };
     let walk = || {
         build_walk_binds(
-            &plan,
+            plan,
             &read.user_id,
             sort,
             after.seed,
@@ -365,36 +357,159 @@ pub(crate) fn list_smart_albums_on_conn(
             }
         }
     };
-    let items = albums_by_id_on_conn(conn, &ids)?;
-    let total =
-        if !seen.is_everything() && after.key.is_none() && after.offset == 0 && next.is_none() {
-            items.len() as u64
-        } else if personal
-            && filter.missing_album_ids.is_some()
-            && read.group.rules.is_empty()
-            && !read.effective_favorites
-            && let Some(count_lead) = seen.page_lead(match seen.rule() {
-                ViewRule::Mine if lead != ViewLead::Members => ViewLead::Walk,
-                ViewRule::NotMine if lead != ViewLead::Removed => ViewLead::Rest,
-                _ => lead,
-            })
-        {
-            // Missing-tracks filters count in one pass (from the small member/removed
-            // set or via the JSON id list) instead of subtracting from `Everything`.
-            let (count_lead, genre_exists) =
-                choose_genre_exists(conn, memo, seen, filter.genre.as_deref(), count_lead)?;
-            let text = crate::local::view::sql::view_album_filtered_count(count_lead, genre_exists);
-            unsigned(seen.scalar::<i64>(conn, &text, &read.filter_values)?)
-        } else if personal {
-            seen.total(conn, |conn, seen, lead| {
-                read.count_planned(conn, memo, seen, lead, plan.clone())
-            })?
-        } else {
-            let key = total_key("albums", filter, &read.group, None);
-            let totals = seen.totals_on_conn(conn, memo, &key, false, |conn, seen, lead| {
-                Ok(vec![read.count(conn, memo, seen, lead)?])
-            })?;
-            first_total(&totals)
+    Ok((ids, next, PageTotalMode::Planned { lead }))
+}
+
+/// Every album id matching `filter` in `seen`, paged keyset-by-keyset inside an
+/// already-open WAL snapshot without hydrating full album rows or running a
+/// total count query.
+pub(crate) fn list_matching_album_ids_on_conn(
+    conn: &Connection,
+    seen: &Seen,
+    memo: &CatalogMemo,
+    user_id: &str,
+    filter: &AlbumFilter,
+) -> rusqlite::Result<Vec<String>> {
+    const PAGE_LIMIT: u64 = 2000;
+    if seen.is_empty() {
+        return Ok(Vec::new());
+    }
+    let (read, _) = Counted::of(user_id, filter, AlbumSort::Name);
+    let mut cached_plan = None;
+    let mut ids = Vec::new();
+    let mut cursor: Option<Vec<Value>> = None;
+    loop {
+        let after = After {
+            seed: 0,
+            key: cursor,
+            offset: 0,
         };
+        let (page, next, _) = list_smart_album_ids_page(
+            conn,
+            seen,
+            memo,
+            &read,
+            &mut cached_plan,
+            filter,
+            AlbumSort::Name,
+            false,
+            PAGE_LIMIT,
+            &after,
+        )?;
+        ids.extend(page);
+        match next {
+            Some(next_key) => cursor = Some(next_key),
+            None => break,
+        }
+    }
+    Ok(ids)
+}
+
+/// One page of owned albums the view keeps inside an already-open WAL snapshot,
+/// filtered by the filter's smart [`AlbumRuleGroup`] when present.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn list_smart_albums_on_conn(
+    conn: &Connection,
+    seen: &Seen,
+    memo: &CatalogMemo,
+    user_id: &str,
+    filter: &AlbumFilter,
+    sort: AlbumSort,
+    descending: bool,
+    limit: u64,
+    after: &After,
+) -> rusqlite::Result<KeyedPage<AlbumRecord>> {
+    if seen.is_empty() {
+        return Ok(KeyedPage {
+            items: Vec::new(),
+            total: 0,
+            next: None,
+        });
+    }
+    let (read, personal) = Counted::of(user_id, filter, sort);
+    let mut cached_plan = None;
+    let (ids, next, total_mode) = list_smart_album_ids_page(
+        conn,
+        seen,
+        memo,
+        &read,
+        &mut cached_plan,
+        filter,
+        sort,
+        descending,
+        limit,
+        after,
+    )?;
+    if matches!(total_mode, PageTotalMode::Empty) {
+        return Ok(KeyedPage {
+            items: Vec::new(),
+            total: 0,
+            next: None,
+        });
+    }
+    let items = albums_by_id_on_conn(conn, &ids)?;
+    let total = match total_mode {
+        PageTotalMode::Empty => 0,
+        PageTotalMode::Favorites => {
+            if after.key.is_none() && next.is_none() {
+                items.len() as u64
+            } else {
+                let rule = seen.walk_rule(false);
+                let count_sql = crate::local::view::sql::view_favorite_album_count(rule);
+                unsigned(seen.scalar::<i64>(conn, &count_sql, &[Value::Text(read.user_id)])?)
+            }
+        }
+        PageTotalMode::Missing => {
+            if after.key.is_none() && next.is_none() {
+                items.len() as u64
+            } else if let Some(missing_json) = filter.missing_album_ids.as_ref() {
+                let rule = seen.walk_rule(true);
+                let count_sql = crate::local::view::sql::view_album_missing_count(rule);
+                unsigned(seen.scalar::<i64>(
+                    conn,
+                    &count_sql,
+                    &[Value::Text(missing_json.clone())],
+                )?)
+            } else {
+                items.len() as u64
+            }
+        }
+        PageTotalMode::Planned { lead } => {
+            if !seen.is_everything() && after.key.is_none() && after.offset == 0 && next.is_none() {
+                items.len() as u64
+            } else if personal
+                && filter.missing_album_ids.is_some()
+                && read.group.rules.is_empty()
+                && !read.effective_favorites
+                && let Some(count_lead) = seen.page_lead(match seen.rule() {
+                    ViewRule::Mine if lead != ViewLead::Members => ViewLead::Walk,
+                    ViewRule::NotMine if lead != ViewLead::Removed => ViewLead::Rest,
+                    _ => lead,
+                })
+            {
+                // Missing-tracks filters count in one pass (from the small member/removed
+                // set or via the JSON id list) instead of subtracting from `Everything`.
+                let (count_lead, genre_exists) =
+                    choose_genre_exists(conn, memo, seen, filter.genre.as_deref(), count_lead)?;
+                let text =
+                    crate::local::view::sql::view_album_filtered_count(count_lead, genre_exists);
+                unsigned(seen.scalar::<i64>(conn, &text, &read.filter_values)?)
+            } else if personal {
+                let plan = match cached_plan.take() {
+                    Some(plan) => plan,
+                    None => read.plan(conn)?,
+                };
+                seen.total(conn, |conn, seen, lead| {
+                    read.count_planned(conn, memo, seen, lead, plan.clone())
+                })?
+            } else {
+                let key = total_key("albums", filter, &read.group, None);
+                let totals = seen.totals_on_conn(conn, memo, &key, false, |conn, seen, lead| {
+                    Ok(vec![read.count(conn, memo, seen, lead)?])
+                })?;
+                first_total(&totals)
+            }
+        }
+    };
     Ok(KeyedPage { items, total, next })
 }

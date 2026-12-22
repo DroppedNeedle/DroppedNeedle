@@ -1,16 +1,34 @@
 <!--
 	The admin's "Add to someone's library": every account with where the album
 	stands for them, ticked to add it at once (an admin's add never waits).
-	People who have it already show ticked and locked. Given several albums
-	(picked in the "In nobody's library" view) it adds them all; their people
-	are read from the first, which nobody has either.
+	People who have it already show ticked and locked. Given several picked
+	albums or an all-matching filtered selection from "In nobody's library",
+	it adds them all; their people are read from a sample album, which nobody
+	has either.
 -->
+<script lang="ts" module>
+	import type { AlbumSelectionFilter } from '$lib/features/library/queries/LibraryPlaces.svelte';
+	import type { PickedAlbum } from '$lib/features/library/state/albumSelection.svelte';
+
+	export type AdminAddSelection =
+		| { kind: 'picked'; albums: PickedAlbum[] }
+		| {
+				kind: 'matching';
+				total: number;
+				sampleAlbumId: string;
+				excludedCount: number;
+				filter: AlbumSelectionFilter;
+				excludeIds: string[];
+		  };
+</script>
+
 <script lang="ts">
 	import AlbumImage from '$lib/media/AlbumImage.svelte';
 	import Button from '$lib/ui/Button.svelte';
 	import Modal from '$lib/ui/Modal.svelte';
 	import QueryBoundary from '$lib/ui/QueryBoundary.svelte';
 	import {
+		createAdminLibraryAddFromViewMutation,
 		createAdminLibraryAddMutation,
 		getAlbumPeopleQuery,
 		type AlbumPerson
@@ -18,20 +36,38 @@
 
 	interface Props {
 		open: boolean;
-		albums: { id: string; title: string; artist: string }[];
+		/** Single or picked albums (kept for AlbumPlaceActions). */
+		albums?: PickedAlbum[];
+		/** Picked or all-matching selection from Library > Albums. */
+		selection?: AdminAddSelection;
 		/** After the add went through. */
 		onadded?: () => void;
 	}
 
-	let { open = $bindable(false), albums, onadded }: Props = $props();
+	let { open = $bindable(false), albums, selection, onadded }: Props = $props();
 
-	const people = getAlbumPeopleQuery(() => (open ? (albums[0]?.id ?? '') : ''));
+	const activeSelection = $derived<AdminAddSelection>(
+		selection ?? { kind: 'picked', albums: albums ?? [] }
+	);
+	const sampleAlbumId = $derived(
+		activeSelection.kind === 'matching'
+			? activeSelection.sampleAlbumId
+			: (activeSelection.albums[0]?.id ?? '')
+	);
+	const singleAlbum = $derived(
+		activeSelection.kind === 'picked' && activeSelection.albums.length === 1
+			? activeSelection.albums[0]
+			: null
+	);
+
+	const people = getAlbumPeopleQuery(() => (open ? sampleAlbumId : ''));
 	const add = createAdminLibraryAddMutation();
+	const addFromView = createAdminLibraryAddFromViewMutation();
 	let ticked = $state<string[]>([]);
-	const single = $derived(albums.length === 1);
+	const saving = $derived(add.isPending || addFromView.isPending);
 
 	function hasIt(person: AlbumPerson): boolean {
-		return single && person.place === 'yours';
+		return singleAlbum !== null && person.place === 'yours';
 	}
 
 	function where(person: AlbumPerson): string {
@@ -45,7 +81,18 @@
 	}
 
 	async function save(): Promise<void> {
-		await add.mutateAsync({ albumIds: albums.map((album) => album.id), userIds: ticked });
+		if (activeSelection.kind === 'matching') {
+			await addFromView.mutateAsync({
+				userIds: ticked,
+				filter: activeSelection.filter,
+				excludeIds: activeSelection.excludeIds
+			});
+		} else {
+			await add.mutateAsync({
+				albumIds: activeSelection.albums.map((album) => album.id),
+				userIds: ticked
+			});
+		}
 		open = false;
 		onadded?.();
 	}
@@ -59,23 +106,42 @@
 	onclose={() => (ticked = [])}
 >
 	<div class="space-y-4">
-		{#if single}
+		{#if singleAlbum}
 			<div class="flex items-center gap-3">
 				<AlbumImage
-					albumId={albums[0].id}
+					albumId={singleAlbum.id}
 					alt=""
 					size="full"
 					requestSize={250}
 					className="size-12 shrink-0 rounded"
 				/>
 				<div class="min-w-0">
-					<p class="truncate font-semibold">{albums[0].title}</p>
-					<p class="truncate text-sm text-muted">{albums[0].artist}</p>
+					<p class="truncate font-semibold">{singleAlbum.title}</p>
+					<p class="truncate text-sm text-muted">{singleAlbum.artist}</p>
 				</div>
 			</div>
+		{:else if activeSelection.kind === 'matching'}
+			{@const selectedCount = Math.max(0, activeSelection.total - activeSelection.excludedCount)}
+			<p class="font-mono text-xs uppercase tabular-nums text-muted">
+				{#if activeSelection.excludedCount === 0}
+					{selectedCount.toLocaleString()} matching {selectedCount === 1 ? 'album' : 'albums'}
+				{:else}
+					{selectedCount.toLocaleString()} of {activeSelection.total.toLocaleString()} matching albums
+				{/if}
+			</p>
 		{:else}
-			<p class="font-mono text-xs uppercase text-muted">
-				{albums.length} albums · {albums.map((album) => album.title).join(', ')}
+			{@const pickedAlbums = activeSelection.albums}
+			{@const shownTitles = pickedAlbums
+				.slice(0, 3)
+				.map((album) => album.title)
+				.join(', ')}
+			{@const rest = pickedAlbums.length - 3}
+			{@const summary =
+				rest > 0 ? `${shownTitles}, and ${rest.toLocaleString()} more` : shownTitles}
+			<p class="font-mono text-xs uppercase tabular-nums text-muted">
+				{pickedAlbums.length.toLocaleString()} albums<span aria-hidden="true">
+					&nbsp;·&nbsp;
+				</span>{summary}
 			</p>
 		{/if}
 		<QueryBoundary query={people} what="the people" isEmpty={(data) => data.people.length === 0}>
@@ -110,7 +176,7 @@
 		<Button
 			variant="primary"
 			disabled={ticked.length === 0}
-			loading={add.isPending}
+			loading={saving}
 			onclick={() => void save().catch(() => undefined)}
 		>
 			{ticked.length === 0

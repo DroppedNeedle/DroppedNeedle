@@ -95,6 +95,15 @@
 		--btn-fg: var(--color-base-content);
 		--btn-border: var(--color-base-content);
 	}
+	/* a pressed outline toggle uses the selected fill and action edge in every theme */
+	.btn.dn-btn-outline.btn-active:not(:disabled, [aria-disabled='true'], .btn-disabled) {
+		--btn-bg: var(--dn-selected);
+		--btn-fg: var(--color-base-content);
+		--btn-border: var(--dn-action-edge);
+		background-color: var(--dn-selected);
+		border-color: var(--dn-action-edge);
+		color: var(--color-base-content);
+	}
 	/* an outline in the paper's ink, for a button on a paper card */
 	.dn-btn-paper {
 		--btn-color: var(--dn-paper);

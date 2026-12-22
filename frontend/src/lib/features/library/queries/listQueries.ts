@@ -55,16 +55,10 @@ export function viewQuery(params: Pick<LibraryV3AlbumsParams, 'view'>) {
 	return params.view ? { view: params.view } : {};
 }
 
-// The long lists read by cursor: `after` is the `next` of the page before.
-export function albumsQuery(params: LibraryV3AlbumsParams, after: string | null) {
+/** Active album list filters formatted for bulk `from-view` endpoints. */
+export function albumSelectionFilter(params: LibraryV3AlbumsParams) {
 	return {
-		...(params.includeServerPlays ? { include_server_plays: true } : {}),
 		...(params.missingTracks ? { missing_tracks: true } : {}),
-		...viewQuery(params),
-		limit: params.limit,
-		...(after ? { after } : {}),
-		...(params.sort ? { sort: params.sort } : {}),
-		...(params.order ? { order: params.order } : {}),
 		...(params.q ? { q: params.q } : {}),
 		...(params.artistId ? { artist_id: params.artistId } : {}),
 		...(params.decade !== undefined ? { decade: params.decade } : {}),
@@ -77,6 +71,19 @@ export function albumsQuery(params: LibraryV3AlbumsParams, after: string | null)
 		...ratingQuery(params),
 		...(params.favorites ? { favorites: true } : {}),
 		...(params.ruleGroup ? { rule_group: params.ruleGroup } : {})
+	};
+}
+
+// The long lists read by cursor: `after` is the `next` of the page before.
+export function albumsQuery(params: LibraryV3AlbumsParams, after: string | null) {
+	return {
+		...(params.includeServerPlays ? { include_server_plays: true } : {}),
+		...viewQuery(params),
+		limit: params.limit,
+		...(after ? { after } : {}),
+		...(params.sort ? { sort: params.sort } : {}),
+		...(params.order ? { order: params.order } : {}),
+		...albumSelectionFilter(params)
 	};
 }
 

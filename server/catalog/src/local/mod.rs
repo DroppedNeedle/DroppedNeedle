@@ -107,5 +107,7 @@ pub fn routes() -> Routes<LibraryDeps> {
         .user(routes!(list_suggestions))
         .admin(routes!(admin_library::set_account_library))
         .admin(routes!(admin_library::add_to_libraries))
+        .admin(routes!(admin_library::add_to_libraries_from_view))
         .admin(routes!(admin_library::album_people))
+        .user(routes!(admin_library::add_my_library_from_view))
 }
