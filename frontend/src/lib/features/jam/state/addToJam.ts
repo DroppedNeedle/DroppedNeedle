@@ -15,6 +15,10 @@ const roomIn = ({ queue, waiting, playing }: Jam) =>
 
 const songs = (count: number) => `${count} song${count === 1 ? '' : 's'}`;
 
+/** An item the Jam takes: a library track, not a preview. */
+export const takesSong = (item: QueueItem): boolean =>
+	!item.isPreview && libraryTrackId(item) !== null;
+
 /**
  * Adds the songs the library has, as many as fit, and says so; the host's
  * `next` go right after the one playing. Answers the change, or null when
@@ -23,7 +27,7 @@ const songs = (count: number) => `${count} song${count === 1 ? '' : 's'}`;
 export async function addToJam(items: QueueItem[], next = false): Promise<JamChanged | null> {
 	const jam = currentJam();
 	if (!jam) return null;
-	const ids = items.filter((item) => !item.isPreview).flatMap((item) => libraryTrackId(item) ?? []);
+	const ids = items.filter(takesSong).flatMap((item) => libraryTrackId(item) ?? []);
 	const room = roomIn(jam);
 	if (ids.length === 0 || room <= 0) {
 		toastStore.notify(ids.length ? FULL : 'Only songs in your library can go in a Jam', 'info');

@@ -550,4 +550,19 @@ describe('listening along to a Jam', () => {
 		expect(playerStore.shared?.locked).toBe("Skip in the Jam's panel");
 		expect(spot()).toBe(drifted);
 	});
+
+	it('adds songs played in the Listening Room to the Jam instead of leaving listen-along', async () => {
+		jam = { ...jam, songs_wait: false };
+		await listen();
+		const songs = [own('own-1'), own('own-2')];
+		playerStore.playQueue(songs, 0, false);
+		await expect.poll(() => api.calls('POST /api/v3/jam/songs').length).toBe(1);
+		expect(api.calls('POST /api/v3/jam/songs')[0]?.body).toEqual({
+			track_ids: ['own-1', 'own-2'],
+			next: false
+		});
+		expect(jamListen.on).toBe(true);
+		expect(playerStore.shared).not.toBeNull();
+		expect(playerStore.nowPlaying?.trackName).toBe('jam-2');
+	});
 });
