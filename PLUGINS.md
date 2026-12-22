@@ -476,6 +476,10 @@ are kept. If an indexer search fails or times out and no other indexer returns
 results, DroppedNeedle reports that a source did not answer instead of nothing
 found.
 
+`search_album` also receives `release_group_mbid` when DroppedNeedle knows
+the album's MusicBrainz release group; older plugin signatures without the
+parameter keep working and simply do not receive it.
+
 Search methods return a list of `IndexerResult(source, plugin=PluginSearchResult(...))`
 (or bare `PluginSearchResult`s):
 
@@ -679,7 +683,7 @@ of this; you need it only for a plugin in another language.
 | `metadata.enrich_artist` | `{artist_name, mbid}` | enrichment or `null` |
 | `metadata.enrich_album` | `{artist_name, album_title, mbid}` | enrichment or `null` |
 | `stream.resolve` | `{recording_mbid, user_id}` | `{path, url, content_type, duration_seconds}` or `null` |
-| `indexer.search_album` | `{artist_name, album_title, year, track_count, timeout}` | `[search result]` |
+| `indexer.search_album` | `{artist_name, album_title, year, track_count, release_group_mbid, timeout}` | `[search result]` |
 | `indexer.search_track` | `{artist_name, track_title, album_title, duration_seconds, timeout}` | `[search result]` |
 | `download_client.enqueue` | `{task_id, source, files, payload, job_name, download_type}` | task handle |
 | `download_client.status` | `{handle}` | task status |

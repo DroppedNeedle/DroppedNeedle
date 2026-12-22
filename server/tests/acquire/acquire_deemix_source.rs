@@ -530,6 +530,7 @@ async fn a_bonus_track_album_under_a_pin_sends_no_add() {
     let mut target = SearchTarget {
         artist: "Radiohead".into(),
         album_title: "In Rainbows".into(),
+        release_group_mbid: String::new(),
         year: None,
         tracklist: Vec::new(),
         barcode: None,
@@ -965,6 +966,7 @@ async fn a_persons_pick_skips_the_fit_and_a_review_pick_must_fit() {
     let target = SearchTarget {
         artist: "Radiohead".to_owned(),
         album_title: "In Rainbows".to_owned(),
+        release_group_mbid: String::new(),
         year: None,
         tracklist: tracks.clone(),
         barcode: None,
@@ -1248,6 +1250,7 @@ async fn a_song_search_lists_an_album_without_the_song() {
     let target = SearchTarget {
         artist: "Radiohead".to_owned(),
         album_title: "In Rainbows".to_owned(),
+        release_group_mbid: String::new(),
         year: None,
         tracklist: tracks,
         barcode: None,
@@ -1501,6 +1504,7 @@ async fn deemix_upgrade_bitrate_returns_no_better_copy_not_unavailable_and_step_
     let upgrade_target = SearchTarget {
         artist: "Radiohead".to_owned(),
         album_title: "In Rainbows".to_owned(),
+        release_group_mbid: String::new(),
         year: None,
         tracklist: in_rainbows(),
         barcode: None,
@@ -1687,6 +1691,7 @@ async fn deemix_pre_ranks_by_nb_tracks_and_falls_back_with_primary_artist_and_st
     let target = SearchTarget {
         artist: "Portishead".to_owned(),
         album_title: "Dummy".to_owned(),
+        release_group_mbid: String::new(),
         year: None,
         tracklist: make_expected(10),
         barcode: None,
@@ -1770,6 +1775,7 @@ async fn deemix_pre_ranks_by_nb_tracks_and_falls_back_with_primary_artist_and_st
     let feat_target = SearchTarget {
         artist: "Portishead feat. Guest".to_owned(),
         album_title: "Dummy (Deluxe Edition)".to_owned(),
+        release_group_mbid: String::new(),
         ..target.clone()
     };
     let feat_candidates = rig
@@ -1941,6 +1947,7 @@ async fn deemix_pre_ranks_by_nb_tracks_and_falls_back_with_primary_artist_and_st
     let multidisc_target = SearchTarget {
         artist: "Portishead".to_owned(),
         album_title: "Double".to_owned(),
+        release_group_mbid: String::new(),
         tracklist: vec![
             ExpectedTrack {
                 track_number: 1,

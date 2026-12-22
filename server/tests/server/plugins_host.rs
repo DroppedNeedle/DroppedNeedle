@@ -157,6 +157,49 @@ async fn send(
     )
 }
 
+const INDEXER_MANIFEST: &str = "[plugin]\n\
+     name = \"toy\"\n\
+     version = \"1.0.0\"\n\
+     api_version = 2\n\
+     entrypoint = \"plugin:Toy\"\n\
+     capabilities = [\"indexer\"]\n\
+     [[capability]]\n\
+     id = \"indexer\"\n\
+     target_source = \"plugin:toy\"\n";
+
+#[tokio::test]
+async fn indexer_search_album_forwards_release_group_mbid() {
+    let rig = rig("indexer-mbid").await;
+    let runtime = enable_toy(&rig, INDEXER_MANIFEST);
+    runtime.answer(methods::SEARCH_ALBUM, Ok(json!([])));
+    let gathered = rig
+        .host
+        .search_album(
+            "plugin:toy",
+            "Artist",
+            "Album",
+            Some(2024),
+            Some(10),
+            Some("mbid-123"),
+        )
+        .await;
+    assert!(gathered.complete);
+    let call = runtime.calls_to(methods::SEARCH_ALBUM).pop().unwrap();
+    assert_eq!(call["release_group_mbid"], "mbid-123");
+    assert_eq!(call["artist_name"], "Artist");
+    assert_eq!(call["album_title"], "Album");
+    assert_eq!(call["year"], 2024);
+    assert_eq!(call["track_count"], 10);
+
+    let gathered = rig
+        .host
+        .search_album("plugin:toy", "Artist", "Album", None, None, None)
+        .await;
+    assert!(gathered.complete);
+    let call = runtime.calls_to(methods::SEARCH_ALBUM).pop().unwrap();
+    assert!(call["release_group_mbid"].is_null());
+}
+
 const TOY_MANIFEST: &str = "[plugin]\n\
      name = \"toy\"\n\
      version = \"1.0.0\"\n\

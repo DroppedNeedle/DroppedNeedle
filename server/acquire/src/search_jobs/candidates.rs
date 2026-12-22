@@ -537,6 +537,7 @@ impl Candidate {
                 let alt = SearchTarget {
                     artist: d.artist.clone(),
                     album_title: d.album_title.clone(),
+                    release_group_mbid: String::new(),
                     year: None,
                     tracklist: tracklist.to_vec(),
                     barcode: None,
@@ -1201,6 +1202,7 @@ mod tests {
         let target = SearchTarget {
             artist: "Portishead".to_owned(),
             album_title: "Dummy".to_owned(),
+            release_group_mbid: String::new(),
             year: Some(1994),
             tracklist: Vec::new(),
             barcode: None,

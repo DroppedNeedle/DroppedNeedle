@@ -185,12 +185,14 @@ impl PluginHost {
         album_title: &str,
         year: Option<i64>,
         track_count: Option<i64>,
+        release_group_mbid: Option<&str>,
     ) -> Gathered<Vec<PluginSearchResult>> {
         let params = json!({
             "artist_name": artist_name,
             "album_title": album_title,
             "year": year,
             "track_count": track_count,
+            "release_group_mbid": release_group_mbid,
             "timeout": SEARCH_BUDGET.as_secs_f64(),
         });
         self.search(source_key, methods::SEARCH_ALBUM, params).await

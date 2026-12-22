@@ -340,6 +340,7 @@ async fn indexer_and_download_client_pair_across_plugins() {
             "Fixtures",
             None,
             None,
+            None,
         )
         .await;
     assert!(gathered.complete);

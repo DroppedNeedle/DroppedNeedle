@@ -348,6 +348,7 @@ impl SearchJobs {
         let target = SearchTarget {
             artist: job.artist_name.clone(),
             album_title: job.album_title.clone(),
+            release_group_mbid: job.release_group_mbid.clone().unwrap_or_default(),
             year: job.year,
             tracklist,
             barcode,

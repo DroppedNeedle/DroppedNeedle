@@ -62,6 +62,8 @@ pub struct SearchTarget {
     pub artist: String,
     /// Album title to search for; empty when the track has no album.
     pub album_title: String,
+    /// Release-group MBID of the album being searched, when known.
+    pub release_group_mbid: String,
     /// Album year.
     pub year: Option<i32>,
     /// The release's audio tracks (empty when no release is known).
@@ -480,6 +482,7 @@ impl Targets {
         SearchTarget {
             artist: ask.artist.to_owned(),
             album_title: ask.title.to_owned(),
+            release_group_mbid: ask.group.to_owned(),
             year: details.year,
             // Without the tracklist the source matches these by file name.
             wanted,
@@ -602,6 +605,7 @@ impl Targets {
             return Ok(SearchTarget {
                 artist: album.album_artist.clone(),
                 album_title: task.album_title.clone(),
+                release_group_mbid: task.release_group_mbid.clone(),
                 year: details.year,
                 tracklist: plan.expected_tracks.clone(),
                 barcode: plan.barcode.clone(),
@@ -627,6 +631,7 @@ impl Targets {
         let lone = |reason: TrackReason| SearchTarget {
             artist: task.artist_name.clone(),
             album_title: String::new(),
+            release_group_mbid: String::new(),
             year: None,
             tracklist: vec![ExpectedTrack {
                 track_number: 0,
@@ -786,6 +791,7 @@ impl Targets {
         Ok(SearchTarget {
             artist: album_artist,
             album_title: release.title.clone(),
+            release_group_mbid: group_mbid.to_owned(),
             year: release.year,
             tracklist,
             barcode: release.barcode.clone(),

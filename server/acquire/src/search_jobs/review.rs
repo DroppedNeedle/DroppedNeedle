@@ -474,6 +474,7 @@ mod tests {
         let target = SearchTarget {
             artist: "Artist".to_owned(),
             album_title: "Album".to_owned(),
+            release_group_mbid: String::new(),
             year: None,
             tracklist: Vec::new(),
             barcode: None,

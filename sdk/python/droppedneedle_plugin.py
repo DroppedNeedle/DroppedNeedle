@@ -39,6 +39,7 @@ import asyncio
 import contextvars
 import dataclasses
 import importlib
+import inspect
 import json
 import logging
 import os
@@ -724,13 +725,28 @@ class _Server:
                 self._method("resolve_stream"), params.get("recording_mbid", ""), params.get("user_id", "")
             )
         if method == "indexer.search_album":
+            call = self._method("search_album")
+            kwargs = {"timeout": float(params.get("timeout") or 30.0)}
+            mbid = params.get("release_group_mbid")
+            if mbid:
+                # Older plugins do not accept release_group_mbid; only pass it
+                # when their signature asks for it or takes **kwargs.
+                try:
+                    signature = inspect.signature(call)
+                except (TypeError, ValueError):
+                    signature = None
+                if signature is None or "release_group_mbid" in signature.parameters or any(
+                    p.kind == inspect.Parameter.VAR_KEYWORD
+                    for p in signature.parameters.values()
+                ):
+                    kwargs["release_group_mbid"] = mbid
             found = await _call(
-                self._method("search_album"),
+                call,
                 params.get("artist_name", ""),
                 params.get("album_title", ""),
                 params.get("year"),
                 params.get("track_count"),
-                timeout=float(params.get("timeout") or 30.0),
+                **kwargs,
             )
             return _search_results(found)
         if method == "indexer.search_track":
