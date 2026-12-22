@@ -344,7 +344,8 @@ section_routes! {
         get get_oidc: "Read the OIDC connection (secret masked unless unset)."
             => "OIDC connection";
         put put_oidc: "Save the OIDC connection (a masked secret keeps the stored one)."
-            => "Saved connection";
+            => "Saved connection",
+            (status = 400, description = "Invalid OIDC sign-in text");
     }
     secret PlexConnection at "/api/v3/settings/plex", read admin, write admin {
         get get_plex: "Read the Plex connection (token masked unless unset)."

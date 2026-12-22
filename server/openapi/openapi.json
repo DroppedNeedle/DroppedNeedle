@@ -45948,6 +45948,16 @@
                 }
               }
             }
+          },
+          "400": {
+            "description": "Invalid OIDC sign-in text",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
           }
         },
         "security": [
@@ -54519,6 +54529,20 @@
           "oidc_auto_redirect": {
             "type": "boolean",
             "description": "The login page starts OIDC sign-in at once (`/login?local` still\nshows the other methods); never true while `oidc` is false."
+          },
+          "oidc_button_label": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Custom SSO sign-in button label; omitted while `oidc` is false or blank."
+          },
+          "oidc_login_description": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Custom intro line above the SSO button; omitted while `oidc` is false or blank."
           },
           "plex": {
             "type": "boolean",
@@ -76896,6 +76920,16 @@
           "issuer": {
             "type": "string",
             "description": "Issuer URL.",
+            "default": ""
+          },
+          "login_button_label": {
+            "type": "string",
+            "description": "Optional custom label for the SSO sign-in button (blank keeps the\ndefault `\"Continue with SSO\"`).",
+            "default": ""
+          },
+          "login_description": {
+            "type": "string",
+            "description": "Optional custom intro line shown above the SSO sign-in button (blank\nkeeps the default text).",
             "default": ""
           },
           "redirect_uri": {

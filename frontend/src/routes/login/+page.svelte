@@ -340,15 +340,19 @@
 			</div>
 		{:else if activeTab === 'oidc'}
 			<div class="flex flex-col gap-5">
-				<p class="login-line">Sign in using your organisation's single sign-on provider.</p>
+				<p class="login-line wrap-anywhere">
+					{providers.oidc_login_description ||
+						"Sign in using your organisation's single sign-on provider."}
+				</p>
 				<Button
 					variant="primary"
 					size="display"
-					class="w-full"
+					wrap
+					class="login-sso-btn w-full"
 					loading={oidcLoading}
 					onclick={() => void handleOidcLogin()}
 				>
-					Continue with SSO
+					<span class="wrap-anywhere">{providers.oidc_button_label || 'Continue with SSO'}</span>
 				</Button>
 			</div>
 		{:else if availableTabs.length === 0}
@@ -396,5 +400,9 @@
 	}
 	.login-line:first-child {
 		margin-top: 0;
+	}
+	:global(.login-sso-btn) {
+		justify-content: center;
+		text-align: center;
 	}
 </style>

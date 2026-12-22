@@ -15205,6 +15205,10 @@ export interface components {
              *     shows the other methods); never true while `oidc` is false.
              */
             oidc_auto_redirect: boolean;
+            /** @description Custom SSO sign-in button label; omitted while `oidc` is false or blank. */
+            oidc_button_label?: string | null;
+            /** @description Custom intro line above the SSO button; omitted while `oidc` is false or blank. */
+            oidc_login_description?: string | null;
             /** @description Plex sign-in is switched on. */
             plex: boolean;
         };
@@ -25426,6 +25430,18 @@ export interface components {
              * @default
              */
             issuer: string;
+            /**
+             * @description Optional custom label for the SSO sign-in button (blank keeps the
+             *     default `"Continue with SSO"`).
+             * @default
+             */
+            login_button_label: string;
+            /**
+             * @description Optional custom intro line shown above the SSO sign-in button (blank
+             *     keeps the default text).
+             * @default
+             */
+            login_description: string;
             /**
              * @description Redirect URI.
              * @default
@@ -67602,6 +67618,15 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["OidcConnection"];
+                };
+            };
+            /** @description Invalid OIDC sign-in text */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
                 };
             };
         };

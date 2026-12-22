@@ -395,6 +395,7 @@ async fn oidc_sign_in_verifies_the_id_token_and_creates_the_first_admin() {
         scopes: "openid email profile".to_owned(),
         redirect_uri: "http://e2e.test/api/v3/auth/oidc/callback".to_owned(),
         auto_redirect: false,
+        ..OidcConnection::default()
     };
     e2e.store
         .save_secret_blocking(oidc_at(&issuer))
@@ -583,6 +584,7 @@ async fn oidc_cannot_become_first_admin_while_setup_code_is_required() {
             scopes: "openid email profile".to_owned(),
             redirect_uri: "http://e2e.test/api/v3/auth/oidc/callback".to_owned(),
             auto_redirect: false,
+            ..OidcConnection::default()
         })
         .expect("oidc settings save");
     let app = e2e.router_with_fresh_buckets();
@@ -682,6 +684,7 @@ async fn the_login_page_goes_straight_to_sso_only_when_asked_and_set_up() {
         scopes: "openid email profile".to_owned(),
         redirect_uri: "http://e2e.test/api/v3/auth/oidc/callback".to_owned(),
         auto_redirect,
+        ..OidcConnection::default()
     };
     for (enabled, auto_redirect, expected) in [
         (false, true, false),
@@ -700,6 +703,150 @@ async fn the_login_page_goes_straight_to_sso_only_when_asked_and_set_up() {
         );
         assert_eq!(answer["local"], json!(true), "the form stays reachable");
     }
+
+    // Custom SSO sign-in button and intro text: saved through PUT /api/v3/settings/oidc,
+    // published on GET /api/v3/auth/providers only while OIDC is enabled and non-blank,
+    // and validated against control characters and length limits.
+    let app = e2e.router();
+    let (status, body, _) = call(
+        app.clone(),
+        "POST",
+        "/api/v3/auth/setup",
+        &[],
+        Some(json!({
+            "username": "owner",
+            "password": "correct horse battery staple",
+            "display_name": "Owner",
+            "transport": "bearer",
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    let admin_token = body["token"].as_str().expect("admin bearer token");
+    let auth = bearer(admin_token);
+    let put_oidc = |enabled: bool, label: &str, description: &str| {
+        let app = app.clone();
+        let auth = auth.clone();
+        let label = label.to_owned();
+        let description = description.to_owned();
+        async move {
+            call(
+                app,
+                "PUT",
+                "/api/v3/settings/oidc",
+                &[("authorization", auth.as_str())],
+                Some(json!({
+                    "enabled": enabled,
+                    "issuer": "https://sso.example.test",
+                    "client_id": OIDC_CLIENT,
+                    "client_secret": OIDC_SECRET,
+                    "scopes": "openid email profile",
+                    "redirect_uri": "http://e2e.test/api/v3/auth/oidc/callback",
+                    "auto_redirect": false,
+                    "login_button_label": label,
+                    "login_description": description,
+                })),
+            )
+            .await
+        }
+    };
+
+    // Enabled + custom copy -> trimmed in echo and published on /auth/providers.
+    let (status, body, _) = put_oidc(
+        true,
+        "  Sign in with Authentik  ",
+        "  Use your family account to listen.  ",
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["login_button_label"], json!("Sign in with Authentik"));
+    assert_eq!(
+        body["login_description"],
+        json!("Use your family account to listen.")
+    );
+    let answer = providers(e2e.router()).await;
+    assert_eq!(answer["oidc"], json!(true));
+    assert_eq!(answer["oidc_button_label"], json!("Sign in with Authentik"));
+    assert_eq!(
+        answer["oidc_login_description"],
+        json!("Use your family account to listen.")
+    );
+
+    // Disabled + custom copy -> omitted from /auth/providers so org/IdP names do not leak.
+    let (status, body, _) = put_oidc(
+        false,
+        "Sign in with Authentik",
+        "Use your family account to listen.",
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let answer = providers(e2e.router()).await;
+    assert_eq!(answer["oidc"], json!(false));
+    assert!(
+        answer.get("oidc_button_label").is_none(),
+        "disabled OIDC must omit custom button label: {answer}"
+    );
+    assert!(
+        answer.get("oidc_login_description").is_none(),
+        "disabled OIDC must omit custom intro text: {answer}"
+    );
+
+    // Enabled + blank/whitespace -> omitted from /auth/providers.
+    let (status, body, _) = put_oidc(true, "   ", "").await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["login_button_label"], json!(""));
+    assert_eq!(body["login_description"], json!(""));
+    let answer = providers(e2e.router()).await;
+    assert_eq!(answer["oidc"], json!(true));
+    assert!(
+        answer.get("oidc_button_label").is_none(),
+        "blank button label must be omitted: {answer}"
+    );
+    assert!(
+        answer.get("oidc_login_description").is_none(),
+        "blank intro text must be omitted: {answer}"
+    );
+
+    // Exact Unicode character-count boundaries succeed.
+    let max_label = "é".repeat(60);
+    let max_description = "é".repeat(200);
+    let (status, body, _) = put_oidc(true, &max_label, &max_description).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["login_button_label"], json!(max_label));
+    assert_eq!(body["login_description"], json!(max_description));
+
+    // Control characters and over-length values are rejected with typed field errors.
+    for (label, description, expected_field) in [
+        ("Sign in\nnow", "", "login_button_label"),
+        ("Sign in\u{0007}", "", "login_button_label"),
+        (&"a".repeat(61), "", "login_button_label"),
+        ("", "Line 1\nLine 2", "login_description"),
+        ("", "Bad\u{0000}char", "login_description"),
+        ("", &"b".repeat(201), "login_description"),
+    ] {
+        let (status, body, _) = put_oidc(true, label, description).await;
+        assert_eq!(
+            status,
+            StatusCode::BAD_REQUEST,
+            "expected 400 for {expected_field}: {body}"
+        );
+        assert_eq!(
+            body["error"]["details"]["field"],
+            json!(expected_field),
+            "{body}"
+        );
+    }
+
+    // Stored drift (control chars, surrounding whitespace, over-length) heals on normalize.
+    use droppedneedle_kernel::runtime_config::Section as _;
+    let mut dirty = OidcConnection {
+        login_button_label: format!("  \u{0007}{}  ", "x".repeat(70)),
+        login_description: format!("  hi\n{}  ", "y".repeat(210)),
+        ..OidcConnection::default()
+    };
+    dirty.normalize();
+    assert_eq!(dirty.login_button_label, "x".repeat(60));
+    assert_eq!(dirty.login_description, format!("hi{}", "y".repeat(198)));
 }
 
 /// A callback the `oidc` row cannot cover stops before it spends the

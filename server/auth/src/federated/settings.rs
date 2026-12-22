@@ -20,7 +20,7 @@ use droppedneedle_kernel::runtime_config::sections::{
 use droppedneedle_kernel::runtime_config::{ConfigError, ConfigStore, Live, UpdateError};
 
 /// Which sign-in methods the login page offers (v2 `AuthProvidersResponse`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EnabledProviders {
     /// Username and password; off when `ALLOW_PASSWORD_LOGIN` is.
     pub local: bool,
@@ -32,8 +32,19 @@ pub struct EnabledProviders {
     pub oidc: bool,
     /// The login page starts OIDC sign-on at once; only with `oidc` on.
     pub oidc_auto_redirect: bool,
+    /// Custom SSO sign-in button label; present only while `oidc` is true and non-blank.
+    pub oidc_button_label: Option<String>,
+    /// Custom intro line above the SSO button; present only while `oidc` is true and non-blank.
+    pub oidc_login_description: Option<String>,
     /// Minimum length (in characters) for new or changed local passwords.
     pub min_password_length: u32,
+}
+
+struct OidcRead {
+    config: OidcConfig,
+    auto_redirect: bool,
+    login_button_label: Option<String>,
+    login_description: Option<String>,
 }
 
 /// The sign-in sections, read live: an admin's change applies to the next
@@ -73,8 +84,8 @@ impl SignInSettings {
     /// Read the sign-in switches. An unreadable section reads as off.
     #[must_use]
     pub fn enabled_providers(&self) -> EnabledProviders {
-        let (oidc_config, auto_redirect) = self.oidc_settings();
-        let oidc = oidc_config.is_usable();
+        let oidc_read = self.oidc_settings();
+        let oidc = oidc_read.config.is_usable();
         let min_password_length = self
             .security
             .read()
@@ -85,7 +96,17 @@ impl SignInSettings {
             plex: self.plex_login_enabled(),
             jellyfin: self.jellyfin_login_server().is_some(),
             oidc,
-            oidc_auto_redirect: oidc && auto_redirect,
+            oidc_auto_redirect: oidc && oidc_read.auto_redirect,
+            oidc_button_label: if oidc {
+                oidc_read.login_button_label
+            } else {
+                None
+            },
+            oidc_login_description: if oidc {
+                oidc_read.login_description
+            } else {
+                None
+            },
             min_password_length,
         }
     }
@@ -146,12 +167,16 @@ impl SignInSettings {
     /// An unreadable section reads as disabled.
     #[must_use]
     pub fn oidc_config(&self) -> OidcConfig {
-        self.oidc_settings().0
+        self.oidc_settings().config
     }
 
-    /// The OIDC connection and its "go straight to SSO" switch, from one
-    /// read of the section. An unreadable section reads as disabled and off.
-    fn oidc_settings(&self) -> (OidcConfig, bool) {
+    /// The OIDC connection, auto-redirect switch, and optional login copy,
+    /// from one read of the section. An unreadable section reads as disabled.
+    fn oidc_settings(&self) -> OidcRead {
+        let non_blank = |value: &str| {
+            let trimmed = value.trim();
+            (!trimmed.is_empty()).then(|| trimmed.to_owned())
+        };
         match self.oidc.get() {
             Ok(connection) => {
                 let secret = connection.client_secret.expose();
@@ -163,7 +188,12 @@ impl SignInSettings {
                     redirect_uri: connection.redirect_uri.clone(),
                     scopes: connection.scopes.clone(),
                 };
-                (config, connection.auto_redirect)
+                OidcRead {
+                    config,
+                    auto_redirect: connection.auto_redirect,
+                    login_button_label: non_blank(&connection.login_button_label),
+                    login_description: non_blank(&connection.login_description),
+                }
             }
             Err(error) => {
                 tracing::warn!(%error, "cannot read oidc settings; oidc login is off");
@@ -175,7 +205,12 @@ impl SignInSettings {
                     redirect_uri: String::new(),
                     scopes: String::new(),
                 };
-                (config, false)
+                OidcRead {
+                    config,
+                    auto_redirect: false,
+                    login_button_label: None,
+                    login_description: None,
+                }
             }
         }
     }

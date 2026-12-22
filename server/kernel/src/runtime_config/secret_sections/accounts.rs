@@ -306,6 +306,47 @@ impl SecretSection for WrappedSettings {
 
 // --- oidc_settings ----------------------------------------------------------
 
+/// Maximum character count for a custom SSO sign-in button label.
+pub const MAX_LOGIN_BUTTON_LABEL_CHARS: usize = 60;
+/// Maximum character count for a custom SSO sign-in intro line.
+pub const MAX_LOGIN_DESCRIPTION_CHARS: usize = 200;
+
+fn validate_oidc_copy(
+    field: &'static str,
+    value: &str,
+    max_chars: usize,
+) -> Result<(), ConfigError> {
+    let trimmed = value.trim();
+    if trimmed.is_empty() {
+        return Ok(());
+    }
+    if trimmed.chars().any(char::is_control) {
+        return Err(ConfigError::Validation {
+            section: OidcConnection::KEY,
+            field,
+            reason: "must not contain control characters".to_owned(),
+        });
+    }
+    if trimmed.chars().count() > max_chars {
+        return Err(ConfigError::Validation {
+            section: OidcConnection::KEY,
+            field,
+            reason: format!("must be at most {max_chars} characters"),
+        });
+    }
+    Ok(())
+}
+
+fn sanitize_oidc_copy(value: &mut String, max_chars: usize) {
+    let cleaned: String = value
+        .trim()
+        .chars()
+        .filter(|c| !c.is_control())
+        .take(max_chars)
+        .collect();
+    *value = cleaned.trim().to_owned();
+}
+
 /// OIDC connection.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 #[serde(default)]
@@ -327,6 +368,14 @@ pub struct OidcConnection {
     /// sign-in methods; `/login?local` still shows them. Only while single
     /// sign-on is on and set up.
     pub auto_redirect: bool,
+    /// Optional custom label for the SSO sign-in button (blank keeps the
+    /// default `"Continue with SSO"`).
+    #[serde(default)]
+    pub login_button_label: String,
+    /// Optional custom intro line shown above the SSO sign-in button (blank
+    /// keeps the default text).
+    #[serde(default)]
+    pub login_description: String,
 }
 
 impl Default for OidcConnection {
@@ -339,12 +388,32 @@ impl Default for OidcConnection {
             scopes: "openid email profile".to_owned(),
             redirect_uri: String::new(),
             auto_redirect: false,
+            login_button_label: String::new(),
+            login_description: String::new(),
         }
     }
 }
 
 impl Section for OidcConnection {
     const KEY: &'static str = "oidc_settings";
+
+    fn validate(&self) -> Result<(), ConfigError> {
+        validate_oidc_copy(
+            "login_button_label",
+            &self.login_button_label,
+            MAX_LOGIN_BUTTON_LABEL_CHARS,
+        )?;
+        validate_oidc_copy(
+            "login_description",
+            &self.login_description,
+            MAX_LOGIN_DESCRIPTION_CHARS,
+        )
+    }
+
+    fn normalize(&mut self) {
+        sanitize_oidc_copy(&mut self.login_button_label, MAX_LOGIN_BUTTON_LABEL_CHARS);
+        sanitize_oidc_copy(&mut self.login_description, MAX_LOGIN_DESCRIPTION_CHARS);
+    }
 }
 
 impl SecretSection for OidcConnection {

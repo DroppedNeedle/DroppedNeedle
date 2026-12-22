@@ -3,7 +3,7 @@ import { describe, expect, it } from 'vitest';
 
 import { toAuthUser } from '$lib/features/auth/queries/types';
 import { authStore } from '$lib/stores/authStore.svelte';
-import { fakeApi, type RouteData } from '$lib/test/api';
+import { apiError, fakeApi, type RouteData } from '$lib/test/api';
 import { queryClient } from '$lib/queries/QueryClient';
 import { renderWithQuery } from '$lib/test/render';
 
@@ -50,7 +50,9 @@ const emptyOidc: Oidc = {
 	client_secret: '',
 	redirect_uri: '',
 	scopes: 'openid email profile',
-	auto_redirect: false
+	auto_redirect: false,
+	login_button_label: '',
+	login_description: ''
 };
 
 describe('Sign-in and access, minimum password length', () => {
@@ -144,5 +146,76 @@ describe('Sign-in and access, minimum password length', () => {
 		await expect.element(errorText).not.toBeInTheDocument();
 		await expect.element(saveButton).toBeEnabled();
 		await expect.element(shortWarning).toBeVisible();
+	});
+});
+
+describe('Sign-in and access, single sign-on page text', () => {
+	it('edits and saves custom SSO copy inside details and surfaces inline field errors', async () => {
+		signIn();
+		let saved: Oidc = { ...emptyOidc };
+		let failNextSave = false;
+		const api = fakeApi({
+			'GET /api/v3/settings/security': () => defaultSecurity(),
+			'GET /api/v3/settings/oidc': () => saved,
+			'PUT /api/v3/settings/oidc': (request) => {
+				if (failNextSave) {
+					return apiError(
+						400,
+						'INVALID_INPUT',
+						'Login button label: must be at most 60 characters',
+						{ field: 'login_button_label', reason: 'must be at most 60 characters' }
+					);
+				}
+				saved = request.body as Oidc;
+				return saved;
+			},
+			'GET /api/v3/settings/connect-apps': LOADING
+		});
+		await renderWithQuery(SettingsSignIn, {}, { client: queryClient });
+		await page.getByRole('button', { name: 'Single sign-on', exact: true }).click();
+
+		const summary = page.getByText('Sign-in page text', { exact: true });
+		await expect.element(summary).toBeVisible();
+		await summary.click();
+
+		const buttonLabel = page.getByLabelText('Button label');
+		const introText = page.getByLabelText('Intro text');
+		await expect.element(buttonLabel).toBeVisible();
+		await expect.element(introText).toBeVisible();
+
+		await buttonLabel.fill('Sign in with Authentik');
+		await introText.fill('Use your family account.');
+		await expect
+			.element(page.getByText('Sign-in page text: custom', { exact: true }))
+			.toBeVisible();
+
+		await page.getByRole('button', { name: 'Save', exact: true }).first().click();
+
+		await expect.poll(() => api.calls('PUT /api/v3/settings/oidc').length).toBe(1);
+		expect(api.calls('PUT /api/v3/settings/oidc')[0]?.body).toMatchObject({
+			login_button_label: 'Sign in with Authentik',
+			login_description: 'Use your family account.'
+		});
+
+		// Close the fold and collapse the Single sign-on row, then submit a rejected
+		// change: Save must re-open the row and <details>, show the inline error,
+		// and focus the refused field.
+		failNextSave = true;
+		await buttonLabel.fill('Too long label');
+		await page.getByText('Sign-in page text: custom', { exact: true }).click();
+		await expect.element(buttonLabel).not.toBeVisible();
+		const ssoRowToggle = page.getByRole('button', { name: 'Single sign-on', exact: true });
+		await ssoRowToggle.click();
+		await expect.element(ssoRowToggle).toHaveAttribute('aria-expanded', 'false');
+		await expect.element(page.getByText('Unsaved: Single sign-on')).toBeVisible();
+
+		await page.getByRole('button', { name: 'Save', exact: true }).first().click();
+
+		await expect.element(ssoRowToggle).toHaveAttribute('aria-expanded', 'true');
+		await expect.element(buttonLabel).toBeVisible();
+		await expect.element(buttonLabel).toHaveFocus();
+		await expect
+			.element(page.getByText('must be at most 60 characters', { exact: true }))
+			.toBeVisible();
 	});
 });

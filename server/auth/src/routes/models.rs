@@ -175,7 +175,7 @@ pub struct PlexLinkPollResult {
 }
 
 /// Sign-in methods the login page offers (v2 `AuthProvidersResponse`).
-#[derive(Debug, Clone, Copy, Serialize, ToSchema)]
+#[derive(Debug, Clone, Serialize, ToSchema)]
 pub struct AuthProvidersBody {
     /// Username and password; false when `ALLOW_PASSWORD_LOGIN` is off.
     pub local: bool,
@@ -188,6 +188,12 @@ pub struct AuthProvidersBody {
     /// The login page starts OIDC sign-in at once (`/login?local` still
     /// shows the other methods); never true while `oidc` is false.
     pub oidc_auto_redirect: bool,
+    /// Custom SSO sign-in button label; omitted while `oidc` is false or blank.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub oidc_button_label: Option<String>,
+    /// Custom intro line above the SSO button; omitted while `oidc` is false or blank.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub oidc_login_description: Option<String>,
     /// Minimum length (in characters) for new or changed local passwords.
     pub min_password_length: u32,
     /// Whether the app named by `client_id` can link a device by short

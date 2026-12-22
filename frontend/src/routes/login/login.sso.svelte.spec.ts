@@ -160,3 +160,50 @@ describe('login page when single sign-on is refused', () => {
 		await expect.element(page.getByText('SSO is not configured')).not.toBeInTheDocument();
 	});
 });
+
+describe('login page custom single sign-on text', () => {
+	it('renders custom button label and intro text as plain text while keeping the SSO tab fixed', async () => {
+		const buttonLabel = 'Sign in with <b>Authentik</b>';
+		const introText = 'Use <img src=x onerror=alert(1)> family account.';
+		fakeApi({
+			'GET /api/v3/auth/providers': {
+				...straightToSso,
+				oidc_auto_redirect: false,
+				oidc_button_label: buttonLabel,
+				oidc_login_description: introText
+			}
+		});
+
+		await renderWithQuery(Login, {});
+
+		const ssoTab = page.getByRole('button', { name: 'SSO', exact: true });
+		await expect.element(ssoTab).toBeVisible();
+		await ssoTab.click();
+
+		await expect.element(page.getByText(introText, { exact: true })).toBeVisible();
+		await expect
+			.element(page.getByRole('button', { name: buttonLabel, exact: true }))
+			.toBeVisible();
+		await expect.element(page.getByRole('img')).not.toBeInTheDocument();
+	});
+
+	it('falls back to default SSO button label and intro text when omitted', async () => {
+		fakeApi({
+			'GET /api/v3/auth/providers': {
+				...straightToSso,
+				oidc_auto_redirect: false
+			}
+		});
+
+		await renderWithQuery(Login, {});
+
+		await page.getByRole('button', { name: 'SSO', exact: true }).click();
+
+		await expect
+			.element(page.getByText("Sign in using your organisation's single sign-on provider."))
+			.toBeVisible();
+		await expect
+			.element(page.getByRole('button', { name: 'Continue with SSO', exact: true }))
+			.toBeVisible();
+	});
+});

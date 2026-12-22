@@ -86,6 +86,8 @@ pub async fn providers_handler(
         jellyfin: providers.jellyfin,
         oidc: providers.oidc,
         oidc_auto_redirect: providers.oidc_auto_redirect,
+        oidc_button_label: providers.oidc_button_label,
+        oidc_login_description: providers.oidc_login_description,
         min_password_length: providers.min_password_length,
         device_authorization: query
             .client_id

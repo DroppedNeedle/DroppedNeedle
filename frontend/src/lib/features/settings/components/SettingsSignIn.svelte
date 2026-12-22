@@ -49,6 +49,7 @@
 	const shares = createConnectAppsForm(SHARE_FIELDS);
 	const verifyOidc = createVerifyOidcMutation();
 	const oidc = createSettingsSection(getOidcSettingsQuery(), createSaveOidcSettingsMutation(), {
+		rowOf: () => 'single-sign-on',
 		test: async (draft) => {
 			if (!draft.issuer) return { passed: false, message: 'Add the issuer URL first.' };
 			const result = await verifyOidc.mutateAsync(draft);
@@ -74,6 +75,22 @@
 	);
 	const oidcLocked = $derived(!oidc.testPassed && !oidc.saved?.enabled);
 	const oidcCallbackPath = v3('/api/v3/auth/oidc/callback');
+
+	let oidcCopyOpen = $state(false);
+	let oidcCopySeeded = false;
+	$effect(() => {
+		if (!oidcCopySeeded && oidc.saved) {
+			oidcCopySeeded = true;
+			if (oidc.saved.login_button_label.trim() || oidc.saved.login_description.trim()) {
+				oidcCopyOpen = true;
+			}
+		}
+	});
+	$effect(() => {
+		if (oidc.fieldError('login_button_label') || oidc.fieldError('login_description')) {
+			oidcCopyOpen = true;
+		}
+	});
 
 	const verifyHibp = createVerifyHibpMutation();
 	let verifying = $state(false);
@@ -359,6 +376,31 @@
 							bind:checked={draft.auto_redirect}
 							disabled={!draft.enabled}
 						/>
+						<details class="dn-set-details" bind:open={oidcCopyOpen}>
+							<summary>
+								Sign-in page text{draft.login_button_label.trim() || draft.login_description.trim()
+									? ': custom'
+									: ''}
+							</summary>
+							<div class="flex flex-col gap-3">
+								<TextField
+									label="Button label"
+									placeholder="Continue with SSO"
+									maxlength={60}
+									help="Shown on the sign-in button. Leave blank for the default."
+									bind:value={draft.login_button_label}
+									error={oidc.fieldError('login_button_label', 'Button label')}
+								/>
+								<TextField
+									label="Intro text"
+									placeholder="Sign in using your organisation's single sign-on provider."
+									maxlength={200}
+									help="Shown above the sign-in button. Leave blank for the default."
+									bind:value={draft.login_description}
+									error={oidc.fieldError('login_description', 'Intro text')}
+								/>
+							</div>
+						</details>
 						{#if !oidc.bar.joined}<SaveBar {...oidc.bar} testLabel="Test connection" />{/if}
 					</div>
 				{/snippet}

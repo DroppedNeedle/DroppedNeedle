@@ -206,10 +206,13 @@ const releasePreferences = section<ReleasePreferences>(
 export const getReleasePreferencesQuery = releasePreferences.query;
 export const createSaveReleasePreferencesMutation = releasePreferences.save;
 
+// Saving OIDC settings may change whether SSO is offered, auto-redirect,
+// and custom sign-in page text published by GET /api/v3/auth/providers.
 const oidc = section<OidcSettings>(
 	'oidc',
 	(signal) => api.v3.GET(v3('/api/v3/settings/oidc'), { signal }),
-	(body) => api.v3.PUT(v3('/api/v3/settings/oidc'), body)
+	(body) => api.v3.PUT(v3('/api/v3/settings/oidc'), body),
+	() => [authProvidersChanged()]
 );
 export const getOidcSettingsQuery = oidc.query;
 export const createSaveOidcSettingsMutation = oidc.save;
