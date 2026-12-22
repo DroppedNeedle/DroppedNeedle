@@ -4310,6 +4310,18 @@ async fn request_item_scopes_error_and_progress_by_status() {
                 rusqlite::params![mbid, req_status, task_id],
             )?;
         }
+        tx.execute(
+            "INSERT INTO acquire_held_entries \
+             (id, user_id, origin, group_key, state, created_at, expires_at) \
+             VALUES (1, 'u-ada', 'download', 'held-album', 'held', 1, 2000000000000)",
+            [],
+        )?;
+        tx.execute(
+            "INSERT INTO acquire_held_files \
+             (entry_id, root, path, original_name, source, source_task_id, reason, state, created_at) \
+             VALUES (1, 'held', 'held.flac', 'held.flac', 'soulseek', 't-fail', 'weak_match', 'held', 1)",
+            [],
+        )?;
         Ok(())
     })
     .await
@@ -4366,6 +4378,38 @@ async fn request_item_scopes_error_and_progress_by_status() {
         failed["error_message"], "stale prior attempt error",
         "Failed request must keep error_message: {failed}"
     );
+    assert_eq!(failed["task_state"], "awaiting_review");
+    assert_eq!(item_of(MBID_B)["task_state"], "downloading");
+
+    // One unreadable task must not strip progress or holds from its neighbours.
+    db.write("test.bad_task_text", |tx| {
+        tx.execute(
+            "UPDATE download_tasks SET error_message = CAST(x'80' AS TEXT) WHERE id = 't-dl'",
+            [],
+        )?;
+        Ok(())
+    })
+    .await
+    .unwrap();
+    let (status, after) = call(
+        &state,
+        Method::GET,
+        "/api/v3/requests/history?page_size=20",
+        Some(ADMIN),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let rows = after["items"].as_array().unwrap();
+    assert_eq!(rows.len(), items.len());
+    for (before, current) in items.iter().zip(rows) {
+        if before["task_id"] == "t-dl" {
+            assert_eq!(current["task_id"], "t-dl");
+            assert!(current["progress"].is_null());
+        } else {
+            assert_eq!(current, before);
+        }
+    }
 }
 
 /// A song someone asks for goes ahead of playlist imports: two listeners
