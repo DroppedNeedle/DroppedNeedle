@@ -1315,6 +1315,7 @@ async fn a_wrong_album_copy_the_search_review_took_is_passed_over() {
     let target = SearchTarget {
         artist: "Artist".to_owned(),
         album_title: "Album".to_owned(),
+        release_group_mbid: String::new(),
         year: None,
         tracklist: Vec::new(),
         barcode: None,
@@ -1675,6 +1676,7 @@ async fn album_search_finds_the_same_title_with_different_punctuation() {
     let target = SearchTarget {
         artist: "Artist".to_owned(),
         album_title: "Album 1959–1986".to_owned(),
+        release_group_mbid: String::new(),
         year: Some(2024),
         tracklist: ["Alpha", "Beta"]
             .into_iter()
@@ -1805,6 +1807,7 @@ async fn soulseek_picks_follow_the_saved_quality_policy() {
     let target = SearchTarget {
         artist: "Artist".to_owned(),
         album_title: "Album".to_owned(),
+        release_group_mbid: String::new(),
         year: None,
         tracklist: Vec::new(),
         barcode: None,
@@ -1869,6 +1872,7 @@ async fn soulseek_counts_only_readable_files_as_audio() {
     let target = SearchTarget {
         artist: "Artist".to_owned(),
         album_title: "Album".to_owned(),
+        release_group_mbid: String::new(),
         year: None,
         tracklist: Vec::new(),
         barcode: None,
@@ -2710,6 +2714,7 @@ async fn ladder_escalates_when_rung_zero_has_only_blocklisted_or_zero_coverage_f
     let target = SearchTarget {
         artist: "Artist".to_owned(),
         album_title: "Album 1959–1986".to_owned(),
+        release_group_mbid: String::new(),
         year: Some(2024),
         tracklist: ["Alpha", "Beta"]
             .into_iter()
@@ -2786,6 +2791,7 @@ async fn ladder_does_not_run_artist_only_when_title_rung_has_viable_partial() {
     let target = SearchTarget {
         artist: "Artist".to_owned(),
         album_title: "Album".to_owned(),
+        release_group_mbid: String::new(),
         year: None,
         tracklist: (1..=11)
             .map(|n| ExpectedTrack {

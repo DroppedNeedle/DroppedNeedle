@@ -221,6 +221,7 @@ mod tests {
         SearchTarget {
             artist: "Portishead".to_owned(),
             album_title: "Dummy".to_owned(),
+            release_group_mbid: String::new(),
             year: Some(1994),
             tracklist: (1..=10)
                 .map(|number| ExpectedTrack {

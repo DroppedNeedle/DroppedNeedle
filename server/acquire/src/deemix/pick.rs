@@ -1053,6 +1053,7 @@ mod tests {
         SearchTarget {
             artist: artist.to_owned(),
             album_title: album.to_owned(),
+            release_group_mbid: String::new(),
             year: None,
             tracklist,
             barcode: None,

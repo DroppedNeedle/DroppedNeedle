@@ -257,6 +257,8 @@ impl PluginDownloadSource {
                 i64::try_from(target.tracklist.len())
                     .ok()
                     .filter(|count| *count > 0),
+                (!target.release_group_mbid.is_empty())
+                    .then_some(target.release_group_mbid.as_str()),
             )
             .await
     }

@@ -5292,6 +5292,7 @@ async fn fit_other_edition_promotes_deezer_misfit_on_unpinned_download_and_skips
     let check_target = SearchTarget {
         artist: "Massive Attack".to_owned(),
         album_title: "Blue Lines".to_owned(),
+        release_group_mbid: String::new(),
         year: Some(1991),
         tracklist: expected_three.clone(),
         barcode: None,
