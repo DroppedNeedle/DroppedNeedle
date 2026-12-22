@@ -7565,6 +7565,28 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v3/me/appearance/css-themes/import": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Import a portable CSS theme package as a new private theme of yours.
+         *     The package's version, source id, revision and content hash are checked
+         *     first; the name, sheet, site switch and theme limit then answer as for
+         *     saving a new theme, and no existing theme changes.
+         */
+        post: operations["import_my_css_theme"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v3/me/appearance/css-themes/{theme_id}": {
         parameters: {
             query?: never;
@@ -17533,6 +17555,37 @@ export interface components {
         CssThemeFork: {
             /** @description The new theme's name; surrounding whitespace is trimmed. */
             name?: string;
+        };
+        /**
+         * @description A portable CSS theme package (schema v1): one exact snapshot plus its
+         *     source identity. Import validates the version, source id, revision and
+         *     content hash, then creates a new private local theme; unknown extra
+         *     fields are ignored and never stored. The package carries no visibility,
+         *     disabled state or other metadata.
+         */
+        CssThemePackage: {
+            /** @description The lower-case SHA-256 of the exact `css` sheet. */
+            content_hash: string;
+            /** @description The sheet the package holds. */
+            css: string;
+            /**
+             * @description The source theme's id, kept for provenance checks only: an import
+             *     never reuses it as a local theme id.
+             */
+            id: string;
+            /** @description The theme's name; an import may edit it before submitting. */
+            name: string;
+            /**
+             * Format: int64
+             * @description The source theme's revision at export; validated, never kept as the
+             *     local theme's revision.
+             */
+            revision: number;
+            /**
+             * Format: int64
+             * @description The package schema version; only 1 is understood.
+             */
+            schema_version: number;
         };
         /** @description One theme in a list: never the sheet itself. */
         CssThemeSummary: {
@@ -58104,6 +58157,57 @@ export interface operations {
                 };
             };
             /** @description The name is invalid (`CSS_THEME_NAME_INVALID`), the CSS empty (`CSS_THEME_EMPTY`), refused (`CUSTOM_CSS_REFUSED`, its problems in `details`) or too long (`CUSTOM_CSS_TOO_LONG`) */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Custom CSS is turned off on this server (`CUSTOM_CSS_TURNED_OFF`) */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description The folded name is taken (`CSS_THEME_NAME_TAKEN`) or the theme limit is reached (`CSS_THEME_LIMIT_REACHED`) */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    import_my_css_theme: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CssThemePackage"];
+            };
+        };
+        responses: {
+            /** @description The new private theme */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CssTheme"];
+                };
+            };
+            /** @description The package is invalid (`CSS_THEME_PACKAGE_INVALID`, the field in `details`), the name is invalid (`CSS_THEME_NAME_INVALID`), the CSS empty (`CSS_THEME_EMPTY`), refused (`CUSTOM_CSS_REFUSED`, its problems in `details`) or too long (`CUSTOM_CSS_TOO_LONG`) */
             400: {
                 headers: {
                     [name: string]: unknown;

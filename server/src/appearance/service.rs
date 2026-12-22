@@ -14,8 +14,9 @@ use sha2::{Digest as _, Sha256};
 use super::check::{self, CssProblem, CssRules, Limit};
 use super::models::{
     AdminCssTheme, AdminCssThemeSummary, AppearanceImported, AppearanceUpdate, CssSave, CssTheme,
-    CssThemeCreate, CssThemeFork, CssThemeSummary, CssThemeUpdate, CustomCssSummary,
-    CustomCssUpdate, MyAppearance, MyCustomCss, SharedCssThemeSummary, SiteAppearance,
+    CssThemeCreate, CssThemeFork, CssThemePackage, CssThemeSummary, CssThemeUpdate,
+    CustomCssSummary, CustomCssUpdate, MyAppearance, MyCustomCss, SharedCssThemeSummary,
+    SiteAppearance,
 };
 use super::store::{
     AppearanceStore, Change, Stored, StoredAdminTheme, StoredAdminThemeSummary,
@@ -47,6 +48,12 @@ pub enum AppearanceError {
     ThemeCssEmpty,
     /// An admin has disabled the theme, so it cannot be shared again.
     ThemeDisabled,
+    /// A theme package whose schema version, source id, revision or content
+    /// hash is not sound; the field names which part.
+    ThemePackageInvalid {
+        /// The package field that failed validation.
+        field: &'static str,
+    },
     /// The database could not answer.
     Store(DbError),
 }
@@ -69,6 +76,9 @@ impl fmt::Display for AppearanceError {
             Self::ThemeLimitReached => write!(f, "CSS theme limit reached"),
             Self::ThemeCssEmpty => write!(f, "empty CSS theme sheet"),
             Self::ThemeDisabled => write!(f, "CSS theme disabled by an admin"),
+            Self::ThemePackageInvalid { field } => {
+                write!(f, "invalid CSS theme package field: {field}")
+            }
             Self::Store(error) => write!(f, "appearance store failed: {error}"),
         }
     }
@@ -392,6 +402,56 @@ pub async fn create_theme(
         .create_theme(user_id, &name, &folded, &create.css, &hash)
         .await?;
     Ok(theme_view(theme))
+}
+
+/// Import a portable theme package as a new private theme of the caller's.
+/// The package's schema version, source id, revision and content hash are
+/// validated first (the hash must be the lower-case SHA-256 of the exact
+/// sheet, by the same helper that hashes stored themes); the sheet then
+/// goes through [`create_theme`], so the name rules, the site switch, the
+/// sheet check, the theme cap and folded-name uniqueness all answer as for
+/// a fresh save. The package id, revision and hash are never written as
+/// local identity: the import is a new theme at revision 1, private and
+/// not disabled, and no existing theme is ever changed by one.
+pub async fn import_theme_package(
+    store: &AppearanceStore,
+    site: &SiteAppearance,
+    rules: &CssRules,
+    user_id: &str,
+    package: CssThemePackage,
+) -> Result<CssTheme, AppearanceError> {
+    if package.schema_version != 1 {
+        return Err(AppearanceError::ThemePackageInvalid {
+            field: "schema_version",
+        });
+    }
+    if package.id.trim().is_empty() {
+        return Err(AppearanceError::ThemePackageInvalid { field: "id" });
+    }
+    if package.revision < 1 {
+        return Err(AppearanceError::ThemePackageInvalid { field: "revision" });
+    }
+    let well_formed_hash = package.content_hash.len() == 64
+        && package
+            .content_hash
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte));
+    if !well_formed_hash || package.content_hash != theme_hash(&package.css) {
+        return Err(AppearanceError::ThemePackageInvalid {
+            field: "content_hash",
+        });
+    }
+    create_theme(
+        store,
+        site,
+        rules,
+        user_id,
+        CssThemeCreate {
+            name: package.name,
+            css: package.css,
+        },
+    )
+    .await
 }
 
 /// Change one of the caller's themes: its name, its sheet, its sharing, or

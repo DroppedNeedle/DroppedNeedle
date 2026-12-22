@@ -61,6 +61,7 @@ pub fn routes() -> Routes<AppearanceSetup> {
         .user(routes!(h::import_my_appearance))
         .user(routes!(h::list_my_css_saves))
         .user(routes!(h::list_my_css_themes, h::create_my_css_theme))
+        .user(routes!(h::import_my_css_theme))
         .user(routes!(
             h::get_my_css_theme,
             h::update_my_css_theme,
