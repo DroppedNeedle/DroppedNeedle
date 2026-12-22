@@ -727,6 +727,7 @@ pub(crate) fn track_row(row: &Row<'_>) -> rusqlite::Result<TrackRecord> {
         date_added: row.get("date_added")?,
         cover_available: row.get("cover_available")?,
         row_revision: row.get("row_revision")?,
+        relative_path: row.get("relative_path")?,
     })
 }
 

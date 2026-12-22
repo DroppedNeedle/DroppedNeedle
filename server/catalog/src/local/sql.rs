@@ -578,7 +578,8 @@ droppedneedle_kernel::sql! {
          t.bit_depth AS bit_depth, t.channels AS channels, \
          t.file_size_bytes AS file_size_bytes, t.imported_at / 1000.0 AS date_added, \
          COALESCE(w.source IN ('folder','embedded'), 0) AS cover_available, \
-         t.row_revision AS row_revision"
+         t.row_revision AS row_revision, \
+         t.relative_path AS relative_path"
     ));
     /// The track projection's joins. A statement adds the availability
     /// filter. Every join after the first credit is a primary-key lookup per
@@ -1475,10 +1476,11 @@ droppedneedle_kernel::sql! {
     family ALBUM_EDITION_TRACKS = album_edition_tracks;
     /// The first indexed track title of some albums, for distinguishing copies.
     family ALBUM_SAMPLE_TRACKS = album_sample_tracks;
-    /// One album's first indexed track title.
+    /// One album's first indexed track title and library-relative path.
     pub(crate) row AlbumSampleTrackRow for family [album_sample_tracks] {
         album_id: String,
         sample_track_title: Option<String>,
+        sample_relative_path: Option<String>,
     }
     /// The newest locally stored MusicBrainz release document for each asked
     /// release MBID.
@@ -3506,16 +3508,19 @@ pub(crate) fn album_edition_tracks(ids: ListLen) -> String {
     )
 }
 
-/// For `ids` albums: each album's id and the title of its first indexed track
-/// by disc, track number and title.
+/// For `ids` albums: each album's id plus the title and library-relative path
+/// of its first indexed track by disc, track number and title.
 pub(crate) fn album_sample_tracks(ids: ListLen) -> String {
     format!(
-        "SELECT a.id AS album_id, \
-         (SELECT t.title FROM local_tracks t WHERE {} \
-          ORDER BY COALESCE(t.disc_number, 0), COALESCE(t.track_number, 0), t.title, t.id LIMIT 1) \
-         AS sample_track_title \
-         FROM local_albums a WHERE a.id IN ({})",
-        album_track!("t", "a.id"),
+        "SELECT a.id AS album_id, t.title AS sample_track_title, \
+         t.relative_path AS sample_relative_path \
+         FROM local_albums a \
+         LEFT JOIN local_tracks t ON t.id = ( \
+             SELECT t2.id FROM local_tracks t2 WHERE {} \
+             ORDER BY COALESCE(t2.disc_number, 0), COALESCE(t2.track_number, 0), t2.title, t2.id LIMIT 1 \
+         ) \
+         WHERE a.id IN ({})",
+        album_track!("t2", "a.id"),
         marks(ids)
     )
 }

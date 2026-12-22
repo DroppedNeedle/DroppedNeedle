@@ -3168,7 +3168,12 @@ async fn album_detail_and_copies_carry_copy_hints_while_list_omits_them() {
 
     db.write(Lane::Foreground, "test.copy_hints.seed", move |tx| {
         tx.execute(
-            "UPDATE local_tracks SET availability = 'indexed', title = 'Bonus Song', title_folded = 'bonus song' WHERE id = 'tg4'",
+            "UPDATE local_tracks SET relative_path = 'Aurora/First Light/01 Opener.flac' WHERE id = 't1'",
+            [],
+        )?;
+        tx.execute(
+            "UPDATE local_tracks SET availability = 'indexed', title = 'Bonus Song', title_folded = 'bonus song', \
+             relative_path = 'Aurora/First Light (Deluxe)/01 Bonus Song.flac' WHERE id = 'tg4'",
             [],
         )?;
         tx.execute(
@@ -3188,14 +3193,88 @@ async fn album_detail_and_copies_carry_copy_hints_while_list_omits_them() {
     .expect("copy hints seed");
 
     let beside = AuthRig::new("reads-library-copy-hints").await;
-    let router = app(deps(&beside, db, None), Some(ADA));
 
-    let (status, detail) = get(router.clone(), "/api/v3/library/albums/al1").await;
+    // Non-admins (plain users and trusted curators) get copy hints without
+    // folder or track paths on the wire.
+    for caller in [ADA, ("user-curator", Role::Trusted)] {
+        let router = app(deps(&beside, db, None), Some(caller));
+
+        let (status, detail) = get(router.clone(), "/api/v3/library/albums/al1").await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(detail["sample_track_title"], "Opener", "{detail}");
+        assert_eq!(detail["edition_label"], "1994 · US · CD", "{detail}");
+        assert!(
+            detail.get("folder_path").is_none(),
+            "non-admin must not receive folder_path: {detail}"
+        );
+
+        let (status, copies) = get(router.clone(), "/api/v3/library/albums/al1/copies").await;
+        assert_eq!(status, StatusCode::OK);
+        let sibling = copies["items"]
+            .as_array()
+            .expect("copies items")
+            .iter()
+            .find(|item| item["id"] == "al4")
+            .expect("al4 returned as sibling copy");
+        assert_eq!(sibling["sample_track_title"], "Bonus Song", "{sibling}");
+        assert_eq!(
+            sibling["edition_label"], "2014 · GB · 2×CD · 20th anniversary",
+            "{sibling}"
+        );
+        assert!(
+            sibling.get("folder_path").is_none(),
+            "non-admin must not receive sibling folder_path: {sibling}"
+        );
+
+        let (status, tracks) = get(router.clone(), "/api/v3/library/albums/al1/tracks").await;
+        assert_eq!(status, StatusCode::OK);
+        for item in tracks["items"].as_array().expect("album tracks") {
+            assert!(
+                item.get("relative_path").is_none(),
+                "non-admin must not receive track relative_path: {item}"
+            );
+        }
+
+        let (status, album_status) = get(router.clone(), "/api/v3/library/albums/al1/status").await;
+        assert_eq!(status, StatusCode::OK);
+        for item in album_status["tracks"].as_array().expect("status tracks") {
+            assert!(
+                item.get("relative_path").is_none(),
+                "non-admin must not receive status track relative_path: {item}"
+            );
+        }
+
+        let (status, list) = get(router, "/api/v3/library/albums").await;
+        assert_eq!(status, StatusCode::OK);
+        for item in list["items"].as_array().expect("list items") {
+            assert!(
+                item["sample_track_title"].is_null(),
+                "list_albums must not populate sample_track_title: {item}"
+            );
+            assert!(
+                item["edition_label"].is_null(),
+                "list_albums must not populate edition_label: {item}"
+            );
+            assert!(
+                item.get("folder_path").is_none(),
+                "list_albums must not populate folder_path: {item}"
+            );
+        }
+    }
+
+    // Admins receive library-relative folder_path on detail & /copies (never on
+    // bulk list_albums) and relative_path on tracks, never exposing host mounts.
+    let admin = app(deps(&beside, db, None), Some(("user-root", Role::Admin)));
+
+    let (status, detail) = get(admin.clone(), "/api/v3/library/albums/al1").await;
     assert_eq!(status, StatusCode::OK);
-    assert_eq!(detail["sample_track_title"], "Opener", "{detail}");
-    assert_eq!(detail["edition_label"], "1994 · US · CD", "{detail}");
+    assert_eq!(detail["folder_path"], "Aurora/First Light", "{detail}");
 
-    let (status, copies) = get(router.clone(), "/api/v3/library/albums/al1/copies").await;
+    let (status, root_album) = get(admin.clone(), "/api/v3/library/albums/al2").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(root_album["folder_path"], "t4.mp3", "{root_album}");
+
+    let (status, copies) = get(admin.clone(), "/api/v3/library/albums/al1/copies").await;
     assert_eq!(status, StatusCode::OK);
     let sibling = copies["items"]
         .as_array()
@@ -3203,24 +3282,45 @@ async fn album_detail_and_copies_carry_copy_hints_while_list_omits_them() {
         .iter()
         .find(|item| item["id"] == "al4")
         .expect("al4 returned as sibling copy");
-    assert_eq!(sibling["sample_track_title"], "Bonus Song", "{sibling}");
     assert_eq!(
-        sibling["edition_label"], "2014 · GB · 2×CD · 20th anniversary",
+        sibling["folder_path"], "Aurora/First Light (Deluxe)",
         "{sibling}"
     );
 
-    let (status, list) = get(router, "/api/v3/library/albums").await;
+    let (status, list) = get(admin.clone(), "/api/v3/library/albums").await;
     assert_eq!(status, StatusCode::OK);
     for item in list["items"].as_array().expect("list items") {
         assert!(
-            item["sample_track_title"].is_null(),
-            "list_albums must not populate sample_track_title: {item}"
-        );
-        assert!(
-            item["edition_label"].is_null(),
-            "list_albums must not populate edition_label: {item}"
+            item.get("folder_path").is_none(),
+            "list_albums must not populate folder_path for admins: {item}"
         );
     }
+
+    let (status, tracks) = get(admin.clone(), "/api/v3/library/albums/al1/tracks").await;
+    assert_eq!(status, StatusCode::OK);
+    let t1 = tracks["items"]
+        .as_array()
+        .expect("album tracks")
+        .iter()
+        .find(|item| item["id"] == "t1")
+        .expect("t1 present");
+    assert_eq!(
+        t1["relative_path"], "Aurora/First Light/01 Opener.flac",
+        "{t1}"
+    );
+
+    let (status, album_status) = get(admin, "/api/v3/library/albums/al1/status").await;
+    assert_eq!(status, StatusCode::OK);
+    let status_t1 = album_status["tracks"]
+        .as_array()
+        .expect("status tracks")
+        .iter()
+        .find(|item| item["id"] == "t1")
+        .expect("status t1 present");
+    assert_eq!(
+        status_t1["relative_path"], "Aurora/First Light/01 Opener.flac",
+        "{status_t1}"
+    );
 }
 
 #[tokio::test]

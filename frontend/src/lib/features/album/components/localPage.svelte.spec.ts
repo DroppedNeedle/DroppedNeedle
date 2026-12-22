@@ -395,6 +395,36 @@ describe('local album page track menu', () => {
 			expect(api.calls(tagEditorRoute).map((call) => call.params.track_id)).toEqual([track.id])
 		);
 	});
+
+	it('expands file details via 3-dot menu and chevron on local-only albums, showing relative_path when present', async () => {
+		const path = 'Local Artist/Local Only Album/01 Unmatched Song.flac';
+		const api = fakeLibrary({ downloadAllowed: true });
+		api.use({
+			'GET /api/v3/library/albums/{id}/tracks': {
+				items: [{ ...track, relative_path: path }],
+				total: 1,
+				offset: 0,
+				limit: 100,
+				verified_track_ids: []
+			}
+		});
+		await renderWithQuery(LocalAlbumPage, { albumId: album.id });
+
+		await expect.element(page.getByText('Unmatched Song', { exact: true })).toBeVisible();
+		await expect.element(page.getByText(path)).not.toBeInTheDocument();
+
+		await (await page.getByLabelText('More actions').all())[0].click();
+		await page.getByRole('menuitem', { name: 'File details' }).click();
+		await expect.element(page.getByText(path)).toBeVisible();
+		await expect.element(page.getByText(track.id)).toBeVisible();
+
+		await (await page.getByLabelText('More actions').all())[0].click();
+		await page.getByRole('menuitem', { name: 'Hide file details' }).click();
+		await expect.element(page.getByText(path)).not.toBeInTheDocument();
+
+		await page.getByRole('button', { name: 'Show file details' }).click();
+		await expect.element(page.getByText(path)).toBeVisible();
+	});
 });
 
 describe('a local album with no files left', () => {

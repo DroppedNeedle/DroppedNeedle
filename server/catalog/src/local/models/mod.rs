@@ -125,6 +125,11 @@ pub struct AlbumView {
     /// locally cached release metadata when present; set on album detail and
     /// copy listings only.
     pub edition_label: Option<String>,
+    /// Library-relative folder path of the album's files (parent directory
+    /// of its first indexed track, or file name at library root). Set on
+    /// album detail and copy listings for administrators only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub folder_path: Option<String>,
 }
 
 /// A library album with whether the caller favorited it, whether its cover
@@ -161,6 +166,7 @@ impl From<(AlbumRecord, bool, bool, LibraryPlace)> for AlbumView {
             contribution_state: album.contribution_state,
             sample_track_title: None,
             edition_label: None,
+            folder_path: None,
         }
     }
 }
@@ -366,14 +372,27 @@ pub struct TrackView {
     pub place: LibraryPlace,
     /// The track row's revision, which its removal echoes.
     pub row_revision: i64,
+    /// Library-relative file path. Administrators only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub relative_path: Option<String>,
 }
 
 /// A library track with whether the caller favorited it, whether its album's
-/// cover is known missing, and where that album stands in their library.
-impl From<(TrackRecord, bool, bool, LibraryPlace)> for TrackView {
+/// cover is known missing, where that album stands in their library, and
+/// whether the caller is an administrator.
+impl From<(TrackRecord, bool, bool, LibraryPlace, bool)> for TrackView {
     fn from(
-        (track, favorite, art_missing, place): (TrackRecord, bool, bool, LibraryPlace),
+        (track, favorite, art_missing, place, is_admin): (
+            TrackRecord,
+            bool,
+            bool,
+            LibraryPlace,
+            bool,
+        ),
     ) -> Self {
+        let relative_path = is_admin
+            .then_some(track.relative_path)
+            .filter(|path| !path.trim().is_empty());
         Self {
             id: track.id,
             title: track.title,
@@ -404,6 +423,7 @@ impl From<(TrackRecord, bool, bool, LibraryPlace)> for TrackView {
             favorite,
             place,
             row_revision: track.row_revision,
+            relative_path,
         }
     }
 }

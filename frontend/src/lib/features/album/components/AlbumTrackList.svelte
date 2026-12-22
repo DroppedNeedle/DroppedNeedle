@@ -28,7 +28,14 @@
 	import LibraryTrackRow from '$lib/features/library/components/LibraryTrackRow.svelte';
 	import TrackPopularityBadge from '$lib/media/TrackPopularityBadge.svelte';
 	import type { TrackPopularityTiers } from '$lib/media/trackPopularity';
-	import { ChevronDown, ChevronUp, TriangleAlert, TrendingUp, Check } from 'lucide-svelte';
+	import {
+		ChevronDown,
+		ChevronUp,
+		FileText,
+		TriangleAlert,
+		TrendingUp,
+		Check
+	} from 'lucide-svelte';
 	import Button from '$lib/ui/Button.svelte';
 	import IconButton from '$lib/ui/IconButton.svelte';
 	import RatingStars from '$lib/ui/RatingStars.svelte';
@@ -164,6 +171,33 @@
 	function toggleRow(idx: number) {
 		if (expandedRows.has(idx)) expandedRows.delete(idx);
 		else expandedRows.add(idx);
+	}
+
+	function trackMenuItems(
+		track: { position: number; disc_number?: number | null; title: string },
+		globalIndex: number,
+		resolvedLocal: LocalTrackInfo | null,
+		resolvedJellyfin: RemoteTrack | null,
+		resolvedNavidrome: RemoteTrack | null,
+		resolvedPlex: RemoteTrack | null,
+		hasLibMeta: boolean
+	): MenuItem[] {
+		const items = getTrackContextMenuItems(
+			track,
+			resolvedLocal,
+			resolvedJellyfin,
+			resolvedNavidrome,
+			resolvedPlex
+		);
+		if (!hasLibMeta) return items;
+		return [
+			...items,
+			{
+				label: expandedRows.has(globalIndex) ? 'Hide file details' : 'File details',
+				icon: FileText,
+				onclick: () => toggleRow(globalIndex)
+			}
+		];
 	}
 
 	// rows whose held review panel is open
@@ -529,12 +563,14 @@
 							<div>
 								<ContextMenu
 									size="xs"
-									items={getTrackContextMenuItems(
+									items={trackMenuItems(
 										track,
+										row.globalIndex,
 										localTrack,
 										jellyfinTrack,
 										navidromeTrack,
-										plexTrack
+										plexTrack,
+										Boolean(libMeta)
 									)}
 									position="end"
 								/>
@@ -548,6 +584,7 @@
 							icon={expandedRows.has(row.globalIndex) ? ChevronUp : ChevronDown}
 							label={expandedRows.has(row.globalIndex) ? 'Hide file details' : 'Show file details'}
 							class="order-8 shrink-0"
+							aria-expanded={expandedRows.has(row.globalIndex)}
 							onclick={() => toggleRow(row.globalIndex)}
 						/>
 					{/if}

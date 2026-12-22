@@ -51669,6 +51669,13 @@
             "type": "boolean",
             "description": "True when the caller favorited this album."
           },
+          "folder_path": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Library-relative folder path of the album's files (parent directory\nof its first indexed track, or file name at library root). Set on\nalbum detail and copy listings for administrators only."
+          },
           "format": {
             "type": [
               "string",
@@ -80285,6 +80292,13 @@
                   ],
                   "description": "Linked MusicBrainz recording, when identified."
                 },
+                "relative_path": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "description": "Library-relative file path. Administrators only."
+                },
                 "release_group_mbid": {
                   "type": [
                     "string",
@@ -97038,6 +97052,13 @@
               "null"
             ],
             "description": "Linked MusicBrainz recording, when identified."
+          },
+          "relative_path": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Library-relative file path. Administrators only."
           },
           "release_group_mbid": {
             "type": [

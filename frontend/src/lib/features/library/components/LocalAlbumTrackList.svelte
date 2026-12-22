@@ -1,5 +1,5 @@
 <script lang="ts">
-	import { ChevronDown, ChevronUp, Play } from 'lucide-svelte';
+	import { ChevronDown, ChevronUp, FileText, Play } from 'lucide-svelte';
 	import { SvelteSet } from 'svelte/reactivity';
 	import Button from '$lib/ui/Button.svelte';
 	import IconButton from '$lib/ui/IconButton.svelte';
@@ -9,6 +9,7 @@
 	import type { TrackPopularityTiers } from '$lib/media/trackPopularity';
 	import FavoriteHeart from '$lib/features/library/components/FavoriteHeart.svelte';
 	import LibraryFormatBadge from '$lib/features/library/components/LibraryFormatBadge.svelte';
+	import LibraryTrackRow from './LibraryTrackRow.svelte';
 	import { playerStore } from '$lib/features/player/state/player.svelte';
 	import {
 		buildDiscoveryQueueFromLocal,
@@ -52,7 +53,7 @@
 
 	const rated = $derived(Boolean(onRateTrack || onFavoriteTrack));
 
-	// On a narrow screen a row's size, stars and heart sit behind its toggle.
+	// Rows expand to show file details (and on narrow screens, size, stars and heart).
 	const opened = new SvelteSet<string>();
 	function toggle(id: string): void {
 		if (opened.has(id)) opened.delete(id);
@@ -160,14 +161,25 @@
 				</Button>
 				{#if getTrackMenuItems}
 					<div class="order-7">
-						<ContextMenu items={getTrackMenuItems(track)} position="end" size="xs" />
+						<ContextMenu
+							items={[
+								...getTrackMenuItems(track),
+								{
+									label: opened.has(track.id) ? 'Hide file details' : 'File details',
+									icon: FileText,
+									onclick: () => toggle(track.id)
+								}
+							]}
+							position="end"
+							size="xs"
+						/>
 					</div>
 				{/if}
 				<IconButton
 					size="xs"
 					icon={opened.has(track.id) ? ChevronUp : ChevronDown}
-					label={opened.has(track.id) ? 'Hide track details' : 'Show track details'}
-					class="order-8 shrink-0 {rated ? 'md:hidden' : 'sm:hidden'}"
+					label={opened.has(track.id) ? 'Hide file details' : 'Show file details'}
+					class="order-8 shrink-0"
 					aria-expanded={opened.has(track.id)}
 					onclick={() => toggle(track.id)}
 				/>
@@ -185,6 +197,13 @@
 					{#if rated}
 						<div class="flex items-center">{@render rateAndHeart(track)}</div>
 					{/if}
+				</div>
+				<div
+					class="-mx-2 mt-1 -mb-0.5 border-t {framed
+						? 'border-base-content/10'
+						: 'border-paper-border/70'} sm:-mx-4"
+				>
+					<LibraryTrackRow meta={track} />
 				</div>
 			{/if}
 		</li>

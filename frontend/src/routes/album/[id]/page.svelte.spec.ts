@@ -1545,12 +1545,14 @@ describe('per-copy album switcher and admin merge', () => {
 		};
 	}
 
-	function setupTwoCopies(): void {
+	function setupTwoCopies(options: { withPaths?: boolean } = {}): void {
+		const withPaths = options.withPaths ?? false;
 		const copy1 = makeCopy(copy1Id, {
 			expected_track_count: 4,
 			release_mbid: 'release-remaster',
 			edition_label: '1998 · US · CD',
 			sample_track_title: 'Infinite ❤️ Without Fulfillment',
+			folder_path: withPaths ? 'Lumen/Daylight Hours' : undefined,
 			date_added: 100
 		});
 		const copy2 = makeCopy(copy2Id, {
@@ -1558,15 +1560,23 @@ describe('per-copy album switcher and admin merge', () => {
 			release_mbid: 'release-deluxe-6',
 			edition_label: '2018 · US · CD · Deluxe',
 			sample_track_title: 'Bonus Finale',
+			folder_path: withPaths ? 'Lumen/Daylight Hours (Deluxe)' : undefined,
 			date_added: 200
 		});
-		const copy1Track = { ...localTrack(0, copy1Id), id: 'track-c1' };
+		const copy1Track = {
+			...localTrack(0, copy1Id),
+			id: 'track-c1',
+			relative_path: withPaths
+				? 'Lumen/Daylight Hours/01 Infinite Without Fulfillment.flac'
+				: undefined
+		};
 		const copy2Track = {
 			...localTrack(0, copy2Id),
 			id: 'track-c2',
 			title: 'Bonus Finale',
 			disc_number: 1,
-			track_number: 6
+			track_number: 6,
+			relative_path: withPaths ? 'Lumen/Daylight Hours (Deluxe)/06 Bonus Finale.flac' : undefined
 		};
 		const plan1: Plan = {
 			album_id: copy1Id,
@@ -1794,6 +1804,40 @@ describe('per-copy album switcher and admin merge', () => {
 		await expect
 			.element(dialog.getByRole('radio', { name: /2018 · US · CD · Deluxe/ }))
 			.toBeChecked();
+	});
+
+	it('renders folder_path on copy cards when present, omits it when absent, and toggles File details from the 3-dot menu', async () => {
+		setupTwoCopies({ withPaths: true });
+		pageUrl = new URL(`http://localhost/album/${albumId}`);
+		const withPathsView = await renderPage(albumId);
+
+		const copiesSection = page.getByRole('region', { name: 'Copies in your library' });
+		await expect
+			.element(copiesSection.getByText('Lumen/Daylight Hours', { exact: true }))
+			.toBeVisible();
+		await expect
+			.element(copiesSection.getByText('Lumen/Daylight Hours (Deluxe)', { exact: true }))
+			.toBeVisible();
+
+		const trackPath = 'Lumen/Daylight Hours/01 Infinite Without Fulfillment.flac';
+		await expect.element(page.getByText(trackPath)).not.toBeInTheDocument();
+		await trackRow('Infinite ❤️ Without Fulfillment').getByLabelText('More actions').click();
+		await page.getByRole('menuitem', { name: 'File details' }).click();
+		await expect.element(page.getByText(trackPath)).toBeVisible();
+
+		await trackRow('Infinite ❤️ Without Fulfillment').getByLabelText('More actions').click();
+		await page.getByRole('menuitem', { name: 'Hide file details' }).click();
+		await expect.element(page.getByText(trackPath)).not.toBeInTheDocument();
+		withPathsView.unmount();
+
+		signIn('user');
+		setupTwoCopies({ withPaths: false });
+		await renderPage(albumId);
+		const userCopies = page.getByRole('region', { name: 'Copies in your library' });
+		await expect.element(userCopies).toBeVisible();
+		await expect
+			.element(userCopies.getByText('Lumen/Daylight Hours', { exact: true }))
+			.not.toBeInTheDocument();
 	});
 
 	it('redirects a live matched local album id to its release group preserving ?copy=', async () => {

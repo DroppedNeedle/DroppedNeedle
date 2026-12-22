@@ -1479,12 +1479,13 @@ impl LocalCatalog {
         })
     }
 
-    /// The first indexed track title for each of `ids` albums (by disc, track
-    /// number, then title). Albums with no indexed tracks are omitted.
+    /// The first indexed track title and library-relative path for each of
+    /// `ids` albums (by disc, track number, then title). Albums with no
+    /// indexed tracks are omitted.
     pub async fn album_sample_tracks(
         &self,
         ids: &[String],
-    ) -> Result<HashMap<String, String>, StoreError> {
+    ) -> Result<HashMap<String, (Option<String>, Option<String>)>, StoreError> {
         if ids.is_empty() {
             return Ok(HashMap::new());
         }
@@ -1502,8 +1503,15 @@ impl LocalCatalog {
         Ok(found
             .into_iter()
             .filter_map(|row| {
-                let title = row.sample_track_title?.trim().to_owned();
-                (!title.is_empty()).then_some((row.album_id, title))
+                let title = row
+                    .sample_track_title
+                    .map(|t| t.trim().to_owned())
+                    .filter(|t| !t.is_empty());
+                let path = row
+                    .sample_relative_path
+                    .map(|p| p.trim().to_owned())
+                    .filter(|p| !p.is_empty());
+                (title.is_some() || path.is_some()).then_some((row.album_id, (title, path)))
             })
             .collect())
     }

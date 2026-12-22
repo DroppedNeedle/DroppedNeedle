@@ -13931,6 +13931,12 @@ export interface components {
             expected_track_count?: number | null;
             /** @description True when the caller favorited this album. */
             favorite: boolean;
+            /**
+             * @description Library-relative folder path of the album's files (parent directory
+             *     of its first indexed track, or file name at library root). Set on
+             *     album detail and copy listings for administrators only.
+             */
+            folder_path?: string | null;
             /** @description Most common track format, when any track exists. */
             format?: string | null;
             /**
@@ -26738,6 +26744,8 @@ export interface components {
                 place: components["schemas"]["LibraryPlace"];
                 /** @description Linked MusicBrainz recording, when identified. */
                 recording_mbid?: string | null;
+                /** @description Library-relative file path. Administrators only. */
+                relative_path?: string | null;
                 /** @description Linked release group of the owning album, when identified. */
                 release_group_mbid?: string | null;
                 /**
@@ -34132,6 +34140,8 @@ export interface components {
             place: components["schemas"]["LibraryPlace"];
             /** @description Linked MusicBrainz recording, when identified. */
             recording_mbid?: string | null;
+            /** @description Library-relative file path. Administrators only. */
+            relative_path?: string | null;
             /** @description Linked release group of the owning album, when identified. */
             release_group_mbid?: string | null;
             /**

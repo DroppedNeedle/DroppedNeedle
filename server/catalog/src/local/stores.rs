@@ -418,6 +418,8 @@ pub struct TrackRecord {
     pub cover_available: bool,
     /// The track row's revision.
     pub row_revision: i64,
+    /// Library-relative file path.
+    pub relative_path: String,
 }
 
 /// The served window fields a music app port reads: the track id and its

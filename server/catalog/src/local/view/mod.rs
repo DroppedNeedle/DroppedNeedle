@@ -55,6 +55,8 @@ pub struct LibraryView {
     whole: bool,
     /// Their asks read as theirs: always, when they see the whole library.
     open: bool,
+    /// True when the signed-in caller holds the admin role.
+    admin: bool,
 }
 
 impl LibraryView {
@@ -85,6 +87,7 @@ impl LibraryView {
             user_id: user_id.to_owned(),
             whole: library.mode == LibraryMode::Whole,
             open: library.asks_open(role),
+            admin: false,
         }
     }
 
@@ -99,6 +102,7 @@ impl LibraryView {
             user_id: caller.user_id().to_owned(),
             whole: caller.library_mode() == LibraryMode::Whole,
             open: holdings::asks_open(caller),
+            admin: Admin::try_from(caller.clone()).is_ok(),
         }
     }
 
@@ -111,6 +115,7 @@ impl LibraryView {
             user_id: String::new(),
             whole: true,
             open: true,
+            admin: false,
         }
     }
 
@@ -122,6 +127,11 @@ impl LibraryView {
     /// The part asked for.
     pub(crate) fn kind(&self) -> LibraryViewKind {
         self.kind
+    }
+
+    /// Whether the request belongs to a signed-in administrator.
+    pub(crate) fn is_admin(&self) -> bool {
+        self.admin
     }
 }
 

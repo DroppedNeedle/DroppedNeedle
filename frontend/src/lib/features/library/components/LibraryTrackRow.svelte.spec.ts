@@ -1,5 +1,5 @@
 import { page } from 'vitest/browser';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { render } from 'vitest-browser-svelte';
 import LibraryTrackRow from './LibraryTrackRow.svelte';
 import type { TrackView } from '$lib/features/library/queries/types';
@@ -36,9 +36,9 @@ const meta: TrackView = {
 	row_revision: 1
 };
 
-async function renderComponent() {
+async function renderComponent(overrides: Partial<TrackView> = {}) {
 	return await render(LibraryTrackRow, {
-		props: { meta }
+		props: { meta: { ...meta, ...overrides } }
 	} as Parameters<typeof render<typeof LibraryTrackRow>>[1]);
 }
 
@@ -46,5 +46,25 @@ describe('LibraryTrackRow.svelte', () => {
 	it('shows the stable local track ID without exposing a path', async () => {
 		await renderComponent();
 		await expect.element(page.getByText(meta.id)).toBeInTheDocument();
+		await expect.element(page.getByText('File:')).not.toBeInTheDocument();
+		await expect.element(page.getByRole('button', { name: 'Copy' })).not.toBeInTheDocument();
+	});
+
+	it('shows the library-relative path with a working Copy button when present', async () => {
+		const path = 'Radiohead/OK Computer/01 Airbag.flac';
+		const writeText = vi.fn().mockResolvedValue(undefined);
+		Object.defineProperty(navigator, 'clipboard', {
+			value: { writeText },
+			configurable: true
+		});
+		try {
+			await renderComponent({ relative_path: path });
+			await expect.element(page.getByText(path)).toBeVisible();
+			await page.getByRole('button', { name: 'Copy' }).click();
+			expect(writeText).toHaveBeenCalledWith(path);
+			await expect.element(page.getByRole('button', { name: 'Copied' })).toBeVisible();
+		} finally {
+			Reflect.deleteProperty(navigator, 'clipboard');
+		}
 	});
 });

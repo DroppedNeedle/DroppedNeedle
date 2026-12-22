@@ -543,6 +543,14 @@
 												{localCopy.sample_track_title}
 											</p>
 										{/if}
+										{#if localCopy.folder_path}
+											<p
+												class="mt-1.5 truncate rounded border border-line/60 bg-base-200 px-1.5 py-0.5 font-mono text-[11px] text-base-content"
+												title={localCopy.folder_path}
+											>
+												{localCopy.folder_path}
+											</p>
+										{/if}
 									</div>
 								</div>
 							</Card>
