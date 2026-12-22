@@ -19,6 +19,7 @@ import { QueryObserver } from '@tanstack/svelte-query';
 import { untrack, type Component } from 'svelte';
 import { resumeAudioEngine } from '$lib/features/player/playback/audioElement';
 import { edgesOf } from '$lib/features/player/playback/fadeWindow';
+import { isStationItem } from '$lib/features/player/playback/launchRadio';
 import type { PlaybackState } from '$lib/features/player/playback/types';
 import { PlayerLoudnessQueryKeyFactory } from '$lib/features/player/queries/loudness';
 import { crossfade } from '$lib/features/player/state/crossfade.svelte';
@@ -31,7 +32,7 @@ import { authStore } from '$lib/stores/authStore.svelte';
 import { serverNow } from '$lib/utils/serverClock';
 import { registerUserSessionReset } from '$lib/utils/userSessionCleanup';
 import { askJam, askPast, currentJam, hosts, jamQueryOptions } from '../queries/jam.svelte';
-import { addToJam } from './addToJam';
+import { addToJam, takesSong } from './addToJam';
 import { createAim } from './aim';
 import { afterLine, listOf, type Jam, type JamSong } from './copy';
 import { follow, type Here, type Tries } from './follow';
@@ -132,10 +133,16 @@ function createJamListen() {
 		takesNext: false,
 		passes: () => aim.passes(),
 		elsewhere: false,
-		play() {
-			// Something of their own is about to play: the player lets this go by itself.
-			reset();
-			return false;
+		play(items) {
+			// A video, a station or something the library has none of is theirs to play: the
+			// player takes it back. Anything else goes into the Jam, so it plays there while
+			// listen-along stays on.
+			if (items.some(isStationItem) || !items.some(takesSong)) {
+				reset();
+				return false;
+			}
+			void addToJam(items);
+			return true;
 		},
 		add: (items) => void addToJam(items),
 		resume() {
