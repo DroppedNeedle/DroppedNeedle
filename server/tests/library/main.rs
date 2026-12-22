@@ -3,6 +3,7 @@
 #[path = "../common/mod.rs"]
 mod common;
 
+mod genre_editor;
 mod library_browse_journey;
 mod library_contrib;
 mod library_duplicates;

@@ -80,7 +80,8 @@ impl Management {
         profile_id: Option<&str>,
         root_id: Option<&str>,
     ) -> Result<LibraryManagementProfile, ManagementError> {
-        let stored = self.settings()?;
+        let raw_stored = self.settings()?;
+        let stored = profile::effective_settings(&raw_stored);
         if let Some(pid) = profile_id.map(str::trim).filter(|s| !s.is_empty()) {
             return stored
                 .profiles

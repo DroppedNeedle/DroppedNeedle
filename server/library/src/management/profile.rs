@@ -159,6 +159,52 @@ pub fn tag_edit_profile(
     Ok(pinned)
 }
 
+/// Return `stored` or the default initial management settings when the
+/// settings row has not been seeded yet on a fresh install.
+pub(crate) fn effective_settings(stored: &LibraryManagement) -> LibraryManagement {
+    if stored.profiles.is_empty() && stored.default_profile_id.is_empty() {
+        settings::initial_settings()
+    } else {
+        stored.clone()
+    }
+}
+
+/// A genre-only reset profile for `ResetCanonical` on `genre`: keeps the
+/// folder's `profile.genres` rules enabled with `mode = GenreMode::Replace`
+/// (so `FillMissing`/`Merge` profiles restore canonical genres onto disk) while
+/// disabling all other metadata, scripts, enrichment, artwork, and organization.
+/// When the folder's profile preserves `genre`, genres are disabled so
+/// artist-wide resets never overwrite preserved genre tags.
+pub fn genre_reset_profile(
+    stored: &LibraryManagement,
+    root_id: &str,
+) -> Result<PinnedProfile, ManagementError> {
+    let mut pinned = pin_assignment(stored, &root_assignment(stored, root_id))?;
+    let profile = &mut pinned.profile;
+    let keep_genre = genre_kept(profile);
+    profile.metadata.enabled = false;
+    profile.metadata.fields.clear();
+    profile.metadata.tagging_script_ids.clear();
+    profile.metadata.preserve_fields.clear();
+    profile.metadata.scrub_unmanaged_tags = false;
+    profile.metadata.normalize_tags = false;
+    if keep_genre {
+        profile.genres.enabled = false;
+    } else {
+        profile.genres.mode = GenreMode::Replace;
+    }
+    profile.enrichment.lyrics.enabled = false;
+    profile.enrichment.replaygain.enabled = false;
+    profile.artwork.embedded_enabled = false;
+    profile.artwork.external_enabled = false;
+    profile.organization.rename_enabled = false;
+    profile.organization.move_enabled = false;
+    profile.organization.move_sidecars = false;
+    profile.revision = settings::profile_revision(profile);
+    pinned.tagging_scripts.clear();
+    Ok(pinned)
+}
+
 /// The folder's own profile, with its folder overrides, that writes tags
 /// only: the profile's fields, scripts, overrides, artwork and lyrics, and
 /// never a rename or a move. The revision is worked out again, so the

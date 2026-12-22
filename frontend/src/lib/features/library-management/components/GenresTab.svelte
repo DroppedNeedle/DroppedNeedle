@@ -6,7 +6,7 @@
 	SaveBar (with Sample Check when saving widens active automatic folders).
 -->
 <script lang="ts">
-	import { Ban, ChevronDown, FileCode2, Search, Sparkles, Tags } from 'lucide-svelte';
+	import { Ban, ChevronDown, Disc3, FileCode2, Search, Sparkles, Tags } from 'lucide-svelte';
 	import { SvelteMap, SvelteSet } from 'svelte/reactivity';
 
 	import {
@@ -45,10 +45,12 @@
 	import SelectionBar from '$lib/ui/SelectionBar.svelte';
 	import StatRow, { type Stat } from '$lib/ui/StatRow.svelte';
 	import StatusChip from '$lib/ui/StatusChip.svelte';
+	import Tabs from '$lib/ui/Tabs.svelte';
 	import TextAreaField from '$lib/ui/TextAreaField.svelte';
 	import ToggleRow from '$lib/ui/ToggleRow.svelte';
 	import UnsavedChangesGuard from '$lib/ui/UnsavedChangesGuard.svelte';
 	import ActivationSampleSheet from './ActivationSampleSheet.svelte';
+	import GenreAlbumQueue from './GenreAlbumQueue.svelte';
 	import GenreImportExportModal from './GenreImportExportModal.svelte';
 	import GenreMapModal from './GenreMapModal.svelte';
 	import GenreStarterModal from './GenreStarterModal.svelte';
@@ -73,6 +75,7 @@
 
 	let selectedProfileId = $state('');
 	let selectedRootId = $state('');
+	let activeSubtab = $state<'mapping' | 'albums'>('mapping');
 	let searchQuery = $state('');
 	let statusFilter = $state<'all' | 'unmapped' | 'mapped' | 'blocked'>('all');
 	let visibleCount = $state(CATALOG_PAGE_SIZE);
@@ -636,452 +639,486 @@
 					{/if}
 				</div>
 
-				{#if modeNote}
-					<Card variant="note" padding="sm">
-						<p class="text-xs text-muted">{modeNote}</p>
-					</Card>
-				{/if}
+				<Tabs
+					look="box"
+					idPrefix="genres-workspace"
+					label="Genre curation views"
+					tabs={[
+						{ id: 'mapping', label: 'Mapping & catalog', icon: Tags },
+						{ id: 'albums', label: 'Album queue', icon: Disc3 }
+					]}
+					selected={activeSubtab}
+					onselect={(id) => (activeSubtab = id)}
+				>
+					{#if activeSubtab === 'albums'}
+						<GenreAlbumQueue profileId={activeProfile.id} rootId={selectedRootId || null} />
+					{:else}
+						<div class="space-y-5">
+							{#if modeNote}
+								<Card variant="note" padding="sm">
+									<p class="text-xs text-muted">{modeNote}</p>
+								</Card>
+							{/if}
 
-				<div class="grid gap-6 xl:grid-cols-[minmax(0,1fr)_24rem]">
-					<!-- Left: Library Genre Catalog -->
-					<section class="min-w-0 space-y-3" aria-labelledby="genres-catalog-heading">
-						<Card variant="bordered" padding="none">
-							<div
-								class="flex flex-col gap-3 border-b border-line p-4 sm:flex-row sm:items-end sm:justify-between"
-							>
-								<div class="min-w-0">
-									<h2 id="genres-catalog-heading" class="text-sm font-semibold text-title">
-										Library genre catalog
-									</h2>
-									<p class="mt-0.5 text-xs text-muted">
-										Every genre tag currently on tracks in your library and what your rules produce.
-									</p>
-								</div>
-								<div class="flex flex-wrap items-center gap-2">
-									<div class="w-full sm:w-48">
-										<Input
-											size="sm"
-											label="Filter genres"
-											placeholder="Filter genres..."
-											icon={Search}
-											bind:value={
-												() => searchQuery,
-												(next) => {
-													searchQuery = next;
-													visibleCount = CATALOG_PAGE_SIZE;
-												}
-											}
-										/>
-									</div>
-									<div class="min-w-0 flex-1 sm:w-36 sm:flex-none">
-										<SelectField
-											bare
-											size="sm"
-											label="Status"
-											options={statusFilterOptions}
-											bind:value={
-												() => statusFilter,
-												(next) => {
-													statusFilter = next;
-													visibleCount = CATALOG_PAGE_SIZE;
-												}
-											}
-										/>
-									</div>
-									<Button
-										variant="outline"
-										size="sm"
-										disabled={visibleItems.length === 0}
-										onclick={toggleSelectVisible}
-									>
-										{allVisibleSelected ? 'Deselect visible' : 'Select visible'}
-									</Button>
-								</div>
-							</div>
-
-							<div class="p-3 sm:p-4">
-								<SelectionBar
-									count={selectedSources.length}
-									label="Selected library genres"
-									onclear={() => (selectedSources = [])}
-								>
-									{#snippet actions()}
-										<Button variant="outline" size="sm" icon={Tags} onclick={openMapForSelected}>
-											Map selected...
-										</Button>
-										<Button variant="outline" size="sm" icon={Ban} onclick={blockSelected}>
-											Block
-										</Button>
-									{/snippet}
-								</SelectionBar>
-
-								<QueryBoundary query={catalogQuery} what="library genre catalog">
-									{#snippet loading()}
-										<div class="space-y-2">
-											<div class="skeleton h-12 rounded-field"></div>
-											<div class="skeleton h-12 rounded-field"></div>
-											<div class="skeleton h-12 rounded-field"></div>
+							<div class="grid gap-6 xl:grid-cols-[minmax(0,1fr)_24rem]">
+								<!-- Left: Library Genre Catalog -->
+								<section class="min-w-0 space-y-3" aria-labelledby="genres-catalog-heading">
+									<Card variant="bordered" padding="none">
+										<div
+											class="flex flex-col gap-3 border-b border-line p-4 sm:flex-row sm:items-end sm:justify-between"
+										>
+											<div class="min-w-0">
+												<h2 id="genres-catalog-heading" class="text-sm font-semibold text-title">
+													Library genre catalog
+												</h2>
+												<p class="mt-0.5 text-xs text-muted">
+													Every genre tag currently on tracks in your library and what your rules
+													produce.
+												</p>
+											</div>
+											<div class="flex flex-wrap items-center gap-2">
+												<div class="w-full sm:w-48">
+													<Input
+														size="sm"
+														label="Filter genres"
+														placeholder="Filter genres..."
+														icon={Search}
+														bind:value={
+															() => searchQuery,
+															(next) => {
+																searchQuery = next;
+																visibleCount = CATALOG_PAGE_SIZE;
+															}
+														}
+													/>
+												</div>
+												<div class="min-w-0 flex-1 sm:w-36 sm:flex-none">
+													<SelectField
+														bare
+														size="sm"
+														label="Status"
+														options={statusFilterOptions}
+														bind:value={
+															() => statusFilter,
+															(next) => {
+																statusFilter = next;
+																visibleCount = CATALOG_PAGE_SIZE;
+															}
+														}
+													/>
+												</div>
+												<Button
+													variant="outline"
+													size="sm"
+													disabled={visibleItems.length === 0}
+													onclick={toggleSelectVisible}
+												>
+													{allVisibleSelected ? 'Deselect visible' : 'Select visible'}
+												</Button>
+											</div>
 										</div>
-									{/snippet}
-									{#snippet children(_loadedCatalog)}
-										{#if (liveCatalog?.items.length ?? 0) === 0}
-											<p class="py-8 text-center text-sm text-muted">
-												No genre tags found in this library yet.
-											</p>
-										{:else if filteredItems.length === 0}
-											<p class="py-8 text-center text-sm text-muted">
-												No genres match this filter.
-											</p>
-										{:else}
-											<div
-												class="max-h-[38rem] overflow-y-auto rounded-field border border-line max-sm:max-h-[26rem]"
-											>
-												<ul class="divide-y divide-line">
-													{#each visibleItems as item (item.folded_name)}
-														{@const checked = selectedSet.has(item.name)}
-														{@const hasExplicitRule = Boolean(findExistingAlias(item.name))}
-														<li
-															class="flex flex-col gap-2 px-3 py-2.5 sm:flex-row sm:items-center sm:justify-between sm:gap-4"
-														>
-															<div class="flex min-w-0 flex-1 items-start gap-2.5 sm:items-center">
-																<input
-																	type="checkbox"
-																	class="checkbox checkbox-sm mt-0.5 shrink-0 sm:mt-0"
-																	aria-label={`Select ${item.name}`}
-																	{checked}
-																	onchange={() => toggleRowSelection(item.name)}
-																/>
-																<div class="min-w-0 flex-1 space-y-0.5">
-																	<div class="flex min-w-0 flex-wrap items-center gap-1.5">
-																		<span
-																			class="min-w-0 break-words text-sm font-medium text-title"
-																		>
-																			{item.name}
-																		</span>
-																		{#if item.variant_count > 1}
-																			<span title={item.raw_spellings.join(', ')}>
-																				<StatusChip tone="neutral" size="xs">
-																					{item.variant_count} spellings
-																				</StatusChip>
-																			</span>
-																		{/if}
-																	</div>
-																	<p class="font-mono text-xs text-muted tabular-nums">
-																		{item.album_count}
-																		{item.album_count === 1 ? 'album' : 'albums'}<span
-																			aria-hidden="true"
-																		>
-																			&nbsp;·&nbsp;
-																		</span>{item.track_count}
-																		{item.track_count === 1 ? 'track' : 'tracks'}
-																	</p>
-																</div>
-															</div>
 
-															<div
-																class="flex min-w-0 max-w-full flex-wrap items-center justify-between gap-2 pl-7 sm:max-w-[55%] sm:flex-nowrap sm:justify-end sm:pl-0"
-															>
-																<div
-																	class="flex min-w-0 flex-wrap items-center gap-1.5 sm:justify-end"
-																>
-																	<span
-																		class="shrink-0 font-mono text-xs text-muted"
-																		aria-hidden="true"
-																	>
-																		-&gt;
-																	</span>
-																	{#if item.status === 'blocked'}
-																		<StatusChip tone="error" size="xs">Blocked</StatusChip>
-																	{:else if item.mapped_to.length === 0}
-																		<StatusChip tone="neutral" size="xs">Unmapped</StatusChip>
-																	{:else}
-																		{#each item.mapped_to as target (target)}
-																			<StatusChip
-																				tone={item.source === 'rule' ||
-																				item.source === 'built_in_hierarchy'
-																					? 'info'
-																					: 'neutral'}
-																				size="xs"
-																				wrap
-																				class="break-words"
-																			>
-																				{target}
-																			</StatusChip>
-																		{/each}
-																	{/if}
-																	<span class="shrink-0 font-mono text-xs text-muted">
-																		{matchSourceLabel(item.source)}
-																	</span>
-																</div>
-																<Button
-																	variant="ghost"
-																	size="xs"
-																	class="shrink-0"
-																	onclick={() => openMapForRow(item)}
-																>
-																	{hasExplicitRule ? 'Edit' : 'Map'}
-																</Button>
-															</div>
-														</li>
-													{/each}
-												</ul>
-												{#if hasMoreItems}
-													<div class="border-t border-line p-2.5 text-center">
-														<Button
-															variant="outline"
-															size="xs"
-															onclick={() => (visibleCount += CATALOG_PAGE_SIZE)}
+										<div class="p-3 sm:p-4">
+											<SelectionBar
+												count={selectedSources.length}
+												label="Selected library genres"
+												onclear={() => (selectedSources = [])}
+											>
+												{#snippet actions()}
+													<Button
+														variant="outline"
+														size="sm"
+														icon={Tags}
+														onclick={openMapForSelected}
+													>
+														Map selected...
+													</Button>
+													<Button variant="outline" size="sm" icon={Ban} onclick={blockSelected}>
+														Block
+													</Button>
+												{/snippet}
+											</SelectionBar>
+
+											<QueryBoundary query={catalogQuery} what="library genre catalog">
+												{#snippet loading()}
+													<div class="space-y-2">
+														<div class="skeleton h-12 rounded-field"></div>
+														<div class="skeleton h-12 rounded-field"></div>
+														<div class="skeleton h-12 rounded-field"></div>
+													</div>
+												{/snippet}
+												{#snippet children(_loadedCatalog)}
+													{#if (liveCatalog?.items.length ?? 0) === 0}
+														<p class="py-8 text-center text-sm text-muted">
+															No genre tags found in this library yet.
+														</p>
+													{:else if filteredItems.length === 0}
+														<p class="py-8 text-center text-sm text-muted">
+															No genres match this filter.
+														</p>
+													{:else}
+														<div
+															class="max-h-[38rem] overflow-y-auto rounded-field border border-line max-sm:max-h-[26rem]"
 														>
-															Show more ({visibleItems.length} / {filteredItems.length})
+															<ul class="divide-y divide-line">
+																{#each visibleItems as item (item.folded_name)}
+																	{@const checked = selectedSet.has(item.name)}
+																	{@const hasExplicitRule = Boolean(findExistingAlias(item.name))}
+																	<li
+																		class="flex flex-col gap-2 px-3 py-2.5 sm:flex-row sm:items-center sm:justify-between sm:gap-4"
+																	>
+																		<div
+																			class="flex min-w-0 flex-1 items-start gap-2.5 sm:items-center"
+																		>
+																			<input
+																				type="checkbox"
+																				class="checkbox checkbox-sm mt-0.5 shrink-0 sm:mt-0"
+																				aria-label={`Select ${item.name}`}
+																				{checked}
+																				onchange={() => toggleRowSelection(item.name)}
+																			/>
+																			<div class="min-w-0 flex-1 space-y-0.5">
+																				<div class="flex min-w-0 flex-wrap items-center gap-1.5">
+																					<span
+																						class="min-w-0 break-words text-sm font-medium text-title"
+																					>
+																						{item.name}
+																					</span>
+																					{#if item.variant_count > 1}
+																						<span title={item.raw_spellings.join(', ')}>
+																							<StatusChip tone="neutral" size="xs">
+																								{item.variant_count} spellings
+																							</StatusChip>
+																						</span>
+																					{/if}
+																				</div>
+																				<p class="font-mono text-xs text-muted tabular-nums">
+																					{item.album_count}
+																					{item.album_count === 1 ? 'album' : 'albums'}<span
+																						aria-hidden="true"
+																					>
+																						&nbsp;·&nbsp;
+																					</span>{item.track_count}
+																					{item.track_count === 1 ? 'track' : 'tracks'}
+																				</p>
+																			</div>
+																		</div>
+
+																		<div
+																			class="flex min-w-0 max-w-full flex-wrap items-center justify-between gap-2 pl-7 sm:max-w-[55%] sm:flex-nowrap sm:justify-end sm:pl-0"
+																		>
+																			<div
+																				class="flex min-w-0 flex-wrap items-center gap-1.5 sm:justify-end"
+																			>
+																				<span
+																					class="shrink-0 font-mono text-xs text-muted"
+																					aria-hidden="true"
+																				>
+																					-&gt;
+																				</span>
+																				{#if item.status === 'blocked'}
+																					<StatusChip tone="error" size="xs">Blocked</StatusChip>
+																				{:else if item.mapped_to.length === 0}
+																					<StatusChip tone="neutral" size="xs">Unmapped</StatusChip>
+																				{:else}
+																					{#each item.mapped_to as target (target)}
+																						<StatusChip
+																							tone={item.source === 'rule' ||
+																							item.source === 'built_in_hierarchy'
+																								? 'info'
+																								: 'neutral'}
+																							size="xs"
+																							wrap
+																							class="break-words"
+																						>
+																							{target}
+																						</StatusChip>
+																					{/each}
+																				{/if}
+																				<span class="shrink-0 font-mono text-xs text-muted">
+																					{matchSourceLabel(item.source)}
+																				</span>
+																			</div>
+																			<Button
+																				variant="ghost"
+																				size="xs"
+																				class="shrink-0"
+																				onclick={() => openMapForRow(item)}
+																			>
+																				{hasExplicitRule ? 'Edit' : 'Map'}
+																			</Button>
+																		</div>
+																	</li>
+																{/each}
+															</ul>
+															{#if hasMoreItems}
+																<div class="border-t border-line p-2.5 text-center">
+																	<Button
+																		variant="outline"
+																		size="xs"
+																		onclick={() => (visibleCount += CATALOG_PAGE_SIZE)}
+																	>
+																		Show more ({visibleItems.length} / {filteredItems.length})
+																	</Button>
+																</div>
+															{/if}
+														</div>
+													{/if}
+												{/snippet}
+											</QueryBoundary>
+										</div>
+									</Card>
+								</section>
+
+								<!-- Right: Genre Rules + Live Paper Test Slip -->
+								<aside class="space-y-4 xl:sticky xl:top-20 xl:self-start" aria-label="Genre rules">
+									<Card as="section" variant="bordered" padding="md">
+										<div class="space-y-4">
+											<div>
+												<h2 class="text-sm font-semibold text-title">Genre rules</h2>
+												<p class="mt-0.5 text-xs text-muted">
+													Shape how genres collapse, case, and filter for "{activeProfile.name}".
+												</p>
+											</div>
+
+											<div class="space-y-3">
+												<ToggleRow
+													label="Write genres"
+													bind:checked={activeProfile.genres.enabled}
+												/>
+
+												{#if activeProfile.genres.enabled}
+													<SelectField
+														label="Write mode"
+														size="sm"
+														options={[
+															{ value: 'fill_missing', label: 'Fill missing' },
+															{ value: 'merge', label: 'Merge' },
+															{ value: 'replace', label: 'Replace' }
+														]}
+														bind:value={activeProfile.genres.mode}
+													/>
+												{/if}
+
+												<ToggleRow
+													label="Collapse subgenres"
+													description="Roll MusicBrainz subgenres up to their broad parent genre."
+													bind:checked={
+														() => Boolean(activeProfile.genres.collapse_subgenres),
+														(on) => {
+															activeProfile.genres.collapse_subgenres = on;
+														}
+													}
+												/>
+
+												<div class="grid gap-3 sm:grid-cols-2">
+													<SelectField
+														label="Casing"
+														size="sm"
+														options={casingOptions}
+														bind:value={
+															() => activeProfile.genres.casing ?? 'vocabulary',
+															(next) => {
+																activeProfile.genres.casing = next;
+															}
+														}
+													/>
+													<NumberField
+														label="Max / track"
+														size="sm"
+														min={1}
+														max={50}
+														bind:value={activeProfile.genres.maximum_count}
+													/>
+												</div>
+											</div>
+
+											<div class="flex flex-wrap items-center gap-2 border-t border-line pt-3">
+												<Button
+													variant="outline"
+													size="sm"
+													icon={Sparkles}
+													onclick={() => (startersOpen = true)}
+												>
+													Starter packs...
+												</Button>
+												<Button
+													variant="outline"
+													size="sm"
+													icon={FileCode2}
+													onclick={() => (importExportOpen = true)}
+												>
+													Import / Export...
+												</Button>
+											</div>
+
+											<details class="border-t border-line pt-3">
+												<summary
+													class="flex cursor-pointer list-none items-center justify-between text-xs font-semibold text-title"
+												>
+													<span>Saved mapping groups ({activeProfile.genres.aliases.length})</span>
+													<ChevronDown class="size-4 text-muted" aria-hidden="true" />
+												</summary>
+												<div class="mt-3 space-y-2.5">
+													{#if savedMappingGroups.length === 0}
+														<p class="text-xs text-muted">
+															No mapping rules yet. Map genres from the catalog or load a starter
+															pack.
+														</p>
+													{:else}
+														{#each savedMappingGroups as group (group.key)}
+															<div
+																class="space-y-1.5 rounded-field border border-line bg-base-200 p-2.5"
+															>
+																<p class="font-mono text-xs font-semibold text-title">
+																	{group.targets.join(', ')}
+																</p>
+																<div class="flex flex-wrap gap-1.5">
+																	{#each group.sources as source (source)}
+																		<NameTag
+																			name={source}
+																			surface="base"
+																			onremove={() => removeAliasesForSources([source])}
+																		/>
+																	{/each}
+																</div>
+															</div>
+														{/each}
+													{/if}
+												</div>
+											</details>
+
+											<details class="border-t border-line pt-3">
+												<summary
+													class="flex cursor-pointer list-none items-center justify-between text-xs font-semibold text-title"
+												>
+													<span>Lists and local tags</span>
+													<ChevronDown class="size-4 text-muted" aria-hidden="true" />
+												</summary>
+												<div class="mt-3 space-y-3">
+													<ToggleRow
+														label="Canonicalize genre names"
+														bind:checked={activeProfile.genres.canonicalize}
+													/>
+													<ToggleRow
+														label="Use existing local tags"
+														description="Include file tags so unmatched albums can normalize their genres."
+														bind:checked={
+															() => activeProfile.genres.sources.includes('existing_local'),
+															(on) => {
+																activeProfile.genres.sources = toggled(
+																	activeProfile.genres.sources,
+																	'existing_local',
+																	on
+																);
+															}
+														}
+													/>
+													<TextAreaField
+														label="Denylist (one per line)"
+														rows={2}
+														value={activeProfile.genres.denylist.join('\n')}
+														oninput={(text) => {
+															activeProfile.genres.denylist = lines(text);
+														}}
+													/>
+													<TextAreaField
+														label="Allowlist (one per line)"
+														rows={2}
+														value={activeProfile.genres.allowlist.join('\n')}
+														oninput={(text) => {
+															activeProfile.genres.allowlist = lines(text);
+														}}
+													/>
+													<TextAreaField
+														label="Preferred casing (one per line)"
+														rows={2}
+														value={activeProfile.genres.preferred_casing.join('\n')}
+														oninput={(text) => {
+															activeProfile.genres.preferred_casing = lines(text);
+														}}
+													/>
+												</div>
+											</details>
+										</div>
+									</Card>
+
+									<PaperPanel>
+										{#snippet head()}
+											<div class="flex items-center justify-between gap-2 px-4 py-2.5">
+												<h3 class="font-mono text-xs font-semibold tracking-wider uppercase">
+													Test a genre list
+												</h3>
+												<span class="font-mono text-xs text-muted tabular-nums">
+													max {activeProfile.genres.maximum_count}
+												</span>
+											</div>
+										{/snippet}
+
+										<div class="space-y-3 p-4">
+											<TextAreaField
+												label="Genres to test"
+												rows={2}
+												placeholder="Pop/Rock, hip hop, indie pop, r&b, seen live"
+												value={testInput}
+												oninput={(text) => (testInput = text)}
+											/>
+
+											<div class="space-y-1.5">
+												<p class="font-mono text-xs tracking-wider text-muted uppercase">Result</p>
+												{#if testGenresList.length === 0}
+													<p class="text-xs text-muted">
+														Type comma-separated genres above to preview your rules.
+													</p>
+												{:else if testPreviewQuery.isError}
+													<div class="flex flex-wrap items-center justify-between gap-2">
+														<p class="text-xs text-error" role="alert">
+															Could not preview these genres.
+														</p>
+														<Button
+															variant="paper"
+															size="xs"
+															onclick={() => void testPreviewQuery.refetch()}
+														>
+															Retry
 														</Button>
 													</div>
+												{:else if liveTestPreview}
+													{#if liveTestPreview.output_genres.length === 0}
+														<p class="text-xs text-muted">All input genres were filtered out.</p>
+													{:else}
+														<ol class="flex flex-wrap gap-1.5">
+															{#each liveTestPreview.output_genres as genre, index (genre)}
+																<li class="min-w-0 max-w-full">
+																	<StatusChip tone="neutral" size="xs" wrap class="break-words">
+																		{index + 1}. {genre}
+																	</StatusChip>
+																</li>
+															{/each}
+														</ol>
+													{/if}
+													{#if liveTestPreview.excluded_by_limit.length > 0}
+														<p class="text-xs text-warning">
+															Excluded by limit: {liveTestPreview.excluded_by_limit.join(', ')}
+														</p>
+													{/if}
+												{:else if testPreviewQuery.isPending}
+													<div class="skeleton h-6 w-40 rounded-field"></div>
 												{/if}
 											</div>
-										{/if}
-									{/snippet}
-								</QueryBoundary>
-							</div>
-						</Card>
-					</section>
-
-					<!-- Right: Genre Rules + Live Paper Test Slip -->
-					<aside class="space-y-4 xl:sticky xl:top-20 xl:self-start" aria-label="Genre rules">
-						<Card as="section" variant="bordered" padding="md">
-							<div class="space-y-4">
-								<div>
-									<h2 class="text-sm font-semibold text-title">Genre rules</h2>
-									<p class="mt-0.5 text-xs text-muted">
-										Shape how genres collapse, case, and filter for "{activeProfile.name}".
-									</p>
-								</div>
-
-								<div class="space-y-3">
-									<ToggleRow label="Write genres" bind:checked={activeProfile.genres.enabled} />
-
-									{#if activeProfile.genres.enabled}
-										<SelectField
-											label="Write mode"
-											size="sm"
-											options={[
-												{ value: 'fill_missing', label: 'Fill missing' },
-												{ value: 'merge', label: 'Merge' },
-												{ value: 'replace', label: 'Replace' }
-											]}
-											bind:value={activeProfile.genres.mode}
-										/>
-									{/if}
-
-									<ToggleRow
-										label="Collapse subgenres"
-										description="Roll MusicBrainz subgenres up to their broad parent genre."
-										bind:checked={
-											() => Boolean(activeProfile.genres.collapse_subgenres),
-											(on) => {
-												activeProfile.genres.collapse_subgenres = on;
-											}
-										}
-									/>
-
-									<div class="grid gap-3 sm:grid-cols-2">
-										<SelectField
-											label="Casing"
-											size="sm"
-											options={casingOptions}
-											bind:value={
-												() => activeProfile.genres.casing ?? 'vocabulary',
-												(next) => {
-													activeProfile.genres.casing = next;
-												}
-											}
-										/>
-										<NumberField
-											label="Max / track"
-											size="sm"
-											min={1}
-											max={50}
-											bind:value={activeProfile.genres.maximum_count}
-										/>
-									</div>
-								</div>
-
-								<div class="flex flex-wrap items-center gap-2 border-t border-line pt-3">
-									<Button
-										variant="outline"
-										size="sm"
-										icon={Sparkles}
-										onclick={() => (startersOpen = true)}
-									>
-										Starter packs...
-									</Button>
-									<Button
-										variant="outline"
-										size="sm"
-										icon={FileCode2}
-										onclick={() => (importExportOpen = true)}
-									>
-										Import / Export...
-									</Button>
-								</div>
-
-								<details class="border-t border-line pt-3">
-									<summary
-										class="flex cursor-pointer list-none items-center justify-between text-xs font-semibold text-title"
-									>
-										<span>Saved mapping groups ({activeProfile.genres.aliases.length})</span>
-										<ChevronDown class="size-4 text-muted" aria-hidden="true" />
-									</summary>
-									<div class="mt-3 space-y-2.5">
-										{#if savedMappingGroups.length === 0}
-											<p class="text-xs text-muted">
-												No mapping rules yet. Map genres from the catalog or load a starter pack.
-											</p>
-										{:else}
-											{#each savedMappingGroups as group (group.key)}
-												<div class="space-y-1.5 rounded-field border border-line bg-base-200 p-2.5">
-													<p class="font-mono text-xs font-semibold text-title">
-														{group.targets.join(', ')}
-													</p>
-													<div class="flex flex-wrap gap-1.5">
-														{#each group.sources as source (source)}
-															<NameTag
-																name={source}
-																surface="base"
-																onremove={() => removeAliasesForSources([source])}
-															/>
-														{/each}
-													</div>
-												</div>
-											{/each}
-										{/if}
-									</div>
-								</details>
-
-								<details class="border-t border-line pt-3">
-									<summary
-										class="flex cursor-pointer list-none items-center justify-between text-xs font-semibold text-title"
-									>
-										<span>Lists and local tags</span>
-										<ChevronDown class="size-4 text-muted" aria-hidden="true" />
-									</summary>
-									<div class="mt-3 space-y-3">
-										<ToggleRow
-											label="Canonicalize genre names"
-											bind:checked={activeProfile.genres.canonicalize}
-										/>
-										<ToggleRow
-											label="Use existing local tags"
-											description="Include file tags so unmatched albums can normalize their genres."
-											bind:checked={
-												() => activeProfile.genres.sources.includes('existing_local'),
-												(on) => {
-													activeProfile.genres.sources = toggled(
-														activeProfile.genres.sources,
-														'existing_local',
-														on
-													);
-												}
-											}
-										/>
-										<TextAreaField
-											label="Denylist (one per line)"
-											rows={2}
-											value={activeProfile.genres.denylist.join('\n')}
-											oninput={(text) => {
-												activeProfile.genres.denylist = lines(text);
-											}}
-										/>
-										<TextAreaField
-											label="Allowlist (one per line)"
-											rows={2}
-											value={activeProfile.genres.allowlist.join('\n')}
-											oninput={(text) => {
-												activeProfile.genres.allowlist = lines(text);
-											}}
-										/>
-										<TextAreaField
-											label="Preferred casing (one per line)"
-											rows={2}
-											value={activeProfile.genres.preferred_casing.join('\n')}
-											oninput={(text) => {
-												activeProfile.genres.preferred_casing = lines(text);
-											}}
-										/>
-									</div>
-								</details>
-							</div>
-						</Card>
-
-						<PaperPanel>
-							{#snippet head()}
-								<div class="flex items-center justify-between gap-2 px-4 py-2.5">
-									<h3 class="font-mono text-xs font-semibold tracking-wider uppercase">
-										Test a genre list
-									</h3>
-									<span class="font-mono text-xs text-muted tabular-nums">
-										max {activeProfile.genres.maximum_count}
-									</span>
-								</div>
-							{/snippet}
-
-							<div class="space-y-3 p-4">
-								<TextAreaField
-									label="Genres to test"
-									rows={2}
-									placeholder="Pop/Rock, hip hop, indie pop, r&b, seen live"
-									value={testInput}
-									oninput={(text) => (testInput = text)}
-								/>
-
-								<div class="space-y-1.5">
-									<p class="font-mono text-xs tracking-wider text-muted uppercase">Result</p>
-									{#if testGenresList.length === 0}
-										<p class="text-xs text-muted">
-											Type comma-separated genres above to preview your rules.
-										</p>
-									{:else if testPreviewQuery.isError}
-										<div class="flex flex-wrap items-center justify-between gap-2">
-											<p class="text-xs text-error" role="alert">Could not preview these genres.</p>
-											<Button
-												variant="paper"
-												size="xs"
-												onclick={() => void testPreviewQuery.refetch()}
-											>
-												Retry
-											</Button>
 										</div>
-									{:else if liveTestPreview}
-										{#if liveTestPreview.output_genres.length === 0}
-											<p class="text-xs text-muted">All input genres were filtered out.</p>
-										{:else}
-											<ol class="flex flex-wrap gap-1.5">
-												{#each liveTestPreview.output_genres as genre, index (genre)}
-													<li class="min-w-0 max-w-full">
-														<StatusChip tone="neutral" size="xs" wrap class="break-words">
-															{index + 1}. {genre}
-														</StatusChip>
-													</li>
-												{/each}
-											</ol>
-										{/if}
-										{#if liveTestPreview.excluded_by_limit.length > 0}
-											<p class="text-xs text-warning">
-												Excluded by limit: {liveTestPreview.excluded_by_limit.join(', ')}
-											</p>
-										{/if}
-									{:else if testPreviewQuery.isPending}
-										<div class="skeleton h-6 w-40 rounded-field"></div>
-									{/if}
-								</div>
-							</div>
 
-							{#snippet foot()}
-								<p class="px-4 py-2.5 text-xs text-muted">
-									Nothing is written to files here. Save rules, then run Organize.
-								</p>
-							{/snippet}
-						</PaperPanel>
-					</aside>
-				</div>
+										{#snippet foot()}
+											<p class="px-4 py-2.5 text-xs text-muted">
+												Nothing is written to files here. Save rules, then run Organize.
+											</p>
+										{/snippet}
+									</PaperPanel>
+								</aside>
+							</div>
+						</div>
+					{/if}
+				</Tabs>
 			</div>
 
 			<SaveBar

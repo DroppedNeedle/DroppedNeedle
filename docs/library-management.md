@@ -296,14 +296,25 @@ With the profile's Genres section on, the genre tag is filled from the sources y
 
 "Fill missing" leaves files that already have a genre untouched (spelling, count and format included) and only fills files with none. "Merge" keeps the file's existing genres as written and appends missing normalized provider genres up to the maximum count without truncating existing genres. "Replace" overwrites the file's genres with normalized genres. When ListenBrainz can't be reached and only MusicBrainz or existing local tags answered under "Replace" on a matched album, the file keeps its genres as written and the preview says why (a cache-only preview did not ask, so it only lists the genres as still to do). A source switched off in Settings is not asked: the genres come from the other sources, with no warning. ListenBrainz needs no account and is asked unless an admin turned its recommendations off under Settings > Services > ListenBrainz; its answer for an album is kept for two weeks. As ListenBrainz is on by default, the default profile (MusicBrainz, then ListenBrainz) also writes ListenBrainz's genres when automatic management next takes an album.
 
-The **Genres** tab gives admins a dedicated workspace for curating these rules per rule set (and optionally filtered to one library folder):
+The **Genres** tab gives admins a dedicated workspace for curating these rules per rule set (and optionally filtered to one library folder), split into **Mapping & catalog** and **Album queue**:
 
 - **Library genre catalog**: lists every distinct genre currently tagged in the library (grouping case variants with exact album and track counts), shows what the active draft rules map each tag to, and supports multi-select bulk mapping and blocking.
 - **Live test slip**: paste any comma-separated genre list to preview the exact ordered output and any genres trimmed by the maximum count without touching files.
 - **Starter packs**: load or merge curated, editable packs (**Broad canonical** for ~28 broad Title Case genres with rollup, or **Primary + subgenre** for ordered two-tag mappings).
 - **Import and export**: import JSON or YAML rules (DroppedNeedle format, beets `genres-tree.yaml`, or flat source-to-target and group-to-sources maps) and export either your draft rules or a template containing your library's current genres.
+- **Album queue**: filters albums needing genre review (**Needs review**, **Untagged**, **Unmapped**, **Mixed**, **Overridden**, or **All**) with search and **Edit genres** opening the assisted album genre editor (with **Save & next** to step through the queue).
 
-Edits in the **Genres** tab stay in the shared rule draft until you save. Saving changes that widen automatic writes on an active folder goes through the same 5-album sample check as the **Rules** tab.
+Edits in **Mapping & catalog** stay in the shared rule draft until you save. Saving changes that widen automatic writes on an active folder goes through the same 5-album sample check as the **Rules** tab.
+
+### Assisted album genre editor
+
+Admins can edit an album's genres directly from **Edit genres...** in the album page `...` menu (next to **Organize this album...**) or from **Library Management > Genres > Album queue**:
+
+- **Ordered genres**: add canonical genres from the profile vocabulary, existing library genres, or free-text tags, and reorder them (`#1` becomes the primary genre).
+- **Zero-network open and on-demand suggestions**: opening the editor makes no outbound network requests and shows only locally cached MusicBrainz and ListenBrainz suggestions (mapped through your active genre rules). Press **Fetch latest** to look up uncached MusicBrainz or ListenBrainz genres on demand, or open **RateYourMusic** in a new tab to look up the release manually.
+- **Override modes**: **Save override** writes the genres and keeps an album-level override so later Organize runs leave them alone (replacing any track-level genre overrides on that album); **Write once** writes tags without saving an override; **Reset to rules** (on matched albums with genre rules enabled) drops the override and restores rule-projected genres onto disk, while **Clear override** (on unmatched albums or when genre rules are off) removes the saved override without rewriting files.
+- **Apply to all albums by artist**: opt-in toggle (off by default) that starts a background job updating every writable album by that album artist while skipping folders set to keep their own tags or excluded paths. Every album write is confirmed on a paper dialog first and supports per-album Undo (putting both files and prior album or track genre overrides back).
+- **ID3v2.3 notice**: when an album contains ID3v2.3 MP3 files and more than one genre is selected, the editor notes before writing that saving multiple genres upgrades those MP3 tags to ID3v2.4.
 
 ### ReplayGain
 

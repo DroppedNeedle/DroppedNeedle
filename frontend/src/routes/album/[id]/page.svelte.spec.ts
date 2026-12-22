@@ -1819,6 +1819,7 @@ describe('per-copy album switcher and admin merge', () => {
 		await expect
 			.element(page.getByRole('menuitem', { name: 'Organize this album...' }))
 			.toBeVisible();
+		await expect.element(page.getByRole('menuitem', { name: 'Edit genres...' })).toBeVisible();
 		adminView.unmount();
 
 		api.use({
@@ -1849,6 +1850,9 @@ describe('per-copy album switcher and admin merge', () => {
 		await page.getByLabelText('More album actions').click();
 		await expect
 			.element(page.getByRole('menuitem', { name: 'Organize this album...' }))
+			.not.toBeInTheDocument();
+		await expect
+			.element(page.getByRole('menuitem', { name: 'Edit genres...' }))
 			.not.toBeInTheDocument();
 		keptView.unmount();
 
@@ -1888,6 +1892,9 @@ describe('per-copy album switcher and admin merge', () => {
 		await page.getByLabelText('More album actions').click();
 		await expect
 			.element(page.getByRole('menuitem', { name: 'Organize this album...' }))
+			.not.toBeInTheDocument();
+		await expect
+			.element(page.getByRole('menuitem', { name: 'Edit genres...' }))
 			.not.toBeInTheDocument();
 	});
 });

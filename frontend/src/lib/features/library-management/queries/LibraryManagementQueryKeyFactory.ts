@@ -1,5 +1,6 @@
 import { ADMIN, key, userScope } from '$lib/queries/keys';
 import type {
+	GenreCleanupAlbumsParams,
 	LibraryManagementHistoryParams,
 	LibraryManagementPlanAlbumParams,
 	LibraryManagementPlanItemParams,
@@ -118,5 +119,19 @@ export const LibraryManagementQueryKeyFactory = {
 	genreStarters: (userId: UserId) =>
 		[...LibraryManagementQueryKeyFactory.user(userId), 'genre-starters'] as const,
 	genrePreview: (userId: UserId, fingerprint: string) =>
-		[...LibraryManagementQueryKeyFactory.user(userId), 'genre-preview', fingerprint] as const
+		[...LibraryManagementQueryKeyFactory.user(userId), 'genre-preview', fingerprint] as const,
+	albumGenreEditor: (userId: UserId, albumId: string) =>
+		[...LibraryManagementQueryKeyFactory.user(userId), 'album-genre-editor', albumId] as const,
+	genreAlbumQueue: (userId: UserId, params: GenreCleanupAlbumsParams) =>
+		[
+			...LibraryManagementQueryKeyFactory.user(userId),
+			'genre-album-queue',
+			{
+				filter: params.filter ?? 'needs_review',
+				search: params.search?.trim() || null,
+				rootId: params.rootId ?? null,
+				profileId: params.profileId ?? null,
+				limit: params.limit ?? 50
+			}
+		] as const
 };

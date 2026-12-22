@@ -9,6 +9,7 @@
 		Link,
 		Pencil,
 		Play,
+		Tags,
 		Trash2
 	} from 'lucide-svelte';
 	import { createShareLink } from '$lib/features/profile/queries/shares.svelte';
@@ -23,6 +24,7 @@
 	import EditionPlate from '$lib/features/library/components/edition/EditionPlate.svelte';
 	import { editionSheet } from '$lib/features/library/components/edition/editionSheetState.svelte';
 	import FoundOnDiscover from '$lib/features/discover/components/FoundOnDiscover.svelte';
+	import AlbumGenreEditorModal from '$lib/features/library-management/components/AlbumGenreEditorModal.svelte';
 	import AlbumGroupingDialog from '$lib/features/library-management/components/AlbumGroupingDialog.svelte';
 	import SingleAlbumOrganizeModal from '$lib/features/library-management/components/SingleAlbumOrganizeModal.svelte';
 	import LocalAlbumTrackList from '$lib/features/library/components/LocalAlbumTrackList.svelte';
@@ -233,6 +235,16 @@
 	let organizeFilesOpen = $state(false);
 	let organizeFilesAlbumId = $state('');
 	let organizeFilesAlbumTitle = $state('');
+	let genreEditorOpen = $state(false);
+	let genreEditorAlbumId = $state('');
+	let genreEditorAlbumTitle = $state('');
+
+	function openAlbumGenreEditor(targetAlbumId: string, title?: string): void {
+		if (!authStore.isAdmin || !targetAlbumId) return;
+		genreEditorAlbumId = targetAlbumId;
+		genreEditorAlbumTitle = title ?? album?.title ?? '';
+		genreEditorOpen = true;
+	}
 	let removeDialogOpen = $state(false);
 	let forgetDialogOpen = $state(false);
 
@@ -289,11 +301,18 @@
 				});
 			}
 			if (canManageFiles && album) {
-				items.push({
-					label: 'Organize this album...',
-					icon: FolderCog,
-					onclick: () => openSingleAlbumOrganize(album.id, album.title)
-				});
+				items.push(
+					{
+						label: 'Organize this album...',
+						icon: FolderCog,
+						onclick: () => openSingleAlbumOrganize(album.id, album.title)
+					},
+					{
+						label: 'Edit genres...',
+						icon: Tags,
+						onclick: () => openAlbumGenreEditor(album.id, album.title)
+					}
+				);
 			}
 			items.push(
 				{ label: 'Split album...', icon: FolderTree, onclick: () => organization?.start('split') },
@@ -592,6 +611,13 @@
 					albumTitle={organizeFilesAlbumTitle}
 					hasMusicBrainzLink={Boolean(album?.release_mbid || album?.release_group_mbid)}
 					releaseGroupMbid={album?.release_group_mbid ?? null}
+				/>
+			{/if}
+			{#if genreEditorAlbumId}
+				<AlbumGenreEditorModal
+					bind:open={genreEditorOpen}
+					albumId={genreEditorAlbumId}
+					albumTitle={genreEditorAlbumTitle}
 				/>
 			{/if}
 		{/if}

@@ -458,6 +458,9 @@ pub struct MbReleaseGroup {
     /// Tags, under the `tags` include.
     #[serde(default)]
     pub tags: Vec<Tag>,
+    /// Community genres, under the `genres` include.
+    #[serde(default)]
+    pub genres: Vec<MbGenre>,
     /// Relationships, under the relation includes.
     #[serde(default)]
     pub relations: Vec<Relation>,

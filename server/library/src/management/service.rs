@@ -853,8 +853,10 @@ impl Management {
 
         // Tag-edit jobs check touched root policy revisions (which catches
         // root removal, policy change, or new Excluded path rules under the
-        // touched root without staling on unrelated roots).
-        if intent.tag_edit.is_some() {
+        // touched root without staling on unrelated roots). When ResetCanonical
+        // re-projects genres from profile rules, also check the pinned
+        // genre-reset profile revisions against live settings.
+        if let Some(edit) = intent.tag_edit.as_ref() {
             if !intent.touched_root_policy_revisions.is_empty() {
                 let root_changed =
                     intent
@@ -877,6 +879,60 @@ impl Management {
                     "The library folders or their rules changed after this preview was made."
                         .to_owned(),
                 );
+            }
+            if edit.mode == TagEditMode::ResetCanonical
+                && edit.fields.iter().any(|field| field.field_name == "genre")
+            {
+                match self.readable_settings() {
+                    Some(raw_stored) => {
+                        let stored = profile::effective_settings(&raw_stored);
+                        match Self::pinned(snapshot) {
+                            Ok(pinned) if pinned.has_root_profiles() => {
+                                let changed =
+                                    pinned.root_profiles.iter().any(|(root_id, expected)| {
+                                        profile::genre_reset_profile(&stored, root_id).map_or(
+                                            true,
+                                            |live| {
+                                                live.profile.id != expected.profile.id
+                                                    || live.profile.revision
+                                                        != expected.profile.revision
+                                            },
+                                        )
+                                    });
+                                if changed {
+                                    found.push(
+                                        "The management profile changed after this preview was made."
+                                            .to_owned(),
+                                    );
+                                }
+                            }
+                            Ok(pinned) if pinned.profile.genres.enabled => {
+                                let roots: Vec<&String> =
+                                    intent.touched_root_policy_revisions.keys().collect();
+                                let changed = roots.iter().any(|root_id| {
+                                    profile::genre_reset_profile(&stored, root_id).map_or(
+                                        true,
+                                        |live| {
+                                            live.profile.id != pinned.profile.id
+                                                || live.profile.revision != pinned.profile.revision
+                                        },
+                                    )
+                                });
+                                if changed {
+                                    found.push(
+                                        "The management profile changed after this preview was made."
+                                            .to_owned(),
+                                    );
+                                }
+                            }
+                            Ok(_) => {}
+                            Err(_) => found.push(
+                                "The management profile snapshot could not be read.".to_owned(),
+                            ),
+                        }
+                    }
+                    None => found.push("Library Management settings could not be read.".to_owned()),
+                }
             }
             return found;
         }
@@ -1684,13 +1740,27 @@ impl Management {
             {
                 // The files already hold these values: only the kept
                 // override changes.
-                store::save_tag_edit(
-                    tx,
-                    &edit,
-                    job_id,
-                    current.requested_by_user_id.as_deref(),
-                    now,
-                )?;
+                if edit.album_snapshots.is_empty() {
+                    store::save_tag_edit(
+                        tx,
+                        &edit,
+                        &edit.local_album_id,
+                        job_id,
+                        current.requested_by_user_id.as_deref(),
+                        now,
+                    )?;
+                } else {
+                    for album_id in store::unchanged_clean_albums(tx, job_id)? {
+                        store::save_tag_edit(
+                            tx,
+                            &edit,
+                            &album_id,
+                            job_id,
+                            current.requested_by_user_id.as_deref(),
+                            now,
+                        )?;
+                    }
+                }
                 store::complete_without_work(tx, job_id, "TAG_EDIT_SAVED", now)?;
                 store::record_apply_key(tx, job_id, idempotency_key)?;
                 return jobs::job(tx, job_id)?.ok_or(ManagementError::NotFound(
@@ -3198,6 +3268,26 @@ impl Management {
                                         let mut updated_intent = store::snapshot(tx, job_id)?
                                             .map(|s| s.intent())
                                             .unwrap_or_else(|| snapshot.intent());
+                                        if let Some(edit) = updated_intent
+                                            .tag_edit
+                                            .as_ref()
+                                            .filter(|edit| edit.mode != TagEditMode::WriteOnce)
+                                        {
+                                            // Commit overrides for clean unchanged albums in this
+                                            // multi-album tag edit while writable albums queue.
+                                            for album_id in
+                                                store::unchanged_clean_albums(tx, job_id)?
+                                            {
+                                                store::save_tag_edit(
+                                                    tx,
+                                                    edit,
+                                                    &album_id,
+                                                    job_id,
+                                                    snapshot.job.requested_by_user_id.as_deref(),
+                                                    now,
+                                                )?;
+                                            }
+                                        }
                                         updated_intent.applied_selection =
                                             Some(ApplySelection::default());
                                         store::set_intent(tx, job_id, &updated_intent, now)?;
@@ -3215,14 +3305,43 @@ impl Management {
                                     Ok(_) => {
                                         if summary.blocked_count == 0 && summary.stale_count == 0 {
                                             store::set_mode(tx, job_id, JobMode::Apply.as_str())?;
-                                            store::complete_without_work(
-                                                tx,
-                                                job_id,
-                                                "MANAGEMENT_UNCHANGED",
-                                                now,
-                                            )?;
-                                            let ordinals = store::bundle_ordinals(tx, job_id)?;
-                                            DirectFinish::Unchanged(ordinals)
+                                            if let Some(edit) = snapshot.intent().tag_edit.as_ref()
+                                            {
+                                                let code = if edit.mode != TagEditMode::WriteOnce {
+                                                    for album_id in
+                                                        store::unchanged_clean_albums(tx, job_id)?
+                                                    {
+                                                        store::save_tag_edit(
+                                                            tx,
+                                                            edit,
+                                                            &album_id,
+                                                            job_id,
+                                                            snapshot
+                                                                .job
+                                                                .requested_by_user_id
+                                                                .as_deref(),
+                                                            now,
+                                                        )?;
+                                                    }
+                                                    "TAG_EDIT_SAVED"
+                                                } else {
+                                                    "MANAGEMENT_UNCHANGED"
+                                                };
+                                                store::complete_without_work(
+                                                    tx, job_id, code, now,
+                                                )?;
+                                                // Never mark tag-edit albums as profile-organized.
+                                                DirectFinish::Unchanged(Vec::new())
+                                            } else {
+                                                store::complete_without_work(
+                                                    tx,
+                                                    job_id,
+                                                    "MANAGEMENT_UNCHANGED",
+                                                    now,
+                                                )?;
+                                                let ordinals = store::bundle_ordinals(tx, job_id)?;
+                                                DirectFinish::Unchanged(ordinals)
+                                            }
                                         } else {
                                             DirectFinish::ParkedBlocked
                                         }
@@ -3658,7 +3777,14 @@ impl Management {
                 Ok::<_, ManagementError>(())
             })?;
         let person = snapshot.origin == Origin::Manual.as_str();
-        let live = if !person || intent.fetch_online || intent.direct_apply {
+        let is_tag_edit = intent.tag_edit.is_some();
+        let live = if is_tag_edit {
+            if intent.fetch_online {
+                LiveSources::ALL
+            } else {
+                LiveSources::NONE
+            }
+        } else if !person || intent.fetch_online || intent.direct_apply {
             LiveSources::ALL
         } else {
             LiveSources::NONE
@@ -3678,17 +3804,20 @@ impl Management {
             // A folder, an artist or a filter is wide whatever it holds
             // today; albums or tracks are wide once they span two albums.
             // Direct organize always enforces wide safety gates even for one album.
-            wide: intent.direct_apply
-                || albums
-                    .iter()
-                    .map(|scope| scope.album_id.as_str())
-                    .collect::<std::collections::HashSet<_>>()
-                    .len()
-                    > 1
-                || matches!(
-                    selection.kind,
-                    SelectionKind::Roots | SelectionKind::Artists | SelectionKind::Filter
-                ),
+            // Explicit tag edits never take wide hold gates (read-only roots are
+            // skipped upfront when building multi-album genre edits).
+            wide: !is_tag_edit
+                && (intent.direct_apply
+                    || albums
+                        .iter()
+                        .map(|scope| scope.album_id.as_str())
+                        .collect::<std::collections::HashSet<_>>()
+                        .len()
+                        > 1
+                    || matches!(
+                        selection.kind,
+                        SelectionKind::Roots | SelectionKind::Artists | SelectionKind::Filter
+                    )),
             activation_dry_run: is_activation_dry_run,
             live,
             persist_side_effects: true,
@@ -3803,7 +3932,7 @@ impl Management {
                 })
                 .collect();
             let capture_before_plan =
-                !is_activation_dry_run && (skip_organized || intent.direct_apply);
+                !is_activation_dry_run && !is_tag_edit && (skip_organized || intent.direct_apply);
             let before_plan = if skip_organized {
                 if self.already_organized(
                     &effective_scope.album_id,
@@ -3869,6 +3998,33 @@ impl Management {
                 person,
                 intent.edition.as_ref(),
             )?;
+            if is_tag_edit
+                && intent.tag_edit.as_ref().is_some_and(|edit| {
+                    edit.mode == TagEditMode::ResetCanonical
+                        && edit.fields.iter().any(|field| field.field_name == "genre")
+                })
+                && items.iter().any(|item| {
+                    item.eligibility.writes()
+                        && item
+                            .diff
+                            .deferred_sources
+                            .iter()
+                            .any(|source| source == "listenbrainz")
+                })
+            {
+                let reason = ItemReason {
+                    code: "SOURCES_DEFERRED".to_owned(),
+                    message: "ListenBrainz genres could not be loaded right now, so the saved genre override was kept."
+                        .to_owned(),
+                    action: "Try again shortly or turn off ListenBrainz in your genre sources."
+                        .to_owned(),
+                };
+                for item in &mut items {
+                    if item.eligibility.writes() {
+                        item.block(reason.clone());
+                    }
+                }
+            }
             if held {
                 self.hold_changed(
                     &effective_scope.album_id,
@@ -3888,7 +4044,10 @@ impl Management {
             // or by another tool) are read once, not by every wide preview.
             // Unconfirmed activation dry runs preview proposed settings and
             // must never mark albums organized.
-            if !is_activation_dry_run && let Some(before_plan) = &before_plan {
+            if !is_activation_dry_run
+                && !is_tag_edit
+                && let Some(before_plan) = &before_plan
+            {
                 let record_mode = if intent.direct_apply {
                     RecordMode::DirectApply
                 } else if intent.stale_rules_only {

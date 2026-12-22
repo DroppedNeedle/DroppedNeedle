@@ -153,6 +153,21 @@ pub trait EnrichmentPort: Send + Sync {
     ) -> BoxFuture<'a, CachePeek<Vec<Candidate>>> {
         Box::pin(async { CachePeek::Uncached })
     }
+    /// Cache-only peek for MusicBrainz release-group genres or tags (never dials out).
+    fn peek_musicbrainz_release_group_tags<'a>(
+        &'a self,
+        _release_group_mbid: &'a str,
+    ) -> BoxFuture<'a, CachePeek<Vec<Candidate>>> {
+        Box::pin(async { CachePeek::Uncached })
+    }
+    /// Explicit user-initiated MusicBrainz release-group genre lookup, cached
+    /// and singleflight-coalesced through the provider cache store.
+    fn fetch_musicbrainz_release_group_genres<'a>(
+        &'a self,
+        _release_group_mbid: &'a str,
+    ) -> BoxFuture<'a, Result<Vec<Candidate>, String>> {
+        Box::pin(async { Ok(Vec::new()) })
+    }
     /// `background` asks at background priority (automatic runs).
     fn lyrics<'a>(
         &'a self,

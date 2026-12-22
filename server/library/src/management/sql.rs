@@ -1340,6 +1340,77 @@ droppedneedle_kernel::sql! {
         WHERE a.root_id = ?1 AND " + (owned_album!("a")) + " \
         GROUP BY a.id \
         ORDER BY a.id";
+    /// Drop all track-level overrides for field `?2` on indexed tracks of album `?1`.
+    pub(super) DROP_ALBUM_TRACK_OVERRIDES = "DELETE FROM library_management_overrides \
+        WHERE subject_kind = 'track' \
+          AND field_name = ?2 \
+          AND local_track_id IN (SELECT id FROM local_tracks WHERE local_album_id = ?1)";
+    /// Batched album-level overrides for album ids in JSON array `?1` (optionally filtered to field `?2`).
+    pub(super) ALBUM_OVERRIDES_FOR_ALBUMS = "SELECT o.local_album_id, o.id, o.field_name, o.mode, o.value_json, o.row_revision \
+        FROM json_each(?1) a \
+        CROSS JOIN library_management_overrides o \
+          ON o.local_album_id = a.value AND o.subject_kind = 'album' \
+        WHERE (?2 IS NULL OR o.field_name = ?2) \
+        ORDER BY o.local_album_id, o.field_name, o.id";
+    /// Batched track-level overrides for album ids in JSON array `?1` (optionally filtered to field `?2`).
+    pub(super) ALBUM_TRACK_OVERRIDES_FOR_ALBUMS = "SELECT t.local_album_id, o.local_track_id, o.id, o.field_name, o.mode, o.value_json, o.row_revision \
+        FROM json_each(?1) a \
+        CROSS JOIN local_tracks t ON t.local_album_id = a.value AND +t.availability = 'indexed' \
+        JOIN library_management_overrides o \
+          ON o.local_track_id = t.id AND o.subject_kind = 'track' \
+        WHERE (?2 IS NULL OR o.field_name = ?2) \
+        ORDER BY t.local_album_id, t.id, o.field_name, o.id";
+    /// Clean non-blocked bundles in job `?1` that planned zero file changes.
+    pub(super) UNCHANGED_CLEAN_ALBUMS = "SELECT DISTINCT p.local_album_id \
+        FROM library_management_plan_items p \
+        WHERE p.job_id = ?1 \
+          AND p.local_album_id IS NOT NULL \
+          AND NOT EXISTS ( \
+              SELECT 1 FROM library_management_plan_items b \
+              WHERE b.job_id = p.job_id AND b.bundle_ordinal = p.bundle_ordinal \
+                AND b.eligibility NOT IN ('eligible', 'warning') \
+          ) \
+          AND NOT EXISTS ( \
+              SELECT 1 FROM library_management_plan_items b \
+              WHERE b.job_id = p.job_id AND b.bundle_ordinal = p.bundle_ordinal \
+                AND json_extract(b.desired_document_json, '$.plan') IS NOT NULL \
+          ) \
+        ORDER BY p.bundle_ordinal";
+    /// Single live album header for the album genre editor.
+    pub(super) GENRE_EDITOR_ALBUM = "SELECT a.id, a.row_revision, a.title, a.album_artist_id, \
+        a.album_artist_name, a.year, a.root_id, \
+        EXISTS (SELECT 1 FROM local_album_artwork w WHERE w.local_album_id = a.id) AS has_cover \
+        FROM local_albums a \
+        WHERE a.id = ?1 AND " + (owned_album!("a"));
+    /// Live albums owned by album artist `?1` (uses `idx_local_albums_owned_leader`).
+    pub(super) GENRE_EDITOR_ARTIST_ALBUMS = "SELECT a.id, a.row_revision, a.root_id \
+        FROM local_albums a \
+        WHERE a.album_artist_id = ?1 \
+          AND a.retired_into_album_id IS NULL \
+          AND a.has_indexed_track = 1 \
+        ORDER BY a.title_folded ASC, a.id ASC";
+    /// Bounded keyset chunk of live albums ordered by `(title_folded, id)` using `idx_local_albums_search`.
+    /// `?1` cursor_title_folded, `?2` cursor_id, `?3` optional root_id, `?4` optional LIKE pattern, `?5` limit.
+    pub(super) GENRE_QUEUE_ALBUM_CHUNK = "SELECT a.id, a.title, a.title_folded, a.album_artist_id, \
+        a.album_artist_name, a.year, a.root_id, \
+        EXISTS (SELECT 1 FROM local_album_artwork w WHERE w.local_album_id = a.id) AS has_cover \
+        FROM local_albums a \
+        WHERE a.title_folded >= ?1 \
+          AND (a.title_folded > ?1 OR a.id > ?2) \
+          AND +a.retired_into_album_id IS NULL \
+          AND +a.has_indexed_track = 1 \
+          AND (?3 IS NULL OR +a.root_id = ?3) \
+          AND (?4 IS NULL OR a.title_folded LIKE ?4 ESCAPE '\\' OR COALESCE(a.album_artist_name_folded, '') LIKE ?4 ESCAPE '\\') \
+        ORDER BY a.title_folded ASC, a.id ASC \
+        LIMIT ?5";
+    /// Batched indexed tracks and ordered genres for album ids in JSON array `?1`.
+    pub(super) ALBUM_TRACK_GENRES_FOR_ALBUMS = "SELECT t.local_album_id, t.id AS local_track_id, \
+        t.disc_number, t.track_number, t.title, t.root_id, t.relative_path, t.file_format, \
+        g.position AS genre_position, g.name AS genre_name \
+        FROM json_each(?1) a \
+        CROSS JOIN local_tracks t ON t.local_album_id = a.value AND +t.availability = 'indexed' \
+        LEFT JOIN local_track_genres g ON g.local_track_id = t.id \
+        ORDER BY t.local_album_id, t.disc_number, t.track_number, t.id, g.position";
     /// Drop one field's kept value on a subject.
     family DROP_OVERRIDE = drop_override;
     /// Change one field's kept value when it differs, recording who.
@@ -1750,6 +1821,60 @@ droppedneedle_kernel::sql! {
         name: String,
         local_album_id: String,
         track_count: i64,
+    }
+    pub(super) row AlbumOverrideBatchRow for [ALBUM_OVERRIDES_FOR_ALBUMS] {
+        local_album_id: String,
+        id: String,
+        field_name: String,
+        mode: OverrideMode,
+        value_json: String,
+        row_revision: i64,
+    }
+    pub(super) row TrackOverrideBatchRow for [ALBUM_TRACK_OVERRIDES_FOR_ALBUMS] {
+        local_album_id: String,
+        local_track_id: String,
+        id: String,
+        field_name: String,
+        mode: OverrideMode,
+        value_json: String,
+        row_revision: i64,
+    }
+    pub(super) row GenreEditorAlbumRow for [GENRE_EDITOR_ALBUM] {
+        id: String,
+        row_revision: i64,
+        title: String,
+        album_artist_id: Option<String>,
+        album_artist_name: Option<String>,
+        year: Option<i64>,
+        root_id: String,
+        has_cover: bool,
+    }
+    pub(super) row ArtistAlbumRow for [GENRE_EDITOR_ARTIST_ALBUMS] {
+        id: String,
+        row_revision: i64,
+        root_id: String,
+    }
+    pub(super) row GenreQueueAlbumRow for [GENRE_QUEUE_ALBUM_CHUNK] {
+        id: String,
+        title: String,
+        title_folded: String,
+        album_artist_id: Option<String>,
+        album_artist_name: Option<String>,
+        year: Option<i64>,
+        root_id: String,
+        has_cover: bool,
+    }
+    pub(super) row AlbumTrackGenreRow for [ALBUM_TRACK_GENRES_FOR_ALBUMS] {
+        local_album_id: String,
+        local_track_id: String,
+        disc_number: i64,
+        track_number: i64,
+        title: String,
+        root_id: String,
+        relative_path: String,
+        file_format: String,
+        genre_position: Option<i64>,
+        genre_name: Option<String>,
     }
     pub(super) row ActivationPreflightAlbumRow for [ACTIVATION_PREFLIGHT_ALBUMS] {
         id: String,

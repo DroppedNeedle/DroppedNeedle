@@ -188,6 +188,30 @@ pub struct TagEditField {
     pub previous: Option<(String, String)>,
 }
 
+/// One saved override row captured before an album tag edit overwrites or
+/// clears it, so per-album Undo can restore the exact row.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SavedOverrideSnapshot {
+    pub id: String,
+    pub subject_kind: TagScope,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub local_track_id: Option<String>,
+    pub field_name: String,
+    pub mode: String,
+    pub value_json: String,
+}
+
+/// Per-album override snapshot captured before applying an album or artist-wide
+/// tag edit, so per-album Undo restores only that album's previous album
+/// override and any cleared track-level overrides.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AlbumTagEditSnapshot {
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub previous_album_overrides: BTreeMap<String, SavedOverrideSnapshot>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub cleared_track_overrides: Vec<SavedOverrideSnapshot>,
+}
+
 /// A manual tag edit a preview carries to apply.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TagEditIntent {
@@ -195,6 +219,10 @@ pub struct TagEditIntent {
     pub local_album_id: String,
     pub mode: TagEditMode,
     pub fields: Vec<TagEditField>,
+    /// Per-album override snapshots keyed by `local_album_id` (empty on legacy
+    /// single-album tag edits, which fall back to `TagEditField.previous`).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub album_snapshots: BTreeMap<String, AlbumTagEditSnapshot>,
 }
 
 impl TagEditIntent {
@@ -207,9 +235,9 @@ impl TagEditIntent {
             && self.mode == other.mode
             && self.fields.len() == other.fields.len()
             && self.fields.iter().zip(&other.fields).all(|(a, b)| {
-                a.field_name == b.field_name
-                    && a.subject_kind == b.subject_kind
-                    && a.values == b.values
+                let scope_matches = a.subject_kind == b.subject_kind
+                    || (self.mode == TagEditMode::ResetCanonical && a.field_name == "genre");
+                a.field_name == b.field_name && scope_matches && a.values == b.values
             })
     }
 }

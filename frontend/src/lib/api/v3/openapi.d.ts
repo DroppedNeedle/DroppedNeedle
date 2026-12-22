@@ -5733,6 +5733,66 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v3/library/management/albums/{local_album_id}/genre-editor": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Read the assisted album genre editor context for one local album without
+         *     making any outbound network requests.
+         */
+        get: operations["get_album_genre_editor"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v3/library/management/albums/{local_album_id}/genre-editor/apply": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Apply ordered genres (or reset saved overrides) to one album or across all
+         *     writable albums by its album artist.
+         */
+        post: operations["apply_album_genres"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v3/library/management/albums/{local_album_id}/genre-editor/fetch-suggestions": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Explicitly fetch uncached MusicBrainz and ListenBrainz genre suggestions for
+         *     one local album at user-initiated priority.
+         */
+        post: operations["fetch_album_genre_suggestions"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v3/library/management/automatic/skipped": {
         parameters: {
             query?: never;
@@ -5795,6 +5855,23 @@ export interface paths {
         put?: never;
         /** Preview putting the selected albums back to their originals. */
         post: operations["create_management_restore_preview"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v3/library/management/genres/albums": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Keyset-paged album genre cleanup queue for Library Management -> Genres. */
+        get: operations["list_management_genre_albums"];
+        put?: never;
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -13248,6 +13325,61 @@ export interface components {
             /** @description Formats by descending album count, name tiebreak. */
             items: components["schemas"]["AlbumFormatCount"][];
         };
+        /** @description Read model for the assisted album genre editor modal (zero outbound HTTP). */
+        AlbumGenreEditorResponse: {
+            album_artist_id?: string | null;
+            album_artist_name?: string | null;
+            album_override_id?: string | null;
+            album_override_mode?: null | components["schemas"]["ManagementOverrideMode"];
+            /** Format: int64 */
+            album_override_row_revision?: number | null;
+            album_override_values: string[];
+            /** Format: int64 */
+            artist_album_count: number;
+            /** Format: int64 */
+            artist_skipped_album_count: number;
+            /** Format: int64 */
+            artist_writable_album_count: number;
+            /** Format: int64 */
+            artist_writable_track_count: number;
+            can_reset_to_rules: boolean;
+            canonical_genres: string[];
+            current_genres: string[];
+            excluded_by_limit: string[];
+            formats: string[];
+            has_cover: boolean;
+            has_id3v23_mp3: boolean;
+            listenbrainz_cache_state: components["schemas"]["GenreSuggestionState"];
+            listenbrainz_suggestions: components["schemas"]["GenreSuggestionItem"][];
+            local_album_id: string;
+            matched: boolean;
+            mixed_across_tracks: boolean;
+            musicbrainz_cache_state: components["schemas"]["GenreSuggestionState"];
+            musicbrainz_suggestions: components["schemas"]["GenreSuggestionItem"][];
+            policy_revision: string;
+            profile_id: string;
+            profile_name: string;
+            proposed_genres: string[];
+            release_group_mbid?: string | null;
+            release_mbid?: string | null;
+            root_id: string;
+            settings_revision: string;
+            title: string;
+            /** Format: int64 */
+            track_count: number;
+            track_genres: components["schemas"]["AlbumTrackGenreSummary"][];
+            /** Format: int64 */
+            track_override_count: number;
+            /** Format: int64 */
+            year?: number | null;
+        };
+        /** @description On-demand refreshed suggestions from MusicBrainz and ListenBrainz. */
+        AlbumGenreSuggestionsResponse: {
+            listenbrainz_cache_state: components["schemas"]["GenreSuggestionState"];
+            listenbrainz_suggestions: components["schemas"]["GenreSuggestionItem"][];
+            musicbrainz_cache_state: components["schemas"]["GenreSuggestionState"];
+            musicbrainz_suggestions: components["schemas"]["GenreSuggestionItem"][];
+        };
         /**
          * @description Who asked for a join or an undo.
          * @enum {string}
@@ -13543,6 +13675,17 @@ export interface components {
             release_track_id?: string | null;
             /** @description Track title. */
             title: string;
+        };
+        /** @description Per-track current genre summary for an album. */
+        AlbumTrackGenreSummary: {
+            /** Format: int64 */
+            disc_number: number;
+            genres: string[];
+            has_track_override: boolean;
+            local_track_id: string;
+            title: string;
+            /** Format: int64 */
+            track_number: number;
         };
         /** @description The recordings on one displayed album tracklist. */
         AlbumTrackPopularityRequest: {
@@ -14041,6 +14184,29 @@ export interface components {
             theme?: components["schemas"]["ThemeChoice"];
             /** @description Which flames album pages show on popular tracks. */
             track_popularity_flames?: components["schemas"]["TrackPopularityFlames"];
+        };
+        /** @description Request body to apply genres to one album or across an album artist. */
+        ApplyAlbumGenresRequest: {
+            expected_policy_revision: string;
+            expected_settings_revision: string;
+            genres?: string[];
+            idempotency_key?: string | null;
+            mode: components["schemas"]["ManagementTagEditMode"];
+            scope?: components["schemas"]["GenreEditScope"];
+        };
+        /** @description Outcome of applying genres to an album or artist. */
+        ApplyAlbumGenresResponse: {
+            /** Format: int64 */
+            affected_album_count: number;
+            /** Format: int64 */
+            affected_track_count: number;
+            existing: boolean;
+            job_id: string;
+            /** Format: int64 */
+            operation_row_revision: number;
+            scope: components["schemas"]["GenreEditScope"];
+            skipped_albums: components["schemas"]["SkippedGenreAlbum"][];
+            state: components["schemas"]["OperationState"];
         };
         /**
          * @description What Apply did with a finding.
@@ -20041,6 +20207,28 @@ export interface components {
          * @enum {string}
          */
         GenreCasing: "vocabulary" | "title_case" | "preserve_input";
+        /** @description One row in the Library Management -> Genres -> Album queue list. */
+        GenreCleanupAlbumRow: {
+            album_artist_id?: string | null;
+            album_artist_name?: string | null;
+            current_genres: string[];
+            excluded_by_limit: string[];
+            has_album_override: boolean;
+            has_cover: boolean;
+            local_album_id: string;
+            mixed_across_tracks: boolean;
+            proposed_genres: string[];
+            root_id: string;
+            title: string;
+            /** Format: int64 */
+            track_count: number;
+            /** Format: int64 */
+            track_override_count: number;
+            unmapped_genres: string[];
+            untagged: boolean;
+            /** Format: int64 */
+            year?: number | null;
+        };
         /** @description Owned plus popular rows behind one genre page. */
         GenreDetailResponse: {
             /** @description Genre name as requested. */
@@ -20057,6 +20245,11 @@ export interface components {
              */
             total_count?: number | null;
         };
+        /**
+         * @description Scope for applying an album genre edit.
+         * @enum {string}
+         */
+        GenreEditScope: "album" | "artist";
         /**
          * @description Serialization format for genre rule exports.
          * @enum {string}
@@ -20307,6 +20500,26 @@ export interface components {
         GenreStarterPacksResponse: {
             packs: components["schemas"]["GenreStarterPack"][];
         };
+        /** @description One clickable suggestion pill from MusicBrainz or ListenBrainz. */
+        GenreSuggestionItem: {
+            /** Format: int64 */
+            count?: number | null;
+            curated: boolean;
+            mapped_outputs: string[];
+            raw_name: string;
+            source: components["schemas"]["GenreSuggestionSource"];
+            status: components["schemas"]["GenrePreviewStatus"];
+        };
+        /**
+         * @description Upstream source for one genre suggestion pill.
+         * @enum {string}
+         */
+        GenreSuggestionSource: "musicbrainz" | "listenbrainz";
+        /**
+         * @description Cache availability for one suggestion source on the album editor.
+         * @enum {string}
+         */
+        GenreSuggestionState: "cached" | "uncached" | "unmatched" | "off" | "unavailable";
         /** @description One genre with streamable-only counts. */
         GenreView: {
             /**
@@ -25694,6 +25907,37 @@ export interface components {
                  *     holding album), to name the group by.
                  */
                 title: string;
+            }[];
+            /** @description Pass back as `cursor` for the next page; null on the last. */
+            next_cursor: string | null;
+            /**
+             * Format: int64
+             * @description Rows in the whole list, for lists that count them.
+             */
+            total: number | null;
+        };
+        /** @description One page of a list. */
+        Page_GenreCleanupAlbumRow: {
+            items: {
+                album_artist_id?: string | null;
+                album_artist_name?: string | null;
+                current_genres: string[];
+                excluded_by_limit: string[];
+                has_album_override: boolean;
+                has_cover: boolean;
+                local_album_id: string;
+                mixed_across_tracks: boolean;
+                proposed_genres: string[];
+                root_id: string;
+                title: string;
+                /** Format: int64 */
+                track_count: number;
+                /** Format: int64 */
+                track_override_count: number;
+                unmapped_genres: string[];
+                untagged: boolean;
+                /** Format: int64 */
+                year?: number | null;
             }[];
             /** @description Pass back as `cursor` for the next page; null on the last. */
             next_cursor: string | null;
@@ -32090,6 +32334,20 @@ export interface components {
              */
             direct_remote_images: boolean;
         };
+        /**
+         * @description An album skipped during an artist-wide genre apply because its folder or
+         *     path policy disallows management writes.
+         */
+        SkippedGenreAlbum: {
+            local_album_id: string;
+            message: string;
+            reason_code: components["schemas"]["SkippedGenreAlbumReason"];
+        };
+        /**
+         * @description Why an album was skipped during an artist-wide genre apply.
+         * @enum {string}
+         */
+        SkippedGenreAlbumReason: "no_tracks" | "excluded_path" | "keeps_own_tags";
         /** @description Reviews one reason held back. */
         SkippedReviews: {
             /** Format: int32 */
@@ -51484,6 +51742,178 @@ export interface operations {
             };
         };
     };
+    get_album_genre_editor: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Local album id */
+                local_album_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Album genre editor context */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AlbumGenreEditorResponse"];
+                };
+            };
+            /** @description Not authenticated */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Admin role required */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Album not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    apply_album_genres: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Local album id */
+                local_album_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ApplyAlbumGenresRequest"];
+            };
+        };
+        responses: {
+            /** @description Album or artist genre apply started or completed */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApplyAlbumGenresResponse"];
+                };
+            };
+            /** @description Invalid genre edit request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Not authenticated */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Admin role required */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Album not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Stale revision or album cannot be written */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    fetch_album_genre_suggestions: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Local album id */
+                local_album_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Refreshed MB and LB genre suggestions */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AlbumGenreSuggestionsResponse"];
+                };
+            };
+            /** @description Not authenticated */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Admin role required */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Album not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
     list_management_automatic_skipped: {
         parameters: {
             query?: never;
@@ -51671,6 +52101,66 @@ export interface operations {
             };
             /** @description Settings or library folders changed, or the library is off */
             409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    list_management_genre_albums: {
+        parameters: {
+            query?: {
+                /** @description Filter bucket (`needs_review`, `all`, `untagged`, `unmapped`, `mixed`, `overridden`). */
+                filter?: "needs_review" | "all" | "untagged" | "unmapped" | "mixed" | "overridden";
+                /** @description Optional case-insensitive substring search over album title or artist name. */
+                search?: string;
+                /** @description Limit to albums inside this library folder. */
+                root_id?: string;
+                /** @description Evaluate unmapped status under this profile id. */
+                profile_id?: string;
+                /** @description Maximum albums per page (1..=100, default 50). */
+                limit?: number;
+                /** @description Opaque keyset cursor returned as `next_cursor` by the previous page. */
+                cursor?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Album genre cleanup queue page */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Page_GenreCleanupAlbumRow"];
+                };
+            };
+            /** @description Invalid cursor or unknown profile */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Not authenticated */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Admin role required */
+            403: {
                 headers: {
                     [name: string]: unknown;
                 };

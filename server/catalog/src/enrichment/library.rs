@@ -21,9 +21,11 @@ use droppedneedle_library::management::enrich::{
 use droppedneedle_library::management::genre::Candidate;
 use droppedneedle_library::matching::Release;
 use droppedneedle_library::matching::model::ReleaseExtras;
-use droppedneedle_providers::RequestPriority;
 use droppedneedle_providers::acoustid::BatchResult;
 use droppedneedle_providers::listenbrainz::ListenBrainzCredentials;
+use droppedneedle_providers::musicbrainz::Criticality;
+use droppedneedle_providers::{CacheKey, Policy, RequestPriority, Source};
+use serde::{Deserialize, Serialize};
 
 /// The priority a call asks at: background for automatic runs, user for a
 /// person's own preview.
@@ -132,6 +134,24 @@ impl LiveEnrichment {
     }
 }
 
+/// Cached MusicBrainz release-group genre candidate stored in `metadata-cache.db`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct CachedReleaseGroupGenre {
+    name: String,
+    count: Option<i64>,
+    curated: bool,
+}
+
+impl From<CachedReleaseGroupGenre> for Candidate {
+    fn from(value: CachedReleaseGroupGenre) -> Self {
+        Self {
+            name: value.name,
+            count: value.count,
+            curated: value.curated,
+        }
+    }
+}
+
 /// What a planner reads while LRCLIB rests after a 429 or an outage.
 const LRCLIB_RESTING: &str = "LRCLIB asked for a pause, so lyrics wait for the next run";
 
@@ -207,6 +227,105 @@ impl EnrichmentPort for LiveEnrichment {
                 Some(None) => CachePeek::Hit(Vec::new()),
                 None => CachePeek::Uncached,
             }
+        })
+    }
+
+    fn peek_musicbrainz_release_group_tags<'a>(
+        &'a self,
+        release_group_mbid: &'a str,
+    ) -> BoxFuture<'a, CachePeek<Vec<Candidate>>> {
+        Box::pin(async move {
+            let (_, namespace) = self.upstream.musicbrainz(RequestPriority::UserInitiated);
+            let rg_lower = release_group_mbid.to_ascii_lowercase();
+            let genres_key =
+                CacheKey::new(Source::MusicBrainz, &[&namespace, "rg_genres", &rg_lower]);
+            match self
+                .upstream
+                .cache()
+                .peek::<Vec<CachedReleaseGroupGenre>>(&genres_key)
+                .await
+            {
+                Some(Some(genres)) => {
+                    return CachePeek::Hit(genres.into_iter().map(Into::into).collect());
+                }
+                Some(None) => return CachePeek::Hit(Vec::new()),
+                None => {}
+            }
+            let group_key = CacheKey::new(Source::MusicBrainz, &[&namespace, "rg", &rg_lower]);
+            match self
+                .upstream
+                .cache()
+                .peek::<crate::metadata::album::GroupDetail>(&group_key)
+                .await
+            {
+                Some(Some(detail)) if !detail.tags.is_empty() => CachePeek::Hit(
+                    detail
+                        .tags
+                        .into_iter()
+                        .map(|name| Candidate {
+                            name,
+                            count: None,
+                            curated: false,
+                        })
+                        .collect(),
+                ),
+                _ => CachePeek::Uncached,
+            }
+        })
+    }
+
+    fn fetch_musicbrainz_release_group_genres<'a>(
+        &'a self,
+        release_group_mbid: &'a str,
+    ) -> BoxFuture<'a, Result<Vec<Candidate>, String>> {
+        Box::pin(async move {
+            let (mb, namespace) = self.upstream.musicbrainz(RequestPriority::UserInitiated);
+            let rg_lower = release_group_mbid.to_ascii_lowercase();
+            let key_namespace = namespace.clone();
+            let mut results = self
+                .upstream
+                .cache()
+                .fetch_each(
+                    std::slice::from_ref(&rg_lower),
+                    move |id| {
+                        CacheKey::new(Source::MusicBrainz, &[&key_namespace, "rg_genres", id])
+                    },
+                    Policy::MUSICBRAINZ_ENTITY,
+                    move |ids| async move {
+                        let mut out: HashMap<String, Vec<CachedReleaseGroupGenre>> = HashMap::new();
+                        for id in ids {
+                            let group = mb
+                                .lookup_release_group(
+                                    &id,
+                                    &["genres"],
+                                    Criticality::IdentityCritical,
+                                )
+                                .await
+                                .map_err(|error| error.to_string())?;
+                            if let Some(group) = group {
+                                let genres = group
+                                    .entity
+                                    .genres
+                                    .into_iter()
+                                    .map(|genre| CachedReleaseGroupGenre {
+                                        name: genre.name,
+                                        count: genre.count.map(i64::from),
+                                        curated: true,
+                                    })
+                                    .collect();
+                                out.insert(id, genres);
+                            }
+                        }
+                        Ok::<_, String>(out)
+                    },
+                )
+                .await?;
+            Ok(results
+                .remove(&rg_lower)
+                .unwrap_or_default()
+                .into_iter()
+                .map(Into::into)
+                .collect())
         })
     }
 

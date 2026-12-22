@@ -317,19 +317,27 @@ impl Management {
         let fields = TagField::ALL
             .into_iter()
             .map(|field| {
-                let scope = scope(field);
-                let saved = saved.get(&(scope, field.name().to_owned()));
+                let mut field_scope = scope(field);
+                let mut saved_entry = saved.get(&(field_scope, field.name().to_owned()));
+                if field == TagField::Genre
+                    && saved_entry.is_none()
+                    && let Some(album_saved) =
+                        saved.get(&(TagScope::Album, field.name().to_owned()))
+                {
+                    field_scope = TagScope::Album;
+                    saved_entry = Some(album_saved);
+                }
                 EditorField {
                     field_name: field.name().to_owned(),
-                    scope,
+                    scope: field_scope,
                     cardinality: cardinality(field),
                     current_value: shown(
                         field,
                         doc.managed.field(field).map_or(&[], Vec::as_slice),
                     ),
-                    override_id: saved.map(|(id, _, _, _)| id.clone()),
-                    override_mode: saved.map(|(_, mode, _, _)| *mode),
-                    override_row_revision: saved.map(|(_, _, revision, _)| *revision),
+                    override_id: saved_entry.map(|(id, _, _, _)| id.clone()),
+                    override_mode: saved_entry.map(|(_, mode, _, _)| *mode),
+                    override_row_revision: saved_entry.map(|(_, _, revision, _)| *revision),
                 }
             })
             .collect();
@@ -443,6 +451,7 @@ impl Management {
                     previous: None,
                 })
                 .collect(),
+            album_snapshots: BTreeMap::new(),
         };
 
         // Check idempotent replay upfront for both preview and immediate paths
@@ -468,8 +477,16 @@ impl Management {
 
         let saved = self.saved_overrides(&subject)?;
         let mut fields = Vec::with_capacity(parsed_fields.len());
-        for (name, field_scope, values) in parsed_fields {
-            let existing = saved.get(&(field_scope, name.clone()));
+        for (name, mut field_scope, values) in parsed_fields {
+            let mut existing = saved.get(&(field_scope, name.clone()));
+            if name == "genre"
+                && request.mode == TagEditMode::ResetCanonical
+                && existing.is_none()
+                && let Some(album_saved) = saved.get(&(TagScope::Album, name.clone()))
+            {
+                field_scope = TagScope::Album;
+                existing = Some(album_saved);
+            }
             if request.mode == TagEditMode::ResetCanonical && existing.is_none() {
                 return Err(ManagementError::Invalid(format!(
                     "{name} has no saved value to reset."
@@ -485,11 +502,27 @@ impl Management {
                     .map(|(_, mode, _, value)| (value.clone(), mode.as_str().to_owned())),
             });
         }
+        let promotes_album_genre = fields
+            .iter()
+            .any(|field| field.field_name == "genre" && field.subject_kind == TagScope::Album);
+        let album_snapshots = if promotes_album_genre {
+            self.parts
+                .db
+                .read_blocking("management.tag_edit_genre_snapshots", |conn| {
+                    Ok::<_, ManagementError>(super::genre_editor_apply::load_album_genre_snapshots(
+                        conn,
+                        std::slice::from_ref(&subject.album_id),
+                    )?)
+                })?
+        } else {
+            BTreeMap::new()
+        };
         let tag_edit_intent = TagEditIntent {
             local_track_id: subject.track_id.clone(),
             local_album_id: subject.album_id.clone(),
             mode: request.mode,
             fields,
+            album_snapshots,
         };
         let intent = JobIntent {
             direct_apply: apply_immediately,
@@ -676,7 +709,14 @@ impl Management {
                     &items,
                 )?;
                 let wake = if bundles.is_empty() {
-                    store::save_tag_edit(tx, &tag_edit_intent, &job_id, Some(actor), now)?;
+                    store::save_tag_edit(
+                        tx,
+                        &tag_edit_intent,
+                        &subject.album_id,
+                        &job_id,
+                        Some(actor),
+                        now,
+                    )?;
                     store::complete_without_work(tx, &job_id, "TAG_EDIT_SAVED", now)?;
                     store::record_apply_key(tx, &job_id, &apply_key)?;
                     false

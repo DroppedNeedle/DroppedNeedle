@@ -140,6 +140,7 @@
 		"state/rules/types.ts"
 	],
 	"library-management": [
+		"components/AlbumGenreEditorModal.svelte",
 		"components/AlbumGroupingDialog.svelte",
 		"components/AlbumRetagPairs.svelte",
 		"components/DuplicateAlbums.svelte",

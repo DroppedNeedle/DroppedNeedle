@@ -1196,6 +1196,158 @@ pub(crate) fn project_with_rules(
     }
 }
 
+/// Rule-projected genres, overflow excluded by `maximum_count`, and unmapped
+/// source genres computed in one pass over an album's current genre list.
+pub(crate) struct GenreListProjection {
+    pub(crate) proposed_genres: Vec<String>,
+    pub(crate) excluded_by_limit: Vec<String>,
+    pub(crate) unmapped_genres: Vec<String>,
+}
+
+/// Project an ordered genre list through pre-compiled rules in one pass.
+pub(crate) fn project_list_with_rules(
+    rules: &CompiledGenreRules,
+    inputs: &[String],
+) -> GenreListProjection {
+    let mut seen = HashSet::new();
+    let mut proposed_genres = Vec::new();
+    let mut excluded_by_limit = Vec::new();
+    let mut unmapped_genres = Vec::new();
+
+    for input in inputs {
+        if input.trim().is_empty() {
+            continue;
+        }
+        let (item, folded_outputs) = evaluate_single_with_folded(rules, input);
+        if item.status == GenrePreviewStatus::Unmapped {
+            unmapped_genres.push(input.clone());
+        }
+        for (out, folded) in item.outputs.iter().zip(folded_outputs) {
+            if seen.insert(folded) {
+                if proposed_genres.len() < rules.cap {
+                    proposed_genres.push(out.clone());
+                } else {
+                    excluded_by_limit.push(out.clone());
+                }
+            }
+        }
+    }
+
+    GenreListProjection {
+        proposed_genres,
+        excluded_by_limit,
+        unmapped_genres,
+    }
+}
+
+/// Evaluate one genre label against pre-compiled rules.
+pub(crate) fn evaluate_single_with_rules(
+    rules: &CompiledGenreRules,
+    name: &str,
+) -> GenrePreviewItem {
+    evaluate_single_with_folded(rules, name).0
+}
+
+/// Broad everyday genres shown first in the album genre editor quick-picks
+/// when a profile has not defined custom allowlist or alias targets yet.
+const BROAD_CANONICAL_GENRES: &[&str] = &[
+    "Rock",
+    "Pop",
+    "Hip Hop",
+    "Electronic",
+    "Metal",
+    "Alternative Rock",
+    "Indie Rock",
+    "Jazz",
+    "R&B",
+    "Soul",
+    "Folk",
+    "Country",
+    "Classical",
+    "Punk",
+    "Ambient",
+    "Soundtrack",
+];
+
+/// Canonical genre labels formatted according to `settings.casing` for
+/// quick-picks and autocomplete in the album genre editor. Profile-configured
+/// `allowlist` entries and alias targets come first, followed by curated broad
+/// everyday genres, and then the rest of the canonical MusicBrainz vocabulary
+/// for type-ahead filtering. Uses the existing `OnceLock` vocabulary without
+/// introducing new global state.
+pub(crate) fn canonical_genre_suggestions(
+    settings: &GenreManagementSettings,
+    rules: &CompiledGenreRules,
+) -> Vec<String> {
+    let vocab = vocabulary();
+    let mut seen = HashSet::new();
+    let mut out = Vec::new();
+
+    // 1. Profile-defined allowlist and alias targets first (sorted by fold).
+    let mut configured: Vec<String> = Vec::new();
+    for allowed in &settings.allowlist {
+        let folded = fold(allowed);
+        if folded.is_empty() {
+            continue;
+        }
+        let formatted = rules.format_display(&folded, Some(allowed), allowed, &folded, false);
+        let key = fold(&formatted);
+        if !key.is_empty() && seen.insert(key) {
+            configured.push(formatted);
+        }
+    }
+    for alias in &settings.aliases {
+        for target in alias.resolved_targets() {
+            let folded = fold(target);
+            if folded.is_empty() {
+                continue;
+            }
+            let formatted = rules.format_display(&folded, Some(target), target, &folded, false);
+            let key = fold(&formatted);
+            if !key.is_empty() && seen.insert(key) {
+                configured.push(formatted);
+            }
+        }
+    }
+    configured.sort_by_key(|name| fold(name));
+    out.extend(configured);
+
+    // 2. Curated broad everyday genres in priority order.
+    for &broad in BROAD_CANONICAL_GENRES {
+        let folded = fold(broad);
+        if folded.is_empty() {
+            continue;
+        }
+        let formatted = rules.format_display(&folded, None, broad, &folded, false);
+        let key = fold(&formatted);
+        if !key.is_empty() && seen.insert(key) {
+            out.push(formatted);
+        }
+    }
+
+    // 3. Remaining canonical vocabulary sorted alphabetically for type-ahead search.
+    let mut rest: Vec<String> = Vec::new();
+    for (folded, display) in &vocab.display {
+        let formatted = rules.format_display(folded, None, display, folded, false);
+        let key = fold(&formatted);
+        if !key.is_empty() && seen.insert(key) {
+            rest.push(formatted);
+        }
+    }
+    rest.sort_by_key(|name| fold(name));
+    out.extend(rest);
+    out
+}
+
+/// MusicBrainz release + recording genre candidates from a stored [`Release`],
+/// passing the profile's vote floor.
+pub(crate) fn release_musicbrainz_candidates(
+    release: &Release,
+    settings: &GenreManagementSettings,
+) -> Vec<Candidate> {
+    musicbrainz_genres(release, settings)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1778,6 +1930,31 @@ mod tests {
         );
         assert_eq!(preview.output_genres, ["Rock", "Pop Rock"]);
         assert_eq!(preview.excluded_by_limit, ["Jazz", "---"]);
+
+        let default_title = GenreManagementSettings {
+            casing: GenreCasing::TitleCase,
+            ..GenreManagementSettings::default()
+        };
+        let default_rules = CompiledGenreRules::compile(&default_title);
+        let default_picks = canonical_genre_suggestions(&default_title, &default_rules);
+        assert_eq!(
+            &default_picks[..4],
+            ["Rock", "Pop", "Hip Hop", "Electronic"]
+        );
+
+        let custom = GenreManagementSettings {
+            casing: GenreCasing::TitleCase,
+            allowlist: vec!["Shoegaze".to_owned()],
+            aliases: vec![GenreAlias {
+                source: "alt-rock".to_owned(),
+                target: "Alt Rock".to_owned(),
+                targets: vec!["Alt Rock".to_owned()],
+            }],
+            ..GenreManagementSettings::default()
+        };
+        let custom_rules = CompiledGenreRules::compile(&custom);
+        let custom_picks = canonical_genre_suggestions(&custom, &custom_rules);
+        assert_eq!(&custom_picks[..3], ["Alt Rock", "Shoegaze", "Rock"]);
     }
 
     /// Static vocabulary invariant: all parent chains are acyclic and reach a

@@ -41,6 +41,7 @@
 	import { trackCountLabel } from '$lib/utils/trackCount';
 	import LibraryFormatBadge from '$lib/features/library/components/LibraryFormatBadge.svelte';
 	import { formatCopyLabel } from '$lib/features/library/components/edition/editionCopy';
+	import AlbumGenreEditorModal from '$lib/features/library-management/components/AlbumGenreEditorModal.svelte';
 	import AlbumGroupingDialog from '$lib/features/library-management/components/AlbumGroupingDialog.svelte';
 	import SingleAlbumOrganizeModal from '$lib/features/library-management/components/SingleAlbumOrganizeModal.svelte';
 	import ManagementHoldSection from '$lib/features/library-management/components/ManagementHoldSection.svelte';
@@ -172,6 +173,9 @@
 	let organizeFilesOpen = $state(false);
 	let organizeFilesAlbumId = $state('');
 	let organizeFilesAlbumTitle = $state('');
+	let genreEditorOpen = $state(false);
+	let genreEditorAlbumId = $state('');
+	let genreEditorAlbumTitle = $state('');
 	let forgetDialogOpen = $state(false);
 	type OrganizationAction = 'split' | 'merge' | 'move' | 'reset';
 	let organizationMounted = $state(false);
@@ -201,6 +205,13 @@
 		organizeFilesAlbumId = targetAlbumId;
 		organizeFilesAlbumTitle = title ?? albumState.album?.title ?? localAlbumQuery.data?.title ?? '';
 		organizeFilesOpen = true;
+	}
+
+	function openAlbumGenreEditor(targetAlbumId: string, title?: string): void {
+		if (!authStore.isAdmin || !targetAlbumId) return;
+		genreEditorAlbumId = targetAlbumId;
+		genreEditorAlbumTitle = title ?? albumState.album?.title ?? localAlbumQuery.data?.title ?? '';
+		genreEditorOpen = true;
 	}
 
 	function handleOrganizationApplied(result: {
@@ -418,6 +429,9 @@
 				: undefined}
 			onmanagefiles={canManageFiles
 				? (targetId) => openSingleAlbumOrganize(targetId ?? localAlbumId, album.title)
+				: undefined}
+			oneditgenres={canManageFiles
+				? (targetId) => openAlbumGenreEditor(targetId ?? localAlbumId, album.title)
 				: undefined}
 			oncopychange={handleCopyJoined}
 			editionPick={albumState.editionPick}
@@ -780,6 +794,14 @@
 		albumTitle={organizeFilesAlbumTitle}
 		hasMusicBrainzLink={Boolean(albumState.album?.musicbrainz_id)}
 		releaseGroupMbid={albumState.album?.musicbrainz_id ?? null}
+	/>
+{/if}
+
+{#if authStore.isAdmin && genreEditorAlbumId}
+	<AlbumGenreEditorModal
+		bind:open={genreEditorOpen}
+		albumId={genreEditorAlbumId}
+		albumTitle={genreEditorAlbumTitle}
 	/>
 {/if}
 

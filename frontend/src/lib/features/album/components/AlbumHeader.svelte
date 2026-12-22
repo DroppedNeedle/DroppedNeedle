@@ -20,6 +20,7 @@
 		Radio,
 		RefreshCw,
 		Square,
+		Tags,
 		Trash2,
 		TrendingUp,
 		TriangleAlert
@@ -91,6 +92,8 @@
 		onorganize?: (action: 'split' | 'merge' | 'move' | 'reset') => void;
 		/** Offered to admins in the `...` menu and Edition sheet to organize files & tags. */
 		onmanagefiles?: (albumId?: string) => void;
+		/** Offered to admins in the `...` menu to open the assisted album genre editor. */
+		oneditgenres?: (albumId?: string) => void;
 		/** Fired when an immediate join in the edition sheet switches to a surviving copy. */
 		oncopychange?: (survivorAlbumId: string) => void;
 		/** The edition a request gets, for a curator on an album the library does not hold. */
@@ -147,6 +150,7 @@
 		onforget,
 		onorganize,
 		onmanagefiles,
+		oneditgenres,
 		oncopychange,
 		editionPick = null,
 		downloadAllowed = true,
@@ -330,6 +334,13 @@
 					label: 'Organize this album...',
 					icon: FolderCog,
 					onclick: () => onmanagefiles()
+				});
+			}
+			if (oneditgenres) {
+				items.push({
+					label: 'Edit genres...',
+					icon: Tags,
+					onclick: () => oneditgenres()
 				});
 			}
 			if (onorganize) {

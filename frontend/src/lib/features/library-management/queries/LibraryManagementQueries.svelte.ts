@@ -24,6 +24,9 @@ import {
 
 import { LibraryManagementQueryKeyFactory } from './LibraryManagementQueryKeyFactory';
 import type {
+	AlbumGenreEditorResponse,
+	GenreCleanupAlbumPageResponse,
+	GenreCleanupAlbumsParams,
 	GenrePreviewRequest,
 	GenrePreviewResponse,
 	GenreStarterPacksResponse,
@@ -602,3 +605,56 @@ export const getLibraryManagementGenrePreviewQuery = (
 		placeholderData: keepPreviousData
 	}));
 };
+
+export const getAlbumGenreEditorQuery = (
+	getUserId: Getter<string | null | undefined>,
+	getAlbumId: Getter<string | null>,
+	enabled: Getter<boolean> = () => true
+) =>
+	createQuery(() => {
+		const albumId = getAlbumId();
+		return {
+			enabled: enabled() && Boolean(albumId),
+			queryKey: LibraryManagementQueryKeyFactory.albumGenreEditor(getUserId(), albumId ?? ''),
+			queryFn: ({ signal }): Promise<AlbumGenreEditorResponse> =>
+				api.v3.GET(
+					v3('/api/v3/library/management/albums/{local_album_id}/genre-editor', {
+						path: { local_album_id: albumId ?? '' }
+					}),
+					{ signal }
+				)
+		};
+	});
+
+export const getLibraryManagementGenreAlbumsQuery = (
+	getUserId: Getter<string | null | undefined>,
+	getParams: Getter<GenreCleanupAlbumsParams>,
+	enabled: Getter<boolean> = () => true
+) =>
+	createInfiniteQuery(() => {
+		const params = getParams();
+		const limit = params.limit ?? 50;
+		const search = params.search?.trim() || undefined;
+		return {
+			enabled: enabled(),
+			queryKey: LibraryManagementQueryKeyFactory.genreAlbumQueue(getUserId(), params),
+			initialPageParam: undefined as string | undefined,
+			queryFn: ({ pageParam, signal }): Promise<GenreCleanupAlbumPageResponse> =>
+				api.v3.GET(
+					v3('/api/v3/library/management/genres/albums', {
+						query: {
+							filter: params.filter ?? 'needs_review',
+							...(search ? { search } : {}),
+							...(params.rootId ? { root_id: params.rootId } : {}),
+							...(params.profileId ? { profile_id: params.profileId } : {}),
+							limit,
+							...(pageParam ? { cursor: pageParam } : {})
+						}
+					}),
+					{ signal }
+				),
+			getNextPageParam: (lastPage: GenreCleanupAlbumPageResponse) =>
+				lastPage.next_cursor ?? undefined,
+			placeholderData: keepPreviousData
+		};
+	});

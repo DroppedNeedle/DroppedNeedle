@@ -3,11 +3,15 @@
 //!
 //! Every route is admin-only. Database-backed routes run on the blocking pool.
 
-use axum::{Json, extract::State};
+use axum::{
+    Json,
+    extract::{Path, State},
+};
 use droppedneedle_auth::Admin;
 use droppedneedle_kernel::error::ApiError;
 use droppedneedle_kernel::extract::{ValidJson, ValidQuery};
 use droppedneedle_kernel::mount::{Routes, routes};
+use droppedneedle_kernel::page::{Page, PageRequest};
 use droppedneedle_kernel::runtime_config::sections::GenreManagementSettings;
 use serde::{Deserialize, Serialize};
 use utoipa::{IntoParams, ToSchema};
@@ -15,6 +19,11 @@ use utoipa::{IntoParams, ToSchema};
 use super::blocking;
 use crate::management::genre::{self, GenreListPreview};
 use crate::management::genre_catalog::LibraryGenreCatalogResponse;
+use crate::management::genre_editor::{
+    AlbumGenreEditorResponse, AlbumGenreSuggestionsResponse, ApplyAlbumGenresRequest,
+    ApplyAlbumGenresResponse, GenreAlbumQueueFilter, GenreCleanupAlbumRow, GenreCleanupQueueQuery,
+    GenreQueueCursor,
+};
 use crate::management::genre_io::{
     GenreExportFormat, GenreExportKind, GenreImportMode, GenreRulesImportResult,
     export_library_genres, export_profile_rules, import_genre_rules,
@@ -30,6 +39,10 @@ const MAX_PREVIEW_GENRES: usize = 500;
 pub fn routes() -> Routes<LibraryServices> {
     Routes::new()
         .admin(routes!(get_management_genres_catalog))
+        .admin(routes!(list_management_genre_albums))
+        .admin(routes!(get_album_genre_editor))
+        .admin(routes!(fetch_album_genre_suggestions))
+        .admin(routes!(apply_album_genres))
         .admin(routes!(preview_management_genres))
         .admin(routes!(list_management_genre_starters))
         .admin(routes!(import_management_genre_rules))
@@ -105,6 +118,146 @@ pub struct GenreExportResponse {
     pub filename: String,
     pub content_type: String,
     pub content: String,
+}
+
+/// Query parameters for the album genre cleanup queue.
+#[derive(Debug, Clone, Deserialize, IntoParams)]
+#[into_params(parameter_in = Query)]
+pub struct GenreAlbumQueueParams {
+    /// Filter bucket (`needs_review`, `all`, `untagged`, `unmapped`, `mixed`, `overridden`).
+    #[serde(default)]
+    #[param(inline)]
+    pub filter: GenreAlbumQueueFilter,
+    /// Optional case-insensitive substring search over album title or artist name.
+    #[serde(default)]
+    pub search: Option<String>,
+    /// Limit to albums inside this library folder.
+    #[serde(default)]
+    pub root_id: Option<String>,
+    /// Evaluate unmapped status under this profile id.
+    #[serde(default)]
+    pub profile_id: Option<String>,
+    /// Maximum albums per page (1..=100, default 50).
+    #[serde(default)]
+    pub limit: Option<u32>,
+    /// Opaque keyset cursor returned as `next_cursor` by the previous page.
+    #[serde(default)]
+    pub cursor: Option<String>,
+}
+
+/// Keyset-paged album genre cleanup queue for Library Management -> Genres.
+#[utoipa::path(
+    get,
+    tag = "library management",
+    path = "/api/v3/library/management/genres/albums",
+    params(GenreAlbumQueueParams),
+    responses(
+        (status = 200, description = "Album genre cleanup queue page", body = Page<GenreCleanupAlbumRow>),
+        (status = 400, description = "Invalid cursor or unknown profile"),
+        (status = 401, description = "Not authenticated"),
+        (status = 403, description = "Admin role required"),
+    )
+)]
+pub async fn list_management_genre_albums(
+    State(management): State<Management>,
+    _caller: Admin,
+    ValidQuery(params): ValidQuery<GenreAlbumQueueParams>,
+) -> Result<Json<Page<GenreCleanupAlbumRow>>, ApiError> {
+    let page_req =
+        PageRequest::<GenreQueueCursor>::read(params.limit, params.cursor.as_deref(), 50, 100)?;
+    let query = GenreCleanupQueueQuery {
+        filter: params.filter,
+        search: params.search,
+        root_id: params.root_id,
+        profile_id: params.profile_id,
+    };
+    let page = blocking(move || management.genre_cleanup_albums(&query, &page_req)).await?;
+    Ok(Json(page))
+}
+
+/// Read the assisted album genre editor context for one local album without
+/// making any outbound network requests.
+#[utoipa::path(
+    get,
+    tag = "library management",
+    path = "/api/v3/library/management/albums/{local_album_id}/genre-editor",
+    params(("local_album_id" = String, Path, description = "Local album id")),
+    responses(
+        (status = 200, description = "Album genre editor context", body = AlbumGenreEditorResponse),
+        (status = 401, description = "Not authenticated"),
+        (status = 403, description = "Admin role required"),
+        (status = 404, description = "Album not found"),
+    )
+)]
+pub async fn get_album_genre_editor(
+    State(management): State<Management>,
+    _caller: Admin,
+    Path(local_album_id): Path<String>,
+) -> Result<Json<AlbumGenreEditorResponse>, ApiError> {
+    let local = blocking({
+        let management = management.clone();
+        move || management.load_album_genre_editor_local(&local_album_id)
+    })
+    .await?;
+    let editor = management.finish_album_genre_editor(local).await;
+    Ok(Json(editor))
+}
+
+/// Explicitly fetch uncached MusicBrainz and ListenBrainz genre suggestions for
+/// one local album at user-initiated priority.
+#[utoipa::path(
+    post,
+    tag = "library management",
+    path = "/api/v3/library/management/albums/{local_album_id}/genre-editor/fetch-suggestions",
+    params(("local_album_id" = String, Path, description = "Local album id")),
+    responses(
+        (status = 200, description = "Refreshed MB and LB genre suggestions", body = AlbumGenreSuggestionsResponse),
+        (status = 401, description = "Not authenticated"),
+        (status = 403, description = "Admin role required"),
+        (status = 404, description = "Album not found"),
+    )
+)]
+pub async fn fetch_album_genre_suggestions(
+    State(management): State<Management>,
+    _caller: Admin,
+    Path(local_album_id): Path<String>,
+) -> Result<Json<AlbumGenreSuggestionsResponse>, ApiError> {
+    let ctx = blocking({
+        let management = management.clone();
+        move || management.load_album_genre_suggestions_context(&local_album_id)
+    })
+    .await?;
+    let suggestions = management.finish_fetch_album_genre_suggestions(ctx).await;
+    Ok(Json(suggestions))
+}
+
+/// Apply ordered genres (or reset saved overrides) to one album or across all
+/// writable albums by its album artist.
+#[utoipa::path(
+    post,
+    tag = "library management",
+    path = "/api/v3/library/management/albums/{local_album_id}/genre-editor/apply",
+    params(("local_album_id" = String, Path, description = "Local album id")),
+    request_body = ApplyAlbumGenresRequest,
+    responses(
+        (status = 200, description = "Album or artist genre apply started or completed", body = ApplyAlbumGenresResponse),
+        (status = 400, description = "Invalid genre edit request"),
+        (status = 401, description = "Not authenticated"),
+        (status = 403, description = "Admin role required"),
+        (status = 404, description = "Album not found"),
+        (status = 409, description = "Stale revision or album cannot be written"),
+    )
+)]
+pub async fn apply_album_genres(
+    State(management): State<Management>,
+    caller: Admin,
+    Path(local_album_id): Path<String>,
+    ValidJson(body): ValidJson<ApplyAlbumGenresRequest>,
+) -> Result<Json<ApplyAlbumGenresResponse>, ApiError> {
+    let actor = caller.user_id().to_owned();
+    let outcome =
+        blocking(move || management.apply_album_genres(&local_album_id, body, &actor)).await?;
+    Ok(Json(outcome))
 }
 
 /// Audit every distinct genre tag currently in the library and show what the

@@ -469,8 +469,13 @@ fn album_state(
     let is_reset_canonical = ctx
         .tag_edit
         .is_some_and(|edit| edit.mode == TagEditMode::ResetCanonical);
-    let allow_local_tag_edit = ctx.tag_edit.is_some() && !is_reset_canonical;
-    let allow_local = !is_reset_canonical
+    let is_genre_only_reset = is_reset_canonical
+        && ctx
+            .tag_edit
+            .is_some_and(|edit| edit.fields.len() == 1 && edit.fields[0].field_name == "genre");
+    let allow_local_tag_edit =
+        ctx.tag_edit.is_some() && (!is_reset_canonical || is_genre_only_reset);
+    let allow_local = (!is_reset_canonical || is_genre_only_reset)
         && edition.is_none()
         && (allow_local_tag_edit
             || (person && !ctx.activation_dry_run)
@@ -527,6 +532,11 @@ fn album_state(
             error
         })?;
     if let Some(reason) = gate {
+        if is_genre_only_reset {
+            // Unmatched or unconfirmed albums clear DB genre overrides without
+            // rewriting audio files or applying unconfirmed MusicBrainz genres.
+            return local_state(identity.row_revision, reason);
+        }
         if reason.code == "UNMATCHED_ALBUM" && allow_local {
             return local_state(identity.row_revision, reason);
         }
@@ -562,7 +572,7 @@ fn album_state(
         return local_state(identity.row_revision, reasons::release_not_selected());
     };
     let Some(release) = store.release(&release_mbid, None)? else {
-        if allow_local_tag_edit {
+        if allow_local_tag_edit && !is_genre_only_reset {
             // Use the synthetic `local:` Release for tag/naming data while
             // keeping the album's real MBIDs so `plan_file` emits the exact
             // `ReleaseIdentity` that `resolve_identity_or_local` expects.
@@ -1220,8 +1230,22 @@ fn plan_file(
     } else {
         ask_lrclib()
     };
+    let is_genre_only_reset = ctx.tag_edit.is_some_and(|edit| {
+        edit.mode == TagEditMode::ResetCanonical
+            && edit.fields.len() == 1
+            && edit.fields[0].field_name == "genre"
+    });
+    let effective_pinned = if is_genre_only_reset && super::custom::is_local(effective_release) {
+        // Unmatched local albums in a genre-only ResetCanonical clear DB
+        // overrides without rewriting audio files.
+        let mut owned = ctx.pinned.clone();
+        owned.profile.genres.enabled = false;
+        std::borrow::Cow::Owned(owned)
+    } else {
+        std::borrow::Cow::Borrowed(ctx.pinned)
+    };
     let tag_plan = profile::plan_tags(
-        ctx.pinned,
+        &effective_pinned,
         ctx.scripts,
         &profile::FileInput {
             release: effective_release,

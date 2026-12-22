@@ -753,6 +753,7 @@ describe('organizing a single album from the local album menu', () => {
 		await expect
 			.element(page.getByRole('menuitem', { name: 'Organize this album...' }))
 			.toBeVisible();
+		await expect.element(page.getByRole('menuitem', { name: 'Edit genres...' })).toBeVisible();
 		adminView.unmount();
 
 		api.use({
@@ -784,6 +785,9 @@ describe('organizing a single album from the local album menu', () => {
 		await expect
 			.element(page.getByRole('menuitem', { name: 'Organize this album...' }))
 			.not.toBeInTheDocument();
+		await expect
+			.element(page.getByRole('menuitem', { name: 'Edit genres...' }))
+			.not.toBeInTheDocument();
 		keptView.unmount();
 
 		signIn('trusted');
@@ -813,6 +817,9 @@ describe('organizing a single album from the local album menu', () => {
 		await page.getByLabelText('More album actions').click();
 		await expect
 			.element(page.getByRole('menuitem', { name: 'Organize this album...' }))
+			.not.toBeInTheDocument();
+		await expect
+			.element(page.getByRole('menuitem', { name: 'Edit genres...' }))
 			.not.toBeInTheDocument();
 	});
 });

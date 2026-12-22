@@ -77,13 +77,19 @@ impl Management {
         let mode = snapshot.job_mode();
         let now = self.parts.clock.now_secs();
         let mut extra = None;
+        let bundle_album_id = items
+            .first()
+            .map(|item| item.album_id.as_str())
+            .filter(|id| !id.is_empty());
         if let Some(edit) = &intent.tag_edit {
+            let target_album_id = bundle_album_id.unwrap_or(edit.local_album_id.as_str());
             self.parts
                 .db
                 .write_blocking(Lane::Background, "management.save_tag_edit", |tx| {
                     Ok::<_, ManagementError>(store::save_tag_edit(
                         tx,
                         edit,
+                        target_album_id,
                         job_id,
                         snapshot.job.requested_by_user_id.as_deref(),
                         now,
@@ -109,13 +115,22 @@ impl Management {
             })?
         {
             if let Some(edit) = source.intent().tag_edit {
-                // Undoing a tag edit also puts its kept values back.
+                let target_album_id = bundle_album_id.unwrap_or(edit.local_album_id.as_str());
+                // Undoing a tag edit also puts its kept values back for this album.
                 self.parts.db.write_blocking(
                     Lane::Background,
                     "management.revert_tag_edit",
-                    |tx| Ok::<_, ManagementError>(store::revert_tag_edit(tx, &edit, job_id, now)?),
+                    |tx| {
+                        Ok::<_, ManagementError>(store::revert_tag_edit(
+                            tx,
+                            &edit,
+                            target_album_id,
+                            job_id,
+                            now,
+                        )?)
+                    },
                 )?;
-            } else if let Some(album_id) = items.first().map(|item| item.album_id.as_str()) {
+            } else if let Some(album_id) = bundle_album_id {
                 self.run_undone(&source, album_id, Some(job_id), now)?;
             }
         }

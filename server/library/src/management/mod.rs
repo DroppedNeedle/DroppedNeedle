@@ -35,6 +35,8 @@ pub mod enrich;
 mod fill_in;
 pub mod genre;
 pub mod genre_catalog;
+pub mod genre_editor;
+mod genre_editor_apply;
 pub mod genre_io;
 pub mod genre_starters;
 pub mod models;

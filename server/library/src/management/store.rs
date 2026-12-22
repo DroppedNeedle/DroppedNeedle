@@ -1806,12 +1806,21 @@ pub fn advance_folder_artwork_hash(
     )
 }
 
-/// Save (or drop) the overrides a tag edit asked to keep. Safe to run
-/// twice: an override is found by its subject and field, and its id is
-/// derived from the job, so a retry updates the same row.
+/// Distinct live album ids of clean, non-blocked bundles in `job_id` that
+/// planned zero file changes (so their overrides can still be committed).
+pub fn unchanged_clean_albums(conn: &Connection, job_id: &str) -> rusqlite::Result<Vec<String>> {
+    let mut stmt = conn.prepare_cached(sql::UNCHANGED_CLEAN_ALBUMS.text())?;
+    let rows = stmt.query_map(params![job_id], |row| row.get(0))?;
+    rows.collect()
+}
+
+/// Save (or drop) the overrides a tag edit asked to keep for `album_id`. Safe
+/// to run twice: an override is found by its subject and field, and its id is
+/// derived from the job and subject, so a retry updates the same row.
 pub fn save_tag_edit(
     tx: &Transaction<'_>,
     edit: &super::models::TagEditIntent,
+    album_id: &str,
     job_id: &str,
     actor: Option<&str>,
     now: f64,
@@ -1824,10 +1833,18 @@ pub fn save_tag_edit(
     for field in &edit.fields {
         let album = field.subject_kind == TagScope::Album;
         let (subject_id, subject) = if album {
-            (&edit.local_album_id, OverrideSubject::Album)
+            (album_id, OverrideSubject::Album)
         } else {
-            (&edit.local_track_id, OverrideSubject::Track)
+            (edit.local_track_id.as_str(), OverrideSubject::Track)
         };
+        if album && field.field_name == "genre" {
+            // Track-level genre overrides apply after album-level ones; clear
+            // them so an album-level genre save or reset actually takes effect.
+            tx.execute(
+                crate::management::sql::DROP_ALBUM_TRACK_OVERRIDES.text(),
+                params![album_id, field.field_name],
+            )?;
+        }
         if edit.mode == TagEditMode::ResetCanonical {
             tx.execute(
                 &crate::management::sql::drop_override(subject),
@@ -1900,12 +1917,13 @@ pub fn edit_override_revisions(
         .unwrap_or_default())
 }
 
-/// Put the kept values back the way they were before a tag edit, once its
-/// undo is written: an override the edit made goes, one it changed or
-/// dropped comes back.
+/// Put the kept values back the way they were before a tag edit for `album_id`,
+/// once its undo is written: an override the edit made goes, one it changed or
+/// dropped (including snapshotted track-level overrides) comes back.
 pub fn revert_tag_edit(
     tx: &Transaction<'_>,
     edit: &super::models::TagEditIntent,
+    album_id: &str,
     job_id: &str,
     now: f64,
 ) -> rusqlite::Result<()> {
@@ -1914,21 +1932,44 @@ pub fn revert_tag_edit(
     if edit.mode == TagEditMode::WriteOnce {
         return Ok(());
     }
+    let album_snap = edit.album_snapshots.get(album_id);
     for field in &edit.fields {
         let album = field.subject_kind == TagScope::Album;
         let (subject_id, subject) = if album {
-            (&edit.local_album_id, OverrideSubject::Album)
+            (album_id, OverrideSubject::Album)
         } else {
-            (&edit.local_track_id, OverrideSubject::Track)
+            (edit.local_track_id.as_str(), OverrideSubject::Track)
         };
-        match &field.previous {
+        let prev = if album
+            && field.field_name == "genre"
+            && let Some(snap) = album_snap
+        {
+            snap.previous_album_overrides
+                .get(&field.field_name)
+                .map(|ov| (ov.id.clone(), ov.value_json.clone(), ov.mode.clone()))
+        } else {
+            field.previous.as_ref().map(|(value, mode)| {
+                let id = field.override_id.clone().unwrap_or_else(|| {
+                    sha256_hex(
+                        format!(
+                            "{job_id}\u{0}undo\u{0}{subject_id}\u{0}{}",
+                            field.field_name
+                        )
+                        .as_bytes(),
+                    )[..32]
+                        .to_owned()
+                });
+                (id, value.clone(), mode.clone())
+            })
+        };
+        match prev {
             None => {
                 tx.execute(
                     &crate::management::sql::drop_override(subject),
                     params![field.subject_kind, subject_id, field.field_name],
                 )?;
             }
-            Some((value, mode)) => {
+            Some((id, value, mode)) => {
                 let updated = tx.execute(
                     &crate::management::sql::restore_override(subject),
                     params![
@@ -1941,11 +1982,6 @@ pub fn revert_tag_edit(
                     ],
                 )?;
                 if updated == 0 {
-                    let id = field.override_id.clone().unwrap_or_else(|| {
-                        sha256_hex(format!("{job_id}\u{0}undo\u{0}{}", field.field_name).as_bytes())
-                            [..32]
-                            .to_owned()
-                    });
                     tx.execute(
                         &crate::management::sql::readd_override(subject),
                         params![
@@ -1959,6 +1995,38 @@ pub fn revert_tag_edit(
                         ],
                     )?;
                 }
+            }
+        }
+    }
+    if let Some(snap) = album_snap {
+        for track_ov in &snap.cleared_track_overrides {
+            let Some(track_id) = track_ov.local_track_id.as_deref() else {
+                continue;
+            };
+            let updated = tx.execute(
+                &crate::management::sql::restore_override(OverrideSubject::Track),
+                params![
+                    TagScope::Track,
+                    track_id,
+                    track_ov.field_name,
+                    track_ov.value_json,
+                    track_ov.mode,
+                    now
+                ],
+            )?;
+            if updated == 0 {
+                tx.execute(
+                    &crate::management::sql::readd_override(OverrideSubject::Track),
+                    params![
+                        track_ov.id,
+                        TagScope::Track,
+                        track_id,
+                        track_ov.field_name,
+                        track_ov.value_json,
+                        track_ov.mode,
+                        now
+                    ],
+                )?;
             }
         }
     }
