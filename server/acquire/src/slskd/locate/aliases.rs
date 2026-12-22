@@ -20,7 +20,7 @@ use super::{EntryBudget, matches_sanitised_folder, normalised_filename, parent_s
 pub(super) const MAX_IDENTICAL_CANDIDATES: usize = 8;
 
 /// Largest file read for that comparison; a bigger one stays ambiguous.
-const MAX_COMPARE_BYTES: u64 = 512 * 1024 * 1024;
+pub(super) const MAX_COMPARE_BYTES: u64 = 512 * 1024 * 1024;
 
 /// Read size for that comparison.
 const COMPARE_CHUNK: usize = 64 * 1024;
@@ -420,7 +420,13 @@ pub(super) fn pick_identical(mount: &Path, matches: HashSet<PathBuf>) -> AliasOu
     let mut paths: Vec<PathBuf> = matches.into_iter().collect();
     paths.sort();
     let count = paths.len();
-    if count > 1 && (count > MAX_IDENTICAL_CANDIDATES || !all_byte_identical(mount, &paths)) {
+    if count > 1
+        && (count > MAX_IDENTICAL_CANDIDATES
+            || !matches!(
+                compare_byte_identical(mount, &paths),
+                ByteCompare::Identical { .. }
+            ))
+    {
         return AliasOutcome::FailClosed(FailKind::Ambiguous, count);
     }
     match paths.into_iter().next() {
@@ -429,14 +435,26 @@ pub(super) fn pick_identical(mount: &Path, matches: HashSet<PathBuf>) -> AliasOu
     }
 }
 
-/// Whether every path beneath `mount` opens as a regular file with the same
-/// bytes as the first. Opens every candidate through `confine::open_beneath`
-/// (no-follow, non-blocking, regular files only), checks all lengths up front,
-/// deduplicates hardlinks on Unix, and compares the remaining open handles in
-/// lockstep chunks. Any I/O or confinement error is logged and answers `false`.
-pub(super) fn all_byte_identical(mount: &Path, paths: &[PathBuf]) -> bool {
+/// Result of comparing candidate regular files beneath the downloads mount.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum ByteCompare {
+    /// Every file opened as a regular file beneath the mount with identical bytes.
+    Identical { bytes_read: u64 },
+    /// Files differed in size or bytes, or exceeded comparison limits.
+    Different { bytes_read: u64 },
+    /// An I/O or confinement error stopped comparison before an answer was reached.
+    Unreadable { bytes_read: u64 },
+}
+
+/// Compare candidate regular files beneath `mount` for identical bytes.
+/// Opens every candidate through `confine::open_beneath` (no-follow,
+/// non-blocking, regular files only), checks all lengths up front, deduplicates
+/// hardlinks on Unix, and compares the remaining open handles in lockstep
+/// chunks while tracking actual bytes read. Any I/O or confinement error is
+/// logged and returned as [`ByteCompare::Unreadable`].
+pub(super) fn compare_byte_identical(mount: &Path, paths: &[PathBuf]) -> ByteCompare {
     if paths.len() < 2 || paths.len() > MAX_IDENTICAL_CANDIDATES {
-        return false;
+        return ByteCompare::Different { bytes_read: 0 };
     }
     let folders = [mount.to_path_buf()];
     let mut first_file: Option<std::fs::File> = None;
@@ -450,19 +468,19 @@ pub(super) fn all_byte_identical(mount: &Path, paths: &[PathBuf]) -> bool {
             Ok(file) => file,
             Err(err) => {
                 log_compare_io_error("open", &err);
-                return false;
+                return ByteCompare::Unreadable { bytes_read: 0 };
             }
         };
         let meta = match file.metadata() {
             Ok(meta) => meta,
             Err(err) => {
                 log_compare_io_error("stat", &err);
-                return false;
+                return ByteCompare::Unreadable { bytes_read: 0 };
             }
         };
         let len = meta.len();
         if len > MAX_COMPARE_BYTES {
-            return false;
+            return ByteCompare::Different { bytes_read: 0 };
         }
         #[cfg(unix)]
         let inode = {
@@ -477,7 +495,7 @@ pub(super) fn all_byte_identical(mount: &Path, paths: &[PathBuf]) -> bool {
             continue;
         }
         if len != first_len {
-            return false;
+            return ByteCompare::Different { bytes_read: 0 };
         }
         #[cfg(unix)]
         if seen_inodes.contains(&inode) {
@@ -489,53 +507,59 @@ pub(super) fn all_byte_identical(mount: &Path, paths: &[PathBuf]) -> bool {
     }
 
     let Some(mut first) = first_file else {
-        return false;
+        return ByteCompare::Different { bytes_read: 0 };
     };
     if others.is_empty() {
-        return true;
+        return ByteCompare::Identical { bytes_read: 0 };
     }
 
     let mut first_chunk = vec![0_u8; COMPARE_CHUNK];
     let mut other_chunk = vec![0_u8; COMPARE_CHUNK];
     let mut read_total = 0_u64;
+    let mut bytes_read = 0_u64;
     loop {
         let first_read = match fill_chunk(&mut first, &mut first_chunk) {
             Ok(read) => read,
             Err(err) => {
                 log_compare_io_error("read", &err);
-                return false;
+                return ByteCompare::Unreadable { bytes_read };
             }
         };
+        bytes_read = bytes_read.saturating_add(first_read as u64);
         if first_read == 0 {
             if read_total != first_len {
-                return false;
+                return ByteCompare::Different { bytes_read };
             }
             for other in &mut others {
                 match fill_chunk(other, &mut other_chunk[..1]) {
                     Ok(0) => {}
-                    Ok(_) => return false,
+                    Ok(n) => {
+                        bytes_read = bytes_read.saturating_add(n as u64);
+                        return ByteCompare::Different { bytes_read };
+                    }
                     Err(err) => {
                         log_compare_io_error("read", &err);
-                        return false;
+                        return ByteCompare::Unreadable { bytes_read };
                     }
                 }
             }
-            return true;
+            return ByteCompare::Identical { bytes_read };
         }
         read_total = read_total.saturating_add(first_read as u64);
         if read_total > MAX_COMPARE_BYTES || read_total > first_len {
-            return false;
+            return ByteCompare::Different { bytes_read };
         }
         for other in &mut others {
             let other_read = match fill_chunk(other, &mut other_chunk[..first_read]) {
                 Ok(read) => read,
                 Err(err) => {
                     log_compare_io_error("read", &err);
-                    return false;
+                    return ByteCompare::Unreadable { bytes_read };
                 }
             };
+            bytes_read = bytes_read.saturating_add(other_read as u64);
             if other_read != first_read || other_chunk[..other_read] != first_chunk[..first_read] {
-                return false;
+                return ByteCompare::Different { bytes_read };
             }
         }
     }

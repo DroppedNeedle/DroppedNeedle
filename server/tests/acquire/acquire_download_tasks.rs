@@ -3204,18 +3204,15 @@ fn stored_handle(db: &AcquireDb, id: &str) -> String {
 
 /// slskd files a repeated download as a numbered copy (`{name}_{ticks}{ext}`)
 /// beside the first, and a finished attempt's cleanup removes only the copy
-/// its landing read. The hourly sweep removes the numbered copies of finished
-/// downloads that another copy makes unneeded, and nothing else: not a copy
-/// with other bytes, a young one, the file's own name, the files of an
-/// attempt that was cleaned up without its landing ever reading them (never
-/// started, no import decision), whose folder may hold a person's own
-/// copies, or any file of a download that names a file another attempt that
-/// is not cleaned up holds (kept for Retry import, or still fetching, in a
-/// folder or none). Such a download is not read at all until the other
-/// attempts are done, and then once (#897).
+/// its landing read. The hourly sweep skips boot (`pass == 0`), waits until
+/// both the attempt and the files are six hours old, removes only numbered
+/// copies that another copy makes unneeded, marks each checked handle once
+/// without moving revisions or touching other fields, and protects files named
+/// or materialized (`materialized_paths_json`) by any unfinished or kept
+/// attempt until those attempts finish (#897).
 #[tokio::test]
 async fn the_hourly_sweep_removes_only_numbered_copies_that_another_copy_makes_unneeded() {
-    use droppedneedle_acquire::downloads::SourceHandle;
+    use droppedneedle_acquire::downloads::{SourceHandle, SourceTag};
     use std::path::Path;
     use std::time::SystemTime;
 
@@ -3224,11 +3221,16 @@ async fn the_hourly_sweep_removes_only_numbered_copies_that_another_copy_makes_u
     let journal = Arc::new(Journal::new(db, quiet_ticks()));
     let remote = |name: &str| format!(r"@@music\Dummy (1994)\{name}");
     let json = |handle: &SourceHandle| serde_json::to_string(handle).unwrap();
-    let done = json(&slskd_handle(
-        "peer",
-        "slskd-a-done",
-        &[remote("01 Mysterons.flac"), remote("03 Glory Box.flac")],
-    ));
+    let done_handle = SourceHandle {
+        pinned: true,
+        enqueued_at_ms: Some(1_700_000_000_000),
+        ..slskd_handle(
+            "peer",
+            "slskd-a-done",
+            &[remote("01 Mysterons.flac"), remote("03 Glory Box.flac")],
+        )
+    };
+    let done = json(&done_handle);
     // Names three other attempts hold, one in other letter case, one with no
     // folder in its path (saved straight in the downloads folder), and one
     // nobody holds: nothing of it is read while the others are not done.
@@ -3260,43 +3262,24 @@ async fn the_hourly_sweep_removes_only_numbered_copies_that_another_copy_makes_u
         "slskd-a-never",
         &[remote("06 Never Started.flac")],
     ));
-    journal
-        .run("test.seed", move |store| {
-            let now = now_f64();
-            let long_ago = now - 7.0 * 3600.0;
-            seed_finished(store, "a-done", &done, long_ago, true)?;
-            seed_finished(store, "a-held", &held, long_ago, true)?;
-            seed_finished(store, "a-never", &never, long_ago, false)?;
-            // Files kept for Retry import: not cleaned up, so its names are held.
-            store.insert_task(&task("t-kept"), now)?;
-            store.transition_task("t-kept", TaskStatus::Completed, now, None)?;
-            store.insert_attempt(
-                "a-kept",
-                "t-kept",
-                "soulseek",
-                0,
-                "slskd-a-kept",
-                &kept,
-                AttemptState::Preserved,
-                now,
-            )?;
-            // A download still fetching: the names it will read are held.
-            store.insert_task(&task("t-live"), now)?;
-            store.transition_task("t-live", TaskStatus::Completed, now, None)?;
-            store.insert_attempt(
-                "a-live",
-                "t-live",
-                "soulseek",
-                0,
-                "slskd-a-live",
-                &live,
-                AttemptState::Acquiring,
-                now,
-            )?;
-            Ok(())
-        })
-        .await
-        .unwrap();
+    // Finished only an hour ago: left alone until six hours old.
+    let young_handle = json(&slskd_handle(
+        "peer",
+        "slskd-a-young",
+        &[remote("08 Wandering Star.flac")],
+    ));
+    // Finished download whose extra copy is materialized on disk by a
+    // preserved attempt whose remote handle names a different folder/file.
+    let mat_done = json(&slskd_handle(
+        "peer",
+        "slskd-a-mat-done",
+        &[remote("09 Pedestal.flac")],
+    ));
+    let mat_claim = json(&slskd_handle(
+        "peer-5",
+        "slskd-a-mat",
+        &[r"@@music\Other Folder\Different Name.flac".to_owned()],
+    ));
 
     let downloads = staging_for(&journal).join("slskd");
     let album = downloads.join("Dummy (1994)");
@@ -3344,9 +3327,93 @@ async fn the_hourly_sweep_removes_only_numbered_copies_that_another_copy_makes_u
         put(&copy("06 Never Started", 1), audio, old),
         put(&copy("06 Never Started", 2), audio, old),
     ];
+    // Two copies of a download finished an hour ago: both stay until aged 6h.
+    let young_copies = [
+        put(&copy("08 Wandering Star", 1), audio, old),
+        put(&copy("08 Wandering Star", 2), audio, old),
+    ];
+    // Two copies where the second is recorded in `materialized_paths_json` of `a-mat`.
+    let mat_copies = [
+        put(&copy("09 Pedestal", 1), audio, old),
+        put(&copy("09 Pedestal", 2), audio, old),
+    ];
+    let mat_protected = vec![mat_copies[1].clone()];
+
+    {
+        let (done, live) = (done.clone(), live.clone());
+        journal
+            .run("test.seed", move |store| {
+                let now = now_f64();
+                let long_ago = now - 7.0 * 3600.0;
+                seed_finished(store, "a-done", &done, long_ago, true)?;
+                seed_finished(store, "a-held", &held, long_ago, true)?;
+                seed_finished(store, "a-never", &never, long_ago, false)?;
+                seed_finished(store, "a-young", &young_handle, now - 3600.0, true)?;
+                seed_finished(store, "a-mat-done", &mat_done, long_ago, true)?;
+                // Files kept for Retry import: not cleaned up, so its names are held.
+                store.insert_task(&task("t-kept"), now)?;
+                store.transition_task("t-kept", TaskStatus::Completed, now, None)?;
+                store.insert_attempt(
+                    "a-kept",
+                    "t-kept",
+                    "soulseek",
+                    0,
+                    "slskd-a-kept",
+                    &kept,
+                    AttemptState::Preserved,
+                    now,
+                )?;
+                // A download still fetching: the names it will read are held.
+                store.insert_task(&task("t-live"), now)?;
+                store.transition_task("t-live", TaskStatus::Completed, now, None)?;
+                store.insert_attempt(
+                    "a-live",
+                    "t-live",
+                    "soulseek",
+                    0,
+                    "slskd-a-live",
+                    &live,
+                    AttemptState::Acquiring,
+                    now,
+                )?;
+                // A preserved attempt holding `mat_copies[1]` via materialized_paths_json.
+                store.insert_task(&task("t-mat"), now)?;
+                store.transition_task("t-mat", TaskStatus::Completed, now, None)?;
+                store.insert_attempt(
+                    "a-mat",
+                    "t-mat",
+                    "soulseek",
+                    0,
+                    "slskd-a-mat",
+                    &mat_claim,
+                    AttemptState::Preserved,
+                    now,
+                )?;
+                store.store_paths(&SourceTag::Soulseek, "slskd-a-mat", &mat_protected, now)?;
+                Ok(())
+            })
+            .await
+            .unwrap();
+    }
+
+    let revision = |id: &str| -> String {
+        journal.db().db().one(
+            &format!(
+                "SELECT row_revision || ':' || updated_at FROM download_attempts WHERE id = '{id}'"
+            ),
+            [],
+        )
+    };
+    let done_revision_before = revision("a-done");
 
     let mock = MockSlskd::start().await.expect("mock starts");
     let worker = soulseek_worker(&journal, &mock).await;
+
+    // Startup pass (pass == 0) defers the leftover sweep past boot.
+    worker.run_once(0).await;
+    assert!(second.is_file(), "boot pass must not run leftover sweep");
+    assert!(!stored_handle(journal.db(), "a-done").contains("leftovers_checked"));
+
     worker.run_once(120).await;
 
     assert!(!second.exists(), "the copy that equals a copy staying goes");
@@ -3376,26 +3443,73 @@ async fn the_hourly_sweep_removes_only_numbered_copies_that_another_copy_makes_u
             "a copy beside the file of an attempt whose landing read nothing stays"
         );
     }
+    assert!(
+        young_copies[1].is_file(),
+        "a download finished an hour ago is not looked at"
+    );
+    assert!(
+        mat_copies[1].is_file(),
+        "a copy materialized by a claiming attempt must not be deleted"
+    );
     let marked = |id: &str| stored_handle(journal.db(), id).contains("leftovers_checked");
     assert!(marked("a-done"), "a download looked at through is marked");
     assert!(!marked("a-held"), "one with held names is not");
     assert!(!marked("a-never"), "one no landing read is not");
+    assert!(!marked("a-young"), "one younger than 6h is not");
+    assert!(
+        !marked("a-mat-done"),
+        "one with a materialized-protected copy is not marked checked"
+    );
 
-    // The attempts that held the names are cleaned up. The download that
-    // named them is read now, once, and marked.
+    // The mark adds only `leftovers_checked: true`, leaves every other field
+    // and revision untouched, and never touches live attempts.
+    let done_marked = stored_handle(journal.db(), "a-done");
+    let mut expected: serde_json::Value = serde_json::from_str(&done).unwrap();
+    expected["leftovers_checked"] = serde_json::Value::Bool(true);
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(&done_marked).unwrap(),
+        expected
+    );
+    assert_eq!(
+        serde_json::from_str::<SourceHandle>(&done_marked).unwrap(),
+        done_handle
+    );
+    assert_eq!(stored_handle(journal.db(), "a-live"), live);
+    assert_eq!(
+        revision("a-done"),
+        done_revision_before,
+        "no revision moves"
+    );
+
+    // A late copy for already-checked `a-done` stays untouched on later passes,
+    // while `a-held`, `a-mat-done` (once claimants settle), and `a-young` (once
+    // aged past 6h) are cleared and marked.
+    let late = put(&copy("01 Mysterons", 5), audio, old);
     journal.db().db().exec_batch(
         "UPDATE download_attempts SET state = 'complete', disposition = 'discard' \
-             WHERE id IN ('a-kept', 'a-live')",
+             WHERE id IN ('a-kept', 'a-live', 'a-mat'); \
+         UPDATE download_attempts SET completed_at = completed_at - 21600000 \
+             WHERE id = 'a-young'",
     );
     worker.run_once(240).await;
-    for pair in [&strangers, &sour_times, &roads, &free] {
+    for pair in [
+        &strangers,
+        &sour_times,
+        &roads,
+        &free,
+        &young_copies,
+        &mat_copies,
+    ] {
         assert!(pair[0].is_file(), "the copy that stays");
         assert!(
             !pair[1].exists(),
-            "the extra copy goes once nothing holds it"
+            "the extra copy goes once eligible and unheld"
         );
     }
-    assert!(marked("a-held"), "and it is marked");
+    assert!(marked("a-held"), "a-held is marked");
+    assert!(marked("a-young"), "a-young is marked");
+    assert!(marked("a-mat-done"), "a-mat-done is marked");
+    assert!(late.is_file(), "a checked download is not read again");
     assert!(
         !marked("a-never"),
         "a download no landing read stays unmarked"
@@ -3403,184 +3517,6 @@ async fn the_hourly_sweep_removes_only_numbered_copies_that_another_copy_makes_u
     for path in &never_copies {
         assert!(path.is_file());
     }
-}
-
-/// A finished download is checked once: the sweep marks it in its stored
-/// handle (one key, no other field touched, no revision moved), and a later
-/// pass does not read its files again, so a copy that turns up afterwards
-/// stays, while another download that was not checked yet is cleared in that
-/// same pass (#897).
-#[tokio::test]
-async fn the_hourly_sweep_reads_a_finished_download_once() {
-    use droppedneedle_acquire::downloads::SourceHandle;
-    use std::time::SystemTime;
-
-    let db = AcquireDb::scratch().unwrap();
-    db.add_user("u-ada", "Ada", "user").await.unwrap();
-    let journal = Arc::new(Journal::new(db, quiet_ticks()));
-    let remote = |name: &str| format!(r"@@music\Dummy (1994)\{name}");
-    let handle = SourceHandle {
-        pinned: true,
-        enqueued_at_ms: Some(1_700_000_000_000),
-        ..slskd_handle("peer", "slskd-a-done", &[remote("01 Mysterons.flac")])
-    };
-    let stored = serde_json::to_string(&handle).unwrap();
-    let live = serde_json::to_string(&slskd_handle(
-        "peer-2",
-        "slskd-a-live",
-        &[remote("09 Elsewhere.flac")],
-    ))
-    .unwrap();
-    {
-        let (stored, live) = (stored.clone(), live.clone());
-        journal
-            .run("test.seed", move |store| {
-                let now = now_f64();
-                seed_finished(store, "a-done", &stored, now - 7.0 * 3600.0, true)?;
-                // Still fetching: not a finished attempt, so never marked.
-                store.insert_task(&task("t-live"), now)?;
-                store.transition_task("t-live", TaskStatus::Completed, now, None)?;
-                store.insert_attempt(
-                    "a-live",
-                    "t-live",
-                    "soulseek",
-                    0,
-                    "slskd-a-live",
-                    &live,
-                    AttemptState::Acquiring,
-                    now,
-                )?;
-                Ok(())
-            })
-            .await
-            .unwrap();
-    }
-
-    let album = staging_for(&journal).join("slskd").join("Dummy (1994)");
-    std::fs::create_dir_all(&album).unwrap();
-    let old = SystemTime::now() - Duration::from_secs(7 * 3600);
-    let put = |name: &str, n: u8| {
-        let path = album.join(format!("{name}_63900000000000000{n}.flac"));
-        std::fs::write(&path, b"flac-data").unwrap();
-        touch_at(&path, old);
-        path
-    };
-    let (first, second) = (put("01 Mysterons", 1), put("01 Mysterons", 2));
-    let revision = |id: &str| -> String {
-        journal.db().db().one(
-            &format!(
-                "SELECT row_revision || ':' || updated_at FROM download_attempts WHERE id = '{id}'"
-            ),
-            [],
-        )
-    };
-    let revision_before = revision("a-done");
-
-    let mock = MockSlskd::start().await.expect("mock starts");
-    let worker = soulseek_worker(&journal, &mock).await;
-    worker.run_once(120).await;
-    assert!(first.is_file(), "the copy that stays");
-    assert!(!second.exists(), "the first pass removes the extra copy");
-
-    // The mark is one added key: every other field of the handle is as it
-    // was, and no revision moved.
-    let marked = stored_handle(journal.db(), "a-done");
-    let mut expected: serde_json::Value = serde_json::from_str(&stored).unwrap();
-    expected["leftovers_checked"] = serde_json::Value::Bool(true);
-    assert_eq!(
-        serde_json::from_str::<serde_json::Value>(&marked).unwrap(),
-        expected
-    );
-    assert_eq!(
-        serde_json::from_str::<SourceHandle>(&marked).unwrap(),
-        handle,
-        "a marked handle reads as the handle it was"
-    );
-    assert_eq!(stored_handle(journal.db(), "a-live"), live);
-    assert_eq!(revision("a-done"), revision_before, "no revision moves");
-
-    // Another finished download turns up, with copies to clear. The pass
-    // that clears them does not read the first one again: a copy that came
-    // after its check stays.
-    let late = put("01 Mysterons", 3);
-    let strangers = (put("02 Strangers", 1), put("02 Strangers", 2));
-    let next = serde_json::to_string(&slskd_handle(
-        "peer",
-        "slskd-a-next",
-        &[remote("02 Strangers.flac")],
-    ))
-    .unwrap();
-    journal
-        .run("test.seed_next", move |store| {
-            seed_finished(store, "a-next", &next, now_f64() - 7.0 * 3600.0, true)
-        })
-        .await
-        .unwrap();
-    worker.run_once(240).await;
-    assert!(strangers.0.is_file());
-    assert!(
-        !strangers.1.exists(),
-        "the download not checked yet is cleared"
-    );
-    assert!(
-        stored_handle(journal.db(), "a-next").contains("leftovers_checked"),
-        "and marked"
-    );
-    assert!(late.is_file(), "a checked download is not read again");
-    assert!(first.is_file());
-}
-
-/// A download is looked at only once it is six hours old: the copies a
-/// download made itself can be as young as the download, and a copy that was
-/// passed over for its age would never be looked at again once the download
-/// is marked (#897).
-#[tokio::test]
-async fn the_hourly_sweep_leaves_a_download_alone_until_it_is_six_hours_old() {
-    use std::time::SystemTime;
-
-    let db = AcquireDb::scratch().unwrap();
-    db.add_user("u-ada", "Ada", "user").await.unwrap();
-    let journal = Arc::new(Journal::new(db, quiet_ticks()));
-    let handle = serde_json::to_string(&slskd_handle(
-        "peer",
-        "slskd-a-young",
-        &[r"@@music\Dummy (1994)\01 Mysterons.flac".to_owned()],
-    ))
-    .unwrap();
-    journal
-        .run("test.seed", move |store| {
-            seed_finished(store, "a-young", &handle, now_f64() - 3600.0, true)
-        })
-        .await
-        .unwrap();
-    let album = staging_for(&journal).join("slskd").join("Dummy (1994)");
-    std::fs::create_dir_all(&album).unwrap();
-    let old = SystemTime::now() - Duration::from_secs(7 * 3600);
-    let put = |n: u8| {
-        let path = album.join(format!("01 Mysterons_63900000000000000{n}.flac"));
-        std::fs::write(&path, b"flac-data").unwrap();
-        touch_at(&path, old);
-        path
-    };
-    let (first, second) = (put(1), put(2));
-
-    let mock = MockSlskd::start().await.expect("mock starts");
-    let worker = soulseek_worker(&journal, &mock).await;
-    worker.run_once(120).await;
-    assert!(
-        second.is_file(),
-        "a download finished an hour ago is not looked at"
-    );
-    assert!(!stored_handle(journal.db(), "a-young").contains("leftovers_checked"));
-
-    // Six hours on, it is.
-    journal.db().db().exec_batch(
-        "UPDATE download_attempts SET completed_at = completed_at - 21600000 WHERE id = 'a-young'",
-    );
-    worker.run_once(240).await;
-    assert!(first.is_file());
-    assert!(!second.exists(), "now the extra copy goes");
-    assert!(stored_handle(journal.db(), "a-young").contains("leftovers_checked"));
 }
 
 /// A download whose extra copy cannot be removed (the folder takes no

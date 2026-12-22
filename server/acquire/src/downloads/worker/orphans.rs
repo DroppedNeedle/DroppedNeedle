@@ -4,7 +4,7 @@ use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, UNIX_EPOCH};
 
-use super::{DownloadWorker, Pass};
+use super::{DownloadWorker, Pass, lock_leftover};
 use crate::downloads::orphans::{
     ORPHAN_MIN_AGE_SECONDS, OrphanDecision, OrphanEvidence, evaluate_orphan, job_name_parts,
 };
@@ -95,34 +95,31 @@ impl DownloadWorker {
         let Some(source) = pass.source_for(&SourceTag::Soulseek) else {
             return;
         };
-        let after = *self
-            .leftover_cursor
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        let batch = match self
+        let after = lock_leftover(&self.leftover).cursor;
+        let (batch, claimed) = match self
             .journal
-            .read_slskd_settled_handles(
+            .read_slskd_leftover_snapshot(
                 after,
                 LEFTOVER_BATCH,
                 self.journal.db().now_unix_f64() - ORPHAN_MIN_AGE_SECONDS,
             )
             .await
         {
-            Ok(batch) => batch,
+            Ok(snapshot) => snapshot,
             Err(error) => {
-                tracing::warn!(%error, "leftover sweep cannot read finished attempts");
+                tracing::warn!(%error, "leftover sweep cannot read attempts snapshot");
                 return;
             }
         };
-        let claimed = match self.journal.read_slskd_claiming_handles().await {
-            Ok(rows) => rows,
-            Err(error) => {
-                tracing::warn!(%error, "leftover sweep cannot read the other attempts");
-                return;
+        if batch.is_empty() {
+            if after != 0 {
+                lock_leftover(&self.leftover).cursor = 0;
             }
-        };
+            return;
+        }
         let mut claiming = Vec::with_capacity(claimed.len());
-        for json in &claimed {
+        let mut claimed_paths: Vec<PathBuf> = Vec::new();
+        for (json, paths_json) in &claimed {
             match serde_json::from_str::<SourceHandle>(json) {
                 Ok(handle) => claiming.push(handle),
                 Err(error) => {
@@ -130,59 +127,67 @@ impl DownloadWorker {
                     return;
                 }
             }
-        }
-        // A finished attempt whose handle does not decode names no file to
-        // look at: it is left out, and said so.
-        let given_up = self
-            .leftover_given_up
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .clone();
-        let mut rows = Vec::with_capacity(batch.len());
-        let mut settled = Vec::with_capacity(batch.len());
-        for (row, json) in batch.iter().filter(|(row, _)| !given_up.contains(row)) {
-            match serde_json::from_str::<SourceHandle>(json) {
-                Ok(handle) => {
-                    rows.push(*row);
-                    settled.push(handle);
-                }
-                Err(error) => {
-                    // Said once, not on every round.
-                    if self
-                        .leftover_given_up
-                        .lock()
-                        .unwrap_or_else(|poisoned| poisoned.into_inner())
-                        .insert(*row)
-                    {
-                        tracing::warn!(%error, row, "leftover sweep skips a finished attempt: its stored handle does not decode");
+            if !paths_json.is_empty() && paths_json != "[]" {
+                match serde_json::from_str::<Vec<PathBuf>>(paths_json) {
+                    Ok(paths) => claimed_paths.extend(paths),
+                    Err(error) => {
+                        tracing::warn!(
+                            %error,
+                            "leftover sweep stopped: stored materialized paths do not decode"
+                        );
+                        return;
                     }
                 }
             }
         }
-        let checks = source.sweep_leftovers(&settled, &claiming).await;
-        let looked_at = checks.len();
-        let done = checked_rows(&rows, &checks);
-        let failed = rows_answered(&rows, &checks, LeftoverCheck::Failed);
-        if !failed.is_empty() {
-            self.leftover_given_up
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner())
-                .extend(failed);
-        }
-        if !done.is_empty()
-            && let Err(error) = self.journal.mark_leftovers_checked(done).await
+        // A finished attempt whose handle does not decode names no file to
+        // look at: it is left out, and said so.
+        let mut rows = Vec::with_capacity(batch.len());
+        let mut settled = Vec::with_capacity(batch.len());
         {
-            tracing::warn!(%error, "leftover sweep cannot mark the attempts it checked");
+            let mut state = lock_leftover(&self.leftover);
+            for (row, json) in &batch {
+                if state.given_up.contains(row) {
+                    continue;
+                }
+                match serde_json::from_str::<SourceHandle>(json) {
+                    Ok(handle) => {
+                        rows.push(*row);
+                        settled.push(handle);
+                    }
+                    Err(error) => {
+                        // Said once, not on every round.
+                        if state.given_up.insert(*row) {
+                            tracing::warn!(%error, row, "leftover sweep skips a finished attempt: its stored handle does not decode");
+                        }
+                    }
+                }
+            }
         }
         let batch_end = batch
             .last()
             .filter(|_| i64::try_from(batch.len()) == Ok(LEFTOVER_BATCH))
             .map(|(row, _)| *row);
-        *self
-            .leftover_cursor
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner()) =
-            next_leftover_cursor(after, &rows, looked_at, batch_end);
+        if settled.is_empty() {
+            lock_leftover(&self.leftover).cursor = batch_end.unwrap_or(0);
+            return;
+        }
+        let checks = source
+            .sweep_leftovers(&settled, &claiming, &claimed_paths)
+            .await;
+        let looked_at = checks.len();
+        let done = checked_rows(&rows, &checks);
+        let failed = rows_answered(&rows, &checks, LeftoverCheck::Failed);
+        if !done.is_empty()
+            && let Err(error) = self.journal.mark_leftovers_checked(done).await
+        {
+            tracing::warn!(%error, "leftover sweep cannot mark the attempts it checked");
+        }
+        let mut state = lock_leftover(&self.leftover);
+        if !failed.is_empty() {
+            state.given_up.extend(failed);
+        }
+        state.cursor = next_leftover_cursor(after, &rows, looked_at, batch_end);
     }
 
     /// Reconcile one complete dir, descending into non-DN category subfolders

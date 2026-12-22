@@ -111,20 +111,26 @@ droppedneedle_kernel::sql! {
              SET handle_json = json_set(handle_json, '$.leftovers_checked', json('true')) \
              WHERE rowid = ?1 AND source = 'soulseek' \
                AND state = 'complete' AND disposition = 'discard' \
-               AND json_valid(handle_json) AND json_type(handle_json) = 'object'";
+               AND CASE WHEN json_valid(handle_json) THEN json_type(handle_json) END = 'object'";
     /// One attempt `SLSKD_SETTLED_HANDLES` reads.
     pub(super) row SettledHandleRow for [SLSKD_SETTLED_HANDLES] {
         rowid: i64,
         handle_json: String,
     }
-    /// Stored handles of every other Soulseek attempt: one still fetching,
-    /// cleaning up or holding files, whose files an attempt of the same
-    /// name may be about to read or remove. A paid attempt (`complete`) has
-    /// none left.
-    pub(super) SLSKD_CLAIMING_HANDLES = "SELECT handle_json FROM download_attempts \
+    /// Stored handles and materialized paths of every other Soulseek attempt:
+    /// one still fetching, cleaning up or holding files, whose files an
+    /// attempt of the same name or resolved path may be about to read or
+    /// remove. A paid attempt (`complete`) has none left.
+    pub(super) SLSKD_CLAIMING_HANDLES = "SELECT handle_json, materialized_paths_json \
+             FROM download_attempts \
              WHERE source = 'soulseek' AND handle_json != '' \
                AND state IN ('acquiring', 'in_use', 'cleanup_pending', \
                              'workspace_removed', 'preserved', 'needs_attention')";
+    /// One attempt `SLSKD_CLAIMING_HANDLES` reads.
+    pub(super) row ClaimingHandleRow for [SLSKD_CLAIMING_HANDLES] {
+        handle_json: String,
+        materialized_paths_json: String,
+    }
     /// One copy `ALBUM_REJECTED_COPIES` reads.
     pub(super) row RejectedCopyRow for [ALBUM_REJECTED_COPIES] {
         handle_json: String,

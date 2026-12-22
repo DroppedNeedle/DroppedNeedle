@@ -1571,9 +1571,18 @@ impl<'conn> DownloadStore<'conn> {
         Ok(())
     }
 
-    /// Stored handles of the Soulseek attempts that are not cleaned up.
-    pub fn slskd_claiming_handles(&self) -> Result<Vec<String>, StoreError> {
-        self.rows(sql::SLSKD_CLAIMING_HANDLES.text(), [], |row| row.get(0))
+    /// Stored handles and materialized path lists of the Soulseek attempts
+    /// that are not cleaned up.
+    pub fn slskd_claiming_handles(&self) -> Result<Vec<(String, String)>, StoreError> {
+        let rows = self.rows(
+            sql::SLSKD_CLAIMING_HANDLES.text(),
+            [],
+            sql::ClaimingHandleRow::read,
+        )?;
+        Ok(rows
+            .into_iter()
+            .map(|row| (row.handle_json, row.materialized_paths_json))
+            .collect())
     }
 
     /// One page of live quarantine groups inside the 7-day blocklist window,

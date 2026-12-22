@@ -240,18 +240,20 @@ pub trait DownloadSource: Send + Sync {
     fn note_attempt_failure(&self, _handle: &SourceHandle, _reason: Reason) {}
 
     /// Remove the files an earlier download of `settled` left that no
-    /// attempt in `claimed` can still read, when a copy with the same bytes
-    /// stays. `settled` are the handles of attempts whose cleanup is done and
-    /// whose landing read their files, `claimed` those of every other attempt of the source. A source may
-    /// stop early to bound the work of one pass: it answers, for each of
-    /// `settled` from the first that it looked at, whether it checked the
-    /// download through, and is handed the rest later. Failures are logged
-    /// and leave the files; one after the files were read is answered
-    /// `Failed`.
+    /// attempt in `claimed` (by handle name or `claimed_paths` materialized on
+    /// disk) can still read, when a copy with the same bytes stays. `settled`
+    /// are the handles of attempts whose cleanup is done and whose landing read
+    /// their files, `claimed` and `claimed_paths` those of every other attempt
+    /// of the source. A source may stop early (even mid-download) to bound the
+    /// work of one pass: it answers, for each of `settled` from the first that
+    /// it finished checking, whether it checked the download through, and is
+    /// handed the rest later. Failures are logged and leave the files; one
+    /// after the files were read is answered `Failed`.
     fn sweep_leftovers<'a>(
         &'a self,
         settled: &'a [SourceHandle],
         _claimed: &'a [SourceHandle],
+        _claimed_paths: &'a [PathBuf],
     ) -> BoxFuture<'a, Vec<LeftoverCheck>> {
         Box::pin(async move { vec![LeftoverCheck::Done; settled.len()] })
     }

@@ -1246,8 +1246,9 @@ impl DownloadSource for SlskdSource {
         &'a self,
         settled: &'a [SourceHandle],
         claimed: &'a [SourceHandle],
+        claimed_paths: &'a [PathBuf],
     ) -> BoxFuture<'a, Vec<LeftoverCheck>> {
-        Box::pin(self.remove_leftover_copies(settled, claimed))
+        Box::pin(self.remove_leftover_copies(settled, claimed, claimed_paths))
     }
 }
 

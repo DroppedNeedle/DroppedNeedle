@@ -117,6 +117,19 @@ impl Journal {
             .await
     }
 
+    /// Run one long-running closure against the download store on the long
+    /// read pool, in one snapshot. Writes fail there: reads only.
+    pub async fn read_long<R, F>(&self, name: &'static str, op: F) -> Result<R, StoreError>
+    where
+        R: Send + 'static,
+        F: for<'a, 'b> FnOnce(&'a DownloadStore<'b>) -> Result<R, StoreError> + Send + 'static,
+    {
+        self.db
+            .db()
+            .read_long_async(name, move |conn| op(&DownloadStore::new(conn)))
+            .await
+    }
+
     /// One task, if it exists.
     pub async fn read_task(&self, task_id: &str) -> Result<Option<TaskRow>, StoreError> {
         let task_id = task_id.to_owned();
@@ -245,17 +258,26 @@ impl Journal {
         .await
     }
 
-    /// Stored handles of Soulseek attempts whose files are cleaned up and
-    /// whose landing decided on them and that the leftover sweep has not
-    /// checked through, with their row ids (see [`DownloadStore::slskd_settled_handles`]).
-    pub async fn read_slskd_settled_handles(
+    /// Snapshot of finished Soulseek attempts awaiting a leftover sweep and
+    /// every claiming Soulseek attempt (`handle_json`, `materialized_paths_json`).
+    ///
+    /// Both queries share one `read_long` WAL snapshot so a settled attempt
+    /// cannot race past a newly-started claiming attempt between reads, and
+    /// the hourly scan stays off the short request-path read pool. When no
+    /// settled attempts wait in the batch, the claiming query is skipped.
+    pub async fn read_slskd_leftover_snapshot(
         &self,
         after: i64,
         limit: i64,
         completed_before: f64,
-    ) -> Result<Vec<(i64, String)>, StoreError> {
-        self.read("downloads.slskd_settled_handles", move |store| {
-            store.slskd_settled_handles(after, limit, completed_before)
+    ) -> Result<(Vec<(i64, String)>, Vec<(String, String)>), StoreError> {
+        self.read_long("downloads.slskd_leftover_snapshot", move |store| {
+            let settled = store.slskd_settled_handles(after, limit, completed_before)?;
+            if settled.is_empty() {
+                return Ok((settled, Vec::new()));
+            }
+            let claiming = store.slskd_claiming_handles()?;
+            Ok((settled, claiming))
         })
         .await
     }
@@ -265,15 +287,6 @@ impl Journal {
     pub async fn mark_leftovers_checked(&self, rows: Vec<i64>) -> Result<(), StoreError> {
         self.run("downloads.mark_leftovers_checked", move |store| {
             store.mark_leftovers_checked(&rows)
-        })
-        .await
-    }
-
-    /// Stored handles of the Soulseek attempts that are not cleaned up (see
-    /// [`DownloadStore::slskd_claiming_handles`]).
-    pub async fn read_slskd_claiming_handles(&self) -> Result<Vec<String>, StoreError> {
-        self.read("downloads.slskd_claiming_handles", |store| {
-            store.slskd_claiming_handles()
         })
         .await
     }

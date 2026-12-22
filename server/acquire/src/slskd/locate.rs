@@ -11,8 +11,8 @@
 
 mod aliases;
 mod leftovers;
-pub use leftovers::{ExtraCopies, ExtraCopy};
-pub(crate) use leftovers::{same_folder_name, without_number_suffix};
+pub use leftovers::{ExtraCopies, ExtraCopy, LeftoverBudget};
+pub(crate) use leftovers::{FileStamp, same_folder_name, without_number_suffix};
 
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
