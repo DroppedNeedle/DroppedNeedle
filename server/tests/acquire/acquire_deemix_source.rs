@@ -87,6 +87,7 @@ fn overwrite(mock: &DeemixMock, value: &str) {
 
 struct Rig {
     mock: DeemixMock,
+    base: String,
     journal: Arc<Journal>,
     settings: ConfigStore,
     clock: ManualClock,
@@ -142,6 +143,7 @@ async fn rig_at(path: &str) -> Rig {
     });
     Rig {
         mock,
+        base,
         journal,
         settings,
         clock,
@@ -260,11 +262,31 @@ impl Rig {
     /// Move the attempt `attempt_id` to `state` with `disposition`, as the
     /// worker settles it.
     async fn settle(&self, attempt_id: &str, state: AttemptState, disposition: AttemptDisposition) {
+        self.settle_with_error(attempt_id, state, disposition, None)
+            .await;
+    }
+
+    async fn settle_with_error(
+        &self,
+        attempt_id: &str,
+        state: AttemptState,
+        disposition: AttemptDisposition,
+        error_code: Option<&str>,
+    ) {
         let id = attempt_id.to_owned();
+        let error_code = error_code.map(str::to_owned);
         self.journal
             .run("test.settle", move |store| {
                 let revision = store.get_attempt(&id)?.expect("the attempt").row_revision;
-                store.transition_attempt(&id, revision, state, 2.0, Some(disposition), None, true)
+                store.transition_attempt(
+                    &id,
+                    revision,
+                    state,
+                    2.0,
+                    Some(disposition),
+                    error_code.as_deref(),
+                    true,
+                )
             })
             .await
             .expect("attempt settles")
@@ -859,6 +881,167 @@ async fn a_discard_removes_the_files_its_attempt_landed() {
     ] {
         assert!(stays.exists(), "{} stays", stays.display());
     }
+
+    // M1.1: A symlinked mount alias resolving to the real downloads folder
+    // must still honor `kept` paths stored under the real canonical path.
+    #[cfg(unix)]
+    {
+        let alias_dir = ScratchDir::new("deemix-mount-alias");
+        let alias = alias_dir.join("link");
+        let real_mount = rig.mount.canonicalize().expect("real mount");
+        std::os::unix::fs::symlink(&real_mount, &alias).expect("mount alias");
+        write("Alias Album/01 - keep.mp3");
+        write("Alias Album/02 - drop.mp3");
+        let alias_files = listed(&["Alias Album/01 - keep.mp3", "Alias Album/02 - drop.mp3"]);
+        rig.queue(queue_of(
+            &[item("album_11_1", "completed", &as_str(&alias_files), &[])],
+            None,
+        ));
+        rig.album_task("t4", plan(in_rainbows(), None)).await;
+        rig.album_task("t5", plan(in_rainbows(), None)).await;
+        let alias_job = handle("album_11_1:t4:0");
+        let real_kept_job = handle("album_12_1:t5:0");
+        rig.journal_attempt("a4", "t4", &alias_job).await;
+        rig.journal_attempt_in("a5", "t5", &real_kept_job, AttemptState::Preserved)
+            .await;
+
+        let alias_source = DeemixSource::new(DeemixParts {
+            client: DeemixClient::new(
+                HttpClientFactory::new()
+                    .expect("http client factory")
+                    .no_redirect()
+                    .clone(),
+                &format!("{}/", rig.base),
+                Arc::new(DeemixSession::new()),
+                TIMEOUT,
+            )
+            .expect("client"),
+            journal: rig.journal.clone(),
+            targets: no_targets(&rig.journal).await,
+            policy: rig.settings.live(),
+            downloads_mount: alias.clone(),
+            neighbours: Arc::new(|| Some(Vec::new())),
+            clock: Arc::new(rig.clock.clone()),
+            memory: Arc::default(),
+        });
+        alias_source.landed(&alias_job).await.expect("alias landed");
+
+        // Store the canonical real path on the preserved attempt while the
+        // discarding attempt landed through the symlinked alias.
+        let canonical_keep = real_mount.join("Alias Album/01 - keep.mp3");
+        let kept_paths = vec![canonical_keep.clone()];
+        rig.journal
+            .run("test.alias_kept", move |store| {
+                store.store_paths(&SourceTag::Deezer, "album_12_1:t5:0", &kept_paths, 2.0)
+            })
+            .await
+            .expect("kept paths store");
+        rig.settle(
+            "a4",
+            AttemptState::CleanupPending,
+            AttemptDisposition::Discard,
+        )
+        .await;
+        assert!(
+            alias_source
+                .discard(&alias_job)
+                .await
+                .expect("alias discard answers")
+        );
+        assert!(
+            canonical_keep.exists(),
+            "kept path stored under canonical mount stays when discarding via alias"
+        );
+        assert!(
+            !real_mount.join("Alias Album/02 - drop.mp3").exists(),
+            "unkept sibling still removed"
+        );
+    }
+
+    // B1: Symlinked cover.jpg and symlinked album folder are never followed
+    // or unlinked during pruning.
+    #[cfg(unix)]
+    {
+        let outside = ScratchDir::new("deemix-outside");
+        let outside_cover = outside.join("secret.jpg");
+        std::fs::write(&outside_cover, b"secret").expect("outside cover");
+        let outside_victim = outside.join("victim");
+        std::fs::create_dir_all(&outside_victim).expect("victim dir");
+        let victim_cover = outside_victim.join("cover.jpg");
+        std::fs::write(&victim_cover, b"victim").expect("victim cover");
+
+        write("Linked Cover/01 - a.mp3");
+        std::os::unix::fs::symlink(&outside_cover, rig.mount.join("Linked Cover/cover.jpg"))
+            .expect("cover symlink");
+        write("Swapped Dir/01 - a.mp3");
+        let linked_files = listed(&["Linked Cover/01 - a.mp3"]);
+        let swapped_files = listed(&["Swapped Dir/01 - a.mp3"]);
+        rig.queue(queue_of(
+            &[
+                item("album_13_1", "completed", &as_str(&linked_files), &[]),
+                item("album_14_1", "completed", &as_str(&swapped_files), &[]),
+            ],
+            None,
+        ));
+        rig.album_task("t6", plan(in_rainbows(), None)).await;
+        rig.album_task("t7", plan(in_rainbows(), None)).await;
+        let linked_job = handle("album_13_1:t6:0");
+        let swapped_job = handle("album_14_1:t7:0");
+        rig.journal_attempt("a6", "t6", &linked_job).await;
+        rig.journal_attempt("a7", "t7", &swapped_job).await;
+        rig.source.landed(&linked_job).await.expect("linked landed");
+        rig.source
+            .landed(&swapped_job)
+            .await
+            .expect("swapped landed");
+
+        // Swap the whole folder to an outside symlink before discard.
+        std::fs::remove_dir_all(rig.mount.join("Swapped Dir")).expect("remove real dir");
+        std::os::unix::fs::symlink(&outside_victim, rig.mount.join("Swapped Dir"))
+            .expect("swap dir with symlink");
+
+        rig.settle(
+            "a6",
+            AttemptState::CleanupPending,
+            AttemptDisposition::Discard,
+        )
+        .await;
+        rig.settle(
+            "a7",
+            AttemptState::CleanupPending,
+            AttemptDisposition::Discard,
+        )
+        .await;
+        assert!(
+            rig.source
+                .discard(&linked_job)
+                .await
+                .expect("linked discard")
+        );
+        assert!(!rig.mount.join("Linked Cover/01 - a.mp3").exists());
+        assert!(
+            rig.mount
+                .join("Linked Cover/cover.jpg")
+                .symlink_metadata()
+                .is_ok(),
+            "symlinked cover.jpg stays untouched"
+        );
+        assert!(outside_cover.exists(), "outside cover target stays");
+
+        // Swapped symlinked album dir is never followed or removed; its outside
+        // target stays untouched.
+        assert!(
+            rig.source
+                .discard(&swapped_job)
+                .await
+                .expect("swapped discard answers")
+        );
+        assert!(
+            rig.mount.join("Swapped Dir").symlink_metadata().is_ok(),
+            "symlinked album dir stays untouched"
+        );
+        assert!(victim_cover.exists(), "outside victim cover stays");
+    }
 }
 
 /// A download given up before it landed leaves the tracks Deemix finished.
@@ -909,8 +1092,12 @@ async fn a_download_given_up_before_it_landed_leaves_nothing_behind() {
     assert_eq!(rig.calls("/api/removeFromQueue"), 1, "Deemix was stopped");
     assert!(rig.mount.join(finished[0]).exists());
 
-    // Cancelled, it winds down: one more track finishes, then its cover
-    // and error list.
+    // Cancelled, it winds down: track 1 is overwritten by another fetch before
+    // pass 2, while track 3 finishes alongside cover.jpg and errors.txt.
+    // Pass 2 must keep pass 1's stamp for track 1 so pass 3 never deletes it (B2).
+    let overwritten = rig.mount.join(finished[0]);
+    std::fs::remove_file(&overwritten).expect("remove original track 1");
+    std::fs::write(&overwritten, b"new-owner-bytes").expect("rewrite track 1");
     write("Long Album/03 - c.mp3");
     write("Long Album/cover.jpg");
     write("Long Album/errors.txt");
@@ -925,7 +1112,15 @@ async fn a_download_given_up_before_it_landed_leaves_nothing_behind() {
 
     rig.queue(queue_of(&[], None));
     assert!(rig.source.discard(&handle).await.expect("discard answers"));
-    assert!(!rig.mount.join("Long Album").exists(), "the folder went");
+    assert!(
+        overwritten.exists(),
+        "file overwritten between pass 1 and pass 2 keeps its pass 1 stamp and stays"
+    );
+    assert!(!rig.mount.join(finished[1]).exists(), "track 2 went");
+    assert!(
+        !rig.mount.join("Long Album/03 - c.mp3").exists(),
+        "track 3 went"
+    );
 
     write("Short Album/01 - c.mp3");
     rig.album_task("t2", plan(in_rainbows(), None)).await;
@@ -951,6 +1146,164 @@ async fn a_download_given_up_before_it_landed_leaves_nothing_behind() {
     ));
     assert!(rig.source.discard(&short).await.expect("discard answers"));
     assert!(!rig.mount.join("Short Album").exists());
+
+    // B3: Cancelled downloads call abort before discard. Both an already-completed
+    // item and an actively downloading item must record finished tracks on abort
+    // before removeFromQueue clears Deemix's queue.
+    write("Cancel Done/01 - a.mp3");
+    write("Cancel Done/cover.jpg");
+    rig.album_task("t3", plan(in_rainbows(), None)).await;
+    let cancel_done = SourceHandle {
+        job_name: "album_20_1:t3:0".to_owned(),
+        ..SourceHandle::new(SourceTag::Deezer)
+    };
+    rig.journal_attempt("a3", "t3", &cancel_done).await;
+    rig.settle(
+        "a3",
+        AttemptState::CleanupPending,
+        AttemptDisposition::Discard,
+    )
+    .await;
+    rig.queue(queue_of(
+        &[item(
+            "album_20_1",
+            "completed",
+            &["/downloads//Cancel Done/01 - a.mp3"],
+            &[],
+        )],
+        None,
+    ));
+    assert!(
+        rig.source
+            .abort(&cancel_done)
+            .await
+            .expect("abort answers for completed cancelled item")
+    );
+    // Simulate Deemix removing the item from its queue on removeFromQueue.
+    rig.queue(queue_of(&[], None));
+    assert!(
+        rig.source
+            .discard(&cancel_done)
+            .await
+            .expect("discard answers after abort")
+    );
+    assert!(
+        !rig.mount.join("Cancel Done").exists(),
+        "completed item cancelled via abort->discard is removed"
+    );
+
+    write("Cancel Active/01 - a.mp3");
+    write("Cancel Active/cover.jpg");
+    rig.album_task("t4", plan(in_rainbows(), None)).await;
+    let cancel_active = SourceHandle {
+        job_name: "album_21_1:t4:0".to_owned(),
+        ..SourceHandle::new(SourceTag::Deezer)
+    };
+    rig.journal_attempt("a4", "t4", &cancel_active).await;
+    rig.settle(
+        "a4",
+        AttemptState::CleanupPending,
+        AttemptDisposition::Discard,
+    )
+    .await;
+    rig.queue(queue_of(
+        &[item("album_21_1", "downloading", &[], &[])],
+        Some(current(
+            "album_21_1",
+            &["/downloads//Cancel Active/01 - a.mp3"],
+        )),
+    ));
+    assert!(
+        rig.source
+            .abort(&cancel_active)
+            .await
+            .expect("abort answers for active cancelled item")
+    );
+    rig.queue(queue_of(&[], None));
+    assert!(
+        rig.source
+            .discard(&cancel_active)
+            .await
+            .expect("discard answers after active abort")
+    );
+    assert!(
+        !rig.mount.join("Cancel Active").exists(),
+        "actively downloading item cancelled via abort->discard is removed"
+    );
+
+    // B3 guard: a never_started attempt never stores or removes files.
+    write("Never Started/01 - a.mp3");
+    rig.album_task("t5", plan(in_rainbows(), None)).await;
+    let never_started = SourceHandle {
+        job_name: "album_22_1:t5:0".to_owned(),
+        ..SourceHandle::new(SourceTag::Deezer)
+    };
+    rig.journal_attempt("a5", "t5", &never_started).await;
+    rig.settle_with_error(
+        "a5",
+        AttemptState::CleanupPending,
+        AttemptDisposition::Discard,
+        Some(Reason::NeverStarted.code()),
+    )
+    .await;
+    rig.queue(queue_of(
+        &[item(
+            "album_22_1",
+            "completed",
+            &["/downloads//Never Started/01 - a.mp3"],
+            &[],
+        )],
+        None,
+    ));
+    assert!(
+        rig.source
+            .abort(&never_started)
+            .await
+            .expect("never_started abort answers")
+    );
+    assert_eq!(
+        rig.journal
+            .read_stored_paths(&SourceTag::Deezer, &never_started.job_name)
+            .await
+            .expect("stored paths read"),
+        None,
+        "never_started attempt does not record files"
+    );
+    assert!(rig.mount.join("Never Started/01 - a.mp3").exists());
+
+    // M2: a Preserved attempt still named in Deemix's current/queue is not
+    // mutated or failed with LocalFault by note_unlanded.
+    write("Preserved Active/01 - a.mp3");
+    rig.album_task("t6", plan(in_rainbows(), None)).await;
+    let preserved = SourceHandle {
+        job_name: "album_23_1:t6:0".to_owned(),
+        ..SourceHandle::new(SourceTag::Deezer)
+    };
+    rig.journal_attempt("a6", "t6", &preserved).await;
+    rig.settle("a6", AttemptState::Preserved, AttemptDisposition::Preserve)
+        .await;
+    rig.queue(queue_of(
+        &[item("album_23_1", "downloading", &[], &[])],
+        Some(current(
+            "album_23_1",
+            &["/downloads//Preserved Active/01 - a.mp3"],
+        )),
+    ));
+    assert!(
+        rig.source
+            .discard(&preserved)
+            .await
+            .expect("preserved discard does not fail with LocalFault")
+    );
+    assert_eq!(
+        rig.journal
+            .read_stored_paths(&SourceTag::Deezer, &preserved.job_name)
+            .await
+            .expect("stored paths read"),
+        None,
+        "preserved attempt's stored paths are not mutated"
+    );
+    assert!(rig.mount.join("Preserved Active/01 - a.mp3").exists());
 }
 
 /// An album Deezer has no file for at the bitrate asked is added one step

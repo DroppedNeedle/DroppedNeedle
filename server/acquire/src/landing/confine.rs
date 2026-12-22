@@ -281,16 +281,23 @@ pub fn identity_beneath(folders: &[PathBuf], path: &Path) -> io::Result<Identity
 }
 
 /// Remove the file at `path`, beneath whichever of `folders` holds it, only
-/// while it is still the file `identity` names: its folder is opened as
-/// [`open_beneath`] opens it, the name is looked at there without following
-/// a link, and it is unlinked from that same folder. True when it was
-/// removed, false when it is another file now (left as it is). Blocking.
+/// while it is still the regular file `identity` names: its folder is opened
+/// without following links, the name is looked at there without following a
+/// link, and it is unlinked from that same folder.
+///
+/// Returns `Ok(true)` when it was removed, `Ok(false)` when it is already gone
+/// (including a missing intermediate subfolder strictly below an existing root),
+/// is not a regular file (symlink, directory, FIFO), or is another file now.
+/// Fails closed on a missing or linked root, a linked ancestor, or a filesystem
+/// error. Blocking.
 pub fn remove_beneath_if_unchanged(
     folders: &[PathBuf],
     path: &Path,
     identity: &Identity,
 ) -> io::Result<bool> {
-    let (dir, name) = beneath::parent_beneath(holder(folders, path)?, path, RootLinks::Refuse)?;
+    let Some((dir, name)) = open_parent_beneath_if_present(folders, path)? else {
+        return Ok(false);
+    };
     // SAFETY: `dir` is an open descriptor and `name` a NUL-terminated
     // string, both alive for the call; the answer is checked before use.
     let found = unsafe {
@@ -301,20 +308,29 @@ pub fn remove_beneath_if_unchanged(
         )
     };
     if found < 0 {
-        return Err(io::Error::last_os_error());
+        let error = io::Error::last_os_error();
+        if error.kind() == io::ErrorKind::NotFound {
+            return Ok(false);
+        }
+        return Err(error);
     }
     // SAFETY: `found` is a descriptor this call just opened and nothing
     // else owns.
     let found = std::fs::File::from(unsafe { std::os::fd::OwnedFd::from_raw_fd(found) });
-    if Identity::of(&found.metadata()?) != *identity {
+    let meta = found.metadata()?;
+    if !meta.file_type().is_file() || Identity::of(&meta) != *identity {
         return Ok(false);
     }
     // SAFETY: as above.
     let status = unsafe { libc::unlinkat(dir.as_raw_fd(), name.as_ptr(), 0) };
     if status == 0 {
-        Ok(true)
+        return Ok(true);
+    }
+    let error = io::Error::last_os_error();
+    if error.kind() == io::ErrorKind::NotFound {
+        Ok(false)
     } else {
-        Err(io::Error::last_os_error())
+        Err(error)
     }
 }
 
@@ -419,6 +435,84 @@ pub fn remove_beneath_if_size(
 /// holds it, as [`remove_beneath`] removes a file. Blocking.
 pub fn remove_dir_beneath(folders: &[PathBuf], path: &Path) -> io::Result<()> {
     unlink_beneath(folders, path, libc::AT_REMOVEDIR)
+}
+
+/// Remove the folder at `path`, beneath whichever of `folders` holds it, when
+/// it holds nothing except regular files whose names are in `extras`.
+///
+/// Opens every component without following links, inspects every entry with
+/// `fstatat(AT_SYMLINK_NOFOLLOW)` before unlinking anything, unlinks allowed
+/// regular extras directly from the open directory descriptor, and removes the
+/// folder from its parent descriptor with `AT_REMOVEDIR`.
+///
+/// Returns `Ok(true)` when the folder was removed or was already gone
+/// (including a missing intermediate subfolder below an existing root),
+/// `Ok(false)` when it stays (holds a non-extra entry, a non-regular/symlink
+/// extra, or gained an entry before removal), and `Err` on a missing or linked
+/// root, a linked or non-directory ancestor/target, the root itself, or any
+/// other filesystem error. Blocking.
+pub fn remove_dir_if_only_extras_beneath(
+    folders: &[PathBuf],
+    path: &Path,
+    extras: &[&str],
+) -> io::Result<bool> {
+    let Some((parent, name)) = open_parent_beneath_if_present(folders, path)? else {
+        return Ok(true);
+    };
+    let dir = match open_dir_nofollow(&parent, &name) {
+        Ok(dir) => dir,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(true),
+        Err(error) => return Err(error),
+    };
+    let names = read_dir_names(&dir)?;
+    for entry_name in &names {
+        let allowed = extras
+            .iter()
+            .any(|extra| entry_name.to_bytes() == extra.as_bytes());
+        if !allowed {
+            return Ok(false);
+        }
+        // SAFETY: an all-zero `stat` is a valid buffer for `fstatat` to fill.
+        let mut stat: libc::stat = unsafe { std::mem::zeroed() };
+        // SAFETY: `dir` is an open directory descriptor and `entry_name` is a
+        // NUL-terminated string, both alive for the call.
+        let status = unsafe {
+            libc::fstatat(
+                dir.as_raw_fd(),
+                entry_name.as_ptr(),
+                &mut stat,
+                libc::AT_SYMLINK_NOFOLLOW,
+            )
+        };
+        if status != 0 {
+            let error = io::Error::last_os_error();
+            if error.kind() == io::ErrorKind::NotFound {
+                continue;
+            }
+            return Err(error);
+        }
+        if (stat.st_mode & libc::S_IFMT) != libc::S_IFREG {
+            return Ok(false);
+        }
+    }
+    for entry_name in &names {
+        unlink_at_ignore_missing(&dir, entry_name, 0)?;
+    }
+    drop(dir);
+    // SAFETY: `parent` is an open descriptor and `name` is a NUL-terminated
+    // string, both alive for the call.
+    let status = unsafe { libc::unlinkat(parent.as_raw_fd(), name.as_ptr(), libc::AT_REMOVEDIR) };
+    if status == 0 {
+        return Ok(true);
+    }
+    let error = io::Error::last_os_error();
+    if error.kind() == io::ErrorKind::NotFound {
+        Ok(true)
+    } else if matches!(error.raw_os_error(), Some(libc::ENOTEMPTY | libc::EEXIST)) {
+        Ok(false)
+    } else {
+        Err(error)
+    }
 }
 
 /// Maximum directory nesting depth removed by [`remove_tree_beneath`].
@@ -1155,5 +1249,198 @@ mod tests {
             beneath::met_a_link(&err),
             "expected link error, got: {err:?}"
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn remove_beneath_if_unchanged_missing_vs_missing_root_and_non_regular() {
+        let scratch = droppedneedle_kernel::test_support::ScratchDir::new("confine-unchanged")
+            .expect("scratch");
+        let scratch = scratch.path().canonicalize().expect("scratch path");
+        let mount = scratch.join("downloads");
+        let album = mount.join("Album");
+        let outside = scratch.join("outside");
+        std::fs::create_dir_all(&album).expect("album");
+        std::fs::create_dir_all(&outside).expect("outside");
+
+        let track = album.join("01.flac");
+        std::fs::write(&track, b"track-bytes").expect("track");
+        let id = identity_beneath(std::slice::from_ref(&mount), &track).expect("identity");
+
+        // Missing file and missing intermediate folder below an existing mount
+        // root return Ok(false).
+        assert!(
+            !remove_beneath_if_unchanged(
+                std::slice::from_ref(&mount),
+                &album.join("gone.flac"),
+                &id,
+            )
+            .expect("missing file below existing root is Ok(false)")
+        );
+        assert!(
+            !remove_beneath_if_unchanged(
+                std::slice::from_ref(&mount),
+                &mount.join("gone-album/01.flac"),
+                &id,
+            )
+            .expect("missing subfolder below existing root is Ok(false)")
+        );
+
+        // Missing mount root itself fails closed with NotFound.
+        let missing_mount = scratch.join("missing-mount");
+        let err = remove_beneath_if_unchanged(
+            std::slice::from_ref(&missing_mount),
+            &missing_mount.join("Album/01.flac"),
+            &id,
+        )
+        .expect_err("missing mount root must fail closed");
+        assert_eq!(err.kind(), io::ErrorKind::NotFound);
+
+        // Non-regular entry (symlink or directory) is refused even if stamped.
+        let link = album.join("link.flac");
+        std::os::unix::fs::symlink(outside.join("secret.flac"), &link).expect("link");
+        let link_id = Identity::of(&std::fs::symlink_metadata(&link).expect("link meta"));
+        assert!(
+            !remove_beneath_if_unchanged(std::slice::from_ref(&mount), &link, &link_id)
+                .expect("symlink returns Ok(false)"),
+            "symlink must not be removed"
+        );
+        assert!(link.symlink_metadata().is_ok(), "symlink stays");
+
+        let sub = album.join("sub");
+        std::fs::create_dir(&sub).expect("sub");
+        let sub_id = Identity::of(&std::fs::symlink_metadata(&sub).expect("sub meta"));
+        assert!(
+            !remove_beneath_if_unchanged(std::slice::from_ref(&mount), &sub, &sub_id)
+                .expect("directory returns Ok(false)"),
+            "directory must not be removed"
+        );
+        assert!(sub.is_dir(), "directory stays");
+
+        // Matching regular file is removed.
+        assert!(
+            remove_beneath_if_unchanged(std::slice::from_ref(&mount), &track, &id)
+                .expect("matching file removes")
+        );
+        assert!(!track.exists(), "matching file removed");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn remove_dir_if_only_extras_beneath_refuses_symlinks_non_extras_and_root() {
+        let extras = ["cover.jpg", "cover.png", "errors.txt"];
+        let scratch =
+            droppedneedle_kernel::test_support::ScratchDir::new("confine-extras").expect("scratch");
+        let scratch = scratch.path().canonicalize().expect("scratch path");
+        let mount = scratch.join("downloads");
+        let outside = scratch.join("outside");
+        std::fs::create_dir_all(&mount).expect("mount");
+        std::fs::create_dir_all(outside.join("victim")).expect("victim");
+        std::fs::write(outside.join("secret.jpg"), b"secret").expect("secret");
+        std::fs::write(outside.join("victim/cover.jpg"), b"victim").expect("victim cover");
+
+        // Extras-only folder is removed.
+        let clean = mount.join("Clean Album");
+        std::fs::create_dir_all(&clean).expect("clean");
+        std::fs::write(clean.join("cover.jpg"), b"jpg").expect("cover");
+        std::fs::write(clean.join("errors.txt"), b"err").expect("errors");
+        assert!(
+            remove_dir_if_only_extras_beneath(std::slice::from_ref(&mount), &clean, &extras)
+                .expect("extras-only removed")
+        );
+        assert!(!clean.exists(), "extras-only folder removed");
+
+        // Already-missing folder and missing intermediate below existing root return Ok(true).
+        assert!(
+            remove_dir_if_only_extras_beneath(std::slice::from_ref(&mount), &clean, &extras)
+                .expect("missing folder is Ok(true)")
+        );
+        assert!(
+            remove_dir_if_only_extras_beneath(
+                std::slice::from_ref(&mount),
+                &mount.join("missing-artist/Album"),
+                &extras,
+            )
+            .expect("missing intermediate is Ok(true)")
+        );
+
+        // Non-extra file keeps both itself and cover.jpg intact.
+        let mixed = mount.join("Mixed Album");
+        std::fs::create_dir_all(&mixed).expect("mixed");
+        std::fs::write(mixed.join("cover.jpg"), b"jpg").expect("cover");
+        std::fs::write(mixed.join("notes.txt"), b"notes").expect("notes");
+        assert!(
+            !remove_dir_if_only_extras_beneath(std::slice::from_ref(&mount), &mixed, &extras)
+                .expect("mixed folder returns Ok(false)")
+        );
+        assert!(mixed.join("cover.jpg").is_file(), "cover.jpg stays");
+        assert!(mixed.join("notes.txt").is_file(), "notes.txt stays");
+
+        // Symlinked extra is refused and untouched.
+        let linked_extra = mount.join("Linked Extra");
+        std::fs::create_dir_all(&linked_extra).expect("linked extra");
+        std::os::unix::fs::symlink(outside.join("secret.jpg"), linked_extra.join("cover.jpg"))
+            .expect("extra symlink");
+        assert!(
+            !remove_dir_if_only_extras_beneath(
+                std::slice::from_ref(&mount),
+                &linked_extra,
+                &extras,
+            )
+            .expect("symlinked extra returns Ok(false)")
+        );
+        assert!(linked_extra.join("cover.jpg").symlink_metadata().is_ok());
+        assert!(outside.join("secret.jpg").is_file());
+
+        // Directory named like an extra is refused.
+        let dir_extra = mount.join("Dir Extra");
+        std::fs::create_dir_all(dir_extra.join("cover.jpg")).expect("dir extra");
+        assert!(
+            !remove_dir_if_only_extras_beneath(std::slice::from_ref(&mount), &dir_extra, &extras)
+                .expect("directory extra returns Ok(false)")
+        );
+        assert!(dir_extra.join("cover.jpg").is_dir());
+
+        // Symlinked target folder fails closed.
+        let linked_dir = mount.join("Linked Album");
+        std::os::unix::fs::symlink(outside.join("victim"), &linked_dir).expect("linked album");
+        let err =
+            remove_dir_if_only_extras_beneath(std::slice::from_ref(&mount), &linked_dir, &extras)
+                .expect_err("symlinked dir fails closed");
+        assert!(
+            beneath::met_a_link(&err),
+            "expected link error, got {err:?}"
+        );
+        assert!(outside.join("victim/cover.jpg").is_file());
+
+        // Symlinked ancestor folder fails closed.
+        let linked_parent = mount.join("Linked Artist");
+        std::os::unix::fs::symlink(&outside, &linked_parent).expect("linked artist");
+        let err = remove_dir_if_only_extras_beneath(
+            std::slice::from_ref(&mount),
+            &linked_parent.join("victim"),
+            &extras,
+        )
+        .expect_err("symlinked ancestor fails closed");
+        assert!(
+            beneath::met_a_link(&err),
+            "expected link error, got {err:?}"
+        );
+        assert!(outside.join("victim/cover.jpg").is_file());
+
+        // Mount root itself is refused.
+        let err = remove_dir_if_only_extras_beneath(std::slice::from_ref(&mount), &mount, &extras)
+            .expect_err("mount root refused");
+        assert_eq!(err.kind(), io::ErrorKind::InvalidInput);
+
+        // Missing mount root fails closed.
+        let missing_mount = scratch.join("missing-mount");
+        let err = remove_dir_if_only_extras_beneath(
+            std::slice::from_ref(&missing_mount),
+            &missing_mount.join("Album"),
+            &extras,
+        )
+        .expect_err("missing mount root fails closed");
+        assert_eq!(err.kind(), io::ErrorKind::NotFound);
     }
 }

@@ -311,9 +311,9 @@ droppedneedle_kernel::sql! {
     pub(super) SET_STORED_STAMPS = "UPDATE download_attempts \
              SET materialized_fingerprints_json = ?3, updated_at = ?4 \
              WHERE source = ?1 AND job_name = ?2";
-    /// One Deezer attempt's state, disposition, landed paths and their
-    /// stamps, by job name `?1`.
-    pub(super) DEEZER_OWN_FILES = "SELECT state, disposition, \
+    /// One Deezer attempt's state, disposition, error code, landed paths and
+    /// their stamps, by job name `?1`.
+    pub(super) DEEZER_OWN_FILES = "SELECT state, disposition, error_code, \
              materialized_paths_json AS paths_json, \
              materialized_fingerprints_json AS stamps_json \
              FROM download_attempts WHERE source = 'deezer' AND job_name = ?1 LIMIT 1";
@@ -321,6 +321,7 @@ droppedneedle_kernel::sql! {
     pub(super) row DeezerOwnFilesRow for [DEEZER_OWN_FILES] {
         state: String,
         disposition: String,
+        error_code: Option<String>,
         paths_json: String,
         stamps_json: String,
     }
