@@ -184,23 +184,35 @@ pub fn effective_path(mount: &Path, subpath: &str) -> PathBuf {
 }
 
 /// The advisory for a mount that passes the basic checks but cannot see
-/// slskd's finished downloads: empty, or full of other files. None when
-/// nothing looks wrong or nothing can be told yet.
+/// slskd's finished downloads: unreadable subfolder, empty, or full of
+/// other files. None when nothing looks wrong or nothing can be told yet.
 pub fn advisory(
     mount: &MountCheck,
     diagnosis: &MountDiagnosis,
     subpath: &str,
     effective: &str,
 ) -> Option<String> {
-    if !mount.ok || !diagnosis.supported || diagnosis.completed_downloads == 0 {
+    if !mount.ok || !diagnosis.supported {
         return None;
     }
-    let count = diagnosis.completed_downloads;
     let saves_to = diagnosis
         .client_downloads_dir
         .as_deref()
         .map(|dir| format!(" slskd saves to {dir}."))
         .unwrap_or_default();
+    if !diagnosis.mount_readable {
+        return Some(format!(
+            "The downloads subfolder at {effective} doesn't exist or can't be read.{saves_to} If \
+             the mount already points at slskd's folder, clear the subfolder box and save again."
+        ));
+    }
+    if diagnosis.completed_downloads == 0 {
+        return None;
+    }
+    if diagnosis.resolvable_downloads > 0 || diagnosis.ambiguous_downloads > 0 {
+        return None;
+    }
+    let count = diagnosis.completed_downloads;
     if !diagnosis.mount_has_files {
         let has_subpath = !subpath.trim().is_empty();
         return Some(if has_subpath {
@@ -218,7 +230,7 @@ pub fn advisory(
             )
         });
     }
-    if diagnosis.sampled_downloads > 0 && diagnosis.resolvable_downloads == 0 {
+    if diagnosis.sampled_downloads > 0 {
         return Some(format!(
             "None of slskd's {count} finished download(s) are visible under {}.{saves_to} The \
              downloads mount usually covers a parent folder (for example your whole media \

@@ -841,6 +841,43 @@ async fn locator_finds_only_this_transfers_file() {
             ),
             "found where it really is, never through the linked folder"
         );
+
+        // Direct alias/fuzzy folder scans must also refuse symlinked leaf
+        // folders instead of following them before canonicalization.
+        std::fs::create_dir_all(mount.join("RealA")).expect("real a");
+        std::fs::create_dir_all(mount.join("RealB")).expect("real b");
+        std::fs::write(
+            mount.join("RealA").join("01 Caf\u{00e9}.flac"),
+            b"bytes-aaaa",
+        )
+        .expect("real a nfc");
+        std::fs::write(
+            mount.join("RealB").join("01 Caf\u{00e9}.flac"),
+            b"bytes-bbbb",
+        )
+        .expect("real b nfc");
+        std::fs::write(
+            mount.join("RealA").join("02 Track_639000000000000001.flac"),
+            b"bytes-aaaa",
+        )
+        .expect("real a fuzzy");
+        std::fs::write(
+            mount.join("RealB").join("02 Track_639000000000000001.flac"),
+            b"bytes-bbbb",
+        )
+        .expect("real b fuzzy");
+        std::os::unix::fs::symlink(mount.join("RealA"), mount.join("LinkedLeaf"))
+            .expect("linked leaf");
+        assert_eq!(
+            locator.locate_file("alice", "@@music\\LinkedLeaf\\01 Cafe\u{0301}.flac", None),
+            None,
+            "NFC direct folder scan must not follow a symlinked leaf folder"
+        );
+        assert_eq!(
+            locator.locate_file("alice", r"@@music\LinkedLeaf\02 Track.flac", Some(10)),
+            None,
+            "fuzzy direct folder scan must not follow a symlinked leaf folder"
+        );
     }
 
     // A same-named file with the wrong bytes is another peer's stale
@@ -3187,4 +3224,208 @@ async fn note_attempt_failure_records_cooldown_for_all_peer_failure_reasons() {
     // After 30 minutes all cooldowns expire.
     clock.advance(30 * 60 * 1_000 + 1);
     assert!(repo.active_cooldown_peers().is_empty());
+}
+
+#[tokio::test]
+async fn diagnose_downloads_mount_distinguishes_ambiguous_newest_first_and_unreadable_subpath() {
+    use droppedneedle_acquire::imports::mount::{self, MountCheck, MountReason};
+    use droppedneedle_acquire::landing::DownloadsFolder;
+
+    let mock = MockSlskd::start().await.expect("mock starts");
+    let make_repo = |folder: DownloadsFolder| {
+        let http = ReqwestSlskdHttp::new(reqwest::Client::new(), &mock.base_url(), MOCK_API_KEY);
+        SlskdRepository::new(
+            SlskdClient::new(http),
+            &mock.base_url(),
+            MOCK_API_KEY,
+            folder,
+            test_policy(),
+            Arc::new(droppedneedle_kernel::clock::SystemClock),
+        )
+    };
+    let ok_check = |path: &std::path::Path| MountCheck {
+        ok: true,
+        move_supported: true,
+        reason: MountReason::Ok,
+        path: path.display().to_string(),
+    };
+
+    // 1. Ambiguous copies on disk (e.g. >8 numbered copies) prove the mount is
+    //    wired properly and must NOT trigger a misconfigured-mount advisory.
+    let ambig_mount = temp_mount("diag-ambig");
+    std::fs::create_dir_all(ambig_mount.join("AmbigAlbum")).expect("ambig dir");
+    let payload = vec![7_u8; 256];
+    for n in 1..=9 {
+        std::fs::write(
+            ambig_mount.join(format!("AmbigAlbum/01 Track_63900000000000000{n}.flac")),
+            &payload,
+        )
+        .expect("numbered copy");
+    }
+    mock.reset();
+    mock.inject_transfer(
+        "alice",
+        r"@@music\AmbigAlbum\01 Track.flac",
+        payload.len() as i64,
+        "Completed, Succeeded",
+        Some("2026-06-01T12:00:00Z"),
+        None,
+    );
+    let repo = make_repo(DownloadsFolder::new(ambig_mount.to_path_buf()));
+    let diag = repo.diagnose_downloads_mount().await;
+    let check = ok_check(&ambig_mount);
+    let effective = ambig_mount.display().to_string();
+    assert!(diag.mount_readable, "ambig mount is readable: {diag:?}");
+    assert_eq!(
+        diag.ambiguous_downloads, 1,
+        "ambiguous copies must be counted as ambiguous: {diag:?}"
+    );
+    assert_eq!(
+        diag.resolvable_downloads, 0,
+        "ambiguous copies are not uniquely resolvable: {diag:?}"
+    );
+    assert_eq!(
+        mount::advisory(&check, &diag, "", &effective),
+        None,
+        "ambiguous copies on disk prove the mount works; no false warning: {diag:?}"
+    );
+
+    // 2. Sampling newest-first skips strictly more than DIAGNOSIS_SAMPLE (10)
+    //    older already-moved transfers and locates the newest completed file
+    //    still on disk. All injected under one peer in chronological order so
+    //    omitting or reversing the newest-first sort leaves the fresh file
+    //    outside the 10-entry sample and fails.
+    let newest_mount = temp_mount("diag-newest");
+    std::fs::create_dir_all(newest_mount.join("RecentAlbum")).expect("recent dir");
+    std::fs::write(
+        newest_mount.join("RecentAlbum/01 Fresh.flac"),
+        b"fresh-audio",
+    )
+    .expect("fresh file");
+    mock.reset();
+    for i in 1..=15 {
+        mock.inject_transfer(
+            "alice",
+            &format!(r"@@music\MovedAlbum{i:02}\01 Gone.flac"),
+            100,
+            "Completed, Succeeded",
+            Some(&format!("2026-01-{i:02}T00:00:00Z")),
+            None,
+        );
+    }
+    mock.inject_transfer(
+        "alice",
+        r"@@music\RecentAlbum\01 Fresh.flac",
+        11,
+        "Completed, Succeeded",
+        Some("2026-06-15T12:00:00Z"),
+        None,
+    );
+    let repo = make_repo(DownloadsFolder::new(newest_mount.to_path_buf()));
+    let diag = repo.diagnose_downloads_mount().await;
+    let check = ok_check(&newest_mount);
+    let effective = newest_mount.display().to_string();
+    assert!(diag.mount_readable, "newest mount is readable: {diag:?}");
+    assert_eq!(
+        diag.completed_downloads, 16,
+        "all 16 unique completed transfers must be counted: {diag:?}"
+    );
+    assert_eq!(
+        diag.sampled_downloads, 10,
+        "diagnosis sample must cap at DIAGNOSIS_SAMPLE (10): {diag:?}"
+    );
+    assert_eq!(
+        diag.resolvable_downloads, 1,
+        "newest completed transfer must be sampled and resolved: {diag:?}"
+    );
+    assert_eq!(
+        mount::advisory(&check, &diag, "", &effective),
+        None,
+        "healthy mount with older moved transfers must not warn: {diag:?}"
+    );
+
+    // 3. Unreadable/missing downloads_subpath warns even with 0 completed transfers.
+    let sub_mount = temp_mount("diag-subpath");
+    mock.reset();
+    let repo = make_repo(DownloadsFolder::with_subpath(
+        sub_mount.to_path_buf(),
+        "does-not-exist",
+    ));
+    let diag = repo.diagnose_downloads_mount().await;
+    let check = ok_check(&sub_mount);
+    let effective = mount::effective_path(&sub_mount, "does-not-exist")
+        .display()
+        .to_string();
+    assert!(
+        !diag.mount_readable,
+        "missing downloads_subpath must report mount_readable=false: {diag:?}"
+    );
+    let adv = mount::advisory(&check, &diag, "does-not-exist", &effective);
+    assert!(
+        adv.is_some(),
+        "missing downloads_subpath must warn even with 0 completed downloads: {diag:?}"
+    );
+
+    // Existing subfolder that cannot be read (0o000) must also report
+    // mount_readable=false and warn even with 0 completed downloads.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        struct RestoreMode(std::path::PathBuf);
+        impl Drop for RestoreMode {
+            fn drop(&mut self) {
+                let _ = std::fs::set_permissions(&self.0, std::fs::Permissions::from_mode(0o755));
+            }
+        }
+
+        let locked = sub_mount.join("locked");
+        std::fs::create_dir_all(&locked).expect("locked dir");
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o000))
+            .expect("chmod 000");
+        let _guard = RestoreMode(locked.clone());
+        if std::fs::read_dir(&locked).is_err() {
+            let repo = make_repo(DownloadsFolder::with_subpath(
+                sub_mount.to_path_buf(),
+                "locked",
+            ));
+            let diag = repo.diagnose_downloads_mount().await;
+            let effective = mount::effective_path(&sub_mount, "locked")
+                .display()
+                .to_string();
+            assert!(
+                !diag.mount_readable,
+                "0o000 unreadable subfolder must report mount_readable=false: {diag:?}"
+            );
+            assert!(
+                mount::advisory(&check, &diag, "locked", &effective).is_some(),
+                "0o000 unreadable subfolder must warn even with 0 completed downloads: {diag:?}"
+            );
+        }
+    }
+
+    // 4. Genuine wrong mount (unrelated files on disk, completed transfer absent) still warns.
+    let wrong_mount = temp_mount("diag-wrong");
+    std::fs::write(wrong_mount.join("unrelated.txt"), b"other-share").expect("unrelated");
+    mock.reset();
+    mock.inject_transfer(
+        "alice",
+        r"@@music\MissingAlbum\01 Absent.flac",
+        500,
+        "Completed, Succeeded",
+        Some("2026-06-20T00:00:00Z"),
+        None,
+    );
+    let repo = make_repo(DownloadsFolder::new(wrong_mount.to_path_buf()));
+    let diag = repo.diagnose_downloads_mount().await;
+    let check = ok_check(&wrong_mount);
+    let effective = wrong_mount.display().to_string();
+    assert!(diag.mount_readable, "wrong mount is readable: {diag:?}");
+    assert_eq!(diag.resolvable_downloads, 0);
+    assert_eq!(diag.ambiguous_downloads, 0);
+    let adv = mount::advisory(&check, &diag, "", &effective);
+    assert!(
+        adv.is_some(),
+        "genuine wrong mount with unrelated files must still warn: {diag:?}"
+    );
 }

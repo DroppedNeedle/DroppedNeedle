@@ -16,6 +16,7 @@ use tokio::sync::Semaphore;
 use unicode_normalization::UnicodeNormalization;
 
 use super::client::{SearchLimits, SlskdClient};
+pub use super::diagnosis::MountDiagnosis;
 use super::http::SlskdHttp;
 use super::models::{
     SlskdEnqueueResponse, SlskdServerState, SlskdTransfer, SlskdUserSearchResponse,
@@ -24,11 +25,6 @@ use super::policy::DownloadPolicy;
 use super::query::{LadderStage, album_query_rungs, track_query_ladder};
 use crate::client_error::{ClientError, Service};
 use crate::landing::DownloadsFolder;
-
-/// How many finished transfers the mount diagnosis tries to locate under
-/// the mount. Small: it is a settings-page check
-/// and a wrong mount makes each a full walk.
-const DIAGNOSIS_SAMPLE: usize = 3;
 
 /// What the artist-only rungs ask for: enough to find one folder. At
 /// slskd's own limits of 250 responses and 25,000 files (slskd 0.26.2,
@@ -209,17 +205,6 @@ pub struct ServiceStatus {
     pub message: String,
 }
 
-/// Mount cross-check outcome. Best-effort: diagnosing never raises.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct MountDiagnosis {
-    pub supported: bool,
-    pub completed_downloads: usize,
-    pub mount_has_files: bool,
-    pub resolvable_downloads: usize,
-    pub sampled_downloads: usize,
-    pub client_downloads_dir: Option<String>,
-}
-
 /// Search and acquisition over one slskd instance.
 pub struct SlskdRepository<T: SlskdHttp> {
     client: SlskdClient<T>,
@@ -288,6 +273,18 @@ impl<T: SlskdHttp> SlskdRepository<T> {
     #[must_use]
     pub fn policy(&self) -> &DownloadPolicy {
         &self.policy
+    }
+
+    pub(super) fn client(&self) -> &SlskdClient<T> {
+        &self.client
+    }
+
+    pub(super) fn downloads(&self) -> &DownloadsFolder {
+        &self.downloads
+    }
+
+    pub(super) fn incomplete_mount(&self) -> Option<&PathBuf> {
+        self.incomplete_mount.as_ref()
     }
 
     /// Demote `username` in folder ranking for `PEER_COOLDOWN_MS`.
@@ -728,80 +725,9 @@ impl<T: SlskdHttp> SlskdRepository<T> {
         Ok(ok)
     }
 
-    /// Cross-check slskd's completed (not-yet-imported) downloads against
-    /// the configured mount. Best-effort:
-    /// never raises. The real test is whether a sample of those finished
-    /// files actually resolves under the mount (`resolvable_downloads`);
-    /// `mount_has_files` is a weaker signal that a parent-of-downloads
-    /// mount (e.g. the whole library) defeats.
-    pub async fn diagnose_downloads_mount(&self) -> MountDiagnosis {
-        let client_dir = self.configured_downloads_dir().await;
-        let transfers = match self.client.get_all_downloads().await {
-            Ok(transfers) => transfers,
-            Err(_) => {
-                return MountDiagnosis {
-                    supported: true,
-                    completed_downloads: 0,
-                    mount_has_files: false,
-                    resolvable_downloads: 0,
-                    sampled_downloads: 0,
-                    client_downloads_dir: client_dir,
-                };
-            }
-        };
-        let completed: Vec<&SlskdTransfer> = transfers
-            .iter()
-            .filter(|transfer| state_flags(&transfer.state).contains("succeeded"))
-            .collect();
-        if completed.is_empty() {
-            return MountDiagnosis {
-                supported: true,
-                completed_downloads: 0,
-                mount_has_files: true,
-                resolvable_downloads: 0,
-                sampled_downloads: 0,
-                client_downloads_dir: client_dir,
-            };
-        }
-        // Resolve a small sample under the mount: the cheap get_file_path
-        // steps hit first for a correct mount, so only a misconfigured one
-        // pays the walk cost.
-        let mut resolvable = 0;
-        let sample: Vec<&&SlskdTransfer> = completed.iter().take(DIAGNOSIS_SAMPLE).collect();
-        for transfer in &sample {
-            let handle = TaskHandle::new(&transfer.username, Vec::new());
-            let size = (transfer.size > 0).then_some(transfer.size);
-            let located = self
-                .get_file_path(&handle, &transfer.filename, size)
-                .await
-                .unwrap_or(None);
-            if located.is_some() {
-                resolvable += 1;
-            }
-        }
-        let folder = self.downloads.clone();
-        // Probed only through the link-checked folder: a linked subfolder
-        // shows as empty rather than describing wherever the link leads.
-        let has_files = tokio::task::spawn_blocking(move || {
-            folder
-                .resolve()
-                .is_ok_and(|mount| mount_has_any_file(&mount))
-        })
-        .await
-        .unwrap_or(false);
-        MountDiagnosis {
-            supported: true,
-            completed_downloads: completed.len(),
-            mount_has_files: has_files,
-            resolvable_downloads: resolvable,
-            sampled_downloads: sample.len(),
-            client_downloads_dir: client_dir,
-        }
-    }
-
     /// slskd's own `directories.downloads` (its in-container path),
     /// best-effort, shown to the user so they can match it to the mount.
-    async fn configured_downloads_dir(&self) -> Option<String> {
+    pub(super) async fn configured_downloads_dir(&self) -> Option<String> {
         match self.client.get_options().await {
             Ok(options) if !options.directories.downloads.is_empty() => {
                 Some(options.directories.downloads)
@@ -1119,7 +1045,7 @@ pub fn state_flags(state: &str) -> HashSet<String> {
         .collect()
 }
 
-fn is_completed_succeeded(transfer: &SlskdTransfer) -> bool {
+pub(super) fn is_completed_succeeded(transfer: &SlskdTransfer) -> bool {
     let flags = state_flags(&transfer.state);
     if flags.contains("succeeded") {
         return transfer.size <= 0 || transfer.bytes_transferred >= transfer.size;
@@ -1283,7 +1209,7 @@ fn transfer_recency_ms(transfer: &SlskdTransfer) -> Option<i64> {
 /// unparseable timestamps rank as the oldest possible instant; naive
 /// timestamps read as UTC. slskd's `id` is a GUID, not monotonic, so it
 /// carries no recency signal.
-fn transfer_recency(transfer: &SlskdTransfer) -> (i64, i64) {
+pub(super) fn transfer_recency(transfer: &SlskdTransfer) -> (i64, i64) {
     (
         transfer_recency_ms(transfer).unwrap_or(i64::MIN),
         transfer.attempts.unwrap_or(0),
@@ -1536,56 +1462,6 @@ pub fn aggregate_status(handle: &TaskHandle, transfers: &[&SlskdTransfer]) -> Ta
         queue_position_start: queue_positions.iter().min().copied(),
         queue_position_end: queue_positions.iter().max().copied(),
     }
-}
-
-/// Whether the downloads mount holds any file:
-/// bounded DFS, stops at the first hit. An unreadable or wrong-path mount
-/// returns false; that is the signal. Sync filesystem I/O; the caller
-/// offloads it off the async runtime.
-fn mount_has_any_file(mount: &std::path::Path) -> bool {
-    let mount = match mount.canonicalize() {
-        Ok(resolved) => resolved,
-        Err(_) => return false,
-    };
-    if !mount.is_dir() {
-        return false;
-    }
-    let mut stack = vec![mount.clone()];
-    let mut seen_dirs: HashSet<PathBuf> = HashSet::new();
-    let mut seen = 0;
-    while let Some(current) = stack.pop() {
-        let current = match current.canonicalize() {
-            Ok(resolved) => resolved,
-            Err(_) => continue,
-        };
-        if !current.starts_with(&mount) || !current.is_dir() || !seen_dirs.insert(current.clone()) {
-            continue;
-        }
-        let entries = match std::fs::read_dir(&current) {
-            Ok(entries) => entries,
-            Err(_) => continue,
-        };
-        for entry in entries.flatten() {
-            seen += 1;
-            if seen > 5000 {
-                return true; // clearly not empty
-            }
-            let resolved = match entry.path().canonicalize() {
-                Ok(resolved) => resolved,
-                Err(_) => continue,
-            };
-            if !resolved.starts_with(&mount) {
-                continue;
-            }
-            if resolved.is_file() {
-                return true;
-            }
-            if resolved.is_dir() {
-                stack.push(resolved);
-            }
-        }
-    }
-    false
 }
 
 #[cfg(test)]

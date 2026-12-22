@@ -9,8 +9,9 @@
 //! matching file holds the same bytes (slskd files a repeated download of a
 //! track under a numbered name).
 
+mod aliases;
+
 use std::collections::HashSet;
-use std::io::Read as _;
 use std::path::{Path, PathBuf};
 
 use unicode_normalization::UnicodeNormalization;
@@ -18,18 +19,33 @@ use unicode_normalization::UnicodeNormalization;
 use crate::landing::DownloadsFolder;
 use crate::landing::confine::{self, FolderFault, Place};
 
-/// Shared cap for all normalized fallback directory entries.
+#[cfg(test)]
+use aliases::pick_identical;
+use aliases::{
+    AliasOutcome, AliasQuery, FailKind, FuzzyHits, find_aliases_in_directory,
+    find_sanitised_leaf_aliases, fuzzy_file_key, log_unlocatable, walk_find_aliases,
+};
+
+/// Shared cap for normalized fallback directory entries.
 const MAX_WALK_ENTRIES: usize = 10_000;
 
-/// Most candidates compared byte by byte to see whether they are copies of one
-/// file; more stay ambiguous.
-const MAX_IDENTICAL_CANDIDATES: usize = 8;
+/// Outcome of resolving one finished transfer on the downloads mount.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum LocateOutcome {
+    Found(PathBuf),
+    Ambiguous(usize),
+    BudgetExhausted,
+    NotFound,
+}
 
-/// Largest file read for that comparison; a bigger one stays ambiguous.
-const MAX_COMPARE_BYTES: u64 = 512 * 1024 * 1024;
-
-/// Read size for that comparison.
-const COMPARE_CHUNK: usize = 64 * 1024;
+impl LocateOutcome {
+    fn into_path(self) -> Option<PathBuf> {
+        match self {
+            Self::Found(path) => Some(path),
+            Self::Ambiguous(_) | Self::BudgetExhausted | Self::NotFound => None,
+        }
+    }
+}
 
 /// Locator bound to the configured mounts. Sync filesystem I/O only; the
 /// repository offloads every call off the async runtime.
@@ -72,7 +88,8 @@ impl Locator {
         remote_filename: &str,
         size: Option<i64>,
     ) -> Option<PathBuf> {
-        self.locate_file_inner(username, remote_filename, size, false)
+        self.locate_file_inner(username, remote_filename, size, false, true, true)
+            .into_path()
     }
 
     /// Resolve a finished transfer inside the mounted slskd downloads
@@ -89,7 +106,16 @@ impl Locator {
         if expected_size <= 0 {
             return None;
         }
-        let path = self.locate_file_inner(username, remote_filename, Some(expected_size), true)?;
+        let path = self
+            .locate_file_inner(
+                username,
+                remote_filename,
+                Some(expected_size),
+                true,
+                true,
+                true,
+            )
+            .into_path()?;
         let meta = std::fs::symlink_metadata(&path).ok()?;
         if !meta.file_type().is_file()
             || meta.file_type().is_symlink()
@@ -100,23 +126,84 @@ impl Locator {
         Some(path)
     }
 
+    /// Probe whether one finished transfer is visible on the downloads mount
+    /// without emitting `WARN` logs on misses.
+    #[must_use]
+    pub(crate) fn diagnose_file(
+        &self,
+        username: &str,
+        remote_filename: &str,
+        expected_size: Option<i64>,
+        allow_whole_mount_walk: bool,
+    ) -> LocateOutcome {
+        self.locate_file_inner(
+            username,
+            remote_filename,
+            expected_size,
+            false,
+            allow_whole_mount_walk,
+            false,
+        )
+    }
+
     fn locate_file_inner(
         &self,
         username: &str,
         remote_filename: &str,
         size: Option<i64>,
         require_exact_size: bool,
-    ) -> Option<PathBuf> {
+        allow_whole_mount_walk: bool,
+        log_miss: bool,
+    ) -> LocateOutcome {
         let parts: Vec<&str> = remote_filename
             .split(['/', '\\'])
             .filter(|part| !part.is_empty() && *part != ".")
             .collect();
         if parts.is_empty() || parts.contains(&"..") {
-            return None;
+            return LocateOutcome::NotFound;
         }
         // The admin's root may be a link; the downloads subfolder may not.
-        let mount = self.downloads.resolve().ok()?;
+        let Ok(mount) = self.downloads.resolve() else {
+            return LocateOutcome::NotFound;
+        };
         let basename = parts[parts.len() - 1];
+        let outcome = self.locate_under_mount(
+            &mount,
+            username,
+            &parts,
+            basename,
+            size,
+            require_exact_size,
+            allow_whole_mount_walk,
+        );
+        if log_miss {
+            match &outcome {
+                LocateOutcome::Found(_) => {}
+                LocateOutcome::Ambiguous(count) => {
+                    log_unlocatable(&mount, basename, size, FailKind::Ambiguous, *count);
+                }
+                LocateOutcome::BudgetExhausted => {
+                    log_unlocatable(&mount, basename, size, FailKind::Budget, 0);
+                }
+                LocateOutcome::NotFound => {
+                    log_unlocatable(&mount, basename, size, FailKind::None, 0);
+                }
+            }
+        }
+        outcome
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn locate_under_mount(
+        &self,
+        mount: &Path,
+        username: &str,
+        parts: &[&str],
+        basename: &str,
+        size: Option<i64>,
+        require_exact_size: bool,
+        allow_whole_mount_walk: bool,
+    ) -> LocateOutcome {
         let normalised_basename = normalised_filename(basename);
         let expected_size = size.filter(|size| *size > 0);
 
@@ -126,7 +213,7 @@ impl Locator {
                 return None;
             }
             let resolved = candidate.canonicalize().ok()?;
-            if !resolved.starts_with(&mount) {
+            if !resolved.starts_with(mount) {
                 tracing::warn!("slskd path escapes the downloads mount");
                 return None;
             }
@@ -160,7 +247,7 @@ impl Locator {
                 && let Some(nested) = find_direct_exact(&grand.join(parts[parts.len() - 2]))
                 && direct_hit_usable(&nested)
             {
-                return Some(nested);
+                return LocateOutcome::Found(nested);
             }
         }
         // 1. slskd's common layout: {mount}/{leaf remote folder}/{filename}.
@@ -168,13 +255,13 @@ impl Locator {
             && let Some(leaf) = find_direct_exact(&mount.join(parts[parts.len() - 2]))
             && direct_hit_usable(&leaf)
         {
-            return Some(leaf);
+            return LocateOutcome::Found(leaf);
         }
         // 2. Flat layout: {mount}/{filename}.
-        if let Some(flat) = find_direct_exact(&mount)
+        if let Some(flat) = find_direct_exact(mount)
             && direct_hit_usable(&flat)
         {
-            return Some(flat);
+            return LocateOutcome::Found(flat);
         }
         // 3. Peers that file by username: walk {mount}/{username}/ at any
         // depth (scoped so a same-named track from another peer cannot
@@ -186,7 +273,7 @@ impl Locator {
             within_mount(&mount.join(username)).filter(|root| root.is_dir())
         };
         if let Some(root) = &user_root
-            && let Some(hit) = walk_find_preferring_parents(root, &mount, &parts, &|entry| {
+            && let Some(hit) = walk_find_preferring_parents(root, mount, parts, &|entry| {
                 if entry.file_name() != basename {
                     return false;
                 }
@@ -201,11 +288,11 @@ impl Locator {
                 }
             })
         {
-            return Some(hit);
+            return LocateOutcome::Found(hit);
         }
         // 4. slskd may have sanitised the folder name; scan one level down
         // for it. A size-mismatched hit is skipped, not returned (issue #397).
-        if let Ok(children) = sorted_children(&mount) {
+        if let Ok(children) = sorted_children(mount) {
             for child in children {
                 let Some(child_root) = within_mount(&child) else {
                     continue;
@@ -216,7 +303,7 @@ impl Locator {
                 if let Some(candidate) = find_direct_exact(&child_root)
                     && direct_hit_usable(&candidate)
                 {
-                    return Some(candidate);
+                    return LocateOutcome::Found(candidate);
                 }
             }
         }
@@ -225,177 +312,180 @@ impl Locator {
         // peer-scoped because a size-only walk across peers is unsafe.
         if let (Some(want), Some(root)) = (expected_size, &user_root)
             && root.is_dir()
-        {
-            let hit = walk_find_preferring_parents(root, &mount, &parts, &|entry| {
+            && let Some(hit) = walk_find_preferring_parents(root, mount, parts, &|entry| {
                 entry
                     .metadata()
                     .map(|meta| meta.len() as i64 == want)
                     .unwrap_or(false)
-            });
-            if hit.is_some() {
-                return hit;
-            }
+            })
+        {
+            return LocateOutcome::Found(hit);
         }
         // 6. Whole-mount exact-name fallback for a file nested deeper than
         // the cheap steps look. Validates byte size when known and prefers
         // candidates matching the remote parent folders.
-        let hit = walk_find_preferring_parents(&mount, &mount, &parts, &|entry| {
-            if entry.file_name() != basename {
-                return false;
-            }
-            match expected_size {
-                None => true,
-                Some(want) => entry
-                    .metadata()
-                    .map(|meta| meta.len() as i64 == want)
-                    .unwrap_or(false),
-            }
-        });
-        if hit.is_some() {
-            return hit;
+        if allow_whole_mount_walk
+            && let Some(hit) = walk_find_preferring_parents(mount, mount, parts, &|entry| {
+                if entry.file_name() != basename {
+                    return false;
+                }
+                match expected_size {
+                    None => true,
+                    Some(want) => entry
+                        .metadata()
+                        .map(|meta| meta.len() as i64 == want)
+                        .unwrap_or(false),
+                }
+            })
+        {
+            return LocateOutcome::Found(hit);
         }
 
-        // 7. NFC alias fallback. Every normalized phase shares one budget.
-        // The peer scope runs before the whole mount so an alias cannot
-        // cross peers merely because an unrelated same-sized file happens to
-        // be encountered first.
-        let mut budget = EntryBudget::new(MAX_WALK_ENTRIES);
+        // 7. Targeted / folder-scoped NFC and fuzzy probes run BEFORE any
+        // whole-mount walk, each with a fresh entry budget so large mounts
+        // never starve expected album folders.
+        let expected_key = fuzzy_file_key(basename);
+        let mount_query = AliasQuery {
+            basename,
+            normalised_basename: &normalised_basename,
+            fuzzy: expected_size.map(|_| (&expected_key, true)),
+            expected_size,
+            require_exact_size,
+        };
+        let peer_query = AliasQuery {
+            fuzzy: Some((&expected_key, require_exact_size)),
+            ..mount_query
+        };
+        let nfc_only = AliasQuery {
+            fuzzy: None,
+            ..mount_query
+        };
+        let mut direct_fuzzy: Vec<FuzzyHits> = Vec::new();
+        let mut budget_exhausted = false;
+        let mut check_alias = |outcome: AliasOutcome| -> Option<LocateOutcome> {
+            match outcome {
+                AliasOutcome::Hit(path) => Some(LocateOutcome::Found(path)),
+                AliasOutcome::FailClosed(FailKind::Ambiguous, count) => {
+                    Some(LocateOutcome::Ambiguous(count))
+                }
+                AliasOutcome::FailClosed(FailKind::Budget, _) => {
+                    budget_exhausted = true;
+                    None
+                }
+                AliasOutcome::FailClosed(FailKind::None, _) | AliasOutcome::NotFound => None,
+            }
+        };
+
+        let mut probe_dirs: Vec<(PathBuf, AliasQuery<'_>)> = Vec::with_capacity(4);
         if parts.len() >= 3 {
             let grand = mount.join(parts[parts.len() - 3]);
             if !is_link(&grand) {
-                match find_normalised_in_directory(
-                    &grand.join(parts[parts.len() - 2]),
-                    &mount,
-                    &normalised_basename,
-                    expected_size,
-                    &mut budget,
-                ) {
-                    AliasOutcome::Hit(path) => return Some(path),
-                    AliasOutcome::FailClosed(kind, count) => {
-                        log_unlocatable(&mount, basename, size, kind, count);
-                        return None;
-                    }
-                    AliasOutcome::NotFound => {}
-                }
+                probe_dirs.push((grand.join(parts[parts.len() - 2]), mount_query));
             }
         }
         if parts.len() >= 2 {
-            match find_normalised_in_directory(
-                &mount.join(parts[parts.len() - 2]),
-                &mount,
-                &normalised_basename,
-                expected_size,
-                &mut budget,
-            ) {
-                AliasOutcome::Hit(path) => return Some(path),
-                AliasOutcome::FailClosed(kind, count) => {
-                    log_unlocatable(&mount, basename, size, kind, count);
-                    return None;
+            probe_dirs.push((mount.join(parts[parts.len() - 2]), mount_query));
+        }
+        if let Some(root) = &user_root {
+            if parts.len() >= 3 {
+                let grand = root.join(parts[parts.len() - 3]);
+                if !is_link(&grand) {
+                    probe_dirs.push((grand.join(parts[parts.len() - 2]), peer_query));
                 }
-                AliasOutcome::NotFound => {}
+            }
+            if parts.len() >= 2 {
+                probe_dirs.push((root.join(parts[parts.len() - 2]), peer_query));
             }
         }
-        match find_normalised_in_directory(
-            &mount,
-            &mount,
-            &normalised_basename,
-            expected_size,
-            &mut budget,
-        ) {
-            AliasOutcome::Hit(path) => return Some(path),
-            AliasOutcome::FailClosed(kind, count) => {
-                log_unlocatable(&mount, basename, size, kind, count);
-                return None;
+        for (dir, query) in probe_dirs {
+            let scanned = find_aliases_in_directory(
+                &dir,
+                mount,
+                &query,
+                &mut EntryBudget::new(MAX_WALK_ENTRIES),
+            );
+            if let Some(out) = check_alias(scanned.nfc) {
+                return out;
             }
-            AliasOutcome::NotFound => {}
+            if !scanned.budget_exhausted {
+                direct_fuzzy.push(scanned.fuzzy);
+            }
         }
+        let flat = find_aliases_in_directory(
+            mount,
+            mount,
+            &nfc_only,
+            &mut EntryBudget::new(MAX_WALK_ENTRIES),
+        );
+        if let Some(out) = check_alias(flat.nfc) {
+            return out;
+        }
+        let mut peer_walk_fuzzy: Option<FuzzyHits> = None;
         if let Some(root) = &user_root
             && root.is_dir()
         {
-            match walk_find_normalised(
+            let walked = walk_find_aliases(
                 root,
-                &mount,
-                &parts,
-                basename,
-                &normalised_basename,
-                expected_size,
-                require_exact_size,
-                &mut budget,
-            ) {
-                AliasOutcome::Hit(path) => return Some(path),
-                AliasOutcome::FailClosed(kind, count) => {
-                    log_unlocatable(&mount, basename, size, kind, count);
-                    return None;
-                }
-                AliasOutcome::NotFound => {}
+                mount,
+                parts,
+                &peer_query,
+                &mut EntryBudget::new(MAX_WALK_ENTRIES),
+            );
+            if let Some(out) = check_alias(walked.nfc) {
+                return out;
+            }
+            if !walked.budget_exhausted {
+                peer_walk_fuzzy = Some(walked.fuzzy);
             }
         }
-        match walk_find_normalised(
-            &mount,
-            &mount,
-            &parts,
-            basename,
-            &normalised_basename,
-            expected_size,
-            require_exact_size,
-            &mut budget,
-        ) {
-            AliasOutcome::Hit(path) => return Some(path),
-            AliasOutcome::FailClosed(kind, count) => {
-                log_unlocatable(&mount, basename, size, kind, count);
-                return None;
+        for fuzzy_hits in direct_fuzzy {
+            if let Some(out) = check_alias(fuzzy_hits.resolve(mount)) {
+                return out;
             }
-            AliasOutcome::NotFound => {}
         }
-
-        // 8-9. Fuzzy basename fallback for peers that advertise a flat
-        // "Artist - Album - NN - Title" name while slskd files the download
-        // as "NN. Title" inside an album folder (issue #229).
-        // Fail-closed like the NFC phases: confined to the mount, regular
-        // files only, sharing the same budget, a hit only when exactly one
-        // candidate matches or every candidate holds the same bytes. The peer
-        // scope runs first; the mount-wide sweep stays behind a mandatory exact
-        // byte-size gate.
-        let expected_key = fuzzy_file_key(basename);
-        if let Some(root) = &user_root
-            && root.is_dir()
+        if parts.len() >= 2 && expected_size.is_some() {
+            let outcome = find_sanitised_leaf_aliases(
+                mount,
+                parts[parts.len() - 2],
+                &mount_query,
+                &mut EntryBudget::new(MAX_WALK_ENTRIES),
+            );
+            if let Some(out) = check_alias(outcome) {
+                return out;
+            }
+        }
+        if let Some(fuzzy_hits) = peer_walk_fuzzy
+            && let Some(out) = check_alias(fuzzy_hits.resolve(mount))
         {
-            match walk_find_fuzzy(
-                root,
-                &mount,
-                &expected_key,
-                expected_size,
-                require_exact_size,
-                &mut budget,
-            ) {
-                AliasOutcome::Hit(path) => return Some(path),
-                AliasOutcome::FailClosed(kind, count) => {
-                    log_unlocatable(&mount, basename, size, kind, count);
-                    return None;
-                }
-                AliasOutcome::NotFound => {}
-            }
+            return out;
         }
-        if expected_size.is_some() {
-            match walk_find_fuzzy(
-                &mount,
-                &mount,
-                &expected_key,
-                expected_size,
-                true,
-                &mut budget,
-            ) {
-                AliasOutcome::Hit(path) => return Some(path),
-                AliasOutcome::FailClosed(kind, count) => {
-                    log_unlocatable(&mount, basename, size, kind, count);
-                    return None;
-                }
-                AliasOutcome::NotFound => {}
+
+        // 8. Unified whole-mount NFC + fuzzy fallback on a fresh budget so NFC
+        // never starves fuzzy matching.
+        if allow_whole_mount_walk {
+            let walked = walk_find_aliases(
+                mount,
+                mount,
+                parts,
+                &mount_query,
+                &mut EntryBudget::new(MAX_WALK_ENTRIES),
+            );
+            if walked.budget_exhausted {
+                return LocateOutcome::BudgetExhausted;
+            }
+            if let Some(out) = check_alias(walked.nfc) {
+                return out;
+            }
+            if let Some(out) = check_alias(walked.fuzzy.resolve(mount)) {
+                return out;
             }
         }
 
-        log_unlocatable(&mount, basename, size, FailKind::None, 0);
-        None
+        if budget_exhausted {
+            LocateOutcome::BudgetExhausted
+        } else {
+            LocateOutcome::NotFound
+        }
     }
 
     /// Resolve an enqueued file inside the mounted slskd downloads directory
@@ -1001,20 +1091,6 @@ impl EntryBudget {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum FailKind {
-    Ambiguous,
-    Budget,
-    None,
-}
-
-#[derive(Debug, PartialEq, Eq)]
-enum AliasOutcome {
-    Hit(PathBuf),
-    FailClosed(FailKind, usize),
-    NotFound,
-}
-
 /// How many trailing remote parent folders `candidate` matches (2 when both
 /// grandparent and immediate parent match, 1 when immediate parent matches,
 /// 0 otherwise).
@@ -1118,530 +1194,6 @@ fn walk_find_preferring_parents(
 /// read through one: the target could be another download's file.
 fn is_link(path: &Path) -> bool {
     std::fs::symlink_metadata(path).is_ok_and(|meta| meta.file_type().is_symlink())
-}
-
-fn confined_file(mount: &Path, candidate: &Path) -> Option<PathBuf> {
-    if is_link(candidate) {
-        return None;
-    }
-    let resolved = candidate.canonicalize().ok()?;
-    if !resolved.starts_with(mount) || !resolved.is_file() {
-        return None;
-    }
-    Some(resolved)
-}
-
-/// One immediate normalized alias in `directory`, or ambiguity/exhaustion.
-fn find_normalised_in_directory(
-    directory: &Path,
-    mount: &Path,
-    normalised_basename: &str,
-    expected_size: Option<i64>,
-    budget: &mut EntryBudget,
-) -> AliasOutcome {
-    let root = match directory.canonicalize() {
-        Ok(resolved) if resolved.starts_with(mount) && resolved.is_dir() => resolved,
-        _ => return AliasOutcome::NotFound,
-    };
-    let mut matches: HashSet<PathBuf> = HashSet::new();
-    let entries = match std::fs::read_dir(&root) {
-        Ok(entries) => entries,
-        Err(_) => return AliasOutcome::NotFound,
-    };
-    for entry in entries.flatten() {
-        if !budget.take() {
-            return AliasOutcome::FailClosed(FailKind::Budget, 0);
-        }
-        let Some(resolved) = confined_file(mount, &entry.path()) else {
-            continue;
-        };
-        if normalised_filename(&entry.file_name().to_string_lossy()) != normalised_basename {
-            continue;
-        }
-        if let Some(want) = expected_size
-            && resolved.metadata().map(|meta| meta.len() as i64).ok() != Some(want)
-        {
-            continue;
-        }
-        matches.insert(resolved);
-        if matches.len() > MAX_IDENTICAL_CANDIDATES {
-            return AliasOutcome::FailClosed(FailKind::Ambiguous, matches.len());
-        }
-    }
-    pick_identical(mount, matches)
-}
-
-/// One normalized alias under `root`, confined and loop-safe. When the
-/// size-gated set is empty but the expected size is known, the
-/// already-collected in-memory alias set is retried without the size gate:
-/// exactly one alias resolves (size rejection is then the verifier's job), zero
-/// stays not-found, several fail closed as ambiguous unless they hold the same
-/// bytes. The ungated retry keeps
-/// non-exact aliases only: an exact-named file whose bytes mismatch is a stale
-/// file from another peer's folder (issue #397), never a Unicode-drift alias.
-fn pick_unique_preferring_parents(
-    mount: &Path,
-    matches: HashSet<PathBuf>,
-    parts: &[&str],
-) -> AliasOutcome {
-    let best_rank = matches
-        .iter()
-        .map(|path| parent_suffix_rank(path, parts))
-        .max()
-        .unwrap_or(0);
-    if best_rank > 0 {
-        let preferred: HashSet<PathBuf> = matches
-            .into_iter()
-            .filter(|path| parent_suffix_rank(path, parts) == best_rank)
-            .collect();
-        return pick_identical(mount, preferred);
-    }
-    pick_identical(mount, matches)
-}
-
-/// The outcome for candidates that all passed the same name and size tests.
-/// One is a hit. Several are a hit only when every one holds exactly the same
-/// bytes, as when slskd files a repeated download under a numbered name: the
-/// first path in sorted order is then taken. Different bytes, an unreadable
-/// file, a non-regular file or link, or too many candidates stay ambiguous.
-fn pick_identical(mount: &Path, matches: HashSet<PathBuf>) -> AliasOutcome {
-    let mut paths: Vec<PathBuf> = matches.into_iter().collect();
-    paths.sort();
-    let count = paths.len();
-    if count > 1 && (count > MAX_IDENTICAL_CANDIDATES || !all_byte_identical(mount, &paths)) {
-        return AliasOutcome::FailClosed(FailKind::Ambiguous, count);
-    }
-    match paths.into_iter().next() {
-        Some(hit) => AliasOutcome::Hit(hit),
-        None => AliasOutcome::NotFound,
-    }
-}
-
-/// Whether every path beneath `mount` opens as a regular file with the same
-/// bytes as the first. Opens every candidate through `confine::open_beneath`
-/// (no-follow, non-blocking, regular files only), checks all lengths up front,
-/// deduplicates hardlinks on Unix, and compares the remaining open handles in
-/// lockstep chunks. Any I/O or confinement error is logged and answers `false`.
-fn all_byte_identical(mount: &Path, paths: &[PathBuf]) -> bool {
-    if paths.len() < 2 || paths.len() > MAX_IDENTICAL_CANDIDATES {
-        return false;
-    }
-    let folders = [mount.to_path_buf()];
-    let mut first_file: Option<std::fs::File> = None;
-    let mut first_len = 0_u64;
-    #[cfg(unix)]
-    let mut seen_inodes: Vec<(u64, u64)> = Vec::with_capacity(paths.len());
-    let mut others: Vec<std::fs::File> = Vec::with_capacity(paths.len() - 1);
-
-    for path in paths {
-        let file = match confine::open_beneath(&folders, path) {
-            Ok(file) => file,
-            Err(err) => {
-                log_compare_io_error("open", &err);
-                return false;
-            }
-        };
-        let meta = match file.metadata() {
-            Ok(meta) => meta,
-            Err(err) => {
-                log_compare_io_error("stat", &err);
-                return false;
-            }
-        };
-        let len = meta.len();
-        if len > MAX_COMPARE_BYTES {
-            return false;
-        }
-        #[cfg(unix)]
-        let inode = {
-            use std::os::unix::fs::MetadataExt as _;
-            (meta.dev(), meta.ino())
-        };
-        if first_file.is_none() {
-            first_len = len;
-            #[cfg(unix)]
-            seen_inodes.push(inode);
-            first_file = Some(file);
-            continue;
-        }
-        if len != first_len {
-            return false;
-        }
-        #[cfg(unix)]
-        if seen_inodes.contains(&inode) {
-            continue;
-        } else {
-            seen_inodes.push(inode);
-        }
-        others.push(file);
-    }
-
-    let Some(mut first) = first_file else {
-        return false;
-    };
-    if others.is_empty() {
-        return true;
-    }
-
-    let mut first_chunk = vec![0_u8; COMPARE_CHUNK];
-    let mut other_chunk = vec![0_u8; COMPARE_CHUNK];
-    let mut read_total = 0_u64;
-    loop {
-        let first_read = match fill_chunk(&mut first, &mut first_chunk) {
-            Ok(read) => read,
-            Err(err) => {
-                log_compare_io_error("read", &err);
-                return false;
-            }
-        };
-        if first_read == 0 {
-            if read_total != first_len {
-                return false;
-            }
-            for other in &mut others {
-                match fill_chunk(other, &mut other_chunk[..1]) {
-                    Ok(0) => {}
-                    Ok(_) => return false,
-                    Err(err) => {
-                        log_compare_io_error("read", &err);
-                        return false;
-                    }
-                }
-            }
-            return true;
-        }
-        read_total = read_total.saturating_add(first_read as u64);
-        if read_total > MAX_COMPARE_BYTES || read_total > first_len {
-            return false;
-        }
-        for other in &mut others {
-            let other_read = match fill_chunk(other, &mut other_chunk[..first_read]) {
-                Ok(read) => read,
-                Err(err) => {
-                    log_compare_io_error("read", &err);
-                    return false;
-                }
-            };
-            if other_read != first_read || other_chunk[..other_read] != first_chunk[..first_read] {
-                return false;
-            }
-        }
-    }
-}
-
-/// Log an I/O or confinement failure from [`all_byte_identical`] without
-/// exposing candidate paths, usernames, or raw error text.
-fn log_compare_io_error(stage: &'static str, err: &std::io::Error) {
-    if droppedneedle_kernel::beneath::met_a_link(err) {
-        tracing::warn!(
-            stage,
-            "slskd identical-copy check met a link beneath the downloads mount; refusing candidate"
-        );
-    } else {
-        tracing::debug!(
-            stage,
-            error_kind = ?err.kind(),
-            "slskd identical-copy check could not read candidate"
-        );
-    }
-}
-
-/// Fill `chunk` from `file`, stopping early only at the end of the file.
-fn fill_chunk(file: &mut std::fs::File, chunk: &mut [u8]) -> std::io::Result<usize> {
-    let mut filled = 0;
-    while filled < chunk.len() {
-        match file.read(&mut chunk[filled..]) {
-            Ok(0) => break,
-            Ok(read) => filled += read,
-            Err(err) if err.kind() == std::io::ErrorKind::Interrupted => {}
-            Err(err) => return Err(err),
-        }
-    }
-    Ok(filled)
-}
-
-#[allow(clippy::too_many_arguments)]
-fn walk_find_normalised(
-    root: &Path,
-    mount: &Path,
-    parts: &[&str],
-    basename: &str,
-    normalised_basename: &str,
-    expected_size: Option<i64>,
-    require_exact_size: bool,
-    budget: &mut EntryBudget,
-) -> AliasOutcome {
-    let root = match root.canonicalize() {
-        Ok(resolved) if resolved.starts_with(mount) && resolved.is_dir() => resolved,
-        _ => return AliasOutcome::NotFound,
-    };
-    let mut stack = vec![root];
-    let mut seen_dirs: HashSet<PathBuf> = HashSet::new();
-    let mut matches: HashSet<PathBuf> = HashSet::new();
-    let mut ungated: HashSet<PathBuf> = HashSet::new();
-    while let Some(current) = stack.pop() {
-        let current = match current.canonicalize() {
-            Ok(resolved) => resolved,
-            Err(_) => continue,
-        };
-        if !current.starts_with(mount) || !current.is_dir() || !seen_dirs.insert(current.clone()) {
-            continue;
-        }
-        let entries = match std::fs::read_dir(&current) {
-            Ok(entries) => entries,
-            Err(_) => continue,
-        };
-        for entry in entries.flatten() {
-            if !budget.take() {
-                return AliasOutcome::FailClosed(FailKind::Budget, 0);
-            }
-            let resolved = match entry.path().canonicalize() {
-                Ok(resolved) if resolved.starts_with(mount) && !is_link(&entry.path()) => resolved,
-                _ => continue,
-            };
-            if resolved.is_dir() {
-                stack.push(resolved);
-                continue;
-            }
-            if !resolved.is_file() {
-                continue;
-            }
-            if normalised_filename(&entry.file_name().to_string_lossy()) != normalised_basename {
-                continue;
-            }
-            if expected_size.is_none() {
-                matches.insert(resolved);
-            } else {
-                let want = expected_size.unwrap_or(0);
-                if entry.file_name() != basename {
-                    ungated.insert(resolved.clone());
-                }
-                if resolved.metadata().map(|meta| meta.len() as i64).ok() != Some(want) {
-                    continue;
-                }
-                matches.insert(resolved);
-            }
-        }
-    }
-    match pick_unique_preferring_parents(mount, matches, parts) {
-        AliasOutcome::NotFound if expected_size.is_some() && !require_exact_size => {
-            pick_unique_preferring_parents(mount, ungated, parts)
-        }
-        outcome => outcome,
-    }
-}
-
-/// Log a fail-closed miss with the minimal shape:
-/// basename, size (or "unknown"), and the top-level entry count only.
-/// Never candidate paths, usernames, hosts, secrets, remote full paths, or
-/// exception text.
-fn log_unlocatable(mount: &Path, basename: &str, size: Option<i64>, kind: FailKind, count: usize) {
-    let top_level = std::fs::read_dir(mount)
-        .map(|entries| entries.count() as i64)
-        .unwrap_or(-1);
-    let size_label = size.unwrap_or(0);
-    match kind {
-        FailKind::Budget => tracing::warn!(
-            basename,
-            size_label,
-            top_level,
-            "slskd file not locatable on the downloads mount: entry budget exhausted, refusing to guess"
-        ),
-        FailKind::Ambiguous => tracing::warn!(
-            basename,
-            size_label,
-            top_level,
-            count,
-            "slskd file not locatable on the downloads mount: ambiguous, refusing to guess"
-        ),
-        FailKind::None => tracing::warn!(
-            basename,
-            size_label,
-            top_level,
-            "slskd file not locatable on the downloads mount: the on-disk layout may nest deeper or sanitise names beyond what get_file_path handles"
-        ),
-    }
-}
-
-/// `(track_number, title_core, extension)` split of a download basename
-/// (issue #229).
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct FuzzyKey {
-    track: Option<u32>,
-    core: String,
-    extension: String,
-}
-
-fn fuzzy_file_key(basename: &str) -> FuzzyKey {
-    let normalised: String = basename.nfc().collect::<String>().to_lowercase();
-    let (stem, extension) = match normalised.rfind('.') {
-        Some(dot) if dot > 0 => (
-            normalised[..dot].to_owned(),
-            normalised[dot + 1..].to_owned(),
-        ),
-        _ => (normalised.clone(), String::new()),
-    };
-    // Split on dashes/underscores; strip an `Artist - Album` prefix up to a
-    // standalone track-number segment, else from the first NN token.
-    let segments: Vec<&str> = stem
-        .split(['-', '\u{2013}', '\u{2014}', '_'])
-        .map(str::trim)
-        .collect();
-    let mut remainder = stem.clone();
-    let mut stripped = false;
-    for (index, segment) in segments.iter().enumerate() {
-        let trimmed = segment.trim_end_matches('.');
-        if !trimmed.is_empty()
-            && trimmed.len() <= 3
-            && trimmed.chars().all(|ch| ch.is_ascii_digit())
-        {
-            remainder = stem
-                .split(['-', '\u{2013}', '\u{2014}', '_'])
-                .skip(index)
-                .collect::<Vec<_>>()
-                .join("-");
-            stripped = true;
-            break;
-        }
-    }
-    if !stripped {
-        // Fall back to the first NN token.
-        let chars: Vec<char> = stem.chars().collect();
-        let mut index = 0;
-        while index < chars.len() {
-            if chars[index].is_ascii_digit() {
-                let mut end = index;
-                while end < chars.len() && chars[end].is_ascii_digit() && end - index < 3 {
-                    end += 1;
-                }
-                let before_ok = index == 0 || !chars[index - 1].is_alphanumeric();
-                let after_ok = end >= chars.len() || !chars[end].is_alphanumeric();
-                if before_ok && after_ok {
-                    let byte: usize = chars[..index].iter().map(|ch| ch.len_utf8()).sum();
-                    remainder = stem[byte..].to_owned();
-                    break;
-                }
-                index = end;
-            } else {
-                index += 1;
-            }
-        }
-    }
-    let remainder = remainder.trim().to_owned();
-    // Split a leading track token (`^\d{1,3}\b` over `[.-_\s]*`).
-    let mut track = None;
-    let mut title_part = remainder.as_str();
-    let leading: String = remainder
-        .chars()
-        .take_while(|ch| ch.is_ascii_digit())
-        .collect();
-    if !leading.is_empty() && leading.len() <= 3 {
-        let after_digits = &remainder[leading.len()..];
-        let boundary_ok = after_digits
-            .chars()
-            .next()
-            .is_none_or(|ch| !ch.is_alphanumeric() && ch != '_');
-        if boundary_ok {
-            track = leading.parse().ok();
-            title_part = after_digits
-                .trim_start_matches(['.', '-', '_'])
-                .trim_start();
-        }
-    }
-    let core: String = title_part
-        .chars()
-        .filter(|ch| ch.is_alphanumeric())
-        .collect();
-    FuzzyKey {
-        track,
-        core,
-        extension,
-    }
-}
-
-fn fuzzy_keys_match(expected: &FuzzyKey, candidate_name: &str) -> bool {
-    let candidate = fuzzy_file_key(candidate_name);
-    if expected.extension != candidate.extension {
-        return false;
-    }
-    if let (Some(want), Some(have)) = (expected.track, candidate.track)
-        && want != have
-    {
-        return false;
-    }
-    if expected.core.is_empty() || candidate.core.is_empty() {
-        return false;
-    }
-    let (short, long) = if expected.core.len() <= candidate.core.len() {
-        (&expected.core, &candidate.core)
-    } else {
-        (&candidate.core, &expected.core)
-    };
-    // Both cores non-trivial; the shorter contained in the longer.
-    short.chars().count() >= 2 && long.contains(short)
-}
-
-/// Collect fuzzy basename matches under `root`, confined and loop-safe.
-/// `require_size` gates the mount-wide sweep on a known expected size.
-fn walk_find_fuzzy(
-    root: &Path,
-    mount: &Path,
-    expected: &FuzzyKey,
-    expected_size: Option<i64>,
-    require_size: bool,
-    budget: &mut EntryBudget,
-) -> AliasOutcome {
-    let root = match root.canonicalize() {
-        Ok(resolved) if resolved.starts_with(mount) && resolved.is_dir() => resolved,
-        _ => return AliasOutcome::NotFound,
-    };
-    let mut stack = vec![root];
-    let mut seen_dirs: HashSet<PathBuf> = HashSet::new();
-    let mut matches: HashSet<PathBuf> = HashSet::new();
-    while let Some(current) = stack.pop() {
-        let current = match current.canonicalize() {
-            Ok(resolved) => resolved,
-            Err(_) => continue,
-        };
-        if !current.starts_with(mount) || !current.is_dir() || !seen_dirs.insert(current.clone()) {
-            continue;
-        }
-        let entries = match std::fs::read_dir(&current) {
-            Ok(entries) => entries,
-            Err(_) => continue,
-        };
-        for entry in entries.flatten() {
-            if !budget.take() {
-                return AliasOutcome::FailClosed(FailKind::Budget, 0);
-            }
-            let resolved = match entry.path().canonicalize() {
-                Ok(resolved) if resolved.starts_with(mount) && !is_link(&entry.path()) => resolved,
-                _ => continue,
-            };
-            if resolved.is_dir() {
-                stack.push(resolved);
-                continue;
-            }
-            if !resolved.is_file() {
-                continue;
-            }
-            if !fuzzy_keys_match(expected, &entry.file_name().to_string_lossy()) {
-                continue;
-            }
-            if let Some(want) = expected_size {
-                if resolved.metadata().map(|meta| meta.len() as i64).ok() != Some(want) {
-                    continue;
-                }
-            } else if require_size {
-                continue;
-            }
-            matches.insert(resolved);
-            if matches.len() > MAX_IDENTICAL_CANDIDATES {
-                return AliasOutcome::FailClosed(FailKind::Ambiguous, matches.len());
-            }
-        }
-    }
-    pick_identical(mount, matches)
 }
 
 #[cfg(test)]
@@ -2331,6 +1883,112 @@ mod tests {
             pick_identical(&mount, matches),
             AliasOutcome::FailClosed(FailKind::Ambiguous, 3),
             "hardlinks alongside a differing file stay ambiguous"
+        );
+    }
+
+    #[test]
+    fn locate_file_finds_numbered_copy_in_expected_folder_above_walk_budget() {
+        let scratch = droppedneedle_kernel::test_support::ScratchDir::new("locate-above-budget")
+            .expect("scratch");
+        let mount = scratch
+            .path()
+            .canonicalize()
+            .expect("canon")
+            .join("downloads");
+        std::fs::create_dir_all(&mount).expect("mount");
+
+        // Exceed MAX_WALK_ENTRIES (10,000) across unrelated folders so any
+        // whole-mount walk exhausts its budget.
+        for dir_idx in 0..11 {
+            let filler = mount.join(format!("Filler_{dir_idx:02}"));
+            std::fs::create_dir_all(&filler).expect("filler dir");
+            for file_idx in 0..1_000 {
+                std::fs::write(filler.join(format!("track_{file_idx:04}.flac")), b"")
+                    .expect("filler file");
+            }
+        }
+
+        let leaf_audio = vec![1_u8; 128];
+        let leaf_file = mount.join("Album/Artist - Album - 02 - Track_639000000000000001.flac");
+        std::fs::create_dir_all(leaf_file.parent().expect("parent")).expect("leaf dir");
+        std::fs::write(&leaf_file, &leaf_audio).expect("leaf write");
+
+        let grand_audio = vec![2_u8; 130];
+        let grand_file = mount.join("Box Set/Disc 1/01 Intro_639000000000000001.flac");
+        std::fs::create_dir_all(grand_file.parent().expect("parent")).expect("grand dir");
+        std::fs::write(&grand_file, &grand_audio).expect("grand write");
+
+        let san_audio = vec![3_u8; 132];
+        let san_file = mount.join("Album_ Sanitised_/03 Finale_639000000000000001.flac");
+        std::fs::create_dir_all(san_file.parent().expect("parent")).expect("san dir");
+        std::fs::write(&san_file, &san_audio).expect("san write");
+
+        let locator = Locator::new(mount, None);
+        assert_eq!(
+            locator.locate_file(
+                "alice",
+                r"@@music\Album\Artist - Album - 02 - Track.flac",
+                Some(leaf_audio.len() as i64),
+            ),
+            Some(leaf_file),
+            "numbered copy in {{mount}}/{{leaf}} resolves without hitting whole-mount walk budget"
+        );
+        assert_eq!(
+            locator.locate_file(
+                "alice",
+                r"@@music\Box Set\Disc 1\01 Intro.flac",
+                Some(grand_audio.len() as i64),
+            ),
+            Some(grand_file),
+            "numbered copy in {{mount}}/{{grand}}/{{leaf}} resolves without hitting walk budget"
+        );
+        assert_eq!(
+            locator.locate_file(
+                "alice",
+                r"@@music\Album: Sanitised?\03 Finale.flac",
+                Some(san_audio.len() as i64),
+            ),
+            Some(san_file),
+            "numbered copy in sanitized {{mount}}/{{child}} resolves without hitting walk budget"
+        );
+    }
+
+    #[test]
+    fn locate_file_whole_mount_fuzzy_not_starved_by_nfc_walk() {
+        let scratch = droppedneedle_kernel::test_support::ScratchDir::new("locate-no-starve")
+            .expect("scratch");
+        let mount = scratch
+            .path()
+            .canonicalize()
+            .expect("canon")
+            .join("downloads");
+        std::fs::create_dir_all(&mount).expect("mount");
+
+        // ~6,000 entries: fits inside one 10,000-entry walk, but two separate
+        // walks sharing one 10,000-entry budget starve the second walk.
+        for dir_idx in 0..6 {
+            let filler = mount.join(format!("Filler_{dir_idx:02}"));
+            std::fs::create_dir_all(&filler).expect("filler dir");
+            for file_idx in 0..1_000 {
+                std::fs::write(filler.join(format!("track_{file_idx:04}.flac")), b"")
+                    .expect("filler file");
+            }
+        }
+
+        let audio = vec![5_u8; 140];
+        let buried = mount.join("UnexpectedFolder/01 Song_639000000000000001.flac");
+        std::fs::create_dir_all(buried.parent().expect("parent")).expect("unexpected dir");
+        std::fs::write(&buried, &audio).expect("buried write");
+
+        let locator = Locator::new(mount, None);
+        assert_eq!(
+            locator.locate_file(
+                "alice",
+                r"@@music\DifferentAlbum\01 Song.flac",
+                Some(audio.len() as i64),
+            ),
+            Some(buried),
+            "whole-mount fuzzy fallback must not be starved by NFC walk"
         );
     }
 }
