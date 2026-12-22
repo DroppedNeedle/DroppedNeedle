@@ -826,6 +826,76 @@ async fn a_local_only_upload_put_off_is_placed_once_the_library_is_back() {
     );
 }
 
+/// An upload whose tags the writer cannot keep (a comment frame an old
+/// tagger compressed) waits as unsupported tags, with the writer's
+/// sentence and what to do, not as a library that cannot take files. Its
+/// files are held for a retry and nothing is placed.
+#[tokio::test]
+async fn an_upload_whose_tags_cannot_be_kept_says_so() {
+    let (_db, library, dir, auth) = bundles().await;
+    let music = dir.join("music");
+    let work = dir.join("work");
+    std::fs::create_dir_all(&work).expect("work dir");
+    tagged(&work, "mp3_full_01.mp3", "Dummy", "Mysterons", 1);
+    let compressed = work.join("01-Mysterons.mp3");
+    crate::acquire_landing::compress_a_comment(&compressed);
+    let mysterons = std::fs::read(&compressed).expect("read compressed copy");
+    let sour_times = tagged(&work, "flac_full_02.flac", "Dummy", "Sour Times", 2);
+    let lengths = [None, length_ms(&sour_times, &work)];
+    let acquire = acquire_over(
+        &auth,
+        &library,
+        Arc::new(LibraryLanding::new(
+            &library,
+            every_priority(Arc::new(one_release(release(
+                &["Mysterons", "Sour Times"],
+                &lengths,
+            )))),
+        )),
+    );
+    let curator = Viewer {
+        user_id: "u-curator".to_owned(),
+        admin: false,
+    };
+    let job = drop_zip(
+        &acquire,
+        &curator,
+        "upload-tags",
+        &[
+            ("Dummy/01 - Mysterons.mp3", &mysterons),
+            ("Dummy/02 - Sour Times.flac", &sour_times),
+        ],
+    )
+    .await;
+
+    let item = &job.items[0];
+    assert_eq!(
+        item.status,
+        DropItemStatus::NeedsReview,
+        "{:?}",
+        item.detail
+    );
+    assert_eq!(item.reason_code, Some(Reason::TagsUnsupported));
+    let detail = item.detail.as_deref().unwrap_or_default();
+    assert!(
+        detail.starts_with(Reason::TagsUnsupported.message()) && detail.contains("cannot preserve"),
+        "the sentence and the writer's words: {detail}"
+    );
+    assert!(files_under(&music).is_empty(), "nothing is placed");
+    let (entry, paths) = entry_of(&acquire, "u-curator", item.id).await;
+    assert_eq!(entry.files.len(), 2, "{:?}", entry.files);
+    for file in &entry.files {
+        assert_eq!(file.reason, Reason::LocalFault, "{file:?}");
+        assert!(
+            file.reason_detail
+                .as_deref()
+                .is_some_and(|detail| detail.contains("cannot preserve")),
+            "{file:?}"
+        );
+    }
+    assert!(paths.iter().all(|path| path.is_file()), "{paths:?}");
+}
+
 /// A better copy whose library copy can't go to the recycle bin (the
 /// folder's `.recycle` links back into the library) changes nothing in
 /// the library, and the upload is kept as a review item that still exists

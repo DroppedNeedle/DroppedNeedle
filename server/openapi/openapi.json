@@ -84928,6 +84928,7 @@
           "library_folder_missing",
           "library_off",
           "local_fault",
+          "tags_unsupported",
           "files_missing",
           "files_unlisted",
           "outside_downloads_folder",

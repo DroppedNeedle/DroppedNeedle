@@ -53,6 +53,9 @@ pub enum Reason {
     LibraryFolderMissing,
     LibraryOff,
     LocalFault,
+    /// The tag writer could not keep a file's tags safely. A held file
+    /// carries it as [`Reason::LocalFault`] (see [`Reason::held`]).
+    TagsUnsupported,
     // Source: this download is skipped and another tried.
     FilesMissing,
     FilesUnlisted,
@@ -125,7 +128,7 @@ pub enum ReasonKind {
 
 impl Reason {
     /// Every reason, in declaration order.
-    pub const ALL: [Reason; 77] = [
+    pub const ALL: [Reason; 78] = [
         Self::WeakMatch,
         Self::NoArtistEvidence,
         Self::MostlyUnmatched,
@@ -158,6 +161,7 @@ impl Reason {
         Self::LibraryFolderMissing,
         Self::LibraryOff,
         Self::LocalFault,
+        Self::TagsUnsupported,
         Self::FilesMissing,
         Self::FilesUnlisted,
         Self::OutsideDownloadsFolder,
@@ -206,7 +210,8 @@ impl Reason {
     ];
 
     /// The reasons a held file can carry, in declaration order: every hold
-    /// and library reason, the two outside lookups a held file waits on,
+    /// and library reason but a tag refusal (held as a local fault), the
+    /// two outside lookups a held file waits on,
     /// and a file of the import folder that does not read. `acquire_held_files.reason` lists exactly these, so a reason only
     /// a download task carries needs no schema change.
     pub const HELD: [Reason; 35] = [
@@ -247,11 +252,14 @@ impl Reason {
         Self::AcoustidUnavailable,
     ];
 
-    /// This reason as a held file stores it: one a held file cannot carry
-    /// reads as [`Reason::HeldByEarlierVersion`].
+    /// This reason as a held file stores it: a tag refusal waits as a local
+    /// fault, and any other reason a held file cannot carry reads as
+    /// [`Reason::HeldByEarlierVersion`].
     pub fn held(self) -> Self {
         if Self::HELD.contains(&self) {
             self
+        } else if self == Self::TagsUnsupported {
+            Self::LocalFault
         } else {
             Self::HeldByEarlierVersion
         }
@@ -292,6 +300,7 @@ impl Reason {
             Self::LibraryFolderMissing => "library_folder_missing",
             Self::LibraryOff => "library_off",
             Self::LocalFault => "local_fault",
+            Self::TagsUnsupported => "tags_unsupported",
             Self::FilesMissing => "files_missing",
             Self::FilesUnlisted => "files_unlisted",
             Self::OutsideDownloadsFolder => "outside_downloads_folder",
@@ -431,6 +440,9 @@ impl Reason {
             }
             Self::LocalFault => {
                 "Something on this server stopped the import (for example a full disk or a folder it cannot write)."
+            }
+            Self::TagsUnsupported => {
+                "The files' tags use a feature DroppedNeedle cannot rewrite safely (for example compressed or encrypted frames), so nothing was imported. The files were kept."
             }
             Self::FilesMissing => {
                 "The download client said files were ready, but they are not on disk."
@@ -595,6 +607,9 @@ impl Reason {
                 "Turn it on under Settings > Library. Downloads go ahead by themselves once it is on."
             }
             Self::LocalFault => "Check free space and folder permissions, then retry import.",
+            Self::TagsUnsupported => {
+                "Re-tag the files with another tool, or strip their tags, then retry the import."
+            }
             Self::FilesMissing => {
                 "Wait a few minutes and retry import. If it keeps happening, check that the download folder is shared with DroppedNeedle."
             }
@@ -718,7 +733,8 @@ impl Reason {
             | Self::NamingScriptFailed
             | Self::LibraryFolderMissing
             | Self::LibraryOff
-            | Self::LocalFault => ReasonKind::Library,
+            | Self::LocalFault
+            | Self::TagsUnsupported => ReasonKind::Library,
             Self::FilesMissing
             | Self::FilesUnlisted
             | Self::OutsideDownloadsFolder
@@ -822,6 +838,7 @@ impl Reason {
             | Self::LibraryFolderMissing
             | Self::LibraryOff
             | Self::LocalFault
+            | Self::TagsUnsupported
             | Self::FilesMissing
             | Self::FilesUnlisted
             | Self::OutsideDownloadsFolder
@@ -934,7 +951,8 @@ mod tests {
         let expected: Vec<Reason> = Reason::ALL
             .into_iter()
             .filter(|reason| {
-                matches!(reason.kind(), ReasonKind::Hold | ReasonKind::Library)
+                (matches!(reason.kind(), ReasonKind::Hold | ReasonKind::Library)
+                    && *reason != Reason::TagsUnsupported)
                     || matches!(
                         reason,
                         Reason::MusicbrainzUnavailable
@@ -950,6 +968,11 @@ mod tests {
             "held reasons"
         );
         assert_eq!(Reason::WeakMatch.held(), Reason::WeakMatch, "held reasons");
+        assert_eq!(
+            Reason::TagsUnsupported.held(),
+            Reason::LocalFault,
+            "a tag refusal waits as a local fault"
+        );
     }
 
     /// What the code before typed reasons did with each reason. A held
@@ -1036,6 +1059,9 @@ mod tests {
             (Reason::LibraryFolderMissing, Rejected(LocalFault)),
             (Reason::LibraryOff, Rejected(LocalFault)),
             (Reason::LocalFault, Rejected(LocalFault)),
+            // New: a tag refusal keeps the files for a retry, as a fault
+            // on our side.
+            (Reason::TagsUnsupported, Rejected(LocalFault)),
             (Reason::OutsideDownloadsFolder, Rejected(LocalFault)),
             (Reason::Stalled, FailedOver { blocklisted: true }),
             (Reason::QueueTimeout, FailedOver { blocklisted: true }),
