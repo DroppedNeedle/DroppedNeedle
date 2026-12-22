@@ -10375,6 +10375,8 @@ const TRACK_WALKS: &[&str] = &[
     "droppedneedle_library::duplicates::sql::DUPLICATE_ALBUMS",
     "droppedneedle_library::management::sql::OVERVIEW_ROOT_COUNTS",
     "droppedneedle_library::management::sql::OVERVIEW_STALE_RULES_ALBUMS",
+    "droppedneedle_library::management::sql::LIVE_GENRE_CATALOG_ALBUMS",
+    "droppedneedle_library::management::sql::LIVE_GENRE_CATALOG_ALBUMS_ROOT",
     "droppedneedle_library::loudness::sql::DUE",
     "droppedneedle_library::sound::sql::DUE",
     "droppedneedle_library::sound::sql::ANY_DUE",

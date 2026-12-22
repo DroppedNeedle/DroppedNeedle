@@ -52,6 +52,7 @@ const EXPECTED: Record<keyof typeof EFFECTS, Sweep[]> = {
 	catalogChanged: [
 		every('library'),
 		every('local'),
+		every('genre'),
 		every('home'),
 		every('playlists', 'smart-list'),
 		every('playlists', 'smart-detail'),
@@ -254,6 +255,7 @@ const EXPECTED: Record<keyof typeof EFFECTS, Sweep[]> = {
 	libraryChanged: [
 		every('library'),
 		every('local'),
+		every('genre'),
 		every('home'),
 		every('playlists', 'smart-list'),
 		every('playlists', 'smart-detail'),

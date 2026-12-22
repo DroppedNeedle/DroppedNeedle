@@ -330,14 +330,60 @@ impl Default for MetadataManagementSettings {
     }
 }
 
-/// One genre alias.
+/// Display casing applied to projected genres.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum GenreCasing {
+    /// MusicBrainz canonical vocabulary casing (lowercase for canonical genres).
+    #[default]
+    Vocabulary,
+    /// Smart music Title Case (e.g. `Pop Rock`, `R&B`, `Lo-Fi`).
+    TitleCase,
+    /// Keep user alias target or input spelling as typed.
+    PreserveInput,
+}
+
+impl GenreCasing {
+    /// True when casing is the default (`Vocabulary`), omitted from serialized JSON
+    /// so existing profile revisions stay byte-identical.
+    pub fn is_default(&self) -> bool {
+        matches!(self, Self::Vocabulary)
+    }
+}
+
+/// One genre alias (1-to-1 via `target`, or ordered 1-to-many via `targets`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default, ToSchema)]
 #[serde(default)]
 pub struct GenreAlias {
     /// Source label.
     pub source: String,
-    /// Target label.
+    /// Primary target label (equals `targets[0]` when `targets` is non-empty).
     pub target: String,
+    /// Ordered target labels when mapping one source to multiple genres.
+    /// Omitted when empty (single-target rules) so existing profile revisions stay byte-identical.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub targets: Vec<String>,
+}
+
+impl GenreAlias {
+    /// Resolved ordered targets: non-empty `targets` when present, else `[target]` if non-empty.
+    pub fn resolved_targets(&self) -> Vec<&str> {
+        let from_list: Vec<&str> = self
+            .targets
+            .iter()
+            .map(|value| value.trim())
+            .filter(|value| !value.is_empty())
+            .collect();
+        if !from_list.is_empty() {
+            return from_list;
+        }
+        let single = self.target.trim();
+        if single.is_empty() {
+            Vec::new()
+        } else {
+            vec![single]
+        }
+    }
 }
 
 /// Genre management block.
@@ -361,6 +407,14 @@ pub struct GenreManagementSettings {
     pub listenbrainz_curated_only: bool,
     /// Canonicalize labels.
     pub canonicalize: bool,
+    /// Roll MusicBrainz subgenres up to allowed or broad parent genres.
+    /// Omitted while off so existing profile revisions stay byte-identical.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub collapse_subgenres: bool,
+    /// Display casing applied to projected genres.
+    /// Omitted while `Vocabulary` so existing profile revisions stay byte-identical.
+    #[serde(default, skip_serializing_if = "GenreCasing::is_default")]
+    pub casing: GenreCasing,
     /// Allowed labels.
     pub allowlist: Vec<String>,
     /// Blocked labels.
@@ -384,6 +438,8 @@ impl Default for GenreManagementSettings {
             listenbrainz_minimum_count: 1,
             listenbrainz_curated_only: true,
             canonicalize: true,
+            collapse_subgenres: false,
+            casing: GenreCasing::Vocabulary,
             allowlist: Vec::new(),
             denylist: Vec::new(),
             aliases: Vec::new(),

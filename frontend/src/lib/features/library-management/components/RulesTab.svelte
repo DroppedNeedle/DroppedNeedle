@@ -26,7 +26,6 @@
 
 	import { tick } from 'svelte';
 
-	import { ApiError } from '$lib/api/errors';
 	import { useIntegrationStatus } from '$lib/features/home/queries/home.svelte';
 	import {
 		createDeleteLibraryManagementProfileMutation,
@@ -73,6 +72,7 @@
 	import RulesCustomizeSheet, { type CustomizeTabId } from './RulesCustomizeSheet.svelte';
 	import RulesProfileSharingModal from './RulesProfileSharingModal.svelte';
 	import RulesReceiptPanel from './RulesReceiptPanel.svelte';
+	import { runManagementSettingsSave } from './managementSaveFlow';
 	import {
 		RULE_PRESETS,
 		activeAutomaticTriggerCount,
@@ -747,107 +747,16 @@
 		sampleSheetOpen = true;
 	}
 
-	function isActivationRefusal(error: unknown): boolean {
-		return error instanceof ApiError && error.code === 'ACTIVATION_CONFIRMATION_REQUIRED';
-	}
-
-	function checkFailure(error: unknown): string {
-		if (error instanceof ApiError && error.status >= 400 && error.status < 500) {
-			return error.message;
-		}
-		return 'Could not save rule changes. Try again.';
-	}
-
-	function mergeRootIds(first: string[], second: string[]): string[] {
-		const merged: string[] = [];
-		for (const id of [...first, ...second]) {
-			if (!merged.includes(id)) merged.push(id);
-		}
-		return merged;
-	}
-
 	async function handleSave(): Promise<void> {
-		settings.error = '';
-		settings.saveMessage = '';
-
-		// Case 1: Only `manage_unconfirmed` (EditionPreferences) changed.
-		if (!settings.dirty && settings.editionDirty) {
-			const ok = await settings.saveEditionPreference();
-			if (ok) settings.saveMessage = 'Saved.';
-			return;
-		}
-
-		const proposed = settings.snapshot();
-		if (!proposed) return;
-
-		// Unreadable settings repair save bypasses impact checks.
-		if (unreadable) {
-			await section.save();
-			if (section.status?.tone === 'error') return;
-			if (settings.editionDirty) {
-				await settings.saveEditionPreference();
-			}
-			return;
-		}
-
-		// Always validate and check backend impact so widening or stale active roots are never missed.
-		let impactAffectedActive: string[];
-		let backendRequiresPreview: boolean;
-		try {
-			await validateMutation.mutateAsync({
-				settings: proposed,
-				expected_settings_revision: settings.revision
-			});
-			const impact = await impactMutation.mutateAsync({
-				settings: proposed,
-				expected_settings_revision: settings.revision
-			});
-			if (impact.stale) {
-				settings.error = 'These settings changed elsewhere. Discard to load the latest.';
-				return;
-			}
-			backendRequiresPreview = impact.preview_required;
-			impactAffectedActive = impact.affected_root_ids.filter((rootId) => {
-				const assignment = proposed.root_assignments.find((item) => item.root_id === rootId);
-				return Boolean(
-					assignment && writesAutomatically(assignment) && roots.some((root) => root.id === rootId)
-				);
-			});
-		} catch (error) {
-			settings.error = checkFailure(error);
-			return;
-		}
-
-		// Case 2: Frontend or backend detected widening / unconfirmed automatic folders.
-		const sampleRoots = mergeRootIds(
-			settings.widenedRootIds,
-			backendRequiresPreview ? impactAffectedActive : []
-		);
-		if (sampleRoots.length > 0) {
-			openSampleSheetFor(proposed, sampleRoots);
-			return;
-		}
-
-		// Case 3: Harmless or narrowing management save (with backend code fallback on save).
-		await section.save();
-		if (section.status?.tone === 'error') {
-			if (isActivationRefusal(section.lastError)) {
-				const activeRoots = proposed.root_assignments
-					.filter(writesAutomatically)
-					.map((item) => item.root_id)
-					.filter((rootId) => roots.some((root) => root.id === rootId));
-				if (activeRoots.length > 0) {
-					settings.error = '';
-					openSampleSheetFor(proposed, activeRoots);
-				}
-			}
-			return;
-		}
-		if (settings.editionDirty) {
-			const ok = await settings.saveEditionPreference();
-			if (!ok) return;
-		}
-		settings.saveMessage = 'Saved.';
+		await runManagementSettingsSave({
+			settings,
+			section,
+			roots,
+			unreadable,
+			validate: (req) => validateMutation.mutateAsync(req),
+			previewImpact: (req) => impactMutation.mutateAsync(req),
+			onNeedsSampleCheck: openSampleSheetFor
+		});
 	}
 
 	async function handleActivationConfirmed(
@@ -1546,19 +1455,27 @@
 												bind:checked={activeProfile.genres.enabled}
 											>
 												{#snippet control()}
-													{#if activeProfile.genres.enabled}
-														<SelectField
-															bare
-															size="sm"
-															label="Genre write mode"
-															options={[
-																{ value: 'fill_missing', label: 'Fill missing' },
-																{ value: 'merge', label: 'Merge' },
-																{ value: 'replace', label: 'Replace' }
-															]}
-															bind:value={activeProfile.genres.mode}
-														/>
-													{/if}
+													<div class="flex flex-wrap items-center gap-2">
+														{#if activeProfile.genres.enabled}
+															<SelectField
+																bare
+																size="sm"
+																label="Genre write mode"
+																options={[
+																	{ value: 'fill_missing', label: 'Fill missing' },
+																	{ value: 'merge', label: 'Merge' },
+																	{ value: 'replace', label: 'Replace' }
+																]}
+																bind:value={activeProfile.genres.mode}
+															/>
+														{/if}
+														<a
+															href={withBasePath('/library/management?tab=genres')}
+															class="text-xs font-medium text-muted underline-offset-2 transition-colors hover:text-title hover:underline"
+														>
+															Genre rules
+														</a>
+													</div>
 												{/snippet}
 											</ToggleRow>
 										</div>

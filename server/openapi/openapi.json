@@ -22921,6 +22921,336 @@
         ]
       }
     },
+    "/api/v3/library/management/genres/catalog": {
+      "get": {
+        "tags": [
+          "library management"
+        ],
+        "summary": "Audit every distinct genre tag currently in the library and show what the\nevaluating profile's rules produce for each tag.",
+        "operationId": "get_management_genres_catalog",
+        "parameters": [
+          {
+            "name": "profile_id",
+            "in": "query",
+            "description": "Evaluate under this profile id (overrides `root_id`'s assigned profile).",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "root_id",
+            "in": "query",
+            "description": "Limit the library genre audit to tracks inside this library folder.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Library genre catalog audit",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LibraryGenreCatalogResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Unknown profile",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not authenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Admin role required",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": [
+              "admin"
+            ]
+          }
+        ]
+      }
+    },
+    "/api/v3/library/management/genres/export": {
+      "post": {
+        "tags": [
+          "library management"
+        ],
+        "summary": "Export either the profile's genre rules or the library's current genre list\nas a JSON or YAML file.",
+        "operationId": "export_management_genre_rules",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/GenreExportRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Exported genre rules or library template",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GenreExportResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Unknown profile or invalid export request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not authenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Admin role required",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": [
+              "admin"
+            ]
+          }
+        ]
+      }
+    },
+    "/api/v3/library/management/genres/import": {
+      "post": {
+        "tags": [
+          "library management"
+        ],
+        "summary": "Parse JSON or YAML genre rules (DroppedNeedle v1, beets `genres-tree.yaml`,\nor flat source/group maps) into normalized rules ready for the draft editor.",
+        "operationId": "import_management_genre_rules",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/GenreImportRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Parsed genre rules",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GenreRulesImportResult"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid JSON or YAML rules",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not authenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Admin role required",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": [
+              "admin"
+            ]
+          }
+        ]
+      }
+    },
+    "/api/v3/library/management/genres/preview": {
+      "post": {
+        "tags": [
+          "library management"
+        ],
+        "summary": "Evaluate draft genre rules on a pasted genre list and optionally against\nthe live library genre catalog without writing anything.",
+        "operationId": "preview_management_genres",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/GenrePreviewRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Draft genre rules preview",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GenrePreviewResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid preview request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not authenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Admin role required",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": [
+              "admin"
+            ]
+          }
+        ]
+      }
+    },
+    "/api/v3/library/management/genres/starters": {
+      "get": {
+        "tags": [
+          "library management"
+        ],
+        "summary": "List curated editable starter packs for genre collapsing and mapping.",
+        "operationId": "list_management_genre_starters",
+        "responses": {
+          "200": {
+            "description": "Curated genre starter packs",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GenreStarterPacksResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not authenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Admin role required",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": [
+              "admin"
+            ]
+          }
+        ]
+      }
+    },
     "/api/v3/library/management/hand-back": {
       "post": {
         "tags": [
@@ -55165,6 +55495,33 @@
           }
         }
       },
+      "CanonicalGenreBucket": {
+        "type": "object",
+        "description": "One resulting canonical genre bucket after applying rules across the library.",
+        "required": [
+          "name",
+          "album_count",
+          "track_count",
+          "source_count"
+        ],
+        "properties": {
+          "album_count": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "name": {
+            "type": "string"
+          },
+          "source_count": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "track_count": {
+            "type": "integer",
+            "format": "int64"
+          }
+        }
+      },
       "CardAction": {
         "type": "string",
         "description": "Click-gated action a code card may request from the host bridge.",
@@ -64272,7 +64629,7 @@
       },
       "GenreAlias": {
         "type": "object",
-        "description": "One genre alias.",
+        "description": "One genre alias (1-to-1 via `target`, or ordered 1-to-many via `targets`).",
         "properties": {
           "source": {
             "type": "string",
@@ -64281,8 +64638,16 @@
           },
           "target": {
             "type": "string",
-            "description": "Target label.",
+            "description": "Primary target label (equals `targets[0]` when `targets` is non-empty).",
             "default": ""
+          },
+          "targets": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Ordered target labels when mapping one source to multiple genres.\nOmitted when empty (single-target rules) so existing profile revisions stay byte-identical.",
+            "default": []
           }
         }
       },
@@ -64343,6 +64708,15 @@
           }
         }
       },
+      "GenreCasing": {
+        "type": "string",
+        "description": "Display casing applied to projected genres.",
+        "enum": [
+          "vocabulary",
+          "title_case",
+          "preserve_input"
+        ]
+      },
       "GenreDetailResponse": {
         "type": "object",
         "description": "Owned plus popular rows behind one genre page.",
@@ -64391,6 +64765,111 @@
           }
         }
       },
+      "GenreExportFormat": {
+        "type": "string",
+        "description": "Serialization format for genre rule exports.",
+        "enum": [
+          "yaml",
+          "json"
+        ]
+      },
+      "GenreExportKind": {
+        "type": "string",
+        "description": "Which document kind to export.",
+        "enum": [
+          "profile_rules",
+          "library_genres"
+        ]
+      },
+      "GenreExportRequest": {
+        "type": "object",
+        "description": "Request body to export genre rules or a library genre template.",
+        "properties": {
+          "format": {
+            "$ref": "#/components/schemas/GenreExportFormat"
+          },
+          "kind": {
+            "$ref": "#/components/schemas/GenreExportKind"
+          },
+          "profile_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "root_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "settings": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/GenreManagementSettings"
+              }
+            ],
+            "description": "Optional unsaved draft settings to export instead of the saved profile."
+          }
+        }
+      },
+      "GenreExportResponse": {
+        "type": "object",
+        "description": "Exported genre rules or library genre template text.",
+        "required": [
+          "filename",
+          "content_type",
+          "content"
+        ],
+        "properties": {
+          "content": {
+            "type": "string"
+          },
+          "content_type": {
+            "type": "string"
+          },
+          "filename": {
+            "type": "string"
+          }
+        }
+      },
+      "GenreImportFormat": {
+        "type": "string",
+        "description": "Detected input shape for an imported genre rules document.",
+        "enum": [
+          "droppedneedle_v1",
+          "beets_tree",
+          "flat_source_to_targets",
+          "flat_group_to_sources"
+        ]
+      },
+      "GenreImportMode": {
+        "type": "string",
+        "description": "How to interpret flat object maps during import.",
+        "enum": [
+          "auto",
+          "source_to_targets",
+          "group_to_sources"
+        ]
+      },
+      "GenreImportRequest": {
+        "type": "object",
+        "description": "Request body to parse JSON or YAML genre rules (DroppedNeedle v1, beets tree, or flat map).",
+        "required": [
+          "content"
+        ],
+        "properties": {
+          "content": {
+            "type": "string"
+          },
+          "mode": {
+            "$ref": "#/components/schemas/GenreImportMode"
+          }
+        }
+      },
       "GenreLibrarySection": {
         "type": "object",
         "description": "Owned artists and albums for a genre.",
@@ -64427,6 +64906,40 @@
           }
         }
       },
+      "GenreListPreview": {
+        "type": "object",
+        "description": "Evaluation result for a list of genres under draft or saved rules.",
+        "required": [
+          "items",
+          "output_genres",
+          "excluded_by_limit",
+          "maximum_count"
+        ],
+        "properties": {
+          "excluded_by_limit": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/GenrePreviewItem"
+            }
+          },
+          "maximum_count": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "output_genres": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        }
+      },
       "GenreManagementSettings": {
         "type": "object",
         "description": "Genre management block.",
@@ -64451,6 +64964,20 @@
             "type": "boolean",
             "description": "Canonicalize labels.",
             "default": true
+          },
+          "casing": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/GenreCasing"
+              }
+            ],
+            "description": "Display casing applied to projected genres.\nOmitted while `Vocabulary` so existing profile revisions stay byte-identical.",
+            "default": "vocabulary"
+          },
+          "collapse_subgenres": {
+            "type": "boolean",
+            "description": "Roll MusicBrainz subgenres up to allowed or broad parent genres.\nOmitted while off so existing profile revisions stay byte-identical.",
+            "default": false
           },
           "denylist": {
             "type": "array",
@@ -64523,6 +65050,19 @@
           }
         }
       },
+      "GenreMatchSource": {
+        "type": "string",
+        "description": "Which mechanism produced a genre's preview outcome.",
+        "enum": [
+          "rule",
+          "loose_match",
+          "built_in_hierarchy",
+          "canonical",
+          "denylist",
+          "allowlist",
+          "unchanged"
+        ]
+      },
       "GenreMode": {
         "type": "string",
         "description": "Genre write mode.",
@@ -64566,6 +65106,97 @@
           }
         }
       },
+      "GenrePreviewItem": {
+        "type": "object",
+        "description": "Evaluation result for a single input genre label.",
+        "required": [
+          "input",
+          "outputs",
+          "status",
+          "source"
+        ],
+        "properties": {
+          "input": {
+            "type": "string"
+          },
+          "outputs": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "source": {
+            "$ref": "#/components/schemas/GenreMatchSource"
+          },
+          "status": {
+            "$ref": "#/components/schemas/GenrePreviewStatus"
+          }
+        }
+      },
+      "GenrePreviewRequest": {
+        "type": "object",
+        "description": "Request body to preview draft genre rules against a pasted list and/or library catalog.",
+        "required": [
+          "settings"
+        ],
+        "properties": {
+          "genres": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "include_catalog": {
+            "type": "boolean"
+          },
+          "profile_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "root_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "settings": {
+            "$ref": "#/components/schemas/GenreManagementSettings"
+          }
+        }
+      },
+      "GenrePreviewResponse": {
+        "type": "object",
+        "description": "Preview response for draft genre rules.",
+        "required": [
+          "preview"
+        ],
+        "properties": {
+          "catalog": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/LibraryGenreCatalogResponse"
+              }
+            ]
+          },
+          "preview": {
+            "$ref": "#/components/schemas/GenreListPreview"
+          }
+        }
+      },
+      "GenrePreviewStatus": {
+        "type": "string",
+        "description": "Classification of one genre after evaluating a profile's genre rules.",
+        "enum": [
+          "mapped",
+          "unmapped",
+          "blocked"
+        ]
+      },
       "GenreRef": {
         "type": "object",
         "description": "One genre inside a section.",
@@ -64602,6 +65233,82 @@
           }
         }
       },
+      "GenreRulesImportResult": {
+        "type": "object",
+        "description": "Parsed genre rules ready to apply onto a profile draft.",
+        "required": [
+          "detected_format",
+          "aliases",
+          "warnings"
+        ],
+        "properties": {
+          "aliases": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/GenreAlias"
+            }
+          },
+          "allowlist": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "string"
+            }
+          },
+          "casing": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/GenreCasing"
+              }
+            ]
+          },
+          "collapse_subgenres": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "denylist": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "string"
+            }
+          },
+          "detected_format": {
+            "$ref": "#/components/schemas/GenreImportFormat"
+          },
+          "maximum_count": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          },
+          "preferred_casing": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "string"
+            }
+          },
+          "warnings": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        }
+      },
       "GenreSource": {
         "type": "string",
         "description": "Genre source.",
@@ -64610,6 +65317,82 @@
           "listenbrainz",
           "existing_local"
         ]
+      },
+      "GenreStarterPack": {
+        "type": "object",
+        "description": "One editable starter pack of genre rules an admin can apply or merge into a profile.",
+        "required": [
+          "id",
+          "name",
+          "description",
+          "collapse_subgenres",
+          "casing",
+          "maximum_count",
+          "aliases",
+          "allowlist",
+          "denylist",
+          "preferred_casing"
+        ],
+        "properties": {
+          "aliases": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/GenreAlias"
+            }
+          },
+          "allowlist": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "casing": {
+            "$ref": "#/components/schemas/GenreCasing"
+          },
+          "collapse_subgenres": {
+            "type": "boolean"
+          },
+          "denylist": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "description": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "maximum_count": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "name": {
+            "type": "string"
+          },
+          "preferred_casing": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        }
+      },
+      "GenreStarterPacksResponse": {
+        "type": "object",
+        "description": "Curated editable starter packs.",
+        "required": [
+          "packs"
+        ],
+        "properties": {
+          "packs": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/GenreStarterPack"
+            }
+          }
+        }
       },
       "GenreView": {
         "type": "object",
@@ -67711,6 +68494,128 @@
           "allowed": {
             "type": "boolean",
             "description": "True when the access setting admits the caller's role."
+          }
+        }
+      },
+      "LibraryGenreCatalogItem": {
+        "type": "object",
+        "description": "One distinct folded genre currently present in the library, with its raw\nspelling variants, exact album/track counts, and rule preview.",
+        "required": [
+          "folded_name",
+          "name",
+          "raw_spellings",
+          "variant_count",
+          "album_count",
+          "track_count",
+          "mapped_to",
+          "status",
+          "source"
+        ],
+        "properties": {
+          "album_count": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "folded_name": {
+            "type": "string"
+          },
+          "mapped_to": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "name": {
+            "type": "string"
+          },
+          "raw_spellings": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "source": {
+            "$ref": "#/components/schemas/GenreMatchSource"
+          },
+          "status": {
+            "$ref": "#/components/schemas/GenrePreviewStatus"
+          },
+          "track_count": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "variant_count": {
+            "type": "integer",
+            "minimum": 0
+          }
+        }
+      },
+      "LibraryGenreCatalogResponse": {
+        "type": "object",
+        "description": "Complete admin audit of library genres evaluated under one profile or draft.",
+        "required": [
+          "profile_id",
+          "profile_name",
+          "genres_enabled",
+          "genres_mode",
+          "total_library_genres",
+          "resulting_canonical_count",
+          "mapped_count",
+          "unmapped_count",
+          "blocked_count",
+          "items",
+          "canonical_buckets"
+        ],
+        "properties": {
+          "blocked_count": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "canonical_buckets": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CanonicalGenreBucket"
+            }
+          },
+          "genres_enabled": {
+            "type": "boolean"
+          },
+          "genres_mode": {
+            "$ref": "#/components/schemas/GenreMode"
+          },
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/LibraryGenreCatalogItem"
+            }
+          },
+          "mapped_count": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "profile_id": {
+            "type": "string"
+          },
+          "profile_name": {
+            "type": "string"
+          },
+          "resulting_canonical_count": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "root_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "total_library_genres": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "unmapped_count": {
+            "type": "integer",
+            "minimum": 0
           }
         }
       },

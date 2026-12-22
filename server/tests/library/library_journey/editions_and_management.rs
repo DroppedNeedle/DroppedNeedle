@@ -8309,3 +8309,206 @@ async fn activation_confirm_organize_existing_uses_each_roots_assigned_profile()
         "organized file must exist under extra root at {extra_rel}"
     );
 }
+
+/// Genre catalog audit counts exact albums across spelling variants and across
+/// collapsed canonical buckets without double-counting, and unmatched (`local:`)
+/// albums normalize existing file genres in Replace mode when `ExistingLocal` is
+/// listed as a genre source without deferring ListenBrainz.
+#[tokio::test]
+async fn genre_catalog_exact_album_counts_and_local_album_normalization() {
+    use droppedneedle_kernel::runtime_config::sections::{
+        GenreAlias, GenreCasing, GenreMode, GenreSource, LibraryManagement,
+    };
+    use droppedneedle_library::management::models::{ItemFilter, Selection, SelectionKind};
+    use droppedneedle_library::management::service::{ApplyRequest, Management, PreviewRequest};
+    use droppedneedle_library::management::settings as lm;
+    use droppedneedle_library::tags::{TagEdit, TagField, read_fields, save_tags};
+
+    let (_scratch, library, music) = bare_library("lib-genre-catalog-local").await;
+    let t1 = plant(&music, "BandA/Album1/01 - One.flac", "management_full.flac");
+    let t2 = plant(&music, "BandA/Album1/02 - Two.flac", "management_full.flac");
+    save_tags(
+        &t1,
+        &[
+            TagEdit::new(TagField::Title, vec!["One".to_owned()]),
+            TagEdit::new(TagField::TrackNumber, vec!["1".to_owned()]),
+            TagEdit::new(TagField::Genre, vec!["Pop Rock".to_owned()]),
+            TagEdit::new(TagField::MusicBrainzReleaseId, Vec::new()),
+            TagEdit::new(TagField::MusicBrainzReleaseGroupId, Vec::new()),
+            TagEdit::new(TagField::MusicBrainzReleaseTrackId, Vec::new()),
+            TagEdit::new(TagField::MusicBrainzRecordingId, Vec::new()),
+        ],
+    )
+    .expect("tag t1");
+    save_tags(
+        &t2,
+        &[
+            TagEdit::new(TagField::Title, vec!["Two".to_owned()]),
+            TagEdit::new(TagField::TrackNumber, vec!["2".to_owned()]),
+            TagEdit::new(
+                TagField::Genre,
+                vec!["pop rock".to_owned(), "Pop-Rock".to_owned()],
+            ),
+            TagEdit::new(TagField::MusicBrainzReleaseId, Vec::new()),
+            TagEdit::new(TagField::MusicBrainzReleaseGroupId, Vec::new()),
+            TagEdit::new(TagField::MusicBrainzReleaseTrackId, Vec::new()),
+            TagEdit::new(TagField::MusicBrainzRecordingId, Vec::new()),
+        ],
+    )
+    .expect("tag t2");
+    add_music_root(&library, &music).await;
+
+    let track1 = library
+        .scan_store
+        .track_at("music", "BandA/Album1/01 - One.flac")
+        .unwrap()
+        .expect("t1 indexed");
+    let album_id = library
+        .scan_store
+        .album_for_track(&track1)
+        .unwrap()
+        .expect("album");
+    let external_identity_count: i64 = library
+        .db
+        .read_blocking("test.external_identity_count", |conn| {
+            conn.query_row(
+                "SELECT COUNT(*) FROM local_album_external_identities WHERE local_album_id = ?1",
+                [&album_id],
+                |row| row.get(0),
+            )
+            .map_err(droppedneedle_kernel::db::DbError::from)
+        })
+        .expect("external identity count");
+    assert_eq!(
+        external_identity_count, 0,
+        "expected unmatched local album with no external identity"
+    );
+    library
+        .scan_store
+        .db()
+        .run_sql(
+            "INSERT INTO auth_users (id, display_name, role, created_at) \
+             VALUES ('admin', 'Admin', 'admin', 0)",
+        )
+        .expect("admin row");
+
+    // Configure default profile with multi-target mapping + TitleCase + ExistingLocal + Listenbrainz.
+    let mut settings = lm::initial_settings();
+    let default_id = settings.default_profile_id.clone();
+    for profile in &mut settings.profiles {
+        if profile.id == default_id {
+            profile.genres.enabled = true;
+            profile.genres.mode = GenreMode::Replace;
+            profile.genres.sources = vec![
+                GenreSource::Musicbrainz,
+                GenreSource::Listenbrainz,
+                GenreSource::ExistingLocal,
+            ];
+            profile.genres.casing = GenreCasing::TitleCase;
+            profile.genres.aliases = vec![GenreAlias {
+                source: "Pop Rock".to_owned(),
+                target: "Rock".to_owned(),
+                targets: vec!["Rock".to_owned(), "Pop Rock".to_owned()],
+            }];
+            profile.organization.rename_enabled = false;
+            profile.organization.move_enabled = false;
+            profile.metadata.enabled = false;
+            profile.artwork.embedded_enabled = false;
+            profile.artwork.external_enabled = false;
+        }
+    }
+    library
+        .settings
+        .store()
+        .save_blocking(settings)
+        .expect("settings saved");
+    lm::service::LibraryManagementService::new(Arc::new(library.settings.store().clone()))
+        .get_settings()
+        .expect("settings normalized");
+
+    let management = Management::new(&library);
+    let catalog = management
+        .genre_catalog(None, Some("music"), None)
+        .expect("genre catalog");
+    // Both "Pop Rock" and "pop rock" live on the same album -> folded "pop rock" has 2 spellings, 1 album, 2 tracks.
+    let pop_rock = catalog
+        .items
+        .iter()
+        .find(|item| item.folded_name == "pop rock")
+        .expect("pop rock catalog item");
+    assert_eq!(pop_rock.variant_count, 2);
+    assert_eq!(pop_rock.album_count, 1);
+    assert_eq!(pop_rock.track_count, 2);
+    assert_eq!(pop_rock.mapped_to, vec!["Rock", "Pop Rock"]);
+
+    // Canonical bucket "Rock" receives both "pop rock" and "pop-rock" from the SAME album -> exact album_count == 1!
+    let rock_bucket = catalog
+        .canonical_buckets
+        .iter()
+        .find(|bucket| bucket.name == "Rock")
+        .expect("Rock bucket");
+    assert_eq!(rock_bucket.album_count, 1);
+    assert_eq!(rock_bucket.source_count, 2);
+
+    // Unmatched (`local:`) album normalizes its existing file genres without deferring ListenBrainz.
+    let stored: LibraryManagement = library.settings.store().get().expect("settings");
+    let preview = management
+        .create_preview(
+            PreviewRequest {
+                selection: Selection {
+                    kind: SelectionKind::Albums,
+                    ids: vec![album_id.clone()],
+                    catalog_filter: None,
+                },
+                profile_id: Some(default_id),
+                expected_settings_revision: lm::settings_revision(&stored),
+                expected_policy_revision: library.core.policy_revision().expect("policy rev"),
+                idempotency_key: Some("local-genre-norm".to_owned()),
+                target_root_id: None,
+                overrides: None,
+                include_organized: true,
+                fetch_online: false,
+                stale_rules_only: false,
+            },
+            "admin",
+        )
+        .expect("preview created");
+    while management_step(&library).await {}
+
+    let detail = management.detail(&preview.job_id).expect("preview detail");
+    assert!(detail.ready_for_confirmation, "{:?}", detail.stale_reasons);
+    let page = management
+        .items(&preview.job_id, -1, 100, &ItemFilter::default())
+        .expect("items page");
+    assert_eq!(page.items.len(), 2);
+    for item in &page.items {
+        assert!(item.eligibility.writes(), "{:?}", item.facts.reason);
+    }
+
+    // Apply the preview and verify the FLAC tags on disk carry ["Rock", "Pop Rock"].
+    management
+        .apply(
+            &preview.job_id,
+            ApplyRequest {
+                preview_token: preview.preview_token.clone(),
+                expected_row_revision: detail.job.row_revision,
+                idempotency_key: "apply-local-genre-norm".to_owned(),
+                confirmation: true,
+                selection: None,
+            },
+            "admin",
+        )
+        .expect("apply queued");
+    while management_step(&library).await {}
+
+    let tags_t1 = read_fields(track_file(&t1)).expect("t1 tags after");
+    assert_eq!(
+        tags_t1.get(&TagField::Genre).cloned().unwrap_or_default(),
+        vec!["Rock".to_owned(), "Pop Rock".to_owned()]
+    );
+    let tags_t2 = read_fields(track_file(&t2)).expect("t2 tags after");
+    assert_eq!(
+        tags_t2.get(&TagField::Genre).cloned().unwrap_or_default(),
+        vec!["Rock".to_owned(), "Pop Rock".to_owned()]
+    );
+}

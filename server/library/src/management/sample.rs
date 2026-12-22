@@ -667,7 +667,7 @@ fn build_real_receipt(
 }
 
 fn build_synthetic_receipt(pinned: &PinnedProfile) -> ManagementSampleReceiptResponse {
-    use droppedneedle_kernel::runtime_config::sections::{FieldMode, GenreSource, ReplayGainMode};
+    use droppedneedle_kernel::runtime_config::sections::{FieldMode, ReplayGainMode};
 
     let profile = &pinned.profile;
     let example = example_track(ExampleAlbum::OneDisc);
@@ -686,6 +686,20 @@ fn build_synthetic_receipt(pinned: &PinnedProfile) -> ManagementSampleReceiptRes
     let mut warnings = Vec::new();
     let mut blockers = Vec::new();
     let mut after = before.clone();
+    let genre_kept = profile::genre_kept(profile);
+    let genre_active = profile.genres.enabled && !genre_kept;
+    let genre_projection = if genre_active {
+        let existing = after.get("genre").cloned().unwrap_or_default();
+        Some(super::genre::project(
+            &profile.genres,
+            &example.release,
+            &super::genre::RemoteGenres::default(),
+            &existing,
+        ))
+    } else {
+        None
+    };
+
     if profile.metadata.enabled {
         let mut preserve_set: BTreeSet<&str> = profile
             .metadata
@@ -734,10 +748,11 @@ fn build_synthetic_receipt(pinned: &PinnedProfile) -> ManagementSampleReceiptRes
                 FieldMode::Disabled | FieldMode::Preserve => {}
             }
         }
-        if profile.genres.enabled
-            && let Some(genres) = canonical.get("genre").filter(|v| !v.is_empty())
+        if let Some(projection) = &genre_projection
+            && !projection.preserved_existing
+            && !projection.genres.is_empty()
         {
-            after.insert("genre".to_owned(), genres.clone());
+            after.insert("genre".to_owned(), projection.genres.clone());
         }
         let preserved_owned: BTreeSet<String> =
             preserve_set.into_iter().map(str::to_owned).collect();
@@ -764,10 +779,11 @@ fn build_synthetic_receipt(pinned: &PinnedProfile) -> ManagementSampleReceiptRes
         }
         fold_script_names(&mut after, "", &mut warnings);
         after.retain(|_, values| !values.is_empty());
-    } else if profile.genres.enabled
-        && let Some(genres) = canonical.get("genre").filter(|v| !v.is_empty())
+    } else if let Some(projection) = &genre_projection
+        && !projection.preserved_existing
+        && !projection.genres.is_empty()
     {
-        after.insert("genre".to_owned(), genres.clone());
+        after.insert("genre".to_owned(), projection.genres.clone());
     }
 
     let mut sample_tag_changes = Vec::new();
@@ -887,12 +903,10 @@ fn build_synthetic_receipt(pinned: &PinnedProfile) -> ManagementSampleReceiptRes
     let path_changed = after_rel != before_rel;
 
     let mut will_fetch_on_apply = Vec::new();
-    let genre_deferred = profile.genres.enabled
-        && profile
-            .genres
-            .sources
-            .iter()
-            .any(|s| matches!(s, GenreSource::Listenbrainz));
+    let genre_deferred = genre_active
+        && genre_projection
+            .as_ref()
+            .is_some_and(|projection| projection.deferred.contains(&"listenbrainz"));
     if genre_deferred {
         will_fetch_on_apply.push("listenbrainz".to_owned());
     }
@@ -950,7 +964,7 @@ fn build_synthetic_receipt(pinned: &PinnedProfile) -> ManagementSampleReceiptRes
         genres: SampleGenresAspect {
             enabled: profile.genres.enabled,
             sources: genre_source_labels(profile),
-            sample_values: if profile.genres.enabled {
+            sample_values: if genre_active {
                 after.get("genre").cloned().unwrap_or_default()
             } else {
                 Vec::new()

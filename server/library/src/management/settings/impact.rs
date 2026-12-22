@@ -352,6 +352,8 @@ fn classify_genres_drift(
         listenbrainz_minimum_count: old_lb_min,
         listenbrainz_curated_only: old_curated,
         canonicalize: old_canon,
+        collapse_subgenres: old_collapse,
+        casing: old_casing_mode,
         allowlist: old_allow,
         denylist: old_deny,
         aliases: old_aliases,
@@ -367,6 +369,8 @@ fn classify_genres_drift(
         listenbrainz_minimum_count: new_lb_min,
         listenbrainz_curated_only: new_curated,
         canonicalize: new_canon,
+        collapse_subgenres: new_collapse,
+        casing: new_casing_mode,
         allowlist: new_allow,
         denylist: new_deny,
         aliases: new_aliases,
@@ -400,6 +404,8 @@ fn classify_genres_drift(
     });
     drift = drift.combine(bool_enable_narrows(*old_curated, *new_curated));
     drift = drift.combine(eq_or_widening(old_canon, new_canon));
+    drift = drift.combine(bool_disable_narrows(*old_collapse, *new_collapse));
+    drift = drift.combine(eq_or_widening(old_casing_mode, new_casing_mode));
     drift = drift.combine(eq_or_widening(old_allow, new_allow));
     drift = drift.combine(eq_or_widening(old_deny, new_deny));
     drift = drift.combine(eq_or_widening(old_aliases, new_aliases));

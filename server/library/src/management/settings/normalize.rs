@@ -802,6 +802,34 @@ fn validate_script_source(source: &str, label: &str) -> Result<String, SettingsE
     Ok(normalized)
 }
 
+pub(crate) const MAX_GENRE_LIST_ITEMS: usize = 2_000;
+pub(crate) const MAX_GENRE_ALIASES: usize = 5_000;
+pub(crate) const MAX_GENRE_TARGETS_PER_ALIAS: usize = 10;
+pub(crate) const MAX_GENRE_NAME_CHARS: usize = 120;
+
+/// Enforce rule list size limits before compiling untrusted draft genre settings.
+pub(crate) fn validate_genre_limits(
+    genres: &droppedneedle_kernel::runtime_config::sections::GenreManagementSettings,
+) -> Result<(), SettingsError> {
+    if genres.allowlist.len() > MAX_GENRE_LIST_ITEMS
+        || genres.denylist.len() > MAX_GENRE_LIST_ITEMS
+        || genres.aliases.len() > MAX_GENRE_ALIASES
+        || genres.preferred_casing.len() > MAX_GENRE_LIST_ITEMS
+    {
+        return Err(invalid("A genre rule list is too large."));
+    }
+    if genres
+        .aliases
+        .iter()
+        .any(|alias| alias.targets.len() > MAX_GENRE_TARGETS_PER_ALIAS)
+    {
+        return Err(invalid(
+            "A genre alias cannot map to more than 10 target genres.",
+        ));
+    }
+    Ok(())
+}
+
 fn normalize_unique_strings(
     values: Vec<String>,
     label: &str,
@@ -937,6 +965,7 @@ fn validate_profile_blocks(
     if genres.sources.iter().collect::<BTreeSet<_>>().len() != genres.sources.len() {
         return Err(invalid("Genre sources cannot contain duplicates."));
     }
+    let lenient_stored = matches!(compile, Compile::None);
     genres.allowlist =
         normalize_unique_strings(std::mem::take(&mut genres.allowlist), "Genre allowlist")?;
     genres.denylist =
@@ -945,24 +974,103 @@ fn validate_profile_blocks(
         std::mem::take(&mut genres.preferred_casing),
         "Preferred genre casing",
     )?;
-    if genres.allowlist.len() > 500
-        || genres.denylist.len() > 500
-        || genres.aliases.len() > 500
-        || genres.preferred_casing.len() > 500
+    if genres.allowlist.len() > MAX_GENRE_LIST_ITEMS
+        || genres.denylist.len() > MAX_GENRE_LIST_ITEMS
+        || genres.aliases.len() > MAX_GENRE_ALIASES
+        || genres.preferred_casing.len() > MAX_GENRE_LIST_ITEMS
     {
         return Err(invalid("A genre rule list is too large."));
     }
+    if !lenient_stored
+        && (genres
+            .allowlist
+            .iter()
+            .chain(genres.denylist.iter())
+            .chain(genres.preferred_casing.iter())
+            .any(|value| value.contains('\x00') || value.chars().count() > MAX_GENRE_NAME_CHARS))
+    {
+        return Err(invalid(
+            "A genre name is invalid or longer than 120 characters.",
+        ));
+    }
     let mut alias_sources = BTreeSet::new();
-    for alias in &mut genres.aliases {
+    let mut normalized_aliases = Vec::with_capacity(genres.aliases.len());
+    for mut alias in std::mem::take(&mut genres.aliases) {
         alias.source = alias.source.trim().to_owned();
         alias.target = alias.target.trim().to_owned();
-        if alias.source.is_empty() || alias.target.is_empty() {
+        let has_blank_target = alias.targets.iter().any(|value| value.trim().is_empty());
+        if !lenient_stored && has_blank_target {
+            return Err(invalid(
+                "Genre alias targets cannot contain an empty value.",
+            ));
+        }
+        let raw_targets: Vec<String> = alias
+            .targets
+            .into_iter()
+            .map(|value| value.trim().to_owned())
+            .filter(|value| !value.is_empty())
+            .collect();
+        let candidates = if raw_targets.is_empty() {
+            if alias.target.is_empty() {
+                Vec::new()
+            } else {
+                vec![alias.target.clone()]
+            }
+        } else {
+            if !lenient_stored && !alias.target.is_empty() && alias.target != raw_targets[0] {
+                return Err(invalid(
+                    "Genre alias target conflicts with the first entry in targets.",
+                ));
+            }
+            raw_targets
+        };
+        if alias.source.is_empty() || candidates.is_empty() {
             return Err(invalid("Genre aliases need a source and target."));
         }
-        if !alias_sources.insert(alias.source.to_lowercase()) {
+        if !lenient_stored
+            && (alias.source.contains('\x00')
+                || alias.source.chars().count() > 120
+                || candidates
+                    .iter()
+                    .any(|value| value.contains('\x00') || value.chars().count() > 120))
+        {
+            return Err(invalid(
+                "Genre alias labels must be at most 120 characters and contain no NUL bytes.",
+            ));
+        }
+        let mut seen_targets = BTreeSet::new();
+        let mut clean = Vec::with_capacity(candidates.len());
+        for candidate in candidates {
+            let folded_target = crate::management::genre::fold(&candidate);
+            if folded_target.is_empty() {
+                continue;
+            }
+            if seen_targets.insert(folded_target) {
+                clean.push(candidate);
+            }
+        }
+        if clean.is_empty() {
+            return Err(invalid("Genre aliases need a source and target."));
+        }
+        if !lenient_stored && clean.len() > 10 {
+            return Err(invalid("A genre alias can map to at most 10 targets."));
+        }
+        alias.target = clean[0].clone();
+        alias.targets = if clean.len() > 1 { clean } else { Vec::new() };
+        let folded_source = crate::management::genre::fold(&alias.source);
+        if folded_source.is_empty() {
+            return Err(invalid("Genre aliases need a source and target."));
+        }
+        if !alias_sources.insert(folded_source) {
+            if lenient_stored {
+                // Keep-first dedupe for legacy DB rows so boot never fails on stored collisions.
+                continue;
+            }
             return Err(invalid("Genre alias sources must be unique."));
         }
+        normalized_aliases.push(alias);
     }
+    genres.aliases = normalized_aliases;
 
     let artwork = &mut profile.artwork;
     if artwork.local_file_patterns.len() > 100 {

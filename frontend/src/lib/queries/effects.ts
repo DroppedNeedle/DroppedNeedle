@@ -12,8 +12,11 @@ import { invalidateQueriesWithPersister } from '$lib/queries/QueryClient';
 import { everyScope, key, userScope } from '$lib/queries/keys';
 import { LISTENING_EFFECTS } from '$lib/queries/listeningEffects';
 import { ArtistQueryKeyFactory } from '$lib/features/artist/queries/ArtistQueryKeyFactory';
-import { AppearanceQueryKeyFactory } from '$lib/queries/featureKeys';
-import { ArtistLinkQueryKeyFactory } from '$lib/queries/featureKeys';
+import {
+	AppearanceQueryKeyFactory,
+	ArtistLinkQueryKeyFactory,
+	GenreQueryKeyFactory
+} from '$lib/queries/featureKeys';
 import { DiscoverQueryKeyFactory } from '$lib/features/discover/queries/DiscoverQueryKeyFactory';
 import { DownloadQueryKeyFactory } from '$lib/features/downloads/queries/DownloadQueryKeyFactory';
 import { FollowQueryKeyFactory } from '$lib/features/following/queries/FollowQueryKeyFactory';
@@ -465,6 +468,7 @@ export const EFFECTS = {
 	libraryChanged: (): Sweep[] => [
 		{ everyScope: [LibraryQueryKeyFactory.feature] },
 		{ everyScope: [LOCAL_KEYS.feature] },
+		{ everyScope: [GenreQueryKeyFactory.feature] },
 		{ everyScope: [HomeQueryKeyFactory.feature] },
 		{ everyScope: [PlaylistQueryKeyFactory.feature, 'smart-list'] },
 		{ everyScope: [PlaylistQueryKeyFactory.feature, 'smart-detail'] },

@@ -188,6 +188,27 @@ droppedneedle_kernel::sql! {
          WHERE manifest_id = ?1 ORDER BY ordinal";
     pub(super) ALBUM_INDEXED_TRACK_IDS = "SELECT id FROM local_tracks WHERE local_album_id = ?1 AND +availability = 'indexed' \
          ORDER BY id";
+    /// Admin genre catalog audit across all live indexed tracks: per-album
+    /// counts per raw spelling so Rust can union `local_album_id` sets cleanly
+    /// across spelling variants and collapsed canonical targets without double-counting.
+    pub(super) LIVE_GENRE_CATALOG_ALBUMS = "SELECT g.folded_name AS folded_name, g.name AS name, \
+         t.local_album_id AS local_album_id, COUNT(*) AS track_count \
+         FROM local_track_genres g \
+         JOIN local_tracks t ON t.id = g.local_track_id \
+           AND t.availability = 'indexed' \
+           AND NOT EXISTS (SELECT 1 FROM local_albums ra \
+             WHERE ra.id = t.local_album_id AND +ra.retired_into_album_id IS NOT NULL) \
+         GROUP BY g.folded_name, g.name, t.local_album_id";
+    /// Root-scoped variant of [`LIVE_GENRE_CATALOG_ALBUMS`] for one library root (`?1`).
+    pub(super) LIVE_GENRE_CATALOG_ALBUMS_ROOT = "SELECT g.folded_name AS folded_name, g.name AS name, \
+         t.local_album_id AS local_album_id, COUNT(*) AS track_count \
+         FROM local_track_genres g \
+         JOIN local_tracks t ON t.id = g.local_track_id \
+           AND t.availability = 'indexed' \
+           AND t.root_id = ?1 \
+           AND NOT EXISTS (SELECT 1 FROM local_albums ra \
+             WHERE ra.id = t.local_album_id AND +ra.retired_into_album_id IS NOT NULL) \
+         GROUP BY g.folded_name, g.name, t.local_album_id";
     pub(super) LOCAL_ALBUM_FACTS = "SELECT title, album_artist_name, album_artist_sort_name, year, \
          original_release_date, is_compilation FROM local_albums WHERE id = ?1";
     pub(super) LOCAL_ALBUM_TRACKS = "SELECT id, title, artist_name, artist_sort, disc_number, \
@@ -1723,6 +1744,12 @@ droppedneedle_kernel::sql! {
     pub(super) row LocalTrackTagRevision for [LOCAL_ALBUM_TAG_REVISIONS] {
         id: String,
         tag_revision: String,
+    }
+    pub(super) row LiveGenreCatalogAlbumRow for [LIVE_GENRE_CATALOG_ALBUMS, LIVE_GENRE_CATALOG_ALBUMS_ROOT] {
+        folded_name: String,
+        name: String,
+        local_album_id: String,
+        track_count: i64,
     }
     pub(super) row ActivationPreflightAlbumRow for [ACTIVATION_PREFLIGHT_ALBUMS] {
         id: String,

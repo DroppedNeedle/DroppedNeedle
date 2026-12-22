@@ -6,6 +6,7 @@
 	import { SvelteURL } from 'svelte/reactivity';
 
 	import ActivityTab from '$lib/features/library-management/components/ActivityTab.svelte';
+	import GenresTab from '$lib/features/library-management/components/GenresTab.svelte';
 	import LibraryManagementHeader, {
 		type ManagementTabId
 	} from '$lib/features/library-management/components/LibraryManagementHeader.svelte';
@@ -26,7 +27,7 @@
 	const organizeShown = $derived(settingsQuery.data?.enabled === true);
 
 	function mapTab(raw: string | null, hasRunner: boolean): ManagementTabId {
-		if (raw === 'organize' || raw === 'rules' || raw === 'activity') return raw;
+		if (raw === 'organize' || raw === 'rules' || raw === 'genres' || raw === 'activity') return raw;
 		if (raw === 'automation' || raw === 'profiles') return 'rules';
 		if (raw === 'scanning' || raw === 'history') return 'activity';
 		if (raw === 'overview' || hasRunner) return 'organize';
@@ -95,6 +96,8 @@
 						</div>
 					{:else if activeTab === 'organize'}
 						<OrganizeTab bind:activePreviewId />
+					{:else if activeTab === 'genres'}
+						<GenresTab {roots} {policyRevision} />
 					{:else}
 						<RulesTab {roots} {policyRevision} />
 					{/if}

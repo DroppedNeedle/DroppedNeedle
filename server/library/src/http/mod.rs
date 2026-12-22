@@ -12,6 +12,7 @@ pub mod handlers;
 pub mod history;
 pub mod loudness;
 pub mod management;
+pub mod management_genres;
 pub mod management_tools;
 pub mod models;
 pub mod operations;

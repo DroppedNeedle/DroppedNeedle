@@ -15,6 +15,7 @@ pub fn library_routes() -> Routes<LibraryServices> {
         .merge(super::operations::routes())
         .merge(super::corrections::routes())
         .merge(super::management::routes())
+        .merge(super::management_genres::routes())
         .merge(super::management_tools::routes())
         .merge(super::reconcile::routes())
         .merge(super::duplicates::routes())

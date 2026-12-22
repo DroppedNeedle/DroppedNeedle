@@ -10,6 +10,7 @@
 </script>
 
 <script lang="ts">
+	import { goto } from '$app/navigation';
 	import { settingsHref } from '$lib/features/settings/state/settingsPages';
 	import {
 		ArrowDown,
@@ -20,6 +21,7 @@
 		SlidersHorizontal,
 		Trash2
 	} from 'lucide-svelte';
+	import { SvelteMap } from 'svelte/reactivity';
 
 	import type {
 		ArtworkManagementSettings,
@@ -45,6 +47,7 @@
 	import TextAreaField from '$lib/ui/TextAreaField.svelte';
 	import TextField from '$lib/ui/TextField.svelte';
 	import ToggleRow from '$lib/ui/ToggleRow.svelte';
+	import { withBasePath } from '$lib/utils/basePath';
 	import { createUuid } from '$lib/utils/uuid';
 	import PathRulesEditor, { type PathRuleSessions } from './PathRulesEditor.svelte';
 	import ScriptWorkbench from './ScriptWorkbench.svelte';
@@ -86,10 +89,12 @@
 	let draftTaggingScripts = $state<ManagementScriptSettings[]>([]);
 	let initialSnapshot = $state('');
 	let discardConfirmOpen = $state(false);
+	let pendingNavigateHref = $state<string | null>(null);
 	let editingNamingScriptId = $state('');
 	let editingTaggingScriptId = $state('');
 	let fieldFilter = $state('');
 	let pathRuleSessions = $state<PathRuleSessions>({});
+	const aliasTargetDrafts = new SvelteMap<number, string>();
 
 	const tabs: TabItem<CustomizeTabId>[] = [
 		{ id: 'naming', label: 'Naming' },
@@ -170,6 +175,8 @@
 				taggingScripts: clonedTagging
 			});
 			discardConfirmOpen = false;
+			pendingNavigateHref = null;
+			aliasTargetDrafts.clear();
 			pathRuleSessions = {};
 			editingNamingScriptId =
 				clonedProfile.organization.naming_script_id || draftNamingScripts[0]?.id || '';
@@ -178,22 +185,35 @@
 		} else if (!open && wasOpen) {
 			wasOpen = false;
 			discardConfirmOpen = false;
+			pendingNavigateHref = null;
+			aliasTargetDrafts.clear();
 		}
+	});
+
+	const aliasDraftsDirty = $derived.by(() => {
+		if (!draftProfile || aliasTargetDrafts.size === 0) return false;
+		for (const alias of draftProfile.genres.aliases) {
+			const raw = aliasTargetDrafts.get(aliasRowKey(alias));
+			if (raw !== undefined && raw !== aliasTargetsText(alias)) return true;
+		}
+		return false;
 	});
 
 	const sheetDirty = $derived(
 		Boolean(
 			draftProfile &&
 			initialSnapshot &&
-			JSON.stringify({
-				profile: $state.snapshot(draftProfile),
-				namingScripts: $state.snapshot(draftNamingScripts),
-				taggingScripts: $state.snapshot(draftTaggingScripts)
-			}) !== initialSnapshot
+			(aliasDraftsDirty ||
+				JSON.stringify({
+					profile: $state.snapshot(draftProfile),
+					namingScripts: $state.snapshot(draftNamingScripts),
+					taggingScripts: $state.snapshot(draftTaggingScripts)
+				}) !== initialSnapshot)
 		)
 	);
 
 	function requestClose(): void {
+		pendingNavigateHref = null;
 		if (sheetDirty) {
 			discardConfirmOpen = true;
 		} else {
@@ -201,9 +221,25 @@
 		}
 	}
 
+	function handleOpenGenresWorkspace(event: MouseEvent): void {
+		const href = withBasePath('/library/management?tab=genres');
+		if (sheetDirty) {
+			event.preventDefault();
+			pendingNavigateHref = href;
+			discardConfirmOpen = true;
+		} else {
+			open = false;
+		}
+	}
+
 	function confirmDiscard(): void {
+		const targetHref = pendingNavigateHref;
+		pendingNavigateHref = null;
 		discardConfirmOpen = false;
 		open = false;
+		if (targetHref) {
+			void goto(targetHref);
+		}
 	}
 
 	const namingScriptOptions = $derived(
@@ -235,6 +271,53 @@
 		Boolean(draftProfile && isKnownPresetOrigin(draftProfile.preset_origin))
 	);
 
+	function aliasTargetsText(alias: GenreManagementSettings['aliases'][number]): string {
+		if (alias.targets && alias.targets.length > 0) return alias.targets.join(', ');
+		return alias.target;
+	}
+
+	function parseAliasTargets(raw: string): string[] {
+		return raw
+			.split(',')
+			.map((part) => part.trim())
+			.filter((part) => part.length > 0);
+	}
+
+	function getAliasTargetDraft(alias: GenreManagementSettings['aliases'][number]): string {
+		const key = aliasRowKey(alias);
+		return aliasTargetDrafts.get(key) ?? aliasTargetsText(alias);
+	}
+
+	function setAliasTargetDraft(
+		alias: GenreManagementSettings['aliases'][number],
+		raw: string
+	): void {
+		aliasTargetDrafts.set(aliasRowKey(alias), raw);
+	}
+
+	function commitAliasTargetDraft(alias: GenreManagementSettings['aliases'][number]): void {
+		const key = aliasRowKey(alias);
+		const raw = aliasTargetDrafts.get(key);
+		if (raw === undefined) return;
+		const parts = parseAliasTargets(raw);
+		if (parts.length <= 1) {
+			alias.target = parts[0] ?? '';
+			alias.targets = [];
+		} else {
+			alias.target = parts[0];
+			alias.targets = parts;
+		}
+		aliasTargetDrafts.delete(key);
+	}
+
+	function aliasHasTarget(alias: GenreManagementSettings['aliases'][number]): boolean {
+		const key = aliasRowKey(alias);
+		const raw = aliasTargetDrafts.get(key);
+		if (raw !== undefined) return parseAliasTargets(raw).length > 0;
+		if (alias.targets && alias.targets.some((entry) => entry.trim().length > 0)) return true;
+		return alias.target.trim().length > 0;
+	}
+
 	const validationError = $derived.by((): string | null => {
 		if (!draftProfile) return null;
 		if (draftNamingScripts.some((script) => !script.name.trim())) {
@@ -249,7 +332,9 @@
 		) {
 			return 'Give every path rule a name, a condition and a path template.';
 		}
-		if (draftProfile.genres.aliases.some((alias) => !alias.source.trim() || !alias.target.trim())) {
+		if (
+			draftProfile.genres.aliases.some((alias) => !alias.source.trim() || !aliasHasTarget(alias))
+		) {
 			return 'Fill in both sides of every genre alias, or remove blank rows.';
 		}
 		return null;
@@ -393,11 +478,15 @@
 
 	function resetDefaults(): void {
 		if (!draftProfile || !isKnownPresetOrigin(draftProfile.preset_origin)) return;
+		aliasTargetDrafts.clear();
 		applyPresetToProfile(draftProfile, draftProfile.preset_origin, draftNamingScripts);
 	}
 
 	function handleApply(): void {
 		if (!draftProfile || blocker) return;
+		for (const alias of draftProfile.genres.aliases) {
+			commitAliasTargetDraft(alias);
+		}
 		onapply({
 			profile: structuredClone($state.snapshot(draftProfile) as LibraryManagementProfile),
 			namingScripts: structuredClone(
@@ -892,7 +981,16 @@
 						</Card>
 
 						<Card as="section" variant="bordered" padding="md">
-							<h3 class="text-sm font-semibold">Genres</h3>
+							<div class="flex flex-wrap items-center justify-between gap-2">
+								<h3 class="text-sm font-semibold">Genres</h3>
+								<a
+									href={withBasePath('/library/management?tab=genres')}
+									onclick={handleOpenGenresWorkspace}
+									class="text-xs font-medium text-muted underline-offset-2 transition-colors hover:text-title hover:underline"
+								>
+									Open Genres workspace
+								</a>
+							</div>
 							<div class="mt-3 grid gap-3 sm:grid-cols-2">
 								<div class="grid gap-2 sm:col-span-2 sm:grid-cols-3">
 									{#each genreSources as source (source.value)}
@@ -948,6 +1046,29 @@
 									label="Canonicalize genre names"
 									bind:checked={draftProfile.genres.canonicalize}
 								/>
+								<ToggleRow
+									label="Collapse subgenres into broad parents"
+									bind:checked={
+										() => Boolean(draftProfile?.genres.collapse_subgenres),
+										(on) => {
+											if (draftProfile) draftProfile.genres.collapse_subgenres = on;
+										}
+									}
+								/>
+								<SelectField
+									label="Genre casing"
+									options={[
+										{ value: 'vocabulary', label: 'MusicBrainz' },
+										{ value: 'title_case', label: 'Title Case' },
+										{ value: 'preserve_input', label: 'As typed' }
+									]}
+									bind:value={
+										() => draftProfile?.genres.casing ?? 'vocabulary',
+										(next) => {
+											if (draftProfile) draftProfile.genres.casing = next;
+										}
+									}
+								/>
 								<div class="sm:col-span-2">
 									<ToggleRow
 										label="Primary genre only on constrained formats"
@@ -991,7 +1112,7 @@
 												if (draftProfile) {
 													draftProfile.genres.aliases = [
 														...draftProfile.genres.aliases,
-														{ source: '', target: '' }
+														{ source: '', target: '', targets: [] }
 													];
 												}
 											}}
@@ -1010,7 +1131,12 @@
 											<Input
 												size="sm"
 												label={`Genre alias target ${index + 1}`}
-												bind:value={alias.target}
+												placeholder="Target, or comma-separated targets"
+												onblur={() => commitAliasTargetDraft(alias)}
+												bind:value={
+													() => getAliasTargetDraft(alias),
+													(next) => setAliasTargetDraft(alias, next)
+												}
 											/>
 											<IconButton
 												variant="danger-ghost"
@@ -1020,6 +1146,7 @@
 												label={`Remove genre alias ${index + 1}`}
 												onclick={() => {
 													if (draftProfile) {
+														aliasTargetDrafts.delete(aliasRowKey(alias));
 														draftProfile.genres.aliases = draftProfile.genres.aliases.filter(
 															(_, valueIndex) => valueIndex !== index
 														);

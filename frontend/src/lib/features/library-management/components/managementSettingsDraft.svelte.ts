@@ -475,6 +475,8 @@ export function applyPresetToProfile(
 	profile.genres.listenbrainz_minimum_count = 1;
 	profile.genres.listenbrainz_curated_only = true;
 	profile.genres.canonicalize = true;
+	profile.genres.collapse_subgenres = false;
+	profile.genres.casing = 'vocabulary';
 	profile.genres.allowlist = [];
 	profile.genres.denylist = [];
 	profile.genres.aliases = [];
@@ -617,6 +619,8 @@ function countDiffsAgainstTemplate(
 		profile.genres.listenbrainz_minimum_count !== 1 ||
 		!profile.genres.listenbrainz_curated_only ||
 		!profile.genres.canonicalize ||
+		Boolean(profile.genres.collapse_subgenres) ||
+		(profile.genres.casing ?? 'vocabulary') !== 'vocabulary' ||
 		profile.genres.allowlist.length > 0 ||
 		profile.genres.denylist.length > 0 ||
 		profile.genres.aliases.length > 0 ||
@@ -722,6 +726,16 @@ export function hydrateProfile(profile: LibraryManagementProfile): LibraryManage
 		metadata: {
 			...profile.metadata,
 			normalize_tags: Boolean(profile.metadata.normalize_tags)
+		},
+		genres: {
+			...profile.genres,
+			collapse_subgenres: Boolean(profile.genres.collapse_subgenres),
+			casing: profile.genres.casing ?? 'vocabulary',
+			aliases: profile.genres.aliases.map((alias) => ({
+				source: alias.source,
+				target: alias.target,
+				targets: Array.isArray(alias.targets) ? [...alias.targets] : []
+			}))
 		},
 		artwork: {
 			...profile.artwork,
@@ -1099,6 +1113,14 @@ function classifyGenresDrift(
 		boolEnableNarrows(oldGenres.listenbrainz_curated_only, newGenres.listenbrainz_curated_only)
 	);
 	drift = combineDrift(drift, eqOrWidening(oldGenres.canonicalize, newGenres.canonicalize));
+	drift = combineDrift(
+		drift,
+		boolDisableNarrows(Boolean(oldGenres.collapse_subgenres), Boolean(newGenres.collapse_subgenres))
+	);
+	drift = combineDrift(
+		drift,
+		eqOrWidening(oldGenres.casing ?? 'vocabulary', newGenres.casing ?? 'vocabulary')
+	);
 	drift = combineDrift(drift, eqOrWidening(oldGenres.allowlist, newGenres.allowlist));
 	drift = combineDrift(drift, eqOrWidening(oldGenres.denylist, newGenres.denylist));
 	drift = combineDrift(drift, eqOrWidening(oldGenres.aliases, newGenres.aliases));

@@ -4,10 +4,10 @@
 	is about. Real counts only; a caller leaves out a count it does not
 	have rather than show a zero it guessed. On a narrow screen the row keeps
 	its columns, the numbers step down and a long label wraps under its
-	number; with `phoneRows` a row of more than three counts goes into rows
-	of three on a phone instead, so every label reads whole. A count with an
-	`href` is a link to where those items are listed: the whole cell is the
-	target and the number is underlined.
+	number; with `phoneRows`, four counts form a 2x2 grid and longer rows go
+	into rows of three on a phone instead, so every label reads whole. A count
+	with an `href` is a link to where those items are listed: the whole cell is
+	the target and the number is underlined.
 -->
 <script lang="ts" module>
 	export interface Stat {
@@ -25,7 +25,7 @@
 		stats: Stat[];
 		/** What the counts are of, for screen readers. */
 		label: string;
-		/** On a phone, rows of three counts rather than one row. */
+		/** On a phone, wrap into a 2x2 grid for four counts or rows of three for more. */
 		phoneRows?: boolean;
 		/** Layout only: margin, alignment. */
 		class?: string;
@@ -35,7 +35,11 @@
 </script>
 
 {#if stats.length > 0}
-	<dl class="dn-stats {className}" data-phone-rows={phoneRows ? '' : undefined} aria-label={label}>
+	<dl
+		class="dn-stats {className}"
+		data-phone-rows={phoneRows ? (stats.length === 4 ? '2' : '3') : undefined}
+		aria-label={label}
+	>
 		{#each stats as stat (stat.label)}
 			<div class="dn-stats__item">
 				<dt class="dn-stats__label">{stat.label}</dt>
@@ -134,7 +138,14 @@
 			grid-template-columns: repeat(3, minmax(0, 1fr));
 			row-gap: 1rem;
 		}
-		.dn-stats[data-phone-rows] .dn-stats__item:nth-child(3n + 1) {
+		.dn-stats[data-phone-rows='3'] .dn-stats__item:nth-child(3n + 1) {
+			border-left: 0;
+			padding-left: 0;
+		}
+		.dn-stats[data-phone-rows='2'] {
+			grid-template-columns: repeat(2, minmax(0, 1fr));
+		}
+		.dn-stats[data-phone-rows='2'] .dn-stats__item:nth-child(2n + 1) {
 			border-left: 0;
 			padding-left: 0;
 		}

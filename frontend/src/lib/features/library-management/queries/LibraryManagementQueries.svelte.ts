@@ -24,6 +24,10 @@ import {
 
 import { LibraryManagementQueryKeyFactory } from './LibraryManagementQueryKeyFactory';
 import type {
+	GenrePreviewRequest,
+	GenrePreviewResponse,
+	GenreStarterPacksResponse,
+	LibraryGenreCatalogResponse,
 	LibraryManagementHistoryParams,
 	LibraryManagementOperationHistoryResponse,
 	LibraryManagementPlanAlbumPageResponse,
@@ -538,6 +542,62 @@ export const getLibraryManagementSampleReceiptQuery = (
 			const body = settled.value;
 			if (!body) throw new Error('Missing sample preview request');
 			return api.v3.POST(v3('/api/v3/library/management/preview-sample'), body, { signal });
+		},
+		placeholderData: keepPreviousData
+	}));
+};
+
+export const getLibraryManagementGenreCatalogQuery = (
+	getUserId: Getter<string | null | undefined>,
+	getProfileId: Getter<string | null>,
+	getRootId: Getter<string | null>,
+	enabled: Getter<boolean> = () => true
+) =>
+	createQuery(() => {
+		const profileId = getProfileId();
+		const rootId = getRootId();
+		return {
+			enabled: enabled(),
+			queryKey: LibraryManagementQueryKeyFactory.genreCatalog(getUserId(), profileId, rootId),
+			queryFn: ({ signal }): Promise<LibraryGenreCatalogResponse> =>
+				api.v3.GET(
+					v3('/api/v3/library/management/genres/catalog', {
+						query: {
+							...(profileId ? { profile_id: profileId } : {}),
+							...(rootId ? { root_id: rootId } : {})
+						}
+					}),
+					{ signal }
+				),
+			placeholderData: keepPreviousData
+		};
+	});
+
+export const getLibraryManagementGenreStartersQuery = (
+	getUserId: Getter<string | null | undefined>,
+	enabled: Getter<boolean> = () => true
+) =>
+	createQuery(() => ({
+		enabled: enabled(),
+		queryKey: LibraryManagementQueryKeyFactory.genreStarters(getUserId()),
+		queryFn: ({ signal }): Promise<GenreStarterPacksResponse> =>
+			api.v3.GET(v3('/api/v3/library/management/genres/starters'), { signal }),
+		staleTime: 60 * 60 * 1000
+	}));
+
+export const getLibraryManagementGenrePreviewQuery = (
+	getUserId: Getter<string | null | undefined>,
+	getRequest: Getter<GenrePreviewRequest | null>,
+	enabled: Getter<boolean> = () => true
+) => {
+	const settled = settledInput(getRequest, requestKey);
+	return createQuery(() => ({
+		enabled: enabled() && settled.key !== '',
+		queryKey: LibraryManagementQueryKeyFactory.genrePreview(getUserId(), settled.key),
+		queryFn: ({ signal }): Promise<GenrePreviewResponse> => {
+			const body = settled.value;
+			if (!body) throw new Error('Missing genre preview request');
+			return api.v3.POST(v3('/api/v3/library/management/genres/preview'), body, { signal });
 		},
 		placeholderData: keepPreviousData
 	}));

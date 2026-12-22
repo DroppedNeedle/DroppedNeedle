@@ -1,5 +1,5 @@
 <script module lang="ts">
-	export type ManagementTabId = 'organize' | 'rules' | 'activity';
+	export type ManagementTabId = 'organize' | 'rules' | 'genres' | 'activity';
 </script>
 
 <script lang="ts">
@@ -11,6 +11,7 @@
 		RefreshCw,
 		ScanSearch,
 		SlidersHorizontal,
+		Tags,
 		TriangleAlert,
 		Undo2,
 		Users,
@@ -148,6 +149,12 @@
 			label: 'Rules',
 			href: withBasePath('/library/management?tab=rules'),
 			icon: SlidersHorizontal
+		},
+		{
+			id: 'genres',
+			label: 'Genres',
+			href: withBasePath('/library/management?tab=genres'),
+			icon: Tags
 		},
 		{
 			id: 'activity',

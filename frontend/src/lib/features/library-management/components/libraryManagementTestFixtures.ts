@@ -156,6 +156,8 @@ export function baseSettings(): LibraryManagementSettingsResponse {
 					listenbrainz_minimum_count: 1,
 					listenbrainz_curated_only: true,
 					canonicalize: true,
+					collapse_subgenres: false,
+					casing: 'vocabulary',
 					allowlist: [],
 					denylist: [],
 					aliases: [],

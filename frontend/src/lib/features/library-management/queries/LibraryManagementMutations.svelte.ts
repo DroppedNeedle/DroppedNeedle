@@ -15,6 +15,8 @@ import { operationControlUrl } from '$lib/features/library-management/queries/Li
 import { toastStore } from '$lib/stores/toast';
 
 import type {
+	GenreExportRequest,
+	GenreImportRequest,
 	LibraryManagementActivationConfirmRequest,
 	LibraryManagementActivationPreflightRequest,
 	LibraryManagementActivationPreflightResponse,
@@ -491,4 +493,18 @@ export const createCheckLibraryManagementPlacementMutation = (
 			}
 		},
 		onError: showActionError('Could not check this library')
+	}));
+
+export const createImportLibraryManagementGenreRulesMutation = () =>
+	createAppMutation(() => ({
+		effects: () => [],
+		mutationFn: (request: GenreImportRequest) =>
+			api.v3.POST(v3('/api/v3/library/management/genres/import'), request)
+	}));
+
+export const createExportLibraryManagementGenreRulesMutation = () =>
+	createAppMutation(() => ({
+		effects: () => [],
+		mutationFn: (request: GenreExportRequest) =>
+			api.v3.POST(v3('/api/v3/library/management/genres/export'), request)
 	}));

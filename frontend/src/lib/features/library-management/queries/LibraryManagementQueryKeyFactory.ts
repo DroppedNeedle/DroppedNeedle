@@ -108,5 +108,15 @@ export const LibraryManagementQueryKeyFactory = {
 	automaticSkipped: (userId: UserId) =>
 		[...LibraryManagementQueryKeyFactory.user(userId), 'automatic-skipped'] as const,
 	takeovers: (userId: UserId) =>
-		[...LibraryManagementQueryKeyFactory.user(userId), 'takeovers'] as const
+		[...LibraryManagementQueryKeyFactory.user(userId), 'takeovers'] as const,
+	genreCatalog: (userId: UserId, profileId: string | null, rootId: string | null) =>
+		[
+			...LibraryManagementQueryKeyFactory.user(userId),
+			'genre-catalog',
+			{ profileId: profileId ?? null, rootId: rootId ?? null }
+		] as const,
+	genreStarters: (userId: UserId) =>
+		[...LibraryManagementQueryKeyFactory.user(userId), 'genre-starters'] as const,
+	genrePreview: (userId: UserId, fingerprint: string) =>
+		[...LibraryManagementQueryKeyFactory.user(userId), 'genre-preview', fingerprint] as const
 };

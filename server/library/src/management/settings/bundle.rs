@@ -36,10 +36,10 @@ pub const PROFILE_BUNDLE_VERSION: i64 = 2;
 pub const PROFILE_BUNDLE_MIME_TYPE: &str = "application/vnd.droppedneedle.profile+json";
 /// Share-code prefix.
 pub const PROFILE_SHARE_CODE_PREFIX: &str = "DNLP2:";
-/// Largest accepted bundle document (1 MiB).
-pub const MAX_PROFILE_BUNDLE_BYTES: usize = 1_048_576;
-/// Largest accepted share code (1.5M chars).
-pub const MAX_PROFILE_SHARE_CODE_CHARS: usize = 1_500_000;
+/// Largest accepted bundle document (4 MiB).
+pub const MAX_PROFILE_BUNDLE_BYTES: usize = 4_194_304;
+/// Largest accepted share code (6M chars).
+pub const MAX_PROFILE_SHARE_CODE_CHARS: usize = 6_000_000;
 /// UUID namespace for deterministic preview ids.
 pub const PROFILE_PREVIEW_NAMESPACE: &str = "54f7ffdf-3c94-58d4-8c08-7a21304ea02d";
 /// Longest profile or script name.
@@ -521,6 +521,24 @@ pub fn parse_profile_bundle(content: &str) -> Result<ParsedProfileBundle, Settin
     })
 }
 
+/// Known profile fields omitted during serialization via `skip_serializing_if`
+/// when equal to their default value, so explicit default keys in imported
+/// `.dnprofile` documents are accepted rather than flagged as unknown fields.
+fn is_omitted_default_field(path: &[String]) -> bool {
+    let parts: Vec<&str> = path.iter().map(String::as_str).collect();
+    matches!(
+        parts.as_slice(),
+        ["metadata", "normalize_tags"]
+            | ["genres", "collapse_subgenres"]
+            | ["genres", "casing"]
+            | ["genres", "aliases", "targets"]
+            | ["artwork", "use_edition_cover"]
+            | ["organization", "path_rules"]
+            | ["organization", "path_rules", "multi_disc_template"]
+            | ["identity", "unmatched_albums"]
+    )
+}
+
 /// The first field, as a dotted path, that the bundle's profile has and
 /// the typed profile does not: an option this version does not have.
 /// Array items are checked against their array's path.
@@ -529,6 +547,7 @@ fn first_unknown_field(given: &Value, known: &Value, path: &mut Vec<String>) -> 
         (Value::Object(given), Value::Object(known)) => given.iter().find_map(|(key, value)| {
             path.push(key.clone());
             let found = match known.get(key) {
+                None if is_omitted_default_field(path) => None,
                 None => Some(path.join(".")),
                 Some(known) => first_unknown_field(value, known, path),
             };
