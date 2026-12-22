@@ -30647,6 +30647,74 @@
         ]
       }
     },
+    "/api/v3/me/appearance/css-themes/import": {
+      "post": {
+        "tags": [
+          "users"
+        ],
+        "summary": "Import a portable CSS theme package as a new private theme of yours.\nThe package's version, source id, revision and content hash are checked\nfirst; the name, sheet, site switch and theme limit then answer as for\nsaving a new theme, and no existing theme changes.",
+        "operationId": "import_my_css_theme",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CssThemePackage"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "The new private theme",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CssTheme"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The package is invalid (`CSS_THEME_PACKAGE_INVALID`, the field in `details`), the name is invalid (`CSS_THEME_NAME_INVALID`), the CSS empty (`CSS_THEME_EMPTY`), refused (`CUSTOM_CSS_REFUSED`, its problems in `details`) or too long (`CUSTOM_CSS_TOO_LONG`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Custom CSS is turned off on this server (`CUSTOM_CSS_TURNED_OFF`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The folded name is taken (`CSS_THEME_NAME_TAKEN`) or the theme limit is reached (`CSS_THEME_LIMIT_REACHED`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": [
+              "user"
+            ]
+          }
+        ]
+      }
+    },
     "/api/v3/me/appearance/css-themes/{theme_id}": {
       "get": {
         "tags": [
@@ -58906,6 +58974,46 @@
           "name": {
             "type": "string",
             "description": "The new theme's name; surrounding whitespace is trimmed."
+          }
+        }
+      },
+      "CssThemePackage": {
+        "type": "object",
+        "description": "A portable CSS theme package (schema v1): one exact snapshot plus its\nsource identity. Import validates the version, source id, revision and\ncontent hash, then creates a new private local theme; unknown extra\nfields are ignored and never stored. The package carries no visibility,\ndisabled state or other metadata.",
+        "required": [
+          "schema_version",
+          "id",
+          "revision",
+          "content_hash",
+          "name",
+          "css"
+        ],
+        "properties": {
+          "content_hash": {
+            "type": "string",
+            "description": "The lower-case SHA-256 of the exact `css` sheet."
+          },
+          "css": {
+            "type": "string",
+            "description": "The sheet the package holds."
+          },
+          "id": {
+            "type": "string",
+            "description": "The source theme's id, kept for provenance checks only: an import\nnever reuses it as a local theme id."
+          },
+          "name": {
+            "type": "string",
+            "description": "The theme's name; an import may edit it before submitting."
+          },
+          "revision": {
+            "type": "integer",
+            "format": "int64",
+            "description": "The source theme's revision at export; validated, never kept as the\nlocal theme's revision."
+          },
+          "schema_version": {
+            "type": "integer",
+            "format": "int64",
+            "description": "The package schema version; only 1 is understood."
           }
         }
       },

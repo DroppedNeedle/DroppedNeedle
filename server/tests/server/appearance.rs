@@ -13,6 +13,7 @@ const MINE: &str = "/api/v3/me/appearance";
 const IMPORT: &str = "/api/v3/me/appearance/import";
 const SAVES: &str = "/api/v3/me/appearance/css-saves";
 const THEMES: &str = "/api/v3/me/appearance/css-themes";
+const THEME_IMPORT: &str = "/api/v3/me/appearance/css-themes/import";
 const SHARED_THEMES: &str = "/api/v3/me/appearance/shared-css-themes";
 const ADMIN_THEMES: &str = "/api/v3/admin/css-themes";
 const SITE: &str = "/api/v3/settings/appearance";
@@ -60,6 +61,7 @@ async fn appearance_preferences_css_history_imports_and_admin_controls() {
     phase_sidebar_expanded(&app, &admin).await;
     phase_css_themes(&app, &admin).await;
     phase_css_theme_sharing(&app, &admin).await;
+    phase_css_theme_packages(&app, &admin).await;
     let app = phase_direct_remote_images(app, &admin).await;
     app.stop().await;
 }
@@ -821,6 +823,390 @@ async fn phase_css_themes(app: &TestApp, admin: &str) {
     )
     .await;
     assert_eq!(status, StatusCode::OK, "site reset: {body}");
+}
+
+/// Portable theme packages: a valid schema-v1 package imports as a new
+/// private local theme through the usual create rules; a bad version, id,
+/// revision or hash is refused before anything is written, and no import
+/// mutates an existing theme, the caller's appearance, saves or site CSS.
+async fn phase_css_theme_packages(app: &TestApp, admin: &str) {
+    const CSS_X: &str = ":root { --x: 1px; }";
+    const CSS_Y: &str = ":root { --y: 2px; }";
+    const PKG_CSS: &str = "[data-part=\"shell\"] { --x: 1px; }";
+    const SITE_CSS: &str = ":root { --site: 1px; }";
+
+    fn sha256_hex(css: &str) -> String {
+        use sha2::Digest as _;
+        hex::encode(sha2::Sha256::digest(css.as_bytes()))
+    }
+
+    let theme_path = |id: &str| format!("{THEMES}/{id}");
+    let admin_path = |id: &str| format!("{ADMIN_THEMES}/{id}");
+    let make_package = |id: &str, revision: i64, name: &str, css: &str| -> Value {
+        json!({
+            "schema_version": 1,
+            "id": id,
+            "revision": revision,
+            "content_hash": sha256_hex(css),
+            "name": name,
+            "css": css,
+        })
+    };
+    let theme_count = |list: &Value| list.as_array().unwrap().len();
+
+    let (status, body) = call(
+        app,
+        admin,
+        "PUT",
+        SITE,
+        Some(json!({"site_css": SITE_CSS, "allow_user_css": true})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+
+    let ada = app.login_user("pkg-ada").await;
+    let bob = app.login_user("pkg-bob").await;
+
+    let (status, original) = call(
+        app,
+        &ada.authorization,
+        "POST",
+        THEMES,
+        Some(json!({"name": "Original", "css": CSS_X})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{original}");
+    let original_id = original["id"].as_str().unwrap().to_owned();
+    let (_, original_before) = call(
+        app,
+        &ada.authorization,
+        "GET",
+        &theme_path(&original_id),
+        None,
+    )
+    .await;
+    let (_, appearance_before) = call(app, &ada.authorization, "GET", MINE, None).await;
+    let (_, saves_before) = call(app, &ada.authorization, "GET", SAVES, None).await;
+
+    // A valid package imports as a new private local theme: a fresh id,
+    // revision 1 and the server-computed hash; the package id is never
+    // reused as a local id.
+    let package = make_package("pkg-theme-001", 3, "Package Theme", PKG_CSS);
+    let (status, imported) = call(
+        app,
+        &ada.authorization,
+        "POST",
+        THEME_IMPORT,
+        Some(package.clone()),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{imported}");
+    assert_ne!(imported["id"], json!("pkg-theme-001"), "{imported}");
+    assert_eq!(imported["revision"], json!(1), "{imported}");
+    assert_eq!(imported["visibility"], json!("private"), "{imported}");
+    assert_eq!(imported["disabled"], json!(false), "{imported}");
+    assert_eq!(imported["name"], json!("Package Theme"), "{imported}");
+    assert_eq!(imported["css"], json!(PKG_CSS), "{imported}");
+    assert_eq!(
+        imported["content_hash"],
+        json!(sha256_hex(PKG_CSS)),
+        "{imported}"
+    );
+    let imported_id = imported["id"].as_str().unwrap().to_owned();
+
+    // Unauthenticated import answers 401 from the session gate.
+    let (status, body) = app
+        .call("POST", THEME_IMPORT, &[], Some(package.clone()))
+        .await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED, "{body}");
+
+    // The same package again under the same folded name is taken; under a
+    // new name it imports as another distinct local theme.
+    let (status, body) = call(
+        app,
+        &ada.authorization,
+        "POST",
+        THEME_IMPORT,
+        Some(package.clone()),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert_eq!(body["error"]["code"], json!("CSS_THEME_NAME_TAKEN"));
+    let mut renamed = package.clone();
+    renamed["name"] = json!("Package Theme Copy");
+    let (status, copy) = call(app, &ada.authorization, "POST", THEME_IMPORT, Some(renamed)).await;
+    assert_eq!(status, StatusCode::OK, "{copy}");
+    assert_ne!(copy["id"], json!(imported_id), "{copy}");
+    assert_eq!(copy["revision"], json!(1), "{copy}");
+    assert_eq!(copy["visibility"], json!("private"), "{copy}");
+
+    // Unknown extra fields are ignored: they are not stored, and a stray
+    // visibility/disabled in a package never takes effect.
+    let mut extras = make_package("pkg-extras", 1, "Extras Theme", CSS_Y);
+    extras["description"] = json!("x");
+    extras["tags"] = json!(["a"]);
+    extras["author_display"] = json!("someone");
+    extras["source"] = json!("test");
+    extras["visibility"] = json!("shared");
+    extras["disabled"] = json!(true);
+    let (status, body) = call(app, &ada.authorization, "POST", THEME_IMPORT, Some(extras)).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["visibility"], json!("private"), "{body}");
+    assert_eq!(body["disabled"], json!(false), "{body}");
+    assert!(body.get("description").is_none(), "{body}");
+    assert!(body.get("tags").is_none(), "{body}");
+
+    let (_, list) = call(app, &ada.authorization, "GET", THEMES, None).await;
+    let stable_count = theme_count(&list);
+
+    // Bad version, blank id, low revision and bad or mismatched hashes are
+    // package-invalid; nothing is written for any of them.
+    let mut bad_version = package.clone();
+    bad_version["schema_version"] = json!(2);
+    let mut blank_id = package.clone();
+    blank_id["id"] = json!(" ");
+    let mut bad_revision = package.clone();
+    bad_revision["revision"] = json!(0);
+    let mut malformed_hash = package.clone();
+    malformed_hash["content_hash"] = json!("not-a-sha256");
+    let upper_hash = sha256_hex(PKG_CSS).to_uppercase();
+    assert_ne!(upper_hash, sha256_hex(PKG_CSS));
+    let mut uppercase_hash = package.clone();
+    uppercase_hash["content_hash"] = json!(upper_hash);
+    let mut tampered = package.clone();
+    tampered["css"] = json!(":root { --tampered: 1px; }");
+    for bad in [
+        bad_version,
+        blank_id,
+        bad_revision,
+        malformed_hash,
+        uppercase_hash,
+        tampered,
+    ] {
+        let (status, body) = call(app, &ada.authorization, "POST", THEME_IMPORT, Some(bad)).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+        assert_eq!(body["error"]["code"], json!("CSS_THEME_PACKAGE_INVALID"));
+    }
+    let mut missing_css = package.clone();
+    missing_css.as_object_mut().unwrap().remove("css").unwrap();
+    let (status, body) = call(
+        app,
+        &ada.authorization,
+        "POST",
+        THEME_IMPORT,
+        Some(missing_css),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert_eq!(body["error"]["code"], json!("INVALID_INPUT"));
+    let (_, list) = call(app, &ada.authorization, "GET", THEMES, None).await;
+    assert_eq!(theme_count(&list), stable_count, "{list}");
+
+    // With the package itself sound, the usual create rules answer: empty,
+    // refused and over-limit sheets, and invalid names.
+    let long_css = format!("/*{}*/ :root {{ --x: 1px; }}", "a".repeat(20_001));
+    for (bad, code) in [
+        (
+            make_package("pkg-empty", 1, "Empty Pkg", ""),
+            "CSS_THEME_EMPTY",
+        ),
+        (
+            make_package(
+                "pkg-refused",
+                1,
+                "Refused Pkg",
+                "body { background: url(https://example.invalid/x.png); }",
+            ),
+            "CUSTOM_CSS_REFUSED",
+        ),
+        (
+            make_package("pkg-long", 1, "Long Pkg", &long_css),
+            "CUSTOM_CSS_TOO_LONG",
+        ),
+        (
+            make_package("pkg-badname", 1, "bad\tname", CSS_X),
+            "CSS_THEME_NAME_INVALID",
+        ),
+        (
+            make_package("pkg-longname", 1, &"a".repeat(65), CSS_X),
+            "CSS_THEME_NAME_INVALID",
+        ),
+    ] {
+        let (status, body) = call(app, &ada.authorization, "POST", THEME_IMPORT, Some(bad)).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+        assert_eq!(body["error"]["code"], json!(code), "{body}");
+    }
+    let (_, list) = call(app, &ada.authorization, "GET", THEMES, None).await;
+    assert_eq!(theme_count(&list), stable_count, "{list}");
+
+    // A folded-name collision with an existing theme is taken.
+    let (status, body) = call(
+        app,
+        &ada.authorization,
+        "POST",
+        THEMES,
+        Some(json!({"name": "Café", "css": CSS_X})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let folded = make_package("pkg-folded", 1, "CAFE", CSS_Y);
+    let (status, body) = call(app, &ada.authorization, "POST", THEME_IMPORT, Some(folded)).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert_eq!(body["error"]["code"], json!("CSS_THEME_NAME_TAKEN"));
+
+    // The 50-theme cap refuses an import too.
+    let cap_user = app.login_user("pkg-cap").await;
+    app.seed_with(
+        "WITH RECURSIVE cnt(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM cnt WHERE n < 50) \
+         INSERT INTO app_css_themes (id, user_id, name, name_folded, css, revision, content_hash, created_at, updated_at) \
+         SELECT 'pkg-cap-' || n, ?, 'Cap ' || n, 'cap ' || n, ':root { --c: 1px; }', 1, 'seeded', 1, 1 FROM cnt",
+        rusqlite::params![cap_user.user_id],
+    )
+    .await;
+    let capped = make_package("pkg-capped", 1, "Capped Import", CSS_X);
+    let (status, body) = call(
+        app,
+        &cap_user.authorization,
+        "POST",
+        THEME_IMPORT,
+        Some(capped),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert_eq!(body["error"]["code"], json!("CSS_THEME_LIMIT_REACHED"));
+
+    // An own shared, admin-disabled theme still reads in full for its
+    // owner, so its export package fields are all present; importing that
+    // package elsewhere lands a new private copy.
+    let (status, exportable) = call(
+        app,
+        &ada.authorization,
+        "POST",
+        THEMES,
+        Some(json!({"name": "Exportable", "css": CSS_Y})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{exportable}");
+    let exportable_id = exportable["id"].as_str().unwrap().to_owned();
+    let (status, body) = call(
+        app,
+        &ada.authorization,
+        "PUT",
+        &theme_path(&exportable_id),
+        Some(json!({"visibility": "shared"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let (status, body) = call(
+        app,
+        admin,
+        "POST",
+        &format!("{}/disable", admin_path(&exportable_id)),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["disabled"], json!(true), "{body}");
+    let (status, detail) = call(
+        app,
+        &ada.authorization,
+        "GET",
+        &theme_path(&exportable_id),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{detail}");
+    assert_eq!(detail["visibility"], json!("shared"), "{detail}");
+    assert_eq!(detail["disabled"], json!(true), "{detail}");
+    for field in ["id", "revision", "content_hash", "name", "css"] {
+        assert!(detail.get(field).is_some(), "{field} missing: {detail}");
+    }
+    let exported = json!({
+        "schema_version": 1,
+        "id": detail["id"],
+        "revision": detail["revision"],
+        "content_hash": detail["content_hash"],
+        "name": "Exported Copy",
+        "css": detail["css"],
+    });
+    let (status, body) = call(
+        app,
+        &bob.authorization,
+        "POST",
+        THEME_IMPORT,
+        Some(exported),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_ne!(body["id"], detail["id"], "{body}");
+    assert_eq!(body["revision"], json!(1), "{body}");
+    assert_eq!(body["visibility"], json!("private"), "{body}");
+    assert_eq!(body["disabled"], json!(false), "{body}");
+    assert_eq!(body["name"], json!("Exported Copy"), "{body}");
+    assert_eq!(body["css"], json!(CSS_Y), "{body}");
+
+    // While people's own CSS is off, import is refused but reads still work.
+    let (status, body) = call(
+        app,
+        admin,
+        "PUT",
+        SITE,
+        Some(json!({"site_css": SITE_CSS, "allow_user_css": false})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let turned_off = make_package("pkg-off", 1, "Turned Off Import", CSS_X);
+    let (status, body) = call(
+        app,
+        &ada.authorization,
+        "POST",
+        THEME_IMPORT,
+        Some(turned_off),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+    assert_eq!(body["error"]["code"], json!("CUSTOM_CSS_TURNED_OFF"));
+    let (status, body) = call(app, &ada.authorization, "GET", THEMES, None).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let (status, body) = call(
+        app,
+        &ada.authorization,
+        "GET",
+        &theme_path(&imported_id),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+
+    let (status, body) = call(
+        app,
+        admin,
+        "PUT",
+        SITE,
+        Some(json!({"site_css": SITE_CSS, "allow_user_css": true})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+
+    // No import wrote an existing theme, the caller's appearance or saves,
+    // or the site CSS.
+    let (_, body) = call(
+        app,
+        &ada.authorization,
+        "GET",
+        &theme_path(&original_id),
+        None,
+    )
+    .await;
+    assert_eq!(body, original_before);
+    let (_, body) = call(app, &ada.authorization, "GET", MINE, None).await;
+    assert_eq!(
+        body["custom_css"], appearance_before["custom_css"],
+        "{body}"
+    );
+    assert_eq!(body["site"], appearance_before["site"], "{body}");
+    let (_, body) = call(app, &ada.authorization, "GET", SAVES, None).await;
+    assert_eq!(body, saves_before);
 }
 
 /// Shared themes: visibility, display-name privacy (`shown_name!`), apply,

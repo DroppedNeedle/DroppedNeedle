@@ -31,7 +31,7 @@ Each part the check would refuse (see below) is underlined on its own line, with
 
 The rail beside the editor (under it on a phone) has four tabs:
 
-- **Themes** switches between **Mine** (your saved named CSS themes with Apply and a menu to update, rename, share, or delete each one) and **Shared** (themes other people on this server have shared, with Apply and a menu to fork a private copy).
+- **Themes** switches between **Mine** (your saved named CSS themes with Apply and a menu to update, rename, export, share, or delete each one) and **Shared** (themes other people on this server have shared, with Apply and a menu to fork a private copy).
 - **Variables** lists the theme's variables with their values in the theme you are using now, and a swatch for each colour. Type in the filter to narrow the list, and click one to insert `var(--name)` at the cursor.
 - **Snippets** inserts a starter rule at the cursor: square corners, compact lists, larger text and no decorations. Each one only uses the style hooks and variables, so it keeps working across releases.
 - **History** lists your last 10 saves, newest first, with when each was saved and its length. Restore loads one into the editor without saving it, so you can look at it with live preview and then save or cancel.
@@ -41,7 +41,7 @@ The rail beside the editor (under it on a phone) has four tabs:
 Use **Save as theme** in Profile > Appearance > Custom CSS to snapshot whatever CSS is currently in the editor under a name (1 to 64 visible characters, up to 50 per person; two of your themes cannot share a name that differs only by case, accents, or spacing). Saved themes appear in the **Themes** tab of the editor rail.
 
 - **Apply** puts a snapshot back as your current CSS, switches **Use my CSS** on, records it in History, updates the editor, and shows an 8-second **Undo** toast to restore your previous CSS and enabled state. If the editor has unsaved edits, Apply asks once before replacing them.
-- Each theme's menu offers **Update with current CSS** (with a confirm), **Rename**, **Share** or **Unshare**, and **Delete**. Later edits to your current CSS never change a snapshot, and deleting a theme leaves your active CSS and save history as they are.
+- Each theme's menu offers **Update with current CSS** (with a confirm), **Rename**, **Export**, **Share** or **Unshare**, and **Delete**. Later edits to your current CSS never change a snapshot, and deleting a theme leaves your active CSS and save history as they are.
 - Your built-in theme (Dark, Light, Midnight, System), site CSS, and other appearance choices never change when you apply a theme. While an admin has turned people's own CSS off, you can still list, rename, share and unshare, and delete your themes, while **Save as theme**, **Apply**, and **Update with current CSS** are disabled and refused.
 
 ### Sharing a theme
@@ -56,6 +56,27 @@ Every other signed-in person on the server then sees it under **Shared** in the 
 Only the owner can edit, share, unshare, or delete a theme. A private theme is invisible to everyone else, admins included: its id answers "not found" on every shared path.
 
 An admin can moderate shared themes under Settings > Home and look > Site CSS, in the "Shared CSS themes" card below the site editor. **Review** opens the theme's CSS in a read-only modal. **Disable** (confirmed first) takes it out of every shared list at once - it then answers "not found" to everyone but its owner, who still sees it marked "Disabled" and can rename, update, unshare or delete it, but cannot share it again until an admin presses **Re-enable** (also confirmed first). Because admin moderation only lists shared themes, unsharing a disabled theme hides it from admins too, so it stays disabled unless deleted. **Delete** removes it after a confirm. Disabling, re-enabling, or deleting a shared theme never changes anyone's current CSS or save history, including the owner's: a sheet someone already applied stays applied. While an admin has turned people's own CSS off, shared themes stay readable, but Apply and Fork are refused, as are saving a new theme or updating a theme's CSS.
+
+### Theme packages: export and import
+
+**Export** in a theme's menu downloads that theme as a JSON package, for your own themes only - private or shared, and also while an admin has the shared theme disabled. Shared themes other people own get no Export. A package (schema version 1) holds exactly:
+
+```json
+{
+  "schema_version": 1,
+  "id": "source-theme-id",
+  "revision": 3,
+  "content_hash": "lowercase-sha256-of-the-exact-css",
+  "name": "My theme",
+  "css": ":root { --x: 1px; }"
+}
+```
+
+There is no visibility or disabled state in a package, and no owner id, email, login username, or other metadata - there is no description, tags, author, or source field yet. Extra fields in a file you import are ignored and never stored.
+
+**Import package** in the Themes header asks for a `.json` package file, then opens a dialog with the package's name ready to edit - change it there when you already have a theme under that folded name. Importing validates the package and creates a **new private** theme of yours: a new local id, revision 1, and a hash the server computes. It never overwrites or changes an existing theme, and it never reuses the package's id or revision as the new theme's own. Because the content hash covers only the CSS, editing the name in the dialog does not affect it.
+
+A file that is not a package (not JSON, or missing one of the six fields) is refused before anything is sent. The server then refuses a package whose `schema_version` is not 1, whose source `id` is blank, whose `revision` is below 1, or whose `content_hash` is not the lowercase SHA-256 of the exact `css` in the file. After that the usual rules answer as for a new theme: the name must be 1 to 64 visible characters and must not fold to one of your existing theme names, the CSS must be non-empty, pass the check below, and fit the 20,000-character limit, you may hold at most 50 themes, and imports are refused while an admin has turned people's own CSS off (listing and exporting still work). A refused import writes nothing and the reason shows in the dialog.
 
 ## Import and download
 
