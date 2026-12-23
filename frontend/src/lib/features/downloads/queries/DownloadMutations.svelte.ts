@@ -363,10 +363,16 @@ type DownloadList = components['schemas']['DownloadListResponse'];
  */
 export function retryJoinedRunning(taskId: string, answeredId: string): boolean {
 	const items = queryClient
-		.getQueriesData<DownloadList>({
+		.getQueriesData<DownloadList | { pages: DownloadList[] }>({
 			queryKey: DownloadQueryKeyFactory.tasksPrefix(authStore.user?.id)
 		})
-		.flatMap(([, data]) => (Array.isArray(data?.items) ? data.items : []));
+		.flatMap(([, data]) => {
+			if (!data) return [];
+			if ('pages' in data && Array.isArray(data.pages)) {
+				return data.pages.flatMap((page) => page.items ?? []);
+			}
+			return 'items' in data && Array.isArray(data.items) ? data.items : [];
+		});
 	const source = items.find((task) => task.id === taskId);
 	if (!source) return false;
 	const answered = items.find((task) => task.id === answeredId);

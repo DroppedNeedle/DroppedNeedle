@@ -823,3 +823,31 @@ describe("an admin seeing another user's album-version hold", () => {
 		expect(fromAlbumCall?.params).toEqual({ musicbrainz_id: RECORDING });
 	});
 });
+
+describe('long download queues', () => {
+	it('loads later pages so every queued album can be reached', async () => {
+		const first = Array.from({ length: 100 }, (_, i) => task(`a-${i}`, { status: 'queued' }));
+		const second = [task('b-0', { status: 'queued' })];
+		const api = fakeApi({
+			'GET /api/v3/downloads/tasks': ({ query }) => {
+				const pageNumber = Number(query.get('page') ?? '1');
+				return {
+					items: pageNumber === 1 ? first : second,
+					page: pageNumber,
+					page_size: 100
+				};
+			},
+			'GET /api/v3/held': { entries: [] }
+		});
+
+		await renderWithQuery(DownloadQueue, {});
+
+		await expect.element(page.getByText('100 cueing up', { exact: true })).toBeVisible();
+		await page.getByRole('button', { name: /load more/i }).click();
+		await expect.element(page.getByText('101 cueing up', { exact: true })).toBeVisible();
+		expect(api.calls('GET /api/v3/downloads/tasks').map((call) => call.query.get('page'))).toEqual([
+			'1',
+			'2'
+		]);
+	});
+});
