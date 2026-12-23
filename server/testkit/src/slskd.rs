@@ -59,6 +59,7 @@ struct Transfer {
     state: String,
     requested_at: Option<String>,
     started_at: Option<String>,
+    ended_at: Option<String>,
 }
 
 impl Transfer {
@@ -72,6 +73,7 @@ impl Transfer {
             state: "Completed, Succeeded".to_owned(),
             requested_at: None,
             started_at: None,
+            ended_at: None,
         }
     }
 
@@ -89,6 +91,7 @@ impl Transfer {
             "direction": "Download",
             "requestedAt": self.requested_at,
             "startedAt": self.started_at,
+            "endedAt": self.ended_at,
         })
     }
 }
@@ -960,6 +963,31 @@ impl MockSlskd {
         requested_at: Option<&str>,
         started_at: Option<&str>,
     ) {
+        self.inject_transfer_ended(
+            username,
+            filename,
+            size,
+            bytes_transferred,
+            state,
+            requested_at,
+            started_at,
+            None,
+        );
+    }
+
+    /// Inject a transfer record with an explicit `endedAt` timestamp.
+    #[allow(clippy::too_many_arguments)]
+    pub fn inject_transfer_ended(
+        &self,
+        username: &str,
+        filename: &str,
+        size: i64,
+        bytes_transferred: i64,
+        state: &str,
+        requested_at: Option<&str>,
+        started_at: Option<&str>,
+        ended_at: Option<&str>,
+    ) {
         let mut guard = self
             .state
             .inner
@@ -975,6 +1003,7 @@ impl MockSlskd {
         transfer.state = state.to_owned();
         transfer.requested_at = requested_at.map(str::to_owned);
         transfer.started_at = started_at.map(str::to_owned);
+        transfer.ended_at = ended_at.map(str::to_owned);
         guard
             .transfers
             .entry(username.to_owned())

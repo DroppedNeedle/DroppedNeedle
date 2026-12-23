@@ -948,7 +948,8 @@ impl SlskdSource {
 
     async fn discard_records(&self, handle: &SourceHandle) -> Result<bool, SourceError> {
         let repo_handle =
-            super::slskd::repository::TaskHandle::new(&handle.username, handle.filenames.clone());
+            super::slskd::repository::TaskHandle::new(&handle.username, handle.filenames.clone())
+                .with_enqueued_at_ms(handle.enqueued_at_ms);
         if handle.filenames.is_empty() {
             return self
                 .repo
@@ -978,12 +979,17 @@ impl SlskdSource {
 
         let downloads_folder = self.repo.downloads_folder().clone();
         let username = handle.username.clone();
-        let succeeded_only = (status.matched_transfers > 0 && !status.has_active_transfer)
-            .then_some(status.succeeded_filenames.as_slice());
-        let files = slskd_cleanup_files(handle, succeeded_only);
-        // The paths this attempt's landing read, by filename. A file it did
-        // not read is left alone: a numbered copy beside it can be a later
-        // attempt's download.
+        let filter_to_succeeded = status.matched_transfers > 0 && !status.has_active_transfer;
+        let files = slskd_cleanup_files(
+            handle,
+            filter_to_succeeded,
+            &status.succeeded_filenames,
+            &status.succeeded_endings,
+        );
+        // The paths this attempt's landing read, by filename. Empty entries
+        // (files landing failed to locate) are omitted so discard can still
+        // clean up a uniquely attributed numbered copy without guessing plain
+        // files.
         let read: Option<HashMap<String, PathBuf>> = if handle.job_name.is_empty() {
             None
         } else {
@@ -1002,10 +1008,17 @@ impl SlskdSource {
                 })
         };
 
-        // When no landing-recorded paths exist, protect files referenced by
-        // active or preserved sibling Soulseek attempts (both exact peer+path
-        // and cross-peer shared `{mount}/{leaf_dir}/{basename}` layout).
-        let (protected_exact, protected_leaf) = if read.is_none() {
+        // Whenever any file lacks a landing-recorded path (unread attempt, or
+        // landing stored `""` for an unlocated file), protect files referenced
+        // by active or preserved sibling Soulseek attempts (both exact
+        // peer+path and cross-peer shared `{mount}/{leaf_dir}/{basename}`
+        // layout).
+        let needs_disk_lookup = read.as_ref().is_none_or(|map| {
+            files
+                .iter()
+                .any(|(filename, _, _)| !map.contains_key(filename))
+        });
+        let (protected_exact, protected_leaf) = if needs_disk_lookup {
             let mut exact: HashSet<(String, String)> = HashSet::new();
             let mut leaf: HashSet<(String, String)> = HashSet::new();
             let siblings = self
@@ -1057,19 +1070,49 @@ impl SlskdSource {
             let folders = [real_mount.clone()];
             let mut parents: HashSet<PathBuf> = HashSet::new();
 
-            for (filename, size) in &files {
-                let located = match &read {
-                    Some(read) => read.get(filename).cloned(),
-                    None => {
-                        let owned_by_sibling = protected_exact.contains(&(
-                            username.clone(),
-                            super::slskd::repository::exact_transfer_path(filename),
-                        )) || remote_leaf_key(filename)
-                            .is_some_and(|key| protected_leaf.contains(&key));
-                        if owned_by_sibling {
-                            None
-                        } else {
-                            locator.locate_for_removal(&username, filename, *size)?
+            for (filename, size, ending) in &files {
+                let located = if let Some(path) = read.as_ref().and_then(|map| map.get(filename)) {
+                    Some(path.clone())
+                } else {
+                    let owned_by_sibling = protected_exact.contains(&(
+                        username.clone(),
+                        super::slskd::repository::exact_transfer_path(filename),
+                    )) || remote_leaf_key(filename)
+                        .is_some_and(|key| protected_leaf.contains(&key));
+                    if owned_by_sibling {
+                        None
+                    } else {
+                        match (*ending, *size) {
+                            (Some(super::slskd::repository::EndingState::AmbiguousOrStale), _) => {
+                                None
+                            }
+                            (
+                                Some(super::slskd::repository::EndingState::Unique(ended_at_ms)),
+                                Some(bytes),
+                            ) => match locator.locate_numbered_copy(
+                                &username,
+                                filename,
+                                bytes,
+                                ended_at_ms,
+                            )? {
+                                super::slskd::locate::NumberedCopyLookup::Hit(path) => Some(path),
+                                super::slskd::locate::NumberedCopyLookup::Ambiguous => None,
+                                super::slskd::locate::NumberedCopyLookup::NotFound => {
+                                    if read.is_none() {
+                                        locator.locate_for_removal(&username, filename, *size)?
+                                    } else {
+                                        None
+                                    }
+                                }
+                            },
+                            (Some(super::slskd::repository::EndingState::Unique(_)), None)
+                            | (None, _) => {
+                                if read.is_none() {
+                                    locator.locate_for_removal(&username, filename, *size)?
+                                } else {
+                                    None
+                                }
+                            }
                         }
                     }
                 };
@@ -1160,7 +1203,10 @@ impl SlskdSource {
     async fn abort_job(&self, handle: &SourceHandle) -> Result<bool, SourceError> {
         let repo_handle =
             super::slskd::repository::TaskHandle::new(&handle.username, handle.filenames.clone());
-        self.repo.abort(&repo_handle).await.map_err(client_error)
+        self.repo
+            .abort_active(&repo_handle)
+            .await
+            .map_err(client_error)
     }
 }
 
@@ -1264,15 +1310,22 @@ fn file_keys<'a>(files: impl Iterator<Item = (&'a String, i64)>) -> HashSet<(Str
         .collect()
 }
 
-/// Build the deduplicated `(filename, positive_size)` list to clean up from
-/// disk for a slskd handle. When `succeeded_only` is provided (a non-active
-/// batch whose transfers are still present in slskd), only files confirmed as
-/// succeeded are kept so never-downloaded files in a partial batch are never
-/// hunted on disk.
+/// Build the deduplicated `(filename, positive_size, ending)` list to clean up
+/// from disk for a slskd handle. When `filter_to_succeeded` is true (a
+/// non-active batch whose transfers are still present in slskd), only files
+/// confirmed as succeeded are kept so never-downloaded files in a partial
+/// batch are never hunted on disk.
 fn slskd_cleanup_files(
     handle: &SourceHandle,
-    succeeded_only: Option<&[String]>,
-) -> Vec<(String, Option<i64>)> {
+    filter_to_succeeded: bool,
+    succeeded_filenames: &[String],
+    succeeded_endings: &HashMap<String, super::slskd::repository::EndingState>,
+) -> Vec<(
+    String,
+    Option<i64>,
+    Option<super::slskd::repository::EndingState>,
+)> {
+    use super::slskd::repository::EndingState;
     use unicode_normalization::UnicodeNormalization as _;
 
     let exact_key = |value: &str| value.replace('\\', "/");
@@ -1292,22 +1345,32 @@ fn slskd_cleanup_files(
         }
     }
 
-    let Some(succeeded) = succeeded_only else {
-        return deduped;
-    };
-    let succeeded_exact: HashSet<String> = succeeded.iter().map(|name| exact_key(name)).collect();
+    let succeeded_exact: HashSet<String> = succeeded_filenames
+        .iter()
+        .map(|name| exact_key(name))
+        .collect();
     let mut succeeded_nfc: HashMap<String, HashSet<String>> = HashMap::new();
-    for name in succeeded {
+    for name in succeeded_filenames {
         let exact = exact_key(name);
         succeeded_nfc
             .entry(nfc_key(name))
             .or_default()
             .insert(exact);
     }
+    let mut ending_nfc = succeeded_nfc.clone();
+    for exact in succeeded_endings.keys() {
+        ending_nfc
+            .entry(exact.nfc().collect::<String>())
+            .or_default()
+            .insert(exact.clone());
+    }
 
     deduped
         .into_iter()
         .filter(|(filename, _)| {
+            if !filter_to_succeeded {
+                return true;
+            }
             let exact = exact_key(filename);
             if succeeded_exact.contains(&exact) {
                 return true;
@@ -1315,6 +1378,21 @@ fn slskd_cleanup_files(
             succeeded_nfc
                 .get(&nfc_key(filename))
                 .is_some_and(|spellings| spellings.len() == 1)
+        })
+        .map(|(filename, size)| {
+            let exact = exact_key(&filename);
+            let nfc = nfc_key(&filename);
+            let ending = if ending_nfc.get(&nfc).is_some_and(|s| s.len() > 1) {
+                Some(EndingState::AmbiguousOrStale)
+            } else if let Some(&state) = succeeded_endings.get(&exact) {
+                Some(state)
+            } else {
+                ending_nfc
+                    .get(&nfc)
+                    .and_then(|spellings| spellings.iter().next())
+                    .and_then(|only| succeeded_endings.get(only).copied())
+            };
+            (filename, size, ending)
         })
         .collect()
 }

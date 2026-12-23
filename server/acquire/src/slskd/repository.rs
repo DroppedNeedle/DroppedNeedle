@@ -175,6 +175,22 @@ pub struct SearchResult {
     pub queue_length: i64,
 }
 
+/// Maximum clock skew tolerated when matching a succeeded transfer's
+/// `endedAt` timestamp against the attempt's local enqueue time.
+const ENDED_AT_ENQUEUE_SKEW_MS: i64 = 5_000;
+
+/// Attribution of a succeeded transfer's `endedAt` timestamp for one exact
+/// transfer path key in a task status snapshot.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EndingState {
+    /// Exactly one in-window succeeded transfer record exists for this file,
+    /// carrying a positive `endedAt` timestamp (epoch ms).
+    Unique(i64),
+    /// Multiple distinct in-window succeeded records exist, or only stale
+    /// pre-enqueue succeeded records exist: discard must fail closed.
+    AmbiguousOrStale,
+}
+
 /// Aggregate per-file status for one task.
 #[derive(Debug, Clone, PartialEq)]
 pub struct TaskStatus {
@@ -188,6 +204,9 @@ pub struct TaskStatus {
     pub bytes_downloaded: i64,
     pub progress_percent: f64,
     pub succeeded_filenames: Vec<String>,
+    /// Per-file `endedAt` attribution computed from raw matched transfers
+    /// before `latest_transfer_per_file` collapses multi-record collisions.
+    pub succeeded_endings: HashMap<String, EndingState>,
     pub has_active_transfer: bool,
     pub matched_transfers: usize,
     pub audio_matched: usize,
@@ -1302,6 +1321,76 @@ pub fn aggregate_status(handle: &TaskHandle, transfers: &[&SlskdTransfer]) -> Ta
     let mut has_active_transfer = false;
     let mut queue_positions: Vec<i64> = Vec::new();
 
+    // Compute per-file `endedAt` attribution across ALL raw matched transfers
+    // before `latest_transfer_per_file` collapses duplicates, so multi-record
+    // collisions and stale pre-enqueue records fail closed at discard time.
+    #[derive(PartialEq, Eq, Hash)]
+    enum SucceededRecordKey<'a> {
+        Id(&'a str),
+        Ended(i64),
+        Unnamed(usize),
+    }
+    #[derive(Default)]
+    struct EndingAcc<'a> {
+        in_window: HashMap<SucceededRecordKey<'a>, Option<i64>>,
+        conflicting_id_end: bool,
+        saw_stale: bool,
+    }
+    let enqueue_floor = handle
+        .enqueued_at_ms
+        .map(|enq| enq.saturating_sub(ENDED_AT_ENQUEUE_SKEW_MS));
+    let mut ending_acc: HashMap<String, EndingAcc<'_>> = HashMap::new();
+    for (index, transfer) in transfers.iter().enumerate() {
+        if !is_completed_succeeded(transfer) {
+            continue;
+        }
+        let key = exact_transfer_path(&transfer.filename);
+        let acc = ending_acc.entry(key).or_default();
+        let ended_at_ms = transfer
+            .ended_at
+            .as_deref()
+            .and_then(parse_datetime)
+            .filter(|ms| *ms > 0);
+        if let (Some(floor), Some(ms)) = (enqueue_floor, ended_at_ms)
+            && ms < floor
+        {
+            acc.saw_stale = true;
+            continue;
+        }
+        let record_key = if !transfer.id.is_empty() {
+            SucceededRecordKey::Id(&transfer.id)
+        } else if let Some(ms) = ended_at_ms {
+            SucceededRecordKey::Ended(ms)
+        } else {
+            SucceededRecordKey::Unnamed(index)
+        };
+        match acc.in_window.entry(record_key) {
+            std::collections::hash_map::Entry::Vacant(slot) => {
+                slot.insert(ended_at_ms);
+            }
+            std::collections::hash_map::Entry::Occupied(slot) => {
+                if *slot.get() != ended_at_ms {
+                    acc.conflicting_id_end = true;
+                }
+            }
+        }
+    }
+    let mut succeeded_endings: HashMap<String, EndingState> =
+        HashMap::with_capacity(ending_acc.len());
+    for (key, acc) in ending_acc {
+        if acc.conflicting_id_end || acc.in_window.len() >= 2 {
+            succeeded_endings.insert(key, EndingState::AmbiguousOrStale);
+        } else if let Some(&ended_at_ms) = acc.in_window.values().next() {
+            if let Some(ms) = ended_at_ms {
+                succeeded_endings.insert(key, EndingState::Unique(ms));
+            } else if acc.saw_stale {
+                succeeded_endings.insert(key, EndingState::AmbiguousOrStale);
+            }
+        } else if acc.saw_stale {
+            succeeded_endings.insert(key, EndingState::AmbiguousOrStale);
+        }
+    }
+
     let latest = latest_transfer_per_file(transfers);
     let (bytes_total, bytes_downloaded) = if latest.is_empty() {
         (0_i64, 0_i64)
@@ -1456,6 +1545,7 @@ pub fn aggregate_status(handle: &TaskHandle, transfers: &[&SlskdTransfer]) -> Ta
         bytes_downloaded,
         progress_percent: progress,
         succeeded_filenames,
+        succeeded_endings,
         has_active_transfer,
         matched_transfers: transfers.len(),
         audio_matched,

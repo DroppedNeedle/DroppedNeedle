@@ -212,14 +212,8 @@ pub(crate) fn same_folder_name(left: &str, right: &str) -> bool {
 /// Whether `name` is `basename` as slskd files a repeated download of it:
 /// `{stem}_{ticks}{ext}`, the ticks 15 digits or more. Both are NFC.
 fn numbered_copy_of(name: &str, basename: &str) -> bool {
-    let (stem, extension) = match basename.rfind('.') {
-        Some(dot) if dot > 0 => basename.split_at(dot),
-        _ => (basename, ""),
-    };
-    name.strip_prefix(stem)
-        .and_then(|rest| rest.strip_prefix('_'))
-        .and_then(|rest| rest.strip_suffix(extension))
-        .is_some_and(|ticks| ticks.len() >= 15 && ticks.bytes().all(|byte| byte.is_ascii_digit()))
+    super::numbered::split_numbered_copy_ticks(name, basename)
+        .is_some_and(|ticks| ticks.len() >= 15)
 }
 
 /// `name` without the ticks of a numbered copy (`01 track_639….flac` is

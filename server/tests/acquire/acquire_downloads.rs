@@ -3712,3 +3712,167 @@ async fn away_source_keeps_trying_while_refused_source_waits_six_hours() {
     );
     assert_eq!(searches(), 5);
 }
+
+#[tokio::test]
+async fn cancelled_slskd_task_keeps_succeeded_ended_at_for_discard_and_cleans_numbered_copy() {
+    use droppedneedle_acquire::downloads::{AttemptState, SourceHandle, SourceTag};
+    use droppedneedle_acquire::slskd::{ReqwestSlskdHttp, SlskdClient};
+    use droppedneedle_kernel::http_client::HttpClientFactory;
+    use droppedneedle_kernel::runtime_config::secret_sections::SlskdConnection;
+    use droppedneedle_testkit::slskd::{MOCK_API_KEY, MockSlskd};
+
+    const DOTNET_EPOCH_TICKS: i64 = 621_355_968_000_000_000;
+    // 2026-06-15T12:00:00.000Z
+    const T_ENQ_MS: i64 = 1_781_524_800_000;
+    // 2026-06-15T11:59:00.000Z (60s before enqueue)
+    const T_STALE_MS: i64 = T_ENQ_MS - 60_000;
+    const T_STALE_ISO: &str = "2026-06-15T11:59:00.000Z";
+    // 2026-06-15T12:00:10.000Z (10s after enqueue)
+    const T_DONE_MS: i64 = T_ENQ_MS + 10_000;
+    const T_DONE_ISO: &str = "2026-06-15T12:00:10.000Z";
+    let ticks = |ms: i64| DOTNET_EPOCH_TICKS + ms * 10_000;
+
+    let mock = MockSlskd::start().await.expect("mock starts");
+    let db = AcquireDb::scratch().expect("scratch db");
+    db.add_user("u1", "brief", "user").await.expect("user");
+    let dir = db.path().parent().expect("dir").to_path_buf();
+    let mount = dir.join("slskd");
+    let album = mount.join("Dummy (1994)");
+    std::fs::create_dir_all(&album).expect("album dir");
+
+    let remote_1 = r"@@music\Dummy (1994)\01 Mysterons.flac".to_owned();
+    let remote_2 = r"@@music\Dummy (1994)\02 Sour Times.flac".to_owned();
+    let track1_plain = album.join("01 Mysterons.flac");
+    let track1_own = album.join(format!("01 Mysterons_{}.flac", ticks(T_DONE_MS)));
+    let track2_plain = album.join("02 Sour Times.flac");
+    let track2_stale = album.join(format!("02 Sour Times_{}.flac", ticks(T_STALE_MS)));
+    std::fs::write(&track1_plain, b"flac-data").expect("t1 plain");
+    std::fs::write(&track1_own, b"flac-data").expect("t1 own");
+    std::fs::write(&track2_plain, b"flac-data").expect("t2 plain");
+    std::fs::write(&track2_stale, b"flac-data").expect("t2 stale");
+
+    // Track 1 finished after enqueue; Track 2 has an older pre-enqueue Completed, Succeeded
+    // transfer from another download plus this attempt's InProgress transfer.
+    mock.inject_transfer_ended(
+        "peer-1",
+        &remote_1,
+        9,
+        9,
+        "Completed, Succeeded",
+        None,
+        None,
+        Some(T_DONE_ISO),
+    );
+    mock.inject_transfer_ended(
+        "peer-1",
+        &remote_2,
+        9,
+        9,
+        "Completed, Succeeded",
+        None,
+        None,
+        Some(T_STALE_ISO),
+    );
+    mock.inject_transfer_ended(
+        "peer-1",
+        &remote_2,
+        9,
+        3,
+        "InProgress",
+        None,
+        Some(T_DONE_ISO),
+        None,
+    );
+
+    let journal = Arc::new(Journal::new(db.clone(), quiet_ticks()));
+    let settings = droppedneedle_acquire::test_support::scratch_settings(&dir.join("settings"))
+        .expect("settings");
+    settings
+        .save_secret_blocking(SlskdConnection {
+            enabled: true,
+            url: mock.base_url(),
+            api_key: MOCK_API_KEY.into(),
+            ..SlskdConnection::default()
+        })
+        .expect("slskd saves");
+    crate::common::acquire::review_off_in(&settings);
+    let (worker, _) = crate::common::acquire::worker_over(
+        &db,
+        journal.clone(),
+        &settings,
+        mount,
+        Arc::new(crate::common::acquire::FixedAlbums::default()),
+        None,
+        droppedneedle_kernel::events::EventHub::new(),
+    )
+    .await;
+
+    let handle = SourceHandle {
+        username: "peer-1".to_owned(),
+        filenames: vec![remote_1.clone(), remote_2.clone()],
+        sizes: vec![9, 9],
+        enqueued_at_ms: Some(T_ENQ_MS),
+        job_name: "slskd-cancel-numbered".to_owned(),
+        ..SourceHandle::new(SourceTag::Soulseek)
+    };
+    let handle_json = serde_json::to_string(&handle).expect("encode handle");
+    journal
+        .run("test.seed_cancel", move |store| {
+            store.insert_task(&new_task("t-cancel-numbered"), 1_000.0)?;
+            store.insert_attempt(
+                "a-cancel-numbered",
+                "t-cancel-numbered",
+                "soulseek",
+                0,
+                "slskd-cancel-numbered",
+                &handle_json,
+                AttemptState::InUse,
+                1_000.0,
+            )?;
+            store.cancel_task("t-cancel-numbered", 1_001.0)?;
+            Ok(())
+        })
+        .await
+        .expect("seed and cancel");
+
+    worker.run_once(1).await;
+
+    let attempts = journal
+        .read_attempts("t-cancel-numbered")
+        .await
+        .expect("reads attempts");
+    assert_eq!(attempts.len(), 1);
+    assert_eq!(attempts[0].state, AttemptState::Complete);
+
+    assert!(
+        !track1_own.exists(),
+        "cancelled attempt's succeeded numbered copy must be removed during discard"
+    );
+    assert!(
+        track1_plain.is_file(),
+        "pre-existing plain track 1 must stay"
+    );
+    assert!(
+        track2_stale.is_file(),
+        "stale pre-enqueue completed transfer's numbered copy must stay after active transfer is aborted"
+    );
+    assert!(
+        track2_plain.is_file(),
+        "stale pre-enqueue completed transfer's plain file must stay"
+    );
+
+    let http = HttpClientFactory::new().expect("http");
+    let slskd_client = SlskdClient::new(ReqwestSlskdHttp::new(
+        http.same_host_redirects().clone(),
+        &mock.base_url(),
+        MOCK_API_KEY,
+    ));
+    let remaining = slskd_client
+        .get_downloads("peer-1")
+        .await
+        .expect("get downloads");
+    assert!(
+        remaining.is_empty(),
+        "discard must clear all matched slskd transfer records after file cleanup: {remaining:?}"
+    );
+}
