@@ -21,7 +21,7 @@
 	style:min-width="200px"
 	style:min-height="200px"
 >
-	<!-- YouTube's widget copies this element's attributes onto its iframe: never give it a style. -->
+	<!-- YouTubePlaybackSource mounts YT.Player into a disposable child div so this mount stays intact. -->
 	<div id={elementId} data-testid="youtube-player-mount" class="h-full w-full"></div>
 </div>
 
@@ -61,9 +61,10 @@
 		}
 	}
 
-	/* YT.Player replaces the mount div with an iframe carrying its own width/height attributes.
-	   Force it to fill the compliant box regardless of what those attributes say. */
-	.droppedneedle-yt-popout > :global(iframe) {
+	/* YT.Player replaces the disposable child inside #yt-player-embed with an iframe carrying its
+	   own width/height attributes. Force it to fill the compliant box regardless of what those
+	   attributes say. */
+	.droppedneedle-yt-popout :global(iframe) {
 		display: block;
 		width: 100%;
 		height: 100%;

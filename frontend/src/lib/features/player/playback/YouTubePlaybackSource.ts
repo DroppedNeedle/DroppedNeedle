@@ -24,7 +24,7 @@ interface YouTubePlayerOptions {
 }
 
 interface YouTubeApi {
-	Player: new (elementId: string, options: YouTubePlayerOptions) => YouTubePlayer;
+	Player: new (element: string | HTMLElement, options: YouTubePlayerOptions) => YouTubePlayer;
 }
 
 declare global {
@@ -96,6 +96,7 @@ export class YouTubePlaybackSource implements PlaybackSource {
 	readonly type = 'youtube' as const;
 
 	private player: YouTubePlayer | null = null;
+	private slot: HTMLDivElement | null = null;
 	private elementId: string;
 	private progressInterval: ReturnType<typeof setInterval> | null = null;
 	private stateCallbacks: ((state: PlaybackState) => void)[] = [];
@@ -162,7 +163,8 @@ export class YouTubePlaybackSource implements PlaybackSource {
 
 		await loadYouTubeAPI();
 		if (this.destroyed) return;
-		if (!document.getElementById(this.elementId)) {
+		const mount = document.getElementById(this.elementId);
+		if (!mount) {
 			throw new Error(`YouTube player mount target not found: ${this.elementId}`);
 		}
 
@@ -170,8 +172,12 @@ export class YouTubePlaybackSource implements PlaybackSource {
 
 		return new Promise<void>((resolve, reject) => {
 			try {
+				// Mount inside a disposable child so YT.Player replaces it instead of Svelte's mount div.
+				const slot = document.createElement('div');
+				mount.replaceChildren(slot);
+				this.slot = slot;
 				// fill the mount box, which YouTube's policies require to be at least 200x200
-				this.player = new window.YT.Player(this.elementId, {
+				this.player = new window.YT.Player(slot, {
 					height: '100%',
 					width: '100%',
 					videoId: info.trackSourceId,
@@ -207,6 +213,8 @@ export class YouTubePlaybackSource implements PlaybackSource {
 					}
 				});
 			} catch (e) {
+				this.slot?.remove();
+				this.slot = null;
 				reject(e);
 			}
 		});
@@ -248,12 +256,17 @@ export class YouTubePlaybackSource implements PlaybackSource {
 		this.destroyed = true;
 		this.detachVisibilityGuard();
 		this.stopProgressPolling();
-		this.player?.destroy();
-		this.player = null;
-		this.stateCallbacks = [];
-		this.readyCallbacks = [];
-		this.errorCallbacks = [];
-		this.progressCallbacks = [];
+		try {
+			this.player?.destroy();
+		} finally {
+			this.player = null;
+			this.slot?.remove();
+			this.slot = null;
+			this.stateCallbacks = [];
+			this.readyCallbacks = [];
+			this.errorCallbacks = [];
+			this.progressCallbacks = [];
+		}
 	}
 
 	onStateChange(callback: (state: PlaybackState) => void): void {

@@ -49,9 +49,9 @@ beforeEach(() => {
 
 	vi.stubGlobal('document', {
 		visibilityState: 'visible',
-		getElementById: () => ({}),
+		getElementById: () => ({ replaceChildren: vi.fn() }),
 		querySelector: () => ({}),
-		createElement: () => ({}),
+		createElement: () => ({ remove: vi.fn() }),
 		head: { appendChild: vi.fn() },
 		addEventListener: (event: string, handler: () => void) => {
 			if (event === 'visibilitychange') visibilityListeners.push(handler);
@@ -66,7 +66,7 @@ beforeEach(() => {
 	vi.stubGlobal('window', {
 		YT: {
 			Player: vi.fn(function (
-				_id: string,
+				_element: string | HTMLElement,
 				options: { playerVars: Record<string, unknown>; events: { onReady: () => void } }
 			) {
 				lastPlayerVars = options.playerVars;

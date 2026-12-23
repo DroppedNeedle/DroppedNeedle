@@ -38,12 +38,27 @@ describe("the player bar's seek bar", () => {
 		vi.restoreAllMocks();
 	});
 
-	it('keeps the YouTube player mounted through a Listening Room visit and seeks on a phone', async () => {
+	it('keeps the YouTube player mounted through a Listening Room visit, seeks on a phone, and plays the next YouTube track', async () => {
 		const seekTo = vi.fn();
+		const videoIds: string[] = [];
+		const iframes: HTMLIFrameElement[] = [];
 		let length = 0;
 		vi.stubGlobal('YT', {
 			Player: class {
-				constructor(_id: string, { events }: ConstructorParameters<typeof window.YT.Player>[1]) {
+				private iframe: HTMLIFrameElement | null = null;
+				constructor(
+					target: string | HTMLElement,
+					{ videoId, events }: ConstructorParameters<typeof window.YT.Player>[1]
+				) {
+					if (videoId) videoIds.push(videoId);
+					const el = typeof target === 'string' ? document.getElementById(target) : target;
+					if (el) {
+						const iframe = document.createElement('iframe');
+						for (const attr of el.attributes) iframe.setAttribute(attr.name, attr.value);
+						el.replaceWith(iframe);
+						this.iframe = iframe;
+						iframes.push(iframe);
+					}
 					this.playVideo = () => events?.onStateChange?.({ data: 1 });
 					queueMicrotask(() => events?.onReady?.({ target: this }));
 				}
@@ -54,7 +69,9 @@ describe("the player bar's seek bar", () => {
 				getPlayerState = () => 1;
 				getCurrentTime = () => 0;
 				getDuration = () => length;
-				destroy = vi.fn();
+				destroy = vi.fn(() => {
+					this.iframe?.remove();
+				});
 			}
 		});
 		await page.viewport(390, 844);
@@ -89,6 +106,14 @@ describe("the player bar's seek bar", () => {
 		expect(seekTo).toHaveBeenCalledTimes(1);
 		expect(Math.abs(seekTo.mock.calls[0][0] - 150)).toBeLessThan(15);
 		expect(mount.element()).toBe(original);
+		playerStore.nextTrack();
+		await expect.poll(() => videoIds).toEqual(['video', 'next']);
+		await expect.poll(() => playerStore.isPlaying).toBe(true);
+		expect(mount.element()).toBe(original);
+		expect(original.isConnected).toBe(true);
+		expect(iframes[0]?.isConnected).toBe(false);
+		expect(iframes[1]?.parentElement).toBe(original);
+		expect(iframes[1]?.isConnected).toBe(true);
 	});
 
 	it('seeks to where a drag lets go', async () => {
