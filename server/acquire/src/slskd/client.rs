@@ -184,6 +184,10 @@ impl<T: SlskdHttp> SlskdClient<T> {
                 || lower.contains("logged in")
                 || lower.contains("client is not connected");
             let peer_error = lower.contains("appears to be offline")
+                || (lower.contains("failed to connect to user ")
+                    && lower.contains(
+                        "failed to establish a direct or indirect message connection to ",
+                    ))
                 || lower.contains("user is offline")
                 || lower.contains("peer is not connected")
                 || lower.contains("user is not connected")

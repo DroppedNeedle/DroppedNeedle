@@ -3149,6 +3149,7 @@ async fn slskd_enqueue_500_peer_errors_map_to_peer_offline_without_catching_clie
 
     for body in [
         "User alice appears to be offline",
+        "Failed to connect to user alice: Failed to establish a direct or indirect message connection to alice",
         "User is offline",
         "Peer is not connected",
         "User is not connected",
@@ -3170,6 +3171,8 @@ async fn slskd_enqueue_500_peer_errors_map_to_peer_offline_without_catching_clie
         "The Soulseek client is not connected",
         "Not connected to the Soulseek network",
         "The server connection must be connected and logged in",
+        "The wait timed out after 5000 milliseconds",
+        "Failed to connect to user alice: The Soulseek client is not connected",
     ] {
         let client = SlskdClient::new(Fixed500Http(body.to_owned()));
         let err = client
