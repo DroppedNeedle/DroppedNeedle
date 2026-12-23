@@ -60,12 +60,9 @@ type Edition = (
 /// The release document of `release_mbid` on file, as [`judge`] reads it.
 fn edition(conn: &Connection, release_mbid: &str) -> rusqlite::Result<Option<Edition>> {
     Ok(stored_release(conn, release_mbid, 0.0)?.map(|release| {
-        let videos = plan::video_discs(&release);
         let audio: HashSet<_> = release
-            .tracks
-            .iter()
-            .filter(|track| !videos.contains(&track.disc))
-            .map(|track| track.id.to_ascii_lowercase())
+            .audio_tracks()
+            .map(|(_, track)| track.id.to_ascii_lowercase())
             .collect();
         let track_ids: HashSet<_> = release
             .tracks

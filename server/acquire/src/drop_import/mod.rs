@@ -1126,7 +1126,9 @@ impl DropImports {
         let landing = self.probe(library.as_ref(), all, Some(folder)).await;
         let release = match identify::identify(library.as_ref(), &landing, name).await {
             Outcome::Matched(summary) => summary.best().map(|found| {
-                let fulfills = found.release.tracks.iter().all(|track| summary.owns(track));
+                let mut audio = found.release.audio_tracks().peekable();
+                let fulfills =
+                    audio.peek().is_some() && audio.all(|(_, track)| summary.owns(track));
                 (found.release.clone(), fulfills)
             }),
             Outcome::Unavailable(_) | Outcome::AcoustidUnavailable | Outcome::Busy => {
@@ -1349,7 +1351,7 @@ impl DropImports {
         };
 
         let mut done = Counts {
-            expected: release.tracks.len(),
+            expected: release.audio_tracks().count(),
             tags_kept: placed.tags_kept,
             ..Counts::default()
         };
@@ -1445,9 +1447,7 @@ impl DropImports {
             .map(|pair| pair.track)
             .collect();
         done.covered = release
-            .tracks
-            .iter()
-            .enumerate()
+            .audio_tracks()
             .filter(|(index, track)| {
                 imported_tracks.contains(index)
                     || owned_tracks.contains(index)

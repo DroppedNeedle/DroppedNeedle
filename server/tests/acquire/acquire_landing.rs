@@ -7196,10 +7196,38 @@ async fn a_video_disc_never_makes_an_album_partial() {
         &[],
     )
     .await;
-    let files: Vec<PathBuf> = (0..2)
-        .map(|index| rig.landed(task_id, &e.new2, index, FIXTURES[index]))
-        .collect();
-    rig.land(files).await;
+    // Step 1: land 1 of 2 audio tracks and confirm failover asks only for the
+    // remaining audio track, never the video disc track.
+    let row = rig.task(task_id).await;
+    let first = rig.landed(task_id, &e.new2, 0, FIXTURES[0]);
+    let report = rig
+        .acquire
+        .landing
+        .land(
+            &row,
+            None,
+            Landed {
+                files: vec![Reported::path(first)],
+                mounts: vec![rig.downloads.clone().into()],
+            },
+            false,
+        )
+        .await;
+    assert_eq!(
+        report.result,
+        LandingResult::Imported { complete: false },
+        "{report:?}"
+    );
+    let missing: String = rig.scalar(
+        "SELECT missing_positions FROM download_import_decisions \
+             WHERE task_id = 't-video-disc'",
+    );
+    assert_eq!(missing, "[[1,2]]");
+
+    // Step 2: land the 2nd audio track and confirm the task completes with
+    // both audio tracks imported.
+    let second = rig.landed(task_id, &e.new2, 1, FIXTURES[1]);
+    rig.land(vec![second]).await;
 
     let task = rig.task(task_id).await;
     assert_eq!(

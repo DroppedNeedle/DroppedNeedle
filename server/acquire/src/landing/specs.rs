@@ -1656,9 +1656,11 @@ pub fn artist_proof(
         .iter()
         .filter(|pair| pair.distance <= CLOSE_PAIR)
         .count();
+    let audio_tracks = found.release.audio_tracks().count();
     if landing.audio.len() >= CLOSE_FILES
         && close >= CLOSE_FILES
-        && close as f64 >= CLOSE_SHARE * found.release.tracks.len() as f64
+        && audio_tracks > 0
+        && close as f64 >= CLOSE_SHARE * audio_tracks as f64
     {
         return Some(ArtistProof::Tracklist);
     }

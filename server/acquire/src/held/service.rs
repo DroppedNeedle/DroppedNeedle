@@ -1712,14 +1712,16 @@ impl HeldService {
         }
         if task.download_type != "track" {
             let owned = library.owned(&release.release_group_id, None).await;
-            let whole = release.tracks.iter().all(|track| {
-                owned
-                    .release_tracks
-                    .contains(&track.id.to_ascii_lowercase())
-                    || owned
-                        .recordings
-                        .contains(&track.recording_id.to_ascii_lowercase())
-            });
+            let mut audio = release.audio_tracks().peekable();
+            let whole = audio.peek().is_some()
+                && audio.all(|(_, track)| {
+                    owned
+                        .release_tracks
+                        .contains(&track.id.to_ascii_lowercase())
+                        || owned
+                            .recordings
+                            .contains(&track.recording_id.to_ascii_lowercase())
+                });
             if !whole {
                 return;
             }

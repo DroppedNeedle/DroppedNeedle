@@ -66,7 +66,6 @@ use droppedneedle_kernel::runtime_config::sections::{
 };
 use droppedneedle_library::identify::sources::AcoustIdUnavailable;
 use droppedneedle_library::matching::decide::ACCEPT_TRACK;
-use droppedneedle_library::matching::model::is_video_format;
 use droppedneedle_library::matching::score::{MERGE_LOOKUPS, TrackPair};
 use droppedneedle_providers::RequestPriority;
 
@@ -1034,24 +1033,14 @@ impl LandingService {
         };
         // Tracks on a video medium (DVD-Video, Blu-ray and the like) are
         // never downloaded, so they are never lacking either.
-        let video_discs: HashSet<u32> = found
-            .release
-            .media
-            .iter()
-            .filter(|medium| medium.format.as_deref().is_some_and(is_video_format))
-            .map(|medium| medium.position)
-            .collect();
         let lacking: Vec<usize> = if target.is_track {
             Vec::new()
         } else {
             found
                 .release
-                .tracks
-                .iter()
-                .enumerate()
+                .audio_tracks()
                 .filter(|(index, track)| {
-                    !video_discs.contains(&track.disc)
-                        && !covered.contains(index)
+                    !covered.contains(index)
                         && !owned_tracks.contains(index)
                         && if asked(track) {
                             !matched

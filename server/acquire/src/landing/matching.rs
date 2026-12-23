@@ -1652,12 +1652,9 @@ pub fn plan_holding(
             out.import.iter().any(|(file, _)| *file == local) || out.owned.contains(&local)
         })
     } else {
-        found
-            .release
-            .tracks
-            .iter()
-            .enumerate()
-            .all(|(index, track)| covered.contains(&index) || summary.owns(track))
+        let mut audio = found.release.audio_tracks().peekable();
+        audio.peek().is_some()
+            && audio.all(|(index, track)| covered.contains(&index) || summary.owns(track))
     };
     out
 }

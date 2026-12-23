@@ -20,7 +20,7 @@ use std::collections::HashSet;
 
 use crate::edition::choice::place;
 use crate::identify::models::{LocalAlbumFacts, LocalTrackFacts};
-use crate::matching::model::{Release, credit_text, is_video_format};
+use crate::matching::model::{Release, credit_text};
 use crate::matching::score::{ConflictKind, LENGTH_GRACE_SECS, LENGTH_MAX_SECS, Support};
 use crate::matching::strings::fold;
 use crate::reasons::Reason;
@@ -121,19 +121,6 @@ pub struct EditionFacts {
     pub barcode: Option<String>,
 }
 
-/// The positions of `release`'s media that carry video.
-pub(super) fn video_discs(release: &Release) -> Vec<u32> {
-    video_media(release).map(|(position, _)| position).collect()
-}
-
-/// `release`'s media that carry video: each one's position and format.
-fn video_media(release: &Release) -> impl Iterator<Item = (u32, &str)> {
-    release.media.iter().filter_map(|medium| {
-        let format = medium.format.as_deref()?;
-        is_video_format(format).then_some((medium.position, format))
-    })
-}
-
 impl EditionFacts {
     fn of(release: &Release) -> Self {
         let discs = release
@@ -142,7 +129,6 @@ impl EditionFacts {
             .map(|track| track.disc)
             .max()
             .unwrap_or(0);
-        let videos = video_discs(release);
         Self {
             title: release.title.clone(),
             disambiguation: release.disambiguation.clone(),
@@ -157,16 +143,13 @@ impl EditionFacts {
             disc_count: u32::try_from(release.media.len())
                 .unwrap_or(u32::MAX)
                 .max(discs),
-            track_count: u32::try_from(
-                release
-                    .tracks
-                    .iter()
-                    .filter(|track| !videos.contains(&track.disc))
-                    .count(),
-            )
-            .unwrap_or(u32::MAX),
-            video_discs: videos,
-            video_formats: video_media(release)
+            track_count: u32::try_from(release.audio_tracks().count()).unwrap_or(u32::MAX),
+            video_discs: release
+                .video_media()
+                .map(|(position, _)| position)
+                .collect(),
+            video_formats: release
+                .video_media()
                 .map(|(_, format)| format.to_owned())
                 .collect(),
             label: release.labels.first().cloned(),

@@ -463,6 +463,30 @@ impl Release {
     pub fn original_year(&self) -> Option<i32> {
         year_of(self.original_date.as_deref())
     }
+
+    /// Media of this release that carry video, not downloadable audio: each
+    /// one's position and format.
+    pub fn video_media(&self) -> impl Iterator<Item = (u32, &str)> {
+        self.media.iter().filter_map(|medium| {
+            let format = medium.format.as_deref()?;
+            is_video_format(format).then_some((medium.position, format))
+        })
+    }
+
+    /// Whether medium position `disc` carries video, not downloadable audio.
+    pub fn is_video_disc(&self, disc: u32) -> bool {
+        self.media
+            .iter()
+            .any(|m| m.position == disc && m.format.as_deref().is_some_and(is_video_format))
+    }
+
+    /// Tracks on non-video media, with their index in `self.tracks`.
+    pub fn audio_tracks(&self) -> impl Iterator<Item = (usize, &ReleaseTrack)> {
+        self.tracks
+            .iter()
+            .enumerate()
+            .filter(|(_, track)| !self.is_video_disc(track.disc))
+    }
 }
 
 /// MusicBrainz's "Various Artists" special artist.
