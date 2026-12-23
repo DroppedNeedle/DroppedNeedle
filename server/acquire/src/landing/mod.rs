@@ -1091,10 +1091,10 @@ impl LandingService {
         };
         // The release's tracks an upgrade left out (the library lacks them).
         let partial_upgrade = upgrade
-            && plan
-                .import
-                .iter()
-                .any(|(file, _)| matches!(placed.outcomes[*file], intake::Outcome::Untouched));
+            && !target.is_track
+            && found.release.audio_tracks().any(|(index, track)| {
+                !covered.contains(&index) && !owned_tracks.contains(&index) && !matched.owns(track)
+            });
         let anything_landed = !imported_tracks.is_empty() || (!upgrade && !owned_tracks.is_empty());
         decision.outcome = if anything_landed {
             Outcome::Import(FilePlan {

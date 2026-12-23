@@ -6415,23 +6415,58 @@ async fn upgrades_and_second_copies_keep_to_their_album() {
 // An upgrade replaces what the library holds and adds nothing: the album's
 // track the library lacks is left out of it, and the upgrade is done, not
 // short of that track ("Get missing tracks" is its own download).
+// Also checks: a mismatched unowned track is not held, a 1-track partial
+// upgrade keeps an existing FormatNotListed hold, manual Match on a held
+// upgrade entry still imports unowned files, and importing the last held
+// file of a partial-album upgrade settles the task as Completed.
 #[tokio::test]
 async fn an_upgrade_adds_no_track_the_library_lacks() {
     let lengths = fixture_lengths();
-    let e = editions(1, &lengths);
-    let rig = join_rig(vec![e.old.clone(), e.new.clone()]).await;
-    // The library holds NEW's track 1 as an mp3, and not its track 2.
-    let mp3 = copy_rel(1, "0101 Mysterons.mp3");
-    rig.plant_from(&mp3, "mp3_full_01.mp3", 0, &e.old);
+    let e1 = editions(1, &lengths);
+    let e2 = editions(2, &lengths);
+    let e3 = editions(3, &lengths);
+    let e4 = editions(4, &lengths);
+    let e5 = editions(5, &lengths);
+    let rig = join_rig(vec![
+        e1.old.clone(),
+        e1.new.clone(),
+        e2.old.clone(),
+        e2.new.clone(),
+        e3.old.clone(),
+        e3.new.clone(),
+        e4.old.clone(),
+        e4.new.clone(),
+        e5.old.clone(),
+        e5.new.clone(),
+    ])
+    .await;
+    // Plant each album with only track 1 as an mp3 (lacking track 2).
+    let setups = [(1u16, &e1), (2, &e2), (3, &e3), (4, &e4), (5, &e5)];
+    let mp3s: Vec<String> = setups
+        .iter()
+        .map(|(n, e)| {
+            let rel = copy_rel(*n, "0101 Mysterons.mp3");
+            rig.plant_from(&rel, "mp3_full_01.mp3", 0, &e.old);
+            rel
+        })
+        .collect();
     rig.scan().await;
-    let old = rig.track_at(&mp3);
-    let album = rig.album_of(&old);
-    rig.set_edition(&album, &e.group, &e.new.id, "manual");
-    rig.place(&old, &e.new, 0, "manual");
+    let mut olds = Vec::new();
+    let mut albums = Vec::new();
+    for ((_, e), mp3) in setups.iter().zip(&mp3s) {
+        let old = rig.track_at(mp3);
+        let album = rig.album_of(&old);
+        rig.set_edition(&album, &e.group, &e.new.id, "manual");
+        rig.place(&old, &e.new, 0, "manual");
+        olds.push(old);
+        albums.push(album);
+    }
+
+    // 1. Standard album upgrade: replaces owned track 1, leaves unowned track 2 out.
     rig.ask(
         "t-upgrade",
-        &e.group,
-        &e.new.title,
+        &e1.group,
+        &e1.new.title,
         "upgrade",
         None,
         None,
@@ -6439,25 +6474,240 @@ async fn an_upgrade_adds_no_track_the_library_lacks() {
     )
     .await;
     rig.land(vec![
-        rig.landed("t-upgrade", &e.new, 0, "flac_full_01.flac"),
-        rig.landed("t-upgrade", &e.new, 1, FIXTURES[1]),
+        rig.landed("t-upgrade", &e1.new, 0, "flac_full_01.flac"),
+        rig.landed("t-upgrade", &e1.new, 1, FIXTURES[1]),
     ])
     .await;
     let (flac, on, _, _, _) = rig.row_at(&copy_rel(1, MYSTERONS));
-    assert_ne!(flac, old, "the flac replaced the mp3");
-    assert_eq!(on, album);
+    assert_ne!(flac, olds[0], "the flac replaced the mp3");
+    assert_eq!(on, albums[0]);
     let on_album: Vec<(String, String)> = rig.acquire.db.db().rows(
         "SELECT relative_path, availability FROM local_tracks WHERE local_album_id = ?1 \
          AND availability = 'indexed' ORDER BY relative_path",
-        rusqlite::params![&album],
+        rusqlite::params![&albums[0]],
     );
     assert_eq!(
         on_album,
         vec![(copy_rel(1, MYSTERONS), "indexed".to_owned())],
         "the track the library lacked is not added"
     );
-    assert_eq!(rig.album_count(), 1);
+    assert_eq!(rig.album_count(), 5);
     assert_eq!(rig.task("t-upgrade").await.status, TaskStatus::Completed);
+
+    // 2. Mismatched unowned track (TagMismatch) is dropped as extra, not held.
+    rig.ask(
+        "t-tag-mismatch",
+        &e2.group,
+        &e2.new.title,
+        "upgrade",
+        None,
+        None,
+        &[],
+    )
+    .await;
+    let mismatch_track = rig.landed("t-tag-mismatch", &e2.new, 1, FIXTURES[1]);
+    save_tags(
+        &mismatch_track,
+        &[TagEdit::new(
+            TagField::Title,
+            vec!["Totally Unrelated Song Title".to_owned()],
+        )],
+    )
+    .expect("retag mismatch track");
+    rig.land(vec![
+        rig.landed("t-tag-mismatch", &e2.new, 0, "flac_full_01.flac"),
+        mismatch_track,
+    ])
+    .await;
+    let (flac2, _, _, _, _) = rig.row_at(&copy_rel(2, MYSTERONS));
+    assert_ne!(
+        flac2, olds[1],
+        "owned track 1 upgraded despite unowned mismatch"
+    );
+    let held_mismatch: i64 = rig.scalar(
+        "SELECT COUNT(*) FROM acquire_held_files WHERE source_task_id = 't-tag-mismatch' \
+         AND state = 'held'",
+    );
+    assert_eq!(
+        held_mismatch, 0,
+        "mismatched unowned track must not be held during an album upgrade"
+    );
+    assert_eq!(
+        rig.task("t-tag-mismatch").await.status,
+        TaskStatus::Completed
+    );
+
+    // 3. Partial-album upgrade containing only the owned track keeps a FormatNotListed hold.
+    let held_dir = rig.acquire.held.folders().held.clone();
+    std::fs::create_dir_all(&held_dir).expect("held dir");
+    let fmt_file = held_dir.join("e3-format-hold.flac");
+    std::fs::copy(fixture("flac_full_01.flac"), &fmt_file).expect("copy format hold file");
+    let e3_group = e3.group.clone();
+    let fmt_file_id: i64 = rig
+        .acquire
+        .db
+        .write("test.seed_format_hold", move |tx| {
+            tx.execute(
+                "INSERT INTO acquire_held_entries (user_id, origin, group_key, \
+                 release_group_mbid, state, created_at, expires_at) \
+                 VALUES ('u-ada', 'download', ?1, ?2, 'held', 1, 9999999999)",
+                rusqlite::params![format!("album:{e3_group}"), e3_group],
+            )?;
+            let entry = tx.last_insert_rowid();
+            tx.execute(
+                "INSERT INTO acquire_held_files (entry_id, root, path, original_name, \
+                 reason, source, source_task_id, state, created_at) \
+                 VALUES (?1, 'held', 'e3-format-hold.flac', 'e3-format-hold.flac', \
+                 'format_not_listed', 'soulseek', 't-prior-fmt', 'held', 1)",
+                rusqlite::params![entry],
+            )?;
+            Ok(tx.last_insert_rowid())
+        })
+        .await
+        .expect("seed format hold");
+    rig.ask(
+        "t-one-track",
+        &e3.group,
+        &e3.new.title,
+        "upgrade",
+        None,
+        None,
+        &[],
+    )
+    .await;
+    rig.land(vec![rig.landed(
+        "t-one-track",
+        &e3.new,
+        0,
+        "flac_full_01.flac",
+    )])
+    .await;
+    let (flac3, _, _, _, _) = rig.row_at(&copy_rel(3, MYSTERONS));
+    assert_ne!(flac3, olds[2], "single owned track upgraded");
+    assert_eq!(rig.task("t-one-track").await.status, TaskStatus::Completed);
+    let fmt_state: String = rig.acquire.db.db().one(
+        "SELECT state FROM acquire_held_files WHERE id = ?1",
+        rusqlite::params![fmt_file_id],
+    );
+    assert_eq!(
+        fmt_state, "held",
+        "1-track partial upgrade must not discard an existing FormatNotListed hold"
+    );
+
+    // 4. Manual Match (Gate::PersonChoseAlbum) on a held upgrade entry still imports unowned files.
+    rig.ask(
+        "t-held-match",
+        &e4.group,
+        &e4.new.title,
+        "upgrade",
+        None,
+        None,
+        &[],
+    )
+    .await;
+    rig.sql("UPDATE download_tasks SET status = 'failed' WHERE id = 't-held-match'");
+    let match_src = rig.landed("t-held-match", &e4.new, 1, FIXTURES[1]);
+    let match_held_name = "e4-held-match.flac";
+    std::fs::copy(&match_src, held_dir.join(match_held_name)).expect("copy match held file");
+    let e4_group = e4.group.clone();
+    let (match_entry, match_file_id): (i64, i64) = rig
+        .acquire
+        .db
+        .write("test.seed_held_match", move |tx| {
+            tx.execute(
+                "INSERT INTO acquire_held_entries (user_id, origin, group_key, \
+                 release_group_mbid, state, created_at, expires_at) \
+                 VALUES ('u-ada', 'download', ?1, ?2, 'held', 1, 9999999999)",
+                rusqlite::params![format!("album:{e4_group}"), e4_group],
+            )?;
+            let entry = tx.last_insert_rowid();
+            tx.execute(
+                "INSERT INTO acquire_held_files (entry_id, root, path, original_name, \
+                 reason, source, source_task_id, state, created_at) \
+                 VALUES (?1, 'held', ?2, ?2, 'no_album_match', 'soulseek', 't-held-match', \
+                 'held', 1)",
+                rusqlite::params![entry, match_held_name],
+            )?;
+            Ok((entry, tx.last_insert_rowid()))
+        })
+        .await
+        .expect("seed held match");
+    let viewer = HeldViewer {
+        user_id: "u-ada".to_owned(),
+        admin: true,
+    };
+    let match_acted = rig
+        .acquire
+        .held
+        .match_album(&viewer, match_entry, &e4.group, None, "u-ada")
+        .await
+        .expect("held match runs");
+    assert_eq!(
+        match_acted.imported, 1,
+        "manual Match on a held upgrade must import matched unowned files"
+    );
+    let match_state: String = rig.acquire.db.db().one(
+        "SELECT state FROM acquire_held_files WHERE id = ?1",
+        rusqlite::params![match_file_id],
+    );
+    assert_eq!(match_state, "imported");
+
+    // 5. settle_task completes a held partial-album upgrade once its held files are imported.
+    rig.ask(
+        "t-held-settle",
+        &e5.group,
+        &e5.new.title,
+        "upgrade",
+        None,
+        None,
+        &[],
+    )
+    .await;
+    rig.sql("UPDATE download_tasks SET status = 'failed' WHERE id = 't-held-settle'");
+    let settle_src = rig.landed("t-held-settle", &e5.new, 0, "flac_full_01.flac");
+    let settle_held_name = "e5-held-settle.flac";
+    std::fs::copy(&settle_src, held_dir.join(settle_held_name)).expect("copy settle held file");
+    let e5_group = e5.group.clone();
+    let e5_release = e5.new.id.clone();
+    let e5_track = e5.new.tracks[0].id.clone();
+    let e5_recording = e5.new.tracks[0].recording_id.clone();
+    let (settle_entry, settle_file_id): (i64, i64) = rig
+        .acquire
+        .db
+        .write("test.seed_held_settle", move |tx| {
+            tx.execute(
+                "INSERT INTO acquire_held_entries (user_id, origin, group_key, \
+                 release_group_mbid, state, created_at, expires_at) \
+                 VALUES ('u-ada', 'download', ?1, ?2, 'held', 1, 9999999999)",
+                rusqlite::params![format!("album:{e5_group}"), e5_group],
+            )?;
+            let entry = tx.last_insert_rowid();
+            tx.execute(
+                "INSERT INTO acquire_held_files (entry_id, root, path, original_name, \
+                 release_mbid, release_track_mbid, recording_mbid, track_number, disc_number, \
+                 reason, source, source_task_id, state, created_at) \
+                 VALUES (?1, 'held', ?2, ?2, ?3, ?4, ?5, 1, 1, 'fingerprint_mismatch', \
+                 'soulseek', 't-held-settle', 'held', 1)",
+                rusqlite::params![entry, settle_held_name, e5_release, e5_track, e5_recording],
+            )?;
+            Ok((entry, tx.last_insert_rowid()))
+        })
+        .await
+        .expect("seed held settle");
+    let settle_acted = rig
+        .acquire
+        .held
+        .import(&viewer, settle_entry, Some(vec![settle_file_id]), "u-ada")
+        .await
+        .expect("held import runs");
+    assert_eq!(settle_acted.imported, 1);
+    let (flac5, _, _, _, _) = rig.row_at(&copy_rel(5, MYSTERONS));
+    assert_ne!(flac5, olds[4], "held upgrade track 1 replaced the mp3");
+    assert_eq!(
+        rig.task("t-held-settle").await.status,
+        TaskStatus::Completed,
+        "partial-album upgrade task settles to Completed once its held files are imported"
+    );
 }
 
 // A joined import stopped before its catalog commit is finished by
