@@ -46,6 +46,7 @@ use crate::imports::spotify_store::{
 use crate::landing::LandingService;
 use crate::landing::ports::LandingLibrary;
 use crate::playlist_requests::PlaylistRequests;
+use crate::playlist_requests::tracks::PlaylistRequestTracksJobs;
 use crate::probes::{DeemixChecks, DeemixFolders, LiveProbes, ProbeCache};
 use crate::readiness::{SourceNotices, SourceReadiness};
 use crate::requests::error::RequestsError;
@@ -269,6 +270,8 @@ pub struct AcquireSetup {
     /// Finds the albums of the songs a playlist file import kept;
     /// registered on the jobs table.
     pub playlist_identify_jobs: Arc<PlaylistIdentifyJobs>,
+    /// Resolves and files bulk playlist song requests; registered on the jobs table.
+    pub playlist_request_tracks_jobs: Arc<PlaylistRequestTracksJobs>,
     /// Deemix's Test and status checks, on the session the Deezer source
     /// keeps.
     pub deemix: Arc<DeemixChecks>,
@@ -952,9 +955,14 @@ impl AcquireSetup {
             core.requests.clone(),
             collections.playlists.clone(),
             ports.catalog,
+            resolver.clone(),
             spotify_imports.clone(),
             queue,
             sync_store.clone(),
+        ));
+        let playlist_request_tracks_jobs = Arc::new(PlaylistRequestTracksJobs::new(
+            playlist_requests.clone(),
+            config_store.live(),
         ));
         let probes = Arc::new(LiveProbes::new(probe_cache.clone()));
         let imports = ImportsDeps {
@@ -1076,6 +1084,7 @@ impl AcquireSetup {
             import_folder,
             spotify_import_jobs,
             playlist_identify_jobs,
+            playlist_request_tracks_jobs,
             deemix: deemix_checks,
             spotify_sync,
             spotify_sync_jobs,

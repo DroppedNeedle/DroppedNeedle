@@ -465,14 +465,17 @@ impl DownloadDispatch {
         if unique.is_empty() {
             return Ok(std::collections::HashMap::new());
         }
+        const CHUNK: usize = 200;
         let rows = self
             .journal
             .read("downloads.tasks_by_ids", move |store| {
                 let mut found = Vec::with_capacity(unique.len());
-                for task_id in &unique {
-                    if let Some(row) = store.get_task(task_id)? {
-                        let held = store.task_held(task_id)?;
-                        found.push((row, held));
+                for chunk in unique.chunks(CHUNK) {
+                    let tasks = store.get_tasks_by_ids(chunk)?;
+                    let held = store.tasks_held(chunk)?;
+                    for row in tasks {
+                        let is_held = held.contains(&row.id);
+                        found.push((row, is_held));
                     }
                 }
                 Ok(found)

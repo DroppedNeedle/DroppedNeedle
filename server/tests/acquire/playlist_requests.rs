@@ -594,3 +594,743 @@ async fn kept_songs_link_once_their_album_lands() {
     assert_eq!(files, [Some("t-pl"), Some("t-sr")]);
     app.stop().await;
 }
+
+/// Bulk track requesting fast-path (0 MB calls when recordings are already
+/// known): includes missing songs on partially owned albums (`album_in_library`),
+/// routes songs already held on the server through the held door, groups a plain
+/// user's song press into one approval card (`request_kind: "track"`, badge
+/// count = 1, partial approve/reject, `release_group_mbid` + `album_title`),
+/// supports `entry_ids` selection, enforces 1:1 request quota, replays
+/// idempotently even when `requested == 0`, and isolates keys across album and
+/// track presses.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn request_tracks_fast_path_partial_album_and_grouped_approval_card() {
+    let app = TestApp::start("playlist-request-tracks-fast").await;
+    let admin = app.login_admin().await;
+    let ada = app.login_user("ada").await;
+    let bob = app.login_user("bob").await;
+
+    let rg_partial = group(10);
+    let rg_unowned = group(11);
+    let rec_held = "b0000000-0000-4000-8000-000000000001";
+    let rec_partial_missing = "b0000000-0000-4000-8000-000000000002";
+    let rec_one = "b0000000-0000-4000-8000-000000000003";
+    let rec_two = "b0000000-0000-4000-8000-000000000004";
+    let rec_live = "b0000000-0000-4000-8000-000000000005";
+    let rec_rejected = "b0000000-0000-4000-8000-000000000006";
+
+    // Partially owned album: server holds `rec_held` on `rg_partial`, not `rec_partial_missing`.
+    app.seed(format!(
+        "INSERT INTO local_artists (id, display_name, folded_name, kind, created_at, updated_at) \
+         VALUES ('a-part', 'Willow Fen', 'willow fen', 'group', 1, 1); \
+         INSERT INTO local_albums (id, root_id, grouping_key, title, title_folded, \
+         album_artist_id, grouping_source, created_at, updated_at) \
+         VALUES ('alb-part', 'r1', 'alb-part', 'Partial Album', 'partial album', 'a-part', \
+         'automatic', 1, 1); \
+         INSERT INTO local_album_external_identities (local_album_id, release_group_mbid, \
+         release_mbid, decision_source, selected_at) \
+         VALUES ('alb-part', '{rg_partial}', 'rel-part', 'manual', 1); \
+         INSERT INTO local_tracks (id, local_album_id, root_id, file_path, relative_path, \
+         path_hash, file_size_bytes, file_mtime_ns, stat_revision, disc_number, track_number, \
+         title, title_folded, artist_name, artist_name_folded, album_title, album_title_folded, \
+         duration_seconds, availability, file_format, ingest_source, imported_at, membership_source) \
+         VALUES ('t-part', 'alb-part', 'r1', '/m/part/01.flac', 'part/01.flac', 'h-part', 1, 1, \
+         's', 1, 1, 'Held Cut', 'held cut', 'Willow Fen', 'willow fen', 'Partial Album', \
+         'partial album', 200.0, 'indexed', 'flac', 'scan', 1, 'automatic'); \
+         INSERT INTO local_track_external_identities (local_track_id, recording_mbid, \
+         release_mbid, release_track_mbid, decision_source, selected_at) \
+         VALUES ('t-part', '{rec_held}', 'rel-part', 'rt-part-1', 'manual', 1);"
+    ))
+    .await;
+
+    // Bob already asked for `rec_live`, and asked for + had rejected `rec_rejected`.
+    for (rec, title) in [(rec_live, "Live Cut"), (rec_rejected, "Rejected Cut")] {
+        expect(
+            &app,
+            &bob.authorization,
+            "POST",
+            "/api/v3/requests/tracks",
+            Some(json!({
+                "recording_mbid": rec,
+                "artist_name": "Willow Fen",
+                "track_title": title,
+                "album_title": "Unowned Album",
+                "release_group_mbid": rg_unowned,
+            })),
+            StatusCode::ACCEPTED,
+        )
+        .await;
+    }
+    expect(
+        &app,
+        &admin,
+        "POST",
+        &format!("/api/v3/requests/approvals/{rec_rejected}/reject?kind=track"),
+        None,
+        StatusCode::OK,
+    )
+    .await;
+
+    // Seed Ada's playlist with pre-resolved recordings (fast-path: 0 MB calls).
+    app.seed(format!(
+        "INSERT INTO catalog_playlists (id, name, created_at, updated_at, user_id, is_public) \
+         VALUES ('pl-songs', 'Late Night Drives', 1, 1, '{}', 0); \
+         INSERT INTO catalog_playlist_tracks (id, playlist_id, position, track_name, artist_name, \
+         album_name, album_id, recording_mbid, source_type, created_at) VALUES \
+         ('e-held', 'pl-songs', 0, 'Held Cut', 'Willow Fen', 'Partial Album', '{rg_partial}', '{rec_held}', '', 1), \
+         ('e-part', 'pl-songs', 1, 'Missing Bonus', 'Willow Fen', 'Partial Album', '{rg_partial}', '{rec_partial_missing}', '', 1), \
+         ('e-one',  'pl-songs', 2, 'Night Track One', 'Willow Fen', 'Unowned Album', '{rg_unowned}', '{rec_one}', '', 1), \
+         ('e-two',  'pl-songs', 3, 'Night Track Two', 'Willow Fen', 'Unowned Album', '{rg_unowned}', '{rec_two}', '', 1), \
+         ('e-live', 'pl-songs', 4, 'Live Cut', 'Willow Fen', 'Unowned Album', '{rg_unowned}', '{rec_live}', '', 1), \
+         ('e-rej',  'pl-songs', 5, 'Rejected Cut', 'Willow Fen', 'Unowned Album', '{rg_unowned}', '{rec_rejected}', '', 1), \
+         ('e-no',   'pl-songs', 6, 'Unknown Song', 'Willow Fen', '', NULL, NULL, '', 1);",
+        ada.user_id
+    ))
+    .await;
+
+    // Request state counts both requestable and partial-album (`album_in_library`) songs.
+    let state = expect(
+        &app,
+        &ada.authorization,
+        "GET",
+        "/api/v3/playlists/pl-songs/request-state",
+        None,
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(state["requestable_albums"], 1, "{state}");
+    assert_eq!(
+        state["requestable_songs"], 4,
+        "held + partial missing + two unowned songs: {state}"
+    );
+    assert_eq!(state["track_request_job"], Value::Null, "{state}");
+
+    // Press "Request all songs" as Ada (plain user -> grouped track approval card).
+    let key = uuid::Uuid::new_v4().to_string();
+    let res = expect(
+        &app,
+        &ada.authorization,
+        "POST",
+        "/api/v3/playlists/pl-songs/request-tracks",
+        Some(json!({"idempotency_key": key})),
+        StatusCode::ACCEPTED,
+    )
+    .await;
+    assert_eq!(res["state"], "completed", "{res}");
+    assert_eq!(res["batch_id"], key.as_str(), "{res}");
+    assert_eq!(res["requested"], 3, "{res}");
+    assert_eq!(res["in_library"], 1, "{res}");
+    assert_eq!(res["already_requested"], 1, "{res}");
+    assert_eq!(res["rejected_before"], 1, "{res}");
+    assert_eq!(res["needs_approval"], true, "{res}");
+
+    // Held door check: `add_held_tracks` recorded Ada's ask/add on `'alb-part'`.
+    let held_place: Option<String> = app
+        .db()
+        .query_row(
+            "SELECT state FROM library_user_albums WHERE user_id = ?1 AND local_album_id = 'alb-part'",
+            [&ada.user_id],
+            |row| row.get(0),
+        )
+        .ok();
+    assert!(
+        matches!(held_place.as_deref(), Some("added" | "asked")),
+        "add_held_tracks must write library_user_albums for alb-part: {held_place:?}"
+    );
+
+    // Cross-kind idempotency key isolation: reusing `key` on album `request-missing` is refused.
+    expect(
+        &app,
+        &ada.authorization,
+        "POST",
+        "/api/v3/playlists/pl-songs/request-missing",
+        Some(json!({"idempotency_key": key})),
+        StatusCode::BAD_REQUEST,
+    )
+    .await;
+
+    // Replay with same key returns the same batch idempotently.
+    let replay = expect(
+        &app,
+        &ada.authorization,
+        "POST",
+        "/api/v3/playlists/pl-songs/request-tracks",
+        Some(json!({"idempotency_key": key})),
+        StatusCode::ACCEPTED,
+    )
+    .await;
+    assert_eq!(replay["state"], "completed", "{replay}");
+    assert_eq!(replay["batch_id"], key.as_str(), "{replay}");
+    assert_eq!(replay["requested"], 3, "{replay}");
+
+    // Approvals card: one grouped track card with 3 items, release_group_mbid, album_title, badge = 2 (1 single + 1 card).
+    let cards = expect(
+        &app,
+        &admin,
+        "GET",
+        "/api/v3/requests/approvals/batches",
+        None,
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(cards["cards"].as_array().unwrap().len(), 1, "{cards}");
+    let card = &cards["cards"][0];
+    assert_eq!(card["id"], key.as_str());
+    assert_eq!(card["source"], "playlist");
+    assert_eq!(card["request_kind"], "track");
+    assert_eq!(card["waiting"], 3);
+    let card_items = card["items"].as_array().unwrap();
+    assert_eq!(card_items.len(), 3);
+    assert_eq!(card_items[0]["musicbrainz_id"], rec_partial_missing);
+    assert_eq!(card_items[0]["release_group_mbid"], rg_partial);
+    assert_eq!(card_items[0]["title"], "Missing Bonus");
+    assert_eq!(card_items[0]["album_title"], "Partial Album");
+    assert_eq!(card_items[1]["musicbrainz_id"], rec_one);
+    assert_eq!(card_items[1]["release_group_mbid"], rg_unowned);
+    assert_eq!(card_items[2]["musicbrainz_id"], rec_two);
+    assert_eq!(card_items[2]["release_group_mbid"], rg_unowned);
+
+    let singles = expect(
+        &app,
+        &admin,
+        "GET",
+        "/api/v3/requests/approvals",
+        None,
+        StatusCode::OK,
+    )
+    .await;
+    let single_ids: Vec<&str> = singles["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|item| item["musicbrainz_id"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        single_ids,
+        [rec_live],
+        "card tracks stay off the single approvals list"
+    );
+
+    let badge = expect(
+        &app,
+        &admin,
+        "GET",
+        "/api/v3/requests/approvals/count",
+        None,
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(
+        badge["count"], 2,
+        "1 single live track + 1 grouped song card"
+    );
+
+    // Partial approve/reject on the song card.
+    let decided = expect(
+        &app,
+        &admin,
+        "POST",
+        &format!("/api/v3/requests/approvals/batches/{key}/decide"),
+        Some(json!({"approve": [rec_partial_missing, rec_one]})),
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(decided, json!({"approved": 2, "rejected": 1, "skipped": 0}));
+    let rec_two_status: String = app
+        .db()
+        .query_row(
+            "SELECT status FROM request_history WHERE musicbrainz_id_lower = ?1",
+            [format!("track:{rec_two}")],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(rec_two_status, "rejected");
+
+    // Zero-requested replay: pressing again with a fresh key when nothing new is requestable
+    // persists a batch row so replaying that key returns the same 0-requested Completed reply.
+    let zero_key = uuid::Uuid::new_v4().to_string();
+    let zero = expect(
+        &app,
+        &ada.authorization,
+        "POST",
+        "/api/v3/playlists/pl-songs/request-tracks",
+        Some(json!({"idempotency_key": zero_key})),
+        StatusCode::ACCEPTED,
+    )
+    .await;
+    assert_eq!(zero["state"], "completed", "{zero}");
+    assert_eq!(zero["requested"], 0, "{zero}");
+    let zero_replay = expect(
+        &app,
+        &ada.authorization,
+        "POST",
+        "/api/v3/playlists/pl-songs/request-tracks",
+        Some(json!({"idempotency_key": zero_key})),
+        StatusCode::ACCEPTED,
+    )
+    .await;
+    assert_eq!(zero_replay["state"], "completed", "{zero_replay}");
+    assert_eq!(zero_replay["requested"], 0, "{zero_replay}");
+
+    // entry_ids selection + 1:1 request quota.
+    let quin = app.login_user("quin").await;
+    expect(
+        &app,
+        &admin,
+        "PUT",
+        &format!("/api/v3/admin/users/{}/quota", quin.user_id),
+        Some(json!({"request_quota_count": 1, "request_quota_days": 7})),
+        StatusCode::OK,
+    )
+    .await;
+    let rec_q1 = "b0000000-0000-4000-8000-000000000011";
+    let rec_q2 = "b0000000-0000-4000-8000-000000000012";
+    app.seed(format!(
+        "INSERT INTO catalog_playlists (id, name, created_at, updated_at, user_id, is_public) \
+         VALUES ('pl-quin-t', 'Quin Songs', 1, 1, '{}', 0); \
+         INSERT INTO catalog_playlist_tracks (id, playlist_id, position, track_name, artist_name, \
+         album_name, album_id, recording_mbid, source_type, created_at) VALUES \
+         ('q1', 'pl-quin-t', 0, 'Q One', 'Willow Fen', 'Unowned Album', '{rg_unowned}', '{rec_q1}', '', 1), \
+         ('q2', 'pl-quin-t', 1, 'Q Two', 'Willow Fen', 'Unowned Album', '{rg_unowned}', '{rec_q2}', '', 1);",
+        quin.user_id
+    ))
+    .await;
+    let q_res = expect(
+        &app,
+        &quin.authorization,
+        "POST",
+        "/api/v3/playlists/pl-quin-t/request-tracks",
+        Some(json!({
+            "idempotency_key": uuid::Uuid::new_v4().to_string(),
+            "entry_ids": ["q1", "q2", "q1"]
+        })),
+        StatusCode::ACCEPTED,
+    )
+    .await;
+    assert_eq!(q_res["state"], "completed", "{q_res}");
+    assert_eq!(q_res["requested"], 1, "1:1 quota admits 1 track: {q_res}");
+    assert_eq!(q_res["over_quota"], 1, "{q_res}");
+
+    // Unknown-only entry_ids returns 404.
+    expect(
+        &app,
+        &quin.authorization,
+        "POST",
+        "/api/v3/playlists/pl-quin-t/request-tracks",
+        Some(json!({
+            "idempotency_key": uuid::Uuid::new_v4().to_string(),
+            "entry_ids": ["does-not-exist"]
+        })),
+        StatusCode::NOT_FOUND,
+    )
+    .await;
+
+    // Active whole-album request (`RequestKind::Album`) suppresses duplicate track requests on fast-path.
+    let rg_album_live = "b0000000-0000-4000-8000-000000000099";
+    let rec_on_live_album = "b0000000-0000-4000-8000-00000000009a";
+    app.seed(format!(
+        "INSERT INTO request_history (musicbrainz_id_lower, musicbrainz_id, artist_name, \
+         album_title, requested_at, status, user_id, request_kind, dispatch_authorized, generation, origin) \
+         VALUES ('{rg_album_live}', '{rg_album_live}', 'Willow Fen', 'Live Whole Album', 1, \
+         'awaiting_approval', '{}', 'album', 0, 0, 'user'); \
+         INSERT INTO catalog_playlists (id, name, created_at, updated_at, user_id, is_public) \
+         VALUES ('pl-alb-live', 'Album Live', 1, 1, '{}', 0); \
+         INSERT INTO catalog_playlist_tracks (id, playlist_id, position, track_name, artist_name, \
+         album_name, album_id, recording_mbid, source_type, created_at) VALUES \
+         ('al-1', 'pl-alb-live', 0, 'Already Covered', 'Willow Fen', 'Live Whole Album', \
+         '{rg_album_live}', '{rec_on_live_album}', '', 1);",
+        ada.user_id, ada.user_id
+    ))
+    .await;
+    let covered = expect(
+        &app,
+        &ada.authorization,
+        "POST",
+        "/api/v3/playlists/pl-alb-live/request-tracks",
+        Some(json!({"idempotency_key": uuid::Uuid::new_v4().to_string()})),
+        StatusCode::ACCEPTED,
+    )
+    .await;
+    assert_eq!(covered["state"], "completed", "{covered}");
+    assert_eq!(covered["requested"], 0, "{covered}");
+    assert_eq!(covered["already_requested"], 1, "{covered}");
+    let dup_track_rows: i64 = app
+        .db()
+        .query_row(
+            "SELECT COUNT(*) FROM request_history WHERE musicbrainz_id_lower = ?1",
+            [format!("track:{rec_on_live_album}")],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(
+        dup_track_rows, 0,
+        "track covered by active album request must not file a duplicate track request"
+    );
+
+    app.stop().await;
+}
+
+/// Bulk track requesting slow-path background job: resolves unresolved entries
+/// via cached ISRC lookup and deduplicated per-album tracklist lookup, writes
+/// resolved `recording_mbid`s back onto `catalog_playlist_tracks` (guarded by
+/// `album_id` + `source_type = ''`), rejects concurrent requests with 409 while
+/// allowing same-user same-key replay, and makes repeat presses hit the 0-MB
+/// fast-path.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn request_tracks_background_job_resolves_and_writes_back_recordings() {
+    const OK_COMPUTER: &str = "b1392450-e666-3926-a536-22c65f834433";
+    const AIRBAG_REC: &str = "8d3e9f0c-7b2a-4ef5-8a0b-2e3f5c9d1b87";
+    const PARANOID_REC: &str = "9e4f0a1d-8c3b-4fa6-9b1c-3f4a6d0e2c98";
+
+    let (app, musicbrainz) = app_with_musicbrainz("playlist-request-tracks-job").await;
+    let ada = app.login_user("ada").await;
+    let bob = app.login_user("bob").await;
+
+    let isrc_rg = droppedneedle_testkit::musicbrainz::sync_group(1);
+    let isrc_rec = droppedneedle_testkit::musicbrainz::sync_recording(1);
+
+    app.seed(format!(
+        "INSERT INTO catalog_playlists (id, name, created_at, updated_at, user_id, is_public) \
+         VALUES ('pl-job', 'Cold Lookups', 1, 1, '{}', 0); \
+         INSERT INTO catalog_playlist_members (playlist_id, user_id, can_edit, added_at) \
+         VALUES ('pl-job', '{}', 1, 1); \
+         INSERT INTO catalog_playlist_tracks (id, playlist_id, position, track_name, artist_name, \
+         album_name, album_id, recording_mbid, isrc, source_type, created_at) VALUES \
+         ('e-airbag', 'pl-job', 0, 'Airbag', 'Radiohead', 'OK Computer', '{OK_COMPUTER}', NULL, NULL, '', 1), \
+         ('e-para',   'pl-job', 1, 'Paranoid Android', 'Radiohead', 'OK Computer', '{OK_COMPUTER}', NULL, NULL, '', 1), \
+         ('e-isrc',   'pl-job', 2, 'Song 1', 'Aurora Current', 'Album 1', '{isrc_rg}', NULL, 'QZSYN2600001', '', 1);",
+        ada.user_id, bob.user_id
+    ))
+    .await;
+
+    let key = uuid::Uuid::new_v4().to_string();
+    let queued = expect(
+        &app,
+        &ada.authorization,
+        "POST",
+        "/api/v3/playlists/pl-job/request-tracks",
+        Some(json!({"idempotency_key": key})),
+        StatusCode::ACCEPTED,
+    )
+    .await;
+    assert_eq!(queued["state"], "queued", "{queued}");
+    assert_eq!(queued["total"], 3, "{queued}");
+
+    // Wait for the background job to resolve all 3 entries, write back recording_mbids,
+    // and file the batch.
+    app.until("background job resolves and writes back recordings", || {
+        let rows = entries(&app, "pl-job");
+        async move { rows.iter().all(|row| row[3].is_some()).then_some(rows) }
+    })
+    .await;
+
+    let recs: Vec<Option<String>> = entries(&app, "pl-job")
+        .into_iter()
+        .map(|row| row[3].clone())
+        .collect();
+    assert_eq!(
+        recs,
+        vec![
+            Some(AIRBAG_REC.to_owned()),
+            Some(PARANOID_REC.to_owned()),
+            Some(isrc_rec.clone()),
+        ],
+        "resolved recording_mbids written back onto playlist entries"
+    );
+
+    // Write-back must stamp `catalog_playlists.updated_at`.
+    let stamped_at: i64 = app
+        .db()
+        .query_row(
+            "SELECT updated_at FROM catalog_playlists WHERE id = 'pl-job'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert!(
+        stamped_at > 1,
+        "recording_mbid write-back must stamp catalog_playlists.updated_at (got {stamped_at})"
+    );
+
+    // Guard check on `SET_ENTRY_RECORDING`: rows with mismatched `album_id`,
+    // non-empty `source_type`, or non-null `library_file_id` are never overwritten
+    // and leave `updated_at` untouched.
+    let other_rg = "c0000000-0000-4000-8000-000000000099";
+    let held_rec_q = "c0000000-0000-4000-8000-000000000081";
+    let held_rg_q = "c0000000-0000-4000-8000-000000000080";
+    app.seed(format!(
+        "INSERT INTO local_artists (id, display_name, folded_name, kind, created_at, updated_at) \
+         VALUES ('ar-g', 'Guard Artist', 'guard artist', 'group', 1, 1); \
+         INSERT INTO local_albums (id, root_id, grouping_key, title, title_folded, \
+         album_artist_id, grouping_source, created_at, updated_at) \
+         VALUES ('alb-g', 'r1', 'alb-g', 'Held Album', 'held album', 'ar-g', 'automatic', 1, 1); \
+         INSERT INTO local_album_external_identities (local_album_id, release_group_mbid, \
+         release_mbid, decision_source, selected_at) \
+         VALUES ('alb-g', '{held_rg_q}', 'c0000000-0000-4000-8000-000000000082', 'manual', 1); \
+         INSERT INTO local_tracks (id, local_album_id, root_id, file_path, relative_path, \
+         path_hash, file_size_bytes, file_mtime_ns, stat_revision, disc_number, track_number, \
+         title, title_folded, artist_name, artist_name_folded, album_title, album_title_folded, \
+         duration_seconds, availability, file_format, ingest_source, imported_at, membership_source) \
+         VALUES ('lt-g', 'alb-g', 'r1', '/music-g/01.flac', '01.flac', 'hg1', 100, 1, 's1', \
+         1, 1, 'Held Song', 'held song', 'Guard Artist', 'guard artist', 'Held Album', 'held album', \
+         180.0, 'indexed', 'flac', 'scan', 1, 'automatic'); \
+         INSERT INTO local_track_external_identities (local_track_id, recording_mbid, \
+         release_mbid, release_track_mbid, decision_source, selected_at) \
+         VALUES ('lt-g', '{held_rec_q}', 'c0000000-0000-4000-8000-000000000082', 'rt-g-1', 'manual', 1); \
+         INSERT INTO catalog_playlists (id, name, created_at, updated_at, user_id, is_public) \
+         VALUES ('pl-guard', 'Guard List', 1, 10, '{}', 0); \
+         INSERT INTO catalog_playlist_tracks (id, playlist_id, position, track_name, artist_name, \
+         album_name, album_id, recording_mbid, source_type, library_file_id, created_at) VALUES \
+         ('g-album',  'pl-guard', 0, 'Wrong Album', 'Radiohead', 'Other', '{other_rg}', NULL, '', NULL, 1), \
+         ('g-source', 'pl-guard', 1, 'YouTube Row', 'Radiohead', 'OK Computer', '{OK_COMPUTER}', NULL, 'youtube', NULL, 1), \
+         ('g-file',   'pl-guard', 2, 'Linked Row',  'Radiohead', 'OK Computer', '{OK_COMPUTER}', NULL, '', 'lt-g', 1);",
+        ada.user_id
+    ))
+    .await;
+    let collections_db = droppedneedle_catalog::collections::db::CollectionsDb::new(
+        app.state().acquire.db.db().clone(),
+        app.state().acquire.db.clock().clone(),
+    );
+    let guard_changed =
+        droppedneedle_catalog::collections::store::entry_recordings::set_entries_recordings(
+            &collections_db,
+            "pl-guard",
+            vec![
+                (
+                    "g-album".to_owned(),
+                    OK_COMPUTER.to_owned(),
+                    AIRBAG_REC.to_owned(),
+                ),
+                (
+                    "g-source".to_owned(),
+                    OK_COMPUTER.to_owned(),
+                    AIRBAG_REC.to_owned(),
+                ),
+                (
+                    "g-file".to_owned(),
+                    OK_COMPUTER.to_owned(),
+                    AIRBAG_REC.to_owned(),
+                ),
+            ],
+        )
+        .await
+        .expect("guard write-back");
+    assert_eq!(guard_changed, 0, "guarded rows must not be overwritten");
+    let guard_recs: Vec<Option<String>> = entries(&app, "pl-guard")
+        .into_iter()
+        .map(|row| row[3].clone())
+        .collect();
+    assert_eq!(guard_recs, vec![None, None, None]);
+    let guard_updated: i64 = app
+        .db()
+        .query_row(
+            "SELECT updated_at FROM catalog_playlists WHERE id = 'pl-guard'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(
+        guard_updated, 10,
+        "0-change write-back must not stamp updated_at"
+    );
+
+    // Wait for the batch row to finish writing.
+    let batch_filed = app
+        .until("batch row persisted", || {
+            let found: i64 = app
+                .db()
+                .query_row(
+                    "SELECT COUNT(*) FROM acquire_discovery_batches WHERE id = ?1",
+                    [&key],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            async move { (found == 1).then_some(()) }
+        })
+        .await;
+    let () = batch_filed;
+
+    // Deduplication check: OK Computer release-group lookup ran at most once for 2 tracks.
+    let calls_before_repeat = musicbrainz.calls().len();
+    let rg_calls = musicbrainz
+        .calls()
+        .into_iter()
+        .filter(|uri| uri.contains(OK_COMPUTER))
+        .count();
+    assert_eq!(
+        rg_calls, 1,
+        "OK Computer tracklist fetched once for two songs"
+    );
+
+    // Repeat press with a fresh key hits the 0-MB fast-path (all recordings now stored).
+    let repeat = expect(
+        &app,
+        &ada.authorization,
+        "POST",
+        "/api/v3/playlists/pl-job/request-tracks",
+        Some(json!({"idempotency_key": uuid::Uuid::new_v4().to_string()})),
+        StatusCode::ACCEPTED,
+    )
+    .await;
+    assert_eq!(repeat["state"], "completed", "{repeat}");
+    assert_eq!(repeat["requested"], 0, "{repeat}");
+    assert_eq!(repeat["already_requested"], 3, "{repeat}");
+    assert_eq!(
+        musicbrainz.calls().len(),
+        calls_before_repeat,
+        "repeat press makes 0 MusicBrainz calls"
+    );
+
+    // Active-job mutual exclusion: seed an active durable job for `pl-job` with Ada's key
+    // and verify same-user same-key replays 202 Queued, while another key or Bob gets 409
+    // TRACK_REQUEST_RUNNING even when all recordings are already known (fast-path excluded).
+    let active_key = uuid::Uuid::new_v4().to_string();
+    let payload = json!({
+        "playlist_id": "pl-job",
+        "user_id": ada.user_id,
+        "idempotency_key": active_key,
+        "entry_ids": null,
+        "total": 3
+    })
+    .to_string();
+    app.seed(format!(
+        "INSERT INTO durable_jobs (kind, idempotency_key, state, attempts, not_before_at, \
+         lease_owner, lease_expires_at, payload_json, created_at, updated_at) VALUES \
+         ('playlist.request_tracks', 'playlist_request_tracks:pl-job', 'running', 1, 0, \
+         'worker-test', 9999999999999, '{payload}', 1, 1);"
+    ))
+    .await;
+
+    let same = expect(
+        &app,
+        &ada.authorization,
+        "POST",
+        "/api/v3/playlists/pl-job/request-tracks",
+        Some(json!({"idempotency_key": active_key})),
+        StatusCode::ACCEPTED,
+    )
+    .await;
+    assert_eq!(same["state"], "queued", "{same}");
+
+    let conflict_key = expect(
+        &app,
+        &ada.authorization,
+        "POST",
+        "/api/v3/playlists/pl-job/request-tracks",
+        Some(json!({"idempotency_key": uuid::Uuid::new_v4().to_string()})),
+        StatusCode::CONFLICT,
+    )
+    .await;
+    assert_eq!(
+        conflict_key["error"]["code"], "TRACK_REQUEST_RUNNING",
+        "{conflict_key}"
+    );
+
+    let conflict_bob = expect(
+        &app,
+        &bob.authorization,
+        "POST",
+        "/api/v3/playlists/pl-job/request-tracks",
+        Some(json!({"idempotency_key": active_key})),
+        StatusCode::CONFLICT,
+    )
+    .await;
+    assert_eq!(
+        conflict_bob["error"]["code"], "TRACK_REQUEST_RUNNING",
+        "{conflict_bob}"
+    );
+
+    // Blocker 1 + Major 2 (slow-path): ineligible pre-resolved entries (held, active track,
+    // rejected track) and unresolved entries on an active whole-album request must NOT exhaust
+    // `max_actionable` / quota room or trigger MusicBrainz lookups; the remaining eligible
+    // unresolved song still resolves and files.
+    let admin = app.login_admin().await;
+    let quin = app.login_user("quin").await;
+    expect(
+        &app,
+        &admin,
+        "PUT",
+        &format!("/api/v3/admin/users/{}/quota", quin.user_id),
+        Some(json!({"request_quota_count": 1, "request_quota_days": 7})),
+        StatusCode::OK,
+    )
+    .await;
+    let rec_live_q = "c0000000-0000-4000-8000-000000000083";
+    let rec_rej_q = "c0000000-0000-4000-8000-000000000084";
+    let rg_active_alb_q = "c0000000-0000-4000-8000-000000000085";
+    let isrc_rg_2 = droppedneedle_testkit::musicbrainz::sync_group(2);
+    let isrc_rec_2 = droppedneedle_testkit::musicbrainz::sync_recording(2);
+    app.seed(format!(
+        "INSERT INTO request_history (musicbrainz_id_lower, musicbrainz_id, artist_name, \
+         album_title, track_title, requested_at, status, user_id, request_kind, dispatch_authorized, \
+         generation, origin) VALUES \
+         ('track:{rec_live_q}', '{rec_live_q}', 'Guard Artist', 'Some Album', 'Live Song', 1, \
+          'awaiting_approval', '{}', 'track', 0, 0, 'user'), \
+         ('track:{rec_rej_q}', '{rec_rej_q}', 'Guard Artist', 'Some Album', 'Rej Song', 1, \
+          'rejected', '{}', 'track', 0, 0, 'user'), \
+         ('{rg_active_alb_q}', '{rg_active_alb_q}', 'Guard Artist', 'Covered Album', NULL, 1, \
+          'awaiting_approval', '{}', 'album', 0, 0, 'user'); \
+         INSERT INTO catalog_playlists (id, name, created_at, updated_at, user_id, is_public) \
+         VALUES ('pl-cap-q', 'Cap Check', 1, 1, '{}', 0); \
+         INSERT INTO catalog_playlist_tracks (id, playlist_id, position, track_name, artist_name, \
+         album_name, album_id, recording_mbid, isrc, source_type, created_at) VALUES \
+         ('q-held',   'pl-cap-q', 0, 'Held Song', 'Guard Artist', 'Held Album', '{held_rg_q}', '{held_rec_q}', NULL, '', 1), \
+         ('q-live',   'pl-cap-q', 1, 'Live Song', 'Guard Artist', 'Some Album', '{other_rg}', '{rec_live_q}', NULL, '', 1), \
+         ('q-rej',    'pl-cap-q', 2, 'Rej Song',  'Guard Artist', 'Some Album', '{other_rg}', '{rec_rej_q}', NULL, '', 1), \
+         ('q-alb',    'pl-cap-q', 3, 'Covered Song', 'Guard Artist', 'Covered Album', '{rg_active_alb_q}', NULL, NULL, '', 1), \
+         ('q-target', 'pl-cap-q', 4, 'Song 2', 'Aurora Current', 'Album 2', '{isrc_rg_2}', NULL, 'QZSYN2600002', '', 1);",
+        ada.user_id, ada.user_id, ada.user_id, quin.user_id
+    ))
+    .await;
+
+    let q_key = uuid::Uuid::new_v4().to_string();
+    let q_queued = expect(
+        &app,
+        &quin.authorization,
+        "POST",
+        "/api/v3/playlists/pl-cap-q/request-tracks",
+        Some(json!({"idempotency_key": q_key})),
+        StatusCode::ACCEPTED,
+    )
+    .await;
+    assert_eq!(q_queued["state"], "queued", "{q_queued}");
+    assert_eq!(
+        q_queued["total"], 1,
+        "only the genuinely pending unresolved song counts toward job total: {q_queued}"
+    );
+
+    app.until("quin target song resolved and batch persisted", || {
+        let found: i64 = app
+            .db()
+            .query_row(
+                "SELECT COUNT(*) FROM acquire_discovery_batches WHERE id = ?1",
+                [&q_key],
+                |row| row.get(0),
+            )
+            .unwrap();
+        async move { (found == 1).then_some(()) }
+    })
+    .await;
+
+    let target_status: String = app
+        .db()
+        .query_row(
+            "SELECT status FROM request_history WHERE musicbrainz_id_lower = ?1",
+            [format!("track:{isrc_rec_2}")],
+            |row| row.get(0),
+        )
+        .expect("target song past ineligible pre-resolved rows must be requested");
+    assert_eq!(target_status, "awaiting_approval");
+
+    let active_alb_mb_calls = musicbrainz
+        .calls()
+        .into_iter()
+        .filter(|uri| uri.contains(rg_active_alb_q))
+        .count();
+    assert_eq!(
+        active_alb_mb_calls, 0,
+        "track covered by active whole-album request must trigger 0 MusicBrainz calls"
+    );
+
+    app.stop().await;
+}

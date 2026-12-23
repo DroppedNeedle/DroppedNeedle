@@ -70,6 +70,7 @@ vi.mock('$lib/features/playlists/queries/PlaylistV3Mutations.svelte', () => ({
 	createReorderPlaylistTrackV3Mutation: () => ({ mutateAsync: vi.fn(), isPending: false }),
 	createRequestPlaylistMissingMutation: () => ({ mutateAsync: vi.fn(), isPending: false }),
 	createRequestPlaylistSongMutation: () => ({ mutateAsync: vi.fn(), isPending: false }),
+	createRequestPlaylistTracksMutation: () => ({ mutateAsync: vi.fn(), isPending: false }),
 	createSetPlaylistSyncMutation: () => ({ mutate: vi.fn(), isPending: false }),
 	createKeepSpotifyAlbumMutation: () => ({ mutateAsync: vi.fn(), isPending: false }),
 	refreshPlaylist: vi.fn().mockResolvedValue(undefined),

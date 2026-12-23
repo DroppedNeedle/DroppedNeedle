@@ -417,6 +417,31 @@ fn wake_kind_map(map: &Mutex<HashMap<&'static str, watch::Sender<u64>>>, kind: J
     }
 }
 
+/// One live (`queued` or `running`) durable job found for a key.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ActiveJob {
+    /// Row id.
+    pub id: i64,
+    /// Stored JSON payload.
+    pub payload_json: String,
+}
+
+impl ActiveJob {
+    /// Decode the stored payload.
+    pub fn payload<T: DeserializeOwned>(&self) -> Result<T, serde_json::Error> {
+        serde_json::from_str(&self.payload_json)
+    }
+}
+
+/// Result of [`JobQueue::enqueue_if_inactive`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum EnqueueIfInactive {
+    /// A new queued row was inserted with this id.
+    Enqueued(i64),
+    /// A queued or running row already stood for this key; nothing was inserted.
+    Active(ActiveJob),
+}
+
 impl JobQueue {
     /// The jobs table on `db`, stamped by `clock`.
     pub fn new(db: Db, clock: Arc<dyn Clock>) -> Self {
@@ -499,6 +524,89 @@ impl JobQueue {
                 row.get(0)
             })?;
         Ok(Enqueued { id, joined: true })
+    }
+
+    /// Enqueue a job due now only when `key` has no `queued` or `running` row
+    /// already. If an active row exists, returns it without inserting a second
+    /// queued row behind a running job.
+    pub fn enqueue_if_inactive(
+        &self,
+        tx: &Transaction,
+        kind: JobKind,
+        key: &str,
+        payload: &impl Serialize,
+    ) -> Result<EnqueueIfInactive, JobError> {
+        let payload = serde_json::to_string(payload).map_err(|_| JobError::Payload)?;
+        let name = kind.name();
+        if name.is_empty()
+            || name.chars().count() > MAX_KIND
+            || key.is_empty()
+            || key.chars().count() > MAX_KEY
+            || payload.len() > MAX_PAYLOAD
+        {
+            return Err(JobError::Payload);
+        }
+        if let Some(active) = tx
+            .prepare_cached(sql::ACTIVE_BY_KEY.text())?
+            .query_row(named_params! { ":kind": name, ":key": key }, |row| {
+                Ok(ActiveJob {
+                    id: row.get(0)?,
+                    payload_json: row.get(1)?,
+                })
+            })
+            .optional()?
+        {
+            return Ok(EnqueueIfInactive::Active(active));
+        }
+        let now = self.now();
+        let added: Option<i64> = tx
+            .prepare_cached(sql::ENQUEUE.text())?
+            .query_row(
+                named_params! {
+                    ":kind": name, ":key": key, ":due": now, ":payload": payload, ":now": now,
+                },
+                |row| row.get(0),
+            )
+            .optional()?;
+        if let Some(id) = added {
+            let wakes = Arc::clone(&self.kind_wakes);
+            crate::db::scope::on_commit(self.db.lane_id(), move || {
+                wake_kind_map(&wakes, kind);
+            });
+            return Ok(EnqueueIfInactive::Enqueued(id));
+        }
+        let active = tx.prepare_cached(sql::ACTIVE_BY_KEY.text())?.query_row(
+            named_params! { ":kind": name, ":key": key },
+            |row| {
+                Ok(ActiveJob {
+                    id: row.get(0)?,
+                    payload_json: row.get(1)?,
+                })
+            },
+        )?;
+        Ok(EnqueueIfInactive::Active(active))
+    }
+
+    /// The live (`queued` or `running`) row for `(kind, key)`, if any.
+    pub async fn active_for_key(
+        &self,
+        kind: JobKind,
+        key: &str,
+    ) -> Result<Option<ActiveJob>, DbError> {
+        let key = key.to_owned();
+        self.db
+            .read("jobs-active-by-key", move |conn| {
+                Ok(conn
+                    .prepare_cached(sql::ACTIVE_BY_KEY.text())?
+                    .query_row(named_params! { ":kind": kind.name(), ":key": key }, |row| {
+                        Ok(ActiveJob {
+                            id: row.get(0)?,
+                            payload_json: row.get(1)?,
+                        })
+                    })
+                    .optional()?)
+            })
+            .await
     }
 
     /// Finish a held job on the caller's transaction. Done by this same

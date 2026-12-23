@@ -10,6 +10,7 @@
 //! them, `mixes` decides personal-mix grants, `recovery` finishes what a
 //! restart cut off, and `edition` fetches what an album's edition lacks.
 
+mod batches;
 mod decisions;
 mod edition;
 mod held_add;
@@ -19,7 +20,7 @@ mod recovery;
 mod views;
 
 pub use decisions::{BatchCancelled, Decided};
-pub(crate) use held_add::{add_any_held, add_held_albums};
+pub(crate) use held_add::{Held, add_any_held, add_held_albums, add_held_tracks, held_for};
 pub use intake::{FollowIntake, FollowRelease};
 pub use mixes::MixDecided;
 pub use recovery::RequestRecovery;

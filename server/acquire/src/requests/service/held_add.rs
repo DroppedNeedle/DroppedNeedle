@@ -222,6 +222,42 @@ pub(crate) async fn add_held_albums(
         .collect())
 }
 
+/// The ask of `principal` for songs `recordings` (lowercased recording MBIDs),
+/// through the door: each recording the server already holds joins their
+/// library under the approval rule and downloads nothing. Answers those
+/// recordings, each with where its album now stands.
+pub(crate) async fn add_held_tracks(
+    db: &AcquireDb,
+    principal: &Principal,
+    recordings: &[String],
+) -> Result<HashMap<String, LibraryPlace>, RequestsError> {
+    let held: Vec<(String, String)> = held_for(db, RequestKind::Track, recordings)
+        .await?
+        .into_iter()
+        .filter(|(_, held)| held.complete())
+        .map(|(key, held)| (key, held.album_id))
+        .collect();
+    if held.is_empty() {
+        return Ok(HashMap::new());
+    }
+    let mut seen: HashSet<&str> = HashSet::new();
+    let albums: Vec<String> = held
+        .iter()
+        .filter_map(|(_, album)| seen.insert(album.as_str()).then(|| album.clone()))
+        .collect();
+    let places = add_held(db, principal, albums, false).await?;
+    Ok(held
+        .into_iter()
+        .map(|(key, album)| {
+            let place = places
+                .get(&album)
+                .copied()
+                .unwrap_or(LibraryPlace::OnServer);
+            (key, place)
+        })
+        .collect())
+}
+
 /// A Discover batch's albums `keys` (lowercased release groups) the server
 /// holds any copy of join `principal`'s library under the approval rule,
 /// whatever the copy proves. Answers those keys.

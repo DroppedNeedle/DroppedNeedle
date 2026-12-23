@@ -10,6 +10,10 @@ crate::sql! {
                  RETURNING id";
     /// The queued row a joined enqueue found.
     pub(super) QUEUED_ID = "SELECT id FROM durable_jobs WHERE kind = :kind AND idempotency_key = :key AND state = 'queued'";
+    /// A live (queued or running) row for a key, newest first.
+    pub(super) ACTIVE_BY_KEY = "SELECT id, payload_json FROM durable_jobs
+                 WHERE kind = :kind AND idempotency_key = :key AND state IN ('queued', 'running')
+                 ORDER BY id DESC LIMIT 1";
     /// Claim the next due queued row whose key has no running row.
     pub(super) CLAIM = "UPDATE durable_jobs
                  SET state = 'running', attempts = attempts + 1, lease_owner = :owner,

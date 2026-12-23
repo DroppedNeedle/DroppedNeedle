@@ -237,7 +237,15 @@ function libraryChangedToast(data: ServerEventData<'library_changed'>): EventToa
 
 function decidedMessage(data: ServerEventData<'requests_decided'>): string {
 	const total = data.approved + data.rejected;
-	return `${data.name}: ${data.approved} of ${total} ${total === 1 ? 'album' : 'albums'} approved.`;
+	const noun =
+		data.request_kind === 'track'
+			? total === 1
+				? 'song'
+				: 'songs'
+			: total === 1
+				? 'album'
+				: 'albums';
+	return `${data.name}: ${data.approved} of ${total} ${noun} approved.`;
 }
 
 function mixMessage(data: ServerEventData<'personal_mix_refreshed'>): string {

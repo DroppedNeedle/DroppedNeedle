@@ -592,8 +592,8 @@ async fn users_named_by_library_history_are_not_deleted() {
          VALUES ('user-2', 'home', 's', 1); \
          INSERT INTO acquire_discovery_batches (id, user_id, name, created_at) \
          VALUES ('batch-2', 'user-2', 'B', 1); \
-         INSERT INTO acquire_discovery_batch_items (batch_id, release_group_mbid, outcome, \
-         added_at) VALUES ('batch-2', 'rg', 'requested', 1);",
+         INSERT INTO acquire_discovery_batch_items (batch_id, item_key, release_group_mbid, \
+         outcome, added_at) VALUES ('batch-2', 'rg', 'rg', 'requested', 1);",
     )
     .unwrap();
     drop(side);

@@ -3,6 +3,7 @@
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 
+use crate::requests::models::RequestKind;
 use droppedneedle_catalog::discover::record::MadeFrom;
 
 /// One album to request inside a new batch.
@@ -155,37 +156,46 @@ pub struct DiscoveryBatchListResponse {
     pub batches: Vec<DiscoveryBatchSummary>,
 }
 
-/// One album waiting for approval on a card.
+/// One album or song waiting for approval on a card.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, ToSchema)]
 pub struct ApprovalCardItem {
-    /// MusicBrainz release-group id.
+    /// MusicBrainz release-group id for album cards, or recording id for track
+    /// cards. This is the id sent in [`CardDecision::approve`].
     pub musicbrainz_id: String,
-    /// Album title.
+    /// MusicBrainz release-group id of the item's album (used for album covers
+    /// and cache invalidation on both album and track cards).
+    pub release_group_mbid: String,
+    /// Album title for album cards, or song title for track cards.
     pub title: String,
+    /// Album title for track cards; `None` for album cards.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub album_title: Option<String>,
     /// Artist name.
     pub artist_name: String,
     /// The album's cover route.
     pub cover_url: String,
-    /// How many of the playlist's songs it carries.
+    /// How many of the playlist's songs it carries (album cards only).
     pub song_count: Option<u32>,
 }
 
-/// One press's albums waiting for approval, decided together.
+/// One press's albums or songs waiting for approval, decided together.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, ToSchema)]
 pub struct ApprovalCard {
     /// The batch id.
     pub id: String,
     /// Where the press came from.
     pub source: BatchSource,
+    /// Whether this card holds albums or individual songs.
+    pub request_kind: RequestKind,
     /// The playlist's name when it was pressed.
     pub name: String,
     /// Who pressed it.
     pub requester_name: String,
     /// When (RFC 3339).
     pub created_at: String,
-    /// Albums still waiting.
+    /// Items still waiting.
     pub waiting: u32,
-    /// Every waiting album, in the press's order.
+    /// Every waiting item, in the press's order.
     pub items: Vec<ApprovalCardItem>,
 }
 

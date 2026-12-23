@@ -317,8 +317,18 @@ pub struct RequestImported {
     pub album_title: String,
 }
 
+/// What kind of items a decided approval card held.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum RequestBatchKind {
+    /// Whole albums.
+    Album,
+    /// Individual songs.
+    Track,
+}
+
 /// `requests_decided`: an admin decided one of the user's approval cards,
-/// the albums one playlist press asked for.
+/// the albums or songs one playlist press asked for.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, ToSchema)]
 pub struct RequestsDecided {
     /// Id for de-duplication.
@@ -327,9 +337,11 @@ pub struct RequestsDecided {
     pub batch_id: String,
     /// The playlist's name when it was pressed.
     pub name: String,
-    /// Albums approved.
+    /// Whether the card held albums or individual songs.
+    pub request_kind: RequestBatchKind,
+    /// Items approved.
     pub approved: u32,
-    /// Albums rejected.
+    /// Items rejected.
     pub rejected: u32,
 }
 

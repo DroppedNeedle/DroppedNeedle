@@ -191,8 +191,9 @@ export const createRejectRequestMutation = () =>
 	}));
 
 /**
- * Approve a card's `approve` albums and reject the rest of it, in one call.
- * `all` is every album on the card, whose pages all change.
+ * Approve a card's `approve` albums or songs and reject the rest of it, in one
+ * call. `all` is the deduplicated list of album release-group MBIDs on the
+ * card whose album pages change.
  */
 export const createDecideApprovalBatchMutation = () =>
 	createAppMutation(() => ({

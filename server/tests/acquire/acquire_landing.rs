@@ -14751,3 +14751,321 @@ async fn single_landing_pinned_no_duplicate_lookup_and_same_group_safe() {
         );
     }
 }
+
+/// A non-upgrade single-track download requested onto a partially owned
+/// album (whose Manual or BestFit library copy is on a different pressing
+/// lacking the requested recording) must not have its `release_mbid`
+/// overwritten to that incompatible pressing and fail with `WrongTrack`.
+/// When the library edition's release fetch fails, landing waits with
+/// `MusicbrainzUnavailable` (never treats an outage as absence). A wrong
+/// track on a release that DOES carry the requested recording is still
+/// strictly rejected as `WrongTrack`.
+#[tokio::test]
+async fn partial_album_song_lands_without_wrong_track_when_library_edition_lacks_recording() {
+    use droppedneedle_acquire::downloads::store::TaskDetails;
+    use droppedneedle_acquire::edition::EditionMode;
+
+    const REC_A: &str = "6d0b7a1e-0000-4000-8000-000000000101";
+    const REC_BONUS: &str = "6d0b7a1e-0000-4000-8000-000000000102";
+    const LIB_RELEASE: &str = "6d0b7a1e-0000-4000-8000-000000000201";
+    const DELUXE_RELEASE: &str = "6d0b7a1e-0000-4000-8000-000000000202";
+
+    struct FailingReleaseSource {
+        releases: Vec<Release>,
+        fail_release: Option<String>,
+    }
+    impl ReleaseSource for FailingReleaseSource {
+        fn search<'a>(
+            &'a self,
+            _title: &'a str,
+            _artist: &'a str,
+        ) -> BoxFuture<'a, Result<Vec<ReleaseHit>, SourceError>> {
+            let hits = self
+                .releases
+                .iter()
+                .map(|r| ReleaseHit {
+                    id: r.id.clone(),
+                    release_group_id: r.release_group_id.clone(),
+                    score: 100,
+                    track_count: Some(r.tracks.len() as u32),
+                    title: r.title.clone(),
+                })
+                .collect();
+            Box::pin(async move { Ok(hits) })
+        }
+        fn release<'a>(
+            &'a self,
+            mbid: &'a str,
+        ) -> BoxFuture<'a, Result<Option<Release>, SourceError>> {
+            let fail = self
+                .fail_release
+                .as_deref()
+                .is_some_and(|id| id.eq_ignore_ascii_case(mbid));
+            let found = self.releases.iter().find(|r| r.answers_to(mbid)).cloned();
+            Box::pin(async move {
+                if fail {
+                    Err(SourceError("simulated outage".to_owned()))
+                } else {
+                    Ok(found)
+                }
+            })
+        }
+        fn canonical_recording<'a>(
+            &'a self,
+            _mbid: &'a str,
+        ) -> BoxFuture<'a, Result<Option<String>, SourceError>> {
+            Box::pin(async { Ok(None) })
+        }
+    }
+
+    let tag = |field: TagField, value: &str| TagEdit::new(field, vec![value.to_owned()]);
+
+    let run_case = |tag_name: &'static str,
+                    decision_source: &'static str,
+                    pin_task_release: bool,
+                    fail_lib_fetch: bool,
+                    land_wrong_track: bool| async move {
+        let db = AcquireDb::scratch().expect("scratch db");
+        db.add_user("u-ada", "Ada", "user").await.expect("user");
+        let dir = db.path().parent().expect("scratch dir").to_path_buf();
+        let config = Arc::new(
+            ConfigStore::scratch(&dir, Crypto::from_key_bytes(&[13u8; 32]).expect("key"))
+                .expect("config"),
+        );
+        save_policy(&config, |policy| {
+            policy.quality_recipe =
+                droppedneedle_kernel::runtime_config::sections::recipe_for_range(
+                    "low",
+                    "lossless",
+                    &[],
+                );
+        });
+        let platform = TestPlatform::on(db.db(), &dir)
+            .settings(config)
+            .build()
+            .await;
+        let (library, _) = library_at(&platform);
+        let music = dir.join("music");
+        std::fs::create_dir_all(&music).expect("music");
+        let (root, _) = library
+            .scans
+            .add_root(
+                Some("music".to_owned()),
+                music.to_string_lossy().into_owned(),
+                EffectivePolicy::Automatic,
+            )
+            .expect("root");
+
+        // Seed a partially owned library album pinned on LIB_RELEASE (which only has REC_A).
+        let lib_file = music
+            .join("Portishead")
+            .join("Dummy")
+            .join("01 - Mysterons.flac");
+        std::fs::create_dir_all(lib_file.parent().unwrap()).unwrap();
+        std::fs::copy(fixture("flac_full_01.flac"), &lib_file).unwrap();
+        let len_a = length_ms(&lib_file);
+
+        let downloads = dir.join("downloads");
+        let dl_file = if land_wrong_track {
+            land_file(
+                &downloads,
+                "01 - Mysterons.flac",
+                "flac_full_01.flac",
+                "Mysterons",
+                1,
+            )
+        } else {
+            land_file(
+                &downloads,
+                "02 - Bonus Cut.flac",
+                "flac_full_02.flac",
+                "Bonus Cut",
+                2,
+            )
+        };
+        let len_bonus = length_ms(&dl_file);
+
+        let mut lib_rel = release(LIB_RELEASE, GOOD_GROUP, &["Mysterons"], &[len_a]);
+        lib_rel.tracks[0].recording_id = REC_A.to_owned();
+
+        let mut deluxe_rel = release(
+            DELUXE_RELEASE,
+            GOOD_GROUP,
+            &["Mysterons", "Bonus Cut"],
+            &[len_a, len_bonus],
+        );
+        deluxe_rel.tracks[0].recording_id = REC_A.to_owned();
+        deluxe_rel.tracks[1].recording_id = REC_BONUS.to_owned();
+
+        if !land_wrong_track {
+            save_tags(
+                &dl_file,
+                &[
+                    tag(TagField::Title, "Bonus Cut"),
+                    tag(TagField::Artist, "Portishead"),
+                    tag(TagField::AlbumArtist, "Portishead"),
+                    tag(TagField::Album, "Dummy"),
+                    tag(TagField::TrackNumber, "2"),
+                    tag(TagField::DiscNumber, "1"),
+                    tag(TagField::MusicBrainzReleaseGroupId, GOOD_GROUP),
+                    tag(TagField::MusicBrainzReleaseId, DELUXE_RELEASE),
+                    tag(TagField::MusicBrainzRecordingId, REC_BONUS),
+                    tag(
+                        TagField::MusicBrainzReleaseTrackId,
+                        &deluxe_rel.tracks[1].id,
+                    ),
+                ],
+            )
+            .expect("tag bonus file");
+        } else {
+            save_tags(
+                &dl_file,
+                &[
+                    tag(TagField::Title, "Mysterons"),
+                    tag(TagField::Artist, "Portishead"),
+                    tag(TagField::AlbumArtist, "Portishead"),
+                    tag(TagField::Album, "Dummy"),
+                    tag(TagField::TrackNumber, "1"),
+                    tag(TagField::DiscNumber, "1"),
+                    tag(TagField::MusicBrainzReleaseGroupId, GOOD_GROUP),
+                    tag(TagField::MusicBrainzReleaseId, DELUXE_RELEASE),
+                    tag(TagField::MusicBrainzRecordingId, REC_A),
+                    tag(
+                        TagField::MusicBrainzReleaseTrackId,
+                        &deluxe_rel.tracks[0].id,
+                    ),
+                ],
+            )
+            .expect("tag wrong file");
+        }
+
+        let root_id = root.id.clone();
+        let lib_path = lib_file.to_string_lossy().into_owned();
+        db.write("test.seed_partial_library", move |tx| {
+            tx.execute_batch(&format!(
+                "INSERT INTO local_artists (id, display_name, folded_name, kind, created_at, updated_at) \
+                 VALUES ('ar-p', 'Portishead', 'portishead', 'group', 1, 1); \
+                 INSERT INTO local_albums (id, root_id, grouping_key, title, title_folded, \
+                 album_artist_id, grouping_source, created_at, updated_at) \
+                 VALUES ('alb-p', '{root_id}', 'alb-p', 'Dummy', 'dummy', 'ar-p', 'automatic', 1, 1); \
+                 INSERT INTO local_album_external_identities (local_album_id, release_group_mbid, \
+                 release_mbid, decision_source, selected_at) \
+                 VALUES ('alb-p', '{GOOD_GROUP}', '{LIB_RELEASE}', '{decision_source}', 1); \
+                 INSERT INTO local_tracks (id, local_album_id, root_id, file_path, relative_path, \
+                 path_hash, file_size_bytes, file_mtime_ns, stat_revision, disc_number, track_number, \
+                 title, title_folded, artist_name, artist_name_folded, album_title, album_title_folded, \
+                 duration_seconds, availability, file_format, ingest_source, imported_at, membership_source) \
+                 VALUES ('lt-a', 'alb-p', '{root_id}', '{lib_path}', 'Portishead/Dummy/01 - Mysterons.flac', \
+                 'hash-a', 100, 1, 's1', 1, 1, 'Mysterons', 'mysterons', 'Portishead', 'portishead', \
+                 'Dummy', 'dummy', 3.0, 'indexed', 'flac', 'scan', 1, 'automatic');"
+            ))?;
+            Ok(())
+        })
+        .await
+        .expect("seed partial library");
+
+        let source = Arc::new(FailingReleaseSource {
+            releases: vec![lib_rel, deluxe_rel],
+            fail_release: fail_lib_fetch.then(|| LIB_RELEASE.to_owned()),
+        });
+        let (acquire, _) = acquire_serving(
+            &platform,
+            &library,
+            Arc::new(LibraryLanding::new(&library, every_priority(source))),
+        );
+        let task_id = format!("t-{tag_name}");
+        let task = NewTask {
+            id: task_id.clone(),
+            user_id: "u-ada".to_owned(),
+            artist_name: "Portishead".to_owned(),
+            album_title: "Dummy".to_owned(),
+            release_group_mbid: GOOD_GROUP.to_owned(),
+            origin: "user".to_owned(),
+            retry_count: 0,
+        };
+        let task_release = pin_task_release.then(|| DELUXE_RELEASE.to_owned());
+        let details = TaskDetails {
+            release_mbid: task_release.clone(),
+            track_title: Some("Bonus Cut".to_owned()),
+            ..Default::default()
+        };
+        let plan = TaskPlan {
+            release_mbid: task_release,
+            edition_mode: Some(EditionMode::AnyOfGroup),
+            ..TaskPlan::default()
+        };
+        let tid = task_id.clone();
+        acquire
+            .journal
+            .run("test.seed_partial_track", move |store| {
+                store.insert_track_task(&task, REC_BONUS, 1.0)?;
+                store.set_task_details(&tid, &details, 1.0)?;
+                store.set_task_plan(&tid, &plan, 1.0)
+            })
+            .await
+            .expect("seed track task");
+        let row = acquire
+            .journal
+            .read_task(&task_id)
+            .await
+            .expect("read")
+            .expect("task");
+        acquire
+            .landing
+            .land(
+                &row,
+                None,
+                Landed {
+                    mounts: vec![downloads.into()],
+                    files: vec![Reported::path(dl_file)],
+                },
+                false,
+            )
+            .await
+    };
+
+    // 1. Manual library copy lacking REC_BONUS: lands cleanly on DELUXE_RELEASE.
+    let manual = run_case("partial-track-manual", "manual", true, false, false).await;
+    assert_eq!(
+        manual.result,
+        LandingResult::Imported { complete: true },
+        "track on deluxe pressing must import over Manual library copy lacking recording: {manual:?}"
+    );
+
+    // 2. BestFit library copy lacking REC_BONUS with unpinned track ask (`release_mbid: None`),
+    // matching real `file_request_batch` track asks: keeps `EditionMode::AnyOfGroup` without
+    // adopting incompatible `LIB_RELEASE` and lands cleanly on DELUXE_RELEASE.
+    let best_fit = run_case("partial-track-bestfit", "automatic", false, false, false).await;
+    assert_eq!(
+        best_fit.result,
+        LandingResult::Imported { complete: true },
+        "unpinned track on deluxe pressing must import over BestFit library copy lacking recording: {best_fit:?}"
+    );
+
+    // 3. Release fetch failure for library edition: waits temporarily as MusicbrainzUnavailable.
+    let outage = run_case("partial-track-outage", "manual", true, true, false).await;
+    assert!(
+        matches!(
+            outage.result,
+            LandingResult::Rejected(Rejection {
+                code: Reason::MusicbrainzUnavailable,
+                disposition: Disposition::Temporary,
+                ..
+            })
+        ),
+        "unreadable library release must wait as temporary MusicbrainzUnavailable: {outage:?}"
+    );
+
+    // 4. Wrong track on a release carrying REC_BONUS still rejects strictly as WrongTrack.
+    let wrong = run_case("partial-track-wrong", "manual", true, false, true).await;
+    assert!(
+        matches!(
+            wrong.result,
+            LandingResult::Rejected(Rejection {
+                code: Reason::WrongTrack,
+                ..
+            })
+        ),
+        "wrong track must still reject strictly as WrongTrack: {wrong:?}"
+    );
+}

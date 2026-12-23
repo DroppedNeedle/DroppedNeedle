@@ -152,6 +152,12 @@ impl DownloadStore<'_> {
         Ok(HeldRows::new(self.conn).ask_holds(task_id)?)
     }
 
+    /// Which of `task_ids` wait on a file in the held list (their own or
+    /// another task's for the same ask), in one query.
+    pub fn tasks_held(&self, task_ids: &[String]) -> Result<HashSet<String>, StoreError> {
+        Ok(HeldRows::new(self.conn).asks_holding(task_ids)?)
+    }
+
     /// Store one poll's progress on a live task and stamp the poll.
     pub fn record_progress(
         &self,

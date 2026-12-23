@@ -16,6 +16,85 @@ pub struct PlaylistRequestBody {
     pub entry_id: Option<String>,
 }
 
+/// Body asking for a playlist's missing songs individually.
+#[derive(Debug, Clone, Deserialize, ToSchema)]
+pub struct PlaylistTrackRequestBody {
+    /// A UUID naming this press. Sending the same key again answers what
+    /// the first press filed (or queued) instead of filing again.
+    pub idempotency_key: String,
+    /// Ask only for these playlist entries (1..=300); omitted asks for all
+    /// eligible missing songs on the playlist.
+    #[serde(default)]
+    pub entry_ids: Option<Vec<String>>,
+}
+
+/// What a bulk song press did: filed inline when every eligible song already
+/// knew its recording, or queued a background lookup job when recordings still
+/// need to be resolved on MusicBrainz.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, ToSchema)]
+#[serde(tag = "state", rename_all = "snake_case")]
+pub enum PlaylistTrackRequestResult {
+    /// All eligible songs were already resolved and filed inline.
+    Completed {
+        /// The batch the press filed.
+        batch_id: Option<String>,
+        /// Songs asked for.
+        requested: u32,
+        /// Songs the server already holds (joined the caller's library).
+        in_library: u32,
+        /// Songs someone has already asked for.
+        already_requested: u32,
+        /// Songs whose last request was rejected; not asked for again.
+        rejected_before: u32,
+        /// Songs past the per-press cap; pressing again asks for them.
+        over_cap: u32,
+        /// Songs left out because the caller's request quota is spent.
+        over_quota: u32,
+        /// Songs that could not be matched to a recording on their album.
+        unresolved: u32,
+        /// True when the asks wait for an admin's approval.
+        needs_approval: bool,
+    },
+    /// Unresolved songs need MusicBrainz lookups; a background job is running.
+    Queued {
+        /// Total eligible songs the job will check.
+        total: u32,
+    },
+}
+
+/// Why a background playlist song-request job failed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum TrackRequestFailureReason {
+    /// MusicBrainz could not be reached.
+    Unavailable,
+    /// Storage quota or disk budget refused the asks.
+    StorageFull,
+    /// Request quota is spent.
+    QuotaExceeded,
+    /// Any other failure.
+    Other,
+}
+
+/// Where a playlist's background song-request job stands, while running or
+/// after it failed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, ToSchema)]
+#[serde(tag = "state", rename_all = "snake_case")]
+pub enum PlaylistTrackJobState {
+    /// Queued or running.
+    Running {
+        /// Songs checked so far.
+        resolved: u32,
+        /// Total eligible songs to check.
+        total: u32,
+    },
+    /// The last background song-request job failed.
+    Failed {
+        /// Why.
+        reason: TrackRequestFailureReason,
+    },
+}
+
 /// What a press filed and why the rest were left out. Counts are albums.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, ToSchema)]
 pub struct PlaylistRequestResult {
@@ -101,8 +180,13 @@ pub struct PlaylistRequestState {
     pub finding_albums: bool,
     /// Albums a press would ask for.
     pub requestable_albums: u32,
+    /// Missing songs (including songs on partially owned albums) that a
+    /// bulk song press would consider.
+    pub requestable_songs: u32,
     /// Songs with no album found.
     pub no_album_songs: u32,
+    /// The playlist's bulk song-request job, while running or after it failed.
+    pub track_request_job: Option<PlaylistTrackJobState>,
     /// Each missing song, in playlist order.
     pub entries: Vec<EntryRequestState>,
 }

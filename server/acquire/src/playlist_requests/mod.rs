@@ -21,15 +21,17 @@
 
 pub mod http;
 pub mod models;
+pub mod tracks;
 
 use std::collections::{HashMap, HashSet};
+use std::sync::{Arc, Mutex};
 
 use droppedneedle_auth::Principal;
-use droppedneedle_catalog::collections::db::StoreError as PlaylistStoreError;
+use droppedneedle_catalog::collections::db::{CollectionsDb, StoreError as PlaylistStoreError};
 use droppedneedle_catalog::collections::identify_job::{IDENTIFY, identify_key};
 use droppedneedle_catalog::collections::models::PlaylistTrack;
-use droppedneedle_catalog::collections::store::PlaylistStore;
 use droppedneedle_catalog::collections::store::playlists::PlaylistRow;
+use droppedneedle_catalog::collections::store::{PlaylistStore, entry_recordings};
 use droppedneedle_catalog::local::stores::StoreError as LibraryStoreError;
 use droppedneedle_catalog::metadata::Catalog;
 use droppedneedle_catalog::metadata::error::CatalogError;
@@ -42,8 +44,9 @@ use self::models::{
     EntryRequestState, PlaylistEntryState, PlaylistImportState, PlaylistRequestBody,
     PlaylistRequestResult, PlaylistRequestState,
 };
+use self::tracks::TrackProgressMap;
 use crate::imports::jobs::{ImportState, SpotifyImports};
-use crate::imports::spotify_albums::same_title;
+use crate::imports::spotify_albums::AlbumResolver;
 use crate::requests::RequestsState;
 use crate::requests::auth::auto_approves;
 use crate::requests::batches::BatchFiling;
@@ -72,6 +75,8 @@ pub enum PlaylistRequestError {
     SongNotOnAlbum,
     /// The song has a library file or a source it plays from.
     AlreadyPlayable,
+    /// A bulk song-request job is already running for this playlist.
+    TrackRequestRunning,
     /// The requests service refused or failed.
     Requests(RequestsError),
     /// The album's tracklist could not be read.
@@ -104,7 +109,7 @@ impl From<LibraryStoreError> for PlaylistRequestError {
 
 /// The release group a song waits for: a song with no library file and no
 /// source it plays from, whose album was found.
-fn missing_album(track: &PlaylistTrack) -> Option<String> {
+pub(super) fn missing_album(track: &PlaylistTrack) -> Option<String> {
     if !is_missing(track) {
         return None;
     }
@@ -152,7 +157,7 @@ fn wanted_albums(tracks: &[PlaylistTrack]) -> Vec<Wanted<'_>> {
     wanted
 }
 
-fn count(n: usize) -> u32 {
+pub(super) fn count(n: usize) -> u32 {
     u32::try_from(n).unwrap_or(u32::MAX)
 }
 
@@ -168,19 +173,8 @@ pub(crate) async fn recording_on(
         .album_tracks_at(group, priority)
         .await
         .map_err(PlaylistRequestError::Catalog)?;
-    let found: HashSet<String> = tracklist
-        .tracks
-        .iter()
-        .filter(|track| same_title(&track.title, title))
-        .filter_map(|track| track.recording_id.as_deref())
-        .map(str::to_ascii_lowercase)
-        .filter(|id| is_valid_mbid(id))
-        .collect();
-    let mut found = found.into_iter();
-    match (found.next(), found.next()) {
-        (Some(recording), None) => Ok(recording),
-        _ => Err(PlaylistRequestError::SongNotOnAlbum),
-    }
+    tracks::unique_recording_on_tracks(&tracklist.tracks, title)
+        .ok_or(PlaylistRequestError::SongNotOnAlbum)
 }
 
 /// Playlist requests over the requests state, the playlist store and the
@@ -189,34 +183,45 @@ pub(crate) async fn recording_on(
 pub struct PlaylistRequests {
     requests: RequestsState,
     playlists: PlaylistStore,
+    collections_db: CollectionsDb,
     library: LocalCatalog,
     catalog: Catalog,
+    resolver: Arc<AlbumResolver>,
     imports: SpotifyImports,
     queue: JobQueue,
     syncs: SyncStore,
+    progress: TrackProgressMap,
 }
 
 impl PlaylistRequests {
     /// Playlist requests filed through `requests`, reading playlists from
-    /// `playlists`, album tracklists from `catalog`, Spotify imports from
-    /// `imports`, identify jobs from `queue` and Spotify syncs from
-    /// `syncs`.
+    /// `playlists`, album tracklists from `catalog`, ISRCs through `resolver`,
+    /// Spotify imports from `imports`, durable jobs from `queue` and Spotify
+    /// syncs from `syncs`.
     pub fn new(
         requests: RequestsState,
         playlists: PlaylistStore,
         catalog: Catalog,
+        resolver: Arc<AlbumResolver>,
         imports: SpotifyImports,
         queue: JobQueue,
         syncs: SyncStore,
     ) -> Self {
+        let collections_db = CollectionsDb::new(
+            requests.library.db().clone(),
+            requests.library.clock().clone(),
+        );
         Self {
             library: LocalCatalog::new(requests.library.db().clone()),
             requests,
             playlists,
+            collections_db,
             catalog,
+            resolver,
             imports,
             queue,
             syncs,
+            progress: Arc::new(Mutex::new(HashMap::new())),
         }
     }
 
@@ -300,7 +305,10 @@ impl PlaylistRequests {
         caller: &Principal,
         head: &BatchHead,
     ) -> Result<PlaylistRequestResult, PlaylistRequestError> {
-        if head.user_id != caller.user_id() || head.source != BatchSource::Playlist {
+        if head.user_id != caller.user_id()
+            || head.source != BatchSource::Playlist
+            || head.request_kind != RequestKind::Album
+        {
             return Err(RequestsError::InvalidInput {
                 message: "This idempotency key is already in use.".to_owned(),
             }
@@ -418,10 +426,13 @@ impl PlaylistRequests {
         let items = asks
             .iter()
             .map(|album| BatchItem {
+                item_key: album.group.clone(),
                 release_group_mbid: album.group.clone(),
+                recording_mbid: None,
                 artist_mbid: String::new(),
                 album_name: album.first.album_name.trim().to_owned(),
                 artist_name: first_artist(&album.first.artist_name),
+                track_title: None,
                 outcome: BatchOutcome::Requested,
                 request_status: None,
                 song_count: Some(album.songs),
@@ -435,6 +446,7 @@ impl PlaylistRequests {
             source_section: String::new(),
             created_at: self.requests.library.clock().now_ms(),
             source: BatchSource::Playlist,
+            request_kind: RequestKind::Album,
         };
         let batch = NewBatch {
             head: head.clone(),
@@ -473,14 +485,26 @@ impl PlaylistRequests {
             return Err(PlaylistRequestError::AlreadyPlayable);
         }
         let group = missing_album(&entry).ok_or(PlaylistRequestError::NoAlbumYet)?;
-        let recording = match entry
-            .recording_mbid
-            .as_deref()
-            .map(str::to_ascii_lowercase)
-            .filter(|id| is_valid_mbid(id))
-        {
+        let recording = match tracks::valid_recording(&entry) {
             Some(recording) => recording,
-            None => self.recording_on(&group, &entry.track_name).await?,
+            None => {
+                let resolved = self.recording_on(&group, &entry.track_name).await?;
+                if let Err(error) = entry_recordings::set_entries_recordings(
+                    &self.collections_db,
+                    playlist_id,
+                    vec![(entry.id.clone(), group.clone(), resolved.clone())],
+                )
+                .await
+                {
+                    tracing::warn!(
+                        playlist_id,
+                        entry_id = %entry.id,
+                        %error,
+                        "request_song: recording_mbid write-back failed"
+                    );
+                }
+                resolved
+            }
         };
         let intake = TrackIntake {
             recording_mbid: recording,
@@ -540,6 +564,7 @@ impl PlaylistRequests {
         let albums = self.waits(RequestKind::Album, &groups).await?;
         let songs = self.waits(RequestKind::Track, &recordings).await?;
         let mut requestable = HashSet::new();
+        let mut requestable_songs = 0_u32;
         let mut no_album_songs = 0_u32;
         let mut entries = Vec::with_capacity(missing.len());
         for track in missing {
@@ -557,7 +582,7 @@ impl PlaylistRequests {
                         .as_deref()
                         .map(str::to_ascii_lowercase)
                         .and_then(|recording| songs.get(&recording).copied());
-                    match song
+                    let state = match song
                         .filter(|wait| *wait != PlaylistEntryState::Rejected)
                         .or_else(|| albums.get(&group).copied())
                     {
@@ -570,7 +595,15 @@ impl PlaylistRequests {
                             requestable.insert(group);
                             PlaylistEntryState::Requestable
                         }
+                    };
+                    if matches!(
+                        state,
+                        PlaylistEntryState::Requestable | PlaylistEntryState::AlbumInLibrary
+                    ) && song != Some(PlaylistEntryState::Rejected)
+                    {
+                        requestable_songs = requestable_songs.saturating_add(1);
                     }
+                    state
                 }
             };
             entries.push(EntryRequestState {
@@ -579,11 +612,14 @@ impl PlaylistRequests {
                 state,
             });
         }
+        let track_request_job = self.track_job_state(playlist_id).await?;
         Ok(PlaylistRequestState {
             import,
             finding_albums,
             requestable_albums: count(requestable.len()),
+            requestable_songs,
             no_album_songs,
+            track_request_job,
             entries,
         })
     }
@@ -623,12 +659,32 @@ impl PlaylistRequests {
         keys: &[String],
     ) -> Result<HashMap<String, PlaylistEntryState>, RequestsError> {
         let states = self.requests.store.states_of(kind, keys).await?;
+        let task_ids: Vec<String> = states
+            .values()
+            .filter(|(status, _)| status.is_active() && *status != RequestStatus::AwaitingApproval)
+            .filter_map(|(_, task_id)| task_id.clone())
+            .collect();
+        let tasks = if task_ids.is_empty() {
+            HashMap::new()
+        } else {
+            match self.requests.dispatch.tasks_by_ids(&task_ids).await {
+                Ok(tasks) => tasks,
+                Err(error) => {
+                    tracing::warn!(?error, "playlist request state: batched task read failed");
+                    HashMap::new()
+                }
+            }
+        };
         let mut waits = HashMap::with_capacity(states.len());
         for (key, (status, task_id)) in states {
             let wait = match status {
                 RequestStatus::AwaitingApproval => PlaylistEntryState::AwaitingApproval,
                 RequestStatus::Rejected => PlaylistEntryState::Rejected,
-                status if status.is_active() => match self.task_state(task_id.as_deref()).await {
+                status if status.is_active() => match task_id
+                    .as_deref()
+                    .and_then(|id| tasks.get(id))
+                    .and_then(RequestTaskState::of)
+                {
                     Some(RequestTaskState::AwaitingReview) => PlaylistEntryState::AwaitingReview,
                     _ => PlaylistEntryState::Downloading,
                 },
@@ -637,16 +693,5 @@ impl PlaylistRequests {
             waits.insert(key, wait);
         }
         Ok(waits)
-    }
-
-    /// The state of a request's download, when it has one that reads.
-    async fn task_state(&self, task_id: Option<&str>) -> Option<RequestTaskState> {
-        match self.requests.dispatch.task(task_id?).await {
-            Ok(task) => task.as_ref().and_then(RequestTaskState::of),
-            Err(error) => {
-                tracing::warn!(?error, "playlist request state: task read failed");
-                None
-            }
-        }
     }
 }

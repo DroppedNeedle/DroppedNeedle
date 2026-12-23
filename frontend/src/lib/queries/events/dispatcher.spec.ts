@@ -276,4 +276,55 @@ describe('event dispatcher', () => {
 		expect(swept(['user:user-1', 'wanted', 'list'], { dataUpdatedAt: 1000 })).toBe(false);
 		expect(swept(['user:user-1', 'wanted', 'list'], { dataUpdatedAt: 1500 })).toBe(false);
 	});
+
+	it('wordings for requests_decided follow album vs track request_kind and singular/plural', () => {
+		const { mux, emit } = fakeMux();
+		const events = createEventDispatcher(mux);
+		events.start({ userId: 'user-1', isAdmin: false });
+
+		emit('requests_decided', {
+			event_id: 'ev-track-many',
+			batch_id: 'b-1',
+			name: 'Late Night Drives',
+			request_kind: 'track',
+			approved: 2,
+			rejected: 1
+		});
+		expect(h.toast).toHaveBeenLastCalledWith(
+			expect.objectContaining({
+				message: 'Late Night Drives: 2 of 3 songs approved.',
+				type: 'success'
+			})
+		);
+
+		emit('requests_decided', {
+			event_id: 'ev-track-one',
+			batch_id: 'b-2',
+			name: 'Late Night Drives',
+			request_kind: 'track',
+			approved: 1,
+			rejected: 0
+		});
+		expect(h.toast).toHaveBeenLastCalledWith(
+			expect.objectContaining({
+				message: 'Late Night Drives: 1 of 1 song approved.',
+				type: 'success'
+			})
+		);
+
+		emit('requests_decided', {
+			event_id: 'ev-album-many',
+			batch_id: 'b-3',
+			name: 'Road Trip',
+			request_kind: 'album',
+			approved: 0,
+			rejected: 2
+		});
+		expect(h.toast).toHaveBeenLastCalledWith(
+			expect.objectContaining({
+				message: 'Road Trip: 0 of 2 albums approved.',
+				type: 'info'
+			})
+		);
+	});
 });

@@ -17,7 +17,7 @@ use crate::requests::models::{
     REIMPORTABLE_FILTER, RequestItem, RequestKind, RequestTaskState, WaitingReason,
     WantedActionResponse, WantedItem, WantedRemovalResponse, WantedResponse, WantedRetryingItem,
 };
-use crate::requests::sqlite::WatchChange;
+use crate::requests::sqlite::{WatchChange, row_key};
 use droppedneedle_auth::{Admin, Principal};
 
 /// History page-size cap.
@@ -179,7 +179,7 @@ impl RequestsService {
     }
 
     /// Rows waiting for review that no approval card holds: a card's
-    /// albums are decided on the card.
+    /// albums or songs are decided on the card.
     async fn single_approvals(&self) -> Result<Vec<RequestRecord>, RequestsError> {
         let on_cards = BatchStore::new(self.library.clone()).card_keys().await?;
         Ok(self
@@ -187,7 +187,7 @@ impl RequestsService {
             .pending_approvals()
             .await?
             .into_iter()
-            .filter(|row| !(row.kind == RequestKind::Album && on_cards.contains(&row.key)))
+            .filter(|row| !on_cards.contains(&row_key(row.kind, &row.key)))
             .collect())
     }
 
@@ -232,7 +232,7 @@ impl RequestsService {
         })
     }
 
-    /// The approval cards, oldest first, each with its waiting albums.
+    /// The approval cards, oldest first, each with its waiting albums or songs.
     pub async fn approval_cards(
         &self,
         _admin: &Admin,
@@ -243,19 +243,38 @@ impl RequestsService {
             let source = BatchSource::parse(&card.source).ok_or_else(|| {
                 RequestsError::internal(&format_args!("unknown batch source {}", card.source))
             })?;
+            let request_kind = RequestKind::parse(&card.request_kind).ok_or_else(|| {
+                RequestsError::internal(&format_args!(
+                    "unknown batch request_kind {}",
+                    card.request_kind
+                ))
+            })?;
             let items: Vec<ApprovalCardItem> = batches
                 .card_items(&card.batch_id)
                 .await?
                 .into_iter()
-                .map(|item| ApprovalCardItem {
-                    cover_url: format!(
-                        "/api/v3/covers/release-group/{}?size=250",
-                        item.musicbrainz_id
-                    ),
-                    musicbrainz_id: item.musicbrainz_id,
-                    title: item.album_name,
-                    artist_name: item.artist_name,
-                    song_count: item.song_count,
+                .map(|item| {
+                    let (title, album_title) = match request_kind {
+                        RequestKind::Track => (
+                            item.track_title
+                                .filter(|title| !title.trim().is_empty())
+                                .unwrap_or_else(|| item.album_name.clone()),
+                            Some(item.album_name).filter(|name| !name.trim().is_empty()),
+                        ),
+                        RequestKind::Album => (item.album_name, None),
+                    };
+                    ApprovalCardItem {
+                        cover_url: format!(
+                            "/api/v3/covers/release-group/{}?size=250",
+                            item.release_group_mbid
+                        ),
+                        musicbrainz_id: item.musicbrainz_id,
+                        release_group_mbid: item.release_group_mbid,
+                        title,
+                        album_title,
+                        artist_name: item.artist_name,
+                        song_count: item.song_count,
+                    }
                 })
                 .collect();
             if items.is_empty() {
@@ -264,6 +283,7 @@ impl RequestsService {
             cards.push(ApprovalCard {
                 id: card.batch_id,
                 source,
+                request_kind,
                 name: card.name,
                 requester_name: card.requester_name,
                 created_at: rfc3339(card.created_at),

@@ -4,8 +4,6 @@ use std::collections::{HashMap, HashSet};
 
 use rusqlite::{Connection, OptionalExtension, Params, Transaction, params, params_from_iter};
 
-use super::super::batches::models::BatchOutcome;
-use super::super::batches::store::{BatchWrite, NewBatch};
 use super::super::error::RequestsError;
 use super::super::ledger::{
     BeginOutcome, CancelDecision, QuotaGate, QuotaRefusal, RequestRecord, RequestStatus, Requester,
@@ -99,7 +97,10 @@ fn record_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<RequestRecord> {
 }
 
 /// One full record inside a write transaction, listeners included.
-fn load_record_tx(tx: &Transaction, stored: &str) -> rusqlite::Result<Option<RequestRecord>> {
+pub(super) fn load_record_tx(
+    tx: &Transaction,
+    stored: &str,
+) -> rusqlite::Result<Option<RequestRecord>> {
     let Some(mut record) = tx
         .query_row(sql::RECORD_BY_KEY.text(), params![stored], record_from_row)
         .optional()?
@@ -155,7 +156,7 @@ fn has_room(
 
 /// The refusal `gate` gives `owner`'s asks at `now`, counted once before
 /// any row of the write.
-fn gate_refusal(
+pub(super) fn gate_refusal(
     tx: &Transaction,
     owner: &str,
     gate: Option<QuotaGate>,
@@ -187,7 +188,7 @@ fn is_member_tx(tx: &Transaction, stored: &str, user_id: &str) -> rusqlite::Resu
 /// newcomer; a terminal row is replaced, and its listeners and dismissals
 /// go with it. People who were waiting on the old row keep waiting, and
 /// the new owner waits too, approved when their ask needs no admin.
-fn begin_tx(
+pub(super) fn begin_tx(
     tx: &Transaction,
     mut record: RequestRecord,
     made_from: Option<MadeFrom>,
@@ -312,7 +313,7 @@ fn rearm_stopped_watch(
 /// Attach a listener to a live row, with where they asked when known; they
 /// wait for it from now, `approved` when an admin's grant covers their
 /// join. Terminal and cancelling rows refuse; the generation is untouched.
-fn attach_tx(
+pub(super) fn attach_tx(
     tx: &Transaction,
     stored: &str,
     user_id: &str,
@@ -393,7 +394,7 @@ fn attach_listeners(conn: &Connection, records: &mut [RequestRecord]) -> rusqlit
 /// Durable request ledger.
 #[derive(Clone)]
 pub struct RequestStore {
-    db: AcquireDb,
+    pub(super) db: AcquireDb,
 }
 
 impl RequestStore {
@@ -530,80 +531,6 @@ impl RequestStore {
             })
             .await
             .map_err(|error| lane_error("requests.begin", error))
-    }
-
-    /// File a discovery batch in one write. A batch id already taken
-    /// claims nothing and answers its owner. Otherwise the quota gate
-    /// counts `asker`'s window once, as [`Self::begin_batch`]; then each
-    /// record is claimed, a live row in its way and each of `joins` is
-    /// joined, every album the batch meant to file reads what that came
-    /// to, and the batch is recorded with its albums. A refusal, or a
-    /// batch that filed nothing, writes nothing.
-    pub(crate) async fn file_batch(
-        &self,
-        records: Vec<RequestRecord>,
-        joins: Vec<String>,
-        asker: (String, String),
-        gate: Option<QuotaGate>,
-        mut batch: NewBatch,
-    ) -> Result<BatchWrite, RequestsError> {
-        let now = self.db.now_epoch();
-        self.db
-            .write("requests.batches.file", move |tx| {
-                if let Some(owner) = batch.owner_tx(tx)? {
-                    return Ok(BatchWrite::Taken { owner });
-                }
-                let (user_id, name) = asker;
-                if let Some(refusal) = gate_refusal(tx, &user_id, gate, now)? {
-                    return Ok(BatchWrite::Refused(refusal));
-                }
-                let made_from = batch.made_from;
-                let mut filed = HashSet::new();
-                let mut won = Vec::new();
-                for record in records {
-                    match begin_tx(tx, record, made_from)? {
-                        BeginOutcome::Won(record) => {
-                            filed.insert(record.key.clone());
-                            won.push(record);
-                        }
-                        BeginOutcome::Existing(winner) => {
-                            let stored = row_key(RequestKind::Album, &winner.key);
-                            if attach_tx(tx, &stored, &user_id, Some(&name), now, made_from, false)?
-                            {
-                                tx.execute(sql::OWN_FOLLOW_ROW.text(), params![stored, user_id])?;
-                                filed.insert(winner.key);
-                            }
-                        }
-                    }
-                }
-                for key in joins {
-                    let stored = row_key(RequestKind::Album, &key);
-                    if attach_tx(tx, &stored, &user_id, Some(&name), now, made_from, false)? {
-                        tx.execute(sql::OWN_FOLLOW_ROW.text(), params![stored, user_id])?;
-                        filed.insert(key);
-                    }
-                }
-                if filed.is_empty() {
-                    return Ok(BatchWrite::NothingFiled);
-                }
-                let generations: HashMap<&str, u64> = won
-                    .iter()
-                    .map(|record| (record.key.as_str(), record.generation))
-                    .collect();
-                for item in &mut batch.items {
-                    if item.outcome == BatchOutcome::Requested
-                        && !filed.contains(&item.release_group_mbid)
-                    {
-                        item.outcome = BatchOutcome::NotRequested;
-                    }
-                    item.request_generation =
-                        generations.get(item.release_group_mbid.as_str()).copied();
-                }
-                batch.insert_tx(tx)?;
-                Ok(BatchWrite::Filed { won })
-            })
-            .await
-            .map_err(|error| lane_error("requests.batches.file", error))
     }
 
     /// Claim one row that never refuses for quota: when `hold` is set or
@@ -1003,57 +930,6 @@ impl RequestStore {
             })
             .await
             .map_err(|error| lane_error("requests.claim_approval", error))
-    }
-
-    /// Decide an approval card's albums in one write: each `(key,
-    /// generation, approve)` still waiting at that generation is approved
-    /// as [`Self::claim_approval`] approves, or rejected as
-    /// [`Self::claim_rejection`] rejects. Answers the approved rows as the
-    /// claim left them and how many were rejected; a row that moved on is
-    /// neither.
-    pub(crate) async fn decide_card(
-        &self,
-        claims: Vec<(String, u64, bool)>,
-        reviewer_name: Option<String>,
-        now: u64,
-    ) -> Result<(Vec<RequestRecord>, u32), RequestsError> {
-        self.db
-            .write("requests.decide_card", move |tx| {
-                let mut approved = Vec::new();
-                let mut rejected = 0_u32;
-                for (key, generation, approve) in claims {
-                    let stored = row_key(RequestKind::Album, &key);
-                    let (statement, status) = if approve {
-                        (sql::CLAIM_APPROVAL.text(), RequestStatus::Pending)
-                    } else {
-                        (sql::CLAIM_REJECTION.text(), RequestStatus::Rejected)
-                    };
-                    let changed = tx.execute(
-                        statement,
-                        params![
-                            stored,
-                            status,
-                            reviewer_name,
-                            ms_from_secs(now),
-                            RequestStatus::AwaitingApproval,
-                            to_i64(generation)
-                        ],
-                    )?;
-                    if changed == 0 {
-                        continue;
-                    }
-                    if approve {
-                        waits::approve(tx, &stored)?;
-                        approved.extend(load_record_tx(tx, &stored)?);
-                    } else {
-                        waits::end_request(tx, &stored)?;
-                        rejected += 1;
-                    }
-                }
-                Ok((approved, rejected))
-            })
-            .await
-            .map_err(|error| lane_error("requests.decide_card", error))
     }
 
     /// Claim a rejection: `awaiting_approval` becomes `rejected`, and an

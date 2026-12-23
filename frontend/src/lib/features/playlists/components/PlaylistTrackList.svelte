@@ -9,10 +9,11 @@
 		createKeepSpotifyAlbumMutation,
 		createRequestPlaylistMissingMutation,
 		createRequestPlaylistSongMutation,
+		createRequestPlaylistTracksMutation,
 		createUpdatePlaylistTrackV3Mutation
 	} from '$lib/features/playlists/queries/PlaylistV3Mutations.svelte';
 	import { getPlaylistRequestStateQuery } from '$lib/features/playlists/queries/PlaylistV3Queries.svelte';
-	import { ENTRY_CHIPS, pressMessage } from './requestStates';
+	import { ENTRY_CHIPS, pressMessage, trackPressMessage } from './requestStates';
 	import { refusalText } from './syncStates';
 	import StatusChip from '$lib/ui/StatusChip.svelte';
 	import { createUuid } from '$lib/utils/uuid';
@@ -73,6 +74,7 @@
 	);
 	const pressMutation = createRequestPlaylistMissingMutation();
 	const songMutation = createRequestPlaylistSongMutation();
+	const tracksMutation = createRequestPlaylistTracksMutation();
 	const keepMutation = createKeepSpotifyAlbumMutation();
 	const addAlbum = createAddToLibraryMutation();
 	// Keyed on the entry, so only the rows the server names carry a state.
@@ -150,6 +152,30 @@
 	let lastClickedIndex = $state<number | null>(null);
 	let bulkRemoving = $state(false);
 	let selectionMode = $derived(selectedIds.size > 0);
+	const selectedRequestableIds = $derived(
+		canRequest
+			? [...selectedIds].filter((id) => {
+					const state = entries.get(id)?.state;
+					return state === 'requestable' || state === 'album_in_library';
+				})
+			: []
+	);
+
+	async function requestSelectedTracks() {
+		if (tracksMutation.isPending || selectedRequestableIds.length === 0) return;
+		const entryIds = [...selectedRequestableIds];
+		try {
+			const result = await tracksMutation.mutateAsync({
+				playlistId: playlist.id,
+				idempotencyKey: createUuid(),
+				entryIds
+			});
+			clearSelection();
+			toastStore.show({ message: trackPressMessage(result), type: 'success' });
+		} catch (error) {
+			requestFailed(error, "Couldn't ask for those songs");
+		}
+	}
 
 	const removeTrackMutation = createRemovePlaylistTrackV3Mutation();
 	const removeTracksMutation = createRemovePlaylistTracksV3Mutation();
@@ -715,13 +741,26 @@
 	{#if selectionMode}
 		<div
 			class="pl-selection"
-			style:bottom="calc(var(--ms-bottom-nav-offset) + {playerStore.isPlayerVisible &&
+			style:bottom="calc(var(--ms-bottom-nav-offset, 0px) + {playerStore.isPlayerVisible &&
 			playerStore.nowPlaying
-				? 'var(--ms-player-height) + '
+				? 'var(--ms-player-clearance, var(--ms-player-height, 0px)) + '
 				: ''}0.75rem)"
 			transition:fly={{ y: 40, duration: 200 }}
 		>
 			<span class="pl-selection__count">{selectedIds.size} selected</span>
+			{#if canRequest && selectedRequestableIds.length > 0}
+				<Button
+					variant="outline"
+					size="sm"
+					icon={Download}
+					loading={tracksMutation.isPending}
+					disabled={bulkRemoving}
+					onclick={() => void requestSelectedTracks()}
+				>
+					Request {selectedRequestableIds.length}
+					{selectedRequestableIds.length === 1 ? 'song' : 'songs'}
+				</Button>
+			{/if}
 			<Button variant="ghost" size="sm" icon={X} onclick={clearSelection}>Deselect</Button>
 			<Button
 				variant="danger"
@@ -989,5 +1028,21 @@
 		font-weight: 600;
 		letter-spacing: 0.12em;
 		text-transform: uppercase;
+	}
+	@media (max-width: 639px) {
+		.pl-selection {
+			left: 0.75rem;
+			right: 0.75rem;
+			translate: none;
+			width: auto;
+			flex-wrap: wrap;
+			justify-content: center;
+			gap: 0.5rem;
+			padding: 0.5rem 0.75rem;
+			white-space: normal;
+		}
+		.pl-selection :global(.btn) {
+			min-height: 2.75rem;
+		}
 	}
 </style>

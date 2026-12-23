@@ -19,7 +19,7 @@ use crate::requests::models::{ClearHistoryResponse, RequestKind};
 use crate::requests::settle::land_held;
 use crate::requests::sqlite::{lane_error, row_key};
 use droppedneedle_auth::{Admin, Principal};
-use droppedneedle_kernel::events::{RequestsDecided, UserNotice, new_event_id};
+use droppedneedle_kernel::events::{RequestBatchKind, RequestsDecided, UserNotice, new_event_id};
 
 /// How an admin's stop of one row's download ended.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -342,25 +342,35 @@ impl RequestsService {
         let now = self.now_epoch();
         let (approved, rejected) = self
             .store
-            .decide_card(claims, Some(admin.username_display().to_owned()), now)
+            .decide_card(
+                head.request_kind,
+                claims,
+                Some(admin.username_display().to_owned()),
+                now,
+            )
             .await?;
         let approved_count = u32::try_from(approved.len()).unwrap_or(u32::MAX);
         // The requester hears as soon as the decision is written, whatever
         // starting the downloads then comes to.
         if approved_count > 0 || rejected > 0 {
+            let request_kind = match head.request_kind {
+                RequestKind::Album => RequestBatchKind::Album,
+                RequestKind::Track => RequestBatchKind::Track,
+            };
             self.events.notify(
                 &head.user_id,
                 UserNotice::RequestsDecided(RequestsDecided {
                     event_id: new_event_id(),
                     batch_id: head.id.clone(),
                     name: head.name.clone(),
+                    request_kind,
                     approved: approved_count,
                     rejected,
                 }),
             );
         }
         for claimed in &approved {
-            self.start_card_album(admin, claimed, now).await;
+            self.start_card_item(admin, claimed, now).await;
         }
         Ok(CardDecisionResult {
             approved: approved_count,
@@ -369,22 +379,17 @@ impl RequestsService {
         })
     }
 
-    /// Start the download of one album a card approved. A busy database
+    /// Start the download of one album or song a card approved. A busy database
     /// leaves it to the waiting pass; a dispatch that fails reads failed,
     /// as a single approval's does.
-    async fn start_card_album(&self, admin: &Admin, claimed: &RequestRecord, now: u64) {
+    async fn start_card_item(&self, admin: &Admin, claimed: &RequestRecord, now: u64) {
         let owner = claimed
             .user_id
             .clone()
             .unwrap_or_else(|| admin.user_id().to_owned());
         let request = stored_dispatch(claimed, DispatchOrigin::Approval, &owner);
         match self
-            .dispatch_and_link(
-                RequestKind::Album,
-                &claimed.key,
-                &request,
-                claimed.generation,
-            )
+            .dispatch_and_link(claimed.kind, &claimed.key, &request, claimed.generation)
             .await
         {
             Ok(Dispatched::Linked(_) | Dispatched::Stale) => {}
@@ -392,7 +397,8 @@ impl RequestsService {
             | Err(RequestsError::Busy { .. }) => {
                 tracing::info!(
                     key = %claimed.key,
-                    "approved album left to the waiting pass: the database was busy"
+                    kind = claimed.kind.as_str(),
+                    "approved request left to the waiting pass: the database was busy"
                 );
             }
             Ok(Dispatched::Failed(DispatchError::Failed(cause))) => {
@@ -400,7 +406,7 @@ impl RequestsService {
                 if let Err(error) = self
                     .store
                     .update_status(
-                        RequestKind::Album,
+                        claimed.kind,
                         &claimed.key,
                         RequestStatus::Failed,
                         Some(now),
@@ -408,11 +414,21 @@ impl RequestsService {
                     )
                     .await
                 {
-                    tracing::warn!(key = %claimed.key, ?error, "approved album not marked failed");
+                    tracing::warn!(
+                        key = %claimed.key,
+                        kind = claimed.kind.as_str(),
+                        ?error,
+                        "approved request not marked failed"
+                    );
                 }
             }
             Err(error) => {
-                tracing::warn!(key = %claimed.key, ?error, "approved album did not start");
+                tracing::warn!(
+                    key = %claimed.key,
+                    kind = claimed.kind.as_str(),
+                    ?error,
+                    "approved request did not start"
+                );
             }
         }
     }

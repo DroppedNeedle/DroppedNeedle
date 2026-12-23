@@ -693,88 +693,104 @@ droppedneedle_kernel::sql! {
     /// Who owns discovery batch `?1`.
     pub(crate) BATCH_OWNER = "SELECT user_id FROM acquire_discovery_batches WHERE id = ?1";
     /// One request batch (`?1`): `(id, user, name, section, created_at,
-    /// source)`.
-    pub(crate) BATCH_HEAD = "SELECT id, user_id, name, source_section, created_at, source \
-         FROM acquire_discovery_batches WHERE id = ?1";
+    /// source, request_kind)`.
+    pub(crate) BATCH_HEAD = "SELECT id, user_id, name, source_section, created_at, source, \
+         request_kind FROM acquire_discovery_batches WHERE id = ?1";
     /// User `?1`'s request batches from source `?2`, newest first.
     pub(crate) BATCHES_OF_USER = "SELECT id, user_id, name, source_section, created_at, \
-         source FROM acquire_discovery_batches WHERE user_id = ?1 AND source = ?2 \
+         source, request_kind FROM acquire_discovery_batches WHERE user_id = ?1 AND source = ?2 \
          ORDER BY created_at DESC, id";
-    /// Batch `?1`'s albums with the live state of each album's request:
-    /// `(group, artist id, album, artist, outcome, request status, songs)`.
-    pub(crate) BATCH_ITEMS = "SELECT i.release_group_mbid, i.artist_mbid, i.album_name, \
-             i.artist_name, i.outcome, h.status, i.song_count \
+    /// Batch `?1`'s items with the live state of each item's request:
+    /// `(item key, group, recording, artist id, album, artist, track title,
+    /// outcome, request status, songs)`.
+    pub(crate) BATCH_ITEMS = "SELECT i.item_key, i.release_group_mbid, i.recording_mbid, \
+             i.artist_mbid, i.album_name, i.artist_name, i.track_title, i.outcome, h.status, \
+             i.song_count \
          FROM acquire_discovery_batch_items i \
-         LEFT JOIN request_history h ON h.musicbrainz_id_lower = lower(i.release_group_mbid) \
-             AND h.request_kind = 'album' \
-         WHERE i.batch_id = ?1 ORDER BY i.added_at, i.album_name";
-    /// Albums of all batches in JSON array `?1`, with the live state of each
-    /// album's request: `(batch id, group, artist id, album, artist, outcome,
-    /// request status, songs)`.
-    pub(crate) BATCH_ITEMS_FOR_BATCHES = "SELECT i.batch_id, i.release_group_mbid, \
-             i.artist_mbid, i.album_name, i.artist_name, i.outcome, h.status, i.song_count \
+         LEFT JOIN request_history h ON h.musicbrainz_id_lower = i.item_key \
+         WHERE i.batch_id = ?1 ORDER BY i.added_at, i.rowid";
+    /// Items of all batches in JSON array `?1`, with the live state of each
+    /// item's request.
+    pub(crate) BATCH_ITEMS_FOR_BATCHES = "SELECT i.batch_id, i.item_key, i.release_group_mbid, \
+             i.recording_mbid, i.artist_mbid, i.album_name, i.artist_name, i.track_title, \
+             i.outcome, h.status, i.song_count \
          FROM acquire_discovery_batch_items i \
-         LEFT JOIN request_history h ON h.musicbrainz_id_lower = lower(i.release_group_mbid) \
-             AND h.request_kind = 'album' \
+         LEFT JOIN request_history h ON h.musicbrainz_id_lower = i.item_key \
          WHERE i.batch_id IN (SELECT value FROM json_each(?1)) \
-         ORDER BY i.batch_id, i.added_at, i.album_name";
+         ORDER BY i.batch_id, i.added_at, i.rowid";
     /// Record one request batch.
     pub(crate) INSERT_BATCH = "INSERT INTO acquire_discovery_batches (id, user_id, name, \
-         source_section, created_at, made_from, source) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)";
-    /// Record one album of a request batch.
+         source_section, created_at, made_from, source, request_kind) \
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)";
+    /// Record one item of a request batch.
     pub(crate) INSERT_BATCH_ITEM = "INSERT INTO acquire_discovery_batch_items (batch_id, \
-         release_group_mbid, artist_mbid, album_name, artist_name, outcome, added_at, \
-         song_count, request_generation) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)";
-    /// Batch album `i` of batch `b` and the request `h` its press made: the
-    /// same album, the generation the filing won and the presser's own, so
-    /// a later request for the album is never the card's.
-    fragment CARD_REQUEST = "h.musicbrainz_id_lower = lower(i.release_group_mbid) \
-         AND h.request_kind = 'album' AND h.generation = i.request_generation \
+         item_key, release_group_mbid, recording_mbid, artist_mbid, album_name, artist_name, \
+         track_title, outcome, added_at, song_count, request_generation) \
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)";
+    /// Batch item `i` of batch `b` and the request `h` its press made: the
+    /// same key and kind, the generation the filing won and the presser's
+    /// own, so a later request for the item is never the card's.
+    fragment CARD_REQUEST = "h.musicbrainz_id_lower = i.item_key \
+         AND h.request_kind = b.request_kind AND h.generation = i.request_generation \
          AND h.user_id = b.user_id";
-    /// The playlist batches with an album whose request waits for
-    /// approval, oldest first: the approval cards.
-    pub(crate) WAITING_CARDS = "SELECT b.id AS batch_id, b.source, b.name, b.created_at, \
-         COALESCE(u.display_name, u.username, '') AS requester_name \
-         FROM acquire_discovery_batches b LEFT JOIN auth_users u ON u.id = b.user_id \
-         WHERE b.source = 'playlist' AND EXISTS (SELECT 1 \
-           FROM acquire_discovery_batch_items i JOIN request_history h ON " + CARD_REQUEST + " \
-           WHERE i.batch_id = b.id AND i.outcome = 'requested' \
-           AND h.status = 'awaiting_approval') \
+    /// The playlist batches with an item whose request waits for approval,
+    /// oldest first: the approval cards. Driven from `request_history` so
+    /// SQLite seeks `status = 'awaiting_approval'` then `item_key` even
+    /// without `sqlite_stat1`.
+    pub(crate) WAITING_CARDS = "SELECT DISTINCT b.id AS batch_id, b.source, b.request_kind, \
+         b.name, b.created_at, COALESCE(u.display_name, u.username, '') AS requester_name \
+         FROM request_history h \
+         CROSS JOIN acquire_discovery_batch_items i ON i.item_key = h.musicbrainz_id_lower \
+         JOIN acquire_discovery_batches b ON b.id = i.batch_id \
+         LEFT JOIN auth_users u ON u.id = b.user_id \
+         WHERE h.status = 'awaiting_approval' AND b.source = 'playlist' \
+           AND i.outcome = 'requested' AND h.request_kind = b.request_kind \
+           AND h.generation = i.request_generation AND h.user_id = b.user_id \
          ORDER BY b.created_at, b.id";
     /// One approval card.
     pub(crate) row WaitingCard for [WAITING_CARDS] {
         batch_id: String,
         source: String,
+        request_kind: String,
         name: String,
         created_at: i64,
         requester_name: String,
     }
-    /// Playlist batch `?1`'s albums whose requests wait for approval, in
+    /// Playlist batch `?1`'s items whose requests wait for approval, in
     /// the press's order, each with its request's generation.
-    pub(crate) CARD_ITEMS = "SELECT lower(i.release_group_mbid) AS musicbrainz_id, \
-         i.album_name, i.artist_name, i.song_count, h.generation \
+    pub(crate) CARD_ITEMS = "SELECT CASE WHEN b.request_kind = 'track' \
+             THEN lower(COALESCE(i.recording_mbid, '')) \
+             ELSE lower(i.release_group_mbid) END AS musicbrainz_id, \
+         lower(i.release_group_mbid) AS release_group_mbid, \
+         i.album_name, i.artist_name, i.track_title, i.song_count, h.generation \
          FROM acquire_discovery_batch_items i JOIN acquire_discovery_batches b ON b.id = i.batch_id \
          JOIN request_history h ON " + CARD_REQUEST + " \
          WHERE i.batch_id = ?1 AND b.source = 'playlist' AND i.outcome = 'requested' \
            AND h.status = 'awaiting_approval' \
          ORDER BY i.added_at, i.rowid";
-    /// One album waiting on an approval card.
+    /// One item waiting on an approval card.
     pub(crate) row CardItem for [CARD_ITEMS] {
         musicbrainz_id: String,
+        release_group_mbid: String,
         album_name: String,
         artist_name: String,
+        track_title: Option<String>,
         song_count: Option<u32>,
         generation: i64,
     }
-    /// The album keys waiting for approval on an approval card.
-    pub(crate) CARD_KEYS = "SELECT DISTINCT lower(i.release_group_mbid) \
-         FROM acquire_discovery_batch_items i JOIN acquire_discovery_batches b ON b.id = i.batch_id \
-         JOIN request_history h ON " + CARD_REQUEST + " \
-         WHERE b.source = 'playlist' AND i.outcome = 'requested' \
-           AND h.status = 'awaiting_approval'";
-    /// Drop album `?2` from batch `?1`.
+    /// The stored request keys waiting for approval on any approval card.
+    /// Driven from `request_history` so SQLite seeks `status = 'awaiting_approval'`
+    /// then `item_key`.
+    pub(crate) CARD_KEYS = "SELECT DISTINCT i.item_key \
+         FROM request_history h \
+         CROSS JOIN acquire_discovery_batch_items i ON i.item_key = h.musicbrainz_id_lower \
+         JOIN acquire_discovery_batches b ON b.id = i.batch_id \
+         WHERE h.status = 'awaiting_approval' AND b.source = 'playlist' \
+           AND i.outcome = 'requested' AND h.request_kind = b.request_kind \
+           AND h.generation = i.request_generation AND h.user_id = b.user_id";
+    /// Drop item `?2` (`item_key`) from batch `?1`.
     pub(crate) DELETE_BATCH_ITEM = "DELETE FROM acquire_discovery_batch_items \
-         WHERE batch_id = ?1 AND release_group_mbid = ?2";
+         WHERE batch_id = ?1 AND item_key = ?2";
     /// Drop batch `?1` once it holds no albums.
     pub(crate) DELETE_EMPTY_BATCH = "DELETE FROM acquire_discovery_batches WHERE id = ?1 \
          AND NOT EXISTS (SELECT 1 FROM acquire_discovery_batch_items WHERE batch_id = ?1)";

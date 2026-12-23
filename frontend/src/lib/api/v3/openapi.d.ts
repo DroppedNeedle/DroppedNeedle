@@ -8640,6 +8640,28 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v3/playlists/{playlist_id}/request-tracks": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Ask for the playlist's missing songs individually (including missing songs
+         *     on partially owned albums), or with `entry_ids` for those ticked entries
+         *     only. When every eligible song already has a recording MBID, files inline
+         *     with zero MusicBrainz calls; otherwise queues a background resolution job.
+         */
+        post: operations["request_tracks_handler"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v3/playlists/{playlist_id}/resolve-sources": {
         parameters: {
             query?: never;
@@ -14386,40 +14408,52 @@ export interface components {
             /** @description Batch count. */
             count: number;
         };
-        /** @description One press's albums waiting for approval, decided together. */
+        /** @description One press's albums or songs waiting for approval, decided together. */
         ApprovalCard: {
             /** @description When (RFC 3339). */
             created_at: string;
             /** @description The batch id. */
             id: string;
-            /** @description Every waiting album, in the press's order. */
+            /** @description Every waiting item, in the press's order. */
             items: components["schemas"]["ApprovalCardItem"][];
             /** @description The playlist's name when it was pressed. */
             name: string;
+            /** @description Whether this card holds albums or individual songs. */
+            request_kind: components["schemas"]["RequestKind"];
             /** @description Who pressed it. */
             requester_name: string;
             /** @description Where the press came from. */
             source: components["schemas"]["BatchSource"];
             /**
              * Format: int32
-             * @description Albums still waiting.
+             * @description Items still waiting.
              */
             waiting: number;
         };
-        /** @description One album waiting for approval on a card. */
+        /** @description One album or song waiting for approval on a card. */
         ApprovalCardItem: {
+            /** @description Album title for track cards; `None` for album cards. */
+            album_title?: string | null;
             /** @description Artist name. */
             artist_name: string;
             /** @description The album's cover route. */
             cover_url: string;
-            /** @description MusicBrainz release-group id. */
+            /**
+             * @description MusicBrainz release-group id for album cards, or recording id for track
+             *     cards. This is the id sent in [`CardDecision::approve`].
+             */
             musicbrainz_id: string;
             /**
+             * @description MusicBrainz release-group id of the item's album (used for album covers
+             *     and cache invalidation on both album and track cards).
+             */
+            release_group_mbid: string;
+            /**
              * Format: int32
-             * @description How many of the playlist's songs it carries.
+             * @description How many of the playlist's songs it carries (album cards only).
              */
             song_count?: number | null;
-            /** @description Album title. */
+            /** @description Album title for album cards, or song title for track cards. */
             title: string;
         };
         /** @description The approval cards, oldest first. */
@@ -27680,6 +27714,14 @@ export interface components {
              * @description Albums a press would ask for.
              */
             requestable_albums: number;
+            /**
+             * Format: int32
+             * @description Missing songs (including songs on partially owned albums) that a
+             *     bulk song press would consider.
+             */
+            requestable_songs: number;
+            /** @description The playlist's bulk song-request job, while running or after it failed. */
+            track_request_job?: null | components["schemas"]["PlaylistTrackJobState"];
         };
         /** @description Body requesting playlist suggestions. */
         PlaylistSuggestionsRequest: {
@@ -27972,6 +28014,98 @@ export interface components {
             track_number?: number | null;
             /** @description Library track source id, when resolved. */
             track_source_id?: string | null;
+        };
+        /**
+         * @description Where a playlist's background song-request job stands, while running or
+         *     after it failed.
+         */
+        PlaylistTrackJobState: {
+            /**
+             * Format: int32
+             * @description Songs checked so far.
+             */
+            resolved: number;
+            /** @enum {string} */
+            state: "running";
+            /**
+             * Format: int32
+             * @description Total eligible songs to check.
+             */
+            total: number;
+        } | {
+            /** @description Why. */
+            reason: components["schemas"]["TrackRequestFailureReason"];
+            /** @enum {string} */
+            state: "failed";
+        };
+        /** @description Body asking for a playlist's missing songs individually. */
+        PlaylistTrackRequestBody: {
+            /**
+             * @description Ask only for these playlist entries (1..=300); omitted asks for all
+             *     eligible missing songs on the playlist.
+             */
+            entry_ids?: string[] | null;
+            /**
+             * @description A UUID naming this press. Sending the same key again answers what
+             *     the first press filed (or queued) instead of filing again.
+             */
+            idempotency_key: string;
+        };
+        /**
+         * @description What a bulk song press did: filed inline when every eligible song already
+         *     knew its recording, or queued a background lookup job when recordings still
+         *     need to be resolved on MusicBrainz.
+         */
+        PlaylistTrackRequestResult: {
+            /**
+             * Format: int32
+             * @description Songs someone has already asked for.
+             */
+            already_requested: number;
+            /** @description The batch the press filed. */
+            batch_id?: string | null;
+            /**
+             * Format: int32
+             * @description Songs the server already holds (joined the caller's library).
+             */
+            in_library: number;
+            /** @description True when the asks wait for an admin's approval. */
+            needs_approval: boolean;
+            /**
+             * Format: int32
+             * @description Songs past the per-press cap; pressing again asks for them.
+             */
+            over_cap: number;
+            /**
+             * Format: int32
+             * @description Songs left out because the caller's request quota is spent.
+             */
+            over_quota: number;
+            /**
+             * Format: int32
+             * @description Songs whose last request was rejected; not asked for again.
+             */
+            rejected_before: number;
+            /**
+             * Format: int32
+             * @description Songs asked for.
+             */
+            requested: number;
+            /** @enum {string} */
+            state: "completed";
+            /**
+             * Format: int32
+             * @description Songs that could not be matched to a recording on their album.
+             */
+            unresolved: number;
+        } | {
+            /** @enum {string} */
+            state: "queued";
+            /**
+             * Format: int32
+             * @description Total eligible songs the job will check.
+             */
+            total: number;
         };
         /** @description Settings-completion poll answer: the raw auth token, untouched. */
         PlexConnectPollResult: {
@@ -30011,6 +30145,11 @@ export interface components {
          */
         ReplayGainMode: "preserve" | "fill_missing" | "replace";
         /**
+         * @description What kind of items a decided approval card held.
+         * @enum {string}
+         */
+        RequestBatchKind: "album" | "track";
+        /**
          * @description `request_imported`: another user (a curator) imported an album this
          *     user had requested.
          */
@@ -30195,12 +30334,12 @@ export interface components {
         RequestedControl: "none" | "pause" | "stop";
         /**
          * @description `requests_decided`: an admin decided one of the user's approval cards,
-         *     the albums one playlist press asked for.
+         *     the albums or songs one playlist press asked for.
          */
         RequestsDecided: {
             /**
              * Format: int32
-             * @description Albums approved.
+             * @description Items approved.
              */
             approved: number;
             /** @description The card's batch. */
@@ -30211,9 +30350,11 @@ export interface components {
             name: string;
             /**
              * Format: int32
-             * @description Albums rejected.
+             * @description Items rejected.
              */
             rejected: number;
+            /** @description Whether the card held albums or individual songs. */
+            request_kind: components["schemas"]["RequestBatchKind"];
         };
         /**
          * @description Personal-mix refresh outcome. The schema renames to avoid discover's
@@ -33972,6 +34113,11 @@ export interface components {
             /** @description Track title. */
             title: string;
         };
+        /**
+         * @description Why a background playlist song-request job failed.
+         * @enum {string}
+         */
+        TrackRequestFailureReason: "unavailable" | "storage_full" | "quota_exceeded" | "other";
         /** @description One smart filter rule evaluated against a library track. */
         TrackRule: {
             /** @enum {string} */
@@ -60838,6 +60984,87 @@ export interface operations {
             };
             /** @description No such playlist the caller may edit */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    request_tracks_handler: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Playlist id */
+                playlist_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PlaylistTrackRequestBody"];
+            };
+        };
+        responses: {
+            /** @description Filed inline or queued in the background */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PlaylistTrackRequestResult"];
+                };
+            };
+            /** @description The idempotency key is not a UUID, another press's, or entry_ids is invalid */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Not authenticated */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Storage full (STORAGE_FULL) */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description No such playlist the caller may edit, or none of entry_ids belong to it */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description A bulk song request is already running for this playlist (TRACK_REQUEST_RUNNING) */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Request quota spent (QUOTA_EXCEEDED) */
+            429: {
                 headers: {
                     [name: string]: unknown;
                 };

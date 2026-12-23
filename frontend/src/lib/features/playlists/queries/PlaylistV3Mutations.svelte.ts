@@ -30,6 +30,7 @@ export type ImportPlaylistBodyV3 = components['schemas']['ImportPlaylistBody'];
 export type ImportPlaylistResponseV3 = components['schemas']['ImportPlaylistResponse'];
 export type ImportUnmatchedReasonV3 = components['schemas']['ImportUnmatchedReason'];
 export type PlaylistRequestResultV3 = components['schemas']['PlaylistRequestResult'];
+export type PlaylistTrackRequestResultV3 = components['schemas']['PlaylistTrackRequestResult'];
 const list = () => [playlistListChanged(authStore.user?.id)];
 const detail = (id: string) => [playlistChanged(authStore.user?.id, id)];
 const listAndDetail = (id: string) => [...list(), ...detail(id)];
@@ -59,6 +60,22 @@ export const createRequestPlaylistMissingMutation = () =>
 					path: { playlist_id: vars.playlistId }
 				}),
 				{ idempotency_key: vars.idempotencyKey, entry_id: vars.entryId ?? null }
+			),
+		effects: requested
+	}));
+
+/**
+ * Ask for a playlist's missing songs individually, or with `entryIds` only
+ * those ticked rows. The caller makes `idempotencyKey` once per press.
+ */
+export const createRequestPlaylistTracksMutation = () =>
+	createAppMutation(() => ({
+		mutationFn: (vars: { playlistId: string; idempotencyKey: string; entryIds?: string[] }) =>
+			api.v3.POST(
+				v3('/api/v3/playlists/{playlist_id}/request-tracks', {
+					path: { playlist_id: vars.playlistId }
+				}),
+				{ idempotency_key: vars.idempotencyKey, entry_ids: vars.entryIds ?? null }
 			),
 		effects: requested
 	}));

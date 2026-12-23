@@ -15,6 +15,7 @@
 //! integer milliseconds, converted only by [`ms_from_secs`] and
 //! [`secs_from_ms`].
 
+mod batches;
 mod editions;
 mod mixes;
 mod requests;

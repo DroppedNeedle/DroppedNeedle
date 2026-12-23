@@ -50,6 +50,7 @@ pub use model::{
     ActivityChanged, AutoDownloadEnqueued, CacheSyncProgress, ConcertsNew, DownloadProgress,
     DownloadsChanged, DropImportUpdated, Event, LayoutPolicyChanged, LayoutSharedChanged,
     LibraryChangeReason, LibraryChanged, NowPlayingEntry, NowPlayingSnapshot, PersonalMixRefreshed,
-    PlayQueueChanged, PlaylistImported, PlaylistSyncChanged, RequestImported, RequestsDecided,
-    SearchJobUpdated, StreamEvent, StreamHello, UserNotice, WantedNotice, new_event_id,
+    PlayQueueChanged, PlaylistImported, PlaylistSyncChanged, RequestBatchKind, RequestImported,
+    RequestsDecided, SearchJobUpdated, StreamEvent, StreamHello, UserNotice, WantedNotice,
+    new_event_id,
 };

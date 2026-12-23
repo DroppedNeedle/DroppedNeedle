@@ -736,6 +736,10 @@ const SHIPPED: &[(&str, &str)] = &[
         "0237_css_theme_sharing.sql",
         "e5e115b7201c52a41b4bad29f47320776642058c2e2c780b0468d65720f3bce4",
     ),
+    (
+        "0238_playlist_track_batches.sql",
+        "2e9a55cca1d41a91d963530a0c693c54a038e6d86945fe45cb14bea8008f1794",
+    ),
 ];
 
 /// 0232 adds `local_albums.indexed_track_count`, backfills it from indexed
@@ -2893,6 +2897,115 @@ fn css_theme_sharing_upgrade_keeps_phase_one_themes_private() {
         index_sql,
         "CREATE INDEX app_css_themes_shared ON app_css_themes (name_folded, id) WHERE visibility = 'shared'",
         "the partial shared-browse index lands"
+    );
+}
+
+/// 0238 adds `request_kind` to `acquire_discovery_batches` and rebuilds
+/// `acquire_discovery_batch_items` keyed on `(batch_id, item_key)` so track
+/// batches can store multiple songs from the same album while existing album
+/// rows carry over with `item_key = lower(release_group_mbid)` and preserved
+/// rowids.
+#[test]
+fn playlist_track_batches_upgrade_rebuilds_items_and_keeps_rows() {
+    let at = MIGRATIONS
+        .iter()
+        .position(|m| m.version == 238)
+        .expect("migration 238");
+    let conn = migrate(
+        Connection::open_in_memory().unwrap(),
+        &Chain::new(&MIGRATIONS[..at], None),
+    )
+    .unwrap();
+    assert_eq!(scalar(&conn, "PRAGMA user_version"), 237);
+    conn.execute_batch(
+        "PRAGMA foreign_keys = ON;
+         INSERT INTO auth_users (id, display_name, role, created_at) VALUES ('u1', 'Ada', 'user', 1);
+         INSERT INTO acquire_discovery_batches (id, user_id, name, source_section, created_at, source)
+             VALUES ('b1', 'u1', 'Road Trip', '', 1000, 'playlist');
+         INSERT INTO acquire_discovery_batch_items
+             (rowid, batch_id, release_group_mbid, artist_mbid, album_name, artist_name, outcome,
+              added_at, song_count, request_generation)
+         VALUES
+             (17, 'b1', 'A0000000-0000-4000-8000-000000000001', 'ar1', 'Harbour Lights',
+              'Willow Fen', 'requested', 1000, 2, 3);",
+    )
+    .unwrap();
+
+    let conn = migrate(conn, &Chain::new(&MIGRATIONS[..=at], None)).unwrap();
+    conn.execute_batch("PRAGMA foreign_keys = ON").unwrap();
+    assert_eq!(scalar(&conn, "PRAGMA user_version"), 238);
+
+    let fresh = migrate(
+        Connection::open_in_memory().unwrap(),
+        &Chain::new(&MIGRATIONS[..=at], None),
+    )
+    .unwrap();
+    assert_eq!(
+        schema_rows(&conn),
+        schema_rows(&fresh),
+        "upgrade schema equals fresh schema"
+    );
+
+    assert_eq!(
+        texts(
+            &conn,
+            "SELECT request_kind FROM acquire_discovery_batches WHERE id = 'b1'",
+            []
+        ),
+        ["album"],
+        "existing batches default to album"
+    );
+    assert_eq!(
+        texts(
+            &conn,
+            "SELECT rowid || ':' || item_key || ':' || release_group_mbid || ':' || \
+             COALESCE(recording_mbid, 'null') || ':' || COALESCE(track_title, 'null') || ':' || \
+             song_count || ':' || request_generation \
+             FROM acquire_discovery_batch_items WHERE batch_id = 'b1'",
+            []
+        ),
+        ["17:a0000000-0000-4000-8000-000000000001:A0000000-0000-4000-8000-000000000001:null:null:2:3"],
+        "existing album batch item preserves rowid and backfills lowercased item_key"
+    );
+
+    // Track batch allows two songs from the same release group.
+    conn.execute_batch(
+        "INSERT INTO acquire_discovery_batches (id, user_id, name, created_at, source, request_kind)
+             VALUES ('b2', 'u1', 'Songs', 2000, 'playlist', 'track');
+         INSERT INTO acquire_discovery_batch_items
+             (batch_id, item_key, release_group_mbid, recording_mbid, album_name, artist_name,
+              track_title, outcome, added_at, request_generation)
+         VALUES
+             ('b2', 'track:11111111-1111-4111-8111-111111111111',
+              'a0000000-0000-4000-8000-000000000001',
+              '11111111-1111-4111-8111-111111111111',
+              'Harbour Lights', 'Willow Fen', 'Paper Lanterns', 'requested', 2000, 1),
+             ('b2', 'track:22222222-2222-4222-8222-222222222222',
+              'a0000000-0000-4000-8000-000000000001',
+              '22222222-2222-4222-8222-222222222222',
+              'Harbour Lights', 'Willow Fen', 'Salt Road', 'requested', 2000, 1);",
+    )
+    .unwrap();
+
+    // CHECK constraints enforce closed values and lowercased non-empty item_key.
+    for bad in [
+        "UPDATE acquire_discovery_batches SET request_kind = 'artist' WHERE id = 'b2'",
+        "INSERT INTO acquire_discovery_batch_items (batch_id, item_key, release_group_mbid, outcome, added_at) \
+         VALUES ('b2', '', 'rg', 'requested', 1)",
+        "INSERT INTO acquire_discovery_batch_items (batch_id, item_key, release_group_mbid, outcome, added_at) \
+         VALUES ('b2', 'UPPER', 'rg', 'requested', 1)",
+    ] {
+        let err = conn.execute(bad, []).unwrap_err().to_string();
+        assert!(err.contains("CHECK"), "{bad}: {err}");
+    }
+
+    // Cascade delete from auth_users cleans up both tables.
+    conn.execute("DELETE FROM auth_users WHERE id = 'u1'", [])
+        .unwrap();
+    assert_eq!(scalar(&conn, "SELECT COUNT(*) FROM acquire_discovery_batches"), 0);
+    assert_eq!(
+        scalar(&conn, "SELECT COUNT(*) FROM acquire_discovery_batch_items"),
+        0
     );
 }
 
@@ -9679,6 +9792,7 @@ fn state_columns() -> Vec<StateColumn> {
         // acquire
         state("acquire_discovery_batch_items", "outcome", &BatchOutcome::ALL, BatchOutcome::as_str),
         state("acquire_discovery_batches", "made_from", &MadeFrom::ALL, MadeFrom::as_str),
+        state("acquire_discovery_batches", "request_kind", &RequestKind::ALL, RequestKind::as_str),
         state("acquire_discovery_batches", "source", &BatchSource::ALL, BatchSource::as_str),
         state("acquire_held_entries", "origin", &EntryOrigin::ALL, EntryOrigin::as_str),
         state("acquire_held_entries", "state", &EntryState::ALL, EntryState::as_str),

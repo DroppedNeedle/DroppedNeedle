@@ -13,7 +13,10 @@ use droppedneedle_kernel::error::ApiError;
 use droppedneedle_kernel::extract::ValidJson;
 use droppedneedle_kernel::mount::{Routes, routes};
 
-use super::models::{PlaylistRequestBody, PlaylistRequestResult, PlaylistRequestState};
+use super::models::{
+    PlaylistRequestBody, PlaylistRequestResult, PlaylistRequestState, PlaylistTrackRequestBody,
+    PlaylistTrackRequestResult,
+};
 use super::{PlaylistRequestError, PlaylistRequests};
 use crate::requests::models::TrackIntakeResponse;
 
@@ -23,6 +26,8 @@ pub const NO_ALBUM_YET: &str = "NO_ALBUM_YET";
 pub const SONG_NOT_ON_ALBUM: &str = "SONG_NOT_ON_ALBUM";
 /// The song has a library file or a source it plays from.
 pub const ALREADY_PLAYABLE: &str = "ALREADY_PLAYABLE";
+/// A bulk song-request job is already running for this playlist.
+pub const TRACK_REQUEST_RUNNING: &str = "TRACK_REQUEST_RUNNING";
 
 impl From<PlaylistRequestError> for ApiError {
     fn from(error: PlaylistRequestError) -> Self {
@@ -43,6 +48,11 @@ impl From<PlaylistRequestError> for ApiError {
                 ALREADY_PLAYABLE,
                 "This song can already be played",
             ),
+            PlaylistRequestError::TrackRequestRunning => ApiError::new(
+                StatusCode::CONFLICT,
+                TRACK_REQUEST_RUNNING,
+                "A song request is already running for this playlist",
+            ),
             PlaylistRequestError::Requests(error) => error.into(),
             PlaylistRequestError::Catalog(error) => error.into(),
         }
@@ -54,6 +64,7 @@ impl From<PlaylistRequestError> for ApiError {
 pub fn routes() -> Routes<Arc<PlaylistRequests>> {
     Routes::new()
         .user(routes!(request_missing_handler))
+        .user(routes!(request_tracks_handler))
         .user(routes!(request_song_handler))
         .user(routes!(request_state_handler))
 }
@@ -86,6 +97,36 @@ pub async fn request_missing_handler(
     ValidJson(body): ValidJson<PlaylistRequestBody>,
 ) -> Result<(StatusCode, Json<PlaylistRequestResult>), ApiError> {
     let result = state.request_missing(&user, &playlist_id, &body).await?;
+    Ok((StatusCode::ACCEPTED, Json(result)))
+}
+
+/// Ask for the playlist's missing songs individually (including missing songs
+/// on partially owned albums), or with `entry_ids` for those ticked entries
+/// only. When every eligible song already has a recording MBID, files inline
+/// with zero MusicBrainz calls; otherwise queues a background resolution job.
+#[utoipa::path(
+    post,
+    tag = "playlists",
+    path = "/api/v3/playlists/{playlist_id}/request-tracks",
+    params(("playlist_id" = String, Path, description = "Playlist id")),
+    request_body = PlaylistTrackRequestBody,
+    responses(
+        (status = 202, description = "Filed inline or queued in the background", body = PlaylistTrackRequestResult),
+        (status = 400, description = "The idempotency key is not a UUID, another press's, or entry_ids is invalid"),
+        (status = 401, description = "Not authenticated"),
+        (status = 403, description = "Storage full (STORAGE_FULL)"),
+        (status = 404, description = "No such playlist the caller may edit, or none of entry_ids belong to it"),
+        (status = 409, description = "A bulk song request is already running for this playlist (TRACK_REQUEST_RUNNING)"),
+        (status = 429, description = "Request quota spent (QUOTA_EXCEEDED)"),
+    )
+)]
+pub async fn request_tracks_handler(
+    State(state): State<Arc<PlaylistRequests>>,
+    User(user): User,
+    Path(playlist_id): Path<String>,
+    ValidJson(body): ValidJson<PlaylistTrackRequestBody>,
+) -> Result<(StatusCode, Json<PlaylistTrackRequestResult>), ApiError> {
+    let result = state.request_tracks(&user, &playlist_id, &body).await?;
     Ok((StatusCode::ACCEPTED, Json(result)))
 }
 

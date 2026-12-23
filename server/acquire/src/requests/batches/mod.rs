@@ -292,10 +292,13 @@ impl DiscoveryBatches {
                 } else {
                     BatchOutcome::Requested
                 },
+                item_key: id.clone(),
                 release_group_mbid: id,
+                recording_mbid: None,
                 artist_mbid: item.artist_id.clone(),
                 album_name: item.title.clone(),
                 artist_name: item.artist_name.clone(),
+                track_title: None,
                 request_status: None,
                 song_count: None,
                 request_generation: None,
@@ -321,6 +324,7 @@ impl DiscoveryBatches {
             source_section: body.source_section.clone(),
             created_at: self.requests.library.clock().now_ms(),
             source: BatchSource::Discover,
+            request_kind: RequestKind::Album,
         };
         let batch = NewBatch {
             head: head.clone(),

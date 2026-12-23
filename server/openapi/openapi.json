@@ -35452,6 +35452,115 @@
         ]
       }
     },
+    "/api/v3/playlists/{playlist_id}/request-tracks": {
+      "post": {
+        "tags": [
+          "playlists"
+        ],
+        "summary": "Ask for the playlist's missing songs individually (including missing songs\non partially owned albums), or with `entry_ids` for those ticked entries\nonly. When every eligible song already has a recording MBID, files inline\nwith zero MusicBrainz calls; otherwise queues a background resolution job.",
+        "operationId": "request_tracks_handler",
+        "parameters": [
+          {
+            "name": "playlist_id",
+            "in": "path",
+            "description": "Playlist id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PlaylistTrackRequestBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "description": "Filed inline or queued in the background",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PlaylistTrackRequestResult"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The idempotency key is not a UUID, another press's, or entry_ids is invalid",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not authenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Storage full (STORAGE_FULL)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such playlist the caller may edit, or none of entry_ids belong to it",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "A bulk song request is already running for this playlist (TRACK_REQUEST_RUNNING)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Request quota spent (QUOTA_EXCEEDED)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": [
+              "user"
+            ]
+          }
+        ]
+      }
+    },
     "/api/v3/playlists/{playlist_id}/resolve-sources": {
       "post": {
         "tags": [
@@ -52634,10 +52743,11 @@
       },
       "ApprovalCard": {
         "type": "object",
-        "description": "One press's albums waiting for approval, decided together.",
+        "description": "One press's albums or songs waiting for approval, decided together.",
         "required": [
           "id",
           "source",
+          "request_kind",
           "name",
           "requester_name",
           "created_at",
@@ -52658,11 +52768,15 @@
             "items": {
               "$ref": "#/components/schemas/ApprovalCardItem"
             },
-            "description": "Every waiting album, in the press's order."
+            "description": "Every waiting item, in the press's order."
           },
           "name": {
             "type": "string",
             "description": "The playlist's name when it was pressed."
+          },
+          "request_kind": {
+            "$ref": "#/components/schemas/RequestKind",
+            "description": "Whether this card holds albums or individual songs."
           },
           "requester_name": {
             "type": "string",
@@ -52675,21 +52789,29 @@
           "waiting": {
             "type": "integer",
             "format": "int32",
-            "description": "Albums still waiting.",
+            "description": "Items still waiting.",
             "minimum": 0
           }
         }
       },
       "ApprovalCardItem": {
         "type": "object",
-        "description": "One album waiting for approval on a card.",
+        "description": "One album or song waiting for approval on a card.",
         "required": [
           "musicbrainz_id",
+          "release_group_mbid",
           "title",
           "artist_name",
           "cover_url"
         ],
         "properties": {
+          "album_title": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Album title for track cards; `None` for album cards."
+          },
           "artist_name": {
             "type": "string",
             "description": "Artist name."
@@ -52700,7 +52822,11 @@
           },
           "musicbrainz_id": {
             "type": "string",
-            "description": "MusicBrainz release-group id."
+            "description": "MusicBrainz release-group id for album cards, or recording id for track\ncards. This is the id sent in [`CardDecision::approve`]."
+          },
+          "release_group_mbid": {
+            "type": "string",
+            "description": "MusicBrainz release-group id of the item's album (used for album covers\nand cache invalidation on both album and track cards)."
           },
           "song_count": {
             "type": [
@@ -52708,12 +52834,12 @@
               "null"
             ],
             "format": "int32",
-            "description": "How many of the playlist's songs it carries.",
+            "description": "How many of the playlist's songs it carries (album cards only).",
             "minimum": 0
           },
           "title": {
             "type": "string",
-            "description": "Album title."
+            "description": "Album title for album cards, or song title for track cards."
           }
         }
       },
@@ -82211,6 +82337,7 @@
         "required": [
           "finding_albums",
           "requestable_albums",
+          "requestable_songs",
           "no_album_songs",
           "entries"
         ],
@@ -82248,6 +82375,23 @@
             "format": "int32",
             "description": "Albums a press would ask for.",
             "minimum": 0
+          },
+          "requestable_songs": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Missing songs (including songs on partially owned albums) that a\nbulk song press would consider.",
+            "minimum": 0
+          },
+          "track_request_job": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/PlaylistTrackJobState"
+              }
+            ],
+            "description": "The playlist's bulk song-request job, while running or after it failed."
           }
         }
       },
@@ -82853,6 +82997,186 @@
             "description": "Library track source id, when resolved."
           }
         }
+      },
+      "PlaylistTrackJobState": {
+        "oneOf": [
+          {
+            "type": "object",
+            "description": "Queued or running.",
+            "required": [
+              "resolved",
+              "total",
+              "state"
+            ],
+            "properties": {
+              "resolved": {
+                "type": "integer",
+                "format": "int32",
+                "description": "Songs checked so far.",
+                "minimum": 0
+              },
+              "state": {
+                "type": "string",
+                "enum": [
+                  "running"
+                ]
+              },
+              "total": {
+                "type": "integer",
+                "format": "int32",
+                "description": "Total eligible songs to check.",
+                "minimum": 0
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "The last background song-request job failed.",
+            "required": [
+              "reason",
+              "state"
+            ],
+            "properties": {
+              "reason": {
+                "$ref": "#/components/schemas/TrackRequestFailureReason",
+                "description": "Why."
+              },
+              "state": {
+                "type": "string",
+                "enum": [
+                  "failed"
+                ]
+              }
+            }
+          }
+        ],
+        "description": "Where a playlist's background song-request job stands, while running or\nafter it failed."
+      },
+      "PlaylistTrackRequestBody": {
+        "type": "object",
+        "description": "Body asking for a playlist's missing songs individually.",
+        "required": [
+          "idempotency_key"
+        ],
+        "properties": {
+          "entry_ids": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "string"
+            },
+            "description": "Ask only for these playlist entries (1..=300); omitted asks for all\neligible missing songs on the playlist."
+          },
+          "idempotency_key": {
+            "type": "string",
+            "description": "A UUID naming this press. Sending the same key again answers what\nthe first press filed (or queued) instead of filing again."
+          }
+        }
+      },
+      "PlaylistTrackRequestResult": {
+        "oneOf": [
+          {
+            "type": "object",
+            "description": "All eligible songs were already resolved and filed inline.",
+            "required": [
+              "requested",
+              "in_library",
+              "already_requested",
+              "rejected_before",
+              "over_cap",
+              "over_quota",
+              "unresolved",
+              "needs_approval",
+              "state"
+            ],
+            "properties": {
+              "already_requested": {
+                "type": "integer",
+                "format": "int32",
+                "description": "Songs someone has already asked for.",
+                "minimum": 0
+              },
+              "batch_id": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "description": "The batch the press filed."
+              },
+              "in_library": {
+                "type": "integer",
+                "format": "int32",
+                "description": "Songs the server already holds (joined the caller's library).",
+                "minimum": 0
+              },
+              "needs_approval": {
+                "type": "boolean",
+                "description": "True when the asks wait for an admin's approval."
+              },
+              "over_cap": {
+                "type": "integer",
+                "format": "int32",
+                "description": "Songs past the per-press cap; pressing again asks for them.",
+                "minimum": 0
+              },
+              "over_quota": {
+                "type": "integer",
+                "format": "int32",
+                "description": "Songs left out because the caller's request quota is spent.",
+                "minimum": 0
+              },
+              "rejected_before": {
+                "type": "integer",
+                "format": "int32",
+                "description": "Songs whose last request was rejected; not asked for again.",
+                "minimum": 0
+              },
+              "requested": {
+                "type": "integer",
+                "format": "int32",
+                "description": "Songs asked for.",
+                "minimum": 0
+              },
+              "state": {
+                "type": "string",
+                "enum": [
+                  "completed"
+                ]
+              },
+              "unresolved": {
+                "type": "integer",
+                "format": "int32",
+                "description": "Songs that could not be matched to a recording on their album.",
+                "minimum": 0
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "Unresolved songs need MusicBrainz lookups; a background job is running.",
+            "required": [
+              "total",
+              "state"
+            ],
+            "properties": {
+              "state": {
+                "type": "string",
+                "enum": [
+                  "queued"
+                ]
+              },
+              "total": {
+                "type": "integer",
+                "format": "int32",
+                "description": "Total eligible songs the job will check.",
+                "minimum": 0
+              }
+            }
+          }
+        ],
+        "description": "What a bulk song press did: filed inline when every eligible song already\nknew its recording, or queued a background lookup job when recordings still\nneed to be resolved on MusicBrainz."
       },
       "PlexConnectPollResult": {
         "type": "object",
@@ -87317,6 +87641,14 @@
           "replace"
         ]
       },
+      "RequestBatchKind": {
+        "type": "string",
+        "description": "What kind of items a decided approval card held.",
+        "enum": [
+          "album",
+          "track"
+        ]
+      },
       "RequestImported": {
         "type": "object",
         "description": "`request_imported`: another user (a curator) imported an album this\nuser had requested.",
@@ -87689,11 +88021,12 @@
       },
       "RequestsDecided": {
         "type": "object",
-        "description": "`requests_decided`: an admin decided one of the user's approval cards,\nthe albums one playlist press asked for.",
+        "description": "`requests_decided`: an admin decided one of the user's approval cards,\nthe albums or songs one playlist press asked for.",
         "required": [
           "event_id",
           "batch_id",
           "name",
+          "request_kind",
           "approved",
           "rejected"
         ],
@@ -87701,7 +88034,7 @@
           "approved": {
             "type": "integer",
             "format": "int32",
-            "description": "Albums approved.",
+            "description": "Items approved.",
             "minimum": 0
           },
           "batch_id": {
@@ -87719,8 +88052,12 @@
           "rejected": {
             "type": "integer",
             "format": "int32",
-            "description": "Albums rejected.",
+            "description": "Items rejected.",
             "minimum": 0
+          },
+          "request_kind": {
+            "$ref": "#/components/schemas/RequestBatchKind",
+            "description": "Whether the card held albums or individual songs."
           }
         }
       },
@@ -96531,6 +96868,16 @@
             "description": "Track title."
           }
         }
+      },
+      "TrackRequestFailureReason": {
+        "type": "string",
+        "description": "Why a background playlist song-request job failed.",
+        "enum": [
+          "unavailable",
+          "storage_full",
+          "quota_exceeded",
+          "other"
+        ]
       },
       "TrackRule": {
         "oneOf": [

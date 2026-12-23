@@ -518,6 +518,16 @@ droppedneedle_kernel::sql! {
          cover_url = ?4, recording_mbid = COALESCE(?5, recording_mbid) \
          WHERE id = ?2 AND playlist_id = ?1 AND album_id IS NULL AND source_type = '' \
          AND library_file_id IS NULL";
+    /// Stored ISRCs of playlist `?1`'s entries that carry one: `(entry id, isrc)`.
+    pub(super) ENTRY_ISRCS = "SELECT id, isrc FROM catalog_playlist_tracks \
+         WHERE playlist_id = ?1 AND isrc IS NOT NULL";
+    /// Write back resolved recording `?3` onto entry `?2` of playlist `?1`
+    /// while it still has no recording, no library file, no source type, and
+    /// still belongs to lowercased release group `?4`.
+    pub(super) SET_ENTRY_RECORDING = "UPDATE catalog_playlist_tracks \
+         SET recording_mbid = ?3 \
+         WHERE id = ?2 AND playlist_id = ?1 AND recording_mbid IS NULL \
+           AND library_file_id IS NULL AND lower(album_id) = ?4 AND source_type = ''";
     /// Every source song playlist `?1` took.
     pub(super) CLEAR_SOURCE_SONGS = "DELETE FROM catalog_playlist_source_songs \
          WHERE playlist_id = ?1";

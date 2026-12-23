@@ -10,6 +10,8 @@ droppedneedle_kernel::sql! {
     pub(super) fragment TASK_ROW = "SELECT * FROM download_tasks";
     /// One task by id (`?1`).
     pub(super) TASK_BY_ID = TASK_ROW + " WHERE id = ?1";
+    /// Tasks by a list of ids.
+    family TASKS_BY_IDS = tasks_by_ids;
     /// The three columns needed to settle a finished task's album waits (`?1`).
     pub(super) TASK_SETTLE_KEY = "SELECT download_type, release_group_mbid, recording_mbid \
              FROM download_tasks WHERE id = ?1";
@@ -820,6 +822,11 @@ fn marks(len: ListLen) -> String {
 /// Tasks in any of `statuses` statuses.
 pub(super) fn tasks_in(statuses: ListLen) -> String {
     format!("{TASK_ROW} WHERE status IN ({})", marks(statuses))
+}
+
+/// Tasks matching any id in `ids`.
+pub(super) fn tasks_by_ids(ids: ListLen) -> String {
+    format!("{TASK_ROW} WHERE id IN ({})", marks(ids))
 }
 
 /// Every attempt of the tasks in any of `statuses` statuses, oldest first

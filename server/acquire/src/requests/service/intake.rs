@@ -8,9 +8,6 @@ use crate::dispatch::{DispatchError, DispatchOrigin};
 use crate::follows::FollowAsk;
 use crate::follows::cursors::Follower;
 use crate::requests::auth::auto_approves;
-use crate::requests::batches::BatchFiling;
-use crate::requests::batches::models::BatchOutcome;
-use crate::requests::batches::store::{BatchWrite, NewBatch};
 use crate::requests::error::RequestsError;
 use crate::requests::ledger::{
     BeginOutcome, RequestRecord, RequestStatus, meaningful_name, validate_mbid,
@@ -84,7 +81,7 @@ pub enum FollowIntake {
 }
 
 /// Initial status for one role's fresh ask.
-fn status_for_role(needs_approval: bool) -> RequestStatus {
+pub(super) fn status_for_role(needs_approval: bool) -> RequestStatus {
     if needs_approval {
         RequestStatus::AwaitingApproval
     } else {
@@ -389,16 +386,21 @@ impl RequestsService {
         Ok(started)
     }
 
-    /// Start the waiting album rows of `keys` a batch ask by `principal`
+    /// Start the waiting rows of `keys` (`kind`) a batch ask by `principal`
     /// joined, when `principal` needs no approval. One row's failure is
     /// logged and leaves the others to run.
-    async fn start_joined_keys(&self, principal: &Principal, keys: &[String]) {
+    pub(super) async fn start_joined_keys(
+        &self,
+        principal: &Principal,
+        kind: RequestKind,
+        keys: &[String],
+    ) {
         if !auto_approves(principal.role()) {
             return;
         }
         let now = self.now_epoch();
         for key in keys {
-            let started = match self.store.get(RequestKind::Album, key).await {
+            let started = match self.store.get(kind, key).await {
                 Ok(Some(row)) if row.waits_for_quota() => {
                     self.start_joined(&row, principal, now).await
                 }
@@ -848,7 +850,8 @@ impl RequestsService {
                 .iter()
                 .map(|(mbid, _)| mbid.clone())
                 .collect();
-            self.start_joined_keys(principal, &joined).await;
+            self.start_joined_keys(principal, RequestKind::Album, &joined)
+                .await;
             return Ok(BatchIntakeResponse {
                 success: true,
                 message: "All albums already requested".to_owned(),
@@ -965,7 +968,8 @@ impl RequestsService {
             .cloned()
             .chain(existing_items.iter().map(|(mbid, _)| mbid.clone()))
             .collect();
-        self.start_joined_keys(principal, &joined).await;
+        self.start_joined_keys(principal, RequestKind::Album, &joined)
+            .await;
 
         if created.is_empty() {
             if skipped > 0 {
@@ -1017,108 +1021,9 @@ impl RequestsService {
         })
     }
 
-    /// File a discovery batch: its albums are asked for under the rules
-    /// any album ask follows (quota, storage, approval, the chosen
-    /// edition), albums someone already asked for are joined, and the
-    /// batch is recorded with what each album came to, all in one write.
-    /// Downloads start after it, as for any album ask; a held one waits
-    /// for a source like any other.
-    pub(crate) async fn file_discovery_batch(
-        &self,
-        principal: &Principal,
-        batch: NewBatch,
-    ) -> Result<BatchFiling, RequestsError> {
-        let (user_id, role) = (principal.user_id(), principal.role());
-        let needs_approval = !auto_approves(role);
-        let now = self.now_epoch();
-        let live = self.store.active_mbids(RequestKind::Album).await?;
-        let mut joins = Vec::new();
-        let mut asks = Vec::new();
-        for item in &batch.items {
-            if item.outcome != BatchOutcome::Requested {
-                continue;
-            }
-            if live.contains(&item.release_group_mbid) {
-                joins.push(item.release_group_mbid.clone());
-            } else {
-                asks.push(item);
-            }
-        }
-        let gate = if asks.is_empty() {
-            None
-        } else {
-            let gate = self.quota.request_gate(
-                user_id,
-                role,
-                u32::try_from(asks.len()).unwrap_or(u32::MAX),
-            )?;
-            self.quota
-                .check_storage_admission(user_id, role, DispatchOrigin::User)
-                .await?;
-            gate
-        };
-        let mut records = Vec::with_capacity(asks.len());
-        for item in asks {
-            let (Some(artist_name), Some(album_title)) = (
-                meaningful_name(Some(&item.artist_name)),
-                meaningful_name(Some(&item.album_name)),
-            ) else {
-                continue;
-            };
-            let release_mbid = self
-                .chosen_manual_release_or_none(&item.release_group_mbid)
-                .await;
-            let artist_mbid = Some(item.artist_mbid.trim().to_owned()).filter(|id| !id.is_empty());
-            records.push(RequestRecord {
-                artist_name,
-                album_title,
-                artist_mbid,
-                release_mbid,
-                ..fresh_record(
-                    RequestKind::Album,
-                    item.release_group_mbid.clone(),
-                    principal,
-                    DispatchOrigin::User,
-                    status_for_role(needs_approval),
-                    now,
-                )
-            });
-        }
-        if records.is_empty() && joins.is_empty() {
-            return Err(RequestsError::InvalidInput {
-                message: "None of these albums could be requested: each one needs an artist and \
-                          an album name."
-                    .to_owned(),
-            });
-        }
-        let asker = (user_id.to_owned(), principal.username_display().to_owned());
-        let joined = joins.clone();
-        match self
-            .store
-            .file_batch(records, joins, asker, gate, batch)
-            .await?
-        {
-            BatchWrite::Taken { owner } => Ok(BatchFiling::Taken { owner }),
-            BatchWrite::Refused(refusal) => Err(QuotaLedger::refusal(&refusal)),
-            BatchWrite::NothingFiled => Err(RequestsError::InvalidInput {
-                message: "None of these albums could be requested.".to_owned(),
-            }),
-            BatchWrite::Filed { won } => {
-                for record in &won {
-                    self.announce_created(record);
-                }
-                if !needs_approval {
-                    self.dispatch_created(&won, user_id).await;
-                }
-                self.start_joined_keys(principal, &joined).await;
-                Ok(BatchFiling::Filed)
-            }
-        }
-    }
-
     /// Start the downloads of rows a batch ask won. One row's fault never
     /// fails its siblings. Answers how many started or wait to start.
-    async fn dispatch_created(&self, created: &[RequestRecord], actor_id: &str) -> u32 {
+    pub(super) async fn dispatch_created(&self, created: &[RequestRecord], actor_id: &str) -> u32 {
         let mut dispatched = 0_u32;
         for won in created {
             match self.dispatch_won(won, DispatchOrigin::User, actor_id).await {

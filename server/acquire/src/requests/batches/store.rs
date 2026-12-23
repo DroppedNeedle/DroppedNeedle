@@ -11,6 +11,7 @@ use super::models::{BatchOutcome, BatchSource};
 use crate::db::AcquireDb;
 use crate::requests::error::RequestsError;
 use crate::requests::ledger::{QuotaRefusal, RequestRecord};
+use crate::requests::models::RequestKind;
 use crate::requests::sql;
 use crate::requests::sqlite::{lane_error, read, unknown_value};
 use droppedneedle_catalog::discover::record::MadeFrom;
@@ -26,24 +27,32 @@ pub(crate) struct BatchHead {
     pub(crate) created_at: i64,
     /// Where it came from.
     pub(crate) source: BatchSource,
+    /// Whether this batch files albums or individual tracks.
+    pub(crate) request_kind: RequestKind,
 }
 
-/// One album of a batch, with its request's live state when read back.
+/// One item of a batch, with its request's live state when read back.
 #[derive(Debug, Clone)]
 pub(crate) struct BatchItem {
+    /// Lowercased `request_history.musicbrainz_id_lower`: `lower(rg)` for
+    /// albums or `'track:' || lower(recording_mbid)` for tracks.
+    pub(crate) item_key: String,
     /// Lowercased release-group id.
     pub(crate) release_group_mbid: String,
+    /// Lowercased recording id for track batches; `None` for album batches.
+    pub(crate) recording_mbid: Option<String>,
     pub(crate) artist_mbid: String,
     pub(crate) album_name: String,
     pub(crate) artist_name: String,
+    /// Song title for track batches; `None` for album batches.
+    pub(crate) track_title: Option<String>,
     pub(crate) outcome: BatchOutcome,
-    /// The album request's status; `None` when writing or when there is
-    /// no request.
+    /// The request's status; `None` when writing or when there is no request.
     pub(crate) request_status: Option<String>,
     /// How many of a playlist's songs the album carries; `None` for
-    /// Discover's albums.
+    /// Discover's albums and track batches.
     pub(crate) song_count: Option<u32>,
-    /// The generation of the request the batch made for the album, set by
+    /// The generation of the request the batch made for the item, set by
     /// the filing write for a request it won; `None` otherwise.
     pub(crate) request_generation: Option<u64>,
 }
@@ -82,7 +91,7 @@ impl NewBatch {
         .optional()
     }
 
-    /// Write the batch and its albums.
+    /// Write the batch and its items.
     pub(crate) fn insert_tx(&self, tx: &Transaction) -> rusqlite::Result<()> {
         let head = &self.head;
         tx.execute(
@@ -94,7 +103,8 @@ impl NewBatch {
                 head.source_section,
                 head.created_at,
                 self.made_from,
-                head.source.as_str()
+                head.source.as_str(),
+                head.request_kind.as_str(),
             ],
         )?;
         for item in &self.items {
@@ -102,10 +112,13 @@ impl NewBatch {
                 sql::INSERT_BATCH_ITEM.text(),
                 params![
                     head.id,
+                    item.item_key,
                     item.release_group_mbid,
+                    item.recording_mbid,
                     item.artist_mbid,
                     item.album_name,
                     item.artist_name,
+                    item.track_title,
                     item.outcome.as_str(),
                     head.created_at,
                     item.song_count,
@@ -119,6 +132,7 @@ impl NewBatch {
 
 fn head_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<BatchHead> {
     let source: String = row.get(5)?;
+    let request_kind: String = row.get(6)?;
     Ok(BatchHead {
         id: row.get(0)?,
         user_id: row.get(1)?,
@@ -126,6 +140,8 @@ fn head_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<BatchHead> {
         source_section: row.get(3)?,
         created_at: row.get(4)?,
         source: BatchSource::parse(&source).ok_or_else(|| unknown_value(5, "source", &source))?,
+        request_kind: RequestKind::parse(&request_kind)
+            .ok_or_else(|| unknown_value(6, "request_kind", &request_kind))?,
     })
 }
 
@@ -166,22 +182,25 @@ impl BatchStore {
         .await
     }
 
-    /// A batch's albums, each with its request's live state.
+    /// A batch's items, each with its request's live state.
     pub(crate) async fn items(&self, batch_id: &str) -> Result<Vec<BatchItem>, RequestsError> {
         let batch_id = batch_id.to_owned();
         read(&self.db, "requests.batches.items", move |conn| {
             conn.prepare_cached(sql::BATCH_ITEMS.text())?
                 .query_map(params![batch_id], |row| {
-                    let outcome: String = row.get(4)?;
+                    let outcome: String = row.get(7)?;
                     Ok(BatchItem {
-                        release_group_mbid: row.get(0)?,
-                        artist_mbid: row.get(1)?,
-                        album_name: row.get(2)?,
-                        artist_name: row.get(3)?,
+                        item_key: row.get(0)?,
+                        release_group_mbid: row.get(1)?,
+                        recording_mbid: row.get(2)?,
+                        artist_mbid: row.get(3)?,
+                        album_name: row.get(4)?,
+                        artist_name: row.get(5)?,
+                        track_title: row.get(6)?,
                         outcome: BatchOutcome::parse(&outcome)
-                            .ok_or_else(|| unknown_value(4, "outcome", &outcome))?,
-                        request_status: row.get(5)?,
-                        song_count: row.get(6)?,
+                            .ok_or_else(|| unknown_value(7, "outcome", &outcome))?,
+                        request_status: row.get(8)?,
+                        song_count: row.get(9)?,
                         request_generation: None,
                     })
                 })?
@@ -190,7 +209,7 @@ impl BatchStore {
         .await
     }
 
-    /// Albums for all `batch_ids` in one query, grouped by batch id.
+    /// Items for all `batch_ids` in one query, grouped by batch id.
     pub(crate) async fn items_many(
         &self,
         batch_ids: &[String],
@@ -205,16 +224,19 @@ impl BatchStore {
             let mut by_batch: HashMap<String, Vec<BatchItem>> = HashMap::new();
             while let Some(row) = rows.next()? {
                 let batch_id: String = row.get(0)?;
-                let outcome: String = row.get(5)?;
+                let outcome: String = row.get(8)?;
                 by_batch.entry(batch_id).or_default().push(BatchItem {
-                    release_group_mbid: row.get(1)?,
-                    artist_mbid: row.get(2)?,
-                    album_name: row.get(3)?,
-                    artist_name: row.get(4)?,
+                    item_key: row.get(1)?,
+                    release_group_mbid: row.get(2)?,
+                    recording_mbid: row.get(3)?,
+                    artist_mbid: row.get(4)?,
+                    album_name: row.get(5)?,
+                    artist_name: row.get(6)?,
+                    track_title: row.get(7)?,
                     outcome: BatchOutcome::parse(&outcome)
-                        .ok_or_else(|| unknown_value(5, "outcome", &outcome))?,
-                    request_status: row.get(6)?,
-                    song_count: row.get(7)?,
+                        .ok_or_else(|| unknown_value(8, "outcome", &outcome))?,
+                    request_status: row.get(9)?,
+                    song_count: row.get(10)?,
                     request_generation: None,
                 });
             }
@@ -284,7 +306,8 @@ impl BatchStore {
         self.db
             .write("requests.batches.forget", move |tx| {
                 for mbid in items.iter().filter(|mbid| !kept.contains(mbid)) {
-                    tx.execute(sql::DELETE_BATCH_ITEM.text(), params![batch_id, mbid])?;
+                    let key = mbid.to_ascii_lowercase();
+                    tx.execute(sql::DELETE_BATCH_ITEM.text(), params![batch_id, key])?;
                 }
                 tx.execute(sql::DELETE_EMPTY_BATCH.text(), params![batch_id])?;
                 Ok(())

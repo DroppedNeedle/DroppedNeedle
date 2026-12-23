@@ -2,6 +2,7 @@
 //! writes the writer lane; every store is a cheap clone over one
 //! [`CollectionsDb`](super::db::CollectionsDb).
 
+pub mod entry_recordings;
 pub mod favorites;
 pub mod folders;
 pub mod follows;

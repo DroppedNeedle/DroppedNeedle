@@ -730,6 +730,22 @@ impl<'conn> DownloadStore<'conn> {
             .optional()?)
     }
 
+    /// Tasks matching any id in `task_ids` (caller chunks to <= 200).
+    /// Uses `prepare` instead of `prepare_cached` because `IN (?, ...)`
+    /// length varies across calls.
+    pub fn get_tasks_by_ids(&self, task_ids: &[String]) -> Result<Vec<TaskRow>, StoreError> {
+        if task_ids.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut statement = self
+            .conn
+            .prepare(&sql::tasks_by_ids(ListLen::new(task_ids.len())))?;
+        let rows = statement
+            .query_map(rusqlite::params_from_iter(task_ids), TaskRow::from_row)?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(rows)
+    }
+
     /// The worker's admission order. Other queue views keep their own sort.
     pub(super) fn queued_for_worker(&self) -> Result<Vec<TaskRow>, StoreError> {
         self.rows(sql::QUEUED_FOR_WORKER.text(), [], TaskRow::from_row)

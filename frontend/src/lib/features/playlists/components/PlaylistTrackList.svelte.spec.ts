@@ -72,7 +72,9 @@ const STATE: RouteData<'GET /api/v3/playlists/{playlist_id}/request-state'> = {
 	import: null,
 	finding_albums: false,
 	requestable_albums: 1,
+	requestable_songs: 1,
 	no_album_songs: 1,
+	track_request_job: null,
 	entries: [
 		{ entry_id: 'e1', state: 'requestable' },
 		{ entry_id: 'e2', state: 'awaiting_approval' },
@@ -202,6 +204,55 @@ describe('missing songs on a playlist', () => {
 						?.params
 			)
 			.toEqual({ playlist_id: 'pl-1', track_id: 'e1' });
+	});
+
+	it('offers Request K songs in the multi-select bar for ticked requestable and partial-album rows', async () => {
+		const multiState: RouteData<'GET /api/v3/playlists/{playlist_id}/request-state'> = {
+			...STATE,
+			requestable_songs: 2,
+			entries: [
+				{ entry_id: 'e1', state: 'requestable' },
+				{ entry_id: 'e2', state: 'album_in_library' },
+				{ entry_id: 'e3', state: 'no_album_yet' }
+			]
+		};
+		const api = fakeApi({
+			'GET /api/v3/playlists/{playlist_id}/request-state': multiState,
+			'POST /api/v3/playlists/{playlist_id}/request-tracks': {
+				state: 'completed',
+				batch_id: '5c2a1b7e-0000-4000-8000-000000000010',
+				requested: 2,
+				in_library: 0,
+				already_requested: 0,
+				rejected_before: 0,
+				over_cap: 0,
+				over_quota: 0,
+				unresolved: 0,
+				needs_approval: true
+			}
+		});
+		await renderWithQuery(PlaylistTrackList, {
+			playlist: playlist(),
+			ontrackchange: () => {},
+			canRequest: true
+		});
+
+		await expect.element(page.getByText('Album in library')).toBeVisible();
+		await page.getByRole('checkbox', { name: 'Select Paper Lanterns' }).click();
+		await page.getByRole('checkbox', { name: 'Select Salt Road' }).click();
+		await page.getByRole('checkbox', { name: 'Select On Jellyfin' }).click();
+
+		await expect.element(page.getByText('3 selected')).toBeVisible();
+		await page.getByRole('button', { name: 'Request 2 songs' }).click();
+
+		await expect
+			.poll(() => api.calls('POST /api/v3/playlists/{playlist_id}/request-tracks').length)
+			.toBe(1);
+		const [call] = api.calls('POST /api/v3/playlists/{playlist_id}/request-tracks');
+		expect(call?.params).toEqual({ playlist_id: 'pl-1' });
+		const body = call?.body as { idempotency_key: string; entry_ids: string[] };
+		expect(body.idempotency_key).toMatch(/^[0-9a-f-]{36}$/);
+		expect(body.entry_ids).toEqual(['e1', 'e2']);
 	});
 });
 

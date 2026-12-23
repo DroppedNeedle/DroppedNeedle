@@ -48,6 +48,8 @@ export type { PlaylistV3UserId };
 
 export type PlaylistRequestStateV3 = components['schemas']['PlaylistRequestState'];
 export type PlaylistEntryStateV3 = components['schemas']['PlaylistEntryState'];
+export type PlaylistTrackJobStateV3 = components['schemas']['PlaylistTrackJobState'];
+export type TrackRequestFailureReasonV3 = components['schemas']['TrackRequestFailureReason'];
 export type ImportFailureReasonV3 = components['schemas']['ImportFailureReason'];
 
 /** How often the state is read again while albums are found or Spotify imports. */
@@ -79,7 +81,12 @@ export const getPlaylistRequestStateQuery = (
 			),
 		refetchInterval: (query: { state: { data?: PlaylistRequestStateV3 } }) => {
 			const state = query.state.data;
-			const working = Boolean(state && (state.finding_albums || state.import?.state === 'running'));
+			const working = Boolean(
+				state &&
+				(state.finding_albums ||
+					state.import?.state === 'running' ||
+					state.track_request_job?.state === 'running')
+			);
 			if (!poll || !working) {
 				workingSince = null;
 				return false;

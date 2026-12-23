@@ -34,8 +34,15 @@
 	const decideAdds = createDecideLibraryAddsMutation();
 	const pending = $derived(decideBatch.isPending || decideAdds.isPending);
 
-	// One shape for both: a playlist's albums by MusicBrainz id, asks by local album id.
+	// One shape for both: a playlist's albums/songs by MusicBrainz id, asks by local album id.
+	// `mbid` is always the album's release-group MBID (used for covers and album cache invalidation),
+	// never a recording MBID.
 	const fromServer = $derived('user_id' in card);
+	const isTrackBatch = $derived(!('user_id' in card) && card.request_kind === 'track');
+	const itemNoun = $derived(
+		isTrackBatch ? (card.waiting === 1 ? 'song' : 'songs') : card.waiting === 1 ? 'album' : 'albums'
+	);
+	const itemPlural = $derived(isTrackBatch ? 'songs' : 'albums');
 	const items = $derived(
 		'user_id' in card
 			? card.items.map((item) => ({
@@ -43,6 +50,7 @@
 					albumId: item.album_id,
 					mbid: undefined,
 					title: item.title,
+					album_title: null,
 					artist_name: item.artist_name,
 					cover_url: item.cover_url,
 					song_count: null
@@ -50,8 +58,9 @@
 			: card.items.map((item) => ({
 					id: item.musicbrainz_id,
 					albumId: undefined,
-					mbid: item.musicbrainz_id,
+					mbid: item.release_group_mbid,
 					title: item.title,
+					album_title: item.album_title ?? null,
 					artist_name: item.artist_name,
 					cover_url: item.cover_url,
 					song_count: item.song_count
@@ -77,15 +86,18 @@
 	}
 
 	function decide(approve: string[]) {
-		const all = items.map((item) => item.id);
 		if ('user_id' in card) {
+			const all = items.map((item) => item.id);
 			decideAdds.mutate({
 				userId: card.user_id,
 				approve,
 				reject: all.filter((id) => !approve.includes(id))
 			});
 		} else {
-			decideBatch.mutate({ batchId: card.id, approve, all });
+			const albumMbids = [
+				...new Set(items.map((item) => item.mbid).filter((id): id is string => Boolean(id)))
+			];
+			decideBatch.mutate({ batchId: card.id, approve, all: albumMbids });
 		}
 	}
 </script>
@@ -119,7 +131,7 @@
 				<p class="rq-title">{'name' in card ? card.name : 'Add from the server'}</p>
 			</div>
 			<p class="rq-meta mt-2">
-				<span>{card.waiting} {card.waiting === 1 ? 'album' : 'albums'}</span>
+				<span>{card.waiting} {itemNoun}</span>
 				<span>{fromServer ? 'Asked' : 'Requested'} by {card.requester_name}</span>
 				<span>{date}</span>
 			</p>
@@ -131,7 +143,11 @@
 				aria-expanded={open}
 				onclick={() => (open = !open)}
 			>
-				{open ? 'Hide the albums' : `Show the ${card.waiting} albums`}
+				{open
+					? `Hide the ${itemNoun}`
+					: card.waiting === 1
+						? `Show the ${itemNoun}`
+						: `Show the ${card.waiting} ${itemPlural}`}
 			</Button>
 		</div>
 
@@ -195,7 +211,13 @@
 							/>
 							<span class="flex min-w-0 flex-1 flex-col">
 								<span class="truncate text-sm font-semibold">{item.title}</span>
-								<span class="truncate text-sm text-muted">{item.artist_name}</span>
+								<span class="truncate text-sm text-muted">
+									{#if isTrackBatch && item.album_title}
+										{item.artist_name} - {item.album_title}
+									{:else}
+										{item.artist_name}
+									{/if}
+								</span>
 							</span>
 							{#if item.song_count}
 								<span class="shrink-0 text-sm text-muted">
