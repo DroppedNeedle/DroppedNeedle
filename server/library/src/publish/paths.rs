@@ -817,7 +817,7 @@ fn stream(
     // written a moment ago for the server's, with no write: device, inode
     // and size stay. Read it once more: the same bytes under times that
     // now hold still prove the first read whole.
-    if !after.same_but_times(&stat) || !reads_again_as(file, after, &sha256)? {
+    if !after.same_but_times(&stat) || !reads_again_as(file, after, &sha256, &mut buffer)? {
         return Err(changed());
     }
     tracing::info!(
@@ -837,16 +837,16 @@ fn reads_again_as(
     file: &mut std::fs::File,
     stat: FileStat,
     sha256: &str,
+    buffer: &mut [u8],
 ) -> Result<bool, PublishError> {
     use sha2::Digest as _;
     use std::io::{Read as _, Seek as _};
     file.seek(std::io::SeekFrom::Start(0))
         .map_err(PublishError::from)?;
     let mut hasher = sha2::Sha256::new();
-    let mut buffer = vec![0_u8; CHUNK];
     let mut size = 0_u64;
     loop {
-        let read = match file.read(&mut buffer) {
+        let read = match file.read(buffer) {
             Ok(0) => break,
             Ok(read) => read,
             Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
@@ -1122,7 +1122,7 @@ impl FileStat {
     }
 
     /// Whether `other` is this file with only its times moved.
-    pub fn same_but_times(&self, other: &Self) -> bool {
+    fn same_but_times(&self, other: &Self) -> bool {
         self.dev == other.dev && self.ino == other.ino && self.size == other.size
     }
 
@@ -1992,8 +1992,7 @@ mod tests {
 
     /// A file of three pieces in a folder of its own.
     fn file(name: &str) -> (PathBuf, PathBuf) {
-        let dir = std::env::temp_dir().join(format!("dn-paths-{name}-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).expect("folder");
+        let dir = scratch_dir(name);
         let path = dir.join("000.mp3");
         std::fs::write(&path, vec![7_u8; CHUNK * 3]).expect("file");
         (dir, path)
@@ -2048,6 +2047,7 @@ mod tests {
                     .expect("open");
                 file.seek(std::io::SeekFrom::Start(0)).expect("seek");
                 file.write_all(&[8]).expect("write");
+                move_times(&path);
             }
             Ok(())
         });
