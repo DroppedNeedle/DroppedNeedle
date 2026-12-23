@@ -476,9 +476,10 @@ are kept. If an indexer search fails or times out and no other indexer returns
 results, DroppedNeedle reports that a source did not answer instead of nothing
 found.
 
-`search_album` also receives `release_group_mbid` when DroppedNeedle knows
-the album's MusicBrainz release group; older plugin signatures without the
-parameter keep working and simply do not receive it.
+In Python plugins, `search_album` receives `release_group_mbid` as a keyword
+argument (`str | None`, `None` when DroppedNeedle does not know the album's
+MusicBrainz release group) whenever the method signature accepts it by name or
+`**kwargs`. Older signatures without the parameter keep working unchanged.
 
 Search methods return a list of `IndexerResult(source, plugin=PluginSearchResult(...))`
 (or bare `PluginSearchResult`s):

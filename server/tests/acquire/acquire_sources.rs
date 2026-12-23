@@ -1356,7 +1356,7 @@ class UsenetFeed:
         return ServiceStatus(status="ok")
 
     async def search_album(
-        self, artist_name, album_title, year=None, track_count=None, *, timeout=30.0, release_group_mbid=None
+        self, artist_name, album_title, year=None, track_count=None, *, timeout=30.0, release_group_mbid
     ):
         if album_title == "Boom":
             raise RuntimeError("usenet feed down")
@@ -1678,22 +1678,17 @@ async fn plugins_conform() {
         "a release without an NZB link is dropped"
     );
 
-    // The host sends the release-group MBID and the helper forwards it to an
-    // indexer whose signature accepts it. An older indexer without the
-    // parameter still answers when the host sends one.
-    let with_mbid = rig
-        .host
-        .search_album(
-            "usenet",
-            "Radiohead",
-            "In Rainbows",
-            Some(2007),
-            Some(10),
-            Some("mbid-123"),
-        )
+    // PluginIndexers forwards the target's release-group MBID and the helper
+    // passes it to an indexer whose signature accepts it. An older indexer
+    // without the parameter still answers when the host sends one.
+    let mut mbid_target = album("Radiohead", "In Rainbows");
+    mbid_target.release_group_mbid = "mbid-123".to_owned();
+    let with_mbid = indexers
+        .search(&IndexerQuery::Album(&mbid_target), USER)
         .await;
     assert!(with_mbid.complete);
-    assert_eq!(with_mbid.value[0].payload, "feed-1:mbid-123");
+    assert_eq!(with_mbid.hits.len(), 1);
+    assert_eq!(with_mbid.hits[0].usenet.guid, "feed-1:mbid-123");
     let older = rig
         .host
         .search_album(
@@ -1723,8 +1718,6 @@ async fn plugins_conform() {
         },
         no_targets(&mbid_journal).await,
     );
-    let mut mbid_target = album("Radiohead", "In Rainbows");
-    mbid_target.release_group_mbid = "mbid-123".to_owned();
     let listed = mbid_source
         .search(&mbid_target)
         .await

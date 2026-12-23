@@ -198,6 +198,14 @@ async fn indexer_search_album_forwards_release_group_mbid() {
     assert!(gathered.complete);
     let call = runtime.calls_to(methods::SEARCH_ALBUM).pop().unwrap();
     assert!(call["release_group_mbid"].is_null());
+
+    let gathered = rig
+        .host
+        .search_album("plugin:toy", "Artist", "Album", None, None, Some("  "))
+        .await;
+    assert!(gathered.complete);
+    let call = runtime.calls_to(methods::SEARCH_ALBUM).pop().unwrap();
+    assert!(call["release_group_mbid"].is_null());
 }
 
 const TOY_MANIFEST: &str = "[plugin]\n\

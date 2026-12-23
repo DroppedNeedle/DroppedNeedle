@@ -726,20 +726,30 @@ class _Server:
             )
         if method == "indexer.search_album":
             call = self._method("search_album")
-            kwargs = {"timeout": float(params.get("timeout") or 30.0)}
-            mbid = params.get("release_group_mbid")
-            if mbid:
-                # Older plugins do not accept release_group_mbid; only pass it
-                # when their signature asks for it or takes **kwargs.
-                try:
-                    signature = inspect.signature(call)
-                except (TypeError, ValueError):
-                    signature = None
-                if signature is None or "release_group_mbid" in signature.parameters or any(
+            kwargs: dict[str, Any] = {"timeout": float(params.get("timeout") or 30.0)}
+            # Older plugins do not accept release_group_mbid; inspect the
+            # signature and pass it (None when unknown) only when the callable
+            # accepts it by keyword or **kwargs. Fail closed if uninspectable.
+            try:
+                signature = inspect.signature(call)
+            except (TypeError, ValueError):
+                signature = None
+            if signature is not None:
+                param = signature.parameters.get("release_group_mbid")
+                accepts_mbid = (
+                    param is not None
+                    and param.kind
+                    in (
+                        inspect.Parameter.POSITIONAL_OR_KEYWORD,
+                        inspect.Parameter.KEYWORD_ONLY,
+                    )
+                ) or any(
                     p.kind == inspect.Parameter.VAR_KEYWORD
                     for p in signature.parameters.values()
-                ):
-                    kwargs["release_group_mbid"] = mbid
+                )
+                if accepts_mbid:
+                    mbid = params.get("release_group_mbid")
+                    kwargs["release_group_mbid"] = mbid if mbid else None
             found = await _call(
                 call,
                 params.get("artist_name", ""),

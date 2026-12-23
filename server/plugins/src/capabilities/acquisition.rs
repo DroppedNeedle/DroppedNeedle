@@ -187,6 +187,9 @@ impl PluginHost {
         track_count: Option<i64>,
         release_group_mbid: Option<&str>,
     ) -> Gathered<Vec<PluginSearchResult>> {
+        let release_group_mbid = release_group_mbid
+            .map(str::trim)
+            .filter(|mbid| !mbid.is_empty());
         let params = json!({
             "artist_name": artist_name,
             "album_title": album_title,
