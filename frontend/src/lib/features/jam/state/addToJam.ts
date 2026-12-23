@@ -17,7 +17,7 @@ const songs = (count: number) => `${count} song${count === 1 ? '' : 's'}`;
 
 /** An item the Jam takes: a library track, not a preview. */
 export const takesSong = (item: QueueItem): boolean =>
-	!item.isPreview && libraryTrackId(item) !== null;
+	!item.isPreview && Boolean(libraryTrackId(item));
 
 /**
  * Adds the songs the library has, as many as fit, and says so; the host's

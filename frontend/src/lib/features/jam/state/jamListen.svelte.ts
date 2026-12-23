@@ -134,10 +134,13 @@ function createJamListen() {
 		passes: () => aim.passes(),
 		elsewhere: false,
 		play(items) {
-			// A video, a station or something the library has none of is theirs to play: the
-			// player takes it back. Anything else goes into the Jam, so it plays there while
-			// listen-along stays on.
-			if (items.some(isStationItem) || !items.some(takesSong)) {
+			// A video, a station, a Daily Mix, or something the library has none of is
+			// theirs to play: the player takes it back. Anything else goes into the Jam,
+			// so it plays there while listen-along stays on.
+			if (
+				items.some((item) => isStationItem(item) || item.playedFrom?.kind === 'mix') ||
+				!items.some(takesSong)
+			) {
 				reset();
 				return false;
 			}

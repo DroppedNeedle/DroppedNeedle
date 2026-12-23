@@ -67,9 +67,9 @@ In a Subsonic app, the Jam is one of your playlists: add songs to it there. See 
 
 While you are in somebody's Jam, the **Listen along** switch at the top of it plays the Jam on your own device, in time with the host. The host picks the songs, skips, seeks and pauses, and the songs go into each other with the host's crossfade. Volume and sound stay yours.
 
-- **Your own queue comes back,** paused where it was, when you turn the switch off, close the player, reload, leave, or the Jam ends. Playing something of your own turns it off too.
+- **Your own queue comes back,** paused where it was, when you turn the switch off, close the player, reload, leave, or the Jam ends. Starting a radio station, a Daily Mix, a video, or a song not in your library turns Listen along off too. Turn Listen along off or close the player to play your own library music.
 - **Pause is yours.** The Jam goes on without you, and Play joins back in where it is by then.
-- **Add to Queue** adds to the Jam while you listen along.
+- **Playing or adding from your library** puts those songs in the Jam while you listen along, with the same queue and approval rules as **Add to Queue**.
 - **How close it is:** about a quarter of a second from the host's device, and up to 2 seconds on a song the server converts for your browser. On a slow connection it takes a few seconds to get there when it starts. Bluetooth adds its own delay, and two devices in one room echo.
 - **If the host's device goes quiet,** you hear the song playing and one more. Then it waits for the host. A song that won't play on your device is silent, and the next one tries again.
 - What you hear counts in your own history, like anything else you play.

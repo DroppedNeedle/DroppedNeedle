@@ -296,6 +296,35 @@ describe('listening along to a Jam', () => {
 		expect(await kept()).toEqual(before);
 		expect(setting).toContain('"seconds\\":2');
 
+		// On again: playing library songs adds them to the Jam and keeps listen-along on.
+		jamListen.start(() => ({}));
+		await isNow('jam-5');
+		playerStore.playQueue([own('own-1'), own('own-2')], 0, false);
+		await expect.poll(() => api.calls('POST /api/v3/jam/songs').length).toBe(1);
+		expect(api.calls('POST /api/v3/jam/songs')[0]?.body).toEqual({
+			track_ids: ['own-1', 'own-2'],
+			next: false
+		});
+		expect([jamListen.on, playerStore.shared !== null, playerStore.nowPlaying?.trackName]).toEqual([
+			true,
+			true,
+			'jam-5'
+		]);
+
+		// Playing a non-library item leaves listen-along and plays locally.
+		playerStore.playQueue([{ ...own('prev-1'), isPreview: true }], 0, false);
+		await isNow('prev-1');
+		expect([playerStore.shared, jamListen.on]).toEqual([null, false]);
+		expect(api.calls('POST /api/v3/jam/songs')).toHaveLength(1);
+
+		// On again, and playing a Daily Mix leaves listen-along and plays locally.
+		jamListen.start(() => ({}));
+		await isNow('jam-5');
+		playerStore.playQueue([{ ...own('mix-1'), playedFrom: { kind: 'mix', id: 'm1' } }], 0, false);
+		await isNow('mix-1');
+		expect([playerStore.shared, jamListen.on]).toEqual([null, false]);
+		expect(api.calls('POST /api/v3/jam/songs')).toHaveLength(1);
+
 		// On again, and they start a station of their own: it plays, goes on, and is their queue.
 		jamListen.start(() => ({}));
 		await isNow('jam-5');
@@ -549,20 +578,5 @@ describe('listening along to a Jam', () => {
 		await tick();
 		expect(playerStore.shared?.locked).toBe("Skip in the Jam's panel");
 		expect(spot()).toBe(drifted);
-	});
-
-	it('adds songs played in the Listening Room to the Jam instead of leaving listen-along', async () => {
-		jam = { ...jam, songs_wait: false };
-		await listen();
-		const songs = [own('own-1'), own('own-2')];
-		playerStore.playQueue(songs, 0, false);
-		await expect.poll(() => api.calls('POST /api/v3/jam/songs').length).toBe(1);
-		expect(api.calls('POST /api/v3/jam/songs')[0]?.body).toEqual({
-			track_ids: ['own-1', 'own-2'],
-			next: false
-		});
-		expect(jamListen.on).toBe(true);
-		expect(playerStore.shared).not.toBeNull();
-		expect(playerStore.nowPlaying?.trackName).toBe('jam-2');
 	});
 });
