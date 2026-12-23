@@ -41,6 +41,10 @@ use droppedneedle_kernel::jobs::queue::JobQueue;
 /// How many track covers a summary carries.
 const SUMMARY_COVER_COUNT: i64 = 4;
 
+/// Import provenance (`catalog_playlists.source_ref`) for a user's Spotify
+/// Liked Songs playlist.
+pub const SPOTIFY_LIKED_SOURCE_REF: &str = "spotify:liked";
+
 /// One playlist with its list aggregates.
 #[derive(Debug, Clone, PartialEq)]
 pub struct PlaylistRow {
@@ -2522,20 +2526,38 @@ impl OwnedPlaylists<'_> {
             .db
             .write("playlists.link_library_copies", move |tx| {
                 let mut linked = Vec::new();
+                let mut linked_tracks = Vec::new();
                 {
                     let mut link = tx.prepare_cached(sql::LINK_LIBRARY_COPY.text())?;
                     for (entry_id, track_id) in links {
                         if link.execute(params![user_id, playlist_id, entry_id, track_id])? > 0 {
                             linked.push(entry_id);
+                            linked_tracks.push(track_id);
                         }
                     }
                 }
                 if !linked.is_empty() {
                     touch(tx, &playlist_id, &user_id, now)?;
                     hold_listed_albums(tx, &playlist_id, &linked, now)?;
-                    let mut favorite = tx.prepare_cached(sql::FAVORITE_LIKED_LINK.text())?;
-                    for entry_id in &linked {
-                        favorite.execute(params![playlist_id, entry_id, now])?;
+                    let source_ref = tx
+                        .query_row(
+                            sql::PLAYLIST_SOURCE.text(),
+                            params![playlist_id],
+                            sql::PlaylistSource::read,
+                        )
+                        .optional()?
+                        .and_then(|row| row.source_ref);
+                    if source_ref.as_deref() == Some(SPOTIFY_LIKED_SOURCE_REF)
+                        && !linked_tracks.is_empty()
+                    {
+                        let tracks_json =
+                            serde_json::to_string(&linked_tracks).map_err(|error| {
+                                rusqlite::Error::ToSqlConversionFailure(Box::new(error))
+                            })?;
+                        tx.execute(
+                            sql::FAVORITE_TRACKS.text(),
+                            params![user_id, now, tracks_json],
+                        )?;
                     }
                 }
                 Ok(linked.len())

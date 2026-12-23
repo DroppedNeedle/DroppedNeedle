@@ -1098,6 +1098,16 @@ async fn a_plain_users_sync_requests_only_under_its_grant(rig: &Rig, admin: &Log
         Some("added"),
         "a song the approved sync took"
     );
+    let favorites: i64 = rig
+        .app
+        .db()
+        .query_row(
+            "SELECT COUNT(*) FROM catalog_user_favorites WHERE user_id = ?1",
+            [&ada.user_id],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(favorites, 0, "regular playlists do not auto-favorite");
 
     let under_grant = requests_of(&rig.app, &ada).0.len();
     decide(rig, admin, &playlist_id, "revoke").await;

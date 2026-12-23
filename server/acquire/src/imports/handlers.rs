@@ -23,6 +23,7 @@ use axum::{
 };
 use droppedneedle_auth::session::middleware::effective_origin;
 use droppedneedle_auth::{Admin, User};
+use droppedneedle_catalog::collections::SPOTIFY_LIKED_SOURCE_REF;
 use droppedneedle_kernel::config::TrustedProxies;
 use droppedneedle_kernel::error::ApiError;
 use droppedneedle_kernel::extract::{ValidJson, ValidQuery};
@@ -555,7 +556,7 @@ pub async fn list_spotify_playlists(
     for playlist in &mut playlists.playlists {
         playlist.synced = synced.contains(&format!("spotify:{}", playlist.id));
     }
-    playlists.liked_songs.synced = synced.contains(&format!("spotify:{LIKED_SONGS_REF}"));
+    playlists.liked_songs.synced = synced.contains(SPOTIFY_LIKED_SOURCE_REF);
     Ok(Json(playlists))
 }
 

@@ -28,6 +28,7 @@ use axum::extract::DefaultBodyLimit;
 use droppedneedle_kernel::mount::{Routes, routes};
 
 pub use state::CollectionsState;
+pub use store::playlists::SPOTIFY_LIKED_SOURCE_REF;
 
 /// The cover upload's body cap: the largest cover the service takes, in
 /// base64, with room for the rest of the JSON.
