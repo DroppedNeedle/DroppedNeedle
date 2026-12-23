@@ -22,7 +22,7 @@
 </script>
 
 <script lang="ts">
-	import { flushSync, tick, type Snippet } from 'svelte';
+	import { tick, type Snippet } from 'svelte';
 
 	interface Props {
 		count: number;
@@ -62,6 +62,7 @@
 
 	let box = $state<HTMLDivElement>();
 	let inner = $state<HTMLDivElement>();
+	let widthProbe = $state<HTMLDivElement>();
 	let measured = $state<{ layout: 'rows' | 'grid'; guessPitch: number; pitch: number } | null>(
 		null
 	);
@@ -86,23 +87,72 @@
 	const start = $derived(Math.min(count, startLine * perLine));
 	const end = $derived(Math.min(count, endLine * perLine));
 	const indices = $derived(Array.from({ length: end - start }, (_, i) => start + i));
-	// Each drawn row's height by index, their total, and their mean, which a
-	// row not drawn yet counts; `resized` counts the changes.
-	const sizes: number[] = [];
+	// Dense drawn heights (`0` = unmeasured) and reused prefix sums (`tops[i]` =
+	// start of row `i`). Allocated only in `rows` mode; `grid` stays O(1).
+	let sizes = new Float32Array(0);
+	let tops = new Float64Array(1);
+	let measuredLimit = 0;
 	let drawnCount = 0;
 	let drawnTotal = 0;
-	let mean = $state(0);
-	let resized = $state(0);
-	const linePitch = $derived(layout === 'rows' && mean ? mean : pitch);
-	// Where each line starts in the box, and its end at `lines`.
-	const tops = $derived.by(() => {
-		void resized;
-		const at = new Float64Array(lines + 1);
-		for (let line = 0; line < lines; line++) {
-			at[line + 1] = at[line] + ((layout === 'rows' && sizes[line]) || linePitch);
+	let mean = 0;
+	let builtLines = -1;
+	let builtPitch = -1;
+	let nextVersion = 0;
+	let version = $state(0);
+
+	function bumpVersion(): void {
+		version = ++nextVersion;
+	}
+
+	function rowPitch(): number {
+		return mean > 0 ? mean : guessPitch;
+	}
+
+	function ensureSizes(needed: number): void {
+		if (sizes.length >= needed) return;
+		const next = new Float32Array(Math.max(needed, sizes.length * 2));
+		if (measuredLimit > 0) next.set(sizes.subarray(0, measuredLimit));
+		sizes = next;
+	}
+
+	function ensureTops(needed: number): void {
+		if (tops.length >= needed) return;
+		tops = new Float64Array(Math.max(needed, tops.length * 2));
+	}
+
+	function rebuildTops(lineCount: number, fallbackPitch: number): void {
+		ensureTops(lineCount + 1);
+		tops[0] = 0;
+		const limit = Math.min(lineCount, measuredLimit);
+		let y = 0;
+		for (let i = 0; i < limit; i++) {
+			y += sizes[i] || fallbackPitch;
+			tops[i + 1] = y;
 		}
-		return at;
-	});
+		for (let i = limit; i < lineCount; i++) {
+			y += fallbackPitch;
+			tops[i + 1] = y;
+		}
+		builtLines = lineCount;
+		builtPitch = fallbackPitch;
+	}
+
+	function ensureRowsReady(): void {
+		const fallback = rowPitch();
+		if (builtLines !== lines || builtPitch !== fallback) {
+			rebuildTops(lines, fallback);
+		}
+	}
+
+	function lineTop(line: number): number {
+		if (layout === 'grid') return line * pitch;
+		void version;
+		ensureRowsReady();
+		return tops[Math.max(0, Math.min(line, lines))];
+	}
+
+	const totalHeight = $derived(lineTop(lines));
+	const startTop = $derived(lineTop(startLine));
 	// The item with focus stays in the same element while the window moves
 	// away from it, laid where it belongs, so focus is never lost.
 	const mounted = $derived(
@@ -112,15 +162,73 @@
 	);
 
 	// The last line starting at or above `y` px into the box.
-	function lineAt(y: number, at = tops): number {
+	function lineAt(y: number): number {
+		if (layout === 'grid') {
+			return Math.min(lines, Math.max(0, Math.floor(y / pitch)));
+		}
+		ensureRowsReady();
 		let low = 0;
 		let high = lines;
 		while (low < high) {
 			const mid = (low + high + 1) >> 1;
-			if (at[mid] <= y) low = mid;
+			if (tops[mid] <= y) low = mid;
 			else high = mid - 1;
 		}
 		return low;
+	}
+
+	function resetMeasurements(reseed: boolean): void {
+		if (measuredLimit > 0) {
+			sizes.fill(0, 0, measuredLimit);
+			measuredLimit = 0;
+		}
+		drawnCount = 0;
+		drawnTotal = 0;
+		if (reseed && layout === 'rows' && inner) {
+			const rows = inner.querySelectorAll<HTMLElement>(':scope > [data-index]');
+			for (const row of rows) {
+				const index = Number(row.dataset.index);
+				const size = row.getBoundingClientRect().height;
+				if (!size || Number.isNaN(index) || index < 0 || index >= count) continue;
+				ensureSizes(count);
+				const stored = Math.fround(size);
+				if (sizes[index] === 0) drawnCount++;
+				drawnTotal += stored - sizes[index];
+				sizes[index] = stored;
+				if (index + 1 > measuredLimit) measuredLimit = index + 1;
+			}
+		}
+		mean = drawnCount > 0 ? drawnTotal / drawnCount : 0;
+		if (layout === 'rows') {
+			rebuildTops(lines, rowPitch());
+			bumpVersion();
+		} else {
+			builtLines = -1;
+			builtPitch = -1;
+		}
+	}
+
+	function trimTail(nextCount: number): boolean {
+		if (measuredLimit <= nextCount) return false;
+		let removed = false;
+		for (let i = nextCount; i < measuredLimit; i++) {
+			const prev = sizes[i];
+			if (prev > 0) {
+				drawnTotal -= prev;
+				drawnCount--;
+				sizes[i] = 0;
+				removed = true;
+			}
+		}
+		measuredLimit = nextCount;
+		if (drawnCount <= 0) {
+			drawnCount = 0;
+			drawnTotal = 0;
+		}
+		if (removed) {
+			mean = drawnCount > 0 ? drawnTotal / drawnCount : 0;
+		}
+		return removed;
 	}
 
 	// The lines in view and half a screen either side, from where the box sits now.
@@ -128,8 +236,9 @@
 		if (!box) return;
 		const view = window.innerHeight;
 		const into = -box.getBoundingClientRect().top;
-		startLine = lineAt(into - view / 2);
-		endLine = Math.min(lines, Math.max(startLine, lineAt(into + 1.5 * view) + 1));
+		const nextStart = lineAt(into - view / 2);
+		startLine = nextStart;
+		endLine = Math.min(lines, Math.max(nextStart, lineAt(into + 1.5 * view) + 1));
 		topLine = lineAt(into + scrollMargin);
 	}
 
@@ -157,41 +266,48 @@
 	}
 
 	// A row's height as drawn, borders included, kept as it changes. Rows
-	// above the view that grow or shrink, drawn or counted by the mean, move
-	// the page by as much, so what is on screen stays put.
+	// above the view that grow or shrink move the page by the anchor's shift
+	// so what is on screen stays put without double-scrolling on shrink.
 	const rowSizes = new ResizeObserver((entries) => {
-		if (!box) return;
+		if (!box || layout !== 'rows') return;
+		ensureRowsReady();
 		const into = -box.getBoundingClientRect().top;
-		const at = tops;
-		const was = linePitch;
-		let changed = false;
-		let above = 0;
+		const scrollYBefore = window.scrollY;
+		let anyRowChanged = false;
 		for (const entry of entries) {
 			const index = Number((entry.target as HTMLElement).dataset.index);
-			const size = entry.borderBoxSize[0].blockSize;
+			const size = entry.borderBoxSize?.[0]?.blockSize ?? entry.contentRect.height;
 			// A row just mounted can read 0 before it lays out; its height follows.
-			if (!size || index >= count || size === sizes[index]) continue;
-			if (at[index] < into) above += size - (at[index + 1] - at[index]);
-			if (sizes[index] === undefined) drawnCount++;
-			drawnTotal += size - (sizes[index] ?? 0);
-			sizes[index] = size;
-			changed = true;
+			if (!size || Number.isNaN(index) || index < 0 || index >= count) continue;
+			const stored = Math.fround(size);
+			const prev = index < sizes.length ? sizes[index] : 0;
+			if (prev === stored) continue;
+			ensureSizes(count);
+			if (prev === 0) drawnCount++;
+			drawnTotal += stored - prev;
+			sizes[index] = stored;
+			if (index + 1 > measuredLimit) measuredLimit = index + 1;
+			const oldEffective = index < builtLines ? tops[index + 1] - tops[index] : builtPitch;
+			if (Math.abs(stored - oldEffective) >= 0.01) anyRowChanged = true;
 		}
-		if (!changed) return;
-		mean = drawnTotal / drawnCount;
-		if (mean !== was) {
-			const line = lineAt(into, at);
-			let drawnAbove = 0;
-			sizes.forEach((_, index) => {
-				if (index < line) drawnAbove++;
-			});
-			above += (mean - was) * (line - drawnAbove);
+		if (drawnCount === 0) return;
+		const nextMean = drawnTotal / drawnCount;
+		if (!anyRowChanged && Math.abs(nextMean - builtPitch) < 0.01) return;
+
+		const anchor = into > 0 ? Math.min(lines, lineAt(into)) : 0;
+		const oldTop = tops[anchor];
+		mean = nextMean;
+		rebuildTops(lines, nextMean);
+		const delta = anchor > 0 ? tops[anchor] - oldTop : 0;
+
+		// Apply box height before scrolling so growth has room and shrink clamps
+		// before scrollTo restores scrollYBefore + delta, then measure.
+		box.style.height = `${tops[lines]}px`;
+		if (Math.abs(delta) >= 0.5) {
+			window.scrollTo({ top: Math.max(0, scrollYBefore + delta), behavior: 'instant' });
 		}
-		resized++;
-		if (!above) return;
-		// The box takes its new height first, so the page can scroll that far.
-		flushSync();
-		window.scrollBy(0, above);
+		bumpVersion();
+		measure();
 	});
 	$effect(() => () => rowSizes.disconnect());
 
@@ -211,19 +327,57 @@
 
 	$effect(() => () => cancelAnimationFrame(frame));
 
-	// A new count, height or width moves the window at once.
+	let prevLayout: 'rows' | 'grid' | null = null;
+	let prevGuessPitch: number | null = null;
+
+	// Reset measurements on layout or expected pitch changes, trim tail heights
+	// when count shrinks, and move the mounted window to match.
 	$effect(() => {
-		void tops;
+		const nextCount = count;
+		const nextLayout = layout;
+		const nextGuessPitch = guessPitch;
+		void lines;
+		void pitch;
+		if (prevLayout !== null && (nextLayout !== prevLayout || nextGuessPitch !== prevGuessPitch)) {
+			resetMeasurements(true);
+			if (nextLayout === 'rows' && box) box.style.height = `${tops[lines]}px`;
+		} else if (nextLayout === 'rows') {
+			const trimmed = trimTail(nextCount);
+			if (trimmed || builtLines !== lines || builtPitch !== rowPitch()) {
+				rebuildTops(lines, rowPitch());
+				bumpVersion();
+				if (trimmed && box) box.style.height = `${tops[lines]}px`;
+			}
+		}
+		prevLayout = nextLayout;
+		prevGuessPitch = nextGuessPitch;
 		measure();
 	});
 
 	$effect(() => {
-		if (!box) return;
-		const observer = new ResizeObserver(() => {
-			readLayout();
+		if (!widthProbe) return;
+		let lastInlineSize = -1;
+		const observer = new ResizeObserver((entries) => {
+			const entry = entries[entries.length - 1];
+			if (!entry) return;
+			const inlineSize = entry.borderBoxSize?.[0]?.inlineSize ?? entry.contentRect.width;
+			if (lastInlineSize < 0) {
+				lastInlineSize = inlineSize;
+				readLayout();
+				measure();
+				return;
+			}
+			if (Math.abs(inlineSize - lastInlineSize) < 0.5) return;
+			lastInlineSize = inlineSize;
+			if (layout === 'rows') {
+				resetMeasurements(true);
+				if (box) box.style.height = `${tops[lines]}px`;
+			} else {
+				readLayout();
+			}
 			measure();
 		});
-		observer.observe(box);
+		observer.observe(widthProbe);
 		return () => observer.disconnect();
 	});
 
@@ -232,7 +386,7 @@
 	$effect(() => {
 		void layout;
 		void guessPitch;
-		if (indices.length > 0) readLayout();
+		if (layout === 'grid' && indices.length > 0) readLayout();
 	});
 
 	// Keys move by position, listened to on the list as a whole.
@@ -252,7 +406,7 @@
 	export function scrollToIndex(index: number): void {
 		if (!box) return;
 		const line = Math.floor(Math.max(0, Math.min(index, count - 1)) / perLine);
-		const top = box.getBoundingClientRect().top + window.scrollY + tops[line] - scrollMargin;
+		const top = box.getBoundingClientRect().top + window.scrollY + lineTop(line) - scrollMargin;
 		window.scrollTo({ top: Math.max(0, top), behavior: 'instant' });
 		measure();
 	}
@@ -316,7 +470,8 @@
 		const own = itemAt(from);
 		// Only from an item's main target, so a menu inside it keeps its keys.
 		if (!own || focusTarget(own) !== event.target) return;
-		const screen = Math.max(1, Math.floor(window.innerHeight / linePitch) - 1) * perLine;
+		const effectivePitch = layout === 'rows' ? rowPitch() : pitch;
+		const screen = Math.max(1, Math.floor(window.innerHeight / effectivePitch) - 1) * perLine;
 		const moves: Record<string, number> = {
 			ArrowDown: from + perLine,
 			ArrowUp: from - perLine,
@@ -333,7 +488,7 @@
 		focusIndex = to;
 		const line = Math.floor(to / perLine);
 		const boxTop = box?.getBoundingClientRect().top ?? 0;
-		if (boxTop + tops[line] < scrollMargin || boxTop + tops[line + 1] > window.innerHeight) {
+		if (boxTop + lineTop(line) < scrollMargin || boxTop + lineTop(line + 1) > window.innerHeight) {
 			scrollToIndex(to);
 		}
 		await tick();
@@ -352,14 +507,15 @@
 	style:min-width={minWidth}
 >
 	{#if header}{@render header()}{/if}
-	<div bind:this={box} class="relative" style:height="{tops[lines]}px">
+	<div bind:this={box} class="relative" style:height="{totalHeight}px">
+		<div bind:this={widthProbe} aria-hidden="true" class="pointer-events-none h-0"></div>
 		<div
 			bind:this={inner}
 			class={className}
 			role={layout === 'grid' ? 'list' : header ? 'rowgroup' : 'table'}
 			aria-label={header ? undefined : label}
 			aria-rowcount={layout === 'rows' && !header ? count : undefined}
-			style:transform="translateY({tops[startLine]}px)"
+			style:transform="translateY({startTop}px)"
 			onfocusin={focusin}
 			onfocusout={focusout}
 		>
@@ -372,7 +528,7 @@
 					aria-setsize={layout === 'grid' ? count : undefined}
 					aria-posinset={layout === 'grid' ? index + 1 : undefined}
 					class={kept ? 'absolute' : undefined}
-					style:top={kept ? `${tops[Math.floor(index / perLine)] - tops[startLine]}px` : undefined}
+					style:top={kept ? `${lineTop(Math.floor(index / perLine)) - startTop}px` : undefined}
 					style:left={kept ? `${((index % perLine) * 100) / perLine}%` : undefined}
 					style:width={kept ? `${100 / perLine}%` : undefined}
 					style:height={itemHeight}
