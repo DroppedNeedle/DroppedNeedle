@@ -103,4 +103,38 @@ describe('VirtualRows', () => {
 		rowPitch = 40;
 		await expect.poll(() => Math.round(box.getBoundingClientRect().height)).toBe(400);
 	});
+
+	it('places rows of mixed heights by their own heights, end included', async () => {
+		// Every third row takes two lines, as a playlist row with a status chip does.
+		const mixed = createRawSnippet((index: () => number) => ({
+			render: () =>
+				`<div role="cell" class="${index() % 3 === 2 ? 'h-20' : 'h-10'}"><button type="button">Row ${index()}</button></div>`
+		}));
+		await render(VirtualRows, { count: 300, pitch: 40, label: 'Rows', item: mixed });
+		const frames = () =>
+			new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+		const pageTop = (index: number) =>
+			document.querySelector(`[data-index="${index}"]`)!.getBoundingClientRect().top +
+			window.scrollY;
+
+		// A row keeps its place on the page while the window moves past rows above it.
+		await expect.element(page.getByRole('button', { name: 'Row 0', exact: true })).toBeVisible();
+		for (let y = 200; y <= 3000; y += 200) {
+			const rows = document.querySelectorAll('[data-index]');
+			const middle = Number(rows[rows.length >> 1].getAttribute('data-index'));
+			const at = pageTop(middle);
+			window.scrollTo(0, y);
+			await frames();
+			expect(pageTop(middle)).toBeCloseTo(at, 0);
+		}
+
+		// The box ends where the last row does.
+		await page.getByRole('button', { name: 'Row 60', exact: true }).click();
+		await userEvent.keyboard('{End}');
+		const focused = () => document.activeElement?.textContent;
+		await expect.poll(focused, { timeout: 5000, interval: 100 }).toBe('Row 299');
+		const box = document.querySelector('[data-index="299"]')!.parentElement!.parentElement!;
+		const last = () => document.querySelector('[data-index="299"]')!.getBoundingClientRect();
+		await expect.poll(() => box.getBoundingClientRect().bottom - last().bottom).toBeCloseTo(0, 0);
+	});
 });

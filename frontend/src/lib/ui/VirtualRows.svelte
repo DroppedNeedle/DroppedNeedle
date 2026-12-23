@@ -1,9 +1,11 @@
 <!--
 	A long list drawn by position. The box is as tall as every line, so the
 	page's scroll bar shows where you are, and only the lines within half a
-	screen of view are mounted. The page scrolls (window scroll); the pitch is
-	fixed, read from the first line drawn. `layout="grid"` lays its items out
-	by the caller's grid class and reads the number a line from it.
+	screen of view are mounted. The page scrolls (window scroll). Rows sit by
+	the heights they were drawn at, and a row not drawn yet counts the drawn
+	rows' mean; a grid line is one pitch, read from the first item drawn.
+	`layout="grid"` lays its items out by the caller's grid class and reads
+	the number a line from it.
 	`layout="rows"` is a table of rows (`aria-rowcount`, `aria-rowindex`); the
 	grid a list (`aria-setsize`, `aria-posinset`). The item with focus stays
 	mounted, and the arrow keys, Page Up and Down, Home and End move it by
@@ -20,7 +22,7 @@
 </script>
 
 <script lang="ts">
-	import { tick, type Snippet } from 'svelte';
+	import { flushSync, tick, type Snippet } from 'svelte';
 
 	interface Props {
 		count: number;
@@ -84,6 +86,23 @@
 	const start = $derived(Math.min(count, startLine * perLine));
 	const end = $derived(Math.min(count, endLine * perLine));
 	const indices = $derived(Array.from({ length: end - start }, (_, i) => start + i));
+	// Each drawn row's height by index, their total, and their mean, which a
+	// row not drawn yet counts; `resized` counts the changes.
+	const sizes: number[] = [];
+	let drawnCount = 0;
+	let drawnTotal = 0;
+	let mean = $state(0);
+	let resized = $state(0);
+	const linePitch = $derived(layout === 'rows' && mean ? mean : pitch);
+	// Where each line starts in the box, and its end at `lines`.
+	const tops = $derived.by(() => {
+		void resized;
+		const at = new Float64Array(lines + 1);
+		for (let line = 0; line < lines; line++) {
+			at[line + 1] = at[line] + ((layout === 'rows' && sizes[line]) || linePitch);
+		}
+		return at;
+	});
 	// The item with focus stays in the same element while the window moves
 	// away from it, laid where it belongs, so focus is never lost.
 	const mounted = $derived(
@@ -92,41 +111,41 @@
 			: indices
 	);
 
+	// The last line starting at or above `y` px into the box.
+	function lineAt(y: number, at = tops): number {
+		let low = 0;
+		let high = lines;
+		while (low < high) {
+			const mid = (low + high + 1) >> 1;
+			if (at[mid] <= y) low = mid;
+			else high = mid - 1;
+		}
+		return low;
+	}
+
 	// The lines in view and half a screen either side, from where the box sits now.
 	function measure(): void {
 		if (!box) return;
 		const view = window.innerHeight;
 		const into = -box.getBoundingClientRect().top;
-		const clampLine = (line: number) => Math.min(lines, Math.max(0, line));
-		startLine = clampLine(Math.floor((into - view / 2) / pitch));
-		endLine = Math.max(startLine, clampLine(Math.ceil((into + 1.5 * view) / pitch)));
-		topLine = clampLine(Math.floor((into + scrollMargin) / pitch));
+		startLine = lineAt(into - view / 2);
+		endLine = Math.min(lines, Math.max(startLine, lineAt(into + 1.5 * view) + 1));
+		topLine = lineAt(into + scrollMargin);
 	}
 
-	// The line's height and the items a line, from what the browser drew. A
-	// row's pitch is the distance from one row to the next, so borders count;
-	// a grid's is a loaded item's height and the gap, and every item in it
-	// keeps that height, so a line still loading does not move the rest.
+	// A grid's line height and items a line, from what the browser drew: a
+	// loaded item's height and the gap, and every item in it keeps that
+	// height, so a line still loading does not move the rest.
 	function readLayout(): void {
-		if (!inner) return;
+		if (!inner || layout !== 'grid') return;
 		const style = getComputedStyle(inner);
 		let nextPitch = 0;
-		if (layout === 'grid') {
-			columns = Math.max(1, style.gridTemplateColumns.split(' ').filter(Boolean).length);
-			rowGap = parseFloat(style.rowGap) || 0;
-			const loaded = inner.querySelector<HTMLElement>(
-				':scope > [data-index] > :not([data-placeholder])'
-			);
-			if (loaded) nextPitch = loaded.getBoundingClientRect().height + rowGap;
-		} else {
-			const items = inner.querySelectorAll<HTMLElement>(':scope > [data-index]');
-			const [first, next] = items;
-			if (first) {
-				nextPitch = next
-					? next.getBoundingClientRect().top - first.getBoundingClientRect().top
-					: first.getBoundingClientRect().height;
-			}
-		}
+		columns = Math.max(1, style.gridTemplateColumns.split(' ').filter(Boolean).length);
+		rowGap = parseFloat(style.rowGap) || 0;
+		const loaded = inner.querySelector<HTMLElement>(
+			':scope > [data-index] > :not([data-placeholder])'
+		);
+		if (loaded) nextPitch = loaded.getBoundingClientRect().height + rowGap;
 		if (
 			nextPitch > 0 &&
 			(measured?.pitch !== nextPitch ||
@@ -135,6 +154,50 @@
 		) {
 			measured = { layout, guessPitch, pitch: nextPitch };
 		}
+	}
+
+	// A row's height as drawn, borders included, kept as it changes. Rows
+	// above the view that grow or shrink, drawn or counted by the mean, move
+	// the page by as much, so what is on screen stays put.
+	const rowSizes = new ResizeObserver((entries) => {
+		if (!box) return;
+		const into = -box.getBoundingClientRect().top;
+		const at = tops;
+		const was = linePitch;
+		let changed = false;
+		let above = 0;
+		for (const entry of entries) {
+			const index = Number((entry.target as HTMLElement).dataset.index);
+			const size = entry.borderBoxSize[0].blockSize;
+			// A row just mounted can read 0 before it lays out; its height follows.
+			if (!size || index >= count || size === sizes[index]) continue;
+			if (at[index] < into) above += size - (at[index + 1] - at[index]);
+			if (sizes[index] === undefined) drawnCount++;
+			drawnTotal += size - (sizes[index] ?? 0);
+			sizes[index] = size;
+			changed = true;
+		}
+		if (!changed) return;
+		mean = drawnTotal / drawnCount;
+		if (mean !== was) {
+			const line = lineAt(into, at);
+			let drawnAbove = 0;
+			sizes.forEach((_, index) => {
+				if (index < line) drawnAbove++;
+			});
+			above += (mean - was) * (line - drawnAbove);
+		}
+		resized++;
+		if (!above) return;
+		// The box takes its new height first, so the page can scroll that far.
+		flushSync();
+		window.scrollBy(0, above);
+	});
+	$effect(() => () => rowSizes.disconnect());
+
+	function sized(row: HTMLElement) {
+		rowSizes.observe(row);
+		return () => rowSizes.unobserve(row);
 	}
 
 	let frame = 0;
@@ -148,10 +211,9 @@
 
 	$effect(() => () => cancelAnimationFrame(frame));
 
-	// A new count, pitch or width moves the window at once.
+	// A new count, height or width moves the window at once.
 	$effect(() => {
-		void lines;
-		void pitch;
+		void tops;
 		measure();
 	});
 
@@ -165,8 +227,8 @@
 		return () => observer.disconnect();
 	});
 
-	// The lines drawn give the pitch, once there are two of them, and again
-	// when the layout or expected pitch changes.
+	// A grid's drawn items give its pitch, and again when the layout or
+	// expected pitch changes.
 	$effect(() => {
 		void layout;
 		void guessPitch;
@@ -190,7 +252,7 @@
 	export function scrollToIndex(index: number): void {
 		if (!box) return;
 		const line = Math.floor(Math.max(0, Math.min(index, count - 1)) / perLine);
-		const top = box.getBoundingClientRect().top + window.scrollY + line * pitch - scrollMargin;
+		const top = box.getBoundingClientRect().top + window.scrollY + tops[line] - scrollMargin;
 		window.scrollTo({ top: Math.max(0, top), behavior: 'instant' });
 		measure();
 	}
@@ -254,7 +316,7 @@
 		const own = itemAt(from);
 		// Only from an item's main target, so a menu inside it keeps its keys.
 		if (!own || focusTarget(own) !== event.target) return;
-		const screen = Math.max(1, Math.floor(window.innerHeight / pitch) - 1) * perLine;
+		const screen = Math.max(1, Math.floor(window.innerHeight / linePitch) - 1) * perLine;
 		const moves: Record<string, number> = {
 			ArrowDown: from + perLine,
 			ArrowUp: from - perLine,
@@ -271,8 +333,9 @@
 		focusIndex = to;
 		const line = Math.floor(to / perLine);
 		const boxTop = box?.getBoundingClientRect().top ?? 0;
-		const lineTop = boxTop + line * pitch;
-		if (lineTop < scrollMargin || lineTop + pitch > window.innerHeight) scrollToIndex(to);
+		if (boxTop + tops[line] < scrollMargin || boxTop + tops[line + 1] > window.innerHeight) {
+			scrollToIndex(to);
+		}
 		await tick();
 		const next = itemAt(to);
 		const target = next && focusTarget(next);
@@ -289,14 +352,14 @@
 	style:min-width={minWidth}
 >
 	{#if header}{@render header()}{/if}
-	<div bind:this={box} class="relative" style:height="{lines * pitch}px">
+	<div bind:this={box} class="relative" style:height="{tops[lines]}px">
 		<div
 			bind:this={inner}
 			class={className}
 			role={layout === 'grid' ? 'list' : header ? 'rowgroup' : 'table'}
 			aria-label={header ? undefined : label}
 			aria-rowcount={layout === 'rows' && !header ? count : undefined}
-			style:transform="translateY({startLine * pitch}px)"
+			style:transform="translateY({tops[startLine]}px)"
 			onfocusin={focusin}
 			onfocusout={focusout}
 		>
@@ -309,10 +372,11 @@
 					aria-setsize={layout === 'grid' ? count : undefined}
 					aria-posinset={layout === 'grid' ? index + 1 : undefined}
 					class={kept ? 'absolute' : undefined}
-					style:top={kept ? `${(Math.floor(index / perLine) - startLine) * pitch}px` : undefined}
+					style:top={kept ? `${tops[Math.floor(index / perLine)] - tops[startLine]}px` : undefined}
 					style:left={kept ? `${((index % perLine) * 100) / perLine}%` : undefined}
 					style:width={kept ? `${100 / perLine}%` : undefined}
 					style:height={itemHeight}
+					{@attach layout === 'rows' && sized}
 				>
 					{@render item(index)}
 				</div>
