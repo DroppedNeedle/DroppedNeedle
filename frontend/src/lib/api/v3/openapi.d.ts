@@ -25453,6 +25453,11 @@ export interface components {
         /** @description OIDC connection. */
         OidcConnection: {
             /**
+             * @description Exact group/role names mapped to DroppedNeedle's `admin` role (takes precedence over trusted).
+             * @default []
+             */
+            admin_groups: string[];
+            /**
              * @description The login page starts single sign-on at once instead of showing its
              *     sign-in methods; `/login?local` still shows them. Only while single
              *     sign-on is on and set up.
@@ -25497,10 +25502,30 @@ export interface components {
              */
             redirect_uri: string;
             /**
+             * @description Claim name or dot-separated path holding group/role names (default `"groups"`).
+             * @default groups
+             */
+            role_claim: string;
+            /**
+             * @description Map OIDC claims/groups to DroppedNeedle roles (`trusted` / `admin`).
+             * @default false
+             */
+            role_mapping_enabled: boolean;
+            /**
+             * @description Re-sync roles from OIDC claims on every sign-in for existing bindings (off = first sign-in only).
+             * @default false
+             */
+            role_sync_on_login: boolean;
+            /**
              * @description Scopes.
              * @default openid email profile
              */
             scopes: string;
+            /**
+             * @description Exact group/role names mapped to DroppedNeedle's `trusted` role.
+             * @default []
+             */
+            trusted_groups: string[];
         };
         /** @description OIDC exchange body: swap the one-time callback code for a session. */
         OidcExchangeBody: {

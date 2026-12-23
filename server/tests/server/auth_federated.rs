@@ -849,6 +849,776 @@ async fn the_login_page_goes_straight_to_sso_only_when_asked_and_set_up() {
     assert_eq!(dirty.login_description, format!("hi{}", "y".repeat(198)));
 }
 
+#[derive(Clone)]
+struct RoleMockScript {
+    sub: String,
+    email: Option<String>,
+    email_verified: bool,
+    name: String,
+    access_token: String,
+    id_token_extra: serde_json::Map<String, Value>,
+    userinfo_status: StatusCode,
+    userinfo_body: Value,
+}
+
+impl RoleMockScript {
+    fn for_user(sub: &str, email: &str, name: &str) -> Self {
+        Self {
+            sub: sub.to_owned(),
+            email: Some(email.to_owned()),
+            email_verified: true,
+            name: name.to_owned(),
+            access_token: "oidc-access-role".to_owned(),
+            id_token_extra: serde_json::Map::new(),
+            userinfo_status: StatusCode::OK,
+            userinfo_body: json!({
+                "sub": sub,
+                "email": email,
+                "email_verified": true,
+                "name": name,
+            }),
+        }
+    }
+}
+
+struct RoleOidcMock {
+    issuer: String,
+    key: RsaKeyPair,
+    advertise_userinfo: bool,
+    nonce: Mutex<String>,
+    script: Mutex<RoleMockScript>,
+}
+
+impl RoleOidcMock {
+    fn id_token(&self) -> String {
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("clock")
+            .as_secs();
+        let script = self.script.lock().expect("script").clone();
+        let header = json!({"alg": "RS256", "kid": "k1", "typ": "JWT"});
+        let mut claims = serde_json::Map::new();
+        claims.insert("iss".to_owned(), json!(self.issuer));
+        claims.insert("aud".to_owned(), json!(OIDC_CLIENT));
+        claims.insert("sub".to_owned(), json!(script.sub));
+        claims.insert("exp".to_owned(), json!(now + 300));
+        claims.insert("iat".to_owned(), json!(now));
+        claims.insert(
+            "nonce".to_owned(),
+            json!(self.nonce.lock().expect("nonce").clone()),
+        );
+        if let Some(email) = script.email {
+            claims.insert("email".to_owned(), json!(email));
+            claims.insert("email_verified".to_owned(), json!(script.email_verified));
+        }
+        claims.insert("name".to_owned(), json!(script.name));
+        for (k, v) in script.id_token_extra {
+            claims.insert(k, v);
+        }
+        let signing_input = format!(
+            "{}.{}",
+            URL_SAFE_NO_PAD.encode(header.to_string()),
+            URL_SAFE_NO_PAD.encode(Value::Object(claims).to_string())
+        );
+        let mut signature = vec![0u8; self.key.public().modulus_len()];
+        self.key
+            .sign(
+                &RSA_PKCS1_SHA256,
+                &SystemRandom::new(),
+                signing_input.as_bytes(),
+                &mut signature,
+            )
+            .expect("mock signs");
+        format!("{signing_input}.{}", URL_SAFE_NO_PAD.encode(signature))
+    }
+}
+
+async fn role_oidc_mock(advertise_userinfo: bool) -> (String, Arc<RoleOidcMock>) {
+    async fn discovery(State(mock): State<Arc<RoleOidcMock>>) -> Json<Value> {
+        let base = &mock.issuer;
+        let mut doc = json!({
+            "issuer": base,
+            "authorization_endpoint": format!("{base}/authorize"),
+            "token_endpoint": format!("{base}/token"),
+            "jwks_uri": format!("{base}/jwks"),
+            "id_token_signing_alg_values_supported": ["RS256"],
+        });
+        if mock.advertise_userinfo {
+            doc["userinfo_endpoint"] = json!(format!("{base}/userinfo"));
+        }
+        Json(doc)
+    }
+    async fn jwks(State(mock): State<Arc<RoleOidcMock>>) -> Json<Value> {
+        let public = RsaPublicKeyComponents::<Vec<u8>>::from(mock.key.public());
+        Json(json!({"keys": [
+            {"kty": "RSA", "kid": "k1", "alg": "RS256", "use": "sig",
+             "n": URL_SAFE_NO_PAD.encode(&public.n), "e": URL_SAFE_NO_PAD.encode(&public.e)},
+        ]}))
+    }
+    async fn token(State(mock): State<Arc<RoleOidcMock>>) -> Json<Value> {
+        let access_token = mock.script.lock().expect("script").access_token.clone();
+        Json(json!({
+            "access_token": access_token,
+            "token_type": "Bearer",
+            "refresh_token": "oidc-refresh-role",
+            "id_token": mock.id_token(),
+        }))
+    }
+    async fn userinfo(State(mock): State<Arc<RoleOidcMock>>) -> (StatusCode, Json<Value>) {
+        let script = mock.script.lock().expect("script").clone();
+        (script.userinfo_status, Json(script.userinfo_body))
+    }
+    let key = RsaKeyPair::from_der(
+        &base64::engine::general_purpose::STANDARD
+            .decode(TEST_RSA_KEY)
+            .expect("fixture decodes"),
+    )
+    .expect("fixture key loads");
+    let slot: Arc<Mutex<Option<Arc<RoleOidcMock>>>> = Arc::new(Mutex::new(None));
+    let build_slot = slot.clone();
+    let issuer = serve(move |issuer| {
+        let mock = Arc::new(RoleOidcMock {
+            issuer,
+            key,
+            advertise_userinfo,
+            nonce: Mutex::new(String::new()),
+            script: Mutex::new(RoleMockScript::for_user(
+                "sub-init",
+                "init@example.com",
+                "Init",
+            )),
+        });
+        *build_slot.lock().expect("slot") = Some(mock.clone());
+        Router::new()
+            .route("/.well-known/openid-configuration", get(discovery))
+            .route("/jwks", get(jwks))
+            .route("/token", post(token))
+            .route("/userinfo", get(userinfo))
+            .with_state(mock)
+    })
+    .await;
+    let mock = slot.lock().expect("slot").clone().expect("mock built");
+    (issuer, mock)
+}
+
+async fn oidc_role_login_raw(
+    app: &Router,
+    mock: &RoleOidcMock,
+    script: RoleMockScript,
+) -> (StatusCode, HeaderMap) {
+    *mock.script.lock().expect("script") = script;
+    let (status, body, headers) = call(
+        app.clone(),
+        "POST",
+        "/api/v3/auth/oidc/authorize",
+        &[],
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let url = body["authorize_url"]
+        .as_str()
+        .expect("authorize url")
+        .to_owned();
+    *mock.nonce.lock().expect("nonce") = url_param(&url, "nonce").expect("nonce in url");
+    let set_cookie = headers["set-cookie"].to_str().expect("ascii");
+    let login = StartedLogin {
+        state: url_param(&url, "state").expect("state in url"),
+        cookie: set_cookie
+            .split(';')
+            .next()
+            .expect("cookie pair")
+            .to_owned(),
+        set_cookies: set_cookies(&headers),
+        url,
+    };
+    land(app, "/api/v3/auth/oidc/callback", &login, true).await
+}
+
+async fn oidc_role_login(app: &Router, mock: &RoleOidcMock, script: RoleMockScript) -> Value {
+    let (status, headers) = oidc_role_login_raw(app, mock, script).await;
+    assert_eq!(status, StatusCode::FOUND, "{headers:?}");
+    let location = headers["location"].to_str().expect("ascii");
+    let exchange_code = location
+        .strip_prefix("/auth/callback?code=")
+        .unwrap_or_else(|| panic!("expected SPA callback redirect, got {location}"));
+    let (status, body, _) = call(
+        app.clone(),
+        "POST",
+        "/api/v3/auth/oidc/exchange",
+        &[],
+        Some(json!({"code": exchange_code, "transport": "bearer"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    body
+}
+
+/// End-to-end OIDC role mapping journey: claim extraction (flat array, nested
+/// Keycloak path, Zitadel object keys, single string), precedence, first-user
+/// bootstrap, verified-email auto-link safety, continuous sync + unconfigured
+/// tier guards + last-admin protection + API key revocation + live event notice,
+/// fail-closed userinfo, and settings validation without leaking to `/providers`.
+#[tokio::test]
+async fn oidc_role_mapping_enforces_claims_sync_guards_and_fail_closed_userinfo() {
+    use droppedneedle::create_app;
+    use droppedneedle_kernel::events::LibraryChangeReason;
+
+    let e2e = E2e::open("oidc-role-map").await;
+    let (issuer, mock) = role_oidc_mock(true).await;
+
+    let state = e2e.state();
+    let events = state.events.clone();
+    let limits = Arc::clone(&state.auth.limits);
+    let app = create_app(state).layer(axum::middleware::from_fn(
+        move |request: axum::extract::Request, next: axum::middleware::Next| {
+            limits.reset();
+            next.run(request)
+        },
+    ));
+
+    let save_oidc_json = |admin_auth: &str, payload: Value| {
+        let app = app.clone();
+        let auth = admin_auth.to_owned();
+        async move {
+            call(
+                app,
+                "PUT",
+                "/api/v3/settings/oidc",
+                &[("authorization", auth.as_str())],
+                Some(payload),
+            )
+            .await
+        }
+    };
+
+    let base_oidc_json = |role_mapping_enabled: bool,
+                          role_claim: &str,
+                          trusted: Value,
+                          admin: Value,
+                          role_sync_on_login: bool| {
+        json!({
+            "enabled": true,
+            "issuer": issuer,
+            "client_id": OIDC_CLIENT,
+            "client_secret": OIDC_SECRET,
+            "scopes": "openid email profile groups",
+            "redirect_uri": "http://e2e.test/api/v3/auth/oidc/callback",
+            "auto_redirect": false,
+            "login_button_label": "",
+            "login_description": "",
+            "role_mapping_enabled": role_mapping_enabled,
+            "role_claim": role_claim,
+            "trusted_groups": trusted,
+            "admin_groups": admin,
+            "role_sync_on_login": role_sync_on_login,
+        })
+    };
+
+    // First-user setup via password so we have an admin token for PUT /api/v3/settings/oidc,
+    // and test OIDC first-user bootstrap in a dedicated scratch instance below.
+    let (status, body, _) = call(
+        app.clone(),
+        "POST",
+        "/api/v3/auth/setup",
+        &[],
+        Some(json!({
+            "username": "owner",
+            "password": "correct horse battery staple",
+            "display_name": "Owner",
+            "transport": "bearer",
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    let owner_auth = bearer(body["token"].as_str().expect("owner token"));
+
+    // --- Validation & public provider isolation ---
+    // Reject bad claim paths and empty groups when enabled && role_mapping_enabled.
+    for (claim, trusted, admin, expected_field) in [
+        ("", json!(["dn-trusted"]), json!([]), "role_claim"),
+        ("   ", json!(["dn-trusted"]), json!([]), "role_claim"),
+        (".groups", json!(["dn-trusted"]), json!([]), "role_claim"),
+        ("groups.", json!(["dn-trusted"]), json!([]), "role_claim"),
+        ("a..b", json!(["dn-trusted"]), json!([]), "role_claim"),
+        (
+            "a.b.c.d.e.f.g.h.i",
+            json!(["dn-trusted"]),
+            json!([]),
+            "role_claim",
+        ),
+        ("groups", json!([]), json!([]), "trusted_groups"),
+        ("groups", json!(["  ", ""]), json!(["  "]), "trusted_groups"),
+    ] {
+        let (status, body, _) = save_oidc_json(
+            &owner_auth,
+            base_oidc_json(true, claim, trusted, admin, false),
+        )
+        .await;
+        assert_eq!(
+            status,
+            StatusCode::BAD_REQUEST,
+            "expected 400 for {expected_field} ({claim}): {body}"
+        );
+        assert_eq!(
+            body["error"]["details"]["field"],
+            json!(expected_field),
+            "{body}"
+        );
+    }
+
+    // Hard safety caps apply even when SSO and role mapping are disabled.
+    let too_many: Vec<String> = (0..51).map(|i| format!("g-{i}")).collect();
+    for (claim, trusted, admin, expected_field) in [
+        ("bad\nclaim", json!([]), json!([]), "role_claim"),
+        (&"c".repeat(129), json!([]), json!([]), "role_claim"),
+        (
+            "groups",
+            json!(["bad\u{0007}group"]),
+            json!([]),
+            "trusted_groups",
+        ),
+        (
+            "groups",
+            json!([&"g".repeat(129)]),
+            json!([]),
+            "trusted_groups",
+        ),
+        ("groups", json!(too_many), json!([]), "trusted_groups"),
+        ("groups", json!([]), json!(["bad\ngroup"]), "admin_groups"),
+    ] {
+        let mut payload = base_oidc_json(false, claim, trusted, admin, false);
+        payload["enabled"] = json!(false);
+        let (status, body, _) = save_oidc_json(&owner_auth, payload).await;
+        assert_eq!(
+            status,
+            StatusCode::BAD_REQUEST,
+            "hard cap must fail even when disabled ({expected_field}): {body}"
+        );
+        assert_eq!(
+            body["error"]["details"]["field"],
+            json!(expected_field),
+            "{body}"
+        );
+    }
+
+    // Turning SSO off with an incomplete role-mapping draft is allowed.
+    let mut incomplete_off = base_oidc_json(true, "", json!([]), json!([]), false);
+    incomplete_off["enabled"] = json!(false);
+    let (status, body, _) = save_oidc_json(&owner_auth, incomplete_off).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+
+    // Save valid flat `groups` mapping (trimming & deduplicating), and verify
+    // public `/api/v3/auth/providers` leaks zero role-mapping fields.
+    let (status, body, _) = save_oidc_json(
+        &owner_auth,
+        base_oidc_json(
+            true,
+            "  groups  ",
+            json!(["  dn-trusted  ", "", "dn-trusted", "Music Curators, EU"]),
+            json!(["  dn-admins  ", "dn-admins"]),
+            false,
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["role_mapping_enabled"], json!(true));
+    assert_eq!(body["role_claim"], json!("groups"));
+    assert_eq!(
+        body["trusted_groups"],
+        json!(["dn-trusted", "Music Curators, EU"])
+    );
+    assert_eq!(body["admin_groups"], json!(["dn-admins"]));
+    assert_eq!(body["role_sync_on_login"], json!(false));
+
+    let public = providers(app.clone()).await;
+    for secret_key in [
+        "role_mapping_enabled",
+        "role_claim",
+        "trusted_groups",
+        "admin_groups",
+        "role_sync_on_login",
+    ] {
+        assert!(
+            public.get(secret_key).is_none(),
+            "public /auth/providers must not expose {secret_key}: {public}"
+        );
+    }
+
+    // --- First sign-in role assignment: flat array, precedence, single string, case sensitivity ---
+    // 1. Trusted group (including spaces & comma in group name) -> trusted
+    let mut s = RoleMockScript::for_user("sub-trusted", "trusted@example.com", "Trusted User");
+    s.userinfo_body = json!({
+        "sub": "sub-trusted",
+        "email": "trusted@example.com",
+        "email_verified": true,
+        "name": "Trusted User",
+        "groups": ["other", "Music Curators, EU"],
+    });
+    let res = oidc_role_login(&app, &mock, s).await;
+    assert_eq!(res["user"]["role"], json!("trusted"), "{res}");
+
+    // 2. Both trusted and admin -> admin wins precedence
+    let mut s = RoleMockScript::for_user("sub-admin", "oidc-admin@example.com", "OIDC Admin");
+    s.userinfo_body = json!({
+        "sub": "sub-admin",
+        "email": "oidc-admin@example.com",
+        "email_verified": true,
+        "name": "OIDC Admin",
+        "groups": ["dn-trusted", "dn-admins"],
+    });
+    let res = oidc_role_login(&app, &mock, s).await;
+    let oidc_admin_id = res["user"]["id"].as_str().expect("id").to_owned();
+    let oidc_admin_token = res["token"].as_str().expect("token").to_owned();
+    assert_eq!(res["user"]["role"], json!("admin"), "{res}");
+
+    // 3. Single-string claim (never split on spaces) + exact case sensitivity
+    let mut s = RoleMockScript::for_user("sub-single", "single@example.com", "Single String");
+    s.userinfo_body = json!({
+        "sub": "sub-single",
+        "email": "single@example.com",
+        "email_verified": true,
+        "name": "Single String",
+        "groups": "Music Curators, EU",
+    });
+    let res = oidc_role_login(&app, &mock, s).await;
+    assert_eq!(res["user"]["role"], json!("trusted"), "{res}");
+
+    let mut s = RoleMockScript::for_user("sub-case", "case@example.com", "Wrong Case");
+    s.userinfo_body = json!({
+        "sub": "sub-case",
+        "email": "case@example.com",
+        "email_verified": true,
+        "name": "Wrong Case",
+        "groups": ["DN-ADMINS", "DN-TRUSTED"],
+    });
+    let res = oidc_role_login(&app, &mock, s).await;
+    assert_eq!(res["user"]["role"], json!("user"), "{res}");
+
+    // 4. Nested Keycloak path (`realm_access.roles`) from id_token when absent in userinfo
+    let (status, body, _) = save_oidc_json(
+        &owner_auth,
+        base_oidc_json(
+            true,
+            "realm_access.roles",
+            json!(["kc-trusted"]),
+            json!(["kc-admin"]),
+            false,
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let mut s = RoleMockScript::for_user("sub-kc", "kc@example.com", "Keycloak User");
+    s.id_token_extra
+        .insert("realm_access".to_owned(), json!({"roles": ["kc-trusted"]}));
+    let res = oidc_role_login(&app, &mock, s).await;
+    assert_eq!(res["user"]["role"], json!("trusted"), "{res}");
+
+    // 5. Zitadel literal colon key (`urn:zitadel:iam:org:project:roles`) with object-key map
+    let (status, body, _) = save_oidc_json(
+        &owner_auth,
+        base_oidc_json(
+            true,
+            "urn:zitadel:iam:org:project:roles",
+            json!(["z-trusted"]),
+            json!(["z-admin"]),
+            false,
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let mut s = RoleMockScript::for_user("sub-zitadel", "zitadel@example.com", "Zitadel Admin");
+    s.userinfo_body = json!({
+        "sub": "sub-zitadel",
+        "email": "zitadel@example.com",
+        "email_verified": true,
+        "name": "Zitadel Admin",
+        "urn:zitadel:iam:org:project:roles": {
+            "z-admin": {"12345": "org.example.com"}
+        }
+    });
+    let res = oidc_role_login(&app, &mock, s).await;
+    assert_eq!(res["user"]["role"], json!("admin"), "{res}");
+
+    // --- role_sync_on_login = false leaves manual edits intact ---
+    let (status, body, _) = save_oidc_json(
+        &owner_auth,
+        base_oidc_json(
+            true,
+            "groups",
+            json!(["dn-trusted"]),
+            json!(["dn-admins"]),
+            false,
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let mut s = RoleMockScript::for_user("sub-case", "case@example.com", "Wrong Case");
+    s.userinfo_body = json!({
+        "sub": "sub-case",
+        "email": "case@example.com",
+        "email_verified": true,
+        "name": "Wrong Case",
+        "groups": ["dn-admins"],
+    });
+    let res = oidc_role_login(&app, &mock, s).await;
+    assert_eq!(
+        res["user"]["role"],
+        json!("user"),
+        "sync=false must not overwrite existing user role"
+    );
+
+    // --- Security invariant: verified-email auto-link NEVER promotes even with role_sync_on_login=true ---
+    let (status, body, _) = save_oidc_json(
+        &owner_auth,
+        base_oidc_json(
+            true,
+            "groups",
+            json!(["dn-trusted"]),
+            json!(["dn-admins"]),
+            true,
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    // Create a local plain user with email `squatter@example.com`.
+    let (status, body, _) = call(
+        app.clone(),
+        "POST",
+        "/api/v3/admin/users",
+        &[("authorization", owner_auth.as_str())],
+        Some(json!({
+            "username": "squatter",
+            "password": "a valid local password",
+            "display_name": "Squatter",
+            "email": "squatter@example.com",
+            "role": "user",
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    let squatter_id = body["id"].as_str().expect("squatter id").to_owned();
+
+    let mut s = RoleMockScript::for_user("sub-squatter-link", "squatter@example.com", "Squatter");
+    s.userinfo_body = json!({
+        "sub": "sub-squatter-link",
+        "email": "squatter@example.com",
+        "email_verified": true,
+        "name": "Squatter",
+        "groups": ["dn-admins"],
+    });
+    let res = oidc_role_login(&app, &mock, s).await;
+    assert_eq!(res["user"]["id"], json!(squatter_id));
+    assert_eq!(
+        res["user"]["role"],
+        json!("user"),
+        "verified-email auto-link must NEVER promote an existing account"
+    );
+
+    // --- Continuous sync on existing `(oidc, sub)` binding: API key revocation + SettingChanged event ---
+    // Mint an admin API key owned by `oidc_admin_id`.
+    let (status, key_body, _) = call(
+        app.clone(),
+        "POST",
+        "/api/v3/admin/api-keys",
+        &[("authorization", &bearer(&oidc_admin_token))],
+        Some(json!({"name": "oidc-admin-key", "scope": "stats_health"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{key_body}");
+    let admin_api_key = key_body["token"].as_str().expect("api key").to_owned();
+    let (status, _, _) = call(
+        app.clone(),
+        "GET",
+        "/api/v3/library/stats",
+        &[("x-api-key", admin_api_key.as_str())],
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "API key works before demotion");
+
+    // Subscribe to events for `oidc_admin_id`, then demote via OIDC sync (empty groups -> user).
+    let mut sub = events.subscribe(&oidc_admin_id);
+    let mut s = RoleMockScript::for_user("sub-admin", "oidc-admin@example.com", "OIDC Admin");
+    s.userinfo_body = json!({
+        "sub": "sub-admin",
+        "email": "oidc-admin@example.com",
+        "email_verified": true,
+        "name": "OIDC Admin",
+        "groups": [],
+    });
+    let res = oidc_role_login(&app, &mock, s).await;
+    assert_eq!(res["user"]["role"], json!("user"), "{res}");
+
+    // Verify API key was atomically revoked on demotion.
+    let (status, _, _) = call(
+        app.clone(),
+        "GET",
+        "/api/v3/library/stats",
+        &[("x-api-key", admin_api_key.as_str())],
+        None,
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::UNAUTHORIZED,
+        "demoting admin via OIDC sync must revoke their API keys"
+    );
+
+    // Verify LibraryChangeReason::SettingChanged notice was published to the user.
+    let frame = tokio::time::timeout(std::time::Duration::from_secs(2), sub.next())
+        .await
+        .expect("event arrived")
+        .expect("event frame");
+    assert_eq!(frame.name(), "library_changed");
+    let frame_json: Value = serde_json::from_str(frame.data()).expect("frame json");
+    assert_eq!(
+        frame_json["reason"],
+        serde_json::to_value(LibraryChangeReason::SettingChanged).expect("reason"),
+        "{frame_json}"
+    );
+
+    // --- Symmetric unconfigured-tier guards ---
+    // 1. When admin_groups is empty, continuous sync must NOT demote an existing admin (`sub-zitadel`).
+    let (status, body, _) = save_oidc_json(
+        &owner_auth,
+        base_oidc_json(true, "groups", json!(["dn-trusted"]), json!([]), true),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let mut s = RoleMockScript::for_user("sub-zitadel", "zitadel@example.com", "Zitadel Admin");
+    s.userinfo_body = json!({
+        "sub": "sub-zitadel",
+        "email": "zitadel@example.com",
+        "email_verified": true,
+        "name": "Zitadel Admin",
+        "groups": [],
+    });
+    let res = oidc_role_login(&app, &mock, s).await;
+    assert_eq!(
+        res["user"]["role"],
+        json!("admin"),
+        "empty admin_groups must protect existing admin from demotion"
+    );
+
+    // 2. When trusted_groups is empty, continuous sync must NOT demote a trusted user (`sub-trusted`) to user.
+    let (status, body, _) = save_oidc_json(
+        &owner_auth,
+        base_oidc_json(true, "groups", json!([]), json!(["dn-admins"]), true),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let mut s = RoleMockScript::for_user("sub-trusted", "trusted@example.com", "Trusted User");
+    s.userinfo_body = json!({
+        "sub": "sub-trusted",
+        "email": "trusted@example.com",
+        "email_verified": true,
+        "name": "Trusted User",
+        "groups": [],
+    });
+    let res = oidc_role_login(&app, &mock, s).await;
+    assert_eq!(
+        res["user"]["role"],
+        json!("trusted"),
+        "empty trusted_groups must protect existing trusted account from demotion"
+    );
+
+    // --- Strict fail-closed userinfo ---
+    // 1. userinfo returns 502 even when id_token contains `groups` -> reason=unavailable, no user created
+    let mut s = RoleMockScript::for_user("sub-fail502", "fail502@example.com", "Fail 502");
+    s.id_token_extra
+        .insert("groups".to_owned(), json!(["dn-admins"]));
+    s.userinfo_status = StatusCode::BAD_GATEWAY;
+    s.userinfo_body = json!({"error": "upstream"});
+    let (status, headers) = oidc_role_login_raw(&app, &mock, s).await;
+    assert_sent_to_sign_in(status, &headers, "unavailable");
+    assert!(
+        e2e.bundle()
+            .federated
+            .get_provider("oidc", "sub-fail502")
+            .await
+            .expect("query")
+            .is_none(),
+        "failed userinfo must not create user"
+    );
+
+    // 2. Empty access_token when userinfo_endpoint is advertised -> reason=unavailable
+    let mut s = RoleMockScript::for_user("sub-empty-at", "emptyat@example.com", "Empty AT");
+    s.access_token = String::new();
+    s.id_token_extra
+        .insert("groups".to_owned(), json!(["dn-admins"]));
+    let (status, headers) = oidc_role_login_raw(&app, &mock, s).await;
+    assert_sent_to_sign_in(status, &headers, "unavailable");
+
+    // 3. userinfo.sub != verified_id_token.sub -> reason=failed, no demotion of existing admin
+    let mut s = RoleMockScript::for_user("sub-zitadel", "zitadel@example.com", "Zitadel Admin");
+    s.userinfo_body = json!({
+        "sub": "someone-else",
+        "email": "zitadel@example.com",
+        "email_verified": true,
+        "groups": [],
+    });
+    let (status, headers) = oidc_role_login_raw(&app, &mock, s).await;
+    assert_sent_to_sign_in(status, &headers, "failed");
+    assert_eq!(
+        e2e.bundle()
+            .users
+            .get_by_email("zitadel@example.com")
+            .await
+            .expect("query")
+            .expect("exists")
+            .role,
+        Role::Admin,
+        "sub mismatch must not demote existing admin"
+    );
+
+    // --- Last-admin protection & first-user bootstrap in a fresh instance ---
+    let sole = E2e::open("oidc-role-last-admin").await;
+    let (sole_issuer, sole_mock) = role_oidc_mock(false).await;
+    sole.store
+        .save_secret_blocking(OidcConnection {
+            enabled: true,
+            issuer: sole_issuer,
+            client_id: OIDC_CLIENT.to_owned(),
+            client_secret: Secret::new(OIDC_SECRET),
+            scopes: "openid email profile".to_owned(),
+            redirect_uri: "http://e2e.test/api/v3/auth/oidc/callback".to_owned(),
+            auto_redirect: false,
+            role_mapping_enabled: true,
+            trusted_groups: vec!["dn-trusted".to_owned()],
+            admin_groups: vec!["dn-admins".to_owned()],
+            role_sync_on_login: true,
+            ..OidcConnection::default()
+        })
+        .expect("save oidc");
+    let sole_app = sole.router_with_fresh_buckets();
+
+    // First user on empty instance with NO groups still becomes admin even with role mapping on
+    // (and no userinfo_endpoint works via id_token).
+    let mut s = RoleMockScript::for_user("sub-first", "first@example.com", "First Admin");
+    s.id_token_extra.insert("groups".to_owned(), json!([]));
+    let res = oidc_role_login(&sole_app, &sole_mock, s).await;
+    assert_eq!(res["user"]["role"], json!("admin"), "{res}");
+
+    // Signing in again as the sole admin with empty groups under continuous sync:
+    // last-admin guard must keep them admin and still complete sign-in.
+    let mut s = RoleMockScript::for_user("sub-first", "first@example.com", "First Admin");
+    s.id_token_extra.insert("groups".to_owned(), json!([]));
+    let res = oidc_role_login(&sole_app, &sole_mock, s).await;
+    assert_eq!(
+        res["user"]["role"],
+        json!("admin"),
+        "last-admin protection must prevent demoting the sole admin"
+    );
+
+    // And a second user on this id_token-only provider (no userinfo_endpoint) gets mapped from id_token cleanly.
+    let mut s = RoleMockScript::for_user("sub-second", "second@example.com", "Second Trusted");
+    s.id_token_extra
+        .insert("groups".to_owned(), json!(["dn-trusted"]));
+    let res = oidc_role_login(&sole_app, &sole_mock, s).await;
+    assert_eq!(res["user"]["role"], json!("trusted"), "{res}");
+}
+
 /// A callback the `oidc` row cannot cover stops before it spends the
 /// login state, so the same return can still finish the sign-in.
 #[tokio::test]
@@ -872,6 +1642,7 @@ async fn a_paced_oidc_callback_keeps_its_login_state() {
         auth.oidc_states.clone(),
         auth.sessions.clone(),
         Arc::new(droppedneedle_kernel::clock::SystemClock),
+        droppedneedle_kernel::events::EventHub::new(),
     );
     auth.oidc_states
         .store_state("state-1", "verifier-1")
@@ -891,6 +1662,7 @@ async fn a_paced_oidc_callback_keeps_its_login_state() {
                 client_secret: None,
                 redirect_uri: "https://app.test/callback".to_owned(),
                 scopes: "openid".to_owned(),
+                ..OidcConfig::default()
             },
             "code",
             "state-1",
@@ -2119,6 +2891,7 @@ fn federated_wire_goldens_hold() {
         client_secret: None,
         redirect_uri: "https://music.test/api/v3/auth/oidc/callback".to_owned(),
         scopes: "openid profile email".to_owned(),
+        ..OidcConfig::default()
     };
     let url = authorize_url(
         "https://idp.test/authorize",

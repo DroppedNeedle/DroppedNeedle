@@ -19,6 +19,27 @@
 
 use super::FederatedError;
 use crate::sqlite::FederatedUsers;
+use crate::users::roles::Role;
+
+/// Continuous role-sync policy for an existing `(oidc, sub)` binding.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RoleSyncPolicy {
+    /// Target role resolved from verified OIDC claims.
+    pub target: Role,
+    /// True when `admin_groups` is non-empty (allows demoting an existing admin).
+    pub manage_admin: bool,
+    /// True when `trusted_groups` is non-empty (allows demoting an existing trusted user to user).
+    pub manage_trusted: bool,
+}
+
+/// Role assignment instructions derived from verified OIDC claims.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct OidcRoleDirective {
+    /// Role assigned when creating a new non-first user.
+    pub initial_role: Role,
+    /// When `Some`, sync the account's role on every sign-in for an existing `(oidc, sub)` binding.
+    pub sync: Option<RoleSyncPolicy>,
+}
 
 /// New-user role when the instance already has users.
 pub const ROLE_USER: &str = "user";
@@ -91,6 +112,8 @@ pub struct NewFederatedUser {
     pub username: String,
     /// Derived preferred casing for display.
     pub username_display: String,
+    /// Initial role when the instance already has users (first user is always admin).
+    pub initial_role: Role,
 }
 
 /// Provider-agnostic profile handed to [`find_or_create_federated_user`].
@@ -117,16 +140,57 @@ pub async fn find_or_create_federated_user(
     provider: &str,
     profile: &FederatedProfile,
 ) -> Result<StoredUser, FederatedError> {
+    let (user, _) = find_or_create_inner(store, provider, profile, None).await?;
+    Ok(user)
+}
+
+/// Run the OIDC import with optional claim-based role assignment and
+/// continuous role sync. Returns the user and whether an existing binding's
+/// role was changed during this sign-in.
+///
+/// Verified-email auto-linking never promotes or syncs the matched account's
+/// role, preventing unverified email squatting from escalating privileges.
+pub async fn find_or_create_oidc_user(
+    store: &FederatedUsers,
+    profile: &FederatedProfile,
+    role_directive: Option<OidcRoleDirective>,
+) -> Result<(StoredUser, bool), FederatedError> {
+    find_or_create_inner(store, PROVIDER_OIDC, profile, role_directive).await
+}
+
+async fn find_or_create_inner(
+    store: &FederatedUsers,
+    provider: &str,
+    profile: &FederatedProfile,
+    role_directive: Option<OidcRoleDirective>,
+) -> Result<(StoredUser, bool), FederatedError> {
     if let Some(binding) = store.get_provider(provider, &profile.provider_uid).await? {
+        if let Some(sync) = role_directive.and_then(|directive| directive.sync) {
+            return store
+                .rotate_tokens_and_sync_role(
+                    &binding.id,
+                    &binding.user_id,
+                    &profile.token_json,
+                    sync,
+                )
+                .await?
+                .ok_or_else(|| {
+                    FederatedError::Authentication("Linked account not found".to_owned())
+                });
+        }
         store
             .update_provider_tokens(&binding.id, &profile.token_json)
             .await?;
-        let user = store.get_user_by_id(&binding.user_id).await?;
-        return user
-            .ok_or_else(|| FederatedError::Authentication("Linked account not found".to_owned()));
+        let user = store
+            .get_user_by_id(&binding.user_id)
+            .await?
+            .ok_or_else(|| FederatedError::Authentication("Linked account not found".to_owned()))?;
+        return Ok((user, false));
     }
 
     // An unverified address neither links nor sticks to the new account.
+    // Verified-email auto-link attaches the provider keeping the existing
+    // account's current role untouched (no OIDC promotion on email link).
     let email = profile.email.as_deref().filter(|_| profile.email_verified);
     if let Some(email) = email
         && let Some(user) = store.get_user_by_email(email).await?
@@ -139,9 +203,12 @@ pub async fn find_or_create_federated_user(
                 &profile.token_json,
             )
             .await?;
-        return Ok(user);
+        return Ok((user, false));
     }
 
+    let initial_role = role_directive
+        .map(|directive| directive.initial_role)
+        .unwrap_or(Role::User);
     for _ in 0..CREATE_RETRIES {
         let (username, username_display) =
             derive_username(store, profile.email.as_deref(), &profile.display_name).await?;
@@ -155,23 +222,25 @@ pub async fn find_or_create_federated_user(
                 avatar_url: profile.avatar_url.clone(),
                 username,
                 username_display,
+                initial_role,
             })
             .await;
         match created {
-            Ok(user) => return Ok(user),
+            Ok(user) => return Ok((user, false)),
             Err(FederatedError::UsernameTaken) => {
                 // The same account signing in twice at once: the other
                 // request created it, so this one signs into that user.
                 if let Some(binding) = store.get_provider(provider, &profile.provider_uid).await? {
-                    return store
+                    let user = store
                         .get_user_by_id(&binding.user_id)
                         .await?
                         .ok_or_else(|| {
                             FederatedError::Authentication("Linked account not found".to_owned())
-                        });
+                        })?;
+                    return Ok((user, false));
                 }
                 // Or an account with this verified email appeared meanwhile:
-                // link to it, as the first lookup would have.
+                // link to it without promoting, as the first lookup would have.
                 if let Some(email) = email
                     && let Some(user) = store.get_user_by_email(email).await?
                 {
@@ -183,7 +252,7 @@ pub async fn find_or_create_federated_user(
                             &profile.token_json,
                         )
                         .await?;
-                    return Ok(user);
+                    return Ok((user, false));
                 }
             }
             Err(other) => return Err(other),

@@ -310,6 +310,104 @@ impl SecretSection for WrappedSettings {
 pub const MAX_LOGIN_BUTTON_LABEL_CHARS: usize = 60;
 /// Maximum character count for a custom SSO sign-in intro line.
 pub const MAX_LOGIN_DESCRIPTION_CHARS: usize = 200;
+/// Maximum character count for an OIDC role claim path.
+pub const MAX_OIDC_ROLE_CLAIM_CHARS: usize = 128;
+/// Maximum dot-separated segments in a nested OIDC role claim path.
+pub const MAX_OIDC_ROLE_CLAIM_SEGMENTS: usize = 8;
+/// Maximum groups listed per OIDC role mapping tier.
+pub const MAX_OIDC_ROLE_GROUPS: usize = 50;
+/// Maximum character count for one OIDC group/role name.
+pub const MAX_OIDC_ROLE_GROUP_CHARS: usize = 128;
+
+/// Trim each group entry, drop blanks, and deduplicate preserving first-seen order.
+pub fn clean_oidc_groups(groups: &[String]) -> Vec<String> {
+    let mut seen = std::collections::HashSet::<&str>::new();
+    let mut out = Vec::new();
+    for group in groups {
+        let trimmed = group.trim();
+        if !trimmed.is_empty() && seen.insert(trimmed) {
+            out.push(trimmed.to_owned());
+        }
+    }
+    out
+}
+
+/// True when `claim` is a valid non-empty OIDC role claim path.
+pub fn is_valid_oidc_role_claim(claim: &str) -> bool {
+    validate_oidc_role_claim(claim, true).is_ok()
+}
+
+fn validate_oidc_role_claim(claim: &str, require_valid: bool) -> Result<(), ConfigError> {
+    if claim.chars().any(char::is_control) {
+        return Err(ConfigError::Validation {
+            section: OidcConnection::KEY,
+            field: "role_claim",
+            reason: "must not contain control characters".to_owned(),
+        });
+    }
+    let trimmed = claim.trim();
+    if trimmed.chars().count() > MAX_OIDC_ROLE_CLAIM_CHARS {
+        return Err(ConfigError::Validation {
+            section: OidcConnection::KEY,
+            field: "role_claim",
+            reason: format!("must be at most {MAX_OIDC_ROLE_CLAIM_CHARS} characters"),
+        });
+    }
+    if !require_valid {
+        return Ok(());
+    }
+    if trimmed.is_empty() {
+        return Err(ConfigError::Validation {
+            section: OidcConnection::KEY,
+            field: "role_claim",
+            reason: "is required while role mapping is enabled".to_owned(),
+        });
+    }
+    if trimmed.split('.').any(str::is_empty) {
+        return Err(ConfigError::Validation {
+            section: OidcConnection::KEY,
+            field: "role_claim",
+            reason: "must not contain empty dot-separated segments".to_owned(),
+        });
+    }
+    if trimmed.split('.').count() > MAX_OIDC_ROLE_CLAIM_SEGMENTS {
+        return Err(ConfigError::Validation {
+            section: OidcConnection::KEY,
+            field: "role_claim",
+            reason: format!("must have at most {MAX_OIDC_ROLE_CLAIM_SEGMENTS} segments"),
+        });
+    }
+    Ok(())
+}
+
+fn validate_oidc_groups(field: &'static str, groups: &[String]) -> Result<(), ConfigError> {
+    if groups.len() > MAX_OIDC_ROLE_GROUPS {
+        return Err(ConfigError::Validation {
+            section: OidcConnection::KEY,
+            field,
+            reason: format!("must list at most {MAX_OIDC_ROLE_GROUPS} groups"),
+        });
+    }
+    for group in groups {
+        if group.chars().any(char::is_control) {
+            return Err(ConfigError::Validation {
+                section: OidcConnection::KEY,
+                field,
+                reason: "must not contain control characters".to_owned(),
+            });
+        }
+        if group.trim().chars().count() > MAX_OIDC_ROLE_GROUP_CHARS {
+            return Err(ConfigError::Validation {
+                section: OidcConnection::KEY,
+                field,
+                reason: format!(
+                    "each group must be at most {MAX_OIDC_ROLE_GROUP_CHARS} characters"
+                ),
+            });
+        }
+    }
+    Ok(())
+}
 
 fn validate_oidc_copy(
     field: &'static str,
@@ -376,6 +474,16 @@ pub struct OidcConnection {
     /// keeps the default text).
     #[serde(default)]
     pub login_description: String,
+    /// Map OIDC claims/groups to DroppedNeedle roles (`trusted` / `admin`).
+    pub role_mapping_enabled: bool,
+    /// Claim name or dot-separated path holding group/role names (default `"groups"`).
+    pub role_claim: String,
+    /// Exact group/role names mapped to DroppedNeedle's `trusted` role.
+    pub trusted_groups: Vec<String>,
+    /// Exact group/role names mapped to DroppedNeedle's `admin` role (takes precedence over trusted).
+    pub admin_groups: Vec<String>,
+    /// Re-sync roles from OIDC claims on every sign-in for existing bindings (off = first sign-in only).
+    pub role_sync_on_login: bool,
 }
 
 impl Default for OidcConnection {
@@ -390,6 +498,11 @@ impl Default for OidcConnection {
             auto_redirect: false,
             login_button_label: String::new(),
             login_description: String::new(),
+            role_mapping_enabled: false,
+            role_claim: "groups".to_owned(),
+            trusted_groups: Vec::new(),
+            admin_groups: Vec::new(),
+            role_sync_on_login: false,
         }
     }
 }
@@ -407,12 +520,30 @@ impl Section for OidcConnection {
             "login_description",
             &self.login_description,
             MAX_LOGIN_DESCRIPTION_CHARS,
-        )
+        )?;
+        let require_mapping = self.enabled && self.role_mapping_enabled;
+        validate_oidc_role_claim(&self.role_claim, require_mapping)?;
+        validate_oidc_groups("trusted_groups", &self.trusted_groups)?;
+        validate_oidc_groups("admin_groups", &self.admin_groups)?;
+        if require_mapping
+            && clean_oidc_groups(&self.trusted_groups).is_empty()
+            && clean_oidc_groups(&self.admin_groups).is_empty()
+        {
+            return Err(ConfigError::Validation {
+                section: Self::KEY,
+                field: "trusted_groups",
+                reason: "add at least one trusted or admin group".to_owned(),
+            });
+        }
+        Ok(())
     }
 
     fn normalize(&mut self) {
         sanitize_oidc_copy(&mut self.login_button_label, MAX_LOGIN_BUTTON_LABEL_CHARS);
         sanitize_oidc_copy(&mut self.login_description, MAX_LOGIN_DESCRIPTION_CHARS);
+        self.role_claim = self.role_claim.trim().to_owned();
+        self.trusted_groups = clean_oidc_groups(&self.trusted_groups);
+        self.admin_groups = clean_oidc_groups(&self.admin_groups);
     }
 }
 

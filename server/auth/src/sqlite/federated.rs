@@ -5,14 +5,16 @@ use std::sync::Arc;
 
 use rusqlite::OptionalExtension as _;
 
-use super::users::read_binding;
+use super::users::{read_binding, role_of, set_role_in_tx};
 use super::{AuthDb, is_write_conflict, op_error, sql, store_unavailable};
 use crate::federated::FederatedError;
 use crate::federated::users::{
-    NewFederatedUser, ProviderBinding, ROLE_ADMIN, ROLE_USER, StoredUser,
+    NewFederatedUser, ProviderBinding, ROLE_ADMIN, RoleSyncPolicy, StoredUser,
 };
 use crate::times::secs_to_ms;
 use crate::users::models::LibraryMode;
+use crate::users::roles::Role;
+use crate::users::stores::RoleChange;
 use droppedneedle_kernel::db::statement::Statement;
 use droppedneedle_kernel::db::{DbError, Lane};
 use droppedneedle_kernel::ids::IdGenerator;
@@ -213,7 +215,11 @@ impl FederatedUsers {
                 if !has_users && first_admin_requires_setup {
                     return Ok(None);
                 }
-                let role = if has_users { ROLE_USER } else { ROLE_ADMIN };
+                let role = if has_users {
+                    row.initial_role.as_str()
+                } else {
+                    ROLE_ADMIN
+                };
                 let (library_mode, adds_need_approval) = if has_users {
                     starts
                 } else {
@@ -330,6 +336,71 @@ impl FederatedUsers {
             )
             .map_err(op_error)?;
             Ok(())
+        })
+        .await
+        .map_err(store_unavailable)
+    }
+
+    /// Replace sealed tokens on an existing OIDC binding and apply continuous
+    /// role sync inside one SQLite write transaction.
+    ///
+    /// Preserves the last admin (logging a warning and continuing sign-in),
+    /// protects unconfigured admin/trusted tiers from demotion, and atomically
+    /// revokes live API keys when demoting a non-last admin.
+    pub async fn rotate_tokens_and_sync_role(
+        &self,
+        binding_id: &str,
+        user_id: &str,
+        token_json: &str,
+        sync: RoleSyncPolicy,
+    ) -> Result<Option<(StoredUser, bool)>, FederatedError> {
+        let lane = self.db.lane();
+        let sealed = self.crypto.encrypt(token_json).map_err(|error| {
+            FederatedError::StoreUnavailable(format!("cannot seal provider tokens: {error}"))
+        })?;
+        let binding_id = binding_id.to_owned();
+        let user_id = user_id.to_owned();
+        lane.write(Lane::Foreground, "auth.federated.rotate", move |tx| {
+            tx.execute(
+                sql::SET_PROVIDER_DATA.text(),
+                rusqlite::params![sealed, binding_id],
+            )
+            .map_err(op_error)?;
+            let Some(current_role) = role_of(tx, &user_id)? else {
+                return Ok(None);
+            };
+            let should_update = current_role != sync.target
+                && !(current_role == Role::Admin && !sync.manage_admin)
+                && !(current_role == Role::Trusted
+                    && sync.target == Role::User
+                    && !sync.manage_trusted);
+            let role_changed = if should_update {
+                match set_role_in_tx(tx, &user_id, sync.target)? {
+                    RoleChange::Changed => true,
+                    RoleChange::LastAdmin => {
+                        tracing::warn!(
+                            user_id = %user_id,
+                            "OIDC role sync preserved the last admin account"
+                        );
+                        false
+                    }
+                    RoleChange::NotFound => return Ok(None),
+                }
+            } else {
+                false
+            };
+            let Some(user) = tx
+                .query_row(
+                    sql::USER_BY_ID.text(),
+                    rusqlite::params![user_id],
+                    map_federated_user,
+                )
+                .optional()
+                .map_err(op_error)?
+            else {
+                return Ok(None);
+            };
+            Ok(Some((user, role_changed)))
         })
         .await
         .map_err(store_unavailable)

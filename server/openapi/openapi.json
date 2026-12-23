@@ -77047,6 +77047,14 @@
         "type": "object",
         "description": "OIDC connection.",
         "properties": {
+          "admin_groups": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Exact group/role names mapped to DroppedNeedle's `admin` role (takes precedence over trusted).",
+            "default": []
+          },
           "auto_redirect": {
             "type": "boolean",
             "description": "The login page starts single sign-on at once instead of showing its\nsign-in methods; `/login?local` still shows them. Only while single\nsign-on is on and set up.",
@@ -77087,10 +77095,33 @@
             "description": "Redirect URI.",
             "default": ""
           },
+          "role_claim": {
+            "type": "string",
+            "description": "Claim name or dot-separated path holding group/role names (default `\"groups\"`).",
+            "default": "groups"
+          },
+          "role_mapping_enabled": {
+            "type": "boolean",
+            "description": "Map OIDC claims/groups to DroppedNeedle roles (`trusted` / `admin`).",
+            "default": false
+          },
+          "role_sync_on_login": {
+            "type": "boolean",
+            "description": "Re-sync roles from OIDC claims on every sign-in for existing bindings (off = first sign-in only).",
+            "default": false
+          },
           "scopes": {
             "type": "string",
             "description": "Scopes.",
             "default": "openid email profile"
+          },
+          "trusted_groups": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Exact group/role names mapped to DroppedNeedle's `trusted` role.",
+            "default": []
           }
         }
       },

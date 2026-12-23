@@ -17,8 +17,9 @@
 //! is `ProviderUnavailable`, a refusal is
 //! `Authentication("OIDC token exchange failed")`, bad JSON is
 //! `ProviderUnavailable`); a rate limit at any step is `Paced`; userinfo
-//! answers `None` on any failure so the
-//! verified `id_token` claims stand.
+//! returns [`UserinfoOutcome::Failed`] on any error (callers fall back to
+//! `id_token` profile claims when role mapping is off, and fail closed when
+//! role mapping is on).
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
@@ -27,9 +28,7 @@ use std::time::{Duration, Instant};
 use droppedneedle_providers::oidc::OidcClient;
 use droppedneedle_providers::{PayloadKind, ProviderError, RequestPriority};
 
-use super::oidc::{
-    DISCOVERY_SUFFIX, DiscoveryDoc, OidcTokens, RawClaims, TokenRequest, raw_claims,
-};
+use super::oidc::{DISCOVERY_SUFFIX, DiscoveryDoc, OidcTokens, TokenRequest};
 use super::oidc_models::{DiscoveryWire, Jwk, JwksWire, TokenWire};
 use super::transport::check_provider_url;
 use super::{FederatedError, endpoint, web_address};
@@ -53,6 +52,15 @@ struct Cache {
 pub struct OidcHttp {
     idp: OidcClient,
     cache: Arc<Mutex<Cache>>,
+}
+
+/// Outcome of calling the provider's OIDC `userinfo` endpoint.
+#[derive(Debug)]
+pub enum UserinfoOutcome {
+    /// Decoded JSON object returned by `userinfo`.
+    Ok(serde_json::Map<String, serde_json::Value>),
+    /// The call failed (transport, HTTP error, redirect, rate limit, or bad JSON).
+    Failed,
 }
 
 impl OidcHttp {
@@ -288,8 +296,14 @@ impl OidcHttp {
         Ok(keys)
     }
 
-    /// Userinfo claims, or `None` when the endpoint fails.
-    pub async fn userinfo(&self, userinfo_endpoint: &str, access_token: &str) -> Option<RawClaims> {
+    /// Raw userinfo JSON claims, or [`UserinfoOutcome::Failed`] when the endpoint fails.
+    /// Logs failures at `warn!` when `strict` is true (role mapping enabled).
+    pub async fn userinfo(
+        &self,
+        userinfo_endpoint: &str,
+        access_token: &str,
+        strict: bool,
+    ) -> UserinfoOutcome {
         match self
             .idp
             .get_json::<serde_json::Map<String, serde_json::Value>>(
@@ -299,10 +313,14 @@ impl OidcHttp {
             )
             .await
         {
-            Ok(claims) => Some(raw_claims(&claims)),
+            Ok(claims) => UserinfoOutcome::Ok(claims),
             Err(error) => {
-                tracing::debug!(%error, "OIDC userinfo failed; using id_token claims");
-                None
+                if strict {
+                    tracing::warn!(%error, "OIDC userinfo failed while role mapping is enabled");
+                } else {
+                    tracing::debug!(%error, "OIDC userinfo failed; using id_token claims");
+                }
+                UserinfoOutcome::Failed
             }
         }
     }

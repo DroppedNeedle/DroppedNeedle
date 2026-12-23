@@ -199,6 +199,7 @@ impl AuthSetup {
                 auth.oidc_states.clone(),
                 auth.sessions.clone(),
                 clock.clone(),
+                platform.events.clone(),
             ),
             sign_in.clone(),
             auth.users.clone(),

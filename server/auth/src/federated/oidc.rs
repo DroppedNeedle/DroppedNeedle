@@ -22,12 +22,21 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
 use droppedneedle_kernel::clock::Clock;
+use droppedneedle_kernel::events::{
+    EventHub, LibraryChangeReason, LibraryChanged, UserNotice, new_event_id,
+};
+use droppedneedle_kernel::runtime_config::secret_sections::{
+    MAX_OIDC_ROLE_CLAIM_SEGMENTS, is_valid_oidc_role_claim,
+};
 
 use super::jwt::{IdTokenError, IdTokenRules, verify_id_token};
-use super::oidc_http::OidcHttp;
-use super::users::{FederatedProfile, PROVIDER_OIDC, StoredUser, find_or_create_federated_user};
+use super::oidc_http::{OidcHttp, UserinfoOutcome};
+use super::users::{
+    FederatedProfile, OidcRoleDirective, RoleSyncPolicy, StoredUser, find_or_create_oidc_user,
+};
 use super::{FederatedError, json_string};
 use crate::sqlite::{FederatedUsers, OidcStates, Sessions};
+use crate::users::roles::Role;
 
 /// Discovery document path appended to the issuer.
 pub const DISCOVERY_SUFFIX: &str = "/.well-known/openid-configuration";
@@ -39,7 +48,7 @@ pub const EXCHANGE_TTL_SECS: u64 = 60;
 pub const RANDOM_BYTES: usize = 32;
 
 /// OIDC connection settings (typed-config owned; this is the read view).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct OidcConfig {
     /// Master switch.
     pub enabled: bool,
@@ -53,6 +62,16 @@ pub struct OidcConfig {
     pub redirect_uri: String,
     /// Space-separated scopes.
     pub scopes: String,
+    /// Map OIDC claims/groups to DroppedNeedle roles.
+    pub role_mapping_enabled: bool,
+    /// Claim name or dot-separated path holding group/role values.
+    pub role_claim: String,
+    /// Exact group/role values mapped to `trusted`.
+    pub trusted_groups: Vec<String>,
+    /// Exact group/role values mapped to `admin` (takes precedence over trusted).
+    pub admin_groups: Vec<String>,
+    /// Sync mapped roles on every sign-in for existing bindings.
+    pub role_sync_on_login: bool,
 }
 
 impl OidcConfig {
@@ -224,6 +243,7 @@ pub struct OidcLogin {
     exchanges: OidcExchangeCodes,
     sessions: Sessions,
     clock: Arc<dyn Clock>,
+    events: EventHub,
 }
 
 impl std::fmt::Debug for OidcLogin {
@@ -234,13 +254,15 @@ impl std::fmt::Debug for OidcLogin {
 
 impl OidcLogin {
     /// Build the service; `clock` dates the id token checks and expires
-    /// the exchange codes.
+    /// the exchange codes, and `events` notifies a user when OIDC role sync
+    /// changes their role.
     pub fn new(
         users: FederatedUsers,
         idp: OidcHttp,
         states: OidcStates,
         sessions: Sessions,
         clock: Arc<dyn Clock>,
+        events: EventHub,
     ) -> Self {
         Self {
             users,
@@ -249,6 +271,7 @@ impl OidcLogin {
             exchanges: OidcExchangeCodes::new(clock.clone()),
             sessions,
             clock,
+            events,
         }
     }
 
@@ -309,17 +332,64 @@ impl OidcLogin {
                 code_verifier: Some(verifier),
             })
             .await?;
-        let mut raw = self.verified_claims(&config, &doc, &tokens, &nonce).await?;
-        if let Some(endpoint) = doc.userinfo_endpoint.as_deref()
-            && !tokens.access_token.is_empty()
-            && let Some(profile) = self.idp.userinfo(endpoint, &tokens.access_token).await
-        {
-            raw = merge_userinfo(raw, profile);
-        }
+        let (mut raw, id_token_map) = self.verified_claims(&config, &doc, &tokens, &nonce).await?;
+        let role_directive = if config.role_mapping_enabled {
+            let userinfo_map = if let Some(endpoint) = doc.userinfo_endpoint.as_deref() {
+                if tokens.access_token.is_empty() {
+                    tracing::warn!(
+                        "OIDC provider returned an empty access_token while role mapping is enabled"
+                    );
+                    return Err(FederatedError::ProviderUnavailable(
+                        "OIDC userinfo requires an access token".to_owned(),
+                    ));
+                }
+                match self
+                    .idp
+                    .userinfo(endpoint, &tokens.access_token, true)
+                    .await
+                {
+                    UserinfoOutcome::Failed => {
+                        return Err(FederatedError::ProviderUnavailable(
+                            "Could not fetch OIDC userinfo for role mapping".to_owned(),
+                        ));
+                    }
+                    UserinfoOutcome::Ok(map) => {
+                        let userinfo_raw = raw_claims(&map);
+                        if raw.sub.is_none() || userinfo_raw.sub != raw.sub {
+                            tracing::warn!(
+                                "OIDC userinfo subject differs from id_token while role mapping is enabled"
+                            );
+                            return Err(FederatedError::Authentication(
+                                "OIDC userinfo subject mismatch".to_owned(),
+                            ));
+                        }
+                        raw = merge_userinfo(raw, userinfo_raw);
+                        Some(map)
+                    }
+                }
+            } else {
+                None
+            };
+            Some(resolve_role_directive(
+                &config,
+                userinfo_map.as_ref(),
+                &id_token_map,
+            ))
+        } else {
+            if let Some(endpoint) = doc.userinfo_endpoint.as_deref()
+                && !tokens.access_token.is_empty()
+                && let UserinfoOutcome::Ok(map) = self
+                    .idp
+                    .userinfo(endpoint, &tokens.access_token, false)
+                    .await
+            {
+                raw = merge_userinfo(raw, raw_claims(&map));
+            }
+            None
+        };
         let claims = normalise_claims(&raw)?;
-        let user = find_or_create_federated_user(
+        let (user, role_changed) = find_or_create_oidc_user(
             &self.users,
-            PROVIDER_OIDC,
             &FederatedProfile {
                 provider_uid: claims.sub,
                 display_name: claims.name,
@@ -328,23 +398,38 @@ impl OidcLogin {
                 avatar_url: claims.thumb,
                 token_json: sealed_token_json(&tokens.access_token, &tokens.refresh_token),
             },
+            role_directive,
         )
         .await?;
+        if role_changed {
+            self.events.notify(
+                &user.id,
+                UserNotice::LibraryChanged(LibraryChanged {
+                    event_id: new_event_id(),
+                    reason: LibraryChangeReason::SettingChanged,
+                    added: 0,
+                    declined: 0,
+                    album_id: None,
+                    album_title: None,
+                }),
+            );
+        }
         let raw_token = self.sessions.issue_session(&user.id, user_agent).await?;
         let exchange_code = generate_state()?;
         self.exchanges.store(&exchange_code, &user.id, &raw_token)?;
         Ok(exchange_code)
     }
 
-    /// Verify the `id_token` and return its claims. A token naming a key
-    /// the cached set lacks refreshes the set once (key rotation).
+    /// Verify the `id_token` and return both its extracted profile claims and
+    /// raw verified JSON payload. A token naming a key the cached set lacks
+    /// refreshes the set once (key rotation).
     async fn verified_claims(
         &self,
         config: &OidcConfig,
         doc: &DiscoveryDoc,
         tokens: &OidcTokens,
         nonce: &str,
-    ) -> Result<RawClaims, FederatedError> {
+    ) -> Result<(RawClaims, Map<String, Value>), FederatedError> {
         if tokens.id_token.is_empty() {
             return Err(FederatedError::Authentication(
                 "OIDC provider returned no id_token; check that the scopes include openid"
@@ -368,7 +453,7 @@ impl OidcLogin {
             other => other,
         };
         match verified {
-            Ok(claims) => Ok(raw_claims(&claims)),
+            Ok(claims) => Ok((raw_claims(&claims), claims)),
             Err(error) => {
                 tracing::warn!(%error, "OIDC id_token rejected");
                 Err(FederatedError::Authentication(error.to_string()))
@@ -405,7 +490,115 @@ fn require_config(config: &OidcConfig) -> Result<OidcConfig, FederatedError> {
             "OIDC configuration is incomplete".to_owned(),
         ));
     }
+    if config.role_mapping_enabled
+        && (!is_valid_oidc_role_claim(&config.role_claim)
+            || (config.trusted_groups.is_empty() && config.admin_groups.is_empty()))
+    {
+        return Err(FederatedError::NotConfigured(
+            "OIDC role mapping configuration is incomplete".to_owned(),
+        ));
+    }
     Ok(config.clone())
+}
+
+/// Extract string group/role values from `map` at `path`.
+///
+/// Checks `path` verbatim first (handling flat names like `"groups"` and
+/// literal colon/dotted keys like Zitadel's
+/// `"urn:zitadel:iam:org:project:roles"`), then falls back to walking
+/// dot-separated nested JSON objects (like Keycloak's `"realm_access.roles"`,
+/// up to [`MAX_OIDC_ROLE_CLAIM_SEGMENTS`] segments).
+///
+/// Returns `None` when the claim is absent, and `Some(values)` when present.
+pub fn extract_claim_values(map: &Map<String, Value>, path: &str) -> Option<Vec<String>> {
+    let value = lookup_claim(map, path)?;
+    Some(match value {
+        Value::Array(items) => items
+            .iter()
+            .filter_map(|item| item.as_str().map(str::to_owned))
+            .collect(),
+        Value::String(s) => vec![s.clone()],
+        Value::Object(obj) => obj.keys().cloned().collect(),
+        other => {
+            tracing::debug!(
+                claim = path,
+                kind = json_value_kind(other),
+                "OIDC role claim has unsupported JSON type"
+            );
+            Vec::new()
+        }
+    })
+}
+
+fn lookup_claim<'a>(map: &'a Map<String, Value>, path: &str) -> Option<&'a Value> {
+    if let Some(direct) = map.get(path) {
+        return Some(direct);
+    }
+    if !path.contains('.') {
+        return None;
+    }
+    let mut segments = path.split('.');
+    let first = segments.next()?;
+    if first.is_empty() {
+        return None;
+    }
+    let mut current = map.get(first)?;
+    let mut count = 1usize;
+    for segment in segments {
+        count += 1;
+        if segment.is_empty() || count > MAX_OIDC_ROLE_CLAIM_SEGMENTS {
+            return None;
+        }
+        current = current.as_object()?.get(segment)?;
+    }
+    Some(current)
+}
+
+fn json_value_kind(value: &Value) -> &'static str {
+    match value {
+        Value::Null => "null",
+        Value::Bool(_) => "bool",
+        Value::Number(_) => "number",
+        Value::String(_) => "string",
+        Value::Array(_) => "array",
+        Value::Object(_) => "object",
+    }
+}
+
+/// Resolve the role directive from verified `userinfo` (preferred when the
+/// claim is present) or verified `id_token` claims, using exact case-sensitive
+/// matching with `admin > trusted > user` precedence.
+fn resolve_role_directive(
+    config: &OidcConfig,
+    userinfo: Option<&Map<String, Value>>,
+    id_token: &Map<String, Value>,
+) -> OidcRoleDirective {
+    let claim_path = config.role_claim.trim();
+    let values = userinfo
+        .and_then(|map| extract_claim_values(map, claim_path))
+        .or_else(|| extract_claim_values(id_token, claim_path))
+        .unwrap_or_default();
+    let mapped_role = if values
+        .iter()
+        .any(|value| config.admin_groups.iter().any(|group| group == value))
+    {
+        Role::Admin
+    } else if values
+        .iter()
+        .any(|value| config.trusted_groups.iter().any(|group| group == value))
+    {
+        Role::Trusted
+    } else {
+        Role::User
+    };
+    OidcRoleDirective {
+        initial_role: mapped_role,
+        sync: config.role_sync_on_login.then_some(RoleSyncPolicy {
+            target: mapped_role,
+            manage_admin: !config.admin_groups.is_empty(),
+            manage_trusted: !config.trusted_groups.is_empty(),
+        }),
+    }
 }
 
 /// Per-login values baked into the authorize URL.

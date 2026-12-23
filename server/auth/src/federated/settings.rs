@@ -12,7 +12,7 @@ use super::oidc::OidcConfig;
 use super::web_address;
 use droppedneedle_kernel::db::DurableLane;
 use droppedneedle_kernel::runtime_config::secret_sections::{
-    JellyfinConnection, OidcConnection, PlexConnection,
+    JellyfinConnection, OidcConnection, PlexConnection, clean_oidc_groups,
 };
 use droppedneedle_kernel::runtime_config::sections::{
     DEFAULT_MIN_PASSWORD_LEN, InternalState, SecuritySettings,
@@ -187,6 +187,11 @@ impl SignInSettings {
                     client_secret: (!secret.is_empty()).then(|| secret.to_owned()),
                     redirect_uri: connection.redirect_uri.clone(),
                     scopes: connection.scopes.clone(),
+                    role_mapping_enabled: connection.role_mapping_enabled,
+                    role_claim: connection.role_claim.trim().to_owned(),
+                    trusted_groups: clean_oidc_groups(&connection.trusted_groups),
+                    admin_groups: clean_oidc_groups(&connection.admin_groups),
+                    role_sync_on_login: connection.role_sync_on_login,
                 };
                 OidcRead {
                     config,
@@ -204,6 +209,11 @@ impl SignInSettings {
                     client_secret: None,
                     redirect_uri: String::new(),
                     scopes: String::new(),
+                    role_mapping_enabled: false,
+                    role_claim: String::new(),
+                    trusted_groups: Vec::new(),
+                    admin_groups: Vec::new(),
+                    role_sync_on_login: false,
                 };
                 OidcRead {
                     config,

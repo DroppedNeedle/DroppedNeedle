@@ -285,22 +285,7 @@ impl Users {
         self.db
             .lane()
             .write(Lane::Foreground, "auth.users.role", move |tx| {
-                let Some(current) = role_of(tx, &id)? else {
-                    return Ok(RoleChange::NotFound);
-                };
-                if current.is_admin() && !role.is_admin() && admin_count(tx)? <= 1 {
-                    return Ok(RoleChange::LastAdmin);
-                }
-                tx.execute(
-                    sql::UPDATE_ROLE.text(),
-                    rusqlite::params![role.as_str(), id],
-                )
-                .map_err(op_error)?;
-                if current.is_admin() && !role.is_admin() {
-                    tx.execute(sql::REVOKE_USER_API_KEYS.text(), rusqlite::params![id])
-                        .map_err(op_error)?;
-                }
-                Ok(RoleChange::Changed)
+                set_role_in_tx(tx, &id, role)
             })
             .await
             .map_err(store_error)
@@ -858,8 +843,33 @@ fn swap_local_hash(
     Ok(true)
 }
 
+/// Set a user's role inside an existing write transaction, refusing to demote
+/// the last admin and revoking the account's live API keys when leaving admin.
+pub(super) fn set_role_in_tx(
+    tx: &Transaction<'_>,
+    id: &str,
+    role: Role,
+) -> Result<RoleChange, WriteError> {
+    let Some(current) = role_of(tx, id)? else {
+        return Ok(RoleChange::NotFound);
+    };
+    if current.is_admin() && !role.is_admin() && admin_count(tx)? <= 1 {
+        return Ok(RoleChange::LastAdmin);
+    }
+    tx.execute(
+        sql::UPDATE_ROLE.text(),
+        rusqlite::params![role.as_str(), id],
+    )
+    .map_err(op_error)?;
+    if current.is_admin() && !role.is_admin() {
+        tx.execute(sql::REVOKE_USER_API_KEYS.text(), rusqlite::params![id])
+            .map_err(op_error)?;
+    }
+    Ok(RoleChange::Changed)
+}
+
 /// Current role of one user, or `None` when the row is gone.
-fn role_of(tx: &Transaction<'_>, id: &str) -> Result<Option<Role>, WriteError> {
+pub(super) fn role_of(tx: &Transaction<'_>, id: &str) -> Result<Option<Role>, WriteError> {
     let raw: Option<String> = tx
         .query_row(sql::USER_ROLE.text(), rusqlite::params![id], |row| {
             row.get(0)
