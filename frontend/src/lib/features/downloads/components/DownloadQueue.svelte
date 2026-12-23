@@ -34,8 +34,17 @@
 	import WantedCard from './WantedCard.svelte';
 
 	const query = getDownloadsQuery();
-	const clientIssues = $derived(query.data?.client_issues ?? []);
-	const sourcesPaused = $derived(query.data?.sources_paused ?? false);
+	const pages = $derived(query.data?.pages ?? []);
+	const allItems = $derived(pages.flatMap((page) => page.items));
+	const clientIssues = $derived(
+		pages
+			.flatMap((page) => page.client_issues ?? [])
+			.filter(
+				(issue, i, all) =>
+					all.findIndex((other) => other.client === issue.client && other.kind === issue.kind) === i
+			)
+	);
+	const sourcesPaused = $derived(pages.some((page) => page.sources_paused));
 	const isAdmin = $derived(authStore.isAdmin);
 	const quarantineQuery = getQuarantineQuery(() => isAdmin);
 	// Every download and upload whose files wait for a decision, one entry each.
@@ -50,11 +59,7 @@
 	);
 	// A download that grabbed the wrong edition can hunt again from its entry.
 	const verdictTaskIds = $derived(
-		new Set(
-			(query.data?.items ?? [])
-				.filter((task) => task.wrong_product_verdict_at != null)
-				.map((task) => task.id)
-		)
+		new Set(allItems.filter((task) => task.wrong_product_verdict_at != null).map((task) => task.id))
 	);
 	function verdictTaskOf(entry: (typeof held)[number]): string | null {
 		if (entry.origin !== 'download') return null;
@@ -71,9 +76,7 @@
 
 	// collapse auto-retry chains so each album is one row (latest attempt), then group into
 	// the dashboard's stacked sections
-	const tasks = $derived(
-		collapseRetryChains(query.data?.items ?? []).filter((task) => !heldTaskIds.has(task.id))
-	);
+	const tasks = $derived(collapseRetryChains(allItems).filter((task) => !heldTaskIds.has(task.id)));
 	const sections = $derived(bucketSections(tasks));
 	const liveTwins = $derived(indexLiveTwins(tasks));
 
@@ -162,7 +165,7 @@
 			<div class="skeleton h-24 w-full rounded-box"></div>
 			<div class="skeleton h-24 w-full rounded-box"></div>
 		</div>
-	{:else if query.isError}
+	{:else if query.isError && !query.data}
 		<div class="alert alert-error">Couldn't load your downloads - retrying shortly.</div>
 	{:else}
 		<DownloadClientBanner issues={clientIssues} paused={sourcesPaused} />
@@ -347,6 +350,17 @@
 					{/if}
 				</div>
 			{/if}
+		{/if}
+		{#if query.hasNextPage}
+			<div class="flex justify-center pt-2">
+				<Button
+					variant="outline"
+					loading={query.isFetchingNextPage}
+					onclick={() => void query.fetchNextPage()}
+				>
+					Load more downloads
+				</Button>
+			</div>
 		{/if}
 	{/if}
 </div>

@@ -1,5 +1,5 @@
 import { v3 } from '$lib/api/v3/endpoint';
-import { createQuery, queryOptions } from '@tanstack/svelte-query';
+import { createInfiniteQuery, createQuery, queryOptions } from '@tanstack/svelte-query';
 import type { Getter } from 'runed';
 
 import { api } from '$lib/api/client';
@@ -39,28 +39,30 @@ export const getDownloadActivitySummaryQueryOptions = () =>
 export const getDownloadActivitySummaryQuery = () =>
 	createQuery(() => getDownloadActivitySummaryQueryOptions());
 
+const PAGE_SIZE = 100;
+
 // The downloads page owns the bounded detailed projection. It loads on entry and is
 // refreshed by `downloads.changed` rather than running a timer of its own.
 // No focus-'always': the default stale window keeps same-tab returns free; beyond it
 // one stale-true refetch.
-export const getDownloadsQueryOptions = () =>
-	queryOptions({
-		queryKey: DownloadQueryKeyFactory.tasks(authStore.user?.id),
-		queryFn: ({ signal }) =>
-			api.v3.GET(
-				v3('/api/v3/downloads/tasks', {
-					query: {
-						page: 1,
-						page_size: 100
-					}
-				}),
-				{
-					signal
+export const getDownloadsQueryOptions = () => ({
+	queryKey: DownloadQueryKeyFactory.tasks(authStore.user?.id),
+	initialPageParam: 1,
+	queryFn: ({ pageParam, signal }: { pageParam: number; signal?: AbortSignal }) =>
+		api.v3.GET(
+			v3('/api/v3/downloads/tasks', {
+				query: {
+					page: pageParam,
+					page_size: PAGE_SIZE
 				}
-			)
-	});
+			}),
+			{ signal }
+		),
+	getNextPageParam: (lastPage: DownloadListResponse) =>
+		lastPage.items.length === lastPage.page_size ? lastPage.page + 1 : undefined
+});
 
-export const getDownloadsQuery = () => createQuery(() => getDownloadsQueryOptions());
+export const getDownloadsQuery = () => createInfiniteQuery(() => getDownloadsQueryOptions());
 
 // album-scoped: just this release group's tasks (album + per-track). Cheap (indexed
 // on release_group_mbid); the safety poll runs only while a task is in flight. Used by

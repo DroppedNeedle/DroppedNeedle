@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 vi.mock('@tanstack/svelte-query', () => ({
 	createQuery: vi.fn((factory: () => unknown) => factory()),
+	createInfiniteQuery: vi.fn((factory: () => unknown) => factory()),
 	queryOptions: vi.fn((opts: unknown) => opts)
 }));
 
@@ -108,6 +109,27 @@ describe('download queue queries', () => {
 		]) {
 			expect(option).toBeUndefined();
 		}
+	});
+
+	it('pages the download task list with the next page parameter', async () => {
+		const list = getDownloadsQueryOptions() as unknown as {
+			queryFn: (ctx: { pageParam?: number; signal?: AbortSignal }) => Promise<unknown>;
+			initialPageParam?: number;
+			getNextPageParam?: (last: {
+				items: unknown[];
+				page: number;
+				page_size: number;
+			}) => number | undefined;
+		};
+
+		expect(list.initialPageParam).toBe(1);
+		expect(list.getNextPageParam).toBeTypeOf('function');
+		mockGet.mockResolvedValueOnce({ items: [], page: 2, page_size: 100 });
+		await list.queryFn({ pageParam: 2, signal: undefined });
+		expect(mockGet.mock.calls.at(-1)?.[0]).toBe('/api/v3/downloads/tasks?page=2&page_size=100');
+		const full = { items: Array.from({ length: 100 }, () => ({})), page: 2, page_size: 100 };
+		expect(list.getNextPageParam?.(full)).toBe(3);
+		expect(list.getNextPageParam?.({ items: [], page: 3, page_size: 100 })).toBeUndefined();
 	});
 
 	it('drops album and batch badge writes when the account changes before the response', async () => {
