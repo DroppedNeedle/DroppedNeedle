@@ -496,7 +496,7 @@ fn paired_discs(
         .filter(|hit| usable_audio(hit))
         .map(|hit| FileFacts::read(hit, true, artist_name))
         .collect();
-    assign(&facts, tracklist, artist_name, album_title)
+    assign(&facts, tracklist, artist_name, album_title, false)
         .keys()
         .map(|track| tracklist[*track].disc_number)
         .collect()
@@ -545,6 +545,7 @@ fn judge(
             request.tracklist,
             request.artist_name,
             request.album_title,
+            !request.single_track,
         );
         // Number and length alone fit some track of almost any other album.
         // When no pair's title agrees, the folder is the album under other
@@ -1413,43 +1414,8 @@ fn pair_strength(
     }
 }
 
-/// Pair files with tracks one to one, strongest pairs first. Answers
-/// track index to file index.
-fn assign(
-    files: &[FileFacts<'_>],
-    tracklist: &[ExpectedTrack],
-    artist_name: &str,
-    album_title: &str,
-) -> HashMap<usize, usize> {
-    let multi_disc = tracklist.iter().any(|track| track.disc_number > 1);
-    let mut pairs: Vec<(u8, usize, usize)> = Vec::new();
-    for (track_index, track) in tracklist.iter().enumerate() {
-        for (file_index, file) in files.iter().enumerate() {
-            let strength = pair_strength(
-                file,
-                track,
-                track_index + 1,
-                multi_disc,
-                artist_name,
-                album_title,
-            );
-            if strength > 0 {
-                pairs.push((strength, track_index, file_index));
-            }
-        }
-    }
-    pairs.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)).then(a.2.cmp(&b.2)));
-    let mut by_track = HashMap::new();
-    let mut used = vec![false; files.len()];
-    for (_, track, file) in pairs {
-        if by_track.contains_key(&track) || used[file] {
-            continue;
-        }
-        used[file] = true;
-        by_track.insert(track, file);
-    }
-    by_track
-}
+mod assignment;
+use assignment::assign;
 
 #[cfg(test)]
 mod tests {
@@ -2144,6 +2110,40 @@ mod tests {
             held_tier: None,
         };
         let policy = DownloadPolicy::default();
+
+        // Matching position and duration alone can admit an unrelated song.
+        for (title, wrong, right) in [
+            ("Low Tide", "Another Song", "Low Tide"),
+            (
+                "Low Tide (Night remix)",
+                "Low Tide",
+                "Vana - Low Tide [Night Remix]",
+            ),
+            (
+                "Low Tide (Dawn mix)",
+                "Low Tide (Other mix)",
+                "Low Tide - Dawn Mix",
+            ),
+        ] {
+            let tracks = [track(1, title, 195.0)];
+            let hits = [
+                hit("bad", &format!("Share/01 {wrong}.flac"), 195.0, true),
+                hit("good", &format!("Share/01 {right}.flac"), 195.0, true),
+            ];
+            for mode in [EditionMode::Pinned, EditionMode::AnyOfGroup] {
+                let req = RankRequest {
+                    tracklist: &tracks,
+                    album_title: title,
+                    edition_mode: mode,
+                    ..request
+                };
+                let ranked = rank_folders(&hits, req, &policy);
+                assert_eq!(ranked.len(), 1, "{wrong}");
+                assert_eq!(ranked[0].username, "good");
+                let listed = rank_listing(&hits[..1], req, &policy);
+                assert!(listed.iter().all(FolderPick::holds_nothing));
+            }
+        }
 
         // Part 1: Standalone single folder ranks ahead of a single-hit parent album folder
         // (even when the parent peer has a free slot and higher quality/speed) and a full
