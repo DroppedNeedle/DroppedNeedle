@@ -151,6 +151,7 @@ Follow [Upgrading from v2](docs/upgrading-from-v2.md), and read [What changed in
 - [Your library](docs/your-library.md), [The library](docs/library.md) and [Library Management](docs/library-management.md).
 - [Requests and downloads](docs/downloads.md) and [Discovery](docs/discovery.md).
 - [Custom cards](docs/custom-cards.md): your own Home cards, built from blocks or written as code.
+- [Notifications and webhooks](docs/notifications.md): outbound alerts to ntfy, Discord webhooks and generic signed webhooks.
 - [Reverse proxy and security](docs/reverse-proxy-and-security.md) and [Backups and restore](docs/backups-and-restore.md).
 - [Troubleshooting](docs/troubleshooting.md).
 - [Plugins](PLUGINS.md) and [Writing a plugin](docs/writing-a-plugin.md).

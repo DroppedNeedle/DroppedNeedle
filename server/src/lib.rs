@@ -28,6 +28,7 @@ pub mod docs;
 pub mod handlers;
 pub mod layouts;
 pub mod middleware;
+pub mod notifications;
 pub mod security_headers;
 pub mod settings;
 pub mod setup;

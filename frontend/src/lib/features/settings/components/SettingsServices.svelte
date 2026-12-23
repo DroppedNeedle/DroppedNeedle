@@ -21,6 +21,16 @@
 		getSpotifySettingsQuery,
 		getYouTubeSettingsQuery
 	} from '$lib/features/settings/queries/SectionSettingsQueries.svelte';
+	import {
+		getAdminNotificationTargetsQuery,
+		getNotificationSettingsQuery
+	} from '$lib/features/notifications/queries/notifications.svelte';
+	import AdminNotificationTargetsCard from '$lib/features/notifications/components/AdminNotificationTargetsCard.svelte';
+	import SettingsNotifications from '$lib/features/notifications/components/SettingsNotifications.svelte';
+	import {
+		displayHost,
+		targetNeedsAttention
+	} from '$lib/features/notifications/components/deliveryWords';
 	import ScrobbleServersCard from './ScrobbleServersCard.svelte';
 	import SettingsEvents from './SettingsEvents.svelte';
 	import SettingsJellyfin from './SettingsJellyfin.svelte';
@@ -47,8 +57,10 @@
 	const spotify = getSpotifySettingsQuery();
 	const events = getEventsSettingsQuery();
 	const lidarr = getLidarrImportConfigQuery();
+	const notifications = getNotificationSettingsQuery();
+	const adminTargets = getAdminNotificationTargetsQuery();
 
-	type Chip = { label: string; tone: 'success' | 'neutral' | 'error' };
+	type Chip = { label: string; tone: 'success' | 'warning' | 'neutral' | 'error' };
 	const NOT_SET_UP: Chip = { label: 'Not set up', tone: 'neutral' };
 	const OFF: Chip = { label: 'Off', tone: 'neutral' };
 	const ON: Chip = { label: 'On', tone: 'success' };
@@ -71,6 +83,19 @@
 	const serverCount = $derived(scrobbleServers.data?.length ?? 0);
 	const serversOn = $derived(scrobbleServers.data?.filter((server) => server.enabled).length ?? 0);
 	const serverNames = $derived(scrobbleServers.data?.map((server) => server.name).join(', ') ?? '');
+	const adminTargetList = $derived(adminTargets.data?.targets ?? []);
+	const adminTargetsOn = $derived(adminTargetList.filter((t) => t.enabled).length);
+	const adminTargetsNeedAttention = $derived(
+		adminTargetList.some((target) => targetNeedsAttention(target))
+	);
+	const adminTargetNames = $derived(adminTargetList.map((t) => t.name).join(', '));
+	const adminTargetsChip = $derived.by((): Chip | null => {
+		if (!adminTargets.data) return adminTargets.isError ? NOT_LOADED : null;
+		if (adminTargetsNeedAttention) return { label: 'Needs you', tone: 'warning' };
+		if (adminTargetsOn > 0) return { label: `${adminTargetsOn} on`, tone: 'success' };
+		return null;
+	});
+	const ntfyHost = $derived(displayHost(notifications.data?.ntfy_server));
 </script>
 
 {#snippet line(query: { data?: unknown; isError: boolean }, text?: string, quiet?: string)}
@@ -230,6 +255,45 @@
 				)}
 			{/snippet}
 			<SettingsLidarrImport />
+		</SettingsRow>
+	</div>
+
+	<div class="dn-set-rows">
+		<SettingsRow
+			block="notifications"
+			chip={notifications.data
+				? notifications.data.enabled
+					? ON
+					: OFF
+				: notifications.isError
+					? NOT_LOADED
+					: null}
+		>
+			{#snippet value()}
+				{@render line(
+					notifications,
+					notifications.data?.enabled ? 'Alerts on' : 'Alerts off',
+					ntfyHost ? `ntfy: ${ntfyHost}` : 'no ntfy server'
+				)}
+			{/snippet}
+			<SettingsNotifications />
+		</SettingsRow>
+		<SettingsRow block="admin-notifications" chip={adminTargetsChip}>
+			{#snippet value()}
+				<SettingsValue
+					loading={!adminTargets.data && !adminTargets.isError}
+					failed={!adminTargets.data && adminTargets.isError}
+					text={adminTargets.data
+						? adminTargetList.length
+							? `${adminTargetList.length} of ${adminTargets.data.max_targets}`
+							: 'None'
+						: undefined}
+					quiet={adminTargetsNeedAttention
+						? 'check delivery status'
+						: adminTargetNames || undefined}
+				/>
+			{/snippet}
+			<AdminNotificationTargetsCard />
 		</SettingsRow>
 	</div>
 

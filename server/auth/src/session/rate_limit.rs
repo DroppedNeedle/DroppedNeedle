@@ -245,6 +245,8 @@ pub const LOGIN_USERNAME_CLASS: RateClass = class("login-username", 10.0, 50);
 /// Failed authentications on protected paths, per client address. Charged
 /// by the session gate, which answers before the request limiter runs.
 pub const AUTH_FAILURE_CLASS: RateClass = class("auth-failure", 1.0, 20);
+/// Outbound notification test sends (user, admin target, and settings ntfy probe).
+pub const NOTIFICATIONS_TEST_CLASS: RateClass = class("notifications-test", 1.0 / 15.0, 2);
 
 const fn class(name: &'static str, rate_per_sec: f64, capacity: u32) -> RateClass {
     RateClass {
@@ -256,6 +258,18 @@ const fn class(name: &'static str, rate_per_sec: f64, capacity: u32) -> RateClas
 
 /// Override table in match order; the first hit wins.
 pub const RATE_CLASSES: &[(PathMatch, RateClass)] = &[
+    (
+        PathMatch::Exact("/api/v3/me/notifications/test"),
+        NOTIFICATIONS_TEST_CLASS,
+    ),
+    (
+        PathMatch::Exact("/api/v3/settings/notifications/test"),
+        NOTIFICATIONS_TEST_CLASS,
+    ),
+    (
+        PathMatch::Prefix("/api/v3/admin/notifications/test"),
+        NOTIFICATIONS_TEST_CLASS,
+    ),
     (PathMatch::Exact("/api/v3/auth/login"), LOGIN_CLASS),
     (
         PathMatch::Exact("/api/v3/auth/setup"),
@@ -770,5 +784,26 @@ mod tests {
             );
         }
         assert_eq!(map.len(), MAX_ENTRIES);
+    }
+
+    #[test]
+    fn notifications_test_routes_use_notifications_test_class() {
+        for path in [
+            "/api/v3/me/notifications/test",
+            "/api/v3/settings/notifications/test",
+            "/api/v3/admin/notifications/test/0194-abc",
+        ] {
+            let class = classify(path);
+            assert_eq!(class.name, "notifications-test", "{path}");
+            assert_eq!(class.capacity, 2, "{path}");
+        }
+        for normal in [
+            "/api/v3/me/notifications",
+            "/api/v3/settings/notifications",
+            "/api/v3/admin/notifications",
+            "/api/v3/admin/notifications/0194-abc",
+        ] {
+            assert_eq!(classify(normal).name, DEFAULT_CLASS.name, "{normal}");
+        }
     }
 }

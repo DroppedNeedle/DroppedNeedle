@@ -10,13 +10,16 @@ use super::super::ledger::{
     RetryClaim,
 };
 use super::super::models::{HistoryRequester, HistoryScope, RequestKind};
-use super::super::settle::{self, Fulfilled};
+use super::super::settle::{self, Fulfilled, active_requesters, is_user_origin};
 use super::super::sql;
 use super::super::waits;
 use super::{lane_error, ms_from_secs, read, secs_from_ms, unknown_value};
 use crate::db::{AcquireDb, to_i64, to_u64};
 use crate::dispatch::DispatchOrigin;
 use crate::follows::FollowAsk;
+use crate::notifications_port::{
+    NotificationAudience, NotificationEvent, NotificationEventKind, NotificationPayload,
+};
 use droppedneedle_auth::Principal;
 use droppedneedle_catalog::discover::record::MadeFrom;
 use droppedneedle_kernel::db::statement::ListLen;
@@ -509,23 +512,69 @@ impl RequestStore {
         let owner = owner.to_owned();
         let now = records.first().map_or(0, |(record, _)| record.requested_at);
         let clock = self.db.clock().clone();
+        let notifications = self.db.notifications().clone();
         self.db
             .write("requests.begin", move |tx| {
                 if let Some(refusal) = gate_refusal(tx, &owner, gate, now)? {
                     return Ok(Err(refusal));
                 }
                 let mut outcomes = Vec::with_capacity(records.len());
+                let mut waiting_approvals = Vec::new();
                 for (record, follow) in records {
                     let outcome = begin_tx(tx, record, made_from)?;
-                    if let (BeginOutcome::Won(won), Some(follow)) = (&outcome, follow) {
-                        follow.apply(
-                            tx,
-                            &owner,
-                            &row_key(won.kind, &won.key),
-                            crate::follows::now_ms(clock.as_ref()),
-                        )?;
+                    if let BeginOutcome::Won(won) = &outcome {
+                        if let Some(follow) = follow {
+                            follow.apply(
+                                tx,
+                                &owner,
+                                &row_key(won.kind, &won.key),
+                                crate::follows::now_ms(clock.as_ref()),
+                            )?;
+                        }
+                        if won.status == RequestStatus::AwaitingApproval {
+                            waiting_approvals.push(won.clone());
+                        }
                     }
                     outcomes.push(outcome);
+                }
+                if !waiting_approvals.is_empty()
+                    && notifications.accepts(NotificationEventKind::ApprovalWaiting)
+                {
+                    let event = if waiting_approvals.len() == 1 {
+                        let w = &waiting_approvals[0];
+                        NotificationEvent {
+                            kind: NotificationEventKind::ApprovalWaiting,
+                            audience: NotificationAudience::Admins,
+                            dedupe_key: format!(
+                                "approval_waiting:req:{}:{}",
+                                row_key(w.kind, &w.key),
+                                w.generation
+                            ),
+                            payload: NotificationPayload {
+                                artist: Some(w.artist_name.clone()),
+                                title: Some(w.album_title.clone()),
+                                track_title: w.track_title.clone(),
+                                requester_name: w.requested_by_name.clone(),
+                                request_kind: Some(w.kind.as_str().to_owned()),
+                                count: Some(1),
+                                ..Default::default()
+                            },
+                        }
+                    } else {
+                        NotificationEvent {
+                            kind: NotificationEventKind::ApprovalWaiting,
+                            audience: NotificationAudience::Admins,
+                            dedupe_key: format!("approval_waiting:batch:{owner}:{now}"),
+                            payload: NotificationPayload {
+                                requester_name: waiting_approvals[0].requested_by_name.clone(),
+                                count: Some(
+                                    u32::try_from(waiting_approvals.len()).unwrap_or(u32::MAX),
+                                ),
+                                ..Default::default()
+                            },
+                        }
+                    };
+                    notifications.record(tx, event)?;
                 }
                 Ok(Ok(outcomes))
             })
@@ -797,6 +846,64 @@ impl RequestStore {
             .map_err(|error| lane_error("requests.update_status", error))
     }
 
+    /// Mark an approved request failed when initial dispatch fails, notifying
+    /// non-dismissed requesters inside the same transaction.
+    pub async fn mark_dispatch_failed(
+        &self,
+        kind: RequestKind,
+        key: &str,
+        completed_at: u64,
+        expected_generation: Option<u64>,
+    ) -> Result<bool, RequestsError> {
+        let stored = row_key(kind, key);
+        let expected = guard(expected_generation);
+        let notifications = self.db.notifications().clone();
+        self.db
+            .write("requests.mark_dispatch_failed", move |tx| {
+                let changed = tx.execute(
+                    sql::UPDATE_STATUS.text(),
+                    params![
+                        stored,
+                        RequestStatus::Failed,
+                        Some(ms_from_secs(completed_at)),
+                        expected
+                    ],
+                )?;
+                if changed > 0 && notifications.accepts(NotificationEventKind::RequestFailed) {
+                    if let Some(info) = tx
+                        .prepare_cached(sql::REQUEST_NOTIFY_INFO.text())?
+                        .query_row(params![&stored], sql::RequestNotifyInfo::read)
+                        .optional()?
+                        && is_user_origin(&info.origin)
+                    {
+                        let recipients = active_requesters(tx, &stored)?;
+                        if !recipients.is_empty() {
+                            notifications.record(
+                                tx,
+                                NotificationEvent {
+                                    kind: NotificationEventKind::RequestFailed,
+                                    audience: NotificationAudience::Users(recipients),
+                                    dedupe_key: format!(
+                                        "request_failed:dispatch:{stored}:{completed_at}"
+                                    ),
+                                    payload: NotificationPayload {
+                                        artist: Some(info.artist_name),
+                                        title: Some(info.album_title),
+                                        track_title: info.track_title,
+                                        request_kind: Some(info.request_kind),
+                                        ..Default::default()
+                                    },
+                                },
+                            )?;
+                        }
+                    }
+                }
+                Ok(changed > 0)
+            })
+            .await
+            .map_err(|error| lane_error("requests.mark_dispatch_failed", error))
+    }
+
     /// Cancel one row behind the generation CAS (`None` skips the guard),
     /// stamping `at`. Answers whether the row moved.
     pub async fn cancel(
@@ -825,10 +932,19 @@ impl RequestStore {
         expected_generation: Option<u64>,
     ) -> Result<Option<bool>, RequestsError> {
         let stored = row_key(kind, key);
+        let bare_key = key.trim().to_ascii_lowercase();
         let task_id = task_id.to_owned();
         let expected = guard(expected_generation);
+        let notifications = self.db.notifications().clone();
         self.db
             .write("requests.link_task", move |tx| {
+                let prior = if notifications.accepts(NotificationEventKind::FollowReleaseQueued) {
+                    tx.prepare_cached(sql::PRIOR_LINK_INFO.text())?
+                        .query_row(params![&stored], sql::PriorLinkInfo::read)
+                        .optional()?
+                } else {
+                    None
+                };
                 let task_id = settle::retry_head(tx, &task_id)?;
                 let direct = tx
                     .query_row(
@@ -839,6 +955,27 @@ impl RequestStore {
                     .optional()?;
                 if direct.is_some() {
                     tx.execute(sql::MARK_TASK_REQUEST.text(), params![task_id, stored])?;
+                    if let Some(prior) = prior
+                        && prior.origin == "follow"
+                        && prior.download_task_id.is_none()
+                        && let Some(uid) = prior.user_id
+                    {
+                        notifications.record(
+                            tx,
+                            NotificationEvent {
+                                kind: NotificationEventKind::FollowReleaseQueued,
+                                audience: NotificationAudience::Users(vec![uid]),
+                                dedupe_key: format!("follow_release_queued:{stored}:{task_id}"),
+                                payload: NotificationPayload {
+                                    artist: Some(prior.artist_name),
+                                    title: Some(prior.album_title),
+                                    release_group_mbid: (kind == RequestKind::Album)
+                                        .then_some(bare_key),
+                                    ..Default::default()
+                                },
+                            },
+                        )?;
+                    }
                 }
                 Ok(direct)
             })
@@ -856,15 +993,58 @@ impl RequestStore {
         watch_outcome: crate::requests::ledger::WatchOutcome,
         at: u64,
     ) -> Result<Vec<Fulfilled>, RequestsError> {
+        self.settle_in_library_with_notify(key, watch_outcome, at, true)
+            .await
+    }
+
+    /// Same as [`Self::settle_in_library`] with `request_ready` suppressed
+    /// (for synchronous `AlreadyInLibrary` retry-door replies while still
+    /// notifying any fulfilled wanted-watch owners).
+    pub async fn settle_in_library_quiet(
+        &self,
+        key: &str,
+        watch_outcome: crate::requests::ledger::WatchOutcome,
+        at: u64,
+    ) -> Result<Vec<Fulfilled>, RequestsError> {
+        self.settle_in_library_with_notify(key, watch_outcome, at, false)
+            .await
+    }
+
+    async fn settle_in_library_with_notify(
+        &self,
+        key: &str,
+        watch_outcome: crate::requests::ledger::WatchOutcome,
+        at: u64,
+        notify_ready: bool,
+    ) -> Result<Vec<Fulfilled>, RequestsError> {
         let key = key.to_owned();
+        let notifications = self.db.notifications().clone();
+        let mut notify_mask = 0_u32;
+        for kind in [
+            NotificationEventKind::RequestReady,
+            NotificationEventKind::WantedArrived,
+            NotificationEventKind::ApprovalWaiting,
+        ] {
+            if notifications.accepts(kind) {
+                notify_mask |= kind.bit();
+            }
+        }
         self.db
             .write_background("requests.settle_in_library", move |tx| {
-                Ok(settle::on_album_in_library(
+                let mut events = Vec::new();
+                let fulfilled = settle::on_album_in_library(
                     tx,
                     &key,
                     watch_outcome,
                     ms_from_secs(at),
-                )?)
+                    notify_ready,
+                    &mut events,
+                    notify_mask,
+                )?;
+                for event in events {
+                    notifications.record(tx, event)?;
+                }
+                Ok(fulfilled)
             })
             .await
             .map_err(|error| lane_error("requests.settle_in_library", error))
@@ -909,6 +1089,7 @@ impl RequestStore {
         expected_generation: u64,
     ) -> Result<Option<RequestRecord>, RequestsError> {
         let stored = row_key(kind, key);
+        let notifications = self.db.notifications().clone();
         self.db
             .write("requests.claim_approval", move |tx| {
                 let changed = tx.execute(
@@ -926,7 +1107,34 @@ impl RequestStore {
                     return Ok(None);
                 }
                 waits::approve(tx, &stored)?;
-                Ok(load_record_tx(tx, &stored)?)
+                let record = load_record_tx(tx, &stored)?;
+                if let Some(ref rec) = record
+                    && notifications.accepts(NotificationEventKind::RequestDecided)
+                {
+                    let recipients = active_requesters(tx, &stored)?;
+                    if !recipients.is_empty() {
+                        notifications.record(
+                            tx,
+                            NotificationEvent {
+                                kind: NotificationEventKind::RequestDecided,
+                                audience: NotificationAudience::Users(recipients),
+                                dedupe_key: format!(
+                                    "request_decided:approve:{stored}:{expected_generation}"
+                                ),
+                                payload: NotificationPayload {
+                                    artist: Some(rec.artist_name.clone()),
+                                    title: Some(rec.album_title.clone()),
+                                    track_title: rec.track_title.clone(),
+                                    request_kind: Some(rec.kind.as_str().to_owned()),
+                                    approved: Some(1),
+                                    rejected: Some(0),
+                                    ..Default::default()
+                                },
+                            },
+                        )?;
+                    }
+                }
+                Ok(record)
             })
             .await
             .map_err(|error| lane_error("requests.claim_approval", error))
@@ -943,6 +1151,7 @@ impl RequestStore {
         expected_generation: u64,
     ) -> Result<bool, RequestsError> {
         let stored = row_key(kind, key);
+        let notifications = self.db.notifications().clone();
         self.db
             .write("requests.claim_rejection", move |tx| {
                 let changed = tx.execute(
@@ -958,6 +1167,35 @@ impl RequestStore {
                 )?;
                 if changed > 0 {
                     waits::end_request(tx, &stored)?;
+                    if notifications.accepts(NotificationEventKind::RequestDecided)
+                        && let Some(info) = tx
+                            .prepare_cached(sql::REQUEST_NOTIFY_INFO.text())?
+                            .query_row(params![&stored], sql::RequestNotifyInfo::read)
+                            .optional()?
+                    {
+                        let recipients = active_requesters(tx, &stored)?;
+                        if !recipients.is_empty() {
+                            notifications.record(
+                                tx,
+                                NotificationEvent {
+                                    kind: NotificationEventKind::RequestDecided,
+                                    audience: NotificationAudience::Users(recipients),
+                                    dedupe_key: format!(
+                                        "request_decided:reject:{stored}:{expected_generation}"
+                                    ),
+                                    payload: NotificationPayload {
+                                        artist: Some(info.artist_name),
+                                        title: Some(info.album_title),
+                                        track_title: info.track_title,
+                                        request_kind: Some(info.request_kind),
+                                        approved: Some(0),
+                                        rejected: Some(1),
+                                        ..Default::default()
+                                    },
+                                },
+                            )?;
+                        }
+                    }
                 }
                 Ok(changed > 0)
             })
@@ -983,6 +1221,7 @@ impl RequestStore {
     ) -> Result<RetryClaim, RequestsError> {
         let stored = row_key(kind, key);
         let user_id = user_id.to_owned();
+        let notifications = self.db.notifications().clone();
         self.db
             .write("requests.claim_retry", move |tx| {
                 let row: Option<(RequestStatus, i64)> = tx
@@ -1013,8 +1252,34 @@ impl RequestStore {
                     waits::ask(tx, &stored, &user_id, false, ms_from_secs(requested_at))?;
                 }
                 waits::ask_for_listeners(tx, &stored, by_admin, None)?;
+                let next_gen = to_u64(generation).saturating_add(1);
+                if target == RequestStatus::AwaitingApproval
+                    && notifications.accepts(NotificationEventKind::ApprovalWaiting)
+                    && let Some(info) = tx
+                        .prepare_cached(sql::REQUEST_NOTIFY_INFO.text())?
+                        .query_row(params![&stored], sql::RequestNotifyInfo::read)
+                        .optional()?
+                {
+                    notifications.record(
+                        tx,
+                        NotificationEvent {
+                            kind: NotificationEventKind::ApprovalWaiting,
+                            audience: NotificationAudience::Admins,
+                            dedupe_key: format!("approval_waiting:retry:{stored}:{next_gen}"),
+                            payload: NotificationPayload {
+                                artist: Some(info.artist_name),
+                                title: Some(info.album_title),
+                                track_title: info.track_title,
+                                requester_name: info.requested_by_name,
+                                request_kind: Some(info.request_kind),
+                                count: Some(1),
+                                ..Default::default()
+                            },
+                        },
+                    )?;
+                }
                 Ok(RetryClaim::Claimed {
-                    generation: to_u64(generation).saturating_add(1),
+                    generation: next_gen,
                     target_status: target,
                 })
             })

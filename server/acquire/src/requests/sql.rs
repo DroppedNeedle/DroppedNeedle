@@ -234,7 +234,49 @@ droppedneedle_kernel::sql! {
     /// The album's watch (`?1`) is fulfilled, with outcome `?2` at `?3`.
     pub(crate) FULFIL_WATCH = "UPDATE wanted_watches SET state = 'fulfilled', \
              last_outcome = ?2, last_checked_at = ?3, new_candidate_count = 0 \
-         WHERE release_group_mbid_lower = lower(?1)";
+         WHERE release_group_mbid_lower = lower(?1) AND state = 'watching' \
+         RETURNING user_id, artist_name, album_title, release_group_mbid_lower";
+    pub(crate) row FulfilledWatch for [FULFIL_WATCH] {
+        user_id: String,
+        artist_name: String,
+        album_title: String,
+        release_group_mbid_lower: String,
+    }
+    /// Prior link state of request `?1` before linking a download task.
+    pub(crate) PRIOR_LINK_INFO = "SELECT origin, download_task_id, user_id, artist_name, album_title \
+         FROM request_history WHERE musicbrainz_id_lower = ?1";
+    pub(crate) row PriorLinkInfo for [PRIOR_LINK_INFO] {
+        origin: String,
+        download_task_id: Option<String>,
+        user_id: Option<String>,
+        artist_name: String,
+        album_title: String,
+    }
+    /// Metadata for building a notification from request `?1`.
+    pub(crate) REQUEST_NOTIFY_INFO = "SELECT request_kind, origin, artist_name, album_title, \
+         track_title, track_release_group_mbid, user_id, requested_by_name \
+         FROM request_history WHERE musicbrainz_id_lower = ?1";
+    pub(crate) row RequestNotifyInfo for [REQUEST_NOTIFY_INFO] {
+        request_kind: String,
+        origin: String,
+        artist_name: String,
+        album_title: String,
+        track_title: Option<String>,
+        track_release_group_mbid: Option<String>,
+        user_id: Option<String>,
+        requested_by_name: Option<String>,
+    }
+    /// Non-dismissed requesters (primary owner and co-requesters) of request `?1`.
+    pub(crate) ACTIVE_REQUESTERS = "SELECT uid FROM ( \
+             SELECT user_id AS uid FROM request_history \
+             WHERE musicbrainz_id_lower = ?1 AND user_id IS NOT NULL \
+             UNION \
+             SELECT user_id AS uid FROM request_history_requesters \
+             WHERE musicbrainz_id_lower = ?1 \
+         ) WHERE NOT EXISTS ( \
+             SELECT 1 FROM request_history_dismissals d \
+             WHERE d.musicbrainz_id_lower = ?1 AND d.user_id = uid \
+         )";
     /// Link one row (`?1`) to a new download (`?2`) behind the optional
     /// generation guard `?3`. Only a row a download may serve moves; it
     /// then reads downloading.

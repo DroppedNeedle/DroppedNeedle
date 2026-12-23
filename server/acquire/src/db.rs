@@ -12,6 +12,8 @@ use rusqlite::Transaction;
 use droppedneedle_kernel::clock::Clock;
 use droppedneedle_kernel::db::{Db, DbError, Lane};
 
+use crate::notifications_port::{NoopNotificationSink, NotificationSink};
+
 /// The application database and the platform clock, for the acquisition
 /// stores. Rows are stamped with the clock's time, so a test's
 /// `ManualClock` drives every stamp.
@@ -19,6 +21,7 @@ use droppedneedle_kernel::db::{Db, DbError, Lane};
 pub struct AcquireDb {
     db: Db,
     clock: Arc<dyn Clock>,
+    notifications: Arc<dyn NotificationSink>,
 }
 
 impl std::fmt::Debug for AcquireDb {
@@ -32,7 +35,21 @@ impl std::fmt::Debug for AcquireDb {
 impl AcquireDb {
     /// Handle over the serving runtime's database and clock.
     pub fn new(db: Db, clock: Arc<dyn Clock>) -> Self {
-        Self { db, clock }
+        Self::open(db, clock, Arc::new(NoopNotificationSink))
+    }
+
+    /// Handle over the serving runtime's database, clock, and notification sink.
+    pub fn open(db: Db, clock: Arc<dyn Clock>, notifications: Arc<dyn NotificationSink>) -> Self {
+        Self {
+            db,
+            clock,
+            notifications,
+        }
+    }
+
+    /// The transactional notification sink shared by acquisition stores.
+    pub fn notifications(&self) -> &Arc<dyn NotificationSink> {
+        &self.notifications
     }
 
     /// The database, for a write that is not one of the two below.

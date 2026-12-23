@@ -712,6 +712,7 @@ dependencies = [
  "flate2",
  "futures-util",
  "hex",
+ "hmac",
  "image",
  "libc",
  "lofty",

@@ -38,7 +38,7 @@ import { LibraryContributionQueryKeyFactory } from '$lib/features/library/querie
 import { LibraryManagementQueryKeyFactory } from '$lib/features/library-management/queries/LibraryManagementQueryKeyFactory';
 import { LidarrImportQueryKeyFactory } from '$lib/queries/featureKeys';
 import { PluginQueryKeyFactory } from '$lib/features/settings/queries/plugins/PluginQueryKeyFactory';
-import { ProfileQueryKeyFactory } from '$lib/queries/featureKeys';
+import { ProfileQueryKeyFactory, NotificationQueryKeyFactory } from '$lib/queries/featureKeys';
 import { RemoteQueryKeyFactory } from '$lib/features/remote-library/queries/RemoteQueryKeyFactory';
 import { SessionsQueryKeyFactory } from '$lib/queries/featureKeys';
 import { SettingsQueryKeyFactory } from '$lib/features/settings/queries/SettingsQueryKeyFactory';
@@ -662,6 +662,18 @@ export const EFFECTS = {
 	pluginFilesChanged: (name: string): Sweep[] => [{ key: PluginQueryKeyFactory.files(name) }],
 	/** One account's profile. */
 	profileChanged: (userId: string): Sweep[] => [{ key: ProfileQueryKeyFactory.profile(userId) }],
+	/** Instance-wide notification settings saved: refresh Settings and every caller's Profile notifications row. */
+	notificationSettingsSaved: (): Sweep[] => [
+		{ everyScope: [NotificationQueryKeyFactory.feature, 'settings'] },
+		{ everyScope: [NotificationQueryKeyFactory.feature, 'mine'] },
+		{ key: ProblemsQueryKeyFactory.list() }
+	],
+	/** Admin notification targets created, edited or removed. */
+	adminNotificationsChanged: (): Sweep[] => [{ key: NotificationQueryKeyFactory.adminTargets() }],
+	/** One person's own notification targets or event switches changed. */
+	myNotificationsChanged: (userId: UserId): Sweep[] => [
+		{ key: NotificationQueryKeyFactory.mine(userId) }
+	],
 	/** The caller's ratings, smart-playlist counts/covers, and library lists a rating filter narrows. */
 	ratingsChanged: (userId: UserId): Sweep[] => [
 		{ key: RatingQueryKeyFactory.user(userId) },
@@ -936,6 +948,9 @@ export const playlistRequestStatesChanged = fact('playlistRequestStatesChanged')
 export const pluginsChanged = fact('pluginsChanged');
 export const pluginFilesChanged = fact('pluginFilesChanged');
 export const profileChanged = fact('profileChanged');
+export const notificationSettingsSaved = fact('notificationSettingsSaved');
+export const adminNotificationsChanged = fact('adminNotificationsChanged');
+export const myNotificationsChanged = fact('myNotificationsChanged');
 export const ratingsChanged = fact('ratingsChanged');
 export const ratingSharingChanged = fact('ratingSharingChanged');
 export const playbackRecorded = fact('playbackRecorded');

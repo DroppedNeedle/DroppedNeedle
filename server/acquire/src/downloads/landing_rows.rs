@@ -153,6 +153,7 @@ impl DownloadStore<'_> {
         )?;
         if changed > 0 {
             self.settle_requests(task_id, super::state::TaskStatus::Completed, now)?;
+            self.record_upgrade_notification(task_id, super::state::TaskStatus::Completed)?;
         }
         Ok(changed > 0)
     }

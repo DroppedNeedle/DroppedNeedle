@@ -8,6 +8,7 @@
 	import { getRemoteConnectionQuery } from '$lib/features/remote-library/queries/RemoteQueries.svelte';
 	import { createProfileSection } from '$lib/features/settings/components/profileSection.svelte';
 	import { authStore } from '$lib/stores/authStore.svelte';
+	import NotificationsRow from '$lib/features/notifications/components/NotificationsRow.svelte';
 	import MediaServerRow from './MediaServerRow.svelte';
 	import SpotifyRow from './SpotifyRow.svelte';
 
@@ -41,4 +42,8 @@
 
 <div class="dn-set-rows">
 	<SpotifyRow />
+</div>
+
+<div class="dn-set-rows">
+	<NotificationsRow />
 </div>

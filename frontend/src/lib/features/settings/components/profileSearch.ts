@@ -4,6 +4,7 @@
 import {
 	AudioLines,
 	AtSign,
+	Bell,
 	Eye,
 	History,
 	Radio,
@@ -54,7 +55,10 @@ export const PROFILE_SECTION_CODE: Record<ProfileSectionId, SectionCode> = {
 	appearance: { line: 'How DroppedNeedle looks for you, on every device.', icon: SunMoon },
 	discover: { line: 'What gets picked for you, and when.', icon: Compass },
 	scrobbling: { line: 'Where your plays go, and who sees them.', icon: RadioTower },
-	accounts: { line: 'Your own login on each service, so plays count as you.', icon: Link2 },
+	accounts: {
+		line: 'Your own login on each service and where alerts go.',
+		icon: Link2
+	},
 	apps: { line: 'Music apps you use, and links you have given out.', icon: Waypoints },
 	music: { line: 'What you can play, and how ratings work.', icon: Library }
 };
@@ -173,6 +177,20 @@ const SEARCH: Record<ProfileBlockId, SearchBlock> = {
 		label: 'Spotify',
 		icon: SpotifyIcon,
 		words: 'playlists liked songs import sync account link'
+	},
+	'my-notifications': {
+		label: 'Notifications',
+		icon: Bell,
+		words: 'ntfy discord alerts push notify webhook topic',
+		settings: [
+			['ntfy topic'],
+			['Discord webhook'],
+			['Request ready'],
+			['Request failed'],
+			['Request approved or declined'],
+			['Wanted album arrived'],
+			['Followed artist release queued']
+		]
 	},
 	'my-app-passwords': {
 		label: 'App-passwords',

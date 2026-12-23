@@ -363,6 +363,11 @@ impl E2e {
         let settings = crate::common::bundles::settings_closed(p);
         let layouts = droppedneedle::layouts::wiring::LayoutsSetup::build(p);
         let cards = droppedneedle::cards::wiring::CardsSetup::build(p);
+        let notifications = droppedneedle::notifications::wiring::NotificationsSetup::build(
+            p,
+            droppedneedle_kernel::jobs::queue::JobQueue::new(p.db.clone(), p.clock.clone()),
+            p.clock.clone(),
+        );
         let setup = Arc::new(droppedneedle::setup::SetupFinder::new(
             p.http.lan_probe().clone(),
             droppedneedle::setup::SetupCandidates::all_at("http://127.0.0.1:9"),
@@ -384,6 +389,7 @@ impl E2e {
             settings,
             layouts,
             cards,
+            notifications,
             setup,
             jobs,
             plugins,

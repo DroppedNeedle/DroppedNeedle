@@ -370,6 +370,18 @@ const HTTP: Rule = Rule {
                   and `card_feed` clients",
         },
         Allow {
+            path: "src/notifications/wiring.rs",
+            shapes: &["factory"],
+            why: "passes the factory's `card_feed_public` and `card_feed` clients to outbound \
+                  notification delivery",
+        },
+        Allow {
+            path: "src/notifications/deliver.rs",
+            shapes: &["client", "send"],
+            why: "outbound ntfy, Discord, and admin webhook delivery over the factory's \
+                  `card_feed_public` and `card_feed` clients",
+        },
+        Allow {
             path: "auth/src/federated/jellyfin_http.rs",
             shapes: &["client", "send"],
             why: "the user's own Jellyfin, which signs people in",

@@ -1839,6 +1839,7 @@ impl DropImports {
             (item.folder_name.clone(), item.status, item.reason_code);
         let item = item.clone();
         let clock = self.store.db().clock().clone();
+        let notifications = self.store.db().notifications().clone();
         let written = self
             .store
             .db()
@@ -1850,7 +1851,15 @@ impl DropImports {
                 }
                 let rows = HeldRows::new(tx);
                 if !waiting.is_empty() {
-                    rows.hold(&new_entry, &waiting, now)?;
+                    let (entry_id, recorded) = rows.hold(&new_entry, &waiting, now)?;
+                    crate::held::store::record_import_held(
+                        tx,
+                        notifications.as_ref(),
+                        entry_id,
+                        &new_entry,
+                        &waiting,
+                        &recorded,
+                    )?;
                 }
                 if let Some((entry_id, by_path)) = claimed {
                     for (rel, outcome, pairing) in &decided {

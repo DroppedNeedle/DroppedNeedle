@@ -428,6 +428,10 @@ mod tests {
         ("indexers", "the indexer routes"),
         ("plugins", "the plugin routes"),
         ("appearance", "the appearance routes check the sheet"),
+        (
+            "notifications",
+            "the notifications routes handle ntfy server switches",
+        ),
         ("_internal", "server state, never edited"),
     ];
 

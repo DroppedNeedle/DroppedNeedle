@@ -7,6 +7,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use droppedneedle_kernel::db::Lane;
+use droppedneedle_kernel::runtime_config::{Live, sections::DownloadPolicy};
 
 use super::quarantine::{Blocklist, QUARANTINE_TTL_SECONDS};
 use super::queue_rows::{ActivitySummary, ListFilter, QueueTask, TaskFacts, Viewer};
@@ -28,9 +29,28 @@ use crate::requests::settle::announce_fulfilled;
 /// waits for a write. Requests a write brought to the library are
 /// announced on `ticks` once it commits.
 #[derive(Clone)]
+enum RetryLimitSource {
+    Live(Live<DownloadPolicy>),
+    Unset,
+}
+
+impl RetryLimitSource {
+    fn max_retries(&self) -> Option<i64> {
+        let Self::Live(live) = self else {
+            return None;
+        };
+        live.read().map(|policy| {
+            i64::from(super::watchdog::RetryPolicy::from_policy(&policy).auto_retry_max())
+        })
+    }
+}
+
+#[derive(Clone)]
 pub struct Journal {
     db: AcquireDb,
     ticks: Arc<dyn TickSink>,
+    /// Live download policy for reading `auto_retry_max` on terminal failures.
+    retry_limit: RetryLimitSource,
     /// Wakes the download worker when its queue changes.
     wake: tokio::sync::watch::Sender<u64>,
 }
@@ -42,6 +62,18 @@ impl Journal {
         Self {
             db,
             ticks,
+            retry_limit: RetryLimitSource::Unset,
+            wake: tokio::sync::watch::Sender::new(0),
+        }
+    }
+
+    /// Production constructor with a live download policy handle so terminal
+    /// failures respect `auto_retry_max`.
+    pub fn open(db: AcquireDb, ticks: Arc<dyn TickSink>, policy: Live<DownloadPolicy>) -> Self {
+        Self {
+            db,
+            ticks,
+            retry_limit: RetryLimitSource::Live(policy),
             wake: tokio::sync::watch::Sender::new(0),
         }
     }
@@ -87,12 +119,18 @@ impl Journal {
         R: Send + 'static,
         F: for<'a, 'b> FnOnce(&'a DownloadStore<'b>) -> Result<R, StoreError> + Send + 'static,
     {
+        let notifications = self.db.notifications().clone();
+        let auto_retry_max = self.retry_limit.max_retries();
+        let notify_mask = super::store::compute_notify_mask(notifications.as_ref());
         let (result, fulfilled) = self
             .db
             .db()
             .write(lane, name, move |tx| {
-                let store = DownloadStore::new(tx);
+                let store = DownloadStore::for_write(tx, notify_mask, auto_retry_max);
                 let result = op(&store)?;
+                for event in store.take_notifications() {
+                    notifications.record(tx, event)?;
+                }
                 Ok::<_, StoreError>((result, store.take_fulfilled()))
             })
             .await?;

@@ -4,12 +4,17 @@
 
 use std::collections::HashSet;
 
+use droppedneedle_kernel::db::DbError;
 use droppedneedle_kernel::db::statement::ListLen;
-use rusqlite::{Connection, OptionalExtension as _, Row, params};
+use rusqlite::{Connection, OptionalExtension as _, Row, Transaction, params};
 use serde::Serialize;
 use utoipa::ToSchema;
 
 use super::sql;
+use crate::notifications_port::{
+    NotificationAudience, NotificationEvent, NotificationEventKind, NotificationPayload,
+    NotificationSink,
+};
 use crate::reason::Reason;
 
 /// How long an entry is kept after it was made, or after its newest file
@@ -1046,6 +1051,38 @@ impl<'c> HeldRows<'c> {
             .collect::<Result<_, _>>()?;
         Ok(rows)
     }
+}
+
+/// Emit one admin `import_held` alert inside the same transaction whenever
+/// [`HeldRows::hold`] added at least one newly held file row.
+pub fn record_import_held(
+    tx: &Transaction<'_>,
+    notifications: &dyn NotificationSink,
+    entry_id: i64,
+    entry: &NewEntry,
+    files: &[NewFile],
+    recorded: &[Option<i64>],
+) -> Result<(), DbError> {
+    let added_count = recorded.iter().filter(|r| r.is_some()).count();
+    if added_count == 0 || !notifications.accepts(NotificationEventKind::ImportHeld) {
+        return Ok(());
+    }
+    notifications.record(
+        tx,
+        NotificationEvent {
+            kind: NotificationEventKind::ImportHeld,
+            audience: NotificationAudience::Admins,
+            dedupe_key: format!("import_held:{entry_id}"),
+            payload: NotificationPayload {
+                artist: entry.artist_name.clone(),
+                title: entry.album_title.clone(),
+                release_group_mbid: entry.release_group_mbid.clone(),
+                count: Some(u32::try_from(added_count).unwrap_or(u32::MAX)),
+                reason: files.first().map(|f| f.reason.code().to_owned()),
+                ..Default::default()
+            },
+        },
+    )
 }
 
 #[cfg(test)]

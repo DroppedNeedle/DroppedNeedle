@@ -24,7 +24,9 @@ use crate::dispatch::DispatchOrigin;
 use crate::edition::EditionMode;
 use crate::held::store::{FileState, HeldRows};
 use crate::reason::Reason;
-use crate::requests::settle::{clear_request_release, land_library_copy, relink};
+use crate::requests::settle::{
+    clear_request_release, land_library_copy, push_asked_events, relink,
+};
 use crate::requests::waits;
 
 /// Tasks asked about held files per statement while clearing, well under
@@ -304,7 +306,15 @@ impl DownloadStore<'_> {
             params![task.id, ms(now), outcome.code(), log],
         )?;
         if held && let Some(key) = task.request_key() {
-            land_library_copy(self.conn, &key, &task.release_group_mbid, ms(now))?;
+            let at_ms = ms(now);
+            let (_, asked) = land_library_copy(self.conn, &key, &task.release_group_mbid, at_ms)?;
+            push_asked_events(
+                &mut self.notifications.borrow_mut(),
+                asked,
+                &key,
+                at_ms,
+                self.notify_mask,
+            );
         }
         Ok(changed > 0)
     }

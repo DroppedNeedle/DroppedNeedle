@@ -331,6 +331,13 @@ const EXPECTED: Record<keyof typeof EFFECTS, Sweep[]> = {
 	pluginsChanged: [every('plugins'), every('cards', 'plugin-routes')],
 	pluginFilesChanged: [key('admin', 'plugins', 'files', 'u')],
 	profileChanged: [key(U, 'profile')],
+	notificationSettingsSaved: [
+		every('notifications', 'settings'),
+		every('notifications', 'mine'),
+		key('admin', 'health', 'problems')
+	],
+	adminNotificationsChanged: [key('admin', 'notifications', 'admin-targets')],
+	myNotificationsChanged: [key(U, 'notifications', 'mine')],
 	ratingsChanged: [
 		key(U, 'ratings'),
 		key(U, 'playlists', 'smart-list'),

@@ -401,7 +401,7 @@ pub(super) fn commit_bundle(
             ])?;
     }
     for (holders, albums) in held_for {
-        crate::holdings::land(conn, &albums, holders, crate::clock::ms(now))?;
+        let _ = crate::holdings::land(conn, &albums, holders, crate::clock::ms(now))?;
     }
     if !synced_album_tracks.is_empty() {
         crate::scan::sqlite_store::sync_published_album_groupings(conn, &synced_album_tracks, now)?;

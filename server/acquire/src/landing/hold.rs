@@ -90,9 +90,18 @@ pub async fn hold(
     let paths: Vec<String> = files.iter().map(|file| file.path.clone()).collect();
     let entry = entry.clone();
     let clock = db.clock().clone();
+    let notifications = db.notifications().clone();
     let recorded = db
         .write_background("downloads.hold_file", move |tx| {
-            let (_, recorded) = HeldRows::new(tx).hold(&entry, &files, clock.now_ms())?;
+            let (entry_id, recorded) = HeldRows::new(tx).hold(&entry, &files, clock.now_ms())?;
+            crate::held::store::record_import_held(
+                tx,
+                notifications.as_ref(),
+                entry_id,
+                &entry,
+                &files,
+                &recorded,
+            )?;
             Ok(recorded)
         })
         .await;

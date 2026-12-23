@@ -24,6 +24,10 @@ use super::sql;
 use super::state::{AttemptDisposition, AttemptState, TaskStatus};
 use crate::db::{ms_from_secs_f64 as ms, secs_f64_from_ms as secs};
 use crate::dispatch::DispatchOrigin;
+use crate::notifications_port::{
+    NotificationAudience, NotificationEvent, NotificationEventKind, NotificationPayload,
+    NotificationSink,
+};
 use crate::reason::Reason;
 use crate::requests::settle::{Fulfilled, SettledTask, on_task_settled, task_request_key};
 
@@ -464,6 +468,23 @@ pub enum ReimportStart {
     FilesGone,
 }
 
+/// Precompute the active notification event bitmask relevant to download writes.
+pub(crate) fn compute_notify_mask(sink: &dyn NotificationSink) -> u32 {
+    let mut mask = 0_u32;
+    for kind in [
+        NotificationEventKind::RequestReady,
+        NotificationEventKind::RequestFailed,
+        NotificationEventKind::WantedArrived,
+        NotificationEventKind::ApprovalWaiting,
+        NotificationEventKind::AlbumUpgraded,
+    ] {
+        if sink.accepts(kind) {
+            mask |= kind.bit();
+        }
+    }
+    mask
+}
+
 /// The download journal over one SQLite connection.
 ///
 /// A write that settles a task also settles the requests linked to it, in
@@ -472,6 +493,9 @@ pub enum ReimportStart {
 pub struct DownloadStore<'conn> {
     pub(super) conn: &'conn Connection,
     fulfilled: RefCell<Vec<Fulfilled>>,
+    pub(super) notifications: RefCell<Vec<NotificationEvent>>,
+    pub(super) notify_mask: u32,
+    auto_retry_max: Option<i64>,
 }
 
 impl<'conn> DownloadStore<'conn> {
@@ -486,6 +510,25 @@ impl<'conn> DownloadStore<'conn> {
         Self {
             conn,
             fulfilled: RefCell::new(Vec::new()),
+            notifications: RefCell::new(Vec::new()),
+            notify_mask: 0,
+            auto_retry_max: None,
+        }
+    }
+
+    /// Construct a write-side store carrying precomputed notification interest
+    /// and the current `auto_retry_max` ceiling.
+    pub(crate) fn for_write(
+        conn: &'conn Connection,
+        notify_mask: u32,
+        auto_retry_max: Option<i64>,
+    ) -> Self {
+        Self {
+            conn,
+            fulfilled: RefCell::new(Vec::new()),
+            notifications: RefCell::new(Vec::new()),
+            notify_mask,
+            auto_retry_max,
         }
     }
 
@@ -493,6 +536,11 @@ impl<'conn> DownloadStore<'conn> {
     /// announced once the transaction commits.
     pub(crate) fn take_fulfilled(&self) -> Vec<Fulfilled> {
         self.fulfilled.take()
+    }
+
+    /// Buffered notification events to flush inside the write transaction before commit.
+    pub(crate) fn take_notifications(&self) -> Vec<NotificationEvent> {
+        self.notifications.take()
     }
 
     /// Settle the requests linked to `task_id`, which settled as `status`
@@ -506,6 +554,16 @@ impl<'conn> DownloadStore<'conn> {
         status: TaskStatus,
         now: f64,
     ) -> Result<(), StoreError> {
+        self.settle_requests_with_outcome(task_id, status, now, None)
+    }
+
+    fn settle_requests_with_outcome(
+        &self,
+        task_id: &str,
+        status: TaskStatus,
+        now: f64,
+        outcome: Option<TaskOutcome<'_>>,
+    ) -> Result<(), StoreError> {
         let at_ms = (now * 1000.0).round() as i64;
         let Some(row) = self
             .conn
@@ -515,9 +573,62 @@ impl<'conn> DownloadStore<'conn> {
         else {
             return Ok(());
         };
+        let terminal_failure_reason = if status == TaskStatus::Failed
+            && (self.notify_mask & NotificationEventKind::RequestFailed.bit()) != 0
+            && let Some(max_retries) = self.auto_retry_max
+            && let Some(task_row) = self.get_task(task_id)?
+            && task_row.retry_count >= max_retries
+        {
+            Some(outcome.map(|o| o.reason.code()))
+        } else {
+            None
+        };
         let task = SettledTask::from_key(task_id, &row);
-        let moved = on_task_settled(self.conn, &task, status, at_ms)?;
+        let mut events = Vec::new();
+        let moved = on_task_settled(
+            self.conn,
+            &task,
+            status,
+            at_ms,
+            terminal_failure_reason,
+            &mut events,
+            self.notify_mask,
+        )?;
         self.fulfilled.borrow_mut().extend(moved);
+        self.notifications.borrow_mut().extend(events);
+        Ok(())
+    }
+
+    /// Record an admin `album_upgraded` alert when an `Upgrade` task completes
+    /// (including manual held imports). Does zero SQL when no target subscribes.
+    pub(super) fn record_upgrade_notification(
+        &self,
+        task_id: &str,
+        status: TaskStatus,
+    ) -> Result<(), StoreError> {
+        if status != TaskStatus::Completed
+            || (self.notify_mask & NotificationEventKind::AlbumUpgraded.bit()) == 0
+        {
+            return Ok(());
+        }
+        let Some(task) = self.get_task(task_id)? else {
+            return Ok(());
+        };
+        if task.origin == DispatchOrigin::Upgrade {
+            self.notifications.borrow_mut().push(NotificationEvent {
+                kind: NotificationEventKind::AlbumUpgraded,
+                audience: NotificationAudience::Admins,
+                dedupe_key: format!("album_upgraded:{task_id}"),
+                payload: NotificationPayload {
+                    artist: Some(task.artist_name.clone()),
+                    title: Some(task.album_title.clone()),
+                    release_group_mbid: (!task.release_group_mbid.is_empty())
+                        .then(|| task.release_group_mbid.clone()),
+                    quality_format: task.quality_format.clone(),
+                    ..Default::default()
+                },
+            });
+        }
         Ok(())
     }
 
@@ -786,7 +897,8 @@ impl<'conn> DownloadStore<'conn> {
             ],
         )?;
         if changed > 0 && status.is_terminal() {
-            self.settle_requests(task_id, status, now)?;
+            self.settle_requests_with_outcome(task_id, status, now, outcome)?;
+            self.record_upgrade_notification(task_id, status)?;
         }
         if changed > 0 && matches!(status, TaskStatus::Completed | TaskStatus::Partial) {
             self.conn

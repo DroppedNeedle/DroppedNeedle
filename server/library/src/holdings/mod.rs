@@ -149,21 +149,68 @@ pub fn json_ids<S: Serialize>(ids: &[S]) -> rusqlite::Result<String> {
         .map_err(|error| rusqlite::Error::ToSqlConversionFailure(Box::new(error)))
 }
 
+/// A restricted user whose library received newly `asked` holding rows during
+/// [`land`]. Only actual row writes (`changed > 0`) are reported.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AskedLanded {
+    pub user_id: String,
+    pub requester_name: Option<String>,
+    pub count: usize,
+}
+
+/// Whether `user_id` currently sees at least one of `album_ids` in their
+/// library, matching [`view_sees_album!`] semantics (whole library unless
+/// removed; own library when `added`, or `asked` while asks are open).
+/// When `album_ids` is empty, returns whether the user is unrestricted
+/// (`whole` or `!adds_wait`).
+pub fn user_sees_any_album(
+    conn: &Connection,
+    user_id: &str,
+    album_ids: &[String],
+) -> rusqlite::Result<bool> {
+    let Some(person) = account(conn, user_id)? else {
+        return Ok(false);
+    };
+    let whole = person.library_mode() == LibraryMode::Whole;
+    let open = asks_open(&person);
+    if album_ids.is_empty() {
+        return Ok(whole || open);
+    }
+    let mut stmt = conn.prepare_cached(sql::USER_ALBUM_STATE.text())?;
+    for album_id in album_ids {
+        let state: Option<HoldingState> = stmt
+            .query_row(params![user_id, album_id], |row| row.get(0))
+            .optional()?;
+        let visible = match state {
+            Some(HoldingState::Added) => true,
+            Some(HoldingState::Asked) => open,
+            Some(HoldingState::Removed) => false,
+            None => whole,
+        };
+        if visible {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 /// Music was placed on `albums`: each holder gains them under
 /// [`state_for`]. Keyed on where the files went, so a partial landing, a
 /// late identification and a replayed commit land the same albums. Reads
 /// each holder's account by primary key inside the write loop (one PK seek
 /// per holder, measured faster than passing a JSON id list or scanning
-/// `auth_users`).
+/// `auth_users`). Returns restricted holders for whom at least one `asked`
+/// row was newly written (`changed > 0`).
 pub fn land(
     tx: &Connection,
     albums: &[String],
     holders: &[Holder],
     at: i64,
-) -> rusqlite::Result<()> {
+) -> rusqlite::Result<Vec<AskedLanded>> {
     if albums.is_empty() || holders.is_empty() {
-        return Ok(());
+        return Ok(Vec::new());
     }
+    let mut asked = Vec::new();
     if albums.len() == 1 {
         let album = &albums[0];
         let mut write = tx.prepare_cached(sql::LAND.text())?;
@@ -172,9 +219,17 @@ pub fn land(
                 continue;
             };
             let state = state_for(&person, holder.approval);
-            write.execute(params![holder.user_id, at, album, state, holder.asked_at])?;
+            let changed =
+                write.execute(params![holder.user_id, at, album, state, holder.asked_at])?;
+            if state == HoldingState::Asked && changed > 0 {
+                asked.push(AskedLanded {
+                    user_id: holder.user_id.clone(),
+                    requester_name: Some(person.username_display().to_owned()),
+                    count: changed,
+                });
+            }
         }
-        return Ok(());
+        return Ok(asked);
     }
     let album_list = json_ids(albums)?;
     let mut write = tx.prepare_cached(sql::LAND_MANY.text())?;
@@ -183,15 +238,22 @@ pub fn land(
             continue;
         };
         let state = state_for(&person, holder.approval);
-        write.execute(params![
+        let changed = write.execute(params![
             holder.user_id,
             at,
             album_list,
             state,
             holder.asked_at
         ])?;
+        if state == HoldingState::Asked && changed > 0 {
+            asked.push(AskedLanded {
+                user_id: holder.user_id.clone(),
+                requester_name: Some(person.username_display().to_owned()),
+                count: changed,
+            });
+        }
     }
-    Ok(())
+    Ok(asked)
 }
 
 /// Songs `track_ids` went into a playlist of `owner`'s own: their albums

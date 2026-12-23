@@ -576,6 +576,36 @@ pub fn check_web_url(url: &Url) -> Option<Url> {
     Some(next)
 }
 
+/// Longest bearer or API token accepted for an outbound HTTP header.
+pub const MAX_HEADER_TOKEN_LEN: usize = 1024;
+
+/// Whether a token may ride in an outbound HTTP header: non-empty, at most
+/// [`MAX_HEADER_TOKEN_LEN`] bytes, and printable ASCII without spaces or
+/// control characters.
+#[must_use]
+pub fn header_safe_token(token: &str) -> bool {
+    if token.is_empty() || token.len() > MAX_HEADER_TOKEN_LEN {
+        return false;
+    }
+    token.chars().all(|ch| ('\u{21}'..='\u{7e}').contains(&ch))
+}
+
+/// Official MetaBrainz domains that user- or admin-configured outbound endpoints
+/// (custom scrobble servers, ntfy servers, webhooks) must never target.
+const METABRAINZ_DOMAINS: &[&str] = &["listenbrainz.org", "metabrainz.org", "musicbrainz.org"];
+
+/// True when `host` is an official MetaBrainz domain or subdomain.
+#[must_use]
+pub fn is_metabrainz_host(host: &str) -> bool {
+    let lower = host.trim_end_matches('.').to_ascii_lowercase();
+    METABRAINZ_DOMAINS.iter().any(|domain| {
+        lower == *domain
+            || lower
+                .strip_suffix(domain)
+                .is_some_and(|prefix| prefix.ends_with('.'))
+    })
+}
+
 /// Where one web redirect may go: [`check_web_url`]'s rule and never from
 /// https down to http. Its fragment is dropped.
 pub fn web_hop(from: &Url, to: &Url) -> Option<Url> {

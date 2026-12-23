@@ -16,7 +16,7 @@ use crate::requests::ledger::{
     CancelDecision, RequestRecord, RequestStatus, WatchOutcome, validate_mbid,
 };
 use crate::requests::models::{ClearHistoryResponse, RequestKind};
-use crate::requests::settle::land_held;
+use crate::requests::settle::{land_held, push_asked_events};
 use crate::requests::sqlite::{lane_error, row_key};
 use droppedneedle_auth::{Admin, Principal};
 use droppedneedle_kernel::events::{RequestBatchKind, RequestsDecided, UserNotice, new_event_id};
@@ -279,13 +279,7 @@ impl RequestsService {
             Dispatched::Failed(DispatchError::Failed(cause)) => {
                 tracing::error!(%cause, "approved dispatch failed");
                 self.store
-                    .update_status(
-                        kind,
-                        &mbid,
-                        RequestStatus::Failed,
-                        Some(now),
-                        Some(claimed.generation),
-                    )
+                    .mark_dispatch_failed(kind, &mbid, now, Some(claimed.generation))
                     .await?;
                 Ok(Decided::ApprovedNotStarted {
                     title: record_title(&record),
@@ -347,6 +341,11 @@ impl RequestsService {
                 claims,
                 Some(admin.username_display().to_owned()),
                 now,
+                Some(crate::requests::sqlite::CardNotifyMeta {
+                    batch_id: head.id.clone(),
+                    name: head.name.clone(),
+                    user_id: head.user_id.clone(),
+                }),
             )
             .await?;
         let approved_count = u32::try_from(approved.len()).unwrap_or(u32::MAX);
@@ -405,13 +404,7 @@ impl RequestsService {
                 tracing::error!(%cause, "approved dispatch failed");
                 if let Err(error) = self
                     .store
-                    .update_status(
-                        claimed.kind,
-                        &claimed.key,
-                        RequestStatus::Failed,
-                        Some(now),
-                        Some(claimed.generation),
-                    )
+                    .mark_dispatch_failed(claimed.kind, &claimed.key, now, Some(claimed.generation))
                     .await
                 {
                     tracing::warn!(
@@ -689,15 +682,29 @@ impl RequestsService {
         match kind {
             RequestKind::Album => {
                 self.store
-                    .settle_in_library(&key, WatchOutcome::InLibrary, self.now_epoch())
+                    .settle_in_library_quiet(&key, WatchOutcome::InLibrary, self.now_epoch())
                     .await?;
             }
             RequestKind::Track => {
                 let row = row_key(kind, &key);
                 let at = self.library.clock().now_ms();
+                let notifications = self.library.notifications().clone();
                 self.library
                     .write("requests.retry_held", move |tx| {
-                        Ok(land_held(tx, &row, &held.album_id, at)?)
+                        let asked = land_held(tx, &row, &held.album_id, at)?;
+                        let mask = if notifications.accepts(
+                            crate::notifications_port::NotificationEventKind::ApprovalWaiting,
+                        ) {
+                            crate::notifications_port::NotificationEventKind::ApprovalWaiting.bit()
+                        } else {
+                            0
+                        };
+                        let mut events = Vec::new();
+                        push_asked_events(&mut events, asked, &row, at, mask);
+                        for event in events {
+                            notifications.record(tx, event)?;
+                        }
+                        Ok(())
                     })
                     .await
                     .map_err(|error| lane_error("requests.retry_held", error))?;

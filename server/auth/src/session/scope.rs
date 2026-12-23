@@ -36,6 +36,9 @@ pub const GLOBAL_DENY_PREFIXES: &[&str] = &[
     "/api/v3/admin/custom-cards",
     "/api/v3/admin/card-feeds",
     "/api/v3/admin/scrobble-servers",
+    "/api/v3/me/notifications",
+    "/api/v3/admin/notifications",
+    "/api/v3/settings/notifications",
 ];
 
 /// Exact route templates denied to ALL API keys, including `full_access`.
@@ -307,6 +310,40 @@ mod tests {
                 !check(ApiKeyScope::ReadOnly, &Method::GET, Some(blocked_get)),
                 "{blocked_get}"
             );
+        }
+    }
+
+    #[test]
+    fn notifications_routes_denied_to_all_api_key_scopes() {
+        for path in [
+            "/api/v3/me/notifications",
+            "/api/v3/me/notifications/targets/{kind}",
+            "/api/v3/me/notifications/events",
+            "/api/v3/me/notifications/test",
+            "/api/v3/admin/notifications",
+            "/api/v3/admin/notifications/{id}",
+            "/api/v3/admin/notifications/test/{id}",
+            "/api/v3/settings/notifications",
+            "/api/v3/settings/notifications/test",
+        ] {
+            for scope in [
+                ApiKeyScope::StatsHealth,
+                ApiKeyScope::ReadOnly,
+                ApiKeyScope::FullAccess,
+            ] {
+                for method in [
+                    Method::GET,
+                    Method::POST,
+                    Method::PUT,
+                    Method::PATCH,
+                    Method::DELETE,
+                ] {
+                    assert!(
+                        !check(scope, &method, Some(path)),
+                        "{scope:?} {method} {path} must be denied"
+                    );
+                }
+            }
         }
     }
 }

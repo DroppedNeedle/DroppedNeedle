@@ -414,6 +414,7 @@ impl DropStore {
     ) -> Result<usize, StoreError> {
         let root = root.to_path_buf();
         let clock = self.db.clock().clone();
+        let notifications = self.db.notifications().clone();
         self.db
             .write_background("drop_import.fail_stale", move |tx| {
                 let now = clock.now_ms();
@@ -478,19 +479,24 @@ impl DropStore {
                     if files.is_empty() {
                         continue;
                     }
-                    rows.hold(
-                        &NewEntry {
-                            user_id,
-                            origin: EntryOrigin::Upload,
-                            key: GroupKey::Upload(id),
-                            release_group_mbid: group,
-                            recording_mbid: None,
-                            drop_item_id: Some(id),
-                            artist_name: artist,
-                            album_title: album,
-                        },
+                    let entry = NewEntry {
+                        user_id,
+                        origin: EntryOrigin::Upload,
+                        key: GroupKey::Upload(id),
+                        release_group_mbid: group,
+                        recording_mbid: None,
+                        drop_item_id: Some(id),
+                        artist_name: artist,
+                        album_title: album,
+                    };
+                    let (entry_id, recorded) = rows.hold(&entry, &files, now)?;
+                    crate::held::store::record_import_held(
+                        tx,
+                        notifications.as_ref(),
+                        entry_id,
+                        &entry,
                         &files,
-                        now,
+                        &recorded,
                     )?;
                 }
                 let jobs =

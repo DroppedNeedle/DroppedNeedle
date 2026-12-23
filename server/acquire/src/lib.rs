@@ -58,6 +58,7 @@ pub mod intake;
 pub mod landing;
 pub mod library_ready;
 pub mod library_removal;
+pub mod notifications_port;
 pub mod playlist_requests;
 pub mod plugin_events;
 pub mod plugin_source;

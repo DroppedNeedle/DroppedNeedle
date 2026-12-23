@@ -5,6 +5,7 @@ import {
 	Activity,
 	Archive,
 	AudioLines,
+	Bell,
 	Blocks,
 	CalendarClock,
 	CloudDownload,
@@ -56,7 +57,8 @@ import {
 	Ticket,
 	TrendingUp,
 	UserPlus,
-	Users
+	Users,
+	Webhook
 } from 'lucide-svelte';
 import JellyfinIcon from '$lib/media/icons/JellyfinIcon.svelte';
 import NavidromeIcon from '$lib/media/icons/NavidromeIcon.svelte';
@@ -413,6 +415,28 @@ const SEARCH: Record<SettingsBlockId, SearchBlock> = {
 		icon: CloudDownload,
 		words: 'lidarr monitored artists follow sync',
 		settings: [['Lidarr URL', 'address'], ['Lidarr API key'], ['Import artists', 'artist sync']]
+	},
+	notifications: {
+		label: 'Notifications',
+		icon: Bell,
+		words: 'ntfy discord webhook alerts push notify',
+		settings: [
+			['ntfy server', 'address url'],
+			['ntfy access token', 'access token'],
+			['Allow private / LAN server', 'lan http'],
+			['Allow notifications', 'enable on off']
+		]
+	},
+	'admin-notifications': {
+		label: 'Admin notifications',
+		icon: Webhook,
+		words: 'ntfy discord webhook alerts approvals held imports upgrades',
+		settings: [
+			['Add target', 'destination'],
+			['Approvals waiting'],
+			['Imports held'],
+			['Albums upgraded']
+		]
 	},
 	accounts: {
 		label: 'Accounts',

@@ -72,7 +72,7 @@ fn schema_rows(connection: &Connection) -> Vec<(String, String, String, Option<S
 fn fresh_migrate_marks_version_and_seeds() {
     let connection = migrated();
     assert_eq!(scalar(&connection, "PRAGMA user_version"), latest_version());
-    assert_eq!(table_names(&connection).len(), 238);
+    assert_eq!(table_names(&connection).len(), 240);
     assert_eq!(
         scalar(
             &connection,
@@ -743,6 +743,10 @@ const SHIPPED: &[(&str, &str)] = &[
     (
         "0239_acquire_held_audio_specs.sql",
         "06de7740cd3bf737323f4dcb829ae31cb79aecc8dadee2a588af65e7326e264d",
+    ),
+    (
+        "0240_notifications.sql",
+        "bb3514aaa63132de7ab8c1709e2aed7cad5350706e2f9a1ba9ab4b18b6ee8e90",
     ),
 ];
 
@@ -9090,6 +9094,8 @@ const FOREIGN_KEYS: &[(&str, &str, &str, &str)] = &[
     ("app_custom_cards", "updated_by_user_id", "auth_users", "SET NULL"),
     ("app_css_themes", "user_id", "auth_users", "CASCADE"),
     ("app_custom_css_saves", "user_id", "auth_users", "CASCADE"),
+    ("app_notification_outbox", "target_id", "app_notification_targets", "CASCADE"),
+    ("app_notification_targets", "user_id", "auth_users", "CASCADE"),
     ("app_page_layouts", "user_id", "auth_users", "CASCADE"),
     ("app_section_prefs", "user_id", "auth_users", "CASCADE"),
     ("app_shared_page_layouts", "updated_by_user_id", "auth_users", "SET NULL"),
@@ -9906,6 +9912,10 @@ fn state_columns() -> Vec<StateColumn> {
         state("app_user_appearances", "theme", &ThemeChoice::ALL, ThemeChoice::as_str),
         state("app_user_appearances", "track_popularity_flames", &TrackPopularityFlames::ALL, TrackPopularityFlames::as_str),
         state("app_css_themes", "visibility", &CssThemeVisibility::ALL, CssThemeVisibility::as_str),
+        state("app_notification_targets", "scope", &droppedneedle::notifications::NotificationScope::ALL, droppedneedle::notifications::NotificationScope::as_str),
+        state("app_notification_targets", "kind", &droppedneedle::notifications::NotificationKind::ALL, droppedneedle::notifications::NotificationKind::as_str),
+        state("app_notification_targets", "last_error_code", &droppedneedle::notifications::DeliveryErrorCode::ALL, droppedneedle::notifications::DeliveryErrorCode::as_str),
+        state("app_notification_outbox", "event_kind", &droppedneedle::notifications::NotificationEventKind::ALL, droppedneedle::notifications::NotificationEventKind::as_str),
         // auth
         state("auth_api_keys", "scope", &ApiKeyScope::ALL, ApiKeyScope::as_str),
         state("auth_providers", "hash_scheme", &HashScheme::ALL, |scheme| scheme.as_tag()),
@@ -16052,4 +16062,140 @@ fn held_audio_specs_upgrade_preserves_existing_rows() {
         )
         .unwrap();
     assert_eq!(post, (Some(48_000), Some(24), Some(1520)));
+}
+
+/// 0240 adds `app_notification_targets` and `app_notification_outbox` with
+/// schema-level SSRF, scope, topic, and error-pairing CHECKs plus CASCADE
+/// deletes from `auth_users` and `app_notification_targets`.
+#[test]
+fn notifications_upgrade_and_checks() {
+    let at = MIGRATIONS
+        .iter()
+        .position(|migration| migration.version == 240)
+        .expect("migration 0240 must be registered");
+    let connection = migrate(
+        Connection::open_in_memory().unwrap(),
+        &Chain::new(&MIGRATIONS[..at], None),
+    )
+    .unwrap();
+    assert_eq!(scalar(&connection, "PRAGMA user_version"), 239);
+    connection
+        .execute_batch(
+            "INSERT INTO auth_users (id, display_name, created_at) VALUES ('u1', 'One', 1);",
+        )
+        .unwrap();
+
+    let connection = migrate(connection, &Chain::new(&MIGRATIONS[..=at], None)).unwrap();
+    assert_eq!(scalar(&connection, "PRAGMA user_version"), 240);
+    assert_eq!(schema_rows(&connection), schema_rows(&migrated()));
+
+    // Valid user ntfy target + outbox row.
+    connection
+        .execute(
+            "INSERT INTO app_notification_targets
+             (id, scope, user_id, name, kind, ntfy_topic, events_mask, enabled, created_at, updated_at)
+             VALUES ('t-u-ntfy', 'user', 'u1', '', 'ntfy', 'alex_music-9f2a', 15, 1, 100, 100)",
+            [],
+        )
+        .unwrap();
+    connection
+        .execute(
+            "INSERT INTO app_notification_outbox (target_id, event_kind, dedupe_key, payload_json, created_at)
+             VALUES ('t-u-ntfy', 'request_ready', 'k1', '{}', 100)",
+            [],
+        )
+        .unwrap();
+
+    // Valid admin webhook target with allow_lan=1 and sealed secret.
+    connection
+        .execute(
+            "INSERT INTO app_notification_targets
+             (id, scope, user_id, name, kind, url_sealed, url_display, secret_sealed, allow_lan, events_mask, enabled, created_at, updated_at)
+             VALUES ('t-a-wh', 'admin', NULL, 'Home', 'webhook', 'enc:url', 'http://ha.local/...', 'enc:sec', 1, 96, 1, 100, 100)",
+            [],
+        )
+        .unwrap();
+
+    // Schema-level SSRF & integrity CHECK rejections.
+    for (label, sql) in [
+        (
+            "user webhook forbidden",
+            "INSERT INTO app_notification_targets
+             (id, scope, user_id, kind, url_sealed, events_mask, created_at, updated_at)
+             VALUES ('bad-1', 'user', 'u1', 'webhook', 'enc:u', 1, 1, 1)",
+        ),
+        (
+            "user allow_lan forbidden",
+            "INSERT INTO app_notification_targets
+             (id, scope, user_id, kind, ntfy_topic, allow_lan, events_mask, created_at, updated_at)
+             VALUES ('bad-2', 'user', 'u1', 'ntfy', 'good', 1, 1, 1, 1)",
+        ),
+        (
+            "bad ntfy_topic characters",
+            "INSERT INTO app_notification_targets
+             (id, scope, user_id, kind, ntfy_topic, events_mask, created_at, updated_at)
+             VALUES ('bad-3', 'user', 'u1', 'ntfy', '../admin', 1, 1, 1)",
+        ),
+        (
+            "cross-scope events_mask for user",
+            "INSERT INTO app_notification_targets
+             (id, scope, user_id, kind, url_sealed, events_mask, created_at, updated_at)
+             VALUES ('bad-4', 'user', 'u1', 'discord', 'enc:d', 32, 1, 1)",
+        ),
+        (
+            "cross-scope events_mask for admin",
+            "INSERT INTO app_notification_targets
+             (id, scope, user_id, kind, url_sealed, events_mask, created_at, updated_at)
+             VALUES ('bad-5', 'admin', NULL, 'discord', 'enc:d', 1, 1, 1)",
+        ),
+        (
+            "unpaired last_error_code without last_error_at",
+            "INSERT INTO app_notification_targets
+             (id, scope, user_id, kind, url_sealed, events_mask, last_error_code, created_at, updated_at)
+             VALUES ('bad-6', 'admin', NULL, 'discord', 'enc:d', 32, 'unreachable', 1, 1)",
+        ),
+        (
+            "discord with allow_lan=1",
+            "INSERT INTO app_notification_targets
+             (id, scope, user_id, kind, url_sealed, allow_lan, events_mask, created_at, updated_at)
+             VALUES ('bad-7', 'admin', NULL, 'discord', 'enc:d', 1, 32, 1, 1)",
+        ),
+        (
+            "discord with secret_sealed",
+            "INSERT INTO app_notification_targets
+             (id, scope, user_id, kind, url_sealed, secret_sealed, events_mask, created_at, updated_at)
+             VALUES ('bad-8', 'admin', NULL, 'discord', 'enc:d', 'enc:s', 32, 1, 1)",
+        ),
+    ] {
+        assert!(
+            connection.execute(sql, []).is_err(),
+            "{label} must be rejected by CHECK constraint"
+        );
+    }
+
+    // Deleting auth_users cascades targets and outbox rows.
+    connection
+        .execute("DELETE FROM auth_users WHERE id = 'u1'", [])
+        .unwrap();
+    assert_eq!(
+        scalar(
+            &connection,
+            "SELECT COUNT(*) FROM app_notification_targets WHERE user_id = 'u1'"
+        ),
+        0
+    );
+    assert_eq!(
+        scalar(
+            &connection,
+            "SELECT COUNT(*) FROM app_notification_outbox WHERE target_id = 't-u-ntfy'"
+        ),
+        0
+    );
+    assert_eq!(
+        scalar(
+            &connection,
+            "SELECT COUNT(*) FROM app_notification_targets WHERE id = 't-a-wh'"
+        ),
+        1
+    );
 }

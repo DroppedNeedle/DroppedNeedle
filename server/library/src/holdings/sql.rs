@@ -303,6 +303,9 @@ droppedneedle_kernel::sql! {
          library_mode, adds_need_approval";
     /// One account by id.
     pub(super) ACCOUNT = "SELECT " + ACCOUNT_COLUMNS + " FROM auth_users WHERE id = ?1";
+    /// One user's holding state on one album, by primary key.
+    pub(super) USER_ALBUM_STATE = "SELECT state FROM library_user_albums \
+         WHERE user_id = ?1 AND local_album_id = ?2";
     pub(super) row Account for [ACCOUNT] {
         id: String,
         role: String,

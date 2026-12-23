@@ -33,6 +33,7 @@ mod jobs_queue;
 mod jobs_supervisor;
 mod layouts;
 mod leak;
+mod notifications;
 mod persist_runtime;
 mod persist_schema;
 mod plugins_examples;

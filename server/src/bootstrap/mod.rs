@@ -481,6 +481,14 @@ pub(crate) async fn build_on(
     let cover_warm_jobs = Arc::new(droppedneedle_catalog::artwork::warm::CoverWarmJobs::new(
         artwork.clone(),
     ));
+    // Outbound notifications bundle built before AcquireStores so the
+    // transactional sink is constructor-injected without late-binding slots.
+    let notifications = crate::notifications::wiring::NotificationsSetup::build(
+        p,
+        queues.queue().clone(),
+        queues.clock(),
+    );
+    notifications.init_mask().await;
     // Flow outcomes (fulfilled requests among them) go to plugins and the
     // event stream.
     let acquire_stores = AcquireStores::open(
@@ -489,6 +497,7 @@ pub(crate) async fn build_on(
             plugin_host.clone(),
             p.events.clone(),
         )),
+        notifications.sink(),
     );
     let album_cleanup = Arc::new(AcquireAlbumCleanup::new(&acquire_stores));
     // Read live, so a source switch in Settings reaches the long-lived
@@ -596,6 +605,7 @@ pub(crate) async fn build_on(
         &library,
         &catalog_setup,
         &acquire,
+        &notifications,
         cover_warm_jobs,
         album_cleanup,
     );
@@ -688,6 +698,7 @@ pub(crate) async fn build_on(
         settings,
         layouts,
         cards,
+        notifications,
         setup,
         jobs.clone(),
         plugins,
@@ -757,9 +768,11 @@ fn build_job_handlers(
     library: &LibrarySetup,
     catalog_setup: &CatalogSetup,
     acquire: &AcquireSetup,
+    notifications: &crate::notifications::wiring::NotificationsSetup,
     cover_warm_jobs: Arc<droppedneedle_catalog::artwork::warm::CoverWarmJobs>,
     album_cleanup: Arc<AcquireAlbumCleanup>,
 ) -> Handlers {
+    let (notify_spec, notify_handler) = notifications.job_handler();
     media
         .scrobble_jobs()
         .into_iter()
@@ -850,6 +863,7 @@ fn build_job_handlers(
             ),
         )
         .with(library_removal::SPEC, album_cleanup)
+        .with(notify_spec, notify_handler)
 }
 
 #[allow(clippy::too_many_arguments)]

@@ -160,6 +160,15 @@ export const ProfileQueryKeyFactory = {
 	profile: (userId: string) => key(userScope(userId), 'profile')
 };
 
+// Outbound notification settings, admin targets, and each person's own
+// ntfy/Discord targets and event switches.
+export const NotificationQueryKeyFactory = {
+	feature: 'notifications',
+	settings: (userId: UserId) => key(userScope(userId), 'notifications', 'settings'),
+	adminTargets: () => key(ADMIN, 'notifications', 'admin-targets'),
+	mine: (userId: UserId) => key(userScope(userId), 'notifications', 'mine')
+};
+
 export const ScrobblePreferencesQueryKeyFactory = {
 	get: (userId: string | null | undefined) => key(userScope(userId), 'me', 'scrobble-preferences'),
 	status: (userId: string | null | undefined) => key(userScope(userId), 'me', 'scrobble-status'),

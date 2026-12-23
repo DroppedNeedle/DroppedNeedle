@@ -865,6 +865,8 @@ const CALLER_KEYED_OPERATIONS: &[(&str, &str)] = &[
     ("PUT", "/api/v3/me/connections/scrobble-servers/{id}"),
     ("PATCH", "/api/v3/me/connections/scrobble-servers/{id}"),
     ("DELETE", "/api/v3/me/connections/scrobble-servers/{id}"),
+    ("PUT", "/api/v3/me/notifications/targets/{kind}"),
+    ("POST", "/api/v3/me/notifications/targets/{kind}/re-enable"),
 ];
 
 /// Operations that take a user-owned id in the body, each driven by
@@ -2902,6 +2904,43 @@ async fn caller_keyed_state_stays_with_its_caller() {
         body[0]["scrobbling"],
         json!(true),
         "B changed A's link: {body}"
+    );
+
+    // A's personal notification targets stay A's: B cannot see, change, or
+    // re-enable A's destinations or event switches.
+    app.seed(format!(
+        "INSERT INTO app_notification_targets \
+         (id, scope, user_id, name, kind, ntfy_topic, events_mask, enabled, created_at, updated_at) \
+         VALUES ('t-own', 'user', '{id}', '', 'ntfy', 'ada-private-topic', 15, 0, 0, 0)",
+        id = ada.id
+    ))
+    .await;
+    let me_notif = "/api/v3/me/notifications";
+    let (status, body) = call(&app, &ada, "GET", me_notif, None).await;
+    ok(status, &body, "A reads their notifications");
+    assert_eq!(
+        body["ntfy"]["ntfy_topic"],
+        json!("ada-private-topic"),
+        "{body}"
+    );
+    let (status, body) = call(&app, &bob, "GET", me_notif, None).await;
+    ok(status, &body, "B reads their notifications");
+    assert_eq!(body["ntfy"]["configured"], json!(false), "{body}");
+    let (status, _) = call(
+        &app,
+        &bob,
+        "PUT",
+        "/api/v3/me/notifications/targets/ntfy",
+        Some(json!({ "ntfy_topic": "" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, body) = call(&app, &ada, "GET", me_notif, None).await;
+    ok(status, &body, "A still sees their ntfy target");
+    assert_eq!(
+        body["ntfy"]["ntfy_topic"],
+        json!("ada-private-topic"),
+        "B cleared A's topic: {body}"
     );
 
     // Forgetting takes the caller's history only: B's forget and an

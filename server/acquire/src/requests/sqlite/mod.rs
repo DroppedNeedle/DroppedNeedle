@@ -21,6 +21,7 @@ mod mixes;
 mod requests;
 mod wanted;
 
+pub(crate) use batches::CardNotifyMeta;
 pub use editions::EditionStore;
 pub use mixes::PersonalMixStore;
 pub(crate) use requests::HistoryOrder;

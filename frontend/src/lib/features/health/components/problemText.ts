@@ -55,6 +55,7 @@ const SECTION_FIX: Record<string, string | null> = {
 	usenet_search_backend: settingsPath('usenet-search'),
 	prowlarr: settingsPath('usenet-search'),
 	lidarr_import: settingsPath('lidarr-import'),
+	notifications: settingsPath('notifications'),
 	connect_apps: settingsPath('music-apps'),
 	app_connect: settingsPath('sign-in-from-apps'),
 	jellyfin_settings: settingsPath('jellyfin'),

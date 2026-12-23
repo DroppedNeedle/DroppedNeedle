@@ -16,7 +16,7 @@
 //! edition fill asks for nobody, so background work never undoes one
 //! either.
 
-use droppedneedle_library::holdings::{self, Holder};
+use droppedneedle_library::holdings::{self, AskedLanded, Holder};
 use droppedneedle_library::identity::reads::copy_for_group;
 use rusqlite::{Connection, OptionalExtension, params};
 
@@ -30,12 +30,17 @@ use crate::downloads::sql::TaskSettleKey;
 use crate::downloads::state::TaskStatus;
 use crate::downloads::store::{StoreError, TaskRow};
 use crate::flows::seams::{FlowEvent, TickSink};
+use crate::notifications_port::{
+    NotificationAudience, NotificationEvent, NotificationEventKind, NotificationPayload,
+};
 
-/// A request that reached the library.
+/// A request that reached the library (or moved in `SETTLE_TASK_ROWS`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Fulfilled {
     /// The request's MBID (the release group for albums).
     pub key: String,
+    /// Whether this request is for an album or a single track.
+    pub kind: RequestKind,
     /// Who asked, when the row has an owner.
     pub user_id: Option<String>,
     /// The album that arrived (empty for a track whose album is unknown).
@@ -68,12 +73,14 @@ fn fulfilled_rows(
             let user_id: Option<String> = row.get(2)?;
             let track_group: Option<String> = row.get(3)?;
             let key = stored.strip_prefix("track:").unwrap_or(&stored).to_owned();
-            let release_group_mbid = match RequestKind::parse(&kind) {
-                Some(RequestKind::Album) => key.clone(),
-                _ => track_group.unwrap_or_default(),
+            let parsed_kind = RequestKind::parse(&kind).unwrap_or(RequestKind::Album);
+            let release_group_mbid = match parsed_kind {
+                RequestKind::Album => key.clone(),
+                RequestKind::Track => track_group.unwrap_or_default(),
             };
             Ok(Fulfilled {
                 key,
+                kind: parsed_kind,
                 user_id,
                 release_group_mbid,
             })
@@ -144,6 +151,190 @@ impl<'a> SettledTask<'a> {
     }
 }
 
+/// Whether a request row's origin represents a user-facing ask (excluding
+/// automatic background follow, upgrade, and edition work).
+pub(crate) fn is_user_origin(origin: &str) -> bool {
+    !matches!(origin, "follow" | "upgrade" | "edition")
+}
+
+/// Non-dismissed requesters (primary owner and co-requesters) of stored request `stored_key`.
+pub(crate) fn active_requesters(
+    conn: &Connection,
+    stored_key: &str,
+) -> rusqlite::Result<Vec<String>> {
+    conn.prepare_cached(sql::ACTIVE_REQUESTERS.text())?
+        .query_map(params![stored_key], |row| row.get(0))?
+        .collect()
+}
+
+/// Append `approval_waiting` alerts for restricted users whose library received
+/// newly `asked` rows (`changed > 0`).
+pub(crate) fn push_asked_events(
+    out: &mut Vec<NotificationEvent>,
+    asked: Vec<AskedLanded>,
+    scope_key: &str,
+    at_ms: i64,
+    notify_mask: u32,
+) {
+    if (notify_mask & NotificationEventKind::ApprovalWaiting.bit()) == 0 {
+        return;
+    }
+    for entry in asked {
+        out.push(NotificationEvent {
+            kind: NotificationEventKind::ApprovalWaiting,
+            audience: NotificationAudience::Admins,
+            dedupe_key: format!(
+                "approval_waiting:land:{scope_key}:{}:{at_ms}",
+                entry.user_id
+            ),
+            payload: NotificationPayload {
+                subject: Some("library_add".to_owned()),
+                requester_name: entry.requester_name,
+                count: Some(u32::try_from(entry.count).unwrap_or(u32::MAX)),
+                ..Default::default()
+            },
+        });
+    }
+}
+
+/// Append `request_ready` events for settled rows whose origin is user-facing
+/// and whose requesters can currently see the landed album(s).
+fn push_ready_events(
+    conn: &Connection,
+    rows: &[Fulfilled],
+    landed_albums: &[String],
+    dedupe_scope: &str,
+    out: &mut Vec<NotificationEvent>,
+    notify_mask: u32,
+) -> rusqlite::Result<()> {
+    if (notify_mask & NotificationEventKind::RequestReady.bit()) == 0 || rows.is_empty() {
+        return Ok(());
+    }
+    let mut info_stmt = conn.prepare_cached(sql::REQUEST_NOTIFY_INFO.text())?;
+    for row in rows {
+        let stored = row_key(row.kind, &row.key);
+        let Some(info) = info_stmt
+            .query_row(params![&stored], sql::RequestNotifyInfo::read)
+            .optional()?
+        else {
+            continue;
+        };
+        if !is_user_origin(&info.origin) {
+            continue;
+        }
+        let mut recipients = Vec::new();
+        for user_id in active_requesters(conn, &stored)? {
+            if holdings::user_sees_any_album(conn, &user_id, landed_albums)? {
+                recipients.push(user_id);
+            }
+        }
+        if recipients.is_empty() {
+            continue;
+        }
+        out.push(NotificationEvent {
+            kind: NotificationEventKind::RequestReady,
+            audience: NotificationAudience::Users(recipients),
+            dedupe_key: format!("request_ready:{dedupe_scope}:{stored}"),
+            payload: NotificationPayload {
+                artist: Some(info.artist_name),
+                title: Some(info.album_title),
+                track_title: info.track_title,
+                release_group_mbid: (!row.release_group_mbid.is_empty())
+                    .then(|| row.release_group_mbid.clone()),
+                request_kind: Some(info.request_kind),
+                ..Default::default()
+            },
+        });
+    }
+    Ok(())
+}
+
+/// Append `request_failed` events only for rows that `SETTLE_TASK_ROWS` just
+/// transitioned into `'failed'` on a terminal download failure.
+fn push_failed_events(
+    conn: &Connection,
+    rows: &[Fulfilled],
+    task: &SettledTask<'_>,
+    reason: Option<&str>,
+    out: &mut Vec<NotificationEvent>,
+    notify_mask: u32,
+) -> rusqlite::Result<()> {
+    if (notify_mask & NotificationEventKind::RequestFailed.bit()) == 0 || rows.is_empty() {
+        return Ok(());
+    }
+    let mut info_stmt = conn.prepare_cached(sql::REQUEST_NOTIFY_INFO.text())?;
+    for row in rows {
+        let stored = row_key(row.kind, &row.key);
+        let Some(info) = info_stmt
+            .query_row(params![&stored], sql::RequestNotifyInfo::read)
+            .optional()?
+        else {
+            continue;
+        };
+        if !is_user_origin(&info.origin) {
+            continue;
+        }
+        let recipients = active_requesters(conn, &stored)?;
+        if recipients.is_empty() {
+            continue;
+        }
+        out.push(NotificationEvent {
+            kind: NotificationEventKind::RequestFailed,
+            audience: NotificationAudience::Users(recipients),
+            dedupe_key: format!("request_failed:task:{}:{stored}", task.id),
+            payload: NotificationPayload {
+                artist: Some(info.artist_name),
+                title: Some(info.album_title),
+                track_title: info.track_title,
+                release_group_mbid: info.track_release_group_mbid.or_else(|| {
+                    (!task.release_group_mbid.is_empty())
+                        .then(|| task.release_group_mbid.to_owned())
+                }),
+                request_kind: Some(info.request_kind),
+                reason: reason.map(str::to_owned),
+                ..Default::default()
+            },
+        });
+    }
+    Ok(())
+}
+
+/// Fulfil active (`state = 'watching'`) wanted watches for `group` and emit
+/// `wanted_arrived` for each watch that transitioned out of `'watching'`.
+fn fulfil_watch_and_notify(
+    conn: &Connection,
+    group: &str,
+    outcome: impl rusqlite::ToSql,
+    at_ms: i64,
+    out: &mut Vec<NotificationEvent>,
+    notify_mask: u32,
+) -> rusqlite::Result<()> {
+    let watches: Vec<sql::FulfilledWatch> = conn
+        .prepare_cached(sql::FULFIL_WATCH.text())?
+        .query_map(params![group, outcome, at_ms], sql::FulfilledWatch::read)?
+        .collect::<rusqlite::Result<_>>()?;
+    if (notify_mask & NotificationEventKind::WantedArrived.bit()) == 0 {
+        return Ok(());
+    }
+    for watch in watches {
+        out.push(NotificationEvent {
+            kind: NotificationEventKind::WantedArrived,
+            audience: NotificationAudience::Users(vec![watch.user_id.clone()]),
+            dedupe_key: format!(
+                "wanted_arrived:{}:{}",
+                watch.release_group_mbid_lower, watch.user_id
+            ),
+            payload: NotificationPayload {
+                artist: Some(watch.artist_name),
+                title: Some(watch.album_title),
+                release_group_mbid: Some(watch.release_group_mbid_lower),
+                ..Default::default()
+            },
+        });
+    }
+    Ok(())
+}
+
 /// Land `albums` for `holders` waiting on `key`. With `whole` their waits
 /// end here; with no album to land on they keep waiting.
 fn land(
@@ -153,33 +344,40 @@ fn land(
     holders: &[Holder],
     whole: bool,
     at_ms: i64,
-) -> rusqlite::Result<()> {
+) -> rusqlite::Result<Vec<AskedLanded>> {
     if albums.is_empty() || holders.is_empty() {
-        return Ok(());
+        return Ok(Vec::new());
     }
-    holdings::land(conn, albums, holders, at_ms)?;
+    let asked = holdings::land(conn, albums, holders, at_ms)?;
     if whole {
         conn.prepare_cached(sql::END_WAITS.text())?
             .execute(params![key])?;
     }
-    Ok(())
+    Ok(asked)
 }
 
 /// Land the copy the library shows for `group` for `holders` waiting on `key`
-/// and end their waits.
+/// and end their waits. Returns the landed album ids and any newly `asked` holders.
 fn land_copy(
     conn: &Connection,
     key: &str,
     group: &str,
     holders: &[Holder],
     at_ms: i64,
-) -> rusqlite::Result<()> {
+) -> rusqlite::Result<(Vec<String>, Vec<AskedLanded>)> {
     let group = group.trim();
-    if group.is_empty() || holders.is_empty() {
-        return Ok(());
+    if group.is_empty() {
+        return Ok((Vec::new(), Vec::new()));
     }
-    let copy = copy_for_group(conn, group)?.map(|copy| copy.album_id);
-    land(conn, key, copy.as_slice(), holders, true, at_ms)
+    let copy: Vec<String> = copy_for_group(conn, group)?
+        .map(|copy| copy.album_id)
+        .into_iter()
+        .collect();
+    if holders.is_empty() {
+        return Ok((copy, Vec::new()));
+    }
+    let asked = land(conn, key, &copy, holders, true, at_ms)?;
+    Ok((copy, asked))
 }
 
 /// The library holds what `key` asks for: the copy of album
@@ -189,10 +387,10 @@ pub(crate) fn land_library_copy(
     key: &str,
     release_group_mbid: &str,
     at_ms: i64,
-) -> rusqlite::Result<()> {
+) -> rusqlite::Result<(Vec<String>, Vec<AskedLanded>)> {
     let group = release_group_mbid.trim();
     if group.is_empty() {
-        return Ok(());
+        return Ok((Vec::new(), Vec::new()));
     }
     let holders = waiting(conn, key)?;
     land_copy(conn, key, group, &holders, at_ms)
@@ -205,7 +403,7 @@ pub(crate) fn land_held(
     key: &str,
     album: &str,
     at_ms: i64,
-) -> rusqlite::Result<()> {
+) -> rusqlite::Result<Vec<AskedLanded>> {
     let holders = waiting(conn, key)?;
     land(conn, key, &[album.to_owned()], &holders, true, at_ms)
 }
@@ -267,6 +465,9 @@ pub(crate) fn on_task_settled(
     task: &SettledTask<'_>,
     outcome: TaskStatus,
     at_ms: i64,
+    terminal_failure_reason: Option<Option<&str>>,
+    out_events: &mut Vec<NotificationEvent>,
+    notify_mask: u32,
 ) -> rusqlite::Result<Vec<Fulfilled>> {
     let Some((status, finished_too)) = settled_status(outcome) else {
         return Ok(Vec::new());
@@ -277,6 +478,7 @@ pub(crate) fn on_task_settled(
         params![task.id, status, stamp, finished_too],
     )?;
     let completed = outcome == TaskStatus::Completed;
+    let mut landed_albums = Vec::new();
     if let Some(key) = task.request_key() {
         let holders = waiting(conn, &key)?;
         if !holders.is_empty() {
@@ -285,9 +487,25 @@ pub(crate) fn on_task_settled(
                 .query_map(params![task.id], |row| row.get(0))?
                 .collect::<rusqlite::Result<_>>()?;
             if completed && placed.is_empty() {
-                land_copy(conn, &key, task.release_group_mbid, &holders, at_ms)?;
+                let (copy, asked) =
+                    land_copy(conn, &key, task.release_group_mbid, &holders, at_ms)?;
+                landed_albums = copy;
+                push_asked_events(out_events, asked, &key, at_ms, notify_mask);
             } else {
-                land(conn, &key, &placed, &holders, completed, at_ms)?;
+                let asked = land(conn, &key, &placed, &holders, completed, at_ms)?;
+                landed_albums = placed;
+                push_asked_events(out_events, asked, &key, at_ms, notify_mask);
+            }
+        } else if completed {
+            landed_albums = conn
+                .prepare_cached(sql::TASK_PLACED_ALBUMS.text())?
+                .query_map(params![task.id], |row| row.get(0))?
+                .collect::<rusqlite::Result<_>>()?;
+            if landed_albums.is_empty() && !task.release_group_mbid.trim().is_empty() {
+                landed_albums = copy_for_group(conn, task.release_group_mbid.trim())?
+                    .map(|copy| copy.album_id)
+                    .into_iter()
+                    .collect();
             }
         }
         if outcome == TaskStatus::Cancelled && !rows.is_empty() {
@@ -295,11 +513,30 @@ pub(crate) fn on_task_settled(
         }
     }
     if !completed {
+        if outcome == TaskStatus::Failed
+            && let Some(reason) = terminal_failure_reason
+        {
+            push_failed_events(conn, &rows, task, reason, out_events, notify_mask)?;
+        }
         return Ok(Vec::new());
     }
+    push_ready_events(
+        conn,
+        &rows,
+        &landed_albums,
+        &format!("task:{}", task.id),
+        out_events,
+        notify_mask,
+    )?;
     if task.download_type == "album" && !task.release_group_mbid.is_empty() {
-        conn.prepare_cached(sql::FULFIL_WATCH.text())?
-            .execute(params![task.release_group_mbid, "imported", at_ms])?;
+        fulfil_watch_and_notify(
+            conn,
+            task.release_group_mbid,
+            "imported",
+            at_ms,
+            out_events,
+            notify_mask,
+        )?;
     }
     Ok(rows)
 }
@@ -314,15 +551,21 @@ pub(crate) fn on_album_in_library(
     release_group_mbid: &str,
     watch_outcome: WatchOutcome,
     at_ms: i64,
+    notify_ready: bool,
+    out_events: &mut Vec<NotificationEvent>,
+    notify_mask: u32,
 ) -> rusqlite::Result<Vec<Fulfilled>> {
     let key = release_group_mbid.trim().to_lowercase();
     let rows = fulfilled_rows(
         conn.prepare_cached(sql::SETTLE_ALBUM_ROW.text())?,
         params![key, at_ms],
     )?;
-    land_library_copy(conn, &key, &key, at_ms)?;
-    conn.prepare_cached(sql::FULFIL_WATCH.text())?
-        .execute(params![key, watch_outcome, at_ms])?;
+    let (landed_albums, asked) = land_library_copy(conn, &key, &key, at_ms)?;
+    push_asked_events(out_events, asked, &key, at_ms, notify_mask);
+    if notify_ready {
+        push_ready_events(conn, &rows, &landed_albums, "lib", out_events, notify_mask)?;
+    }
+    fulfil_watch_and_notify(conn, &key, watch_outcome, at_ms, out_events, notify_mask)?;
     Ok(rows)
 }
 

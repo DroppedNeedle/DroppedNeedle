@@ -788,6 +788,59 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v3/admin/notifications": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List all admin notification targets (secrets masked). */
+        get: operations["list_admin_notifications"];
+        put?: never;
+        /** Create one named admin notification target (up to 10). */
+        post: operations["create_admin_notification"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v3/admin/notifications/test/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Send a live test notification to one admin target (works even while globally off). */
+        post: operations["test_admin_notification"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v3/admin/notifications/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /** Update one named admin notification target (mask-means-keep for URL and signing secret). */
+        put: operations["update_admin_notification"];
+        post?: never;
+        /** Delete one named admin notification target and cancel queued deliveries. */
+        delete: operations["delete_admin_notification"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v3/admin/precache/run": {
         parameters: {
             query?: never;
@@ -8022,6 +8075,94 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v3/me/notifications": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Read the signed-in user's personal notification destinations, event switches, and health. */
+        get: operations["get_my_notifications"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v3/me/notifications/events": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        /** Instant-save the signed-in user's 5 personal event switches across their configured targets. */
+        patch: operations["patch_my_notification_events"];
+        trace?: never;
+    };
+    "/api/v3/me/notifications/targets/{kind}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /** Save or clear the signed-in user's personal `ntfy` topic or `discord` webhook. */
+        put: operations["put_my_notification_target"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v3/me/notifications/targets/{kind}/re-enable": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Re-enable a paused personal destination (after `server_changed` or `auto_disabled`). */
+        post: operations["re_enable_my_notification_target"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v3/me/notifications/test": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Send a live test notification concurrently to all of the caller's configured targets.
+         *     Refused with `409 NOTIFICATIONS_DISABLED` when notifications are turned off in Settings.
+         */
+        post: operations["test_my_notifications"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v3/me/password": {
         parameters: {
             query?: never;
@@ -11974,6 +12115,45 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v3/settings/notifications": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Read the instance-wide notification settings (secrets masked). */
+        get: operations["get_notification_settings"];
+        /**
+         * Save instance-wide notification settings with fail-closed `ntfy_server`
+         *     host-change handling (pauses user ntfy targets, clears masked token,
+         *     deletes pending ntfy outbox rows, and cancels queued ntfy jobs).
+         */
+        put: operations["put_notification_settings"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v3/settings/notifications/test": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Probe a candidate or saved ntfy server configuration (works even while globally off). */
+        post: operations["test_notification_ntfy_server"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v3/settings/oidc": {
         parameters: {
             query?: never;
@@ -13127,6 +13307,12 @@ export interface components {
              */
             updated_at: number;
         };
+        /** @description Admin operator event subscriptions (3 admin-scoped events). */
+        AdminEventsView: {
+            album_upgraded: boolean;
+            approval_waiting: boolean;
+            import_held: boolean;
+        };
         /** @description Albums an admin adds to people's libraries. */
         AdminLibraryAdd: {
             /** @description Local album ids, 1-100. */
@@ -13172,6 +13358,48 @@ export interface components {
              * @description Existing accounts whose library changed.
              */
             users: number;
+        };
+        /** @description Request body for `POST /api/v3/admin/notifications` and `PUT /api/v3/admin/notifications/{id}`. */
+        AdminTargetInput: {
+            allow_lan?: boolean;
+            enabled?: boolean;
+            events: components["schemas"]["AdminEventsView"];
+            kind: components["schemas"]["NotificationKind"];
+            name: string;
+            ntfy_topic?: string | null;
+            secret?: string | null;
+            url?: string | null;
+        };
+        /** @description One admin-configured notification target, secrets masked. */
+        AdminTargetView: {
+            allow_lan: boolean;
+            /** Format: int32 */
+            consecutive_failures: number;
+            enabled: boolean;
+            events: components["schemas"]["AdminEventsView"];
+            has_secret: boolean;
+            id: string;
+            kind: components["schemas"]["NotificationKind"];
+            /**
+             * Format: int64
+             * @description Last delivery error timestamp (Unix seconds).
+             */
+            last_error_at?: number | null;
+            last_error_code?: null | components["schemas"]["DeliveryErrorCode"];
+            /**
+             * Format: int64
+             * @description Last successful delivery (Unix seconds).
+             */
+            last_sent_at?: number | null;
+            name: string;
+            ntfy_topic?: string | null;
+            url_display: string;
+        };
+        /** @description Response of `GET /api/v3/admin/notifications`. */
+        AdminTargetsResponse: {
+            /** Format: int32 */
+            max_targets: number;
+            targets: components["schemas"]["AdminTargetView"][];
         };
         /** @description Admin user creation. */
         AdminUserCreate: {
@@ -17785,6 +18013,12 @@ export interface components {
             /** @description Source that degraded (`listenbrainz`). */
             source: string;
         };
+        /**
+         * @description Closed set of persisted delivery health error codes.
+         *     Matches `app_notification_targets.last_error_code` CHECK.
+         * @enum {string}
+         */
+        DeliveryErrorCode: "auth_refused" | "endpoint_gone" | "address_wrong" | "blocked_address" | "page_answer" | "payload_refused" | "rate_limited" | "unreachable" | "secret_unreadable" | "server_changed" | "auto_disabled";
         /**
          * @description How far from what a person knows their picks go. Next door is the
          *     default and ranks and selects as the engine always has; home ground
@@ -25280,6 +25514,51 @@ export interface components {
         /** @enum {string} */
         NoteEffect: "wider" | "narrower" | "same";
         /**
+         * @description Delivery channel kind. Matches `app_notification_targets.kind` CHECK.
+         * @enum {string}
+         */
+        NotificationKind: "ntfy" | "discord" | "webhook";
+        /** @description Instance-wide outbound notification settings (`config_sections` key `"notifications"`). */
+        NotificationSettings: {
+            /**
+             * @description Master switch for automatic outbound notification delivery.
+             * @default false
+             */
+            enabled: boolean;
+            /**
+             * @description Explicit opt-in allowing a self-hosted ntfy server on a private/LAN/loopback address
+             *     (and permitting plaintext `http://` on that LAN). Cloud metadata addresses stay blocked.
+             * @default false
+             */
+            ntfy_allow_lan: boolean;
+            /**
+             * @description Shared ntfy server base URL (empty disables ntfy targets).
+             * @default
+             */
+            ntfy_server: string;
+            /**
+             * @description Optional Bearer access token sent to `ntfy_server` (encrypted at rest).
+             * @default
+             */
+            ntfy_token: string;
+        };
+        /** @description Response of `PUT /api/v3/settings/notifications`. */
+        NotificationSettingsSaved: {
+            /**
+             * Format: int32
+             * @description Number of user ntfy targets paused because `ntfy_server` changed hosts.
+             */
+            paused_user_ntfy_count: number;
+            /** @description Saved settings with secrets masked. */
+            settings: components["schemas"]["NotificationSettings"];
+        };
+        /** @description Outcome of one live test send. */
+        NotificationTestOutcome: {
+            error_code?: null | components["schemas"]["DeliveryErrorCode"];
+            message: string;
+            ok: boolean;
+        };
+        /**
          * @description One live session, already privacy-projected (same JSON as the
          *     `discover` now-playing shape, so clients see no difference).
          */
@@ -28938,6 +29217,11 @@ export interface components {
              *     Empty when every file went back.
              */
             missing: string[];
+        };
+        /** @description Request body for `PUT /api/v3/me/notifications/targets/{kind}`. */
+        PutUserTargetRequest: {
+            discord_webhook?: string | null;
+            ntfy_topic?: string | null;
         };
         /**
          * @description One ordered, closed format-quality recipe entry. Unknown keys are
@@ -33764,6 +34048,13 @@ export interface components {
             /** @description Server version, when known. */
             version?: string | null;
         };
+        /** @description Request body for `POST /api/v3/settings/notifications/test`. */
+        TestNtfyServerRequest: {
+            ntfy_allow_lan?: boolean;
+            ntfy_server: string;
+            ntfy_token?: string;
+            topic?: string | null;
+        };
         /**
          * @description The theme a person chose.
          * @enum {string}
@@ -34855,6 +35146,27 @@ export interface components {
             /** @description Users. */
             users: components["schemas"]["UserDirectoryEntry"][];
         };
+        /** @description Per-user event subscriptions (5 user-scoped events). */
+        UserEventsView: {
+            follow_release_queued: boolean;
+            request_decided: boolean;
+            request_failed: boolean;
+            request_ready: boolean;
+            wanted_arrived: boolean;
+        };
+        /** @description Response of `GET /api/v3/me/notifications`. */
+        UserNotificationsView: {
+            /** @description Whether notifications are globally enabled in Settings. */
+            available: boolean;
+            discord: components["schemas"]["UserTargetView"];
+            events: components["schemas"]["UserEventsView"];
+            has_targets: boolean;
+            ntfy: components["schemas"]["UserTargetView"];
+            /** @description Whether an admin has configured `ntfy_server`. */
+            ntfy_server_configured: boolean;
+            /** @description Display host of `ntfy_server` (no path/credentials/token). */
+            ntfy_server_host?: string | null;
+        };
         /** @description Release-type filters for discovery and search. */
         UserPreferences: {
             /**
@@ -34910,6 +35222,37 @@ export interface components {
             username?: string | null;
             /** @description Preferred username casing, when set. */
             username_display?: string | null;
+        };
+        /**
+         * @description User-facing channel kind (Profile supports personal ntfy + Discord only).
+         * @enum {string}
+         */
+        UserTargetKind: "ntfy" | "discord";
+        /** @description One user destination (ntfy or Discord) with delivery health. */
+        UserTargetView: {
+            configured: boolean;
+            /** Format: int32 */
+            consecutive_failures: number;
+            enabled: boolean;
+            kind: components["schemas"]["UserTargetKind"];
+            /**
+             * Format: int64
+             * @description Last delivery error timestamp (Unix seconds).
+             */
+            last_error_at?: number | null;
+            last_error_code?: null | components["schemas"]["DeliveryErrorCode"];
+            /**
+             * Format: int64
+             * @description Last successful delivery (Unix seconds).
+             */
+            last_sent_at?: number | null;
+            ntfy_topic?: string | null;
+            url_display?: string | null;
+        };
+        /** @description Response of `POST /api/v3/me/notifications/test`. */
+        UserTestResponse: {
+            discord?: null | components["schemas"]["NotificationTestOutcome"];
+            ntfy?: null | components["schemas"]["NotificationTestOutcome"];
         };
         /**
          * @description Per-user year-in-review. `loved_tracks_count` and `total_listens_estimated`
@@ -37913,6 +38256,265 @@ export interface operations {
             };
             /** @description Server busy (`SERVER_BUSY`) */
             503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    list_admin_notifications: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Admin notification targets */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AdminTargetsResponse"];
+                };
+            };
+            /** @description Not authenticated */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Admin role required */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    create_admin_notification: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AdminTargetInput"];
+            };
+        };
+        responses: {
+            /** @description Admin notification target created */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AdminTargetView"];
+                };
+            };
+            /** @description Invalid target configuration or limit reached */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Not authenticated */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Admin role required */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    test_admin_notification: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Admin notification target id */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Live test outcome */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["NotificationTestOutcome"];
+                };
+            };
+            /** @description Not authenticated */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Admin role required */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Target not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Rate limited */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    update_admin_notification: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Admin notification target id */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AdminTargetInput"];
+            };
+        };
+        responses: {
+            /** @description Admin notification target updated */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AdminTargetView"];
+                };
+            };
+            /** @description Invalid target configuration */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Not authenticated */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Admin role required */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Target not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    delete_admin_notification: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Admin notification target id */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Admin notification target deleted */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Not authenticated */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Admin role required */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Target not found */
+            404: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -58936,6 +59538,219 @@ export interface operations {
             };
         };
     };
+    get_my_notifications: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Caller notification settings and delivery health */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["UserNotificationsView"];
+                };
+            };
+            /** @description Not authenticated */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    patch_my_notification_events: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UserEventsView"];
+            };
+        };
+        responses: {
+            /** @description Updated caller notification settings */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["UserNotificationsView"];
+                };
+            };
+            /** @description Not authenticated */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description No notification targets configured yet */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    put_my_notification_target: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Personal channel kind (ntfy or discord) */
+                kind: components["schemas"]["UserTargetKind"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PutUserTargetRequest"];
+            };
+        };
+        responses: {
+            /** @description Updated caller notification settings */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["UserNotificationsView"];
+                };
+            };
+            /** @description Invalid topic or Discord webhook URL */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Not authenticated */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    re_enable_my_notification_target: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Personal channel kind (ntfy or discord) */
+                kind: components["schemas"]["UserTargetKind"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Re-enabled caller notification settings */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["UserNotificationsView"];
+                };
+            };
+            /** @description Not authenticated */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Target not configured */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description ntfy server not configured */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    test_my_notifications: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Live test results per configured target */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["UserTestResponse"];
+                };
+            };
+            /** @description Not authenticated */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Notifications are disabled in Settings or no targets are configured */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Rate limited */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
     post_password: {
         parameters: {
             query?: never;
@@ -67841,6 +68656,155 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["NewAccounts"];
+                };
+            };
+        };
+    };
+    get_notification_settings: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Notification settings */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["NotificationSettings"];
+                };
+            };
+            /** @description Not authenticated */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Admin role required */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    put_notification_settings: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["NotificationSettings"];
+            };
+        };
+        responses: {
+            /** @description Saved notification settings */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["NotificationSettingsSaved"];
+                };
+            };
+            /** @description Invalid ntfy server address or access token */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Not authenticated */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Admin role required */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    test_notification_ntfy_server: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["TestNtfyServerRequest"];
+            };
+        };
+        responses: {
+            /** @description Live ntfy probe outcome */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["NotificationTestOutcome"];
+                };
+            };
+            /** @description Invalid ntfy server, topic, or token */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Not authenticated */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Admin role required */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Rate limited */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
                 };
             };
         };

@@ -8,6 +8,9 @@ use rusqlite::params;
 use super::requests::{attach_tx, begin_tx, gate_refusal, load_record_tx, row_key};
 use super::{RequestStore, lane_error, ms_from_secs};
 use crate::db::to_i64;
+use crate::notifications_port::{
+    NotificationAudience, NotificationEvent, NotificationEventKind, NotificationPayload,
+};
 use crate::requests::batches::models::BatchOutcome;
 use crate::requests::batches::store::{BatchWrite, NewBatch};
 use crate::requests::error::RequestsError;
@@ -15,6 +18,14 @@ use crate::requests::ledger::{BeginOutcome, QuotaGate, RequestRecord, RequestSta
 use crate::requests::models::RequestKind;
 use crate::requests::sql;
 use crate::requests::waits;
+
+/// Card metadata passed into [`RequestStore::decide_card`] so the summary
+/// `request_decided` alert writes inside the same SQLite transaction.
+pub(crate) struct CardNotifyMeta {
+    pub batch_id: String,
+    pub name: String,
+    pub user_id: String,
+}
 
 impl RequestStore {
     /// File an album or track request batch in one write. A batch id already
@@ -35,6 +46,7 @@ impl RequestStore {
         allow_empty: bool,
     ) -> Result<BatchWrite, RequestsError> {
         let now = self.db.now_epoch();
+        let notifications = self.db.notifications().clone();
         self.db
             .write("requests.batches.file", move |tx| {
                 if let Some(owner) = batch.owner_tx(tx)? {
@@ -92,6 +104,30 @@ impl RequestStore {
                     item.request_generation = generations.get(&item.item_key).copied();
                 }
                 batch.insert_tx(tx)?;
+                let waiting_count = won
+                    .iter()
+                    .filter(|record| record.status == RequestStatus::AwaitingApproval)
+                    .count();
+                if waiting_count > 0
+                    && notifications.accepts(NotificationEventKind::ApprovalWaiting)
+                {
+                    notifications.record(
+                        tx,
+                        NotificationEvent {
+                            kind: NotificationEventKind::ApprovalWaiting,
+                            audience: NotificationAudience::Admins,
+                            dedupe_key: format!("approval_waiting:card:{}", batch.head.id),
+                            payload: NotificationPayload {
+                                batch_id: Some(batch.head.id.clone()),
+                                batch_name: Some(batch.head.name.clone()),
+                                request_kind: Some(kind.as_str().to_owned()),
+                                requester_name: Some(name),
+                                count: Some(u32::try_from(waiting_count).unwrap_or(u32::MAX)),
+                                ..Default::default()
+                            },
+                        },
+                    )?;
+                }
                 Ok(BatchWrite::Filed { won })
             })
             .await
@@ -110,7 +146,9 @@ impl RequestStore {
         claims: Vec<(String, u64, bool)>,
         reviewer_name: Option<String>,
         now: u64,
+        card: Option<CardNotifyMeta>,
     ) -> Result<(Vec<RequestRecord>, u32), RequestsError> {
+        let notifications = self.db.notifications().clone();
         self.db
             .write("requests.decide_card", move |tx| {
                 let mut approved = Vec::new();
@@ -143,6 +181,27 @@ impl RequestStore {
                         waits::end_request(tx, &stored)?;
                         rejected += 1;
                     }
+                }
+                if let Some(card) = card
+                    && (!approved.is_empty() || rejected > 0)
+                    && notifications.accepts(NotificationEventKind::RequestDecided)
+                {
+                    notifications.record(
+                        tx,
+                        NotificationEvent {
+                            kind: NotificationEventKind::RequestDecided,
+                            audience: NotificationAudience::Users(vec![card.user_id]),
+                            dedupe_key: format!("request_decided:card:{}:{now}", card.batch_id),
+                            payload: NotificationPayload {
+                                batch_id: Some(card.batch_id),
+                                batch_name: Some(card.name),
+                                request_kind: Some(kind.as_str().to_owned()),
+                                approved: Some(u32::try_from(approved.len()).unwrap_or(u32::MAX)),
+                                rejected: Some(rejected),
+                                ..Default::default()
+                            },
+                        },
+                    )?;
                 }
                 Ok((approved, rejected))
             })

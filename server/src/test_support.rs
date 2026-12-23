@@ -13,6 +13,7 @@ pub fn statement_files() -> Vec<StatementFile> {
         crate::appearance::sql::registered(),
         crate::cards::sql::registered(),
         crate::layouts::sql::registered(),
+        crate::notifications::sql::registered(),
         crate::settings::sql::registered(),
         crate::upgrade_mode::sql::registered(),
     ]

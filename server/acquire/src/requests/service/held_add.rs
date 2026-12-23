@@ -172,8 +172,29 @@ pub(crate) async fn add_held(
 ) -> Result<HashMap<String, LibraryPlace>, RequestsError> {
     let person = principal.clone();
     let at = db.clock().now_ms();
+    let notifications = db.notifications().clone();
     db.write("requests.held_add", move |tx| {
-        holdings::add(tx, &person, &albums, approval, at)?;
+        let changed = holdings::add(tx, &person, &albums, approval, at)?;
+        if changed > 0
+            && holdings::state_for(&person, approval) == holdings::HoldingState::Asked
+            && notifications
+                .accepts(crate::notifications_port::NotificationEventKind::ApprovalWaiting)
+        {
+            notifications.record(
+                tx,
+                crate::notifications_port::NotificationEvent {
+                    kind: crate::notifications_port::NotificationEventKind::ApprovalWaiting,
+                    audience: crate::notifications_port::NotificationAudience::Admins,
+                    dedupe_key: format!("approval_waiting:add_held:{}:{at}", person.user_id()),
+                    payload: crate::notifications_port::NotificationPayload {
+                        subject: Some("library_add".to_owned()),
+                        requester_name: Some(person.username_display().to_owned()),
+                        count: Some(u32::try_from(changed).unwrap_or(u32::MAX)),
+                        ..Default::default()
+                    },
+                },
+            )?;
+        }
         // Where each stands now, read in the write: an album the server
         // holds no music of is `not_held`.
         let held: Vec<String> = tx
@@ -524,6 +545,8 @@ impl RequestsService {
         }
         let user = user_id.to_owned();
         let at = self.library.clock().now_ms();
+        let notifications = self.library.notifications().clone();
+        let chunk_counter = Arc::new(std::sync::atomic::AtomicU32::new(0));
         let progress = Arc::new(Mutex::new(Progress::default()));
         let write_progress = Arc::clone(&progress);
         let write_result = self
@@ -535,6 +558,8 @@ impl RequestsService {
                 MAX_LIBRARY_ALBUMS,
                 &CancelFlag::never(),
                 move |chunk, tx| {
+                    let chunk_idx =
+                        chunk_counter.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                     let mut chunk_approve = Vec::new();
                     let mut chunk_reject = Vec::new();
                     for item in chunk {
@@ -564,6 +589,62 @@ impl RequestsService {
                             .transpose()?,
                         _ => None,
                     };
+                    if chunk_approved > 0
+                        && notifications
+                            .accepts(crate::notifications_port::NotificationEventKind::RequestReady)
+                    {
+                        notifications.record(
+                            tx,
+                            crate::notifications_port::NotificationEvent {
+                                kind:
+                                    crate::notifications_port::NotificationEventKind::RequestReady,
+                                audience: crate::notifications_port::NotificationAudience::Users(
+                                    vec![user.clone()],
+                                ),
+                                dedupe_key: format!(
+                                    "request_ready:library_add:{user}:{at}:{chunk_idx}"
+                                ),
+                                payload: crate::notifications_port::NotificationPayload {
+                                    subject: Some("library_add".to_owned()),
+                                    title: (chunk_approved == 1)
+                                        .then(|| only.as_ref().map(|(_, t)| t.clone()))
+                                        .flatten(),
+                                    count: Some(u32::try_from(chunk_approved).unwrap_or(u32::MAX)),
+                                    ..Default::default()
+                                },
+                            },
+                        )?;
+                    }
+                    if !declined.is_empty()
+                        && notifications.accepts(
+                            crate::notifications_port::NotificationEventKind::RequestDecided,
+                        )
+                    {
+                        notifications.record(
+                            tx,
+                            crate::notifications_port::NotificationEvent {
+                                kind:
+                                    crate::notifications_port::NotificationEventKind::RequestDecided,
+                                audience: crate::notifications_port::NotificationAudience::Users(
+                                    vec![user.clone()],
+                                ),
+                                dedupe_key: format!(
+                                    "request_decided:library_add:{user}:{at}:{chunk_idx}"
+                                ),
+                                payload: crate::notifications_port::NotificationPayload {
+                                    subject: Some("library_add".to_owned()),
+                                    title: (chunk_rejected == 1)
+                                        .then(|| only.as_ref().map(|(_, t)| t.clone()))
+                                        .flatten(),
+                                    approved: Some(0),
+                                    rejected: Some(
+                                        u32::try_from(chunk_rejected).unwrap_or(u32::MAX),
+                                    ),
+                                    ..Default::default()
+                                },
+                            },
+                        )?;
+                    }
                     let mut state = write_progress
                         .lock()
                         .unwrap_or_else(|poisoned| poisoned.into_inner());

@@ -2398,6 +2398,348 @@
         ]
       }
     },
+    "/api/v3/admin/notifications": {
+      "get": {
+        "tags": [
+          "notifications"
+        ],
+        "summary": "List all admin notification targets (secrets masked).",
+        "operationId": "list_admin_notifications",
+        "responses": {
+          "200": {
+            "description": "Admin notification targets",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdminTargetsResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not authenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Admin role required",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": [
+              "admin"
+            ]
+          }
+        ]
+      },
+      "post": {
+        "tags": [
+          "notifications"
+        ],
+        "summary": "Create one named admin notification target (up to 10).",
+        "operationId": "create_admin_notification",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AdminTargetInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "Admin notification target created",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdminTargetView"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid target configuration or limit reached",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not authenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Admin role required",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": [
+              "admin"
+            ]
+          }
+        ]
+      }
+    },
+    "/api/v3/admin/notifications/test/{id}": {
+      "post": {
+        "tags": [
+          "notifications"
+        ],
+        "summary": "Send a live test notification to one admin target (works even while globally off).",
+        "operationId": "test_admin_notification",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Admin notification target id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Live test outcome",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NotificationTestOutcome"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not authenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Admin role required",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Target not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Rate limited",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": [
+              "admin"
+            ]
+          }
+        ]
+      }
+    },
+    "/api/v3/admin/notifications/{id}": {
+      "put": {
+        "tags": [
+          "notifications"
+        ],
+        "summary": "Update one named admin notification target (mask-means-keep for URL and signing secret).",
+        "operationId": "update_admin_notification",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Admin notification target id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AdminTargetInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Admin notification target updated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdminTargetView"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid target configuration",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not authenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Admin role required",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Target not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": [
+              "admin"
+            ]
+          }
+        ]
+      },
+      "delete": {
+        "tags": [
+          "notifications"
+        ],
+        "summary": "Delete one named admin notification target and cancel queued deliveries.",
+        "operationId": "delete_admin_notification",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Admin notification target id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Admin notification target deleted"
+          },
+          "401": {
+            "description": "Not authenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Admin role required",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Target not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": [
+              "admin"
+            ]
+          }
+        ]
+      }
+    },
     "/api/v3/admin/precache/run": {
       "post": {
         "tags": [
@@ -32588,6 +32930,298 @@
         ]
       }
     },
+    "/api/v3/me/notifications": {
+      "get": {
+        "tags": [
+          "notifications"
+        ],
+        "summary": "Read the signed-in user's personal notification destinations, event switches, and health.",
+        "operationId": "get_my_notifications",
+        "responses": {
+          "200": {
+            "description": "Caller notification settings and delivery health",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UserNotificationsView"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not authenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": [
+              "user"
+            ]
+          }
+        ]
+      }
+    },
+    "/api/v3/me/notifications/events": {
+      "patch": {
+        "tags": [
+          "notifications"
+        ],
+        "summary": "Instant-save the signed-in user's 5 personal event switches across their configured targets.",
+        "operationId": "patch_my_notification_events",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UserEventsView"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Updated caller notification settings",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UserNotificationsView"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not authenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "No notification targets configured yet",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": [
+              "user"
+            ]
+          }
+        ]
+      }
+    },
+    "/api/v3/me/notifications/targets/{kind}": {
+      "put": {
+        "tags": [
+          "notifications"
+        ],
+        "summary": "Save or clear the signed-in user's personal `ntfy` topic or `discord` webhook.",
+        "operationId": "put_my_notification_target",
+        "parameters": [
+          {
+            "name": "kind",
+            "in": "path",
+            "description": "Personal channel kind (ntfy or discord)",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/UserTargetKind"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PutUserTargetRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Updated caller notification settings",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UserNotificationsView"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid topic or Discord webhook URL",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not authenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": [
+              "user"
+            ]
+          }
+        ]
+      }
+    },
+    "/api/v3/me/notifications/targets/{kind}/re-enable": {
+      "post": {
+        "tags": [
+          "notifications"
+        ],
+        "summary": "Re-enable a paused personal destination (after `server_changed` or `auto_disabled`).",
+        "operationId": "re_enable_my_notification_target",
+        "parameters": [
+          {
+            "name": "kind",
+            "in": "path",
+            "description": "Personal channel kind (ntfy or discord)",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/UserTargetKind"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Re-enabled caller notification settings",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UserNotificationsView"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not authenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Target not configured",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "ntfy server not configured",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": [
+              "user"
+            ]
+          }
+        ]
+      }
+    },
+    "/api/v3/me/notifications/test": {
+      "post": {
+        "tags": [
+          "notifications"
+        ],
+        "summary": "Send a live test notification concurrently to all of the caller's configured targets.\nRefused with `409 NOTIFICATIONS_DISABLED` when notifications are turned off in Settings.",
+        "operationId": "test_my_notifications",
+        "responses": {
+          "200": {
+            "description": "Live test results per configured target",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UserTestResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not authenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Notifications are disabled in Settings or no targets are configured",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Rate limited",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": [
+              "user"
+            ]
+          }
+        ]
+      }
+    },
     "/api/v3/me/password": {
       "post": {
         "tags": [
@@ -46004,6 +46638,198 @@
         ]
       }
     },
+    "/api/v3/settings/notifications": {
+      "get": {
+        "tags": [
+          "notifications"
+        ],
+        "summary": "Read the instance-wide notification settings (secrets masked).",
+        "operationId": "get_notification_settings",
+        "responses": {
+          "200": {
+            "description": "Notification settings",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NotificationSettings"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not authenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Admin role required",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": [
+              "admin"
+            ]
+          }
+        ]
+      },
+      "put": {
+        "tags": [
+          "notifications"
+        ],
+        "summary": "Save instance-wide notification settings with fail-closed `ntfy_server`\nhost-change handling (pauses user ntfy targets, clears masked token,\ndeletes pending ntfy outbox rows, and cancels queued ntfy jobs).",
+        "operationId": "put_notification_settings",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/NotificationSettings"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Saved notification settings",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NotificationSettingsSaved"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid ntfy server address or access token",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not authenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Admin role required",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": [
+              "admin"
+            ]
+          }
+        ]
+      }
+    },
+    "/api/v3/settings/notifications/test": {
+      "post": {
+        "tags": [
+          "notifications"
+        ],
+        "summary": "Probe a candidate or saved ntfy server configuration (works even while globally off).",
+        "operationId": "test_notification_ntfy_server",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TestNtfyServerRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Live ntfy probe outcome",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NotificationTestOutcome"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid ntfy server, topic, or token",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not authenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Admin role required",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Rate limited",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": [
+              "admin"
+            ]
+          }
+        ]
+      }
+    },
     "/api/v3/settings/oidc": {
       "get": {
         "tags": [
@@ -49747,6 +50573,26 @@
           }
         }
       },
+      "AdminEventsView": {
+        "type": "object",
+        "description": "Admin operator event subscriptions (3 admin-scoped events).",
+        "required": [
+          "approval_waiting",
+          "import_held",
+          "album_upgraded"
+        ],
+        "properties": {
+          "album_upgraded": {
+            "type": "boolean"
+          },
+          "approval_waiting": {
+            "type": "boolean"
+          },
+          "import_held": {
+            "type": "boolean"
+          }
+        }
+      },
       "AdminLibraryAdd": {
         "type": "object",
         "description": "Albums an admin adds to people's libraries.",
@@ -49847,6 +50693,149 @@
             "format": "int32",
             "description": "Existing accounts whose library changed.",
             "minimum": 0
+          }
+        }
+      },
+      "AdminTargetInput": {
+        "type": "object",
+        "description": "Request body for `POST /api/v3/admin/notifications` and `PUT /api/v3/admin/notifications/{id}`.",
+        "required": [
+          "name",
+          "kind",
+          "events"
+        ],
+        "properties": {
+          "allow_lan": {
+            "type": "boolean"
+          },
+          "enabled": {
+            "type": "boolean"
+          },
+          "events": {
+            "$ref": "#/components/schemas/AdminEventsView"
+          },
+          "kind": {
+            "$ref": "#/components/schemas/NotificationKind"
+          },
+          "name": {
+            "type": "string"
+          },
+          "ntfy_topic": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "secret": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "url": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
+      "AdminTargetView": {
+        "type": "object",
+        "description": "One admin-configured notification target, secrets masked.",
+        "required": [
+          "id",
+          "name",
+          "kind",
+          "url_display",
+          "has_secret",
+          "allow_lan",
+          "enabled",
+          "events",
+          "consecutive_failures"
+        ],
+        "properties": {
+          "allow_lan": {
+            "type": "boolean"
+          },
+          "consecutive_failures": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "enabled": {
+            "type": "boolean"
+          },
+          "events": {
+            "$ref": "#/components/schemas/AdminEventsView"
+          },
+          "has_secret": {
+            "type": "boolean"
+          },
+          "id": {
+            "type": "string"
+          },
+          "kind": {
+            "$ref": "#/components/schemas/NotificationKind"
+          },
+          "last_error_at": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Last delivery error timestamp (Unix seconds)."
+          },
+          "last_error_code": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/DeliveryErrorCode"
+              }
+            ]
+          },
+          "last_sent_at": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Last successful delivery (Unix seconds)."
+          },
+          "name": {
+            "type": "string"
+          },
+          "ntfy_topic": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "url_display": {
+            "type": "string"
+          }
+        }
+      },
+      "AdminTargetsResponse": {
+        "type": "object",
+        "description": "Response of `GET /api/v3/admin/notifications`.",
+        "required": [
+          "targets",
+          "max_targets"
+        ],
+        "properties": {
+          "max_targets": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "targets": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AdminTargetView"
+            }
           }
         }
       },
@@ -60252,6 +61241,23 @@
             "description": "Source that degraded (`listenbrainz`)."
           }
         }
+      },
+      "DeliveryErrorCode": {
+        "type": "string",
+        "description": "Closed set of persisted delivery health error codes.\nMatches `app_notification_targets.last_error_code` CHECK.",
+        "enum": [
+          "auth_refused",
+          "endpoint_gone",
+          "address_wrong",
+          "blocked_address",
+          "page_answer",
+          "payload_refused",
+          "rate_limited",
+          "unreachable",
+          "secret_unreadable",
+          "server_changed",
+          "auto_disabled"
+        ]
       },
       "Depth": {
         "type": "string",
@@ -76693,6 +77699,87 @@
           "same"
         ]
       },
+      "NotificationKind": {
+        "type": "string",
+        "description": "Delivery channel kind. Matches `app_notification_targets.kind` CHECK.",
+        "enum": [
+          "ntfy",
+          "discord",
+          "webhook"
+        ]
+      },
+      "NotificationSettings": {
+        "type": "object",
+        "description": "Instance-wide outbound notification settings (`config_sections` key `\"notifications\"`).",
+        "properties": {
+          "enabled": {
+            "type": "boolean",
+            "description": "Master switch for automatic outbound notification delivery.",
+            "default": false
+          },
+          "ntfy_allow_lan": {
+            "type": "boolean",
+            "description": "Explicit opt-in allowing a self-hosted ntfy server on a private/LAN/loopback address\n(and permitting plaintext `http://` on that LAN). Cloud metadata addresses stay blocked.",
+            "default": false
+          },
+          "ntfy_server": {
+            "type": "string",
+            "description": "Shared ntfy server base URL (empty disables ntfy targets).",
+            "default": ""
+          },
+          "ntfy_token": {
+            "type": "string",
+            "description": "Optional Bearer access token sent to `ntfy_server` (encrypted at rest).",
+            "default": ""
+          }
+        }
+      },
+      "NotificationSettingsSaved": {
+        "type": "object",
+        "description": "Response of `PUT /api/v3/settings/notifications`.",
+        "required": [
+          "settings",
+          "paused_user_ntfy_count"
+        ],
+        "properties": {
+          "paused_user_ntfy_count": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Number of user ntfy targets paused because `ntfy_server` changed hosts.",
+            "minimum": 0
+          },
+          "settings": {
+            "$ref": "#/components/schemas/NotificationSettings",
+            "description": "Saved settings with secrets masked."
+          }
+        }
+      },
+      "NotificationTestOutcome": {
+        "type": "object",
+        "description": "Outcome of one live test send.",
+        "required": [
+          "ok",
+          "message"
+        ],
+        "properties": {
+          "error_code": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/DeliveryErrorCode"
+              }
+            ]
+          },
+          "message": {
+            "type": "string"
+          },
+          "ok": {
+            "type": "boolean"
+          }
+        }
+      },
       "NowPlayingEntry": {
         "type": "object",
         "description": "One live session, already privacy-projected (same JSON as the\n`discover` now-playing shape, so clients see no difference).",
@@ -84845,6 +85932,24 @@
               "type": "string"
             },
             "description": "Files that were not put back because their copy is gone from the\nrecycle bin or changed there, as paths inside their library folder.\nEmpty when every file went back."
+          }
+        }
+      },
+      "PutUserTargetRequest": {
+        "type": "object",
+        "description": "Request body for `PUT /api/v3/me/notifications/targets/{kind}`.",
+        "properties": {
+          "discord_webhook": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "ntfy_topic": {
+            "type": [
+              "string",
+              "null"
+            ]
           }
         }
       },
@@ -95992,6 +97097,30 @@
           }
         }
       },
+      "TestNtfyServerRequest": {
+        "type": "object",
+        "description": "Request body for `POST /api/v3/settings/notifications/test`.",
+        "required": [
+          "ntfy_server"
+        ],
+        "properties": {
+          "ntfy_allow_lan": {
+            "type": "boolean"
+          },
+          "ntfy_server": {
+            "type": "string"
+          },
+          "ntfy_token": {
+            "type": "string"
+          },
+          "topic": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
       "ThemeChoice": {
         "type": "string",
         "description": "The theme a person chose.",
@@ -98752,6 +99881,75 @@
           }
         }
       },
+      "UserEventsView": {
+        "type": "object",
+        "description": "Per-user event subscriptions (5 user-scoped events).",
+        "required": [
+          "request_ready",
+          "request_failed",
+          "request_decided",
+          "wanted_arrived",
+          "follow_release_queued"
+        ],
+        "properties": {
+          "follow_release_queued": {
+            "type": "boolean"
+          },
+          "request_decided": {
+            "type": "boolean"
+          },
+          "request_failed": {
+            "type": "boolean"
+          },
+          "request_ready": {
+            "type": "boolean"
+          },
+          "wanted_arrived": {
+            "type": "boolean"
+          }
+        }
+      },
+      "UserNotificationsView": {
+        "type": "object",
+        "description": "Response of `GET /api/v3/me/notifications`.",
+        "required": [
+          "available",
+          "ntfy_server_configured",
+          "ntfy",
+          "discord",
+          "events",
+          "has_targets"
+        ],
+        "properties": {
+          "available": {
+            "type": "boolean",
+            "description": "Whether notifications are globally enabled in Settings."
+          },
+          "discord": {
+            "$ref": "#/components/schemas/UserTargetView"
+          },
+          "events": {
+            "$ref": "#/components/schemas/UserEventsView"
+          },
+          "has_targets": {
+            "type": "boolean"
+          },
+          "ntfy": {
+            "$ref": "#/components/schemas/UserTargetView"
+          },
+          "ntfy_server_configured": {
+            "type": "boolean",
+            "description": "Whether an admin has configured `ntfy_server`."
+          },
+          "ntfy_server_host": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Display host of `ntfy_server` (no path/credentials/token)."
+          }
+        }
+      },
       "UserPreferences": {
         "type": "object",
         "description": "Release-type filters for discovery and search.",
@@ -98860,6 +100058,104 @@
               "null"
             ],
             "description": "Preferred username casing, when set."
+          }
+        }
+      },
+      "UserTargetKind": {
+        "type": "string",
+        "description": "User-facing channel kind (Profile supports personal ntfy + Discord only).",
+        "enum": [
+          "ntfy",
+          "discord"
+        ]
+      },
+      "UserTargetView": {
+        "type": "object",
+        "description": "One user destination (ntfy or Discord) with delivery health.",
+        "required": [
+          "kind",
+          "configured",
+          "enabled",
+          "consecutive_failures"
+        ],
+        "properties": {
+          "configured": {
+            "type": "boolean"
+          },
+          "consecutive_failures": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "enabled": {
+            "type": "boolean"
+          },
+          "kind": {
+            "$ref": "#/components/schemas/UserTargetKind"
+          },
+          "last_error_at": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Last delivery error timestamp (Unix seconds)."
+          },
+          "last_error_code": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/DeliveryErrorCode"
+              }
+            ]
+          },
+          "last_sent_at": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Last successful delivery (Unix seconds)."
+          },
+          "ntfy_topic": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "url_display": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
+      "UserTestResponse": {
+        "type": "object",
+        "description": "Response of `POST /api/v3/me/notifications/test`.",
+        "properties": {
+          "discord": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/NotificationTestOutcome"
+              }
+            ]
+          },
+          "ntfy": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/NotificationTestOutcome"
+              }
+            ]
           }
         }
       },

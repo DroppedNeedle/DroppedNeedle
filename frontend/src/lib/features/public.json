@@ -167,6 +167,13 @@
 		"queries/RemovalQueries.svelte.ts",
 		"queries/types.ts"
 	],
+	"notifications": [
+		"components/AdminNotificationTargetsCard.svelte",
+		"components/NotificationsRow.svelte",
+		"components/SettingsNotifications.svelte",
+		"components/deliveryWords.ts",
+		"queries/notifications.svelte.ts"
+	],
 	"player": [
 		"components/AudioQualityBadge.svelte",
 		"components/LyricsPanel.svelte",

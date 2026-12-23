@@ -174,7 +174,11 @@ pub fn acquire_hosted(
     AcquireSetup::build(
         platform,
         users,
-        AcquireStores::open(platform, ticks),
+        AcquireStores::open(
+            platform,
+            ticks,
+            Arc::new(droppedneedle_acquire::notifications_port::NoopNotificationSink),
+        ),
         AcquirePorts {
             library: landing,
             edition_plans: Arc::new(crate::common::library::operations(library)),

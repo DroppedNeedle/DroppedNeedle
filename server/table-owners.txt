@@ -161,6 +161,8 @@ app_css_themes
 app_custom_card_state
 app_custom_cards
 app_custom_css_saves
+app_notification_outbox
+app_notification_targets
 app_page_layouts
 app_section_prefs
 app_shared_page_layouts

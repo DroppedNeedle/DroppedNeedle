@@ -125,6 +125,7 @@ pub static MIGRATIONS: &[Migration<'static>] = &[
     migration!(237, "0237_css_theme_sharing.sql"),
     migration!(238, "0238_playlist_track_batches.sql"),
     migration!(239, "0239_acquire_held_audio_specs.sql"),
+    migration!(240, "0240_notifications.sql"),
 ];
 
 /// The stamp of a database made by the migration chain the baseline

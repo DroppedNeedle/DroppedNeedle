@@ -63,6 +63,7 @@ async fn start(db: &AcquireDb) -> (Platform, JobQueue) {
             Arc::new(AcquireAlbumCleanup::new(&AcquireStores::open(
                 &platform,
                 quiet_ticks(),
+                Arc::new(droppedneedle_acquire::notifications_port::NoopNotificationSink),
             ))),
         ),
     )
