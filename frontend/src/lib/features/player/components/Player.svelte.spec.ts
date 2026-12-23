@@ -554,3 +554,86 @@ describe('the player bar opens the Listening Room', () => {
 		await expect.poll(() => toRoom().length).toBe(0);
 	});
 });
+
+describe('YouTube player mount across track changes', () => {
+	beforeEach(() => {
+		fakeApi({
+			'GET /api/v3/library/tracks/{id}/loudness': {},
+			'GET /api/v3/library/tracks/{id}/lyrics': { is_synced: false, lines: [], text: '' },
+			'GET /api/v3/me/section-prefs': { pages: {} }
+		});
+	});
+
+	afterEach(() => {
+		playerStore.stop();
+		vi.unstubAllGlobals();
+		vi.restoreAllMocks();
+	});
+
+	it('keeps a fresh mount for the next YouTube track', async () => {
+		type MockEvents = {
+			onReady?: (event: { target: unknown }) => void;
+			onStateChange?: (event: { data: number }) => void;
+		};
+		const players: { videoId: string; testId: string | null; className: string }[] = [];
+		vi.stubGlobal('YT', {
+			Player: class {
+				videoId: string;
+				private iframe: HTMLIFrameElement;
+				private events: MockEvents | undefined;
+				constructor(id: string, options: { videoId?: string; events?: MockEvents }) {
+					const mount = document.getElementById(id);
+					if (!mount) throw new Error(`YouTube mount missing: ${id}`);
+					const iframe = document.createElement('iframe');
+					iframe.id = id;
+					mount.replaceWith(iframe);
+					this.iframe = iframe;
+					this.videoId = options.videoId ?? '';
+					this.events = options.events;
+					players.push({
+						videoId: this.videoId,
+						testId: mount.getAttribute('data-testid'),
+						className: mount.className
+					});
+					queueMicrotask(() => options.events?.onReady?.({ target: this }));
+				}
+				playVideo = () => {
+					this.events?.onStateChange?.({ data: 1 });
+				};
+				pauseVideo = () => {};
+				setVolume = () => {};
+				seekTo = () => {};
+				getPlayerState = () => 1;
+				getCurrentTime = () => 0;
+				getDuration = () => 100;
+				destroy = () => {
+					this.iframe.remove();
+				};
+			}
+		});
+
+		await renderWithQuery(Player, {});
+		const track = (videoId: string) => ({
+			trackSourceId: videoId,
+			trackName: videoId,
+			artistName: 'Artist',
+			trackNumber: 1,
+			albumId: 'album',
+			albumName: 'Album',
+			coverUrl: null,
+			sourceType: 'youtube' as const
+		});
+
+		playerStore.playQueue([track('first')]);
+		await expect.poll(() => playerStore.isPlaying).toBe(true);
+		expect(players).toHaveLength(1);
+
+		playerStore.playQueue([track('first'), track('second')], 1);
+		await expect.poll(() => players.length).toBe(2);
+		expect(players[1]?.videoId).toBe('second');
+		// the second source plays from a mount destroy() put back, carrying the popout's identity
+		expect(players[1]?.testId).toBe('youtube-player-mount');
+		expect(players[1]?.className).toBe('h-full w-full');
+		await expect.poll(() => playerStore.isPlaying).toBe(true);
+	});
+});

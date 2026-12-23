@@ -103,6 +103,10 @@ export class YouTubePlaybackSource implements PlaybackSource {
 	private errorCallbacks: ((error: { code: string; message: string }) => void)[] = [];
 	private progressCallbacks: ((currentTime: number, duration: number) => void)[] = [];
 	private destroyed = false;
+	/** The box YT.Player replaces; kept so destroy() can leave a mount for the next source. */
+	private mountParent: HTMLElement | null = null;
+	/** That box's attributes, so the mount put back reads as the one the app rendered. */
+	private mountAttributes: [string, string][] = [];
 	private pendingVolume = 75;
 	private pausedForVisibility = false;
 	private visibilityHandler: (() => void) | null = null;
@@ -162,9 +166,17 @@ export class YouTubePlaybackSource implements PlaybackSource {
 
 		await loadYouTubeAPI();
 		if (this.destroyed) return;
-		if (!document.getElementById(this.elementId)) {
+		const mount = document.getElementById(this.elementId);
+		if (!mount) {
 			throw new Error(`YouTube player mount target not found: ${this.elementId}`);
 		}
+		// the widget swaps this div for its iframe, so remember where to put a fresh one back
+		// and which attributes it carried (class, test id) when putting it there
+		this.mountParent = mount.parentElement ?? null;
+		this.mountAttributes = Array.from(mount.attributes, (attr): [string, string] => [
+			attr.name,
+			attr.value
+		]);
 
 		this.attachVisibilityGuard();
 
@@ -248,12 +260,30 @@ export class YouTubePlaybackSource implements PlaybackSource {
 		this.destroyed = true;
 		this.detachVisibilityGuard();
 		this.stopProgressPolling();
+		const hadPlayer = this.player !== null;
 		this.player?.destroy();
 		this.player = null;
+		if (hadPlayer) this.restoreMount();
 		this.stateCallbacks = [];
 		this.readyCallbacks = [];
 		this.errorCallbacks = [];
 		this.progressCallbacks = [];
+	}
+
+	/**
+	 * Destroying the widget takes the iframe it swapped in for the mount, and the next
+	 * YouTube track builds a new source on the same element id. Put a fresh mount back
+	 * with the attributes the rendered one carried; a parent the app has since unmounted
+	 * is left alone, and the component's own mount serves the next load.
+	 */
+	private restoreMount(): void {
+		if (document.getElementById(this.elementId)) return;
+		const parent = this.mountParent;
+		if (!parent?.isConnected) return;
+		const mount = document.createElement('div');
+		mount.id = this.elementId;
+		for (const [name, value] of this.mountAttributes) mount.setAttribute(name, value);
+		parent.appendChild(mount);
 	}
 
 	onStateChange(callback: (state: PlaybackState) => void): void {

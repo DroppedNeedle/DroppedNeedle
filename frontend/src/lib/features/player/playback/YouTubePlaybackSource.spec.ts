@@ -49,7 +49,7 @@ beforeEach(() => {
 
 	vi.stubGlobal('document', {
 		visibilityState: 'visible',
-		getElementById: () => ({}),
+		getElementById: () => ({ attributes: [] }),
 		querySelector: () => ({}),
 		createElement: () => ({}),
 		head: { appendChild: vi.fn() },
