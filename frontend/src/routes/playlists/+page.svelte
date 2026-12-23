@@ -113,14 +113,15 @@
 
 	// What a mouse is dragging to file, and where it sits now (null: the top).
 	type Dragged = { kind: 'playlist' | 'folder'; id: string; name: string; at: string | null };
-	let dragged = $state<Dragged | null>(null);
+	let dragged: Dragged | null = null;
 	const movePlaylist = createMovePlaylistToFolderMutation();
 	const moveFolder = createUpdatePlaylistFolderMutation();
 
 	const dragPlaylist = (playlist: PlaylistSummary) =>
 		filingSource(
 			() => {
-				const at = placements.find((p) => p.playlist_id === playlist.id)?.folder_id ?? null;
+				const at =
+					placements.find((p) => p.playlist_id === playlist.id && p.folder_id)?.folder_id ?? null;
 				dragged = { kind: 'playlist', id: playlist.id, name: playlist.name, at };
 			},
 			() => (dragged = null)
@@ -348,7 +349,9 @@
 						<PlaylistRow {playlist} source={dragPlaylist(playlist)} />
 					{/each}
 					{#if shownFolders.length === 0 && filedHere.length === 0}
-						<p class="pl-none">Nothing here yet. Drag a playlist here, or file it from its menu.</p>
+						<p class="pl-none">
+							Nothing here yet. Drag playlists onto this folder, or file one from its menu.
+						</p>
 					{/if}
 				</div>
 			</section>
@@ -421,7 +424,10 @@
 							{@render folderRow(folder)}
 						{/each}
 						{#each shownPlaylists as playlist (playlist.id)}
-							<PlaylistRow {playlist} source={dragPlaylist(playlist)} />
+							<PlaylistRow
+								{playlist}
+								source={canFile(playlist) ? dragPlaylist(playlist) : undefined}
+							/>
 						{:else}
 							{#if searching}
 								<p class="pl-none">No playlist matches "{search.trim()}"</p>
@@ -446,7 +452,10 @@
 					</SectionHead>
 					<div class="pl-rows">
 						{#each sharedAtTop as playlist (playlist.id)}
-							<PlaylistRow {playlist} source={dragPlaylist(playlist)} />
+							<PlaylistRow
+								{playlist}
+								source={canFile(playlist) ? dragPlaylist(playlist) : undefined}
+							/>
 						{/each}
 						{#each redactedPlaylists as playlist (playlist.id)}
 							<RedactedPlaylistRow {playlist} ondelete={handleDelete} />

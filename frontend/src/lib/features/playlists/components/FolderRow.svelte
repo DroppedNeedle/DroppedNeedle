@@ -45,7 +45,7 @@
 
 <article class="pl-folder" {@attach source} {@attach target}>
 	<span class="pl-folder__icon" aria-hidden="true"><Folder class="size-6" /></span>
-	<a {href} class="pl-folder__link">
+	<a {href} class="pl-folder__link" draggable={source ? false : undefined}>
 		<h3 class="pl-folder__name">{name}</h3>
 		<p class="pl-folder__meta">{meta}</p>
 	</a>

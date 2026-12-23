@@ -20,6 +20,7 @@ export function filingSource(start: () => void, end: () => void): Attachment<HTM
 		node.addEventListener('dragstart', onstart);
 		node.addEventListener('dragend', end);
 		return () => {
+			node.draggable = false;
 			node.removeEventListener('dragstart', onstart);
 			node.removeEventListener('dragend', end);
 		};
@@ -34,8 +35,17 @@ export function filingTarget(accepts: () => boolean, drop: () => void): Attachme
 	return (node) => {
 		const takes = (event: DragEvent) =>
 			Boolean(event.dataTransfer?.types.includes(FILING)) && accepts();
+		const clear = () => {
+			delete node.dataset.dropOver;
+		};
+		const enter = (event: DragEvent) => {
+			if (takes(event)) event.preventDefault();
+		};
 		const over = (event: DragEvent) => {
-			if (!takes(event)) return;
+			if (!takes(event)) {
+				clear();
+				return;
+			}
 			event.preventDefault();
 			if (event.dataTransfer) event.dataTransfer.dropEffect = 'move';
 			node.dataset.dropOver = '';
@@ -43,21 +53,26 @@ export function filingTarget(accepts: () => boolean, drop: () => void): Attachme
 		const leave = (event: DragEvent) => {
 			// Moving onto a child element is still over the target.
 			if (event.relatedTarget instanceof Node && node.contains(event.relatedTarget)) return;
-			delete node.dataset.dropOver;
+			clear();
 		};
 		const ondrop = (event: DragEvent) => {
-			delete node.dataset.dropOver;
+			clear();
 			if (!takes(event)) return;
 			event.preventDefault();
 			drop();
 		};
+		node.addEventListener('dragenter', enter);
 		node.addEventListener('dragover', over);
 		node.addEventListener('dragleave', leave);
 		node.addEventListener('drop', ondrop);
+		window.addEventListener('dragend', clear);
 		return () => {
+			clear();
+			node.removeEventListener('dragenter', enter);
 			node.removeEventListener('dragover', over);
 			node.removeEventListener('dragleave', leave);
 			node.removeEventListener('drop', ondrop);
+			window.removeEventListener('dragend', clear);
 		};
 	};
 }

@@ -64,7 +64,11 @@
 			rounded="rounded-none"
 		/>
 	</div>
-	<a href={withBasePath(`/playlists/${playlist.id}`)} class="pl-row__link">
+	<a
+		href={withBasePath(`/playlists/${playlist.id}`)}
+		class="pl-row__link"
+		draggable={source ? false : undefined}
+	>
 		<h3 class="pl-row__name">{playlist.name}</h3>
 		<p class="pl-row__meta">
 			<span>{songs}</span>
