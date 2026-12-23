@@ -749,7 +749,13 @@ describe('choosing the edition to request', () => {
 				total_tracks: 2
 			},
 			'GET /api/v3/requests/active': { count: 0, items: [] },
-			'GET /api/v3/downloads/tasks': { items: [], page: 1, page_size: 100 },
+			'GET /api/v3/downloads/tasks': {
+				items: [],
+				page: 1,
+				page_size: 100,
+				total: 0,
+				has_more: false
+			},
 			'GET /api/v3/albums/{album_id}/basic': ({ params }) => ({
 				...basic(params.album_id),
 				in_library: false,
@@ -964,7 +970,13 @@ describe('a copy the library holds under the same name', () => {
 				in_library: false
 			}),
 			'GET /api/v3/requests/active': { count: 0, items: [] },
-			'GET /api/v3/downloads/tasks': { items: [], page: 1, page_size: 100 },
+			'GET /api/v3/downloads/tasks': {
+				items: [],
+				page: 1,
+				page_size: 100,
+				total: 0,
+				has_more: false
+			},
 			[unlinkedRoute]: {
 				copies: [{ id: 'local-only-1', title: 'Daylight Hours', track_count: 4, format: 'flac' }]
 			}

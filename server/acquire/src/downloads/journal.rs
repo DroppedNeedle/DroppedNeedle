@@ -526,12 +526,14 @@ impl Journal {
         .await
     }
 
-    /// The viewer's tasks, newest first.
+    /// The viewer's tasks, active first then newest first, plus the total
+    /// count of matching visible tasks (the page and empty-offset count
+    /// fallback share one WAL snapshot so page and total agree).
     pub async fn read_queue(
         &self,
         viewer: &Viewer,
         filter: &ListFilter,
-    ) -> Result<Vec<QueueTask>, StoreError> {
+    ) -> Result<(Vec<QueueTask>, i64), StoreError> {
         let (viewer, filter) = (viewer.clone(), filter.clone());
         self.read("downloads.queue", move |store| {
             store.queue_page(&viewer, &filter)

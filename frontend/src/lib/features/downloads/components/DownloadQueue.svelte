@@ -24,6 +24,7 @@
 	import { authStore } from '$lib/stores/authStore.svelte';
 	import Button from '$lib/ui/Button.svelte';
 	import ConfirmDialog from '$lib/ui/ConfirmDialog.svelte';
+	import { dedupeById } from '$lib/utils/dedupe';
 
 	import DownloadClientBanner from './DownloadClientBanner.svelte';
 	import DownloadItem from './DownloadItem.svelte';
@@ -35,16 +36,11 @@
 
 	const query = getDownloadsQuery();
 	const pages = $derived(query.data?.pages ?? []);
-	const allItems = $derived(pages.flatMap((page) => page.items));
-	const clientIssues = $derived(
-		pages
-			.flatMap((page) => page.client_issues ?? [])
-			.filter(
-				(issue, i, all) =>
-					all.findIndex((other) => other.client === issue.client && other.kind === issue.kind) === i
-			)
-	);
-	const sourcesPaused = $derived(pages.some((page) => page.sources_paused));
+	const allItems = $derived(dedupeById(pages.flatMap((page) => page.items)));
+	const latestPage = $derived(pages.at(-1));
+	const clientIssues = $derived(latestPage?.client_issues ?? []);
+	const sourcesPaused = $derived(latestPage?.sources_paused ?? false);
+	const totalTasks = $derived(latestPage?.total ?? allItems.length);
 	const isAdmin = $derived(authStore.isAdmin);
 	const quarantineQuery = getQuarantineQuery(() => isAdmin);
 	// Every download and upload whose files wait for a decision, one entry each.
@@ -351,11 +347,21 @@
 				</div>
 			{/if}
 		{/if}
-		{#if query.hasNextPage}
-			<div class="flex justify-center pt-2">
+		{#if query.hasNextPage || query.isFetchNextPageError}
+			<div class="flex flex-col items-center gap-2 pt-2">
+				{#if totalTasks > allItems.length}
+					<p class="font-mono text-xs text-muted">
+						{allItems.length} of {totalTasks} downloads loaded
+					</p>
+				{/if}
+				{#if query.isFetchNextPageError}
+					<p role="alert" class="text-sm text-error">Couldn't load more downloads - try again.</p>
+				{/if}
 				<Button
 					variant="outline"
+					class="max-sm:min-h-11"
 					loading={query.isFetchingNextPage}
+					loadingLabel="Loading downloads..."
 					onclick={() => void query.fetchNextPage()}
 				>
 					Load more downloads

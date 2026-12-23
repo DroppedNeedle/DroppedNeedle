@@ -6,7 +6,7 @@ import { toAuthUser } from '$lib/features/auth/queries/types';
 import { queryClient } from '$lib/queries/QueryClient';
 import { authStore } from '$lib/stores/authStore.svelte';
 import { toastStore } from '$lib/stores/toast';
-import { fakeApi } from '$lib/test/api';
+import { apiError, fakeApi } from '$lib/test/api';
 import { renderWithQuery } from '$lib/test/render';
 import type { DownloadTask, HeldEntry, HeldFile } from '$lib/features/downloads/queries/types';
 
@@ -154,7 +154,13 @@ beforeEach(() => {
 describe('the held list on the Downloads queue', () => {
 	it('shows a held download and a held upload as two entries with the same actions', async () => {
 		const api = fakeApi({
-			'GET /api/v3/downloads/tasks': { items: [], page: 1, page_size: 100 },
+			'GET /api/v3/downloads/tasks': {
+				items: [],
+				page: 1,
+				page_size: 100,
+				total: 0,
+				has_more: false
+			},
 			'GET /api/v3/held': { entries: [download, upload] }
 		});
 		await renderWithQuery(DownloadQueue, {});
@@ -192,7 +198,13 @@ describe('a held file retried by itself', () => {
 		const day = at.toLocaleDateString(undefined, { day: 'numeric', month: 'short' });
 		const time = at.toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' });
 		fakeApi({
-			'GET /api/v3/downloads/tasks': { items: [], page: 1, page_size: 100 },
+			'GET /api/v3/downloads/tasks': {
+				items: [],
+				page: 1,
+				page_size: 100,
+				total: 0,
+				has_more: false
+			},
 			'GET /api/v3/held': {
 				entries: [
 					{
@@ -222,7 +234,9 @@ describe('finished downloads on the Downloads queue', () => {
 					task('broke', { status: 'failed' })
 				],
 				page: 1,
-				page_size: 100
+				page_size: 100,
+				total: 4,
+				has_more: false
 			},
 			'GET /api/v3/held': { entries: [] }
 		});
@@ -260,7 +274,9 @@ describe('finished downloads on the Downloads queue', () => {
 					task('waited', { release_group_mbid: 'rg-1', reason: settled('already_downloading') })
 				],
 				page: 1,
-				page_size: 100
+				page_size: 100,
+				total: 2,
+				has_more: false
 			},
 			'GET /api/v3/held': { entries: [] }
 		});
@@ -282,7 +298,9 @@ describe('finished downloads on the Downloads queue', () => {
 			'GET /api/v3/downloads/tasks': {
 				items: [task('broke', { status: 'failed' })],
 				page: 1,
-				page_size: 100
+				page_size: 100,
+				total: 1,
+				has_more: false
 			},
 			'GET /api/v3/held': { entries: [] },
 			'POST /api/v3/downloads/tasks/{task_id}/retry': { success: true, task_id: 'elsewhere' }
@@ -351,7 +369,9 @@ describe('finished downloads on the Downloads queue', () => {
 					})
 				],
 				page: 1,
-				page_size: 100
+				page_size: 100,
+				total: 4,
+				has_more: false
 			},
 			'GET /api/v3/held': { entries: [] }
 		});
@@ -387,7 +407,9 @@ describe('finished downloads on the Downloads queue', () => {
 					})
 				],
 				page: 1,
-				page_size: 100
+				page_size: 100,
+				total: 1,
+				has_more: false
 			},
 			'GET /api/v3/held': { entries: [] }
 		});
@@ -420,6 +442,8 @@ describe('download client health on the Downloads queue', () => {
 				items: [task('live', { status: 'downloading' })],
 				page: 1,
 				page_size: 100,
+				total: 1,
+				has_more: false,
 				client_issues: [
 					{ client: 'deemix', kind: 'not_signed_in' },
 					{ client: 'slskd', kind: 'unreachable' }
@@ -456,6 +480,8 @@ describe('download client health on the Downloads queue', () => {
 				items: [],
 				page: 1,
 				page_size: 100,
+				total: 0,
+				has_more: false,
 				sources_paused: true
 			},
 			'GET /api/v3/held': { entries: [] }
@@ -478,6 +504,8 @@ describe('download client health on the Downloads queue', () => {
 				items: [],
 				page: 1,
 				page_size: 100,
+				total: 0,
+				has_more: false,
 				sources_paused: false
 			},
 			'GET /api/v3/held': { entries: [] }
@@ -517,7 +545,9 @@ describe('why a source was turned down', () => {
 					})
 				],
 				page: 1,
-				page_size: 100
+				page_size: 100,
+				total: 1,
+				has_more: false
 			},
 			'GET /api/v3/held': { entries: [] }
 		});
@@ -554,7 +584,9 @@ describe('why a source was turned down', () => {
 					})
 				],
 				page: 1,
-				page_size: 100
+				page_size: 100,
+				total: 1,
+				has_more: false
 			},
 			'GET /api/v3/held': { entries: [] }
 		});
@@ -581,7 +613,13 @@ describe('why a source was turned down', () => {
 			})
 		);
 		fakeApi({
-			'GET /api/v3/downloads/tasks': { items: [], page: 1, page_size: 100 },
+			'GET /api/v3/downloads/tasks': {
+				items: [],
+				page: 1,
+				page_size: 100,
+				total: 0,
+				has_more: false
+			},
 			'GET /api/v3/held': { entries: [] },
 			'GET /api/v3/downloads/quarantine': ({ query }) =>
 				query.get('cursor') === 'page-2'
@@ -702,7 +740,13 @@ describe('why a source was turned down', () => {
 		);
 		let cleared = false;
 		const api = fakeApi({
-			'GET /api/v3/downloads/tasks': { items: [], page: 1, page_size: 100 },
+			'GET /api/v3/downloads/tasks': {
+				items: [],
+				page: 1,
+				page_size: 100,
+				total: 0,
+				has_more: false
+			},
 			'GET /api/v3/held': { entries: [] },
 			'GET /api/v3/downloads/quarantine': () => ({
 				items: cleared
@@ -793,7 +837,9 @@ describe("an admin seeing another user's album-version hold", () => {
 					})
 				],
 				page: 1,
-				page_size: 100
+				page_size: 100,
+				total: 1,
+				has_more: false
 			},
 			'GET /api/v3/held': ({ query }) => ({
 				entries: query.get('all') === 'true' ? [albumOnly] : []
@@ -825,16 +871,33 @@ describe("an admin seeing another user's album-version hold", () => {
 });
 
 describe('long download queues', () => {
-	it('loads later pages so every queued album can be reached', async () => {
+	it('loads later pages, deduplicates shifting ids, and recovers from a failed page load', async () => {
 		const first = Array.from({ length: 100 }, (_, i) => task(`a-${i}`, { status: 'queued' }));
-		const second = [task('b-0', { status: 'queued' })];
+		// `a-99` repeats on page 2 as happens when a new task shifts the offset.
+		const second = [task('a-99', { status: 'queued' }), task('b-0', { status: 'queued' })];
+		let page2Attempts = 0;
 		const api = fakeApi({
 			'GET /api/v3/downloads/tasks': ({ query }) => {
 				const pageNumber = Number(query.get('page') ?? '1');
+				if (pageNumber === 1) {
+					return {
+						items: first,
+						page: 1,
+						page_size: 100,
+						total: 101,
+						has_more: true
+					};
+				}
+				page2Attempts += 1;
+				if (page2Attempts === 1) {
+					return apiError(500, 'INTERNAL', 'Temporary error');
+				}
 				return {
-					items: pageNumber === 1 ? first : second,
-					page: pageNumber,
-					page_size: 100
+					items: second,
+					page: 2,
+					page_size: 100,
+					total: 101,
+					has_more: false
 				};
 			},
 			'GET /api/v3/held': { entries: [] }
@@ -843,11 +906,47 @@ describe('long download queues', () => {
 		await renderWithQuery(DownloadQueue, {});
 
 		await expect.element(page.getByText('100 cueing up', { exact: true })).toBeVisible();
-		await page.getByRole('button', { name: /load more/i }).click();
+		await expect.element(page.getByText('100 of 101 downloads loaded')).toBeVisible();
+
+		// First attempt to load page 2 fails: keep page 1 visible and show inline alert.
+		await page.getByRole('button', { name: 'Load more downloads' }).click();
+		await expect
+			.element(page.getByRole('alert'))
+			.toHaveTextContent("Couldn't load more downloads - try again.");
+		await expect.element(page.getByText('100 cueing up', { exact: true })).toBeVisible();
+
+		// Retry succeeds with an overlapping ID and clears the button when has_more is false.
+		await page.getByRole('button', { name: 'Load more downloads' }).click();
 		await expect.element(page.getByText('101 cueing up', { exact: true })).toBeVisible();
+		await expect.element(page.getByRole('alert')).not.toBeInTheDocument();
+		await expect
+			.element(page.getByRole('button', { name: 'Load more downloads' }))
+			.not.toBeInTheDocument();
 		expect(api.calls('GET /api/v3/downloads/tasks').map((call) => call.query.get('page'))).toEqual([
 			'1',
+			'2',
 			'2'
 		]);
+	});
+
+	it('hides Load more downloads on an exact-page queue when has_more is false', async () => {
+		const exactPage = Array.from({ length: 100 }, (_, i) => task(`e-${i}`, { status: 'queued' }));
+		fakeApi({
+			'GET /api/v3/downloads/tasks': {
+				items: exactPage,
+				page: 1,
+				page_size: 100,
+				total: 100,
+				has_more: false
+			},
+			'GET /api/v3/held': { entries: [] }
+		});
+
+		await renderWithQuery(DownloadQueue, {});
+
+		await expect.element(page.getByText('100 cueing up', { exact: true })).toBeVisible();
+		await expect
+			.element(page.getByRole('button', { name: 'Load more downloads' }))
+			.not.toBeInTheDocument();
 	});
 });

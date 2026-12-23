@@ -3433,8 +3433,9 @@ export interface paths {
             cookie?: never;
         };
         /**
-         * The viewer's download queue, newest first. Admins see every user's
-         *     tasks. `GET /api/v3/downloads/tasks`.
+         * The viewer's download queue, active work ahead of failed/partial and
+         *     settled history, then newest first. Admins see every user's tasks.
+         *     `GET /api/v3/downloads/tasks`.
          */
         get: operations["list_tasks_handler"];
         put?: never;
@@ -18691,6 +18692,8 @@ export interface components {
         DownloadListResponse: {
             /** @description Enabled download clients with a blocking issue, admin only. */
             client_issues?: components["schemas"]["DownloadClientIssue"][];
+            /** @description True when further pages remain after this one. */
+            has_more: boolean;
             items: components["schemas"]["DownloadTaskResponse"][];
             /** Format: int64 */
             page: number;
@@ -18698,6 +18701,11 @@ export interface components {
             page_size: number;
             /** @description True when every enabled download source is blocked. */
             sources_paused?: boolean;
+            /**
+             * Format: int64
+             * @description Total matching visible tasks across all pages.
+             */
+            total: number;
         };
         /**
          * @description Download policy: quality tiers, recipe v2, timeouts, retry, retention,

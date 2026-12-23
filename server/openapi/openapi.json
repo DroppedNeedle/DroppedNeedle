@@ -11790,7 +11790,7 @@
         "tags": [
           "downloads"
         ],
-        "summary": "The viewer's download queue, newest first. Admins see every user's\ntasks. `GET /api/v3/downloads/tasks`.",
+        "summary": "The viewer's download queue, active work ahead of failed/partial and\nsettled history, then newest first. Admins see every user's tasks.\n`GET /api/v3/downloads/tasks`.",
         "operationId": "list_tasks_handler",
         "parameters": [
           {
@@ -62888,7 +62888,9 @@
         "required": [
           "items",
           "page",
-          "page_size"
+          "page_size",
+          "total",
+          "has_more"
         ],
         "properties": {
           "client_issues": {
@@ -62897,6 +62899,10 @@
               "$ref": "#/components/schemas/DownloadClientIssue"
             },
             "description": "Enabled download clients with a blocking issue, admin only."
+          },
+          "has_more": {
+            "type": "boolean",
+            "description": "True when further pages remain after this one."
           },
           "items": {
             "type": "array",
@@ -62915,6 +62921,11 @@
           "sources_paused": {
             "type": "boolean",
             "description": "True when every enabled download source is blocked."
+          },
+          "total": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Total matching visible tasks across all pages."
           }
         }
       },

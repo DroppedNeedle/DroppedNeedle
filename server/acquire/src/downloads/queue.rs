@@ -117,18 +117,19 @@ impl DownloadQueue {
         }
     }
 
-    /// The viewer's tasks, newest first, with their reasons and schedule.
+    /// The viewer's tasks, active first then newest first, with their reasons,
+    /// schedule, and the total count of matching visible tasks.
     pub async fn list(
         &self,
         viewer: &Viewer,
         filter: &ListFilter,
-    ) -> Result<Vec<TaskView>, QueueError> {
-        let rows = self
+    ) -> Result<(Vec<TaskView>, i64), QueueError> {
+        let (rows, total) = self
             .journal
             .read_queue(viewer, filter)
             .await
             .map_err(unavailable)?;
-        self.views(rows).await
+        Ok((self.views(rows).await?, total))
     }
 
     /// Stop one task: cancel it if it is live, or stop its retries if it

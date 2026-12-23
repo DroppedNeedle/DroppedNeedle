@@ -10172,6 +10172,7 @@ async fn task_now(
         .list(viewer, &filter)
         .await
         .expect("tasks read")
+        .0
         .into_iter()
         .find(|task| task.row.task.id == id)
         .expect("task")

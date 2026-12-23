@@ -226,7 +226,13 @@ describe("an admin reviewing another user's download from Requests", () => {
 
 	it('opens the parked search inside the card and hides it without closing the search', async () => {
 		const api = fakeApi({
-			'GET /api/v3/downloads/tasks': { items: [task()], page: 1, page_size: 100 },
+			'GET /api/v3/downloads/tasks': {
+				items: [task()],
+				page: 1,
+				page_size: 100,
+				total: 1,
+				has_more: false
+			},
 			'GET /api/v3/downloads/search/{job_id}': job,
 			'GET /api/v3/plugins/sources': { sources: [] },
 			[cancelSearch]: { success: true }
@@ -251,7 +257,13 @@ describe("an admin reviewing another user's download from Requests", () => {
 
 	it('closes the review once the row moves on, so it never reopens by itself', async () => {
 		const api = fakeApi({
-			'GET /api/v3/downloads/tasks': { items: [task()], page: 1, page_size: 100 },
+			'GET /api/v3/downloads/tasks': {
+				items: [task()],
+				page: 1,
+				page_size: 100,
+				total: 1,
+				has_more: false
+			},
 			'GET /api/v3/downloads/search/{job_id}': job,
 			'GET /api/v3/plugins/sources': { sources: [] }
 		});
@@ -276,7 +288,9 @@ describe("an admin reviewing another user's download from Requests", () => {
 			'GET /api/v3/downloads/tasks': {
 				items: [task({ status: 'completed', search_job_id: null, held_for_review: true })],
 				page: 1,
-				page_size: 100
+				page_size: 100,
+				total: 1,
+				has_more: false
 			}
 		});
 		// the admin's own request, which names no requester

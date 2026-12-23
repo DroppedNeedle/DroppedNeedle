@@ -624,12 +624,31 @@ droppedneedle_kernel::sql! {
                       AND release_group_mbid = ?3)) \
              AND created_at >= ?4 ORDER BY created_at DESC, rowid DESC LIMIT 1";
     /// A viewer's (`?1`, NULL for all) tasks, filtered by status (`?2`) and
-    /// album (`?3`), one page (`?4` rows from `?5`), newest first, leaving
-    /// out tasks Clear hid.
-    pub(super) QUEUE_PAGE = TASK_ROW + " WHERE (?1 IS NULL OR user_id = ?1) \
+    /// album (`?3`), one page (`?4` rows from `?5`), active work ahead of
+    /// failed/partial and settled history, then newest first, carrying the
+    /// total matching count on each row and leaving out tasks Clear hid.
+    pub(super) QUEUE_PAGE = "SELECT *, COUNT(*) OVER () AS total_count FROM download_tasks \
+             WHERE (?1 IS NULL OR user_id = ?1) \
              AND (?2 IS NULL OR status = ?2) AND (?3 IS NULL OR release_group_mbid = ?3) \
              AND cleared_at IS NULL \
-             ORDER BY created_at DESC, rowid DESC LIMIT ?4 OFFSET ?5";
+             ORDER BY \
+               CASE \
+                 WHEN status IN ('downloading', 'processing') THEN 0 \
+                 WHEN status = 'queued' AND search_job_id IS NOT NULL AND candidate_index IS NULL THEN 1 \
+                 WHEN status = 'queued' THEN 2 \
+                 WHEN status IN ('failed', 'partial') AND origin != 'upgrade' THEN 3 \
+                 ELSE 4 \
+               END, \
+               created_at DESC, \
+               rowid DESC \
+             LIMIT ?4 OFFSET ?5";
+    /// Total count of visible tasks matching a queue page's filters (`?1`
+    /// viewer or NULL, `?2` status, `?3` release group), used when a page
+    /// past the end returns no rows for `COUNT(*) OVER ()`.
+    pub(super) QUEUE_COUNT = "SELECT COUNT(*) FROM download_tasks \
+             WHERE (?1 IS NULL OR user_id = ?1) \
+             AND (?2 IS NULL OR status = ?2) AND (?3 IS NULL OR release_group_mbid = ?3) \
+             AND cleared_at IS NULL";
     /// Attempt counts and cleanup summaries per task.
     family ATTEMPT_FACTS = attempt_facts;
     /// The newest import decision per task.

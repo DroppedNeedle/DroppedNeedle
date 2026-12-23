@@ -10775,10 +10775,11 @@ const PLAY_HISTORY_WALKS: &[&str] = &[];
 /// Every registered statement on `media_imported_listens` reaches rows by key.
 const IMPORTED_LISTENS_WALKS: &[&str] = &[];
 
-/// Intentional scans of `download_tasks`: queue page and activity counts over
-/// their dedicated partial/covering indexes, plus admin reason-code audit.
+/// Intentional scans of `download_tasks`: queue page/count and activity counts
+/// over their dedicated partial/covering indexes, plus admin reason-code audit.
 const DOWNLOAD_TASK_WALKS: &[&str] = &[
     "droppedneedle_acquire::downloads::sql::ACTIVITY_COUNTS",
+    "droppedneedle_acquire::downloads::sql::QUEUE_COUNT",
     "droppedneedle_acquire::downloads::sql::QUEUE_PAGE",
     "droppedneedle_acquire::downloads::sql::STORED_REASONS",
 ];

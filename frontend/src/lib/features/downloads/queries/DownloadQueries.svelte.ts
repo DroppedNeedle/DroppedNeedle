@@ -59,7 +59,7 @@ export const getDownloadsQueryOptions = () => ({
 			{ signal }
 		),
 	getNextPageParam: (lastPage: DownloadListResponse) =>
-		lastPage.items.length === lastPage.page_size ? lastPage.page + 1 : undefined
+		lastPage.has_more ? lastPage.page + 1 : undefined
 });
 
 export const getDownloadsQuery = () => createInfiniteQuery(() => getDownloadsQueryOptions());

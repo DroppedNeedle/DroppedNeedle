@@ -3595,3 +3595,136 @@ async fn the_hourly_sweep_does_not_read_again_a_download_it_could_not_clear() {
     assert!(!second.exists(), "the extra copy goes");
     assert!(stored_handle(journal.db(), "a-stuck").contains("leftovers_checked"));
 }
+
+/// Queue pages put active work ahead of failed/partial and settled history,
+/// report `total` and `has_more` accurately on partial, exact-multiple, and
+/// past-the-end pages, and exclude cleared rows from both items and total.
+#[tokio::test]
+async fn queue_list_orders_active_first_and_reports_totals() {
+    let db = AcquireDb::scratch().unwrap();
+    db.add_user("u-ada", "Ada", "user").await.unwrap();
+    let journal = Arc::new(Journal::new(db, quiet_ticks()));
+    journal
+        .run("test.seed_order", |store| {
+            let specs = [
+                (
+                    "t-downloading",
+                    "user",
+                    100.0,
+                    Some(TaskStatus::Downloading),
+                ),
+                ("t-processing", "user", 200.0, Some(TaskStatus::Processing)),
+                ("t-needs-you", "user", 300.0, None),
+                ("t-queued", "user", 400.0, None),
+                ("t-failed", "user", 500.0, Some(TaskStatus::Failed)),
+                ("t-partial", "user", 550.0, Some(TaskStatus::Partial)),
+                (
+                    "t-upgrade-failed",
+                    "upgrade",
+                    600.0,
+                    Some(TaskStatus::Failed),
+                ),
+                ("t-completed", "user", 700.0, Some(TaskStatus::Completed)),
+                ("t-cleared", "user", 800.0, Some(TaskStatus::Completed)),
+            ];
+            for (id, origin, at, status) in specs {
+                let row = NewTask {
+                    release_group_mbid: format!("rg-{id}"),
+                    origin: origin.to_owned(),
+                    ..task(id)
+                };
+                store.insert_task(&row, at)?;
+                if let Some(target) = status {
+                    store.transition_task(id, target, at, None)?;
+                }
+            }
+            Ok(())
+        })
+        .await
+        .unwrap();
+    journal.db().db().exec_batch(
+        "UPDATE download_tasks SET search_job_id = 'job-1', candidate_index = NULL \
+             WHERE id = 't-needs-you'; \
+         UPDATE download_tasks SET cleared_at = 800000 WHERE id = 't-cleared'",
+    );
+
+    let ids = |body: &Value| -> Vec<String> {
+        body["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|item| item["id"].as_str().unwrap().to_owned())
+            .collect()
+    };
+
+    // Exact-multiple paging (8 visible rows, page_size = 4).
+    let (status, page1) = send(
+        &journal,
+        get("/api/v3/downloads/tasks?page=1&page_size=4", USER),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{page1}");
+    assert_eq!(
+        ids(&page1),
+        ["t-processing", "t-downloading", "t-needs-you", "t-queued"],
+        "active tasks come first in tier then recency order: {page1}"
+    );
+    assert_eq!(page1["total"], 8);
+    assert_eq!(page1["has_more"], true);
+
+    let (status, page2) = send(
+        &journal,
+        get("/api/v3/downloads/tasks?page=2&page_size=4", USER),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{page2}");
+    assert_eq!(
+        ids(&page2),
+        ["t-partial", "t-failed", "t-completed", "t-upgrade-failed"],
+        "failed/partial non-upgrades precede completed and upgrade failures: {page2}"
+    );
+    assert_eq!(page2["total"], 8);
+    assert_eq!(
+        page2["has_more"], false,
+        "exact page multiple ends with has_more=false"
+    );
+
+    // Past-the-end empty page preserves total via QUEUE_COUNT fallback.
+    let (status, page3) = send(
+        &journal,
+        get("/api/v3/downloads/tasks?page=3&page_size=4", USER),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{page3}");
+    assert!(ids(&page3).is_empty());
+    assert_eq!(page3["total"], 8);
+    assert_eq!(page3["has_more"], false);
+
+    // Partial last page (8 visible rows, page_size = 5).
+    let (status, partial_last) = send(
+        &journal,
+        get("/api/v3/downloads/tasks?page=2&page_size=5", USER),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{partial_last}");
+    assert_eq!(
+        ids(&partial_last),
+        ["t-failed", "t-completed", "t-upgrade-failed"]
+    );
+    assert_eq!(partial_last["total"], 8);
+    assert_eq!(partial_last["has_more"], false);
+
+    // Filtered past-the-end empty page preserves filtered total.
+    let (status, filtered_empty) = send(
+        &journal,
+        get(
+            "/api/v3/downloads/tasks?status=queued&page=2&page_size=10",
+            USER,
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{filtered_empty}");
+    assert!(ids(&filtered_empty).is_empty());
+    assert_eq!(filtered_empty["total"], 2);
+    assert_eq!(filtered_empty["has_more"], false);
+}

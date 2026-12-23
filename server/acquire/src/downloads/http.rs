@@ -292,6 +292,10 @@ pub struct DownloadListResponse {
     pub items: Vec<DownloadTaskResponse>,
     pub page: i64,
     pub page_size: i64,
+    /// Total matching visible tasks across all pages.
+    pub total: i64,
+    /// True when further pages remain after this one.
+    pub has_more: bool,
     /// Enabled download clients with a blocking issue, admin only.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub client_issues: Vec<DownloadClientIssue>,
@@ -542,8 +546,9 @@ fn page_of(value: Option<i64>, default: i64, max: i64, name: &str) -> Result<i64
     Ok(value)
 }
 
-/// The viewer's download queue, newest first. Admins see every user's
-/// tasks. `GET /api/v3/downloads/tasks`.
+/// The viewer's download queue, active work ahead of failed/partial and
+/// settled history, then newest first. Admins see every user's tasks.
+/// `GET /api/v3/downloads/tasks`.
 #[utoipa::path(
     get,
     tag = "downloads",
@@ -571,12 +576,16 @@ pub async fn list_tasks_handler(
         page_size: page_of(query.page_size, 20, 100, "page_size")?,
     };
     let viewer = viewer(&principal);
-    let items = state.queue.list(&viewer, &filter).await?;
+    let (items, total) = state.queue.list(&viewer, &filter).await?;
+    let offset = (filter.page.max(1) - 1).saturating_mul(filter.page_size);
+    let has_more = offset.saturating_add(filter.page_size) < total;
     let (client_issues, sources_paused) = state.queue.source_health(&viewer);
     Ok(Json(DownloadListResponse {
         items: items.into_iter().map(Into::into).collect(),
         page: filter.page,
         page_size: filter.page_size,
+        total,
+        has_more,
         client_issues,
         sources_paused,
     }))
