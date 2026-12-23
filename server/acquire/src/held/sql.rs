@@ -170,7 +170,7 @@ droppedneedle_kernel::sql! {
     /// (`Reason::kind` is `Library`).
     pub fragment LIBRARY_REASONS = "('target_occupied', 'upgrade_blocked', 'library_changed', \
              'library_unavailable', 'naming_script_failed', 'library_folder_missing', \
-             'library_off', 'local_fault')";
+             'library_off', 'local_fault', 'tags_unsupported')";
     /// Held file `f` is retried by itself: held for a library reason, or
     /// an upload or import-folder file waiting for AcoustID, and paired
     /// with a track; or an upload or import-folder file held for a library

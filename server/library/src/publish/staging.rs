@@ -108,7 +108,7 @@ pub fn stage_tags_with_bytes(
 ) -> Result<super::super::tags::save::SavedInPlace, PublishError> {
     let edits = tag_edits(managed_updates);
     super::super::tags::save::save_in_place_with_bytes(temp, &edits, pictures, original_bytes)
-        .map_err(|error| map_tags_error(temp, error))
+        .map_err(map_tags_error)
 }
 
 /// Write `bytes` over journal temp `temp` and fsync it.
@@ -172,13 +172,10 @@ pub fn stage_raw_header_restore(
         &mut reconstructed,
     )
     .map_err(|refusal| {
-        map_tags_error(
-            temp,
-            TagsError::SaveRefused {
-                path: temp.display().to_string(),
-                refusal,
-            },
-        )
+        map_tags_error(TagsError::SaveRefused {
+            path: temp.display().to_string(),
+            refusal,
+        })
     })?;
     if super::snapshots::sha256_hex(&reconstructed) != restore.expected_source_sha256 {
         return Err(PublishError::TagRefused(
@@ -211,13 +208,10 @@ pub fn stage_normalized_tags(
 > {
     use super::super::tags::save::raw_header;
     let map_refusal = |refusal: Refusal| {
-        map_tags_error(
-            temp,
-            TagsError::SaveRefused {
-                path: temp.display().to_string(),
-                refusal,
-            },
-        )
+        map_tags_error(TagsError::SaveRefused {
+            path: temp.display().to_string(),
+            refusal,
+        })
     };
     let original_bytes = match original_bytes {
         Some(bytes) => bytes,
@@ -249,7 +243,7 @@ pub fn stage_normalized_tags(
             pictures,
             Some(healed_bytes),
         )
-        .map_err(|error| map_tags_error(temp, error))?;
+        .map_err(map_tags_error)?;
         let final_bytes = std::fs::read(temp)?;
         (saved, final_bytes)
     } else {
@@ -462,7 +456,7 @@ pub fn restore_updates(
 /// refusals (read-only format, unencodable item, mixed tag) are
 /// capability blocks: retrying cannot help. Verify and save faults
 /// are validation: the bytes moved under the preview.
-fn map_tags_error(work: &Path, error: TagsError) -> PublishError {
+fn map_tags_error(error: TagsError) -> PublishError {
     match error {
         TagsError::UnrecognizedExtension { extension } => {
             PublishError::Capability(format!("format {extension} has no staged writer").into())
@@ -481,13 +475,7 @@ fn map_tags_error(work: &Path, error: TagsError) -> PublishError {
             Refusal::NoByteInventory { .. }
             | Refusal::UnencodableItem { .. }
             | Refusal::VerifyMismatch { .. }
-            | Refusal::SaveFailed { .. } => PublishError::TagRefused(
-                format!(
-                    "tag write refused for '{}': {refusal}",
-                    message_name_path(work)
-                )
-                .into(),
-            ),
+            | Refusal::SaveFailed { .. } => PublishError::TagRefused(refusal.to_string().into()),
         },
     }
 }

@@ -2269,7 +2269,10 @@ fn put_off(deferred: intake::Deferred) -> (Reason, Option<String>, Reason) {
         Reason::LibraryFolderMissing => (Reason::LibraryFolderMissing, Some(deferred.detail)),
         Reason::LibraryOff => (Reason::LibraryOff, None),
         Reason::AcoustidUnavailable => (Reason::AcoustidUnavailable, None),
-        Reason::Corrupt => (Reason::Corrupt, None),
+        Reason::TagsUnsupported => (
+            Reason::TagsUnsupported,
+            (!deferred.detail.is_empty()).then_some(deferred.detail),
+        ),
         _ => (Reason::LibraryUnavailable, None),
     };
     let told = match deferred.reason {
@@ -2460,14 +2463,26 @@ mod tests {
     use super::*;
 
     #[test]
-    fn put_off_preserves_corrupt_without_leaking_temp_path() {
+    fn put_off_says_why_the_tags_were_refused_without_leaking_temp_path() {
         let (reason, specifics, told) = put_off(intake::Deferred {
-            reason: Reason::Corrupt,
-            detail: "tag write refused for '.droppedneedle-management-1.tmp.flac': no byte inventory possible: comment 'COMMENT' is not UTF-8".to_owned(),
+            reason: Reason::TagsUnsupported,
+            detail: "no byte inventory possible: comment 'COMMENT' is not UTF-8".to_owned(),
             outage: false,
         });
-        assert_eq!(reason, Reason::Corrupt);
-        assert_eq!(specifics, None);
-        assert_eq!(told, Reason::Corrupt);
+        assert_eq!(reason, Reason::TagsUnsupported);
+        assert_eq!(
+            specifics.as_deref(),
+            Some("no byte inventory possible: comment 'COMMENT' is not UTF-8")
+        );
+        assert_eq!(told, Reason::TagsUnsupported);
+
+        let (empty_reason, empty_specifics, empty_told) = put_off(intake::Deferred {
+            reason: Reason::TagsUnsupported,
+            detail: String::new(),
+            outage: false,
+        });
+        assert_eq!(empty_reason, Reason::TagsUnsupported);
+        assert_eq!(empty_specifics, None);
+        assert_eq!(empty_told, Reason::TagsUnsupported);
     }
 }

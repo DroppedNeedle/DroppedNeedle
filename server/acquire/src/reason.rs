@@ -53,6 +53,7 @@ pub enum Reason {
     LibraryFolderMissing,
     LibraryOff,
     LocalFault,
+    TagsUnsupported,
     // Source: this download is skipped and another tried.
     FilesMissing,
     FilesUnlisted,
@@ -125,7 +126,7 @@ pub enum ReasonKind {
 
 impl Reason {
     /// Every reason, in declaration order.
-    pub const ALL: [Reason; 77] = [
+    pub const ALL: [Reason; 78] = [
         Self::WeakMatch,
         Self::NoArtistEvidence,
         Self::MostlyUnmatched,
@@ -158,6 +159,7 @@ impl Reason {
         Self::LibraryFolderMissing,
         Self::LibraryOff,
         Self::LocalFault,
+        Self::TagsUnsupported,
         Self::FilesMissing,
         Self::FilesUnlisted,
         Self::OutsideDownloadsFolder,
@@ -209,7 +211,7 @@ impl Reason {
     /// and library reason, the two outside lookups a held file waits on,
     /// and a file of the import folder that does not read. `acquire_held_files.reason` lists exactly these, so a reason only
     /// a download task carries needs no schema change.
-    pub const HELD: [Reason; 35] = [
+    pub const HELD: [Reason; 36] = [
         Self::WeakMatch,
         Self::NoArtistEvidence,
         Self::MostlyUnmatched,
@@ -242,6 +244,7 @@ impl Reason {
         Self::LibraryFolderMissing,
         Self::LibraryOff,
         Self::LocalFault,
+        Self::TagsUnsupported,
         Self::Corrupt,
         Self::MusicbrainzUnavailable,
         Self::AcoustidUnavailable,
@@ -292,6 +295,7 @@ impl Reason {
             Self::LibraryFolderMissing => "library_folder_missing",
             Self::LibraryOff => "library_off",
             Self::LocalFault => "local_fault",
+            Self::TagsUnsupported => "tags_unsupported",
             Self::FilesMissing => "files_missing",
             Self::FilesUnlisted => "files_unlisted",
             Self::OutsideDownloadsFolder => "outside_downloads_folder",
@@ -431,6 +435,9 @@ impl Reason {
             }
             Self::LocalFault => {
                 "Something on this server stopped the import (for example a full disk or a folder it cannot write)."
+            }
+            Self::TagsUnsupported => {
+                "The files' tags use a feature DroppedNeedle cannot keep safely, so they were left untouched."
             }
             Self::FilesMissing => {
                 "The download client said files were ready, but they are not on disk."
@@ -595,6 +602,9 @@ impl Reason {
                 "Turn it on under Settings > Library. Downloads go ahead by themselves once it is on."
             }
             Self::LocalFault => "Check free space and folder permissions, then retry import.",
+            Self::TagsUnsupported => {
+                "Re-tag or strip the files' tags (or turn off tag writing on import in Library settings), then retry the import."
+            }
             Self::FilesMissing => {
                 "Wait a few minutes and retry import. If it keeps happening, check that the download folder is shared with DroppedNeedle."
             }
@@ -718,7 +728,8 @@ impl Reason {
             | Self::NamingScriptFailed
             | Self::LibraryFolderMissing
             | Self::LibraryOff
-            | Self::LocalFault => ReasonKind::Library,
+            | Self::LocalFault
+            | Self::TagsUnsupported => ReasonKind::Library,
             Self::FilesMissing
             | Self::FilesUnlisted
             | Self::OutsideDownloadsFolder
@@ -822,6 +833,7 @@ impl Reason {
             | Self::LibraryFolderMissing
             | Self::LibraryOff
             | Self::LocalFault
+            | Self::TagsUnsupported
             | Self::FilesMissing
             | Self::FilesUnlisted
             | Self::OutsideDownloadsFolder
@@ -1036,6 +1048,7 @@ mod tests {
             (Reason::LibraryFolderMissing, Rejected(LocalFault)),
             (Reason::LibraryOff, Rejected(LocalFault)),
             (Reason::LocalFault, Rejected(LocalFault)),
+            (Reason::TagsUnsupported, Rejected(LocalFault)),
             (Reason::OutsideDownloadsFolder, Rejected(LocalFault)),
             (Reason::Stalled, FailedOver { blocklisted: true }),
             (Reason::QueueTimeout, FailedOver { blocklisted: true }),

@@ -1952,3 +1952,80 @@ async fn an_upload_of_the_missing_tracks_joins_the_album() {
     );
     assert_eq!(albums, 1, "no second album");
 }
+
+/// An upload whose tags the writer cannot keep (a compressed ID3 comment
+/// frame) holds the album for review as `tags_unsupported` with the
+/// writer's sanitized sentence (and no temp path) on both the drop item
+/// and every held file.
+#[tokio::test]
+async fn an_upload_whose_tags_cannot_be_kept_says_so() {
+    let (_db, library, dir, auth) = bundles().await;
+    let music = dir.join("music");
+    let work = dir.join("work");
+    std::fs::create_dir_all(&work).expect("work dir");
+    tagged(&work, "mp3_full_01.mp3", "Dummy", "Mysterons", 1);
+    let compressed = work.join("01-Mysterons.mp3");
+    crate::acquire_landing::compress_a_comment(&compressed);
+    let mysterons = std::fs::read(&compressed).expect("read compressed copy");
+    let sour_times = tagged(&work, "flac_full_02.flac", "Dummy", "Sour Times", 2);
+    let lengths = [None, length_ms(&sour_times, &work)];
+    let acquire = acquire_over(
+        &auth,
+        &library,
+        Arc::new(LibraryLanding::new(
+            &library,
+            every_priority(Arc::new(one_release(release(
+                &["Mysterons", "Sour Times"],
+                &lengths,
+            )))),
+        )),
+    );
+    let curator = Viewer {
+        user_id: "u-curator".to_owned(),
+        admin: false,
+    };
+    let job = drop_zip(
+        &acquire,
+        &curator,
+        "upload-tags",
+        &[
+            ("Dummy/01 - Mysterons.mp3", &mysterons),
+            ("Dummy/02 - Sour Times.flac", &sour_times),
+        ],
+    )
+    .await;
+
+    let item = &job.items[0];
+    assert_eq!(
+        item.status,
+        DropItemStatus::NeedsReview,
+        "{:?}",
+        item.detail
+    );
+    assert_eq!(item.reason_code, Some(Reason::TagsUnsupported));
+    let detail = item.detail.as_deref().unwrap_or_default();
+    assert!(
+        detail.starts_with(Reason::TagsUnsupported.message()) && detail.contains("cannot preserve"),
+        "the sentence and the writer's words: {detail}"
+    );
+    assert!(
+        !detail.contains(".droppedneedle"),
+        "no temp path in item detail: {detail}"
+    );
+    assert!(files_under(&music).is_empty(), "nothing is placed");
+
+    let (entry, _paths) = entry_of(&acquire, "u-curator", item.id).await;
+    assert_eq!(entry.files.len(), 2, "{:?}", entry.files);
+    for file in &entry.files {
+        assert_eq!(file.reason, Reason::TagsUnsupported, "{file:?}");
+        let file_detail = file.reason_detail.as_deref().unwrap_or_default();
+        assert!(
+            file_detail.contains("cannot preserve"),
+            "held file keeps the writer's sentence: {file:?}"
+        );
+        assert!(
+            !file_detail.contains(".droppedneedle"),
+            "held file detail must not leak temp path: {file:?}"
+        );
+    }
+}

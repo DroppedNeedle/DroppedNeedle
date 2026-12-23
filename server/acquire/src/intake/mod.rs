@@ -215,8 +215,8 @@ impl Placement {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Deferred {
     /// `library_changed` (the library changed under the import twice),
-    /// `naming_script_failed`, `local_fault`, or `no_album_match` for a
-    /// local-only album the library already has.
+    /// `naming_script_failed`, `local_fault`, `tags_unsupported`, or
+    /// `no_album_match` for a local-only album the library already has.
     pub reason: Reason,
     pub detail: String,
     /// An outage that ends by itself, so the wait has no limit.

@@ -488,7 +488,7 @@ trait TagFormat {
         edits: &[Self::Edit],
         pictures: Option<&[PictureSpec]>,
         temp: &Path,
-    ) -> Result<(), Refusal>;
+    ) -> Result<(), TagsError>;
 
     /// Refuse any change outside the edits and any edit that did not
     /// land. Picture bytes are checked on their own.
@@ -545,8 +545,7 @@ fn save_as<F: TagFormat>(
     F::check_edits(snapshot.truth.as_ref(), &native, pictures.is_some())
         .map_err(|refusal| refused(path, refusal))?;
 
-    F::apply(snapshot.truth.as_ref(), &tagged, &native, pictures, path)
-        .map_err(|refusal| refused(path, refusal))?;
+    F::apply(snapshot.truth.as_ref(), &tagged, &native, pictures, path)?;
     drop(tagged);
     // The verify read: its hash, snapshot, and scan metadata all come from
     // this one read of the saved file.
@@ -678,6 +677,30 @@ fn lofty_picture(spec: &PictureSpec) -> lofty::picture::Picture {
         .build()
 }
 
+fn io_error(path: &Path, source: std::io::Error) -> TagsError {
+    TagsError::Io {
+        path: path.display().to_string(),
+        source,
+    }
+}
+
+fn lofty_save_error(path: &Path, error: lofty::error::FileEncodingError) -> TagsError {
+    let mut source = std::error::Error::source(&error);
+    while let Some(cause) = source {
+        if let Some(io) = cause.downcast_ref::<std::io::Error>()
+            && io.kind() != ErrorKind::UnexpectedEof
+        {
+            let cloned = match io.raw_os_error() {
+                Some(code) => std::io::Error::from_raw_os_error(code),
+                None => std::io::Error::new(io.kind(), io.to_string()),
+            };
+            return io_error(path, cloned);
+        }
+        source = cause.source();
+    }
+    refused(path, save_failed(error))
+}
+
 fn save_failed<E: std::error::Error>(error: E) -> Refusal {
     Refusal::SaveFailed {
         reason: error_chain(&error),
@@ -686,8 +709,11 @@ fn save_failed<E: std::error::Error>(error: E) -> Refusal {
 
 #[cfg(test)]
 mod tests {
-    use super::{Id3, Refusal, Snapshot, audio_digest};
-    use crate::tags::AudioFormat;
+    use std::io::ErrorKind;
+    use std::path::Path;
+
+    use super::{Id3, Refusal, Snapshot, TagEdit, audio_digest, save_in_place_with_bytes};
+    use crate::tags::{AudioFormat, TagsError};
 
     fn snapshot(bytes: &[u8]) -> Snapshot<Id3> {
         Snapshot {
@@ -715,5 +741,29 @@ mod tests {
                 detail: "audio changed".to_owned()
             })
         );
+    }
+
+    /// An I/O error during `TagFormat::apply` (for example a missing or
+    /// unwritable target or a full disk) propagates as `TagsError::Io`,
+    /// never `TagsError::SaveRefused`.
+    #[test]
+    fn io_error_during_apply_is_tags_error_io_not_save_refused() {
+        let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("../tests/fixtures/library");
+        let missing_dir = fixtures.join("nonexistent-dir-for-io-test");
+        let edits = [TagEdit::set_title("Updated Title")];
+        for name in [
+            "mp3_full_01.mp3",
+            "flac_full_01.flac",
+            "management_full.ogg",
+            "m4a_full_01.m4a",
+        ] {
+            let bytes = std::fs::read(fixtures.join(name)).unwrap();
+            let missing = missing_dir.join(name);
+            let err = save_in_place_with_bytes(&missing, &edits, None, Some(bytes)).unwrap_err();
+            assert!(
+                matches!(err, TagsError::Io { ref source, .. } if source.kind() == ErrorKind::NotFound),
+                "{name}: expected TagsError::Io(NotFound), got {err:?}"
+            );
+        }
     }
 }

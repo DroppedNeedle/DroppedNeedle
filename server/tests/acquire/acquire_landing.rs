@@ -98,6 +98,44 @@ pub(crate) fn land_file(
     path
 }
 
+/// Put a zlib-compressed `COMM` frame (frame flags compression and data
+/// length indicator, as some older taggers write) at the front of the
+/// ID3v2.4 tag of the MP3 at `path`. Reading takes the frame; the tag
+/// writer cannot keep it byte for byte and refuses the file.
+pub(crate) fn compress_a_comment(path: &Path) {
+    use std::io::Write as _;
+
+    let syncsafe = |size: usize| {
+        [
+            ((size >> 21) & 0x7F) as u8,
+            ((size >> 14) & 0x7F) as u8,
+            ((size >> 7) & 0x7F) as u8,
+            (size & 0x7F) as u8,
+        ]
+    };
+    let unsyncsafe = |bytes: &[u8]| {
+        bytes
+            .iter()
+            .fold(0usize, |size, byte| (size << 7) | usize::from(*byte & 0x7F))
+    };
+    let mut bytes = std::fs::read(path).expect("mp3 reads");
+    assert_eq!(&bytes[..4], b"ID3\x04", "an ID3v2.4 tag leads the file");
+    assert_eq!(bytes[5], 0, "no unsynchronisation or extended header");
+    let comment = [b"\x03eng\x00".as_slice(), b"Ripped long ago"].concat();
+    let mut zlib = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::default());
+    zlib.write_all(&comment).expect("compress");
+    let packed = zlib.finish().expect("compress");
+    let mut frame = b"COMM".to_vec();
+    frame.extend_from_slice(&syncsafe(4 + packed.len()));
+    frame.extend_from_slice(&[0x00, 0x09]);
+    frame.extend_from_slice(&syncsafe(comment.len()));
+    frame.extend_from_slice(&packed);
+    let size = unsyncsafe(&bytes[6..10]) + frame.len();
+    bytes[6..10].copy_from_slice(&syncsafe(size));
+    bytes.splice(10..10, frame);
+    std::fs::write(path, bytes).expect("mp3 writes");
+}
+
 pub(crate) fn length_ms(path: &Path) -> Option<u64> {
     let format = droppedneedle_library::tags::format_for_path(path).expect("format");
     let (_, header) =
@@ -3322,6 +3360,100 @@ async fn a_landing_whose_import_finds_the_database_busy_waits_and_lands_next() {
     assert_eq!(files_under(&music, "flac").len(), 1);
     drop((acquire, library, platform, db));
     runtime.shutdown().await;
+}
+
+/// A download whose tags the writer cannot keep (a comment frame an old
+/// tagger compressed) is not called damaged or blamed on a full disk: the
+/// task fails as unsupported tags, its decision keeps the writer's
+/// sentence without leaking temp paths, the files stay for a retry, nothing
+/// is blocklisted, and auto-retry reimports the preserved files on disk
+/// without spawning a duplicate fresh download successor.
+#[tokio::test]
+async fn a_download_whose_tags_cannot_be_kept_says_so_and_keeps_its_files() {
+    let landed = std::sync::Mutex::new(Vec::new());
+    let (acquire, music, (platform, _db)) = land_for(
+        new_task("t-tags", GOOD_GROUP),
+        |downloads| {
+            let file = land_file(
+                &downloads.join("job"),
+                "01 - Mysterons.mp3",
+                "mp3_full_01.mp3",
+                "Mysterons",
+                1,
+            );
+            compress_a_comment(&file);
+            landed.lock().unwrap().push(file.clone());
+            vec![file]
+        },
+        |lengths| release(GOOD_RELEASE, GOOD_GROUP, &["Mysterons"], lengths),
+    )
+    .await;
+
+    let decided: Vec<(String, Option<String>, Option<String>)> = acquire.db.db().rows(
+        "SELECT outcome, reason_code, detail FROM download_import_decisions \
+         WHERE task_id = 't-tags'",
+        [],
+    );
+    assert_eq!(decided.len(), 1, "{decided:?}");
+    assert_eq!(
+        decided[0].1.as_deref(),
+        Some(Reason::TagsUnsupported.code()),
+        "{decided:?}"
+    );
+    let detail = decided[0].2.as_deref().unwrap_or_default();
+    assert!(
+        detail.contains("cannot preserve"),
+        "the writer's sentence stays: {decided:?}"
+    );
+    assert!(
+        !detail.contains(".droppedneedle"),
+        "no temp path in decision detail: {decided:?}"
+    );
+    let task = acquire.journal.read_task("t-tags").await.unwrap().unwrap();
+    assert_eq!(task.status, TaskStatus::Failed);
+    assert_eq!(task.outcome_code, Some(Reason::TagsUnsupported));
+    assert!(
+        landed.lock().unwrap().iter().all(|file| file.is_file()),
+        "the files stay for a retry"
+    );
+    assert!(files_under(&music, "mp3").is_empty(), "nothing is placed");
+    let blocked: i64 = acquire
+        .db
+        .db()
+        .one("SELECT COUNT(*) FROM download_quarantine", []);
+    assert_eq!(blocked, 0, "the source is not blocklisted");
+
+    // Auto-retry retries importing the preserved files on disk and never
+    // spawns a duplicate fresh download successor.
+    crate::common::acquire::save_policy(&platform.settings, |policy| {
+        policy.auto_retry_max_attempts = 3;
+        policy.auto_retry_base_interval_minutes = 1;
+    });
+    acquire
+        .db
+        .db()
+        .run_sql(
+            "UPDATE download_tasks SET completed_at = 1.0, updated_at = 1.0 WHERE id = 't-tags'",
+        )
+        .expect("backdate failed task");
+    acquire.worker.run_once(1).await;
+    acquire.worker.wait_for_landings().await;
+
+    let tasks_for_group: i64 = acquire.db.db().one(
+        "SELECT COUNT(*) FROM download_tasks WHERE release_group_mbid = ?1",
+        [GOOD_GROUP],
+    );
+    assert_eq!(
+        tasks_for_group, 1,
+        "tags_unsupported auto-retry must reimport preserved files, never spawn a successor download"
+    );
+    let task_after = acquire.journal.read_task("t-tags").await.unwrap().unwrap();
+    assert_eq!(
+        task_after.retry_count, 1,
+        "auto-reimport must bump retry_count"
+    );
+    assert_eq!(task_after.status, TaskStatus::Failed);
+    assert_eq!(task_after.outcome_code, Some(Reason::TagsUnsupported));
 }
 
 /// A publish a busy database stopped leaves open journal rows. The next

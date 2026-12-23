@@ -91,6 +91,10 @@
 			const detail = file.reason_detail?.trim().replace(/\.+$/, '');
 			return detail ? `The file in the way: ${detail}` : null;
 		}
+		if (file.reason === 'tags_unsupported') {
+			const detail = file.reason_detail?.trim().replace(/\.+$/, '');
+			return detail || null;
+		}
 		if (!heard && !artist) return null;
 		const by = artist ? ` by ${artist}` : '';
 		if (file.reason === 'tag_mismatch') return `Its tags say “${heard ?? 'unknown'}”${by}`;

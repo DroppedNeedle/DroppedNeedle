@@ -134,7 +134,7 @@ fn defer_import_failure(failure: ImportFailure) -> Deferred {
             deferred(Reason::JournalUnreadable, format!("database busy: {cause}"))
         }
         ImportFailure::AlreadyInLibrary(detail) => deferred(Reason::NoAlbumMatch, detail),
-        ImportFailure::TagRefused(detail) => deferred(Reason::Corrupt, detail),
+        ImportFailure::TagRefused(detail) => deferred(Reason::TagsUnsupported, detail),
         ImportFailure::ReadOnlyTags(detail) => deferred(Reason::NotChosenEdition, detail),
     }
 }
@@ -818,11 +818,12 @@ mod tests {
     use super::*;
 
     #[test]
-    fn tag_refused_is_corrupt_permanent_not_local_fault() {
+    fn tag_refused_is_unsupported_tags_not_corrupt() {
         let deferred = defer_import_failure(ImportFailure::TagRefused(
             "duplicate conflicting TCON frames".to_owned(),
         ));
-        assert_eq!(deferred.reason, Reason::Corrupt);
+        assert_eq!(deferred.reason, Reason::TagsUnsupported);
+        assert_ne!(deferred.reason, Reason::Corrupt);
         assert_ne!(deferred.reason, Reason::LocalFault);
         assert_eq!(deferred.detail, "duplicate conflicting TCON frames");
         assert!(!deferred.outage);

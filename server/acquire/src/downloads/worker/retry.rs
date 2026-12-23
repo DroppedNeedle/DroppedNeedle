@@ -38,6 +38,7 @@ fn should_auto_reimport(task: &TaskRow) -> bool {
     match task.outcome_code {
         Some(
             Reason::LocalFault
+            | Reason::TagsUnsupported
             | Reason::LibraryChanged
             | Reason::LibraryUnavailable
             | Reason::LibraryFolderMissing

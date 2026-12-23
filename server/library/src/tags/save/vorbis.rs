@@ -14,9 +14,12 @@ use lofty::tag::{TagExt as _, TagType};
 use super::document::{FieldDocument, FieldRead, collect_reads};
 use super::edit::{foreign, resolve_edits, supersede};
 use super::kept::{PicturesPlan, TagsKept};
-use super::{PictureSpec, Refusal, TagEdit, TagFormat, lofty_picture, mismatch, save_failed};
-use crate::tags::AudioFormat;
+use super::{
+    PictureSpec, Refusal, TagEdit, TagFormat, io_error, lofty_picture, lofty_save_error, mismatch,
+    refused, save_failed,
+};
 use crate::tags::fields::TagField;
+use crate::tags::{AudioFormat, TagsError};
 
 /// The Vorbis comment of a FLAC, Ogg or Opus file.
 pub(super) struct Vorbis;
@@ -179,7 +182,7 @@ impl TagFormat for Vorbis {
         edits: &[VorbisEdit],
         pictures: Option<&[PictureSpec]>,
         temp: &Path,
-    ) -> Result<(), Refusal> {
+    ) -> Result<(), TagsError> {
         let mut native = tagged
             .tag(TagType::VorbisComments)
             .cloned()
@@ -222,7 +225,7 @@ impl TagFormat for Vorbis {
                 });
                 native
                     .insert_picture(lofty_picture(spec), info)
-                    .map_err(save_failed)?;
+                    .map_err(|error| refused(temp, save_failed(error)))?;
             }
         }
         if matches!(
@@ -235,14 +238,14 @@ impl TagFormat for Vorbis {
                 .read(true)
                 .write(true)
                 .open(temp)
-                .map_err(save_failed)?;
+                .map_err(|source| io_error(temp, source))?;
             native
                 .save_to(&mut file, WriteOptions::new())
-                .map_err(save_failed)
+                .map_err(|error| lofty_save_error(temp, error))
         } else {
             native
                 .save_to_path(temp, WriteOptions::new())
-                .map_err(save_failed)
+                .map_err(|error| lofty_save_error(temp, error))
         }
     }
 

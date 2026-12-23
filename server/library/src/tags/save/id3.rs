@@ -19,8 +19,8 @@ use super::id3_upgrade::{
 };
 use super::kept::{LeftAlone, PicturesPlan, TagsKept};
 use super::{PictureSpec, Refusal, TagEdit, TagFormat, mismatch};
-use crate::tags::AudioFormat;
 use crate::tags::fields::{Id3Target, Role, Slot, TagField};
+use crate::tags::{AudioFormat, TagsError};
 
 /// The ID3v2 tag of an MP3.
 pub(super) struct Id3;
@@ -194,7 +194,7 @@ impl TagFormat for Id3 {
         edits: &[Id3Edit],
         pictures: Option<&[PictureSpec]>,
         temp: &Path,
-    ) -> Result<(), Refusal> {
+    ) -> Result<(), TagsError> {
         id3_edit::apply(tag, tagged, edits, pictures, temp)
     }
 

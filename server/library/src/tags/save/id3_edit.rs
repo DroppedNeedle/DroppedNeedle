@@ -21,7 +21,8 @@ use super::id3_bytes::{
     is_key_value_id, people_pairs, people_payload, people_sources, performer_pair, performer_text,
     replace_people, role_owns,
 };
-use super::{PictureSpec, Refusal, TagEdit, lofty_picture, save_failed};
+use super::{PictureSpec, Refusal, TagEdit, io_error, lofty_picture, lofty_save_error};
+use crate::tags::TagsError;
 use crate::tags::fields::{INVOLVED_ROLES, Id3Target, Role, Slot, TagField};
 
 /// One edit at its home in an ID3 tag. No values removes it.
@@ -410,7 +411,7 @@ pub(super) fn apply(
     edits: &[Id3Edit],
     pictures: Option<&[PictureSpec]>,
     temp: &std::path::Path,
-) -> Result<(), Refusal> {
+) -> Result<(), TagsError> {
     let mut native = tagged
         .tag(TagType::Id3v2)
         .cloned()
@@ -513,7 +514,7 @@ pub(super) fn apply(
                     &mut head,
                 )
             })
-            .map_err(save_failed)?;
+            .map_err(|source| io_error(temp, source))?;
         head
     };
     // Every frame goes out as the bytes the truth holds, unsynchronisation
@@ -526,7 +527,9 @@ pub(super) fn apply(
     let options = WriteOptions::new()
         .use_id3v23(pin_v23)
         .parse_options(save_parse_options(truth.is_some(), &head));
-    native.save_to_path(temp, options).map_err(save_failed)
+    native
+        .save_to_path(temp, options)
+        .map_err(|error| lofty_save_error(temp, error))
 }
 
 /// The options lofty's save checks an MP3's type from its bytes with.

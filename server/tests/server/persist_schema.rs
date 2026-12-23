@@ -748,6 +748,10 @@ const SHIPPED: &[(&str, &str)] = &[
         "0240_notifications.sql",
         "bb3514aaa63132de7ab8c1709e2aed7cad5350706e2f9a1ba9ab4b18b6ee8e90",
     ),
+    (
+        "0241_acquire_held_tags_unsupported.sql",
+        "97f5fbb12b236b30be2341f6ea0c8843eaaaebf7d0bd6e1b33290cf9bcacb9fe",
+    ),
 ];
 
 /// 0232 adds `local_albums.indexed_track_count`, backfills it from indexed
@@ -16087,7 +16091,12 @@ fn notifications_upgrade_and_checks() {
 
     let connection = migrate(connection, &Chain::new(&MIGRATIONS[..=at], None)).unwrap();
     assert_eq!(scalar(&connection, "PRAGMA user_version"), 240);
-    assert_eq!(schema_rows(&connection), schema_rows(&migrated()));
+    let fresh = migrate(
+        Connection::open_in_memory().unwrap(),
+        &Chain::new(&MIGRATIONS[..=at], None),
+    )
+    .unwrap();
+    assert_eq!(schema_rows(&connection), schema_rows(&fresh));
 
     // Valid user ntfy target + outbox row.
     connection
@@ -16197,5 +16206,131 @@ fn notifications_upgrade_and_checks() {
             "SELECT COUNT(*) FROM app_notification_targets WHERE id = 't-a-wh'"
         ),
         1
+    );
+}
+
+/// 0241 rebuilds `acquire_held_files` to accept `'tags_unsupported'` in its
+/// `reason` CHECK while preserving every existing column (including audio
+/// specs from 0239), both indexes, and both activity-revision triggers.
+#[test]
+fn held_tags_unsupported_upgrade_preserves_rows_and_accepts_reason() {
+    let at = MIGRATIONS
+        .iter()
+        .position(|migration| migration.version == 241)
+        .expect("migration 0241 must be registered");
+    let connection = migrate(
+        Connection::open_in_memory().unwrap(),
+        &Chain::new(&MIGRATIONS[..at], None),
+    )
+    .unwrap();
+    assert_eq!(scalar(&connection, "PRAGMA user_version"), 240);
+
+    connection
+        .execute_batch(
+            "INSERT INTO auth_users (id, display_name, created_at) VALUES ('u1', 'One', 1);
+             INSERT INTO acquire_held_entries (id, user_id, origin, group_key, state, created_at, expires_at)
+             VALUES (1, 'u1', 'upload', 'upload:1', 'held', 100, 200),
+                    (2, NULL, 'import_folder', 'import:2', 'held', 100, NULL);
+             INSERT INTO acquire_held_files (
+                 id, entry_id, root, path, original_name, file_format, source, reason,
+                 reason_detail, state, created_at, file_size, file_modified_at,
+                 sample_rate, bit_depth, bit_rate
+             ) VALUES (
+                 10, 1, 'drop', 'a/01.flac', '01.flac', 'flac', 'upload', 'weak_match',
+                 'old detail', 'held', 100, 12345, 999, 48000, 24, 1520
+             );",
+        )
+        .unwrap();
+
+    // Before 0241, 'tags_unsupported' is refused by the CHECK constraint.
+    assert!(
+        connection
+            .execute(
+                "INSERT INTO acquire_held_files (id, entry_id, root, path, original_name, source, reason, state, created_at)
+                 VALUES (11, 1, 'drop', 'a/02.mp3', '02.mp3', 'upload', 'tags_unsupported', 'held', 101)",
+                [],
+            )
+            .is_err(),
+        "pre-0241 schema must reject tags_unsupported"
+    );
+
+    let connection = migrate(connection, &Chain::new(&MIGRATIONS[..=at], None)).unwrap();
+    assert_eq!(scalar(&connection, "PRAGMA user_version"), 241);
+    assert_eq!(schema_rows(&connection), schema_rows(&migrated()));
+
+    // Pre-0241 row survives with all columns, including file stats and 0239 audio specs.
+    let pre: (
+        String,
+        String,
+        Option<i64>,
+        Option<i64>,
+        Option<i64>,
+        Option<i64>,
+        Option<i64>,
+    ) = connection
+        .query_row(
+            "SELECT root, reason, file_size, file_modified_at, sample_rate, bit_depth, bit_rate
+                 FROM acquire_held_files WHERE id = 10",
+            [],
+            |row| {
+                Ok((
+                    row.get(0)?,
+                    row.get(1)?,
+                    row.get(2)?,
+                    row.get(3)?,
+                    row.get(4)?,
+                    row.get(5)?,
+                    row.get(6)?,
+                ))
+            },
+        )
+        .unwrap();
+    assert_eq!(
+        pre,
+        (
+            "drop".to_owned(),
+            "weak_match".to_owned(),
+            Some(12_345),
+            Some(999),
+            Some(48_000),
+            Some(24),
+            Some(1520),
+        ),
+        "pre-0241 held row keeps all columns including audio specs"
+    );
+
+    // Post-0241 accepts 'tags_unsupported' for both user-owned and NULL-user import-folder entries,
+    // and both activity revision triggers fire cleanly.
+    let global_before = scalar(
+        &connection,
+        "SELECT revision FROM download_activity_global_revision WHERE singleton = 1",
+    );
+    let user_before = scalar(
+        &connection,
+        "SELECT revision FROM download_activity_user_revisions WHERE user_id = 'u1'",
+    );
+    connection
+        .execute_batch(
+            "INSERT INTO acquire_held_files (id, entry_id, root, path, original_name, source, reason, reason_detail, state, created_at)
+             VALUES (11, 1, 'drop', 'a/02.mp3', '02.mp3', 'upload', 'tags_unsupported', 'compressed frame', 'held', 101),
+                    (12, 2, 'import', 'b/03.mp3', '03.mp3', 'import_folder', 'tags_unsupported', 'compressed frame', 'held', 102);
+             UPDATE acquire_held_files SET state = 'discarded' WHERE id = 11;",
+        )
+        .unwrap();
+    assert_eq!(
+        scalar(
+            &connection,
+            "SELECT revision FROM download_activity_global_revision WHERE singleton = 1"
+        ),
+        global_before + 3,
+        "held file insert and state triggers bump global revision"
+    );
+    assert_eq!(
+        scalar(
+            &connection,
+            "SELECT revision FROM download_activity_user_revisions WHERE user_id = 'u1'"
+        ),
+        user_before + 2,
+        "held file triggers bump user revision only when entry user_id IS NOT NULL"
     );
 }

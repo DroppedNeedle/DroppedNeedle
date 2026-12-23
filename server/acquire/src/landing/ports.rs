@@ -167,8 +167,9 @@ pub enum ImportFailure {
     /// A local-only album the library already has: the sentence says which
     /// album. Nothing landed.
     AlreadyInLibrary(String),
-    /// The tag writer refused a downloaded file (corrupt or unwriteable tags).
-    /// Non-retryable: treated as a corrupt release source.
+    /// The tag writer refused a file whose tags use a feature it cannot
+    /// preserve safely. Treated as [`crate::reason::Reason::TagsUnsupported`]:
+    /// files stay on disk for reimport and the source is not blocklisted.
     TagRefused(String),
     /// Retagging was required, but tag writing is off, the format is not
     /// writable, or the destination folder keeps its own tags

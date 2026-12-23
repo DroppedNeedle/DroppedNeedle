@@ -185,6 +185,38 @@ describe('held file evidence copy', () => {
 			.element(page.getByText('AcoustID heard', { exact: false }))
 			.not.toBeInTheDocument();
 	});
+
+	it('shows the sanitized tag-writer cause beside the reason copy for tags_unsupported', async () => {
+		await renderWithQuery(HeldEntryCard, {
+			entry: heldEntry({
+				reason: 'tags_unsupported',
+				reason_kind: 'library',
+				reason_text:
+					"The files' tags use a feature DroppedNeedle cannot keep safely, so they were left untouched.",
+				reason_action:
+					"Re-tag or strip the files' tags (or turn off tag writing on import in Library settings), then retry the import.",
+				reason_detail:
+					'no byte inventory possible: frame COMM carries format or reserved flags this wrapper cannot preserve.'
+			})
+		});
+
+		await expect
+			.element(
+				page.getByText(
+					"The files' tags use a feature DroppedNeedle cannot keep safely, so they were left untouched. no byte inventory possible: frame COMM carries format or reserved flags this wrapper cannot preserve.",
+					{ exact: true }
+				)
+			)
+			.toBeVisible();
+		await expect
+			.element(
+				page.getByText(
+					"Re-tag or strip the files' tags (or turn off tag writing on import in Library settings), then retry the import.",
+					{ exact: true }
+				)
+			)
+			.toBeVisible();
+	});
 });
 
 describe('held file audio format and quality specs', () => {

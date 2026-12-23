@@ -10,8 +10,8 @@ use super::document::{FieldDocument, FieldRead, collect_reads, values_or_absent}
 use super::kept::{LeftAlone, PicturesPlan, TagsKept};
 use super::mp4_edit::{self, Mp4Edit};
 use super::{PictureSpec, Refusal, TagEdit, TagFormat, mismatch};
-use crate::tags::AudioFormat;
 use crate::tags::fields::{MP4_MEAN, Mp4Target, Slot, TagField};
+use crate::tags::{AudioFormat, TagsError};
 
 /// The `ilst` items of an M4A file.
 pub(super) struct Mp4;
@@ -72,7 +72,7 @@ impl TagFormat for Mp4 {
         edits: &[Mp4Edit],
         pictures: Option<&[PictureSpec]>,
         temp: &Path,
-    ) -> Result<(), Refusal> {
+    ) -> Result<(), TagsError> {
         mp4_edit::apply(atoms.map(Vec::as_slice), tagged, edits, pictures, temp)
     }
 

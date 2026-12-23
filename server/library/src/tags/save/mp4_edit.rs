@@ -8,7 +8,8 @@ use lofty::tag::{Accessor as _, TagExt as _, TagType};
 
 use super::edit::{foreign, supersede};
 use super::mp4::{Mp4, Mp4AtomTruth, Mp4Item, existing_freeform, mp4_native, mp4_pair};
-use super::{PictureSpec, Refusal, TagEdit, lofty_picture, save_failed};
+use super::{PictureSpec, Refusal, TagEdit, lofty_picture, lofty_save_error};
+use crate::tags::TagsError;
 use crate::tags::fields::{MP4_MEAN, Mp4Target, Slot};
 
 /// One edit at its home in an MP4 `ilst`. No values (or a zero pair, or
@@ -209,7 +210,7 @@ pub(super) fn apply(
     edits: &[Mp4Edit],
     pictures: Option<&[PictureSpec]>,
     temp: &std::path::Path,
-) -> Result<(), Refusal> {
+) -> Result<(), TagsError> {
     let mut native = tagged
         .tag(TagType::Mp4Ilst)
         .cloned()
@@ -293,7 +294,7 @@ pub(super) fn apply(
     }
     native
         .save_to_path(temp, WriteOptions::new())
-        .map_err(save_failed)
+        .map_err(|error| lofty_save_error(temp, error))
 }
 
 /// Put every UTF-8 atom and freeform back as the file held it: the
