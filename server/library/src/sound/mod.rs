@@ -1119,7 +1119,18 @@ fn read_one(track: &sql::DueTrack, engine: &dyn SoundEngine, stop: &dyn Fn() -> 
         CheckedFile::Ready { file, before } => (file, before),
         CheckedFile::Wait { cause, missing } => return Read::Wait { cause, missing },
     };
-    let found = engine.analyse_file(file, Instant::now() + FILE_BUDGET, stop);
+    // A decoder or resampler that panics on one file's bytes costs that
+    // file, not the pass and the results it holds.
+    let found = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        engine.analyse_file(file, Instant::now() + FILE_BUDGET, stop)
+    }))
+    .unwrap_or_else(|_| {
+        tracing::warn!(
+            track_id = track.id,
+            "a file's sound analysis panicked; it is kept as undecodable"
+        );
+        Err(Unanalysed::Undecodable)
+    });
     if matches!(found, Err(Unanalysed::Stopped)) {
         return Read::Stopped;
     }

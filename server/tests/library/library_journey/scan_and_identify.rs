@@ -3037,6 +3037,27 @@ fn measure_loudness(library: &LibrarySetup) {
     assert!(report.finished, "{report:?}");
 }
 
+/// A sound engine that panics on every file it is given.
+struct PanickingEngine;
+
+impl droppedneedle_library::sound::SoundEngine for PanickingEngine {
+    fn ensure_loaded(&mut self) -> Result<(), String> {
+        Ok(())
+    }
+
+    fn unload(&mut self) {}
+
+    fn analyse_file(
+        &self,
+        _file: droppedneedle_library::tags::TrackFile<'_>,
+        _deadline: std::time::Instant,
+        _stop: &dyn Fn() -> bool,
+    ) -> Result<droppedneedle_library::sound::TrackSound, droppedneedle_library::sound::Unanalysed>
+    {
+        panic!("a decoder bug")
+    }
+}
+
 /// Sound analysis is off until an admin turns it on, and then reads each
 /// track once, after the loudness loop has measured it: a moved file is not
 /// read again, a changed one is, and a file under one patch keeps a row
@@ -3199,6 +3220,27 @@ async fn each_track_is_analysed_once_when_sound_analysis_is_on() {
         0,
         "an undecodable file is not read again"
     );
+
+    // A panic on one file costs that file, not the pass.
+    plant(&music, "Panics/01.flac", "sound_44k_stereo.flac");
+    rescan(&library).await;
+    measure_loudness(&library);
+    let survived = library
+        .sound
+        .pass(
+            &mut Sweep::default(),
+            &mut PanickingEngine,
+            &unpaced,
+            &|| false,
+            &idle,
+            &go_on,
+        )
+        .expect("pass runs");
+    assert_eq!(
+        (survived.read, survived.kept, survived.finished),
+        (1, 1, true)
+    );
+    assert_eq!(rows(SoundOutcome::Undecodable.as_str()), 2);
 
     std::fs::create_dir_all(music.join("Moved")).expect("mkdir");
     std::fs::rename(music.join("Tone/LP/01.flac"), music.join("Moved/01.flac")).expect("moved");
