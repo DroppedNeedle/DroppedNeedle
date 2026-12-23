@@ -5173,15 +5173,34 @@ fn unsynchronised_tags_save_without_unsynchronisation() {
     // 0x00, and at the end of a frame.
     let private = [&b"owner\0"[..], &[0xFF, 0xE0, 0x01, 0xFF, 0x00, 0x02, 0xFF]].concat();
     let artist = vec![0, b'A', 0xFF];
-    for (test, major, header, artist_flags, private_flags) in [
-        ("unsync-v23", 3, true, [0, 0], [0, 0]),
-        ("unsync-v24-header", 4, true, [0, 0], [0, 0]),
-        ("unsync-v24-frames", 4, false, [0, 0x02], [0x20, 0x03]),
+    let jpeg = vec![
+        0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x10, 0x4A, 0x46, 0x49, 0x46, 0xFF, 0x00, 0xFF, 0xD9,
+    ];
+    let apic = [&b"\0image/jpeg\0\x03cover\0"[..], &jpeg].concat();
+    let ufid = [
+        &b"http://example.org/ufid\0"[..],
+        &[0xFF, 0xE0, 0x01, 0xFF, 0x00, 0x02],
+    ]
+    .concat();
+    for (test, major, header, artist_flags, private_flags, apic_flags, ufid_flags) in [
+        ("unsync-v23", 3, true, [0, 0], [0, 0], [0, 0], [0, 0]),
+        ("unsync-v24-header", 4, true, [0, 0], [0, 0], [0, 0], [0, 0]),
+        (
+            "unsync-v24-frames",
+            4,
+            false,
+            [0, 0x02],
+            [0x20, 0x03],
+            [0, 0x03],
+            [0x40, 0x03],
+        ),
     ] {
         let frames: Vec<(&str, Vec<u8>, [u8; 2])> = vec![
             ("TIT2", latin1(&["Probe"]), [0, 0]),
             ("TPE1", artist.clone(), artist_flags),
             ("PRIV", private.clone(), private_flags),
+            ("APIC", apic.clone(), apic_flags),
+            ("UFID", ufid.clone(), ufid_flags),
         ];
         let (_dir, path) = unsynchronised_id3_mp3(test, major, header, &frames);
         let tail = after_id3v2(&path);
@@ -5201,8 +5220,10 @@ fn unsynchronised_tags_save_without_unsynchronisation() {
         assert_eq!(
             view_without(&after, &["TIT2"]),
             vec![
+                ("APIC".to_owned(), FrameBody::Raw(apic.clone())),
                 ("PRIV".to_owned(), FrameBody::Raw(private.clone())),
                 ("TPE1".to_owned(), FrameBody::Text(texts(&["A\u{FF}"]))),
+                ("UFID".to_owned(), FrameBody::Raw(ufid.clone())),
             ],
             "{test}"
         );
@@ -5212,7 +5233,159 @@ fn unsynchronised_tags_save_without_unsynchronisation() {
             Some([private_flags[0], 0]),
             "{test}: PRIV keeps its status flags, not its format flags"
         );
+        assert_eq!(
+            id3_frame_flags(&path, "APIC"),
+            Some([apic_flags[0], 0]),
+            "{test}: APIC clears its format flags"
+        );
+        assert_eq!(
+            id3_frame_flags(&path, "UFID"),
+            Some([ufid_flags[0], 0]),
+            "{test}: UFID keeps its status flags, not its format flags"
+        );
+        let pictures = tags::save::read_document(track_file(&path))
+            .unwrap()
+            .pictures;
+        assert_eq!(pictures.len(), 1, "{test}: embedded picture survives");
+        assert_eq!(pictures[0].mime, "image/jpeg", "{test}");
+        assert_eq!(pictures[0].description, "cover", "{test}");
+        assert_eq!(pictures[0].data, jpeg, "{test}: JPEG bytes survive");
         assert_eq!(after_id3v2(&path), tail, "{test}");
+    }
+
+    // Upgrading an unsynchronised mixed/multi-valued ID3v2.3 tag to ID3v2.4
+    // clears header bit 0x80 and keeps APIC and UFID byte-exact.
+    {
+        let frames: Vec<(&str, Vec<u8>, [u8; 2])> = vec![
+            ("TIT2", latin1(&["Probe"]), [0, 0]),
+            ("TDRC", latin1(&["2024"]), [0, 0]),
+            ("TPE1", artist.clone(), [0, 0]),
+            ("APIC", apic.clone(), [0, 0]),
+            ("UFID", ufid.clone(), [0, 0]),
+        ];
+        let (_dir, path) = unsynchronised_id3_mp3("unsync-v23-upgrade", 3, true, &frames);
+        let tail = after_id3v2(&path);
+        assert_eq!(
+            tags::save::tags_kept(track_file(&path), PicturesPlan::Untouched)
+                .unwrap()
+                .refusal,
+            None,
+            "unsync-v23-upgrade"
+        );
+        tags::save_tags(
+            &path,
+            &[TagEdit::new(TagField::Artist, texts(&["One", "Two"]))],
+        )
+        .unwrap();
+        let bytes = std::fs::read(&path).unwrap();
+        assert_eq!(bytes[3], 4, "unsync-v23-upgrade: upgraded to ID3v2.4");
+        assert_eq!(
+            bytes[5] & 0x80,
+            0,
+            "unsync-v23-upgrade: header unsynchronisation bit cleared"
+        );
+        let (after_major, after) = id3_view(&path);
+        assert_eq!(after_major, 4, "unsync-v23-upgrade");
+        assert_eq!(
+            view_without(&after, &["TPE1"]),
+            vec![
+                ("APIC".to_owned(), FrameBody::Raw(apic.clone())),
+                ("TDRC".to_owned(), FrameBody::Text(texts(&["2024"]))),
+                ("TIT2".to_owned(), FrameBody::Text(texts(&["Probe"]))),
+                ("UFID".to_owned(), FrameBody::Raw(ufid.clone())),
+            ],
+            "unsync-v23-upgrade"
+        );
+        assert_eq!(
+            id3_text_values(&path, "TPE1"),
+            texts(&["One", "Two"]),
+            "unsync-v23-upgrade"
+        );
+        let pictures = tags::save::read_document(track_file(&path))
+            .unwrap()
+            .pictures;
+        assert_eq!(pictures.len(), 1, "unsync-v23-upgrade");
+        assert_eq!(pictures[0].data, jpeg, "unsync-v23-upgrade");
+        assert_eq!(after_id3v2(&path), tail, "unsync-v23-upgrade");
+    }
+
+    // Fail-closed refusals: malformed whole-tag-unsynced ID3v2.4 tags (where
+    // a buggy tagger wrote pre-unsync frame sizes and then unsynchronised the
+    // whole body, leaving trailing non-padding bytes) and malformed Data
+    // Length Indicators must refuse cleanly without touching the file.
+    {
+        let syncsafe = |size: usize| {
+            [
+                ((size >> 21) & 0x7F) as u8,
+                ((size >> 14) & 0x7F) as u8,
+                ((size >> 7) & 0x7F) as u8,
+                (size & 0x7F) as u8,
+            ]
+        };
+        let mut raw_body = Vec::new();
+        for (id, payload) in [("TIT2", latin1(&["Probe"])), ("APIC", apic.clone())] {
+            raw_body.extend_from_slice(id.as_bytes());
+            raw_body.extend_from_slice(&syncsafe(payload.len()));
+            raw_body.extend_from_slice(&[0, 0]);
+            raw_body.extend_from_slice(&payload);
+        }
+        let mut unsynced_body = unsynchronise(&raw_body);
+        unsynced_body.resize(unsynced_body.len() + 256, 0);
+        let mut out = vec![b'I', b'D', b'3', 4, 0, 0x80];
+        out.extend_from_slice(&syncsafe(unsynced_body.len()));
+        out.extend_from_slice(&unsynced_body);
+        out.extend_from_slice(mp3_audio_tail(
+            &std::fs::read(fixture("management_full.mp3")).unwrap(),
+        ));
+        let dir = ScratchDir::new("tags-unsync-v24-misaligned");
+        let path = dir.join("raw.mp3");
+        std::fs::write(&path, &out).unwrap();
+
+        let reason = match tags::save::tags_kept(track_file(&path), PicturesPlan::Untouched) {
+            Err(TagsError::TagRead { reason, .. }) => reason,
+            other => panic!("expected misaligned v2.4 refusal, got {other:?}"),
+        };
+        assert!(
+            reason.contains("unsynchronised tag has trailing non-padding bytes"),
+            "unsync-v24-misaligned: {reason}"
+        );
+        assert!(tags::save_tags(&path, &[TagEdit::set_title("New")]).is_err());
+        assert_eq!(std::fs::read(&path).unwrap(), out, "unsync-v24-misaligned");
+    }
+
+    for (test, payload, expected) in [
+        (
+            "dli-non-synchsafe",
+            vec![0x00, 0x00, 0x00, 0x85, b'a', b'b', b'c', b'd', b'e'],
+            "frame PRIV has a non-synchsafe data length indicator",
+        ),
+        (
+            "dli-truncated",
+            vec![0x00, 0x00, 0x01],
+            "frame PRIV ends inside its data length indicator",
+        ),
+        (
+            "dli-empty-payload",
+            vec![0x00, 0x00, 0x00, 0x00],
+            "frame PRIV has no data after its data length indicator",
+        ),
+    ] {
+        let frames: Vec<(&str, Vec<u8>, [u8; 2])> = vec![
+            ("TIT2", latin1(&["Probe"]), [0, 0]),
+            ("PRIV", payload, [0, 0x01]),
+        ];
+        let (_dir, path) = raw_id3_mp3_flagged(test, 4, &frames);
+        let before = std::fs::read(&path).unwrap();
+        let reason = match tags::save::tags_kept(track_file(&path), PicturesPlan::Untouched) {
+            Err(TagsError::TagRead { reason, .. }) => reason,
+            other => panic!("{test}: expected refusal, got {other:?}"),
+        };
+        assert!(reason.contains(expected), "{test}: {reason}");
+        assert!(
+            tags::save_tags(&path, &[TagEdit::set_title("New")]).is_err(),
+            "{test}"
+        );
+        assert_eq!(std::fs::read(&path).unwrap(), before, "{test}");
     }
 }
 

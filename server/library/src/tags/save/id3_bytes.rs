@@ -231,13 +231,12 @@ pub(super) fn parse_id3_deep(data: &[u8]) -> Result<Option<DeepId3>, Refusal> {
     // whole tag after the header, frame headers included; ID3v2.4 to each
     // frame's data, and its header flag says every frame has it.
     let unsynchronised_tag = flags & 0x80 != 0;
-    let restored;
-    let body: &[u8] = if unsynchronised_tag && major == 3 {
-        restored = resynchronise(&data[10..tag_end]);
-        &restored
+    let body: std::borrow::Cow<'_, [u8]> = if unsynchronised_tag && major == 3 {
+        resynchronise(&data[10..tag_end])
     } else {
-        &data[10..tag_end]
+        std::borrow::Cow::Borrowed(&data[10..tag_end])
     };
+    let body: &[u8] = &body;
     let mut unsynchronised = unsynchronised_tag;
     let mut frames = Vec::new();
     let mut offset = 0usize;
@@ -299,14 +298,24 @@ pub(super) fn parse_id3_deep(data: &[u8]) -> Result<Option<DeepId3>, Refusal> {
                     "frame {id} ends inside its data length indicator"
                 )));
             };
+            if length.iter().any(|&byte| byte >= 0x80) {
+                return Err(no_inventory(format!(
+                    "frame {id} has a non-synchsafe data length indicator"
+                )));
+            }
             frame_data = rest;
+            if frame_data.is_empty() {
+                return Err(no_inventory(format!(
+                    "frame {id} has no data after its data length indicator"
+                )));
+            }
             Some(syncsafe_u32(length) as usize)
         } else {
             None
         };
         let payload = if major == 4 && (unsynchronised_tag || flag1 & FRAME_UNSYNCHRONISED != 0) {
             unsynchronised = true;
-            resynchronise(frame_data)
+            resynchronise(frame_data).into_owned()
         } else {
             frame_data.to_vec()
         };
@@ -332,6 +341,11 @@ pub(super) fn parse_id3_deep(data: &[u8]) -> Result<Option<DeepId3>, Refusal> {
             status,
         });
         offset = payload_end;
+    }
+    if unsynchronised && body[offset..].iter().any(|&byte| byte != 0) {
+        return Err(no_inventory(
+            "unsynchronised tag has trailing non-padding bytes".to_owned(),
+        ));
     }
     // A sized tag that yields zero frames is corrupt, not empty (an
     // emptied tag is all padding); refuse rather than verify against air.
@@ -385,7 +399,10 @@ const FRAME_UNSYNCHRONISED: u8 = 0x02;
 const FRAME_DATA_LENGTH: u8 = 0x01;
 
 /// `bytes` with unsynchronisation undone: each `0xFF 0x00` back to `0xFF`.
-fn resynchronise(bytes: &[u8]) -> Vec<u8> {
+fn resynchronise(bytes: &[u8]) -> std::borrow::Cow<'_, [u8]> {
+    if !bytes.windows(2).any(|pair| pair == [0xFF, 0x00]) {
+        return std::borrow::Cow::Borrowed(bytes);
+    }
     let mut out = Vec::with_capacity(bytes.len());
     let mut after_ff = false;
     for &byte in bytes {
@@ -394,7 +411,7 @@ fn resynchronise(bytes: &[u8]) -> Vec<u8> {
         }
         after_ff = byte == 0xFF;
     }
-    out
+    std::borrow::Cow::Owned(out)
 }
 
 /// Decode a text-frame payload: encoding byte plus NUL-separated strings.
