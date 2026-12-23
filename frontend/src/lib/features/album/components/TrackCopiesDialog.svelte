@@ -23,6 +23,7 @@
 	import { toastStore } from '$lib/stores/toast';
 	import type { TrackView } from '$lib/features/library/queries/types';
 	import { albumCopyHref, localAlbumHref } from '$lib/utils/entityRoutes';
+	import { formatAudioSpecs } from '$lib/utils/formatting';
 	import { getTrackCopiesQuery } from '../queries/trackCopies.svelte';
 
 	interface Props {
@@ -78,15 +79,6 @@
 			: `Track ${track.track_number}`;
 	}
 
-	function quality(track: TrackView): string {
-		const format = track.format.toUpperCase();
-		if (track.bit_depth && track.sample_rate) {
-			const khz = track.sample_rate / 1000;
-			return `${format} · ${track.bit_depth}-bit / ${Number.isInteger(khz) ? khz : khz.toFixed(1)} kHz`;
-		}
-		return track.bit_rate ? `${format} · ${track.bit_rate} kbps` : format;
-	}
-
 	function albumLink(track: TrackView): string {
 		return track.release_group_mbid
 			? albumCopyHref(track.release_group_mbid, track.album_id)
@@ -140,7 +132,9 @@
 						<div class="min-w-0">
 							<p class="text-sm font-semibold text-base-content">{mine.title}</p>
 							{@render meta([mine.artist_name, mine.album_title, place(mine)])}
-							<p class="mt-0.5 font-mono text-xs text-muted tabular-nums">{quality(mine)}</p>
+							<p class="mt-0.5 font-mono text-xs text-muted tabular-nums">
+								{formatAudioSpecs(mine, { includeFormat: true })}
+							</p>
 						</div>
 						<RatingStars
 							readonly
@@ -179,7 +173,9 @@
 											</a>
 										</p>
 										{@render meta([track.artist_name, track.year, place(track)])}
-										<p class="mt-0.5 font-mono text-xs text-muted tabular-nums">{quality(track)}</p>
+										<p class="mt-0.5 font-mono text-xs text-muted tabular-nums">
+											{formatAudioSpecs(track, { includeFormat: true })}
+										</p>
 									</div>
 									<RatingStars
 										readonly

@@ -920,6 +920,19 @@ async fn landing_name_and_tag_evidence_decides() {
         serde_json::json!(["import"]),
         "{case}: {body}"
     );
+    assert_eq!(file["file_format"], "flac", "{case}: {body}");
+    assert!(
+        file["sample_rate"].as_i64().is_some_and(|rate| rate > 0),
+        "{case}: held file must expose positive sample_rate: {body}"
+    );
+    assert!(
+        file["bit_depth"].as_i64().is_some_and(|depth| depth > 0),
+        "{case}: held lossless file must expose positive bit_depth: {body}"
+    );
+    assert!(
+        file.get("bit_rate").is_some(),
+        "{case}: held file response must include bit_rate field: {body}"
+    );
     let import = format!("/api/v3/held/{}/import", entry["id"]);
     let only = serde_json::json!({ "file_ids": [file["id"]] });
     let (status, body) = held_call(&acquire, "POST", &import, Some(only), ada).await;

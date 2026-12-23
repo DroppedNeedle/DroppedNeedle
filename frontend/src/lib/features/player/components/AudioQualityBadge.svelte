@@ -7,6 +7,7 @@
 -->
 <script lang="ts">
 	import StatusChip from '$lib/ui/StatusChip.svelte';
+	import { formatSampleRate } from '$lib/utils/formatting';
 
 	interface Props {
 		codec?: string | null;
@@ -45,11 +46,7 @@
 		return `${audioChannels}.${audioChannels > 6 ? '1' : '0'}`;
 	});
 
-	const sampleRateLabel = $derived.by(() => {
-		if (!sampleRate || sampleRate <= 0) return '';
-		const khz = sampleRate / 1000;
-		return Number.isInteger(khz) ? `${khz} kHz` : `${khz.toFixed(1)} kHz`;
-	});
+	const sampleRateLabel = $derived(formatSampleRate(sampleRate));
 
 	/** The values the compact chip has no room for, as its hover title. */
 	const detailTitle = $derived(

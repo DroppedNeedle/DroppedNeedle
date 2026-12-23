@@ -102,6 +102,12 @@ pub struct HeldFileResponse {
     pub track_title: Option<String>,
     pub file_format: Option<String>,
     pub duration_seconds: Option<f64>,
+    /// Sample rate in Hz, when read from the file's header.
+    pub sample_rate: Option<i64>,
+    /// Bit depth for lossless containers, when read from the file's header.
+    pub bit_depth: Option<i64>,
+    /// Audio bitrate in kbps, when read from the file's header.
+    pub bit_rate: Option<i64>,
     pub expected_duration_seconds: Option<f64>,
     /// What the check that held it saw: the title and artist AcoustID heard
     /// or the file's tags name, and AcoustID's score.
@@ -141,6 +147,9 @@ impl From<HeldFile> for HeldFileResponse {
             track_title: file.pairing.track_title,
             file_format: file.file_format,
             duration_seconds: file.duration_seconds,
+            sample_rate: file.sample_rate,
+            bit_depth: file.bit_depth,
+            bit_rate: file.bit_rate,
             expected_duration_seconds: file.pairing.expected_duration_seconds,
             evidence_title: file.evidence_title,
             evidence_artist: file.evidence_artist,

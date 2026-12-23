@@ -93,3 +93,51 @@ export function getGreeting(): string {
 	if (hour < 18) return 'Good afternoon';
 	return 'Good evening';
 }
+
+const LOSSLESS_FORMATS = new Set(['flac', 'alac', 'wav', 'aiff', 'dsd', 'ape', 'wv', 'pcm']);
+
+export function formatSampleRate(hz: number | null | undefined): string {
+	if (hz == null || !Number.isFinite(hz) || hz <= 0) return '';
+	const khz = hz / 1000;
+	return Number.isInteger(khz) ? `${khz} kHz` : `${khz.toFixed(1)} kHz`;
+}
+
+export function formatAudioSpecs(
+	specs: {
+		format?: string | null;
+		bit_depth?: number | null;
+		sample_rate?: number | null;
+		bit_rate?: number | null;
+	},
+	options?: { includeFormat?: boolean }
+): string {
+	const rawFormat = specs.format?.trim() ?? '';
+	const normalized = rawFormat.toLowerCase();
+	const bitDepth =
+		specs.bit_depth != null && Number.isFinite(specs.bit_depth) && specs.bit_depth > 0
+			? specs.bit_depth
+			: null;
+	const bitRate =
+		specs.bit_rate != null && Number.isFinite(specs.bit_rate) && specs.bit_rate > 0
+			? specs.bit_rate
+			: null;
+	const sampleRate = formatSampleRate(specs.sample_rate);
+	const lossless = LOSSLESS_FORMATS.has(normalized) || bitDepth != null;
+
+	let detail = '';
+	if (lossless) {
+		if (bitDepth && sampleRate) detail = `${bitDepth}-bit / ${sampleRate}`;
+		else if (bitDepth) detail = `${bitDepth}-bit`;
+		else if (sampleRate) detail = sampleRate;
+	} else {
+		if (bitRate && sampleRate) detail = `${bitRate} kbps · ${sampleRate}`;
+		else if (bitRate) detail = `${bitRate} kbps`;
+		else if (sampleRate) detail = sampleRate;
+	}
+
+	if (options?.includeFormat && rawFormat) {
+		const fmt = rawFormat.toUpperCase();
+		return detail ? `${fmt} · ${detail}` : fmt;
+	}
+	return detail;
+}

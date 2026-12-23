@@ -20895,6 +20895,16 @@ export interface components {
             actions: components["schemas"]["HeldFileAction"][];
             /**
              * Format: int64
+             * @description Bit depth for lossless containers, when read from the file's header.
+             */
+            bit_depth?: number | null;
+            /**
+             * Format: int64
+             * @description Audio bitrate in kbps, when read from the file's header.
+             */
+            bit_rate?: number | null;
+            /**
+             * Format: int64
              * @description When it was held, in milliseconds.
              */
             created_at: number;
@@ -20932,6 +20942,11 @@ export interface components {
             recording_mbid?: string | null;
             release_mbid?: string | null;
             release_track_mbid?: string | null;
+            /**
+             * Format: int64
+             * @description Sample rate in Hz, when read from the file's header.
+             */
+            sample_rate?: number | null;
             /** @description `soulseek`, `usenet`, `plugin:<key>`, `upload` or `import_folder`. */
             source: string;
             source_task_id?: string | null;

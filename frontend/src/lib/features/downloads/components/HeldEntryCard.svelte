@@ -21,6 +21,7 @@
 	import { withBasePath } from '$lib/utils/basePath';
 
 	import HeldFileRow from './HeldFileRow.svelte';
+	import { summarizeHeldFilesAudio } from './heldAudio';
 	import { keptUntil, nextTry } from './heldExpiry';
 
 	type HeldFileAction = components['schemas']['HeldFileAction'];
@@ -88,10 +89,12 @@
 		entry.album_title || (name && name !== LOOSE_UNIT ? name : folder) || fileName || ''
 	);
 	const title = $derived(guess || 'Held files');
+	const audioSummary = $derived(single ? null : summarizeHeldFilesAudio(files));
 	const subtitle = $derived(
 		[
 			entry.artist_name,
 			`${files.length} ${files.length === 1 ? 'file' : 'files'}`,
+			audioSummary,
 			ORIGINS[entry.origin]
 		]
 			.filter(Boolean)
@@ -217,7 +220,7 @@
 					{/if}
 				</h3>
 			{/if}
-			<p class="mt-1 font-mono text-xs tracking-wide text-muted uppercase">
+			<p class="mt-1 font-mono text-xs tracking-wide text-muted uppercase tabular-nums">
 				{subtitle} · <span class="whitespace-nowrap">{expiry}</span>
 			</p>
 			{#if retrying}

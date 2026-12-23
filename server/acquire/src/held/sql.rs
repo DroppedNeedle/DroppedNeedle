@@ -16,7 +16,8 @@ droppedneedle_kernel::sql! {
              release_track_mbid, recording_mbid, disc_number, track_number, track_title, \
              file_format, duration_seconds, expected_duration_seconds, evidence_title, \
              evidence_artist, evidence_score, source, source_task_id, reason, reason_detail, \
-             created_at, file_size, file_modified_at FROM acquire_held_files";
+             created_at, file_size, file_modified_at, sample_rate, bit_depth, bit_rate \
+             FROM acquire_held_files";
     /// The open entry of user `?1` (NULL for no user's) under key `?2`.
     pub(super) OPEN_ENTRY = "SELECT id FROM acquire_held_entries \
              WHERE user_id IS ?1 AND group_key = ?2 AND state IN " + OPEN;
@@ -45,9 +46,9 @@ droppedneedle_kernel::sql! {
              track_number, track_title, file_format, duration_seconds, \
              expected_duration_seconds, evidence_title, evidence_artist, evidence_score, \
              source, source_task_id, reason, reason_detail, state, created_at, file_size, \
-             file_modified_at) \
+             file_modified_at, sample_rate, bit_depth, bit_rate) \
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, \
-             ?17, ?18, ?19, ?20, 'held', ?21, ?22, ?23)";
+             ?17, ?18, ?19, ?20, 'held', ?21, ?22, ?23, ?24, ?25, ?26)";
     /// Open entries of owner `?1` (NULL for everyone), album `?2` and
     /// download `?3` (each NULL for any), newest first; with `?4`, an
     /// admin's view, entries of no user too.

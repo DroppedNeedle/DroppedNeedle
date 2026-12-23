@@ -740,6 +740,10 @@ const SHIPPED: &[(&str, &str)] = &[
         "0238_playlist_track_batches.sql",
         "2e9a55cca1d41a91d963530a0c693c54a038e6d86945fe45cb14bea8008f1794",
     ),
+    (
+        "0239_acquire_held_audio_specs.sql",
+        "06de7740cd3bf737323f4dcb829ae31cb79aecc8dadee2a588af65e7326e264d",
+    ),
 ];
 
 /// 0232 adds `local_albums.indexed_track_count`, backfills it from indexed
@@ -2964,7 +2968,9 @@ fn playlist_track_batches_upgrade_rebuilds_items_and_keeps_rows() {
              FROM acquire_discovery_batch_items WHERE batch_id = 'b1'",
             []
         ),
-        ["17:a0000000-0000-4000-8000-000000000001:A0000000-0000-4000-8000-000000000001:null:null:2:3"],
+        [
+            "17:a0000000-0000-4000-8000-000000000001:A0000000-0000-4000-8000-000000000001:null:null:2:3"
+        ],
         "existing album batch item preserves rowid and backfills lowercased item_key"
     );
 
@@ -3002,7 +3008,10 @@ fn playlist_track_batches_upgrade_rebuilds_items_and_keeps_rows() {
     // Cascade delete from auth_users cleans up both tables.
     conn.execute("DELETE FROM auth_users WHERE id = 'u1'", [])
         .unwrap();
-    assert_eq!(scalar(&conn, "SELECT COUNT(*) FROM acquire_discovery_batches"), 0);
+    assert_eq!(
+        scalar(&conn, "SELECT COUNT(*) FROM acquire_discovery_batches"),
+        0
+    );
     assert_eq!(
         scalar(&conn, "SELECT COUNT(*) FROM acquire_discovery_batch_items"),
         0
@@ -15986,4 +15995,61 @@ fn sentinel_sees_only_its_album(kept: &[(String, String, String)]) {
     drop(grid_stmt);
     db.execute_batch("ROLLBACK TO rule_grid; RELEASE rule_grid")
         .expect("grid rollback");
+}
+
+/// 0239 adds nullable `sample_rate`, `bit_depth`, and `bit_rate` columns to
+/// `acquire_held_files`: pre-migration rows survive with NULL specs and new
+/// inserts store integer audio properties.
+#[test]
+fn held_audio_specs_upgrade_preserves_existing_rows() {
+    let at = MIGRATIONS
+        .iter()
+        .position(|migration| migration.version == 239)
+        .expect("migration 0239 must be registered");
+    let connection = migrate(
+        Connection::open_in_memory().unwrap(),
+        &Chain::new(&MIGRATIONS[..at], None),
+    )
+    .unwrap();
+    connection
+        .execute_batch(
+            "INSERT INTO auth_users (id, display_name, created_at) VALUES ('u1', 'One', 1);
+             INSERT INTO acquire_held_entries (id, user_id, origin, group_key, state, created_at, expires_at)
+             VALUES (1, 'u1', 'download', 'album:rg-1', 'held', 100, 200);
+             INSERT INTO acquire_held_files (id, entry_id, root, path, original_name, file_format, source, reason, state, created_at)
+             VALUES (10, 1, 'held', '10.flac', '01.flac', 'flac', 'soulseek', 'weak_match', 'held', 100);",
+        )
+        .unwrap();
+
+    let connection = migrate(connection, &Chain::new(&MIGRATIONS[..=at], None)).unwrap();
+    assert_eq!(scalar(&connection, "PRAGMA user_version"), 239);
+
+    let pre: (Option<String>, Option<i64>, Option<i64>, Option<i64>) = connection
+        .query_row(
+            "SELECT file_format, sample_rate, bit_depth, bit_rate FROM acquire_held_files WHERE id = 10",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+        )
+        .unwrap();
+    assert_eq!(
+        pre,
+        (Some("flac".to_owned()), None, None, None),
+        "pre-0239 held row survives with NULL audio specs"
+    );
+
+    connection
+        .execute(
+            "INSERT INTO acquire_held_files (id, entry_id, root, path, original_name, file_format, source, reason, state, created_at, sample_rate, bit_depth, bit_rate)
+             VALUES (11, 1, 'held', '11.flac', '02.flac', 'flac', 'soulseek', 'weak_match', 'held', 101, 48000, 24, 1520)",
+            [],
+        )
+        .unwrap();
+    let post: (Option<i64>, Option<i64>, Option<i64>) = connection
+        .query_row(
+            "SELECT sample_rate, bit_depth, bit_rate FROM acquire_held_files WHERE id = 11",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )
+        .unwrap();
+    assert_eq!(post, (Some(48_000), Some(24), Some(1520)));
 }

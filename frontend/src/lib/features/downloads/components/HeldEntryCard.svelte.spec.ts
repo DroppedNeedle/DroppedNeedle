@@ -79,7 +79,9 @@ describe('a leftover of the import folder', () => {
 		});
 		await renderWithQuery(HeldEntryCard, { entry: leftover });
 
-		await expect.element(page.getByText('2 files · Import folder', { exact: false })).toBeVisible();
+		await expect
+			.element(page.getByText('2 files · FLAC · Import folder', { exact: false }))
+			.toBeVisible();
 		await expect.element(page.getByText('Stays until you decide')).toBeVisible();
 
 		await page.getByRole('button', { name: 'Discard all' }).click();
@@ -182,5 +184,112 @@ describe('held file evidence copy', () => {
 		await expect
 			.element(page.getByText('AcoustID heard', { exact: false }))
 			.not.toBeInTheDocument();
+	});
+});
+
+describe('held file audio format and quality specs', () => {
+	function entryWithFiles(files: HeldFile[]): HeldEntry {
+		return {
+			id: 21,
+			origin: 'download',
+			state: 'held',
+			release_group_mbid: 'rg-21',
+			recording_mbid: null,
+			drop_item_id: null,
+			artist_name: 'The Jimi Hendrix Experience',
+			album_title: 'Electric Ladyland',
+			created_at: 1,
+			expires_at: null,
+			files
+		};
+	}
+
+	it('shows a lossless format chip and bit-depth / sample-rate specs beside the track title', async () => {
+		await renderWithQuery(HeldEntryCard, {
+			entry: entryWithFiles([
+				{
+					...file(1),
+					track_title: 'Valhalla Calling',
+					file_format: 'flac',
+					bit_depth: 24,
+					sample_rate: 48000,
+					bit_rate: 1520
+				}
+			])
+		});
+
+		await expect.element(page.getByText('1. Valhalla Calling')).toBeVisible();
+		await expect.element(page.getByText('FLAC', { exact: true })).toBeVisible();
+		await expect.element(page.getByText('24-bit / 48 kHz', { exact: true })).toBeVisible();
+	});
+
+	it('shows a lossy format chip and bitrate / sample-rate specs beside the track title', async () => {
+		await renderWithQuery(HeldEntryCard, {
+			entry: entryWithFiles([
+				{
+					...file(2),
+					original_name: '02 Voodoo Child.mp3',
+					track_title: 'Voodoo Child',
+					file_format: 'mp3',
+					bit_depth: null,
+					sample_rate: 44100,
+					bit_rate: 320
+				}
+			])
+		});
+
+		await expect.element(page.getByText('2. Voodoo Child')).toBeVisible();
+		await expect.element(page.getByText('MP3', { exact: true })).toBeVisible();
+		await expect.element(page.getByText('320 kbps · 44.1 kHz', { exact: true })).toBeVisible();
+	});
+
+	it('falls back to the format chip alone on pre-migration held files without stored specs', async () => {
+		await renderWithQuery(HeldEntryCard, {
+			entry: entryWithFiles([
+				{
+					...file(3),
+					track_title: 'Pre-Migration Track',
+					file_format: 'flac',
+					bit_depth: null,
+					sample_rate: null,
+					bit_rate: null
+				}
+			])
+		});
+
+		await expect.element(page.getByText('FLAC', { exact: true })).toBeVisible();
+		await expect.element(page.getByText('kHz', { exact: false })).not.toBeInTheDocument();
+		await expect.element(page.getByText('kbps', { exact: false })).not.toBeInTheDocument();
+	});
+
+	it('summarises uniform multi-file specs and labels mixed formats on collapsed cards', async () => {
+		await renderWithQuery(HeldEntryCard, {
+			entry: entryWithFiles([
+				{ ...file(1), file_format: 'flac', bit_depth: 16, sample_rate: 44100, bit_rate: 910 },
+				{ ...file(2), file_format: 'flac', bit_depth: 16, sample_rate: 44100, bit_rate: 940 }
+			])
+		});
+
+		await expect
+			.element(page.getByText('2 files · FLAC 16-bit / 44.1 kHz · Download', { exact: false }))
+			.toBeVisible();
+
+		await renderWithQuery(HeldEntryCard, {
+			entry: entryWithFiles([
+				{ ...file(3), file_format: 'flac', bit_depth: 16, sample_rate: 44100, bit_rate: 910 },
+				{
+					...file(4),
+					original_name: 'Odds/04.mp3',
+					file_format: 'mp3',
+					bit_depth: null,
+					sample_rate: 44100,
+					bit_rate: 320
+				}
+			])
+		});
+
+		await expect
+			.element(page.getByText('2 files · Mixed formats · Download', { exact: false }))
+			.toBeVisible();
 	});
 });

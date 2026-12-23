@@ -196,6 +196,9 @@ pub struct HeldFile {
     pub pairing: Pairing,
     pub file_format: Option<String>,
     pub duration_seconds: Option<f64>,
+    pub sample_rate: Option<i64>,
+    pub bit_depth: Option<i64>,
+    pub bit_rate: Option<i64>,
     pub evidence_title: Option<String>,
     pub evidence_artist: Option<String>,
     pub evidence_score: Option<f64>,
@@ -240,6 +243,9 @@ impl HeldFile {
             created_at: row.get(21)?,
             file_size: row.get(22)?,
             file_modified_at: row.get(23)?,
+            sample_rate: row.get(24)?,
+            bit_depth: row.get(25)?,
+            bit_rate: row.get(26)?,
         })
     }
 
@@ -325,6 +331,9 @@ pub struct NewFile {
     pub pairing: Pairing,
     pub file_format: Option<String>,
     pub duration_seconds: Option<f64>,
+    pub sample_rate: Option<i64>,
+    pub bit_depth: Option<i64>,
+    pub bit_rate: Option<i64>,
     pub evidence_title: Option<String>,
     pub evidence_artist: Option<String>,
     pub evidence_score: Option<f64>,
@@ -350,6 +359,9 @@ impl NewFile {
                 .rsplit_once('.')
                 .map(|(_, ext)| ext.to_ascii_lowercase()),
             duration_seconds: None,
+            sample_rate: None,
+            bit_depth: None,
+            bit_rate: None,
             evidence_title: None,
             evidence_artist: None,
             evidence_score: None,
@@ -507,6 +519,9 @@ impl<'c> HeldRows<'c> {
                     now,
                     file.file_size,
                     file.file_modified_at,
+                    file.sample_rate,
+                    file.bit_depth,
+                    file.bit_rate,
                 ],
             )?;
             held.push(Some(self.conn.last_insert_rowid()));

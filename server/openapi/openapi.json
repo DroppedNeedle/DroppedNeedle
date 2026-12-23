@@ -67218,6 +67218,22 @@
               "$ref": "#/components/schemas/HeldFileAction"
             }
           },
+          "bit_depth": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Bit depth for lossless containers, when read from the file's header."
+          },
+          "bit_rate": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Audio bitrate in kbps, when read from the file's header."
+          },
           "created_at": {
             "type": "integer",
             "format": "int64",
@@ -67317,6 +67333,14 @@
               "string",
               "null"
             ]
+          },
+          "sample_rate": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Sample rate in Hz, when read from the file's header."
           },
           "source": {
             "type": "string",

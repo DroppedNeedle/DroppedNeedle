@@ -20,11 +20,13 @@
 		createRecheckHeldMutation
 	} from '$lib/features/downloads/queries/HeldQueries.svelte';
 	import { formatCountdown } from '$lib/features/downloads/queries/downloadStatus';
+	import LibraryFormatBadge from '$lib/features/library/components/LibraryFormatBadge.svelte';
 	import { createFromAlbumMutation } from '$lib/features/requests/queries/RequestMutations.svelte';
 	import type { HeldEntry, HeldFile } from '$lib/features/downloads/queries/types';
 	import Button from '$lib/ui/Button.svelte';
 	import ConfirmDialog from '$lib/ui/ConfirmDialog.svelte';
 	import IconButton from '$lib/ui/IconButton.svelte';
+	import { formatAudioSpecs } from '$lib/utils/formatting';
 
 	import { keptUntil } from './heldExpiry';
 
@@ -71,6 +73,15 @@
 			? `${file.track_number ? `${file.track_number}. ` : ''}${file.track_title}`
 			: file.original_name
 	);
+	const audioSpecs = $derived(
+		formatAudioSpecs({
+			format: file.file_format,
+			bit_depth: file.bit_depth,
+			sample_rate: file.sample_rate,
+			bit_rate: file.bit_rate
+		})
+	);
+	const hasAudioMeta = $derived(Boolean(file.file_format || audioSpecs));
 
 	// What the check that held it saw, so the person decides informed.
 	const evidence = $derived.by(() => {
@@ -163,9 +174,31 @@
 	}
 </script>
 
+{#snippet audioQuality()}
+	{#if hasAudioMeta}
+		<span class="inline-flex flex-wrap items-center gap-1.5">
+			{#if file.file_format}
+				<LibraryFormatBadge format={file.file_format} size="badge-xs" />
+			{/if}
+			{#if audioSpecs}
+				<span class="font-mono text-[11px] whitespace-nowrap text-muted tabular-nums">
+					{audioSpecs}
+				</span>
+			{/if}
+		</span>
+	{/if}
+{/snippet}
+
 <div class="space-y-2">
 	{#if showTitle}
-		<p class="truncate text-sm font-semibold" title={file.original_name}>{title}</p>
+		<div class="flex flex-wrap items-center gap-x-2 gap-y-1">
+			<p class="min-w-0 max-w-full truncate text-sm font-semibold" title={file.original_name}>
+				{title}
+			</p>
+			{@render audioQuality()}
+		</div>
+	{:else if hasAudioMeta}
+		<div>{@render audioQuality()}</div>
 	{/if}
 	<p class="text-xs text-muted">
 		{file.reason_text}{#if evidence}{` ${evidence}.`}{/if}

@@ -52,7 +52,7 @@ use crate::landing::canonical_dirs;
 use crate::landing::confine;
 use crate::landing::matching::{FilePlan, FoundRelease, MatchSummary, plan};
 use crate::landing::ports::LandingLibrary;
-use crate::landing::probe::{Landing, probe_beneath};
+use crate::landing::probe::{LandedFile, Landing, probe_beneath};
 use crate::landing::specs::Target;
 use crate::reason::Reason;
 use crate::requests::models::RequestKind;
@@ -146,12 +146,35 @@ fn item_paths(unit: &extract::Unit) -> (String, Vec<String>) {
     (unit.folder_name.clone(), paths)
 }
 
+/// Probed audio properties carried onto a held file row.
+#[derive(Debug, Clone, Default)]
+struct HeldAudio {
+    file_format: Option<String>,
+    duration_seconds: Option<f64>,
+    sample_rate: Option<i64>,
+    bit_depth: Option<i64>,
+    bit_rate: Option<i64>,
+}
+
+impl HeldAudio {
+    fn from_landed(file: &LandedFile) -> Self {
+        Self {
+            file_format: Some(file.format.as_str().to_owned()),
+            duration_seconds: file.header.duration_seconds,
+            sample_rate: file.header.sample_rate.map(i64::from),
+            bit_depth: file.header.bit_depth.map(i64::from),
+            bit_rate: file.header.bitrate_kbps.map(i64::from),
+        }
+    }
+}
+
 /// What became of one file of an item.
 #[derive(Debug, Clone)]
 struct Fate {
     path: PathBuf,
     /// The release track it was paired to, when it was.
     pairing: Option<HeldPairing>,
+    audio: HeldAudio,
     outcome: FileFate,
 }
 
@@ -170,6 +193,16 @@ impl Fate {
         Self {
             path,
             pairing: None,
+            audio: HeldAudio::default(),
+            outcome: FileFate::Held(reason, detail.to_owned()),
+        }
+    }
+
+    fn held_file(file: &LandedFile, reason: Reason, detail: &str) -> Self {
+        Self {
+            path: file.path.clone(),
+            pairing: None,
+            audio: HeldAudio::from_landed(file),
             outcome: FileFate::Held(reason, detail.to_owned()),
         }
     }
@@ -1162,7 +1195,7 @@ impl DropImports {
         let fates: Vec<Fate> = landing
             .audio
             .iter()
-            .map(|file| Fate::held(file.path.clone(), reason, &detail))
+            .map(|file| Fate::held_file(file, reason, &detail))
             .chain(
                 landing
                     .unreadable
@@ -1389,6 +1422,7 @@ impl DropImports {
             fates.push(Fate {
                 path,
                 pairing,
+                audio: HeldAudio::from_landed(&landing.audio[file]),
                 outcome,
             });
         }
@@ -1574,6 +1608,7 @@ impl DropImports {
             fates.push(Fate {
                 path,
                 pairing: None,
+                audio: HeldAudio::from_landed(&landing.audio[file]),
                 outcome,
             });
         }
@@ -1761,6 +1796,11 @@ impl DropImports {
                 let identity = listed.get(&fate.path);
                 waiting.push(NewFile {
                     pairing: fate.pairing.clone().unwrap_or_default(),
+                    file_format: fate.audio.file_format.clone().or(file.file_format),
+                    duration_seconds: fate.audio.duration_seconds,
+                    sample_rate: fate.audio.sample_rate,
+                    bit_depth: fate.audio.bit_depth,
+                    bit_rate: fate.audio.bit_rate,
                     reason_detail: Some(detail.clone()).filter(|detail| !detail.is_empty()),
                     file_size: identity.map(|identity| identity.0),
                     file_modified_at: identity.map(|identity| identity.1),
@@ -2148,7 +2188,7 @@ fn all_waiting(
     let fates: Vec<Fate> = landing
         .audio
         .iter()
-        .map(|file| Fate::held(file.path.clone(), reason, &detail))
+        .map(|file| Fate::held_file(file, reason, &detail))
         .chain(
             landing
                 .samples
