@@ -569,7 +569,18 @@ fn measure(track: &sql::DueTrack, stop: &dyn Fn() -> bool) -> Measure {
         CheckedFile::Ready { file, before } => (file, before),
         CheckedFile::Wait { cause, missing } => return Measure::Wait { cause, missing },
     };
-    let found = loudness::analyse_until(file, Instant::now() + FILE_BUDGET, stop);
+    // A decoder that panics on one file's bytes costs that file, not the
+    // pass and the results it holds.
+    let found = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        loudness::analyse_until(file, Instant::now() + FILE_BUDGET, stop)
+    }))
+    .unwrap_or_else(|_| {
+        tracing::warn!(
+            track_id = track.id,
+            "a file's loudness measurement panicked; it is kept as unmeasurable"
+        );
+        Err(Unanalysed::Undecodable)
+    });
     if !matches!(found, Err(Unanalysed::Stopped)) && stat(file).ok() != Some(before) {
         return Measure::Changed;
     }

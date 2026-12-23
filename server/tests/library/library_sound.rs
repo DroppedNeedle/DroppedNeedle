@@ -15,9 +15,8 @@
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
-use droppedneedle_library::sound::Unanalysed;
 use droppedneedle_library::tags::TrackFile;
-use droppedneedle_sound::front::{MelStream, PATCH_LEN};
+use droppedneedle_sound::front::{FrontError, MelStream, PATCH_LEN, Resample};
 use droppedneedle_sound::{Analyser, Models, MusicnnEngine, analyse_file};
 
 fn fixtures() -> PathBuf {
@@ -198,20 +197,27 @@ fn a_file_gives_the_references_vector_and_tags() {
 
 /// An MP4 above 65,535 Hz can state a rate of 0 in its sample entry, whose
 /// 16.16 field cannot hold the real one. The fixture is a generated 96 kHz
-/// AAC tone with that field zeroed. It is refused as this file's fault
-/// instead of panicking in the resampler.
+/// AAC tone with that field zeroed: decoding recovers its real rate so
+/// analysis succeeds, while the resampler still refuses a 0 rate directly.
 #[test]
-fn a_file_stating_a_zero_sample_rate_is_refused_not_a_panic() {
+fn a_high_rate_mp4_with_zero_header_rate_is_analysed_and_zero_rate_is_refused() {
     let models = Models::load().expect("models load");
     let root = fixtures();
     let path = root.join("sound/aac_96k_zero_rate.m4a");
-    let found = analyse_file(
+    let sound = analyse_file(
         TrackFile::new(&root, &path),
         &models,
         Instant::now() + Duration::from_secs(60),
         &|| false,
+    )
+    .expect("96 kHz zero-rate MP4 analyses at its decoded rate");
+    assert_eq!(sound.patches, 1);
+    assert!(
+        (sound.seconds - 4.0).abs() < 0.2,
+        "unexpected duration: {} s",
+        sound.seconds
     );
-    assert!(matches!(found, Err(Unanalysed::Front(_))), "{found:?}");
+    assert!(matches!(Resample::new(0), Err(FrontError(_))));
 }
 
 /// When a sound pass finds no due tracks (`finish_pass`), it releases

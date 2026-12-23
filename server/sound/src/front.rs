@@ -104,9 +104,8 @@ pub struct Resample {
 
 impl Resample {
     /// A resampler for a stream at `rate`. At the model's own rate the
-    /// samples pass through. A rate of 0 is refused: an MP4 above 65,535 Hz
-    /// can state 0 in its sample entry, and rubato would size its output
-    /// for an infinite ratio.
+    /// samples pass through. A rate of 0 is refused rather than letting
+    /// rubato size its output for an infinite ratio.
     pub fn new(rate: u32) -> Result<Self, FrontError> {
         if rate == 0 {
             return Err(FrontError(

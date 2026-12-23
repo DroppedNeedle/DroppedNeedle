@@ -440,6 +440,10 @@ pub fn analyse_until(
     let mut reshaped = false;
     let mut packets = 0u32;
     let decoded = super::probe::decode_stream(at, format, |rate, channels, block| {
+        if rate == 0 {
+            ended = Some(Unanalysed::Undecodable);
+            return false;
+        }
         let meter = meter.get_or_insert_with(|| Meter::new(rate, channels as usize));
         if meter.filters.len() != channels as usize || meter.rate != rate {
             // A stream that changes shape mid-file is not measured.
@@ -587,6 +591,8 @@ mod tests {
         assert_eq!(meter.finish().loudness(), None, "silence");
 
         let deadline = Instant::now() + Duration::from_secs(60);
+        let fixtures =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../tests/fixtures/library");
         for name in [
             "management_full.flac",
             "management_full.mp3",
@@ -594,14 +600,28 @@ mod tests {
             "management_full.opus",
             "management_full.m4a",
         ] {
-            let fixtures =
-                std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../tests/fixtures/library");
             let path = fixtures.join(name);
             let measured = analyse(TrackFile::new(&fixtures, &path), deadline).expect(name);
             assert_eq!(measured.loudness(), None, "{name}");
             assert!(measured.peak < 1e-9, "{name}: {}", measured.peak);
             assert_eq!(peak_text(measured.peak), "0.000000", "{name}");
         }
+
+        // An MP4 above 65,535 Hz whose sample entry states rate 0 decodes at
+        // its real rate instead of feeding 0 Hz into the meter.
+        let high_rate = fixtures.join("sound/aac_96k_zero_rate.m4a");
+        let measured =
+            analyse(TrackFile::new(&fixtures, &high_rate), deadline).expect("96k zero-rate m4a");
+        assert!(
+            measured.loudness().is_some_and(f64::is_finite),
+            "expected finite loudness, got {:?}",
+            measured.loudness()
+        );
+        assert!(
+            (measured.seconds() - 4.0).abs() < 0.5,
+            "unexpected duration: {} s",
+            measured.seconds()
+        );
     }
 
     /// An album's loudness worked out from its tracks' stored buckets is

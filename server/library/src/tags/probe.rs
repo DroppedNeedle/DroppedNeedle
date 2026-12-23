@@ -76,19 +76,17 @@ pub fn probe(at: TrackFile<'_>) -> Result<AudioInfo, TagsError> {
     let opened = open_reader(at, format)?;
     let file_size_bytes = opened.size;
     let is_alac = opened.params.codec == CODEC_ID_ALAC;
-    let duration_seconds =
-        decode_count_duration(opened.reader, opened.params.clone()).map_err(|reason| {
-            TagsError::Probe {
-                path: path.display().to_string(),
-                reason,
-            }
+    let (duration_seconds, sample_rate) = decode_count_duration(opened.reader, opened.params)
+        .map_err(|reason| TagsError::Probe {
+            path: path.display().to_string(),
+            reason,
         })?;
     let bitrate = average_bitrate(file_size_bytes, duration_seconds);
     let bit_depth = bit_depth_for(at, format, is_alac);
     Ok(AudioInfo {
         duration_seconds,
         bitrate,
-        sample_rate: opened.sample_rate,
+        sample_rate,
         channels: opened.channels,
         file_format: format.as_str().to_owned(),
         file_size_bytes,
@@ -208,6 +206,12 @@ fn open_stream(
 /// frame carries exactly 1024 samples.
 fn probe_adts(at: TrackFile<'_>) -> Result<AudioInfo, TagsError> {
     let opened = open_reader(at, AudioFormat::Aac)?;
+    if opened.sample_rate == 0 {
+        return Err(TagsError::Probe {
+            path: at.path().display().to_string(),
+            reason: "stream has sample rate 0".to_owned(),
+        });
+    }
     let file_size_bytes = opened.size;
     let duration_seconds = probe_adts_duration(
         opened.reader,
@@ -231,10 +235,7 @@ fn probe_adts(at: TrackFile<'_>) -> Result<AudioInfo, TagsError> {
 fn decode_count_duration(
     mut reader: Box<dyn FormatReader>,
     params: AudioCodecParameters,
-) -> Result<f64, String> {
-    let sample_rate = params
-        .sample_rate
-        .ok_or_else(|| "stream has no sample rate".to_owned())?;
+) -> Result<(f64, u32), String> {
     let track_id = reader
         .default_track(TrackType::Audio)
         .map(|track| track.id)
@@ -243,6 +244,11 @@ fn decode_count_duration(
     let mut decoder = registry
         .make_audio_decoder(&params, &AudioDecoderOptions::default())
         .map_err(|error| error.to_string())?;
+    let mut sample_rate = decoder
+        .codec_params()
+        .sample_rate
+        .filter(|rate| *rate > 0)
+        .or_else(|| params.sample_rate.filter(|rate| *rate > 0));
     let mut frames: u64 = 0;
     loop {
         let packet = match reader.next_packet() {
@@ -256,13 +262,20 @@ fn decode_count_duration(
         }
         match decoder.decode(&packet) {
             Ok(decoded) => {
+                if sample_rate.is_none() {
+                    let rate = decoded.spec().rate();
+                    if rate > 0 {
+                        sample_rate = Some(rate);
+                    }
+                }
                 frames += decoded.frames() as u64;
             }
             Err(SymphoniaError::DecodeError(_)) | Err(SymphoniaError::ResetRequired) => continue,
             Err(error) => return Err(error.to_string()),
         }
     }
-    Ok(frames as f64 / f64::from(sample_rate))
+    let sample_rate = sample_rate.ok_or_else(|| "stream has sample rate 0".to_owned())?;
+    Ok((frames as f64 / f64::from(sample_rate), sample_rate))
 }
 
 /// How a streamed decode ended, short of a hard error.
@@ -328,14 +341,25 @@ pub fn decode_stream(
             Ok(decoded) => {
                 // Straight to f32: peaks and 24-bit sources keep their
                 // precision (an i16 detour would clip and round them).
-                let channels = decoded.spec().channels().count() as u32;
+                let spec = decoded.spec();
+                let rate = match spec.rate() {
+                    0 => opened.sample_rate,
+                    rate => rate,
+                };
+                if rate == 0 {
+                    return Err(TagsError::Decode {
+                        path: path.display().to_string(),
+                        reason: "stream has sample rate 0".to_owned(),
+                    });
+                }
+                let channels = spec.channels().count() as u32;
                 heard += decoded.frames() as u64;
                 largest = largest.max(decoded.frames() as u64);
                 block.clear();
                 block.resize(decoded.frames() * channels as usize, 0.0);
                 decoded.copy_to_slice_interleaved(&mut block);
                 any |= !block.is_empty();
-                if !sink(opened.sample_rate, channels.max(1), &block) {
+                if !sink(rate, channels.max(1), &block) {
                     break;
                 }
             }
@@ -385,8 +409,13 @@ pub(crate) fn decode_pcm_s16(
             reason: error.to_string(),
         })?;
     let mut reader = opened.reader;
-    let sample_cap =
-        max_seconds.map(|seconds| (seconds * f64::from(opened.sample_rate)).ceil() as usize);
+    let mut sample_rate = decoder
+        .codec_params()
+        .sample_rate
+        .filter(|rate| *rate > 0)
+        .or((opened.sample_rate > 0).then_some(opened.sample_rate));
+    let mut sample_cap = sample_rate
+        .and_then(|rate| max_seconds.map(|seconds| (seconds * f64::from(rate)).ceil() as usize));
     let mut samples = Vec::new();
     let mut partial = false;
     loop {
@@ -403,7 +432,21 @@ pub(crate) fn decode_pcm_s16(
             continue;
         }
         match decoder.decode(&packet) {
-            Ok(decoded) => append_interleaved(&mut samples, &decoded),
+            Ok(decoded) => {
+                if sample_rate.is_none() {
+                    let rate = decoded.spec().rate();
+                    if rate == 0 {
+                        return Err(TagsError::Decode {
+                            path: path.display().to_string(),
+                            reason: "stream has sample rate 0".to_owned(),
+                        });
+                    }
+                    sample_rate = Some(rate);
+                    sample_cap =
+                        max_seconds.map(|seconds| (seconds * f64::from(rate)).ceil() as usize);
+                }
+                append_interleaved(&mut samples, &decoded);
+            }
             Err(SymphoniaError::DecodeError(_)) | Err(SymphoniaError::ResetRequired) => {
                 partial = true;
                 continue;
@@ -423,12 +466,16 @@ pub(crate) fn decode_pcm_s16(
             reason: "decoder produced no samples".to_owned(),
         });
     }
+    let sample_rate = sample_rate.ok_or_else(|| TagsError::Decode {
+        path: path.display().to_string(),
+        reason: "stream has sample rate 0".to_owned(),
+    })?;
     if let Some(cap) = sample_cap {
         samples.truncate(cap * opened.channels as usize);
     }
     Ok(DecodedPcm {
         samples,
-        sample_rate: opened.sample_rate,
+        sample_rate,
         channels: opened.channels,
         partial,
     })

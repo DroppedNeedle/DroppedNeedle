@@ -992,6 +992,17 @@ fn probe_reads_each_fixture() {
         "ADTS duration {}",
         info.duration_seconds
     );
+
+    // An MP4 above 65,535 Hz whose sample entry writes sample rate 0
+    // recovers its real rate from the decoder.
+    let high_rate = tags::probe(track_file(&fixture("sound/aac_96k_zero_rate.m4a"))).unwrap();
+    assert_eq!(high_rate.sample_rate, 96_000, "96k zero-rate m4a");
+    assert!(
+        high_rate.duration_seconds.is_finite() && (high_rate.duration_seconds - 4.0).abs() < 0.5,
+        "96k zero-rate m4a duration {}",
+        high_rate.duration_seconds
+    );
+    assert!(high_rate.bitrate > 0, "96k zero-rate m4a bitrate");
 }
 
 // ---------------------------------------------------------------------------

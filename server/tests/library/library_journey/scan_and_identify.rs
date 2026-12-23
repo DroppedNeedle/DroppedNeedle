@@ -3037,24 +3037,32 @@ fn measure_loudness(library: &LibrarySetup) {
     assert!(report.finished, "{report:?}");
 }
 
-/// A sound engine that panics on every file it is given.
-struct PanickingEngine;
+/// A sound engine that panics on one named file and delegates the rest.
+struct PanickingEngine {
+    panic_on: &'static str,
+    inner: droppedneedle_sound::MusicnnEngine,
+}
 
 impl droppedneedle_library::sound::SoundEngine for PanickingEngine {
     fn ensure_loaded(&mut self) -> Result<(), String> {
-        Ok(())
+        self.inner.ensure_loaded()
     }
 
-    fn unload(&mut self) {}
+    fn unload(&mut self) {
+        self.inner.unload();
+    }
 
     fn analyse_file(
         &self,
-        _file: droppedneedle_library::tags::TrackFile<'_>,
-        _deadline: std::time::Instant,
-        _stop: &dyn Fn() -> bool,
+        file: droppedneedle_library::tags::TrackFile<'_>,
+        deadline: std::time::Instant,
+        stop: &dyn Fn() -> bool,
     ) -> Result<droppedneedle_library::sound::TrackSound, droppedneedle_library::sound::Unanalysed>
     {
-        panic!("a decoder bug")
+        if file.path().ends_with(self.panic_on) {
+            panic!("a decoder bug")
+        }
+        self.inner.analyse_file(file, deadline, stop)
     }
 }
 
@@ -3221,15 +3229,30 @@ async fn each_track_is_analysed_once_when_sound_analysis_is_on() {
         "an undecodable file is not read again"
     );
 
-    // A panic on one file costs that file, not the pass.
+    // A panic on one file costs that file, not the pass or the healthy
+    // tracks sharing its batch.
     plant(&music, "Panics/01.flac", "sound_44k_stereo.flac");
+    plant(&music, "Panics/02.flac", "sound_96k_mono.flac");
     rescan(&library).await;
+    let panicking_track = library
+        .scan_store
+        .track_at("music", "Panics/01.flac")
+        .unwrap()
+        .expect("panicking track indexed");
+    let healthy_track = library
+        .scan_store
+        .track_at("music", "Panics/02.flac")
+        .unwrap()
+        .expect("healthy track indexed");
     measure_loudness(&library);
     let survived = library
         .sound
         .pass(
             &mut Sweep::default(),
-            &mut PanickingEngine,
+            &mut PanickingEngine {
+                panic_on: "Panics/01.flac",
+                inner: droppedneedle_sound::MusicnnEngine::new(),
+            },
             &unpaced,
             &|| false,
             &idle,
@@ -3238,9 +3261,19 @@ async fn each_track_is_analysed_once_when_sound_analysis_is_on() {
         .expect("pass runs");
     assert_eq!(
         (survived.read, survived.kept, survived.finished),
-        (1, 1, true)
+        (2, 2, true)
     );
     assert_eq!(rows(SoundOutcome::Undecodable.as_str()), 2);
+    assert_eq!(rows("analysed"), 3);
+    assert_eq!(library.sound.track(&panicking_track).expect("reads"), None);
+    assert!(
+        library
+            .sound
+            .track(&healthy_track)
+            .expect("reads")
+            .is_some(),
+        "healthy sibling in the same batch is still analysed"
+    );
 
     std::fs::create_dir_all(music.join("Moved")).expect("mkdir");
     std::fs::rename(music.join("Tone/LP/01.flac"), music.join("Moved/01.flac")).expect("moved");
@@ -3318,7 +3351,7 @@ async fn each_track_is_analysed_once_when_sound_analysis_is_on() {
         (1, 1),
         "switched off, it stops at the next file"
     );
-    assert_eq!(rows("analysed"), 4, "and keeps its rows");
+    assert_eq!(rows("analysed"), 5, "and keeps its rows");
     assert_eq!(library.sound.vectors().expect("reads"), None);
 
     sound_switch(&library, true, true);
@@ -3331,7 +3364,7 @@ async fn each_track_is_analysed_once_when_sound_analysis_is_on() {
             .expect("paused still answers")
             .tracks
             .len(),
-        4
+        5
     );
 }
 
