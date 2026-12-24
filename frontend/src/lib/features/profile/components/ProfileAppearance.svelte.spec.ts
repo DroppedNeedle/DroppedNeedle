@@ -179,11 +179,6 @@ beforeEach(async () => {
 					field: 'content_hash'
 				});
 			}
-			if (pkg.css.includes('url(')) {
-				return apiError(400, 'CUSTOM_CSS_REFUSED', 'This CSS uses something that is not allowed.', {
-					problems: [{ what: 'function:url', line: 1 }]
-				});
-			}
 			const name = pkg.name.trim();
 			if (themes.some((candidate) => candidate.name.toLowerCase() === name.toLowerCase())) {
 				return apiError(409, 'CSS_THEME_NAME_TAKEN', 'You already have a theme with that name.');
@@ -680,6 +675,14 @@ describe('CSS themes', () => {
 		expect(api.calls('POST /api/v3/me/appearance/css-themes/import')).toEqual([]);
 		await expect.element(importDialog).not.toBeInTheDocument();
 
+		const oversized = new File(['x'.repeat(256 * 1024 + 1)], 'huge.json', {
+			type: 'application/json'
+		});
+		await fileInput.upload(oversized);
+		await expect.element(page.getByText('That file is larger than 256 KB.')).toBeVisible();
+		expect(api.calls('POST /api/v3/me/appearance/css-themes/import')).toEqual([]);
+		await expect.element(importDialog).not.toBeInTheDocument();
+
 		const good = {
 			schema_version: 1,
 			id: 'pkg-theme-001',
@@ -689,6 +692,8 @@ describe('CSS themes', () => {
 			css: ':root { --dn-pkg: 7px; }',
 			description: 'extra fields are dropped'
 		};
+		// Switch to Shared first so importing proves it brings the new theme into view under Mine.
+		await page.getByRole('radiogroup', { name: 'Theme list' }).getByText('Shared (0)').click();
 		await fileInput.upload(
 			new File([JSON.stringify(good)], 'package.json', { type: 'application/json' })
 		);

@@ -1,7 +1,12 @@
 // Profile-only CSS theme queries and mutations. Kept apart from
 // appearance.svelte.ts so the signed-in shell (which applies saved appearance
 // on Home) never pulls theme CRUD into Home's initial bundle.
-import { createQuery, queryOptions, useQueryClient } from '@tanstack/svelte-query';
+import {
+	createQuery,
+	queryOptions,
+	useQueryClient,
+	type QueryClient
+} from '@tanstack/svelte-query';
 import { api } from '$lib/api/client';
 import { ApiError } from '$lib/api/errors';
 import { v3 } from '$lib/api/v3/endpoint';
@@ -39,7 +44,7 @@ export const getSharedCssThemesQuery = (enabled: () => boolean = () => true) =>
 	}));
 
 /** One of the caller's themes in full, for export. Never mounted as a screen query: export reads it fresh through `fetchMyCssTheme`. */
-export const getMyCssThemeQueryOptions = (themeId: string) =>
+const getMyCssThemeQueryOptions = (themeId: string) =>
 	queryOptions({
 		queryKey: AppearanceQueryKeyFactory.cssTheme(authStore.user?.id, themeId),
 		queryFn: ({ signal }) =>
@@ -52,8 +57,11 @@ export const getMyCssThemeQueryOptions = (themeId: string) =>
 	});
 
 /** Read one of the caller's themes in full, fresh from the server, for export. */
-export async function fetchMyCssTheme(themeId: string): Promise<CssTheme> {
-	return queryClient.fetchQuery({ ...getMyCssThemeQueryOptions(themeId), staleTime: 0 });
+export async function fetchMyCssTheme(
+	themeId: string,
+	client: QueryClient = queryClient
+): Promise<CssTheme> {
+	return client.fetchQuery({ ...getMyCssThemeQueryOptions(themeId), staleTime: 0 });
 }
 
 /** Snapshot CSS as one of the caller's named themes. */

@@ -7,6 +7,9 @@
 // extra fields in a file are dropped here.
 import type { CssTheme, CssThemePackage } from '$lib/features/profile/queries/cssThemes.svelte';
 
+/** Maximum package file size read from disk before parsing (256 KiB). */
+export const MAX_CSS_THEME_PACKAGE_BYTES = 256 * 1024;
+
 /** The package a theme exports as: exactly the six schema-v1 fields. */
 export function buildCssThemePackage(theme: CssTheme): CssThemePackage {
 	return {
@@ -57,7 +60,7 @@ export function parseCssThemePackage(text: string): CssThemePackage {
 	const record = parsed as Record<string, unknown>;
 	const integer = (field: string): number => {
 		const value = record[field];
-		if (typeof value !== 'number' || !Number.isInteger(value)) throw packageFieldError(field);
+		if (typeof value !== 'number' || !Number.isSafeInteger(value)) throw packageFieldError(field);
 		return value;
 	};
 	const string = (field: string): string => {

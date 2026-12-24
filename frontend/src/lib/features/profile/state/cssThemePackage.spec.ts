@@ -73,8 +73,10 @@ describe('CSS theme packages', () => {
 			missingCss,
 			{ ...packageShape, schema_version: '1' },
 			{ ...packageShape, schema_version: 1.5 },
+			{ ...packageShape, schema_version: 1e25 },
 			{ ...packageShape, id: 7 },
 			{ ...packageShape, revision: '3' },
+			{ ...packageShape, revision: 1e25 },
 			{ ...packageShape, content_hash: null },
 			{ ...packageShape, name: ['House Panels'] }
 		]) {

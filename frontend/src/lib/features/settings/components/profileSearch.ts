@@ -93,7 +93,8 @@ const SEARCH: Record<ProfileBlockId, SearchBlock> = {
 			['Use my CSS'],
 			['Live preview'],
 			['Save as theme', 'css themes presets saved'],
-			['Shared themes', 'share unshare fork']
+			['Shared themes', 'share unshare fork'],
+			['Theme packages', 'export import package json']
 		]
 	},
 	'discover-sections': {

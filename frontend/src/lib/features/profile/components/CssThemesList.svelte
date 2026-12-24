@@ -8,6 +8,7 @@
 	has unsaved edits; Undo lives on the toast owned by CustomCssSection.
 -->
 <script lang="ts">
+	import { useQueryClient } from '@tanstack/svelte-query';
 	import {
 		Download,
 		EyeOff,
@@ -35,6 +36,7 @@
 	import {
 		buildCssThemePackage,
 		cssThemePackageFileName,
+		MAX_CSS_THEME_PACKAGE_BYTES,
 		parseCssThemePackage
 	} from '$lib/features/profile/state/cssThemePackage';
 	import { toastStore } from '$lib/stores/toast';
@@ -76,6 +78,7 @@
 	const renameFormId = $props.id();
 	const forkFormId = `${renameFormId}-fork`;
 	const importFormId = `${renameFormId}-import`;
+	const queryClient = useQueryClient();
 	const updateMutation = createUpdateCssThemeMutation();
 	const deleteMutation = createDeleteCssThemeMutation();
 	const forkMutation = createForkSharedCssThemeMutation();
@@ -202,7 +205,7 @@
 		if (exportingId) return;
 		exportingId = theme.id;
 		try {
-			const detail = await fetchMyCssTheme(theme.id);
+			const detail = await fetchMyCssTheme(theme.id, queryClient);
 			const pkg = buildCssThemePackage(detail);
 			saveBlob(
 				new Blob([JSON.stringify(pkg, null, 2)], { type: 'application/json' }),
@@ -223,6 +226,10 @@
 		const file = input.files?.[0];
 		input.value = '';
 		if (!file) return;
+		if (file.size > MAX_CSS_THEME_PACKAGE_BYTES) {
+			toastStore.show({ message: 'That file is larger than 256 KB.', type: 'error' });
+			return;
+		}
 		let parsed: CssThemePackage;
 		try {
 			parsed = parseCssThemePackage(await file.text());
@@ -247,6 +254,7 @@
 			// replace the package name without touching the package.
 			const imported = await importMutation.mutateAsync({ ...importTarget, name: importName });
 			importTarget = null;
+			scope = 'mine';
 			toastStore.show({ message: `Imported as "${imported.name}".`, type: 'success' });
 		} catch (error) {
 			importError = cssThemeError(error);
@@ -329,7 +337,7 @@
 	}
 </script>
 
-<div class="mb-2 flex items-center gap-2 px-2">
+<div class="css-themes-head">
 	<SegmentedChoice label="Theme list" size="xs" options={scopeOptions} bind:value={scope} />
 	<input
 		type="file"
@@ -339,17 +347,15 @@
 		bind:this={packageInput}
 		onchange={importPackageFile}
 	/>
-	<span class="ml-auto">
-		<Button
-			variant="outline"
-			size="xs"
-			icon={Upload}
-			disabled={!allowed || importing}
-			onclick={() => packageInput?.click()}
-		>
-			Import package
-		</Button>
-	</span>
+	<Button
+		variant="outline"
+		size="xs"
+		icon={Upload}
+		disabled={!allowed || busy}
+		onclick={() => packageInput?.click()}
+	>
+		Import package
+	</Button>
 </div>
 
 {#if !allowed}

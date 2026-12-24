@@ -71,6 +71,15 @@
 }
 
 /* A page may set --css-rail-list-max to change this cap. */
+.css-themes-head {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	justify-content: space-between;
+	gap: 0.5rem;
+	margin-bottom: 0.5rem;
+	padding: 0 0.5rem;
+}
 .css-rail-list {
 	display: flex;
 	flex-direction: column;
@@ -99,6 +108,7 @@
 }
 
 @container (max-width: 39.99rem) {
+	.css-themes-head .btn,
 	.css-rail-list .btn,
 	.css-files .btn,
 	.css-footer .btn,
