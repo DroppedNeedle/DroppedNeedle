@@ -22,26 +22,26 @@
 		Bell,
 		Check,
 		Download,
-		Headphones,
 		History,
 		Link,
 		Music,
 		Radio,
 		Star,
 		Tag,
-		Tv,
 		Users,
 		X
 	} from 'lucide-svelte';
+	import JellyfinIcon from '$lib/media/icons/JellyfinIcon.svelte';
+	import ListenBrainzIcon from '$lib/media/icons/ListenBrainzIcon.svelte';
 	import { dismiss } from '$lib/features/discover/state/dismissedPrompts';
 	import type { ComponentType } from 'svelte';
-	import Button from '$lib/ui/Button.svelte';
+	import Button, { type KitIcon } from '$lib/ui/Button.svelte';
 	import Card from '$lib/ui/Card.svelte';
 	import IconButton from '$lib/ui/IconButton.svelte';
 
-	const serviceIcons: Record<string, ComponentType> = {
-		listenbrainz: Headphones,
-		jellyfin: Tv,
+	const serviceIcons: Record<string, KitIcon> = {
+		listenbrainz: ListenBrainzIcon,
+		jellyfin: JellyfinIcon,
 		'download-client': Download
 	};
 

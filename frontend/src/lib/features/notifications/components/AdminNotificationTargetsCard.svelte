@@ -4,9 +4,11 @@
 	ScrobbleServersCard with desktop table + mobile stacked rows.
 -->
 <script lang="ts">
-	import { Pencil, Plus, Send } from 'lucide-svelte';
+	import { Pencil, Plus, Send, Webhook } from 'lucide-svelte';
 	import { MediaQuery } from 'svelte/reactivity';
 	import { ApiError } from '$lib/api/errors';
+	import DiscordIcon from '$lib/media/icons/DiscordIcon.svelte';
+	import NtfyIcon from '$lib/media/icons/NtfyIcon.svelte';
 	import {
 		createDeleteAdminNotificationTargetMutation,
 		createTestAdminNotificationTargetMutation,
@@ -16,7 +18,7 @@
 	} from '$lib/features/notifications/queries/notifications.svelte';
 	import { toastStore } from '$lib/stores/toast';
 	import AsyncButton from '$lib/ui/AsyncButton.svelte';
-	import Button from '$lib/ui/Button.svelte';
+	import Button, { type KitIcon } from '$lib/ui/Button.svelte';
 	import Card from '$lib/ui/Card.svelte';
 	import ConfirmDialog from '$lib/ui/ConfirmDialog.svelte';
 	import QueryBoundary from '$lib/ui/QueryBoundary.svelte';
@@ -81,6 +83,12 @@
 		toastStore.show({ message: `${target.name} removed`, type: 'success' });
 	}
 
+	function kindIcon(kind: AdminTargetView['kind']): KitIcon {
+		if (kind === 'ntfy') return NtfyIcon;
+		if (kind === 'discord') return DiscordIcon;
+		return Webhook;
+	}
+
 	function targetDetail(target: AdminTargetView): string {
 		if (target.kind === 'ntfy') return target.ntfy_topic ?? '';
 		return target.url_display;
@@ -127,6 +135,7 @@
 						{#each answer.targets as target (target.id)}
 							{@const chip = targetStatusChip(target)}
 							{@const errLine = describeDeliveryError(target.last_error_code)}
+							{@const KindIcon = kindIcon(target.kind)}
 							<li>
 								{#if open === target.id}
 									{@render form(target)}
@@ -134,8 +143,14 @@
 									<div class="dn-targets__row">
 										<div class="dn-targets__cell">
 											<span class="dn-targets__name">{target.name}</span>
-											<span class="dn-targets__sub" title={targetDetail(target)}>
-												{kindLabel(target.kind)} · {targetDetail(target)}
+											<span
+												class="dn-targets__sub inline-flex items-center gap-1.5"
+												title={targetDetail(target)}
+											>
+												<KindIcon class="size-3.5 shrink-0" aria-hidden="true" />
+												<span class="truncate">
+													{kindLabel(target.kind)} · {targetDetail(target)}
+												</span>
 											</span>
 											<span class="dn-targets__facts">
 												{chip.label} · {eventSummary(target)} · Last sent {formatLastSent(
@@ -189,6 +204,7 @@
 								{#each answer.targets as target (target.id)}
 									{@const chip = targetStatusChip(target)}
 									{@const errLine = describeDeliveryError(target.last_error_code)}
+									{@const KindIcon = kindIcon(target.kind)}
 									{#if open === target.id}
 										<tr>
 											<td colspan="6">{@render form(target)}</td>
@@ -206,7 +222,12 @@
 													{/if}
 												</span>
 											</td>
-											<td class="dn-targets__mono">{kindLabel(target.kind)}</td>
+											<td class="dn-targets__mono">
+												<span class="inline-flex items-center gap-1.5">
+													<KindIcon class="size-3.5 shrink-0" aria-hidden="true" />
+													{kindLabel(target.kind)}
+												</span>
+											</td>
 											<td class="text-sm text-muted">{eventSummary(target)}</td>
 											<td><StatusChip size="xs" tone={chip.tone}>{chip.label}</StatusChip></td>
 											<td class="dn-targets__mono">{formatLastSent(target.last_sent_at)}</td>

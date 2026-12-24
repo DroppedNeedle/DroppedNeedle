@@ -3,15 +3,11 @@
 	waits for Save.
 -->
 <script lang="ts">
-	import {
-		AudioLines,
-		ChevronDown,
-		ChevronUp,
-		GripVertical,
-		HardDriveDownload,
-		Puzzle,
-		Rss
-	} from 'lucide-svelte';
+	import { ChevronDown, ChevronUp, GripVertical, Puzzle, Rss } from 'lucide-svelte';
+	import DeezerIcon from '$lib/media/icons/DeezerIcon.svelte';
+	import NzbgetIcon from '$lib/media/icons/NzbgetIcon.svelte';
+	import SabnzbdIcon from '$lib/media/icons/SabnzbdIcon.svelte';
+	import SlskdIcon from '$lib/media/icons/SlskdIcon.svelte';
 
 	import {
 		getNzbgetConfigQuery,
@@ -20,6 +16,7 @@
 		createSaveSourcePriorityMutation
 	} from '$lib/features/downloads/queries/DownloadClientsQueries.svelte';
 	import { getPluginSourcesQuery } from '$lib/features/settings/queries/plugins/PluginSourceQueries.svelte';
+	import type { KitIcon } from '$lib/ui/Button.svelte';
 	import IconButton from '$lib/ui/IconButton.svelte';
 	import QueryBoundary from '$lib/ui/QueryBoundary.svelte';
 	import SaveBar from '$lib/ui/SaveBar.svelte';
@@ -44,9 +41,9 @@
 	// configured and enabled, NZBGet when it is.
 	const usenetClient = $derived(sabnzbdActive ? 'SABnzbd' : nzbgetActive ? 'NZBGet' : '');
 
-	const META: Record<string, { label: string; sub: string; icon: typeof Rss }> = {
-		soulseek: { label: 'Soulseek', sub: 'slskd', icon: HardDriveDownload },
-		deezer: { label: 'Deezer', sub: 'Deemix', icon: AudioLines }
+	const META: Record<string, { label: string; sub: string; icon: KitIcon }> = {
+		soulseek: { label: 'Soulseek', sub: 'slskd', icon: SlskdIcon },
+		deezer: { label: 'Deezer', sub: 'Deemix', icon: DeezerIcon }
 	};
 
 	const pluginLabels = $derived(
@@ -102,9 +99,19 @@
 		}
 	);
 
-	function metaFor(source: string) {
+	function metaFor(source: string): {
+		label: string;
+		sub: string;
+		icon: KitIcon;
+		missing: boolean;
+	} {
 		if (source === 'usenet')
-			return { label: 'Usenet', sub: usenetClient, icon: Rss, missing: false };
+			return {
+				label: 'Usenet',
+				sub: usenetClient,
+				icon: sabnzbdActive ? SabnzbdIcon : nzbgetActive ? NzbgetIcon : Rss,
+				missing: false
+			};
 		const base = META[source];
 		if (base) return { ...base, missing: false };
 		if (pluginLabels[source])

@@ -82,7 +82,9 @@
 </script>
 
 <script lang="ts">
-	import { Disc3, ExternalLink as OutIcon, Globe } from 'lucide-svelte';
+	import { Globe } from 'lucide-svelte';
+	import DiscogsIcon from '$lib/media/icons/DiscogsIcon.svelte';
+	import MusicBrainzIcon from '$lib/media/icons/MusicBrainzIcon.svelte';
 	import type { components } from '$lib/api/v3/openapi';
 	import { outsideLink } from '$lib/ui/outsideLink';
 	import IconButton from '$lib/ui/IconButton.svelte';
@@ -195,7 +197,7 @@
 			{/each}
 		</svg>
 	{:else if label === 'Discogs'}
-		<Disc3 class={size} aria-hidden="true" />
+		<DiscogsIcon class={size} />
 	{:else}
 		<Globe class={size} aria-hidden="true" />
 	{/if}
@@ -208,7 +210,7 @@
 				{#if musicbrainzUrl}
 					<li>
 						<a href={musicbrainzUrl} target="_blank" rel="noopener noreferrer">
-							<OutIcon class="size-4.5" aria-hidden="true" />
+							<MusicBrainzIcon class="size-4.5" />
 							MusicBrainz
 						</a>
 					</li>

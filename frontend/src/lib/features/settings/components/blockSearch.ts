@@ -2,11 +2,10 @@
 // settings inside it, as its page shows them, with the other words people
 // use for them. The words for each area are in `settingsSearch.ts` and
 // `profileSearch.ts`; a page loads only the areas it searches.
-import type { Component } from 'svelte';
 import type { KitIcon } from '$lib/ui/Button.svelte';
 import type { BlockId } from '../state/settingsPages';
 
-export type RowIcon = KitIcon | Component<{ class?: string }>;
+export type RowIcon = KitIcon;
 
 /** A setting's label on screen, then other words for it. */
 export type Setting = readonly [label: string, words?: string];

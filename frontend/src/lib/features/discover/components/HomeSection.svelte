@@ -16,7 +16,9 @@
 		TrackRef
 	} from '$lib/features/discover/queries/types';
 	import type { Snippet } from 'svelte';
-	import { X, Check, Music2, Tv, Sparkles, Search } from 'lucide-svelte';
+	import { X, Check, Sparkles, Search } from 'lucide-svelte';
+	import JellyfinIcon from '$lib/media/icons/JellyfinIcon.svelte';
+	import ListenBrainzIcon from '$lib/media/icons/ListenBrainzIcon.svelte';
 	import SectionHead from '$lib/ui/SectionHead.svelte';
 	import PlaceMark from '$lib/features/album/components/PlaceMark.svelte';
 	import AddToLibraryButton from '$lib/features/library/components/AddToLibraryButton.svelte';
@@ -385,9 +387,9 @@
 			<div class="flex flex-col items-center gap-2 text-center">
 				<div class="mb-2">
 					{#if section.connect_service === 'listenbrainz'}
-						<Music2 class="h-5 w-5" />
+						<ListenBrainzIcon class="h-5 w-5" />
 					{:else if section.connect_service === 'jellyfin'}
-						<Tv class="h-5 w-5" />
+						<JellyfinIcon class="h-5 w-5" />
 					{:else}
 						<Sparkles class="h-5 w-5" />
 					{/if}

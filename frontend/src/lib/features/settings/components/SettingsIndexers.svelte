@@ -16,8 +16,10 @@
 		GripVertical,
 		Pencil,
 		Plus,
+		Search,
 		Trash2
 	} from 'lucide-svelte';
+	import ProwlarrIcon from '$lib/media/icons/ProwlarrIcon.svelte';
 
 	import {
 		createDeleteIndexerMutation,
@@ -223,12 +225,14 @@
 				{
 					value: 'indexers',
 					label: 'Your own indexers',
-					description: 'Newznab indexers, searched in your order.'
+					description: 'Newznab indexers, searched in your order.',
+					icon: Search
 				},
 				{
 					value: 'prowlarr',
 					label: 'Prowlarr',
-					description: 'One connection that searches all of its indexers.'
+					description: 'One connection that searches all of its indexers.',
+					icon: ProwlarrIcon
 				}
 			]}
 		/>

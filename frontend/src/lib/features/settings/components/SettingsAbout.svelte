@@ -17,8 +17,9 @@
 	} from '$lib/shell/version.svelte';
 	import SafeHtml from '$lib/ui/SafeHtml.svelte';
 	import { outsideLink } from '$lib/ui/outsideLink';
-	import { Calendar, Coffee, ExternalLink, RefreshCw, Tag } from 'lucide-svelte';
+	import { Calendar, ExternalLink, RefreshCw, Tag } from 'lucide-svelte';
 	import GitHubIcon from '$lib/media/icons/GitHubIcon.svelte';
+	import KofiIcon from '$lib/media/icons/KofiIcon.svelte';
 	import Button from '$lib/ui/Button.svelte';
 	import Card from '$lib/ui/Card.svelte';
 	import QueryBoundary from '$lib/ui/QueryBoundary.svelte';
@@ -241,7 +242,7 @@
 				<Button
 					variant="outline"
 					size="sm"
-					icon={Coffee}
+					icon={KofiIcon}
 					href={outsideLink('https://ko-fi.com/M4M41URGJO')}
 					target="_blank"
 					rel="noopener noreferrer"

@@ -1,13 +1,7 @@
 <script lang="ts">
-	import {
-		AudioLines,
-		Bird,
-		Clock3,
-		ListOrdered,
-		Newspaper,
-		Puzzle,
-		SkipForward
-	} from 'lucide-svelte';
+	import { Clock3, ListOrdered, Newspaper, Puzzle, SkipForward } from 'lucide-svelte';
+	import DeezerIcon from '$lib/media/icons/DeezerIcon.svelte';
+	import SlskdIcon from '$lib/media/icons/SlskdIcon.svelte';
 
 	import { NO_FALLBACK_COPY } from '$lib/features/downloads/components/acquisitionLabels';
 	import { formatSourceName } from './sourceName';
@@ -15,7 +9,7 @@
 	import { createTryNextSourceMutation } from '$lib/features/downloads/queries/DownloadMutations.svelte';
 	import type { DownloadSourceUpdate } from '$lib/features/downloads/queries/DownloadSSE.svelte';
 	import type { DownloadTask } from '$lib/features/downloads/queries/types';
-	import Button from '$lib/ui/Button.svelte';
+	import Button, { type KitIcon } from '$lib/ui/Button.svelte';
 
 	interface Props {
 		task: DownloadTask;
@@ -99,13 +93,13 @@
 
 	// The hero's panel names the source and lists only the facts this download has.
 	const sourceName = $derived(formatSourceName(source));
-	const SourceMark = $derived(
+	const SourceMark = $derived<KitIcon>(
 		source === 'soulseek'
-			? Bird
+			? SlskdIcon
 			: source === 'usenet'
 				? Newspaper
 				: source === 'deezer'
-					? AudioLines
+					? DeezerIcon
 					: Puzzle
 	);
 	const peer = $derived(source === 'soulseek' ? task.source_username || null : null);

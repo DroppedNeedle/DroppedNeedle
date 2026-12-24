@@ -5,10 +5,10 @@
 <svg
 	xmlns="http://www.w3.org/2000/svg"
 	viewBox="0 0 24 24"
-	fill="none"
+	fill="currentColor"
 	class={className}
 	{style}
 	aria-hidden="true"
 >
-	<polygon points="5.25,4 19.75,12 5.25,20" fill="currentColor" />
+	<path d="M12 2.25H6.35L12 12 6.35 21.75H12L17.65 12Z" />
 </svg>

@@ -15,7 +15,6 @@
 	import { withBasePath } from '$lib/utils/basePath';
 	import {
 		ChevronRight,
-		FileJson,
 		FileText,
 		FolderPlus,
 		Plus,
@@ -25,6 +24,7 @@
 		Upload
 	} from 'lucide-svelte';
 	import ListenBrainzIcon from '$lib/media/icons/ListenBrainzIcon.svelte';
+	import NavidromeIcon from '$lib/media/icons/NavidromeIcon.svelte';
 	import SpotifyIcon from '$lib/media/icons/SpotifyIcon.svelte';
 	import MadeForYouShelf from '$lib/features/playlists/components/MadeForYouShelf.svelte';
 	import SmartPlaylistShelf from '$lib/features/playlists/components/SmartPlaylistShelf.svelte';
@@ -213,7 +213,7 @@
 	let nspImport = $state<ReturnType<typeof NspImport> | null>(null);
 	let importItems = $derived<MenuItem[]>([
 		{ label: 'From a file', icon: FileText, onclick: () => (importOpen = true) },
-		{ label: 'Navidrome smart playlist', icon: FileJson, onclick: () => nspImport?.pick() },
+		{ label: 'Navidrome smart playlist', icon: NavidromeIcon, onclick: () => nspImport?.pick() },
 		...(spotifyLinked
 			? [
 					{

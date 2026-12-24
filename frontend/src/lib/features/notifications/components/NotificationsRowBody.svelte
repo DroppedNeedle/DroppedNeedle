@@ -6,6 +6,8 @@
 -->
 <script lang="ts">
 	import { RotateCcw, Send } from 'lucide-svelte';
+	import DiscordIcon from '$lib/media/icons/DiscordIcon.svelte';
+	import NtfyIcon from '$lib/media/icons/NtfyIcon.svelte';
 	import { ApiError } from '$lib/api/errors';
 	import {
 		createPatchMyNotificationEventsMutation,
@@ -249,7 +251,10 @@
 
 	<div class="dn-my-notify__section">
 		<div class="flex flex-wrap items-baseline justify-between gap-2">
-			<p class="dn-set-kicker">ntfy</p>
+			<p class="dn-set-kicker inline-flex items-center gap-1.5">
+				<NtfyIcon class="size-3.5 shrink-0" />
+				ntfy
+			</p>
 			{#if data.ntfy_server_host}
 				<span class="font-mono text-xs text-muted">{data.ntfy_server_host}</span>
 			{/if}
@@ -322,7 +327,10 @@
 	</div>
 
 	<div class="dn-my-notify__section">
-		<p class="dn-set-kicker">Discord</p>
+		<p class="dn-set-kicker inline-flex items-center gap-1.5">
+			<DiscordIcon class="size-3.5 shrink-0" />
+			Discord
+		</p>
 		{@render healthLine(data.discord, 'discord', true)}
 		<div class="dn-my-notify__input-row">
 			<div class="min-w-0 flex-1">
