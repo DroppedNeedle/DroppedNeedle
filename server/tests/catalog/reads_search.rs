@@ -2837,6 +2837,7 @@ async fn a_spotify_link_is_read_with_the_servers_app() {
     assert_eq!(body["tracks"][0]["musicbrainz_id"], "rec-opener");
     assert_eq!(musicbrainz_queries(&wire), vec!["isrc:QZAAA2600001"]);
     let body = search_for(app, "Opener https://spotify.link/ShortCode1").await;
+    assert_eq!(body["link"], "read", "{body}");
     assert_eq!(body["tracks"][0]["musicbrainz_id"], "rec-opener", "{body}");
     let sent = wire.sent();
     let token = sent
@@ -3230,6 +3231,8 @@ async fn links_to_services_switched_off_send_nothing() {
         "https://open.spotify.com/track/1a2B3c4D5e6F7g8H9i0JkL",
     )
     .await;
+    assert_eq!(body["link"], "needs_spotify", "{body}");
+    let body = search_for(app.clone(), "https://spotify.link/ShortCode1").await;
     assert_eq!(body["link"], "needs_spotify", "{body}");
     let body = search_for(app, "https://youtu.be/hTWKbfoikeg").await;
     assert_eq!(body["link"], "unreadable", "{body}");

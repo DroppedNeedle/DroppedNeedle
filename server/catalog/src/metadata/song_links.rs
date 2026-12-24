@@ -10,10 +10,12 @@
 //! guess. A song whose ISRC MusicBrainz files under nothing is looked for by
 //! name too, as many are listed without their ISRCs. Spotify is read with the
 //! server's Spotify app, without anyone's sign-in, and YouTube only while it
-//! is switched on. A Spotify short link takes one hop to `spotify.app.link`
-//! and counts only when that page names one Spotify track. Ids must match
-//! each service's pattern, and logs carry `service:id`, never the link.
+//! is switched on. A Spotify short link follows at most one hop to
+//! `spotify.app.link` and counts only when it leads to one Spotify track. Ids
+//! must match each service's pattern, and logs carry `service:id`, never the
+//! link.
 
+use std::borrow::Cow;
 use std::fmt;
 use std::time::Duration;
 
@@ -385,58 +387,58 @@ impl Catalog {
         priority: RequestPriority,
     ) -> Result<Option<SongClue>, ProviderError> {
         let upstream = self.upstream();
-        Ok(match link {
-            SongLink::YouTube(id) => upstream
-                .youtube()
-                .oembed(id, priority)
-                .await?
-                .map(|video| video_clue(&video.title, &video.author_name)),
-            SongLink::AppleMusic { id, country } => upstream
-                .itunes()
-                .lookup_song(*id, country, priority)
-                .await?
-                .map(|song| SongClue {
-                    isrc: None,
-                    title: song.track_name,
-                    artist: song.artist_name,
-                    duration_secs: song.track_time_millis.map(|ms| ms / 1000),
-                }),
-            SongLink::Spotify(_) | SongLink::SpotifyShort(_) => {
-                let Some(app) = spotify else {
+        let id = match link {
+            SongLink::YouTube(id) => {
+                return Ok(upstream
+                    .youtube()
+                    .oembed(id, priority)
+                    .await?
+                    .map(|video| video_clue(&video.title, &video.author_name)));
+            }
+            SongLink::AppleMusic { id, country } => {
+                return Ok(upstream
+                    .itunes()
+                    .lookup_song(*id, country, priority)
+                    .await?
+                    .map(|song| SongClue {
+                        isrc: None,
+                        title: song.track_name,
+                        artist: song.artist_name,
+                        duration_secs: song.track_time_millis.map(|ms| ms / 1000),
+                    }));
+            }
+            SongLink::Spotify(id) => Cow::Borrowed(id.as_str()),
+            SongLink::SpotifyShort(code) => {
+                if spotify.is_none() {
+                    return Ok(None);
+                }
+                let Some(id) = upstream.spotify().short_link(code, priority).await? else {
                     return Ok(None);
                 };
-                let id = match link {
-                    SongLink::SpotifyShort(code) => {
-                        match upstream.spotify().short_link(code, priority).await? {
-                            Some(id) => id,
-                            None => return Ok(None),
-                        }
-                    }
-                    SongLink::Spotify(id) => id.clone(),
-                    _ => return Ok(None),
-                };
-                let read = upstream.spotify().app_track(
-                    &app.client_id,
-                    app.client_secret.expose(),
-                    &id,
-                    priority,
-                );
-                match read.await {
-                    Ok(track) => Some(SongClue {
-                        isrc: track.external_ids.and_then(|ids| ids.isrc),
-                        title: track.name,
-                        artist: track
-                            .artists
-                            .into_iter()
-                            .find_map(|artist| artist.name)
-                            .unwrap_or_default(),
-                        duration_secs: track.duration_ms.map(|ms| ms / 1000),
-                    }),
-                    Err(ProviderError::NotFound { .. }) => None,
-                    Err(error) => return Err(error),
-                }
+                Cow::Owned(id)
             }
-        })
+        };
+        let Some(app) = spotify else {
+            return Ok(None);
+        };
+        let read =
+            upstream
+                .spotify()
+                .app_track(&app.client_id, app.client_secret.expose(), &id, priority);
+        match read.await {
+            Ok(track) => Ok(Some(SongClue {
+                isrc: track.external_ids.and_then(|ids| ids.isrc),
+                title: track.name,
+                artist: track
+                    .artists
+                    .into_iter()
+                    .find_map(|artist| artist.name)
+                    .unwrap_or_default(),
+                duration_secs: track.duration_ms.map(|ms| ms / 1000),
+            })),
+            Err(ProviderError::NotFound { .. }) => Ok(None),
+            Err(error) => Err(error),
+        }
     }
 }
 

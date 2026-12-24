@@ -56,6 +56,8 @@ pub struct Sent {
     pub headers: Vec<(String, String)>,
     /// The body.
     pub body: Body,
+    /// Whether the request restricted connections to publicly routable addresses.
+    pub public_only: bool,
     /// Whether the request used the direct always-blocked-filtered client.
     pub safe_lan: bool,
 }
@@ -177,6 +179,7 @@ impl Wire for ScriptedWire {
                         .map(|(name, value)| ((*name).to_owned(), value.clone()))
                         .collect(),
                     body: request.body.clone(),
+                    public_only: prepared.public_only,
                     safe_lan: prepared.safe_lan,
                 });
             match self.next(request.method, prepared.url) {

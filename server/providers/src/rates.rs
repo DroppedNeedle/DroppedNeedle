@@ -239,6 +239,17 @@ pub const RATES: &[RateRow] = &[
         url: "https://developer.spotify.com/documentation/web-api/concepts/rate-limits",
     },
     RateRow {
+        source: "spotify-links",
+        per_second: Rate::Fixed(2.0),
+        burst: 3,
+        max_in_flight: Some(2),
+        verified_on: "2026-12-24",
+        basis: "No documented limit: Spotify short links (spotify.link / spotify.app.link, \
+                Branch) resolved one hop per pasted link. Kept at 2 per second, two in flight, \
+                separate from the Spotify Web API row.",
+        url: "",
+    },
+    RateRow {
         source: "plextv",
         per_second: Rate::Fixed(1.0),
         burst: 5,

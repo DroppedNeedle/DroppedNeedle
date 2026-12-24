@@ -354,6 +354,7 @@ impl Providers {
         let spotify = spotify::SpotifyClient::new(
             executor(&spotify::SPEC, spotify::SOURCE),
             executor(&spotify::ACCOUNTS_SPEC, spotify::SOURCE),
+            executor(&spotify::LINKS_SPEC, spotify::LINKS_SOURCE),
             &endpoints.spotify_api,
             &endpoints.spotify_accounts,
             &endpoints.spotify_links,
