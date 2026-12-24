@@ -21,10 +21,14 @@ use crate::requests::models::ActionResponse;
 
 pub use droppedneedle_kernel::error::{SPOTIFY_NOT_LINKED, SPOTIFY_RECONNECT_NEEDED};
 
-/// The playlist did not come from Spotify.
+/// The playlist came from nowhere sync reads.
 pub const PLAYLIST_NOT_SYNCABLE: &str = "PLAYLIST_NOT_SYNCABLE";
 /// Spotify is turned off on this server.
 pub const SPOTIFY_OFF: &str = "SPOTIFY_OFF";
+/// The owner has not connected ListenBrainz.
+pub const LISTENBRAINZ_NOT_LINKED: &str = "LISTENBRAINZ_NOT_LINKED";
+/// ListenBrainz is turned off on this server.
+pub const LISTENBRAINZ_OFF: &str = "LISTENBRAINZ_OFF";
 /// The song was not moved off Spotify's album.
 pub const ALBUM_NOT_MOVED: &str = "ALBUM_NOT_MOVED";
 /// The moved song plays now, or is on another album.
@@ -37,7 +41,7 @@ impl From<PlaylistSyncError> for ApiError {
             PlaylistSyncError::NotFound => ApiError::not_found(),
             PlaylistSyncError::NotSyncable => conflict(
                 PLAYLIST_NOT_SYNCABLE,
-                "Only a playlist imported from Spotify can be kept in sync.",
+                "Only a playlist imported from Spotify or ListenBrainz can be kept in sync.",
             ),
             PlaylistSyncError::NotLinked => conflict(
                 SPOTIFY_NOT_LINKED,
@@ -50,6 +54,14 @@ impl From<PlaylistSyncError> for ApiError {
             PlaylistSyncError::SpotifyOff => {
                 conflict(SPOTIFY_OFF, "Spotify is turned off on this server.")
             }
+            PlaylistSyncError::ListenBrainzNotLinked => conflict(
+                LISTENBRAINZ_NOT_LINKED,
+                "ListenBrainz isn't connected. Connect it in Profile > Scrobbling.",
+            ),
+            PlaylistSyncError::ListenBrainzOff => conflict(
+                LISTENBRAINZ_OFF,
+                "ListenBrainz is turned off on this server.",
+            ),
             PlaylistSyncError::NotMoved => conflict(
                 ALBUM_NOT_MOVED,
                 "This song is already on the album Spotify lists it on.",

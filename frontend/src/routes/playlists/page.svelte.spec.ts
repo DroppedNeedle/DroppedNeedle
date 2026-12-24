@@ -18,7 +18,7 @@ import PlaylistsPage from './+page.svelte';
 type Sync = RouteData<'GET /api/v3/playlists/{playlist_id}/sync'>;
 
 const SYNC_OK: Sync = {
-	syncable: true,
+	source: 'spotify',
 	enabled: true,
 	whole_albums: false,
 	grant: 'not_needed',
@@ -26,7 +26,7 @@ const SYNC_OK: Sync = {
 	songs_left: 0,
 	hold: null,
 	failure: null,
-	spotify_off: false,
+	source_off: false,
 	checked_at: null
 };
 

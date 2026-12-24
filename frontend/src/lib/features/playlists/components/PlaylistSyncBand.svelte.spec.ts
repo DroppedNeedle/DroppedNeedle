@@ -6,12 +6,11 @@ import { authStore } from '$lib/stores/authStore.svelte';
 import { toAuthUser } from '$lib/features/auth/queries/types';
 import { toastStore } from '$lib/stores/toast';
 import PlaylistSyncBand from './PlaylistSyncBand.svelte';
-import { SYNC_FAILURES } from './syncStates';
 
 type Sync = RouteData<'GET /api/v3/playlists/{playlist_id}/sync'>;
 
 const OFF: Sync = {
-	syncable: true,
+	source: 'spotify',
 	enabled: false,
 	whole_albums: false,
 	grant: 'waiting',
@@ -19,7 +18,7 @@ const OFF: Sync = {
 	songs_left: 0,
 	hold: null,
 	failure: null,
-	spotify_off: false,
+	source_off: false,
 	checked_at: null
 };
 
@@ -90,13 +89,29 @@ describe('the sync band', () => {
 		await expect.element(page.getByRole('radio', { name: 'Whole albums' })).toBeChecked();
 	});
 
-	it.each(Object.entries(SYNC_FAILURES))('says %s in its own words', async (failure, text) => {
-		fakeApi({
-			'GET /api/v3/playlists/{playlist_id}/sync': {
-				...ON,
-				failure: failure as Sync['failure']
-			}
-		});
+	it.each([
+		{
+			source: 'spotify',
+			failure: 'needs_reconnect',
+			text: 'Reconnect Spotify in Profile > Linked accounts to sync Liked Songs.'
+		},
+		{
+			source: 'spotify',
+			failure: 'playlist_gone',
+			text: 'This playlist is no longer on your Spotify account.'
+		},
+		{
+			source: 'listenbrainz',
+			failure: 'not_linked',
+			text: "ListenBrainz isn't connected. Connect it in Profile > Scrobbling."
+		},
+		{
+			source: 'listenbrainz',
+			failure: 'unavailable',
+			text: "ListenBrainz couldn't be reached. Trying again later."
+		}
+	] as const)('says $source $failure in its own words', async ({ source, failure, text }) => {
+		fakeApi({ 'GET /api/v3/playlists/{playlist_id}/sync': { ...ON, source, failure } });
 		await renderWithQuery(PlaylistSyncBand, { playlistId: 'pl-1', isOwner: true });
 
 		await expect.element(page.getByText(text)).toBeVisible();

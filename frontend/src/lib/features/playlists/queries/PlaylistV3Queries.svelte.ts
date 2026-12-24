@@ -101,6 +101,7 @@ export const getPlaylistRequestStateQuery = (
 export type PlaylistSyncV3 = components['schemas']['PlaylistSync'];
 export type PlaylistSyncAttentionV3 = components['schemas']['PlaylistSyncAttention'];
 export type SyncFailureV3 = components['schemas']['SyncFailure'];
+export type SyncSourceV3 = components['schemas']['SyncSource'];
 
 /**
  * A playlist's Spotify sync, for its owner and editors. Sync events

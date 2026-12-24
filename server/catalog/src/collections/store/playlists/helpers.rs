@@ -23,7 +23,7 @@ use droppedneedle_kernel::entry_cover::entry_cover;
 const SUMMARY_COVER_COUNT: i64 = 4;
 
 /// Keep that playlist `playlist_id` took `song` as `entry_id` at `now`.
-fn insert_source_song(
+pub(super) fn insert_source_song(
     tx: &Transaction,
     playlist_id: &str,
     song: &SourceEntry,
@@ -735,7 +735,7 @@ pub(super) fn replace_from_source_on(
 
 /// Insert `entries` at `position` (clamped; None appends) and renumber.
 /// The caller holds their albums once it has written all it knows of them.
-fn place_entries(
+pub(super) fn place_entries(
     tx: &Transaction,
     playlist_id: &str,
     position: Option<usize>,

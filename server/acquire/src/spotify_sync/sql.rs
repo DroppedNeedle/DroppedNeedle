@@ -1,4 +1,4 @@
-//! The statements of Spotify sync: one row per synced playlist in
+//! The statements of playlist sync: one row per synced playlist in
 //! `acquire_playlist_syncs`, and the reads of the playlists and owners
 //! they belong to.
 
@@ -56,9 +56,13 @@ droppedneedle_kernel::sql! {
     /// Playlist `?1`'s pass failed with `?2`; the next is due at `?3`.
     pub(super) FAIL_PASS = "UPDATE acquire_playlist_syncs SET failure = ?2, \
          failures = failures + 1, next_check_at = ?3 WHERE playlist_id = ?1";
-    /// The synced playlists due by `?1`, soonest first.
-    pub(super) DUE = "SELECT playlist_id FROM acquire_playlist_syncs \
-         WHERE enabled = 1 AND next_check_at <= ?1 ORDER BY next_check_at, playlist_id";
+    /// The synced playlists due by `?1`, soonest first, with Spotify's only
+    /// while `?2`.
+    pub(super) DUE = "SELECT s.playlist_id FROM acquire_playlist_syncs s \
+         JOIN catalog_playlists p ON p.id = s.playlist_id \
+         WHERE s.enabled = 1 AND s.next_check_at <= ?1 \
+         AND (?2 OR p.source_ref NOT LIKE 'spotify:%') \
+         ORDER BY s.next_check_at, s.playlist_id";
     /// The Spotify sources of user `?1`'s synced playlists.
     pub(super) SYNCED_SOURCES = "SELECT p.source_ref FROM acquire_playlist_syncs s \
          JOIN catalog_playlists p ON p.id = s.playlist_id \
