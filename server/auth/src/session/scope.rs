@@ -74,6 +74,7 @@ pub const STATS_HEALTH_ALLOWLIST: &[&str] = &[
 pub const READ_ONLY_DENY_PREFIXES: &[&str] = &[
     "/api/v3/settings",
     "/api/v3/acquire/lidarr-import",
+    "/api/v3/acquire/listenbrainz",
     "/api/v3/acquire/spotify",
     "/api/v3/admin/backups",
     "/api/v3/admin/css-themes",
@@ -289,6 +290,7 @@ mod tests {
             "/api/v3/settings/library",
             "/api/v3/settings/connect-apps",
             "/api/v3/acquire/lidarr-import/config",
+            "/api/v3/acquire/listenbrainz/playlists",
             "/api/v3/acquire/spotify/auth/url",
             "/api/v3/acquire/spotify/settings",
             "/api/v3/admin/backups",

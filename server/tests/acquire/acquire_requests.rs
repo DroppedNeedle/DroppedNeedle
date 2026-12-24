@@ -21,8 +21,9 @@ use droppedneedle_kernel::runtime_config::{ConfigStore, Live};
 use droppedneedle_media::playback::listening::{ListeningStore, PrefsPatch};
 use droppedneedle_media::playback::listening_routes::MixGrants as _;
 use droppedneedle_media::playback::models::MixGrantState;
+use droppedneedle_providers::RequestPriority;
 use droppedneedle_providers::listenbrainz::playlists::{
-    RecommendationPlaylist, RecommendationTrack, RecommendedRecording,
+    PlaylistPage, RecommendationPlaylist, RecommendationTrack, RecommendedRecording, UserPlaylist,
 };
 use droppedneedle_providers::listenbrainz::{ListenBrainzCredentials, SimilarArtist, TopRecording};
 use futures_util::future::BoxFuture;
@@ -1919,11 +1920,19 @@ impl MixSources for FakeMix {
             }])
         })
     }
-    fn playlist_tracks<'a>(
+    fn user_playlists<'a>(
+        &'a self,
+        _creds: &'a ListenBrainzCredentials,
+        _priority: RequestPriority,
+    ) -> BoxFuture<'a, Result<Vec<UserPlaylist>, droppedneedle_providers::ProviderError>> {
+        Box::pin(async { Ok(Vec::new()) })
+    }
+    fn playlist<'a>(
         &'a self,
         _id: &'a str,
         _creds: &'a ListenBrainzCredentials,
-    ) -> BoxFuture<'a, Result<Vec<RecommendationTrack>, String>> {
+        _priority: RequestPriority,
+    ) -> BoxFuture<'a, Result<Option<PlaylistPage>, droppedneedle_providers::ProviderError>> {
         let track = |title: &str, rec: &str, artists: &[&str]| RecommendationTrack {
             title: title.to_owned(),
             creator: "Band".to_owned(),
@@ -1935,10 +1944,13 @@ impl MixSources for FakeMix {
             release_group_mbid: None,
         };
         Box::pin(async move {
-            Ok(vec![
-                track("One", MIX_REC_A, &[]),
-                track("Two", MIX_REC_B, &[MIX_ARTIST]),
-            ])
+            Ok(Some(PlaylistPage {
+                tracks: vec![
+                    track("One", MIX_REC_A, &[]),
+                    track("Two", MIX_REC_B, &[MIX_ARTIST]),
+                ],
+                ..PlaylistPage::default()
+            }))
         })
     }
     fn recommended_recordings<'a>(
@@ -1958,7 +1970,9 @@ impl MixSources for FakeMix {
         &'a self,
         _recs: &'a [String],
         _creds: &'a ListenBrainzCredentials,
-    ) -> BoxFuture<'a, Result<HashMap<String, String>, String>> {
+        _priority: RequestPriority,
+    ) -> BoxFuture<'a, Result<HashMap<String, String>, droppedneedle_providers::ProviderError>>
+    {
         Box::pin(async {
             Ok(HashMap::from([
                 (MIX_REC_A.to_owned(), MBID_A.to_owned()),
@@ -2257,6 +2271,284 @@ async fn a_weekly_mix_tops_up_with_the_persons_own_link() {
     let unlinked = builder.build_for_user("u-bob", true).await.unwrap();
     assert_eq!(unlinked.skipped, Some(SkipReason::NotLinked));
     assert_eq!(wire.sent().len(), sent.len(), "nothing was sent for Bob");
+}
+
+/// A linked person's own ListenBrainz playlists, the ones they made and
+/// the ones they edit, are listed with their own token (deduplicated across
+/// lists by lowercase id) and imported with songs in order, normalized MBIDs,
+/// malformed recording URIs skipped, and library copies linked immediately.
+/// Re-importing replaces entries in place while preserving the playlist id
+/// and custom name, and upstream 404/401/429 failures leave existing entries
+/// intact with typed status and Retry-After propagation.
+#[tokio::test]
+async fn a_listenbrainz_playlist_is_imported_once_with_its_songs() {
+    use droppedneedle_providers::listenbrainz::DEFAULT_BASE_URL;
+    use droppedneedle_providers::test_support::{Scripted, ScriptedWire};
+
+    const ROAD_TRIP: &str = "11111111-1111-4111-8111-111111111111";
+    const BAND_NIGHT: &str = "22222222-2222-4222-8222-222222222222";
+    const UNPLACED: &str = "33333333-3333-4333-8333-333333333333";
+    let (state, db, _) = setup().await;
+    let lb = |path: &str| format!("{DEFAULT_BASE_URL}/1/{path}");
+    let wire = Arc::new(ScriptedWire::new());
+    let list = |entries: &[(&str, &str, &str)]| {
+        let playlists: Vec<Value> = entries
+            .iter()
+            .map(|(id, title, creator)| {
+                json!({"playlist": {
+                    "identifier": format!("https://listenbrainz.org/playlist/{id}"),
+                    "title": title, "creator": creator, "track": []}})
+            })
+            .collect();
+        json!({"count": 100, "offset": 0, "playlist_count": playlists.len(), "playlists": playlists})
+            .to_string()
+    };
+    // Seed a local library copy of Karma Police so we verify immediate linking on import.
+    db.write("test.lb_owned_karma_police", |tx| {
+        tx.execute_batch(&format!(
+            "INSERT INTO local_artists (id, display_name, folded_name, kind, created_at, \
+               updated_at) VALUES ('ar-rh', 'Radiohead', 'radiohead', 'group', 0, 0);
+             INSERT INTO local_albums (id, root_id, grouping_key, title, title_folded, \
+               album_artist_id, grouping_source, created_at, updated_at) \
+               VALUES ('al-okc', 'r1', 'g-okc', 'OK Computer', 'ok computer', 'ar-rh', \
+               'automatic', 0, 0);
+             INSERT INTO local_tracks (id, local_album_id, root_id, file_path, relative_path, \
+               path_hash, file_size_bytes, file_mtime_ns, stat_revision, title, title_folded, \
+               album_title, album_title_folded, file_format, ingest_source, imported_at, \
+               membership_source, embedded_release_group_mbid, embedded_recording_mbid) \
+               VALUES ('t-karma', 'al-okc', 'r1', '/m/karma.flac', 'karma.flac', 'h-karma', 1, 0, \
+               's', 'Karma Police', 'karma police', 'OK Computer', 'ok computer', 'flac', 'scan', \
+               0, 'automatic', '{OK_COMPUTER}', '{KARMA_POLICE}');"
+        ))?;
+        Ok(())
+    })
+    .await
+    .expect("seed local track");
+    let road_trip_upper = ROAD_TRIP.to_ascii_uppercase();
+    // Duplicate playlist_id across own and collaborator lists (different case) must dedupe
+    // keeping the first occurrence.
+    wire.answer(
+        &lb("user/ada-lb/playlists"),
+        200,
+        &[],
+        list(&[(ROAD_TRIP, "Road trip", "ada-lb")]),
+    );
+    wire.answer(
+        &lb("user/ada-lb/playlists/collaborator"),
+        200,
+        &[],
+        list(&[
+            (&road_trip_upper, "Road trip duplicate", "other"),
+            (BAND_NIGHT, "Band night", "someone"),
+        ]),
+    );
+    let road_trip = json!({"playlist": {"title": " Road trip ", "creator": "ada-lb", "track": [
+        {"title": "Karma Police", "creator": "Radiohead", "album": "OK Computer",
+         "duration": 264_000,
+         "identifier": [format!("https://musicbrainz.org/recording/{}", KARMA_POLICE.to_ascii_uppercase())],
+         "extension": {"https://musicbrainz.org/doc/jspf#track": {"additional_metadata":
+             {"artists": [{"artist_mbid": RADIOHEAD.to_ascii_uppercase()}]}}}},
+        {"title": "Somewhere", "creator": "Someone",
+         "identifier": [format!("https://musicbrainz.org/recording/{UNPLACED}")]},
+        {"title": "Mystery", "creator": "Unknown",
+         "identifier": ["https://musicbrainz.org/recording/not-a-valid-mbid"]}]}});
+    let updated_road_trip = json!({"playlist": {"title": "Road trip v2", "creator": "ada-lb", "track": [
+        {"title": "Somewhere", "creator": "Someone",
+         "identifier": [format!("https://musicbrainz.org/recording/{UNPLACED}")]},
+        {"title": "Karma Police", "creator": "Radiohead", "album": "OK Computer",
+         "identifier": [format!("https://musicbrainz.org/recording/{KARMA_POLICE}")]}]}});
+    // ScriptedWire pops while len > 1 and repeats the last item, so queue
+    // all sequential answers for ROAD_TRIP up front:
+    // 1) initial import, 2) updated re-import, 3) 404 missing/private, 4) 401 revoked token.
+    wire.answer(
+        &lb(&format!("playlist/{ROAD_TRIP}")),
+        200,
+        &[],
+        road_trip.to_string(),
+    );
+    wire.answer(
+        &lb(&format!("playlist/{ROAD_TRIP}")),
+        200,
+        &[],
+        updated_road_trip.to_string(),
+    );
+    wire.answer(&lb(&format!("playlist/{ROAD_TRIP}")), 404, &[], "");
+    wire.answer(&lb(&format!("playlist/{ROAD_TRIP}")), 401, &[], "");
+    wire.on(
+        droppedneedle_providers::executor::Method::Post,
+        &lb("metadata/recording/"),
+        Scripted::Answer {
+            status: 200,
+            headers: Vec::new(),
+            body: include_bytes!("../fixtures/listenbrainz/recording_metadata_post.json").to_vec(),
+        },
+    );
+    let (_, playlists, builder) = live_mix(&state, &db, &wire).await;
+    let mix = MixRoutes {
+        requests: state.clone(),
+        mixer: builder,
+    };
+    let ada = Some(("u-ada", Role::User, "Ada"));
+    let listing = "/api/v3/acquire/listenbrainz/playlists";
+
+    let (status, listed) = call_mix(&mix, Method::GET, listing, ada, None).await;
+    assert_eq!(status, StatusCode::OK, "{listed}");
+    assert_eq!(
+        listed["playlists"],
+        json!([
+            {"id": ROAD_TRIP, "title": "Road trip", "creator": "ada-lb", "imported_as": null},
+            {"id": BAND_NIGHT, "title": "Band night", "creator": "someone", "imported_as": null},
+        ]),
+        "duplicate playlist_id across lists must be deduplicated keeping first occurrence"
+    );
+    let import = |id: &str| format!("{listing}/{id}/import");
+    // Pass uppercase playlist id to verify lowercasing before wire call and source_ref lookup.
+    let (status, made) = call_mix(&mix, Method::POST, &import(&road_trip_upper), ada, None).await;
+    assert_eq!(status, StatusCode::OK, "{made}");
+    let id = made["playlist_id"]
+        .as_str()
+        .expect("playlist id")
+        .to_owned();
+    let entries = playlists.owned_by("u-ada").tracks(&id).await.unwrap();
+    let songs: Vec<_> = entries
+        .iter()
+        .map(|entry| {
+            (
+                entry.track_name.as_str(),
+                entry.recording_mbid.as_deref(),
+                entry.album_id.as_deref(),
+                entry.artist_id.as_deref(),
+                entry.library_file_id.as_deref(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        songs,
+        [
+            (
+                "Karma Police",
+                Some(KARMA_POLICE),
+                Some(OK_COMPUTER),
+                Some(RADIOHEAD),
+                Some("t-karma"),
+            ),
+            ("Somewhere", Some(UNPLACED), None, None, None),
+            ("Mystery", None, None, None, None),
+        ],
+        "in order, with normalized MBIDs, malformed URI skipped, and owned song linked immediately"
+    );
+    let sent = wire.sent();
+    for sent in &sent {
+        let token = sent
+            .headers
+            .iter()
+            .find(|(name, _)| name.eq_ignore_ascii_case("authorization"))
+            .map(|(_, value)| value.as_str());
+        assert_eq!(token, Some("Token ada-token"), "{}", sent.url);
+    }
+    let metadata_post = sent
+        .iter()
+        .find(|req| req.url.path().ends_with("/1/metadata/recording/"))
+        .expect("recording metadata lookup sent");
+    let droppedneedle_providers::executor::Body::Json(metadata_bytes) = &metadata_post.body else {
+        panic!("expected json body, got {:?}", metadata_post.body);
+    };
+    let metadata_body: Value = serde_json::from_slice(metadata_bytes).expect("json body");
+    assert_eq!(
+        metadata_body["recording_mbids"],
+        json!([UNPLACED, KARMA_POLICE]),
+        "malformed JSPF recording URI must be filtered out before ListenBrainz batch lookup"
+    );
+
+    // Rename playlist locally, then re-import in place with updated tracks:
+    // keeps playlist id and custom name, replaces tracks in order, and links library copies.
+    playlists
+        .owned_by("u-ada")
+        .rename(&id, "My Custom Name")
+        .await
+        .expect("rename");
+    let (status, again) = call_mix(&mix, Method::POST, &import(ROAD_TRIP), ada, None).await;
+    assert_eq!(
+        (status, &again["playlist_id"]),
+        (StatusCode::OK, &json!(id)),
+        "re-import preserves existing playlist id"
+    );
+    let renamed = playlists
+        .owned_by("u-ada")
+        .get(&id)
+        .await
+        .unwrap()
+        .expect("playlist detail");
+    assert_eq!(
+        renamed.name, "My Custom Name",
+        "re-import preserves custom playlist name"
+    );
+    let updated_entries = playlists.owned_by("u-ada").tracks(&id).await.unwrap();
+    let updated_songs: Vec<_> = updated_entries
+        .iter()
+        .map(|entry| (entry.track_name.as_str(), entry.library_file_id.as_deref()))
+        .collect();
+    assert_eq!(
+        updated_songs,
+        [("Somewhere", None), ("Karma Police", Some("t-karma"))],
+        "re-import replaces entries in place and links library copies"
+    );
+
+    // 404 on Re-import returns 400 and never wipes the existing playlist.
+    let (status, missing) = call_mix(&mix, Method::POST, &import(ROAD_TRIP), ada, None).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{missing}");
+    assert_eq!(
+        playlists.owned_by("u-ada").tracks(&id).await.unwrap().len(),
+        2,
+        "404 on re-import must not wipe existing tracks"
+    );
+
+    // List now reports imported_as for ROAD_TRIP.
+    let (_, listed) = call_mix(&mix, Method::GET, listing, ada, None).await;
+    assert_eq!(listed["playlists"][0]["imported_as"], json!(id));
+
+    let bob = Some(("u-bob", Role::User, "Bob"));
+    let (status, refused) = call_mix(&mix, Method::GET, listing, bob, None).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{refused}");
+    let (status, refused) = call_mix(&mix, Method::POST, &import("not-an-id"), ada, None).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{refused}");
+
+    // 401 revoked token maps distinctly to 409 CONFLICT (not 503) and preserves existing playlist.
+    let (status, revoked) = call_mix(&mix, Method::POST, &import(ROAD_TRIP), ada, None).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{revoked}");
+    assert_eq!(
+        playlists.owned_by("u-ada").tracks(&id).await.unwrap().len(),
+        2,
+        "401 on re-import must not wipe existing tracks"
+    );
+
+    // 429 rate limited propagates retry_after into Unavailable::Provider (503).
+    wire.answer(
+        &lb(&format!("playlist/{BAND_NIGHT}")),
+        429,
+        &[("retry-after", "17")],
+        "",
+    );
+    let err = mix
+        .mixer
+        .import_listenbrainz_playlist("u-ada", BAND_NIGHT)
+        .await
+        .expect_err("429 must fail");
+    let api_err = droppedneedle_kernel::error::ApiError::from(err);
+    assert_eq!(api_err.status(), StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(api_err.code(), "PROVIDER_UNAVAILABLE");
+    let response = axum::response::IntoResponse::into_response(api_err);
+    let fault = response
+        .extensions()
+        .get::<droppedneedle_kernel::error::Fault>()
+        .expect("fault extension");
+    assert_eq!(
+        fault.unavailable(),
+        Some(droppedneedle_kernel::error::Unavailable::Provider {
+            provider: "listenbrainz",
+            retry_after: Some(17),
+        })
+    );
 }
 
 /// With no playlist of this week listed, only old ones, the Weekly Mix is

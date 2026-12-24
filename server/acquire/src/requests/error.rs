@@ -33,6 +33,13 @@ pub enum RequestsError {
     AlreadyInLibrary,
     /// The database stayed locked past its busy timeout. Retryable.
     Busy { operation: String },
+    /// An outside service, by its lowercase key, did not answer.
+    /// Retryable; the cause is for the log only.
+    Unavailable {
+        provider: &'static str,
+        retry_after: Option<u64>,
+        cause: String,
+    },
     /// Server fault. The cause is for the log only.
     Internal { cause: String },
 }

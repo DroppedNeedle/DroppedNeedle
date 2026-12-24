@@ -189,6 +189,7 @@ const EXPECTED: Record<keyof typeof EFFECTS, Sweep[]> = {
 	connectionsChanged: [
 		key(U, 'me', 'connections'),
 		key(U, 'spotify', 'link'),
+		key(U, 'listenbrainz', 'playlists'),
 		key(U, 'me', 'scrobble-status'),
 		key(U, 'layouts', 'home')
 	],

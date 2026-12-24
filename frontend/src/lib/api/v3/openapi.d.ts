@@ -96,6 +96,48 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v3/acquire/listenbrainz/playlists": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * The caller's own ListenBrainz playlists, each with the playlist here it
+         *     was imported to. `GET /api/v3/acquire/listenbrainz/playlists`.
+         */
+        get: operations["listenbrainz_playlists_handler"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v3/acquire/listenbrainz/playlists/{id}/import": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Import or re-import one of the caller's ListenBrainz playlists in place;
+         *     an already-imported playlist keeps its id, custom name, folder placement,
+         *     sharing, and cover while replacing its entries.
+         *     `POST /api/v3/acquire/listenbrainz/playlists/{id}/import`.
+         */
+        post: operations["import_listenbrainz_playlist_handler"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v3/acquire/nzbget/status": {
         parameters: {
             query?: never;
@@ -23704,6 +23746,28 @@ export interface components {
             /** @description ListenBrainz username. */
             username?: string;
         };
+        /** @description The playlist a ListenBrainz import created or updated. */
+        ListenBrainzImportResponse: {
+            playlist_id: string;
+        };
+        /** @description One ListenBrainz playlist, without its songs. */
+        ListenBrainzPlaylist: {
+            /** @description The ListenBrainz user who made it. */
+            creator: string;
+            /** @description Its ListenBrainz id, an MBID. */
+            id: string;
+            /** @description The playlist here it was imported to, when it was. */
+            imported_as?: string | null;
+            /** @description Its title, empty when it has none. */
+            title: string;
+        };
+        /**
+         * @description The caller's own ListenBrainz playlists: the ones they made, then the
+         *     ones they edit.
+         */
+        ListenBrainzPlaylistsResponse: {
+            playlists: components["schemas"]["ListenBrainzPlaylist"][];
+        };
         /** @description ListenBrainz settings: the switch for the app's ListenBrainz reads. */
         ListenBrainzSettings: {
             /**
@@ -36933,6 +36997,101 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["LidarrTestResponse"];
+                };
+            };
+        };
+    };
+    listenbrainz_playlists_handler: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ListenBrainzPlaylistsResponse"];
+                };
+            };
+            /** @description ListenBrainz is off or not connected */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description ListenBrainz rejected the caller's token */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description ListenBrainz did not answer */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    import_listenbrainz_playlist_handler: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description ListenBrainz playlist id */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ListenBrainzImportResponse"];
+                };
+            };
+            /** @description Not a playlist the caller can import */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description ListenBrainz rejected the caller's token */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description ListenBrainz did not answer */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
                 };
             };
         };

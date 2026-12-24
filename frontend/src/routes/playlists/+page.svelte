@@ -24,6 +24,7 @@
 		TriangleAlert,
 		Upload
 	} from 'lucide-svelte';
+	import ListenBrainzIcon from '$lib/media/icons/ListenBrainzIcon.svelte';
 	import SpotifyIcon from '$lib/media/icons/SpotifyIcon.svelte';
 	import MadeForYouShelf from '$lib/features/playlists/components/MadeForYouShelf.svelte';
 	import SmartPlaylistShelf from '$lib/features/playlists/components/SmartPlaylistShelf.svelte';
@@ -63,9 +64,10 @@
 	type Sort = 'recent' | 'name';
 
 	const connectionsQuery = getConnectionsQuery();
-	const spotifyLinked = $derived(
-		connectionsQuery.data?.connections.some((c) => c.service === 'spotify') ?? false
-	);
+	const linked = (service: string) =>
+		connectionsQuery.data?.connections.some((c) => c.service === service && c.enabled) ?? false;
+	const spotifyLinked = $derived(linked('spotify'));
+	const listenBrainzLinked = $derived(linked('listenbrainz'));
 
 	const query = getPlaylistListV3Query(() => authStore.isAuthenticated);
 	const createMutation = createPlaylistV3Mutation();
@@ -218,6 +220,15 @@
 						label: 'From Spotify',
 						icon: SpotifyIcon,
 						onclick: () => void goto(withBasePath('/playlists/spotify'))
+					}
+				]
+			: []),
+		...(listenBrainzLinked
+			? [
+					{
+						label: 'From ListenBrainz',
+						icon: ListenBrainzIcon,
+						onclick: () => void goto(withBasePath('/playlists/listenbrainz'))
 					}
 				]
 			: [])

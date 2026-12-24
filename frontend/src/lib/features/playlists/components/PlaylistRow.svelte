@@ -12,6 +12,7 @@
 	import { withBasePath } from '$lib/utils/basePath';
 	import { TriangleAlert } from 'lucide-svelte';
 	import JellyfinIcon from '$lib/media/icons/JellyfinIcon.svelte';
+	import ListenBrainzIcon from '$lib/media/icons/ListenBrainzIcon.svelte';
 	import NavidromeIcon from '$lib/media/icons/NavidromeIcon.svelte';
 	import PlexIcon from '$lib/media/icons/PlexIcon.svelte';
 	import SpotifyIcon from '$lib/media/icons/SpotifyIcon.svelte';
@@ -76,6 +77,8 @@
 				<span class="pl-row__source" style:--pl-source={sourceColor}>
 					{#if sourceType === 'spotify'}
 						<SpotifyIcon class="size-3" />
+					{:else if sourceType === 'listenbrainz'}
+						<ListenBrainzIcon class="size-3" />
 					{:else if sourceType === 'jellyfin'}
 						<JellyfinIcon class="size-3" />
 					{:else if sourceType === 'navidrome'}

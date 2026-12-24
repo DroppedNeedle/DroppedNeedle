@@ -2230,6 +2230,49 @@ impl OwnedPlaylists<'_> {
             .await
     }
 
+    /// Create or refresh a playlist imported from `source_ref` with `entries`
+    /// in one transaction. When a playlist for `(user_id, source_ref)` already
+    /// exists, its entries are replaced in place while keeping its id, custom
+    /// name, folder placement, sharing, and cover; otherwise a new playlist is
+    /// inserted with `entries` atomically so a failed write leaves nothing
+    /// behind. Returns the playlist's id.
+    pub async fn upsert_from_source(
+        &self,
+        name: &str,
+        source_ref: &str,
+        entries: Vec<NewEntry>,
+    ) -> Result<String, StoreError> {
+        let new_id = uuid::Uuid::new_v4().to_string();
+        let (owner_id, name, source_ref) = (
+            self.user_id.to_owned(),
+            name.to_owned(),
+            source_ref.to_owned(),
+        );
+        let now = self.store.db.now_ms();
+        self.store
+            .db
+            .write("playlists.upsert_from_source", move |tx| {
+                let existing: Option<String> = tx
+                    .query_row(
+                        sql::FIND_BY_SOURCE.text(),
+                        params![owner_id, source_ref],
+                        |row| row.get(0),
+                    )
+                    .optional()?;
+                if let Some(id) = existing {
+                    touch(tx, &id, &owner_id, now)?;
+                    tx.execute(sql::CLEAR_ENTRIES.text(), params![id])?;
+                    insert_entries(tx, &id, None, &entries, now)?;
+                    Ok(id)
+                } else {
+                    insert_playlist(tx, &new_id, &name, now, Some(&source_ref), &owner_id)?;
+                    insert_entries(tx, &new_id, None, &entries, now)?;
+                    Ok(new_id)
+                }
+            })
+            .await
+    }
+
     /// [`Self::create_with`] for an import that kept songs naming an album:
     /// the same write queues the job on `queue` that finds those albums.
     pub async fn create_identifying(

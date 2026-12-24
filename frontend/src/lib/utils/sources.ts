@@ -20,6 +20,7 @@ export function getSourceLabel(sourceType: string): string {
 	if (sourceType === 'plex') return 'Plex';
 	if (sourceType === 'youtube') return 'YouTube';
 	if (sourceType === 'spotify') return 'Spotify';
+	if (sourceType === 'listenbrainz') return 'ListenBrainz';
 	return 'Unknown';
 }
 
@@ -31,5 +32,6 @@ export function getSourceColor(sourceType: string): string {
 	if (sourceType === 'local') return 'rgb(var(--brand-localfiles))';
 	if (sourceType === 'youtube') return 'var(--color-youtube)';
 	if (sourceType === 'spotify') return 'var(--color-spotify)';
+	if (sourceType === 'listenbrainz') return 'var(--color-listenbrainz)';
 	return 'currentColor';
 }

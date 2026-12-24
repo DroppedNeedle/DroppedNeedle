@@ -8,6 +8,7 @@ import { DiscoverQueryKeyFactory } from '$lib/features/discover/queries/Discover
 import { ConnectionsQueryKeyFactory } from '$lib/features/profile/queries/ConnectionsQueryKeyFactory';
 import {
 	HomeQueryKeyFactory,
+	ListenBrainzQueryKeyFactory,
 	ListeningHistoryQueryKeyFactory,
 	ScrobblePreferencesQueryKeyFactory,
 	SectionPrefsQueryKeyFactory,
@@ -23,6 +24,7 @@ export const LISTENING_EFFECTS = {
 	connectionsChanged: (userId: UserId): Sweep[] => [
 		{ key: ConnectionsQueryKeyFactory.list(userId) },
 		{ key: SpotifyQueryKeyFactory.link(userId) },
+		{ key: ListenBrainzQueryKeyFactory.playlists(userId) },
 		{ key: ScrobblePreferencesQueryKeyFactory.status(userId) },
 		// a ListenBrainz link decides whether Weekly Exploration can show on Home
 		{ key: LayoutQueryKeyFactory.me(userId, 'home') }

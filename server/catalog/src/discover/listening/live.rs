@@ -440,7 +440,10 @@ impl ListeningNetwork for LiveNetwork {
             else {
                 return Ok(None);
             };
-            let page = provider(lb.playlist(&newest.playlist_id, &creds, priority).await)?;
+            let Some(page) = provider(lb.playlist(&newest.playlist_id, &creds, priority).await)?
+            else {
+                return Ok(None);
+            };
             if page.tracks.is_empty() {
                 return Ok(None);
             }

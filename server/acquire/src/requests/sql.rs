@@ -713,6 +713,10 @@ droppedneedle_kernel::sql! {
          WHERE t.download_task_id = d.id AND d.user_id = ?1 AND t.availability = 'indexed'";
     /// Owned tracks of several release groups, by recording.
     family MIX_LIBRARY_FILES = mix_library_files;
+    /// User `?1`'s playlists imported from ListenBrainz, as
+    /// `(source_ref, id)`. Range predicate uses `idx_catalog_playlists_user_source_ref`.
+    pub(crate) LISTENBRAINZ_IMPORTS = "SELECT source_ref, id FROM catalog_playlists \
+         WHERE user_id = ?1 AND source_ref >= 'listenbrainz:' AND source_ref < 'listenbrainz;'";
     /// Users with a live ListenBrainz link.
     pub(crate) LISTENBRAINZ_USERS = "SELECT user_id FROM user_connections \
          WHERE service = 'listenbrainz' AND enabled = 1 ORDER BY user_id";

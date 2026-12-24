@@ -642,6 +642,32 @@ pub struct PersonalMixApprovalsResponse {
     pub granted: Vec<PersonalMixApprovalItem>,
 }
 
+/// The caller's own ListenBrainz playlists: the ones they made, then the
+/// ones they edit.
+#[derive(Debug, Clone, Serialize, ToSchema)]
+pub struct ListenBrainzPlaylistsResponse {
+    pub playlists: Vec<ListenBrainzPlaylist>,
+}
+
+/// One ListenBrainz playlist, without its songs.
+#[derive(Debug, Clone, Serialize, ToSchema)]
+pub struct ListenBrainzPlaylist {
+    /// Its ListenBrainz id, an MBID.
+    pub id: String,
+    /// Its title, empty when it has none.
+    pub title: String,
+    /// The ListenBrainz user who made it.
+    pub creator: String,
+    /// The playlist here it was imported to, when it was.
+    pub imported_as: Option<String>,
+}
+
+/// The playlist a ListenBrainz import created or updated.
+#[derive(Debug, Clone, Serialize, ToSchema)]
+pub struct ListenBrainzImportResponse {
+    pub playlist_id: String,
+}
+
 /// Personal-mix refresh outcome. The schema renames to avoid discover's
 /// unrelated `RefreshResponse` in the shared document.
 #[derive(Debug, Clone, Serialize, ToSchema)]

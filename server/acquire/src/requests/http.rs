@@ -10,7 +10,8 @@ use super::service::{BatchCancelled, Decided, MixDecided};
 
 /// Status, code and details for each requests error. Quota and storage
 /// refusals keep their details for the Requests page, a busy database is
-/// `SERVER_BUSY`, and a fault's cause goes to the log only.
+/// `SERVER_BUSY`, an outside service that did not answer is its
+/// provider's 503, and a fault's cause goes to the log only.
 impl From<RequestsError> for ApiError {
     fn from(error: RequestsError) -> Self {
         match error {
@@ -34,6 +35,17 @@ impl From<RequestsError> for ApiError {
             RequestsError::Busy { operation } => ApiError::unavailable(
                 Unavailable::ServerBusy,
                 format_args!("database busy: {operation}"),
+            ),
+            RequestsError::Unavailable {
+                provider,
+                retry_after,
+                cause,
+            } => ApiError::unavailable(
+                Unavailable::Provider {
+                    provider,
+                    retry_after,
+                },
+                cause,
             ),
             RequestsError::Internal { cause } => ApiError::internal(cause),
         }

@@ -372,6 +372,7 @@ async fn scopes_and_csrf_exemption() {
         "/api/v3/settings/connect-apps",
         "/api/v3/plugins",
         "/api/v3/acquire/spotify/auth/url",
+        "/api/v3/acquire/listenbrainz/playlists",
         "/api/v3/acquire/lidarr-import/config",
         "/api/v3/admin/backups",
         "/api/v3/admin/support-bundle",
@@ -780,6 +781,7 @@ fn openapi_routes_align_with_api_key_scope_policy() {
             }
             if path.starts_with("/api/v3/settings")
                 || path.starts_with("/api/v3/acquire/spotify")
+                || path.starts_with("/api/v3/acquire/listenbrainz")
                 || path.starts_with("/api/v3/acquire/lidarr-import")
                 || path.starts_with("/api/v3/admin/backups")
             {
