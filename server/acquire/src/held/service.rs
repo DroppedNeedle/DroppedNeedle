@@ -4,7 +4,8 @@
 //! Import places files as a person's choice through the one intake, with
 //! the plan of the download they came from: the check that held a file is
 //! skipped, the comparison with your copy still runs, and a file no better
-//! than it stays held until "Use this file" says to replace yours. Match
+//! than it, or one AcoustID does not confirm is the track it would replace,
+//! stays held until "Use this file" says to replace yours. Match
 //! places them on an album a curator picked. Re-check asks AcoustID again.
 //! Discard deletes the held copies. Each acts on the whole entry or the
 //! files named, one batch per download they came from, and claims the
@@ -421,6 +422,7 @@ impl HeldService {
     ) -> Result<Acted, HeldError> {
         let asker = Asker::Person {
             admin: viewer.admin,
+            overrules: true,
         };
         self.import_for(viewer, entry_id, file_ids, Some(actor), asker)
             .await
@@ -641,7 +643,12 @@ impl HeldService {
                 "Nothing here can be imported in bulk. Use the entry's own buttons.".to_owned(),
             ));
         }
-        self.import(viewer, entry_id, Some(ids), actor).await
+        let asker = Asker::Person {
+            admin: viewer.admin,
+            overrules: false,
+        };
+        self.import_for(viewer, entry_id, Some(ids), Some(actor), asker)
+            .await
     }
 
     async fn recheck_files(
@@ -746,7 +753,10 @@ impl HeldService {
                 Err(message) => results.push((file.id, Err(message))),
             }
         }
-        let person = Asker::Person { admin };
+        let person = Asker::Person {
+            admin,
+            overrules: false,
+        };
         for (files, asker) in [(confirmed, person), (automatic, Asker::Loop)] {
             if !files.is_empty() {
                 results.extend(self.place_checked(entry, files, actor, asker).await);
@@ -1146,6 +1156,7 @@ impl HeldService {
         actor: Option<&str>,
         asker: Asker,
     ) -> Result<Acted, HeldError> {
+        let asker = asker.taking(files.len());
         let mut groups: Vec<Vec<HeldFile>> = Vec::new();
         for file in files {
             match groups
@@ -1224,7 +1235,7 @@ impl HeldService {
             });
             batch_files.push(IntakeFile {
                 file: probed,
-                held_for: Some(file.reason),
+                held_for: asker.answers(file.reason).then_some(file.reason),
                 set_aside,
             });
             // Every file is compared with the library's copies of its
@@ -1237,7 +1248,7 @@ impl HeldService {
         };
         let origin = self.origin_of(entry, first, task.as_ref(), folder);
         let presser = match asker {
-            Asker::Person { admin } => actor.map(|actor| (actor, admin)),
+            Asker::Person { admin, .. } => actor.map(|actor| (actor, admin)),
             Asker::Loop => None,
         };
         let holders = held_import_holders(
@@ -2261,9 +2272,12 @@ fn touches(viewer: &Viewer, owner: Option<&str>) -> bool {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Asker {
     /// `admin` when the person pressing is an admin, whose press approves
-    /// the album for everyone it lands for.
+    /// the album for everyone it lands for. `overrules` when the press is
+    /// one file's own button, which takes a file AcoustID doubted over the
+    /// library's copy; importing several at once and Re-check do not.
     Person {
         admin: bool,
+        overrules: bool,
     },
     Loop,
 }
@@ -2275,6 +2289,32 @@ impl Asker {
             Self::Person { .. } => RequestPriority::UserInitiated,
             Self::Loop => RequestPriority::BackgroundSync,
         }
+    }
+
+    /// The same press on `files` files: one that takes several says
+    /// nothing about each.
+    fn taking(self, files: usize) -> Self {
+        match self {
+            Self::Person { admin, overrules } => Self::Person {
+                admin,
+                overrules: overrules && files == 1,
+            },
+            Self::Loop => Self::Loop,
+        }
+    }
+
+    /// Whether the press answers what a file was held for.
+    fn answers(self, reason: Reason) -> bool {
+        !matches!(
+            (self, reason),
+            (
+                Self::Person {
+                    overrules: false,
+                    ..
+                },
+                Reason::FingerprintMismatch | Reason::FingerprintUnconfirmed
+            )
+        )
     }
 
     /// The intake gate: the loop never places a second copy of a track
@@ -2399,12 +2439,15 @@ fn track_on(release: &Release, pairing: &Pairing) -> Option<usize> {
         })
 }
 
-/// Whether bulk Import takes a file: one its entry offers Import, Retry or
-/// "Use this file" for. A lower-quality version, a single found only on its
-/// album and a file paired with no track wait for their own button.
+/// Whether bulk Import takes a file: one its entry offers Import or Retry
+/// for, or that is no better than yours. A lower-quality version, a file
+/// AcoustID could not confirm, a single found only on its album and a file
+/// paired with no track wait for their own button.
 pub fn imports_in_bulk(file: &HeldFile) -> bool {
     match file.reason {
-        Reason::AlbumVersionOnly | Reason::VersionLowerQuality => false,
+        Reason::AlbumVersionOnly | Reason::VersionLowerQuality | Reason::FingerprintUnconfirmed => {
+            false
+        }
         Reason::NoBetterThanYours => true,
         _ => file.is_paired(),
     }

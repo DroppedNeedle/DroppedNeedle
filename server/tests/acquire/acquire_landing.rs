@@ -2328,19 +2328,24 @@ async fn held_files_import_as_upgrades_or_discard() {
     assert_eq!(left, vec![seeded[3].1], "{body}");
 }
 
-// Bulk import takes only the files an entry offers Import, Retry or "Use
-// this file" for. A single found only on its album and a file paired with
-// no track stay held, and an entry with nothing it can take is left alone
-// with its reason.
+// Bulk import takes only the files an entry offers Import or Retry for, and
+// those no better than yours. A single found only on its album and a file
+// paired with no track stay held, and an entry with nothing it can take is
+// left alone with its reason. A file AcoustID does not confirm never replaces
+// a library copy in bulk: it waits for its own "Use this file".
 #[tokio::test]
 async fn bulk_import_takes_only_the_files_it_may() {
     let release = release(
         GOOD_RELEASE,
         GOOD_GROUP,
-        &["Mysterons", "Sour Times"],
-        &[None, None],
+        &["Mysterons", "Sour Times", "Strangers"],
+        &[None, None, None],
     );
-    let (first, second) = (release.tracks[0].clone(), release.tracks[1].clone());
+    let (first, second, third) = (
+        release.tracks[0].clone(),
+        release.tracks[1].clone(),
+        release.tracks[2].clone(),
+    );
     let (rig, acquire, fixed) = LandingRig::with_releases(vec![release]).await;
     let LandingRig {
         db: _db,
@@ -2377,11 +2382,13 @@ async fn bulk_import_takes_only_the_files_it_may() {
     }
     assert!(music.join("Portishead/Dummy/0101 Mysterons.mp3").is_file());
 
-    // Entry 1, an upload: a better FLAC of the first track (Import), the
-    // second track found only as its album's (Get it from the album) and a
-    // file paired with no track (Match). Entry 2: only a single found on its
-    // album.
+    // Entry 1, an upload: the third track, which the library lacks (Import),
+    // the second track found only as its album's (Get it from the album) and
+    // a file paired with no track (Match). Entry 2: only a single found on
+    // its album. Entry 3: a better FLAC of the first track, held because
+    // AcoustID heard another recording.
     let held_dir = acquire.held.folders().held.clone();
+    land_file(&held_dir, "new.flac", "flac_full_01.flac", "Strangers", 3);
     land_file(&held_dir, "up.flac", "flac_full_01.flac", "Mysterons", 1);
     land_file(
         &held_dir,
@@ -2398,16 +2405,15 @@ async fn bulk_import_takes_only_the_files_it_may() {
         "Sour Times",
         2,
     );
-    let (one, two) = (
-        (first.id.clone(), first.recording_id.clone()),
-        (second.id.clone(), second.recording_id.clone()),
-    );
+    let [one, two, three] = [(first, 1), (second, 2), (third, 3)]
+        .map(|(track, position)| (track.id, track.recording_id, position));
     let files: Vec<i64> = acquire
         .db
         .write("test.held", move |tx| {
             for (entry, origin, key) in [
                 (1, "upload", format!("album:{GOOD_GROUP}")),
                 (2, "download", "track:2".to_owned()),
+                (3, "download", "track:1".to_owned()),
             ] {
                 tx.execute(
                     "INSERT INTO acquire_held_entries (id, user_id, origin, group_key, \
@@ -2418,10 +2424,11 @@ async fn bulk_import_takes_only_the_files_it_may() {
             }
             let mut ids = Vec::new();
             for (entry, path, track, reason) in [
-                (1, "up.flac", Some(&one), "fingerprint_mismatch"),
+                (1, "new.flac", Some(&three), "weak_match"),
                 (1, "single.flac", Some(&two), "album_version_only"),
                 (1, "loose.flac", None, "tag_mismatch"),
                 (2, "other.flac", Some(&two), "album_version_only"),
+                (3, "up.flac", Some(&one), "fingerprint_mismatch"),
             ] {
                 tx.execute(
                     "INSERT INTO acquire_held_files (entry_id, root, path, original_name, \
@@ -2435,7 +2442,7 @@ async fn bulk_import_takes_only_the_files_it_may() {
                         GOOD_RELEASE,
                         track.map(|t| t.0.clone()),
                         track.map(|t| t.1.clone()),
-                        track.map(|_| if path == "up.flac" { 1 } else { 2 }),
+                        track.map(|t| t.2),
                         reason
                     ],
                 )?;
@@ -2451,13 +2458,13 @@ async fn bulk_import_takes_only_the_files_it_may() {
         &acquire,
         "POST",
         "/api/v3/held/bulk",
-        Some(serde_json::json!({ "entry_ids": [1, 2], "action": "import" })),
+        Some(serde_json::json!({ "entry_ids": [1, 2, 3], "action": "import" })),
         ada,
     )
     .await;
     assert_eq!(status, 200, "{body}");
     let results = body["results"].as_array().cloned().unwrap_or_default();
-    assert_eq!(results.len(), 2, "{body}");
+    assert_eq!(results.len(), 3, "{body}");
     assert_eq!(results[0]["status"], "done", "{body}");
     assert_eq!(results[0]["done"]["imported"], 1, "{body}");
     assert_eq!(results[1]["status"], "failed", "{body}");
@@ -2465,7 +2472,13 @@ async fn bulk_import_takes_only_the_files_it_may() {
         results[1]["done"].is_null(),
         "nothing taken from entry 2: {body}"
     );
-    assert!(music.join("Portishead/Dummy/0101 Mysterons.flac").is_file());
+    assert_eq!(results[2]["status"], "failed", "{body}");
+    let (yours, better) = (
+        music.join("Portishead/Dummy/0101 Mysterons.mp3"),
+        music.join("Portishead/Dummy/0101 Mysterons.flac"),
+    );
+    assert!(yours.is_file() && !better.exists(), "your copy stays");
+    assert!(music.join("Portishead/Dummy/0103 Strangers.flac").is_file());
     let second_copies: Vec<String> = acquire.db.db().column(
         "SELECT relative_path FROM local_tracks WHERE availability = 'indexed' \
          AND relative_path LIKE '%Sour Times%'",
@@ -2475,11 +2488,14 @@ async fn bulk_import_takes_only_the_files_it_may() {
 
     let (status, body) = held_call(&acquire, "GET", "/api/v3/held", None, ada).await;
     assert_eq!(status, 200);
-    let mut left: Vec<i64> = body["entries"]
+    let still: Vec<serde_json::Value> = body["entries"]
         .as_array()
         .into_iter()
         .flatten()
         .flat_map(|entry| entry["files"].as_array().cloned().unwrap_or_default())
+        .collect();
+    let mut left: Vec<i64> = still
+        .iter()
         .filter_map(|file| file["id"].as_i64())
         .collect();
     left.sort_unstable();
@@ -2487,6 +2503,25 @@ async fn bulk_import_takes_only_the_files_it_may() {
     for name in ["single.flac", "loose.flac", "other.flac"] {
         assert!(held_dir.join(name).is_file(), "{name} kept");
     }
+
+    // Its own button replaces the copy.
+    let doubted = still.iter().find(|file| file["original_name"] == "up.flac");
+    assert_eq!(
+        doubted.map(|file| file["actions"].clone()),
+        Some(serde_json::json!(["use_this_file", "recheck"])),
+        "{body}"
+    );
+    let (status, body) = held_call(
+        &acquire,
+        "POST",
+        "/api/v3/held/3/import",
+        Some(serde_json::json!({ "file_ids": [files[4]] })),
+        ada,
+    )
+    .await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["imported"], 1, "{body}");
+    assert!(better.is_file() && !yours.exists(), "the file replaced it");
 }
 
 /// An import a restart cut off after the library took the file: once the
@@ -9419,7 +9454,8 @@ fn ext(name: &str) -> String {
 // door that produces its gate: a landing for the app's own choice, Match
 // on an upload for a person's album, Import on a held file for a person's
 // file. A file a person imported is never dropped: one no better than
-// theirs stays held and is kept, and importing it again replaces theirs.
+// theirs, or that AcoustID does not confirm, stays held and is kept, and
+// importing it again replaces theirs.
 #[tokio::test]
 async fn one_plan_and_gate_give_one_outcome_through_every_door() {
     use Gate::{Automatic as Auto, PersonChoseAlbum as Album, PersonChoseFile as File};
@@ -9569,6 +9605,48 @@ async fn one_plan_and_gate_give_one_outcome_through_every_door() {
         },
         [joined, Seen::AlreadyOwned, joined],
     ));
+    // A person importing a file held for anything but AcoustID's answer has
+    // not chosen it over their copy: without AcoustID naming the recording
+    // the copy stays, and the file waits for "Use this file".
+    for (name, row) in [
+        ("weak match, no answer", owned(MP3, None)),
+        (
+            "weak match, AcoustID cannot be reached",
+            Row {
+                down: true,
+                ..owned(MP3, None)
+            },
+        ),
+        (
+            "weak match, AcoustID hears another recording",
+            owned(MP3, Some(false)),
+        ),
+        (
+            "weak match, another recording of the same length",
+            Row {
+                length_agrees: true,
+                ..owned(MP3, Some(false))
+            },
+        ),
+        (
+            "weak match, would replace a version",
+            Row {
+                have: Have::Version,
+                heard: Some(false),
+                ..base
+            },
+        ),
+    ] {
+        rows.push((
+            name,
+            Row {
+                gate: File,
+                held_for: Reason::WeakMatch,
+                expect: Seen::Held(Reason::FingerprintUnconfirmed),
+                ..row
+            },
+        ));
+    }
     rows.push((
         "use this file",
         Row {
@@ -9593,6 +9671,7 @@ async fn one_plan_and_gate_give_one_outcome_through_every_door() {
             Row {
                 gate,
                 have: Have::Version,
+                heard: (gate == File).then_some(true),
                 expect: joined,
                 ..base
             },

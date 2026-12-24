@@ -22,6 +22,10 @@
 //! They are read and removed beneath the import folder, and only while
 //! that folder is still the import folder.
 //!
+//! A person's Import replaces a library copy only when AcoustID names its
+//! recording. Otherwise the file waits as `fingerprint_unconfirmed` for its
+//! own "Use this file", which bulk Import and Re-check never press.
+//!
 //! Safety & auto-retry: active items are never removed mid-action, and held
 //! files are judged gone only on filesystem not-found (never read errors).
 //! `Gate::HeldRetry` auto-retries library-blocked held files: uploads and

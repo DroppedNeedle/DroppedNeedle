@@ -47,8 +47,9 @@ pub enum HeldFileAction {
     /// Make this lower-quality version your copy; yours goes to the
     /// recycle bin.
     UseThisVersion,
-    /// Replace your copy, which is as good or better, with this file;
-    /// yours goes to the recycle bin.
+    /// Replace your copy, which is as good or better or which AcoustID
+    /// could not confirm is this song, with this file; yours goes to the
+    /// recycle bin.
     UseThisFile,
     /// Ask AcoustID again.
     Recheck,
@@ -57,13 +58,16 @@ pub enum HeldFileAction {
 }
 
 /// The actions one held file offers. A file paired with no track offers
-/// no import: picking the album (Match) is the way forward. Import, Retry
-/// and "Use this file" are offered exactly for the files bulk Import takes.
+/// no import: picking the album (Match) is the way forward. Bulk Import
+/// takes the files offering Import or Retry, and those no better than yours.
 fn actions_for(file: &HeldFile) -> Vec<HeldFileAction> {
     let mut actions = Vec::new();
     match file.reason {
         Reason::AlbumVersionOnly => actions.push(HeldFileAction::GetFromAlbum),
         Reason::VersionLowerQuality => actions.push(HeldFileAction::UseThisVersion),
+        Reason::FingerprintUnconfirmed if file.is_paired() => {
+            actions.push(HeldFileAction::UseThisFile);
+        }
         _ if !imports_in_bulk(file) => {}
         Reason::NoBetterThanYours => actions.push(HeldFileAction::UseThisFile),
         reason if is_retry(reason) => actions.push(HeldFileAction::Retry),
