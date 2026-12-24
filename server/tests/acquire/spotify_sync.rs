@@ -1198,13 +1198,123 @@ async fn a_trusted_sync_asks_for_each_album_once(rig: &Rig, admin: &Login) {
         (asked.clone(), 0),
         "songs on a held album are asked for by themselves"
     );
-    rig.spotify
-        .set_playlist("sp-albums", "v1c", vec![song(1), twin, song(3), song(61)]);
+    let (look_901, done_901) = next_look_of(&rig.app, &playlist_id, "sp-song-901");
+    assert!(
+        look_901.is_some() && done_901,
+        "unresolvable song on a held album backs off instead of retrying every pass: {look_901:?}"
+    );
+    // Album 3 lands with Song 3 (no ISRC/recording tags) while Spotify has no
+    // new songs: follow_landed links the library copy first instead of filing
+    // a duplicate solo request.
+    rig.app
+        .seed(format!(
+            "UPDATE request_history SET status = 'imported' WHERE musicbrainz_id_lower = '{g3}'; \
+             INSERT INTO local_albums (id, root_id, grouping_key, title, title_folded, \
+              album_artist_id, grouping_source, created_at, updated_at) VALUES ('alb-ed-3', \
+              'r', 'g-ed-3', 'Album 3', 'album 3', '00000000-0000-4000-8000-000000000002', \
+              'automatic', 1, 1); \
+             INSERT INTO local_tracks (id, local_album_id, root_id, file_path, relative_path, \
+              path_hash, file_size_bytes, file_mtime_ns, stat_revision, title, title_folded, \
+              album_title, album_title_folded, file_format, ingest_source, imported_at, \
+              membership_source) VALUES ('trk-ed-3', 'alb-ed-3', 'r', '/m/ed-3', 'ed-3', \
+              'h-ed-3', 1, 1, '1:1', 'Song 3', 'song 3', 'Album 3', 'album 3', \
+              'flac', 'scan', 1, 'automatic'); \
+             INSERT INTO local_album_external_identities (local_album_id, provider, \
+              release_group_mbid, decision_source, selected_at) VALUES ('alb-ed-3', \
+              'musicbrainz', '{g3}', 'manual', 1);",
+            g3 = sync_group(3)
+        ))
+        .await;
+    rig.spotify.set_playlist(
+        "sp-albums",
+        "v1c",
+        vec![song(1), twin.clone(), song(3), song(61)],
+    );
     rig.pass(&tess, "sp-albums", &playlist_id).await;
     assert_eq!(
         requests_of(&rig.app, &tess),
         (asked.clone(), 0),
-        "and only once"
+        "and only once, linking a landed copy without filing a solo ask"
+    );
+    let linked_3: Option<String> = rig
+        .app
+        .db()
+        .query_row(
+            "SELECT library_file_id FROM catalog_playlist_tracks \
+             WHERE playlist_id = ?1 AND track_name = 'Song 3'",
+            [&playlist_id],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(
+        linked_3.as_deref(),
+        Some("trk-ed-3"),
+        "follow_landed links the landed library track"
+    );
+
+    // A song skipped because its recording was already rejected in
+    // request_history stays done at the track level even after the ledger
+    // prunes that rejection and the library holds its album without it.
+    let (status, body) = rig
+        .call(
+            &tess,
+            "PUT",
+            &format!("/api/v3/playlists/{playlist_id}/sync"),
+            Some(json!({"enabled": true, "whole_albums": false})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    rig.app
+        .seed(format!(
+            "INSERT INTO request_history (musicbrainz_id_lower, musicbrainz_id, artist_name, \
+              album_title, requested_at, status, request_kind, track_title, \
+              track_release_group_mbid) VALUES ('track:{rec}', '{rec}', 'Aurora Current', \
+              'Album 62', 1, 'rejected', 'track', 'Song 62', '{grp}')",
+            rec = sync_recording(62),
+            grp = sync_group(62),
+        ))
+        .await;
+    rig.spotify.set_playlist(
+        "sp-albums",
+        "v1d",
+        vec![song(1), twin.clone(), song(3), song(61), song(62)],
+    );
+    rig.pass(&tess, "sp-albums", &playlist_id).await;
+    assert_eq!(
+        requests_of(&rig.app, &tess),
+        (asked.clone(), 0),
+        "rejected track is skipped"
+    );
+    rig.app
+        .seed(format!(
+            "DELETE FROM request_history WHERE musicbrainz_id_lower = 'track:{rec}'; \
+             INSERT INTO local_albums (id, root_id, grouping_key, title, title_folded, \
+              album_artist_id, grouping_source, created_at, updated_at) VALUES ('alb-ed-62', \
+              'r', 'g-ed-62', 'Album 62', 'album 62', '00000000-0000-4000-8000-000000000002', \
+              'automatic', 1, 1); \
+             INSERT INTO local_tracks (id, local_album_id, root_id, file_path, relative_path, \
+              path_hash, file_size_bytes, file_mtime_ns, stat_revision, title, title_folded, \
+              album_title, album_title_folded, file_format, ingest_source, imported_at, \
+              membership_source) VALUES ('trk-ed-62', 'alb-ed-62', 'r', '/m/ed-62', 'ed-62', \
+              'h-ed-62', 1, 1, '1:1', 'Other Song', 'other song', 'Album 62', 'album 62', \
+              'flac', 'scan', 1, 'automatic'); \
+             INSERT INTO local_album_external_identities (local_album_id, provider, \
+              release_group_mbid, decision_source, selected_at) VALUES ('alb-ed-62', \
+              'musicbrainz', '{grp}', 'manual', 1);",
+            rec = sync_recording(62),
+            grp = sync_group(62),
+        ))
+        .await;
+    rig.spotify.set_playlist(
+        "sp-albums",
+        "v1e",
+        vec![song(1), twin, song(3), song(61), song(62)],
+    );
+    rig.pass(&tess, "sp-albums", &playlist_id).await;
+    assert_eq!(
+        requests_of(&rig.app, &tess),
+        (asked.clone(), 0),
+        "pruned track rejection is never re-requested by follow_landed"
     );
     rig.app
         .seed(

@@ -752,6 +752,10 @@ const SHIPPED: &[(&str, &str)] = &[
         "0241_acquire_held_tags_unsupported.sql",
         "97f5fbb12b236b30be2341f6ea0c8843eaaaebf7d0bd6e1b33290cf9bcacb9fe",
     ),
+    (
+        "0242_playlist_missing_album_index.sql",
+        "dfa08680ec8494f54ffcf71aa3f174c75ede4b3e036808b67de3f2abf4811a27",
+    ),
 ];
 
 /// 0232 adds `local_albums.indexed_track_count`, backfills it from indexed
@@ -16257,7 +16261,12 @@ fn held_tags_unsupported_upgrade_preserves_rows_and_accepts_reason() {
 
     let connection = migrate(connection, &Chain::new(&MIGRATIONS[..=at], None)).unwrap();
     assert_eq!(scalar(&connection, "PRAGMA user_version"), 241);
-    assert_eq!(schema_rows(&connection), schema_rows(&migrated()));
+    let fresh = migrate(
+        Connection::open_in_memory().unwrap(),
+        &Chain::new(&MIGRATIONS[..=at], None),
+    )
+    .unwrap();
+    assert_eq!(schema_rows(&connection), schema_rows(&fresh));
 
     // Pre-0241 row survives with all columns, including file stats and 0239 audio specs.
     let pre: (
@@ -16333,5 +16342,78 @@ fn held_tags_unsupported_upgrade_preserves_rows_and_accepts_reason() {
         ),
         user_before + 2,
         "held file triggers bump user revision only when entry user_id IS NOT NULL"
+    );
+}
+
+/// 0242 adds the partial index `idx_catalog_playlist_tracks_missing_album`
+/// on `catalog_playlist_tracks(playlist_id, position)` for unlinked entries
+/// that already carry an album id, preserving existing playlist entries.
+#[test]
+fn playlist_missing_album_index_upgrade_creates_partial_index() {
+    let at = MIGRATIONS
+        .iter()
+        .position(|migration| migration.version == 242)
+        .expect("migration 0242 must be registered");
+    let connection = migrate(
+        Connection::open_in_memory().unwrap(),
+        &Chain::new(&MIGRATIONS[..at], None),
+    )
+    .unwrap();
+    assert_eq!(scalar(&connection, "PRAGMA user_version"), 241);
+    assert_eq!(
+        scalar(
+            &connection,
+            "SELECT COUNT(*) FROM sqlite_master \
+             WHERE type = 'index' AND name = 'idx_catalog_playlist_tracks_missing_album'"
+        ),
+        0,
+        "pre-0242 schema must not have idx_catalog_playlist_tracks_missing_album"
+    );
+
+    connection
+        .execute_batch(
+            "INSERT INTO auth_users (id, display_name, created_at) VALUES ('u1', 'One', 1);
+             INSERT INTO catalog_playlists (id, name, created_at, updated_at, user_id)
+             VALUES ('pl1', 'Synced', 1, 1, 'u1');
+             INSERT INTO catalog_playlist_tracks
+             (id, playlist_id, position, track_name, artist_name, album_name, album_id,
+              source_type, created_at)
+             VALUES
+             ('e1', 'pl1', 0, 'Missing On Held', 'Artist', 'Album', '5907a1b0-0000-4000-8000-0000000d0001', '', 1),
+             ('e2', 'pl1', 1, 'No Album Yet', 'Artist', 'Album', NULL, '', 1),
+             ('e3', 'pl1', 2, 'Playable Source', 'Artist', 'Album', '5907a1b0-0000-4000-8000-0000000d0001', 'local', 1);",
+        )
+        .unwrap();
+
+    let connection = migrate(connection, &Chain::new(&MIGRATIONS[..=at], None)).unwrap();
+    assert_eq!(scalar(&connection, "PRAGMA user_version"), 242);
+    let fresh = migrate(
+        Connection::open_in_memory().unwrap(),
+        &Chain::new(&MIGRATIONS[..=at], None),
+    )
+    .unwrap();
+    assert_eq!(schema_rows(&connection), schema_rows(&fresh));
+
+    let index_sql = texts(
+        &connection,
+        "SELECT sql FROM sqlite_master \
+         WHERE type = 'index' AND name = 'idx_catalog_playlist_tracks_missing_album'",
+        [],
+    );
+    assert_eq!(index_sql.len(), 1, "index must exist after 0242");
+    assert!(
+        index_sql[0].contains("library_file_id IS NULL")
+            && index_sql[0].contains("source_type = ''")
+            && index_sql[0].contains("album_id IS NOT NULL"),
+        "unexpected partial index SQL: {}",
+        index_sql[0]
+    );
+    assert_eq!(
+        scalar(
+            &connection,
+            "SELECT COUNT(*) FROM catalog_playlist_tracks WHERE playlist_id = 'pl1'"
+        ),
+        3,
+        "pre-0242 playlist entries must survive"
     );
 }

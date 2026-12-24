@@ -615,7 +615,9 @@ droppedneedle_kernel::sql! {
          AND (?3 = 0 OR e.album_id IS NULL) ORDER BY e.position";
     /// [`OPEN_SOURCE_SONGS`]' columns for the songs of playlist `?1` a sync
     /// followed up under their album, not asked for by themselves, whose
-    /// entry has an album but still does not play, due by `?2`.
+    /// entry has an album but still does not play, due by `?2`. `CROSS JOIN`
+    /// drives from `idx_catalog_playlist_tracks_missing_album` in `position`
+    /// order so caught-up playlists read zero rows without sorting.
     pub(super) ALBUM_COVERED_SOURCE_SONGS = "SELECT s.source_song_id AS song_id, \
          e.id AS entry_id, e.track_name AS track_name, e.artist_name AS artist_name, \
          e.album_name AS album_name, e.album_id AS album_id, \
@@ -623,8 +625,9 @@ droppedneedle_kernel::sql! {
          0 AS playable, s.album_source_id AS album_source_id, s.album_title AS album_title, \
          s.album_artist AS album_artist, s.album_kind AS album_kind, \
          s.album_tracks AS album_tracks, s.album_pick AS album_pick, s.looks AS looks \
-         FROM catalog_playlist_source_songs s JOIN catalog_playlist_tracks e ON e.id = s.entry_id \
-         WHERE s.playlist_id = ?1 AND s.followed_up_at IS NOT NULL \
+         FROM catalog_playlist_tracks e \
+         CROSS JOIN catalog_playlist_source_songs s ON s.entry_id = e.id \
+         WHERE e.playlist_id = ?1 AND s.playlist_id = ?1 AND s.followed_up_at IS NOT NULL \
          AND s.filed_kind IS NOT 'track' AND e.album_id IS NOT NULL \
          AND e.library_file_id IS NULL AND e.source_type = '' \
          AND COALESCE(e.available_sources, '[]') IN ('[]', '') \
@@ -745,14 +748,14 @@ droppedneedle_kernel::sql! {
     /// covers playlist `?1`'s source song `?2`, at `?3`. A song filed by
     /// itself is never filed again; one its album covered can be.
     pub(super) FILE_SOURCE_SONG = "UPDATE catalog_playlist_source_songs \
-         SET followed_up_at = ?3, filed_kind = ?4, filed_key = ?5 \
+         SET followed_up_at = ?3, filed_kind = ?4, filed_key = ?5, look_again_at = NULL \
          WHERE playlist_id = ?1 AND source_song_id = ?2 \
          AND (followed_up_at IS NULL OR (?4 = 'track' AND filed_kind IS NOT 'track'))";
-    /// Nothing proved playlist `?1`'s source song `?2`'s album: look again
-    /// at `?3`.
+    /// Nothing proved playlist `?1`'s source song `?2`'s album or recording:
+    /// look again at `?3`.
     pub(super) LOOK_AGAIN_SOURCE_SONG = "UPDATE catalog_playlist_source_songs \
          SET looks = looks + 1, look_again_at = ?3 WHERE playlist_id = ?1 \
-         AND source_song_id = ?2 AND followed_up_at IS NULL";
+         AND source_song_id = ?2 AND (followed_up_at IS NULL OR filed_kind IS NOT 'track')";
     /// What a link pass follows: the library's catalog revision, which
     /// every change to its albums and tracks moves, and the latest change
     /// to any playlist, which adding entries moves.
@@ -1171,6 +1174,7 @@ mod plan_tests {
             tracks_readable_plan,
             membership_plan,
             mark_artist_plan,
+            album_covered_plan,
         ) = runtime
             .db()
             .read("test.plan.collections", |conn| {
@@ -1187,12 +1191,18 @@ mod plan_tests {
                     &mark_play(MarkTracks::AlbumArtist, true),
                     &[&"u1", &1000_i64, &"a1"],
                 );
+                let album_covered = explain(
+                    conn,
+                    ALBUM_COVERED_SOURCE_SONGS.text(),
+                    &[&"pl1", &1000_i64],
+                );
                 Ok::<_, droppedneedle_kernel::db::DbError>((
                     covers,
                     playlist_covers,
                     tracks_readable,
                     membership,
                     mark_artist,
+                    album_covered,
                 ))
             })
             .await
@@ -1237,6 +1247,12 @@ mod plan_tests {
                 && !mark_artist_plan.contains("SCAN la")
                 && !mark_artist_plan.contains("SCAN laa"),
             "mark_play(AlbumArtist) must stay index-driven without scanning albums or tracks:\n{mark_artist_plan}"
+        );
+        assert!(
+            album_covered_plan.contains("idx_catalog_playlist_tracks_missing_album")
+                && album_covered_plan.contains("idx_catalog_playlist_source_songs_entry")
+                && !album_covered_plan.contains("TEMP B-TREE"),
+            "ALBUM_COVERED_SOURCE_SONGS must drive from idx_catalog_playlist_tracks_missing_album into idx_catalog_playlist_source_songs_entry without a temp B-tree:\n{album_covered_plan}"
         );
         runtime.shutdown().await;
         let _ = std::fs::remove_dir_all(&dir);

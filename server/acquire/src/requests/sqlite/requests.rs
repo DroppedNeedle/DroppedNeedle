@@ -47,6 +47,9 @@ impl HistoryOrder {
     }
 }
 
+/// Most ids bound into one `IN (...)` list.
+const MAX_BINDS: usize = 500;
+
 /// Ledger key for one row.
 pub(crate) fn row_key(kind: RequestKind, key: &str) -> String {
     let lower = key.trim().to_lowercase();
@@ -430,20 +433,33 @@ impl RequestStore {
         if keys.is_empty() {
             return Ok(HashMap::new());
         }
-        let stored: Vec<String> = keys.iter().map(|key| row_key(kind, key)).collect();
-        read(&self.db, "requests.states_of", move |conn| {
-            let mut statement = conn.prepare(&sql::request_states(ListLen::new(stored.len())))?;
-            let rows = statement.query_map(params_from_iter(&stored), sql::RequestState::read)?;
-            let mut states = HashMap::with_capacity(stored.len());
-            for row in rows {
-                let row = row?;
-                let status = RequestStatus::parse(&row.status)
-                    .ok_or_else(|| unknown_value(1, "status", &row.status))?;
-                states.insert(bare_key(&row.stored_key), (status, row.task_id));
-            }
-            Ok(states)
-        })
-        .await
+        let mut seen = HashSet::with_capacity(keys.len());
+        let stored: Vec<String> = keys
+            .iter()
+            .map(|key| row_key(kind, key))
+            .filter(|key| seen.insert(key.clone()))
+            .collect();
+        let mut states = HashMap::new();
+        for chunk in stored.chunks(MAX_BINDS) {
+            let chunk = chunk.to_vec();
+            let batch = read(&self.db, "requests.states_of", move |conn| {
+                let mut statement =
+                    conn.prepare(&sql::request_states(ListLen::new(chunk.len())))?;
+                let rows =
+                    statement.query_map(params_from_iter(&chunk), sql::RequestState::read)?;
+                let mut out = Vec::new();
+                for row in rows {
+                    let row = row?;
+                    let status = RequestStatus::parse(&row.status)
+                        .ok_or_else(|| unknown_value(1, "status", &row.status))?;
+                    out.push((bare_key(&row.stored_key), (status, row.task_id)));
+                }
+                Ok(out)
+            })
+            .await?;
+            states.extend(batch);
+        }
+        Ok(states)
     }
 
     /// Lowercased MBIDs with a live row of one kind (the
