@@ -857,6 +857,7 @@ const CALLER_KEYED_OPERATIONS: &[(&str, &str)] = &[
     ("PUT", "/api/v3/discover/stated-artists/{artist_mbid}"),
     ("DELETE", "/api/v3/discover/stated-artists/{artist_mbid}"),
     ("PUT", "/api/v3/library/albums/{album_id}/looks-wrong"),
+    ("GET", "/api/v3/library/albums/{id}/similar-by-ear"),
     ("GET", "/api/v3/me/year-in-review/{year}"),
     ("GET", "/api/v3/me/layouts/{page}"),
     ("PUT", "/api/v3/me/layouts/{page}"),
@@ -3234,6 +3235,121 @@ async fn caller_keyed_state_stays_with_its_caller() {
         body["removed"],
         json!(1),
         "admin's clear missed A's: {body}"
+    );
+
+    // Similar Albums by Ear respects each caller's own library view (`?view=mine`).
+    let (status, body) = call(
+        &app,
+        &admin,
+        "PUT",
+        "/api/v3/settings/library/sound-analysis",
+        Some(json!({
+            "sound_analysis_enabled": true,
+            "sound_analysis_paused": false
+        })),
+    )
+    .await;
+    ok(status, &body, "admin enables sound analysis");
+    let ada_id = ada.id.clone();
+    let bob_id = bob.id.clone();
+    app.seed_tx(move |tx| -> Result<(), rusqlite::Error> {
+        let vec_bytes = |deg: f64| -> Vec<u8> {
+            let rad = deg.to_radians();
+            let mut v = vec![0.0f32; 200];
+            v[0] = rad.cos() as f32;
+            v[1] = rad.sin() as f32;
+            v.iter().flat_map(|f| f.to_le_bytes()).collect()
+        };
+        let tags = vec![10u8; 50];
+        tx.execute(
+            "UPDATE auth_users SET library_mode = 'own', adds_need_approval = 0 WHERE id IN (?1, ?2)",
+            rusqlite::params![&ada_id, &bob_id],
+        )?;
+        for (ar, alb, t1, t2, deg) in [
+            ("ar_sbe_1", "al_sbe_1", "t_sbe_1a", "t_sbe_1b", 0.0f64),
+            ("ar_sbe_2", "al_sbe_2", "t_sbe_2a", "t_sbe_2b", 4.0f64),
+        ] {
+            tx.execute(
+                "INSERT OR IGNORE INTO local_artists (id, display_name, folded_name, kind, created_at, updated_at) \
+                 VALUES (?1, ?1, ?1, 'group', 1, 1)",
+                [ar],
+            )?;
+            tx.execute(
+                "INSERT OR IGNORE INTO local_albums \
+                 (id, root_id, grouping_key, title, title_folded, album_artist_name, album_artist_name_folded, \
+                  album_artist_id, year, grouping_source, created_at, updated_at) \
+                 VALUES (?1, 'r1', ?1, ?1, ?1, ?2, ?2, ?2, 2022, 'automatic', 1, 1)",
+                rusqlite::params![alb, ar],
+            )?;
+            tx.execute(
+                "INSERT OR IGNORE INTO local_album_artists (local_album_id, position, local_artist_id, role) \
+                 VALUES (?1, 0, ?2, 'main')",
+                rusqlite::params![alb, ar],
+            )?;
+            for (idx, tid) in [t1, t2].into_iter().enumerate() {
+                tx.execute(
+                    "INSERT INTO local_tracks \
+                     (id, local_album_id, root_id, file_path, relative_path, path_hash, file_size_bytes, \
+                      file_mtime_ns, stat_revision, title, title_folded, artist_name, artist_name_folded, \
+                      album_title, album_title_folded, album_artist_name, album_artist_name_folded, \
+                      disc_number, track_number, year, duration_seconds, file_format, availability, \
+                      ingest_source, imported_at, membership_source) \
+                     VALUES (?1, ?2, 'r1', ?3, ?4, ?5, 1000, 1, 'rev1', ?1, ?1, ?6, ?6, ?2, ?2, ?6, ?6, \
+                      1, ?7, 2022, 200.0, 'flac', 'indexed', 'scan', 1, 'automatic')",
+                    rusqlite::params![
+                        tid,
+                        alb,
+                        format!("/music/{tid}.flac"),
+                        format!("{tid}.flac"),
+                        format!("hash-{tid}"),
+                        ar,
+                        (idx + 1) as i64,
+                    ],
+                )?;
+                tx.execute(
+                    "INSERT INTO local_track_artists (local_track_id, position, local_artist_id, role) \
+                     VALUES (?1, 0, ?2, 'main')",
+                    rusqlite::params![tid, ar],
+                )?;
+                tx.execute(
+                    "INSERT INTO library_sound_analyses \
+                     (local_track_id, analysis_version, stat_revision, model, outcome, vector, tags, \
+                      analysed_seconds, analysed_at, tags_indexed_version) \
+                     VALUES (?1, 1, 'rev1', 'MSD_musicnn', 'analysed', ?2, ?3, 180.0, 1000, 1)",
+                    rusqlite::params![tid, vec_bytes(deg + idx as f64), &tags],
+                )?;
+            }
+        }
+        // A owns both albums; B owns only the seed album.
+        for alb in ["al_sbe_1", "al_sbe_2"] {
+            tx.execute(
+                "INSERT INTO library_user_albums (user_id, local_album_id, state, changed_at) \
+                 VALUES (?1, ?2, 'added', 1000)",
+                rusqlite::params![&ada_id, alb],
+            )?;
+        }
+        tx.execute(
+            "INSERT INTO library_user_albums (user_id, local_album_id, state, changed_at) \
+             VALUES (?1, 'al_sbe_1', 'added', 1000)",
+            [&bob_id],
+        )?;
+        Ok(())
+    })
+    .await
+    .expect("seed similar-by-ear fixtures");
+
+    let sbe_uri = "/api/v3/library/albums/al_sbe_1/similar-by-ear?view=mine";
+    let (status, body) = call(&app, &ada, "GET", sbe_uri, None).await;
+    ok(status, &body, "A reads similar-by-ear under view=mine");
+    assert_eq!(body["albums"].as_array().map(Vec::len), Some(1), "{body}");
+    assert_eq!(body["albums"][0]["album_id"], json!("al_sbe_2"), "{body}");
+
+    let (status, body) = call(&app, &bob, "GET", sbe_uri, None).await;
+    ok(status, &body, "B reads similar-by-ear under view=mine");
+    assert_eq!(
+        body["albums"].as_array().map(Vec::len),
+        Some(0),
+        "B must not see A's album under view=mine: {body}"
     );
     app.stop().await;
 }

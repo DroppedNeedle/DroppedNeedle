@@ -254,11 +254,14 @@ droppedneedle_kernel::sql! {
         crate::member_rows!("vm")
     ));
     /// Where each album in JSON array `?1` stands in the caller's library.
+    /// Where each album in `:album_ids` (JSON array) stands in `:view_user`'s
+    /// library (`seen` and `asked` flags). Uses a named parameter so it never
+    /// collides with SQLite's left-to-right numbering of `:view_whole` / `:view_open`.
     pub(super) SOUND_ALBUM_PLACES = (concat!(
         "SELECT q.value AS album_id, ",
         crate::view_sees_row!("vm"),
         " AS seen, COALESCE(vm.state = 'asked', 0) AS asked \
-         FROM json_each(?1) q \
+         FROM json_each(:album_ids) q \
          LEFT JOIN library_user_albums vm \
          ON vm.user_id = :view_user AND vm.local_album_id = q.value"
     ));

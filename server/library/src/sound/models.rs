@@ -571,9 +571,16 @@ impl SoundTrack {
             .collect()
     }
 
+    /// Whether this track carries a MusicBrainz recording id.
+    #[must_use]
+    pub fn has_recording(&self) -> bool {
+        self.recording.is_some()
+    }
+
     /// Whether this and `other` are versions of one song: the same
     /// recording, or the same title by the same artist.
-    pub(crate) fn same_song(&self, other: &Self) -> bool {
+    #[must_use]
+    pub fn same_song(&self, other: &Self) -> bool {
         match (&self.recording, &other.recording) {
             (Some(a), Some(b)) if a == b => return true,
             _ => {}

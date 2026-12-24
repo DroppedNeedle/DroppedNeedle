@@ -43,4 +43,5 @@ mod reads_search;
 mod reads_youtube;
 mod rotation_lists;
 mod smart_playlists;
+mod sound_dj;
 mod year_review;

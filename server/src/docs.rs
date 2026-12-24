@@ -69,6 +69,9 @@ use droppedneedle_kernel::{
         // Custom card list scope query enum: a query parameter names its
         // schema, but the path macro does not collect it.
         crate::cards::models::CardListScope,
+        // Sound Hub query scope enum: query parameters name its schema,
+        // but the path macro does not collect query-only enums.
+        droppedneedle_library::sound::SoundViewScope,
     )),
     info(
         title = "DroppedNeedle v3",

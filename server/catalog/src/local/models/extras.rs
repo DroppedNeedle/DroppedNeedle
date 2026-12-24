@@ -193,6 +193,12 @@ pub struct SuggestionTrack {
     pub year: Option<i64>,
     /// Duration, seconds.
     pub duration_seconds: Option<f64>,
+    /// Disc number, when known (> 0).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub disc_number: Option<i64>,
+    /// Track number within the disc, when known (> 0).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub track_number: Option<i64>,
     /// Which pool the track came from.
     pub reason: SuggestionReason,
 }
@@ -209,6 +215,8 @@ pub enum SuggestionReason {
     Surprise,
     /// A random pick from the asked-for decade.
     SameEra,
+    /// Acoustically close to the currently playing seed track.
+    ByEar,
 }
 
 /// A library track with why it was suggested and whether its album's
@@ -228,6 +236,8 @@ impl From<(TrackRecord, SuggestionReason, bool)> for SuggestionTrack {
             format: track.format,
             year: track.year,
             duration_seconds: track.duration_seconds,
+            disc_number: (track.disc_number > 0).then_some(track.disc_number),
+            track_number: (track.track_number > 0).then_some(track.track_number),
             reason,
         }
     }
@@ -248,6 +258,8 @@ pub struct SuggestionsQuery {
     pub limit: Option<i64>,
     /// Era anchor for the `same_era` pool, e.g. 1990.
     pub decade: Option<i64>,
+    /// Optional currently playing local track id for `by_ear` acoustic suggestions.
+    pub seed_track_id: Option<String>,
 }
 
 /// One decade shelf. Fetch the shelf's albums through the album list with

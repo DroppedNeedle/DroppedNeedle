@@ -209,7 +209,9 @@ pub fn album_places_on(
     unique.dedup();
     let list = holdings::json_ids(&unique)?;
     let mut stmt = conn.prepare_cached(sql::SOUND_ALBUM_PLACES.text())?;
-    stmt.raw_bind_parameter(1, &list)?;
+    if let Some(at) = stmt.parameter_index(":album_ids")? {
+        stmt.raw_bind_parameter(at, &list)?;
+    }
     holdings::bind_view(&mut stmt, person)?;
     let mut rows = stmt.raw_query();
     let mut out = HashMap::with_capacity(unique.len());

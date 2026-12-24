@@ -1920,6 +1920,7 @@ async fn deleted_create_key_prunes_after_30_day_ttl() {
         events: rig.platform.events.clone(),
         smart_summaries: Arc::new(SmartSummaryCache::new()),
         sound_analysis: rig.config.live(),
+        sound: droppedneedle_library::sound::SoundSearch::new(db.clone(), rig.config.live()),
     };
     let router = request_scope(with_test_principal(
         smart_playlists::routes().with_state(deps).into_router(),
@@ -2299,6 +2300,7 @@ async fn sound_tag_rule_uses_covering_index_and_respects_off_state() {
         events: rig.platform.events.clone(),
         smart_summaries: Arc::new(SmartSummaryCache::new()),
         sound_analysis: rig.config.live(),
+        sound: droppedneedle_library::sound::SoundSearch::new(db.clone(), rig.config.live()),
     };
 
     // Seed 3 live tracks:

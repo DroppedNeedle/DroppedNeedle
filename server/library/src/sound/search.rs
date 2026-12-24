@@ -499,6 +499,64 @@ impl SoundSearch {
         Self::run_blocking(move || search.index()).await
     }
 
+    /// Run a pure CPU read over the active [`SoundIndex`] snapshot on the
+    /// blocking pool (`None` when sound analysis is off).
+    pub async fn query_index<T: Send + 'static>(
+        &self,
+        work: impl FnOnce(&Arc<SoundIndex>) -> T + Send + 'static,
+    ) -> Result<Option<T>, SoundError> {
+        let search = self.clone();
+        Self::run_blocking(move || {
+            let Some(index) = search.index()? else {
+                return Ok(None);
+            };
+            Ok(Some(work(&index)))
+        })
+        .await
+    }
+
+    /// Run a caller-scoped CPU read over the active [`SoundIndex`] and
+    /// caller's resolved [`AlbumAllow`] on the blocking pool (`None` when
+    /// sound analysis is off).
+    pub async fn query_index_for<T: Send + 'static>(
+        &self,
+        person: &Principal,
+        scope: SoundViewScope,
+        work: impl FnOnce(&Arc<SoundIndex>, &AlbumAllow) -> T + Send + 'static,
+    ) -> Result<Option<T>, SoundError> {
+        let search = self.clone();
+        let person = person.clone();
+        Self::run_blocking(move || {
+            let Some(index) = search.index()? else {
+                return Ok(None);
+            };
+            let allow = search.allow_for_principal(&person, scope, &index)?;
+            Ok(Some(work(&index, &allow)))
+        })
+        .await
+    }
+
+    /// Run a user-id-scoped CPU read over the active [`SoundIndex`] and
+    /// resolved [`AlbumAllow`] on the blocking pool (`None` when sound
+    /// analysis is off).
+    pub async fn query_index_for_user<T: Send + 'static>(
+        &self,
+        user_id: &str,
+        scope: SoundViewScope,
+        work: impl FnOnce(&Arc<SoundIndex>, &AlbumAllow) -> T + Send + 'static,
+    ) -> Result<Option<T>, SoundError> {
+        let search = self.clone();
+        let user_id = user_id.to_owned();
+        Self::run_blocking(move || {
+            let Some(index) = search.index()? else {
+                return Ok(None);
+            };
+            let allow = search.allow_for_user_id(&user_id, scope, &index)?;
+            Ok(Some(work(&index, &allow)))
+        })
+        .await
+    }
+
     /// Async A-to-B Sonic Journey scoped to `person` and `scope`.
     pub async fn journey(
         &self,

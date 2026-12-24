@@ -18,6 +18,7 @@ pub mod local;
 pub mod lyrics;
 pub mod metadata;
 pub mod search;
+pub mod sound;
 #[cfg(any(test, feature = "test-support"))]
 pub mod test_support;
 pub mod version;

@@ -15768,10 +15768,12 @@ fn sentinel_sees_only_its_album(kept: &[(String, String, String)]) {
                 Some("ARTISTS_BY_FOLDED_NAME") => text_of(&format!(
                     r#"["{shown}-artist","{shown}-guest","{hidden}-artist","{hidden}-guest"]"#
                 )),
-                Some("MIX_TRACKS_BY_ID" | "TRACK_DISPLAYS") if nth == 0 => {
+                Some("MIX_TRACKS_BY_ID" | "TRACK_DISPLAYS" | "SOUND_TRACKS_BY_IDS") if nth == 0 => {
                     text_of(&format!(r#"["{shown}-t","{hidden}-t"]"#))
                 }
-                Some("APP_LIST_ALBUM_TRACKS") => text_of(&format!(r#"["{shown}","{hidden}"]"#)),
+                Some("APP_LIST_ALBUM_TRACKS" | "SOUND_ALBUMS_BY_IDS") => {
+                    text_of(&format!(r#"["{shown}","{hidden}"]"#))
+                }
                 Some("LED_ALBUM_PAGE" | "ARTIST_ALBUM_COUNTS" | "ARTIST_CREDIT_COUNTS") => {
                     Some(rusqlite::types::Value::Text(format!("{shown}-artist")))
                 }

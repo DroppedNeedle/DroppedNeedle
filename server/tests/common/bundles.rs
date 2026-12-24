@@ -875,6 +875,7 @@ pub fn settings_at(
             platform.events.clone(),
             store.live(),
             store.live(),
+            Arc::new(|| Box::pin(async {})),
         )),
     );
     droppedneedle::settings::wiring::SettingsSetup::build(

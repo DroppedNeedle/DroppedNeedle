@@ -76,7 +76,7 @@ use droppedneedle_auth::session::{
     event_stream, middleware::require_session, rate_limit::rate_limit,
 };
 use droppedneedle_catalog::{
-    artwork, collections, discover, local, metadata, search, version, wrapped, youtube,
+    artwork, collections, discover, local, metadata, search, sound, version, wrapped, youtube,
 };
 use droppedneedle_compat::{
     http::{canonicalize_case, preflight, stamp_cors},
@@ -258,6 +258,7 @@ fn mount(m: Mount<'_>) -> Mount<'_> {
             state.catalog.local.clone()
         })
         .area(discover::routes(), |state| state.catalog.discover.clone())
+        .area(sound::routes(), |state| state.catalog.sound.clone())
         .area(collections::routes(), |state| {
             state.catalog.collections.clone()
         })

@@ -97,6 +97,7 @@ pub(crate) fn deps(beside: &AuthRig, db: &Db, lyrics: Option<Arc<dyn LyricsPort>
             droppedneedle_catalog::collections::smart_playlists::SmartSummaryCache::new(),
         ),
         sound_analysis: beside.config.live(),
+        sound: droppedneedle_library::sound::SoundSearch::new(db.clone(), beside.config.live()),
     }
 }
 

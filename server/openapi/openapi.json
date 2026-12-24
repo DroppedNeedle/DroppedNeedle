@@ -19438,6 +19438,104 @@
         ]
       }
     },
+    "/api/v3/library/albums/{id}/similar-by-ear": {
+      "get": {
+        "tags": [
+          "library"
+        ],
+        "summary": "Acoustically similar albums by ear (works for matched and unmatched local albums).",
+        "operationId": "get_similar_albums_by_ear",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Local album id or alias",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "description": "Maximum albums returned (`1..=30`, default 8).",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 0
+            }
+          },
+          {
+            "name": "view",
+            "in": "query",
+            "description": "Library scope (`mine` default, or `server`).",
+            "required": false,
+            "schema": {
+              "$ref": "#/components/schemas/SoundViewScope"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Albums sounding close to this album",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SimilarAlbumsByEarResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid query parameter",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not authenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Unknown album",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "SOUND_ANALYSIS_OFF or SOUND_ANALYSIS_UNREADABLE",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": [
+              "user"
+            ]
+          }
+        ]
+      }
+    },
     "/api/v3/library/albums/{id}/status": {
       "get": {
         "tags": [
@@ -29663,6 +29761,15 @@
               "type": "integer",
               "format": "int64"
             }
+          },
+          {
+            "name": "seed_track_id",
+            "in": "query",
+            "description": "Optional currently playing local track id for `by_ear` acoustic suggestions.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
           }
         ],
         "responses": {
@@ -30638,6 +30745,15 @@
               "type": "integer",
               "format": "int32",
               "minimum": 0
+            }
+          },
+          {
+            "name": "view",
+            "in": "query",
+            "description": "`mine` (default: caller's own library) or `server` (whole server,\nmarking `place` and `playable` per track).",
+            "required": false,
+            "schema": {
+              "$ref": "#/components/schemas/SoundViewScope"
             }
           }
         ],
@@ -48515,6 +48631,640 @@
         ]
       }
     },
+    "/api/v3/sound/clock": {
+      "get": {
+        "tags": [
+          "sound"
+        ],
+        "summary": "Caller's strictly private Listening Clock and Time-of-Day mixes (read-only).",
+        "operationId": "get_sound_clock",
+        "parameters": [
+          {
+            "name": "tz",
+            "in": "query",
+            "description": "Optional IANA timezone override (e.g. `America/New_York`).",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Private 24h listening clock and time-of-day mixes",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SoundClockResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid IANA timezone",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not authenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "SOUND_ANALYSIS_UNREADABLE: settings could not be read",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": [
+              "user"
+            ]
+          }
+        ]
+      }
+    },
+    "/api/v3/sound/dj/picks": {
+      "post": {
+        "tags": [
+          "sound"
+        ],
+        "summary": "Stateless Queue DJ picks for bridge, freeze, deep_cut, lineage, or scout (zero outbound HTTP).",
+        "operationId": "post_sound_dj_picks",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DjPicksRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Evidence-backed Queue DJ picks",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DjPicksResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid mode arguments, exclude list, min_rating, or limit",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not authenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "SOUND_ANALYSIS_OFF or SOUND_ANALYSIS_UNREADABLE",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": [
+              "user"
+            ]
+          }
+        ]
+      }
+    },
+    "/api/v3/sound/journey": {
+      "post": {
+        "tags": [
+          "sound"
+        ],
+        "summary": "Build an A-to-B sonic journey between two analysed tracks.",
+        "operationId": "create_sound_journey",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/JourneyRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Ordered sonic journey with hop smoothness",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/JourneyResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid track ids or step count",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not authenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Start or destination track not found or not analysed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "SOUND_ANALYSIS_OFF or SOUND_ANALYSIS_UNREADABLE",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": [
+              "user"
+            ]
+          }
+        ]
+      }
+    },
+    "/api/v3/sound/map": {
+      "get": {
+        "tags": [
+          "sound"
+        ],
+        "summary": "In-memory 2D Sound Map projection scoped to the caller's library or whole server.",
+        "operationId": "get_sound_map",
+        "parameters": [
+          {
+            "name": "view",
+            "in": "query",
+            "description": "`mine` (default: caller's own library) or `server` (whole server).",
+            "required": false,
+            "schema": {
+              "$ref": "#/components/schemas/SoundViewScope"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "2D Sound Map projection",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SoundMapResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad query string",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not authenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "SOUND_ANALYSIS_OFF or SOUND_ANALYSIS_UNREADABLE",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": [
+              "user"
+            ]
+          }
+        ]
+      }
+    },
+    "/api/v3/sound/map/inspect": {
+      "post": {
+        "tags": [
+          "sound"
+        ],
+        "summary": "Inspect metadata for 1 to 20 albums on the 2D Sound Map.",
+        "operationId": "inspect_sound_map",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SoundMapInspectRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Album details for hovered or selected map points",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SoundMapInspectResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "album_ids must contain between 1 and 20 ids",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not authenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "SOUND_ANALYSIS_OFF or SOUND_ANALYSIS_UNREADABLE",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": [
+              "user"
+            ]
+          }
+        ]
+      }
+    },
+    "/api/v3/sound/map/tracks": {
+      "post": {
+        "tags": [
+          "sound"
+        ],
+        "summary": "Gather playable, skip-filtered tracks spread across 1 to 500 selected map albums.",
+        "operationId": "sound_map_tracks",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SoundMapTracksRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Playable tracks from selected map albums",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SoundMapTracksResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid album_ids or limit",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not authenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "SOUND_ANALYSIS_OFF or SOUND_ANALYSIS_UNREADABLE",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": [
+              "user"
+            ]
+          }
+        ]
+      }
+    },
+    "/api/v3/sound/status": {
+      "get": {
+        "tags": [
+          "sound"
+        ],
+        "summary": "Sound engine status for signed-in users (no admin paths, error traces, or private counts).",
+        "operationId": "get_sound_status",
+        "responses": {
+          "200": {
+            "description": "Sound analysis readiness and counts",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SoundStatusResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not authenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "SOUND_ANALYSIS_UNREADABLE: settings could not be read",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": [
+              "user"
+            ]
+          }
+        ]
+      }
+    },
+    "/api/v3/sound/tags": {
+      "get": {
+        "tags": [
+          "sound"
+        ],
+        "summary": "Live co-occurrence counts across the 14 curated sound tags.",
+        "operationId": "get_sound_tags",
+        "parameters": [
+          {
+            "name": "view",
+            "in": "query",
+            "description": "Library scope (`mine` default, or `server`).",
+            "required": false,
+            "schema": {
+              "$ref": "#/components/schemas/SoundViewScope"
+            }
+          },
+          {
+            "name": "selected",
+            "in": "query",
+            "description": "0 to 3 unique comma-separated curated tag slugs for live co-occurrence counts.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Curated sound tag co-occurrence counts",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SoundTagsResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid or duplicate curated tag selection",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not authenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "SOUND_ANALYSIS_OFF or SOUND_ANALYSIS_UNREADABLE",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": [
+              "user"
+            ]
+          }
+        ]
+      }
+    },
+    "/api/v3/sound/tags/tracks": {
+      "get": {
+        "tags": [
+          "sound"
+        ],
+        "summary": "Playable tracks matching 1 to 3 curated sound tags, ranked by calibrated lift.",
+        "operationId": "get_sound_tag_tracks",
+        "parameters": [
+          {
+            "name": "tags",
+            "in": "query",
+            "description": "1 to 3 unique comma-separated curated tag slugs.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "view",
+            "in": "query",
+            "description": "Library scope (`mine` default, or `server`).",
+            "required": false,
+            "schema": {
+              "$ref": "#/components/schemas/SoundViewScope"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "description": "Track cap (`1..=100`, default 50).",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 0
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Tracks matching the selected curated sound tags",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SoundTagTracksResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid tags or limit",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not authenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "SOUND_ANALYSIS_OFF or SOUND_ANALYSIS_UNREADABLE",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": [
+              "user"
+            ]
+          }
+        ]
+      }
+    },
     "/api/v3/stream/{source}/{*key}": {
       "get": {
         "tags": [
@@ -59169,9 +59919,373 @@
           }
         }
       },
+      "ClockMixTrack": {
+        "type": "object",
+        "description": "One track on a Time-of-Day mix.",
+        "required": [
+          "kind",
+          "local_track_id",
+          "album_id",
+          "title",
+          "artist_name"
+        ],
+        "properties": {
+          "album_id": {
+            "type": "string"
+          },
+          "album_title": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "artist_mbid": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "artist_name": {
+            "type": "string"
+          },
+          "duration_seconds": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double"
+          },
+          "file_format": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "kind": {
+            "$ref": "#/components/schemas/TimeMixTrackKind"
+          },
+          "local_track_id": {
+            "type": "string"
+          },
+          "release_group_mbid": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "title": {
+            "type": "string"
+          }
+        }
+      },
+      "ClockMixTrackView": {
+        "type": "object",
+        "description": "One hydrated track inside a Time-of-Day mix on `GET /api/v3/sound/clock`.",
+        "required": [
+          "kind",
+          "track_id",
+          "album_id",
+          "title",
+          "artist_name",
+          "art_missing",
+          "place",
+          "playable"
+        ],
+        "properties": {
+          "album_id": {
+            "type": "string",
+            "description": "Owning local album id."
+          },
+          "album_title": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Album title, when known."
+          },
+          "art_missing": {
+            "type": "boolean",
+            "description": "True when the server knows cover routes for this album answer 404."
+          },
+          "artist_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Primary local track-artist id, when credited."
+          },
+          "artist_name": {
+            "type": "string",
+            "description": "Track artist display name."
+          },
+          "disc_number": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Disc number (> 0), when known."
+          },
+          "duration_seconds": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double",
+            "description": "Track length in seconds, when known."
+          },
+          "kind": {
+            "$ref": "#/components/schemas/TimeMixTrackKind",
+            "description": "Whether this track came from slot play history or sound proximity."
+          },
+          "place": {
+            "$ref": "#/components/schemas/LibraryPlace",
+            "description": "Where the owning album stands in the caller's library."
+          },
+          "playable": {
+            "type": "boolean",
+            "description": "Whether the caller may directly play this track."
+          },
+          "title": {
+            "type": "string",
+            "description": "Track title."
+          },
+          "track_id": {
+            "type": "string",
+            "description": "Local track id."
+          },
+          "track_number": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Track number within the disc (> 0), when known."
+          }
+        }
+      },
+      "ClockSlotSummary": {
+        "type": "object",
+        "description": "Summary of one of the four circadian slots.",
+        "required": [
+          "slot",
+          "play_count",
+          "distinct_tracks",
+          "active",
+          "top_tags"
+        ],
+        "properties": {
+          "active": {
+            "type": "boolean"
+          },
+          "distinct_tracks": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "mix": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/ClockTimeMix"
+              }
+            ]
+          },
+          "play_count": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "slot": {
+            "$ref": "#/components/schemas/TimeSlot"
+          },
+          "top_tags": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        }
+      },
+      "ClockStatus": {
+        "oneOf": [
+          {
+            "type": "object",
+            "description": "Fewer than 2 circadian slots have enough analysed plays yet.",
+            "required": [
+              "analysed_plays",
+              "needed_plays",
+              "active_slots",
+              "needed_slots",
+              "state"
+            ],
+            "properties": {
+              "active_slots": {
+                "type": "integer",
+                "format": "int32",
+                "minimum": 0
+              },
+              "analysed_plays": {
+                "type": "integer",
+                "format": "int32",
+                "minimum": 0
+              },
+              "needed_plays": {
+                "type": "integer",
+                "format": "int32",
+                "minimum": 0
+              },
+              "needed_slots": {
+                "type": "integer",
+                "format": "int32",
+                "minimum": 0
+              },
+              "state": {
+                "type": "string",
+                "enum": [
+                  "collecting"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "Enough listening exists across slots, but acoustic taste does not shift\nmeaningfully by time of day.",
+            "required": [
+              "analysed_plays",
+              "active_slots",
+              "state"
+            ],
+            "properties": {
+              "active_slots": {
+                "type": "integer",
+                "format": "int32",
+                "minimum": 0
+              },
+              "analysed_plays": {
+                "type": "integer",
+                "format": "int32",
+                "minimum": 0
+              },
+              "state": {
+                "type": "string",
+                "enum": [
+                  "steady"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "At least 2 distinct circadian slots exist with Time-of-Day mixes.",
+            "required": [
+              "state"
+            ],
+            "properties": {
+              "shift_summary": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "state": {
+                "type": "string",
+                "enum": [
+                  "ready"
+                ]
+              }
+            }
+          }
+        ],
+        "description": "Honest 3-state Listening Clock readiness status."
+      },
+      "ClockTimeMix": {
+        "type": "object",
+        "description": "One populated Time-of-Day mix.",
+        "required": [
+          "id",
+          "slot",
+          "name",
+          "day",
+          "top_tags",
+          "tracks"
+        ],
+        "properties": {
+          "day": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "slot": {
+            "$ref": "#/components/schemas/TimeSlot"
+          },
+          "top_tags": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "tracks": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ClockMixTrack"
+            }
+          }
+        }
+      },
+      "ClockTimeMixView": {
+        "type": "object",
+        "description": "One hydrated Time-of-Day mix returned by `GET /api/v3/sound/clock`.",
+        "required": [
+          "id",
+          "slot",
+          "name",
+          "day",
+          "top_tags",
+          "tracks"
+        ],
+        "properties": {
+          "day": {
+            "type": "string",
+            "description": "Local calendar day (`YYYY-MM-DD`)."
+          },
+          "id": {
+            "type": "string",
+            "description": "Deterministic mix id (`<user_id>:time:<slot>`)."
+          },
+          "name": {
+            "type": "string",
+            "description": "Display name."
+          },
+          "slot": {
+            "$ref": "#/components/schemas/TimeSlot",
+            "description": "Circadian window."
+          },
+          "top_tags": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Top descriptive sound tags for this window."
+          },
+          "tracks": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ClockMixTrackView"
+            },
+            "description": "Hydrated playable tracks in energy-arc order."
+          }
+        }
+      },
       "Closeness": {
         "type": "string",
-        "description": "How close a track sounds to the seed, in words.",
+        "description": "How close a track or album sounds to the seed, in words.",
         "enum": [
           "very_close",
           "close",
@@ -60464,6 +61578,26 @@
         "enum": [
           "private",
           "shared"
+        ]
+      },
+      "CuratedSoundTag": {
+        "type": "string",
+        "description": "The 14 clean mood, vocal, texture and instrument tags exposed in Smart\nPlaylists (`library_track_sound_tags.tag_slug`) and the `/sound` Tags\nexplorer. Deliberately excludes broad genre labels to avoid duplicating\nSmart Playlist Genre rules.",
+        "enum": [
+          "mellow",
+          "chill",
+          "ambient",
+          "sad",
+          "happy",
+          "party",
+          "dance",
+          "experimental",
+          "acoustic",
+          "instrumental",
+          "guitar",
+          "electronic",
+          "female_vocals",
+          "male_vocals"
         ]
       },
       "CustomBlockCode": {
@@ -63121,6 +64255,212 @@
           "display_name": {
             "type": "string",
             "description": "New display name, 1-64 chars after trimming."
+          }
+        }
+      },
+      "DjDiscoverTrack": {
+        "type": "object",
+        "description": "Metadata for an unowned Discover pick (`DiscoverYoutube` / `DiscoverPreview`).",
+        "required": [
+          "title",
+          "artist_name"
+        ],
+        "properties": {
+          "album_title": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Album title, when known."
+          },
+          "artist_mbid": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "MusicBrainz artist id, when known."
+          },
+          "artist_name": {
+            "type": "string",
+            "description": "Artist display name."
+          },
+          "cover_url": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Cover URL (internal `/api/v3/covers/...` route), when known."
+          },
+          "duration_seconds": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double",
+            "description": "Track duration in seconds, when known."
+          },
+          "release_group_mbid": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "MusicBrainz release-group id, when known."
+          },
+          "title": {
+            "type": "string",
+            "description": "Track or release title."
+          }
+        }
+      },
+      "DjPick": {
+        "type": "object",
+        "description": "One Queue DJ pick with its evidence-backed trace.",
+        "required": [
+          "kind",
+          "trace"
+        ],
+        "properties": {
+          "discover": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/DjDiscoverTrack"
+              }
+            ],
+            "description": "Discover track metadata for `discover_youtube` / `discover_preview` picks."
+          },
+          "kind": {
+            "$ref": "#/components/schemas/DjPickKind",
+            "description": "Playback tier (`local`, `server_track`, `discover_youtube`, or `discover_preview`)."
+          },
+          "trace": {
+            "type": "string",
+            "description": "Short evidence-backed trace (`<= 48` chars)."
+          },
+          "track": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/SoundTrackItem"
+              }
+            ],
+            "description": "Hydrated library track for `local` / `server_track` picks."
+          }
+        }
+      },
+      "DjPickKind": {
+        "type": "string",
+        "description": "Playback tier of one Queue DJ pick.",
+        "enum": [
+          "local",
+          "server_track",
+          "discover_youtube",
+          "discover_preview"
+        ]
+      },
+      "DjPicksRequest": {
+        "type": "object",
+        "description": "Request body for `POST /api/v3/sound/dj/picks`.",
+        "required": [
+          "mode",
+          "current_track_id"
+        ],
+        "properties": {
+          "anchor_track_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Optional locked anchor track id for `freeze`."
+          },
+          "current_track_id": {
+            "type": "string",
+            "description": "Local track id currently playing (or tail before the album boundary)."
+          },
+          "exclude_track_ids": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Track or release-group ids already played/queued to exclude (`<= 200`)."
+          },
+          "include_previews": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "Whether `scout` may return 30-second preview picks when YouTube is off (default `true`)."
+          },
+          "limit": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "description": "Maximum picks to return (`1..=4`, default `2`; `bridge` chooses 0..=3 adaptively unless capped).",
+            "minimum": 0
+          },
+          "min_rating": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "Optional minimum star rating (`1..=5`): tracks rated strictly below this are excluded.",
+            "minimum": 0
+          },
+          "mode": {
+            "$ref": "#/components/schemas/QueueDjMode",
+            "description": "Active Queue DJ personality."
+          },
+          "next_track_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Optional upcoming track id across the album boundary for `bridge`."
+          },
+          "view": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/SoundViewScope"
+              }
+            ],
+            "description": "Library scope (`mine` default, or `server`)."
+          }
+        }
+      },
+      "DjPicksResponse": {
+        "type": "object",
+        "description": "Response for `POST /api/v3/sound/dj/picks`.",
+        "required": [
+          "mode",
+          "picks"
+        ],
+        "properties": {
+          "mode": {
+            "$ref": "#/components/schemas/QueueDjMode",
+            "description": "Echoed DJ mode."
+          },
+          "picks": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DjPick"
+            },
+            "description": "Selected picks in queue insertion order."
+          },
+          "status_note": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Honest human-readable note when 0 picks were needed or available."
           }
         }
       },
@@ -69897,7 +71237,8 @@
           "youtube_api",
           "plex",
           "library",
-          "localfiles"
+          "localfiles",
+          "sound_analysis"
         ],
         "properties": {
           "download_client": {
@@ -69931,6 +71272,10 @@
           "plex": {
             "type": "boolean",
             "description": "A Plex source is connected."
+          },
+          "sound_analysis": {
+            "type": "boolean",
+            "description": "Sound analysis is switched on for this server."
           },
           "youtube": {
             "type": "boolean",
@@ -70676,6 +72021,188 @@
           "state": {
             "$ref": "#/components/schemas/LoopState",
             "description": "Liveness now."
+          }
+        }
+      },
+      "JourneyRequest": {
+        "type": "object",
+        "description": "Request body for `POST /api/v3/sound/journey`.",
+        "required": [
+          "from_track_id",
+          "to_track_id"
+        ],
+        "properties": {
+          "from_track_id": {
+            "type": "string",
+            "description": "Starting local track id."
+          },
+          "steps": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "description": "Total steps including start and end (`3..=30`, default 7).",
+            "minimum": 0
+          },
+          "to_track_id": {
+            "type": "string",
+            "description": "Destination local track id."
+          },
+          "view": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/SoundViewScope"
+              }
+            ],
+            "description": "Library scope (`mine` default, or `server`)."
+          }
+        }
+      },
+      "JourneyResponse": {
+        "type": "object",
+        "description": "Complete A-to-B sonic journey response.",
+        "required": [
+          "steps",
+          "requested_steps"
+        ],
+        "properties": {
+          "avg_smoothness_pct": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "Mean transition smoothness across all hops, when `steps.len() >= 2`.",
+            "minimum": 0
+          },
+          "max_hop_distance": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "float",
+            "description": "Largest cosine hop distance along the path, when `steps.len() >= 2`."
+          },
+          "requested_steps": {
+            "type": "integer",
+            "description": "Requested step count.",
+            "minimum": 0
+          },
+          "steps": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/JourneyStepItem"
+            },
+            "description": "Ordered steps from `from_track_id` to `to_track_id`."
+          },
+          "weakest_hop_index": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "description": "Index (`1..steps.len()`) of the largest acoustic jump, when `steps.len() >= 2`.",
+            "minimum": 0
+          }
+        }
+      },
+      "JourneyStepItem": {
+        "type": "object",
+        "description": "One step along an A-to-B sonic journey.",
+        "required": [
+          "track_id",
+          "album_id",
+          "title",
+          "artist_name",
+          "art_missing",
+          "place",
+          "playable"
+        ],
+        "properties": {
+          "album_id": {
+            "type": "string",
+            "description": "Owning local album id."
+          },
+          "album_title": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Album title, when known."
+          },
+          "art_missing": {
+            "type": "boolean",
+            "description": "True when the server knows cover routes for this album answer 404."
+          },
+          "artist_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Primary local track-artist id, when credited."
+          },
+          "artist_name": {
+            "type": "string",
+            "description": "Track artist display name."
+          },
+          "disc_number": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Disc number (> 0), when known."
+          },
+          "duration_seconds": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double",
+            "description": "Track length in seconds, when known."
+          },
+          "hop_distance": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "float",
+            "description": "Cosine distance from the previous step (`None` on step 0)."
+          },
+          "place": {
+            "$ref": "#/components/schemas/LibraryPlace",
+            "description": "Where the owning album stands in the caller's library."
+          },
+          "playable": {
+            "type": "boolean",
+            "description": "Whether the caller may directly play this track."
+          },
+          "smoothness_pct": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "Transition smoothness percentage (`5..=100`, `None` on step 0).",
+            "minimum": 0
+          },
+          "title": {
+            "type": "string",
+            "description": "Track title."
+          },
+          "track_id": {
+            "type": "string",
+            "description": "Local track id."
+          },
+          "track_number": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Track number within the disc (> 0), when known."
           }
         }
       },
@@ -86576,6 +88103,17 @@
           }
         }
       },
+      "QueueDjMode": {
+        "type": "string",
+        "description": "Tape personality steering automatic queue picks.",
+        "enum": [
+          "bridge",
+          "freeze",
+          "deep_cut",
+          "lineage",
+          "scout"
+        ]
+      },
       "QueueStatsResponse": {
         "type": "object",
         "description": "Background loops, job queues and the latest checkpoint pass.",
@@ -92472,6 +94010,13 @@
             "type": "boolean",
             "description": "Read-only: at least one admin-listed scrobble server is active for\nthis caller. Set from the same read as the preferences."
           },
+          "timezone": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "IANA timezone name for Listening Clock bucketing, or null to use the server timezone."
+          },
           "year_review_include_listens": {
             "type": "boolean",
             "description": "Opt-in to count imported ListenBrainz listens in Your year."
@@ -92524,6 +94069,14 @@
               "null"
             ],
             "description": "New ListenBrainz forwarding switch.",
+            "default": null
+          },
+          "timezone": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "New IANA timezone name (`\"\"` clears to server default; absent keeps existing).",
             "default": null
           },
           "year_review_include_listens": {
@@ -94990,6 +96543,112 @@
           "settings"
         ]
       },
+      "SimilarAlbumByEarItem": {
+        "type": "object",
+        "description": "One album sounding acoustically close to the asked album.",
+        "required": [
+          "album_id",
+          "title",
+          "artist_name",
+          "artist_id",
+          "track_count",
+          "closeness",
+          "match_pct",
+          "top_tags",
+          "art_missing",
+          "place",
+          "playable"
+        ],
+        "properties": {
+          "album_id": {
+            "type": "string",
+            "description": "Local album id."
+          },
+          "art_missing": {
+            "type": "boolean",
+            "description": "True when the server knows cover routes for this album answer 404."
+          },
+          "artist_id": {
+            "type": "string",
+            "description": "Local album-artist id."
+          },
+          "artist_name": {
+            "type": "string",
+            "description": "Album artist display name."
+          },
+          "closeness": {
+            "$ref": "#/components/schemas/Closeness",
+            "description": "Acoustic closeness word."
+          },
+          "match_pct": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Calibrated similarity percentage (`5..=100`).",
+            "minimum": 0
+          },
+          "place": {
+            "$ref": "#/components/schemas/LibraryPlace",
+            "description": "Where this album stands in the caller's library."
+          },
+          "playable": {
+            "type": "boolean",
+            "description": "Whether the caller may directly play tracks on this album."
+          },
+          "release_group_mbid": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Linked release-group MBID, when matched (`None` for local-only albums)."
+          },
+          "title": {
+            "type": "string",
+            "description": "Album title."
+          },
+          "top_tags": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CuratedSoundTag"
+            },
+            "description": "Top curated sound tags for this album."
+          },
+          "track_count": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Indexed track count on this album.",
+            "minimum": 0
+          },
+          "year": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Release year, when known."
+          }
+        }
+      },
+      "SimilarAlbumsByEarResponse": {
+        "type": "object",
+        "description": "Response for `GET /api/v3/library/albums/{id}/similar-by-ear`.",
+        "required": [
+          "album_id",
+          "albums"
+        ],
+        "properties": {
+          "album_id": {
+            "type": "string",
+            "description": "Resolved current local album id."
+          },
+          "albums": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SimilarAlbumByEarItem"
+            },
+            "description": "Nearest albums by ear (works for both matched and local-only albums)."
+          }
+        }
+      },
       "SimilarAlbumsResponse": {
         "type": "object",
         "description": "`GET /albums/{album_id}/similar`.",
@@ -95071,6 +96730,8 @@
           "title",
           "artist_name",
           "album_id",
+          "place",
+          "playable",
           "distance",
           "closeness",
           "shared_tags"
@@ -95093,6 +96754,14 @@
             "$ref": "#/components/schemas/Closeness",
             "description": "That distance in words."
           },
+          "disc_number": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Disc number, when known (> 0)."
+          },
           "distance": {
             "type": "number",
             "format": "float",
@@ -95104,6 +96773,14 @@
               "null"
             ],
             "format": "double"
+          },
+          "place": {
+            "$ref": "#/components/schemas/LibraryPlace",
+            "description": "Where the owning album stands in the caller's library."
+          },
+          "playable": {
+            "type": "boolean",
+            "description": "Whether the caller may directly play this track from library lists."
           },
           "shared_tags": {
             "type": "array",
@@ -95118,6 +96795,14 @@
           "track_id": {
             "type": "string",
             "description": "The local track id."
+          },
+          "track_number": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Track number, when known (> 0)."
           }
         }
       },
@@ -95566,6 +97251,374 @@
           }
         }
       },
+      "SoundClockResponse": {
+        "type": "object",
+        "description": "Strictly private (`S2-5`) Listening Clock response for `GET /api/v3/sound/clock`.",
+        "required": [
+          "status",
+          "timezone",
+          "current_slot",
+          "hourly_plays",
+          "slots",
+          "mixes",
+          "rested_track_count"
+        ],
+        "properties": {
+          "current_slot": {
+            "$ref": "#/components/schemas/TimeSlot",
+            "description": "Caller's current circadian time slot."
+          },
+          "hourly_plays": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "format": "int32",
+              "minimum": 0
+            },
+            "description": "Caller's 24-hour play counts (index `0..24` in local time)."
+          },
+          "mixes": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ClockTimeMixView"
+            },
+            "description": "Hydrated Time-of-Day mixes passing the play and distinctiveness gate."
+          },
+          "rested_track_count": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Number of library tracks currently rested by caller's private skip learning.",
+            "minimum": 0
+          },
+          "slots": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ClockSlotSummary"
+            },
+            "description": "Summary for each of the four circadian slots."
+          },
+          "status": {
+            "$ref": "#/components/schemas/ClockStatus",
+            "description": "Honest 3-state circadian readiness status."
+          },
+          "timezone": {
+            "type": "string",
+            "description": "Effective IANA timezone name used to bucket plays."
+          }
+        }
+      },
+      "SoundMapAlbumDetail": {
+        "type": "object",
+        "description": "Detailed hover/inspection metadata for one album on the 2D Sound Map.",
+        "required": [
+          "album_id",
+          "title",
+          "artist_name",
+          "artist_id",
+          "track_count",
+          "analysed_count",
+          "top_tags",
+          "art_missing",
+          "place",
+          "playable"
+        ],
+        "properties": {
+          "album_id": {
+            "type": "string",
+            "description": "Local album id."
+          },
+          "analysed_count": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Analysed tracks contributing to this album's centroid.",
+            "minimum": 0
+          },
+          "art_missing": {
+            "type": "boolean",
+            "description": "True when the server knows cover routes for this album answer 404."
+          },
+          "artist_id": {
+            "type": "string",
+            "description": "Local album-artist id."
+          },
+          "artist_name": {
+            "type": "string",
+            "description": "Album artist display name."
+          },
+          "place": {
+            "$ref": "#/components/schemas/LibraryPlace",
+            "description": "Where this album stands in the caller's library."
+          },
+          "playable": {
+            "type": "boolean",
+            "description": "Whether the caller may directly play tracks on this album."
+          },
+          "sample_track_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "First analysed track on this album for 1-click Play / Pin A / Pin B."
+          },
+          "title": {
+            "type": "string",
+            "description": "Album title."
+          },
+          "top_tags": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CuratedSoundTag"
+            },
+            "description": "Top curated sound tags for this album."
+          },
+          "track_count": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Total indexed tracks on this album.",
+            "minimum": 0
+          },
+          "year": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Release year, when known."
+          }
+        }
+      },
+      "SoundMapInspectRequest": {
+        "type": "object",
+        "description": "Request body for `POST /api/v3/sound/map/inspect` (`1..=20` album ids).",
+        "required": [
+          "album_ids"
+        ],
+        "properties": {
+          "album_ids": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Local album ids to inspect (`1..=20`)."
+          },
+          "view": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/SoundViewScope"
+              }
+            ],
+            "description": "Library scope (`mine` default, or `server`)."
+          }
+        }
+      },
+      "SoundMapInspectResponse": {
+        "type": "object",
+        "description": "Response for `POST /api/v3/sound/map/inspect`.",
+        "required": [
+          "albums"
+        ],
+        "properties": {
+          "albums": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SoundMapAlbumDetail"
+            },
+            "description": "Visible album details, in request order."
+          }
+        }
+      },
+      "SoundMapRegion": {
+        "type": "object",
+        "description": "One organic spatial region label on the 2D Sound Map.",
+        "required": [
+          "label",
+          "slug",
+          "x",
+          "y",
+          "album_count"
+        ],
+        "properties": {
+          "album_count": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Number of visible albums in this region's cell.",
+            "minimum": 0
+          },
+          "label": {
+            "type": "string",
+            "description": "Human-readable region label."
+          },
+          "slug": {
+            "type": "string",
+            "description": "Canonical snake_case slug for styling/filtering."
+          },
+          "x": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Normalized X coordinate (`0..=65535`).",
+            "minimum": 0
+          },
+          "y": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Normalized Y coordinate (`0..=65535`).",
+            "minimum": 0
+          }
+        }
+      },
+      "SoundMapResponse": {
+        "type": "object",
+        "description": "Compact in-memory 2D Sound Map projection (`~160 KB` gzipped @ 10k albums).",
+        "required": [
+          "album_ids",
+          "xs",
+          "ys",
+          "primary_tags",
+          "curated_masks",
+          "artist_groups",
+          "track_counts",
+          "tag_labels",
+          "regions"
+        ],
+        "properties": {
+          "album_ids": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Local album ids in parallel with `xs`, `ys`, `primary_tags`, `curated_masks`,\n`artist_groups`, and `track_counts`."
+          },
+          "artist_groups": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "format": "int32",
+              "minimum": 0
+            },
+            "description": "Dense per-caller artist group id for instant Artist Footprint Spotlight."
+          },
+          "curated_masks": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "format": "int32",
+              "minimum": 0
+            },
+            "description": "14-bit `CuratedSoundTag` bitmask per album for instant Tag Spotlight."
+          },
+          "primary_tags": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "format": "int32",
+              "minimum": 0
+            },
+            "description": "Palette index into `tag_labels` (`0..tag_labels.len()`, or `255` = none)."
+          },
+          "regions": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SoundMapRegion"
+            },
+            "description": "Organic collision-culled spatial region labels for caller-visible albums."
+          },
+          "tag_labels": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Palette labels matching `primary_tags` indices (`0..26`)."
+          },
+          "track_counts": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "format": "int32",
+              "minimum": 0
+            },
+            "description": "Analysed track count per album."
+          },
+          "xs": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "format": "int32",
+              "minimum": 0
+            },
+            "description": "Normalized X coordinates (`0..=65535`)."
+          },
+          "ys": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "format": "int32",
+              "minimum": 0
+            },
+            "description": "Normalized Y coordinates (`0..=65535`)."
+          }
+        }
+      },
+      "SoundMapTracksRequest": {
+        "type": "object",
+        "description": "Request body for `POST /api/v3/sound/map/tracks` (`1..=500` album ids).",
+        "required": [
+          "album_ids"
+        ],
+        "properties": {
+          "album_ids": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Local album ids from a lasso or map selection (`1..=500`)."
+          },
+          "limit": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "description": "Track cap (`1..=100`, default 40).",
+            "minimum": 0
+          },
+          "shuffle": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "Shuffle track selection across the selected albums (default false)."
+          },
+          "view": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/SoundViewScope"
+              }
+            ],
+            "description": "Library scope (`mine` default, or `server`)."
+          }
+        }
+      },
+      "SoundMapTracksResponse": {
+        "type": "object",
+        "description": "Response for `POST /api/v3/sound/map/tracks`.",
+        "required": [
+          "tracks"
+        ],
+        "properties": {
+          "tracks": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SoundTrackItem"
+            },
+            "description": "Playable tracks spread across the selected albums, skip-filtered."
+          }
+        }
+      },
       "SoundNotAnalysedView": {
         "type": "object",
         "description": "The last file sound analysis could not read.",
@@ -95627,6 +97680,345 @@
           "waiting",
           "paused",
           "done"
+        ]
+      },
+      "SoundStatusResponse": {
+        "type": "object",
+        "description": "Public sound-engine status for signed-in users (no admin paths, error traces,\nor per-user private counts).",
+        "required": [
+          "enabled",
+          "state",
+          "analysed_count",
+          "total_tracks",
+          "remaining_count",
+          "albums_mapped",
+          "model_label",
+          "is_indexing",
+          "paused"
+        ],
+        "properties": {
+          "albums_mapped": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Albums currently mapped on the 2D Sound Map.",
+            "minimum": 0
+          },
+          "analysed_count": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Number of tracks currently analysed at the serving version.",
+            "minimum": 0
+          },
+          "enabled": {
+            "type": "boolean",
+            "description": "Whether sound analysis is switched on."
+          },
+          "is_indexing": {
+            "type": "boolean",
+            "description": "True while enabled, unpaused, and tracks remain to analyse."
+          },
+          "model_label": {
+            "type": "string",
+            "description": "Model label (`MSD_musicnn`)."
+          },
+          "paused": {
+            "type": "boolean",
+            "description": "True when an admin paused background analysis."
+          },
+          "remaining_count": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Tracks still remaining to analyse.",
+            "minimum": 0
+          },
+          "state": {
+            "$ref": "#/components/schemas/SoundStatusState",
+            "description": "Readiness state (`off`, `indexing`, or `ready`)."
+          },
+          "total_tracks": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Total indexed tracks on the server.",
+            "minimum": 0
+          }
+        }
+      },
+      "SoundStatusState": {
+        "type": "string",
+        "description": "High-level readiness state shown in the Sound hub (free of admin paths).",
+        "enum": [
+          "off",
+          "indexing",
+          "ready"
+        ]
+      },
+      "SoundTagSummary": {
+        "type": "object",
+        "description": "One curated sound tag with its live co-occurrence count.",
+        "required": [
+          "tag",
+          "slug",
+          "label",
+          "count"
+        ],
+        "properties": {
+          "count": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Tracks matching `selected` union this tag under caller's scope.",
+            "minimum": 0
+          },
+          "label": {
+            "type": "string",
+            "description": "Human-readable label."
+          },
+          "slug": {
+            "type": "string",
+            "description": "Wire/DB slug."
+          },
+          "tag": {
+            "$ref": "#/components/schemas/CuratedSoundTag",
+            "description": "Curated sound tag enum value."
+          }
+        }
+      },
+      "SoundTagTracksResponse": {
+        "type": "object",
+        "description": "Response for `GET /api/v3/sound/tags/tracks`.",
+        "required": [
+          "tags",
+          "tracks"
+        ],
+        "properties": {
+          "tags": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CuratedSoundTag"
+            },
+            "description": "Queried curated sound tags (`1..=3`)."
+          },
+          "tracks": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SoundTaggedTrackItem"
+            },
+            "description": "Matching tracks ranked by calibrated lift geometric mean, artist-spread and skip-filtered."
+          }
+        }
+      },
+      "SoundTaggedTrackItem": {
+        "type": "object",
+        "description": "One track matching a curated multi-tag sound query.",
+        "required": [
+          "track_id",
+          "album_id",
+          "title",
+          "artist_name",
+          "art_missing",
+          "place",
+          "playable",
+          "score_pct"
+        ],
+        "properties": {
+          "album_id": {
+            "type": "string",
+            "description": "Owning local album id."
+          },
+          "album_title": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Album title, when known."
+          },
+          "art_missing": {
+            "type": "boolean",
+            "description": "True when the server knows cover routes for this album answer 404."
+          },
+          "artist_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Primary local track-artist id, when credited."
+          },
+          "artist_name": {
+            "type": "string",
+            "description": "Track artist display name."
+          },
+          "disc_number": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Disc number (> 0), when known."
+          },
+          "duration_seconds": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double",
+            "description": "Track length in seconds, when known."
+          },
+          "place": {
+            "$ref": "#/components/schemas/LibraryPlace",
+            "description": "Where the owning album stands in the caller's library."
+          },
+          "playable": {
+            "type": "boolean",
+            "description": "Whether the caller may directly play this track."
+          },
+          "score_pct": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Tag match strength (`1..=100`).",
+            "minimum": 0
+          },
+          "title": {
+            "type": "string",
+            "description": "Track title."
+          },
+          "track_id": {
+            "type": "string",
+            "description": "Local track id."
+          },
+          "track_number": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Track number within the disc (> 0), when known."
+          }
+        }
+      },
+      "SoundTagsResponse": {
+        "type": "object",
+        "description": "Response for `GET /api/v3/sound/tags`.",
+        "required": [
+          "total_analysed_tracks",
+          "selected",
+          "matching_tracks",
+          "tags"
+        ],
+        "properties": {
+          "matching_tracks": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Tracks matching every tag in `selected`.",
+            "minimum": 0
+          },
+          "selected": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CuratedSoundTag"
+            },
+            "description": "Currently selected tags (`0..=3`)."
+          },
+          "tags": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SoundTagSummary"
+            },
+            "description": "All 14 curated tags with live co-occurrence counts."
+          },
+          "total_analysed_tracks": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Total analysed tracks visible in the caller's scope.",
+            "minimum": 0
+          }
+        }
+      },
+      "SoundTrackItem": {
+        "type": "object",
+        "description": "Hydrated playable library track returned across Sound Hub & Queue DJ routes.",
+        "required": [
+          "track_id",
+          "album_id",
+          "title",
+          "artist_name",
+          "art_missing",
+          "place",
+          "playable"
+        ],
+        "properties": {
+          "album_id": {
+            "type": "string",
+            "description": "Owning local album id."
+          },
+          "album_title": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Album title, when known."
+          },
+          "art_missing": {
+            "type": "boolean",
+            "description": "True when the server knows cover routes for this album answer 404."
+          },
+          "artist_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Primary local track-artist id, when credited."
+          },
+          "artist_name": {
+            "type": "string",
+            "description": "Track artist display name."
+          },
+          "disc_number": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Disc number (> 0), when known."
+          },
+          "duration_seconds": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double",
+            "description": "Track length in seconds, when known."
+          },
+          "place": {
+            "$ref": "#/components/schemas/LibraryPlace",
+            "description": "Where the owning album stands in the caller's library."
+          },
+          "playable": {
+            "type": "boolean",
+            "description": "Whether the caller may directly play this track."
+          },
+          "title": {
+            "type": "string",
+            "description": "Track title."
+          },
+          "track_id": {
+            "type": "string",
+            "description": "Local track id."
+          },
+          "track_number": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Track number within the disc (> 0), when known."
+          }
+        }
+      },
+      "SoundViewScope": {
+        "type": "string",
+        "description": "Which part of the server's library a sound query reads.",
+        "enum": [
+          "mine",
+          "server"
         ]
       },
       "SoundWaitReason": {
@@ -97077,7 +99469,8 @@
           "recent",
           "rediscover",
           "surprise",
-          "same_era"
+          "same_era",
+          "by_ear"
         ]
       },
       "SuggestionTrack": {
@@ -97122,6 +99515,14 @@
             "type": "boolean",
             "description": "True when the owning album has a folder image or an embedded picture."
           },
+          "disc_number": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Disc number, when known (> 0)."
+          },
           "duration_seconds": {
             "type": [
               "number",
@@ -97152,6 +99553,14 @@
           "track_id": {
             "type": "string",
             "description": "Local track id."
+          },
+          "track_number": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Track number within the disc, when known (> 0)."
           },
           "year": {
             "type": [
@@ -97797,6 +100206,24 @@
           "light",
           "dark",
           "midnight"
+        ]
+      },
+      "TimeMixTrackKind": {
+        "type": "string",
+        "description": "How a track came to be on a Listening Clock Time-of-Day mix.",
+        "enum": [
+          "history",
+          "sound"
+        ]
+      },
+      "TimeSlot": {
+        "type": "string",
+        "description": "One circadian window of a person's Listening Clock.",
+        "enum": [
+          "morning",
+          "afternoon",
+          "evening",
+          "late_night"
         ]
       },
       "TokenCheck": {
@@ -99059,6 +101486,29 @@
               },
               "value": {
                 "type": "boolean"
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "Filter by curated sound analysis tag (`library_track_sound_tags.tag_slug`).",
+            "required": [
+              "op",
+              "value",
+              "field"
+            ],
+            "properties": {
+              "field": {
+                "type": "string",
+                "enum": [
+                  "sound_tag"
+                ]
+              },
+              "op": {
+                "$ref": "#/components/schemas/MembershipOperator"
+              },
+              "value": {
+                "$ref": "#/components/schemas/CuratedSoundTag"
               }
             }
           }

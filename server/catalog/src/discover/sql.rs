@@ -1090,6 +1090,14 @@ droppedneedle_kernel::sql! {
         user_id: String,
         has_pool: bool,
     }
+    /// Users with stored Time-of-Day mixes or published time-mix app playlists,
+    /// read strictly from covering indexes so switching sound analysis off or on
+    /// refreshes `discover.app_lists` immediately.
+    pub(super) TIME_MIX_APP_LIST_USERS = "SELECT user_id FROM catalog_time_mixes \
+         UNION \
+         SELECT user_id FROM catalog_playlists \
+         WHERE source_ref IS NOT NULL \
+           AND substr(source_ref, 1, 23) = 'discover-list:time-mix:'";
 }
 
 /// `len` placeholders for an `IN (...)` list.

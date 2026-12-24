@@ -68,11 +68,12 @@ fn known_missing(deps: &LibraryDeps) -> KnownMissing<'_> {
 /// no art of their own, and either no release group, or one whose cover
 /// the cover cache knows is missing and that no live copy with art of its
 /// own is identified as. Each album is `(id, own art, release group)`.
-pub(crate) async fn albums_without_art<'a>(
-    deps: &LibraryDeps,
+pub(crate) async fn albums_without_art_from<'a>(
+    covers: &crate::artwork::ArtworkService,
+    catalog: &super::store::LocalCatalog,
     albums: impl IntoIterator<Item = (&'a str, bool, Option<&'a str>)>,
-) -> Result<HashSet<String>, LibraryFailure> {
-    let known = known_missing(deps);
+) -> Result<HashSet<String>, super::stores::StoreError> {
+    let known = covers.known_missing();
     let mut missing = HashSet::new();
     let mut asking: Vec<(String, String)> = Vec::new();
     for (id, own_art, group) in albums {
@@ -95,7 +96,7 @@ pub(crate) async fn albums_without_art<'a>(
     let mut groups: Vec<String> = asking.iter().map(|(_, group)| group.clone()).collect();
     groups.sort();
     groups.dedup();
-    let with_art = deps.catalog.release_groups_with_art(&groups).await?;
+    let with_art = catalog.release_groups_with_art(&groups).await?;
     missing.extend(
         asking
             .into_iter()
@@ -103,6 +104,14 @@ pub(crate) async fn albums_without_art<'a>(
             .map(|(id, _)| id),
     );
     Ok(missing)
+}
+
+/// [`albums_without_art_from`] for callers holding [`LibraryDeps`].
+pub(crate) async fn albums_without_art<'a>(
+    deps: &LibraryDeps,
+    albums: impl IntoIterator<Item = (&'a str, bool, Option<&'a str>)>,
+) -> Result<HashSet<String>, LibraryFailure> {
+    Ok(albums_without_art_from(&deps.covers, &deps.catalog, albums).await?)
 }
 
 /// [`albums_without_art`] for album records.
@@ -1644,6 +1653,68 @@ pub(crate) async fn deal_suggestions(
         .collect())
 }
 
+/// Maximum acoustic `by_ear` picks prepended to Crate suggestions.
+const BY_EAR_SUGGESTIONS: usize = 3;
+
+/// Acoustically close tracks from the caller's own sound index for Crate
+/// `by_ear` suggestions. Degrades cleanly to empty when sound analysis is off,
+/// the seed is unanalysed, or the sound index is unavailable.
+async fn by_ear_suggestions(
+    deps: &LibraryDeps,
+    view: &LibraryView,
+    seed_track_id: &str,
+    cap: usize,
+) -> Vec<(TrackRecord, SuggestionReason)> {
+    let seed = seed_track_id.trim();
+    if seed.is_empty() || cap == 0 || !deps.sound_analysis_enabled() {
+        return Vec::new();
+    }
+    let user_id = view.user_id();
+    let now_ms = deps.clock.now_ms();
+    let Ok(skips) =
+        crate::discover::skips::SkipProfile::load(deps.catalog.db(), user_id, now_ms).await
+    else {
+        return Vec::new();
+    };
+    let scope = if view.kind() == super::models::LibraryViewKind::Server {
+        droppedneedle_library::sound::SoundViewScope::Server
+    } else {
+        droppedneedle_library::sound::SoundViewScope::Mine
+    };
+    let seed_owned = seed.to_owned();
+    let want = cap.min(BY_EAR_SUGGESTIONS);
+    let Ok(Some(picked_ids)) = deps
+        .sound
+        .query_index_for_user(user_id, scope, move |index, allow| {
+            let Some(seed_track) = index.track(&seed_owned) else {
+                return Vec::new();
+            };
+            let seed_album_idx = seed_track.album_idx;
+            index
+                .similar_in(&seed_owned, allow, want, &|track| {
+                    track.album_idx == seed_album_idx || skips.is_rested(&track.track_id)
+                })
+                .unwrap_or_default()
+                .into_iter()
+                .map(|hit| hit.track_id)
+                .collect::<Vec<String>>()
+        })
+        .await
+    else {
+        return Vec::new();
+    };
+    if picked_ids.is_empty() {
+        return Vec::new();
+    }
+    let Ok(mut by_id) = deps.catalog.tracks_for_ids(&picked_ids).await else {
+        return Vec::new();
+    };
+    picked_ids
+        .into_iter()
+        .filter_map(|id| by_id.remove(&id).map(|t| (t, SuggestionReason::ByEar)))
+        .collect()
+}
+
 /// Reason-tagged track suggestions, pools interleaved.
 pub async fn suggestions(
     deps: &LibraryDeps,
@@ -1652,7 +1723,28 @@ pub async fn suggestions(
 ) -> Result<SuggestionsResponse, LibraryFailure> {
     let (limit, _) = page(query.limit, None, 12, 40)?;
     let decade = check_decade(query.decade)?;
-    let picked = deal_suggestions(&deps.catalog, view, limit, decade).await?;
+    let target = limit as usize;
+    let mut picked = match query.seed_track_id.as_deref() {
+        Some(seed_id) => by_ear_suggestions(deps, view, seed_id, target).await,
+        None => Vec::new(),
+    };
+    let mut seen: HashSet<String> = picked.iter().map(|(t, _)| t.id.clone()).collect();
+    if let Some(seed_id) = query.seed_track_id.as_deref().map(str::trim)
+        && !seed_id.is_empty()
+    {
+        seen.insert(seed_id.to_owned());
+    }
+    if picked.len() < target {
+        let rest = deal_suggestions(&deps.catalog, view, limit, decade).await?;
+        for (track, reason) in rest {
+            if picked.len() >= target {
+                break;
+            }
+            if seen.insert(track.id.clone()) {
+                picked.push((track, reason));
+            }
+        }
+    }
     let (records, reasons): (Vec<_>, Vec<_>) = picked.into_iter().unzip();
     let missing = track_albums_missing_art(deps, &records).await?;
     let items = records.into_iter().zip(reasons).map(|(r, reason)| {

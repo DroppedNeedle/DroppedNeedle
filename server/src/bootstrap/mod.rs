@@ -882,6 +882,7 @@ fn build_settings_and_effects(
 ) -> SettingsSetup {
     let download_worker = acquire.worker.clone();
     let roots_library = library.scans.clone();
+    let sound_due = catalog_setup.discover.due.clone();
     // Each section's declared effects run after every committed change to
     // it, whoever saved it; settings routes wait for them before answering.
     let (effects, effects_runner) = Effects::new(
@@ -893,6 +894,12 @@ fn build_settings_and_effects(
             p.events.clone(),
             p.settings.live(),
             p.settings.live(),
+            Arc::new(move || {
+                let due = sound_due.clone();
+                Box::pin(async move {
+                    due.nudge_app_lists_for_sound_change().await;
+                })
+            }),
         )),
     );
     if supervisor

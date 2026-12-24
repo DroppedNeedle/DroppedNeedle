@@ -236,6 +236,8 @@ pub struct IntegrationStatus {
     pub library: bool,
     /// Local files back playback. Home-only; discover leaves it false.
     pub localfiles: bool,
+    /// Sound analysis is switched on for this server.
+    pub sound_analysis: bool,
 }
 
 /// One track of the weekly exploration playlist.

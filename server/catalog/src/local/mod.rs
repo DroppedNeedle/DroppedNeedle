@@ -72,6 +72,8 @@ pub struct LibraryDeps {
     pub sound_analysis: droppedneedle_kernel::runtime_config::Live<
         droppedneedle_kernel::runtime_config::sections::SoundAnalysisSettings,
     >,
+    /// In-memory sound search for live Crate `by_ear` suggestions.
+    pub sound: droppedneedle_library::sound::SoundSearch,
 }
 
 impl LibraryDeps {

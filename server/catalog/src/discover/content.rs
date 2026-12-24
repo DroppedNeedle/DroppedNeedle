@@ -30,7 +30,7 @@ use droppedneedle_kernel::runtime_config::{
     secret_sections::{
         JellyfinConnection, LastFmSettings, NavidromeConnection, PlexConnection, YouTubeConnection,
     },
-    sections::{ListenBrainzSettings, listenbrainz_reads_on},
+    sections::{ListenBrainzSettings, SoundAnalysisSettings, listenbrainz_reads_on},
 };
 
 /// Whether a download source is on: slskd, SABnzbd or a plugin download
@@ -62,6 +62,7 @@ pub struct IntegrationSettings {
     jellyfin: Live<JellyfinConnection>,
     navidrome: Live<NavidromeConnection>,
     plex: Live<PlexConnection>,
+    sound_analysis: Live<SoundAnalysisSettings>,
 }
 
 impl IntegrationSettings {
@@ -76,6 +77,7 @@ impl IntegrationSettings {
             jellyfin: config.live(),
             navidrome: config.live(),
             plex: config.live(),
+            sound_analysis: config.live(),
         }
     }
 
@@ -91,6 +93,7 @@ impl IntegrationSettings {
         let jellyfin = read(&self.jellyfin);
         let navidrome = read(&self.navidrome);
         let plex = read(&self.plex);
+        let sound_analysis = read(&self.sound_analysis);
         IntegrationStatus {
             listenbrainz: listenbrainz_reads_on(&self.listenbrainz),
             jellyfin: jellyfin.enabled
@@ -113,6 +116,7 @@ impl IntegrationSettings {
             // The native library and its scanner are always present.
             library: true,
             localfiles: true,
+            sound_analysis: sound_analysis.sound_analysis_enabled,
         }
     }
 }
