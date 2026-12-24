@@ -59,6 +59,21 @@ fn should_auto_reimport(task: &TaskRow) -> bool {
     }
 }
 
+/// Whether a settled failure's source class earns further automatic
+/// retries. Unavailable or unsuitable sources get exactly one: a second
+/// generation re-runs the same searches against the same settings and
+/// fails the same way, so after the first retry the Wanted watch is the
+/// only follow-up. Transient outcomes keep the full ladder.
+fn source_class_allows_retries(outcome: Option<&Reason>, retry_count: i64) -> bool {
+    if retry_count < 1 {
+        return true;
+    }
+    !matches!(
+        outcome,
+        Some(Reason::NoSource | Reason::NothingAllowed | Reason::WeakMatch)
+    )
+}
+
 /// The retry successor row for a settled task: same ask, one generation
 /// on. `None` for a task that is not settled yet.
 pub(super) fn successor_row(task: &TaskRow) -> Option<NewTask> {
@@ -239,6 +254,11 @@ impl DownloadWorker {
                     }
                 }
             }
+            // One automatic retry for unavailable or unsuitable sources:
+            // a person's retry_now always works, this pass does not.
+            if !source_class_allows_retries(task.outcome_code.as_ref(), task.retry_count) {
+                continue;
+            }
             let Some(row) = successor_row(&task) else {
                 continue;
             };
@@ -342,5 +362,34 @@ impl DownloadWorker {
                 );
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn source_class_retries_stop_after_one() {
+        // Unavailable or unsuitable sources spend their one automatic retry.
+        assert!(source_class_allows_retries(Some(&Reason::NoSource), 0));
+        assert!(!source_class_allows_retries(Some(&Reason::NoSource), 1));
+        assert!(!source_class_allows_retries(
+            Some(&Reason::NothingAllowed),
+            1
+        ));
+        assert!(!source_class_allows_retries(Some(&Reason::WeakMatch), 1));
+        assert!(!source_class_allows_retries(Some(&Reason::NoSource), 5));
+    }
+
+    #[test]
+    fn transient_outcomes_keep_the_ladder() {
+        assert!(source_class_allows_retries(
+            Some(&Reason::DownloadFailed),
+            1
+        ));
+        assert!(source_class_allows_retries(Some(&Reason::SourceFailed), 2));
+        assert!(source_class_allows_retries(Some(&Reason::Corrupt), 3));
+        assert!(source_class_allows_retries(None, 1));
     }
 }
