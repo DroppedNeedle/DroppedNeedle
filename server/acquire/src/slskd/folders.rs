@@ -27,16 +27,18 @@
 //! whose name gives another title is the weakest pairing: it needs the
 //! number and the length to agree, and a file the title names, even at a
 //! shifted number, pairs first. A folder paired only that way holds none of
-//! the release, unless it holds nearly all of it and little else. For a single
-//! track, a folder holding little of the album is a lone-track share: it only
-//! ranks after every album folder.
+//! the release, unless it is a multi-track release holding nearly all of it
+//! and little else. For a single track, a folder holding little of the album
+//! is a lone-track share: it only ranks after every album folder.
+
+mod pairing;
 
 use std::cmp::Ordering;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::Path;
 
+use self::pairing::{FileFacts, TitleFit, assign};
 use super::policy::{DownloadPolicy, search_tier};
-use super::query::primary_artist;
 use super::repository::SearchResult;
 use crate::downloads::plan::{ExpectedTrack, TrackPosition};
 use crate::edition::EditionMode;
@@ -45,15 +47,8 @@ use crate::landing::specs::{EditionMarkerSeverity, preflight_edition_marker};
 use crate::search_jobs::candidates::CandidateRefusal;
 use crate::settings::{has_ignored_term, missing_required_term};
 use crate::usenet::policy::QualityTier;
-use droppedneedle_library::matching::strings::{
-    artist_subset, fold, string_dist, strip_edition_words, undecorated,
-};
+use droppedneedle_library::matching::strings::{fold, strip_edition_words};
 use droppedneedle_library::tags::{AudioFormat, format_for_extension};
-
-/// Words that say nothing about which song a file is.
-const FILLER_WORDS: [&str; 7] = [
-    "track", "tracks", "audio", "unknown", "untitled", "song", "songs",
-];
 
 /// Tight length tiebreak for all modes (exact pressing timing).
 const PINNED_CLOSE_LENGTH_SECONDS: f64 = 3.0;
@@ -519,14 +514,6 @@ fn judge(
     if audio.is_empty() {
         return None;
     }
-    let conflicts = |track: usize, file: usize| {
-        title_fit(
-            &audio[file],
-            request.tracklist[track].title.as_deref(),
-            request.artist_name,
-            request.album_title,
-        ) == TitleFit::Conflict
-    };
     let (
         coverage,
         total,
@@ -547,16 +534,15 @@ fn judge(
             request.album_title,
         );
         // Number and length alone fit some track of almost any other album.
-        // When no pair's title agrees, the folder is the album under other
-        // titles (another script, a translation) only if it holds all but
-        // one in eight tracks and little else; otherwise it holds none of it.
+        // When no pair's title agrees, a multi-track folder is the album under
+        // other titles (another script, a translation) only if it holds all
+        // but one in eight tracks and little else; a one-track release never
+        // uses this fallback so unrelated songs or wrong mixes cannot fill it.
         let missing = request.tracklist.len() - assigned.len();
-        let whole = missing <= request.tracklist.len() / 8 && assigned.len() * 2 >= audio.len();
-        if !whole
-            && assigned
-                .iter()
-                .all(|(track, file)| conflicts(*track, *file))
-        {
+        let whole = request.tracklist.len() >= 2
+            && missing <= request.tracklist.len() / 8
+            && assigned.len() * 2 >= audio.len();
+        if !whole && assigned.values().all(|(_, fit)| *fit == TitleFit::Conflict) {
             assigned.clear();
         }
         let mut hard_misses = 0usize;
@@ -565,7 +551,7 @@ fn judge(
         let mut unknown = 0usize;
         let mut have_sum = 0.0_f64;
         let mut want_sum = 0.0_f64;
-        for (track, file) in &assigned {
+        for (track, (file, _)) in &assigned {
             let expected = request.tracklist[*track].duration_seconds;
             match (audio[*file].hit.duration, expected) {
                 (Some(have), Some(want)) if have > 0.0 && want > 0.0 => {
@@ -611,15 +597,14 @@ fn judge(
     };
     let mut conflicted: Vec<(usize, usize)> = assigned
         .iter()
-        .map(|(track, file)| (*track, *file))
-        .filter(|(track, file)| {
+        .filter_map(|(track, (file, fit))| {
             let expected = &request.tracklist[*track];
             let wanted = request.wanted.is_empty()
                 || request.wanted.iter().any(|position| {
                     expected.disc_number == i64::from(position.disc)
                         && expected.track_number == i64::from(position.track)
                 });
-            wanted && conflicts(*track, *file)
+            (wanted && *fit == TitleFit::Conflict).then_some((*track, *file))
         })
         .collect();
     conflicted.sort_unstable();
@@ -656,7 +641,9 @@ fn judge(
             track.disc_number == i64::from(position.disc)
                 && track.track_number == i64::from(position.track)
         })?;
-        assigned.get(&track).map(|file| audio[*file].hit.clone())
+        assigned
+            .get(&track)
+            .map(|(file, _)| audio[*file].hit.clone())
     });
     let to_fetch: Vec<SearchResult> = if request.wanted.is_empty() {
         // A bonus file the recipe does not list is no reason to refuse the
@@ -674,7 +661,7 @@ fn judge(
             && title_conflicts.is_empty();
         let paired: BTreeSet<&str> = assigned
             .values()
-            .map(|file| audio[*file].hit.filename.as_str())
+            .map(|(file, _)| audio[*file].hit.filename.as_str())
             .collect();
         files
             .iter()
@@ -786,7 +773,7 @@ fn judge(
     let single_folder_fit = if request.tracklist.len() == 1 && !request.single_track {
         single_folder_fit_tier(
             &folder,
-            assigned.get(&0).map(|idx| &audio[*idx]),
+            assigned.get(&0).map(|(idx, _)| &audio[*idx]),
             audio.len(),
             request.album_title,
         )
@@ -1133,326 +1120,9 @@ fn strip_disc_marker(name: &str) -> String {
     }
 }
 
-/// Fold a title with `&` normalised to `" and "` so both sides match.
-fn fold_title(text: &str) -> String {
-    fold(&text.replace('&', " and "))
-}
-
-/// Folded whole-word tokens (with `&` normalised to `" and "`).
-fn folded_word_tokens(text: &str) -> Vec<String> {
-    text.replace('&', " and ")
-        .split(|ch: char| !ch.is_alphanumeric())
-        .map(fold)
-        .filter(|word| !word.is_empty())
-        .collect()
-}
-
-/// What a file name says about the track it holds.
-struct FileFacts<'a> {
-    hit: &'a SearchResult,
-    disc: Option<u32>,
-    number: Option<u32>,
-    /// The name without its number, folded; empty when it names nothing.
-    signal: String,
-    /// The same words before folding, for the edit distance.
-    raw: String,
-}
-
-impl<'a> FileFacts<'a> {
-    fn read(hit: &'a SearchResult, multi_disc: bool, artist_name: &str) -> Self {
-        let (_, folder_disc) = folder_of(&hit.filename);
-        let name = hit.filename.rsplit(['/', '\\']).next().unwrap_or("");
-        let stem = name.rsplit_once('.').map_or(name, |(stem, _)| stem);
-        let (disc, number, rest) = leading_number(stem, multi_disc, artist_name);
-        let raw = rest
-            .trim_start_matches([' ', '.', '-', '_', ')', ']'])
-            .trim()
-            .to_owned();
-        let meaningful = raw
-            .split(|ch: char| !ch.is_alphanumeric())
-            .filter(|word| !word.is_empty())
-            .any(|word| {
-                !word.chars().all(|ch| ch.is_ascii_digit())
-                    && !FILLER_WORDS.contains(&word.to_lowercase().as_str())
-            });
-        Self {
-            hit,
-            disc: disc.or(folder_disc),
-            number,
-            signal: if meaningful {
-                fold_title(&raw)
-            } else {
-                String::new()
-            },
-            raw,
-        }
-    }
-}
-
-/// Leading `03`, `1-03` (disc 1, track 3), on a multi-disc release `103`, or a
-/// guarded vinyl side prefix (`A1 - Title`, `B2 - Title`). Four digits read as
-/// a year, never a number.
-fn leading_number<'a>(
-    stem: &'a str,
-    multi_disc: bool,
-    artist_name: &str,
-) -> (Option<u32>, Option<u32>, &'a str) {
-    let trimmed = stem.trim_start();
-    let digits = trimmed.chars().take_while(char::is_ascii_digit).count();
-    if digits == 0 {
-        // Guarded vinyl side prefix: `[A-H][1-10]` followed by an explicit
-        // separator and a non-empty remainder, skipping when the token matches
-        // the artist's first word (e.g. `A1 - Caught in the Middle`).
-        let mut chars = trimmed.chars();
-        if let Some(side) = chars.next()
-            && side.is_ascii_alphabetic()
-            && matches!(side.to_ascii_uppercase(), 'A'..='H')
-        {
-            let after_side = &trimmed[1..];
-            let track_digits = after_side.chars().take_while(char::is_ascii_digit).count();
-            if (1..=2).contains(&track_digits)
-                && let Ok(track) = after_side[..track_digits].parse::<u32>()
-                && (1..=10).contains(&track)
-            {
-                let after_digits = &after_side[track_digits..];
-                if after_digits
-                    .chars()
-                    .next()
-                    .is_some_and(|ch| matches!(ch, ' ' | '.' | '-' | '_' | ')'))
-                {
-                    let remainder = after_digits
-                        .trim_start_matches([' ', '.', '-', '_', ')', ']'])
-                        .trim();
-                    let token = &trimmed[..1 + track_digits];
-                    let matches_artist = !artist_name.is_empty()
-                        && artist_name
-                            .split(|ch: char| !ch.is_alphanumeric())
-                            .find(|word| !word.is_empty())
-                            .is_some_and(|first| first.eq_ignore_ascii_case(token));
-                    if !remainder.is_empty() && !matches_artist {
-                        let track_number = side.eq_ignore_ascii_case(&'a').then_some(track);
-                        return (None, track_number, after_digits);
-                    }
-                }
-            }
-        }
-        return (None, None, trimmed);
-    }
-    if digits > 3 {
-        return (None, None, trimmed);
-    }
-    let (head, rest) = trimmed.split_at(digits);
-    let Ok(value) = head.parse::<u32>() else {
-        return (None, None, trimmed);
-    };
-    // `1-03`: a disc, a dash, then the track.
-    if let Some(after) = rest.strip_prefix('-') {
-        let track_digits = after.chars().take_while(char::is_ascii_digit).count();
-        if (1..=3).contains(&track_digits)
-            && let Ok(track) = after[..track_digits].parse::<u32>()
-        {
-            return (Some(value), Some(track), &after[track_digits..]);
-        }
-    }
-    // The number must stand alone (`10cc` is a name).
-    if rest.chars().next().is_some_and(char::is_alphanumeric) {
-        return (None, None, trimmed);
-    }
-    if multi_disc && value > 100 && value % 100 > 0 {
-        return (Some(value / 100), Some(value % 100), rest);
-    }
-    (None, Some(value), rest)
-}
-
-/// How a file's name compares with a track title.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum TitleFit {
-    Strong,
-    Loose,
-    Unknown,
-    Conflict,
-}
-
-fn title_fit_rank(fit: TitleFit) -> u8 {
-    match fit {
-        TitleFit::Conflict => 0,
-        TitleFit::Unknown => 1,
-        TitleFit::Loose => 2,
-        TitleFit::Strong => 3,
-    }
-}
-
-fn title_fit_raw(
-    candidate_raw: &str,
-    candidate_signal: &str,
-    title: &str,
-    wanted: &str,
-    album_title: &str,
-) -> TitleFit {
-    if candidate_signal == wanted || string_dist(candidate_raw, title) <= 0.15 {
-        return TitleFit::Strong;
-    }
-    let undec_cand = undecorated(candidate_raw);
-    let undec_title = undecorated(title);
-    let folded_undec_cand = fold_title(&undec_cand);
-    let folded_undec_title = fold_title(&undec_title);
-    if !folded_undec_cand.is_empty()
-        && !folded_undec_title.is_empty()
-        && (folded_undec_cand == folded_undec_title
-            || string_dist(&undec_cand, &undec_title) <= 0.15)
-        && crate::deemix::pick::versions_agree(title, album_title, candidate_raw)
-    {
-        return TitleFit::Strong;
-    }
-    if wanted.chars().count() < 4 {
-        let wanted_tokens = folded_word_tokens(title);
-        if !wanted_tokens.is_empty() {
-            let undec_cand_tokens = folded_word_tokens(&undec_cand);
-            if wanted_tokens == undec_cand_tokens
-                && crate::deemix::pick::versions_agree(title, album_title, candidate_raw)
-            {
-                return TitleFit::Strong;
-            }
-            let cand_tokens = folded_word_tokens(candidate_raw);
-            if cand_tokens
-                .windows(wanted_tokens.len())
-                .any(|window| window == wanted_tokens.as_slice())
-            {
-                return TitleFit::Loose;
-            }
-        }
-        return TitleFit::Conflict;
-    }
-    let contains = (wanted.chars().count() >= 4 && candidate_signal.contains(wanted))
-        || (candidate_signal.chars().count() >= 4 && wanted.contains(candidate_signal));
-    if contains {
-        TitleFit::Loose
-    } else {
-        TitleFit::Conflict
-    }
-}
-
-fn title_fit(
-    file: &FileFacts<'_>,
-    title: Option<&str>,
-    artist_name: &str,
-    album_title: &str,
-) -> TitleFit {
-    let Some(title) = title else {
-        return TitleFit::Unknown;
-    };
-    let wanted = fold_title(title);
-    if wanted.is_empty() || file.signal.is_empty() {
-        return TitleFit::Unknown;
-    }
-    let mut best = title_fit_raw(&file.raw, &file.signal, title, &wanted, album_title);
-    if !artist_name.is_empty()
-        && let Some((head, tail)) = file.raw.split_once(" - ")
-    {
-        let head_trimmed = head.trim();
-        let tail_trimmed = tail.trim();
-        if !tail_trimmed.is_empty()
-            && (artist_subset(head_trimmed, artist_name)
-                || fold_title(head_trimmed) == fold_title(primary_artist(artist_name)))
-        {
-            let tail_signal = fold_title(tail_trimmed);
-            if !tail_signal.is_empty() {
-                let tail_fit =
-                    title_fit_raw(tail_trimmed, &tail_signal, title, &wanted, album_title);
-                if title_fit_rank(tail_fit) > title_fit_rank(best) {
-                    best = tail_fit;
-                }
-            }
-        }
-    }
-    best
-}
-
-/// Whether two lengths agree: `Some(false)` is a hard miss (more than
-/// 15 s or 10% apart), `None` when either is unknown.
-fn lengths_agree(have: Option<f64>, want: Option<f64>) -> Option<bool> {
-    let (have, want) = (have?, want?);
-    if have <= 0.0 || want <= 0.0 {
-        return None;
-    }
-    Some((have - want).abs() <= (want * SOFT_DRIFT_RATIO).max(SOFT_DRIFT_FLOOR_SECONDS))
-}
-
-/// How strongly one file is one track; `0` is not at all.
-fn pair_strength(
-    file: &FileFacts<'_>,
-    track: &ExpectedTrack,
-    absolute: usize,
-    multi_disc: bool,
-    artist_name: &str,
-    album_title: &str,
-) -> u8 {
-    let length = lengths_agree(file.hit.duration, track.duration_seconds);
-    if length == Some(false) {
-        return 0;
-    }
-    let disc_ok = file
-        .disc
-        .is_none_or(|disc| i64::from(disc) == track.disc_number);
-    let number = file.number.map(|number| {
-        let number = i64::from(number);
-        (number == track.track_number && disc_ok)
-            || (multi_disc && file.disc.is_none() && usize::try_from(number) == Ok(absolute))
-    });
-    match (
-        number,
-        title_fit(file, track.title.as_deref(), artist_name, album_title),
-    ) {
-        (Some(true), TitleFit::Strong | TitleFit::Loose) => 5,
-        (Some(true), TitleFit::Unknown) | (None, TitleFit::Strong) => 4,
-        (None, TitleFit::Loose) => 3,
-        (Some(false), TitleFit::Strong) => 2,
-        (Some(false), TitleFit::Loose) if length == Some(true) => 2,
-        (Some(true), TitleFit::Conflict) if length == Some(true) => 1,
-        _ => 0,
-    }
-}
-
-/// Pair files with tracks one to one, strongest pairs first. Answers
-/// track index to file index.
-fn assign(
-    files: &[FileFacts<'_>],
-    tracklist: &[ExpectedTrack],
-    artist_name: &str,
-    album_title: &str,
-) -> HashMap<usize, usize> {
-    let multi_disc = tracklist.iter().any(|track| track.disc_number > 1);
-    let mut pairs: Vec<(u8, usize, usize)> = Vec::new();
-    for (track_index, track) in tracklist.iter().enumerate() {
-        for (file_index, file) in files.iter().enumerate() {
-            let strength = pair_strength(
-                file,
-                track,
-                track_index + 1,
-                multi_disc,
-                artist_name,
-                album_title,
-            );
-            if strength > 0 {
-                pairs.push((strength, track_index, file_index));
-            }
-        }
-    }
-    pairs.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)).then(a.2.cmp(&b.2)));
-    let mut by_track = HashMap::new();
-    let mut used = vec![false; files.len()];
-    for (_, track, file) in pairs {
-        if by_track.contains_key(&track) || used[file] {
-            continue;
-        }
-        used[file] = true;
-        by_track.insert(track, file);
-    }
-    by_track
-}
-
 #[cfg(test)]
 mod tests {
+    use super::pairing::{leading_number, title_fit};
     use super::*;
 
     fn hit(user: &str, path: &str, duration: f64, free: bool) -> SearchResult {
@@ -1979,8 +1649,8 @@ mod tests {
             ("01 Paper Boats.flac", "Northern Lights")
         );
 
-        // A single's one track fits by chance in an album of any size, so
-        // only a folder that is little else is asked about.
+        // On a one-track release, a file named for another song never counts
+        // toward it, whether it sits alone or inside another album.
         let single = RankRequest {
             tracklist: &tracklist[..1],
             ..request
@@ -1988,7 +1658,7 @@ mod tests {
         let holding =
             |hits: &[SearchResult]| rank_folders(hits, single, &DownloadPolicy::default()).len();
         let mut shared = vec![hit("p", "Music\\Other\\01 Nordlys.flac", 210.0, true)];
-        assert_eq!(holding(&shared), 1, "a lone file under another title");
+        assert_eq!(holding(&shared), 0, "a lone file under another title");
         for number in 2..=9 {
             let name = format!("Music\\Other\\{number:02} Song {number}.flac");
             shared.push(hit("p", &name, 210.0, true));
@@ -2268,6 +1938,223 @@ mod tests {
         assert_eq!(year_picks[0].username, "standalone-year");
         assert_eq!(year_picks[0].single_folder_fit, 0);
         assert_eq!(year_picks[1].single_folder_fit, 2);
+
+        // Part 4: One-track single song-title and mix/version checks.
+        let single_pos = [TrackPosition { disc: 1, track: 1 }];
+        let cases: &[(&str, &str, &str, &str, &str, bool, bool)] = &[
+            // (label, artist, album, track_title, path, single_track, expect_accepted)
+            (
+                "unrelated song on 1-track single",
+                "Vana",
+                "Low Tide",
+                "Low Tide",
+                r"Share\Vana - Low Tide\01 Other Song.flac",
+                false,
+                false,
+            ),
+            (
+                "unrelated song when album adds (Single)",
+                "Vana",
+                "Low Tide (Single)",
+                "Low Tide",
+                r"Share\Vana - Low Tide\01 Other Song.flac",
+                false,
+                false,
+            ),
+            (
+                "unrelated song on single_track request",
+                "Vana",
+                "Low Tide",
+                "Low Tide",
+                r"Share\Vana - Low Tide\01 Other Song.flac",
+                true,
+                false,
+            ),
+            (
+                "numbered-only file still accepted",
+                "Vana",
+                "Low Tide",
+                "Low Tide",
+                r"Share\Vana - Low Tide\01.flac",
+                false,
+                true,
+            ),
+            (
+                "artist_underscore loose filename still accepted",
+                "Vana",
+                "Low Tide",
+                "Low Tide",
+                r"Share\Vana - Low Tide\01 Vana_Low Tide.flac",
+                false,
+                true,
+            ),
+            (
+                "missing remix rejected",
+                "Vana",
+                "Low Tide (Night remix)",
+                "Low Tide (Night remix)",
+                r"Share\Vana - Low Tide\01 Low Tide.flac",
+                false,
+                false,
+            ),
+            (
+                "different remix rejected",
+                "Vana",
+                "Low Tide (Night remix)",
+                "Low Tide (Night remix)",
+                r"Share\Vana - Low Tide\01 Low Tide (Other remix).flac",
+                false,
+                false,
+            ),
+            (
+                "missing mix rejected",
+                "Vana",
+                "Low Tide (Dawn mix)",
+                "Low Tide (Dawn mix)",
+                r"Share\Vana - Low Tide\01 Low Tide.flac",
+                false,
+                false,
+            ),
+            (
+                "different mix rejected",
+                "Vana",
+                "Low Tide (Dawn mix)",
+                "Low Tide (Dawn mix)",
+                r"Share\Vana - Low Tide\01 Low Tide (Other mix).flac",
+                false,
+                false,
+            ),
+            (
+                "remix rejected for plain studio single",
+                "Vana",
+                "Low Tide",
+                "Low Tide",
+                r"Share\Vana - Low Tide\01 Low Tide (Night remix).flac",
+                false,
+                false,
+            ),
+            (
+                "named mix rejected for plain studio single",
+                "Vana",
+                "Low Tide",
+                "Low Tide",
+                r"Share\Vana - Low Tide\01 Low Tide (Dawn mix).flac",
+                false,
+                false,
+            ),
+            (
+                "valid remix with (Explicit) accepted",
+                "Vana",
+                "Low Tide (Night remix)",
+                "Low Tide (Night remix)",
+                r"Share\Vana - Low Tide\01 Low Tide (Night Remix) (Explicit).flac",
+                false,
+                true,
+            ),
+            (
+                "valid remix with [2025] accepted",
+                "Vana",
+                "Low Tide (Night remix)",
+                "Low Tide (Night remix)",
+                r"Share\Vana - Low Tide\01 Low Tide (Night Remix) [2025].flac",
+                false,
+                true,
+            ),
+            (
+                "valid remix with [FLAC] accepted",
+                "Vana",
+                "Low Tide (Night remix)",
+                "Low Tide (Night remix)",
+                r"Share\Vana - Low Tide\01 Low Tide (Night Remix) [FLAC].flac",
+                false,
+                true,
+            ),
+            (
+                "valid remix with (feat. Guest) accepted",
+                "Vana",
+                "Low Tide (Night remix)",
+                "Low Tide (Night remix)",
+                r"Share\Vana - Low Tide\01 Low Tide (Night Remix) (feat. Guest).flac",
+                false,
+                true,
+            ),
+            (
+                "valid remix with artist prefix and brackets accepted",
+                "Vana",
+                "Low Tide (Night remix)",
+                "Low Tide (Night remix)",
+                r"Share\Vana - Low Tide\01 Vana - Low Tide [Night Remix].flac",
+                false,
+                true,
+            ),
+            (
+                "valid mix with dash separator accepted",
+                "Vana",
+                "Low Tide (Dawn mix)",
+                "Low Tide (Dawn mix)",
+                r"Share\Vana - Low Tide\01 Low Tide - Dawn Mix.flac",
+                false,
+                true,
+            ),
+            (
+                "base title containing mix accepted",
+                "Vana",
+                "Mix Tape",
+                "Mix Tape",
+                r"Share\Vana - Mix Tape\01 Mix Tape (2015 Remaster).flac",
+                false,
+                true,
+            ),
+            (
+                "artist name containing version word accepted",
+                "Live",
+                "Lightning Crashes",
+                "Lightning Crashes",
+                r"Share\Live - Lightning Crashes\01 Live - Lightning Crashes.flac",
+                false,
+                true,
+            ),
+            (
+                "original mix target accepts plain filename",
+                "Vana",
+                "Low Tide (Original Mix)",
+                "Low Tide (Original Mix)",
+                r"Share\Vana - Low Tide\01 Low Tide.flac",
+                false,
+                true,
+            ),
+            (
+                "original mix target rejects different named mix",
+                "Vana",
+                "Low Tide (Original Mix)",
+                "Low Tide (Original Mix)",
+                r"Share\Vana - Low Tide\01 Low Tide (Club Mix).flac",
+                false,
+                false,
+            ),
+        ];
+        for &(label, artist, album, track_title, path, single_track, expect_accepted) in cases {
+            let one = [track(1, track_title, 195.0)];
+            let candidate_hits = [hit("peer", path, 195.0, true)];
+            for edition_mode in [EditionMode::Pinned, EditionMode::AnyOfGroup] {
+                let req = RankRequest {
+                    tracklist: &one,
+                    wanted: if single_track { &single_pos } else { &[] },
+                    single_track,
+                    artist_name: artist,
+                    album_title: album,
+                    edition_mode,
+                    cooled_down_peers: &no_cooldown,
+                    held_tier: None,
+                };
+                let picks = rank_folders(&candidate_hits, req, &policy);
+                assert_eq!(
+                    picks.len(),
+                    usize::from(expect_accepted),
+                    "{label} ({edition_mode:?})"
+                );
+            }
+        }
     }
 
     #[test]
@@ -2572,6 +2459,55 @@ mod tests {
                 "Live at Leeds",
             ),
             TitleFit::Strong
+        );
+        // Unstripped VA prefix with a base title containing "mix" passes, while an
+        // added mix qualifier still conflicts.
+        assert_eq!(
+            check(
+                r"Share\Comp\05 Brand New - Mix Tape.flac",
+                "Mix Tape",
+                "Various Artists",
+                "Comp",
+            ),
+            TitleFit::Loose
+        );
+        assert_eq!(
+            check(
+                r"Share\Comp\05 Brand New - Mix Tape (Dawn Mix).flac",
+                "Mix Tape",
+                "Various Artists",
+                "Comp",
+            ),
+            TitleFit::Conflict
+        );
+        // Multi-track mix edition whose album title names the mix accepts plain
+        // filenames while rejecting a different mix or a generic remix album.
+        assert_eq!(
+            check(
+                r"Share\Abbey Road\01 Come Together.flac",
+                "Come Together (2019 Mix)",
+                "The Beatles",
+                "Abbey Road (2019 Mix)",
+            ),
+            TitleFit::Strong
+        );
+        assert_eq!(
+            check(
+                r"Share\Abbey Road\01 Come Together (Other Mix).flac",
+                "Come Together (2019 Mix)",
+                "The Beatles",
+                "Abbey Road (2019 Mix)",
+            ),
+            TitleFit::Conflict
+        );
+        assert_eq!(
+            check(
+                r"Share\Remixes\01 Low Tide.flac",
+                "Low Tide (Night Remix)",
+                "Vana",
+                "Low Tide (Remixes)",
+            ),
+            TitleFit::Conflict
         );
     }
 
