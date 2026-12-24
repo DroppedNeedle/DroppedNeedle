@@ -123,7 +123,7 @@ describe('Import from Spotify', () => {
 		expect(page.getByRole('button', { name: 'Reconnect' }).elements()).toHaveLength(3);
 	});
 
-	it('shows a failed saved-albums import state with Retry', async () => {
+	it('shows failed saved-albums and followed-artists import states with Retry', async () => {
 		const api = fakeApi({
 			'GET /api/v3/acquire/spotify/playlists': {
 				liked_songs: {
@@ -138,18 +138,32 @@ describe('Import from Spotify', () => {
 					importing: false,
 					failure: 'unavailable'
 				},
+				followed_artists: {
+					access: 'ready',
+					artist_count: 8,
+					importing: false,
+					failure: 'rate_limited'
+				},
 				playlists: []
 			},
-			'POST /api/v3/acquire/spotify/saved-albums/import': undefined
+			'POST /api/v3/acquire/spotify/saved-albums/import': undefined,
+			'POST /api/v3/acquire/spotify/followed-artists/import': undefined
 		});
 		await renderWithQuery(SpotifyImportPage, {});
 
 		await expect.element(page.getByText("Couldn't reach Spotify. Try again.")).toBeVisible();
-		const retry = page.getByRole('button', { name: 'Retry' });
-		await expect.element(retry).toBeVisible();
-		(retry.element() as HTMLButtonElement).click();
+		await expect
+			.element(page.getByText('Spotify asked us to slow down. Try again shortly.'))
+			.toBeVisible();
+		const retries = page.getByRole('button', { name: 'Retry' }).elements();
+		expect(retries).toHaveLength(2);
+		(retries[0] as HTMLButtonElement).click();
 		await expect
 			.poll(() => api.calls('POST /api/v3/acquire/spotify/saved-albums/import').length)
+			.toBe(1);
+		(retries[1] as HTMLButtonElement).click();
+		await expect
+			.poll(() => api.calls('POST /api/v3/acquire/spotify/followed-artists/import').length)
 			.toBe(1);
 	});
 });

@@ -25,21 +25,23 @@
 //! search a song ([`AlbumResolver::resolve_file_album`]).
 
 use std::borrow::Cow;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
 use droppedneedle_kernel::db::fold_text;
+use droppedneedle_kernel::jobs::CancellationToken;
 use droppedneedle_kernel::runtime_config::{Live, sections::MusicBrainzSettings};
 use droppedneedle_library::identify::artist_links::placeholder;
 use droppedneedle_providers::cache::{CacheKey, Fetched, Policy, ProviderCacheStore, Source};
 use droppedneedle_providers::musicbrainz::models::{
-    ArtistCreditName, MbRelease, RecordingSearchHit, ReleaseGroupRef, ReleaseSearchHit, Track,
+    ArtistCreditName, MbRelease, RecordingSearchHit, Relation, ReleaseGroupRef, ReleaseSearchHit,
+    Track,
 };
 use droppedneedle_providers::musicbrainz::{
-    Criticality, MusicBrainzClient, MusicBrainzView, SOURCE, escape_lucene_phrase, is_valid_mbid,
-    normalize_mb_id,
+    Criticality, MAX_URL_BATCH, MusicBrainzClient, MusicBrainzView, SOURCE, escape_lucene_phrase,
+    is_valid_mbid, normalize_mb_id,
 };
 use droppedneedle_providers::{ProviderError, Providers, RequestPriority};
 
@@ -80,6 +82,58 @@ const RESOLVE_POLICY: Policy = Policy {
     fresh: Duration::from_secs(7 * 24 * 3600),
     miss: Duration::from_secs(24 * 3600),
 };
+
+/// One MusicBrainz artist proven for a Spotify artist page.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProvenArtist {
+    /// Canonical lowercased artist MBID.
+    pub mbid: String,
+    /// Canonical artist name from MusicBrainz, trimmed (may be empty if omitted).
+    pub name: String,
+}
+
+/// Extract the Spotify artist id from a MusicBrainz `resource` URL.
+fn spotify_artist_id_from_url(resource: &str) -> Option<String> {
+    let trimmed = resource.trim().trim_end_matches('/');
+    let rest = trimmed
+        .strip_prefix("https://open.spotify.com/artist/")
+        .or_else(|| trimmed.strip_prefix("http://open.spotify.com/artist/"))?;
+    let id = rest.split(['?', '#']).next().unwrap_or("");
+    if (1..=64).contains(&id.len()) && id.bytes().all(|byte| byte.is_ascii_alphanumeric()) {
+        Some(id.to_owned())
+    } else {
+        None
+    }
+}
+
+/// Extract the single non-special MusicBrainz artist from URL relations;
+/// returns `None` when zero or multiple distinct artists are linked.
+fn proven_artist_from_relations(relations: &[Relation]) -> Option<ProvenArtist> {
+    let mut by_id: BTreeMap<String, String> = BTreeMap::new();
+    for relation in relations {
+        let Some(artist) = relation.artist.as_ref() else {
+            continue;
+        };
+        let mbid = normalize_mb_id(&artist.id);
+        if !is_valid_mbid(&mbid) || placeholder(&mbid) {
+            continue;
+        }
+        let name = artist.name.trim().to_owned();
+        by_id
+            .entry(mbid)
+            .and_modify(|existing| {
+                if existing.is_empty() && !name.is_empty() {
+                    *existing = name.clone();
+                }
+            })
+            .or_insert(name);
+    }
+    if by_id.len() != 1 {
+        return None;
+    }
+    let (mbid, name) = by_id.into_iter().next()?;
+    Some(ProvenArtist { mbid, name })
+}
 
 /// One song a playlist file filed under an album.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -449,54 +503,101 @@ impl AlbumResolver {
             .and_then(|bytes| serde_json::from_slice::<String>(&bytes).ok())
     }
 
-    /// The MusicBrainz artist Spotify artist `spotify_id` is, by the link
-    /// MusicBrainz keeps from that artist's Spotify page: exactly one
-    /// linked artist that isn't a special-purpose one, else none. Never a
-    /// name match. The answer is kept a week (a day when there is none)
-    /// under the Spotify id.
+    /// The MusicBrainz artists proven for a batch of Spotify artist ids by the
+    /// link MusicBrainz keeps from each artist's Spotify page: exactly one
+    /// non-special linked artist (`!placeholder`), else none. Never a name
+    /// match.
+    ///
+    /// Serves each id from `metadata-cache.db` (30 days fresh / 24 hours miss
+    /// under [`ISRC_POLICY`]) before dialing out, queries cache-missed ids in
+    /// batches of [`MAX_URL_BATCH`] (25) via `/ws/2/url?resource=...`, and
+    /// checks `cancel` before each batch (returning `Ok(None)` when cancelled).
     ///
     /// # Errors
     ///
-    /// A MusicBrainz failure, or settings that cannot be read.
-    pub async fn spotify_artist(
+    /// A MusicBrainz failure, or settings that cannot be read. Failed batches
+    /// store nothing in the cache.
+    pub async fn spotify_artists(
         &self,
-        spotify_id: &str,
+        spotify_ids: &[String],
         priority: RequestPriority,
-    ) -> Result<Option<String>, ProviderError> {
-        let id = spotify_id.trim();
-        if !(1..=64).contains(&id.len()) || !id.bytes().all(|byte| byte.is_ascii_alphanumeric()) {
-            return Ok(None);
-        }
+        cancel: &CancellationToken,
+    ) -> Result<Option<HashMap<String, ProvenArtist>>, ProviderError> {
         let reads = self.isrc_reads(priority)?;
-        let key = CacheKey::new(
-            Source::MusicBrainz,
-            &[&reads.namespace, "spotify_artist", id],
-        );
-        let (view, page) = (
-            reads.view.clone(),
-            format!("https://open.spotify.com/artist/{id}"),
-        );
-        let found = self
-            .cache
-            .get_or_fetch(&key, RESOLVE_POLICY, priority, move |_| async move {
-                let linked = view
-                    .resolve_url(&page, &["artist-rels"], Criticality::IdentityCritical)
-                    .await?;
-                let artists: BTreeSet<String> = linked
-                    .relations
-                    .iter()
-                    .filter_map(|relation| relation.artist.as_ref())
-                    .map(|artist| normalize_mb_id(&artist.id))
-                    .filter(|artist| is_valid_mbid(artist) && !placeholder(artist))
-                    .collect();
-                let mut artists = artists.into_iter();
-                Ok(match (artists.next(), artists.next()) {
-                    (Some(artist), None) => Fetched::Found(artist),
-                    _ => Fetched::Missing,
-                })
-            })
-            .await?;
-        Ok(found)
+        let mut proven = HashMap::new();
+        let mut seen = BTreeSet::new();
+        let mut uncached = Vec::new();
+
+        for raw in spotify_ids {
+            let id = raw.trim();
+            if !(1..=64).contains(&id.len())
+                || !id.bytes().all(|byte| byte.is_ascii_alphanumeric())
+                || !seen.insert(id.to_owned())
+            {
+                continue;
+            }
+            let key = CacheKey::new(
+                Source::MusicBrainz,
+                &[&reads.namespace, "spotify_artist_proof", id],
+            );
+            if let Some(cached) = self
+                .cache
+                .get_bytes(&key)
+                .await
+                .and_then(|bytes| serde_json::from_slice::<Option<ProvenArtist>>(&bytes).ok())
+            {
+                if let Some(artist) = cached {
+                    proven.insert(id.to_owned(), artist);
+                }
+            } else {
+                uncached.push(id.to_owned());
+            }
+        }
+
+        for chunk in uncached.chunks(MAX_URL_BATCH) {
+            if cancel.is_cancelled() {
+                return Ok(None);
+            }
+            let urls: Vec<String> = chunk
+                .iter()
+                .map(|id| format!("https://open.spotify.com/artist/{id}"))
+                .collect();
+            let resolved = reads
+                .view
+                .resolve_urls(&urls, &["artist-rels"], Criticality::IdentityCritical)
+                .await?;
+            let mut by_id: HashMap<String, Vec<Relation>> = HashMap::new();
+            for entry in resolved {
+                if let Some(id) = entry
+                    .resource
+                    .as_deref()
+                    .and_then(spotify_artist_id_from_url)
+                {
+                    by_id.entry(id).or_default().extend(entry.relations);
+                }
+            }
+            for id in chunk {
+                let artist = by_id
+                    .get(id)
+                    .and_then(|relations| proven_artist_from_relations(relations));
+                let key = CacheKey::new(
+                    Source::MusicBrainz,
+                    &[&reads.namespace, "spotify_artist_proof", id],
+                );
+                let ttl = if artist.is_some() {
+                    ISRC_POLICY.fresh
+                } else {
+                    ISRC_POLICY.miss
+                };
+                if let Ok(bytes) = serde_json::to_vec(&artist) {
+                    self.cache.set_bytes(&key, bytes, ttl);
+                }
+                if let Some(artist) = artist {
+                    proven.insert(id.clone(), artist);
+                }
+            }
+        }
+        Ok(Some(proven))
     }
 
     /// Whether a previously resolved release group is cached as a plain studio

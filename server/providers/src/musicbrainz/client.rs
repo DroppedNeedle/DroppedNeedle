@@ -17,7 +17,7 @@ use serde::de::DeserializeOwned;
 use super::models::{
     ArtistSearchHit, MbArtist, MbRecording, MbRelease, MbReleaseGroup, RecordingSearchHit,
     ReleaseBrowsePage, ReleaseGroupBrowsePage, ReleaseGroupSearchHit, ReleaseSearchHit, SearchPage,
-    UrlResolution, decode_search_page,
+    UrlBatchResponse, UrlResolution, decode_search_page,
 };
 use super::redirects::{
     RedirectHop, brainzmash_redirect_path, lookup_redirect_pair, official_redirect_hop,
@@ -25,9 +25,9 @@ use super::redirects::{
 };
 use super::{
     BRAINZMASH_MAX_COOLDOWN, Criticality, LiveSource, MAX_BODY_BYTES, MAX_PAGE_LIMIT,
-    MAX_REDIRECT_HOPS, MbSource, SOURCE, SearchTerm, build_release_group_search_query,
-    build_release_search_query, escape_lucene_phrase, forgiving_term, is_valid_mbid, lucene_words,
-    normalize_mb_id,
+    MAX_REDIRECT_HOPS, MAX_URL_BATCH, MbSource, SOURCE, SearchTerm,
+    build_release_group_search_query, build_release_search_query, escape_lucene_phrase,
+    forgiving_term, is_valid_mbid, lucene_words, normalize_mb_id,
 };
 use crate::RequestPriority;
 use crate::error::{PayloadKind, ProviderError};
@@ -723,6 +723,61 @@ impl MusicBrainzView {
         }
     }
 
+    /// Resolve many resource URLs in chunks of [`MAX_URL_BATCH`] using
+    /// MusicBrainz WS/2's multi-resource `/ws/2/url?resource=...&resource=...`
+    /// form. Returns every [`UrlResolution`] the server matched; URLs missing
+    /// from MusicBrainz are omitted (or have empty relations for a 1-URL chunk).
+    ///
+    /// If a mirror rejects a multi-resource lookup with HTTP 400 or 414, this
+    /// falls back automatically to single-URL [`Self::resolve_url`] calls for
+    /// that chunk.
+    pub async fn resolve_urls(
+        &self,
+        resources: &[String],
+        includes: &[&str],
+        criticality: Criticality,
+    ) -> Result<Vec<UrlResolution>, ProviderError> {
+        if resources.is_empty() {
+            return Ok(Vec::new());
+        }
+        let inc = sorted_includes(includes);
+        let mut out = Vec::with_capacity(resources.len());
+        for chunk in resources.chunks(MAX_URL_BATCH) {
+            if chunk.len() == 1 {
+                out.push(self.resolve_url(&chunk[0], includes, criticality).await?);
+                continue;
+            }
+            let mut params: Vec<(String, String)> = chunk
+                .iter()
+                .map(|resource| ("resource".to_owned(), resource.clone()))
+                .collect();
+            if !inc.is_empty() {
+                params.push(("inc".to_owned(), inc.clone()));
+            }
+            match self.get(vec!["url".to_owned()], params, criticality).await {
+                Ok(WireOutcome::Found(reply)) => {
+                    let batch: UrlBatchResponse = decode_json(&reply)?;
+                    out.extend(batch.urls);
+                }
+                Ok(WireOutcome::Missing | WireOutcome::Degraded) => {}
+                Ok(WireOutcome::Redirect { status, .. }) => return Err(refused(status)),
+                Err(ProviderError::BadRequest {
+                    status: 400 | 414, ..
+                }) => {
+                    tracing::debug!(
+                        count = chunk.len(),
+                        "musicbrainz multi-resource url lookup rejected; falling back to single lookups"
+                    );
+                    for resource in chunk {
+                        out.push(self.resolve_url(resource, includes, criticality).await?);
+                    }
+                }
+                Err(error) => return Err(error),
+            }
+        }
+        Ok(out)
+    }
+
     /// One entity search with bucket isolation: provider death on a
     /// non-critical search records a degradation and yields an empty page
     /// (v2 grouped search returns `[]` plus a failed bucket).
@@ -985,4 +1040,129 @@ struct TextPage<'a> {
     offset: u32,
     term: SearchTerm,
     criticality: Criticality,
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use crate::Providers;
+    use crate::RequestPriority;
+    use crate::musicbrainz::{Criticality, MAX_URL_BATCH, MbSource};
+    use crate::test_support::ScriptedWire;
+
+    const URL_ENDPOINT: &str = "http://127.0.0.1:9/musicbrainz/ws/2/url";
+
+    fn mb_view(wire: Arc<ScriptedWire>) -> super::MusicBrainzView {
+        let providers = Providers::unpaced(wire);
+        providers.musicbrainz.fixed(
+            MbSource::Official {
+                base_url: "http://127.0.0.1:9/musicbrainz/ws/2".to_owned(),
+            },
+            RequestPriority::BackgroundSync,
+        )
+    }
+
+    #[tokio::test]
+    async fn resolve_urls_batches_by_25_and_decodes_envelope() {
+        let wire = Arc::new(ScriptedWire::new());
+        wire.answer(
+            URL_ENDPOINT,
+            200,
+            &[("content-type", "application/json")],
+            r#"{"urls":[{"resource":"https://open.spotify.com/artist/a0","relations":[{"type":"free streaming","type-id":"769085a1-c2f7-4c24-a532-2375a77693bd","artist":{"id":"11111111-1111-4111-8111-111111111111","name":"Zero"}}]}]}"#,
+        );
+        wire.answer(
+            URL_ENDPOINT,
+            200,
+            &[("content-type", "application/json")],
+            r#"{"resource":"https://open.spotify.com/artist/a25","relations":[{"type":"free streaming","type-id":"769085a1-c2f7-4c24-a532-2375a77693bd","artist":{"id":"22222222-2222-4222-8222-222222222222","name":"Twenty Five"}}]}"#,
+        );
+        let view = mb_view(wire.clone());
+        let resources: Vec<String> = (0..=MAX_URL_BATCH)
+            .map(|i| format!("https://open.spotify.com/artist/a{i}"))
+            .collect();
+        let found = view
+            .resolve_urls(&resources, &["artist-rels"], Criticality::IdentityCritical)
+            .await
+            .expect("resolve_urls succeeds");
+
+        let sent = wire.sent();
+        assert_eq!(sent.len(), 2, "26 URLs split into 25 + 1 calls");
+        let first_resources: Vec<String> = sent[0]
+            .url
+            .query_pairs()
+            .filter(|(k, _)| k == "resource")
+            .map(|(_, v)| v.into_owned())
+            .collect();
+        assert_eq!(first_resources.len(), MAX_URL_BATCH);
+        assert_eq!(sent[0].query("inc").as_deref(), Some("artist-rels"));
+        let second_resources: Vec<String> = sent[1]
+            .url
+            .query_pairs()
+            .filter(|(k, _)| k == "resource")
+            .map(|(_, v)| v.into_owned())
+            .collect();
+        assert_eq!(
+            second_resources,
+            vec!["https://open.spotify.com/artist/a25"]
+        );
+        assert_eq!(found.len(), 2);
+        assert_eq!(
+            found[0].relations[0]
+                .artist
+                .as_ref()
+                .map(|a| a.name.as_str()),
+            Some("Zero")
+        );
+        assert_eq!(
+            found[1].relations[0]
+                .artist
+                .as_ref()
+                .map(|a| a.name.as_str()),
+            Some("Twenty Five")
+        );
+    }
+
+    #[tokio::test]
+    async fn resolve_urls_falls_back_to_single_calls_on_400_or_414() {
+        for status in [400_u16, 414] {
+            let wire = Arc::new(ScriptedWire::new());
+            wire.answer(
+                URL_ENDPOINT,
+                status,
+                &[("content-type", "application/json")],
+                r#"{"error":"multi-resource not supported"}"#,
+            );
+            wire.answer(
+                URL_ENDPOINT,
+                200,
+                &[("content-type", "application/json")],
+                r#"{"resource":"https://open.spotify.com/artist/a1","relations":[{"type":"free streaming","type-id":"769085a1-c2f7-4c24-a532-2375a77693bd","artist":{"id":"11111111-1111-4111-8111-111111111111","name":"One"}}]}"#,
+            );
+            wire.answer(
+                URL_ENDPOINT,
+                404,
+                &[("content-type", "application/json")],
+                r#"{"error":"Not Found"}"#,
+            );
+            let view = mb_view(wire.clone());
+            let resources = vec![
+                "https://open.spotify.com/artist/a1".to_owned(),
+                "https://open.spotify.com/artist/a2".to_owned(),
+            ];
+            let found = view
+                .resolve_urls(&resources, &["artist-rels"], Criticality::IdentityCritical)
+                .await
+                .expect("fallback succeeds");
+            assert_eq!(
+                wire.sent().len(),
+                3,
+                "status {status}: 1 batch + 2 single fallbacks"
+            );
+            assert_eq!(found.len(), 2);
+            assert_eq!(found[0].relations.len(), 1);
+            assert!(found[1].relations.is_empty());
+        }
+    }
 }

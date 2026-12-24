@@ -46,6 +46,10 @@ pub const BRAINZMASH_MAX_COOLDOWN: std::time::Duration = std::time::Duration::fr
 pub const MAX_BODY_BYTES: usize = 16 * 1024 * 1024;
 /// Largest page MusicBrainz serves for search and browse requests.
 pub const MAX_PAGE_LIMIT: u32 = 100;
+/// Largest number of `resource=` URLs sent in one multi-resource `/ws/2/url`
+/// lookup. Live-verified against `api.brainzmash.cc/ws/2/url` (returns
+/// `{"urls": [...]}`); keeps query strings comfortably under proxy URL limits.
+pub const MAX_URL_BATCH: usize = 25;
 
 /// Which upstream answers: official MusicBrainz or a BrainzMash binding.
 #[derive(Debug, Clone)]

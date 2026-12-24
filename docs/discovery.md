@@ -299,7 +299,7 @@ The albums you saved on Spotify are the second tile on the Spotify page. Importi
 
 ### Followed artists
 
-The artists you follow on Spotify are the third tile on the Spotify page. Importing them follows each artist that MusicBrainz links to that artist's Spotify page, with auto-download off; an artist you already follow is left as it is. A name is never enough: an artist MusicBrainz doesn't link, or links to more than one artist, is named in the notice when the import finishes, so you can find it yourself. Reading followed artists needs a Spotify permission DroppedNeedle didn't ask for before, so a link made earlier shows Reconnect on the tile first. An import costs Spotify one call per 50 artists and MusicBrainz one lookup per artist, kept for a week (a day when there is no link), so importing again soon costs nothing.
+The artists you follow on Spotify are the third tile on the Spotify page. Importing them follows each artist that MusicBrainz links to that artist's Spotify page, with auto-download off; an artist you already follow is left untouched with its existing name and auto-download setting. A name is never enough: an artist MusicBrainz doesn't link, or links to more than one artist, is named in the notice when the import finishes (up to three names, with how many more), so you can find it yourself. Reading followed artists needs a Spotify permission DroppedNeedle didn't ask for before, so a link made earlier shows Reconnect on both the tile and the Spotify card under Profile > Linked accounts. An import costs Spotify one call per 50 artists and MusicBrainz one batched lookup per 25 uncached artists, kept for 30 days (a day when there is no link), so importing again soon costs nothing.
 
 ### Keep in sync
 

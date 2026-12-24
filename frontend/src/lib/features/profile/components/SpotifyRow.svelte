@@ -1,9 +1,9 @@
 <!--
 	Profile > Linked accounts > Spotify: the person's Spotify link in one row.
-	Closed, it says linked as whom, or that a link made before Liked Songs
-	could be read needs one more sign-in. Open: Connect, Reconnect or
-	Disconnect. Connect leaves for Spotify, which sends the person back to
-	this row with what happened.
+	Closed, it says linked as whom, or that a link missing a newer scope
+	needs one more sign-in. Open: Connect, Reconnect or Disconnect. Connect
+	leaves for Spotify, which sends the person back to this row with what
+	happened.
 -->
 <script lang="ts">
 	import { getSpotifyLinkQuery } from '$lib/features/playlists/queries/spotify.svelte';
@@ -24,10 +24,17 @@
 	const spotify = $derived(
 		connections.data?.connections.find((c) => c.service === 'spotify') ?? null
 	);
-	// A link made before Liked Songs could be read asks for one more sign-in.
+	// A link missing library or followed-artists scope asks for one more sign-in.
 	const linkQuery = getSpotifyLinkQuery();
-	const needsReconnect = $derived(
-		Boolean(spotify) && linkQuery.data?.liked_songs === 'needs_reconnect'
+	const missingLibrary = $derived(linkQuery.data?.liked_songs === 'needs_reconnect');
+	const missingFollows = $derived(linkQuery.data?.followed_artists === 'needs_reconnect');
+	const needsReconnect = $derived(Boolean(spotify) && (missingLibrary || missingFollows));
+	const reconnectWhat = $derived(
+		missingLibrary && missingFollows
+			? 'Liked Songs, saved albums and followed artists'
+			: missingFollows
+				? 'followed artists'
+				: 'Liked Songs and saved albums'
 	);
 
 	const connect = createConnectSpotifyMutation();
@@ -75,19 +82,22 @@
 			<SettingsValue
 				text="@{spotify.username || 'linked'}"
 				quiet={needsReconnect
-					? 'reconnect to import Liked Songs and saved albums'
-					: 'playlists, Liked Songs and saved albums'}
+					? `reconnect to import ${reconnectWhat}`
+					: 'playlists, Liked Songs, saved albums and followed artists'}
 			/>
 		{:else}
-			<SettingsValue quiet="Import your playlists, Liked Songs and saved albums" />
+			<SettingsValue
+				quiet="Import your playlists, Liked Songs, saved albums and followed artists"
+			/>
 		{/if}
 	{/snippet}
 	{#if spotify}
 		{#if needsReconnect}<p class="text-sm">
-				Reconnect to import Liked Songs and saved albums.
+				Reconnect to import {reconnectWhat}.
 			</p>{/if}
 		<p class="text-sm text-muted">
-			Import your playlists, Liked Songs and saved albums, and keep playlists in sync, from
+			Import your playlists, Liked Songs, saved albums and followed artists, and keep playlists in
+			sync, from
 			<a href={withBasePath('/playlists')} class="link">Playlists</a>.
 		</p>
 		<div class="flex flex-wrap items-center gap-2">
@@ -102,8 +112,8 @@
 		</div>
 	{:else}
 		<p class="text-sm text-muted">
-			Import your playlists, Liked Songs and saved albums, and keep playlists in sync. Opens Spotify
-			to approve it.
+			Import your playlists, Liked Songs, saved albums and followed artists, and keep playlists in
+			sync. Opens Spotify to approve it.
 		</p>
 		<div>
 			<Button variant="spotify" size="sm" loading={connect.isPending} onclick={start}>

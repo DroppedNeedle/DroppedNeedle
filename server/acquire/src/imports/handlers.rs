@@ -41,9 +41,9 @@ use super::lidarr::{
 };
 use super::models::{
     LidarrArtistListResponse, LidarrConnectionSettings, LidarrImportRequest, LidarrImportResponse,
-    LidarrTestResponse, LikedSongsAccess, SlskdStatusResponse, SpotifyAuthUrlResponse,
-    SpotifyImportRequest, SpotifyImportResponse, SpotifyLink, SpotifyPlaylistListResponse,
-    SpotifyRedirectUri, SpotifySettings, UsenetStatusResponse,
+    LidarrTestResponse, SlskdStatusResponse, SpotifyAuthUrlResponse, SpotifyImportRequest,
+    SpotifyImportResponse, SpotifyLink, SpotifyPlaylistListResponse, SpotifyRedirectUri,
+    SpotifyScopeAccess, SpotifySettings, UsenetStatusResponse,
 };
 use super::spotify::{ImportFailure, SpotifyImportService};
 use super::spotify_albums::AlbumResolver;
@@ -576,13 +576,16 @@ pub async fn list_spotify_playlists(
         Some(ImportState::Error { reason }) => playlists.saved_albums.failure = Some(reason),
         Some(ImportState::Done) | None => {}
     }
-    playlists.followed_artists.importing = matches!(
-        deps.spotify_imports
-            .state(principal.user_id(), FOLLOWED_ARTISTS_REF)
-            .await
-            .map_err(state_err)?,
-        Some(ImportState::Running)
-    );
+    match deps
+        .spotify_imports
+        .state(principal.user_id(), FOLLOWED_ARTISTS_REF)
+        .await
+        .map_err(state_err)?
+    {
+        Some(ImportState::Running) => playlists.followed_artists.importing = true,
+        Some(ImportState::Error { reason }) => playlists.followed_artists.failure = Some(reason),
+        Some(ImportState::Done) | None => {}
+    }
     Ok(Json(playlists))
 }
 
@@ -641,7 +644,7 @@ pub async fn import_spotify_playlist(
 ) -> Result<Json<SpotifyImportResponse>, ApiError> {
     if id.trim().is_empty()
         || id.chars().count() > MAX_SPOTIFY_ID
-        || [LIKED_SONGS_REF, SAVED_ALBUMS_REF].contains(&id.as_str())
+        || [LIKED_SONGS_REF, SAVED_ALBUMS_REF, FOLLOWED_ARTISTS_REF].contains(&id.as_str())
     {
         return Err(ImportsError::InvalidInput {
             message: "Spotify playlist id is not valid".to_owned(),
@@ -795,13 +798,17 @@ pub async fn get_spotify_link(
     Ok(Json(match link {
         Some(link) => SpotifyLink {
             linked: true,
-            liked_songs: Some(LikedSongsAccess::of(&link)),
+            liked_songs: Some(SpotifyScopeAccess::from_ready(link.reads_liked_songs())),
+            followed_artists: Some(SpotifyScopeAccess::from_ready(
+                link.reads_followed_artists(),
+            )),
             username: Some(link.username),
         },
         None => SpotifyLink {
             linked: false,
             username: None,
             liked_songs: None,
+            followed_artists: None,
         },
     }))
 }

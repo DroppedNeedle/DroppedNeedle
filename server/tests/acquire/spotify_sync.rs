@@ -1093,14 +1093,28 @@ async fn saved_albums_become_favorites_and_requests(rig: &Rig, ada: &Login) {
 }
 
 /// Followed artists: each one MusicBrainz links to its Spotify page is
-/// followed, with auto-download off, and one it doesn't link is left.
-/// Importing again follows nothing twice and asks MusicBrainz nothing; a
-/// link without the follow scope is told to reconnect.
+/// followed (with canonical MB name and auto-download off), already-followed
+/// artists keep their name and auto-download setting untouched, unlinked
+/// artists are left out, lookups are batched into one `/ws/2/url` call and
+/// cached under the Spotify id, and a link without the follow scope is told
+/// to reconnect on both `/playlists` and `/link`.
 async fn followed_artists_are_followed_on_proof(rig: &Rig, ada: &Login) {
     rig.link(ada, SPOTIFY_SCOPES, SPOTIFY_TOKEN).await;
+    // Seed an already-followed artist with a distinct canonical name and
+    // auto_download = 1 so we prove import never overwrites existing follows.
+    rig.app
+        .seed(format!(
+            "INSERT INTO acquire_followed_artists \
+             (user_id, artist_mbid, artist_mbid_lower, artist_name, auto_download, \
+              followed_at, updated_at) \
+             VALUES ('{}', '{mbid}', '{mbid}', 'Canonical Artist Two', 1, 1000, 1000);",
+            ada.user_id,
+            mbid = sync_artist(2)
+        ))
+        .await;
     rig.spotify.set_followed(&[
-        ("spArtist0001", "Artist 1"),
-        ("spArtist0002", "Artist 2"),
+        ("spArtist0001", "Spotify Alias 1"),
+        ("spArtist0002", "Spotify Alias 2"),
         ("spArtist0901", "Artist 901"),
     ]);
     let (status, body) = rig
@@ -1109,15 +1123,18 @@ async fn followed_artists_are_followed_on_proof(rig: &Rig, ada: &Login) {
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(body["followed_artists"]["access"], "ready", "{body}");
     assert_eq!(body["followed_artists"]["artist_count"], 3, "{body}");
-    let follows = || -> Vec<(String, i64)> {
+    let follows = || -> Vec<(String, String, i64, i64)> {
         rig.app
             .db()
             .prepare(
-                "SELECT artist_mbid_lower, auto_download FROM acquire_followed_artists \
+                "SELECT artist_mbid_lower, artist_name, auto_download, updated_at \
+                 FROM acquire_followed_artists \
                  WHERE user_id = ?1 ORDER BY artist_mbid_lower",
             )
             .unwrap()
-            .query_map([&ada.user_id], |row| Ok((row.get(0)?, row.get(1)?)))
+            .query_map([&ada.user_id], |row| {
+                Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
+            })
             .unwrap()
             .collect::<Result<_, _>>()
             .unwrap()
@@ -1130,6 +1147,15 @@ async fn followed_artists_are_followed_on_proof(rig: &Rig, ada: &Login) {
             .count()
     };
     let import = || async {
+        let before_id: i64 = rig
+            .app
+            .db()
+            .query_row(
+                "SELECT COALESCE(MAX(id), 0) FROM durable_jobs WHERE kind = 'spotify.import'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
         let (status, body) = rig
             .call(
                 ada,
@@ -1141,32 +1167,64 @@ async fn followed_artists_are_followed_on_proof(rig: &Rig, ada: &Login) {
         assert_eq!(status, StatusCode::ACCEPTED, "{body}");
         rig.app
             .until("the followed artists import", || async {
-                let state: String = rig
+                let state: Option<String> = rig
                     .app
                     .db()
                     .query_row(
                         "SELECT state FROM durable_jobs WHERE kind = 'spotify.import' \
-                         AND idempotency_key LIKE '%:artists' ORDER BY id DESC LIMIT 1",
-                        [],
+                         AND idempotency_key LIKE '%:artists' AND id > ?1 \
+                         ORDER BY id DESC LIMIT 1",
+                        [before_id],
                         |row| row.get(0),
                     )
-                    .unwrap();
-                (state == "done").then_some(())
+                    .ok();
+                (state.as_deref() == Some("done")).then_some(())
             })
             .await;
     };
     import().await;
+    let rows = follows();
+    assert_eq!(rows.len(), 2, "unlinked artist 901 is left out: {rows:?}");
+    assert_eq!(rows[0].0, sync_artist(1));
     assert_eq!(
-        follows(),
-        vec![(sync_artist(1), 0), (sync_artist(2), 0)],
-        "the linked artists, with auto-download off; the unlinked one is left"
+        rows[0].1, "Artist 1",
+        "new follow uses canonical MB artist name, not Spotify alias"
     );
-    assert_eq!(url_reads(), 3, "one lookup an artist");
+    assert_eq!(rows[0].2, 0, "new follow has auto_download off");
+    assert_eq!(rows[1].0, sync_artist(2));
+    assert_eq!(
+        rows[1].1, "Canonical Artist Two",
+        "already-followed artist keeps its stored name"
+    );
+    assert_eq!(
+        rows[1].2, 1,
+        "already-followed artist keeps its auto_download setting"
+    );
+    assert_eq!(
+        rows[1].3, 1000,
+        "already-followed artist row is untouched (no redundant write)"
+    );
+    assert_eq!(
+        url_reads(),
+        1,
+        "all 3 artists resolved in one batched /ws/2/url call"
+    );
     import().await;
-    assert_eq!(follows(), vec![(sync_artist(1), 0), (sync_artist(2), 0)]);
-    assert_eq!(url_reads(), 3, "answers are kept under the Spotify id");
+    assert_eq!(follows(), rows, "re-import changes nothing");
+    assert_eq!(url_reads(), 1, "answers are kept under the Spotify id");
 
     rig.link(ada, "user-library-read", SPOTIFY_TOKEN).await;
+    let (_, link_body) = rig
+        .call(ada, "GET", "/api/v3/acquire/spotify/link", None)
+        .await;
+    assert_eq!(
+        link_body["liked_songs"], "ready",
+        "library scope still ready: {link_body}"
+    );
+    assert_eq!(
+        link_body["followed_artists"], "needs_reconnect",
+        "profile link reports followed_artists needs_reconnect: {link_body}"
+    );
     let (_, body) = rig
         .call(ada, "GET", "/api/v3/acquire/spotify/playlists", None)
         .await;

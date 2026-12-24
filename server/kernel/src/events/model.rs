@@ -442,8 +442,10 @@ pub struct FollowedArtistsImported {
     pub followed: u32,
     /// Artists followed before.
     pub already_following: u32,
-    /// The names of the artists MusicBrainz didn't link.
+    /// Up to three names of artists MusicBrainz didn't link.
     pub not_found: Vec<String>,
+    /// Total artists MusicBrainz didn't link.
+    pub not_found_count: u32,
     /// Id for de-duplication.
     pub event_id: String,
 }

@@ -883,6 +883,18 @@ impl UrlResolution {
     }
 }
 
+/// Multi-resource URL-resolution envelope (`/ws/2/url?resource=u1&resource=u2...`).
+///
+/// Verified live against `api.brainzmash.cc/ws/2/url` with repeated `resource=`
+/// parameters and `inc=artist-rels&fmt=json`: returns `{"urls": [...]}` where
+/// each element matches [`UrlResolution`], omitting URLs absent from MusicBrainz.
+#[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
+pub struct UrlBatchResponse {
+    /// Resolved URLs present in MusicBrainz; missing URLs are omitted.
+    #[serde(default)]
+    pub urls: Vec<UrlResolution>,
+}
+
 /// One page of an artist's release groups from the browse endpoint
 /// (`/release-group?artist=`). The envelope is
 /// `{"release-group-count", "release-group-offset", "release-groups"}`.

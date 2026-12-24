@@ -500,17 +500,37 @@ type Calls = Arc<Mutex<Vec<String>>>;
 async fn answer(
     State(calls): State<Calls>,
     uri: Uri,
-    Query(query): Query<HashMap<String, String>>,
+    Query(pairs): Query<Vec<(String, String)>>,
 ) -> Response {
     if let Ok(mut calls) = calls.lock() {
         calls.push(uri.to_string());
     }
+    let query: HashMap<String, String> = pairs.iter().cloned().collect();
     let path = uri.path().strip_prefix("/ws/2").unwrap_or_default();
     let synthetic = match path {
         "/recording" => query.get("query").and_then(|query| sync_isrc_answer(query)),
-        "/url" => query
-            .get("resource")
-            .and_then(|resource| spotify_artist_answer(resource)),
+        "/url" => {
+            let resources: Vec<&str> = pairs
+                .iter()
+                .filter(|(k, _)| k == "resource")
+                .map(|(_, v)| v.as_str())
+                .collect();
+            if resources.len() > 1 {
+                let matched: Vec<String> = resources
+                    .into_iter()
+                    .filter_map(spotify_artist_answer)
+                    .collect();
+                if matched.is_empty() {
+                    None
+                } else {
+                    Some(format!(r#"{{"urls":[{}]}}"#, matched.join(",")))
+                }
+            } else {
+                resources
+                    .first()
+                    .and_then(|resource| spotify_artist_answer(resource))
+            }
+        }
         _ => None,
     };
     if let Some(body) = synthetic {

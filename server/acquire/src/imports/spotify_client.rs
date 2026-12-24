@@ -433,38 +433,74 @@ impl SpotifyClient {
         Ok(page.total)
     }
 
-    /// Every followed artist, page by page, in Spotify's order, and how
-    /// many Spotify says there are.
+    /// How many artists the user follows, when Spotify says; one artist is
+    /// read for it.
+    pub async fn followed_artist_count(
+        &self,
+        refresher: &TokenRefresher<'_>,
+    ) -> Result<Option<i64>, SpotifyError> {
+        let priority = refresher.priority;
+        let page = self
+            .authed(refresher, "followed artists", |token| async move {
+                self.api
+                    .followed_artists_page(&token, None, 1, priority)
+                    .await
+            })
+            .await?
+            .artists;
+        Ok(page.total)
+    }
+
+    /// Every followed artist, page by page, in Spotify's order, guarded
+    /// against cursor cycles and capped at [`MAX_FOLLOWED_ARTIST_PAGES`]
+    /// pages (10,000 artists) against a looping upstream.
     pub async fn followed_artists(
         &self,
         refresher: &TokenRefresher<'_>,
-        limit: i64,
-    ) -> Result<(Vec<FollowedArtist>, Option<i64>), SpotifyError> {
+        cancel: &CancellationToken,
+    ) -> Result<Vec<FollowedArtist>, SpotifyError> {
         let priority = refresher.priority;
-        let (mut artists, mut total, mut after) = (Vec::new(), None, None::<String>);
-        loop {
+        let mut artists = Vec::new();
+        let mut after: Option<String> = None;
+        let mut seen_cursors: HashSet<String> = HashSet::new();
+        for _ in 0..MAX_FOLLOWED_ARTIST_PAGES {
+            if cancel.is_cancelled() {
+                return Err(SpotifyError::Busy);
+            }
             let cursor = after.clone();
             let page = self
                 .authed(refresher, "followed artists", |token| {
                     let cursor = cursor.clone();
                     async move {
                         self.api
-                            .followed_artists_page(&token, cursor.as_deref(), limit, priority)
+                            .followed_artists_page(&token, cursor.as_deref(), LIKED_PAGE, priority)
                             .await
                     }
                 })
                 .await?
                 .artists;
-            total = total.or(page.total);
             let read = page.items.len();
             artists.extend(page.items);
-            after = page.cursors.and_then(|cursors| cursors.after);
-            // A one-artist read is the listing's count.
-            if limit < LIKED_PAGE || read == 0 || page.next.is_none() || after.is_none() {
+            if read == 0 || page.next.is_none() {
                 break;
             }
+            let Some(next_cursor) = page
+                .cursors
+                .and_then(|cursors| cursors.after)
+                .filter(|cursor| !cursor.is_empty())
+            else {
+                break;
+            };
+            if !seen_cursors.insert(next_cursor.clone()) {
+                tracing::warn!(
+                    cursor = %next_cursor,
+                    "spotify followed artists pagination repeated a cursor; stopping"
+                );
+                break;
+            }
+            after = Some(next_cursor);
         }
-        Ok((artists, total))
+        Ok(artists)
     }
 
     /// Every saved album, page by page, in Spotify's order, capped at
@@ -542,6 +578,9 @@ pub const LIKED_PAGE: i64 = 50;
 
 /// Maximum pages read in one saved-albums import (200 * 50 = 10,000 albums).
 const MAX_SAVED_ALBUM_PAGES: usize = 200;
+
+/// Maximum pages read in one followed-artists import (200 * 50 = 10,000 artists).
+const MAX_FOLLOWED_ARTIST_PAGES: usize = 200;
 
 /// One page of Liked Songs.
 #[derive(Debug)]
@@ -655,5 +694,93 @@ impl<'a> TokenRefresher<'a> {
         }
         connection.clone_from(&updated);
         Ok(updated.access_token)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use droppedneedle_kernel::clock::SystemClock;
+    use droppedneedle_kernel::db::Db;
+    use droppedneedle_kernel::jobs::CancellationToken;
+    use droppedneedle_kernel::runtime_config::crypto::Crypto;
+    use droppedneedle_providers::test_support::ScriptedWire;
+    use droppedneedle_providers::{Providers, RequestPriority};
+
+    use super::*;
+    use crate::db::AcquireDb;
+
+    const FOLLOWING_URL: &str = "http://127.0.0.1:9/spotify/me/following";
+
+    fn test_refresher<'a>(
+        client: &'a SpotifyClient,
+        links: &'a SqliteSpotifyLinks,
+    ) -> TokenRefresher<'a> {
+        let now = now_unix_secs(links.clock().as_ref());
+        let connection = SpotifyConnection {
+            access_token: "tok".to_owned(),
+            refresh_token: "ref".to_owned(),
+            expires_at_unix: now + 3600,
+            username: "listener".to_owned(),
+            spotify_user_id: "u1".to_owned(),
+            scopes: "user-follow-read".to_owned(),
+        };
+        TokenRefresher::new(
+            client,
+            links,
+            "u1",
+            ("cid", "csec"),
+            connection,
+            RequestPriority::BackgroundSync,
+        )
+    }
+
+    #[tokio::test]
+    async fn followed_artists_stops_on_repeated_cursor_and_cancellation() {
+        let wire = Arc::new(ScriptedWire::new());
+        // Page 1 returns cursor "c1"; page 2 repeats "c1" with `next` still set.
+        wire.answer(
+            FOLLOWING_URL,
+            200,
+            &[("content-type", "application/json")],
+            r#"{"artists":{"items":[{"id":"a1","name":"One"}],"total":999,"next":"https://api.spotify.com/v1/me/following?after=c1","cursors":{"after":"c1"}}}"#,
+        );
+        wire.answer(
+            FOLLOWING_URL,
+            200,
+            &[("content-type", "application/json")],
+            r#"{"artists":{"items":[{"id":"a2","name":"Two"}],"total":999,"next":"https://api.spotify.com/v1/me/following?after=c1","cursors":{"after":"c1"}}}"#,
+        );
+        let providers = Providers::unpaced(wire.clone());
+        let client = SpotifyClient::new(&providers);
+        let clock: Arc<dyn Clock> = Arc::new(SystemClock);
+        let db = AcquireDb::new(
+            Db::scratch("spotify-cursor-guard").expect("scratch db"),
+            clock,
+        );
+        let crypto = Arc::new(Crypto::from_key_bytes(&[7; 32]).expect("crypto"));
+        let links = SqliteSpotifyLinks::new(db, crypto);
+        let refresher = test_refresher(&client, &links);
+        let cancel = CancellationToken::new();
+
+        let artists = client
+            .followed_artists(&refresher, &cancel)
+            .await
+            .expect("stops cleanly on repeated cursor");
+        assert_eq!(artists.len(), 2);
+        assert_eq!(
+            wire.sent().len(),
+            2,
+            "must stop immediately once cursor repeats"
+        );
+
+        let cancelled = CancellationToken::new();
+        cancelled.cancel();
+        let err = client
+            .followed_artists(&refresher, &cancelled)
+            .await
+            .expect_err("cancelled token stops before fetching");
+        assert_eq!(err, SpotifyError::Busy);
     }
 }

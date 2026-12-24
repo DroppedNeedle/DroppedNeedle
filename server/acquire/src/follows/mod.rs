@@ -465,7 +465,9 @@ impl Follows {
                         .is_some();
                     if known {
                         already_following += 1;
-                    } else if artist.monitors_new {
+                        continue;
+                    }
+                    if artist.monitors_new {
                         armed.push(artist);
                     }
                     upsert_follow(tx, &user, &artist.mbid, &artist.name, now)?;

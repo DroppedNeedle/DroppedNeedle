@@ -171,7 +171,7 @@ export const EVENT_TABLE: { [N in ServerEventName]: EventEntry<N> } = {
 		toast: (data) => ({
 			id: `followed-artists:${data.event_id}`,
 			message: followedArtistsMessage(data),
-			type: data.not_found.length > 0 ? 'info' : 'success'
+			type: data.not_found_count > 0 ? 'info' : 'success'
 		})
 	},
 	drop_import_updated: {
@@ -298,9 +298,15 @@ export function savedAlbumsMessage(data: ServerEventData<'saved_albums_imported'
 /** What a followed-artists import did, naming up to three artists it couldn't match. */
 export function followedArtistsMessage(data: ServerEventData<'followed_artists_imported'>): string {
 	let message = `Followed artists: ${data.followed} followed, ${data.already_following} already followed.`;
-	if (data.not_found.length > 0) {
-		const more = data.not_found.length > 3 ? ` and ${data.not_found.length - 3} more` : '';
-		message += ` Not linked on MusicBrainz: ${data.not_found.slice(0, 3).join('; ')}${more}.`;
+	if (data.not_found_count > 0) {
+		const sample = data.not_found.slice(0, 3);
+		const extra = Math.max(0, data.not_found_count - sample.length);
+		if (sample.length > 0) {
+			const more = extra > 0 ? ` and ${extra} more` : '';
+			message += ` Not linked on MusicBrainz: ${sample.join('; ')}${more}.`;
+		} else {
+			message += ` ${data.not_found_count} not linked on MusicBrainz.`;
+		}
 	}
 	return message;
 }

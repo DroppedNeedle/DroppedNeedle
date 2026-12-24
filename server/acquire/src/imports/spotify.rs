@@ -10,12 +10,12 @@ use std::sync::Arc;
 use super::LIKED_SONGS_REF;
 use super::error::ImportsError;
 use super::models::{
-    LikedSongsAccess, SpotifyAuthUrlResponse, SpotifyFollowedArtists, SpotifyLikedSongs,
-    SpotifyPlaylistItem, SpotifyPlaylistListResponse, SpotifySavedAlbums,
+    SpotifyAuthUrlResponse, SpotifyFollowedArtists, SpotifyLikedSongs, SpotifyPlaylistItem,
+    SpotifyPlaylistListResponse, SpotifySavedAlbums, SpotifyScopeAccess,
 };
 use super::spotify_albums::{AlbumResolver, ISRC_SEARCHES, SpotifyAlbum, clean_isrc};
 use super::spotify_client::{
-    LIKED_PAGE, SpotifyClient, SpotifyError, TokenRefresher, best_image_url, playlist_track_count,
+    SpotifyClient, SpotifyError, TokenRefresher, best_image_url, playlist_track_count,
 };
 use super::spotify_oauth::SpotifyConnection;
 use super::spotify_store::{CollectionsPlaylistBridge, SqliteSpotifyLinks};
@@ -248,12 +248,8 @@ impl SpotifyImportService {
         user_id: &str,
     ) -> Result<SpotifyPlaylistListResponse, ImportFailure> {
         let stored = self.link(user_id).await?;
-        let liked_access = LikedSongsAccess::of(&stored);
-        let follows_access = if stored.reads_followed_artists() {
-            LikedSongsAccess::Ready
-        } else {
-            LikedSongsAccess::NeedsReconnect
-        };
+        let liked_access = SpotifyScopeAccess::from_ready(stored.reads_liked_songs());
+        let follows_access = SpotifyScopeAccess::from_ready(stored.reads_followed_artists());
         let mut spotify_user_id = stored.spotify_user_id.clone();
         // The listing answers a person waiting on the page.
         let refresher = self.refresher(user_id, stored, RequestPriority::UserInitiated)?;
@@ -261,37 +257,49 @@ impl SpotifyImportService {
             spotify_user_id = self.client.current_user(&refresher).await?.id;
         }
         let listed = self.client.user_playlists(&refresher).await?;
-        let artist_count = match follows_access {
-            LikedSongsAccess::Ready => self
-                .client
-                .followed_artists(&refresher, 1)
-                .await
-                .map(|(_, total)| total)
-                .unwrap_or_else(|error| {
-                    tracing::warn!(?error, "spotify followed artist count unavailable");
+        // One item per endpoint is enough for the counts; fetch all three concurrently.
+        let (liked_count, album_count, artist_count) = tokio::join!(
+            async {
+                if liked_access == SpotifyScopeAccess::Ready {
+                    self.client
+                        .saved_tracks_page(&refresher, 0, 1)
+                        .await
+                        .map(|page| page.total)
+                        .unwrap_or_else(|error| {
+                            tracing::warn!(?error, "spotify liked songs count unavailable");
+                            None
+                        })
+                } else {
                     None
-                }),
-            LikedSongsAccess::NeedsReconnect => None,
-        };
-        // One song is enough for the count.
-        let (liked_count, album_count) = match liked_access {
-            LikedSongsAccess::Ready => {
-                let (liked, albums) = tokio::join!(
-                    self.client.saved_tracks_page(&refresher, 0, 1),
-                    self.client.saved_album_count(&refresher)
-                );
-                let liked = liked.map(|page| page.total).unwrap_or_else(|error| {
-                    tracing::warn!(?error, "spotify liked songs count unavailable");
+                }
+            },
+            async {
+                if liked_access == SpotifyScopeAccess::Ready {
+                    self.client
+                        .saved_album_count(&refresher)
+                        .await
+                        .unwrap_or_else(|error| {
+                            tracing::warn!(?error, "spotify saved album count unavailable");
+                            None
+                        })
+                } else {
                     None
-                });
-                let albums = albums.unwrap_or_else(|error| {
-                    tracing::warn!(?error, "spotify saved album count unavailable");
+                }
+            },
+            async {
+                if follows_access == SpotifyScopeAccess::Ready {
+                    self.client
+                        .followed_artist_count(&refresher)
+                        .await
+                        .unwrap_or_else(|error| {
+                            tracing::warn!(?error, "spotify followed artist count unavailable");
+                            None
+                        })
+                } else {
                     None
-                });
-                (liked, albums)
-            }
-            LikedSongsAccess::NeedsReconnect => (None, None),
-        };
+                }
+            },
+        );
 
         let mut imported: HashMap<String, String> = HashMap::new();
         let refs = self
@@ -341,6 +349,7 @@ impl SpotifyImportService {
                 access: follows_access,
                 artist_count,
                 importing: false,
+                failure: None,
             },
         })
     }
@@ -637,28 +646,51 @@ impl SpotifyImportService {
 
     /// The artists the user follows on Spotify, each with the MusicBrainz
     /// artist MusicBrainz links its Spotify page to
-    /// ([`AlbumResolver::spotify_artist`]), in Spotify's order.
+    /// ([`AlbumResolver::spotify_artists`]), in Spotify's order.
+    ///
+    /// Uses the canonical MusicBrainz artist name when present, falling back
+    /// to Spotify's non-empty name. Checks `cancel` across pagination and
+    /// MusicBrainz batches.
     pub async fn followed_artists(
         &self,
         user_id: &str,
+        cancel: &CancellationToken,
     ) -> Result<Vec<FollowedArtistMatch>, ImportFailure> {
         let refresher = self.refresher(
             user_id,
             self.link(user_id).await?,
             RequestPriority::BackgroundSync,
         )?;
-        let (artists, _) = self.client.followed_artists(&refresher, LIKED_PAGE).await?;
+        let artists = self.client.followed_artists(&refresher, cancel).await?;
+        let ids: Vec<String> = artists.iter().map(|artist| artist.id.clone()).collect();
+        let Some(proven) = self
+            .resolver
+            .spotify_artists(&ids, RequestPriority::BackgroundSync, cancel)
+            .await
+            .map_err(ImportFailure::MusicBrainz)?
+        else {
+            return Err(ImportFailure::Spotify(SpotifyError::Busy));
+        };
         let mut found = Vec::with_capacity(artists.len());
         for artist in artists {
-            let mbid = self
-                .resolver
-                .spotify_artist(&artist.id, RequestPriority::BackgroundSync)
-                .await
-                .map_err(ImportFailure::MusicBrainz)?;
-            found.push(FollowedArtistMatch {
-                name: artist.name,
-                mbid,
-            });
+            let spotify_name = artist.name.trim().to_owned();
+            match proven.get(artist.id.trim()) {
+                Some(matched) => {
+                    let name = if matched.name.is_empty() {
+                        spotify_name
+                    } else {
+                        matched.name.clone()
+                    };
+                    found.push(FollowedArtistMatch {
+                        name,
+                        mbid: Some(matched.mbid.clone()),
+                    });
+                }
+                None => found.push(FollowedArtistMatch {
+                    name: spotify_name,
+                    mbid: None,
+                }),
+            }
         }
         Ok(found)
     }

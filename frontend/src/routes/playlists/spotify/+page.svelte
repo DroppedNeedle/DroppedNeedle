@@ -12,6 +12,7 @@
 		UserRound
 	} from 'lucide-svelte';
 	import AlbumImage from '$lib/media/AlbumImage.svelte';
+	import ArtistImage from '$lib/media/ArtistImage.svelte';
 	import MediaTile from '$lib/media/MediaTile.svelte';
 	import MediaTileSkeleton from '$lib/media/MediaTileSkeleton.svelte';
 	import SpotifyIcon from '$lib/media/icons/SpotifyIcon.svelte';
@@ -35,7 +36,7 @@
 
 	type ImportFailureReason = components['schemas']['ImportFailureReason'];
 
-	function savedFailureMessage(reason: ImportFailureReason): string {
+	function importFailureMessage(reason: ImportFailureReason): string {
 		switch (reason) {
 			case 'not_linked':
 				return 'Spotify link expired. Reconnect and try again.';
@@ -46,6 +47,7 @@
 				return "Couldn't reach Spotify. Try again.";
 			case 'save_failed':
 			case 'other':
+			default:
 				return 'Import failed. Try again.';
 		}
 	}
@@ -208,6 +210,7 @@
 	id: string;
 	title: string;
 	what: string;
+	artKind: 'album' | 'artist';
 	access: 'ready' | 'needs_reconnect';
 	running: boolean;
 	pending: boolean;
@@ -219,14 +222,26 @@
 	{@const failed = !isImporting ? tile.failure : null}
 	<MediaTile title={tile.title}>
 		{#snippet art()}
-			<AlbumImage
-				customUrl={null}
-				alt={tile.title}
-				size="full"
-				requestSize={250}
-				rounded="lg"
-				className="h-full w-full"
-			/>
+			{#if tile.artKind === 'artist'}
+				<ArtistImage
+					mbid=""
+					alt={tile.title}
+					size="full"
+					requestSize={250}
+					rounded="lg"
+					artMissing
+					className="h-full w-full"
+				/>
+			{:else}
+				<AlbumImage
+					customUrl={null}
+					alt={tile.title}
+					size="full"
+					requestSize={250}
+					rounded="lg"
+					className="h-full w-full"
+				/>
+			{/if}
 		{/snippet}
 		{#snippet meta()}
 			{#if tile.access === 'needs_reconnect'}
@@ -234,9 +249,10 @@
 			{:else if isImporting}
 				Importing...
 			{:else if failed}
-				<span class="inline-flex items-center gap-1 text-error">
+				{@const message = importFailureMessage(failed)}
+				<span class="flex min-w-0 items-center gap-1 text-error" title={message}>
 					<TriangleAlert class="size-3.5 shrink-0" aria-hidden="true" />
-					<span>{savedFailureMessage(failed)}</span>
+					<span class="min-w-0 truncate">{message}</span>
 				</span>
 			{:else}
 				{tile.count ?? `Your ${tile.what}`}
@@ -395,9 +411,9 @@
 				<MediaTileSkeleton />
 			{/each}
 		</div>
-	{:else if playlistsQuery.isSuccess && playlistList.length === 0 && !liked}
+	{:else if playlistsQuery.isSuccess && playlistList.length === 0 && !liked && !saved && !artists}
 		<p class="py-12 text-center text-muted">No Spotify playlists found.</p>
-	{:else if playlistList.length > 0 || liked}
+	{:else if playlistList.length > 0 || liked || saved || artists}
 		<section aria-label="Spotify playlists">
 			<div class="dn-list-grid">
 				{#if liked}
@@ -483,6 +499,7 @@
 						id: SAVED,
 						title: 'Saved albums',
 						what: 'saved albums',
+						artKind: 'album',
 						access: saved.access,
 						running: saved.importing,
 						pending: savedMutation.isPending,
@@ -499,10 +516,11 @@
 						id: ARTISTS,
 						title: 'Followed artists',
 						what: 'followed artists',
+						artKind: 'artist',
 						access: artists.access,
 						running: artists.importing,
 						pending: artistsMutation.isPending,
-						failure: null,
+						failure: artists.failure ?? null,
 						count:
 							artists.artist_count == null
 								? null

@@ -151,8 +151,11 @@ for debate). Read `AGENTS.md` first.
   by name.
 - Spotify followed-artists import follows an artist only when MusicBrainz
   links exactly one non-special artist to that Spotify artist page
-  (`AlbumResolver::spotify_artist`, `url?resource=` with `artist-rels`);
-  never by name.
+  (`AlbumResolver::spotify_artists`, batched `url?resource=` in chunks of 25
+  with `artist-rels`, cached 30d fresh / 24h miss in `metadata-cache.db`);
+  never by name. New follows store the canonical MusicBrainz artist name
+  (falling back to Spotify's non-empty name), and already-followed artists
+  are skipped without rewriting their name or `auto_download` setting.
 - **Spotify compilation override** (`pick_own_group` / `pick_own_group_unproven`
   in `spotify_albums.rs`): when Spotify files a song on a compilation (type,
   Various Artists, or all MB groups under that title are Compilation/Soundtrack),

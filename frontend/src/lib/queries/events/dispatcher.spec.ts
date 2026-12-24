@@ -236,12 +236,13 @@ describe('event dispatcher', () => {
 			event_id: 'f1',
 			followed: 2,
 			already_following: 1,
-			not_found: ['Artist 901']
+			not_found: ['Artist 901', 'Artist 902', 'Artist 903'],
+			not_found_count: 5
 		});
 		expect(h.toast).toHaveBeenCalledWith({
 			message:
 				'Followed artists: 2 followed, 1 already followed. ' +
-				'Not linked on MusicBrainz: Artist 901.',
+				'Not linked on MusicBrainz: Artist 901; Artist 902; Artist 903 and 2 more.',
 			type: 'info'
 		});
 		events.stop();

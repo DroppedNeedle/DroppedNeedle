@@ -1754,6 +1754,7 @@ async fn spotify_liked_songs_import_needs_the_scope_and_reads_every_page() {
     assert_eq!(status, StatusCode::OK);
     assert_eq!(body["linked"], true);
     assert_eq!(body["liked_songs"], "ready", "{body}");
+    assert_eq!(body["followed_artists"], "ready", "{body}");
     let (status, body) = get_json(app(), "/api/v3/acquire/spotify/playlists").await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(body["liked_songs"]["access"], "ready");
@@ -1795,7 +1796,7 @@ async fn spotify_liked_songs_import_needs_the_scope_and_reads_every_page() {
     assert_eq!(status, StatusCode::OK);
     assert_eq!(body["liked_songs"]["imported_playlist_id"], playlist_id);
 
-    for reserved in ["liked", "albums"] {
+    for reserved in ["liked", "albums", "artists"] {
         let (status, _) = post_json(
             app(),
             &format!("/api/v3/acquire/spotify/playlists/{reserved}/import"),
@@ -1819,6 +1820,7 @@ async fn spotify_liked_songs_import_needs_the_scope_and_reads_every_page() {
     let (status, body) = get_json(app(), "/api/v3/acquire/spotify/link").await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(body["liked_songs"], "needs_reconnect", "{body}");
+    assert_eq!(body["followed_artists"], "needs_reconnect", "{body}");
     let (status, body) = post_json(
         app(),
         "/api/v3/acquire/spotify/liked-songs/import",

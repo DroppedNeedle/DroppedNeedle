@@ -214,11 +214,15 @@ impl SpotifyImportJobs {
     }
 }
 
+/// Maximum unlinked artist names sent over SSE in `followed_artists_imported`.
+const NOT_FOUND_SAMPLE_MAX: usize = 3;
+
 /// What a followed-artists import did.
 struct ArtistsFollowed {
     followed: usize,
     already_following: usize,
     not_found: Vec<String>,
+    not_found_count: usize,
 }
 
 /// Read the artists the user follows on Spotify and follow those
@@ -227,30 +231,51 @@ async fn import_followed_artists(
     service: &SpotifyImportService,
     follows: &Follows,
     user_id: &str,
+    cancel: &CancellationToken,
 ) -> Result<ArtistsFollowed, ImportFailure> {
-    let artists = service.followed_artists(user_id).await?;
+    let artists = service.followed_artists(user_id, cancel).await?;
+    if cancel.is_cancelled() {
+        return Err(ImportFailure::Spotify(SpotifyError::Busy));
+    }
     let mut seen = std::collections::HashSet::new();
     let mut proven = Vec::new();
     let mut not_found = Vec::new();
+    let mut not_found_count = 0usize;
     for artist in artists {
+        let name = artist.name.trim().to_owned();
         match artist.mbid {
-            Some(mbid) if seen.insert(mbid.clone()) => proven.push(ImportArtist {
-                mbid,
-                name: artist.name,
-                monitors_new: false,
-            }),
-            Some(_) => {}
-            None => not_found.push(artist.name),
+            Some(mbid) => {
+                if name.is_empty() {
+                    continue;
+                }
+                if seen.insert(mbid.clone()) {
+                    proven.push(ImportArtist {
+                        mbid,
+                        name,
+                        monitors_new: false,
+                    });
+                }
+            }
+            None => {
+                not_found_count += 1;
+                if not_found.len() < NOT_FOUND_SAMPLE_MAX && !name.is_empty() {
+                    not_found.push(name);
+                }
+            }
         }
     }
     let outcome = follows
         .import(user_id, proven)
         .await
-        .map_err(|error| ImportFailure::Spotify(SpotifyError::Store(format!("{error:?}"))))?;
+        .map_err(|error| match error {
+            RequestsError::Busy { .. } => ImportFailure::Spotify(SpotifyError::Busy),
+            other => ImportFailure::Spotify(SpotifyError::Store(format!("{other:?}"))),
+        })?;
     Ok(ArtistsFollowed {
         followed: outcome.imported,
         already_following: outcome.already_following,
         not_found,
+        not_found_count,
     })
 }
 
@@ -298,7 +323,7 @@ impl JobHandler for SpotifyImportJobs {
                     .await
                     .map(|taken| announce_saved_albums(&events, &import.user_id, taken))
             } else if import.spotify_playlist_id == FOLLOWED_ARTISTS_REF {
-                import_followed_artists(&service, &follows, &import.user_id)
+                import_followed_artists(&service, &follows, &import.user_id, job.token())
                     .await
                     .map(|done| announce_followed_artists(&events, &import.user_id, done))
             } else {
@@ -385,6 +410,7 @@ fn announce_followed_artists(events: &EventHub, user_id: &str, done: ArtistsFoll
             followed: count(done.followed),
             already_following: count(done.already_following),
             not_found: done.not_found,
+            not_found_count: count(done.not_found_count),
             event_id: new_event_id(),
         }),
     );
