@@ -28747,10 +28747,10 @@ export interface components {
              * @description Songs the sync still has to request or look an album up for.
              */
             songs_left: number;
-            /** @description Spotify is turned off on this server. */
-            spotify_off: boolean;
-            /** @description The playlist came from Spotify (a playlist or Liked Songs). */
-            syncable: boolean;
+            /** @description Where the playlist came from; `None` when it cannot be synced. */
+            source?: null | components["schemas"]["SyncSource"];
+            /** @description The source is turned off on this server. */
+            source_off: boolean;
             /** @description New songs are asked for as whole albums. */
             whole_albums: boolean;
         };
@@ -34947,7 +34947,7 @@ export interface components {
             version: string;
         };
         /**
-         * @description Why the last pass did not reach Spotify or could not save: the values
+         * @description Why the last pass did not reach the source or could not save: the values
          *     of `acquire_playlist_syncs.failure`. The web UI words each one; the
          *     cause goes to the log only.
          * @enum {string}
@@ -34968,6 +34968,11 @@ export interface components {
          * @enum {string}
          */
         SyncProgress: "off" | "starting" | "catching_up" | "caught_up";
+        /**
+         * @description Where a playlist sync keeps comes from.
+         * @enum {string}
+         */
+        SyncSource: "spotify" | "listenbrainz";
         /**
          * @description Degraded services, empty when everything is healthy (v2
          *     `SystemHealthResponse`).

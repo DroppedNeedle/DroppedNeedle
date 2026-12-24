@@ -3,7 +3,31 @@
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 
-/// Why the last pass did not reach Spotify or could not save: the values
+use crate::requests::mix::import::SOURCE_REF_PREFIX;
+
+/// Where a playlist sync keeps comes from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum SyncSource {
+    /// A Spotify playlist, or Liked Songs.
+    Spotify,
+    /// A ListenBrainz playlist.
+    Listenbrainz,
+}
+
+/// The source and id a playlist's `source_ref` names, when sync can keep it.
+pub(super) fn sync_source(source_ref: Option<&str>) -> Option<(SyncSource, &str)> {
+    let source_ref = source_ref?;
+    [
+        (SyncSource::Spotify, "spotify:"),
+        (SyncSource::Listenbrainz, SOURCE_REF_PREFIX),
+    ]
+    .into_iter()
+    .find_map(|(source, prefix)| Some((source, source_ref.strip_prefix(prefix)?)))
+    .filter(|(_, id)| !id.is_empty())
+}
+
+/// Why the last pass did not reach the source or could not save: the values
 /// of `acquire_playlist_syncs.failure`. The web UI words each one; the
 /// cause goes to the log only.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
@@ -13,9 +37,9 @@ pub enum SyncFailure {
     NotLinked,
     /// Liked Songs without the permission to read them.
     NeedsReconnect,
-    /// Spotify no longer has the playlist, or no longer gives its songs.
+    /// The source no longer has the playlist, or no longer gives its songs.
     PlaylistGone,
-    /// Spotify could not be reached, failed, or answered something
+    /// The source could not be reached, failed, or answered something
     /// unreadable.
     Unavailable,
     /// Spotify asked to slow down.
@@ -81,8 +105,8 @@ pub enum SyncProgress {
 /// A playlist's sync, as its owner or an editor sees it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 pub struct PlaylistSync {
-    /// The playlist came from Spotify (a playlist or Liked Songs).
-    pub syncable: bool,
+    /// Where the playlist came from; `None` when it cannot be synced.
+    pub source: Option<SyncSource>,
     /// Sync is on.
     pub enabled: bool,
     /// New songs are asked for as whole albums.
@@ -97,8 +121,8 @@ pub struct PlaylistSync {
     pub hold: Option<SyncHold>,
     /// Why the last pass failed, when it did.
     pub failure: Option<SyncFailure>,
-    /// Spotify is turned off on this server.
-    pub spotify_off: bool,
+    /// The source is turned off on this server.
+    pub source_off: bool,
     /// When the last pass finished, epoch seconds.
     pub checked_at: Option<i64>,
 }

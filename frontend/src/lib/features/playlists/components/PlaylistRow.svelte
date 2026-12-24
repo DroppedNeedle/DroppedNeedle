@@ -33,10 +33,10 @@
 	let sourceLabel = $derived(sourceType ? getSourceLabel(sourceType) : null);
 	let sourceColor = $derived(sourceType ? getSourceColor(sourceType) : null);
 
-	// Only the owner's Spotify lists have a sync to look at.
+	// Only the owner's Spotify and ListenBrainz lists have a sync to look at.
 	const syncQuery = getPlaylistSyncQuery(
 		() => playlist.id,
-		() => playlist.is_owner && sourceType === 'spotify'
+		() => playlist.is_owner && (sourceType === 'spotify' || sourceType === 'listenbrainz')
 	);
 	let syncWarning = $derived.by(() => {
 		const sync = syncQuery.data;
@@ -45,7 +45,7 @@
 		if (line?.tone !== 'warn') return null;
 		return {
 			text: line.text,
-			short: sync.failure || sync.spotify_off ? 'Sync stopped' : 'Sync held'
+			short: sync.failure || sync.source_off ? 'Sync stopped' : 'Sync held'
 		};
 	});
 

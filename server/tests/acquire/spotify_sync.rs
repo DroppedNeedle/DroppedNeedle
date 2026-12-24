@@ -1,5 +1,5 @@
-//! Spotify sync: a playlist imported from Spotify, or Liked Songs, takes
-//! Spotify's new songs by itself. A pass asks Spotify for the playlist's
+//! Playlist sync: a playlist imported from Spotify, or Liked Songs, takes
+//! Spotify's new songs by itself, and one from ListenBrainz ListenBrainz's. A pass asks Spotify for the playlist's
 //! version first and reads its songs only when it changed; new songs are
 //! added once, at the end (Liked Songs at the top), and nothing is ever
 //! removed, moved or added back.
@@ -28,15 +28,18 @@ struct Rig {
     app: TestApp,
     spotify: MockRecorder,
     musicbrainz: MockMusicBrainz,
+    listenbrainz: ListenBrainz,
     _servers: (MockServer, MockServer, MockServer),
 }
 
 async fn rig(tag: &str) -> Rig {
     let (api, accounts, covers, spotify) = serve_spotify().await.expect("the mock serves");
     let musicbrainz = MockMusicBrainz::start().await.expect("the mock serves");
+    let listenbrainz = ListenBrainz::default();
     let app = TestApp::start_with(
         tag,
         droppedneedle::bootstrap::Outbound {
+            listenbrainz: listenbrainz.serve().await,
             brainzmash: musicbrainz.base_url(),
             spotify_api: api.base_url.clone(),
             spotify_accounts: accounts.base_url.clone(),
@@ -64,8 +67,69 @@ async fn rig(tag: &str) -> Rig {
         app,
         spotify,
         musicbrainz,
+        listenbrainz,
         _servers: (api, accounts, covers),
     }
+}
+
+/// ListenBrainz on loopback: one playlist holding the songs set, the album
+/// of each, and any token good. It keeps the paths it is asked for.
+#[derive(Clone, Default)]
+struct ListenBrainz(std::sync::Arc<std::sync::Mutex<(Vec<u32>, Vec<String>)>>);
+
+impl ListenBrainz {
+    fn set(&self, songs: &[u32]) {
+        self.0.lock().expect("lock").0 = songs.to_vec();
+    }
+
+    /// The paths asked for since the last look.
+    fn asked(&self) -> Vec<String> {
+        std::mem::take(&mut self.0.lock().expect("lock").1)
+    }
+
+    async fn serve(&self) -> String {
+        let router = axum::Router::new()
+            .fallback(listenbrainz_answer)
+            .with_state(self.clone());
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("binds");
+        let origin = format!("http://{}", listener.local_addr().expect("addr"));
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, router).await;
+        });
+        origin
+    }
+}
+
+async fn listenbrainz_answer(
+    axum::extract::State(lb): axum::extract::State<ListenBrainz>,
+    uri: axum::http::Uri,
+) -> axum::Json<Value> {
+    let path = uri.path().to_owned();
+    let mut held = lb.0.lock().expect("lock");
+    held.1.push(path.clone());
+    let songs = held.0.clone();
+    axum::Json(if path == "/1/validate-token" {
+        json!({"code": 200, "message": "Token valid.", "valid": true, "user_name": "ada-lb"})
+    } else if path.starts_with("/1/playlist/") {
+        let track = |n: &u32| {
+            json!({"title": format!("Song {n}"), "creator": "Aurora Current",
+                "album": format!("Album {n}"),
+                "identifier": [format!("https://musicbrainz.org/recording/{}", sync_recording(*n))]})
+        };
+        json!({"playlist": {"title": "Road trip", "creator": "ada-lb",
+            "track": songs.iter().map(track).collect::<Vec<_>>()}})
+    } else {
+        songs
+            .iter()
+            .map(|n| {
+                let album = json!({"release": {"release_group_mbid": sync_group(*n)}});
+                (sync_recording(*n), album)
+            })
+            .collect::<serde_json::Map<_, _>>()
+            .into()
+    })
 }
 
 impl Rig {
@@ -323,6 +387,8 @@ async fn spotify_sync_playlist_lifecycle_and_recovery() {
     saved_albums_become_favorites_and_requests(&rig, &ada).await;
     rig.reset_phase().await;
     followed_artists_are_followed_on_proof(&rig, &ada).await;
+    rig.reset_phase().await;
+    a_listenbrainz_playlist_takes_new_songs_once_a_day(&rig, &ada).await;
     rig.reset_phase().await;
     // Runs last because it configures the mock accounts server to refuse refreshes.
     sync_off_cancels_and_a_refused_link_reads_not_linked(&rig, &ada).await;
@@ -753,6 +819,117 @@ async fn liked_songs_take_new_likes_at_the_top_from_the_first_page(rig: &Rig, ad
     let (status, body) = rig.switch(ada, &playlist_id, true).await;
     assert_eq!(status, StatusCode::CONFLICT, "{body}");
     assert_eq!(body["error"]["code"], "SPOTIFY_RECONNECT_NEEDED");
+}
+
+/// A ListenBrainz playlist syncs the same way with Spotify turned off: its
+/// songs are read once a day, whatever the passes between; a new one is
+/// added at the end with its album; and one removed by hand, even before
+/// sync was on, is never added back. Turning sync on needs the link.
+async fn a_listenbrainz_playlist_takes_new_songs_once_a_day(rig: &Rig, ada: &Login) {
+    const PLAYLIST: &str = "11111111-1111-4111-8111-111111111111";
+    let (status, body) = rig
+        .call(
+            ada,
+            "PUT",
+            "/api/v3/me/connections/listenbrainz",
+            Some(json!({"username": "ada-lb", "user_token": "ada-token", "import_history": false})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    rig.listenbrainz.set(&[61, 62]);
+    let (status, body) = rig
+        .call(
+            ada,
+            "POST",
+            &format!("/api/v3/acquire/listenbrainz/playlists/{PLAYLIST}/import"),
+            None,
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let playlist_id = body["playlist_id"].as_str().expect("id").to_owned();
+    let remove = async |title: &str| {
+        let entry: String = rig
+            .app
+            .db()
+            .query_row(
+                "SELECT id FROM catalog_playlist_tracks WHERE playlist_id = ?1 AND track_name = ?2",
+                [&playlist_id, title],
+                |row| row.get(0),
+            )
+            .unwrap();
+        let path = format!("/api/v3/playlists/{playlist_id}/tracks/{entry}");
+        let (status, body) = rig.call(ada, "DELETE", &path, None).await;
+        assert!(status.is_success(), "{body}");
+    };
+    remove("Song 61").await;
+
+    rig.listenbrainz.asked();
+    let (status, body) = rig.switch(ada, &playlist_id, true).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["source"], "listenbrainz", "{body}");
+    rig.app
+        .until("the first pass", || async {
+            rig.checked_at(&playlist_id).map(|_| ())
+        })
+        .await;
+    assert_eq!(titles(&rig.app, &playlist_id), ["Song 62"]);
+    let read = format!("/1/playlist/{PLAYLIST}");
+    assert_eq!(rig.listenbrainz.asked(), [read.as_str()]);
+
+    rig.listenbrainz.set(&[61, 62, 63]);
+    let store = rig.app.state().acquire.spotify_sync.store().clone();
+    let pass = async || {
+        let before = rig.checked_at(&playlist_id);
+        assert!(store.wake(&playlist_id).await.expect("the pass queues"));
+        rig.app
+            .until("a pass", || async {
+                (rig.checked_at(&playlist_id) != before).then_some(())
+            })
+            .await;
+    };
+    pass().await;
+    assert_eq!(rig.listenbrainz.asked(), [""; 0], "read once a day");
+    rig.app
+        .seed(format!(
+            "UPDATE acquire_playlist_syncs SET read_at = 0 WHERE playlist_id = '{playlist_id}'"
+        ))
+        .await;
+    pass().await;
+    assert_eq!(rig.listenbrainz.asked().first(), Some(&read));
+    assert_eq!(titles(&rig.app, &playlist_id), ["Song 62", "Song 63"]);
+    let album: Option<String> = rig
+        .app
+        .db()
+        .query_row(
+            "SELECT album_id FROM catalog_playlist_tracks WHERE playlist_id = ?1 \
+             AND track_name = 'Song 63'",
+            [&playlist_id],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(album, Some(sync_group(63)));
+
+    rig.app
+        .seed(format!(
+            "UPDATE acquire_playlist_syncs SET next_check_at = 0 WHERE playlist_id = '{playlist_id}'"
+        ))
+        .await;
+    let now = store.now_ms();
+    let due = store.due(now, false).await.expect("due reads");
+    assert_eq!(
+        due,
+        std::slice::from_ref(&playlist_id),
+        "due with Spotify turned off"
+    );
+
+    let (status, body) = rig
+        .call(ada, "DELETE", "/api/v3/me/connections/listenbrainz", None)
+        .await;
+    assert!(status.is_success(), "{body}");
+    rig.switch(ada, &playlist_id, false).await;
+    let (status, body) = rig.switch(ada, &playlist_id, true).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert_eq!(body["error"]["code"], "LISTENBRAINZ_NOT_LINKED");
 }
 
 /// Turning sync off cancels its queued pass. A link Spotify no longer
