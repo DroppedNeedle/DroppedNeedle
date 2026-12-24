@@ -24,6 +24,7 @@ use crate::spotify_sync::store::SyncStore;
 use droppedneedle_auth::Principal;
 use droppedneedle_catalog::collections::models::SourceAlbumKind;
 use droppedneedle_catalog::collections::store::playlists::SourceAlbum;
+use droppedneedle_kernel::jobs::CancellationToken;
 use droppedneedle_kernel::runtime_config::ConfigError;
 use droppedneedle_providers::spotify::models::{EntryTrack, PlaylistInfo};
 use droppedneedle_providers::{ProviderError, RequestPriority};
@@ -317,6 +318,7 @@ impl SpotifyImportService {
                 access: liked_access,
                 album_count,
                 importing: false,
+                failure: None,
             },
         })
     }
@@ -501,17 +503,25 @@ impl SpotifyImportService {
 
     /// The user's saved albums, each with the release group that proves
     /// it, in Spotify's order. An album proven before is taken from the
-    /// cache; otherwise the ISRCs of its first tracks are read for the
-    /// proof, as many as the resolver searches by.
-    pub async fn saved_albums(&self, user_id: &str) -> Result<Vec<SavedAlbumMatch>, ImportFailure> {
+    /// cache; otherwise track 1's ISRC is tried first and track 2 is read
+    /// only when track 1 did not prove the album. Track ISRCs are cached so
+    /// re-imports never re-fetch unchanged tracks from Spotify.
+    pub async fn saved_albums(
+        &self,
+        user_id: &str,
+        cancel: &CancellationToken,
+    ) -> Result<Vec<SavedAlbumMatch>, ImportFailure> {
         let refresher = self.refresher(
             user_id,
             self.link(user_id).await?,
             RequestPriority::BackgroundSync,
         )?;
-        let albums = self.client.saved_albums(&refresher).await?;
+        let albums = self.client.saved_albums(&refresher, cancel).await?;
         let mut found = Vec::with_capacity(albums.len());
         for album in albums {
+            if cancel.is_cancelled() {
+                return Err(ImportFailure::Spotify(SpotifyError::Busy));
+            }
             let artist = album
                 .artists
                 .iter()
@@ -535,19 +545,48 @@ impl SpotifyImportService {
                             .collect(),
                         isrcs: BTreeSet::new(),
                     };
-                    let ids = tracks
+                    let ids: Vec<&str> = tracks
                         .iter()
                         .filter_map(|track| track.id.as_deref())
-                        .filter(|id| (1..=64).contains(&id.len()));
-                    for id in ids.take(ISRC_SEARCHES) {
-                        if let Some(isrc) = self.client.track_isrc(&refresher, id).await? {
+                        .filter(|id| {
+                            (1..=64).contains(&id.len())
+                                && id.bytes().all(|b| b.is_ascii_alphanumeric())
+                        })
+                        .take(ISRC_SEARCHES)
+                        .collect();
+                    let mut resolved = None;
+                    if let Some(&first_id) = ids.first() {
+                        if let Some(isrc) = self.cached_or_fetch_isrc(&refresher, first_id).await? {
                             spotify.add_isrc(&isrc);
                         }
+                        if ids.len() > 1 && !spotify.isrcs.is_empty() {
+                            resolved = self
+                                .resolver
+                                .resolve_by_isrc_only(
+                                    Some(&album.id),
+                                    &spotify,
+                                    RequestPriority::BackgroundSync,
+                                )
+                                .await
+                                .map_err(ImportFailure::MusicBrainz)?;
+                        }
                     }
-                    self.resolver
-                        .resolve_for(Some(&album.id), &spotify, RequestPriority::BackgroundSync)
-                        .await
-                        .map_err(ImportFailure::MusicBrainz)?
+                    if resolved.is_none() {
+                        for &id in ids.iter().skip(1) {
+                            if cancel.is_cancelled() {
+                                return Err(ImportFailure::Spotify(SpotifyError::Busy));
+                            }
+                            if let Some(isrc) = self.cached_or_fetch_isrc(&refresher, id).await? {
+                                spotify.add_isrc(&isrc);
+                            }
+                        }
+                        resolved = self
+                            .resolver
+                            .resolve_for(Some(&album.id), &spotify, RequestPriority::BackgroundSync)
+                            .await
+                            .map_err(ImportFailure::MusicBrainz)?;
+                    }
+                    resolved
                 }
             };
             found.push(SavedAlbumMatch {
@@ -559,12 +598,30 @@ impl SpotifyImportService {
         Ok(found)
     }
 
+    /// One Spotify track's ISRC, serving from `metadata-cache.db` before
+    /// dialing out. Never caches a failed Spotify read.
+    async fn cached_or_fetch_isrc(
+        &self,
+        refresher: &TokenRefresher<'_>,
+        track_id: &str,
+    ) -> Result<Option<String>, SpotifyError> {
+        if let Some(cached) = self.resolver.cached_track_isrc(track_id).await {
+            return Ok(cached);
+        }
+        let isrc = self.client.track_isrc(refresher, track_id).await?;
+        self.resolver.cache_track_isrc(track_id, isrc.as_deref());
+        Ok(isrc)
+    }
+
     /// User `user_id`'s account, read fresh; none when it is gone.
     pub async fn account(&self, user_id: &str) -> Result<Option<Principal>, SpotifyError> {
         self.syncs
             .owner(user_id)
             .await
-            .map_err(|error| SpotifyError::Store(error.to_string()))
+            .map_err(|error| match error {
+                droppedneedle_kernel::db::DbError::Busy { .. } => SpotifyError::Busy,
+                other => SpotifyError::Store(other.to_string()),
+            })
     }
 
     /// Store the picked provider image as the local cover. Any failure

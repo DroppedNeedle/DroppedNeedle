@@ -754,11 +754,12 @@ async fn liked_songs_take_new_likes_at_the_top_from_the_first_page(rig: &Rig, ad
 /// Turning sync off cancels its queued pass. A link Spotify no longer
 /// honours (the token refused, then the refresh refused) is recorded as
 /// one closed reason, never Spotify's own words.
-/// Saved albums: the one the library has joins the user's library and
-/// becomes their album favorite, a proven one it lacks is asked for (waiting for approval, as
-/// the user is a plain user), and one MusicBrainz doesn't know is left.
-/// Importing again asks for nothing twice, and reads no ISRC of an album
-/// proven before.
+/// Saved albums: held albums join the user's library (favorited only once
+/// `added`, never while `asked` for restricted users), missing proven albums
+/// file as one `import` Approval Card for plain users, lazy 1-then-2 track
+/// ISRC fetching skips track 2 when track 1 proves the album and falls back
+/// to track 2 otherwise, and re-importing caches track ISRCs so neither
+/// proven nor recently-unproven albums re-fetch tracks from Spotify.
 async fn saved_albums_become_favorites_and_requests(rig: &Rig, ada: &Login) {
     rig.link(ada, SPOTIFY_SCOPES, SPOTIFY_TOKEN).await;
     rig.app
@@ -780,17 +781,92 @@ async fn saved_albums_become_favorites_and_requests(rig: &Rig, ada: &Login) {
         ))
         .await;
     let artist = "Aurora Current";
+    let sv_track = |id: &str, title: &str, album_id: &str, album_title: &str, isrc: &str| {
+        spotify_track(id, title, artist, (album_id, album_title), isrc)
+    };
     rig.spotify.set_saved_albums(vec![
-        ("sp-sv-71", "Album 71", artist, vec![song(71)]),
-        ("sp-sv-72", "Album 72", artist, vec![song(72)]),
-        ("sp-sv-901", "Album 901", artist, vec![song(901)]),
+        (
+            "spSv71",
+            "Album 71",
+            artist,
+            vec![
+                sv_track(
+                    "spTrack71a",
+                    "Song 71",
+                    "spSv71",
+                    "Album 71",
+                    "QZSYN2600071",
+                ),
+                sv_track(
+                    "spTrack71b",
+                    "Song 71 B",
+                    "spSv71",
+                    "Album 71",
+                    "QZSYN2600999",
+                ),
+            ],
+        ),
+        (
+            "spSv72",
+            "Album 72",
+            artist,
+            vec![
+                sv_track(
+                    "spTrack72u",
+                    "Unmatched 72",
+                    "spSv72",
+                    "Album 72",
+                    "QZSYN2600902",
+                ),
+                sv_track(
+                    "spTrack72b",
+                    "Song 72",
+                    "spSv72",
+                    "Album 72",
+                    "QZSYN2600072",
+                ),
+            ],
+        ),
+        (
+            "spSv73",
+            "Album 73",
+            artist,
+            vec![
+                sv_track(
+                    "bad-id/73",
+                    "Invalid Id",
+                    "spSv73",
+                    "Album 73",
+                    "QZSYN2600903",
+                ),
+                sv_track(
+                    "spTrack73a",
+                    "Song 73",
+                    "spSv73",
+                    "Album 73",
+                    "QZSYN2600073",
+                ),
+            ],
+        ),
+        (
+            "spSv901",
+            "Album 901",
+            artist,
+            vec![sv_track(
+                "spTrack901a",
+                "Song 901",
+                "spSv901",
+                "Album 901",
+                "QZSYN2600901",
+            )],
+        ),
     ]);
     let (status, body) = rig
         .call(ada, "GET", "/api/v3/acquire/spotify/playlists", None)
         .await;
     assert_eq!(status, StatusCode::OK, "{body}");
-    assert_eq!(body["saved_albums"]["album_count"], 3, "{body}");
-    let favorites = || -> Vec<String> {
+    assert_eq!(body["saved_albums"]["album_count"], 4, "{body}");
+    let favorites_of = |who: &Login| -> Vec<String> {
         rig.app
             .db()
             .prepare(
@@ -798,54 +874,68 @@ async fn saved_albums_become_favorites_and_requests(rig: &Rig, ada: &Login) {
                  WHERE user_id = ?1 AND item_kind = 'album'",
             )
             .unwrap()
-            .query_map([&ada.user_id], |row| row.get(0))
+            .query_map([&who.user_id], |row| row.get(0))
             .unwrap()
             .collect::<Result<_, _>>()
             .unwrap()
     };
-    let track_reads = || {
+    let track_paths = || -> Vec<String> {
         rig.spotify
             .snapshot()
             .spotify_paths
             .into_iter()
             .filter(|path| path.starts_with("/tracks/"))
-            .count()
+            .collect()
     };
 
-    let import = || async {
+    async fn import_for(rig: &Rig, who: &Login) {
+        let before_id: i64 = rig
+            .app
+            .db()
+            .query_row(
+                "SELECT COALESCE(MAX(id), 0) FROM durable_jobs WHERE kind = 'spotify.import'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
         let (status, body) = rig
             .call(
-                ada,
+                who,
                 "POST",
                 "/api/v3/acquire/spotify/saved-albums/import",
                 None,
             )
             .await;
         assert_eq!(status, StatusCode::ACCEPTED, "{body}");
-        // Waiting on the job, not the listing: each listing asks Spotify
-        // ahead of the import's background reads.
+        let key = format!("spotify:import:{}:albums", who.user_id);
         rig.app
             .until("the saved albums import", || async {
-                let state: String = rig
+                let state: Option<String> = rig
                     .app
                     .db()
                     .query_row(
-                        "SELECT state || ':' || COALESCE(last_error, '') FROM durable_jobs WHERE kind = 'spotify.import' \
-                         AND idempotency_key LIKE '%:albums' ORDER BY id DESC LIMIT 1",
-                        [],
+                        "SELECT state || ':' || COALESCE(last_error, '') FROM durable_jobs \
+                         WHERE kind = 'spotify.import' AND idempotency_key = ?1 AND id > ?2 \
+                         ORDER BY id DESC LIMIT 1",
+                        rusqlite::params![key, before_id],
                         |row| row.get(0),
                     )
-                    .unwrap();
-                (state == "done:").then_some(())
+                    .ok();
+                (state.as_deref() == Some("done:")).then_some(())
             })
             .await;
-    };
-    import().await;
+    }
+
+    import_for(rig, ada).await;
     let (_, body) = rig
         .call(ada, "GET", "/api/v3/acquire/spotify/playlists", None)
         .await;
     assert_eq!(body["saved_albums"]["importing"], false, "{body}");
-    assert_eq!(favorites(), ["alb-sv-71"], "the album the library has");
+    assert_eq!(
+        favorites_of(ada),
+        ["alb-sv-71"],
+        "the album the library has"
+    );
     let added: String = rig
         .app
         .db()
@@ -856,24 +946,141 @@ async fn saved_albums_become_favorites_and_requests(rig: &Rig, ada: &Login) {
         )
         .unwrap();
     assert_eq!(added, "added", "it joins the user's library");
+    let mut expected_groups = vec![sync_group(72), sync_group(73)];
+    expected_groups.sort();
     assert_eq!(
         requests_of(&rig.app, ada),
-        (vec![sync_group(72)], 1),
-        "the proven album it lacks, waiting for approval; the unknown one is left"
+        (expected_groups.clone(), 2),
+        "both missing proven albums wait for approval; the unknown one is left"
     );
-    assert_eq!(track_reads(), 3, "one ISRC read an album");
-
-    import().await;
-    assert_eq!(favorites(), ["alb-sv-71"]);
-    assert_eq!(requests_of(&rig.app, ada), (vec![sync_group(72)], 1));
+    let paths = track_paths();
     assert_eq!(
-        track_reads(),
-        4,
-        "only the album nothing proved is read again"
+        paths.len(),
+        5,
+        "lazy 1-then-2 skips spTrack71b and invalid bad-id/73: {paths:?}"
     );
+    assert!(
+        !paths.iter().any(|p| p.contains("spTrack71b")),
+        "track 2 is never fetched when track 1 proves the album: {paths:?}"
+    );
+    assert!(
+        paths.iter().any(|p| p.contains("spTrack72b")),
+        "track 2 IS fetched when track 1 did not prove the album: {paths:?}"
+    );
+
+    // Plain user's missing saved albums land as ONE grouped Approval Card.
+    let adm = admin(rig).await;
+    assert_eq!(
+        badge(rig, &adm).await,
+        1,
+        "grouped card counts as 1 on badge"
+    );
+    let (status, singles) = rig
+        .call(&adm, "GET", "/api/v3/requests/approvals", None)
+        .await;
+    assert_eq!(status, StatusCode::OK, "{singles}");
+    assert_eq!(
+        singles["count"], 0,
+        "card items stay off standalone single approvals: {singles}"
+    );
+    let (status, cards) = rig
+        .call(&adm, "GET", "/api/v3/requests/approvals/batches", None)
+        .await;
+    assert_eq!(status, StatusCode::OK, "{cards}");
+    let card_list = cards["cards"].as_array().expect("cards array");
+    assert_eq!(card_list.len(), 1, "one grouped approval card: {cards}");
+    assert_eq!(card_list[0]["source"], "import", "{cards}");
+    assert_eq!(card_list[0]["name"], "Spotify Saved Albums", "{cards}");
+    assert_eq!(card_list[0]["waiting"], 2, "{cards}");
+    let batch_id = card_list[0]["id"].as_str().expect("batch id").to_owned();
+
+    // Re-importing asks for nothing twice and hits 0 new Spotify track reads.
+    import_for(rig, ada).await;
+    assert_eq!(favorites_of(ada), ["alb-sv-71"]);
+    assert_eq!(requests_of(&rig.app, ada), (expected_groups, 2));
+    assert_eq!(
+        track_paths().len(),
+        5,
+        "proven albums and cached unproven track ISRCs trigger 0 repeat track reads"
+    );
+
+    // Admin decides the grouped import card: approve 72, reject 73.
+    let (status, decided) = rig
+        .call(
+            &adm,
+            "POST",
+            &format!("/api/v3/requests/approvals/batches/{batch_id}/decide"),
+            Some(json!({"approve": [sync_group(72)]})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{decided}");
+    assert_eq!(decided["approved"], 1, "{decided}");
+    assert_eq!(decided["rejected"], 1, "{decided}");
+    assert_eq!(badge(rig, &adm).await, 0, "card leaves badge once decided");
+
+    // Restricted user whose adds wait for approval: held album enters `asked`
+    // and is NOT favorited until approved.
+    let bea = rig.app.login_user("bea_saved").await;
+    rig.link(&bea, SPOTIFY_SCOPES, SPOTIFY_TOKEN).await;
+    rig.app
+        .seed(format!(
+            "UPDATE auth_users SET library_mode = 'own', adds_need_approval = 1 WHERE id = '{}';",
+            bea.user_id
+        ))
+        .await;
+    rig.spotify.set_saved_albums(vec![(
+        "spSv71",
+        "Album 71",
+        artist,
+        vec![sv_track(
+            "spTrack71a",
+            "Song 71",
+            "spSv71",
+            "Album 71",
+            "QZSYN2600071",
+        )],
+    )]);
+    import_for(rig, &bea).await;
+    let bea_state: String = rig
+        .app
+        .db()
+        .query_row(
+            "SELECT state FROM library_user_albums WHERE user_id = ?1 AND local_album_id = 'alb-sv-71'",
+            [&bea.user_id],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(bea_state, "asked", "restricted user add waits for approval");
+    assert!(
+        favorites_of(&bea).is_empty(),
+        "asked album must NOT be favorited before approval"
+    );
+
+    // Once approved, re-importing favorites the now-added album.
+    let (status, decided_add) = rig
+        .call(
+            &adm,
+            "POST",
+            &format!(
+                "/api/v3/requests/approvals/library-adds/{}/decide",
+                bea.user_id
+            ),
+            Some(json!({"approve_ids": ["alb-sv-71"], "reject_ids": []})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{decided_add}");
+    import_for(rig, &bea).await;
+    assert_eq!(
+        favorites_of(&bea),
+        ["alb-sv-71"],
+        "approved held album becomes favorite on re-import"
+    );
+
     rig.app
         .seed(
-            "DELETE FROM catalog_user_favorites WHERE item_id = 'alb-sv-71'; \
+            "DELETE FROM acquire_discovery_batches; \
+             DELETE FROM catalog_user_favorites WHERE item_id = 'alb-sv-71'; \
+             DELETE FROM library_user_albums WHERE local_album_id = 'alb-sv-71'; \
              DELETE FROM local_album_external_identities WHERE local_album_id = 'alb-sv-71'; \
              DELETE FROM local_tracks WHERE id = 'trk-sv-71'; \
              DELETE FROM local_albums WHERE id = 'alb-sv-71';",

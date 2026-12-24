@@ -126,7 +126,7 @@
 		<div class="ab-body">
 			<div class="flex min-w-0 items-center gap-2.5">
 				<span class="rq-pill rq-pill--neutral rq-pill--outline">
-					{fromServer ? 'From the server' : 'Playlist'}
+					{'user_id' in card ? 'From the server' : card.source === 'import' ? 'Import' : 'Playlist'}
 				</span>
 				<p class="rq-title">{'name' in card ? card.name : 'Add from the server'}</p>
 			</div>

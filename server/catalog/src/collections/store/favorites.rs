@@ -154,30 +154,28 @@ impl FavoriteStore {
             .await
     }
 
-    /// Favorite for `user_id` the library's copy of each release group in
-    /// `groups`, in one transaction; a group the library holds no copy of
-    /// is skipped and an existing favorite keeps its date. Answers how many
+    /// Favorite for `user_id` each local album id in `album_ids`, in one
+    /// background write; an existing favorite keeps its date. Answers how many
     /// favorites are new.
-    pub async fn favorite_group_copies(
+    pub async fn favorite_albums(
         &self,
         user_id: &str,
-        groups: &[String],
+        album_ids: &[String],
     ) -> Result<usize, StoreError> {
-        if groups.is_empty() {
+        if album_ids.is_empty() {
             return Ok(0);
         }
         let user_id = user_id.to_owned();
-        let groups = groups.to_vec();
+        let albums_json = serde_json::to_string(album_ids)
+            .map_err(|error| StoreError::Internal(error.to_string()))?;
         let now = self.db.now_ms();
         // An import's write: it waits behind what people are doing.
         self.db
-            .write_background("favorites.group_copies", move |tx| {
-                let mut favorite = tx.prepare(sql::FAVORITE_GROUP_COPY.text())?;
-                let mut added = 0;
-                for group in &groups {
-                    added += favorite.execute(params![user_id, group, now])?;
-                }
-                Ok(added)
+            .write_background("favorites.albums", move |tx| {
+                Ok(tx.execute(
+                    sql::FAVORITE_ALBUMS.text(),
+                    params![user_id, now, albums_json],
+                )?)
             })
             .await
     }

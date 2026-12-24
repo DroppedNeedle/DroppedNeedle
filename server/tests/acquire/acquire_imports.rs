@@ -252,7 +252,6 @@ fn saved_albums_filing(auth: &AuthRig) -> Arc<SavedAlbumsFiling> {
     Arc::new(SavedAlbumsFiling::new(
         requests,
         collections.stores.favorites.clone(),
-        droppedneedle_catalog::metadata::library::LocalCatalog::new(platform.db.clone()),
     ))
 }
 
@@ -1792,17 +1791,19 @@ async fn spotify_liked_songs_import_needs_the_scope_and_reads_every_page() {
     assert_eq!(status, StatusCode::OK);
     assert_eq!(body["liked_songs"]["imported_playlist_id"], playlist_id);
 
-    let (status, _) = post_json(
-        app(),
-        "/api/v3/acquire/spotify/playlists/liked/import",
-        json!({"name": "Sneaky"}),
-    )
-    .await;
-    assert_eq!(
-        status,
-        StatusCode::BAD_REQUEST,
-        "the reserved ref is not a playlist"
-    );
+    for reserved in ["liked", "albums"] {
+        let (status, _) = post_json(
+            app(),
+            &format!("/api/v3/acquire/spotify/playlists/{reserved}/import"),
+            json!({"name": "Sneaky"}),
+        )
+        .await;
+        assert_eq!(
+            status,
+            StatusCode::BAD_REQUEST,
+            "the reserved ref {reserved} is not a playlist"
+        );
+    }
 
     let mut old = linked(&bundle.spotify_links, &user_id).await;
     old.scopes = String::new();

@@ -109,6 +109,15 @@ describe('an approval card', () => {
 		expect(call?.body).toEqual({ approve: [] });
 	});
 
+	it('labels an import approval card as Import', async () => {
+		fakeApi({});
+		await renderWithQuery(ApprovalBatchCard, {
+			card: { ...CARD, source: 'import', name: 'Spotify Saved Albums' }
+		});
+		await expect.element(page.getByText('Import', { exact: true })).toBeVisible();
+		await expect.element(page.getByText('Spotify Saved Albums')).toBeVisible();
+	});
+
 	it("decides a person's asks from the server by local album id, unticked ones declined", async () => {
 		const api = fakeApi({
 			'POST /api/v3/requests/approvals/library-adds/{user_id}/decide': {

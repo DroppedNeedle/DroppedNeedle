@@ -285,7 +285,7 @@ impl DiscoveryBatches {
         let items: Vec<BatchItem> = wanted
             .into_iter()
             .map(|(id, item)| BatchItem {
-                outcome: if owned.contains(&id) {
+                outcome: if owned.contains_key(&id) {
                     BatchOutcome::SkippedInLibrary
                 } else if active.contains(&id) {
                     BatchOutcome::SkippedDuplicate

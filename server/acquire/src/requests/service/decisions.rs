@@ -308,7 +308,7 @@ impl RequestsService {
         let head = batches
             .head(batch_id)
             .await?
-            .filter(|head| head.source == BatchSource::Playlist)
+            .filter(|head| matches!(head.source, BatchSource::Playlist | BatchSource::Import))
             .ok_or(RequestsError::NotFound)?;
         let waiting = batches.card_items(&head.id).await?;
         let wanted: HashSet<String> = approve

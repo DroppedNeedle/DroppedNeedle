@@ -143,9 +143,12 @@ for debate). Read `AGENTS.md` first.
   requested by name); unresolved songs show "No album found yet" and retry at
   1, 3, 7, 14, 30 days, then every 30 days.
 - Spotify saved-albums import (`acquire/src/imports/saved_albums.rs`) proves
-  each album with the same cached `AlbumResolver` (its listing plus the
-  ISRCs of up to two of its tracks); an unproven album is named to the user,
-  never requested by name.
+  each album with the same cached `AlbumResolver`, reading track 1's ISRC first
+  and fetching track 2 only when track 1 did not prove the album (track ISRCs
+  cached in `metadata-cache.db`); held albums are favorited only once `added`
+  (never while `asked`), missing proven albums file as one `BatchSource::Import`
+  request batch, and unproven albums are sampled to the user, never requested
+  by name.
 - **Spotify compilation override** (`pick_own_group` / `pick_own_group_unproven`
   in `spotify_albums.rs`): when Spotify files a song on a compilation (type,
   Various Artists, or all MB groups under that title are Compilation/Soundtrack),

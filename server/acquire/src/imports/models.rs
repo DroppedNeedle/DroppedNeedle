@@ -196,6 +196,9 @@ pub struct SpotifySavedAlbums {
     pub album_count: Option<i64>,
     /// An import of them is queued or running.
     pub importing: bool,
+    /// Why the latest import failed, when it did.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub failure: Option<super::jobs::ImportFailureReason>,
 }
 
 /// The caller's own Spotify link.

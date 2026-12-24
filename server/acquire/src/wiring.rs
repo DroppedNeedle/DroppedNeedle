@@ -929,9 +929,6 @@ impl AcquireSetup {
         let saved_albums = Arc::new(SavedAlbumsFiling::new(
             core.requests.clone(),
             collections.favorites.clone(),
-            droppedneedle_catalog::metadata::library::LocalCatalog::new(
-                core.requests.library.db().clone(),
-            ),
         ));
         let spotify_import_jobs = Arc::new(SpotifyImportJobs::new(
             spotify_service,

@@ -109,4 +109,34 @@ describe('Import from Spotify', () => {
 		await expect.element(page.getByText('Reconnect Spotify to import saved albums.')).toBeVisible();
 		expect(page.getByRole('button', { name: 'Reconnect' }).elements()).toHaveLength(2);
 	});
+
+	it('shows a failed saved-albums import state with Retry', async () => {
+		const api = fakeApi({
+			'GET /api/v3/acquire/spotify/playlists': {
+				liked_songs: {
+					access: 'ready',
+					track_count: 10,
+					imported_playlist_id: null,
+					synced: false
+				},
+				saved_albums: {
+					access: 'ready',
+					album_count: 12,
+					importing: false,
+					failure: 'unavailable'
+				},
+				playlists: []
+			},
+			'POST /api/v3/acquire/spotify/saved-albums/import': undefined
+		});
+		await renderWithQuery(SpotifyImportPage, {});
+
+		await expect.element(page.getByText("Couldn't reach Spotify. Try again.")).toBeVisible();
+		const retry = page.getByRole('button', { name: 'Retry' });
+		await expect.element(retry).toBeVisible();
+		(retry.element() as HTMLButtonElement).click();
+		await expect
+			.poll(() => api.calls('POST /api/v3/acquire/spotify/saved-albums/import').length)
+			.toBe(1);
+	});
 });

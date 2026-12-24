@@ -17,6 +17,7 @@ use tokio::sync::Mutex;
 use super::spotify_oauth::SpotifyConnection;
 use super::spotify_store::SqliteSpotifyLinks;
 use droppedneedle_kernel::clock::Clock;
+use droppedneedle_kernel::jobs::CancellationToken;
 use droppedneedle_providers::images::ImageClient;
 use droppedneedle_providers::spotify::models::{
     EntryTrack, Image, PlaylistInfo, Profile, SavedAlbumInfo, SimplifiedPlaylist, TrackCount,
@@ -431,15 +432,20 @@ impl SpotifyClient {
         Ok(page.total)
     }
 
-    /// Every saved album, page by page, in Spotify's order.
+    /// Every saved album, page by page, in Spotify's order, capped at
+    /// [`MAX_SAVED_ALBUM_PAGES`] pages against a looping upstream.
     pub async fn saved_albums(
         &self,
         refresher: &TokenRefresher<'_>,
+        cancel: &CancellationToken,
     ) -> Result<Vec<SavedAlbumInfo>, SpotifyError> {
         let priority = refresher.priority;
         let mut albums = Vec::new();
         let mut offset = 0;
-        loop {
+        for _ in 0..MAX_SAVED_ALBUM_PAGES {
+            if cancel.is_cancelled() {
+                return Err(SpotifyError::Busy);
+            }
             let page = self
                 .authed(refresher, "saved albums", |token| async move {
                     self.api
@@ -498,6 +504,9 @@ impl SpotifyClient {
 
 /// Liked Songs read per page (Spotify's maximum).
 pub const LIKED_PAGE: i64 = 50;
+
+/// Maximum pages read in one saved-albums import (200 * 50 = 10,000 albums).
+const MAX_SAVED_ALBUM_PAGES: usize = 200;
 
 /// One page of Liked Songs.
 #[derive(Debug)]

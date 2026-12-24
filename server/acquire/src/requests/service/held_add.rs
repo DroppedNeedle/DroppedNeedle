@@ -279,20 +279,31 @@ pub(crate) async fn add_held_tracks(
         .collect())
 }
 
-/// A Discover batch's albums `keys` (lowercased release groups) the server
-/// holds any copy of join `principal`'s library under the approval rule,
-/// whatever the copy proves. Answers those keys.
+/// A batch's albums `keys` (lowercased release groups) the server holds any
+/// copy of join `principal`'s library under the approval rule, whatever the
+/// copy proves. Answers each held release group with its resolved local album
+/// id and where it now stands for `principal`.
 pub(crate) async fn add_any_held(
     db: &AcquireDb,
     principal: &Principal,
     keys: &[String],
-) -> Result<HashSet<String>, RequestsError> {
+) -> Result<HashMap<String, (String, LibraryPlace)>, RequestsError> {
     let held = held_for(db, RequestKind::Album, keys).await?;
-    if !held.is_empty() {
-        let albums = held.values().map(|copy| copy.album_id.clone()).collect();
-        add_held(db, principal, albums, false).await?;
+    if held.is_empty() {
+        return Ok(HashMap::new());
     }
-    Ok(held.into_keys().collect())
+    let albums = held.values().map(|copy| copy.album_id.clone()).collect();
+    let places = add_held(db, principal, albums, false).await?;
+    Ok(held
+        .into_iter()
+        .map(|(key, copy)| {
+            let place = places
+                .get(&copy.album_id)
+                .copied()
+                .unwrap_or(LibraryPlace::OnServer);
+            (key, (copy.album_id, place))
+        })
+        .collect())
 }
 
 impl RequestsService {

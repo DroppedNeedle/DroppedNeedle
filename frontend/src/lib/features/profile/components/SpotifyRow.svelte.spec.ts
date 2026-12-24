@@ -26,10 +26,14 @@ describe('the Spotify row on Profile', () => {
 		await renderWithQuery(ProfileRowTestHarness, { section: 'accounts', row: SpotifyRow });
 
 		// Closed, the row says why it needs the person.
-		await expect.element(page.getByText('reconnect to sync Liked Songs')).toBeVisible();
+		await expect
+			.element(page.getByText('reconnect to import Liked Songs and saved albums'))
+			.toBeVisible();
 		await expect.element(page.getByText('Reconnect', { exact: true })).toBeVisible();
 		await page.getByRole('button', { name: 'Spotify' }).click();
-		await expect.element(page.getByText('Reconnect to sync Liked Songs.')).toBeVisible();
+		await expect
+			.element(page.getByText('Reconnect to import Liked Songs and saved albums.'))
+			.toBeVisible();
 		await expect.element(page.getByRole('button', { name: 'Reconnect' })).toBeVisible();
 	});
 

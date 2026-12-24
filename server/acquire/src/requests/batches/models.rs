@@ -65,11 +65,14 @@ pub enum BatchSource {
     Discover,
     /// A playlist's Request missing.
     Playlist,
+    /// A bulk import such as Spotify Saved Albums.
+    Import,
 }
 
 droppedneedle_kernel::spelled!(BatchSource {
     Discover => "discover",
     Playlist => "playlist",
+    Import => "import",
 });
 
 droppedneedle_kernel::spelled!(BatchOutcome {

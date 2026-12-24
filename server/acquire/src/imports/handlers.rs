@@ -559,13 +559,20 @@ pub async fn list_spotify_playlists(
         playlist.synced = synced.contains(&format!("spotify:{}", playlist.id));
     }
     playlists.liked_songs.synced = synced.contains(SPOTIFY_LIKED_SOURCE_REF);
-    playlists.saved_albums.importing = matches!(
-        deps.spotify_imports
-            .state(principal.user_id(), SAVED_ALBUMS_REF)
-            .await
-            .map_err(|error| ImportsError::internal(&error))?,
-        Some(ImportState::Running)
-    );
+    match deps
+        .spotify_imports
+        .state(principal.user_id(), SAVED_ALBUMS_REF)
+        .await
+        .map_err(|error| match error {
+            droppedneedle_kernel::db::DbError::Busy { .. } => ImportsError::Busy {
+                cause: error.to_string(),
+            },
+            other => ImportsError::internal(&other),
+        })? {
+        Some(ImportState::Running) => playlists.saved_albums.importing = true,
+        Some(ImportState::Error { reason }) => playlists.saved_albums.failure = Some(reason),
+        Some(ImportState::Done) | None => {}
+    }
     Ok(Json(playlists))
 }
 
@@ -622,7 +629,10 @@ pub async fn import_spotify_playlist(
     Path(id): Path<String>,
     ValidJson(body): ValidJson<SpotifyImportRequest>,
 ) -> Result<Json<SpotifyImportResponse>, ApiError> {
-    if id.trim().is_empty() || id.chars().count() > MAX_SPOTIFY_ID || id == LIKED_SONGS_REF {
+    if id.trim().is_empty()
+        || id.chars().count() > MAX_SPOTIFY_ID
+        || [LIKED_SONGS_REF, SAVED_ALBUMS_REF].contains(&id.as_str())
+    {
         return Err(ImportsError::InvalidInput {
             message: "Spotify playlist id is not valid".to_owned(),
         }

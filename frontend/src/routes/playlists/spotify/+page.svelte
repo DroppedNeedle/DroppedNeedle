@@ -28,8 +28,26 @@
 	} from '$lib/features/playlists/queries/spotify.svelte';
 	import { createConnectSpotifyMutation } from '$lib/features/profile/queries/ConnectionsMutations.svelte';
 	import { ApiError } from '$lib/api/errors';
+	import type { components } from '$lib/api/v3/openapi';
 	import { withBasePath } from '$lib/utils/basePath';
 	import { providerUnavailableMessage } from '$lib/utils/serviceError';
+
+	type ImportFailureReason = components['schemas']['ImportFailureReason'];
+
+	function savedFailureMessage(reason: ImportFailureReason): string {
+		switch (reason) {
+			case 'not_linked':
+				return 'Spotify link expired. Reconnect and try again.';
+			case 'rate_limited':
+				return 'Spotify asked us to slow down. Try again shortly.';
+			case 'unavailable':
+			case 'forbidden':
+				return "Couldn't reach Spotify. Try again.";
+			case 'save_failed':
+			case 'other':
+				return 'Import failed. Try again.';
+		}
+	}
 
 	const playlistsQuery = getSpotifyPlaylistsQuery();
 	const importMutation = createImportSpotifyPlaylistMutation();
@@ -352,7 +370,8 @@
 					</MediaTile>
 				{/if}
 				{#if saved}
-					{@const isImporting = importing === SAVED || saved.importing}
+					{@const isImporting = importing === SAVED || savedMutation.isPending || saved.importing}
+					{@const failed = !isImporting ? (saved.failure ?? null) : null}
 					<MediaTile title="Saved albums">
 						{#snippet art()}
 							<AlbumImage
@@ -367,8 +386,13 @@
 						{#snippet meta()}
 							{#if saved.access === 'needs_reconnect'}
 								Reconnect Spotify to import saved albums.
-							{:else if saved.importing}
+							{:else if isImporting}
 								Importing...
+							{:else if failed}
+								<span class="inline-flex items-center gap-1 text-error">
+									<TriangleAlert class="size-3.5 shrink-0" aria-hidden="true" />
+									<span>{savedFailureMessage(failed)}</span>
+								</span>
 							{:else if saved.album_count != null}
 								{saved.album_count} {saved.album_count === 1 ? 'album' : 'albums'}
 							{:else}
@@ -376,8 +400,8 @@
 							{/if}
 						{/snippet}
 						{#snippet overlay()}
-							{#if saved.access === 'needs_reconnect'}
-								<div class="sp-cover-actions">
+							{#if saved.access === 'needs_reconnect' || failed === 'not_linked'}
+								<div class="sp-cover-actions" class:is-busy={failed === 'not_linked'}>
 									<Button
 										variant="spotify"
 										size="display-sm"
@@ -387,6 +411,18 @@
 										Reconnect
 									</Button>
 								</div>
+							{:else if failed}
+								<div class="sp-cover-actions is-busy">
+									<Button
+										variant="outline"
+										size="sm"
+										icon={RefreshCw}
+										onclick={() => void handleImportSaved()}
+										disabled={!!importing}
+									>
+										Retry
+									</Button>
+								</div>
 							{:else}
 								<button
 									type="button"
@@ -394,7 +430,7 @@
 									class:is-busy={isImporting}
 									aria-label="Import saved albums"
 									onclick={() => void handleImportSaved()}
-									disabled={!!importing || saved.importing}
+									disabled={!!importing || isImporting}
 								>
 									{#if isImporting}
 										<LoaderCircle class="size-8 animate-spin motion-keep" aria-hidden="true" />

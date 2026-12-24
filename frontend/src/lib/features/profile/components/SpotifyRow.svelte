@@ -74,16 +74,20 @@
 		{:else if spotify}
 			<SettingsValue
 				text="@{spotify.username || 'linked'}"
-				quiet={needsReconnect ? 'reconnect to sync Liked Songs' : 'playlists and Liked Songs'}
+				quiet={needsReconnect
+					? 'reconnect to import Liked Songs and saved albums'
+					: 'playlists, Liked Songs and saved albums'}
 			/>
 		{:else}
-			<SettingsValue quiet="Import your playlists and Liked Songs" />
+			<SettingsValue quiet="Import your playlists, Liked Songs and saved albums" />
 		{/if}
 	{/snippet}
 	{#if spotify}
-		{#if needsReconnect}<p class="text-sm">Reconnect to sync Liked Songs.</p>{/if}
+		{#if needsReconnect}<p class="text-sm">
+				Reconnect to import Liked Songs and saved albums.
+			</p>{/if}
 		<p class="text-sm text-muted">
-			Import your playlists and Liked Songs, and keep them in sync, from
+			Import your playlists, Liked Songs and saved albums, and keep playlists in sync, from
 			<a href={withBasePath('/playlists')} class="link">Playlists</a>.
 		</p>
 		<div class="flex flex-wrap items-center gap-2">
@@ -98,7 +102,8 @@
 		</div>
 	{:else}
 		<p class="text-sm text-muted">
-			Import your playlists and Liked Songs, and keep them in sync. Opens Spotify to approve it.
+			Import your playlists, Liked Songs and saved albums, and keep playlists in sync. Opens Spotify
+			to approve it.
 		</p>
 		<div>
 			<Button variant="spotify" size="sm" loading={connect.isPending} onclick={start}>

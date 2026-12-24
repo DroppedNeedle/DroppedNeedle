@@ -756,6 +756,10 @@ const SHIPPED: &[(&str, &str)] = &[
         "0242_playlist_missing_album_index.sql",
         "dfa08680ec8494f54ffcf71aa3f174c75ede4b3e036808b67de3f2abf4811a27",
     ),
+    (
+        "0243_import_request_batches.sql",
+        "bd4d648abac98b67147566be826c8c761ee6eea9f56838011b4b328144e79558",
+    ),
 ];
 
 /// 0232 adds `local_albums.indexed_track_count`, backfills it from indexed
@@ -15196,11 +15200,6 @@ const NO_VIEW: &[(&[&str], &str)] = &[
         "a play is marked by id",
     ),
     (
-        &["droppedneedle_catalog::collections::sql::FAVORITE_GROUP_COPY"],
-        "a saved album is favorited on the copy the server holds; the favorites lists keep the \
-         reader's view",
-    ),
-    (
         &[
             "droppedneedle_catalog::collections::sql::HELD_COPIES",
             "droppedneedle_catalog::collections::sql::LIBRARY_COPY_",
@@ -16420,5 +16419,140 @@ fn playlist_missing_album_index_upgrade_creates_partial_index() {
         ),
         3,
         "pre-0242 playlist entries must survive"
+    );
+}
+
+/// 0243 rebuilds `acquire_discovery_batches` widening `source` CHECK to allow
+/// `'import'` alongside `'discover'` and `'playlist'`, preserving existing
+/// rows, rowids, child items, and `idx_acquire_discovery_batches_user`.
+#[test]
+fn import_request_batches_upgrade_widens_source_check_and_keeps_rows() {
+    let at = MIGRATIONS
+        .iter()
+        .position(|migration| migration.version == 243)
+        .expect("migration 0243 must be registered");
+    let connection = migrate(
+        Connection::open_in_memory().unwrap(),
+        &Chain::new(&MIGRATIONS[..at], None),
+    )
+    .unwrap();
+    assert_eq!(scalar(&connection, "PRAGMA user_version"), 242);
+    connection
+        .execute_batch(
+            "PRAGMA foreign_keys = ON;
+             INSERT INTO auth_users (id, display_name, role, created_at) VALUES ('u1', 'Ada', 'user', 1);
+             INSERT INTO acquire_discovery_batches
+                 (rowid, id, user_id, name, source_section, created_at, made_from, source, request_kind)
+             VALUES
+                 (11, 'b-disc', 'u1', 'Top Picks', 'top_picks', 1000, 'discover_shelf', 'discover', 'album'),
+                 (19, 'b-pl', 'u1', 'Road Trip', '', 2000, NULL, 'playlist', 'track');
+             INSERT INTO acquire_discovery_batch_items
+                 (batch_id, item_key, release_group_mbid, album_name, artist_name, outcome, added_at)
+             VALUES
+                 ('b-disc', 'a0000000-0000-4000-8000-000000000001',
+                  'a0000000-0000-4000-8000-000000000001', 'Harbour Lights', 'Willow Fen', 'requested', 1000);",
+        )
+        .unwrap();
+
+    // Pre-0243 schema rejects 'import'.
+    let pre_err = connection
+        .execute(
+            "INSERT INTO acquire_discovery_batches (id, user_id, name, created_at, source, request_kind) \
+             VALUES ('b-imp', 'u1', 'Spotify Saved Albums', 3000, 'import', 'album')",
+            [],
+        )
+        .unwrap_err()
+        .to_string();
+    assert!(
+        pre_err.contains("CHECK"),
+        "pre-0243 should reject 'import': {pre_err}"
+    );
+
+    let connection = migrate(connection, &Chain::new(&MIGRATIONS[..=at], None)).unwrap();
+    connection
+        .execute_batch("PRAGMA foreign_keys = ON")
+        .unwrap();
+    assert_eq!(scalar(&connection, "PRAGMA user_version"), 243);
+
+    let fresh = migrate(
+        Connection::open_in_memory().unwrap(),
+        &Chain::new(&MIGRATIONS[..=at], None),
+    )
+    .unwrap();
+    assert_eq!(
+        schema_rows(&connection),
+        schema_rows(&fresh),
+        "upgrade schema equals fresh schema"
+    );
+
+    assert_eq!(
+        texts(
+            &connection,
+            "SELECT rowid || ':' || id || ':' || source || ':' || request_kind || ':' || COALESCE(made_from, 'null') \
+             FROM acquire_discovery_batches ORDER BY rowid",
+            []
+        ),
+        [
+            "11:b-disc:discover:album:discover_shelf",
+            "19:b-pl:playlist:track:null"
+        ],
+        "pre-0243 batches keep rowids and every column"
+    );
+    assert_eq!(
+        scalar(
+            &connection,
+            "SELECT COUNT(*) FROM acquire_discovery_batch_items WHERE batch_id = 'b-disc'"
+        ),
+        1,
+        "child items survive parent table rebuild"
+    );
+    assert_eq!(
+        scalar(
+            &connection,
+            "SELECT COUNT(*) FROM sqlite_master \
+             WHERE type = 'index' AND name = 'idx_acquire_discovery_batches_user'"
+        ),
+        1,
+        "idx_acquire_discovery_batches_user is recreated"
+    );
+
+    // Post-0243 accepts 'import' and still rejects bogus source values.
+    connection
+        .execute(
+            "INSERT INTO acquire_discovery_batches (id, user_id, name, created_at, source, request_kind) \
+             VALUES ('b-imp', 'u1', 'Spotify Saved Albums', 3000, 'import', 'album')",
+            [],
+        )
+        .unwrap();
+    let bad_err = connection
+        .execute(
+            "INSERT INTO acquire_discovery_batches (id, user_id, name, created_at, source, request_kind) \
+             VALUES ('b-bad', 'u1', 'Bad', 4000, 'manual', 'album')",
+            [],
+        )
+        .unwrap_err()
+        .to_string();
+    assert!(
+        bad_err.contains("CHECK"),
+        "bogus source must fail CHECK: {bad_err}"
+    );
+
+    // Foreign key cascade from auth_users still cleans up batches and items.
+    connection
+        .execute("DELETE FROM auth_users WHERE id = 'u1'", [])
+        .unwrap();
+    assert_eq!(
+        scalar(
+            &connection,
+            "SELECT COUNT(*) FROM acquire_discovery_batches"
+        ),
+        0
+    );
+    assert_eq!(
+        scalar(
+            &connection,
+            "SELECT COUNT(*) FROM acquire_discovery_batch_items"
+        ),
+        0
     );
 }

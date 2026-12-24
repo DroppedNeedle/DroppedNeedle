@@ -775,17 +775,17 @@ droppedneedle_kernel::sql! {
     fragment CARD_REQUEST = "h.musicbrainz_id_lower = i.item_key \
          AND h.request_kind = b.request_kind AND h.generation = i.request_generation \
          AND h.user_id = b.user_id";
-    /// The playlist batches with an item whose request waits for approval,
-    /// oldest first: the approval cards. Driven from `request_history` so
-    /// SQLite seeks `status = 'awaiting_approval'` then `item_key` even
-    /// without `sqlite_stat1`.
+    /// The playlist and import batches with an item whose request waits for
+    /// approval, oldest first: the approval cards. Driven from
+    /// `request_history` so SQLite seeks `status = 'awaiting_approval'` then
+    /// `item_key` even without `sqlite_stat1`.
     pub(crate) WAITING_CARDS = "SELECT DISTINCT b.id AS batch_id, b.source, b.request_kind, \
          b.name, b.created_at, COALESCE(u.display_name, u.username, '') AS requester_name \
          FROM request_history h \
          CROSS JOIN acquire_discovery_batch_items i ON i.item_key = h.musicbrainz_id_lower \
          JOIN acquire_discovery_batches b ON b.id = i.batch_id \
          LEFT JOIN auth_users u ON u.id = b.user_id \
-         WHERE h.status = 'awaiting_approval' AND b.source = 'playlist' \
+         WHERE h.status = 'awaiting_approval' AND b.source IN ('playlist', 'import') \
            AND i.outcome = 'requested' AND h.request_kind = b.request_kind \
            AND h.generation = i.request_generation AND h.user_id = b.user_id \
          ORDER BY b.created_at, b.id";
@@ -798,8 +798,8 @@ droppedneedle_kernel::sql! {
         created_at: i64,
         requester_name: String,
     }
-    /// Playlist batch `?1`'s items whose requests wait for approval, in
-    /// the press's order, each with its request's generation.
+    /// Playlist or import batch `?1`'s items whose requests wait for approval,
+    /// in the press's order, each with its request's generation.
     pub(crate) CARD_ITEMS = "SELECT CASE WHEN b.request_kind = 'track' \
              THEN lower(COALESCE(i.recording_mbid, '')) \
              ELSE lower(i.release_group_mbid) END AS musicbrainz_id, \
@@ -807,7 +807,7 @@ droppedneedle_kernel::sql! {
          i.album_name, i.artist_name, i.track_title, i.song_count, h.generation \
          FROM acquire_discovery_batch_items i JOIN acquire_discovery_batches b ON b.id = i.batch_id \
          JOIN request_history h ON " + CARD_REQUEST + " \
-         WHERE i.batch_id = ?1 AND b.source = 'playlist' AND i.outcome = 'requested' \
+         WHERE i.batch_id = ?1 AND b.source IN ('playlist', 'import') AND i.outcome = 'requested' \
            AND h.status = 'awaiting_approval' \
          ORDER BY i.added_at, i.rowid";
     /// One item waiting on an approval card.
@@ -827,7 +827,7 @@ droppedneedle_kernel::sql! {
          FROM request_history h \
          CROSS JOIN acquire_discovery_batch_items i ON i.item_key = h.musicbrainz_id_lower \
          JOIN acquire_discovery_batches b ON b.id = i.batch_id \
-         WHERE h.status = 'awaiting_approval' AND b.source = 'playlist' \
+         WHERE h.status = 'awaiting_approval' AND b.source IN ('playlist', 'import') \
            AND i.outcome = 'requested' AND h.request_kind = b.request_kind \
            AND h.generation = i.request_generation AND h.user_id = b.user_id";
     /// Drop item `?2` (`item_key`) from batch `?1`.

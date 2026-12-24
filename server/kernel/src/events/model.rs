@@ -410,14 +410,20 @@ pub struct SavedAlbumsImported {
     pub requested: u32,
     /// Albums the library has that became favorites now.
     pub favorited: u32,
-    /// Albums the library has.
+    /// Albums already in the user's library (or added now).
     pub in_library: u32,
+    /// Held albums waiting for an admin to approve adding to a restricted library.
+    pub waiting_approval: u32,
     /// Albums already asked for, or rejected before.
     pub skipped: u32,
-    /// Albums left un-asked because the quota or storage is full.
+    /// Albums left un-asked because the user's request quota is full.
     pub over_quota: u32,
-    /// `Artist - Album` of each album MusicBrainz didn't prove.
+    /// Albums left un-asked because storage is full.
+    pub storage_full: u32,
+    /// Up to three `Artist - Album` names of albums MusicBrainz didn't prove.
     pub not_found: Vec<String>,
+    /// Total albums MusicBrainz didn't prove.
+    pub not_found_count: u32,
     /// Id for de-duplication.
     pub event_id: String,
 }

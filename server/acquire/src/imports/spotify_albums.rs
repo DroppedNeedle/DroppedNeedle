@@ -373,6 +373,71 @@ impl AlbumResolver {
         self.proven_by_id(&namespace, spotify_id.trim()).await
     }
 
+    /// Try to prove a Spotify album solely from the ISRCs already on `album`,
+    /// without running the fallback release search. Used by saved-albums
+    /// imports after reading track 1 so track 2 is only fetched from Spotify
+    /// when track 1 did not prove the album.
+    pub async fn resolve_by_isrc_only(
+        &self,
+        spotify_id: Option<&str>,
+        album: &SpotifyAlbum,
+        priority: RequestPriority,
+    ) -> Result<Option<String>, ProviderError> {
+        if album.title.trim().is_empty() || album.isrcs.is_empty() {
+            return Ok(None);
+        }
+        let reads = self.isrc_reads(priority)?;
+        let namespace = reads.namespace.clone();
+        let clean_spotify_id = spotify_id.map(str::trim).filter(|id| !id.is_empty());
+        if let Some(id) = clean_spotify_id
+            && let Some(group) = self.proven_by_id(&namespace, id).await
+        {
+            return Ok(Some(group));
+        }
+        let proven = by_isrc(&reads, album).await?;
+        let picked = pick_with_studio(album, proven);
+        if let Some((ref group, is_studio)) = picked {
+            let studio_key = CacheKey::new(Source::MusicBrainz, &[&namespace, "rg_studio", group]);
+            if let Ok(bytes) = serde_json::to_vec(&is_studio) {
+                self.cache
+                    .set_bytes(&studio_key, bytes, RESOLVE_POLICY.fresh);
+            }
+            if let Some(id) = clean_spotify_id {
+                let id_key =
+                    CacheKey::new(Source::MusicBrainz, &[&namespace, "spotify_album_id", id]);
+                if let Ok(bytes) = serde_json::to_vec(group) {
+                    self.cache.set_bytes(&id_key, bytes, RESOLVE_POLICY.fresh);
+                }
+            }
+        }
+        Ok(picked.map(|(group, _)| group))
+    }
+
+    /// Cached ISRC (or cached absence) for Spotify track `track_id`, read
+    /// from `metadata-cache.db` without dialing out. `None` means uncached;
+    /// `Some(None)` means Spotify had no ISRC for it within the last day.
+    pub async fn cached_track_isrc(&self, track_id: &str) -> Option<Option<String>> {
+        let key = CacheKey::new(Source::MusicBrainz, &["spotify_track_isrc", track_id]);
+        self.cache
+            .get_bytes(&key)
+            .await
+            .and_then(|bytes| serde_json::from_slice::<Option<String>>(&bytes).ok())
+    }
+
+    /// Cache a Spotify track's ISRC (30 days when present, 24 hours when
+    /// absent). Only called after a successful Spotify answer, never on error.
+    pub fn cache_track_isrc(&self, track_id: &str, isrc: Option<&str>) {
+        let key = CacheKey::new(Source::MusicBrainz, &["spotify_track_isrc", track_id]);
+        let ttl = if isrc.is_some() {
+            ISRC_POLICY.fresh
+        } else {
+            ISRC_POLICY.miss
+        };
+        if let Ok(bytes) = serde_json::to_vec(&isrc) {
+            self.cache.set_bytes(&key, bytes, ttl);
+        }
+    }
+
     async fn proven_by_id(&self, namespace: &str, spotify_id: &str) -> Option<String> {
         let key = CacheKey::new(
             Source::MusicBrainz,

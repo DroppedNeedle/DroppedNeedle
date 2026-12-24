@@ -920,13 +920,12 @@ droppedneedle_kernel::sql! {
     pub(super) ADD_FAVORITE = "INSERT INTO catalog_user_favorites \
          (user_id, item_kind, item_id, created_at) VALUES (?1, ?2, ?3, ?4) \
          ON CONFLICT (user_id, item_kind, item_id) DO NOTHING";
-    /// Favorite for user `?1` the album the library holds as release group
-    /// `?2` (the copy `copy_of_group!` opens), keeping an existing
-    /// favorite's date; none when the library holds no copy.
-    pub(super) FAVORITE_GROUP_COPY = "INSERT INTO catalog_user_favorites \
+    /// Mark each album id in the JSON list `?3` as a favorite of user `?1`
+    /// at `?2`, leaving any existing favorite untouched. `WHERE true` keeps
+    /// `ON CONFLICT` from reading as a join.
+    pub(super) FAVORITE_ALBUMS = "INSERT INTO catalog_user_favorites \
          (user_id, item_kind, item_id, created_at) \
-         SELECT ?1, 'album', c.id, ?3 FROM (" + (copy_of_group!("= lower(?2)")) + ") c \
-         WHERE c.id IS NOT NULL \
+         SELECT ?1, 'album', value, ?2 FROM json_each(?3) WHERE true \
          ON CONFLICT (user_id, item_kind, item_id) DO NOTHING";
     /// Save or replace the name shown for one favorite.
     pub(super) NAME_FAVORITE = "INSERT INTO catalog_user_favorite_names \

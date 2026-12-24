@@ -152,13 +152,17 @@ export const EVENT_TABLE: { [N in ServerEventName]: EventEntry<N> } = {
 	saved_albums_imported: {
 		effects: (_, { userId }) => [
 			spotifyPlaylistsChanged(userId),
+			libraryPlacesChanged(userId),
 			requestsChanged(userId),
 			favoritesChanged(userId)
 		],
 		toast: (data) => ({
 			id: `saved-albums:${data.event_id}`,
 			message: savedAlbumsMessage(data),
-			type: data.not_found.length > 0 ? 'info' : 'success'
+			type:
+				data.not_found_count > 0 || data.over_quota > 0 || data.storage_full > 0
+					? 'info'
+					: 'success'
 		})
 	},
 	drop_import_updated: {
@@ -264,13 +268,20 @@ function decidedMessage(data: ServerEventData<'requests_decided'>): string {
 
 /** What a saved-albums import did, naming up to three albums it couldn't find. */
 export function savedAlbumsMessage(data: ServerEventData<'saved_albums_imported'>): string {
-	const parts = [`${data.requested} requested`, `${data.in_library} already in your library`];
+	const parts = [`${data.requested} requested`];
+	if (data.in_library > 0 || data.waiting_approval === 0) {
+		parts.push(`${data.in_library} already in your library`);
+	}
+	if (data.waiting_approval > 0) parts.push(`${data.waiting_approval} waiting for approval`);
 	if (data.skipped > 0) parts.push(`${data.skipped} requested before`);
 	if (data.over_quota > 0) parts.push(`${data.over_quota} over your request limit`);
+	if (data.storage_full > 0) parts.push(`${data.storage_full} skipped because storage is full`);
 	let message = `Saved albums: ${parts.join(', ')}.`;
-	if (data.not_found.length > 0) {
-		const more = data.not_found.length > 3 ? ` and ${data.not_found.length - 3} more` : '';
-		message += ` Not found on MusicBrainz: ${data.not_found.slice(0, 3).join('; ')}${more}.`;
+	if (data.not_found_count > 0) {
+		const sample = data.not_found.slice(0, 3);
+		const extra = Math.max(0, data.not_found_count - sample.length);
+		const more = extra > 0 ? ` and ${extra} more` : '';
+		message += ` Not found on MusicBrainz: ${sample.join('; ')}${more}.`;
 	}
 	return message;
 }

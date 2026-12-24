@@ -26,16 +26,17 @@ use droppedneedle_kernel::db::{Db, DbError, Lane};
 use droppedneedle_kernel::events::{
     EventHub, PlaylistImported, SavedAlbumsImported, UserNotice, new_event_id,
 };
-use droppedneedle_kernel::jobs::BoxFuture;
 use droppedneedle_kernel::jobs::queue::{
     JobCtx, JobError, JobHandler, JobKind, JobQueue, KindSpec, Outcome, PAYLOAD_INVALID, State,
 };
+use droppedneedle_kernel::jobs::{BoxFuture, CancellationToken};
 use serde::{Deserialize, Serialize};
 
 use super::saved_albums::{SavedAlbumsFiling, SavedAlbumsTaken};
 use super::spotify::{ImportFailure, SpotifyImportService};
 use super::spotify_client::SpotifyError;
 use super::{LIKED_SONGS_REF, SAVED_ALBUMS_REF};
+use crate::requests::error::RequestsError;
 
 /// The import job kind.
 pub const KIND: JobKind = JobKind::new("spotify.import");
@@ -90,7 +91,7 @@ pub enum ImportState {
 }
 
 /// Why an import failed, read from the job's code.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, utoipa::ToSchema)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum ImportFailureReason {
     /// Not linked to Spotify, or the link no longer refreshes.
@@ -212,8 +213,12 @@ async fn import_saved_albums(
     service: &SpotifyImportService,
     saved: &SavedAlbumsFiling,
     user_id: &str,
+    cancel: &CancellationToken,
 ) -> Result<SavedAlbumsTaken, ImportFailure> {
-    let albums = service.saved_albums(user_id).await?;
+    let albums = service.saved_albums(user_id, cancel).await?;
+    if cancel.is_cancelled() {
+        return Err(ImportFailure::Spotify(SpotifyError::Busy));
+    }
     let owner = service
         .account(user_id)
         .await?
@@ -221,7 +226,10 @@ async fn import_saved_albums(
     saved
         .take(&owner, &albums)
         .await
-        .map_err(|error| ImportFailure::Spotify(SpotifyError::Store(format!("{error:?}"))))
+        .map_err(|error| match error {
+            RequestsError::Busy { .. } => ImportFailure::Spotify(SpotifyError::Busy),
+            other => ImportFailure::Spotify(SpotifyError::Store(format!("{other:?}"))),
+        })
 }
 
 impl JobHandler for SpotifyImportJobs {
@@ -239,7 +247,7 @@ impl JobHandler for SpotifyImportJobs {
             };
             let mut changes = service.settings_changes();
             let result = if import.spotify_playlist_id == SAVED_ALBUMS_REF {
-                import_saved_albums(&service, &saved, &import.user_id)
+                import_saved_albums(&service, &saved, &import.user_id, job.token())
                     .await
                     .map(|taken| announce_saved_albums(&events, &import.user_id, taken))
             } else {
@@ -325,9 +333,12 @@ fn announce_saved_albums(events: &EventHub, user_id: &str, taken: SavedAlbumsTak
             requested: taken.requested,
             favorited: taken.favorited,
             in_library: taken.in_library,
+            waiting_approval: taken.waiting_approval,
             skipped: taken.skipped,
             over_quota: taken.over_quota,
+            storage_full: taken.storage_full,
             not_found: taken.not_found,
+            not_found_count: taken.not_found_count,
             event_id: new_event_id(),
         }),
     );

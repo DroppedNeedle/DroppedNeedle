@@ -615,6 +615,57 @@
         ]
       }
     },
+    "/api/v3/acquire/spotify/saved-albums/import": {
+      "post": {
+        "tags": [
+          "imports"
+        ],
+        "summary": "Import the caller's saved albums: queue the import unless one is\nqueued or running, and answer at once. The import favorites the albums\nthe library has and asks for the others it can prove, then tells the\ncaller's open tabs what it did (`saved_albums_imported`). A link made\nbefore saved albums could be read is refused until the caller\nreconnects.",
+        "operationId": "import_saved_albums",
+        "responses": {
+          "202": {
+            "description": "Import queued"
+          },
+          "400": {
+            "description": "Spotify is not linked (IMPORT_NOT_CONFIGURED)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not authenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The link cannot read saved albums (SPOTIFY_RECONNECT_NEEDED)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": [
+              "user"
+            ]
+          }
+        ]
+      }
+    },
     "/api/v3/acquire/spotify/settings": {
       "get": {
         "tags": [
@@ -56366,7 +56417,8 @@
         "description": "Where a request batch came from.",
         "enum": [
           "discover",
-          "playlist"
+          "playlist",
+          "import"
         ]
       },
       "BenchTrack": {
@@ -91339,6 +91391,83 @@
         },
         "additionalProperties": false
       },
+      "SavedAlbumsImported": {
+        "type": "object",
+        "description": "`saved_albums_imported`: a Spotify saved-albums import finished, with\nwhat it did.",
+        "required": [
+          "requested",
+          "favorited",
+          "in_library",
+          "waiting_approval",
+          "skipped",
+          "over_quota",
+          "storage_full",
+          "not_found",
+          "not_found_count",
+          "event_id"
+        ],
+        "properties": {
+          "event_id": {
+            "type": "string",
+            "description": "Id for de-duplication."
+          },
+          "favorited": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Albums the library has that became favorites now.",
+            "minimum": 0
+          },
+          "in_library": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Albums already in the user's library (or added now).",
+            "minimum": 0
+          },
+          "not_found": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Up to three `Artist - Album` names of albums MusicBrainz didn't prove."
+          },
+          "not_found_count": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Total albums MusicBrainz didn't prove.",
+            "minimum": 0
+          },
+          "over_quota": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Albums left un-asked because the user's request quota is full.",
+            "minimum": 0
+          },
+          "requested": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Albums asked for.",
+            "minimum": 0
+          },
+          "skipped": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Albums already asked for, or rejected before.",
+            "minimum": 0
+          },
+          "storage_full": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Albums left un-asked because storage is full.",
+            "minimum": 0
+          },
+          "waiting_approval": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Held albums waiting for an admin to approve adding to a restricted library.",
+            "minimum": 0
+          }
+        }
+      },
       "ScanControlBody": {
         "type": "object",
         "description": "A pause, resume or stop request.",
@@ -95505,7 +95634,8 @@
         "description": "Owned playlists.",
         "required": [
           "playlists",
-          "liked_songs"
+          "liked_songs",
+          "saved_albums"
         ],
         "properties": {
           "liked_songs": {
@@ -95518,6 +95648,10 @@
               "$ref": "#/components/schemas/SpotifyPlaylistItem"
             },
             "description": "Playlists owned by the caller's Spotify account."
+          },
+          "saved_albums": {
+            "$ref": "#/components/schemas/SpotifySavedAlbums",
+            "description": "The caller's saved albums."
           }
         }
       },
@@ -95531,6 +95665,43 @@
           "redirect_uri": {
             "type": "string",
             "description": "Byte-exact URI registered in the Spotify dashboard."
+          }
+        }
+      },
+      "SpotifySavedAlbums": {
+        "type": "object",
+        "description": "The caller's saved albums, as the Import page lists them.",
+        "required": [
+          "access",
+          "importing"
+        ],
+        "properties": {
+          "access": {
+            "$ref": "#/components/schemas/LikedSongsAccess",
+            "description": "Whether the link may read them: the permission Liked Songs needs."
+          },
+          "album_count": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "How many there are, when the link may read them."
+          },
+          "failure": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/ImportFailureReason"
+              }
+            ],
+            "description": "Why the latest import failed, when it did."
+          },
+          "importing": {
+            "type": "boolean",
+            "description": "An import of them is queued or running."
           }
         }
       },
@@ -96141,6 +96312,26 @@
                 "type": "string",
                 "enum": [
                   "playlist_sync_changed"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "To one user: their Spotify saved-albums import finished.",
+            "required": [
+              "data",
+              "event"
+            ],
+            "properties": {
+              "data": {
+                "$ref": "#/components/schemas/SavedAlbumsImported",
+                "description": "To one user: their Spotify saved-albums import finished."
+              },
+              "event": {
+                "type": "string",
+                "enum": [
+                  "saved_albums_imported"
                 ]
               }
             }
