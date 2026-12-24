@@ -72,7 +72,7 @@ fn schema_rows(connection: &Connection) -> Vec<(String, String, String, Option<S
 fn fresh_migrate_marks_version_and_seeds() {
     let connection = migrated();
     assert_eq!(scalar(&connection, "PRAGMA user_version"), latest_version());
-    assert_eq!(table_names(&connection).len(), 240);
+    assert_eq!(table_names(&connection).len(), 243);
     assert_eq!(
         scalar(
             &connection,
@@ -759,6 +759,10 @@ const SHIPPED: &[(&str, &str)] = &[
     (
         "0243_import_request_batches.sql",
         "bd4d648abac98b67147566be826c8c761ee6eea9f56838011b4b328144e79558",
+    ),
+    (
+        "0244_sound_engine_unleashed.sql",
+        "967505fa146c21b277af2dfdab19af4df6403e4b284529782a1ad86fcb9df1aa",
     ),
 ];
 
@@ -9176,6 +9180,8 @@ const FOREIGN_KEYS: &[(&str, &str, &str, &str)] = &[
     ("catalog_taste_artists", "user_id", "auth_users", "CASCADE"),
     ("catalog_taste_builds", "user_id", "auth_users", "CASCADE"),
     ("catalog_taste_groups", "user_id", "auth_users", "CASCADE"),
+    ("catalog_time_mix_tracks", "mix_id", "catalog_time_mixes", "CASCADE"),
+    ("catalog_time_mixes", "user_id", "auth_users", "CASCADE"),
     ("catalog_user_favorite_names", "user_id, item_kind, item_id", "catalog_user_favorites", "CASCADE"),
     ("catalog_user_favorites", "user_id", "auth_users", "CASCADE"),
     ("catalog_user_play_marks", "local_track_id", "local_tracks", "CASCADE"),
@@ -9299,6 +9305,7 @@ const FOREIGN_KEYS: &[(&str, &str, &str, &str)] = &[
     ("library_track_management_state", "last_operation_job_id", "library_operation_jobs", "RESTRICT"),
     ("library_track_management_state", "local_track_id", "local_tracks", "RESTRICT"),
     ("library_track_recordings", "local_track_id", "local_tracks", "CASCADE"),
+    ("library_track_sound_tags", "local_track_id", "local_tracks", "CASCADE"),
     ("library_user_album_plays", "local_album_id", "local_albums", "CASCADE"),
     ("library_user_albums", "local_album_id", "local_albums", "CASCADE"),
     ("library_user_albums", "user_id", "auth_users", "CASCADE"),
@@ -9759,7 +9766,7 @@ fn state_columns() -> Vec<StateColumn> {
     use droppedneedle_catalog::discover::engine::taste::Trend;
     use droppedneedle_catalog::discover::feedback::{FeedbackKind, FeedbackTarget};
     use droppedneedle_catalog::discover::facts::{FactKind, FactSource, ListSource, MeteredSource, Outcome};
-    use droppedneedle_catalog::discover::models::MixTrackKind;
+    use droppedneedle_catalog::discover::models::{MixTrackKind, TimeMixTrackKind, TimeSlot};
     use droppedneedle_catalog::discover::record::MadeFrom;
     use droppedneedle_catalog::discover::tunings::TuningKind;
     use droppedneedle_catalog::discover::engine::weekly::{Depth, SetDay, ShortReason};
@@ -9787,7 +9794,7 @@ fn state_columns() -> Vec<StateColumn> {
     use droppedneedle_library::identity::remap::RemapOrigin;
     use droppedneedle_library::jobs::models::Control;
     use droppedneedle_library::loudness::LoudnessOutcome;
-    use droppedneedle_library::sound::SoundOutcome;
+    use droppedneedle_library::sound::{CuratedSoundTag, SoundOutcome};
     use droppedneedle_library::jobs::{
         ControlRequest, ManagementPhase, OperationKind, OperationState, WorkState,
     };
@@ -9859,6 +9866,8 @@ fn state_columns() -> Vec<StateColumn> {
         state("catalog_band_links", "kind", &BandLinkKind::ALL, BandLinkKind::as_str),
         state("catalog_cached_pages", "page", &PageKind::ALL, PageKind::as_str),
         state("catalog_mix_tracks", "kind", &MixTrackKind::ALL, MixTrackKind::as_str),
+        state("catalog_time_mix_tracks", "kind", &TimeMixTrackKind::ALL, TimeMixTrackKind::as_str),
+        state("catalog_time_mixes", "slot", &TimeSlot::ALL, TimeSlot::as_str),
         state("catalog_discover_activity", "feature", &Feature::ALL, Feature::as_str),
         state("catalog_discover_candidate_paths", "fact_role", &BandLinkRole::ALL, BandLinkRole::as_str),
         state("catalog_discover_candidate_paths", "kind", &PathKind::ALL, PathKind::as_str),
@@ -9953,6 +9962,7 @@ fn state_columns() -> Vec<StateColumn> {
         state("library_identity_repair_findings", "state", &FindingState::ALL, FindingState::as_str),
         state("library_loudness_measurements", "outcome", &LoudnessOutcome::ALL, LoudnessOutcome::as_str),
         state("library_sound_analyses", "outcome", &SoundOutcome::ALL, SoundOutcome::as_str),
+        state("library_track_sound_tags", "tag_slug", &CuratedSoundTag::ALL, CuratedSoundTag::as_str),
         state("library_management_job_snapshots", "mode", &JobMode::ALL, JobMode::as_str),
         state("library_management_job_snapshots", "origin", &Origin::ALL, Origin::as_str),
         state("library_management_job_snapshots", "phase", &ManagementPhase::ALL, ManagementPhase::as_str),
@@ -10476,14 +10486,13 @@ fn every_registered_statement_prepares() {
 /// when no album is named, the remap sweep over every identified album's
 /// tracks, and the loudness loop's look for the tracks it has not measured,
 /// newest first, a background read about every 20 files.
-/// Sound analysis's seven: its look for the tracks it has not analysed, as
+/// Sound analysis's four: its look for the tracks it has not analysed, as
 /// loudness's, about every 10 files; at a pass's end, the check for tracks
 /// left under a folder that is not there and the drop of an old version's
-/// rows once the new one covers every track; the read of every track's
-/// sound for the features built on it, and the search's load of every
-/// track's sound with its title, artist and recording, each when the
-/// analysis changed; and the counts and last file not read on its settings
-/// card, which an admin has open.
+/// rows once the new one covers every track; and the coverage counts on its
+/// settings card, which an admin has open. (`VECTORS`, `SEARCH_TRACKS`, and
+/// `LAST_NOT_ANALYSED` now drive from `idx_library_sound_analyses_serving`
+/// and `idx_library_sound_analyses_failed` and seek `local_tracks` by key.)
 /// Discover's five: radio's two track reads and the Daily Mixes' tracks by
 /// a taste's artists (once a day for each active person, in the
 /// background), which filter on ids worked out per track over the whole
@@ -10526,10 +10535,7 @@ const TRACK_WALKS: &[&str] = &[
     "droppedneedle_library::sound::sql::DUE",
     "droppedneedle_library::sound::sql::ANY_DUE",
     "droppedneedle_library::sound::sql::DROP_OLD_VERSIONS",
-    "droppedneedle_library::sound::sql::VECTORS",
-    "droppedneedle_library::sound::sql::SEARCH_TRACKS",
     "droppedneedle_library::sound::sql::COVERAGE",
-    "droppedneedle_library::sound::sql::LAST_NOT_ANALYSED",
     "droppedneedle_catalog::local::sql::TRACK_PAGE_LIKE",
     "droppedneedle_catalog::local::sql::TRACK_PAGE_WORDS",
     "droppedneedle_catalog::local::sql::TRACK_KEY_AT_LIKE",
@@ -16553,6 +16559,278 @@ fn import_request_batches_upgrade_widens_source_check_and_keeps_rows() {
             &connection,
             "SELECT COUNT(*) FROM acquire_discovery_batch_items"
         ),
+        0
+    );
+}
+
+/// 0244 adds `library_sound_analyses.tags_indexed_version`, the serving/failed/
+/// backfill indexes, `library_track_sound_tags` (`STRICT, WITHOUT ROWID`) with
+/// its covering lookup index, `idx_media_playback_events_user_skip`,
+/// `catalog_time_mixes`, `catalog_time_mix_tracks`, and
+/// `user_listening_prefs.timezone`, preserving pre-existing rows and delivering
+/// indexed plans with zero temp B-tree sorts.
+#[test]
+fn upgrade_0243_to_0244_and_explain_plans() {
+    let at = MIGRATIONS
+        .iter()
+        .position(|migration| migration.version == 244)
+        .expect("migration 0244 must be registered");
+    let connection = migrate(
+        Connection::open_in_memory().unwrap(),
+        &Chain::new(&MIGRATIONS[..at], None),
+    )
+    .unwrap();
+    assert_eq!(scalar(&connection, "PRAGMA user_version"), 243);
+
+    connection
+        .execute_batch(
+            "PRAGMA foreign_keys = ON;
+             INSERT INTO auth_users (id, display_name, role, created_at)
+                 VALUES ('u1', 'Ada', 'user', 1);
+             INSERT INTO user_listening_prefs (user_id, updated_at)
+                 VALUES ('u1', 100);
+             INSERT INTO local_artists (id, display_name, folded_name, kind, created_at, updated_at)
+                 VALUES ('ar1', 'Artist', 'artist', 'person', 1, 1);
+             INSERT INTO local_albums
+                 (id, root_id, grouping_key, title, title_folded, album_artist_id,
+                  grouping_source, created_at, updated_at)
+                 VALUES ('al1', 'r1', 'g1', 'Album', 'album', 'ar1', 'automatic', 1, 1);
+             INSERT INTO local_tracks
+                 (id, local_album_id, root_id, file_path, relative_path, path_hash,
+                  file_size_bytes, file_mtime_ns, stat_revision, title, title_folded,
+                  album_title, album_title_folded, file_format, ingest_source, imported_at,
+                  membership_source)
+                 VALUES
+                 ('t1', 'al1', 'r1', 'a.flac', 'a.flac', 'h1', 10, 1, 'sr1', 'Song One',
+                  'song one', 'Album', 'album', 'flac', 'scan', 1, 'automatic'),
+                 ('t2', 'al1', 'r1', 'b.flac', 'b.flac', 'h2', 10, 1, 'sr2', 'Song Two',
+                  'song two', 'Album', 'album', 'flac', 'scan', 1, 'automatic');
+             INSERT INTO library_sound_analyses
+                 (local_track_id, analysis_version, stat_revision, model, outcome,
+                  vector, tags, analysed_seconds, analysed_at)
+                 VALUES
+                 ('t1', 1, 'sr1', 'MSD_musicnn', 'analysed', zeroblob(800), zeroblob(50), 120.0, 500),
+                 ('t2', 1, 'sr2', 'MSD_musicnn', 'undecodable', NULL, NULL, 0.0, 600);
+             INSERT INTO media_playback_events
+                 (id, user_id, local_track_id, track_name, artist_name, source, client,
+                  started_at, ended_at, listened_ms, duration_ms, ended_by, came_from, counted)
+                 VALUES
+                 ('e1', 'u1', 't1', 'Song One', 'Artist', 'local', 'web',
+                  1000, 2000, 5000, 180000, 'skipped', 'radio', 0);",
+        )
+        .unwrap();
+
+    let connection = migrate(connection, &Chain::new(&MIGRATIONS[..=at], None)).unwrap();
+    connection
+        .execute_batch("PRAGMA foreign_keys = ON")
+        .unwrap();
+    assert_eq!(scalar(&connection, "PRAGMA user_version"), 244);
+
+    let fresh = migrate(
+        Connection::open_in_memory().unwrap(),
+        &Chain::new(&MIGRATIONS[..=at], None),
+    )
+    .unwrap();
+    assert_eq!(
+        schema_rows(&connection),
+        schema_rows(&fresh),
+        "upgrade schema equals fresh schema"
+    );
+
+    // Pre-existing rows survive with expected defaults.
+    assert_eq!(
+        texts(
+            &connection,
+            "SELECT local_track_id || ':' || tags_indexed_version \
+             FROM library_sound_analyses ORDER BY local_track_id",
+            []
+        ),
+        ["t1:0", "t2:0"]
+    );
+    assert_eq!(
+        texts(
+            &connection,
+            "SELECT COALESCE(timezone, 'null') FROM user_listening_prefs WHERE user_id = 'u1'",
+            []
+        ),
+        ["null"]
+    );
+
+    // New tables are STRICT (and WITHOUT ROWID on library_track_sound_tags).
+    for (table, want_without_rowid) in [
+        ("library_track_sound_tags", true),
+        ("catalog_time_mixes", false),
+        ("catalog_time_mix_tracks", false),
+    ] {
+        let ddl: String = connection
+            .query_row(
+                "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = ?1",
+                [table],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert!(ddl.contains("STRICT"), "{table} must be STRICT: {ddl}");
+        if want_without_rowid {
+            assert!(
+                ddl.contains("WITHOUT ROWID"),
+                "{table} must be WITHOUT ROWID: {ddl}"
+            );
+        }
+    }
+
+    // Valid inserts succeed; CHECK violations fail.
+    connection
+        .execute_batch(
+            "INSERT INTO library_track_sound_tags
+                 (local_track_id, analysis_version, tag_slug, score, stat_revision)
+                 VALUES ('t1', 1, 'mellow', 180, 'sr1');
+             INSERT INTO catalog_time_mixes
+                 (id, user_id, slot, day, timezone, built_at, name, top_tags, track_count)
+                 VALUES ('tm1', 'u1', 'morning', '2026-12-24', 'Europe/London', 1000,
+                         'Morning Acoustic', '[\"acoustic\"]', 1);
+             INSERT INTO catalog_time_mix_tracks
+                 (mix_id, position, kind, local_track_id, title, artist_name, release_group_mbid)
+                 VALUES ('tm1', 0, 'history', 't1', 'Song One', 'Artist',
+                         'a0000000-0000-4000-8000-000000000001');
+             UPDATE user_listening_prefs SET timezone = 'Europe/London' WHERE user_id = 'u1';",
+        )
+        .unwrap();
+
+    for (label, bad_sql) in [
+        (
+            "bogus tag_slug",
+            "INSERT INTO library_track_sound_tags \
+             (local_track_id, analysis_version, tag_slug, score, stat_revision) \
+             VALUES ('t1', 1, 'rock', 100, 'sr1')",
+        ),
+        (
+            "score > 255",
+            "INSERT INTO library_track_sound_tags \
+             (local_track_id, analysis_version, tag_slug, score, stat_revision) \
+             VALUES ('t1', 1, 'chill', 256, 'sr1')",
+        ),
+        (
+            "bogus slot",
+            "INSERT INTO catalog_time_mixes \
+             (id, user_id, slot, day, timezone, built_at, name, top_tags, track_count) \
+             VALUES ('tm2', 'u1', 'brunch', '2026-12-24', 'UTC', 1000, 'Bad', '[]', 0)",
+        ),
+        (
+            "bogus time mix kind",
+            "INSERT INTO catalog_time_mix_tracks \
+             (mix_id, position, kind, local_track_id, title, artist_name) \
+             VALUES ('tm1', 1, 'new', 't2', 'Song Two', 'Artist')",
+        ),
+        (
+            "empty timezone",
+            "UPDATE user_listening_prefs SET timezone = '' WHERE user_id = 'u1'",
+        ),
+    ] {
+        let err = connection
+            .execute(bad_sql, [])
+            .expect_err(label)
+            .to_string();
+        assert!(err.contains("CHECK"), "{label} should fail CHECK: {err}");
+    }
+
+    // EXPLAIN QUERY PLAN assertions for all 5 new indexes.
+    let plan_of = |query: &str| -> Vec<String> {
+        connection
+            .prepare(&format!("EXPLAIN QUERY PLAN {query}"))
+            .unwrap()
+            .query_map([], |row| row.get::<_, String>(3))
+            .unwrap()
+            .collect::<Result<Vec<_>, _>>()
+            .unwrap()
+    };
+
+    let serving = plan_of(
+        "SELECT local_track_id FROM library_sound_analyses \
+         WHERE analysis_version = 1 AND outcome = 'analysed' ORDER BY local_track_id",
+    );
+    assert!(
+        serving
+            .iter()
+            .any(|line| line.contains("idx_library_sound_analyses_serving")),
+        "expected idx_library_sound_analyses_serving: {serving:?}"
+    );
+    assert!(
+        serving.iter().all(|line| !line.contains("TEMP B-TREE")),
+        "serving scan must not use temp B-tree: {serving:?}"
+    );
+
+    let failed = plan_of(
+        "SELECT local_track_id FROM library_sound_analyses \
+         WHERE analysis_version = 1 AND outcome <> 'analysed' \
+         ORDER BY analysed_at DESC, local_track_id LIMIT 1",
+    );
+    assert!(
+        failed
+            .iter()
+            .any(|line| line.contains("idx_library_sound_analyses_failed")),
+        "expected idx_library_sound_analyses_failed: {failed:?}"
+    );
+    assert!(
+        failed.iter().all(|line| !line.contains("TEMP B-TREE")),
+        "failed scan must not use temp B-tree: {failed:?}"
+    );
+
+    let tags_due = plan_of(
+        "SELECT local_track_id, stat_revision, tags FROM library_sound_analyses \
+         WHERE analysis_version = 1 AND outcome = 'analysed' AND tags_indexed_version < 1 \
+         ORDER BY tags_indexed_version, local_track_id LIMIT 500",
+    );
+    assert!(
+        tags_due
+            .iter()
+            .any(|line| line.contains("idx_library_sound_analyses_tags_due")),
+        "expected idx_library_sound_analyses_tags_due: {tags_due:?}"
+    );
+    assert!(
+        tags_due.iter().all(|line| !line.contains("TEMP B-TREE")),
+        "tags_due scan must not use temp B-tree: {tags_due:?}"
+    );
+
+    let tag_lookup = plan_of(
+        "SELECT local_track_id, stat_revision FROM library_track_sound_tags \
+         WHERE analysis_version = 1 AND tag_slug = 'mellow'",
+    );
+    assert!(
+        tag_lookup
+            .iter()
+            .any(|line| line.contains("COVERING INDEX idx_library_track_sound_tags_lookup")),
+        "expected COVERING INDEX idx_library_track_sound_tags_lookup: {tag_lookup:?}"
+    );
+
+    let skip_scan = plan_of(
+        "SELECT ended_at, local_track_id, ended_by, client, listened_ms, duration_ms \
+         FROM media_playback_events \
+         WHERE user_id = 'u1' AND ended_at >= 1000 AND local_track_id IS NOT NULL",
+    );
+    assert!(
+        skip_scan
+            .iter()
+            .any(|line| line.contains("COVERING INDEX idx_media_playback_events_user_skip")),
+        "expected COVERING INDEX idx_media_playback_events_user_skip: {skip_scan:?}"
+    );
+
+    // Foreign key cascades clean up tags and time mixes cleanly.
+    connection
+        .execute("DELETE FROM local_tracks WHERE id = 't1'", [])
+        .unwrap();
+    assert_eq!(
+        scalar(&connection, "SELECT COUNT(*) FROM library_track_sound_tags"),
+        0
+    );
+    connection
+        .execute("DELETE FROM auth_users WHERE id = 'u1'", [])
+        .unwrap();
+    assert_eq!(
+        scalar(&connection, "SELECT COUNT(*) FROM catalog_time_mixes"),
+        0
+    );
+    assert_eq!(
+        scalar(&connection, "SELECT COUNT(*) FROM catalog_time_mix_tracks"),
         0
     );
 }

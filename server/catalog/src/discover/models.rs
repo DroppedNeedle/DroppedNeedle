@@ -739,6 +739,44 @@ droppedneedle_kernel::spelled!(MixTrackKind {
     New => "new",
 });
 
+/// One circadian window of a person's Listening Clock.
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, ToSchema,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum TimeSlot {
+    /// 05:00 to 11:59 local time.
+    Morning,
+    /// 12:00 to 16:59 local time.
+    Afternoon,
+    /// 17:00 to 21:59 local time.
+    Evening,
+    /// 22:00 to 04:59 local time.
+    LateNight,
+}
+
+droppedneedle_kernel::spelled!(TimeSlot {
+    Morning => "morning",
+    Afternoon => "afternoon",
+    Evening => "evening",
+    LateNight => "late_night",
+});
+
+/// How a track came to be on a Listening Clock Time-of-Day mix.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum TimeMixTrackKind {
+    /// A library track the person actually played during this time slot.
+    History,
+    /// A library track chosen by sound proximity to the slot's listening centre.
+    Sound,
+}
+
+droppedneedle_kernel::spelled!(TimeMixTrackKind {
+    History => "history",
+    Sound => "sound",
+});
+
 /// One track of a Daily Mix, in the mix's order.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 pub struct MixTrack {

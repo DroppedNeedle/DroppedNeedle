@@ -5,6 +5,7 @@
 #![allow(unused_parens, clippy::double_parens)]
 
 use super::SoundOutcome;
+use super::tags::CuratedSoundTag;
 use crate::holdings::sql::Keep;
 
 /// Indexed tracks with no row at analysis version `?1` for their current
@@ -48,19 +49,20 @@ droppedneedle_kernel::sql! {
         no_current_row!(),
         ")"
     ));
-    /// Keep track `?1`'s result at analysis version `?3` (`?4` to `?9`),
+    /// Keep track `?1`'s result at analysis version `?3` (`?4` to `?10`),
     /// only while its file is still at stat revision `?2`: a file the scan
     /// has read again since is analysed again instead.
     pub(super) KEEP = "INSERT INTO library_sound_analyses \
                        (local_track_id, analysis_version, stat_revision, model, outcome, \
-                       vector, tags, analysed_seconds, analysed_at) \
-                       SELECT id, ?3, stat_revision, ?4, ?5, ?6, ?7, ?8, ?9 \
+                       vector, tags, analysed_seconds, analysed_at, tags_indexed_version) \
+                       SELECT id, ?3, stat_revision, ?4, ?5, ?6, ?7, ?8, ?9, ?10 \
                        FROM local_tracks WHERE id = ?1 AND stat_revision = ?2 \
                        ON CONFLICT (local_track_id, analysis_version) DO UPDATE SET \
                        stat_revision = excluded.stat_revision, model = excluded.model, \
                        outcome = excluded.outcome, vector = excluded.vector, \
                        tags = excluded.tags, analysed_seconds = excluded.analysed_seconds, \
-                       analysed_at = excluded.analysed_at";
+                       analysed_at = excluded.analysed_at, \
+                       tags_indexed_version = excluded.tags_indexed_version";
     /// Drop every row of another analysis version than `?1`, once every
     /// indexed track under the library folders `?2` (a JSON array of root
     /// ids) has a row at `?1` (for any bytes): until then the old rows keep
@@ -73,19 +75,49 @@ droppedneedle_kernel::sql! {
                                     AND NOT EXISTS \
                                     (SELECT 1 FROM library_sound_analyses s \
                                     WHERE s.local_track_id = t.id AND s.analysis_version = ?1))";
+    /// Drop materialized curated tags for versions other than `?1`. Called only
+    /// inside the same transaction when [`DROP_OLD_VERSIONS`] dropped > 0 rows.
+    pub(super) DROP_OLD_TAG_VERSIONS = "DELETE FROM library_track_sound_tags \
+                                        WHERE analysis_version <> ?1";
+    /// Delete materialized curated tags for track `?1` at analysis version `?2`.
+    pub(super) DELETE_TRACK_TAGS = "DELETE FROM library_track_sound_tags \
+                                    WHERE local_track_id = ?1 AND analysis_version = ?2";
+    /// Insert one curated sound tag for track `?1` at analysis version `?2`.
+    pub(super) INSERT_TRACK_TAG = "INSERT INTO library_track_sound_tags \
+                                   (local_track_id, analysis_version, tag_slug, score, stat_revision) \
+                                   VALUES (?1, ?2, ?3, ?4, ?5)";
+    /// Up to `?3` analysed rows at version `?1` whose curated tags are behind
+    /// version `?2`, read via `idx_library_sound_analyses_tags_due`.
+    pub(super) TAGS_BACKFILL_DUE = "SELECT local_track_id, stat_revision, tags \
+                                    FROM library_sound_analyses \
+                                    WHERE analysis_version = ?1 AND outcome = 'analysed' \
+                                    AND tags_indexed_version < ?2 \
+                                    ORDER BY tags_indexed_version, local_track_id \
+                                    LIMIT ?3";
+    pub(super) row BackfillRow for [TAGS_BACKFILL_DUE] {
+        local_track_id: String,
+        stat_revision: String,
+        tags: Vec<u8>,
+    }
+    /// Stamp track `?1` at version `?2` and stat revision `?4` with curated tag
+    /// version `?3` once its `library_track_sound_tags` rows are synced.
+    pub(super) MARK_TAGS_INDEXED = "UPDATE library_sound_analyses \
+                                    SET tags_indexed_version = ?3 \
+                                    WHERE local_track_id = ?1 AND analysis_version = ?2 \
+                                    AND stat_revision = ?4";
     /// The analysis version reads answer from: the newest other version
     /// while one is kept (the current one `?1` does not cover the library
     /// yet), else `?1`.
     pub(super) SERVING_VERSION = "SELECT COALESCE(MAX(analysis_version), ?1) \
                                   FROM library_sound_analyses WHERE analysis_version <> ?1";
     /// Every track with a sound at analysis version `?1` for its current
-    /// bytes, by track id.
+    /// bytes, by track id. Drives from `idx_library_sound_analyses_serving`.
     pub(super) VECTORS = "SELECT s.local_track_id AS track_id, s.vector, s.tags \
                           FROM library_sound_analyses s \
                           JOIN local_tracks t ON t.id = s.local_track_id \
                           AND t.stat_revision = s.stat_revision \
                           WHERE s.analysis_version = ?1 AND s.outcome = 'analysed' \
-                          AND t.availability = 'indexed' ORDER BY s.local_track_id";
+                          AND +t.availability = 'indexed' ORDER BY s.local_track_id";
     pub(super) row Vector for [VECTORS, TRACK_VECTOR] {
         track_id: String,
         vector: Vec<u8>,
@@ -97,7 +129,7 @@ droppedneedle_kernel::sql! {
                                JOIN local_tracks t ON t.id = s.local_track_id \
                                AND t.stat_revision = s.stat_revision \
                                WHERE s.analysis_version = ?1 AND s.local_track_id = ?2 \
-                               AND s.outcome = 'analysed' AND t.availability = 'indexed'";
+                               AND s.outcome = 'analysed' AND +t.availability = 'indexed'";
     /// The indexed tracks under the library folders `?2` (a JSON array of
     /// root ids), with how many have a row at analysis version `?1` for
     /// their current bytes: analysed, and not.
@@ -116,14 +148,14 @@ droppedneedle_kernel::sql! {
     }
     /// The track under the library folders `?2` last found not analysable
     /// at analysis version `?1`, for its current bytes: where it lies below
-    /// its library folder and why.
+    /// its library folder and why. Drives from `idx_library_sound_analyses_failed`.
     pub(super) LAST_NOT_ANALYSED = "SELECT t.relative_path, s.outcome \
                                     FROM library_sound_analyses s \
                                     JOIN local_tracks t ON t.id = s.local_track_id \
                                     AND t.stat_revision = s.stat_revision \
                                     WHERE s.analysis_version = ?1 AND s.outcome <> 'analysed' \
-                                    AND t.availability = 'indexed' \
-                                    AND t.root_id IN (SELECT value FROM json_each(?2)) \
+                                    AND +t.availability = 'indexed' \
+                                    AND +t.root_id IN (SELECT value FROM json_each(?2)) \
                                     ORDER BY s.analysed_at DESC, s.local_track_id LIMIT 1";
     pub(super) row NotAnalysed for [LAST_NOT_ANALYSED] {
         relative_path: String,
@@ -140,47 +172,53 @@ droppedneedle_kernel::sql! {
         catalog_revision: i64,
         newest_row: i64,
     }
-    /// Every track with a sound at analysis version `?1` for its current
-    /// bytes, with only the identity and dedup keys the in-memory search
-    /// index needs (display metadata is hydrated on demand for returned hits).
-    pub(super) SEARCH_TRACKS = (concat!(
+    /// Shared projection for [`SEARCH_TRACKS`] and [`SEARCH_TRACKS_SINCE`].
+    fragment SEARCH_TRACK_SELECT = (concat!(
         "SELECT s.local_track_id AS track_id, s.vector, s.tags, t.title AS title, \
          COALESCE(NULLIF(t.artist_name, ''), t.album_artist_name, '') AS artist_name, \
          ta.local_artist_id AS artist_id, \
          COALESCE(ae.provider_artist_id, t.embedded_artist_mbid) AS artist_mbid, ",
         crate::recording_mbid!("te", "t"),
-        " AS recording_mbid \
+        " AS recording_mbid, \
+         t.local_album_id AS album_id, \
+         a.title AS album_title, \
+         COALESCE(aar.display_name, a.album_artist_name, '') AS album_artist_name, \
+         a.album_artist_id AS album_artist_id, \
+         aae.provider_artist_id AS album_artist_mbid, \
+         ale.release_group_mbid AS release_group_mbid, \
+         (a.is_compilation = 1 OR aar.kind = 'various_artists') AS is_various_artists, \
+         a.indexed_track_count AS album_total_tracks, \
+         (w.local_album_id IS NULL) AS art_missing, \
+         t.duration_seconds AS duration_seconds, \
+         t.disc_number AS disc_number, \
+         t.track_number AS track_number \
          FROM library_sound_analyses s \
          JOIN local_tracks t ON t.id = s.local_track_id \
          AND t.stat_revision = s.stat_revision \
+         JOIN local_albums a ON a.id = t.local_album_id \
+         LEFT JOIN local_artists aar ON aar.id = a.album_artist_id \
+         LEFT JOIN local_artist_external_identities aae \
+         ON aae.local_artist_id = a.album_artist_id AND aae.provider = 'musicbrainz' \
+         LEFT JOIN local_album_external_identities ale \
+         ON ale.local_album_id = a.id AND ale.provider = 'musicbrainz' \
+         LEFT JOIN local_album_artwork w ON w.local_album_id = a.id \
          LEFT JOIN local_track_artists ta ON ta.local_track_id = t.id AND ta.position = 0 \
          LEFT JOIN local_artist_external_identities ae \
          ON ae.local_artist_id = ta.local_artist_id AND ae.provider = 'musicbrainz' \
          LEFT JOIN local_track_external_identities te ON te.local_track_id = t.id \
-         AND te.provider = 'musicbrainz' \
-         WHERE s.analysis_version = ?1 AND s.outcome = 'analysed' \
-         AND t.availability = 'indexed' ORDER BY s.local_track_id"
+         AND te.provider = 'musicbrainz'"
     ));
+    /// Every track with a sound at analysis version `?1` for its current
+    /// bytes, with interned album/artist keys and compact metadata. Drives from
+    /// `idx_library_sound_analyses_serving` with zero temp B-tree sort.
+    pub(super) SEARCH_TRACKS = SEARCH_TRACK_SELECT
+        + " WHERE s.analysis_version = ?1 AND s.outcome = 'analysed' \
+            AND +t.availability = 'indexed' ORDER BY s.local_track_id";
     /// Newly analysed tracks at version `?1` inserted after rowid `?2`, for
     /// incremental index updates while analysis is running.
-    pub(super) SEARCH_TRACKS_SINCE = (concat!(
-        "SELECT s.local_track_id AS track_id, s.vector, s.tags, t.title AS title, \
-         COALESCE(NULLIF(t.artist_name, ''), t.album_artist_name, '') AS artist_name, \
-         ta.local_artist_id AS artist_id, \
-         COALESCE(ae.provider_artist_id, t.embedded_artist_mbid) AS artist_mbid, ",
-        crate::recording_mbid!("te", "t"),
-        " AS recording_mbid \
-         FROM library_sound_analyses s \
-         JOIN local_tracks t ON t.id = s.local_track_id \
-         AND t.stat_revision = s.stat_revision \
-         LEFT JOIN local_track_artists ta ON ta.local_track_id = t.id AND ta.position = 0 \
-         LEFT JOIN local_artist_external_identities ae \
-         ON ae.local_artist_id = ta.local_artist_id AND ae.provider = 'musicbrainz' \
-         LEFT JOIN local_track_external_identities te ON te.local_track_id = t.id \
-         AND te.provider = 'musicbrainz' \
-         WHERE s.analysis_version = ?1 AND s.rowid > ?2 AND s.outcome = 'analysed' \
-         AND +t.availability = 'indexed' ORDER BY s.local_track_id"
-    ));
+    pub(super) SEARCH_TRACKS_SINCE = SEARCH_TRACK_SELECT
+        + " WHERE s.analysis_version = ?1 AND s.rowid > ?2 AND s.outcome = 'analysed' \
+            AND +t.availability = 'indexed' ORDER BY s.local_track_id";
     pub(super) row SearchTrack for [SEARCH_TRACKS, SEARCH_TRACKS_SINCE] {
         track_id: String,
         vector: Vec<u8>,
@@ -190,6 +228,44 @@ droppedneedle_kernel::sql! {
         artist_id: Option<String>,
         artist_mbid: Option<String>,
         recording_mbid: Option<String>,
+        album_id: String,
+        album_title: String,
+        album_artist_name: String,
+        album_artist_id: String,
+        album_artist_mbid: Option<String>,
+        release_group_mbid: Option<String>,
+        is_various_artists: bool,
+        album_total_tracks: i64,
+        art_missing: bool,
+        duration_seconds: Option<f64>,
+        disc_number: i64,
+        track_number: i64,
+    }
+    /// Albums hidden from a whole-library person (`idx_library_user_albums_removed`).
+    pub(super) WHOLE_HIDDEN_ALBUMS = (concat!(
+        "SELECT vm.local_album_id FROM library_user_albums vm \
+         WHERE vm.user_id = :view_user AND ",
+        crate::hidden_from_whole!("vm")
+    ));
+    /// Albums visible in an own-library person's holdings.
+    pub(super) OWN_MEMBER_ALBUMS = (concat!(
+        "SELECT vm.local_album_id FROM library_user_albums vm \
+         WHERE ",
+        crate::member_rows!("vm")
+    ));
+    /// Where each album in JSON array `?1` stands in the caller's library.
+    pub(super) SOUND_ALBUM_PLACES = (concat!(
+        "SELECT q.value AS album_id, ",
+        crate::view_sees_row!("vm"),
+        " AS seen, COALESCE(vm.state = 'asked', 0) AS asked \
+         FROM json_each(?1) q \
+         LEFT JOIN library_user_albums vm \
+         ON vm.user_id = :view_user AND vm.local_album_id = q.value"
+    ));
+    pub(super) row SoundAlbumPlaceRow for [SOUND_ALBUM_PLACES] {
+        album_id: String,
+        seen: bool,
+        asked: bool,
     }
     /// Display metadata hydrated only for the top returned similarity hits
     /// (track ids passed as a JSON array in `?1`), keeping the person's
@@ -202,6 +278,8 @@ droppedneedle_kernel::sql! {
         album_id: String,
         album_title: Option<String>,
         duration_seconds: Option<f64>,
+        disc_number: i64,
+        track_number: i64,
     }
     /// The sound bench's first tuning for person `?1`: the analysis version
     /// serving now (the newest other than `?3` that has rows, else `?3`),
@@ -244,13 +322,38 @@ droppedneedle_kernel::sql! {
         album_title: Option<String>,
         duration_seconds: Option<f64>,
     }
+    /// Analysed and failed row counts at the serving version, read strictly from
+    /// `library_sound_analyses` indexes (zero `local_tracks` scan).
+    pub(super) ANALYSED_COUNTS = "WITH v AS (SELECT COALESCE(MAX(analysis_version), ?1) AS version \
+                                  FROM library_sound_analyses WHERE analysis_version <> ?1) \
+                                  SELECT (SELECT version FROM v) AS serving_version, \
+                                  (SELECT COUNT(*) FROM library_sound_analyses \
+                                   WHERE analysis_version = (SELECT version FROM v) \
+                                   AND outcome = 'analysed') AS analysed_tracks, \
+                                  (SELECT COUNT(*) FROM library_sound_analyses \
+                                   WHERE analysis_version = (SELECT version FROM v) \
+                                   AND outcome <> 'analysed') AS failed_tracks";
+    pub(super) row AnalysedCountsRow for [ANALYSED_COUNTS] {
+        serving_version: i64,
+        analysed_tracks: i64,
+        failed_tracks: i64,
+    }
     /// Carry a track's sound analysis forward across a publish whose audio
     /// payload stayed byte-identical, only when the row matches the previous
     /// stat revision.
     pub(super) CARRY_FORWARD_STAT = "UPDATE library_sound_analyses \
                                      SET stat_revision = ?3 \
                                      WHERE local_track_id = ?1 AND stat_revision = ?2";
+    /// Carry a track's materialized curated sound tags forward alongside
+    /// [`CARRY_FORWARD_STAT`].
+    pub(super) CARRY_FORWARD_TAG_STAT = "UPDATE library_track_sound_tags \
+                                         SET stat_revision = ?3 \
+                                         WHERE local_track_id = ?1 AND stat_revision = ?2";
 }
+
+/// Silence unused import warning when `CuratedSoundTag` is only referenced via
+/// parameter binding in sibling modules.
+const _: Option<CuratedSoundTag> = None;
 
 /// `TRACK_DISPLAYS`.
 pub(super) fn track_displays(kept: Keep) -> String {
@@ -258,7 +361,9 @@ pub(super) fn track_displays(kept: Keep) -> String {
         "SELECT t.id AS track_id, t.title AS title, \
          COALESCE(NULLIF(t.artist_name, ''), t.album_artist_name, '') AS artist_name, \
          t.local_album_id AS album_id, t.album_title AS album_title, \
-         t.duration_seconds AS duration_seconds \
+         t.duration_seconds AS duration_seconds, \
+         t.disc_number AS disc_number, \
+         t.track_number AS track_number \
          FROM local_tracks t \
          WHERE t.id IN (SELECT value FROM json_each(?1)){}",
         keep(kept)

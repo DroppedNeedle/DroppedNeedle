@@ -22,7 +22,8 @@ use serde::{Deserialize, Serialize};
 use utoipa::{IntoParams, ToSchema};
 
 use super::blocking;
-use crate::sound::{Closeness, SoundAnalysis, SoundError};
+use crate::holdings::LibraryPlace;
+use crate::sound::{Closeness, SoundAnalysis, SoundError, SoundViewScope};
 use crate::wiring::LibraryServices;
 
 /// The code both routes answer while sound analysis is off.
@@ -65,12 +66,15 @@ fn off() -> ApiError {
     )
 }
 
-/// How many similar tracks to list.
+/// How many similar tracks to list, and over which library scope.
 #[derive(Debug, Deserialize, IntoParams)]
 #[into_params(parameter_in = Query)]
 pub struct SimilarTracksQuery {
     /// Tracks to list, 1 to 50 (10 by default); more is read as 50.
     pub limit: Option<u32>,
+    /// `mine` (default: caller's own library) or `server` (whole server,
+    /// marking `place` and `playable` per track).
+    pub view: Option<SoundViewScope>,
 }
 
 /// One library track that sounds like the asked one.
@@ -84,6 +88,16 @@ pub struct SimilarTrackView {
     pub album_id: String,
     pub album_title: Option<String>,
     pub duration_seconds: Option<f64>,
+    /// Disc number, when known (> 0).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub disc_number: Option<i64>,
+    /// Track number, when known (> 0).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub track_number: Option<i64>,
+    /// Where the owning album stands in the caller's library.
+    pub place: LibraryPlace,
+    /// Whether the caller may directly play this track from library lists.
+    pub playable: bool,
     /// Cosine distance from the asked track: 0 is the same sound. Never
     /// past 0.15.
     pub distance: f32,
@@ -132,19 +146,21 @@ pub async fn get_similar_tracks(
         .limit
         .map_or(SIMILAR_DEFAULT, |limit| limit as usize)
         .clamp(1, SIMILAR_MAX);
+    let scope = query.view.unwrap_or(SoundViewScope::Mine);
     switched_on(&sound)?;
     let search = sound.search().clone();
     let found = blocking(move || {
         let Some(index) = search.index()? else {
             return Ok::<_, SoundError>(None);
         };
-        let tracks = match index.similar(&track_id, limit, &|_| false) {
+        let allow = search.allow_for_principal(&caller, scope, &index)?;
+        let tracks = match index.similar_in(&track_id, &allow, limit, &|_| false) {
             Some(found) => {
                 let ids: Vec<String> = found
                     .iter()
                     .map(|neighbour| neighbour.track_id.clone())
                     .collect();
-                let displays = search.track_displays(&caller, &ids)?;
+                let displays = search.track_displays_in(&caller, scope, &ids)?;
                 Some(
                     found
                         .into_iter()
@@ -157,6 +173,10 @@ pub async fn get_similar_tracks(
                                 album_id: track.album_id.clone(),
                                 album_title: track.album_title.clone(),
                                 duration_seconds: track.duration_seconds,
+                                disc_number: track.disc_number,
+                                track_number: track.track_number,
+                                place: track.place,
+                                playable: track.playable,
                                 distance: neighbour.distance,
                                 closeness: neighbour.closeness,
                                 shared_tags: neighbour

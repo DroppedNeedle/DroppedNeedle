@@ -34,6 +34,31 @@ use std::collections::HashMap;
 use droppedneedle_auth::{LibraryMode, LibrarySetting, Principal, Role};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
+use utoipa::ToSchema;
+
+/// Where an album stands in the caller's library, best first.
+#[derive(
+    Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, ToSchema,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum LibraryPlace {
+    /// In their library.
+    Yours,
+    /// Asked for, waiting for an administrator.
+    Waiting,
+    /// On the server, not in their library.
+    OnServer,
+    /// Not on the server.
+    #[default]
+    NotHeld,
+}
+
+droppedneedle_kernel::spelled!(LibraryPlace {
+    Yours => "yours",
+    Waiting => "waiting",
+    OnServer => "on_server",
+    NotHeld => "not_held",
+});
 
 /// Where an album stands in one person's library.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

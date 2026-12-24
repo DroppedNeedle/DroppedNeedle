@@ -278,6 +278,8 @@ catalog_stated_artists
 catalog_taste_artists
 catalog_taste_builds
 catalog_taste_groups
+catalog_time_mix_tracks
+catalog_time_mixes
 catalog_track_format_stats
 catalog_user_favorite_names
 catalog_user_favorites
@@ -367,6 +369,7 @@ library_track_hand_matches
 library_track_management_identity
 library_track_management_state
 library_track_recordings
+library_track_sound_tags
 library_user_albums
 library_user_stats
 local_album_aliases

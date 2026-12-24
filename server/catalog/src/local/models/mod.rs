@@ -22,34 +22,12 @@ use utoipa::ToSchema;
 
 use super::stores::{AlbumRecord, ArtistRecord, TrackRecord};
 
+pub use droppedneedle_library::holdings::LibraryPlace;
+
 /// `linked` when an identity row exists, else `local_only`.
 fn identity_state(linked: bool) -> String {
     if linked { "linked" } else { "local_only" }.to_owned()
 }
-
-/// Where an album stands in the caller's library, best first.
-#[derive(
-    Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, ToSchema,
-)]
-#[serde(rename_all = "snake_case")]
-pub enum LibraryPlace {
-    /// In their library.
-    Yours,
-    /// Asked for, waiting for an administrator.
-    Waiting,
-    /// On the server, not in their library.
-    OnServer,
-    /// Not on the server.
-    #[default]
-    NotHeld,
-}
-
-droppedneedle_kernel::spelled!(LibraryPlace {
-    Yours => "yours",
-    Waiting => "waiting",
-    OnServer => "on_server",
-    NotHeld => "not_held",
-});
 
 /// One catalog album.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]

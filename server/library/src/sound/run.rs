@@ -69,17 +69,27 @@ fn tick(
     let mut sweep = Sweep::default();
     let mut settings = analysis.settings.subscribe();
     let mut finished: Option<(u64, std::time::Instant)> = None;
+    let mut tags_synced = false;
     move |ctx| {
         analysis.search().evict_if_idle(std::time::Instant::now());
         let woken = wakeups.revision(crate::loudness::WAKEUP);
         let changed = settings.has_changed().unwrap_or(true);
         settings.mark_unchanged();
+        let stop = ctx.token();
+        if !tags_synced || changed {
+            match analysis.backfill_curated_tags(&|| stop.is_cancelled()) {
+                Ok(_) => tags_synced = true,
+                Err(SoundError::Busy(cause)) => {
+                    tracing::info!(%cause, "curated sound tag backfill waits: the database is busy");
+                }
+                Err(error) => return Err(TickError::new(SOUND_FAILED, error)),
+            }
+        }
         if !changed
             && finished.is_some_and(|(at, when)| at == woken && when.elapsed() < DONE_RECHECK)
         {
             return Ok(Next::Continue);
         }
-        let stop = ctx.token();
         let rest = |wait: Duration| {
             ctx.heartbeat();
             matches!(

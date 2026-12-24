@@ -407,7 +407,7 @@ impl CompatLibrary {
     /// `view` belongs to, in a station's walking order; empty while the
     /// sound engine does not answer apps, finds nothing near enough or its
     /// sounds fail to load (a busy database stays an error). The engine
-    /// searches every track; the caller keeps those `view` keeps.
+    /// pre-filters candidates by the person's library (`AlbumAllow`).
     pub async fn sound_similar(
         &self,
         view: &LibraryView,
