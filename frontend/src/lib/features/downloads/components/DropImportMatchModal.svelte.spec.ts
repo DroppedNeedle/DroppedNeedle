@@ -1,3 +1,4 @@
+import { flushSync } from 'svelte';
 import { page } from 'vitest/browser';
 import { beforeEach, describe, expect, it } from 'vitest';
 
@@ -125,10 +126,13 @@ describe('the match dialog search', () => {
 		await openModal();
 		await expect.element(page.getByText('Dummy', { exact: true })).toBeVisible();
 
-		const input = page.getByLabelText('Search for an album');
-		await input.fill('Pri');
-		await input.fill('Prin');
-		await input.fill('Pride');
+		// In one go, so a slow machine cannot pause between two letters.
+		const input = page.getByLabelText('Search for an album').element() as HTMLInputElement;
+		for (const typed of ['Pri', 'Prin', 'Pride']) {
+			input.value = typed;
+			input.dispatchEvent(new Event('input', { bubbles: true }));
+			flushSync();
+		}
 
 		await expect
 			.poll(() => api.calls(SEARCH).map((call) => call.query.get('q')))
