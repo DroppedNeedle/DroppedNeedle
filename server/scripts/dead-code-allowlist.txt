@@ -1,2 +1,3 @@
 # Public items the dead-code scan keeps, one per line:
 # <path from server/> <name> <reason>
+auth/src/federated/users.rs ROLE_USER named role-name pair with ROLE_ADMIN, which users/roles.rs storage forms must match
