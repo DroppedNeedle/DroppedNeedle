@@ -142,13 +142,13 @@ for debate). Read `AGENTS.md` first.
 - Spotify sync resolves albums only by proof via cached `AlbumResolver` (never
   requested by name); unresolved songs show "No album found yet" and retry at
   1, 3, 7, 14, 30 days, then every 30 days.
-- **Spotify compilation override** (`pick_own_group` in `spotify_albums.rs`):
-  when Spotify files a song on a compilation (type, Various Artists, or all MB
-  groups under that title are Compilation/Soundtrack), or on a single the
-  ISRC hits list under none of its title forms, request it on the
-  artist's own album if MB shows an ISRC-matching recording credited first to
-  the recording's first non-special artist on an official Album/EP/Single with
-  no secondary type (Album > EP > Single, then earliest; ties or disagreements
-  keep Spotify's album). Written onto the playlist entry while source row keeps
-  Spotify's album; owner's "Use Spotify's album" locks it back and withdraws
-  any waiting solo ask.
+- **Spotify compilation override** (`pick_own_group` / `pick_own_group_unproven`
+  in `spotify_albums.rs`): when Spotify files a song on a compilation (type,
+  Various Artists, or all MB groups under that title are Compilation/Soundtrack),
+  or on an unproven single the ISRC hits list under none of its title forms,
+  request it on the artist's own album if MB shows an ISRC-matching recording
+  credited first to the recording's first non-special artist on an official
+  Album/EP/Single with no secondary type (Album > EP > Single, then earliest;
+  ties or disagreements keep Spotify's album). Written onto the playlist entry
+  while source row keeps Spotify's album; owner's "Use Spotify's album" locks it
+  back and withdraws any waiting solo ask.

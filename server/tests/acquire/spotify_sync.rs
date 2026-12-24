@@ -5,7 +5,9 @@
 //! removed, moved or added back.
 
 use axum::http::StatusCode;
-use droppedneedle_acquire::imports::spotify_albums::{SpotifyAlbum, pick_own_group};
+use droppedneedle_acquire::imports::spotify_albums::{
+    SpotifyAlbum, pick_own_group, pick_own_group_unproven,
+};
 use droppedneedle_acquire::imports::spotify_oauth::SpotifyConnection;
 use droppedneedle_providers::musicbrainz::models::RecordingSearchHit;
 use droppedneedle_testkit::imports::{
@@ -1737,9 +1739,14 @@ fn a_compilation_song_moves_to_the_artists_own_album_only_on_proof() {
 
     let unlisted_single = filed("Rhapsody Sessions", "Queen", "single");
     assert_eq!(
-        pick_own_group(&unlisted_single, &hits(|_| {})).map(|own| own.group),
+        pick_own_group(&unlisted_single, &hits(|_| {})),
+        None,
+        "proven-mode compilation rule never moves an unlisted single"
+    );
+    assert_eq!(
+        pick_own_group_unproven(&unlisted_single, &hits(|_| {})).map(|own| own.group),
         Some(NIGHT_AT_THE_OPERA.to_owned()),
-        "a single MusicBrainz doesn't list goes to the album with its recording"
+        "an unproven single MusicBrainz doesn't list goes to the album with its recording"
     );
     let listed_single = filed(
         "Bohemian Rhapsody / I’m in Love With My Car",
@@ -1747,13 +1754,13 @@ fn a_compilation_song_moves_to_the_artists_own_album_only_on_proof() {
         "single",
     );
     assert_eq!(
-        pick_own_group(&listed_single, &hits(|_| {})),
+        pick_own_group_unproven(&listed_single, &hits(|_| {})),
         None,
         "a single MusicBrainz lists is left alone"
     );
     let unlisted_album = filed("Rhapsody Sessions", "Queen", "album");
     assert_eq!(
-        pick_own_group(&unlisted_album, &hits(|_| {})),
+        pick_own_group_unproven(&unlisted_album, &hits(|_| {})),
         None,
         "an album MusicBrainz doesn't list waits for MusicBrainz"
     );
@@ -1796,6 +1803,69 @@ async fn a_song_on_a_single_musicbrainz_lacks_goes_to_the_artists_album(rig: &Ri
     assert_eq!(
         state["entries"][0]["listed_on"], "Rhapsody Sessions",
         "{state}"
+    );
+}
+
+/// An already-proven Spotify single whose `rg_studio` cache is cold stays on
+/// its proven release group and is never moved by the unlisted-single rule.
+async fn a_proven_single_stays_on_its_proven_group(rig: &Rig, admin: &Login) {
+    let tess = rig.app.login_user("tess_proven_single").await;
+    set_role(rig, admin, &tess, "trusted").await;
+    rig.link(&tess, SPOTIFY_SCOPES, SPOTIFY_TOKEN).await;
+    let mut single = on_a_compilation();
+    single["album"] = json!({
+        "id": "sp-proven-rhapsody-single", "name": "Rhapsody Sessions", "images": [],
+        "artists": [{"name": "Queen"}], "album_type": "single", "total_tracks": 1,
+    });
+    rig.spotify
+        .set_playlist("sp-proven-single", "v1", vec![single]);
+    let playlist_id = rig.import(&tess, "sp-proven-single", 1).await;
+    rig.app
+        .seed(format!(
+            "UPDATE catalog_playlist_tracks SET album_id = '{THE_1975_SINGLE}' \
+             WHERE playlist_id = '{playlist_id}'"
+        ))
+        .await;
+    let (status, body) = rig
+        .call(
+            admin,
+            "POST",
+            "/api/v3/admin/cache/clear",
+            Some(json!({"scope": "provider_data"})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+
+    let (status, body) = rig.switch(&tess, &playlist_id, true).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    rig.app
+        .until("the first pass", || async {
+            rig.checked_at(&playlist_id).map(|_| ())
+        })
+        .await;
+    assert_eq!(
+        filings(&rig.app, &playlist_id),
+        vec![(
+            Some(THE_1975_SINGLE.to_owned()),
+            "Rhapsody Sessions".to_owned(),
+            None,
+        )],
+        "an already-proven single with cold rg_studio cache stays on its proven group"
+    );
+    let track_group: Option<String> = rig
+        .app
+        .db()
+        .query_row(
+            "SELECT track_release_group_mbid FROM request_history \
+             WHERE musicbrainz_id_lower = ?1",
+            [format!("track:{ON_THE_ALBUM}")],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(
+        track_group.as_deref(),
+        Some(THE_1975_SINGLE),
+        "requested on the single's proven group"
     );
 }
 
@@ -1852,6 +1922,8 @@ async fn spotify_sync_compilation_move_and_keep() {
     a_song_on_a_compilation_musicbrainz_lacks_goes_to_the_artists_album(&rig, &admin).await;
     rig.reset_phase().await;
     a_song_on_a_single_musicbrainz_lacks_goes_to_the_artists_album(&rig, &admin).await;
+    rig.reset_phase().await;
+    a_proven_single_stays_on_its_proven_group(&rig, &admin).await;
     rig.reset_phase().await;
     unproven_non_compilation_songs_make_no_extra_isrc_calls(&rig, &admin).await;
     rig.reset_phase().await;

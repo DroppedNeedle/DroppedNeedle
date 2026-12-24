@@ -691,15 +691,17 @@ impl SpotifySync {
     }
 
     /// The artist's own album of a song on a Spotify compilation or single
-    /// nothing proves, by the song's ISRC ([`pick_own_group`]'s rule, which
-    /// needs only Spotify's filing), moved onto its entry as the rule moves
-    /// a proven compilation's song. Nothing when the rule does not move it,
-    /// a person kept it on Spotify's album, or it has no ISRC. A single's
-    /// one song is the ISRC its album's proof just searched, so the rule
-    /// reads it from the cache; other albums are left, as their songs'
-    /// ISRCs would each cost a search.
+    /// nothing proves, by the song's ISRC ([`pick_own_group_unproven`]'s rule,
+    /// which needs only Spotify's filing), moved onto its entry as the rule
+    /// moves a proven compilation's song. Nothing when the rule does not move
+    /// it, a person kept it on Spotify's album, or it has no ISRC. 1-2 track
+    /// singles (and any single/EP with at most 2 tracks on the playlist) hit
+    /// the `isrc_recordings` cache populated by `by_isrc`; 3-6 track unlisted
+    /// Spotify `"single"`/EPs with more than 2 playlist tracks do at most
+    /// `N - 2` cached ISRC reads, while other albums are left so their songs'
+    /// ISRCs do not each cost a search.
     ///
-    /// [`pick_own_group`]: crate::imports::spotify_albums::pick_own_group
+    /// [`pick_own_group_unproven`]: crate::imports::spotify_albums::pick_own_group_unproven
     async fn own_album_unproven(
         &self,
         playlist_id: &str,
@@ -712,7 +714,7 @@ impl SpotifySync {
         if !(filed_as_compilation(&filing) || filed_as_single(&filing)) {
             return Ok(Look::Nothing);
         }
-        let own = match self.resolver.own_group(&filing, isrc).await {
+        let own = match self.resolver.own_group_unproven(&filing, isrc).await {
             Ok(Some(own)) => own,
             Ok(None) => return Ok(Look::Nothing),
             Err(error)
