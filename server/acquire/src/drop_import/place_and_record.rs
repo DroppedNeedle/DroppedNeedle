@@ -69,7 +69,7 @@ impl DropImports {
             release_group_mbid: None,
             ..item
         };
-        let (origin, sidecars) = batch_origin(job, &item, landing).await;
+        let (origin, sidecars) = batch_origin(&self.store, job, &item, landing).await;
         let batch = intake::IntakeBatch {
             files: landing
                 .audio

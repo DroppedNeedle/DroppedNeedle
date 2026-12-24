@@ -16,7 +16,8 @@
 //! are not close to that edition go to review instead of importing as
 //! another edition.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use super::extract::LOOSE_UNIT_NAME;
@@ -31,6 +32,8 @@ use droppedneedle_kernel::db::DbError;
 use droppedneedle_kernel::jobs::{Schedule, SplitMix64};
 use droppedneedle_library::matching::Release;
 use droppedneedle_library::matching::decide::ACCEPT_ALBUM;
+use droppedneedle_library::matching::score::NAME_GATE;
+use droppedneedle_library::matching::strings::{string_dist, strip_edition_words};
 use droppedneedle_providers::RequestPriority;
 
 /// Releases fetched from fingerprint or group lookups.
@@ -297,6 +300,55 @@ pub(super) fn local_only(
         tagged_group: tagged_group(landing),
         tagged_release,
     })
+}
+
+/// Whether a folder matched as one album also holds a file of another: one
+/// the release does not list, whose tags name an album by another title. It
+/// would be filed beside this album as an extra.
+pub(super) fn holds_another_album(landing: &Landing, summary: &MatchSummary) -> bool {
+    let Some(found) = summary.best() else {
+        return false;
+    };
+    let title = strip_edition_words(&found.release.title);
+    landing.audio.iter().enumerate().any(|(index, file)| {
+        let album = album_tag(file);
+        !album.is_empty()
+            && found.scored.pair_for(index).is_none()
+            && string_dist(&strip_edition_words(album), &title) > NAME_GATE
+    })
+}
+
+/// The files of a folder by the album their tags name, when they name
+/// several: one part for each album title and album artist, then one for the
+/// files that name none, with those that could not be read and the samples.
+/// `None` when the files are one part already.
+pub(super) fn parts_by_album(landing: &Landing) -> Option<Vec<Vec<&Path>>> {
+    use droppedneedle_kernel::db::fold_text;
+
+    let mut albums: BTreeMap<(String, String), Vec<&Path>> = BTreeMap::new();
+    let mut rest: Vec<&Path> = Vec::new();
+    for file in &landing.audio {
+        let album = fold_text(album_tag(file));
+        if album.is_empty() {
+            rest.push(&file.path);
+        } else {
+            let artist = file.tag.album_artist.as_deref().unwrap_or_default();
+            albums
+                .entry((album, fold_text(artist.trim())))
+                .or_default()
+                .push(&file.path);
+        }
+    }
+    if albums.len() + usize::from(!rest.is_empty()) < 2 {
+        return None;
+    }
+    rest.extend(landing.unreadable.iter().map(PathBuf::as_path));
+    rest.extend(landing.samples.iter().map(PathBuf::as_path));
+    let mut parts: Vec<Vec<&Path>> = albums.into_values().collect();
+    if !rest.is_empty() {
+        parts.push(rest);
+    }
+    Some(parts)
 }
 
 /// Identify one folder's files.

@@ -56,7 +56,7 @@ use droppedneedle_kernel::events::EventHub;
 
 /// Most files one upload may carry.
 pub const MAX_FILES_PER_DROP: usize = 25;
-/// More audio than this in one folder is not one album.
+/// More audio than this under one album is not one album.
 pub(super) const MAX_FILES_PER_UNIT: usize = 60;
 /// Jobs listed per page.
 const LIST_LIMIT: i64 = 50;
@@ -73,7 +73,7 @@ pub(super) enum Ran {
 /// How one album of the import folder's run ended.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum FolderRun {
-    /// Its outcome is recorded.
+    /// Its outcome is recorded, or it was split into albums still to run.
     Done,
     /// It waits on something of its own (an earlier publish of it still
     /// being recovered): it stays queued and the albums after it go on.

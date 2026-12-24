@@ -15,6 +15,14 @@ droppedneedle_kernel::sql! {
     pub(super) INSERT_JOB = "INSERT INTO drop_import_jobs (id, user_id, user_name, status, \
              created_at, upload_name, staging_dir) \
              VALUES (?1, ?2, ?3, 'processing', ?4, ?5, ?6)";
+    /// Item `?1`, still to run, keeps `?3` of its files, `?2` of them, at
+    /// `?4`.
+    pub(super) KEEP_FILES = "UPDATE drop_import_items SET files_total = ?2, \
+             staging_paths = ?3, updated_at = ?4 WHERE id = ?1 AND status = 'processing'";
+    /// Whether item `?1`'s folder was queued as several items.
+    pub(super) SHARES_FOLDER = "SELECT EXISTS (SELECT 1 FROM drop_import_items i \
+             JOIN drop_import_items o ON o.job_id = i.job_id \
+             AND o.folder_name = i.folder_name AND o.id != i.id WHERE i.id = ?1)";
     /// Settle job `?1` with status `?2` and note `?3`.
     pub(super) SET_JOB_STATUS = "UPDATE drop_import_jobs SET status = ?2, error = ?3 \
              WHERE id = ?1";
