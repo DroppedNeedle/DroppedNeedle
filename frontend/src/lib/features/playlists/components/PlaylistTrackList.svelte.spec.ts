@@ -144,14 +144,17 @@ describe('missing songs on a playlist', () => {
 		expect(body.idempotency_key).toMatch(/^[0-9a-f-]{36}$/);
 
 		const open = vi.spyOn(window, 'open').mockReturnValue(null);
-		await page.getByLabelText('More actions for Lost Song').click();
-		await page.getByRole('menuitem', { name: 'Add to MusicBrainz' }).click();
-		expect(open).toHaveBeenCalledWith(
-			'https://harmony.pulsewidth.org.uk/release?url=https%3A%2F%2Fopen.spotify.com%2Falbum%2Fsp0Album',
-			'_blank',
-			'noopener,noreferrer'
-		);
-		open.mockRestore();
+		try {
+			await page.getByLabelText('More actions for Lost Song').click();
+			await page.getByRole('menuitem', { name: 'Add to MusicBrainz' }).click();
+			expect(open).toHaveBeenCalledWith(
+				'https://harmony.pulsewidth.org.uk/release?url=https%3A%2F%2Fopen.spotify.com%2Falbum%2Fsp0Album',
+				'_blank',
+				'noopener,noreferrer'
+			);
+		} finally {
+			open.mockRestore();
+		}
 	});
 
 	it('shows a viewer no states and no request actions', async () => {

@@ -546,7 +546,6 @@ impl PlaylistRequests {
         let (row, tracks) = self.editable(caller, playlist_id).await?;
         let import = self.import_state(&row).await?;
         let queued = self.sync_queue(&row).await?;
-        let mut sources = self.playlists.source_albums(playlist_id).await?;
         let from_spotify = row
             .source_ref
             .as_deref()
@@ -559,6 +558,11 @@ impl PlaylistRequests {
             .is_some_and(|job| matches!(job.state, State::Queued | State::Running));
         let missing: Vec<&PlaylistTrack> =
             tracks.iter().filter(|track| is_missing(track)).collect();
+        let mut sources = if from_spotify && !missing.is_empty() {
+            self.playlists.source_albums(playlist_id).await?
+        } else {
+            HashMap::new()
+        };
         let groups: Vec<String> = missing
             .iter()
             .filter_map(|track| missing_album(track))
