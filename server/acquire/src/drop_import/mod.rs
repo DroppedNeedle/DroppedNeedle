@@ -143,9 +143,12 @@ pub(super) fn item_paths(unit: &extract::Unit) -> (String, Vec<String>) {
     (unit.folder_name.clone(), paths)
 }
 
-/// Probed audio properties carried onto a held file row.
+/// Probed audio properties, and the title and artist the file's tags name,
+/// carried onto a held file row.
 #[derive(Debug, Clone, Default)]
 pub(super) struct HeldAudio {
+    pub(super) title: Option<String>,
+    pub(super) artist: Option<String>,
     pub(super) file_format: Option<String>,
     pub(super) duration_seconds: Option<f64>,
     pub(super) sample_rate: Option<i64>,
@@ -155,7 +158,10 @@ pub(super) struct HeldAudio {
 
 impl HeldAudio {
     pub(super) fn from_landed(file: &LandedFile) -> Self {
+        let named = |text: &str| Some(text.trim().to_owned()).filter(|text| !text.is_empty());
         Self {
+            title: named(&file.tag.title),
+            artist: named(&file.tag.artist),
             file_format: Some(file.format.as_str().to_owned()),
             duration_seconds: file.header.duration_seconds,
             sample_rate: file.header.sample_rate.map(i64::from),

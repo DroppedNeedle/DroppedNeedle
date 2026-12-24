@@ -401,7 +401,10 @@ impl DropImports {
                             Reason::FingerprintMismatch | Reason::FingerprintUnconfirmed,
                             Some(heard),
                         ) => (heard.title.clone(), heard.artist.clone(), Some(heard.score)),
-                        _ => (None, None, None),
+                        (Reason::FingerprintMismatch | Reason::FingerprintUnconfirmed, None) => {
+                            (None, None, None)
+                        }
+                        _ => (fate.audio.title.clone(), fate.audio.artist.clone(), None),
                     };
                 waiting.push(NewFile {
                     pairing: fate.pairing.clone().unwrap_or_default(),
