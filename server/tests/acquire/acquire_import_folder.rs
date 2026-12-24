@@ -295,15 +295,15 @@ impl Rig {
     }
 }
 
-/// An album folder the import folder cannot place, `Odds`: its two files'
-/// tags name two albums. Answers the first file's path.
+/// An album folder the import folder cannot place, `Odds`: nothing names an
+/// album for its two files. Answers the first file's path.
 fn leftover(folder: &Path) -> PathBuf {
     let odd = folder.join("Odds/09 Glory Box.flac");
-    tagged(&odd, "flac_full_01.flac", "Nothing Alike", "Glory Box", 9);
+    tagged(&odd, "flac_full_01.flac", "", "Glory Box", 9);
     tagged(
         &folder.join("Odds/10 Roads.flac"),
         "flac_full_02.flac",
-        "Something Else",
+        "",
         "Roads",
         10,
     );
@@ -325,8 +325,7 @@ fn user() -> Viewer {
 }
 
 /// The matched album goes in with its cover and leaves the folder; a file
-/// the patterns do not name stays. The album whose files name two albums
-/// stays where it is, listed for the admin with no expiry and hidden from a user, and a
+/// the patterns do not name stays. The album nothing names stays where it is, listed for the admin with no expiry and hidden from a user, and a
 /// held prune 91 days later leaves it in place; Discard deletes it.
 #[tokio::test]
 async fn an_album_goes_in_and_leaves_the_folder() {
@@ -460,6 +459,79 @@ async fn an_album_nothing_identifies_goes_in_local_only() {
         .await
         .expect("held list");
     assert!(listed.is_empty(), "nothing waits: {listed:?}");
+}
+
+/// A folder that is not one album goes in as the albums its files' tags
+/// name, each identified on its own, whether MusicBrainz knows one of them
+/// or none: no song is filed under another's album. The files that name none
+/// wait together, and its cover stays, since nothing says whose it is.
+#[tokio::test]
+async fn a_folder_of_several_albums_goes_in_album_by_album() {
+    let rig = Rig::new().await;
+    let mixed = rig.import.join("Mixed");
+    for (name, fixture, album, title, track) in [
+        ("a.flac", "flac_full_01.flac", "Dummy", "Mysterons", 1),
+        ("b.flac", "flac_full_02.flac", "Dummy", "Sour Times", 2),
+        (
+            "c.flac",
+            "flac_full_01.flac",
+            "Nothing Alike",
+            "Glory Box",
+            9,
+        ),
+        ("d.flac", "flac_full_02.flac", "", "Roads", 0),
+    ] {
+        tagged(&mixed.join(name), fixture, album, title, track);
+    }
+    for (name, fixture, album, title) in [
+        ("e.flac", "flac_full_01.flac", "Something Else", "Strangers"),
+        ("f.flac", "flac_full_02.flac", "Another One", "Numb"),
+    ] {
+        tagged(
+            &rig.import.join("Unknown").join(name),
+            fixture,
+            album,
+            title,
+            1,
+        );
+    }
+    std::fs::write(mixed.join("cover.jpg"), b"a front cover").expect("cover");
+
+    rig.pass_after_quiet().await;
+
+    for placed in [
+        "Portishead/Dummy/0101 Mysterons.flac",
+        "Portishead/Dummy/0102 Sour Times.flac",
+        "Portishead/Nothing Alike (1997)/0109 Glory Box.flac",
+        "Portishead/Something Else (1997)/0101 Strangers.flac",
+        "Portishead/Another One (1997)/0101 Numb.flac",
+    ] {
+        assert!(rig.music.join(placed).is_file(), "{placed}");
+    }
+    let listed = rig
+        .acquire
+        .held
+        .list(&admin(), None, None, false)
+        .await
+        .expect("held list");
+    let waiting: Vec<&str> = listed
+        .iter()
+        .flat_map(|entry| &entry.files)
+        .map(|file| file.path.as_str())
+        .collect();
+    assert_eq!(waiting, ["Mixed/d.flac"]);
+    let mut left: Vec<String> = std::fs::read_dir(&mixed)
+        .expect("the folder")
+        .map(|entry| {
+            entry
+                .expect("entry")
+                .file_name()
+                .to_string_lossy()
+                .into_owned()
+        })
+        .collect();
+    left.sort();
+    assert_eq!(left, ["cover.jpg", "d.flac"]);
 }
 
 /// An album folder whose files keep changing is not taken until they have
