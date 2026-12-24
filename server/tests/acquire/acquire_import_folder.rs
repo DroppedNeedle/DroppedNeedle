@@ -739,8 +739,8 @@ async fn a_ready_album_waits_out_a_scan() {
     assert!(!album.join("01 Mysterons.flac").exists());
 }
 
-/// A leftover whose file changed since it was listed is not the file a
-/// person was shown: Discard refuses it and leaves it, and the next pass
+/// A leftover is listed with the song its tags name. One whose file changed
+/// since it was listed is not the file a person was shown: Discard refuses it and leaves it, and the next pass
 /// takes the old row off the list and looks at the file again.
 #[tokio::test]
 async fn a_leftover_that_changed_is_looked_at_again() {
@@ -763,6 +763,15 @@ async fn a_leftover_that_changed_is_looked_at_again() {
             .expect("list"),
     )
     .expect("the leftover is listed");
+    let file = &first.files[0];
+    assert_eq!(
+        (
+            file.evidence_title.as_deref(),
+            file.evidence_artist.as_deref()
+        ),
+        (Some("Glory Box"), Some("Portishead")),
+        "the list says which song it is"
+    );
     {
         use std::io::Write as _;
         let mut changed = std::fs::OpenOptions::new()
