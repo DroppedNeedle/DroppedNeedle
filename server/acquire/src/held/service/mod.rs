@@ -4,7 +4,8 @@
 //! Import places files as a person's choice through the one intake, with
 //! the plan of the download they came from: the check that held a file is
 //! skipped, the comparison with your copy still runs, and a file no better
-//! than it stays held until "Use this file" says to replace yours. Match
+//! than it, or one AcoustID does not confirm is the track it would replace,
+//! stays held until "Use this file" says to replace yours. Match
 //! places them on an album a curator picked. Re-check asks AcoustID again.
 //! Discard deletes the held copies. Each acts on the whole entry or the
 //! files named, one batch per download they came from, and claims the
@@ -631,6 +632,7 @@ impl HeldService {
     ) -> Result<Acted, HeldError> {
         let asker = Asker::Person {
             admin: viewer.admin,
+            overrules: true,
         };
         self.import_for(viewer, entry_id, file_ids, Some(actor), asker)
             .await

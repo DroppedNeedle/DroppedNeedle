@@ -268,8 +268,13 @@
 		file.reason === 'suspect_transcode' ||
 		file.reason === 'lower_dynamic_range' ||
 		(file.reason === 'corrupt' && file.forensic_md5_mismatch === true);
+	// The files bulk Import takes, as the server picks them: those offering
+	// Import or Retry, and those no better than yours. A lower-quality version,
+	// a file AcoustID could not confirm, a single found only on its album and a
+	// file with no track wait for their own button.
 	const takes = (file: HeldFile) =>
 		!isForensicHold(file) &&
+		file.reason !== 'fingerprint_unconfirmed' &&
 		file.actions.some(
 			(action) => action === 'import' || action === 'retry' || action === 'use_this_file'
 		);

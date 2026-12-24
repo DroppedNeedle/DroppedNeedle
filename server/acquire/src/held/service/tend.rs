@@ -627,9 +627,12 @@ pub(super) fn touches(viewer: &Viewer, owner: Option<&str>) -> bool {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Asker {
     /// `admin` when the person pressing is an admin, whose press approves
-    /// the album for everyone it lands for.
+    /// the album for everyone it lands for. `overrules` when the press is
+    /// one file's own button, which takes a file AcoustID doubted over the
+    /// library's copy; importing several at once and Re-check do not.
     Person {
         admin: bool,
+        overrules: bool,
     },
     Loop,
 }
@@ -641,6 +644,32 @@ impl Asker {
             Self::Person { .. } => RequestPriority::UserInitiated,
             Self::Loop => RequestPriority::BackgroundSync,
         }
+    }
+
+    /// The same press on `files` files: one that takes several says
+    /// nothing about each.
+    pub(super) fn taking(self, files: usize) -> Self {
+        match self {
+            Self::Person { admin, overrules } => Self::Person {
+                admin,
+                overrules: overrules && files == 1,
+            },
+            Self::Loop => Self::Loop,
+        }
+    }
+
+    /// Whether the press answers what a file was held for.
+    pub(super) fn answers(self, reason: Reason) -> bool {
+        !matches!(
+            (self, reason),
+            (
+                Self::Person {
+                    overrules: false,
+                    ..
+                },
+                Reason::FingerprintMismatch | Reason::FingerprintUnconfirmed
+            )
+        )
     }
 
     /// The intake gate: the loop never places a second copy of a track
@@ -761,16 +790,18 @@ pub fn is_unpaired_local_retry_entry(entry: &Entry) -> bool {
         && entry.files.iter().all(|file| !file.is_paired())
 }
 
-/// Whether bulk Import takes a file: one its entry offers Import, Retry or
-/// "Use this file" for. A lower-quality version, a single found only on its
-/// album and an unpaired file not retried by itself wait for their own button.
+/// Whether bulk Import takes a file: one its entry offers Import or Retry
+/// for, or that is no better than yours. A lower-quality version, a file
+/// AcoustID could not confirm, a single found only on its album, forensic
+/// holds and an unpaired file not retried by itself wait for their own button.
 pub fn imports_in_bulk(entry: &Entry, file: &HeldFile) -> bool {
     match file.reason {
         Reason::AlbumVersionOnly
         | Reason::VersionLowerQuality
         | Reason::SuspectTranscode
         | Reason::LowerDynamicRange
-        | Reason::Corrupt => false,
+        | Reason::Corrupt
+        | Reason::FingerprintUnconfirmed => false,
         Reason::NoBetterThanYours => true,
         _ => file.is_paired() || retries_by_itself(entry, file),
     }

@@ -305,7 +305,12 @@ impl HeldService {
                 "Nothing here can be imported in bulk. Use the entry's own buttons.".to_owned(),
             ));
         }
-        self.import(viewer, entry_id, Some(ids), actor).await
+        let asker = Asker::Person {
+            admin: viewer.admin,
+            overrules: false,
+        };
+        self.import_for(viewer, entry_id, Some(ids), Some(actor), asker)
+            .await
     }
 
     pub(super) async fn recheck_files(
@@ -434,7 +439,10 @@ impl HeldService {
                 Err(message) => results.push((file.id, Err(message))),
             }
         }
-        let person = Asker::Person { admin };
+        let person = Asker::Person {
+            admin,
+            overrules: false,
+        };
         for (files, asker) in [(confirmed, person), (automatic, Asker::Loop)] {
             if !files.is_empty() {
                 results.extend(self.place_checked(entry, files, actor, asker).await);

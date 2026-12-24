@@ -60,6 +60,7 @@ impl HeldService {
         asker: Asker,
         acted: &mut Acted,
     ) -> Result<(), HeldError> {
+        let asker = asker.taking(files.len());
         let library = self.library();
         if matches!(
             entry.origin,
@@ -112,7 +113,7 @@ impl HeldService {
             });
             batch_files.push(IntakeFile {
                 file: probed,
-                held_for: Some(file.reason),
+                held_for: asker.answers(file.reason).then_some(file.reason),
                 set_aside,
             });
             // Every file is compared with the library's copies of its
@@ -190,7 +191,7 @@ impl HeldService {
         };
         let origin = self.origin_of(entry, first, task.as_ref(), folder);
         let presser = match asker {
-            Asker::Person { admin } => actor.map(|actor| (actor, admin)),
+            Asker::Person { admin, .. } => actor.map(|actor| (actor, admin)),
             Asker::Loop => None,
         };
         let holders = held_import_holders(
