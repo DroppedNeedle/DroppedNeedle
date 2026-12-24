@@ -10,7 +10,7 @@ import { fakeApi } from '$lib/test/api';
 import { renderWithQuery } from '$lib/test/render';
 import type { CardCapabilities } from '../queries/cards.svelte';
 import { cardConsole } from '../console/log.svelte';
-import { resetCardFontCache } from '../bridge/fonts';
+import { getTransferableCardFonts, resetCardFontCache } from '../bridge/fonts';
 import { openAsCode } from '../studio/openAsCode';
 import { TEMPLATES } from '../studio/templates';
 import { fnv1a32, dayKey } from '../visual/seed';
@@ -538,6 +538,8 @@ it('pauses all code cards under ?nocustomcards=1 until Start them is clicked', a
 				username_display: 'ada'
 			})
 		);
+		// the frame's fonts come from the web UI itself, read before the API is faked
+		await getTransferableCardFonts();
 
 		const api = fakeApi({
 			'GET /api/v3/custom-cards/{card_id}': {
