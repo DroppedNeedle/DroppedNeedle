@@ -63,6 +63,24 @@ automatically.
 
 ## UI kit, tokens, navigation and motion
 
+- **Visual identity & screen families**: DroppedNeedle is an ambitious,
+  expressive record-shop print UI ("Controlled Chaos"), never a sterile
+  admin template or a narrow centered row box where a visual screen belongs.
+  Before laying out a screen, match its family and closest sibling:
+  - *Expressive screens* (Home, Discover, Library, Album, Artist, Genre,
+    Search, Playlists, import hubs like `/playlists/spotify`, Following,
+    Events, Listening Room, media server hubs): full-width visual rhythm,
+    bold Anton display headers, torn-paper motifs or cover art grids
+    (`dn-list-grid`, `MediaTile`, `PlaylistMosaic`, `CoverPlaceholder`
+    sleeves), clear status + one main action at the top.
+  - *Working screens* (Settings, Library Management, Downloads, Requests,
+    Profile, dialog bodies): calm, solid rows/forms/tables with zero
+    background texture, while keeping the same record-shop typography,
+    mono metadata, and paper confirms for file writes.
+  - Push for creative, unmistakable DroppedNeedle craft without sacrificing
+    usability: status and next action stay obvious in under ten seconds,
+    touch targets stay 44px, and every state (loading skeleton, empty,
+    error, unlinked, phone 390px) is designed.
 - Tailwind v4 with daisyUI themes and named tokens (`muted`, `title`, `action`,
   `paper`, `focus`, `edge`, `line`) in `src/theme.css`; no raw hex/rgb/oklch
   colours in components.
