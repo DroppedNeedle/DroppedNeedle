@@ -24,6 +24,7 @@
 //! ISRC the file gives, else by its listing, read from one recording
 //! search a song ([`AlbumResolver::resolve_file_album`]).
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
@@ -822,12 +823,14 @@ async fn isrc_search(
     reads: &IsrcReads,
     album: &SpotifyAlbum,
 ) -> Result<(BTreeMap<String, Proven>, Vec<(String, RecordingSearchHit)>), ProviderError> {
-    let forms = album_forms(album);
+    let matcher = AlbumTitleMatcher::new(album);
     let mut hits = Vec::new();
-    if forms.is_empty() {
+    if matcher.is_empty() {
         return Ok((BTreeMap::new(), hits));
     }
-    let mut proven: BTreeMap<String, Proven> = BTreeMap::new();
+    let is_compilation = filed_as_compilation(album);
+    let mut exact_proven: BTreeMap<String, Proven> = BTreeMap::new();
+    let mut loose_proven: BTreeMap<String, Proven> = BTreeMap::new();
     for isrc in album
         .isrcs
         .iter()
@@ -840,19 +843,35 @@ async fn isrc_search(
                 continue;
             };
             let id = normalize_mb_id(&group.id);
-            if is_valid_mbid(&id) && !non_empty_forms(title).is_disjoint(&forms) {
-                proven
-                    .entry(id)
-                    .or_insert_with(|| Proven::new(group))
-                    .track_counts
-                    .extend(release.track_count);
+            if !is_valid_mbid(&id) {
+                continue;
             }
+            let target = match matcher.match_release(title) {
+                Some(TitleMatch::Exact) => &mut exact_proven,
+                Some(TitleMatch::Loose) => {
+                    if is_compilation && Proven::new(group).is_studio_own_album() {
+                        continue;
+                    }
+                    &mut loose_proven
+                }
+                None => continue,
+            };
+            target
+                .entry(id)
+                .or_insert_with(|| Proven::new(group))
+                .track_counts
+                .extend(release.track_count);
         }
         hits.extend(items.into_iter().map(|hit| (isrc.clone(), hit)));
-        if !proven.is_empty() {
+        if !exact_proven.is_empty() || !loose_proven.is_empty() {
             break;
         }
     }
+    let proven = if !exact_proven.is_empty() {
+        exact_proven
+    } else {
+        loose_proven
+    };
     Ok((proven, hits))
 }
 
@@ -1098,19 +1117,26 @@ pub fn filed_as_compilation(album: &SpotifyAlbum) -> bool {
 /// artists that disagree or no artist leave the song as Spotify files it.
 /// Names never decide it: the ISRC is the proof of the same recording.
 pub fn pick_own_group(album: &SpotifyAlbum, hits: &[RecordingSearchHit]) -> Option<OwnGroup> {
-    let forms = album_forms(album);
-    let filing: BTreeMap<String, &ReleaseGroupRef> = hits
-        .iter()
-        .flat_map(|hit| &hit.releases)
-        .filter(|release| {
-            release
-                .title
-                .as_deref()
-                .is_some_and(|title| !non_empty_forms(title).is_disjoint(&forms))
-        })
-        .filter_map(|release| release.release_group.as_ref())
-        .map(|group| (normalize_mb_id(&group.id), group))
-        .collect();
+    let matcher = AlbumTitleMatcher::new(album);
+    let mut exact_filing: BTreeMap<String, &ReleaseGroupRef> = BTreeMap::new();
+    let mut loose_filing: BTreeMap<String, &ReleaseGroupRef> = BTreeMap::new();
+    for release in hits.iter().flat_map(|hit| &hit.releases) {
+        let (Some(title), Some(group)) = (release.title.as_deref(), release.release_group.as_ref())
+        else {
+            continue;
+        };
+        let target = match matcher.match_release(title) {
+            Some(TitleMatch::Exact) => &mut exact_filing,
+            Some(TitleMatch::Loose) => &mut loose_filing,
+            None => continue,
+        };
+        target.insert(normalize_mb_id(&group.id), group);
+    }
+    let filing = if !exact_filing.is_empty() {
+        &exact_filing
+    } else {
+        &loose_filing
+    };
     let compilation = filed_as_compilation(album)
         || (!filing.is_empty()
             && filing.values().all(|group| {
@@ -1150,7 +1176,7 @@ pub fn pick_own_group(album: &SpotifyAlbum, hits: &[RecordingSearchHit]) -> Opti
                 .is_some_and(|status| status.eq_ignore_ascii_case("Official"));
             if !official
                 || !is_valid_mbid(&id)
-                || filing.contains_key(&id)
+                || exact_filing.contains_key(&id)
                 || first_real_artist(&release.artist_credit).as_deref() != Some(artist.as_str())
             {
                 continue;
@@ -1219,14 +1245,34 @@ pub fn pick_own_group(album: &SpotifyAlbum, hits: &[RecordingSearchHit]) -> Opti
     })
 }
 
+/// Map masculine ordinal `'º'` to degree `'°'` only when immediately preceded
+/// by an ASCII digit (`42º` -> `42°`), keeping `Nº` distinct so it folds to
+/// `no` alongside `No.` and `№`.
+fn normalize_degree_ordinal(title: &str) -> Cow<'_, str> {
+    if !title.contains('º') {
+        return Cow::Borrowed(title);
+    }
+    let mut out = String::with_capacity(title.len());
+    let mut prev: Option<char> = None;
+    for ch in title.chars() {
+        if ch == 'º' && prev.is_some_and(|p| p.is_ascii_digit()) {
+            out.push('°');
+        } else {
+            out.push(ch);
+        }
+        prev = Some(ch);
+    }
+    Cow::Owned(out)
+}
+
 /// A title as the proof compares it, and the key a found album's
 /// recordings are kept under: folded, with punctuation as spaces,
 /// so "Awesome Mix, Vol. 1" reads as "Awesome Mix Vol. 1". Titles made only
 /// of symbols (`+`, `÷`, `( )`) keep their folded symbols instead of
 /// collapsing to the empty string.
 pub(crate) fn title_key(title: &str) -> String {
-    // Stores write a degree with the ordinal sign: `42º` and `42°` agree.
-    let folded = fold_text(&title.replace('º', "°"));
+    let normalized = normalize_degree_ordinal(title);
+    let folded = fold_text(&normalized);
     let words = folded
         .chars()
         .map(|character| {
@@ -1247,21 +1293,76 @@ pub(crate) fn title_key(title: &str) -> String {
     }
 }
 
-/// A Spotify album's title forms, and its title without a trailing copy of
-/// its artist's name (`8 Great Hits Artist`), which some stores add.
-fn album_forms(album: &SpotifyAlbum) -> BTreeSet<String> {
-    let mut forms = non_empty_forms(&album.title);
-    let artist = title_key(&album.artist);
-    if !artist.is_empty() {
-        let suffix = format!(" {artist}");
-        let bare: Vec<String> = forms
-            .iter()
-            .filter_map(|form| form.strip_suffix(&suffix))
-            .map(str::to_owned)
-            .collect();
-        forms.extend(bare);
+/// How closely a MusicBrainz release title matches a Spotify album title
+/// during ISRC-proven matching.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TitleMatch {
+    /// Shares an exact base or edition-stripped title form.
+    Exact,
+    /// Matches only by stripping a trailing copy of the album artist's name
+    /// or a one-sided `: ` subtitle.
+    Loose,
+}
+
+/// ISRC-only album title matcher: prefers exact title forms over loose forms
+/// (a trailing copy of the album artist's name or a one-sided `: ` subtitle).
+struct AlbumTitleMatcher {
+    album_base: BTreeSet<String>,
+    album_artist_stripped: BTreeSet<String>,
+    album_sub: Option<String>,
+}
+
+impl AlbumTitleMatcher {
+    fn new(album: &SpotifyAlbum) -> Self {
+        let album_base = non_empty_forms(&album.title);
+        let artist = title_key(&album.artist);
+        let album_artist_stripped = if artist.is_empty() {
+            BTreeSet::new()
+        } else {
+            let suffix = format!(" {artist}");
+            album_base
+                .iter()
+                .filter_map(|form| form.strip_suffix(&suffix))
+                .filter(|bare| !bare.is_empty())
+                .map(str::to_owned)
+                .collect()
+        };
+        let album_sub = before_subtitle_key(&album.title);
+        Self {
+            album_base,
+            album_artist_stripped,
+            album_sub,
+        }
     }
-    forms
+
+    fn is_empty(&self) -> bool {
+        self.album_base.is_empty()
+    }
+
+    fn match_release(&self, release_title: &str) -> Option<TitleMatch> {
+        let release_base = non_empty_forms(release_title);
+        if !release_base.is_disjoint(&self.album_base) {
+            return Some(TitleMatch::Exact);
+        }
+        let loose = !release_base.is_disjoint(&self.album_artist_stripped)
+            || self
+                .album_sub
+                .as_ref()
+                .is_some_and(|sub| release_base.contains(sub))
+            || before_subtitle_key(release_title).is_some_and(|sub| {
+                self.album_base.contains(&sub) || self.album_artist_stripped.contains(&sub)
+            });
+        loose.then_some(TitleMatch::Loose)
+    }
+}
+
+/// Title key before a `: ` subtitle (`Album 2: Chill Beats` -> `album 2`),
+/// requiring at least two characters to block single-character collisions
+/// such as `"1"` or `"a"`.
+fn before_subtitle_key(title: &str) -> Option<String> {
+    let (main, _) = title.split_once(": ")?;
+    let key = title_key(main);
+    (key.chars().count() >= 2).then_some(key)
 }
 
 /// Whether two titles share a title form, as the proofs compare them.
@@ -1269,15 +1370,12 @@ pub(crate) fn same_title(left: &str, right: &str) -> bool {
     !non_empty_forms(left).is_disjoint(&non_empty_forms(right))
 }
 
-/// Non-empty title keys for `title`, its stripped edition form and the
-/// title before a `: ` subtitle (`Album 2: Chill Beats`), so an empty or
-/// whitespace-only string never matches anything.
+/// Non-empty title keys for `title` and its stripped edition form, so an
+/// empty or whitespace-only string never matches anything.
 fn non_empty_forms(title: &str) -> BTreeSet<String> {
-    let before_subtitle = title.split_once(": ").map(|(main, _)| main.to_owned());
     title_forms(title)
-        .into_iter()
-        .chain(before_subtitle)
-        .map(|form| title_key(&form))
+        .iter()
+        .map(|form| title_key(form))
         .filter(|key| !key.is_empty())
         .collect()
 }
@@ -1463,9 +1561,26 @@ mod tests {
 
     #[test]
     fn album_titles_agree_across_subtitles_artist_names_and_ordinals() {
-        assert!(same_title("Album 2: Chill Beats", "Album 2"));
         assert!(same_title("Latitude 42º", "Latitude 42°"));
-        assert!(!same_title("Album 2: Chill Beats", "Chill Beats"));
+        assert!(
+            !same_title("Album 2: Chill Beats", "Album 2"),
+            "non-ISRC title comparison stays strict on colon subtitles"
+        );
+        assert!(
+            !same_title("Part 1: Overture", "Part 1: Finale"),
+            "track/listing title comparison must not strip colon subtitles"
+        );
+        assert_eq!(
+            title_key("Symphony Nº 5"),
+            title_key("Symphony No. 5"),
+            "ordinal sign after a letter stays an ordinal, not a degree"
+        );
+        assert_eq!(
+            title_key("Symphony Nº 5"),
+            title_key("Symphony № 5"),
+            "ordinal sign after N matches numero sign"
+        );
+
         let album = SpotifyAlbum {
             title: "8 Great Hits Aurora Current".to_owned(),
             artist: "Aurora Current".to_owned(),
@@ -1474,14 +1589,74 @@ mod tests {
             songs: BTreeSet::new(),
             isrcs: BTreeSet::new(),
         };
-        assert!(album_forms(&album).contains(&title_key("8 Great Hits")));
+        let matcher = AlbumTitleMatcher::new(&album);
+        assert_eq!(
+            matcher.match_release("8 Great Hits Aurora Current"),
+            Some(TitleMatch::Exact)
+        );
+        assert_eq!(
+            matcher.match_release("8 Great Hits"),
+            Some(TitleMatch::Loose)
+        );
+        assert_eq!(
+            matcher.match_release("8 Great Hits: Greatest Collection"),
+            Some(TitleMatch::Loose)
+        );
+
         let named = SpotifyAlbum {
             title: "Aurora Current".to_owned(),
+            ..album.clone()
+        };
+        let named_matcher = AlbumTitleMatcher::new(&named);
+        assert_eq!(
+            named_matcher.match_release("Aurora Current"),
+            Some(TitleMatch::Exact)
+        );
+        assert_eq!(
+            named_matcher.match_release(""),
+            None,
+            "a title that is only the artist's name keeps its name"
+        );
+
+        let subtitled = SpotifyAlbum {
+            title: "Album 2: Chill Beats".to_owned(),
+            ..album.clone()
+        };
+        let sub_matcher = AlbumTitleMatcher::new(&subtitled);
+        assert_eq!(
+            sub_matcher.match_release("Album 2"),
+            Some(TitleMatch::Loose)
+        );
+        assert_eq!(sub_matcher.match_release("Chill Beats"), None);
+
+        let bare = SpotifyAlbum {
+            title: "Album 2".to_owned(),
+            ..album.clone()
+        };
+        let bare_matcher = AlbumTitleMatcher::new(&bare);
+        assert_eq!(
+            bare_matcher.match_release("Album 2: Chill Beats"),
+            Some(TitleMatch::Loose)
+        );
+
+        let vol1 = SpotifyAlbum {
+            title: "Greatest Hits: Vol. 1".to_owned(),
+            ..album.clone()
+        };
+        assert_eq!(
+            AlbumTitleMatcher::new(&vol1).match_release("Greatest Hits: Vol. 2"),
+            None,
+            "subtitle stripping is strictly one-sided"
+        );
+
+        let short_prefix = SpotifyAlbum {
+            title: "1: Prologue".to_owned(),
             ..album
         };
-        assert!(
-            !album_forms(&named).contains(""),
-            "a title that is only the artist's name keeps its name"
+        assert_eq!(
+            AlbumTitleMatcher::new(&short_prefix).match_release("1"),
+            None,
+            "single-character prefix before colon is too short to strip"
         );
     }
 
@@ -1527,7 +1702,96 @@ mod tests {
         let proven = by_isrc(&reads(&view), &album).await.expect("mb answers");
         assert!(
             proven.contains_key(GROUP_A),
-            "a subtitle after a colon is a title form"
+            "a subtitle after a colon is a loose ISRC title form"
+        );
+
+        let mut trailing_artist = album.clone();
+        trailing_artist.title = "Night Signals Aurora Current".to_owned();
+        trailing_artist.artist = "Aurora Current".to_owned();
+        let proven = by_isrc(&reads(&view), &trailing_artist)
+            .await
+            .expect("mb answers");
+        assert!(
+            proven.contains_key(GROUP_A),
+            "a trailing copy of the artist's name is a loose ISRC title form"
+        );
+
+        let tie_wire = Arc::new(ScriptedWire::new());
+        tie_wire.answer(
+            &format!("{MB_ROOT}/recording"),
+            200,
+            JSON_HEADER,
+            format!(
+                r#"{{"recordings":[{{"id":"5907a1b0-0000-4000-8000-000000000201","title":"Signal","releases":[
+                    {{"id":"{REL_1}","title":"Night Signals","track-count":12,"release-group":{{"id":"{GROUP_A}","title":"Night Signals","primary-type":"Album","secondary-types":[]}}}},
+                    {{"id":"{REL_2}","title":"Night Signals: Music From the Series","track-count":12,"release-group":{{"id":"{GROUP_B}","title":"Night Signals: Music From the Series","primary-type":"Album","secondary-types":["Soundtrack"]}}}},
+                    {{"id":"{REL_3}","title":"Greatest Hits: Vol. 2","track-count":12,"release-group":{{"id":"{GROUP_B}","title":"Greatest Hits: Vol. 2","primary-type":"Album","secondary-types":["Compilation"]}}}}
+                ]}}]}}"#
+            ),
+        );
+        let tie_view = scripted_view(tie_wire);
+
+        let mut exact_vs_loose = album.clone();
+        exact_vs_loose.title = "Night Signals".to_owned();
+        let proven = by_isrc(&reads(&tie_view), &exact_vs_loose)
+            .await
+            .expect("mb answers");
+        assert_eq!(
+            proven.keys().cloned().collect::<Vec<_>>(),
+            vec![GROUP_A.to_owned()],
+            "exact title match must beat loose subtitle match"
+        );
+
+        let mut vol_conflict = album.clone();
+        vol_conflict.title = "Greatest Hits: Vol. 1".to_owned();
+        let proven = by_isrc(&reads(&tie_view), &vol_conflict)
+            .await
+            .expect("mb answers");
+        assert!(
+            proven.is_empty(),
+            "two different colon subtitles must never match each other"
+        );
+
+        let comp_wire = Arc::new(ScriptedWire::new());
+        comp_wire.answer(
+            &format!("{MB_ROOT}/recording"),
+            200,
+            JSON_HEADER,
+            format!(
+                r#"{{"recordings":[{{"id":"5907a1b0-0000-4000-8000-000000000201","title":"Signal","artist-credit":[{{"name":"Foo","artist":{{"id":"5907a1b0-0000-4000-8000-000000000401","name":"Foo"}}}}],"releases":[
+                    {{"id":"{REL_1}","title":"Foo","status":"Official","date":"1997-02-10","track-count":12,"artist-credit":[{{"name":"Foo","artist":{{"id":"5907a1b0-0000-4000-8000-000000000401","name":"Foo"}}}}],"release-group":{{"id":"{GROUP_A}","title":"Foo","primary-type":"Album","secondary-types":[]}}}}
+                ]}}]}}"#
+            ),
+        );
+        let comp_view = scripted_view(comp_wire);
+
+        let mut comp_album = album.clone();
+        comp_album.title = "Foo: The Best Of".to_owned();
+        comp_album.artist = "Foo".to_owned();
+        comp_album.kind = Some("compilation".to_owned());
+        let (comp_proven, comp_hits) = isrc_search(&reads(&comp_view), &comp_album)
+            .await
+            .expect("mb answers");
+        let recording_hits: Vec<RecordingSearchHit> =
+            comp_hits.into_iter().map(|(_, hit)| hit).collect();
+        let own = pick_own_group(&comp_album, &recording_hits);
+        assert_eq!(
+            (
+                comp_proven.is_empty(),
+                own.as_ref().map(|group| group.group.as_str())
+            ),
+            (true, Some(GROUP_A)),
+            "loose subtitle match must not prove a compilation as a plain studio album or veto pick_own_group"
+        );
+
+        let mut studio_album = comp_album;
+        studio_album.kind = Some("album".to_owned());
+        let studio_proven = by_isrc(&reads(&comp_view), &studio_album)
+            .await
+            .expect("mb answers");
+        assert!(
+            studio_proven.contains_key(GROUP_A),
+            "non-compilation albums still prove studio albums via loose subtitle match"
         );
     }
 
