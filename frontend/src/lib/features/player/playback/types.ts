@@ -35,7 +35,19 @@ export type TrackView = components['schemas']['TrackView'];
 export type PlaybackState =
 	'idle' | 'loading' | 'playing' | 'paused' | 'ended' | 'buffering' | 'error';
 
-export type SourceType = 'youtube' | 'local' | 'jellyfin' | 'navidrome' | 'plex';
+export type SourceType = 'youtube' | 'local' | 'jellyfin' | 'navidrome' | 'plex' | 'preview';
+
+/** Sources that report plays, scrobbles and now-playing presence (never 30s previews). */
+export type ReportableSource = Exclude<SourceType, 'preview'>;
+
+/** Error code raised by `PreviewAudioSource` when no 30s preview can be resolved. */
+export const PREVIEW_UNAVAILABLE = 'PREVIEW_UNAVAILABLE';
+
+/** Active Queue DJ personality modes accepted by `POST /api/v3/sound/dj/picks`. */
+export type QueueDjMode = components['schemas']['QueueDjMode'];
+
+/** Full Queue DJ selector state, including `off`. */
+export type QueueDjSelection = 'off' | QueueDjMode;
 
 export type QueueOrigin = 'context' | 'manual';
 
@@ -157,14 +169,28 @@ export interface QueueItem {
 	queueOrigin?: QueueOrigin;
 	/** Its number among all songs put in a queue on this page: the same song twice is two entries. */
 	entry?: number;
+	/** Stable unique identifier assigned when the item enters the queue. */
+	entryId?: string;
 	/** Stable playlist-level track identifier that survives source changes. */
 	playlistTrackId?: string;
-	/** 30s preview stream (radio preview tier): never scrobbled/reported, fades out. */
+	/** 30s preview stream (radio or Scout preview tier): never scrobbled/reported, fades out. */
 	isPreview?: boolean;
 	/** What the queue this item joined was started from; unset reads `unknown`. */
 	playedFrom?: PlayedFrom;
 	/** Why a station put it there. */
 	reason?: RadioReason | null;
+	/** Queue DJ personality that inserted this item, when added by a Queue DJ. */
+	djMode?: QueueDjMode;
+	/** Short evidence-backed trace from a Queue DJ pick. */
+	djTrace?: string;
+	/** Batch id grouping items inserted in one atomic Queue DJ edit. */
+	djBatchId?: string;
+	/** Lazy track-preview lookup query resolved at play time by `PreviewAudioSource`. */
+	discoverPreviewQuery?: { artist: string; title: string };
+	/** Where a Scout or library track stands relative to the caller's library. */
+	libraryPlace?: 'in_library' | 'on_server' | 'not_held';
+	/** Owning local album id for `on_server` tracks so one-click Add targets the local album. */
+	localAlbumId?: string;
 }
 
 /** Why a station put a track on: its line, and the seed track for one found by sound. */

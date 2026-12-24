@@ -41,6 +41,8 @@
 		source?: Snippet<[number]>;
 		/** Songs that will not play in their turn. */
 		dimmed?: (position: number) => boolean;
+		/** Hide row duration below 420px so inline action buttons leave room for the title. */
+		compactTime?: (position: number) => boolean;
 		next?: Snippet;
 		nextHeight?: number;
 		/** How many played songs show above the playing one as the list opens, in place of centring it. */
@@ -62,6 +64,7 @@
 		marks,
 		source,
 		dimmed = () => false,
+		compactTime = () => false,
 		next,
 		nextHeight = 32,
 		above
@@ -313,12 +316,21 @@
 
 				<div class="min-w-0 flex-1">
 					<p class="dn-queue-title truncate">
-						{#if item.reason?.seed_track_id}
-							<AudioWaveform class="dn-queue-sound" role="img" aria-label="Found by sound" />
+						{#if item.reason?.seed_track_id || item.djMode}
+							<AudioWaveform
+								class="dn-queue-sound"
+								role="img"
+								aria-label={item.djMode ? 'Picked by Queue DJ' : 'Found by sound'}
+							/>
 						{/if}{item.trackName || item.albumName}
 					</p>
-					<p class="dn-queue-artist flex text-xs text-muted">
+					<p class="dn-queue-artist flex min-w-0 items-baseline text-xs text-muted">
 						<span class="truncate">{item.artistName}</span>
+						{#if item.djTrace}
+							<span class="dn-queue-trace min-w-0 truncate" title={item.djTrace}>
+								&nbsp;·&nbsp;{item.djTrace}
+							</span>
+						{/if}
 						{@render note?.(position)}
 					</p>
 				</div>
@@ -328,7 +340,9 @@
 				{/if}
 				{@render marks?.(position)}
 				{#if item.duration}
-					<span class="dn-queue-time">{formatDurationSec(item.duration, '')}</span>
+					<span class="dn-queue-time" class:dn-queue-time--compact={compactTime(position)}>
+						{formatDurationSec(item.duration, '')}
+					</span>
 				{/if}
 				{@render source?.(position)}
 
@@ -419,6 +433,9 @@
 		vertical-align: -0.125rem;
 		color: var(--color-secondary);
 	}
+	.dn-queue-trace {
+		color: var(--color-secondary);
+	}
 	.dn-queue-pos,
 	.dn-queue-handle {
 		display: grid;
@@ -451,6 +468,11 @@
 		font-size: 0.75rem;
 		font-variant-numeric: tabular-nums;
 		color: var(--dn-muted);
+	}
+	@media (max-width: 420px) {
+		.dn-queue-time--compact {
+			display: none;
+		}
 	}
 	/* the remove button shows on hover and focus, and always on touch */
 	.dn-queue-row :global(.dn-queue-remove) {

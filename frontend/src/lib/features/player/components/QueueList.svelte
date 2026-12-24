@@ -6,6 +6,7 @@
 	`oncleared`, which shuts the drawer.
 -->
 <script lang="ts">
+	import type { Component } from 'svelte';
 	import { formatLabel } from '$lib/features/player/state/failureNotes';
 	import { playerStore, type UnplayableReason } from '$lib/features/player/state/player.svelte';
 	import { toastStore } from '$lib/stores/toast';
@@ -17,6 +18,10 @@
 	import QueueRows from '$lib/features/player/components/QueueRows.svelte';
 	import type { QueueItem } from '$lib/features/player/playback/types';
 	import { skipByRating, skippedRating } from '$lib/features/player/state/skipByRating.svelte';
+	import { useIntegrationStatus } from '$lib/features/home/queries/home.svelte';
+	import { createKeepActions, keepTargetFor } from '$lib/features/player/state/keepTrack.svelte';
+	import { addLabel, addWord } from '$lib/features/library/state/place';
+	import { authStore } from '$lib/stores/authStore.svelte';
 
 	interface Props {
 		/** Called after Clear, which ends the reason to keep the queue open. */
@@ -30,8 +35,30 @@
 		jellyfin: 'Jellyfin',
 		navidrome: 'Navidrome',
 		plex: 'Plex',
-		youtube: 'YT'
+		youtube: 'YT',
+		preview: 'Preview'
 	};
+
+	const integrations = useIntegrationStatus();
+	const soundAnalysisEnabled = $derived(integrations.current.sound_analysis);
+
+	let QueueDjBarComponent = $state<Component | null>(null);
+	$effect(() => {
+		if (!soundAnalysisEnabled || QueueDjBarComponent) return;
+		let active = true;
+		void import('./QueueDjBar.svelte').then((mod) => {
+			if (active) QueueDjBarComponent = mod.default;
+		});
+		return () => {
+			active = false;
+		};
+	});
+
+	const keepActions = createKeepActions();
+
+	function scoutTarget(item: QueueItem | undefined) {
+		return item?.djMode === 'scout' ? keepTargetFor(item, true) : null;
+	}
 
 	const queue = $derived(playerStore.queue);
 	const currentIndex = $derived(playerStore.currentIndex);
@@ -106,23 +133,50 @@
 		</Button>
 	</div>
 
+	{#if soundAnalysisEnabled && QueueDjBarComponent}
+		<QueueDjBarComponent />
+	{/if}
+
 	<!-- A song keeps its entry when its source changes. Songs kept from a shared queue have none. -->
 	<QueueRows
 		{items}
 		{current}
 		playing={playerStore.isPlaying}
 		label="Queue tracks"
-		keyOf={(position) => items[position].entry ?? items[position]}
+		keyOf={(position) => items[position].entryId ?? items[position].entry ?? items[position]}
 		onplay={(position) => playerStore.jumpToTrack(displayOrder[position])}
 		onmove={move}
 		onremove={remove}
 		removable={(position) => !(position === current && playerStore.isPlaying)}
 		dimmed={(position) => skipsAt(position) !== null}
+		compactTime={(position) => scoutTarget(items[position]) !== null}
 	>
 		{#snippet marks(position)}
 			{@const item = items[position]}
+			{@const target = scoutTarget(item)}
 			{@const rated = skipsAt(position)}
 			{@const unplayable = playerStore.unplayableReasonFor(item)}
+			{#if target}
+				{@const done = keepActions.isKept(target)}
+				<Button
+					variant="outline"
+					size="xs"
+					disabled={done}
+					aria-label={target.addLocalAlbum
+						? addLabel(item.albumName || item.trackName)
+						: `Keep ${item.albumName || item.trackName}`}
+					onclick={(e: MouseEvent) => {
+						e.stopPropagation();
+						keepActions.trigger(item, target);
+					}}
+				>
+					{#if target.addLocalAlbum}
+						{done ? (authStore.restricted ? 'Requested' : 'Added') : addWord()}
+					{:else}
+						{done ? 'Requested' : 'Keep'}
+					{/if}
+				</Button>
+			{/if}
 			{#if rated !== null}
 				<span class="inline-flex" title={rated > 0 ? `Rated ${rated}★` : 'Not rated'}>
 					<StatusChip size="xs">Skips</StatusChip>
@@ -135,7 +189,10 @@
 			{/if}
 		{/snippet}
 		{#snippet source(position)}
-			<StatusChip size="xs">{sourceLabels[items[position].sourceType]}</StatusChip>
+			{@const item = items[position]}
+			<StatusChip size="xs" tone={item.sourceType === 'preview' ? 'sound' : 'neutral'}>
+				{item.libraryPlace === 'on_server' ? 'Server' : sourceLabels[item.sourceType]}
+			</StatusChip>
 		{/snippet}
 	</QueueRows>
 

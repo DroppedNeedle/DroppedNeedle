@@ -93,20 +93,26 @@ export const getLocalAlbumsV3Query = (
 
 export const getLocalSuggestionsV3Query = (
 	getDecade: Getter<number | undefined>,
-	getLimit: Getter<number> = () => 16
+	getLimit: Getter<number> = () => 16,
+	getSeedTrackId: Getter<string | undefined> = () => undefined
 ) =>
 	createQuery(() => {
 		const decade = getDecade() ?? null;
 		const limit = getLimit();
+		const seedTrackId = getSeedTrackId() ?? null;
 		return queryOptions({
 			// crate should feel alive, never serve stale
 			staleTime: STALE_LIVE,
 			gcTime: 0,
-			queryKey: LOCAL_KEYS.suggestions(authStore.user?.id, limit, decade),
+			queryKey: LOCAL_KEYS.suggestions(authStore.user?.id, limit, decade, seedTrackId),
 			queryFn: ({ signal }) =>
 				api.v3.GET(
 					v3('/api/v3/library/suggestions', {
-						query: decade === null ? { limit } : { limit, decade }
+						query: {
+							limit,
+							...(decade !== null ? { decade } : {}),
+							...(seedTrackId !== null ? { seed_track_id: seedTrackId } : {})
+						}
 					}),
 					{
 						signal

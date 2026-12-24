@@ -140,7 +140,7 @@ function placed(session: StoredSession): { save: PlayQueueSave; at: number[] } |
 	for (const index of order) {
 		const item = queue[index];
 		const id = item?.sourceType === 'local' ? item.trackSourceId : item?.sourceIds?.local;
-		if (!id || item?.isPreview) continue;
+		if (!id || item?.isPreview || item?.sourceType === 'preview') continue;
 		ids.push(id);
 		at.push(index);
 	}

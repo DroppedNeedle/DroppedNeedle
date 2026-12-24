@@ -66,6 +66,8 @@ export function searchTrackToCrateTrack(item: SearchItemV3): CrateTrack | null {
 		),
 		format: detail.format,
 		year: item.year,
+		track_number: detail.track_number,
+		disc_number: detail.disc_number,
 		duration_seconds: detail.duration_seconds,
 		reason: 'surprise'
 	};
@@ -84,6 +86,8 @@ export function suggestionToCrateTrack(suggestion: SuggestionTrackV3): CrateTrac
 		cover_url: libraryCoverPath(suggestion.album_id, suggestion.art_missing),
 		format: suggestion.format,
 		year: suggestion.year,
+		track_number: suggestion.track_number ?? null,
+		disc_number: suggestion.disc_number ?? null,
 		duration_seconds: suggestion.duration_seconds,
 		reason: suggestion.reason
 	};

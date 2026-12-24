@@ -22,8 +22,12 @@ export const LOCAL_KEYS = {
 		key(userScope(userId), 'local', 'albums', params),
 	recent: (userId: UserId, limit: number | null) =>
 		key(userScope(userId), 'local', 'recent', limit),
-	suggestions: (userId: UserId, limit: number, decade: number | null) =>
-		key(userScope(userId), 'local', 'suggestions', limit, decade),
+	suggestions: (
+		userId: UserId,
+		limit: number,
+		decade: number | null,
+		seedTrackId: string | null = null
+	) => key(userScope(userId), 'local', 'suggestions', limit, decade, seedTrackId),
 	search: (userId: UserId, term: string) => key(userScope(userId), 'local', 'search', term),
 	decades: (userId: UserId) => key(userScope(userId), 'local', 'decades'),
 	stats: (userId: UserId) => key(userScope(userId), 'local', 'stats'),

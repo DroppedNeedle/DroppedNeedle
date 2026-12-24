@@ -168,6 +168,7 @@ export function createTransition(hooks: TransitionHooks) {
 	}
 
 	function dropPreload(): void {
+		clearArm();
 		if (!next) return;
 		next.source.destroy();
 		next = null;

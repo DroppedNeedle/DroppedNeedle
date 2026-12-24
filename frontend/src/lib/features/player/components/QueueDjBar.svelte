@@ -1,0 +1,145 @@
+<!--
+	Compact Queue DJ bar ("Tape Personalities") mounted lazily inside the Queue
+	tab when Sound Analysis is enabled. Lets the listener pick one personality
+	(Off, Bridge, Freeze, Deep Cut, Lineage, Scout), see honest live status in a
+	fixed-height row with zero layout jump, undo the last DJ insertion, and toggle
+	30s previews when Scout is active.
+-->
+<script lang="ts">
+	import { onMount } from 'svelte';
+	import { AudioWaveform, Undo2 } from 'lucide-svelte';
+	import Button from '$lib/ui/Button.svelte';
+	import StatusChip from '$lib/ui/StatusChip.svelte';
+	import ToggleRow from '$lib/ui/ToggleRow.svelte';
+	import { QUEUE_DJ_MODES, queueDj } from '$lib/features/player/state/queueDj.svelte';
+
+	onMount(() => {
+		queueDj.ensureRunning();
+	});
+
+	const isActive = $derived(queueDj.mode !== 'off');
+</script>
+
+<section class="dn-dj-bar border-b border-line px-4 py-2.5" aria-label="Queue DJ">
+	<div class="flex min-h-6 items-center gap-2">
+		<AudioWaveform class="size-3.5 shrink-0 text-secondary" aria-hidden="true" />
+		<span class="dn-dj-bar__heading">Queue DJ</span>
+		{#if isActive}
+			<StatusChip tone="sound" size="xs">
+				{queueDj.jamPaused ? 'Paused' : queueDj.activeLabel}
+			</StatusChip>
+		{/if}
+		<span class="flex-1"></span>
+		{#if queueDj.canUndo && !queueDj.jamPaused}
+			<Button
+				variant="ghost"
+				size="xs"
+				icon={Undo2}
+				title={queueDj.lastUndoLabel ?? 'Undo last DJ picks'}
+				onclick={() => queueDj.undo()}
+			>
+				Undo
+			</Button>
+		{/if}
+	</div>
+
+	<div class="dn-dj-bar__pills" role="group" aria-label="Queue DJ mode">
+		{#each QUEUE_DJ_MODES as option (option.id)}
+			{@const selected = queueDj.mode === option.id}
+			<Button
+				variant="neutral"
+				size="xs"
+				pill
+				active={selected}
+				aria-pressed={selected}
+				title={option.hint}
+				class="dn-dj-pill shrink-0 {option.id !== 'off' ? 'dn-dj-pill--sound' : ''}"
+				onclick={() => queueDj.setMode(option.id)}
+			>
+				{option.label}
+			</Button>
+		{/each}
+	</div>
+
+	<div class="mt-1.5 flex h-5 items-center gap-2 text-xs text-muted" role="status">
+		<span class="min-w-0 truncate" title={queueDj.statusLine}>{queueDj.statusLine}</span>
+		{#if queueDj.canRelockFreeze}
+			<Button variant="caps-link" size="xs" class="shrink-0" onclick={() => queueDj.relockFreeze()}>
+				Re-lock
+			</Button>
+		{/if}
+	</div>
+
+	{#if queueDj.mode === 'scout' && !queueDj.jamPaused}
+		<div class="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 border-t border-line/70 pt-2">
+			<ToggleRow
+				leading
+				label="Include 30s previews"
+				bind:checked={
+					() => queueDj.scoutIncludePreviews, (on) => queueDj.setScoutIncludePreviews(on)
+				}
+			/>
+			<span class="text-xs text-muted">Off plays full tracks on the server</span>
+		</div>
+	{/if}
+</section>
+
+<style>
+	.dn-dj-bar__heading {
+		font-family: var(--font-mono);
+		font-size: 0.6875rem;
+		font-weight: 700;
+		letter-spacing: 0.2em;
+		text-transform: uppercase;
+		color: var(--dn-muted);
+	}
+
+	.dn-dj-bar__pills {
+		display: flex;
+		flex-wrap: nowrap;
+		gap: 0.375rem;
+		margin-top: 0.5rem;
+		overflow-x: auto;
+		scrollbar-width: none;
+		padding-block: 0.125rem;
+	}
+	.dn-dj-bar__pills::-webkit-scrollbar {
+		display: none;
+	}
+	@media (min-width: 640px) {
+		.dn-dj-bar__pills {
+			flex-wrap: wrap;
+			overflow-x: visible;
+		}
+	}
+
+	.dn-dj-bar :global(.dn-dj-pill) {
+		position: relative;
+	}
+	.dn-dj-bar :global(.dn-dj-pill.btn-active) {
+		--btn-bg: var(--dn-selected);
+		--btn-fg: var(--color-base-content);
+		--btn-border: var(--dn-edge);
+		background-color: var(--dn-selected);
+		border-color: var(--dn-edge);
+		border-width: 2px;
+	}
+	.dn-dj-bar :global(.dn-dj-pill--sound.btn-active) {
+		--btn-bg: var(--dn-selected);
+		--btn-fg: var(--color-secondary);
+		--btn-border: var(--color-secondary);
+		background-color: var(--dn-selected);
+		color: var(--color-secondary);
+		border-color: var(--color-secondary);
+		border-width: 2px;
+	}
+
+	/* 44px minimum touch target on coarse pointers without expanding pill visuals */
+	@media (pointer: coarse) {
+		.dn-dj-bar :global(.dn-dj-pill::before) {
+			position: absolute;
+			inset: -0.625rem -0.25rem;
+			content: '';
+		}
+	}
+</style>

@@ -4,7 +4,7 @@ import { queryClient } from '$lib/queries/QueryClient';
 import { applyEffectsIn, playbackRecorded } from '$lib/queries/effects';
 import { getScrobblePreferencesQueryOptions } from '$lib/features/profile/queries/scrobble-preferences.svelte';
 import type { components } from '$lib/api/v3/openapi';
-import type { PlayEnd, PlayedFrom, SourceType } from '$lib/features/player/playback/types';
+import type { PlayEnd, PlayedFrom, ReportableSource } from '$lib/features/player/playback/types';
 import {
 	reportPlaybackEvent,
 	sendScrobbleNowPlaying,
@@ -60,7 +60,7 @@ export function makeNowPlayingSubmission(
 	trackName: string,
 	albumName: string,
 	durationMs: number,
-	source: SourceType
+	source: ReportableSource
 ): NowPlayingSubmission {
 	return {
 		track_name: trackName,
@@ -76,7 +76,7 @@ export interface CompletedPlay {
 	artistName: string;
 	trackName: string;
 	albumName: string;
-	sourceType: SourceType;
+	sourceType: ReportableSource;
 	trackSourceId?: string;
 	recordingMbid?: string;
 }
@@ -177,7 +177,7 @@ function createScrobbleManager() {
 		trackName: string,
 		albumName: string,
 		durationMs: number,
-		source: SourceType
+		source: ReportableSource
 	): Promise<void> {
 		try {
 			const body = makeNowPlayingSubmission(artistName, trackName, albumName, durationMs, source);
@@ -269,33 +269,31 @@ function createScrobbleManager() {
 			}
 
 			// The player moved on to another play, or has none.
-			if (track && (track.playId !== playId || !np?.trackName || np.isPreview)) {
+			const isPreview = Boolean(np?.isPreview || np?.sourceType === 'preview');
+			if (track && (track.playId !== playId || !np?.trackName || isPreview)) {
 				endPlay(playerStore.playEnd);
 			}
 
-			if (np?.isPreview) {
-				// 30s radio previews are tastes, not listens: never scrobbled
+			if (!np || isPreview || np.sourceType === 'preview') {
+				// 30s previews are tastes, not listens: never scrobbled or recorded as plays.
 				track = null;
-				if (status !== 'idle') status = 'idle';
-				if (progressInterval) {
-					clearInterval(progressInterval);
-					progressInterval = null;
+				if (status !== 'idle') {
+					status = 'idle';
+					if (!np) lastServiceDetail = null;
 				}
+				stopInterval();
 				return;
 			}
 
-			if (!np || !np.trackName || !np.artistName) {
-				if (!np || !np.trackName) {
+			if (!np.trackName || !np.artistName) {
+				if (!np.trackName) {
 					track = null;
 					if (status !== 'idle') {
 						status = 'idle';
 						lastServiceDetail = null;
 					}
 				}
-				if (progressInterval) {
-					clearInterval(progressInterval);
-					progressInterval = null;
-				}
+				stopInterval();
 				return;
 			}
 
@@ -351,7 +349,15 @@ function createScrobbleManager() {
 				const currentDurationMs = Math.round(playerStore.duration * 1000);
 				const currentNp = playerStore.nowPlaying;
 
-				if (!currentNp || !currentNp.trackName || !playerStore.isPlaying) return;
+				if (
+					!currentNp ||
+					!currentNp.trackName ||
+					currentNp.isPreview ||
+					currentNp.sourceType === 'preview' ||
+					!playerStore.isPlaying
+				) {
+					return;
+				}
 
 				if (currentDurationMs > 0 && track.durationMs === 0) {
 					track.durationMs = currentDurationMs;

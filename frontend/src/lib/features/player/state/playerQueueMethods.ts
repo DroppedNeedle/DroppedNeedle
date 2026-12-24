@@ -2,9 +2,37 @@ import type { QueueItem, SourceType } from '$lib/features/player/playback/types'
 import { toastStore } from '$lib/stores/toast';
 import { changeItemSource, updateItemByPlaylistTrackId } from './playerPlaybackMethods';
 import { reorderItems } from './playerQueueOps';
-import { showQueueMutationToast, stampOrigin } from './playerUtils';
+import { nextEntryId, showQueueMutationToast, stampOrigin } from './playerUtils';
 import { radioSession } from './radioSession.svelte';
 import type { SharedQueue } from './sharedQueue.svelte';
+
+/** Maximum additive DJ/queue edits kept on the entry-ID Undo stack. */
+export const MAX_UNDO = 5;
+
+export interface QueueEdit {
+	/** Human-readable label shown for this Undo step. */
+	label?: string;
+	/** Insert `insert` immediately after the item with this `entryId` in play order. */
+	insertAfterEntryId?: string;
+	/** Or insert at an explicit play-order position (clamped strictly after current). */
+	insertAt?: number;
+	/** Items to insert into the upcoming queue. */
+	insert?: QueueItem[];
+	/** Upcoming entry IDs to remove (never removes the playing or already-played tracks). */
+	removeEntryIds?: readonly string[];
+	/** Whether inserted entry IDs push onto the Undo stack (default `true`). */
+	recordUndo?: boolean;
+}
+
+export interface QueueEditResult {
+	insertedEntryIds: string[];
+	removedEntryIds: string[];
+}
+
+interface UndoEntry {
+	label: string;
+	insertedEntryIds: string[];
+}
 
 export interface QueueState {
 	queue: QueueItem[];
@@ -29,6 +57,24 @@ interface QueueHolder {
 	load(index: number): void;
 	start(items: QueueItem[]): void;
 	stop(): void;
+	/** Optional notification when the additive Undo stack changes. */
+	onUndoChange?: () => void;
+}
+
+/** Play order as queue indices (matching `shuffleOrder` when shuffle is active). */
+function playOrderOf(state: QueueState): number[] {
+	if (state.shuffleEnabled && state.shuffleOrder.length === state.queue.length) {
+		return state.shuffleOrder;
+	}
+	return state.queue.map((_, i) => i);
+}
+
+/** Queue indices strictly after `currentIndex` in the active play order. */
+function upcomingIndexSet(state: QueueState): Set<number> {
+	const order = playOrderOf(state);
+	const currentPos = order.indexOf(state.currentIndex);
+	if (currentPos < 0) return new Set();
+	return new Set(order.slice(currentPos + 1));
 }
 
 /** `state` without the item at `index`; when that one was playing, the item after it is current. */
@@ -48,6 +94,188 @@ function without(state: QueueState, index: number): QueueState {
 
 /** The edits of a player's queue. None uses `this`, so each can be passed on by itself. */
 export function createQueueEdits(holder: QueueHolder) {
+	let undoStack: UndoEntry[] = [];
+
+	function upcomingEntryIds(state: QueueState): Set<string> {
+		const ids = new Set<string>();
+		for (const idx of upcomingIndexSet(state)) {
+			const eid = state.queue[idx]?.entryId;
+			if (eid) ids.add(eid);
+		}
+		return ids;
+	}
+
+	function clearUndo(): void {
+		if (undoStack.length === 0) return;
+		undoStack = [];
+		holder.onUndoChange?.();
+	}
+
+	/**
+	 * Atomically removes upcoming `removeEntryIds` and/or inserts `insert` into
+	 * play order without resetting or interrupting the currently playing track.
+	 */
+	function applyQueueEdit(edit: QueueEdit): QueueEditResult {
+		const state = holder.read();
+		if (state.queue.length === 0) {
+			return { insertedEntryIds: [], removedEntryIds: [] };
+		}
+
+		let newQueue = [...state.queue];
+		let newCurrentIndex = state.currentIndex;
+		let newShuffleOrder = state.shuffleEnabled ? [...state.shuffleOrder] : state.shuffleOrder;
+		const removedEntryIds: string[] = [];
+
+		if (edit.removeEntryIds && edit.removeEntryIds.length > 0) {
+			const wantRemove = new Set(edit.removeEntryIds);
+			const upcoming = upcomingIndexSet({
+				queue: newQueue,
+				currentIndex: newCurrentIndex,
+				shuffleEnabled: state.shuffleEnabled,
+				shuffleOrder: newShuffleOrder
+			});
+			const removedIndices = new Set<number>();
+			for (let idx = 0; idx < newQueue.length; idx++) {
+				const eid = newQueue[idx].entryId;
+				if (upcoming.has(idx) && eid && wantRemove.has(eid)) {
+					removedIndices.add(idx);
+					removedEntryIds.push(eid);
+				}
+			}
+			if (removedIndices.size > 0) {
+				const indexMap = new Map<number, number>();
+				let shift = 0;
+				for (let i = 0; i < newQueue.length; i++) {
+					if (removedIndices.has(i)) shift++;
+					else indexMap.set(i, i - shift);
+				}
+				newQueue = newQueue.filter((_, i) => !removedIndices.has(i));
+				newCurrentIndex = indexMap.get(newCurrentIndex) ?? 0;
+				if (state.shuffleEnabled) {
+					newShuffleOrder = newShuffleOrder
+						.filter((i) => !removedIndices.has(i))
+						.map((i) => indexMap.get(i)!);
+				}
+			}
+		}
+
+		const insertedEntryIds: string[] = [];
+		if (edit.insert && edit.insert.length > 0) {
+			const usedIds = new Set(
+				newQueue.map((item) => item.entryId).filter((id): id is string => Boolean(id))
+			);
+			const stamped = stampOrigin(edit.insert).map((item) => {
+				let eid = item.entryId ?? nextEntryId();
+				if (usedIds.has(eid)) eid = nextEntryId();
+				usedIds.add(eid);
+				return { ...item, entryId: eid };
+			});
+
+			const order = playOrderOf({
+				queue: newQueue,
+				currentIndex: newCurrentIndex,
+				shuffleEnabled: state.shuffleEnabled,
+				shuffleOrder: newShuffleOrder
+			});
+			const curPos = order.indexOf(newCurrentIndex);
+			const minPos = Math.max(0, curPos + 1);
+			let targetPlayPos = order.length;
+
+			if (edit.insertAfterEntryId) {
+				const anchorIdx = newQueue.findIndex((item) => item.entryId === edit.insertAfterEntryId);
+				const anchorPos = anchorIdx >= 0 ? order.indexOf(anchorIdx) : -1;
+				if (anchorPos >= 0) {
+					targetPlayPos = Math.max(minPos, anchorPos + 1);
+				}
+			} else if (edit.insertAt !== undefined) {
+				targetPlayPos = Math.max(minPos, Math.min(edit.insertAt, order.length));
+			}
+
+			if (!state.shuffleEnabled) {
+				newQueue.splice(targetPlayPos, 0, ...stamped);
+			} else {
+				const base = newQueue.length;
+				newQueue = [...newQueue, ...stamped];
+				const addedIndices = stamped.map((_, i) => base + i);
+				newShuffleOrder = [...newShuffleOrder];
+				newShuffleOrder.splice(targetPlayPos, 0, ...addedIndices);
+			}
+
+			for (const item of stamped) {
+				insertedEntryIds.push(item.entryId);
+			}
+		}
+
+		if (removedEntryIds.length === 0 && insertedEntryIds.length === 0) {
+			return { insertedEntryIds, removedEntryIds };
+		}
+
+		holder.set({
+			queue: newQueue,
+			currentIndex: newCurrentIndex,
+			shuffleOrder: newShuffleOrder
+		});
+		holder.persist();
+
+		if (insertedEntryIds.length > 0 && edit.recordUndo !== false) {
+			undoStack = [...undoStack, { label: edit.label ?? 'Queue edit', insertedEntryIds }].slice(
+				-MAX_UNDO
+			);
+			holder.onUndoChange?.();
+		}
+
+		return { insertedEntryIds, removedEntryIds };
+	}
+
+	/**
+	 * Undoes the newest additive queue edit by removing only its surviving
+	 * upcoming entry IDs in play order (safe under Shuffle and manual edits).
+	 */
+	function undoLastQueueEdit(): boolean {
+		const upcoming = upcomingEntryIds(holder.read());
+		while (undoStack.length > 0) {
+			const top = undoStack[undoStack.length - 1];
+			undoStack = undoStack.slice(0, -1);
+			const toRemove = top.insertedEntryIds.filter((id) => upcoming.has(id));
+			if (toRemove.length > 0) {
+				applyQueueEdit({ removeEntryIds: toRemove, recordUndo: false });
+				holder.onUndoChange?.();
+				return true;
+			}
+		}
+		holder.onUndoChange?.();
+		return false;
+	}
+
+	function canUndoQueueEdit(): boolean {
+		if (undoStack.length === 0) return false;
+		const upcoming = upcomingEntryIds(holder.read());
+		return undoStack.some((entry) => entry.insertedEntryIds.some((id) => upcoming.has(id)));
+	}
+
+	function lastUndoLabel(): string | null {
+		if (undoStack.length === 0) return null;
+		const upcoming = upcomingEntryIds(holder.read());
+		for (let i = undoStack.length - 1; i >= 0; i--) {
+			if (undoStack[i].insertedEntryIds.some((id) => upcoming.has(id))) {
+				return undoStack[i].label;
+			}
+		}
+		return null;
+	}
+
+	/** Patches an upcoming queue item by its stable `entryId`, never touching the current track. */
+	function patchQueueItemByEntryId(entryId: string, patch: Partial<QueueItem>): boolean {
+		const { queue, currentIndex } = holder.read();
+		const index = queue.findIndex((item) => item.entryId === entryId);
+		if (index < 0 || index === currentIndex) return false;
+		const newQueue = [...queue];
+		newQueue[index] = { ...newQueue[index], ...patch };
+		holder.set({ queue: newQueue });
+		holder.persist();
+		return true;
+	}
+
 	function append(items: QueueItem[]): void {
 		const { queue, shuffleEnabled, shuffleOrder } = holder.read();
 		holder.set({
@@ -168,6 +396,7 @@ export function createQueueEdits(holder: QueueHolder) {
 	}
 
 	function clearQueue(): void {
+		clearUndo();
 		radioSession.end();
 		const { queue, currentIndex } = holder.read();
 		const current = queue[currentIndex];
@@ -238,6 +467,12 @@ export function createQueueEdits(holder: QueueHolder) {
 		addMultipleToQueue,
 		playMultipleNext,
 		appendQueueSilent: own(appendQueueSilent),
+		applyQueueEdit: own(applyQueueEdit),
+		undoLastQueueEdit: own(undoLastQueueEdit),
+		canUndoQueueEdit,
+		lastUndoLabel,
+		clearUndo,
+		patchQueueItemByEntryId: own(patchQueueItemByEntryId),
 		regenerateShuffleOrder: own(regenerateShuffleOrder),
 		dropTracks: own(dropTracks),
 		removeFromQueue: own(removeFromQueue),

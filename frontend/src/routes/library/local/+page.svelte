@@ -8,6 +8,7 @@
 	import { authStore } from '$lib/stores/authStore.svelte';
 	import { setQueueMutationToastsSuppressed } from '$lib/features/player/state/playerUtils';
 	import { deckFocus } from '$lib/features/player/state/deckFocus.svelte';
+	import { useIntegrationStatus } from '$lib/features/home/queries/home.svelte';
 	import { withBasePath } from '$lib/utils/basePath';
 	import { libraryAlbumHref } from '$lib/utils/entityRoutes';
 	import { count, formatBytes } from '$lib/utils/formatting';
@@ -95,13 +96,30 @@
 		}, waitMs);
 	}
 
+	const integrations = useIntegrationStatus();
+	const soundAnalysisEnabled = $derived(integrations.current.sound_analysis);
+	const crateSeedTrackId = $derived(
+		soundAnalysisEnabled &&
+			playerStore.nowPlaying?.sourceType === 'local' &&
+			playerStore.nowPlaying.trackSourceId
+			? playerStore.nowPlaying.trackSourceId
+			: undefined
+	);
+	const crateTunedTo = $derived(
+		crateSeedTrackId ? (playerStore.nowPlaying?.trackName ?? null) : null
+	);
+
 	const recentQuery = getLocalRecentV3Query(() => 20);
 	const rediscoverQuery = getLocalAlbumsV3Query(() => ({
 		limit: 20,
 		sort: 'rediscover',
 		order: 'asc'
 	}));
-	const suggestionsQuery = getLocalSuggestionsV3Query(() => eraDecade);
+	const suggestionsQuery = getLocalSuggestionsV3Query(
+		() => eraDecade,
+		undefined,
+		() => crateSeedTrackId
+	);
 	// When the crate was last answered, with a mix or an error: the countdown runs from there.
 	const crateAnsweredAt = $derived(
 		Math.max(suggestionsQuery.dataUpdatedAt, suggestionsQuery.errorUpdatedAt)
@@ -149,8 +167,8 @@
 			trackName: t.title,
 			artistName: t.artist_name,
 			artistId: t.artist_id ?? undefined,
-			trackNumber: 0,
-			discNumber: 1,
+			trackNumber: t.track_number ?? 0,
+			discNumber: t.disc_number ?? 1,
 			albumId: t.album_mbid ?? t.album_id,
 			albumName: t.album_name,
 			coverUrl: crateCoverUrl(t),
@@ -348,6 +366,7 @@
 			<Turntable
 				stats={plateStats}
 				{reducedMotion}
+				{soundAnalysisEnabled}
 				onDropPlay={playCrateTrack}
 				onDropAlbum={(a) => playAlbum(a)}
 				onPlayAll={playAll}
@@ -370,6 +389,7 @@
 					refreshNonce={crateAnsweredAt}
 					refreshIntervalMs={CRATE_REFRESH_MS}
 					{upcomingCount}
+					tunedTo={crateTunedTo}
 					onRefresh={() => suggestionsQuery.refetch()}
 					onPlay={playCrateTrack}
 					onQueue={queueCrateTrack}

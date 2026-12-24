@@ -8,7 +8,7 @@ import { toastStore } from '$lib/stores/toast';
 import { createArtistTrackLoader } from './artistTrackLoader.svelte';
 import { withPlayedFrom } from '$lib/features/player/playback/queueHelpers';
 
-export type PlaybackSourceType = Exclude<SourceType, 'youtube'>;
+export type PlaybackSourceType = Exclude<SourceType, 'youtube' | 'preview'>;
 
 const PLAYBACK_SOURCES: { key: PlaybackSourceType; integrationKey: string }[] = [
 	{ key: 'local', integrationKey: 'localfiles' },

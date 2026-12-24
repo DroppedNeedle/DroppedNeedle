@@ -70,6 +70,9 @@ describe('a queue item reaches the scrobble', () => {
 
 	function submitted(item: QueueItem) {
 		const playing = buildNowPlayingMetadata(item);
+		if (playing.sourceType === 'preview') {
+			throw new Error('Preview sources are never submitted as scrobbles');
+		}
 		return makeScrobbleSubmission(
 			{
 				artistName: item.artistName,

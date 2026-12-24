@@ -54,7 +54,14 @@ export function createSongLevels({ placeOf, after }: Queue) {
 
 	/** A library song's loudness; null for any other, or when it cannot be read. */
 	async function read(item: QueueItem): Promise<TrackLoudness | null> {
-		if (!tryGetAudioEngine() || item.sourceType !== 'local' || !item.trackSourceId) return null;
+		if (
+			!tryGetAudioEngine() ||
+			item.isPreview ||
+			item.sourceType !== 'local' ||
+			!item.trackSourceId
+		) {
+			return null;
+		}
 		try {
 			return await queryClient.fetchQuery(getTrackLoudnessQueryOptions(item.trackSourceId));
 		} catch (e) {

@@ -119,10 +119,14 @@ automatically.
 ## Web player
 
 - Track transitions go solely through `player/playback/transition.ts` (starts
-  next deck, schedules gains, ends tails). The two `<audio>` decks are handed
-  out only by `audioElement.ts`. Crossfades adjust engine gain, never
-  `element.volume`. Claim `navigator.audioSession = "playback"` where supported
-  so iOS continues with screen locked.
+  next deck, schedules gains, ends tails). The two Web Audio `<audio>` decks
+  and the single unrouted preview `<audio>` slot (for cross-origin 30s
+  previews, unlocked in `unlockIdleDecks()` and never connected to
+  `MediaElementAudioSourceNode`) are handed out only by `audioElement.ts`.
+  Crossfades adjust engine gain, never `element.volume` (only `PreviewAudioSource`
+  ramps its unrouted element's volume for its 2s end fade-out). Claim
+  `navigator.audioSession = "playback"` where supported so iOS continues with
+  screen locked.
 - A queue the player does not own goes through
   `player/state/sharedQueue.svelte.ts`. While one has the player, nothing of
   the person's own queue is saved or taken up. Whoever adds songs to a queue

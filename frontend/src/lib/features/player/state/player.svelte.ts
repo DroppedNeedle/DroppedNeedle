@@ -1,23 +1,27 @@
-import type {
-	PlaybackSource,
-	PlaybackState,
-	NowPlaying,
-	PlayEnd,
-	QueueItem,
-	SourceType
+import {
+	PREVIEW_UNAVAILABLE,
+	type PlaybackSource,
+	type PlaybackState,
+	type NowPlaying,
+	type PlayEnd,
+	type QueueItem
 } from '$lib/features/player/playback/types';
 import { untrack } from 'svelte';
-import { createPlaybackSource } from '$lib/features/player/playback/createSource';
+import {
+	buildPlaybackSource,
+	ensureSourceModule,
+	itemSourceKey,
+	needsConversion,
+	nextFallbackSource,
+	resolveUnplayableReason,
+	type BuiltSource,
+	type UnplayableReason
+} from '$lib/features/player/playback/buildSource';
 import {
 	createPlaybackSession,
 	sessionKeyFor
 } from '$lib/features/player/playback/playbackSession';
-import { streamUrlFor } from '$lib/features/player/playback/streamUrl';
-import {
-	browserPlays,
-	transcodeTarget,
-	type TranscodeFormat
-} from '$lib/features/player/playback/transcodeTarget';
+import type { TranscodeFormat } from '$lib/features/player/playback/transcodeTarget';
 import {
 	AUTOPLAY_BLOCKED,
 	NativeAudioSource,
@@ -27,7 +31,7 @@ import {
 import { createTransition, type Preload } from '$lib/features/player/playback/transition';
 import { edgesOf } from '$lib/features/player/playback/fadeWindow';
 import { playEndFrom } from '$lib/features/player/playback/playEnd';
-import { askWhyRefused, isSaidRefusal } from '$lib/features/player/playback/streamRefusal';
+import { isSaidRefusal } from '$lib/features/player/playback/streamRefusal';
 import {
 	getPlaybackConversionQueryOptions,
 	type Conversion
@@ -35,7 +39,7 @@ import {
 import { queryClient } from '$lib/queries/QueryClient';
 import { radioSession } from '$lib/features/player/state/radioSession.svelte';
 import { sayFailed, sayStopped, whyFailed, type Failure } from './failureNotes';
-import { getStoredVolume, storeVolume } from './playerUtils';
+import { getStoredVolume, nextEntryId, storeVolume } from './playerUtils';
 import { performCleanup, type Step } from './playerQueueOps';
 import { buildNowPlayingMetadata } from './playerSourceResolver';
 import { repeat } from './repeat.svelte';
@@ -60,6 +64,7 @@ import {
 } from './playerPlaybackMethods';
 
 export { REPEAT_LABELS } from './repeat.svelte';
+export type { UnplayableReason };
 
 const MAX_CONSECUTIVE_ERRORS = 3;
 const PREVIEW_FADE_S = 2;
@@ -132,25 +137,8 @@ const LOAD_PHASE: Record<Exclude<LoadKind, 'rejoin'>, RecoveryPhase> = {
 	resume: 'loading'
 };
 
-/** Why a track cannot play here: the note the player shows and the queue marks it with. */
-export type UnplayableReason = 'converting_off' | 'cannot_convert' | 'conversion_failed';
-
 // The load error for a track the server would not convert; its message is the Conversion.
 const NOT_CONVERTING = 'NOT_CONVERTING';
-
-/** A track's source as built, before any of it is the player's. */
-interface BuiltSource {
-	source: PlaybackSource;
-	url: string | undefined;
-	format: TranscodeFormat | null;
-	seekable: boolean;
-	/** Where it plays from without a seek, in seconds: only a conversion starts past 0. */
-	start: number;
-}
-
-function itemKey(item: QueueItem): string {
-	return `${item.sourceType}:${item.trackSourceId}`;
-}
 
 function createPlayerStore() {
 	let currentSource = $state<PlaybackSource | null>(null);
@@ -176,6 +164,8 @@ function createPlayerStore() {
 	// Bumped by every new play of a track (a fresh load or a move to the next),
 	// so the same song twice in a row counts twice.
 	let playId = $state(0);
+	// Bumped whenever the additive Undo stack changes so reactive UI tracks it.
+	let undoRevision = $state(0);
 	// Why the last play ended, set wherever one ends; the scrobble manager
 	// reads it when it sees that play go.
 	let playEnd: PlayEnd = 'stopped';
@@ -283,12 +273,16 @@ function createPlayerStore() {
 
 	// A keeper's list comes in the order it plays.
 	function setList(items: QueueItem[], index: number): void {
-		setQueue({ queue: items, currentIndex: index, shuffleEnabled: false, shuffleOrder: [] });
+		const stamped = items.map((item) =>
+			item.entryId ? item : { ...item, entryId: nextEntryId() }
+		);
+		setQueue({ queue: stamped, currentIndex: index, shuffleEnabled: false, shuffleOrder: [] });
 		floorStopped = false;
 	}
 
 	const sharing = createSharing({
 		leaveOwn() {
+			edits.clearUndo();
 			if (goingOn() || !hasStoredSession()) persist(goingOn());
 			changeQueue();
 		},
@@ -373,6 +367,13 @@ function createPlayerStore() {
 				if (transition.preload?.item === next) return;
 				transition.drop();
 				preloadFor = null;
+				if (next && duration > 0 && currentSource instanceof NativeAudioSource) {
+					const lead = Math.max(
+						PRELOAD_LEAD_S,
+						duration - transition.earliestStart(duration) + PRELOAD_BEFORE_FADE_S
+					);
+					if (duration - progress <= lead) preloadNext(recovery.generation);
+				}
 			});
 		});
 	});
@@ -409,6 +410,7 @@ function createPlayerStore() {
 	}
 
 	function applyResetState(): void {
+		edits.clearUndo();
 		changeQueue();
 		// Whatever the last load still reports is no longer about this player.
 		recovery.generation++;
@@ -453,71 +455,8 @@ function createPlayerStore() {
 		return conversion;
 	}
 
-	/** The browser cannot play this item's original, so it plays only as a conversion. */
-	function needsConversion(item: QueueItem): boolean {
-		return item.sourceType !== 'youtube' && !browserPlays(item.format);
-	}
-
-	/**
-	 * Why this item cannot play here, or null: it failed already, or the browser
-	 * cannot play its format, the server is not converting and no other source has it.
-	 */
 	function unplayableReasonFor(item: QueueItem): UnplayableReason | null {
-		const known = unplayable[itemKey(item)];
-		if (known) return known;
-		if (!needsConversion(item) || nextFallbackSource(item)) return null;
-		if (conversion === 'off') return 'converting_off';
-		if (conversion === 'unavailable') return 'cannot_convert';
-		return null;
-	}
-
-	/**
-	 * Builds the source for an item on a free deck, touching none of the
-	 * player's state: the load that plays it applies what it says. A conversion
-	 * is asked for from `start` on.
-	 */
-	function buildSource(item: QueueItem, directFailed: boolean, start = 0): BuiltSource {
-		const format =
-			item.sourceType === 'youtube' ? null : transcodeTarget(item.format, directFailed);
-		const url = streamUrlFor(item, format ? { format } : undefined);
-		if (item.sourceType === 'youtube') {
-			return {
-				source: createPlaybackSource('youtube'),
-				url,
-				format: null,
-				seekable: true,
-				start: 0
-			};
-		}
-		const sourceType = item.sourceType;
-		const source = createPlaybackSource(item.sourceType, {
-			url: url!,
-			seekable: true,
-			whyRefused: async (failed) => {
-				const why = await askWhyRefused(failed, sourceType !== 'local');
-				// Converting stopped since it was read: whether it is off or cannot is read again.
-				if (why === 'not_converting') await readConversion(true);
-				return why;
-			},
-			transcode: format
-				? {
-						duration: item.duration ?? 0,
-						start,
-						urlAt: (seconds) =>
-							streamUrlFor(
-								{ sourceType, trackSourceId: item.trackSourceId },
-								{ format, start_seconds: seconds }
-							)
-					}
-				: undefined
-		});
-		return {
-			source,
-			url,
-			format,
-			seekable: source.isSeekable?.() ?? true,
-			start: format ? start : 0
-		};
+		return resolveUnplayableReason(item, unplayable, conversion);
 	}
 
 	/** What a built source says about the current track becomes the player's. */
@@ -539,6 +478,10 @@ function createPlayerStore() {
 		if (kind !== 'retry' && kind !== 'rejoin') {
 			recovery.directFailed = false;
 			recovery.fellBack = kind === 'fallback';
+		}
+		if (item.sourceType === 'youtube' || item.sourceType === 'preview') {
+			await ensureSourceModule(item.sourceType);
+			if (!isCurrent(gen)) return;
 		}
 		const prevItem = currentSource ? (queue[currentIndex] ?? null) : null;
 		// A rejoin is the same play going on, so its session stays open.
@@ -581,7 +524,9 @@ function createPlayerStore() {
 		let built: BuiltSource;
 		try {
 			// The spot as it is now: a seek made meanwhile moved it, and costs no second conversion.
-			built = buildSource(item, recovery.directFailed, landAt ?? 0);
+			built = buildPlaybackSource(item, recovery.directFailed, landAt ?? 0, () =>
+				readConversion(true)
+			);
 		} catch (e) {
 			handleTrackError(
 				gen,
@@ -615,7 +560,8 @@ function createPlayerStore() {
 			levels.set(source, factor);
 			levels.started(playId, source);
 			// Read now, not when the load began: Play and Pause may be pressed meanwhile.
-			if (item.sourceType !== 'youtube' && !listenerPaused) source.play();
+			const deferredPlay = item.sourceType === 'youtube' || item.sourceType === 'preview';
+			if (!deferredPlay && !listenerPaused) source.play();
 			await loadPromise;
 			if (!isCurrent(gen)) return;
 			const spot = landAt ?? built.start;
@@ -624,20 +570,13 @@ function createPlayerStore() {
 			if (spot !== built.start) source.seekTo(spot);
 			progress = spot;
 			if (listenerPaused) playbackState = 'paused';
-			else if (item.sourceType === 'youtube') source.play();
+			else if (deferredPlay) source.play();
 		} catch (e) {
 			handleTrackError(
 				gen,
 				e instanceof Error ? { code: 'LOAD_ERROR', message: e.message } : undefined
 			);
 		}
-	}
-
-	function nextFallbackSource(item: QueueItem): SourceType | null {
-		const alternates = (item.availableSources ?? []).filter(
-			(s) => s !== item.sourceType && item.sourceIds?.[s]
-		);
-		return alternates[0] ?? null;
 	}
 
 	function handleTrackError(gen: number, reported?: { code: string; message: string }): void {
@@ -659,8 +598,10 @@ function createPlayerStore() {
 		const item = queue[index];
 		const trackName = nowPlaying?.trackName ?? item?.trackName ?? 'Unknown track';
 		const { phase, transcoded } = recovery;
-		const undecodable = error?.code === UNPLAYABLE_ERROR;
+		const isPreview = item?.sourceType === 'preview';
+		const undecodable = error?.code === UNPLAYABLE_ERROR && !isPreview;
 		const notConverting = error?.code === NOT_CONVERTING;
+		const previewUnavailable = error?.code === PREVIEW_UNAVAILABLE;
 		const answer = error?.code === STREAM_REFUSED ? error.message : '';
 		const refusal = isSaidRefusal(answer) ? answer : null;
 		const fileBroke = undecodable && recovery.heard >= REARM_AFTER_PLAYED_S;
@@ -671,7 +612,15 @@ function createPlayerStore() {
 		// failed as the server came back says nothing of it.
 		const reload = phase === 'loading' || (phase === 'fallingBack' && undecodable);
 		const settled = transcoded && (undecodable || !!refusal) && !serverWait.waiting;
-		if (item && reload && !settled && !fileBroke && !notConverting && answer !== 'busy') {
+		if (
+			item &&
+			reload &&
+			!settled &&
+			!fileBroke &&
+			!notConverting &&
+			!previewUnavailable &&
+			answer !== 'busy'
+		) {
 			recovery.directFailed ||= undecodable;
 			void loadQueueItem(index, 'retry');
 			return;
@@ -700,8 +649,10 @@ function createPlayerStore() {
 			: transcoded && !refusal
 				? 'conversion_failed'
 				: null;
-		if (item && reason) unplayable = { ...unplayable, [itemKey(item)]: reason };
-		const why = whyFailed(item?.format, notConverting, refusal);
+		if (item && reason) unplayable = { ...unplayable, [itemSourceKey(item)]: reason };
+		const why = previewUnavailable
+			? 'no preview available'
+			: whyFailed(item?.format, notConverting, refusal);
 		recovery.failed.push({ track: trackName, why });
 		// While the song can't be chosen here, its keeper moves on.
 		const { locked } = sharing;
@@ -756,7 +707,14 @@ function createPlayerStore() {
 		order.pick('end', ({ step }) => {
 			if (!isCurrent(gen) || preloadFor !== gen || step === null) return;
 			const item = queue[step.index];
-			if (!item || item.sourceType === 'youtube' || unplayableReasonFor(item)) return;
+			if (
+				!item ||
+				item.sourceType === 'youtube' ||
+				item.sourceType === 'preview' ||
+				unplayableReasonFor(item)
+			) {
+				return;
+			}
 			void preload(item, gen);
 		});
 	}
@@ -771,7 +729,7 @@ function createPlayerStore() {
 		if (!isCurrent(gen) || preloadFor !== gen || order.upcoming !== item) return;
 		let built: BuiltSource;
 		try {
-			built = buildSource(item, false, sharing.queue?.passes());
+			built = buildPlaybackSource(item, false, sharing.queue?.passes(), () => readConversion(true));
 		} catch (e) {
 			console.warn('The next track could not be loaded ahead', e);
 			return;
@@ -882,13 +840,15 @@ function createPlayerStore() {
 				preloadFor = null;
 			}
 			transition.progress(t, d);
-			// preview tier: DJ-style fade over the last 2s so 30s clips blend
-			// instead of stopping dead
+			// preview tier: PreviewAudioSource owns its own idempotent 2s fade; for any
+			// other preview-flagged source keep volume idempotent across backward seeks.
 			const item = queue[currentIndex];
-			if (item?.isPreview && d > 0) {
+			if (item?.isPreview && source.type !== 'preview' && d > 0) {
 				const remaining = d - t;
 				if (remaining <= PREVIEW_FADE_S && remaining >= 0) {
 					source.setVolume(volume * Math.max(0, remaining / PREVIEW_FADE_S));
+				} else {
+					source.setVolume(volume);
 				}
 			}
 			const now = Date.now();
@@ -923,6 +883,7 @@ function createPlayerStore() {
 			radioSession.end();
 		}
 		if (taken) return loader.abort();
+		edits.clearUndo();
 		changeQueue(loader);
 		setQueue(s);
 		isPlayerVisible = true;
@@ -979,7 +940,10 @@ function createPlayerStore() {
 		persist,
 		load: (index) => void loadQueueItem(index),
 		start: playQueue,
-		stop
+		stop,
+		onUndoChange: () => {
+			undoRevision++;
+		}
 	});
 
 	return {
@@ -1092,10 +1056,15 @@ function createPlayerStore() {
 		},
 		share: sharing.take,
 
+		earliestTransitionStart(length = duration): number {
+			return transition.earliestStart(length);
+		},
+
 		unplayableReasonFor,
 
 		/** Plays a video on its own. False when a shared queue has the player and keeps it. */
 		playAlbum(source: PlaybackSource, metadata: NowPlaying): boolean {
+			edits.clearUndo();
 			radioSession.end();
 			void resumeAudioEngine();
 			if (sharing.offer([])) {
@@ -1163,6 +1132,24 @@ function createPlayerStore() {
 
 		...edits,
 
+		canUndoQueueEdit(): boolean {
+			void undoRevision;
+			void queue;
+			void currentIndex;
+			void shuffleEnabled;
+			void shuffleOrder;
+			return edits.canUndoQueueEdit();
+		},
+
+		lastUndoLabel(): string | null {
+			void undoRevision;
+			void queue;
+			void currentIndex;
+			void shuffleEnabled;
+			void shuffleOrder;
+			return edits.lastUndoLabel();
+		},
+
 		play: resumePlaying,
 		pause: pausePlaying,
 		togglePlay: () => (isPlaying ? pausePlaying() : resumePlaying()),
@@ -1186,6 +1173,7 @@ function createPlayerStore() {
 			const stored = restoreSessionData();
 			const resume = stored && buildResumeState(stored);
 			if (!resume) return;
+			edits.clearUndo();
 			if (!sameSongs) changeQueue();
 			setQueue(resume);
 			// It loads at Play: a tab nobody listens to holds no stream and no conversion.

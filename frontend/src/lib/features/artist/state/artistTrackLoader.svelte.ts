@@ -12,7 +12,7 @@ import {
 import type { TrackMeta } from '$lib/features/player/playback/queueHelpers';
 import { getCoverUrl } from '$lib/utils/errorHandling';
 
-type PlaybackSourceType = Exclude<SourceType, 'youtube'>;
+type PlaybackSourceType = Exclude<SourceType, 'youtube' | 'preview'>;
 
 const CONCURRENCY = 3;
 const EARLY_PLAY_THRESHOLD = 3;

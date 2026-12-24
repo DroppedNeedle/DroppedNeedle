@@ -50,11 +50,8 @@
 		playingStation,
 		steerRadio
 	} from '$lib/features/player/playback/launchRadio';
-	import {
-		createRequestAlbumMutation,
-		createRequestTrackMutation
-	} from '$lib/features/downloads/queries/DownloadMutations.svelte';
-	import { libraryStore } from '$lib/stores/library';
+	import { createKeepActions, keepTargetFor } from '$lib/features/player/state/keepTrack.svelte';
+	import { useIntegrationStatus } from '$lib/features/home/queries/home.svelte';
 	import { skipByRating } from '$lib/features/player/state/skipByRating.svelte';
 	import { withBasePath } from '$lib/utils/basePath';
 	import { servicePath } from '$lib/shell/navItems';
@@ -84,7 +81,8 @@
 		Star,
 		Plus,
 		Ban,
-		Download
+		Download,
+		AudioWaveform
 	} from 'lucide-svelte';
 
 	// the cover and the title open the Listening Room while it has a navigation entry
@@ -166,6 +164,28 @@
 	}
 
 	const isYouTube = $derived(playerStore.nowPlaying?.sourceType === 'youtube');
+	const isPreview = $derived(
+		playerStore.nowPlaying?.sourceType === 'preview' || Boolean(playerStore.nowPlaying?.isPreview)
+	);
+	const integrations = useIntegrationStatus();
+
+	// Wake up a persisted non-Off Queue DJ lazily without pulling it into the Home bundle.
+	let djRestored = false;
+	$effect(() => {
+		if (djRestored || !integrations.current.sound_analysis || !playerStore.hasQueue) return;
+		const userId = authStore.user?.id;
+		if (!userId) return;
+		try {
+			const saved = localStorage.getItem(`droppedneedle_queue_dj_mode:${userId}`);
+			if (!saved || saved === 'off') return;
+		} catch {
+			return;
+		}
+		djRestored = true;
+		void import('$lib/features/player/state/queueDj.svelte').then((mod) =>
+			mod.queueDj.ensureRunning()
+		);
+	});
 	const isError = $derived(playerStore.playbackState === 'error');
 	// A queue that is not the person's own: its line and its number, and no Shuffle, Repeat
 	// or Skip by rating. Where it plays elsewhere, Play alone is left, which brings it here.
@@ -203,63 +223,28 @@
 	// ---------- a station ----------
 
 	// What the bar shows of a station is about the station's own track
-	// playing now, never one queued beside it.
+	// playing now, never one queued beside it. Scout DJ picks share the same
+	// perched action slot for one-click Keep or Add to my library.
 	const onStation = $derived(playingStation() !== null);
 	const stationItem = $derived.by(() => {
 		const item = onStation ? playerStore.currentQueueItem : null;
 		return item && isStationItem(item) ? item : null;
 	});
+	const scoutItem = $derived.by(() => {
+		if (stationItem) return null;
+		const item = playerStore.currentQueueItem;
+		return item?.djMode === 'scout' ? item : null;
+	});
+	const actionableItem = $derived(stationItem ?? scoutItem);
 	const reason = $derived(stationItem?.reason ?? null);
 	const bySound = $derived(!!reason?.seed_track_id);
 	const steerable = $derived(stationItem?.sourceType === 'local' && !!stationItem.trackSourceId);
-	// Keep asks for the album of a track the library lacks, or for the song
-	// itself when only its recording is known; with neither there is no Keep.
-	const keepWhat = $derived.by((): { album?: string; recording?: string } | null => {
-		if (!stationItem || stationItem.sourceType === 'local') return null;
-		if (isValidMbid(stationItem.albumId)) return { album: stationItem.albumId };
-		const recording = stationItem.recordingIds?.youtube;
-		return recording && isValidMbid(recording) ? { recording } : null;
-	});
-	const albumRequest = createRequestAlbumMutation();
-	const songRequest = createRequestTrackMutation();
-	let asked = $state<string[]>([]);
-	const keptId = $derived(keepWhat ? (keepWhat.album ?? keepWhat.recording) : null);
-	const kept = $derived(
-		!!keptId && (asked.includes(keptId) || libraryStore.isRequested(keepWhat?.album))
-	);
+	const keepWhat = $derived(keepTargetFor(actionableItem, Boolean(scoutItem)));
+	const keepActions = createKeepActions();
+	const kept = $derived(keepActions.isKept(keepWhat));
 
 	function keep(): void {
-		const item = stationItem;
-		const what = keepWhat;
-		const id = keptId;
-		if (!item || !what || !id || kept) return;
-		// Marked at once; a refused request takes the mark back.
-		asked = [...asked, id];
-		const undo = () => (asked = asked.filter((one) => one !== id));
-		if (what.album) {
-			albumRequest
-				.mutateAsync({
-					release_group_mbid: what.album,
-					artist_name: item.artistName || undefined,
-					album_title: item.albumName,
-					artist_mbid: item.artistId,
-					made_from: 'radio'
-				})
-				.then((answer) => {
-					if (!answer.success) undo();
-				})
-				.catch(undo);
-		} else if (what.recording) {
-			songRequest
-				.mutateAsync({
-					recording_mbid: what.recording,
-					artist_name: item.artistName,
-					track_title: item.trackName,
-					album_title: item.albumName || null,
-					artist_mbid: item.artistId ?? null
-				})
-				.catch(undo);
-		}
+		keepActions.trigger(actionableItem, keepWhat);
 	}
 
 	const playPauseIcon = $derived(
@@ -368,9 +353,9 @@
 								·
 							</span>{/if}{@render artistName()}
 					</p>
-					{#if stationItem && (bySound || reason || steerable || keepWhat)}
+					{#if (stationItem && (bySound || reason || steerable || keepWhat)) || (scoutItem && keepWhat)}
 						<div class="dn-player__station">
-							{#if bySound || reason}
+							{#if stationItem && (bySound || reason)}
 								<p class="dn-player__station-why">
 									{#if bySound}
 										<Tape look="embossed" size="sm">Found by sound</Tape>
@@ -378,6 +363,11 @@
 									{#if reason}
 										<span class="truncate" title={reason.line}>{reason.line}</span>
 									{/if}
+								</p>
+							{:else if scoutItem?.djTrace}
+								<p class="dn-player__station-why">
+									<Tape look="embossed" size="sm">Scout</Tape>
+									<span class="truncate" title={scoutItem.djTrace}>{scoutItem.djTrace}</span>
 								</p>
 							{/if}
 							{#if steerable}
@@ -403,12 +393,22 @@
 								<Button
 									variant="primary"
 									size="xs"
-									icon={kept ? Check : Download}
+									icon={kept ? Check : keepWhat.addLocalAlbum ? Plus : Download}
 									disabled={kept}
 									class="dn-player__tab"
 									onclick={keep}
 								>
-									{kept ? 'Requested' : 'Keep'}
+									{#if keepWhat.addLocalAlbum}
+										{kept
+											? authStore.restricted
+												? 'Requested'
+												: 'Added'
+											: authStore.restricted
+												? 'Ask to add'
+												: 'Add to my library'}
+									{:else}
+										{kept ? 'Requested' : 'Keep'}
+									{/if}
 								</Button>
 							{/if}
 						</div>
@@ -435,6 +435,9 @@
 							<p class="dn-player__mono dn-player__queue hidden truncate sm:block">
 								Track {playerStore.currentTrackNumber} of {playerStore.queue.length}
 							</p>
+							{#if isPreview && !isError && !serverNote}
+								<StatusChip size="xs" tone="sound" class="mt-0.5 sm:hidden">30s Preview</StatusChip>
+							{/if}
 						{/if}
 						{#if isError}
 							<p
@@ -466,6 +469,9 @@
 						{:else}
 							<div class="dn-player__marks hidden items-center gap-1.5 sm:flex">
 								<PlayerTrackMarks class="-ml-1.5 shrink-0" />
+								{#if isPreview}
+									<StatusChip size="xs" tone="sound">30s Preview</StatusChip>
+								{/if}
 								{#if np.format}
 									<AudioQualityBadge
 										codec={np.format}
@@ -664,7 +670,7 @@
 							aria-pressed={isOpenOn('eq')}
 							onclick={() => toggleTab('eq')}
 						/>
-						{#if eqStore.enabled && !isYouTube && !isOpenOn('eq')}
+						{#if eqStore.enabled && !isYouTube && !isPreview && !isOpenOn('eq')}
 							<span class="dn-player__dot" aria-hidden="true"></span>
 						{/if}
 					</span>
@@ -717,6 +723,11 @@
 						<span class="dn-player__source text-plex">
 							<PlexIcon class="size-4" />
 							<span class="dn-player__source-name">Plex</span>
+						</span>
+					{:else if np.sourceType === 'preview'}
+						<span class="dn-player__source text-secondary">
+							<AudioWaveform class="size-4" aria-hidden="true" />
+							<span class="dn-player__source-name">Preview</span>
 						</span>
 					{:else if np.sourceType === 'local'}
 						<span class="dn-player__source text-localfiles">

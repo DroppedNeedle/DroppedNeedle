@@ -21,13 +21,22 @@ export function dealLap(length: number, lastPlayed: number | undefined): number[
 
 let entries = 0;
 
+/** Next stable unique queue-entry id for this page session. */
+export function nextEntryId(): string {
+	return `q-${++entries}`;
+}
+
 /** The items as entries of a queue, each put there by `origin`, else by what it says itself. */
 export function stampOrigin(items: QueueItem[], origin?: QueueOrigin): QueueItem[] {
-	return items.map((item) => ({
-		...item,
-		queueOrigin: origin ?? item.queueOrigin ?? 'context',
-		entry: ++entries
-	}));
+	return items.map((item) => {
+		const entry = ++entries;
+		return {
+			...item,
+			queueOrigin: origin ?? item.queueOrigin ?? 'context',
+			entry,
+			entryId: item.entryId || `q-${entry}`
+		};
+	});
 }
 
 // The listening room manages its queue inline, so its "added to queue" toasts are noise there.

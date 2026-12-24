@@ -28,11 +28,11 @@
 	import {
 		resumeAudioEngine,
 		setAudioDecks,
+		setPreviewDeck,
 		unlockIdleDecks
 	} from '$lib/features/player/playback/audioElement';
 	import { eqStore } from '$lib/features/player/state/eq.svelte';
 	import { deckSampler } from '$lib/features/discover/state/deckSampler.svelte';
-	import CacheSyncIndicator from '$lib/shell/CacheSyncIndicator.svelte';
 	import {
 		playlistModalState,
 		registerPlaylistModal,
@@ -54,7 +54,6 @@
 	} from '$lib/shell/lazyComponentLoaders';
 	import { discographyDownloadStore } from '$lib/features/downloads/state/discographyDownload.svelte';
 	import { batchDownloadStore } from '$lib/features/downloads/state/batchDownloadStatus.svelte';
-	import BatchDownloadIndicator from '$lib/shell/BatchDownloadIndicator.svelte';
 	import { syncStatus } from '$lib/stores/syncStatus.svelte';
 	import DegradedBanner from '$lib/shell/DegradedBanner.svelte';
 	import VersionOverlays from '$lib/shell/VersionOverlays.svelte';
@@ -66,7 +65,6 @@
 	import { cancelPendingImages } from '$lib/media/lazyImage';
 	import { nowPlayingStore } from '$lib/features/player/state/nowPlayingSessions.svelte';
 	import { nowPlayingReporter } from '$lib/features/player/state/nowPlayingReporter.svelte';
-	import { startLockScreen } from '$lib/shell/lockScreen';
 	import { createNavigationProgressController } from '$lib/shell/navigationProgress';
 	import type { Component, Snippet } from 'svelte';
 	import { serverEvents } from '$lib/queries/events/dispatcher';
@@ -82,9 +80,11 @@
 	type SearchDialogComponent = Awaited<ReturnType<typeof loadSearchDialog>>;
 	type MoreNavSheetComponent = Awaited<ReturnType<typeof loadMoreNavSheet>>;
 
-	// The player's two decks: one plays while the next track loads on the other.
+	// The player's two decks: one plays while the next track loads on the other,
+	// plus one unrouted element for cross-origin 30s previews.
 	let deckA = $state<HTMLAudioElement | undefined>(undefined);
 	let deckB = $state<HTMLAudioElement | undefined>(undefined);
+	let previewDeck = $state<HTMLAudioElement | undefined>(undefined);
 	let Player = $state<Component | null>(null);
 	let PreviewWidget = $state<Component | null>(null);
 	let SearchDialog = $state<SearchDialogComponent | null>(null);
@@ -92,6 +92,8 @@
 	let PlaylistModal = $state<PlaylistModalComponent | null>(null);
 	let JamDrawer = $state<Component | null>(null);
 	let DiscographyModal = $state<Component | null>(null);
+	let CacheSyncIndicator = $state<Component | null>(null);
+	let BatchDownloadIndicator = $state<Component | null>(null);
 	let playlistModalRef = $state<PlaylistModalHandle | undefined>(undefined);
 	let showNavigationProgress = $state(false);
 	let currentPath = $state(browser ? withoutBasePath(window.location.pathname) : '/');
@@ -193,6 +195,9 @@
 		if (deckA && deckB) {
 			setAudioDecks([deckA, deckB]);
 			eqStore.replayToEngine();
+		}
+		if (previewDeck) {
+			setPreviewDeck(previewDeck);
 		}
 
 		const resumeAudioContext = () => {
@@ -348,6 +353,50 @@
 	});
 
 	$effect(() => {
+		if (!syncStatus.showIndicator || CacheSyncIndicator) return;
+		let cancelled = false;
+		void import('$lib/shell/CacheSyncIndicator.svelte').then((mod) => {
+			if (!cancelled) CacheSyncIndicator = mod.default;
+		});
+		return () => {
+			cancelled = true;
+		};
+	});
+
+	$effect(() => {
+		if (!batchDownloadStore.hasActive || BatchDownloadIndicator) return;
+		let cancelled = false;
+		void import('$lib/shell/BatchDownloadIndicator.svelte').then((mod) => {
+			if (!cancelled) BatchDownloadIndicator = mod.default;
+		});
+		return () => {
+			cancelled = true;
+		};
+	});
+
+	const needsLockScreen = $derived(
+		Boolean(authStore.user?.id) && (needsPlayer || deckSampler.status !== 'idle')
+	);
+	let stopLockScreen: (() => void) | null = null;
+	$effect(() => {
+		if (!needsLockScreen) {
+			stopLockScreen?.();
+			stopLockScreen = null;
+			return;
+		}
+		if (stopLockScreen) return;
+		let cancelled = false;
+		void import('$lib/shell/lockScreen').then(({ startLockScreen }) => {
+			if (!cancelled && !stopLockScreen) {
+				stopLockScreen = startLockScreen(playerStore);
+			}
+		});
+		return () => {
+			cancelled = true;
+		};
+	});
+
+	$effect(() => {
 		if (!playlistModalRef) return;
 		const ref = playlistModalRef;
 		registerPlaylistModal(ref);
@@ -398,8 +447,6 @@
 	$effect(() => {
 		const sessionUserId = authStore.user?.id;
 		if (!sessionUserId) return;
-		// The lock screen's song or sample and its buttons, cleared at sign-out.
-		const stopMediaSession = untrack(() => startLockScreen(playerStore));
 		const unsubDownloadsChanged = untrack(() =>
 			serverEvents.on('downloads.changed', () => {
 				downloadActivityFromSse = true;
@@ -436,12 +483,14 @@
 			serverEvents.stop();
 			nowPlayingStore.stop();
 			nowPlayingReporter.stop();
-			stopMediaSession();
 			muxEventStream.disconnect();
 		};
 	});
 
 	onDestroy(() => {
+		stopLockScreen?.();
+		stopLockScreen = null;
+		setPreviewDeck(null);
 		navigationProgress.cleanup();
 		cleanupResumeListeners?.();
 		cleanupResumeListeners = null;
@@ -533,6 +582,7 @@
 {#if browser}
 	<audio bind:this={deckA} preload="auto"></audio>
 	<audio bind:this={deckB} preload="auto"></audio>
+	<audio bind:this={previewDeck} preload="none"></audio>
 {/if}
 
 {#if Player}
@@ -541,8 +591,12 @@
 {#if PreviewWidget}
 	<PreviewWidget />
 {/if}
-<CacheSyncIndicator />
-<BatchDownloadIndicator />
+{#if CacheSyncIndicator}
+	<CacheSyncIndicator />
+{/if}
+{#if BatchDownloadIndicator}
+	<BatchDownloadIndicator />
+{/if}
 {#if DiscographyModal}
 	<DiscographyModal />
 {/if}

@@ -5,6 +5,7 @@
 	import { flip, fly } from '$lib/ui/motion';
 	import { crateCoverUrl, type SpinAlbum } from '$lib/features/library/queries/LocalV3Adapters';
 	import {
+		AudioWaveform,
 		Sparkles,
 		RotateCcw,
 		Dices,
@@ -36,6 +37,8 @@
 		// auto-scroll is timed to finish just before this cadence
 		refreshIntervalMs?: number;
 		upcomingCount?: number;
+		/** Playing track title shown quietly under "In the crate" when By-ear rows are present. */
+		tunedTo?: string | null;
 		onRefresh: () => void;
 		onPlay: (t: CrateTrack) => void;
 		onQueue: (t: CrateTrack) => void;
@@ -52,6 +55,7 @@
 		refreshNonce = 0,
 		refreshIntervalMs = 35_000,
 		upcomingCount = 0,
+		tunedTo = null,
 		onRefresh,
 		onPlay,
 		onQueue,
@@ -137,13 +141,16 @@
 
 	const REASONS: Record<
 		CrateReason,
-		{ label: string; icon: typeof Sparkles; tone: 'action' | 'neutral' }
+		{ label: string; icon: typeof Sparkles; tone: 'action' | 'neutral' | 'sound' }
 	> = {
 		recent: { label: 'Recently Added', icon: Sparkles, tone: 'action' },
 		rediscover: { label: 'Rediscover', icon: RotateCcw, tone: 'neutral' },
 		surprise: { label: 'Surprise', icon: Dices, tone: 'neutral' },
-		same_era: { label: 'Same era', icon: Clock, tone: 'neutral' }
+		same_era: { label: 'Same era', icon: Clock, tone: 'neutral' },
+		by_ear: { label: 'By ear', icon: AudioWaveform, tone: 'sound' }
 	};
+
+	const hasByEar = $derived(tracks.some((t) => t.reason === 'by_ear'));
 
 	const totalSeconds = $derived(Math.max(1, Math.ceil(refreshIntervalMs / 1000)));
 	let secondsLeft = $state(35);
@@ -229,7 +236,12 @@
 
 <section class="lr-panel">
 	<header class="lr-panel__head">
-		<h2 class="lr-panel__title">In the crate</h2>
+		<div class="min-w-0">
+			<h2 class="lr-panel__title">In the crate</h2>
+			{#if hasByEar && tunedTo}
+				<p class="crate-tuned truncate" title="Tuned to {tunedTo}">Tuned to {tunedTo}</p>
+			{/if}
+		</div>
 		<div class="flex items-center gap-2">
 			<span class="crate-countdown" aria-hidden="true">Refresh in {secondsLeft}s</span>
 			<div class="relative grid size-8 place-items-center" title="Next mix loads automatically">
@@ -387,6 +399,14 @@
 {/if}
 
 <style>
+	.crate-tuned {
+		margin-top: 0.25rem;
+		font-family: var(--font-mono);
+		font-size: 0.6875rem;
+		line-height: 1.2;
+		color: var(--color-muted);
+	}
+
 	.crate-countdown {
 		font-family: var(--font-mono);
 		font-size: 0.6875rem;

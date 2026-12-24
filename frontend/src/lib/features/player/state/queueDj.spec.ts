@@ -1,0 +1,664 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { components } from '$lib/api/v3/openapi';
+import type { PlaybackState, QueueItem } from '$lib/features/player/playback/types';
+
+type DjPicksRequest = components['schemas']['DjPicksRequest'];
+type DjPicksResponse = components['schemas']['DjPicksResponse'];
+type SoundTrackItem = components['schemas']['SoundTrackItem'];
+
+const storage = new Map<string, string>();
+vi.stubGlobal('localStorage', {
+	getItem: vi.fn((key: string) => (storage.has(key) ? storage.get(key)! : null)),
+	setItem: vi.fn((key: string, value: string) => {
+		storage.set(key, value);
+	}),
+	removeItem: vi.fn((key: string) => {
+		storage.delete(key);
+	}),
+	clear: vi.fn(() => {
+		storage.clear();
+	})
+});
+
+vi.mock('$lib/stores/toast', () => ({
+	toastStore: {
+		notify: vi.fn(),
+		show: vi.fn(),
+		hide: vi.fn()
+	}
+}));
+
+const mockEngine = {
+	running: true,
+	holdFade: vi.fn(),
+	fade: vi.fn(),
+	setLevel: vi.fn()
+};
+vi.mock('$lib/features/player/playback/audioElement', () => ({
+	tryGetAudioEngine: () => mockEngine,
+	resumeAudioEngine: vi.fn(async () => undefined),
+	claimDeck: vi.fn()
+}));
+
+import { NativeAudioSource } from '$lib/features/player/playback/NativeAudioSource';
+import { createTransition } from '$lib/features/player/playback/transition';
+import { createQueueEdits, MAX_UNDO, type QueueState } from './playerQueueMethods';
+import { crossfade } from './crossfade.svelte';
+import { authStore } from '$lib/stores/authStore.svelte';
+import {
+	createQueueDj,
+	findBridgeBoundary,
+	isInTransitionFence,
+	type QueueDjPlayer
+} from './queueDj.svelte';
+
+function makeTrack(
+	id: string,
+	albumId: string,
+	trackNumber: number,
+	overrides: Partial<QueueItem> = {}
+): QueueItem {
+	return {
+		entryId: `e-${id}`,
+		trackSourceId: id,
+		trackName: `Track ${id}`,
+		artistName: `Artist ${albumId}`,
+		trackNumber,
+		discNumber: 1,
+		albumId,
+		albumName: `Album ${albumId}`,
+		coverUrl: null,
+		sourceType: 'local',
+		format: 'flac',
+		duration: 200,
+		playedFrom: { kind: 'album', id: albumId },
+		...overrides
+	};
+}
+
+function soundTrack(
+	id: string,
+	albumId: string,
+	trackNumber: number,
+	place: SoundTrackItem['place'] = 'yours'
+): SoundTrackItem {
+	return {
+		track_id: id,
+		title: `Pick ${id}`,
+		artist_name: `Artist ${id}`,
+		artist_id: `art-${id}`,
+		album_id: albumId,
+		album_title: `Album ${albumId}`,
+		art_missing: false,
+		track_number: trackNumber,
+		disc_number: 1,
+		duration_seconds: 210,
+		place,
+		playable: true
+	};
+}
+
+function makeFakeQueueHolder(initial: QueueState) {
+	let state: QueueState = {
+		queue: [...initial.queue],
+		currentIndex: initial.currentIndex,
+		shuffleEnabled: initial.shuffleEnabled,
+		shuffleOrder: [...initial.shuffleOrder]
+	};
+	const load = vi.fn();
+	const start = vi.fn();
+	const stop = vi.fn();
+	const persist = vi.fn();
+	const edits = createQueueEdits({
+		read: () => state,
+		set: (next) => {
+			state = {
+				queue: next.queue ?? state.queue,
+				currentIndex: next.currentIndex ?? state.currentIndex,
+				shuffleEnabled: next.shuffleEnabled ?? state.shuffleEnabled,
+				shuffleOrder: next.shuffleOrder ?? state.shuffleOrder
+			};
+		},
+		shared: () => null,
+		own: (fn) => fn,
+		persist,
+		load,
+		start,
+		stop
+	});
+	return {
+		get state() {
+			return state;
+		},
+		edits,
+		load,
+		start,
+		stop,
+		persist
+	};
+}
+
+describe('atomic applyQueueEdit and Shuffle-aware entry-ID Undo', () => {
+	it('inserts after an anchor entry without resetting playback and enforces MAX_UNDO = 5', () => {
+		const holder = makeFakeQueueHolder({
+			queue: [
+				makeTrack('a1', 'alb-a', 1),
+				makeTrack('a2', 'alb-a', 2),
+				makeTrack('b1', 'alb-b', 1)
+			],
+			currentIndex: 0,
+			shuffleEnabled: false,
+			shuffleOrder: []
+		});
+
+		const edit = holder.edits.applyQueueEdit({
+			insertAfterEntryId: 'e-a2',
+			insert: [makeTrack('br1', 'alb-x', 3, { djMode: 'bridge', djTrace: 'Bridge 1/1' })],
+			label: 'Inserted 1 bridge track'
+		});
+
+		expect(edit?.insertedEntryIds).toHaveLength(1);
+		expect(holder.load).not.toHaveBeenCalled();
+		expect(holder.state.currentIndex).toBe(0);
+		expect(holder.state.queue.map((item) => item.trackSourceId)).toEqual(['a1', 'a2', 'br1', 'b1']);
+		expect(holder.edits.canUndoQueueEdit()).toBe(true);
+
+		// Push 5 more edits (total 6 -> oldest drops off at MAX_UNDO = 5).
+		for (let i = 0; i < MAX_UNDO; i++) {
+			holder.edits.applyQueueEdit({
+				insert: [makeTrack(`extra-${i}`, 'alb-e', i + 1, { djMode: 'freeze' })],
+				label: `Batch ${i}`
+			});
+		}
+
+		let undone = 0;
+		while (holder.edits.undoLastQueueEdit()) undone++;
+		expect(undone).toBe(MAX_UNDO);
+		expect(holder.edits.canUndoQueueEdit()).toBe(false);
+		// The oldest batch ('br1') stayed because MAX_UNDO capped the stack at 5.
+		expect(holder.state.queue.map((item) => item.trackSourceId)).toEqual(['a1', 'a2', 'br1', 'b1']);
+
+		// clearQueue clears the undo stack cleanly.
+		holder.edits.applyQueueEdit({
+			insert: [makeTrack('tail', 'alb-t', 1, { djMode: 'freeze' })],
+			label: 'Tail'
+		});
+		expect(holder.edits.canUndoQueueEdit()).toBe(true);
+		holder.edits.clearQueue();
+		expect(holder.edits.canUndoQueueEdit()).toBe(false);
+	});
+
+	it('undoes strictly within upcoming playOrder indices when Shuffle is active', () => {
+		// Queue indices: 0=t0, 1=t1, 2=t2, 3=t3. Shuffle order: [2, 0, 3, 1].
+		// Currently playing queue index 0 (shuffle pos 1); upcoming in playOrder are [3, 1].
+		const holder = makeFakeQueueHolder({
+			queue: [
+				makeTrack('t0', 'a', 1),
+				makeTrack('t1', 'b', 1),
+				makeTrack('t2', 'c', 1),
+				makeTrack('t3', 'd', 1)
+			],
+			currentIndex: 0,
+			shuffleEnabled: true,
+			shuffleOrder: [2, 0, 3, 1]
+		});
+
+		const inserted = holder.edits.applyQueueEdit({
+			insertAfterEntryId: 'e-t3',
+			insert: [
+				makeTrack('dj1', 'x', 1, { entryId: 'dj-1', djMode: 'bridge' }),
+				makeTrack('dj2', 'y', 2, { entryId: 'dj-2', djMode: 'bridge' })
+			],
+			label: 'Bridge in shuffle'
+		});
+		expect(inserted?.insertedEntryIds).toEqual(['dj-1', 'dj-2']);
+		// Play order is now [t2 (played), t0 (current), t3, dj1, dj2, t1].
+		const playOrderIds = () =>
+			holder.state.shuffleOrder.map((idx) => holder.state.queue[idx].trackSourceId);
+		expect(playOrderIds()).toEqual(['t2', 't0', 't3', 'dj1', 'dj2', 't1']);
+
+		// Advance playback onto dj1 (raw queue index 4, shuffle pos 3):
+		// now dj1 is playing, only dj2 is still upcoming!
+		const dj1Idx = holder.state.queue.findIndex((i) => i.entryId === 'dj-1');
+		holder.state.currentIndex = dj1Idx;
+
+		// Undo removes ONLY dj2 (still upcoming), NEVER dj1 (currently playing)!
+		expect(holder.edits.undoLastQueueEdit()).toBe(true);
+		expect(holder.state.queue[holder.state.currentIndex].entryId).toBe('dj-1');
+		expect(playOrderIds()).toEqual(['t2', 't0', 't3', 'dj1', 't1']);
+		expect(holder.load).not.toHaveBeenCalled();
+	});
+});
+
+describe('transition.ts dropPreload calls clearArm (Break-It M4)', () => {
+	beforeEach(() => {
+		vi.useFakeTimers();
+		vi.clearAllMocks();
+	});
+	afterEach(() => {
+		vi.useRealTimers();
+		crossfade.setSeconds(0);
+	});
+
+	it('clears any armed transition timer when preload is dropped', () => {
+		const handover = vi.fn(() => true);
+		const refused = vi.fn();
+		const transition = createTransition({ handover, refused });
+
+		const makeMockNative = (deck: number) => {
+			const src = Object.create(NativeAudioSource.prototype) as NativeAudioSource;
+			Object.assign(src, {
+				type: 'local',
+				lease: { deck, held: () => true, played: vi.fn(), release: vi.fn() },
+				isAudible: () => true,
+				isReady: () => true,
+				elementDuration: () => 200,
+				getDuration: () => 200,
+				getCurrentTime: () => 199,
+				play: vi.fn(),
+				destroy: vi.fn(),
+				onError: vi.fn(),
+				onStateChange: vi.fn()
+			});
+			return src;
+		};
+
+		const currentSource = makeMockNative(0);
+		const preloadSource = makeMockNative(1);
+
+		transition.follow({
+			source: currentSource,
+			item: makeTrack('a1', 'alb-a', 1),
+			transcoded: false
+		});
+		transition.prepare({
+			item: makeTrack('a2', 'alb-a', 2),
+			source: preloadSource,
+			format: null,
+			seekable: true
+		});
+
+		// Arm the transition inside ARM_WINDOW_S (1.5s before end -> wait ~0.92s).
+		transition.progress(199, 200);
+
+		// Drop the preload before the armed timer fires.
+		transition.drop();
+		expect(preloadSource.destroy).toHaveBeenCalledTimes(1);
+
+		// Prepare a DIFFERENT preload without calling progress() again: if clearArm()
+		// was NOT called by dropPreload(), the stale timer fires against the new track!
+		const replacementSource = makeMockNative(1);
+		transition.prepare({
+			item: makeTrack('b1', 'alb-b', 1),
+			source: replacementSource,
+			format: null,
+			seekable: true
+		});
+
+		vi.advanceTimersByTime(1500);
+		expect(handover).not.toHaveBeenCalled();
+	});
+
+	it('anchors the 5.0s transition defer fence to earliestStart(duration)', () => {
+		expect(isInTransitionFence('playing', 200, 183.5, 188)).toBe(true);
+		expect(isInTransitionFence('playing', 200, 183.0, 188)).toBe(true);
+		expect(isInTransitionFence('playing', 200, 182.9, 188)).toBe(false);
+		expect(isInTransitionFence('paused', 200, 199, 200)).toBe(false);
+	});
+});
+
+describe('Queue DJ personalities and invariants', () => {
+	beforeEach(() => {
+		storage.clear();
+		vi.clearAllMocks();
+		authStore.setUser({
+			id: 'dj-user',
+			display_name: 'Listener',
+			role: 'user',
+			email: null,
+			avatar_url: null,
+			username: 'listener',
+			username_display: 'Listener',
+			providers: ['local']
+		});
+	});
+
+	function makeDjHarness(initial: {
+		queue: QueueItem[];
+		currentIndex?: number;
+		progress?: number;
+		duration?: number;
+		earliestStart?: number;
+		playbackState?: PlaybackState;
+		shared?: boolean;
+		radioActive?: boolean;
+		minRating?: number;
+		fetchPicks?: (req: DjPicksRequest) => Promise<DjPicksResponse>;
+	}) {
+		let state: QueueState = {
+			queue: initial.queue,
+			currentIndex: initial.currentIndex ?? 0,
+			shuffleEnabled: false,
+			shuffleOrder: []
+		};
+		let progress = initial.progress ?? 40;
+		const duration = initial.duration ?? 200;
+		let earliestStart = initial.earliestStart ?? duration;
+		const playbackState: PlaybackState = initial.playbackState ?? 'playing';
+		let playId = 1;
+		let shared = initial.shared ? ({ name: 'Jam' } as QueueDjPlayer['shared']) : null;
+		let radioActive = initial.radioActive ?? false;
+		let minRating = initial.minRating ?? 0;
+
+		const edits = createQueueEdits({
+			read: () => state,
+			set: (next) => {
+				state = {
+					queue: next.queue ?? state.queue,
+					currentIndex: next.currentIndex ?? state.currentIndex,
+					shuffleEnabled: next.shuffleEnabled ?? state.shuffleEnabled,
+					shuffleOrder: next.shuffleOrder ?? state.shuffleOrder
+				};
+			},
+			shared: () => shared,
+			own: (fn) => fn,
+			persist: vi.fn(),
+			load: vi.fn(),
+			start: vi.fn(),
+			stop: vi.fn()
+		});
+
+		const fetchPicks = vi.fn(
+			initial.fetchPicks ??
+				(async (req: DjPicksRequest): Promise<DjPicksResponse> => ({
+					mode: req.mode,
+					picks: [],
+					status_note: null
+				}))
+		);
+
+		const player: QueueDjPlayer = {
+			get queue() {
+				return state.queue;
+			},
+			get currentIndex() {
+				return state.currentIndex;
+			},
+			get currentQueueItem() {
+				return state.queue[state.currentIndex] ?? null;
+			},
+			get shuffleEnabled() {
+				return state.shuffleEnabled;
+			},
+			get shuffleOrder() {
+				return state.shuffleOrder;
+			},
+			get playbackState() {
+				return playbackState;
+			},
+			get progress() {
+				return progress;
+			},
+			get duration() {
+				return duration;
+			},
+			get playId() {
+				return playId;
+			},
+			get shared() {
+				return shared;
+			},
+			get repeatMode(): 'off' {
+				return 'off';
+			},
+			earliestTransitionStart: () => earliestStart,
+			applyQueueEdit: edits.applyQueueEdit,
+			undoLastQueueEdit: edits.undoLastQueueEdit,
+			canUndoQueueEdit: edits.canUndoQueueEdit
+		};
+
+		const dj = createQueueDj({
+			player,
+			isSoundEnabled: () => true,
+			isRadioActive: () => radioActive,
+			getMinRating: () => (minRating > 0 ? minRating : undefined),
+			fetchPicks,
+			resolveYouTubeVideo: vi.fn(async () => null),
+			autoEffect: false
+		});
+
+		return {
+			dj,
+			player,
+			fetchPicks,
+			setProgress(v: number) {
+				progress = v;
+			},
+			setEarliestStart(v: number) {
+				earliestStart = v;
+			},
+			advanceTo(index: number) {
+				state = { ...state, currentIndex: index };
+				progress = 0;
+				playId++;
+			},
+			setShared(on: boolean) {
+				shared = on ? ({ name: 'Jam' } as QueueDjPlayer['shared']) : null;
+			},
+			setRadioActive(on: boolean) {
+				radioActive = on;
+			},
+			setMinRating(stars: number) {
+				minRating = stars;
+			}
+		};
+	}
+
+	it('Bridge scans for the first real album boundary and never splits gapless albums', async () => {
+		const queue = [
+			makeTrack('a1', 'alb-a', 1),
+			makeTrack('a2', 'alb-a', 2),
+			makeTrack('a3', 'alb-a', 3),
+			makeTrack('b1', 'alb-b', 1),
+			makeTrack('b2', 'alb-b', 2)
+		];
+		const boundary = findBridgeBoundary(queue, 0, false, []);
+		expect(boundary?.tail.trackSourceId).toBe('a3');
+		expect(boundary?.head.trackSourceId).toBe('b1');
+
+		const h = makeDjHarness({
+			queue,
+			minRating: 4,
+			fetchPicks: async (req) => ({
+				mode: req.mode,
+				picks: [
+					{
+						kind: 'local',
+						trace: 'Bridge 1/2 · 88%',
+						track: soundTrack('br1', 'alb-m', 4),
+						discover: null
+					},
+					{
+						kind: 'local',
+						trace: 'Bridge 2/2 · 91%',
+						track: soundTrack('br2', 'alb-n', 2),
+						discover: null
+					}
+				],
+				status_note: null
+			})
+		});
+
+		h.dj.setMode('bridge');
+		await h.dj.evaluate();
+
+		expect(h.fetchPicks).toHaveBeenCalledTimes(1);
+		expect(h.fetchPicks.mock.calls[0][0]).toMatchObject({
+			mode: 'bridge',
+			current_track_id: 'a3',
+			next_track_id: 'b1',
+			min_rating: 4
+		});
+		// Album A (#1, #2, #3) stays unbroken; bridge lands right between a3 and b1!
+		expect(h.player.queue.map((i) => i.trackSourceId)).toEqual([
+			'a1',
+			'a2',
+			'a3',
+			'br1',
+			'br2',
+			'b1',
+			'b2'
+		]);
+		expect(h.player.queue[3].trackNumber).toBe(4);
+		expect(h.player.queue[3].djMode).toBe('bridge');
+		expect(h.dj.canUndo).toBe(true);
+	});
+
+	it('defers queue mutation inside the 5.0s transition fence and runs after track transition', async () => {
+		const h = makeDjHarness({
+			queue: [makeTrack('a1', 'alb-a', 1)],
+			progress: 184,
+			duration: 200,
+			earliestStart: 188, // 12s crossfade -> 4.0s left before crossfade starts!
+			fetchPicks: async (req) => ({
+				mode: req.mode,
+				picks: [
+					{
+						kind: 'local',
+						trace: 'Locked to Track a1 · very close',
+						track: soundTrack('f1', 'alb-f', 1),
+						discover: null
+					}
+				],
+				status_note: null
+			})
+		});
+
+		h.dj.setMode('freeze');
+		await h.dj.evaluate();
+		expect(h.fetchPicks).not.toHaveBeenCalled();
+		expect(h.player.queue).toHaveLength(1);
+		expect(h.dj.deferred).toBe(true);
+
+		// Transition happens (next play starts at 0s -> out of fence).
+		h.setProgress(0);
+		h.setEarliestStart(188);
+		await h.dj.evaluate();
+		expect(h.fetchPicks).toHaveBeenCalledTimes(1);
+		expect(h.player.queue.map((i) => i.trackSourceId)).toEqual(['a1', 'f1']);
+	});
+
+	it('Freeze pins anchor_track_id across DJ tracks and updates on relockFreeze', async () => {
+		const h = makeDjHarness({
+			queue: [makeTrack('a1', 'alb-a', 1)],
+			fetchPicks: async (req) => ({
+				mode: req.mode,
+				picks: [
+					{
+						kind: 'local',
+						trace: 'Locked · very close',
+						track: soundTrack(
+							req.anchor_track_id === 'a1' ? `f-${h.fetchPicks.mock.calls.length}` : 'relocked-1',
+							'alb-f',
+							1
+						),
+						discover: null
+					}
+				],
+				status_note: null
+			})
+		});
+
+		h.dj.setMode('freeze');
+		await h.dj.evaluate();
+		expect(h.fetchPicks.mock.calls[0][0]).toMatchObject({
+			mode: 'freeze',
+			current_track_id: 'a1',
+			anchor_track_id: 'a1'
+		});
+
+		// Advance onto the DJ-picked track: anchor stays locked to 'a1'!
+		h.advanceTo(1);
+		await h.dj.evaluate();
+		expect(h.fetchPicks.mock.calls[1][0]).toMatchObject({
+			mode: 'freeze',
+			anchor_track_id: 'a1'
+		});
+		expect(h.dj.canRelockFreeze).toBe(true);
+
+		// User clicks Re-lock: anchor moves to the currently playing track.
+		h.dj.relockFreeze();
+		expect(h.dj.canRelockFreeze).toBe(false);
+		h.advanceTo(2);
+		await h.dj.evaluate();
+		expect(h.fetchPicks.mock.calls[2][0].anchor_track_id).toBe('f-1');
+	});
+
+	it('pauses completely during a Jam and passes Scout include_previews toggle cleanly', async () => {
+		const h = makeDjHarness({
+			queue: [makeTrack('a1', 'alb-a', 1)],
+			shared: true,
+			fetchPicks: async (req) => ({
+				mode: req.mode,
+				picks: req.include_previews
+					? [
+							{
+								kind: 'discover_preview',
+								trace: 'Discover · for your taste',
+								track: null,
+								discover: {
+									title: 'Aja',
+									artist_name: 'Steely Dan',
+									artist_mbid: 'art-sd',
+									album_title: 'Aja',
+									release_group_mbid: '11111111-2222-4333-8444-555555555555',
+									duration_seconds: 30,
+									cover_url: '/api/v3/covers/release-group/11111111-2222-4333-8444-555555555555'
+								}
+							}
+						]
+					: [
+							{
+								kind: 'server_track',
+								trace: 'On server · very close',
+								track: soundTrack('srv-1', 'alb-srv', 3, 'on_server'),
+								discover: null
+							}
+						],
+				status_note: null
+			})
+		});
+
+		h.dj.setMode('scout');
+		await h.dj.evaluate();
+		expect(h.dj.jamPaused).toBe(true);
+		expect(h.dj.statusLine).toBe('Paused during Jam');
+		expect(h.fetchPicks).not.toHaveBeenCalled();
+
+		// Jam ends -> Scout runs with default include_previews = true (lazy preview item).
+		h.setShared(false);
+		await h.dj.evaluate();
+		expect(h.fetchPicks).toHaveBeenCalledTimes(1);
+		expect(h.fetchPicks.mock.calls[0][0].include_previews).toBe(true);
+		expect(h.player.queue[1]).toMatchObject({
+			sourceType: 'preview',
+			isPreview: true,
+			djMode: 'scout',
+			libraryPlace: 'not_held',
+			discoverPreviewQuery: { artist: 'Steely Dan', title: 'Aja' }
+		});
+
+		// Turn off 30s previews -> drops unplayed preview picks & fetches full server tracks.
+		h.dj.setScoutIncludePreviews(false);
+		await h.dj.evaluate();
+		expect(h.fetchPicks).toHaveBeenCalledTimes(2);
+		expect(h.fetchPicks.mock.calls[1][0].include_previews).toBe(false);
+		expect(h.player.queue[1]).toMatchObject({
+			sourceType: 'local',
+			trackSourceId: 'srv-1',
+			trackNumber: 3,
+			djMode: 'scout',
+			libraryPlace: 'on_server'
+		});
+	});
+});

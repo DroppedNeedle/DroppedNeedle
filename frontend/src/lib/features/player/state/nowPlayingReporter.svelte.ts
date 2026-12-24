@@ -30,6 +30,7 @@ export function createNowPlayingReporter() {
 		return (
 			!!np &&
 			!np.isPreview &&
+			np.sourceType !== 'preview' &&
 			!!np.trackName &&
 			REPORTED_SOURCES.has(np.sourceType) &&
 			state !== 'idle' &&
@@ -48,7 +49,7 @@ export function createNowPlayingReporter() {
 
 	async function report(): Promise<void> {
 		const np = playerStore.nowPlaying;
-		if (!np) return;
+		if (!np || np.isPreview || np.sourceType === 'preview') return;
 		const state = playerStore.playbackState;
 		// Set first: a beat that runs out of time may still have been taken.
 		cleared = false;

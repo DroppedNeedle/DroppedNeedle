@@ -35,7 +35,11 @@
 
 	const id = $props.id();
 	const isYouTube = $derived(playerStore.nowPlaying?.sourceType === 'youtube');
-	const locked = $derived(isYouTube || !eqStore.enabled);
+	const isPreview = $derived(
+		playerStore.nowPlaying?.sourceType === 'preview' || Boolean(playerStore.nowPlaying?.isPreview)
+	);
+	const eqBypassed = $derived(isYouTube || isPreview);
+	const locked = $derived(eqBypassed || !eqStore.enabled);
 
 	const TRACK_HEIGHT = 260;
 	const GAIN_RANGE = EQ_MAX_GAIN - EQ_MIN_GAIN;
@@ -145,6 +149,8 @@
 				/>
 				{#if isYouTube}
 					<p class="text-sm text-muted">Not for YouTube tracks.</p>
+				{:else if isPreview}
+					<p class="text-sm text-muted">Not for 30s previews.</p>
 				{/if}
 			</div>
 		</div>
@@ -158,7 +164,7 @@
 			type="checkbox"
 			class="toggle toggle-primary"
 			checked={eqStore.enabled}
-			disabled={isYouTube}
+			disabled={eqBypassed}
 			onchange={() => eqStore.toggleEq()}
 			aria-label="Toggle equalizer"
 		/>
@@ -171,6 +177,13 @@
 		>
 			<CircleAlert class="size-4 shrink-0" aria-hidden="true" />
 			EQ is not available during YouTube playback.
+		</p>
+	{:else if isPreview}
+		<p
+			class="flex items-center gap-2 rounded-field border border-secondary/50 bg-secondary/12 px-3 py-2 text-xs font-semibold text-secondary"
+		>
+			<CircleAlert class="size-4 shrink-0" aria-hidden="true" />
+			EQ is bypassed during 30s previews.
 		</p>
 	{/if}
 

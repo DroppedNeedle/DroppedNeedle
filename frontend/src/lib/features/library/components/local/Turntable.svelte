@@ -45,6 +45,7 @@
 		Repeat1,
 		Sparkles,
 		Dices,
+		AudioWaveform,
 		ListMusic,
 		SlidersHorizontal,
 		Music2,
@@ -57,6 +58,7 @@
 		/** The library's counts for the title plate; null until they load. */
 		stats: { tracks: number; artists: number; size: string } | null;
 		reducedMotion?: boolean;
+		soundAnalysisEnabled?: boolean;
 		onDropPlay: (track: CrateTrack) => void;
 		onDropAlbum: (album: SpinAlbum) => void;
 		onPlayAll: () => void;
@@ -69,6 +71,7 @@
 	let {
 		stats,
 		reducedMotion = false,
+		soundAnalysisEnabled = false,
 		onDropPlay,
 		onDropAlbum,
 		onPlayAll,
@@ -92,8 +95,27 @@
 	const sampleRate = $derived(np?.sampleRate ?? null);
 	const audioChannels = $derived(np?.audioChannels ?? null);
 	const isYouTube = $derived(np?.sourceType === 'youtube');
+	const isPreview = $derived(np?.sourceType === 'preview' || Boolean(np?.isPreview));
+	const eqBypassed = $derived(isYouTube || isPreview);
+	const eqDisabledReason = $derived(
+		isPreview ? 'EQ bypassed for 30s previews' : 'EQ unavailable for YouTube'
+	);
 	const artistLink = $derived(playedArtistHref(np?.artistId));
 	const albumLink = $derived(playedAlbumHref(np?.albumId, isLocal));
+
+	let djState = $state<{ readonly mode: string; readonly activeLabel: string } | null>(null);
+	$effect(() => {
+		if (!soundAnalysisEnabled || djState) return;
+		let active = true;
+		void import('$lib/features/player/state/queueDj.svelte').then((mod) => {
+			if (active) djState = mod.queueDj;
+		});
+		return () => {
+			active = false;
+		};
+	});
+	const djActive = $derived(Boolean(djState && djState.mode !== 'off'));
+	const djLabel = $derived(`Queue DJ: ${djState?.activeLabel ?? 'Off'}`);
 
 	let dragOver = $state(false);
 	let lyricsPanelOpen = $state(false);
@@ -325,8 +347,8 @@
 							resetTo={0}
 							dots={9}
 							format={dB}
-							disabled={isYouTube}
-							disabledReason="EQ unavailable for YouTube"
+							disabled={eqBypassed}
+							disabledReason={eqDisabledReason}
 						/>
 						<Knob
 							size="sm"
@@ -339,15 +361,15 @@
 							resetTo={0}
 							dots={9}
 							format={dB}
-							disabled={isYouTube}
-							disabledReason="EQ unavailable for YouTube"
+							disabled={eqBypassed}
+							disabledReason={eqDisabledReason}
 						/>
 						<div class="tooltip tooltip-top dn-deck__eq" data-tip="Sound">
 							<IconButton
 								size="sm"
 								icon={SlidersHorizontal}
 								label="Open sound"
-								active={eqStore.enabled && !isYouTube}
+								active={eqStore.enabled && !eqBypassed}
 								onclick={onOpenSound}
 							/>
 						</div>
@@ -480,6 +502,18 @@
 									{/if}
 									<IconButton size="sm" icon={ListMusic} label="Open queue" onclick={onOpenQueue} />
 								</div>
+								{#if soundAnalysisEnabled}
+									<div class="tooltip tooltip-top" data-tip={djLabel}>
+										<IconButton
+											size="sm"
+											icon={AudioWaveform}
+											label={djLabel}
+											active={djActive}
+											aria-pressed={djActive}
+											onclick={onOpenQueue}
+										/>
+									</div>
+								{/if}
 								{#if supportsLyrics}
 									<div class="tooltip tooltip-top" data-tip="Lyrics">
 										<IconButton
