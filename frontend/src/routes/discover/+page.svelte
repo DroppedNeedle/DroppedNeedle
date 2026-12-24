@@ -49,7 +49,7 @@
 	import PastWeeksRow from '$lib/features/discover/components/PastWeeksRow.svelte';
 	import GapsShelf from '$lib/features/discover/components/GapsShelf.svelte';
 	import FromYourShelves from '$lib/features/discover/components/FromYourShelves.svelte';
-	import SoundBench from '$lib/features/discover/components/SoundBench.svelte';
+	import SoundBenchTeaser from '$lib/features/discover/components/SoundBenchTeaser.svelte';
 	import SoundAnalysisHint from '$lib/features/discover/components/SoundAnalysisHint.svelte';
 	import { soundAnalysisHint } from '$lib/features/discover/state/soundAnalysisHint.svelte';
 	import StatedArtists from '$lib/features/discover/components/StatedArtists.svelte';
@@ -1136,9 +1136,9 @@
 		{@render kickerRow(block.kicker)}
 		<FromYourShelves shelves={block.shelves} />
 	{:else if block.kind === 'sound-bench'}
-		<SoundBench bench={block.bench}>
+		<SoundBenchTeaser bench={block.bench}>
 			{#snippet head()}{@render kickerRow(block.kicker)}{/snippet}
-		</SoundBench>
+		</SoundBenchTeaser>
 	{:else if block.kind === 'sound-hint'}
 		{@render kickerRow(block.kicker)}
 		<SoundAnalysisHint look="note" />

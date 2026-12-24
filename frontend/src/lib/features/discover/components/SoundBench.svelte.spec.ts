@@ -39,6 +39,8 @@ const station = (
 	duration_seconds: 200,
 	distance,
 	closeness,
+	place: 'yours' as const,
+	playable: true,
 	shared_tags: ['rock']
 });
 

@@ -209,6 +209,7 @@ const EXPECTED: Record<keyof typeof EFFECTS, Sweep[]> = {
 	],
 	listeningHistoryChanged: [key(U, 'me', 'listening-history'), key(U, 'year')],
 	yearReviewListensChanged: [key(U, 'year'), key(U, 'me', 'scrobble-preferences')],
+	soundClockChanged: [key(U, 'sound', 'clock')],
 	recommendationSourcesChanged: [
 		key(U, 'albums', 'similar'),
 		key(U, 'artist'),
@@ -249,7 +250,13 @@ const EXPECTED: Record<keyof typeof EFFECTS, Sweep[]> = {
 		key(U, 'settings', 'import-folder-status'),
 		key('admin', 'health', 'problems')
 	],
-	soundAnalysisChanged: [key(U, 'settings', 'sound-analysis-status')],
+	soundAnalysisChanged: [
+		key(U, 'settings', 'sound-analysis-status'),
+		key(U, 'home', 'integration-status'),
+		key(U, 'section-prefs'),
+		key(U, 'discover'),
+		key(U, 'sound')
+	],
 	anyDownloadChanged: [every('downloads'), ...everyCardRead('admin.downloads')],
 	anyRequestChanged: [every('requests')],
 	albumStatusChanged: [key(U, 'library', 'album', 'job')],

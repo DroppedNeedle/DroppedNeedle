@@ -24,6 +24,8 @@
 	} from '$lib/features/player/playback/queueHelpers';
 	import { playerStore } from '$lib/features/player/state/player.svelte';
 	import { queueMenuItems } from '$lib/features/player/state/queueMenu';
+	import { useIntegrationStatus } from '$lib/features/home/queries/home.svelte';
+	import { soundTrackMenuItems } from '$lib/features/sound/state/soundMenu';
 	import { toastStore } from '$lib/stores/toast';
 	import { isAlreadyInLibrary } from '$lib/api/errors';
 	import type { QueueItem, SourceType } from '$lib/features/player/playback/types';
@@ -474,11 +476,16 @@
 		);
 	}
 
+	const integrations = useIntegrationStatus();
+
 	function getTrackMenuItems(track: PlaylistTrack): MenuItem[] {
 		const items =
 			track.place === 'waiting'
 				? []
-				: queueMenuItems(() => rowItems(track), { library: !!track.library_file_id });
+				: [
+						...queueMenuItems(() => rowItems(track), { library: !!track.library_file_id }),
+						...soundTrackMenuItems(track.library_file_id, integrations.current.sound_analysis)
+					];
 		const albumId = track.local_album_id;
 		if (track.place === 'on_server' && albumId) {
 			items.push({

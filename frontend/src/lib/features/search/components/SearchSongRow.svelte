@@ -18,6 +18,8 @@
 	} from '$lib/features/search/queries/SearchV3Adapters';
 	import { playerStore } from '$lib/features/player/state/player.svelte';
 	import { queueMenuItems, songNamed } from '$lib/features/player/state/queueMenu';
+	import { useIntegrationStatus } from '$lib/features/home/queries/home.svelte';
+	import { soundTrackMenuItems } from '$lib/features/sound/state/soundMenu';
 	import { localAlbumHref } from '$lib/utils/entityRoutes';
 	import { formatDurationSec } from '$lib/utils/formatting';
 	import './searchSong.css';
@@ -41,12 +43,15 @@
 		playerStore.playQueue([searchSongQueueItem(song)], 0, false);
 	}
 
-	const menuItems = $derived(
-		queueMenuItems(() => [searchSongQueueItem(song)], {
+	const integrations = useIntegrationStatus();
+
+	const menuItems = $derived([
+		...queueMenuItems(() => [searchSongQueueItem(song)], {
 			library: true,
 			say: songNamed(song.title)
-		})
-	);
+		}),
+		...soundTrackMenuItems(song.id, integrations.current.sound_analysis)
+	]);
 </script>
 
 <div class="search-song group" class:is-playing={playing}>

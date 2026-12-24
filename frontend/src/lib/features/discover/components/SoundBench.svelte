@@ -14,8 +14,9 @@
 -->
 <script lang="ts">
 	import type { Snippet } from 'svelte';
-	import { AudioWaveform, Ban, Pause, Plus, Radio } from 'lucide-svelte';
+	import { AudioWaveform, Ban, Pause, Plus, Radio, Route } from 'lucide-svelte';
 	import { ApiError } from '$lib/api/errors';
+	import { withBasePath } from '$lib/utils/basePath';
 	import AlbumImage from '$lib/media/AlbumImage.svelte';
 	import Button from '$lib/ui/Button.svelte';
 	import Knob from '$lib/ui/Knob.svelte';
@@ -52,11 +53,15 @@
 
 	interface Props {
 		bench: Bench;
+		/** Optional deep-linked local track id (`?tab=bench&seed=<id>`). */
+		initialSeedId?: string | null;
+		/** Optional callback fired when the user switches the seed track. */
+		onseedchange?: (trackId: string) => void;
 		/** Drawn above the bench, and gone with it. */
 		head?: Snippet;
 	}
 
-	let { bench, head }: Props = $props();
+	let { bench, initialSeedId = null, onseedchange, head }: Props = $props();
 	/** The closeness word on a station's button. */
 	const WORDS: Record<Closeness, string> = {
 		very_close: 'very close',
@@ -70,9 +75,57 @@
 		further: 'Sounds a little like'
 	};
 
-	// The seed starts as the server's pick and changes only by Change track.
+	// The seed starts from `initialSeedId` when deep-linked, else the server's pick,
+	// and changes when the user picks another track or switches to Now Playing.
 	let picked = $state<BenchTrack | null>(null);
-	const seed = $derived(picked ?? bench.seed ?? null);
+	const deepLinkedSeed = $derived.by<BenchTrack | null>(() => {
+		const id = initialSeedId?.trim();
+		if (!id) return null;
+		if (bench.seed?.track_id === id) return bench.seed;
+		const inQueue = playerStore.queue.find(
+			(item) => item.sourceType === 'local' && item.trackSourceId === id
+		);
+		if (inQueue) {
+			return {
+				track_id: id,
+				title: inQueue.trackName,
+				artist_name: inQueue.artistName,
+				album_id: inQueue.albumId,
+				album_title: inQueue.albumName || null,
+				duration_seconds: inQueue.duration ? Math.round(inQueue.duration) : null
+			};
+		}
+		return {
+			track_id: id,
+			title: 'Selected track',
+			artist_name: 'From your library',
+			album_id: '',
+			album_title: null,
+			duration_seconds: null
+		};
+	});
+	const seed = $derived(picked ?? deepLinkedSeed ?? bench.seed ?? null);
+
+	const nowPlayingLocal = $derived.by<BenchTrack | null>(() => {
+		const item = playerStore.currentQueueItem;
+		if (!item || item.sourceType !== 'local' || !item.trackSourceId) return null;
+		if (item.trackSourceId === seed?.track_id) return null;
+		return {
+			track_id: item.trackSourceId,
+			title: item.trackName,
+			artist_name: item.artistName,
+			album_id: item.albumId,
+			album_title: item.albumName || null,
+			duration_seconds: item.duration ? Math.round(item.duration) : null
+		};
+	});
+
+	function useNowPlaying() {
+		if (!nowPlayingLocal) return;
+		picked = nowPlayingLocal;
+		tunedId = null;
+		onseedchange?.(nowPlayingLocal.track_id);
+	}
 
 	const similarQuery = getSimilarTracksQuery(() => seed?.track_id ?? null);
 	const stations = $derived<SimilarTrack[]>(similarQuery.data?.tracks ?? []);
@@ -171,6 +224,7 @@
 		tunedId = null;
 		choosing = false;
 		search = '';
+		onseedchange?.(track.id);
 	}
 </script>
 
@@ -206,7 +260,12 @@
 			{:else}
 				<p class="dn-bench__note">Pick one of your tracks to tune to.</p>
 			{/if}
-			<Button variant="caps" size="sm" onclick={() => (choosing = true)}>Change track</Button>
+			<div class="flex flex-wrap items-center gap-2">
+				<Button variant="caps" size="sm" onclick={() => (choosing = true)}>Change track</Button>
+				{#if nowPlayingLocal}
+					<Button variant="caps-link" size="sm" onclick={useNowPlaying}>Use now playing</Button>
+				{/if}
+			</div>
 			<p class="dn-bench__model">
 				Sound model {bench.model}<br />analysis version {bench.analysis_version}
 			</p>
@@ -333,6 +392,14 @@
 						Start radio
 					</Button>
 				{/if}
+				<Button
+					variant="caps-link"
+					size="sm"
+					icon={Route}
+					href={withBasePath(`/sound?tab=journey&from=${encodeURIComponent(tuned.track_id)}`)}
+				>
+					Journey from here
+				</Button>
 			{/if}
 		</div>
 	</Panel>

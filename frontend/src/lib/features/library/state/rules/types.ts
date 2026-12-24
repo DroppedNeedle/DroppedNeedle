@@ -7,6 +7,7 @@ export type NumberRangeOperator = components['schemas']['NumberRangeOperator'];
 export type RecencyOperator = components['schemas']['RecencyOperator'];
 export type WindowOperator = components['schemas']['WindowOperator'];
 export type DurationOperator = components['schemas']['DurationOperator'];
+export type CuratedSoundTag = components['schemas']['CuratedSoundTag'];
 export type TrackRule = components['schemas']['TrackRule'];
 export type TrackRuleGroup = components['schemas']['TrackRuleGroup'];
 export type TrackRuleSubgroup = components['schemas']['TrackRuleSubgroup'];
@@ -34,6 +35,46 @@ export const MAX_PLAY_COUNT = 1_000_000;
 export const MIN_RECENCY_DAYS = 1;
 export const MAX_RECENCY_DAYS = 36_500;
 export const MAX_DURATION_SECONDS = 86_400;
+
+/**
+ * The 14 curated sound tags in their exact backend bitmask order
+ * (`server/library/src/sound/tags.rs::CuratedSoundTag::bit_index`).
+ */
+export const CURATED_SOUND_TAGS: readonly { value: CuratedSoundTag; label: string; bit: number }[] =
+	[
+		{ value: 'mellow', label: 'Mellow', bit: 1 << 0 },
+		{ value: 'chill', label: 'Chill', bit: 1 << 1 },
+		{ value: 'ambient', label: 'Ambient', bit: 1 << 2 },
+		{ value: 'sad', label: 'Sad', bit: 1 << 3 },
+		{ value: 'happy', label: 'Happy', bit: 1 << 4 },
+		{ value: 'party', label: 'Party', bit: 1 << 5 },
+		{ value: 'dance', label: 'Dance', bit: 1 << 6 },
+		{ value: 'experimental', label: 'Experimental', bit: 1 << 7 },
+		{ value: 'acoustic', label: 'Acoustic', bit: 1 << 8 },
+		{ value: 'instrumental', label: 'Instrumental', bit: 1 << 9 },
+		{ value: 'guitar', label: 'Guitar', bit: 1 << 10 },
+		{ value: 'electronic', label: 'Electronic', bit: 1 << 11 },
+		{ value: 'female_vocals', label: 'Female vocals', bit: 1 << 12 },
+		{ value: 'male_vocals', label: 'Male vocals', bit: 1 << 13 }
+	] as const;
+
+export const CURATED_SOUND_TAG_LABELS: Readonly<Record<CuratedSoundTag, string>> =
+	Object.fromEntries(CURATED_SOUND_TAGS.map((tag) => [tag.value, tag.label])) as Record<
+		CuratedSoundTag,
+		string
+	>;
+
+export const CURATED_SOUND_TAG_BITS: Readonly<Record<CuratedSoundTag, number>> = Object.fromEntries(
+	CURATED_SOUND_TAGS.map((tag) => [tag.value, tag.bit])
+) as Record<CuratedSoundTag, number>;
+
+export function isCuratedSoundTag(value: string): value is CuratedSoundTag {
+	return Object.prototype.hasOwnProperty.call(CURATED_SOUND_TAG_LABELS, value);
+}
+
+export function curatedSoundTagLabel(tag: CuratedSoundTag): string {
+	return CURATED_SOUND_TAG_LABELS[tag] ?? tag;
+}
 
 /** Display metadata for an artist selected in a rule or hydrated for an active rule pill. */
 export interface ArtistOption {
@@ -168,6 +209,8 @@ export function normalizeRule<R extends AnyRule>(rule: R): R {
 			) as R;
 		case 'lossless':
 			return { field: 'lossless', value: Boolean(rule.value) } as R;
+		case 'sound_tag':
+			return { field: 'sound_tag', op: rule.op, value: rule.value } as R;
 	}
 }
 
@@ -322,6 +365,10 @@ export function validateRule(rule: AnyRule): string | null {
 		}
 		case 'lossless':
 			return typeof rule.value === 'boolean' ? null : 'Choose Yes or No.';
+		case 'sound_tag':
+			return typeof rule.value === 'string' && isCuratedSoundTag(rule.value)
+				? null
+				: 'Choose a sound tag.';
 	}
 }
 
@@ -350,6 +397,8 @@ export function defaultRuleForField(field: AnyRule['field']): AnyRule {
 			return { field: 'duration', op: 'at_least', value: 180 };
 		case 'lossless':
 			return { field: 'lossless', value: true };
+		case 'sound_tag':
+			return { field: 'sound_tag', op: 'is', value: 'mellow' };
 	}
 }
 

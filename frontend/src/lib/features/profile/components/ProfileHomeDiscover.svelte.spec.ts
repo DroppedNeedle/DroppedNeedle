@@ -113,6 +113,7 @@ it('keeps two quick scrobble changes from two sections, and one made in another 
 			localfiles: false,
 			navidrome: false,
 			plex: false,
+			sound_analysis: false,
 			youtube: false,
 			youtube_api: false
 		},

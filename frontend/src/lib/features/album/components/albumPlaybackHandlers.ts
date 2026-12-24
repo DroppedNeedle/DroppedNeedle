@@ -23,6 +23,7 @@ import { queueMenuItems } from '$lib/features/player/state/queueMenu';
 import type { MenuItem } from '$lib/ui/ContextMenu.svelte';
 import { ListMusic, Download, Layers, Link, Radio, Trash2 } from 'lucide-svelte';
 import { startRadio } from '$lib/features/player/playback/launchRadio';
+import { soundTrackMenuItems } from '$lib/features/sound/state/soundMenu';
 import {
 	downloadAlbumArchive,
 	downloadTrackFile
@@ -185,7 +186,8 @@ export function getTrackContextMenuItems(
 	showDownload: boolean = true,
 	onRemoveLocalFile?: (fileId: string) => void,
 	onShare?: () => void,
-	onFindCopies?: () => void
+	onFindCopies?: () => void,
+	soundAnalysisEnabled?: boolean
 ): MenuItem[] {
 	const queueItem = buildTrackQueueItem(
 		track,
@@ -216,6 +218,7 @@ export function getTrackContextMenuItems(
 			icon: Radio,
 			onclick: () => void startRadio({ seed_type: 'track', seed_id: resolvedLocal.track_file_id })
 		});
+		items.push(...soundTrackMenuItems(resolvedLocal.track_file_id, soundAnalysisEnabled));
 		// Only a verified recording has copies to find, so the caller passes
 		// this for those tracks alone.
 		if (onFindCopies) {

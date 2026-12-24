@@ -1,6 +1,7 @@
 <!-- The phone's More sheet: the destinations from `navItems` the bottom bar has no room for. -->
 <script lang="ts">
 	import Modal from '$lib/ui/Modal.svelte';
+	import { useIntegrationStatus } from '$lib/features/home/queries/home.svelte';
 	import NavIcon from './NavIcon.svelte';
 	import NavItemBadge from './NavItemBadge.svelte';
 	import { canSee, navHref, navItems, type NavViewer } from './navItems';
@@ -16,11 +17,18 @@
 	let { open = $bindable(false), currentPath, viewer, updateAvailable }: Props = $props();
 
 	const services = useServiceEntries();
+	const integrations = useIntegrationStatus();
+	const effectiveViewer = $derived<NavViewer>({
+		...viewer,
+		soundAnalysisEnabled: viewer.soundAnalysisEnabled ?? integrations.current.sound_analysis
+	});
 
 	const items = $derived(
 		navItems.filter(
 			(item) =>
-				item.more && canSee(item, viewer) && (!item.service || services.hasEntry(item.service))
+				item.more &&
+				canSee(item, effectiveViewer) &&
+				(!item.service || services.hasEntry(item.service))
 		)
 	);
 </script>

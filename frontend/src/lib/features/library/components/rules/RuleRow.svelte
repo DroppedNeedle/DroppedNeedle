@@ -1,5 +1,7 @@
 <script lang="ts">
 	import { X } from 'lucide-svelte';
+	import { useIntegrationStatus } from '$lib/features/home/queries/home.svelte';
+	import Card from '$lib/ui/Card.svelte';
 	import IconButton from '$lib/ui/IconButton.svelte';
 	import NumberField from '$lib/ui/NumberField.svelte';
 	import SegmentedChoice from '$lib/ui/SegmentedChoice.svelte';
@@ -8,7 +10,9 @@
 	import LibraryArtistPicker from './LibraryArtistPicker.svelte';
 	import LibraryGenrePicker from './LibraryGenrePicker.svelte';
 	import {
+		CURATED_SOUND_TAGS,
 		defaultRuleForField,
+		isCuratedSoundTag,
 		MAX_PLAY_COUNT,
 		MAX_RECENCY_DAYS,
 		MAX_YEAR,
@@ -16,6 +20,7 @@
 		MIN_YEAR,
 		type AnyRule,
 		type ArtistOption,
+		type CuratedSoundTag,
 		type DurationOperator,
 		type MembershipOperator,
 		type NumberRangeOperator,
@@ -56,6 +61,8 @@
 		onremove
 	}: Props = $props();
 
+	const integrations = useIntegrationStatus();
+
 	const fieldLabels: Record<AnyRule['field'], string> = {
 		rating: 'My rating',
 		favorite: 'Favourite',
@@ -67,7 +74,8 @@
 		date_added: 'Date added',
 		album_artist: 'Album artist',
 		duration: 'Duration',
-		lossless: 'Lossless'
+		lossless: 'Lossless',
+		sound_tag: 'Sound tag'
 	};
 
 	const fieldOptions = $derived.by((): { value: AnyRule['field']; label: string }[] => {
@@ -85,7 +93,8 @@
 		if (entity === 'tracks') {
 			base.push(
 				{ value: 'play_count', label: 'My plays' },
-				{ value: 'last_played', label: 'Last played' }
+				{ value: 'last_played', label: 'Last played' },
+				{ value: 'sound_tag', label: 'Sound tag' }
 			);
 			if (allowExtendedTrackFields) {
 				base.push(
@@ -155,6 +164,10 @@
 		{ value: 'yes', label: 'Yes' },
 		{ value: 'no', label: 'No' }
 	];
+
+	const soundTagOptions: { value: CuratedSoundTag; label: string }[] = CURATED_SOUND_TAGS.map(
+		(tag) => ({ value: tag.value, label: tag.label })
+	);
 
 	function handleFieldChange(nextField: AnyRule['field']) {
 		if (nextField === row.rule.field) return;
@@ -318,6 +331,16 @@
 		onchange({ field: 'lossless', value: raw === 'yes' });
 	}
 
+	function handleSoundTagOpChange(op: MembershipOperator) {
+		if (row.rule.field !== 'sound_tag') return;
+		onchange({ field: 'sound_tag', op, value: row.rule.value });
+	}
+
+	function handleSoundTagValueChange(raw: string) {
+		if (row.rule.field !== 'sound_tag' || !isCuratedSoundTag(raw)) return;
+		onchange({ field: 'sound_tag', op: row.rule.op, value: raw });
+	}
+
 	const ruleLabel = $derived(`${labelPrefix} ${index + 1}`);
 	const hasValueControl = $derived(
 		!(row.rule.field === 'rating' && row.rule.op === 'is_unrated') &&
@@ -460,6 +483,17 @@
 				/>
 			{:else if row.rule.field === 'lossless'}
 				<div class="flex min-h-8 items-center px-2 text-sm text-muted">is</div>
+			{:else if row.rule.field === 'sound_tag'}
+				<SelectField
+					label="{ruleLabel} sound tag operator"
+					bare
+					size="sm"
+					class="w-full"
+					options={membershipOpOptions}
+					bind:value={
+						() => (row.rule.field === 'sound_tag' ? row.rule.op : 'is'), handleSoundTagOpChange
+					}
+				/>
 			{/if}
 		</div>
 
@@ -710,6 +744,18 @@
 						handleLosslessChange
 					}
 				/>
+			{:else if row.rule.field === 'sound_tag'}
+				<SelectField
+					label="{ruleLabel} sound tag"
+					bare
+					size="sm"
+					class="w-full"
+					options={soundTagOptions}
+					bind:value={
+						() => (row.rule.field === 'sound_tag' ? row.rule.value : 'mellow'),
+						handleSoundTagValueChange
+					}
+				/>
 			{/if}
 		</div>
 
@@ -732,6 +778,10 @@
 		</p>
 	{:else if row.rule.field === 'last_played' && row.rule.op === 'not_in_last'}
 		<p class="mt-2 text-xs text-muted">Includes never-played tracks.</p>
+	{:else if row.rule.field === 'sound_tag' && integrations.current.loaded && !integrations.current.sound_analysis}
+		<Card variant="note" padding="sm" class="mt-2 text-xs">
+			Sound analysis is turned off on this server. Sound tag rules match tracks once it is enabled.
+		</Card>
 	{/if}
 
 	{#if error}

@@ -123,6 +123,7 @@ function routes(week: Week | (() => Week)): FakeRoutes {
 			localfiles: false,
 			navidrome: false,
 			plex: false,
+			sound_analysis: false,
 			youtube: false,
 			youtube_api: false
 		}),

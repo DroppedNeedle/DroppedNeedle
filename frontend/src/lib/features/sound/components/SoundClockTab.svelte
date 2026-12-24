@@ -1,0 +1,444 @@
+<!--
+	Tab 4 of /sound: Your Listening Clock.
+	Strictly private 24h dial + honest 3-state circadian mixes (collecting / steady / ready),
+	one-time automatic IANA timezone sync, and skip-learning transparency.
+-->
+<script lang="ts">
+	import { ChevronDown, ChevronUp, Clock, Play } from 'lucide-svelte';
+	import { untrack } from 'svelte';
+	import { SvelteSet } from 'svelte/reactivity';
+	import { playerStore } from '$lib/features/player/state/player.svelte';
+	import {
+		browserIanaTimeZone,
+		createUpdateScrobblePreferencesMutation,
+		getScrobblePreferencesQuery,
+		syncBrowserTimezoneOnce
+	} from '$lib/features/profile/queries/scrobble-preferences.svelte';
+	import { profileHref } from '$lib/features/settings/state/settingsPages';
+	import AlbumImage from '$lib/media/AlbumImage.svelte';
+	import Button from '$lib/ui/Button.svelte';
+	import Card from '$lib/ui/Card.svelte';
+	import QueryBoundary from '$lib/ui/QueryBoundary.svelte';
+	import SelectField from '$lib/ui/SelectField.svelte';
+	import StatusChip from '$lib/ui/StatusChip.svelte';
+	import Tape from '$lib/ui/Tape.svelte';
+	import { toastStore } from '$lib/stores/toast';
+	import { formatDurationSec } from '$lib/utils/formatting';
+	import {
+		getSoundClockQuery,
+		soundTrackToQueueItem,
+		type ClockTimeMixView,
+		type SoundClockSlotView,
+		type TimeSlot
+	} from '../queries/soundQueries.svelte';
+	import SoundClockWheel from './SoundClockWheel.svelte';
+
+	interface Props {
+		enabled: boolean;
+	}
+
+	let { enabled }: Props = $props();
+
+	const SLOT_ORDER: readonly TimeSlot[] = ['morning', 'afternoon', 'evening', 'late_night'];
+	const SLOT_INFO: Record<TimeSlot, { label: string; hours: string }> = {
+		morning: { label: 'Morning', hours: '05:00 - 11:59' },
+		afternoon: { label: 'Afternoon', hours: '12:00 - 16:59' },
+		evening: { label: 'Evening', hours: '17:00 - 21:59' },
+		late_night: { label: 'Late night', hours: '22:00 - 04:59' }
+	};
+
+	const COMMON_TIMEZONES = [
+		'UTC',
+		'Europe/London',
+		'Europe/Paris',
+		'Europe/Berlin',
+		'America/New_York',
+		'America/Chicago',
+		'America/Denver',
+		'America/Los_Angeles',
+		'America/Toronto',
+		'America/Sao_Paulo',
+		'Asia/Tokyo',
+		'Asia/Seoul',
+		'Asia/Singapore',
+		'Australia/Sydney',
+		'Pacific/Auckland'
+	];
+
+	const prefsQuery = getScrobblePreferencesQuery();
+	const updatePrefs = createUpdateScrobblePreferencesMutation();
+	const clockQuery = getSoundClockQuery(
+		() => null,
+		() => enabled
+	);
+
+	// Automatically store the browser's IANA timezone once when the user has none set yet.
+	$effect(() => {
+		const prefs = prefsQuery.data;
+		if (!enabled || !prefs || prefs.timezone !== null) return;
+		untrack(() => {
+			void syncBrowserTimezoneOnce(prefs);
+		});
+	});
+
+	let expandedSlot = $state<TimeSlot | null>(null);
+
+	const browserTz = browserIanaTimeZone();
+
+	const timezoneOptions = $derived.by(() => {
+		const seen = new SvelteSet<string>();
+		const list: { value: string; label: string }[] = [{ value: '', label: 'Server default' }];
+		const candidates = [
+			...(prefsQuery.data?.timezone ? [prefsQuery.data.timezone] : []),
+			...(clockQuery.data?.timezone ? [clockQuery.data.timezone] : []),
+			...(browserTz ? [browserTz] : []),
+			...COMMON_TIMEZONES
+		];
+		for (const zone of candidates) {
+			if (!zone || seen.has(zone)) continue;
+			seen.add(zone);
+			list.push({ value: zone, label: zone });
+		}
+		return list;
+	});
+
+	const storedTimezone = $derived(prefsQuery.data?.timezone ?? '');
+
+	async function handleTimezoneChange(next: string) {
+		try {
+			await updatePrefs.mutateAsync({ timezone: next });
+			toastStore.show({
+				message: next ? `Listening clock set to ${next}` : 'Listening clock set to server default',
+				type: 'success'
+			});
+		} catch {
+			toastStore.show({ message: "Couldn't save your timezone", type: 'error' });
+		}
+	}
+
+	function playMix(mix: ClockTimeMixView, startIndex = 0) {
+		const playable = mix.tracks.filter((track) => track.playable);
+		if (playable.length === 0) return;
+		const items = playable.map(soundTrackToQueueItem);
+		const safeIndex = Math.max(0, Math.min(startIndex, items.length - 1));
+		playerStore.playQueue(items, safeIndex, false);
+	}
+
+	function slotSummaryFor(slots: SoundClockSlotView[], slot: TimeSlot): SoundClockSlotView {
+		return (
+			slots.find((s) => s.slot === slot) ?? {
+				slot,
+				active: false,
+				distinct_tracks: 0,
+				play_count: 0,
+				top_tags: []
+			}
+		);
+	}
+</script>
+
+<QueryBoundary query={clockQuery} what="your listening clock">
+	{#snippet children(clock)}
+		{@const mixBySlot = new Map(clock.mixes.map((m) => [m.slot, m]))}
+		<div class="space-y-6">
+			<div class="dn-clock-layout">
+				<Card variant="bordered" padding="md" class="dn-clock-layout__wheel">
+					<div class="mb-2 flex items-center justify-between gap-2">
+						<span class="font-mono text-xs font-semibold uppercase tracking-[0.12em] text-muted">
+							24-hour pattern
+						</span>
+						<span class="font-mono text-xs uppercase tracking-[0.08em] text-secondary">
+							{SLOT_INFO[clock.current_slot].label}
+						</span>
+					</div>
+					<SoundClockWheel
+						hourlyPlays={clock.hourly_plays}
+						currentSlot={clock.current_slot}
+						timezone={clock.timezone}
+					/>
+				</Card>
+
+				<div class="min-w-0 flex-1 space-y-4">
+					{#if clock.status.state === 'collecting'}
+						<Card
+							variant="note"
+							padding="md"
+							as="section"
+							aria-label="Collecting listening pattern"
+						>
+							<h2 class="text-lg text-base-content">Still learning your day</h2>
+							<p class="mt-1 text-sm text-muted">
+								Your private time-of-day mixes unlock once we have enough analysed plays across
+								different parts of the day.
+							</p>
+							<p class="mt-2 font-mono text-xs tabular-nums text-base-content">
+								{clock.status.analysed_plays.toLocaleString()} of
+								{clock.status.needed_plays.toLocaleString()} analysed plays across
+								{clock.status.active_slots} of {clock.status.needed_slots} times of day
+							</p>
+						</Card>
+					{:else if clock.status.state === 'steady'}
+						<Card variant="note" padding="md" as="section" aria-label="Steady listening pattern">
+							<h2 class="text-lg text-base-content">Steady taste all day</h2>
+							<p class="mt-1 text-sm text-muted">
+								Your listening sounds consistent from morning through late night across
+								{clock.status.analysed_plays.toLocaleString()} analysed plays, so we leave time-of-day
+								splits off instead of forcing artificial mixes.
+							</p>
+						</Card>
+					{:else}
+						{#if clock.status.shift_summary}
+							<p class="text-sm font-medium text-base-content">{clock.status.shift_summary}</p>
+						{/if}
+
+						<div class="grid grid-cols-1 gap-4 sm:grid-cols-2">
+							{#each SLOT_ORDER as slot (slot)}
+								{@const summary = slotSummaryFor(clock.slots, slot)}
+								{@const mix = mixBySlot.get(slot) ?? null}
+								{@const isCurrent = clock.current_slot === slot}
+								{@const isExpanded = expandedSlot === slot}
+								{#if mix && isCurrent}
+									<Card
+										variant="paper"
+										padding="md"
+										as="article"
+										class="relative"
+										aria-label="{mix.name} (active now)"
+									>
+										<Tape look="embossed" size="sm" class="dn-clock-active-tape">Active now</Tape>
+										<div class="space-y-3 pt-1">
+											<div>
+												<p class="font-mono text-xs uppercase tracking-[0.1em]">
+													{SLOT_INFO[slot].hours}
+												</p>
+												<h3 class="mt-0.5 text-lg font-bold">{mix.name}</h3>
+											</div>
+											{#if mix.top_tags.length > 0}
+												<div class="flex flex-wrap gap-1.5">
+													{#each mix.top_tags.slice(0, 4) as tag (tag)}
+														<StatusChip tone="sound" size="xs">{tag}</StatusChip>
+													{/each}
+												</div>
+											{/if}
+											<p class="font-mono text-xs tabular-nums">
+												{mix.tracks.length}
+												{mix.tracks.length === 1 ? 'track' : 'tracks'}
+												<span aria-hidden="true">&nbsp;·&nbsp;</span>
+												Synced to your apps
+											</p>
+											<div class="flex flex-wrap items-center gap-2">
+												<Button
+													variant="primary"
+													size="sm"
+													icon={Play}
+													onclick={() => playMix(mix)}
+												>
+													Play mix
+												</Button>
+												<Button
+													variant="paper"
+													size="sm"
+													icon={isExpanded ? ChevronUp : ChevronDown}
+													aria-expanded={isExpanded}
+													onclick={() => (expandedSlot = isExpanded ? null : slot)}
+												>
+													{isExpanded ? 'Hide tracks' : 'Tracks'}
+												</Button>
+											</div>
+											{#if isExpanded}
+												{@render mixTrackList(mix)}
+											{/if}
+										</div>
+									</Card>
+								{:else if mix}
+									<Card variant="bordered" padding="md" as="article" aria-label={mix.name}>
+										<div class="space-y-3">
+											<div>
+												<p class="font-mono text-xs uppercase tracking-[0.1em] text-muted">
+													{SLOT_INFO[slot].hours}
+												</p>
+												<h3 class="mt-0.5 text-base font-bold text-base-content">{mix.name}</h3>
+											</div>
+											{#if mix.top_tags.length > 0}
+												<div class="flex flex-wrap gap-1.5">
+													{#each mix.top_tags.slice(0, 4) as tag (tag)}
+														<StatusChip tone="sound" size="xs">{tag}</StatusChip>
+													{/each}
+												</div>
+											{/if}
+											<p class="font-mono text-xs tabular-nums text-muted">
+												{mix.tracks.length}
+												{mix.tracks.length === 1 ? 'track' : 'tracks'}
+												<span aria-hidden="true">&nbsp;·&nbsp;</span>
+												{summary.play_count.toLocaleString()} plays
+											</p>
+											<div class="flex flex-wrap items-center gap-2">
+												<Button
+													variant="outline"
+													size="sm"
+													icon={Play}
+													onclick={() => playMix(mix)}
+												>
+													Play mix
+												</Button>
+												<Button
+													variant="ghost"
+													size="sm"
+													icon={isExpanded ? ChevronUp : ChevronDown}
+													aria-expanded={isExpanded}
+													onclick={() => (expandedSlot = isExpanded ? null : slot)}
+												>
+													{isExpanded ? 'Hide tracks' : 'Tracks'}
+												</Button>
+											</div>
+											{#if isExpanded}
+												{@render mixTrackList(mix)}
+											{/if}
+										</div>
+									</Card>
+								{:else}
+									<Card variant="flat" padding="sm" as="article" aria-label={SLOT_INFO[slot].label}>
+										<div class="flex items-center justify-between gap-2">
+											<div>
+												<p class="text-sm font-semibold text-base-content">
+													{SLOT_INFO[slot].label}
+												</p>
+												<p class="font-mono text-xs text-muted">{SLOT_INFO[slot].hours}</p>
+											</div>
+											<span class="font-mono text-xs tabular-nums text-muted">
+												Quiet hours
+												<span aria-hidden="true">&nbsp;·&nbsp;</span>
+												{summary.play_count.toLocaleString()}
+												{summary.play_count === 1 ? 'play' : 'plays'}
+											</span>
+										</div>
+									</Card>
+								{/if}
+							{/each}
+						</div>
+					{/if}
+				</div>
+			</div>
+
+			<div class="dn-clock-footer">
+				<div class="flex flex-wrap items-center gap-3">
+					<span class="inline-flex items-center gap-1.5 font-mono text-xs text-muted">
+						<Clock class="size-3.5" aria-hidden="true" />
+						Local time: {clock.timezone}
+					</span>
+					<div class="w-52">
+						<SelectField
+							label="Listening clock timezone"
+							bare
+							size="sm"
+							options={timezoneOptions}
+							disabled={updatePrefs.isPending}
+							bind:value={() => storedTimezone, (next) => void handleTimezoneChange(next)}
+						/>
+					</div>
+					<Button variant="caps-link" size="sm" href={profileHref('scrobbling')}>
+						Scrobbling settings
+					</Button>
+				</div>
+				{#if clock.rested_track_count > 0}
+					<p class="text-xs text-muted">
+						Skip learning is resting {clock.rested_track_count.toLocaleString()} recently skipped
+						{clock.rested_track_count === 1 ? 'track' : 'tracks'} across radio, mixes and Queue DJs -
+						playing a track through clears it.
+					</p>
+				{/if}
+			</div>
+		</div>
+	{/snippet}
+</QueryBoundary>
+
+{#snippet mixTrackList(mix: ClockTimeMixView)}
+	<ol class="dn-clock-tracks">
+		{#each mix.tracks.slice(0, 12) as track, index (track.track_id)}
+			<li>
+				<button
+					type="button"
+					class="dn-clock-track-btn"
+					disabled={!track.playable}
+					onclick={() => playMix(mix, index)}
+				>
+					<div class="size-8 shrink-0 overflow-hidden border border-line">
+						<AlbumImage
+							albumId={track.album_id}
+							artMissing={track.art_missing}
+							alt={track.album_title ?? track.title}
+							size="xs"
+							rounded="none"
+							className="h-full w-full"
+						/>
+					</div>
+					<span class="min-w-0 flex-1 text-left">
+						<span class="block truncate text-xs font-semibold">{track.title}</span>
+						<span class="block truncate text-xs text-muted">{track.artist_name}</span>
+					</span>
+					{#if track.duration_seconds}
+						<span class="font-mono text-xs tabular-nums text-muted">
+							{formatDurationSec(track.duration_seconds)}
+						</span>
+					{/if}
+				</button>
+			</li>
+		{/each}
+	</ol>
+{/snippet}
+
+<style>
+	.dn-clock-layout {
+		display: flex;
+		flex-direction: column;
+		gap: 1.5rem;
+	}
+	@media (min-width: 1024px) {
+		.dn-clock-layout {
+			flex-direction: row;
+			align-items: flex-start;
+		}
+		:global(.dn-clock-layout__wheel) {
+			width: 21rem;
+			flex: none;
+		}
+	}
+	:global(.dn-clock-active-tape) {
+		position: absolute;
+		top: -0.75rem;
+		right: 1rem;
+	}
+	.dn-clock-tracks {
+		margin: 0.5rem 0 0;
+		padding: 0.5rem 0 0;
+		list-style: none;
+		border-top: 1px solid var(--dn-line);
+		display: flex;
+		flex-direction: column;
+		gap: 0.25rem;
+	}
+	.dn-clock-track-btn {
+		display: flex;
+		width: 100%;
+		align-items: center;
+		gap: 0.625rem;
+		padding: 0.25rem 0.375rem;
+		border-radius: 0.25rem;
+		color: inherit;
+		cursor: pointer;
+	}
+	.dn-clock-track-btn:hover:not(:disabled) {
+		background-color: color-mix(in oklab, var(--color-base-content) 8%, transparent);
+	}
+	.dn-clock-track-btn:focus-visible {
+		outline: 2px solid var(--dn-focus);
+		outline-offset: -2px;
+	}
+	.dn-clock-footer {
+		display: flex;
+		flex-direction: column;
+		gap: 0.5rem;
+		border-top: 1px solid var(--dn-line);
+		padding-top: 1rem;
+	}
+</style>

@@ -13,39 +13,45 @@ import { everyScope, key, userScope } from '$lib/queries/keys';
 import { LISTENING_EFFECTS } from '$lib/queries/listeningEffects';
 import { ArtistQueryKeyFactory } from '$lib/features/artist/queries/ArtistQueryKeyFactory';
 import {
+	AlbumMatchKeyFactory,
 	AppearanceQueryKeyFactory,
 	ArtistLinkQueryKeyFactory,
-	GenreQueryKeyFactory
+	CardQueryKeyFactory,
+	ConnectAppsQueryKeyFactory,
+	DropImportQueryKeyFactory,
+	GenreQueryKeyFactory,
+	HomeQueryKeyFactory,
+	JamQueryKeyFactory,
+	LayoutQueryKeyFactory,
+	LidarrImportQueryKeyFactory,
+	LyricsQueryKeyFactory,
+	NotificationQueryKeyFactory,
+	PlaylistSyncApprovalsQueryKeyFactory,
+	ProblemsQueryKeyFactory,
+	ProfileQueryKeyFactory,
+	RatingQueryKeyFactory,
+	SectionPrefsQueryKeyFactory,
+	SessionsQueryKeyFactory,
+	SoundQueryKeyFactory,
+	SourcePlaylistQueryKeyFactory,
+	SpotifyQueryKeyFactory,
+	SystemQueryKeyFactory,
+	WantedQueryKeyFactory
 } from '$lib/queries/featureKeys';
 import { DiscoverQueryKeyFactory } from '$lib/features/discover/queries/DiscoverQueryKeyFactory';
 import { DownloadQueryKeyFactory } from '$lib/features/downloads/queries/DownloadQueryKeyFactory';
 import { FollowQueryKeyFactory } from '$lib/features/following/queries/FollowQueryKeyFactory';
-import { HomeQueryKeyFactory } from '$lib/queries/featureKeys';
-import { CardQueryKeyFactory, LayoutQueryKeyFactory } from '$lib/queries/featureKeys';
-import { DropImportQueryKeyFactory } from '$lib/queries/featureKeys';
 import { LibraryQueryKeyFactory } from '$lib/features/library/queries/LibraryQueryKeyFactory';
 import { LOCAL_KEYS } from '$lib/features/library/queries/LocalV3Keys';
-import { JamQueryKeyFactory, LyricsQueryKeyFactory } from '$lib/queries/featureKeys';
-import { RatingQueryKeyFactory } from '$lib/queries/featureKeys';
 import { RequestQueryKeyFactory } from '$lib/features/requests/queries/RequestQueryKeyFactory';
 import { SearchQueryKeyFactory } from '$lib/features/search/queries/SearchQueryKeyFactory';
-import { WantedQueryKeyFactory } from '$lib/queries/featureKeys';
-import { AlbumMatchKeyFactory } from '$lib/queries/featureKeys';
 import { AlbumQueryKeyFactory } from '$lib/features/album/queries/AlbumQueryKeyFactory';
 import { AuthQueryKeyFactory } from '$lib/features/auth/queries/AuthQueryKeyFactory';
-import { ConnectAppsQueryKeyFactory } from '$lib/queries/featureKeys';
 import { LibraryContributionQueryKeyFactory } from '$lib/features/library/queries/LibraryContributionQueryKeyFactory';
 import { LibraryManagementQueryKeyFactory } from '$lib/features/library-management/queries/LibraryManagementQueryKeyFactory';
-import { LidarrImportQueryKeyFactory } from '$lib/queries/featureKeys';
 import { PluginQueryKeyFactory } from '$lib/features/settings/queries/plugins/PluginQueryKeyFactory';
-import { ProfileQueryKeyFactory, NotificationQueryKeyFactory } from '$lib/queries/featureKeys';
 import { RemoteQueryKeyFactory } from '$lib/features/remote-library/queries/RemoteQueryKeyFactory';
-import { SessionsQueryKeyFactory } from '$lib/queries/featureKeys';
 import { SettingsQueryKeyFactory } from '$lib/features/settings/queries/SettingsQueryKeyFactory';
-import { SourcePlaylistQueryKeyFactory } from '$lib/queries/featureKeys';
-import { SpotifyQueryKeyFactory } from '$lib/queries/featureKeys';
-import { PlaylistSyncApprovalsQueryKeyFactory } from '$lib/queries/featureKeys';
-import { ProblemsQueryKeyFactory, SystemQueryKeyFactory } from '$lib/queries/featureKeys';
 import { PlaylistQueryKeyFactory } from '$lib/features/playlists/queries/PlaylistQueryKeyFactory';
 import type { RemoteSource } from '$lib/features/remote-library/queries/types';
 
@@ -449,9 +455,13 @@ export const EFFECTS = {
 		{ key: SettingsQueryKeyFactory.importFolderStatus(userId) },
 		{ key: ProblemsQueryKeyFactory.list() }
 	],
-	/** Sound analysis's switch or pause, and so what its status says. */
+	/** Sound analysis's switch or pause: status, integration flags, sections, Discover and Sound. */
 	soundAnalysisChanged: (userId: UserId): Sweep[] => [
-		{ key: SettingsQueryKeyFactory.soundAnalysisStatus(userId) }
+		{ key: SettingsQueryKeyFactory.soundAnalysisStatus(userId) },
+		{ key: HomeQueryKeyFactory.integrationStatus(userId) },
+		{ key: SectionPrefsQueryKeyFactory.prefs(userId) },
+		{ key: DiscoverQueryKeyFactory.v3.root(userId) },
+		{ key: SoundQueryKeyFactory.root(userId) }
 	],
 	/** Any download, in the caller's views and the admin's. */
 	anyDownloadChanged: (): Sweep[] => [
@@ -900,6 +910,7 @@ export const downloadPolicyChanged = fact('downloadPolicyChanged');
 export const wantedSettingsChanged = fact('wantedSettingsChanged');
 export const importFolderChanged = fact('importFolderChanged');
 export const soundAnalysisChanged = fact('soundAnalysisChanged');
+export const soundClockChanged = fact('soundClockChanged');
 export const anyDownloadChanged = fact('anyDownloadChanged');
 export const anyRequestChanged = fact('anyRequestChanged');
 export const albumStatusChanged = fact('albumStatusChanged');

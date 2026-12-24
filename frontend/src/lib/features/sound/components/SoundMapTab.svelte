@@ -1,0 +1,619 @@
+<!--
+	Tab 1 of /sound: Interactive 2D Sound Map.
+	Lazy-loads SoundMapCanvas.svelte on mount so <canvas> stays off Home's static bundle.
+	Coordinates Pan / Lasso / Pin A-B modes, Tag Spotlight, Artist Footprint Spotlight,
+	quick-jump album search, Print Inspection Slip, Lasso SelectionBar, and plotted journeys.
+-->
+<script lang="ts">
+	import { ListPlus, Play, Radio, Route, Search, X } from 'lucide-svelte';
+	import { untrack, type Component } from 'svelte';
+	import { SvelteMap, SvelteSet } from 'svelte/reactivity';
+	import { goto } from '$app/navigation';
+	import { CURATED_SOUND_TAGS, isCuratedSoundTag } from '$lib/features/library/state/rules/types';
+	import { playerStore } from '$lib/features/player/state/player.svelte';
+	import Button from '$lib/ui/Button.svelte';
+	import Card from '$lib/ui/Card.svelte';
+	import Input from '$lib/ui/Input.svelte';
+	import QueryBoundary from '$lib/ui/QueryBoundary.svelte';
+	import SegmentedChoice from '$lib/ui/SegmentedChoice.svelte';
+	import SelectField from '$lib/ui/SelectField.svelte';
+	import SelectionBar from '$lib/ui/SelectionBar.svelte';
+	import { toastStore } from '$lib/stores/toast';
+	import { withBasePath } from '$lib/utils/basePath';
+	import {
+		createBuildSoundJourneyMutation,
+		createFetchSoundMapTracksMutation,
+		createInspectSoundMapMutation,
+		createSaveSoundPlaylistMutation,
+		getSoundAlbumSearchQuery,
+		getSoundMapQuery,
+		soundTrackToQueueItem,
+		type CuratedSoundTag,
+		type JourneyResponse,
+		type SoundMapAlbumDetail,
+		type SoundViewScope
+	} from '../queries/soundQueries.svelte';
+	import type { MapInteractionMode } from './SoundMapCanvas.svelte';
+	import SoundMapInspector from './SoundMapInspector.svelte';
+
+	type MapCanvasComponent = Component<{
+		map: import('../queries/soundQueries.svelte').SoundMapResponse;
+		mode: MapInteractionMode;
+		selectedAlbumId: string | null;
+		spotlightTag: CuratedSoundTag | null;
+		spotlightArtistGroup: number | null;
+		lassoAlbumIds: ReadonlySet<string>;
+		pinAAlbumId: string | null;
+		pinBAlbumId: string | null;
+		journeyAlbumIds: readonly string[];
+		labelByAlbumId: ReadonlyMap<string, string>;
+		focusAlbumRequest: { albumId: string; seq: number } | null;
+		onselectalbum: (albumId: string) => void;
+		onpinclick: (albumId: string) => void;
+		onlassoselect: (albumIds: string[], totalTracks: number) => void;
+		onrequestlabels: (albumIds: string[]) => void;
+		onfocusinspector: () => void;
+	}>;
+
+	interface Props {
+		view: SoundViewScope;
+		spotlightTag: CuratedSoundTag | null;
+		initialAlbumId: string;
+		journeyFromId: string;
+		journeyToId: string;
+		journeySteps: number;
+		enabled: boolean;
+		ontagchange: (tag: CuratedSoundTag | null) => void;
+		onalbumchange: (albumId: string) => void;
+		onopenjourney: (from: string, to: string, steps: number) => void;
+	}
+
+	let {
+		view,
+		spotlightTag,
+		initialAlbumId,
+		journeyFromId,
+		journeyToId,
+		journeySteps,
+		enabled,
+		ontagchange,
+		onalbumchange,
+		onopenjourney
+	}: Props = $props();
+
+	const MODE_OPTIONS: { value: MapInteractionMode; label: string }[] = [
+		{ value: 'pan', label: 'Pan' },
+		{ value: 'lasso', label: 'Lasso' },
+		{ value: 'pin', label: 'Pin A-B' }
+	];
+
+	const TAG_FILTER_OPTIONS = [
+		{ value: '', label: 'All sounds' },
+		...CURATED_SOUND_TAGS.map((tag) => ({ value: tag.value, label: tag.label }))
+	];
+
+	const mapQuery = getSoundMapQuery(
+		() => view,
+		() => enabled
+	);
+	const inspectMutation = createInspectSoundMapMutation();
+	const tracksMutation = createFetchSoundMapTracksMutation();
+	const journeyMutation = createBuildSoundJourneyMutation();
+	const savePlaylistMutation = createSaveSoundPlaylistMutation();
+
+	let MapCanvas = $state<MapCanvasComponent | null>(null);
+	$effect(() => {
+		if (!enabled || MapCanvas) return;
+		let cancelled = false;
+		void import('./SoundMapCanvas.svelte').then((mod) => {
+			if (!cancelled) MapCanvas = mod.default as MapCanvasComponent;
+		});
+		return () => {
+			cancelled = true;
+		};
+	});
+
+	let mode = $state<MapInteractionMode>('pan');
+	let selectedAlbumId = $state<string | null>(null);
+	let spotlightArtistGroup = $state<number | null>(null);
+	let lassoIds = $state<string[]>([]);
+	let lassoTrackCount = $state(0);
+	let pinA = $state<{ albumId: string; trackId: string } | null>(null);
+	let pinB = $state<{ albumId: string; trackId: string } | null>(null);
+	let plottedJourney = $state<JourneyResponse | null>(null);
+	let focusSeq = $state(0);
+	let focusAlbumRequest = $state<{ albumId: string; seq: number } | null>(null);
+	let inspectorWrapEl = $state<HTMLDivElement | null>(null);
+
+	// Client-side inspection cache (cleared when view changes).
+	const detailCache = new SvelteMap<string, SoundMapAlbumDetail>();
+	const labelByAlbumId = $derived.by(() => {
+		const m = new SvelteMap<string, string>();
+		for (const [id, detail] of detailCache) m.set(id, detail.title);
+		return m;
+	});
+	const lassoSet = $derived(new SvelteSet(lassoIds));
+
+	// Quick-jump album search
+	let albumSearch = $state('');
+	let debouncedAlbumSearch = $state('');
+	$effect(() => {
+		const raw = albumSearch;
+		const timer = setTimeout(() => (debouncedAlbumSearch = raw), 220);
+		return () => clearTimeout(timer);
+	});
+	const albumSearchQuery = getSoundAlbumSearchQuery(
+		() => debouncedAlbumSearch,
+		() => view
+	);
+
+	// Reset view-scoped caches when scope toggles.
+	let prevView: SoundViewScope | null = null;
+	$effect(() => {
+		const cur = view;
+		if (prevView !== null && prevView !== cur) {
+			untrack(() => {
+				detailCache.clear();
+				lassoIds = [];
+				lassoTrackCount = 0;
+				spotlightArtistGroup = null;
+			});
+		}
+		prevView = cur;
+	});
+
+	async function ensureInspected(ids: string[]): Promise<SoundMapAlbumDetail[]> {
+		const missing = ids.filter((id) => Boolean(id) && !detailCache.has(id)).slice(0, 20);
+		if (missing.length > 0) {
+			try {
+				const res = await inspectMutation.mutateAsync({ albumIds: missing, view });
+				for (const item of res.albums) detailCache.set(item.album_id, item);
+			} catch {
+				// Quietly keep what we already cached.
+			}
+		}
+		return ids
+			.map((id) => detailCache.get(id))
+			.filter((item): item is SoundMapAlbumDetail => Boolean(item));
+	}
+
+	async function selectAlbum(albumId: string, focusOnMap = false) {
+		selectedAlbumId = albumId;
+		onalbumchange(albumId);
+		if (focusOnMap) {
+			focusSeq += 1;
+			focusAlbumRequest = { albumId, seq: focusSeq };
+		}
+		await ensureInspected([albumId]);
+	}
+
+	// Handle deep-linked `?album=<id>` once the map is loaded.
+	let handledInitialAlbum = '';
+	$effect(() => {
+		const mapData = mapQuery.data;
+		if (!enabled || !mapData || !initialAlbumId || initialAlbumId === handledInitialAlbum) return;
+		if (!mapData.album_ids.includes(initialAlbumId)) return;
+		handledInitialAlbum = initialAlbumId;
+		untrack(() => {
+			void selectAlbum(initialAlbumId, true);
+		});
+	});
+
+	// Handle deep-linked `?from=<A>&to=<B>&steps=<N>` from Journeys "Plot on Map".
+	let lastPlottedKey = '';
+	$effect(() => {
+		if (!enabled || !journeyFromId || !journeyToId || journeyFromId === journeyToId) return;
+		const key = `${journeyFromId}|${journeyToId}|${journeySteps}|${view}`;
+		if (key === lastPlottedKey) return;
+		lastPlottedKey = key;
+		untrack(() => {
+			void runJourney(journeyFromId, journeyToId, journeySteps);
+		});
+	});
+
+	async function runJourney(fromTrackId: string, toTrackId: string, steps: number) {
+		try {
+			const res = await journeyMutation.mutateAsync({
+				fromTrackId,
+				toTrackId,
+				steps,
+				view
+			});
+			plottedJourney = res;
+			const first = res.steps[0];
+			const last = res.steps.at(-1);
+			if (first) pinA = { albumId: first.album_id, trackId: first.track_id };
+			if (last) pinB = { albumId: last.album_id, trackId: last.track_id };
+		} catch {
+			toastStore.show({ message: "Couldn't plot a journey between those points", type: 'error' });
+		}
+	}
+
+	async function handlePinClick(albumId: string) {
+		const [detail] = await ensureInspected([albumId]);
+		selectedAlbumId = albumId;
+		if (!detail?.sample_track_id) {
+			toastStore.show({ message: 'That album has no analysed seed track yet', type: 'info' });
+			return;
+		}
+		if (!pinA || (pinA && pinB)) {
+			pinA = { albumId: detail.album_id, trackId: detail.sample_track_id };
+			pinB = null;
+			plottedJourney = null;
+			return;
+		}
+		if (pinA.trackId === detail.sample_track_id) return;
+		pinB = { albumId: detail.album_id, trackId: detail.sample_track_id };
+		await runJourney(pinA.trackId, pinB.trackId, journeySteps);
+	}
+
+	function pinFromInspector(slot: 'a' | 'b', album: SoundMapAlbumDetail) {
+		if (!album.sample_track_id) return;
+		mode = 'pin';
+		if (slot === 'a') {
+			pinA = { albumId: album.album_id, trackId: album.sample_track_id };
+			if (pinB && pinB.trackId !== album.sample_track_id) {
+				void runJourney(pinA.trackId, pinB.trackId, journeySteps);
+			} else {
+				plottedJourney = null;
+			}
+		} else {
+			pinB = { albumId: album.album_id, trackId: album.sample_track_id };
+			if (pinA && pinA.trackId !== album.sample_track_id) {
+				void runJourney(pinA.trackId, pinB.trackId, journeySteps);
+			}
+		}
+	}
+
+	function toggleArtistSpread(album: SoundMapAlbumDetail) {
+		const mapData = mapQuery.data;
+		if (!mapData) return;
+		const idx = mapData.album_ids.indexOf(album.album_id);
+		if (idx === -1) return;
+		const group = mapData.artist_groups[idx];
+		spotlightArtistGroup = spotlightArtistGroup === group ? null : group;
+	}
+
+	async function playAlbumFromInspector(album: SoundMapAlbumDetail) {
+		try {
+			const res = await tracksMutation.mutateAsync({
+				albumIds: [album.album_id],
+				view,
+				limit: 50,
+				shuffle: false
+			});
+			const playable = res.tracks.filter((t) => t.playable);
+			if (playable.length === 0) {
+				toastStore.show({ message: 'No playable tracks on that album', type: 'info' });
+				return;
+			}
+			playerStore.playQueue(playable.map(soundTrackToQueueItem), 0, false);
+		} catch {
+			toastStore.show({ message: "Couldn't play that album", type: 'error' });
+		}
+	}
+
+	async function playLassoRadio() {
+		if (lassoIds.length === 0) return;
+		try {
+			const res = await tracksMutation.mutateAsync({
+				albumIds: lassoIds,
+				view,
+				limit: 60,
+				shuffle: true
+			});
+			const playable = res.tracks.filter((t) => t.playable);
+			if (playable.length === 0) {
+				toastStore.show({ message: 'No playable tracks in this lasso', type: 'info' });
+				return;
+			}
+			playerStore.playQueue(playable.map(soundTrackToQueueItem), 0, false);
+		} catch {
+			toastStore.show({ message: "Couldn't gather tracks for this lasso", type: 'error' });
+		}
+	}
+
+	async function saveLassoPlaylist() {
+		if (lassoIds.length === 0 || savePlaylistMutation.isPending) return;
+		try {
+			const res = await tracksMutation.mutateAsync({
+				albumIds: lassoIds,
+				view,
+				limit: 80,
+				shuffle: false
+			});
+			const playable = res.tracks.filter((t) => t.playable);
+			if (playable.length === 0) {
+				toastStore.show({ message: 'No playable tracks to save', type: 'info' });
+				return;
+			}
+			const label = `Sound Map (${lassoIds.length} ${lassoIds.length === 1 ? 'album' : 'albums'})`;
+			const created = await savePlaylistMutation.mutateAsync({ name: label, tracks: playable });
+			toastStore.show({ message: `Saved "${created.name}"`, type: 'success' });
+			void goto(withBasePath(`/playlists/${created.id}`));
+		} catch {
+			toastStore.show({ message: "Couldn't save playlist from this lasso", type: 'error' });
+		}
+	}
+
+	function playPlottedJourney() {
+		if (!plottedJourney) return;
+		const playable = plottedJourney.steps.filter((s) => s.playable);
+		if (playable.length === 0) return;
+		playerStore.playQueue(playable.map(soundTrackToQueueItem), 0, false);
+	}
+
+	function clearRoute() {
+		pinA = null;
+		pinB = null;
+		plottedJourney = null;
+	}
+
+	function focusInspector() {
+		const button = inspectorWrapEl?.querySelector<HTMLElement>('button, a');
+		button?.focus();
+	}
+
+	const inspectedAlbum = $derived(
+		selectedAlbumId ? (detailCache.get(selectedAlbumId) ?? null) : null
+	);
+	const selectedArtistSpreadActive = $derived.by(() => {
+		if (spotlightArtistGroup === null || !selectedAlbumId || !mapQuery.data) return false;
+		const idx = mapQuery.data.album_ids.indexOf(selectedAlbumId);
+		return idx !== -1 && mapQuery.data.artist_groups[idx] === spotlightArtistGroup;
+	});
+	const journeyAlbumIds = $derived(plottedJourney?.steps.map((s) => s.album_id) ?? []);
+	const mappedAlbumSet = $derived(new SvelteSet(mapQuery.data?.album_ids ?? []));
+</script>
+
+<div class="space-y-4">
+	<!-- Map toolbar -->
+	<div class="dn-map-toolbar">
+		<SegmentedChoice
+			label="Map mode"
+			size="sm"
+			options={MODE_OPTIONS}
+			value={mode}
+			onchange={(next) => (mode = next)}
+		/>
+
+		<div class="w-44">
+			<SelectField
+				label="Tag spotlight"
+				bare
+				size="sm"
+				options={TAG_FILTER_OPTIONS}
+				bind:value={
+					() => spotlightTag ?? '', (raw) => ontagchange(raw && isCuratedSoundTag(raw) ? raw : null)
+				}
+			/>
+		</div>
+
+		<div class="relative min-w-44 flex-1 sm:max-w-64">
+			<Input
+				type="search"
+				size="sm"
+				icon={Search}
+				label="Find album on map"
+				placeholder="Find album..."
+				bind:value={albumSearch}
+			/>
+			{#if debouncedAlbumSearch.trim().length >= 2 && albumSearchQuery.data}
+				{@const hits = albumSearchQuery.data.items.filter((a) => mappedAlbumSet.has(a.id))}
+				<ul class="dn-map-jump-list" role="listbox" aria-label="Mapped album matches">
+					{#each hits as item (item.id)}
+						<li>
+							<button
+								type="button"
+								class="dn-map-jump-item"
+								onclick={() => {
+									albumSearch = '';
+									debouncedAlbumSearch = '';
+									void selectAlbum(item.id, true);
+								}}
+							>
+								<span class="truncate font-semibold">{item.title}</span>
+								<span class="truncate text-xs text-muted">{item.artist_name}</span>
+							</button>
+						</li>
+					{:else}
+						<li class="px-3 py-2 text-xs text-muted">No mapped album matches that search.</li>
+					{/each}
+				</ul>
+			{/if}
+		</div>
+
+		{#if spotlightArtistGroup !== null}
+			<Button variant="outline" size="sm" icon={X} onclick={() => (spotlightArtistGroup = null)}>
+				Clear artist spread
+			</Button>
+		{/if}
+	</div>
+
+	<QueryBoundary
+		query={mapQuery}
+		what="the 2D Sound Map"
+		isEmpty={(data) => data.album_ids.length === 0}
+	>
+		{#snippet children(mapData)}
+			{#if lassoIds.length > 0}
+				<SelectionBar
+					count={lassoIds.length}
+					statusText="{lassoIds.length.toLocaleString()} {lassoIds.length === 1
+						? 'album'
+						: 'albums'} · {lassoTrackCount.toLocaleString()} {lassoTrackCount === 1
+						? 'track'
+						: 'tracks'}"
+					label="Lassoed albums"
+					onclear={() => {
+						lassoIds = [];
+						lassoTrackCount = 0;
+					}}
+				>
+					{#snippet actions()}
+						<Button
+							variant="primary"
+							size="sm"
+							icon={Radio}
+							loading={tracksMutation.isPending}
+							onclick={() => void playLassoRadio()}
+						>
+							Play radio
+						</Button>
+						<Button
+							variant="outline"
+							size="sm"
+							icon={ListPlus}
+							loading={savePlaylistMutation.isPending}
+							onclick={() => void saveLassoPlaylist()}
+						>
+							Save playlist
+						</Button>
+					{/snippet}
+				</SelectionBar>
+			{/if}
+
+			{#if plottedJourney && plottedJourney.steps.length > 0}
+				<Card variant="bordered" padding="sm" as="section" aria-label="Plotted sonic journey">
+					<div class="flex flex-wrap items-center justify-between gap-2">
+						<p class="font-mono text-xs uppercase tracking-[0.08em] text-base-content">
+							Route plotted
+							<span aria-hidden="true">&nbsp;·&nbsp;</span>
+							{plottedJourney.steps.length} stops
+							{#if plottedJourney.avg_smoothness_pct != null}
+								<span aria-hidden="true">&nbsp;·&nbsp;</span>
+								{plottedJourney.avg_smoothness_pct}% avg match
+							{/if}
+						</p>
+						<div class="flex flex-wrap items-center gap-2">
+							<Button variant="primary" size="sm" icon={Play} onclick={playPlottedJourney}>
+								Play journey
+							</Button>
+							{#if pinA && pinB}
+								<Button
+									variant="outline"
+									size="sm"
+									icon={Route}
+									onclick={() =>
+										onopenjourney(pinA!.trackId, pinB!.trackId, plottedJourney!.requested_steps)}
+								>
+									Open in Journeys
+								</Button>
+							{/if}
+							<Button variant="ghost" size="sm" icon={X} onclick={clearRoute}>Clear</Button>
+						</div>
+					</div>
+				</Card>
+			{/if}
+
+			<div class="dn-map-grid">
+				<div class="min-w-0">
+					{#if MapCanvas}
+						<MapCanvas
+							map={mapData}
+							{mode}
+							{selectedAlbumId}
+							{spotlightTag}
+							{spotlightArtistGroup}
+							lassoAlbumIds={lassoSet}
+							pinAAlbumId={pinA?.albumId ?? null}
+							pinBAlbumId={pinB?.albumId ?? null}
+							{journeyAlbumIds}
+							{labelByAlbumId}
+							{focusAlbumRequest}
+							onselectalbum={(id) => void selectAlbum(id, false)}
+							onpinclick={(id) => void handlePinClick(id)}
+							onlassoselect={(ids, tracks) => {
+								lassoIds = ids;
+								lassoTrackCount = tracks;
+							}}
+							onrequestlabels={(ids) => void ensureInspected(ids)}
+							onfocusinspector={focusInspector}
+						/>
+					{:else}
+						<div
+							class="flex h-[26rem] items-center justify-center rounded-box border border-line bg-base-200 lg:h-[34rem]"
+							role="status"
+						>
+							<span class="font-mono text-xs uppercase tracking-[0.1em] text-muted">
+								Loading Sound Map...
+							</span>
+						</div>
+					{/if}
+				</div>
+
+				<div class="min-w-0" bind:this={inspectorWrapEl}>
+					<SoundMapInspector
+						album={inspectedAlbum}
+						loading={inspectMutation.isPending && Boolean(selectedAlbumId)}
+						playingAlbumId={playerStore.currentQueueItem?.albumId ?? null}
+						pinAAlbumId={pinA?.albumId ?? null}
+						pinBAlbumId={pinB?.albumId ?? null}
+						artistSpreadActive={selectedArtistSpreadActive}
+						playingBusy={tracksMutation.isPending}
+						onplay={(album) => void playAlbumFromInspector(album)}
+						onpina={(album) => pinFromInspector('a', album)}
+						onpinb={(album) => pinFromInspector('b', album)}
+						ontoggleartistspread={toggleArtistSpread}
+					/>
+				</div>
+			</div>
+		{/snippet}
+		{#snippet empty()}
+			<Card variant="note" padding="md">
+				<p class="text-sm text-muted">
+					No mapped albums in this view yet. Try switching to On the server or wait for more albums
+					to finish analysis.
+				</p>
+			</Card>
+		{/snippet}
+	</QueryBoundary>
+</div>
+
+<style>
+	.dn-map-toolbar {
+		display: flex;
+		flex-wrap: wrap;
+		align-items: center;
+		gap: 0.625rem;
+	}
+	.dn-map-grid {
+		display: grid;
+		grid-template-columns: minmax(0, 1fr);
+		gap: 1rem;
+		align-items: start;
+	}
+	@media (min-width: 1024px) {
+		.dn-map-grid {
+			grid-template-columns: minmax(0, 1fr) 21rem;
+		}
+	}
+	.dn-map-jump-list {
+		position: absolute;
+		left: 0;
+		right: 0;
+		top: calc(100% + 0.25rem);
+		z-index: 25;
+		margin: 0;
+		padding: 0.25rem;
+		list-style: none;
+		max-height: 14rem;
+		overflow-y: auto;
+		border: 1px solid var(--dn-edge);
+		border-radius: var(--radius-box);
+		background-color: var(--color-base-100);
+	}
+	.dn-map-jump-item {
+		display: flex;
+		width: 100%;
+		flex-direction: column;
+		align-items: flex-start;
+		padding: 0.375rem 0.5rem;
+		border-radius: 0.25rem;
+		text-align: left;
+		cursor: pointer;
+	}
+	.dn-map-jump-item:hover {
+		background-color: var(--color-base-200);
+	}
+</style>

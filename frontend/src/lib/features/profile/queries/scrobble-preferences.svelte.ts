@@ -8,10 +8,12 @@ import { authStore } from '$lib/stores/authStore.svelte';
 import { toastStore } from '$lib/stores/toast';
 import { setQueryDataWithPersister } from '$lib/queries/QueryClient';
 import {
+	applyEffects,
 	createAppMutation,
 	pendingApprovalsChanged,
 	personalMixApprovalsChanged,
-	recommendationSourcesChanged
+	recommendationSourcesChanged,
+	soundClockChanged
 } from '$lib/queries/effects';
 
 // how a user's listening appears to others in the now-playing feed
@@ -85,10 +87,13 @@ export const getScrobbleStatusQuery = (enabled: Getter<boolean> = () => true) =>
 		}
 	}));
 
-// invalidate so the card and discovery views re-read updated preferences
+// invalidate so the card, discovery views, and listening clock re-read updated preferences
 export const createUpdateScrobblePreferencesMutation = () =>
 	createAppMutation(() => ({
-		effects: () => [recommendationSourcesChanged(authStore.user?.id)],
+		effects: () => [
+			recommendationSourcesChanged(authStore.user?.id),
+			soundClockChanged(authStore.user?.id)
+		],
 		mutationFn: (vars: ScrobblePreferencesUpdate) =>
 			// Partial by design (absent keeps stored values); the generated body
 			// type over-states requiredness, so the patch is asserted at the call.
@@ -103,6 +108,46 @@ export const createUpdateScrobblePreferencesMutation = () =>
 			await setQueryDataWithPersister(ScrobblePreferencesQueryKeyFactory.get(userId), preferences);
 		}
 	}));
+
+const syncedTimezoneUsers: Record<string, true> = {};
+
+/** Read the browser's IANA timezone when available (e.g. "Europe/London"), or null. */
+export function browserIanaTimeZone(): string | null {
+	try {
+		const tz = Intl.DateTimeFormat().resolvedOptions().timeZone?.trim();
+		return tz && tz.includes('/') ? tz : null;
+	} catch {
+		return null;
+	}
+}
+
+/**
+ * Once per signed-in session, save the browser's IANA timezone when the user has
+ * not set one yet (`prefs.timezone === null`), so the DST-aware Listening Clock
+ * works automatically without asking. Silent on error.
+ */
+export async function syncBrowserTimezoneOnce(
+	prefs: ScrobblePreferences | null | undefined
+): Promise<void> {
+	const userId = authStore.user?.id;
+	if (!userId || !prefs || prefs.timezone !== null) return;
+	if (syncedTimezoneUsers[userId]) return;
+	const tz = browserIanaTimeZone();
+	if (!tz) return;
+	syncedTimezoneUsers[userId] = true;
+	try {
+		const updated = await api.v3.PUT(v3('/api/v3/me/scrobble-preferences'), {
+			timezone: tz
+		} as components['schemas']['ScrobblePreferencesUpdate']);
+		if (authStore.user?.id === userId) {
+			await setQueryDataWithPersister(ScrobblePreferencesQueryKeyFactory.get(userId), updated);
+			await applyEffects(soundClockChanged(userId));
+		}
+	} catch {
+		// Allow retry on next visit if the transient write failed.
+		delete syncedTimezoneUsers[userId];
+	}
+}
 
 // kicks off a background build; playlist queries are invalidated by the
 // personal_mix_refreshed event (queries/events/dispatcher.ts) when the build lands

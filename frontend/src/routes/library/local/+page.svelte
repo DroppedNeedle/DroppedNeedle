@@ -4,6 +4,7 @@
 	import { browser } from '$app/environment';
 	import { playerStore } from '$lib/features/player/state/player.svelte';
 	import { queueMenuItems } from '$lib/features/player/state/queueMenu';
+	import { soundTrackMenuItems } from '$lib/features/sound/state/soundMenu';
 	import { toastStore } from '$lib/stores/toast';
 	import { authStore } from '$lib/stores/authStore.svelte';
 	import { setQueueMutationToastsSuppressed } from '$lib/features/player/state/playerUtils';
@@ -199,7 +200,10 @@
 			void suggestionsQuery.refetch();
 			return [crateToQueueItem(t)];
 		};
-		return queueMenuItems(take, { nextFirst: true, library: true });
+		return [
+			...queueMenuItems(take, { nextFirst: true, library: true }),
+			...soundTrackMenuItems(t.track_file_id, integrations.current.sound_analysis)
+		];
 	}
 
 	async function playAlbum(album: SpinAlbum, shuffle = false) {

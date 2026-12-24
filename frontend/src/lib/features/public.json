@@ -46,10 +46,12 @@
 		"components/NewFromYourArtists.svelte",
 		"components/PlaylistDiscoveryModal.svelte",
 		"components/SampleButton.svelte",
+		"components/SoundBench.svelte",
 		"components/WeeklyExploration.svelte",
 		"components/sectionRows.ts",
 		"queries/DiscoverDemand.svelte.ts",
 		"queries/DiscoverQueryKeyFactory.ts",
+		"queries/DiscoverV3Queries.svelte.ts",
 		"queries/later.svelte.ts",
 		"queries/types.ts",
 		"queries/week.svelte.ts",
@@ -109,6 +111,7 @@
 		"components/LibraryAlbumCard.svelte",
 		"components/LibraryFormatBadge.svelte",
 		"components/LibraryTrackRow.svelte",
+		"components/LibraryViewSwitch.svelte",
 		"components/LocalAlbumTrackList.svelte",
 		"components/LocalIdentityBadge.svelte",
 		"components/NoFilesBadge.svelte",
@@ -271,6 +274,7 @@
 		"queries/section-prefs.svelte.ts",
 		"state/settingsPages.ts"
 	],
+	"sound": ["components/SoundHub.svelte", "queries/soundQueries.svelte.ts", "state/soundMenu.ts"],
 	"upgrade": [],
 	"year": ["components/YearHomeTicket.svelte", "components/YearReviewCard.svelte"],
 	"youtube": ["components/AlbumYouTubeBar.svelte", "queries/types.ts", "queries/youtube.svelte.ts"]

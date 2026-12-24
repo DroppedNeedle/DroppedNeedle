@@ -59,6 +59,7 @@ export const createSetYearListensMutation = () => {
 					now_playing_visibility: null,
 					scrobble_to_lastfm: null,
 					scrobble_to_listenbrainz: null,
+					timezone: null,
 					year_review_include_listens: enabled
 				}),
 			onMutate: () => ({ userId: authStore.user?.id }),

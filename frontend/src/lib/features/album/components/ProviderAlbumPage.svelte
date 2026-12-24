@@ -35,6 +35,7 @@
 	import AlbumTrackList from './AlbumTrackList.svelte';
 	import { editionNote as noteOver } from './albumEdition';
 	import AlbumDiscovery from './AlbumDiscovery.svelte';
+	import SimilarAlbumsByEar from './SimilarAlbumsByEar.svelte';
 	import WhereToBuy from './WhereToBuy.svelte';
 	import AlbumPluginDetails from './AlbumPluginDetails.svelte';
 	import { albumCopyHref, albumHref } from '$lib/utils/entityRoutes';
@@ -742,6 +743,12 @@
 					knownTags={knownAlbumTags}
 				/>
 			</LazySection>
+
+			{#if localAlbumId && integrations.current.sound_analysis}
+				<LazySection key={localAlbumId}>
+					<SimilarAlbumsByEar albumId={localAlbumId} />
+				</LazySection>
+			{/if}
 
 			<LazySection minHeight="24rem" key={data.albumId} onshow={albumState.showDiscovery}>
 				<AlbumDiscovery

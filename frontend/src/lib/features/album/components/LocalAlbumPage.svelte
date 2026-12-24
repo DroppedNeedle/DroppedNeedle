@@ -20,6 +20,8 @@
 	import ManagementHoldSection from '$lib/features/library-management/components/ManagementHoldSection.svelte';
 	import RecycledRemovals from '$lib/features/library-management/components/RecycledRemovals.svelte';
 	import AlbumHistory from '$lib/features/library/components/AlbumHistory.svelte';
+	import SimilarAlbumsByEar from './SimilarAlbumsByEar.svelte';
+	import { useIntegrationStatus } from '$lib/features/home/queries/home.svelte';
 	import AlbumRetagPairs from '$lib/features/library-management/components/AlbumRetagPairs.svelte';
 	import EditionPlate from '$lib/features/library/components/edition/EditionPlate.svelte';
 	import { editionSheet } from '$lib/features/library/components/edition/editionSheetState.svelte';
@@ -99,6 +101,7 @@
 	}
 
 	let { albumId }: Props = $props();
+	const integrations = useIntegrationStatus();
 	const albumQuery = getLibraryAlbumDetailQuery(() => albumId);
 	const tracksQuery = getLibraryAlbumTracksQuery(() => albumId);
 	const album = $derived(albumQuery.data);
@@ -211,7 +214,8 @@
 			downloadAllowed,
 			undefined,
 			shareLink.can ? () => void shareLink.share('track', track.id) : undefined,
-			verifiedTrackIds.has(track.id) ? () => (copiesTrackId = track.id) : undefined
+			verifiedTrackIds.has(track.id) ? () => (copiesTrackId = track.id) : undefined,
+			integrations.current.sound_analysis
 		);
 		if (authStore.isAdmin) {
 			items.push({
@@ -594,6 +598,12 @@
 			{#if authStore.isAdmin}
 				<LazySection>
 					<AlbumRetagPairs {albumId} />
+				</LazySection>
+			{/if}
+
+			{#if integrations.current.sound_analysis}
+				<LazySection key={album.id}>
+					<SimilarAlbumsByEar albumId={album.id} />
 				</LazySection>
 			{/if}
 

@@ -78,6 +78,7 @@ describe('the Downloads page with no download source on', () => {
 				localfiles: false,
 				navidrome: false,
 				plex: false,
+				sound_analysis: false,
 				youtube: false,
 				youtube_api: false
 			},

@@ -283,3 +283,20 @@ export const YearReviewQueryKeyFactory = {
 	year: (userId: UserId, year: number, zone: string) =>
 		key(userScope(userId), 'year', 'review', year, zone)
 };
+
+// Sound Hub, 2D Sound Map, Listening Clock, Sound Tags and Similar Albums by Ear.
+// Caller-scoped because library visibility, skip learning and listening clocks are per-user.
+export const SoundQueryKeyFactory = {
+	feature: 'sound',
+	root: (userId: UserId) => key(userScope(userId), 'sound'),
+	status: (userId: UserId) => key(userScope(userId), 'sound', 'status'),
+	map: (userId: UserId, view: string) => key(userScope(userId), 'sound', 'map', view),
+	tags: (userId: UserId, view: string, selected: readonly string[]) =>
+		key(userScope(userId), 'sound', 'tags', view, [...selected].sort().join(',')),
+	tagTracks: (userId: UserId, tags: readonly string[], view: string, limit?: number) =>
+		key(userScope(userId), 'sound', 'tag-tracks', [...tags].sort().join(','), view, limit ?? 50),
+	clockPrefix: (userId: UserId) => key(userScope(userId), 'sound', 'clock'),
+	clock: (userId: UserId, tz?: string | null) => key(userScope(userId), 'sound', 'clock', tz ?? ''),
+	similarAlbums: (userId: UserId, albumId: string, view: string) =>
+		key(userScope(userId), 'sound', 'similar-albums', albumId, view)
+};

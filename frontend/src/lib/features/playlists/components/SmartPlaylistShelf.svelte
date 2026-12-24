@@ -4,7 +4,16 @@
 	show.
 -->
 <script lang="ts">
+	import { goto } from '$app/navigation';
+	import { page } from '$app/state';
+	import { untrack } from 'svelte';
 	import { Plus } from 'lucide-svelte';
+	import {
+		curatedSoundTagLabel,
+		isCuratedSoundTag,
+		type CuratedSoundTag,
+		type SmartPlaylistSeed
+	} from '$lib/features/library/state/rules/types';
 	import Button from '$lib/ui/Button.svelte';
 	import IconButton from '$lib/ui/IconButton.svelte';
 	import QueryBoundary from '$lib/ui/QueryBoundary.svelte';
@@ -16,6 +25,48 @@
 
 	const lists = getSmartPlaylistsQuery();
 	let creating = $state(false);
+	let editorSeed = $state<SmartPlaylistSeed | undefined>(undefined);
+
+	// Deep-link from /sound?tab=tags ("New Smart Playlist"): `?sound_tag=mellow,instrumental`
+	// opens the Smart Playlist editor pre-seeded with those Sound tag rules.
+	let handledSoundTagsParam = '';
+	$effect(() => {
+		const raw = page.url.searchParams.get('sound_tag');
+		if (!raw || raw === handledSoundTagsParam) return;
+		const parsed = raw
+			.split(',')
+			.map((slug) => slug.trim())
+			.filter((slug, index, all): slug is CuratedSoundTag => {
+				return isCuratedSoundTag(slug) && all.indexOf(slug) === index;
+			})
+			.slice(0, 3);
+		handledSoundTagsParam = raw;
+		const nextUrl = new URL(untrack(() => page.url));
+		nextUrl.searchParams.delete('sound_tag');
+		void goto(nextUrl, { replaceState: true, noScroll: true, keepFocus: true });
+		if (parsed.length === 0) return;
+		editorSeed = {
+			name: parsed.map((tag) => curatedSoundTagLabel(tag)).join(' + '),
+			ruleGroup: {
+				match: 'all',
+				rules: parsed.map((tag) => ({ field: 'sound_tag', op: 'is', value: tag }))
+			},
+			artists: {},
+			favoritesActive: false,
+			hasUnsavedToolbarFilters: false
+		};
+		creating = true;
+	});
+
+	function openFreshEditor() {
+		editorSeed = undefined;
+		creating = true;
+	}
+
+	function closeEditor() {
+		creating = false;
+		editorSeed = undefined;
+	}
 </script>
 
 <section aria-label="Smart playlists">
@@ -31,7 +82,7 @@
 				size="sm"
 				icon={Plus}
 				class="max-sm:hidden"
-				onclick={() => (creating = true)}
+				onclick={openFreshEditor}
 			>
 				New smart playlist
 			</Button>
@@ -41,7 +92,7 @@
 				icon={Plus}
 				label="New smart playlist"
 				class="sm:hidden"
-				onclick={() => (creating = true)}
+				onclick={openFreshEditor}
 			/>
 		{/snippet}
 	</SectionHead>
@@ -64,7 +115,7 @@
 	</QueryBoundary>
 </section>
 {#if creating}
-	<SmartPlaylistEditor onclose={() => (creating = false)} />
+	<SmartPlaylistEditor seed={editorSeed} onclose={closeEditor} />
 {/if}
 
 <style>

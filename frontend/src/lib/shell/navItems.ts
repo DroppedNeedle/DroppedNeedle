@@ -3,6 +3,7 @@
 // or hidden here and nowhere else.
 import type { KitIcon } from '$lib/ui/Button.svelte';
 import {
+	AudioWaveform,
 	Bell,
 	Cog,
 	Compass,
@@ -48,6 +49,8 @@ export interface NavItem {
 	audience: NavAudience;
 	/** A service's own page: listed only while the service is set up and not hidden. */
 	service?: ServiceSource;
+	/** Visible to everyone while sound analysis is on; admins still see it while off. */
+	requiresSound?: boolean;
 	badge?: NavBadge;
 	/** In the sidebar; with no `active` it never highlights there. */
 	sidebar?: { group: SidebarGroup; active?: NavMatch };
@@ -61,6 +64,8 @@ export interface NavViewer {
 	isAdmin: boolean;
 	/** Admin or trusted: may act on albums' editions. */
 	isCurator: boolean;
+	/** Whether server-wide sound analysis is currently enabled. */
+	soundAnalysisEnabled?: boolean;
 }
 
 export const exactly =
@@ -125,6 +130,16 @@ export const navItems: NavItem[] = [
 		audience: 'everyone',
 		sidebar: { group: 'browse', active: within('/discover') },
 		bottom: { active: within('/discover') }
+	},
+	{
+		id: 'sound',
+		label: 'Sound',
+		icon: AudioWaveform,
+		href: '/sound',
+		audience: 'everyone',
+		requiresSound: true,
+		sidebar: { group: 'browse', active: within('/sound') },
+		more: { active: within('/sound') }
 	},
 	{
 		id: 'search',
@@ -257,6 +272,7 @@ export const navItems: NavItem[] = [
 ];
 
 export function canSee(item: NavItem, viewer: NavViewer): boolean {
+	if (item.requiresSound && !viewer.soundAnalysisEnabled && !viewer.isAdmin) return false;
 	if (item.audience === 'admin') return viewer.isAdmin;
 	if (item.audience === 'curator') return viewer.isCurator;
 	return true;

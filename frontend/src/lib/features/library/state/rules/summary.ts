@@ -1,4 +1,10 @@
-import { formatClock, type AnyRule, type AnyRuleGroup, type RuleEntity } from './types';
+import {
+	curatedSoundTagLabel,
+	formatClock,
+	type AnyRule,
+	type AnyRuleGroup,
+	type RuleEntity
+} from './types';
 
 function stars(value: number): string {
 	return `${value} ${value === 1 ? 'star' : 'stars'}`;
@@ -72,6 +78,10 @@ export function formatRule(
 		}
 		case 'lossless':
 			return rule.value ? 'Lossless' : 'Lossy';
+		case 'sound_tag': {
+			const label = curatedSoundTagLabel(rule.value);
+			return rule.op === 'is_not' ? `Sound tag is not ${label}` : `Sound tag is ${label}`;
+		}
 	}
 }
 

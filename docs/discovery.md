@@ -6,6 +6,7 @@ Home, Discover, radio and mixes, where covers and artist pictures come from, and
 
 - [Home](#home)
 - [Discover](#discover)
+- [Sound](#sound)
 - [The weekly set](#the-weekly-set)
 - [Genres](#genres)
 - [The counter](#the-counter)
@@ -105,7 +106,7 @@ The top of Discover is your weekly set, laid out as a record shop counter (see [
 - **New from your artists**: the last 90 days' releases from artists you play, own or follow.
 - **Gaps in artists you collect**: albums missing from artists you play and have three or more albums of.
 - **From your shelves**: your own albums played a lot but not lately, and ones you asked for and never played.
-- **By ear**: tracks in your library that sound like your most played analysed track, shown while sound analysis is on (see [By ear](#by-ear)).
+- **By ear**: a compact card leading into [Sound](#sound), shown while sound analysis is on.
 - **Daily Mixes**, one for each of your tastes, and **Radio Stations**, grown from your artists.
 - **Weekly Exploration**, your ListenBrainz weekly playlist, shown only while it is less than a week old, here and on Home.
 - **Discover for a Playlist** and **Browse Genres**.
@@ -160,7 +161,55 @@ From your shelves turns over albums your library holds, in two lists of up to ei
 
 ### By ear
 
-By ear finds more like one of your tracks by how your own files sound. It shows only while an admin has [sound analysis](library.md#sound-analysis) on and it has read some of your tracks; with it off the section is not there, and in the section settings it shows as turned off. While it is off, an admin who keeps By ear switched on sees a note in its place and a call to action at the foot of the page, both leading to Settings > Library. It starts tuned to the track you played most in the last 30 days that has been analysed; Change track searches your library for another. The tracks that sound like it are set out as stations along a strip, closest at the left. Pick one, or turn the Tune knob, and the screen draws its sound over your track's, so you can see where they run together and where they part: the 200 measures the analysis keeps for each file, nothing made up. How close says it in words too: very close, close or a little like. Start radio plays a station grown from the tuned track. While it plays, More like this and Not this steer it and Stop radio ends it. Nothing on By ear leaves the server.
+Discover shows a compact **By ear** teaser card while [sound analysis](library.md#sound-analysis) is on, opening the full instrument on the [Sound](#sound) page. While sound analysis is off, an admin who keeps By ear switched on sees a note leading to Settings > Library; non-admins do not see it.
+
+## Sound
+
+The **Sound** page (`/sound`) brings every acoustic feature of [sound analysis](library.md#sound-analysis) into one place. It is visible in the navigation to everyone once sound analysis is switched on; while sound analysis is off, regular users do not see the link and admins see a setup card leading to Settings > Library. While the library is being analysed in the background, a compact live progress bar sits above the tabs and unlocks each tab as soon as enough files are ready (By ear and Sound Tags after the first analysed track, Sonic Journeys after two tracks, and the 2D Sound Map after five albums). All acoustic analysis, mapping, pathfinding, tagging, and Queue DJ picks run locally on your server and make zero outbound network calls.
+
+### 2D Sound Map
+
+The Sound Map plots your analysed albums on a two-dimensional plate by how they sound, with regional labels showing broad neighbourhoods. Switch between **My library** and **On the server** to scope what appears.
+
+- **Pan and zoom**: drag to pan, scroll or pinch to zoom, and tap any dot to inspect the album's cover, sound tags, and actions. Zooming in switches dots to square markers and prints album titles beside them.
+- **Now Playing beacon**: when a mapped album is playing, a double reticle marks it on the plate with a dashed line to the next mapped album in your queue, and a corner button jumps straight back to it.
+- **Tag spotlight and artist spread**: filter the plate by any of the 14 curated sound tags or press **Artist spread** on an inspected album to highlight how an artist's discography spans your library.
+- **Lasso**: switch to **Lasso** and draw around a cluster of albums to play a shuffled radio from that region or save it as a playlist.
+- **Pin A-B**: switch to **Pin A-B** (or use **Pin A** / **Pin B** on the inspection slip) to plot a stepping-stone journey directly across the plate.
+
+### Sonic Journeys
+
+Sonic Journeys charts an acoustic bridge of 5, 7, 12, or 16 tracks between any start track (A) and destination track (B) in your library. Pick two tracks (or tap **Use now playing**), swap endpoints if you want the reverse trip, and inspect each hop's transition smoothness percentage. If one hop spans a gap in your library, the ledger flags the widest jump so you can add more steps. From any journey you can play from any step, save it as a playlist, or plot the route on the Sound Map. Any playable library track's `...` menu also has **Sounds like this** and **Sonic journey from here** shortcuts.
+
+### By ear bench
+
+The By ear bench tunes to one of your library tracks (starting from your most played analysed track of the last 30 days, or a track opened from a `...` menu or **Use now playing**). The tracks that sound like it sit along a tuner strip, closest on the left. Pick a station or turn the Tune knob to draw its 200 stored sound measures over the seed's trace on the scope, see how close it sounds, start a radio station (with **More like this** and **Not this** while it plays), or launch a Sonic Journey from the tuned track.
+
+### Your Listening Clock
+
+Your Listening Clock is private to your account and groups your analysed plays from the last 365 days across the 24 hours of your local day (Morning 05:00-11:59, Afternoon 12:00-16:59, Evening 17:00-21:59, and Late night 22:00-04:59). Your browser's IANA timezone is saved once automatically when you open the clock, and you can override it or switch back to the server default at the foot of the tab so daylight-saving changes stay accurate. Until you have enough plays spread across times of day, or if your taste stays steady all day, the clock shows your real 24-hour pattern honestly without inventing artificial mixes. Once distinct time-of-day patterns emerge, each populated window gets a ready-to-play mix that also syncs to your Subsonic and Jellyfin apps.
+
+### Sound Tags
+
+Sound analysis derives 14 curated mood, vocal, texture, and instrument tags (`Mellow`, `Chill`, `Ambient`, `Sad`, `Happy`, `Party`, `Dance`, `Experimental`, `Acoustic`, `Instrumental`, `Guitar`, `Electronic`, `Female vocals`, and `Male vocals`) locally from each file's audio. Combine up to three tags at once with live co-occurrence counts (zero-match combinations stay disabled so you never hit an empty dead end), then play or shuffle the matching tracks, locate them on the Sound Map, or open a pre-filled Smart Playlist using those rules.
+
+### Queue DJs
+
+Inside the player's Up Next queue drawer, **Auto-DJ** offers five local-only steering modes whenever sound analysis is on:
+
+- **Bridge**: fills transitions toward the next anchor track in your queue.
+- **Freeze**: holds the current track's acoustic pocket steady.
+- **Deep Cut**: stays in the same sound while favouring tracks you have played least.
+- **Lineage**: drifts gradually by acoustic similarity without repeating the same cluster.
+- **Scout**: finds adjacent pockets of your library you rarely reach, with an optional **30s preview** toggle that steps through short previews without counting plays or scrobbles.
+
+### Smart playlist sound tags and similar albums by ear
+
+Smart playlists and the library Tracks filter include a **Sound tag** rule (`is` / `is not`) over the 14 curated sound tags, so you can mix sound tags with ratings, play counts, release years, genres, and lossless rules. Album pages also show a **Similar albums by ear** shelf (for both MusicBrainz-matched albums and unmatched local-only albums) with a **View on Map** link.
+
+### Private skip learning
+
+Skipping a track early across radio, time-of-day mixes, or Queue DJs records a private skip signal for your account alone and rests that track briefly from automated picks so the app stops pushing songs you are not in the mood for. Playing the track through clears the rest immediately. Your Listening Clock footer reports how many tracks are currently resting.
 
 ### Daily Mixes
 

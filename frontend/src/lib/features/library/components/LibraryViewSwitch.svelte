@@ -23,16 +23,20 @@
 
 	interface Props {
 		value: LibraryView | undefined;
+		/** Show the admin-only "In nobody's library" option (default true). */
+		showNobody?: boolean;
 		/** The `show` value to put in the address; null for the caller's library. */
 		onchange: (show: LibraryView | null) => void;
 	}
 
-	let { value, onchange }: Props = $props();
+	let { value, showNobody = true, onchange }: Props = $props();
 
 	const options = $derived([
 		{ value: 'mine' as const, label: 'My library' },
 		{ value: 'server' as const, label: 'On the server' },
-		...(authStore.isAdmin ? [{ value: 'nobody' as const, label: "In nobody's library" }] : [])
+		...(showNobody && authStore.isAdmin
+			? [{ value: 'nobody' as const, label: "In nobody's library" }]
+			: [])
 	]);
 </script>
 

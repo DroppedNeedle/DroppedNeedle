@@ -706,7 +706,8 @@ export function createAlbumPageState(
 				? (fileId: string) => openRemoveFileDialog(fileId, track.title)
 				: undefined,
 			onShare,
-			onFindCopies
+			onFindCopies,
+			integrations.sound_analysis
 		);
 	}
 

@@ -115,7 +115,7 @@
 	const framed = $derived(!PLAIN_PAGES.test(currentPath));
 
 	// Session-wide reads: the sidebar, page gates and album cards use them.
-	getIntegrationStatusQuery();
+	const integrationStatusQuery = getIntegrationStatusQuery();
 	provideAlbumCardAccess();
 	// Kept in the shell so download landing reconciliation still runs on mobile when SidebarNav is unmounted.
 	const downloadActivityQuery = getDownloadActivitySummaryQuery();
@@ -137,7 +137,11 @@
 			void refreshAfterDownloadActivity(userId, actions, { fromSse });
 		}
 	});
-	const viewer = $derived({ isAdmin: authStore.isAdmin, isCurator: authStore.isTrusted });
+	const viewer = $derived({
+		isAdmin: authStore.isAdmin,
+		isCurator: authStore.isTrusted,
+		soundAnalysisEnabled: integrationStatusQuery.data?.sound_analysis === true
+	});
 	// The account's theme, sidebar state, the site's CSS and the person's own, swapped when the account changes.
 	applyAppearance();
 	const saveSidebar = createSidebarSaver();

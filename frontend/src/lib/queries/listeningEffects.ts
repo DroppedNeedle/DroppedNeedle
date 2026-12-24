@@ -12,6 +12,7 @@ import {
 	ListeningHistoryQueryKeyFactory,
 	ScrobblePreferencesQueryKeyFactory,
 	SectionPrefsQueryKeyFactory,
+	SoundQueryKeyFactory,
 	SpotifyQueryKeyFactory,
 	YearReviewQueryKeyFactory
 } from '$lib/queries/featureKeys';
@@ -67,6 +68,10 @@ export const LISTENING_EFFECTS = {
 	yearReviewListensChanged: (userId: UserId): Sweep[] => [
 		{ key: YearReviewQueryKeyFactory.all(userId) },
 		{ key: ScrobblePreferencesQueryKeyFactory.get(userId) }
+	],
+	/** The caller's Listening Clock timezone or scrobble preferences changed. */
+	soundClockChanged: (userId: UserId): Sweep[] => [
+		{ key: SoundQueryKeyFactory.clockPrefix(userId) }
 	],
 	/**
 	 * Where recommendations come from changed (the ListenBrainz switch or the
