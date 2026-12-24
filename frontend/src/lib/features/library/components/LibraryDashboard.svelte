@@ -55,9 +55,9 @@
 			/>
 		{:else}
 			<EmptyState
-				icon={Clock}
-				title="Your library is being prepared"
-				description="An admin is setting up the library. Check back soon."
+				icon={Music}
+				title="Your library is empty"
+				description="Search for music and add it to your library."
 			/>
 		{/if}
 	{/snippet}

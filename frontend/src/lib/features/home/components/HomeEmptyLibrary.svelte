@@ -34,7 +34,7 @@
 		title="Welcome to DroppedNeedle"
 		description={authStore.isAdmin
 			? 'Your library is empty. Add a library path and start a scan to fill it.'
-			: 'Your library is being prepared. An admin is setting things up - check back soon.'}
+			: 'Your library is empty. Search for music and add it to your library.'}
 	>
 		{#snippet actions()}
 			{#if authStore.isAdmin}

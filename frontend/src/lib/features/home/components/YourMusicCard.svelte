@@ -133,7 +133,7 @@
 						: 'Manage library',
 		promptText: authStore.isAdmin
 			? 'Add a library path and run a scan to fill your library.'
-			: 'Your library is being prepared by an admin.'
+			: 'Your library is empty. Search for music to add it.'
 	});
 </script>
 

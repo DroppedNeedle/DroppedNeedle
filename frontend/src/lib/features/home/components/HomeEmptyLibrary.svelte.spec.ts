@@ -78,4 +78,25 @@ describe('Home with an empty library', () => {
 		await expect.element(link).toHaveAttribute('href', expect.stringContaining('tab=library'));
 		expect(api.calls('POST /api/v3/library/scan/runs')).toHaveLength(0);
 	});
+
+	it('tells anyone else to search for music instead of waiting for an admin', async () => {
+		authStore.setUser(
+			toAuthUser({
+				id: 'user-1',
+				display_name: 'Ben',
+				role: 'user',
+				email: null,
+				avatar_url: null,
+				username: 'ben',
+				username_display: 'Ben'
+			})
+		);
+		fakeApi({});
+		await renderWithQuery(HomeEmptyLibrary, {});
+
+		await expect
+			.element(page.getByText('Search for music and add it to your library.'))
+			.toBeVisible();
+		await expect.element(page.getByText(/admin/i)).not.toBeInTheDocument();
+	});
 });
