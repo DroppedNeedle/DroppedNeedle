@@ -107,7 +107,7 @@ pub enum ClockStatus {
 }
 
 /// One track on a Time-of-Day mix.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ClockMixTrack {
     pub kind: TimeMixTrackKind,
     pub local_track_id: String,
@@ -122,7 +122,7 @@ pub struct ClockMixTrack {
 }
 
 /// One populated Time-of-Day mix.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ClockTimeMix {
     pub id: String,
     pub slot: TimeSlot,
@@ -133,7 +133,7 @@ pub struct ClockTimeMix {
 }
 
 /// Summary of one of the four circadian slots.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ClockSlotSummary {
     pub slot: TimeSlot,
     pub play_count: u32,
@@ -144,7 +144,7 @@ pub struct ClockSlotSummary {
 }
 
 /// Complete private Listening Clock payload for one caller.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ListeningClock {
     pub status: ClockStatus,
     pub timezone: String,

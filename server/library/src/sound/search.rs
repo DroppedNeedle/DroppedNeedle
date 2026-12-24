@@ -55,9 +55,10 @@ pub struct SoundSearch {
     settings: Live<SoundAnalysisSettings>,
     /// Moved by the analysis loop after every write that kept or dropped rows.
     changes: Arc<AtomicU64>,
-    /// Moved by the analysis loop before committing any in-place row update
-    /// (`ON CONFLICT DO UPDATE`) or old-version drop, forcing a full reload
-    /// instead of a `rowid > prev_newest` incremental delta.
+    /// Two-phase even/odd seqlock counter moved by the analysis loop around any
+    /// in-place row update (`ON CONFLICT DO UPDATE`) or old-version drop
+    /// (odd before commit, even after `write_blocking` returns), forcing a full
+    /// reload instead of a `rowid > prev_newest` incremental delta.
     full_reloads: Arc<AtomicU64>,
     /// Fast in-memory cache slot; never held across database reads.
     pub(crate) loaded: Arc<Mutex<Option<Loaded>>>,
@@ -178,6 +179,7 @@ impl SoundSearch {
             })
         };
         let changes = self.changes.load(Ordering::Acquire);
+        let full_before = self.full_reloads.load(Ordering::Acquire);
         let full_reloads = Arc::clone(&self.full_reloads);
         let (row, albums_mapped) = self
             .db
@@ -186,16 +188,18 @@ impl SoundSearch {
                 let row = conn
                     .prepare_cached(sql::ANALYSED_COUNTS.text())?
                     .query_row([ANALYSIS_VERSION], sql::AnalysedCountsRow::read)?;
+                let full_after = full_reloads.load(Ordering::Acquire);
                 let current_mark = SoundMark {
                     enabled,
                     catalog_revision: row.catalog_revision,
                     newest_row: row.newest_row,
                     changes,
-                    full_reloads: full_reloads.load(Ordering::Acquire),
+                    full_reloads: Self::settle_full_reloads(full_before, full_after),
                 };
                 let albums_mapped = if row.analysed_tracks <= 0 {
                     0
                 } else if let Some((res_mark, mapped)) = resident
+                    && (current_mark.full_reloads & 1) == 0
                     && res_mark == current_mark
                 {
                     mapped
@@ -223,18 +227,36 @@ impl SoundSearch {
         self.loads.load(Ordering::Acquire)
     }
 
+    /// Collapse a before/after seqlock read pair of `full_reloads` around a
+    /// SQLite read. Any overlap settles to an odd stamp so callers refuse
+    /// incremental extension and resident cache reuse until the writer commits
+    /// and settles `full_reloads` even.
+    fn settle_full_reloads(full_before: u64, full_after: u64) -> u64 {
+        if (full_before & 1) == 1 || full_before != full_after {
+            if (full_after & 1) == 1 {
+                full_after
+            } else {
+                full_after - 1
+            }
+        } else {
+            full_before
+        }
+    }
+
     /// A cheap mark that changes whenever the analysis can answer differently.
     pub fn mark(&self) -> Result<SoundMark, SoundError> {
         let changes = self.changes.load(Ordering::Acquire);
+        let full_before = self.full_reloads.load(Ordering::Acquire);
         let mark = self.db.read_blocking("library.sound_mark", |conn| {
             conn.prepare_cached(sql::MARK.text())?
                 .query_row([], sql::Mark::read)
                 .map_err(SoundError::from)
         })?;
-        // Read `full_reloads` AFTER the DB snapshot (writers bump it BEFORE
-        // commit) so any committed in-place update visible in `mark` is
-        // guaranteed to carry a newer `full_reloads`.
-        let full_reloads = self.full_reloads.load(Ordering::Acquire);
+        // Read `full_reloads` before and after the DB snapshot (writers arm it
+        // odd before commit and settle it even after) so any straddling read
+        // collapses to an odd stamp that refuses incremental extension.
+        let full_after = self.full_reloads.load(Ordering::Acquire);
+        let full_reloads = Self::settle_full_reloads(full_before, full_after);
         Ok(SoundMark {
             enabled: self.switch() == Some(true),
             catalog_revision: mark.catalog_revision,
@@ -412,13 +434,14 @@ impl SoundSearch {
             let can_extend = loaded.as_ref().is_some_and(|entry| {
                 entry.mark.enabled
                     && entry.mark.catalog_revision == mark.catalog_revision
+                    && (mark.full_reloads & 1) == 0
                     && entry.mark.full_reloads == mark.full_reloads
                     && mark.newest_row > entry.mark.newest_row
             });
             if can_extend {
                 loaded
                     .as_ref()
-                    .map(|entry| (entry.mark, Arc::clone(&entry.index)))
+                    .map(|entry| (entry.mark, Arc::clone(&entry.index), entry.map_2d.clone()))
             } else {
                 *loaded = None;
                 None
@@ -426,7 +449,7 @@ impl SoundSearch {
         };
 
         let started = Instant::now();
-        let incremental = if let Some((prev_mark, prev_index)) = prev {
+        let incremental = if let Some((prev_mark, prev_index, prev_map_2d)) = prev {
             let (version, delta) = self
                 .db
                 .read_blocking("library.sound_search_delta", |conn| {
@@ -446,7 +469,7 @@ impl SoundSearch {
             match delta {
                 Some(rows) if version == prev_index.analysis_version() => {
                     if rows.is_empty() {
-                        Some((version, prev_index))
+                        Some((version, prev_index, prev_map_2d))
                     } else {
                         // Drop the cache slot's Arc reference so `Arc::try_unwrap`
                         // reuses the allocation in place whenever no reader holds it.
@@ -463,7 +486,7 @@ impl SoundSearch {
                         let mut next =
                             Arc::try_unwrap(prev_index).unwrap_or_else(|arc| (*arc).clone());
                         next.append_rows(rows);
-                        Some((version, Arc::new(next)))
+                        Some((version, Arc::new(next), None))
                     }
                 }
                 _ => {
@@ -475,8 +498,8 @@ impl SoundSearch {
             None
         };
 
-        let (version, index) = match incremental {
-            Some(pair) => pair,
+        let (version, index, map_2d) = match incremental {
+            Some(triple) => triple,
             None => {
                 let (version, rows) = self.db.read_long(
                     "library.sound_search_load",
@@ -491,7 +514,7 @@ impl SoundSearch {
                         Ok::<_, SoundError>((version, rows))
                     },
                 )?;
-                (version, Arc::new(SoundIndex::build(version, rows)))
+                (version, Arc::new(SoundIndex::build(version, rows)), None)
             }
         };
 
@@ -507,10 +530,17 @@ impl SoundSearch {
             millis = started.elapsed().as_millis() as u64,
             "track sounds loaded for search"
         );
-        *self.loaded.lock().unwrap_or_else(PoisonError::into_inner) = Some(Loaded {
+        let mut loaded = self.loaded.lock().unwrap_or_else(PoisonError::into_inner);
+        let map_2d = map_2d.or_else(|| {
+            loaded
+                .as_ref()
+                .filter(|entry| Arc::ptr_eq(&entry.index, &index))
+                .and_then(|entry| entry.map_2d.clone())
+        });
+        *loaded = Some(Loaded {
             mark,
             index: Arc::clone(&index),
-            map_2d: None,
+            map_2d,
             last_used: Instant::now(),
         });
         Ok(Some(index))

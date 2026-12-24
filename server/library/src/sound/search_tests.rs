@@ -119,6 +119,40 @@ async fn status_counts_does_not_wake_evicted_index_or_bump_last_used() {
         loaded_at,
         "status_counts must not bump last_used"
     );
+
+    // 3. Empty incremental delta (e.g., an undecodable row advancing newest_row)
+    // reuses the resident SoundIndex AND preserves the cached 2D map.
+    db.write_blocking(Lane::Foreground, "seed.undecodable", |tx| {
+        tx.execute(
+            "INSERT INTO local_tracks
+               (id, local_album_id, root_id, file_path, relative_path, path_hash,
+                file_size_bytes, file_mtime_ns, stat_revision, title, title_folded,
+                album_title, album_title_folded, file_format, ingest_source, imported_at,
+                membership_source)
+             VALUES
+               ('tr3', 'al2', 'r1', 'c.flac', 'c.flac', 'h3', 10, 1, 'sr1', 'Song 3',
+                'song 3', 'Album 2', 'album 2', 'flac', 'scan', 3, 'automatic')",
+            [],
+        )?;
+        tx.execute(
+            "INSERT INTO library_sound_analyses
+             (local_track_id, analysis_version, stat_revision, model, outcome,
+              vector, tags, analysed_seconds, analysed_at)
+             VALUES ('tr3', ?1, 'sr1', 'MSD_musicnn', 'undecodable', NULL, NULL, 0.0, 3)",
+            rusqlite::params![ANALYSIS_VERSION],
+        )?;
+        Ok::<_, DbError>(())
+    })
+    .unwrap();
+    let idx_after_empty = search.index().unwrap().unwrap();
+    assert!(Arc::ptr_eq(&idx, &idx_after_empty));
+    let map_after_empty = search.cached_map_for(&idx_after_empty);
+    assert!(
+        Arc::ptr_eq(&map_a.points, &map_after_empty.points),
+        "empty incremental delta must preserve cached 2D map"
+    );
+
+    let loaded_at = search.loaded.lock().unwrap().as_ref().unwrap().last_used;
     assert!(search.evict_if_idle(loaded_at + IDLE_EVICT + Duration::from_secs(1)));
     assert!(search.loaded.lock().unwrap().is_none());
 }
@@ -165,7 +199,109 @@ fn full_reloads_signal_picks_up_in_place_reanalysis_alongside_new_insert() {
     assert_eq!(idx1.track_vector("tr1").unwrap()[0], 1.0);
 
     // Update tr1 in-place (preserving rowid = 1) with new vector AND insert tr2 (rowid = 2).
-    db.write_blocking(Lane::Foreground, "inplace.update", |tx| {
+    {
+        let mut guard = crate::sound::FullReloadGuard::new(Arc::clone(&full_reloads));
+        db.write_blocking(Lane::Foreground, "inplace.update", |tx| {
+            tx.execute(
+                "INSERT INTO library_sound_analyses
+                 (local_track_id, analysis_version, stat_revision, model, outcome,
+                  vector, tags, analysed_seconds, analysed_at)
+                 VALUES ('tr1', ?1, 'sr1', 'MSD_musicnn', 'analysed', ?2, ?3, 10.0, 2)
+                 ON CONFLICT (local_track_id, analysis_version) DO UPDATE SET
+                   vector = excluded.vector, analysed_at = excluded.analysed_at",
+                rusqlite::params![ANALYSIS_VERSION, vec1, tags],
+            )?;
+            tx.execute(
+                "INSERT INTO library_sound_analyses
+                 (local_track_id, analysis_version, stat_revision, model, outcome,
+                  vector, tags, analysed_seconds, analysed_at)
+                 VALUES ('tr2', ?1, 'sr1', 'MSD_musicnn', 'analysed', ?2, ?3, 10.0, 2)",
+                rusqlite::params![ANALYSIS_VERSION, vec2, tags],
+            )?;
+            guard.arm();
+            assert_eq!(full_reloads.load(Ordering::Acquire), 1);
+            Ok::<_, DbError>(())
+        })
+        .unwrap();
+    }
+    assert_eq!(full_reloads.load(Ordering::Acquire), 2);
+    changes.fetch_add(1, Ordering::Release);
+
+    let idx2 = search.index().unwrap().unwrap();
+    assert_eq!(idx2.len(), 2);
+    assert_eq!(
+        idx2.track_vector("tr1").unwrap()[1],
+        1.0,
+        "in-place updated tr1 vector must be reloaded immediately"
+    );
+    assert_eq!(idx2.track_vector("tr2").unwrap()[2], 1.0);
+}
+
+#[tokio::test]
+async fn full_reloads_seqlock_reloads_after_odd_precommit_straddle() {
+    let (_dir, db, config, changes, full_reloads, search) =
+        seeded_search("sound-full-reload-seqlock");
+    let search_odd = SoundSearch::sharing(
+        db.clone(),
+        config.live(),
+        Arc::clone(&changes),
+        Arc::clone(&full_reloads),
+    );
+    let vec0 = unit_vec_bytes(0);
+    let vec1 = unit_vec_bytes(1);
+    let vec2 = unit_vec_bytes(2);
+    let tags = vec![10u8; TAG_COUNT];
+
+    db.write_blocking(Lane::Foreground, "seed.seqlock", |tx| {
+        tx.execute_batch(
+            "INSERT INTO local_artists (id, display_name, folded_name, kind, created_at, updated_at)
+               VALUES ('ar1', 'Artist', 'artist', 'person', 1, 1);
+             INSERT INTO local_albums (id, root_id, grouping_key, title, title_folded,
+               album_artist_id, grouping_source, created_at, updated_at)
+               VALUES ('al1', 'r1', 'g1', 'Album 1', 'album 1', 'ar1', 'automatic', 1, 1),
+                      ('al2', 'r1', 'g2', 'Album 2', 'album 2', 'ar1', 'automatic', 1, 1);
+             INSERT INTO local_tracks
+               (id, local_album_id, root_id, file_path, relative_path, path_hash,
+                file_size_bytes, file_mtime_ns, stat_revision, title, title_folded,
+                album_title, album_title_folded, file_format, ingest_source, imported_at,
+                membership_source)
+               VALUES
+               ('tr1', 'al1', 'r1', 'a.flac', 'a.flac', 'h1', 10, 1, 'sr1', 'Song 1',
+                'song 1', 'Album 1', 'album 1', 'flac', 'scan', 1, 'automatic'),
+               ('tr2', 'al2', 'r1', 'b.flac', 'b.flac', 'h2', 10, 1, 'sr1', 'Song 2',
+                'song 2', 'Album 2', 'album 2', 'flac', 'scan', 2, 'automatic');",
+        )?;
+        tx.execute(
+            "INSERT INTO library_sound_analyses
+             (local_track_id, analysis_version, stat_revision, model, outcome,
+              vector, tags, analysed_seconds, analysed_at)
+             VALUES ('tr1', ?1, 'sr1', 'MSD_musicnn', 'analysed', ?2, ?3, 10.0, 1)",
+            rusqlite::params![ANALYSIS_VERSION, vec0, tags],
+        )?;
+        Ok::<_, DbError>(())
+    })
+    .unwrap();
+
+    // Warm both handles at even full_reloads = 0.
+    let idx0 = search.index().unwrap().unwrap();
+    assert_eq!(idx0.len(), 1);
+    assert_eq!(idx0.track_vector("tr1").unwrap()[0], 1.0);
+    let _ = search_odd.index().unwrap().unwrap();
+
+    // Writer arms full_reloads BEFORE commit (0 -> 1, odd).
+    let mut guard = crate::sound::FullReloadGuard::new(Arc::clone(&full_reloads));
+    guard.arm();
+    assert_eq!(full_reloads.load(Ordering::Acquire), 1);
+
+    // Concurrent readers run while full_reloads is odd (pre-commit): both cache
+    // the pre-commit index (tr1 = vec0) stamped with odd full_reloads = 1.
+    let pre_settled = search.index().unwrap().unwrap();
+    assert_eq!(pre_settled.track_vector("tr1").unwrap()[0], 1.0);
+    let pre_odd = search_odd.index().unwrap().unwrap();
+    assert_eq!(pre_odd.track_vector("tr1").unwrap()[0], 1.0);
+
+    // Commit in-place update on tr1 (vec1, same rowid) + new insert tr2 (vec2).
+    db.write_blocking(Lane::Foreground, "seqlock.commit", |tx| {
         tx.execute(
             "INSERT INTO library_sound_analyses
              (local_track_id, analysis_version, stat_revision, model, outcome,
@@ -182,18 +318,63 @@ fn full_reloads_signal_picks_up_in_place_reanalysis_alongside_new_insert() {
              VALUES ('tr2', ?1, 'sr1', 'MSD_musicnn', 'analysed', ?2, ?3, 10.0, 2)",
             rusqlite::params![ANALYSIS_VERSION, vec2, tags],
         )?;
-        full_reloads.fetch_add(1, Ordering::Release);
         Ok::<_, DbError>(())
     })
     .unwrap();
+
+    // Even before full_reloads settles even, an odd stamp refuses incremental
+    // extension and reloads both updated tr1 and new tr2.
+    let during_odd = search_odd.index().unwrap().unwrap();
+    assert_eq!(during_odd.len(), 2);
+    assert_eq!(
+        during_odd.track_vector("tr1").unwrap()[1],
+        1.0,
+        "odd full_reloads stamp must refuse incremental extension"
+    );
+    assert_eq!(during_odd.track_vector("tr2").unwrap()[2], 1.0);
+
+    // Writer drops guard (settling full_reloads 1 -> 2, even) and bumps changes.
+    drop(guard);
+    assert_eq!(full_reloads.load(Ordering::Acquire), 2);
     changes.fetch_add(1, Ordering::Release);
 
-    let idx2 = search.index().unwrap().unwrap();
-    assert_eq!(idx2.len(), 2);
+    // The reader that cached the pre-commit index while full_reloads was odd
+    // sees the new even stamp, performs a full reload, and returns BOTH tr1 and tr2.
+    let post = search.index().unwrap().unwrap();
+    assert_eq!(post.len(), 2);
     assert_eq!(
-        idx2.track_vector("tr1").unwrap()[1],
+        post.track_vector("tr1").unwrap()[1],
         1.0,
-        "in-place updated tr1 vector must be reloaded immediately"
+        "settled even full_reloads must reload in-place updated tr1"
     );
-    assert_eq!(idx2.track_vector("tr2").unwrap()[2], 1.0);
+    assert_eq!(post.track_vector("tr2").unwrap()[2], 1.0);
+    assert_eq!(search.mark().unwrap().full_reloads, 2);
+    assert_eq!(SoundSearch::settle_full_reloads(0, 2), 1);
+    assert_eq!(SoundSearch::settle_full_reloads(0, 1), 1);
+    assert_eq!(SoundSearch::settle_full_reloads(1, 1), 1);
+    assert_eq!(SoundSearch::settle_full_reloads(2, 2), 2);
+
+    // While full_reloads is odd, status_counts must refuse resident reuse even
+    // when newest_row and changes match.
+    let mut guard2 = crate::sound::FullReloadGuard::new(Arc::clone(&full_reloads));
+    guard2.arm(); // 2 -> 3 (odd)
+    let _ = search.index().unwrap().unwrap(); // resident at odd 3, albums_mapped = 2
+    db.write_blocking(Lane::Foreground, "seqlock.inplace_fail", |tx| {
+        tx.execute(
+            "UPDATE library_sound_analyses
+             SET outcome = 'undecodable', vector = NULL, tags = NULL
+             WHERE local_track_id = 'tr2'",
+            [],
+        )?;
+        Ok::<_, DbError>(())
+    })
+    .unwrap();
+    let counts = search.status_counts().await.unwrap();
+    assert_eq!(counts.analysed_tracks, 1);
+    assert_eq!(
+        counts.albums_mapped, 1,
+        "status_counts must not reuse resident cache while full_reloads is odd"
+    );
+    drop(guard2);
+    assert_eq!(full_reloads.load(Ordering::Acquire), 4);
 }

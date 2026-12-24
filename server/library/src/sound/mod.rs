@@ -166,6 +166,41 @@ enum Switch {
     Unreadable,
 }
 
+/// Two-phase even/odd seqlock guard on [`SoundAnalysis::full_reloads`].
+///
+/// Created outside a `write_blocking` call and armed inside the transaction
+/// before commit (`2k -> 2k + 1`). Dropping the guard after `write_blocking`
+/// returns settles the counter to the next even generation (`2k + 1 -> 2k + 2`),
+/// even on error or unwind, and strictly before `changes` advances.
+struct FullReloadGuard {
+    counter: Arc<AtomicU64>,
+    armed: bool,
+}
+
+impl FullReloadGuard {
+    fn new(counter: Arc<AtomicU64>) -> Self {
+        Self {
+            counter,
+            armed: false,
+        }
+    }
+
+    fn arm(&mut self) {
+        if !self.armed {
+            self.counter.fetch_add(1, Ordering::Release);
+            self.armed = true;
+        }
+    }
+}
+
+impl Drop for FullReloadGuard {
+    fn drop(&mut self) {
+        if self.armed {
+            self.counter.fetch_add(1, Ordering::Release);
+        }
+    }
+}
+
 /// The sound analysis service: the loop's passes, its status and the
 /// reads the sound features use.
 #[derive(Clone)]
@@ -179,8 +214,9 @@ pub struct SoundAnalysis {
     activity: Arc<Mutex<Activity>>,
     /// Moved after every write that kept or dropped rows, for [`SoundMark`].
     changes: Arc<AtomicU64>,
-    /// Moved before committing any in-place update or old-version drop so
-    /// [`SoundSearch`] runs a full reload instead of an incremental delta.
+    /// Two-phase even/odd seqlock counter for in-place updates and old-version
+    /// drops: armed to odd before commit and settled to even after
+    /// `write_blocking` returns so [`SoundSearch`] runs a full reload.
     full_reloads: Arc<AtomicU64>,
     /// The search over what is analysed, which hears `changes` and `full_reloads`.
     search: SoundSearch,
@@ -300,7 +336,7 @@ impl SoundAnalysis {
         self.note(|activity| activity.started = true);
         // Zero-ONNX curated tag backfill runs before `holds_back` whenever
         // sound analysis is on or paused, covering both the serving version
-        // and `ANALYSIS_VERSION` (skipped when `run.rs` already synced tags).
+        // and `ANALYSIS_VERSION` (skipped when `run.rs` drives backfill retries).
         if !skip_tag_backfill && matches!(self.switch(), Switch::On | Switch::Paused) {
             match self.backfill_curated_tags(stop, heartbeat) {
                 Ok(_) => {}
@@ -388,7 +424,7 @@ impl SoundAnalysis {
             0
         } else {
             let roots = self.configured_roots()?;
-            let full_reloads = Arc::clone(&self.full_reloads);
+            let mut full_reload = FullReloadGuard::new(Arc::clone(&self.full_reloads));
             self.db
                 .write_blocking(Lane::Background, "library.sound_drop_old", |tx| {
                     let dropped = tx
@@ -398,7 +434,7 @@ impl SoundAnalysis {
                     if dropped > 0 {
                         tx.prepare_cached(sql::DROP_OLD_TAG_VERSIONS.text())?
                             .execute(rusqlite::params![ANALYSIS_VERSION])?;
-                        full_reloads.fetch_add(1, Ordering::Release);
+                        full_reload.arm();
                     }
                     Ok::<_, SoundError>(dropped)
                 })?
@@ -705,58 +741,59 @@ impl SoundAnalysis {
             return Ok(0);
         }
         let held = &sweep.held;
-        let full_reloads = Arc::clone(&self.full_reloads);
-        let kept = self
-            .db
-            .write_blocking(Lane::Background, "library.sound_keep", |tx| {
-                let mut high_water: i64 = tx
-                    .prepare_cached(sql::MAX_ROWID.text())?
-                    .query_row([], |row| row.get(0))?;
-                let mut keep = tx.prepare_cached(sql::KEEP.text())?;
-                let mut kept = 0usize;
-                let mut updated_existing = false;
-                for found in held {
-                    let rowids = keep
-                        .query_map(
-                            rusqlite::params![
-                                found.track_id,
-                                found.stat_revision,
+        let kept = {
+            let mut full_reload = FullReloadGuard::new(Arc::clone(&self.full_reloads));
+            self.db
+                .write_blocking(Lane::Background, "library.sound_keep", |tx| {
+                    let mut high_water: i64 = tx
+                        .prepare_cached(sql::MAX_ROWID.text())?
+                        .query_row([], |row| row.get(0))?;
+                    let mut keep = tx.prepare_cached(sql::KEEP.text())?;
+                    let mut kept = 0usize;
+                    let mut updated_existing = false;
+                    for found in held {
+                        let rowids = keep
+                            .query_map(
+                                rusqlite::params![
+                                    found.track_id,
+                                    found.stat_revision,
+                                    ANALYSIS_VERSION,
+                                    MODEL,
+                                    found.outcome,
+                                    found.sound.as_ref().map(TrackSound::vector_bytes),
+                                    found.sound.as_ref().map(|sound| sound.tags.clone()),
+                                    found.seconds,
+                                    found.at_ms,
+                                    tags::CURATED_TAG_VERSION,
+                                ],
+                                |row| row.get::<_, i64>(0),
+                            )?
+                            .collect::<rusqlite::Result<Vec<_>>>()?;
+                        // Update or delete curated tags only when KEEP affected a row.
+                        if let Some(&rowid) = rowids.first() {
+                            if rowid <= high_water {
+                                updated_existing = true;
+                            } else {
+                                high_water = rowid;
+                            }
+                            tags::write_track_tags(
+                                tx,
+                                &found.track_id,
                                 ANALYSIS_VERSION,
-                                MODEL,
-                                found.outcome,
-                                found.sound.as_ref().map(TrackSound::vector_bytes),
-                                found.sound.as_ref().map(|sound| sound.tags.clone()),
-                                found.seconds,
-                                found.at_ms,
-                                tags::CURATED_TAG_VERSION,
-                            ],
-                            |row| row.get::<_, i64>(0),
-                        )?
-                        .collect::<rusqlite::Result<Vec<_>>>()?;
-                    // Update or delete curated tags only when KEEP affected a row.
-                    if let Some(&rowid) = rowids.first() {
-                        if rowid <= high_water {
-                            updated_existing = true;
-                        } else {
-                            high_water = rowid;
+                                &found.stat_revision,
+                                found.sound.as_ref().map(|sound| sound.tags.as_slice()),
+                            )?;
+                            kept += rowids.len();
                         }
-                        tags::write_track_tags(
-                            tx,
-                            &found.track_id,
-                            ANALYSIS_VERSION,
-                            &found.stat_revision,
-                            found.sound.as_ref().map(|sound| sound.tags.as_slice()),
-                        )?;
-                        kept += rowids.len();
                     }
-                }
-                if updated_existing {
-                    // Bump BEFORE commit so any SoundSearch::mark() seeing the
-                    // committed transaction is guaranteed to see the new count.
-                    full_reloads.fetch_add(1, Ordering::Release);
-                }
-                Ok::<_, SoundError>(kept)
-            });
+                    if updated_existing {
+                        // Arm BEFORE commit (even -> odd); dropping the guard after
+                        // `write_blocking` returns settles to even before `changes`.
+                        full_reload.arm();
+                    }
+                    Ok::<_, SoundError>(kept)
+                })
+        };
         if !matches!(kept, Err(SoundError::Busy(_))) {
             sweep.held.clear();
         }

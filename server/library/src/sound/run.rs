@@ -77,7 +77,10 @@ fn tick(
         settings.mark_unchanged();
         let stop = ctx.token();
         let heartbeat = || ctx.heartbeat();
-        if !tags_synced || changed {
+        if changed {
+            tags_synced = false;
+        }
+        if !tags_synced {
             match analysis.backfill_curated_tags(&|| stop.is_cancelled(), &heartbeat) {
                 Ok(_) if !stop.is_cancelled() => tags_synced = true,
                 Ok(_) => {}
@@ -108,7 +111,7 @@ fn tick(
                 &busy,
                 &rest,
                 &heartbeat,
-                tags_synced,
+                true,
             )
         }))
         .map_err(|_| TickError::new(SOUND_PANICKED, "sound analysis pass panicked"))?;
