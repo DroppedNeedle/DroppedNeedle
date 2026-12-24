@@ -432,6 +432,12 @@ impl SoundIndex {
         &self.vectors[at * EMBEDDING..(at + 1) * EMBEDDING]
     }
 
+    /// Normalised 200-dim embedding vector for `track_id`, when analysed.
+    #[must_use]
+    pub fn track_vector(&self, track_id: &str) -> Option<&[f32]> {
+        self.at.get(track_id).map(|&at| self.vector(at))
+    }
+
     /// Raw 50-byte tag score slice for track `at`.
     #[inline]
     pub(crate) fn raw_tags_of(&self, at: usize) -> &[u8; TAG_COUNT] {
@@ -439,6 +445,12 @@ impl SoundIndex {
         self.raw_tags[start..start + TAG_COUNT]
             .try_into()
             .unwrap_or(&[0u8; TAG_COUNT])
+    }
+
+    /// Raw 50-byte tag score slice for `track_id`, when analysed.
+    #[must_use]
+    pub fn track_raw_tags(&self, track_id: &str) -> Option<&[u8; TAG_COUNT]> {
+        self.at.get(track_id).map(|&at| self.raw_tags_of(at))
     }
 
     /// Normalised 200-dim centroid vector for album `album_idx`.

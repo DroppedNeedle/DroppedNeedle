@@ -375,6 +375,7 @@ pub(crate) fn validate_track_rule(rule: TrackRule, index: usize) -> Result<Track
             })
         }
         TrackRule::Lossless { value } => Ok(TrackRule::Lossless { value }),
+        TrackRule::SoundTag { op, value } => Ok(TrackRule::SoundTag { op, value }),
     }
 }
 

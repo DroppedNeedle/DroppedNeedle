@@ -60,6 +60,8 @@ pub struct ScrobblePrefs {
     pub auto_request_personal_mix: bool,
     /// Opt-in to count imported ListenBrainz listens in Your year.
     pub year_review_include_listens: bool,
+    /// Optional IANA timezone name for Listening Clock bucketing.
+    pub timezone: Option<String>,
 }
 
 /// The column defaults: what a user who saved nothing reads.
@@ -73,8 +75,21 @@ impl Default for ScrobblePrefs {
             now_playing_visibility: Visibility::Full,
             auto_request_personal_mix: false,
             year_review_include_listens: false,
+            timezone: None,
         }
     }
+}
+
+/// Validate a user-supplied timezone string: blank clears to `None`; a
+/// non-blank value must be a valid known IANA zone (1..=64 bytes, rejecting
+/// `is_unknown()`).
+pub fn validate_timezone(raw: &str) -> Result<Option<String>, &'static str> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Ok(None);
+    }
+    let (_, name) = droppedneedle_library::settings::parse_iana_zone(trimmed)?;
+    Ok(Some(name))
 }
 
 /// A partial preferences save: `None` fields keep their stored values.
@@ -92,6 +107,8 @@ pub struct PrefsPatch {
     pub auto_request_personal_mix: Option<bool>,
     /// New Your year ListenBrainz opt-in switch.
     pub year_review_include_listens: Option<bool>,
+    /// New IANA timezone (`None` keeps stored; `Some(None)` clears to NULL).
+    pub timezone: Option<Option<String>>,
 }
 
 impl PrefsPatch {
@@ -113,6 +130,9 @@ impl PrefsPatch {
         }
         if let Some(value) = self.year_review_include_listens {
             prefs.year_review_include_listens = value;
+        }
+        if let Some(value) = &self.timezone {
+            prefs.timezone = value.clone();
         }
     }
 }
@@ -240,6 +260,7 @@ impl ListeningStore {
                         now,
                         prefs.auto_request_personal_mix,
                         prefs.year_review_include_listens,
+                        prefs.timezone,
                     ],
                 )?;
                 Ok::<_, DbError>(())
@@ -555,6 +576,7 @@ fn read_prefs(conn: &Connection, user_id: &str) -> Result<ScrobblePrefs, DbError
                 now_playing_visibility: row.get(3)?,
                 auto_request_personal_mix: row.get::<_, i64>(4)? != 0,
                 year_review_include_listens: row.get::<_, i64>(5)? != 0,
+                timezone: row.get(6)?,
             })
         })
         .optional()?

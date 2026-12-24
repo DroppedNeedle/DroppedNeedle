@@ -8,8 +8,8 @@ use std::collections::{HashMap, HashSet};
 use droppedneedle_library::sound::search::title_key;
 
 use super::{
-    ARC, MIN_YOURS, MIX_TRACKS, NEW_MOST, NEW_PER_ALBUM, NEW_PER_ARTIST, NEW_SHARE, PER_ARTIST,
-    SOUND_MOST, WINDOW,
+    ARC, EnergyArc, MIN_YOURS, MIX_TRACKS, NEW_MOST, NEW_PER_ALBUM, NEW_PER_ARTIST, NEW_SHARE,
+    PER_ARTIST, SOUND_MOST, WINDOW,
 };
 use crate::discover::models::{MixTrackKind, PickReason, PickReasonArtist};
 use crate::discover::page::build::daily_shuffler;
@@ -326,36 +326,8 @@ pub(crate) fn title(named: &[PickReasonArtist], more: bool) -> String {
     }
 }
 
-/// A library track's energy, for the order: its loudness to the whole dB,
-/// then which way its tags lean. A track with no loudness counts as the
-/// middle of the others.
-fn energy_order(tracks: &[Picked]) -> Vec<usize> {
-    let loudness: Vec<Option<f64>> = tracks
-        .iter()
-        .map(|track| match track {
-            Picked::Library(_, track) => track.loudness,
-            Picked::New(_) => None,
-        })
-        .collect();
-    let mut known: Vec<f64> = loudness.iter().flatten().copied().collect();
-    known.sort_by(f64::total_cmp);
-    let middle = known.get(known.len() / 2).copied().unwrap_or(0.0);
-    let key = |at: usize| {
-        let lean = match &tracks[at] {
-            Picked::Library(_, track) => track.lean,
-            Picked::New(_) => 0,
-        };
-        (loudness[at].unwrap_or(middle).round() as i64, lean)
-    };
-    let mut order: Vec<usize> = (0..tracks.len()).collect();
-    order.sort_by(|a, b| {
-        key(*a)
-            .cmp(&key(*b))
-            .then_with(|| id_of(&tracks[*a]).cmp(id_of(&tracks[*b])))
-    });
-    order
-}
-
+/// Where `energy_arc` wants the energy at `place` of `len`, from 0 (the
+/// quietest) to 1 (the loudest).
 fn id_of(track: &Picked) -> &str {
     match track {
         Picked::Library(_, track) => &track.id,
@@ -363,19 +335,69 @@ fn id_of(track: &Picked) -> &str {
     }
 }
 
-/// Where the arc wants the energy at `place` of `len`, from 0 (the
-/// quietest) to 1 (the loudest): from the middle up to the top a third
-/// from the end, then down to settle.
-fn arc(place: usize, len: usize) -> f64 {
+fn arc_at(energy_arc: EnergyArc, place: usize, len: usize) -> f64 {
     if len < 2 {
-        return ARC.start;
+        return energy_arc.start;
     }
     let at = place as f64 / (len - 1) as f64;
-    if at <= ARC.peak_at {
-        ARC.start + (ARC.peak - ARC.start) * at / ARC.peak_at
+    if at <= energy_arc.peak_at {
+        if energy_arc.peak_at <= 0.0 {
+            energy_arc.peak
+        } else {
+            energy_arc.start + (energy_arc.peak - energy_arc.start) * at / energy_arc.peak_at
+        }
+    } else if energy_arc.peak_at >= 1.0 {
+        energy_arc.end
     } else {
-        ARC.peak + (ARC.end - ARC.peak) * (at - ARC.peak_at) / (1.0 - ARC.peak_at)
+        energy_arc.peak
+            + (energy_arc.end - energy_arc.peak) * (at - energy_arc.peak_at)
+                / (1.0 - energy_arc.peak_at)
     }
+}
+
+/// Order `tracks` along `energy_arc` by loudness (to whole dB, unmeasured
+/// defaulting to the median), then sound-tag lean, breaking ties by `id`.
+/// Shared by Daily Mixes and Listening Clock Time-of-Day mixes.
+pub(crate) fn order_by_energy_arc<T>(
+    tracks: Vec<T>,
+    energy_arc: EnergyArc,
+    loudness: impl Fn(&T) -> Option<f64>,
+    lean: impl Fn(&T) -> i8,
+    id: impl Fn(&T) -> &str,
+) -> Vec<T> {
+    let len = tracks.len();
+    let levels: Vec<Option<f64>> = tracks.iter().map(&loudness).collect();
+    let mut known: Vec<f64> = levels.iter().flatten().copied().collect();
+    known.sort_by(f64::total_cmp);
+    let middle = known.get(known.len() / 2).copied().unwrap_or(0.0);
+    let key = |at: usize| {
+        (
+            levels[at].unwrap_or(middle).round() as i64,
+            lean(&tracks[at]),
+        )
+    };
+    let mut order: Vec<usize> = (0..len).collect();
+    order.sort_by(|a, b| {
+        key(*a)
+            .cmp(&key(*b))
+            .then_with(|| id(&tracks[*a]).cmp(id(&tracks[*b])))
+    });
+
+    let mut places: Vec<usize> = (0..len).collect();
+    places.sort_by(|a, b| {
+        arc_at(energy_arc, *a, len)
+            .total_cmp(&arc_at(energy_arc, *b, len))
+            .then(a.cmp(b))
+    });
+    let mut at_place: Vec<usize> = vec![0; len];
+    for (place, track) in places.into_iter().zip(order) {
+        at_place[place] = track;
+    }
+    let mut slots: Vec<Option<T>> = tracks.into_iter().map(Some).collect();
+    at_place
+        .into_iter()
+        .filter_map(|at| slots[at].take())
+        .collect()
 }
 
 /// The library tracks in the arc's order: the places, ordered by the
@@ -383,19 +405,19 @@ fn arc(place: usize, len: usize) -> f64 {
 /// the mix's energy rises and falls as the arc does. A run of one artist
 /// is broken up afterwards.
 fn by_energy(tracks: Vec<Picked>) -> Vec<Picked> {
-    let len = tracks.len();
-    let order = energy_order(&tracks);
-    let mut places: Vec<usize> = (0..len).collect();
-    places.sort_by(|a, b| arc(*a, len).total_cmp(&arc(*b, len)).then(a.cmp(b)));
-    let mut at_place: Vec<usize> = vec![0; len];
-    for (place, track) in places.into_iter().zip(order) {
-        at_place[place] = track;
-    }
-    let mut tracks: Vec<Option<Picked>> = tracks.into_iter().map(Some).collect();
-    at_place
-        .into_iter()
-        .filter_map(|at| tracks[at].take())
-        .collect()
+    order_by_energy_arc(
+        tracks,
+        ARC,
+        |track| match track {
+            Picked::Library(_, track) => track.loudness,
+            Picked::New(_) => None,
+        },
+        |track| match track {
+            Picked::Library(_, track) => track.lean,
+            Picked::New(_) => 0,
+        },
+        id_of,
+    )
 }
 
 /// The new tracks placed among the library ones: each just after a track
@@ -448,35 +470,34 @@ fn beside_their_seeds(library: Vec<Picked>, fresh: Vec<Picked>) -> Vec<Picked> {
         .collect()
 }
 
-/// Whether three tracks in a row in `tracks` are by one artist.
-fn has_run(tracks: &[Picked]) -> bool {
-    let artists: Vec<String> = tracks.iter().map(Picked::artist_key).collect();
-    artists
-        .windows(3)
-        .any(|run| run[0] == run[1] && run[1] == run[2])
-}
-
-/// `tracks` with any third in a row by one artist broken up: the next
-/// track by another artist is brought in before it, or, with none after
-/// it, the third goes to the first place before the run where it makes no
-/// run of its own.
-fn no_three_in_a_row(mut tracks: Vec<Picked>) -> Vec<Picked> {
+/// `tracks` with any third in a row sharing `artist` broken up: the next track
+/// with another artist is brought before it, or, with none after it, the third
+/// moves to the first earlier slot that forms no run of three.
+pub(crate) fn break_artist_runs<T>(mut tracks: Vec<T>, artist: impl Fn(&T) -> &str) -> Vec<T> {
     let mut at = 2;
     while at < tracks.len() {
-        let artist = tracks[at].artist_key();
-        let run = tracks[at - 1].artist_key() == artist && tracks[at - 2].artist_key() == artist;
-        if run {
-            if let Some(swap) =
-                (at + 1..tracks.len()).find(|later| tracks[*later].artist_key() != artist)
+        let same = {
+            let cur = artist(&tracks[at]);
+            artist(&tracks[at - 1]) == cur && artist(&tracks[at - 2]) == cur
+        };
+        if same {
+            let cur = artist(&tracks[at]).to_owned();
+            if let Some(swap) = (at + 1..tracks.len()).find(|later| artist(&tracks[*later]) != cur)
             {
                 let moved = tracks.remove(swap);
                 tracks.insert(at, moved);
             } else {
-                let fits = (0..at - 1).find(|place| {
-                    let mut trial = tracks[..=at].to_vec();
+                let artists: Vec<String> = tracks[..=at]
+                    .iter()
+                    .map(|item| artist(item).to_owned())
+                    .collect();
+                let fits = (0..at - 1).find(|&place| {
+                    let mut trial = artists.clone();
                     let moved = trial.remove(at);
-                    trial.insert(*place, moved);
-                    !has_run(&trial)
+                    trial.insert(place, moved);
+                    !trial
+                        .windows(3)
+                        .any(|run| run[0] == run[1] && run[1] == run[2])
                 });
                 if let Some(place) = fits {
                     let moved = tracks.remove(at);
@@ -487,6 +508,19 @@ fn no_three_in_a_row(mut tracks: Vec<Picked>) -> Vec<Picked> {
         at += 1;
     }
     tracks
+}
+
+/// `tracks` with any third in a row by one artist broken up.
+fn no_three_in_a_row(tracks: Vec<Picked>) -> Vec<Picked> {
+    // Store keys alongside items so `break_artist_runs` borrows `&str`.
+    let keyed: Vec<(String, Picked)> = tracks
+        .into_iter()
+        .map(|track| (track.artist_key(), track))
+        .collect();
+    break_artist_runs(keyed, |(key, _)| key.as_str())
+        .into_iter()
+        .map(|(_, track)| track)
+        .collect()
 }
 
 #[cfg(test)]

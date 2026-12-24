@@ -21,6 +21,7 @@ use super::sql;
 use super::state::CollectionsState;
 use super::store::playlists::{insert_entries, insert_playlist};
 use crate::discover::cache::ForgetCounts;
+use crate::discover::models::TimeSlot;
 use crate::local::stores::StoreError as LibraryStoreError;
 use crate::local::view::LibraryView;
 use droppedneedle_kernel::db::{Db, DbError, writer::Lane};
@@ -42,6 +43,8 @@ pub enum DiscoverList {
     Shelves,
     /// The library's tracks of their Daily Mix in this place on the page.
     Mix(usize),
+    /// The library's tracks of a populated Listening Clock Time-of-Day mix.
+    TimeMix(TimeSlot),
 }
 
 impl DiscoverList {
@@ -51,6 +54,7 @@ impl DiscoverList {
             Self::WeekSet => format!("{PREFIX}week-set"),
             Self::Shelves => format!("{PREFIX}shelves"),
             Self::Mix(place) => format!("{PREFIX}mix:{place}"),
+            Self::TimeMix(slot) => format!("{PREFIX}time-mix:{}", slot.as_str()),
         }
     }
 }

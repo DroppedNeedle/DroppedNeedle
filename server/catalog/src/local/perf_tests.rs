@@ -6798,7 +6798,7 @@ async fn time_views(fixture: &Fixture, deep: &(After, After, After)) -> Vec<Stri
         let memo = catalog.catalog_memo();
         let rare = catalog
             .read("perf.rare", move |conn| {
-                let plan = plan_track_rules(conn, "", &TrackRuleGroup::default(), false, 0)?;
+                let plan = plan_track_rules(conn, "", &TrackRuleGroup::default(), false, 0, false)?;
                 let page = page(super::view::FILTER_KEEPS);
                 Ok(
                     match by_genre(conn, &held, &memo, plan, Some("perf rare"), page, false)? {
@@ -10754,6 +10754,7 @@ async fn smart_track_rules_plans_seed_narrow_and_cap_broad_rules() {
         TrackSeedProbe::Recent,
         TrackSeedProbe::Added,
         TrackSeedProbe::AlbumArtist,
+        TrackSeedProbe::SoundTag,
     ] {
         let plan = explain_unbound(fixture.db(), &track_seed_probe(probe)).await;
         assert!(
@@ -10783,6 +10784,11 @@ async fn smart_track_rules_plans_seed_narrow_and_cap_broad_rules() {
                     "AlbumArtist probe must use idx_local_album_artists_reverse: {plan:?}"
                 );
             }
+            TrackSeedProbe::SoundTag => assert!(
+                plan.iter()
+                    .any(|line| line.contains("idx_library_track_sound_tags_lookup")),
+                "SoundTag probe must use idx_library_track_sound_tags_lookup: {plan:?}"
+            ),
             _ => {}
         }
         assert!(
@@ -10844,7 +10850,7 @@ async fn smart_track_rules_plans_seed_narrow_and_cap_broad_rules() {
         let plan = fixture
             .db()
             .read("check seeded plan", move |conn| {
-                plan_track_rules(conn, "u-smart", &group, false, 0).map_err(DbError::from)
+                plan_track_rules(conn, "u-smart", &group, false, 0, false).map_err(DbError::from)
             })
             .await
             .expect("plans");
@@ -10905,7 +10911,7 @@ async fn smart_track_rules_plans_seed_narrow_and_cap_broad_rules() {
     let plan = fixture
         .db()
         .read("check capped broad plan", move |conn| {
-            plan_track_rules(conn, "u-smart", &broad_check, false, 0).map_err(DbError::from)
+            plan_track_rules(conn, "u-smart", &broad_check, false, 0, false).map_err(DbError::from)
         })
         .await
         .expect("plans");
@@ -10928,6 +10934,7 @@ async fn smart_track_rules_plans_seed_narrow_and_cap_broad_rules() {
                     user_id: "u-smart".to_owned(),
                     group: broad_group,
                     now_ms: 0,
+                    sound_enabled: false,
                 }),
                 ..Default::default()
             },
@@ -11368,7 +11375,7 @@ async fn smart_track_listening_history_plans_use_covering_indexes_without_temp_g
     let plan_a = fixture
         .db()
         .read("plan rating + not_in_last", move |conn| {
-            plan_track_rules(conn, "u-hist", &group_a, false, now_ms).map_err(DbError::from)
+            plan_track_rules(conn, "u-hist", &group_a, false, now_ms, false).map_err(DbError::from)
         })
         .await
         .expect("plans");
@@ -11399,7 +11406,7 @@ async fn smart_track_listening_history_plans_use_covering_indexes_without_temp_g
     let plan_b = fixture
         .db()
         .read("plan play_count >= 5", move |conn| {
-            plan_track_rules(conn, "u-hist", &group_b, false, now_ms).map_err(DbError::from)
+            plan_track_rules(conn, "u-hist", &group_b, false, now_ms, false).map_err(DbError::from)
         })
         .await
         .expect("plans");
@@ -11426,7 +11433,7 @@ async fn smart_track_listening_history_plans_use_covering_indexes_without_temp_g
     let plan_c = fixture
         .db()
         .read("plan last_played in_last 30", move |conn| {
-            plan_track_rules(conn, "u-hist", &group_c, false, now_ms).map_err(DbError::from)
+            plan_track_rules(conn, "u-hist", &group_c, false, now_ms, false).map_err(DbError::from)
         })
         .await
         .expect("plans");
@@ -11742,6 +11749,7 @@ async fn perf_100k_smart_playlists_hold_p95() {
             user_id: "p-u1".to_owned(),
             group: nested,
             now_ms,
+            sound_enabled: false,
         }),
         ..Default::default()
     };
@@ -11750,6 +11758,7 @@ async fn perf_100k_smart_playlists_hold_p95() {
             user_id: "p-u1".to_owned(),
             group: broad,
             now_ms,
+            sound_enabled: false,
         }),
         ..Default::default()
     };
@@ -11906,11 +11915,19 @@ async fn time_smart_app_port(fixture: &Fixture) -> (Vec<String>, Vec<String>) {
     let empty_view = server_of("p-u-empty");
     let clock: Arc<dyn droppedneedle_kernel::clock::Clock> =
         Arc::new(droppedneedle_kernel::clock::SystemClock);
+    let config_dir = droppedneedle_kernel::test_support::ScratchDir::new("perf-smart-app-cfg")
+        .expect("scratch dir");
+    let config = droppedneedle_kernel::runtime_config::ConfigStore::scratch(
+        config_dir.path(),
+        droppedneedle_kernel::runtime_config::Crypto::from_key_bytes(&[1u8; 32]).expect("test key"),
+    )
+    .expect("scratch config");
     let new_port = || {
         AppSmartPlaylists::for_test(
             fixture.catalog.clone(),
             Arc::clone(&clock),
             Arc::new(SmartSummaryCache::new()),
+            config.live(),
         )
     };
     let make_filter = |user_id: &str, rule: &str| {
@@ -11920,6 +11937,7 @@ async fn time_smart_app_port(fixture: &Fixture) -> (Vec<String>, Vec<String>) {
                 user_id: user_id.to_owned(),
                 group,
                 now_ms: 0,
+                sound_enabled: false,
             }),
             ..TrackFilter::default()
         }

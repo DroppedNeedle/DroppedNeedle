@@ -70,6 +70,8 @@ pub struct DiscoverInputs {
     /// Playlists and the library's tracks, for the lists Discover keeps
     /// for a person's apps.
     pub collections: crate::collections::CollectionsState,
+    /// Server default timezone for Time-of-Day mixes when a user saved none.
+    pub timezone: crate::year::ServerZone,
 }
 
 /// The live listening reads production makes.
@@ -216,12 +218,14 @@ fn deps_with(
         facts: kept.clone(),
         youtube: config.live(),
         due: Arc::clone(&due),
+        timezone: inputs.timezone.clone(),
     }));
     let app_lists = Arc::new(engine::app_lists::AppListJobs::new(
         inputs.db.clone(),
         inputs.collections.clone(),
         Arc::clone(&inputs.clock),
         forgets.clone(),
+        config.live(),
     ));
     let taste = Arc::new(engine::jobs::TasteJobs::new(engine::jobs::TasteInputs {
         db: inputs.db.clone(),

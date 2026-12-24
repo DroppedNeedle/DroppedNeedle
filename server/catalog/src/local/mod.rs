@@ -68,6 +68,20 @@ pub struct LibraryDeps {
     pub events: droppedneedle_kernel::events::EventHub,
     /// Atomic per-user summary cache for saved smart playlists.
     pub smart_summaries: Arc<crate::collections::smart_playlists::SmartSummaryCache>,
+    /// Sound analysis switch for `sound_tag` smart playlist rules (fail-closed).
+    pub sound_analysis: droppedneedle_kernel::runtime_config::Live<
+        droppedneedle_kernel::runtime_config::sections::SoundAnalysisSettings,
+    >,
+}
+
+impl LibraryDeps {
+    /// Whether sound analysis is enabled; fails closed (`false`) if settings
+    /// cannot be read.
+    pub(crate) fn sound_analysis_enabled(&self) -> bool {
+        self.sound_analysis
+            .read()
+            .is_some_and(|settings| settings.sound_analysis_enabled)
+    }
 }
 
 /// The library read routes, at their full `/api/v3` paths. Every handler

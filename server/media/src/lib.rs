@@ -36,7 +36,7 @@ use crate::history::import::{self as history_import, ImportJobs};
 use crate::history::sync::{self as history_sync, SyncJobs};
 use crate::playback::PlaybackDeps;
 use crate::playback::forwarding::{Courier, NowPlayingSender, NowPlayingWorker, ScrobbleJobs};
-use crate::playback::listening_routes::{ListeningDeps, MixGrants};
+use crate::playback::listening_routes::{ListeningDeps, MixGrants, TimezoneHooks};
 use crate::playback::presence::{self, PresenceRegistry};
 use crate::playback::report::ScrobbleDedup;
 use crate::playback::reports::{ReportQueue, run_report_worker};
@@ -229,6 +229,7 @@ impl MediaSetup {
         ffmpeg: Option<PathBuf>,
         providers: &droppedneedle_providers::Providers,
         mix: Arc<dyn MixGrants>,
+        timezone_hooks: Arc<dyn TimezoneHooks>,
         store: Arc<PlaybackStore>,
         jobs_clock: Arc<dyn Clock>,
         history: Arc<HistoryStore>,
@@ -309,6 +310,7 @@ impl MediaSetup {
             store: store.listening().clone(),
             verifier: Arc::new(providers.listenbrainz.clone()),
             mix,
+            timezone_hooks,
             presence: presence.clone(),
             history: history.clone(),
             saves: Arc::default(),

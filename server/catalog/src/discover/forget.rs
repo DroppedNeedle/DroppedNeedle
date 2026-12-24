@@ -21,6 +21,7 @@ use droppedneedle_media::playback::{events, sqlite::PlaybackStore};
 
 use crate::collections::discover_lists;
 use crate::discover::cache::{self, ForgetCounts};
+use crate::discover::clock;
 use crate::discover::engine::{pool_store, taste_store, weekly_store};
 use crate::discover::{mixes, record, scheduler::activity::ActivityDb, services::DiscoverDeps};
 
@@ -74,6 +75,8 @@ pub struct Forgotten {
     pub weekly_sets: usize,
     /// Their Daily Mixes and the mixes' tracks.
     pub mixes: usize,
+    /// Their Listening Clock Time-of-Day mixes and the mixes' tracks.
+    pub time_mixes: usize,
     /// The playlists Discover kept for their apps.
     pub app_playlists: usize,
     /// Their saved Discover, home and queue pages.
@@ -152,6 +155,9 @@ pub async fn forget(deps: &DiscoverDeps, user_id: &str) -> Result<Forgotten, For
     let mixes = mixes::store::forget(&stores.db, &stores.forgets, user_id)
         .await
         .map_err(at("daily mixes"))?;
+    let time_mixes = clock::store::forget(&stores.db, &stores.forgets, user_id)
+        .await
+        .map_err(at("time mixes"))?;
     let app_playlists = discover_lists::forget(&stores.db, &stores.forgets, user_id)
         .await
         .map_err(at("app playlists"))?;
@@ -170,6 +176,7 @@ pub async fn forget(deps: &DiscoverDeps, user_id: &str) -> Result<Forgotten, For
         pool,
         weekly_sets,
         mixes,
+        time_mixes,
         app_playlists,
         pages,
     })

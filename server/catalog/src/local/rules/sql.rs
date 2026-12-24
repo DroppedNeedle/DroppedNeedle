@@ -55,6 +55,7 @@ droppedneedle_kernel::sql_choice! {
         Recent,
         Added,
         AlbumArtist,
+        SoundTag,
     }
 }
 
@@ -270,6 +271,15 @@ droppedneedle_kernel::sql! {
                 ON lb2.local_artist_id = ab2.value \
             CROSS JOIN local_tracks tc INDEXED BY idx_local_tracks_album_order \
                 ON tc.local_album_id = lb2.local_album_id \
+            UNION \
+            SELECT st.local_track_id \
+            FROM json_each(?) stg \
+            CROSS JOIN library_track_sound_tags st INDEXED BY idx_library_track_sound_tags_lookup \
+                ON st.analysis_version = CAST(json_extract(stg.value, '$.n1') AS INTEGER) \
+               AND st.tag_slug = json_extract(stg.value, '$.s') \
+            CROSS JOIN local_tracks st_t \
+                ON st_t.id = st.local_track_id \
+               AND st_t.stat_revision = st.stat_revision \
         ), \
         residual_rules(g, k, op, n1, n2, s) AS MATERIALIZED ( \
             SELECT \
@@ -457,6 +467,13 @@ pub(crate) fn track_seed_probe(probe: TrackSeedProbe) -> String {
             LIMIT 5001 \
         )"
         .to_owned(),
+        TrackSeedProbe::SoundTag => "SELECT COUNT(*) FROM ( \
+            SELECT st.local_track_id \
+            FROM library_track_sound_tags st INDEXED BY idx_library_track_sound_tags_lookup \
+            WHERE st.analysis_version = ? AND st.tag_slug = ? \
+            LIMIT 5001 \
+        )"
+        .to_owned(),
     }
 }
 
@@ -532,6 +549,13 @@ fn track_rule_pred() -> &'static str {
         WHEN 'lossless' THEN ((instr(r.s, ',' || LOWER(",
         track_codec!("t"),
         ") || ',') > 0) = r.n1) \
+        WHEN 'sound_tag' THEN (r.n2 > 0 AND (EXISTS ( \
+            SELECT 1 FROM library_track_sound_tags st_r \
+            WHERE st_r.local_track_id = t.id \
+              AND st_r.analysis_version = r.n2 \
+              AND st_r.tag_slug = r.s \
+              AND st_r.stat_revision = t.stat_revision \
+        ) = r.n1)) \
         ELSE 0 \
     END"
     )

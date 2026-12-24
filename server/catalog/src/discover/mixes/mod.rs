@@ -56,13 +56,16 @@ use rusqlite::Transaction;
 use self::build::{BuiltMix, LibraryTrack, NewTrack, TasteInputs};
 use self::store::Group;
 use crate::discover::cache::ForgetCounts;
+use crate::discover::clock;
 use crate::discover::engine::taste_store::Kept;
 use crate::discover::engine::{pool_store, reason};
 use crate::discover::facts::{KeptFacts, MeteredSource, plan};
 use crate::discover::feedback::Feedback;
+use crate::discover::skips::SkipProfile;
 use crate::discover::sql;
 use crate::metadata::Catalog;
 use crate::metadata::models::TopSong;
+use crate::year::ServerZone;
 
 /// The mixes job kind.
 pub const KIND: JobKind = JobKind::new("discover.mixes");
@@ -162,6 +165,8 @@ pub struct MixInputs {
     /// Where the app playlists' refresh a new day's mixes make due is
     /// queued.
     pub due: Arc<crate::discover::due::Due>,
+    /// Server default timezone for Time-of-Day mixes when a user saved none.
+    pub timezone: ServerZone,
 }
 
 /// Runs [`KIND`] jobs.
@@ -201,7 +206,7 @@ fn day_of(now_ms: i64) -> String {
 
 /// How loud a library track is, in LUFS: as measured for its current
 /// bytes, else from its ReplayGain track gain.
-fn loudness(row: &sql::MixLibraryTrack) -> Option<f64> {
+pub(in crate::discover) fn loudness_of(row: &sql::MixLibraryTrack) -> Option<f64> {
     row.measured_blocks
         .as_deref()
         .and_then(|blocks| BlockSummary::decode(blocks).ok())
@@ -210,7 +215,7 @@ fn loudness(row: &sql::MixLibraryTrack) -> Option<f64> {
 }
 
 /// Which way a track's strongest sound tags lean.
-fn lean(index: Option<&SoundIndex>, track_id: &str) -> i8 {
+pub(crate) fn lean_of(index: Option<&SoundIndex>, track_id: &str) -> i8 {
     let Some(track) = index.and_then(|index| index.track(track_id)) else {
         return 0;
     };
@@ -227,16 +232,18 @@ fn lean(index: Option<&SoundIndex>, track_id: &str) -> i8 {
 fn library_track(
     row: &sql::MixLibraryTrack,
     weights: &HashMap<String, f64>,
+    skips: &SkipProfile,
     index: Option<&SoundIndex>,
 ) -> LibraryTrack {
-    let loudness = loudness(row);
-    let lean = lean(index, &row.id);
+    let loudness = loudness_of(row);
+    let lean = lean_of(index, &row.id);
     let artist_mbid = [&row.artist_mbid, &row.album_artist_mbid]
         .into_iter()
         .find(|mbid| !mbid.is_empty())
         .cloned();
     LibraryTrack {
-        weight: weights.get(&row.id).copied().unwrap_or(UNPLAYED_WEIGHT),
+        weight: weights.get(&row.id).copied().unwrap_or(UNPLAYED_WEIGHT)
+            * skips.weight_factor(&row.id),
         id: row.id.clone(),
         title: row.title.clone(),
         artist_name: row.artist_name.clone(),
@@ -319,12 +326,14 @@ fn centre(own: &[LibraryTrack]) -> Vec<(String, f64)> {
 }
 
 /// For each group, the library tracks by other artists nearest its sound,
-/// nearest first, leaving out artists the person hid.
+/// nearest first, leaving out artists the person hid and rested tracks,
+/// demoting skipped tracks by their skip penalty.
 fn by_sound(
     groups: &[Group],
     own: &[Vec<LibraryTrack>],
     index: &SoundIndex,
     feedback: &Feedback,
+    skips: &SkipProfile,
 ) -> Vec<Vec<String>> {
     groups
         .iter()
@@ -338,18 +347,22 @@ fn by_sound(
             let own_ids: HashSet<&str> = own.iter().map(|track| track.id.as_str()).collect();
             let skip = |track: &SoundTrack| {
                 own_ids.contains(track.track_id.as_str())
+                    || skips.is_rested(&track.track_id)
                     || track
                         .artist_mbid
                         .as_deref()
                         .is_some_and(|artist| artists.contains(artist))
                     || feedback.hides_artist(track.artist_mbid.as_deref())
             };
-            index
+            let mut found = index
                 .near(&centre(own), SOUND_MOST * WINDOW, &skip)
-                .unwrap_or_default()
-                .into_iter()
-                .map(|found| found.track_id)
-                .collect()
+                .unwrap_or_default();
+            found.sort_by(|a, b| {
+                let da = a.distance + skips.penalty(&a.track_id);
+                let db = b.distance + skips.penalty(&b.track_id);
+                da.total_cmp(&db).then_with(|| a.track_id.cmp(&b.track_id))
+            });
+            found.into_iter().map(|found| found.track_id).collect()
         })
         .collect()
 }
@@ -423,6 +436,10 @@ impl MixJobs {
         let index = self.index().await?;
         let (groups, said) = store::groups(&inner.db, user_id).await?;
         let groups = chosen(groups, &said.phase_groups, &said.less_groups);
+        let feedback = Feedback::load(&inner.db, user_id, now_ms).await?;
+        let skips = SkipProfile::load(&inner.db, user_id, now_ms).await?;
+        let day_start_ms = now_ms - now_ms.rem_euclid(DAY_MS);
+        let plays = store::plays(&inner.db, user_id, day_start_ms - PLAYS_SINCE_MS).await?;
         let mut mixes = Vec::new();
         if !groups.is_empty() {
             mixes = self
@@ -430,11 +447,29 @@ impl MixJobs {
                     (user_id, &day, now_ms),
                     groups,
                     &said.phase_artists,
+                    &plays,
+                    &feedback,
+                    &skips,
                     index.as_deref(),
                     plays_unowned,
                 )
                 .await?;
         }
+        let clock_sound = match index {
+            Some(idx) => clock::ClockSound::Index(idx),
+            None => clock::ClockSound::Off,
+        };
+        let time_mixes = clock::build_for_job(
+            &inner.db,
+            user_id,
+            &plays,
+            clock_sound,
+            &skips,
+            &feedback,
+            &inner.timezone,
+            now_ms,
+        )
+        .await?;
         // The day's mixes are what their app playlists play.
         let (due, user) = (Arc::clone(&inner.due), user_id.to_owned());
         let complete = move |tx: &Transaction| {
@@ -447,6 +482,7 @@ impl MixJobs {
             (user_id, forgets_at),
             (&day, now_ms),
             mixes,
+            time_mixes,
             complete,
         )
         .await?;
@@ -458,21 +494,21 @@ impl MixJobs {
 
     /// The mixes of `groups` for `user_id` on `day`; a phase artist's
     /// plays weigh nothing.
+    #[allow(clippy::too_many_arguments)]
     async fn build(
         &self,
         (user_id, day, now_ms): (&str, &str, i64),
         groups: Vec<Group>,
         phase_artists: &HashSet<String>,
+        plays: &[(String, i64)],
+        feedback: &Feedback,
+        skips: &SkipProfile,
         index: Option<&SoundIndex>,
         plays_unowned: bool,
     ) -> Result<Vec<BuiltMix>, MixError> {
         let db = &self.inner.db;
-        let feedback = Feedback::load(db, user_id, now_ms).await?;
         let day_start_ms = now_ms - now_ms.rem_euclid(DAY_MS);
-        let weights = weights(
-            &store::plays(db, user_id, day_start_ms - PLAYS_SINCE_MS).await?,
-            day_start_ms,
-        );
+        let weights = weights(plays, day_start_ms);
         let all_artists: Vec<String> = groups
             .iter()
             .flat_map(|group| {
@@ -497,20 +533,25 @@ impl MixJobs {
             .collect();
         let mut own: Vec<Vec<LibraryTrack>> = vec![Vec::new(); groups.len()];
         for row in rows {
+            if skips.is_rested(&row.id) {
+                continue;
+            }
             let at = group_of
                 .get(row.artist_mbid.as_str())
                 .or_else(|| group_of.get(row.album_artist_mbid.as_str()))
                 .copied();
             if let Some(at) = at {
-                own[at].push(library_track(&row, &weights, index));
+                own[at].push(library_track(&row, &weights, skips, index));
             }
         }
         unweigh_phases(&mut own, phase_artists);
         let sound = match index {
-            Some(index) => by_sound(&groups, &own, index, &feedback),
+            Some(index) => by_sound(&groups, &own, index, feedback, skips),
             None => vec![Vec::new(); groups.len()],
         };
-        let mut sound = self.sound_tracks(user_id, sound, &weights, index).await?;
+        let mut sound = self
+            .sound_tracks(user_id, sound, &weights, skips, index)
+            .await?;
         unweigh_phases(&mut sound, phase_artists);
         let mut new = vec![Vec::new(); groups.len()];
         if plays_unowned {
@@ -543,6 +584,7 @@ impl MixJobs {
         user_id: &str,
         found: Vec<Vec<String>>,
         weights: &HashMap<String, f64>,
+        skips: &SkipProfile,
         index: Option<&SoundIndex>,
     ) -> Result<Vec<Vec<LibraryTrack>>, MixError> {
         let ids: Vec<String> = found.iter().flatten().cloned().collect();
@@ -557,7 +599,7 @@ impl MixJobs {
             .map(|ids| {
                 ids.iter()
                     .filter_map(|id| rows.get(id))
-                    .map(|row| library_track(row, weights, index))
+                    .map(|row| library_track(row, weights, skips, index))
                     .collect()
             })
             .collect())

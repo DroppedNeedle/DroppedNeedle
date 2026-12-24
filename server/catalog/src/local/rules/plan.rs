@@ -44,6 +44,7 @@ pub(crate) enum SeedArm {
     RecentPlay { cutoff_ms: i64 },
     Added { cutoff_ms: i64 },
     AlbumArtist(String),
+    SoundTag { version: i64, slug: String },
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -57,6 +58,7 @@ pub(crate) struct SeedBinds {
     pub(crate) recent: Vec<i64>,
     pub(crate) added: Vec<i64>,
     pub(crate) album_artists: Vec<String>,
+    pub(crate) sound_tags: Vec<SoundTagJson>,
 }
 
 impl SeedBinds {
@@ -112,8 +114,23 @@ impl SeedBinds {
                     self.album_artists.push(id);
                 }
             }
+            SeedArm::SoundTag { version, slug } => {
+                let item = SoundTagJson {
+                    n1: version,
+                    s: slug,
+                };
+                if !self.sound_tags.contains(&item) {
+                    self.sound_tags.push(item);
+                }
+            }
         }
     }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub(crate) struct SoundTagJson {
+    pub(crate) n1: i64,
+    pub(crate) s: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -172,6 +189,7 @@ enum CompiledRule {
     DateAddedNotInLast(i64),
     Duration(i64, i64),
     Lossless(bool),
+    SoundTag(bool, String, i64),
 }
 
 impl CompiledRule {
@@ -199,6 +217,16 @@ impl CompiledRule {
             Self::DateAddedInLast(cutoff_ms) => Some(SeedArm::Added {
                 cutoff_ms: *cutoff_ms,
             }),
+            Self::SoundTag(true, slug, ver) => Some(SeedArm::SoundTag {
+                version: *ver,
+                slug: slug.clone(),
+            }),
+            // When sound analysis is off or no version is serving (`ver == 0`),
+            // both `is` and `is_not` match zero tracks; probing version 0 returns 0.
+            Self::SoundTag(false, slug, 0) => Some(SeedArm::SoundTag {
+                version: 0,
+                slug: slug.clone(),
+            }),
             Self::RatingUnrated
             | Self::Favorite(false)
             | Self::Artist(false, _)
@@ -209,7 +237,8 @@ impl CompiledRule {
             | Self::LastPlayedNever
             | Self::DateAddedNotInLast(_)
             | Self::Duration(_, _)
-            | Self::Lossless(_) => None,
+            | Self::Lossless(_)
+            | Self::SoundTag(false, _, _) => None,
         }
     }
 
@@ -229,6 +258,10 @@ impl CompiledRule {
             }),
             Self::DateAddedNotInLast(cutoff_ms) => Some(SeedArm::Added {
                 cutoff_ms: *cutoff_ms,
+            }),
+            Self::SoundTag(false, slug, ver) if *ver > 0 => Some(SeedArm::SoundTag {
+                version: *ver,
+                slug: slug.clone(),
             }),
             _ => None,
         }
@@ -290,6 +323,9 @@ impl CompiledRule {
             }
             Self::Lossless(v) => {
                 ResidualRuleJson::new(g, "lossless", "is", i64::from(*v), 0, lossless_codec_list())
+            }
+            Self::SoundTag(m, slug, ver) => {
+                ResidualRuleJson::new(g, "sound_tag", "is", i64::from(*m), *ver, slug.clone())
             }
         }
     }
@@ -389,6 +425,7 @@ fn compile_rule(
     rule: &TrackRule,
     artist_map: &HashMap<String, String>,
     now_ms: i64,
+    serving_version: i64,
 ) -> CompiledRule {
     match rule {
         TrackRule::Rating { op, value } => match op {
@@ -495,6 +532,11 @@ fn compile_rule(
             CompiledRule::Duration(low, high)
         }
         TrackRule::Lossless { value } => CompiledRule::Lossless(*value),
+        TrackRule::SoundTag { op, value } => CompiledRule::SoundTag(
+            *op == MembershipOperator::Is,
+            value.slug().to_owned(),
+            serving_version,
+        ),
     }
 }
 
@@ -502,18 +544,19 @@ fn compile_clauses(
     group: &TrackRuleGroup,
     artist_map: &HashMap<String, String>,
     now_ms: i64,
+    serving_version: i64,
 ) -> Vec<Vec<CompiledRule>> {
     let mut clauses: Vec<Vec<CompiledRule>> = group
         .rules()
         .iter()
-        .map(|rule| vec![compile_rule(rule, artist_map, now_ms)])
+        .map(|rule| vec![compile_rule(rule, artist_map, now_ms, serving_version)])
         .collect();
     for subgroup in group.groups() {
         clauses.push(
             subgroup
                 .rules()
                 .iter()
-                .map(|rule| compile_rule(rule, artist_map, now_ms))
+                .map(|rule| compile_rule(rule, artist_map, now_ms, serving_version))
                 .collect(),
         );
     }
@@ -566,6 +609,10 @@ pub(crate) fn probe_arm(conn: &Connection, user_id: &str, arm: &SeedArm) -> rusq
             sql::track_seed_probe(TrackSeedProbe::AlbumArtist),
             vec![Value::Text(id.clone()), Value::Text(id.clone())],
         ),
+        SeedArm::SoundTag { version, slug } => (
+            sql::track_seed_probe(TrackSeedProbe::SoundTag),
+            vec![Value::Integer(*version), Value::Text(slug.clone())],
+        ),
     };
     scalar::<i64>(conn, &sql_text, &binds).map(unsigned)
 }
@@ -592,6 +639,7 @@ pub(crate) fn plan_track_rules(
     group: &TrackRuleGroup,
     effective_favorites: bool,
     now_ms: i64,
+    sound_enabled: bool,
 ) -> rusqlite::Result<SmartPlan> {
     let artist_map = resolve_artist_ids(conn, group)?;
     plan_track_rules_with_artists(
@@ -601,6 +649,7 @@ pub(crate) fn plan_track_rules(
         effective_favorites,
         &artist_map,
         now_ms,
+        sound_enabled,
     )
 }
 
@@ -613,8 +662,14 @@ pub(crate) fn plan_track_rules_with_artists(
     effective_favorites: bool,
     artist_map: &HashMap<String, String>,
     now_ms: i64,
+    sound_enabled: bool,
 ) -> rusqlite::Result<SmartPlan> {
-    let clauses = compile_clauses(group, artist_map, now_ms);
+    let serving_version = if sound_enabled && group.uses_sound() {
+        droppedneedle_library::sound::serving_version_on(conn)?
+    } else {
+        0
+    };
+    let clauses = compile_clauses(group, artist_map, now_ms, serving_version);
     let mut probes = HashMap::new();
     match group.mode() {
         RuleMatch::All => plan_all(conn, user_id, clauses, effective_favorites, &mut probes),

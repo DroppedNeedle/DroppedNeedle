@@ -62,17 +62,24 @@ pub(super) async fn snapshot_for(
     catalog: &LocalCatalog,
     clock: &dyn Clock,
     summaries: &SmartSummaryCache,
+    sound_enabled: bool,
     user_id: &str,
 ) -> Result<Arc<UserSmartSnapshot>, CollectionsError> {
     summaries
-        .get_or_compute(user_id, catalog.db(), clock, |commit, now_ms| {
-            Owned {
-                db: catalog.db(),
-                clock,
-                user_id: user_id.to_owned(),
-            }
-            .compute_snapshot(commit, now_ms)
-        })
+        .get_or_compute(
+            user_id,
+            catalog.db(),
+            clock,
+            sound_enabled,
+            |commit, now_ms| {
+                Owned {
+                    db: catalog.db(),
+                    clock,
+                    user_id: user_id.to_owned(),
+                }
+                .compute_snapshot(commit, now_ms, sound_enabled)
+            },
+        )
         .await
         .map_err(CollectionsError::from)
 }
@@ -217,6 +224,7 @@ impl<'a> SmartPlaylistsService<'a> {
             &self.deps.catalog,
             self.deps.clock.as_ref(),
             &self.deps.smart_summaries,
+            self.deps.sound_analysis_enabled(),
             user_id,
         )
         .await

@@ -220,6 +220,8 @@ pub struct TrackRulesFilter {
     pub group: super::rules::TrackRuleGroup,
     /// Snapshot wall clock in Unix milliseconds used for `last_played` cutoffs.
     pub now_ms: i64,
+    /// Whether sound analysis is currently enabled (fail-closed from settings).
+    pub sound_enabled: bool,
 }
 
 /// Track list filter.

@@ -45,6 +45,9 @@ pub(super) struct UserSmartSnapshot {
     /// `Some(clock.now_ms() / 1_000)` when any playlist in `defs` uses a
     /// clock-dependent rule (e.g. `last_played`), else `None`.
     pub clock_bucket: Option<i64>,
+    /// `Some(sound_enabled)` when any playlist in `defs` uses a `sound_tag`
+    /// rule, so flipping sound analysis invalidates the summary cache immediately.
+    pub sound_enabled: Option<bool>,
     pub defs: Vec<SmartPlaylistDef>,
     /// Row ids whose stored `rules_json`/`sort`/`sort_order` could not be decoded.
     pub corrupt_ids: HashSet<String>,
@@ -109,6 +112,7 @@ impl SmartSummaryCache {
         user_id: &str,
         db: &Db,
         clock: &dyn Clock,
+        sound_enabled: bool,
         mut compute: F,
     ) -> Result<Arc<UserSmartSnapshot>, E>
     where
@@ -137,6 +141,10 @@ impl SmartSummaryCache {
                             .snapshot
                             .clock_bucket
                             .is_none_or(|bucket| bucket == now_bucket)
+                        && entry
+                            .snapshot
+                            .sound_enabled
+                            .is_none_or(|enabled| enabled == sound_enabled)
                 });
                 if is_fresh {
                     guard.tick = guard.tick.wrapping_add(1);

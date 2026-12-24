@@ -59,6 +59,7 @@ pub(super) fn seeded_cte_binds(user_id: &str, seed: &SeedBinds, residual_json: &
         Value::Text(serde_json::to_string(&seed.added).unwrap_or_else(|_| "[]".to_owned())),
         Value::Text(album_artists.clone()),
         Value::Text(album_artists),
+        Value::Text(serde_json::to_string(&seed.sound_tags).unwrap_or_else(|_| "[]".to_owned())),
         Value::Text(residual_json.to_owned()),
     ]
 }
@@ -406,6 +407,7 @@ struct Counted {
     user_id: String,
     group: TrackRuleGroup,
     now_ms: i64,
+    sound_enabled: bool,
     short: Option<ListLen>,
     genre: Option<String>,
     effective_favorites: bool,
@@ -424,6 +426,7 @@ impl Counted {
             &self.group,
             self.effective_favorites,
             self.now_ms,
+            self.sound_enabled,
         )?;
         if lead == ViewLead::Everything || self.effective_favorites {
             return Ok(plan);
@@ -750,7 +753,14 @@ where
         kept: kept(filter, read.toolbar, &read.group, seen, &read.memo),
     };
     let key = total_key("tracks", filter, &read.group, None);
-    let plan = plan_track_rules(conn, user_id, &read.group, favorites, read.now_ms)?;
+    let plan = plan_track_rules(
+        conn,
+        user_id,
+        &read.group,
+        favorites,
+        read.now_ms,
+        read.sound_enabled,
+    )?;
     let (plan, raw_lead) = if favorites {
         (plan, seen.track_page(walked, covered).0)
     } else {
@@ -1032,17 +1042,20 @@ impl Counted {
             user_id: user_id.to_owned(),
             group: TrackRuleGroup::default(),
             now_ms: 0,
+            sound_enabled: false,
         });
         let effective_favorites = filter.favorites_of.is_some() || sort == SmartSort::Favorited;
         let personal = effective_favorites
             || filter.rating.is_some()
             || rules.group.is_personal()
-            || rules.group.uses_clock();
+            || rules.group.uses_clock()
+            || rules.group.uses_sound();
         (
             Self {
                 user_id: rules.user_id,
                 group: rules.group,
                 now_ms: rules.now_ms,
+                sound_enabled: rules.sound_enabled,
                 short,
                 genre: filter
                     .genre

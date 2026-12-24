@@ -1919,6 +1919,7 @@ async fn deleted_create_key_prunes_after_30_day_ttl() {
         clock: Arc::clone(&rig.platform.clock),
         events: rig.platform.events.clone(),
         smart_summaries: Arc::new(SmartSummaryCache::new()),
+        sound_analysis: rig.config.live(),
     };
     let router = request_scope(with_test_principal(
         smart_playlists::routes().with_state(deps).into_router(),
@@ -2260,5 +2261,350 @@ async fn deleted_create_key_prunes_after_30_day_ttl() {
     assert_eq!(
         pin_page2["items"][0]["id"], "th2",
         "a play landing mid-walk does not reorder the pinned personal sort: {pin_page2}"
+    );
+}
+
+#[tokio::test]
+async fn sound_tag_rule_uses_covering_index_and_respects_off_state() {
+    use droppedneedle_kernel::db::Lane;
+    use droppedneedle_kernel::runtime_config::sections::SoundAnalysisSettings;
+
+    let rig = AuthRig::new("smart-sound-tag").await;
+    let user = rig.seed_user("sound-ada", Role::User).await;
+    let db = &rig.platform.db;
+    let catalog = LocalCatalog::new(db.clone());
+    let files = LibraryFiles::new(
+        db.clone(),
+        rig.platform.clock.clone(),
+        SharedResolver::default(),
+    );
+    let releases = crate::common::bundles::offline_catalog(db, rig.deps.clone());
+    let covers = droppedneedle_catalog::wiring::artwork(
+        &rig.platform,
+        &crate::common::catalog_inputs(&rig.platform),
+        releases.clone(),
+    );
+    let deps = LibraryDeps {
+        lyrics: Arc::new(LyricsService::new(
+            catalog.clone(),
+            files,
+            Arc::new(NoOnlineLyrics),
+            Arc::clone(&rig.platform.clock),
+        )),
+        catalog,
+        upgrade_policy: rig.config.live(),
+        covers,
+        releases,
+        clock: Arc::clone(&rig.platform.clock),
+        events: rig.platform.events.clone(),
+        smart_summaries: Arc::new(SmartSummaryCache::new()),
+        sound_analysis: rig.config.live(),
+    };
+
+    // Seed 3 live tracks:
+    // - st1: live ambient tag (matching stat_revision)
+    // - st2: STALE ambient tag (stat_revision mismatch -> must NOT match `is`, MUST match `is_not`)
+    // - st3: live guitar tag (no ambient tag -> must NOT match `is`, MUST match `is_not`)
+    db.write(
+        Lane::Foreground,
+        "seed sound tag smart playlist test",
+        |tx| -> Result<(), droppedneedle_kernel::db::DbError> {
+            let vector = vec![0u8; 200 * 4];
+            let tags = vec![0u8; 50];
+            tx.execute_batch(
+                "INSERT INTO local_artists (id, display_name, folded_name, kind, created_at, updated_at) \
+                  VALUES ('sa1', 'Sonic Artist', 'sonic artist', 'person', 1, 1); \
+                 INSERT INTO local_albums (id, root_id, grouping_key, title, title_folded, \
+                  album_artist_name, album_artist_name_folded, album_artist_id, year, \
+                  grouping_source, created_at, updated_at) \
+                  VALUES ('sal1', 'r1', 'sal1', 'Sonic Album', 'sonic album', 'Sonic Artist', \
+                  'sonic artist', 'sa1', 2022, 'automatic', 1000, 1000); \
+                 INSERT INTO local_tracks (id, local_album_id, root_id, file_path, relative_path, \
+                  path_hash, file_size_bytes, file_mtime_ns, stat_revision, title, title_folded, \
+                  artist_name, artist_name_folded, album_title, album_title_folded, \
+                  album_artist_name, album_artist_name_folded, disc_number, track_number, year, \
+                  duration_seconds, file_format, availability, ingest_source, imported_at, \
+                  membership_source) VALUES \
+                  ('st1', 'sal1', 'r1', '/m/st1.flac', 'st1.flac', 'hst1', 1000, 1, 'rev-live-1', \
+                   'Drift', 'drift', 'Sonic Artist', 'sonic artist', 'Sonic Album', 'sonic album', \
+                   'Sonic Artist', 'sonic artist', 1, 1, 2022, 200.0, 'flac', 'indexed', 'scan', 1000, 'automatic'), \
+                  ('st2', 'sal1', 'r1', '/m/st2.flac', 'st2.flac', 'hst2', 1000, 1, 'rev-live-2', \
+                   'Echo', 'echo', 'Sonic Artist', 'sonic artist', 'Sonic Album', 'sonic album', \
+                   'Sonic Artist', 'sonic artist', 1, 2, 2022, 210.0, 'flac', 'indexed', 'scan', 1000, 'automatic'), \
+                  ('st3', 'sal1', 'r1', '/m/st3.flac', 'st3.flac', 'hst3', 1000, 1, 'rev-live-3', \
+                   'Pulse', 'pulse', 'Sonic Artist', 'sonic artist', 'Sonic Album', 'sonic album', \
+                   'Sonic Artist', 'sonic artist', 1, 3, 2022, 220.0, 'flac', 'indexed', 'scan', 1000, 'automatic');",
+            )?;
+            for (tid, rev) in [("st1", "rev-live-1"), ("st2", "rev-live-2"), ("st3", "rev-live-3")]
+            {
+                tx.execute(
+                    "INSERT INTO library_sound_analyses (local_track_id, analysis_version, \
+                     stat_revision, model, outcome, vector, tags, analysed_seconds, analysed_at, \
+                     tags_indexed_version) VALUES (?1, 1, ?2, 'MSD_musicnn', 'analysed', ?3, ?4, 1.0, 1000, 1)",
+                    rusqlite::params![tid, rev, &vector, &tags],
+                )?;
+            }
+            tx.execute_batch(
+                "INSERT INTO library_track_sound_tags (local_track_id, analysis_version, tag_slug, score, stat_revision) VALUES \
+                  ('st1', 1, 'ambient', 200, 'rev-live-1'), \
+                  ('st2', 1, 'ambient', 200, 'rev-stale-old'), \
+                  ('st3', 1, 'guitar', 190, 'rev-live-3');",
+            )?;
+            Ok(())
+        },
+    )
+    .await
+    .expect("seed sound tag fixtures");
+
+    // Start with sound analysis OFF.
+    rig.config
+        .save_blocking(SoundAnalysisSettings {
+            sound_analysis_enabled: false,
+            sound_analysis_paused: false,
+        })
+        .expect("save off");
+
+    let router = request_scope(with_test_principal(
+        smart_playlists::routes()
+            .with_state(deps.clone())
+            .into_router()
+            .merge(
+                droppedneedle_catalog::local::routes()
+                    .with_state(deps)
+                    .into_router(),
+            ),
+        test_principal(&user.id, Role::User, "s-sound", SessionKind::Standard),
+    ));
+
+    let send = |method: &str, uri: &str, body: Option<Value>| {
+        let router = router.clone();
+        let method = method.to_owned();
+        let uri = uri.to_owned();
+        async move {
+            let mut builder = Request::builder().method(method.as_str()).uri(&uri);
+            let body = match body {
+                Some(json) => {
+                    builder = builder.header("content-type", "application/json");
+                    Body::from(serde_json::to_vec(&json).unwrap())
+                }
+                None => Body::empty(),
+            };
+            let res = router.oneshot(builder.body(body).unwrap()).await.unwrap();
+            let status = res.status();
+            let bytes = axum::body::to_bytes(res.into_body(), 1024 * 1024)
+                .await
+                .unwrap();
+            let json = if bytes.is_empty() {
+                Value::Null
+            } else {
+                serde_json::from_slice(&bytes).unwrap()
+            };
+            (status, json)
+        }
+    };
+
+    // Unknown sound tag must be rejected with 400.
+    let (status, _) = send(
+        "POST",
+        BASE,
+        Some(json!({
+            "name": "Bad tag",
+            "rule_group": {"match": "all", "rules": [{"field": "sound_tag", "op": "is", "value": "not_a_tag"}]}
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "unknown tag rejected");
+
+    // Create both `is` and `is_not` sound_tag playlists while sound analysis is OFF.
+    let (status, pl_is) = send(
+        "POST",
+        BASE,
+        Some(json!({
+            "name": "Ambient Is",
+            "rule_group": {"match": "all", "rules": [{"field": "sound_tag", "op": "is", "value": "ambient"}]},
+            "sort": "title",
+            "order": "asc"
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "create is playlist: {pl_is}");
+    assert_eq!(
+        pl_is["track_count"], 0,
+        "sound_tag `is` must return 0 when sound analysis is OFF: {pl_is}"
+    );
+    let is_id = pl_is["id"].as_str().unwrap().to_owned();
+
+    let (status, pl_not) = send(
+        "POST",
+        BASE,
+        Some(json!({
+            "name": "Ambient IsNot",
+            "rule_group": {"match": "all", "rules": [{"field": "sound_tag", "op": "is_not", "value": "ambient"}]},
+            "sort": "title",
+            "order": "asc"
+        })),
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::CREATED,
+        "create is_not playlist: {pl_not}"
+    );
+    assert_eq!(
+        pl_not["track_count"], 0,
+        "sound_tag `is_not` must ALSO return 0 when sound analysis is OFF (never complement live_total): {pl_not}"
+    );
+    let not_id = pl_not["id"].as_str().unwrap().to_owned();
+
+    // Direct library track list with `rule_group` also returns 0 for both when OFF.
+    let encode_query = |raw: &str| -> String {
+        let mut out = String::with_capacity(raw.len() * 2);
+        for byte in raw.bytes() {
+            if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b'~') {
+                out.push(byte as char);
+            } else {
+                out.push_str(&format!("%{byte:02X}"));
+            }
+        }
+        out
+    };
+    let is_q = encode_query(
+        &serde_json::to_string(&json!({
+            "match": "all",
+            "rules": [{"field": "sound_tag", "op": "is", "value": "ambient"}]
+        }))
+        .unwrap(),
+    );
+    let not_q = encode_query(
+        &serde_json::to_string(&json!({
+            "match": "all",
+            "rules": [{"field": "sound_tag", "op": "is_not", "value": "ambient"}]
+        }))
+        .unwrap(),
+    );
+    let (status, off_list_is) = send(
+        "GET",
+        &format!("/api/v3/library/tracks?rule_group={is_q}"),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{off_list_is}");
+    assert_eq!(off_list_is["total"], 0, "library tracks is while off");
+    let (status, off_list_not) = send(
+        "GET",
+        &format!("/api/v3/library/tracks?rule_group={not_q}"),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{off_list_not}");
+    assert_eq!(off_list_not["total"], 0, "library tracks is_not while off");
+
+    // Flip sound analysis ON without bumping `catalog_revision`: both CatalogMemo AND SmartSummaryCache
+    // must immediately reflect the live sound tags (no stale 0 cached!).
+    rig.config
+        .save_blocking(SoundAnalysisSettings {
+            sound_analysis_enabled: true,
+            sound_analysis_paused: false,
+        })
+        .expect("save on");
+
+    // Saved smart playlist summaries:
+    // - `is ambient`: ONLY `st1` (excludes stale `st2`!)
+    // - `is_not ambient`: `st2` and `st3` (complement fast-path ALSO excludes stale `st2` from ambient!)
+    let (status, on_is) = send("GET", &format!("{BASE}/{is_id}"), None).await;
+    assert_eq!(status, StatusCode::OK, "{on_is}");
+    assert_eq!(
+        on_is["track_count"], 1,
+        "Seeded summary must exclude stale stat_revision row st2: {on_is}"
+    );
+    let (status, on_is_tracks) = send("GET", &format!("{BASE}/{is_id}/tracks"), None).await;
+    assert_eq!(status, StatusCode::OK, "{on_is_tracks}");
+    let is_ids: Vec<&str> = on_is_tracks["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|item| item["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(is_ids, vec!["st1"], "Seeded tracks: {on_is_tracks}");
+
+    let (status, on_not) = send("GET", &format!("{BASE}/{not_id}"), None).await;
+    assert_eq!(status, StatusCode::OK, "{on_not}");
+    assert_eq!(
+        on_not["track_count"], 2,
+        "Complement fast-path summary must count st2 + st3 (excluding stale st2 from ambient): {on_not}"
+    );
+    let (status, on_not_tracks) = send("GET", &format!("{BASE}/{not_id}/tracks"), None).await;
+    assert_eq!(status, StatusCode::OK, "{on_not_tracks}");
+    let not_ids: Vec<&str> = on_not_tracks["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|item| item["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        not_ids,
+        vec!["st2", "st3"],
+        "Catalog residual tracks: {on_not_tracks}"
+    );
+
+    // Direct library tracks query also bypasses CatalogMemo and returns 1 / 2 immediately.
+    let (status, on_list_is) = send(
+        "GET",
+        &format!("/api/v3/library/tracks?rule_group={is_q}"),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{on_list_is}");
+    assert_eq!(
+        on_list_is["total"], 1,
+        "CatalogMemo bypassed for sound_tag is"
+    );
+    let (status, on_list_not) = send(
+        "GET",
+        &format!("/api/v3/library/tracks?rule_group={not_q}"),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{on_list_not}");
+    assert_eq!(
+        on_list_not["total"], 2,
+        "CatalogMemo bypassed for sound_tag is_not"
+    );
+
+    // Flip sound analysis back OFF without touching catalog_revision -> returns 0 again.
+    rig.config
+        .save_blocking(SoundAnalysisSettings {
+            sound_analysis_enabled: false,
+            sound_analysis_paused: false,
+        })
+        .expect("save off again");
+    let (status, off_again) = send("GET", &format!("{BASE}/{not_id}"), None).await;
+    assert_eq!(status, StatusCode::OK, "{off_again}");
+    assert_eq!(
+        off_again["track_count"], 0,
+        "summary invalidates when flipped off"
+    );
+
+    // EXPLAIN QUERY PLAN check: lookup query uses covering index `idx_library_track_sound_tags_lookup`.
+    let plan = db
+        .read("explain sound tag lookup", |conn| {
+            let mut stmt = conn.prepare(
+                "EXPLAIN QUERY PLAN \
+                 SELECT st.local_track_id \
+                 FROM library_track_sound_tags st INDEXED BY idx_library_track_sound_tags_lookup \
+                 CROSS JOIN local_tracks st_t ON st_t.id = st.local_track_id AND st_t.stat_revision = st.stat_revision \
+                 WHERE st.analysis_version = 1 AND st.tag_slug = 'ambient'",
+            )?;
+            let lines = stmt
+                .query_map([], |row| row.get::<_, String>(3))?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            Ok::<_, droppedneedle_kernel::db::DbError>(lines)
+        })
+        .await
+        .expect("explain runs");
+    assert!(
+        plan.iter()
+            .any(|line| line.contains("COVERING INDEX idx_library_track_sound_tags_lookup")),
+        "expected COVERING INDEX idx_library_track_sound_tags_lookup in {plan:?}"
     );
 }

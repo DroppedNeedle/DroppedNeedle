@@ -515,6 +515,7 @@ pub(crate) fn discover_inputs(rig: &AuthRig, dir: &Path, providers: Providers) -
             rig.config.live(),
         ),
         collections: crate::common::bundles::collections_at(platform).wired(),
+        timezone: droppedneedle_catalog::year::ServerZone::utc(),
     }
 }
 

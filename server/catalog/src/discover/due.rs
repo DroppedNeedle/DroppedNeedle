@@ -130,6 +130,26 @@ impl Due {
         Ok(())
     }
 
+    /// Ask `discover.mixes` to rebuild for `user_id` immediately (for example
+    /// after their stored timezone changed or when a read-only clock view sees
+    /// stale rows). Clears today's in-memory dedupe stamp and enqueues the job
+    /// on the background lane. Failures are logged and retried on the next pass.
+    pub async fn nudge_mixes(&self, user_id: &str) {
+        lock(&self.mixes).remove(user_id);
+        let queue = self.queue.clone();
+        let user = user_id.to_owned();
+        let queued = self
+            .db
+            .write(Lane::Background, "discover.due.nudge_mixes", move |tx| {
+                queue.enqueue(tx, mixes::KIND, &user, &())?;
+                Ok::<_, JobError>(())
+            })
+            .await;
+        if let Err(error) = queued {
+            tracing::warn!(%error, "mixes rebuild nudge not queued; trying next pass");
+        }
+    }
+
     /// The kept facts' refresh, when it has a fact to read and room in the
     /// day. A failed write is logged and the next tick tries again.
     async fn facts_pass(&self) {

@@ -1344,6 +1344,7 @@ fn track_filter(
     query: &TrackQuery,
     user_id: &str,
     now_ms: i64,
+    sound_enabled: bool,
 ) -> Result<TrackFilter, LibraryFailure> {
     let rules = match query.rule_group.as_deref() {
         None => None,
@@ -1351,6 +1352,7 @@ fn track_filter(
             user_id: user_id.to_owned(),
             group: TrackRuleGroup::parse_query(raw).map_err(LibraryFailure::InvalidInput)?,
             now_ms,
+            sound_enabled,
         }),
     };
     Ok(TrackFilter {
@@ -1374,7 +1376,12 @@ pub async fn track_letters(
     view: &LibraryView,
     query: &TrackQuery,
 ) -> Result<LetterIndex, LibraryFailure> {
-    let filter = track_filter(query, view.user_id(), deps.clock.now_ms())?;
+    let filter = track_filter(
+        query,
+        view.user_id(),
+        deps.clock.now_ms(),
+        deps.sound_analysis_enabled(),
+    )?;
     let sort = track_sort(query.sort, filter.favorites_of.is_some());
     if !matches!(
         sort,
@@ -1398,7 +1405,7 @@ pub async fn list_tracks(
     let (limit, _) = page(paging.limit, None, 50, 500)?;
     let user_id = view.user_id();
     let now_ms = deps.clock.now_ms();
-    let mut filter = track_filter(query, user_id, now_ms)?;
+    let mut filter = track_filter(query, user_id, now_ms, deps.sound_analysis_enabled())?;
     let favorites = filter.favorites_of.is_some();
     let sort = track_sort(query.sort, favorites);
     if sort == TrackSort::ServerPlays && server_plays_admin.is_none() {
@@ -1472,6 +1479,7 @@ pub(crate) async fn list_smart_tracks(
             user_id: view.user_id().to_owned(),
             group: rule_group.clone(),
             now_ms,
+            sound_enabled: deps.sound_analysis_enabled(),
         }),
         ..Default::default()
     };

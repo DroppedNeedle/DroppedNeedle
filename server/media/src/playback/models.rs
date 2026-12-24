@@ -414,6 +414,9 @@ pub struct ScrobblePreferences {
     /// Opt-in to count imported ListenBrainz listens in Your year.
     #[serde(default)]
     pub year_review_include_listens: bool,
+    /// IANA timezone name for Listening Clock bucketing, or null to use the server timezone.
+    #[serde(default)]
+    pub timezone: Option<String>,
 }
 
 /// Where the user's personal-mix auto-request stands.
@@ -460,6 +463,8 @@ pub struct ScrobblePreferencesUpdate {
     pub auto_request_personal_mix: Option<bool>,
     /// New Your year ListenBrainz opt-in switch.
     pub year_review_include_listens: Option<bool>,
+    /// New IANA timezone name (`""` clears to server default; absent keeps existing).
+    pub timezone: Option<String>,
 }
 
 /// ListenBrainz connect request. The username is required: it drives every

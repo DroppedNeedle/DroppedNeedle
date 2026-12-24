@@ -356,6 +356,11 @@ pub enum TrackRule {
     },
     /// Filter by lossless codec (`LOSSLESS_FORMATS`, ALAC told apart from AAC).
     Lossless { value: bool },
+    /// Filter by curated sound analysis tag (`library_track_sound_tags.tag_slug`).
+    SoundTag {
+        op: MembershipOperator,
+        value: droppedneedle_library::sound::CuratedSoundTag,
+    },
 }
 
 /// One smart filter rule evaluated against a library album.
@@ -594,6 +599,12 @@ impl TrackRuleGroup {
                 } | TrackRule::DateAdded { .. }
             )
         })
+    }
+
+    /// True when any rule reads sound analysis tags (`sound_tag`).
+    pub fn uses_sound(&self) -> bool {
+        self.leaves()
+            .any(|rule| matches!(rule, TrackRule::SoundTag { .. }))
     }
 
     /// Artist identifiers referenced by artist and album-artist rules in this group.

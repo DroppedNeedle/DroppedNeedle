@@ -234,6 +234,7 @@ impl CompatSound {
                     not_this: &[],
                     played: &[],
                     groups: &Default::default(),
+                    skip_penalties: &Default::default(),
                     sound_only: true,
                 };
                 station_in(index, &seeds, &steering, allow, count)

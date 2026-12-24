@@ -289,6 +289,7 @@ impl E2e {
             Arc::new(droppedneedle_acquire::requests::mix::MixGrantHooks::new(
                 acquire.mixer.clone(),
             )),
+            Arc::new(droppedneedle_media::playback::listening_routes::NoTimezoneHooks),
             playback,
             p.clock.clone(),
             crate::common::history_store(p),

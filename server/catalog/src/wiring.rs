@@ -145,6 +145,7 @@ impl CatalogSetup {
             history,
             sound,
         } = ports;
+        let zone = server_zone(platform.config.timezone.as_deref());
         let discover = discover::wiring::production_deps(
             discover::wiring::DiscoverInputs {
                 db: db.clone(),
@@ -164,6 +165,7 @@ impl CatalogSetup {
                 history,
                 sound,
                 collections: collections.clone(),
+                timezone: zone.clone(),
             },
             settings,
         );
@@ -195,11 +197,7 @@ impl CatalogSetup {
             ids,
             clock,
         );
-        let year = year::YearReviews::new(
-            Arc::clone(&platform.clock),
-            server_zone(platform.config.timezone.as_deref()),
-            local.clone(),
-        );
+        let year = year::YearReviews::new(Arc::clone(&platform.clock), zone, local.clone());
         let jams = jam::JamService::new(platform, catalog.local().clone());
         let search = search::SearchDeps::new(
             search::service::SearchService::new(db.clone(), catalog.clone()),
@@ -262,6 +260,7 @@ fn library_deps(
         clock,
         events: platform.events.clone(),
         smart_summaries: Arc::new(collections::smart_playlists::SmartSummaryCache::new()),
+        sound_analysis: platform.settings.live(),
     }
 }
 

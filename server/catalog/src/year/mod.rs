@@ -101,6 +101,21 @@ impl ServerZone {
     pub fn new(zone: TimeZone, name: String) -> Self {
         Self { zone, name }
     }
+
+    /// UTC server zone.
+    pub fn utc() -> Self {
+        Self::new(TimeZone::UTC, "UTC".to_owned())
+    }
+
+    /// The resolved `jiff` time zone.
+    pub fn zone(&self) -> &TimeZone {
+        &self.zone
+    }
+
+    /// The IANA name (or `"UTC"`) reported for this zone.
+    pub fn name(&self) -> &str {
+        &self.name
+    }
 }
 
 /// The year in review over the plays, built once.

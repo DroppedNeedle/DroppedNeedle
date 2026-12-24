@@ -569,6 +569,7 @@ pub(crate) async fn build_on(
     let mix_hooks = Arc::new(droppedneedle_acquire::requests::mix::MixGrantHooks::new(
         acquire.mixer.clone(),
     ));
+    let timezone_hooks = Arc::new(DiscoverTimezoneHooks(catalog_setup.discover.due.clone()));
     let (media, media_workers) = MediaSetup::build(
         p,
         auth.users.clone(),
@@ -580,6 +581,7 @@ pub(crate) async fn build_on(
         outbound.ffmpeg.clone(),
         &providers,
         mix_hooks.clone(),
+        timezone_hooks,
         playback,
         queues.clock(),
         history,
@@ -1054,4 +1056,18 @@ async fn prepare_web(config: &AppConfig) -> Result<Option<WebUi>, BootError> {
         ),
     }
     Ok(prepared)
+}
+
+/// Triggers a `discover.mixes` rebuild when a user's stored timezone changes.
+struct DiscoverTimezoneHooks(Arc<droppedneedle_catalog::discover::due::Due>);
+
+impl droppedneedle_media::playback::listening_routes::TimezoneHooks for DiscoverTimezoneHooks {
+    fn on_timezone_change<'a>(
+        &'a self,
+        user_id: &'a str,
+    ) -> droppedneedle_media::playback::listening::BoxFuture<'a, ()> {
+        Box::pin(async move {
+            self.0.nudge_mixes(user_id).await;
+        })
+    }
 }

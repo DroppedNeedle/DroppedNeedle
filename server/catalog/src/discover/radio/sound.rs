@@ -58,6 +58,8 @@ pub struct Steering<'a> {
     pub played: &'a [String],
     /// Each artist's taste group, by MusicBrainz id lowercased.
     pub groups: &'a HashMap<String, i64>,
+    /// Per-track distance penalties from private skip learning (`0.0..=0.06`).
+    pub skip_penalties: &'a HashMap<String, f32>,
     /// Leave the genre fence off.
     pub sound_only: bool,
 }
@@ -141,6 +143,9 @@ fn candidates(
                     .is_some_and(|apart| apart < NOT_THIS_NEAR)
             }) {
                 to_seed += NOT_THIS_PUSH;
+            }
+            if let Some(&penalty) = steering.skip_penalties.get(&near.track_id) {
+                to_seed += penalty;
             }
             Some((
                 Step {

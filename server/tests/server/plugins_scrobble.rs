@@ -22,7 +22,9 @@ use droppedneedle_kernel::db::{DbConfig, DbRuntime, Lane, open_runtime};
 use droppedneedle_kernel::events::{EventHub, NowPlayingEntry};
 use droppedneedle_kernel::runtime_config::crypto::Crypto;
 use droppedneedle_media::playback::listening::{ListeningStore, PrefsPatch};
-use droppedneedle_media::playback::listening_routes::{ListeningDeps, MixGrants, routes};
+use droppedneedle_media::playback::listening_routes::{
+    ListeningDeps, MixGrants, TimezoneHooks, routes,
+};
 use droppedneedle_media::playback::models::MixGrantState;
 use droppedneedle_media::playback::ports::Visibility;
 use droppedneedle_media::playback::presence::{PRESENCE_TTL_SECS, PresenceRegistry};
@@ -90,10 +92,23 @@ impl MixGrants for RoleOnlyGrants {
     }
 }
 
+#[derive(Default)]
+struct CountingTimezoneHooks {
+    nudges: std::sync::atomic::AtomicUsize,
+}
+
+impl TimezoneHooks for CountingTimezoneHooks {
+    fn on_timezone_change<'a>(&'a self, _user_id: &'a str) -> BoxFuture<'a, ()> {
+        self.nudges.fetch_add(1, Ordering::SeqCst);
+        Box::pin(async {})
+    }
+}
+
 struct Rig {
     deps: ListeningDeps,
     verifier: Arc<Verifier>,
     grants: Arc<RoleOnlyGrants>,
+    tz_hooks: Arc<CountingTimezoneHooks>,
     runtime: DbRuntime,
     _scratch: ScratchDir,
 }
@@ -114,6 +129,7 @@ async fn rig() -> Rig {
     mirror_user(&runtime, "user-1").await;
     let verifier = Arc::new(Verifier(Mutex::new(connected())));
     let grants = Arc::new(RoleOnlyGrants::default());
+    let tz_hooks = Arc::new(CountingTimezoneHooks::default());
     let platform = crate::common::platform::TestPlatform::on(runtime.db(), &scratch)
         .build()
         .await;
@@ -121,6 +137,7 @@ async fn rig() -> Rig {
         store: store_over(&runtime),
         verifier: verifier.clone(),
         mix: grants.clone(),
+        timezone_hooks: tz_hooks.clone(),
         presence: PresenceRegistry::new(EventHub::new(), platform.clock.clone()),
         history: crate::common::history_store(&platform),
         saves: Arc::default(),
@@ -129,6 +146,7 @@ async fn rig() -> Rig {
         deps,
         verifier,
         grants,
+        tz_hooks,
         runtime,
         _scratch: scratch,
     }
@@ -227,11 +245,136 @@ async fn scrobble_routes_over_http() {
     assert_eq!(response.status(), StatusCode::OK, "disconnect");
     assert!(rig.deps.store.listenbrainz_link("user-1").await.is_none());
 
+    // Timezone patch semantics on scrobble-preferences: default null, valid IANA saves,
+    // absent keeps stored, empty/whitespace clears to null, unknown/invalid/overlong -> 400.
+    let response = router
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("GET")
+                .uri("/api/v3/me/scrobble-preferences")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let initial_prefs = json_body(response).await;
+    assert!(
+        initial_prefs.as_object().unwrap().contains_key("timezone")
+            && initial_prefs["timezone"].is_null(),
+        "default timezone must be exposed as null: {initial_prefs}"
+    );
+
+    let response = router
+        .clone()
+        .oneshot(put(
+            "/api/v3/me/scrobble-preferences",
+            serde_json::json!({"timezone": "America/New_York"}),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK, "valid IANA timezone");
+    let saved = json_body(response).await;
+    assert_eq!(saved["timezone"], "America/New_York", "{saved}");
+    assert_eq!(rig.tz_hooks.nudges.load(Ordering::SeqCst), 1);
+
+    // Absent timezone keeps existing value and does NOT nudge mixes again.
+    let response = router
+        .clone()
+        .oneshot(put(
+            "/api/v3/me/scrobble-preferences",
+            serde_json::json!({"scrobble_to_lastfm": true}),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK, "partial patch keeps tz");
+    let kept = json_body(response).await;
+    assert_eq!(kept["timezone"], "America/New_York", "{kept}");
+    assert_eq!(rig.tz_hooks.nudges.load(Ordering::SeqCst), 1);
+
+    // Sending the exact same timezone does NOT trigger an unnecessary rebuild nudge.
+    let response = router
+        .clone()
+        .oneshot(put(
+            "/api/v3/me/scrobble-preferences",
+            serde_json::json!({"timezone": "America/New_York"}),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(rig.tz_hooks.nudges.load(Ordering::SeqCst), 1);
+
+    // Invalid IANA names, Etc/Unknown, and >64 chars return 400 and leave stored timezone intact.
+    let overlong = "A".repeat(65);
+    for bad in ["Mars/Olympus", "Etc/Unknown", overlong.as_str()] {
+        let response = router
+            .clone()
+            .oneshot(put(
+                "/api/v3/me/scrobble-preferences",
+                serde_json::json!({"timezone": bad}),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(
+            response.status(),
+            StatusCode::BAD_REQUEST,
+            "reject invalid timezone {bad:?}"
+        );
+    }
+    let response = router
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("GET")
+                .uri("/api/v3/me/scrobble-preferences")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(json_body(response).await["timezone"], "America/New_York");
+
+    // Empty / whitespace timezone clears back to null.
+    let response = router
+        .clone()
+        .oneshot(put(
+            "/api/v3/me/scrobble-preferences",
+            serde_json::json!({"timezone": "   "}),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK, "whitespace clears tz");
+    let cleared = json_body(response).await;
+    assert!(cleared["timezone"].is_null(), "{cleared}");
+    assert_eq!(rig.tz_hooks.nudges.load(Ordering::SeqCst), 2);
+
+    // Re-set then clear with empty string "".
+    let response = router
+        .clone()
+        .oneshot(put(
+            "/api/v3/me/scrobble-preferences",
+            serde_json::json!({"timezone": "Europe/London"}),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let response = router
+        .clone()
+        .oneshot(put(
+            "/api/v3/me/scrobble-preferences",
+            serde_json::json!({"timezone": ""}),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK, "empty string clears tz");
+    assert!(json_body(response).await["timezone"].is_null());
+
     rig.runtime
         .db()
         .write(Lane::Foreground, "scrobble-test-refuse", |tx| {
             tx.execute_batch(
-                "CREATE TRIGGER refuse_prefs BEFORE INSERT ON user_listening_prefs \
+                "CREATE TRIGGER refuse_prefs BEFORE UPDATE ON user_listening_prefs \
                  BEGIN SELECT RAISE(ABORT, 'refused'); END;",
             )?;
             Ok::<_, droppedneedle_kernel::db::DbError>(())

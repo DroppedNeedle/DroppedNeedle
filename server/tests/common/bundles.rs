@@ -687,6 +687,7 @@ pub fn media_at(
         Arc::new(droppedneedle_acquire::requests::mix::MixGrantHooks::new(
             acquire.mixer.clone(),
         )),
+        Arc::new(droppedneedle_media::playback::listening_routes::NoTimezoneHooks),
         playback,
         platform.clock.clone(),
         super::history_store(platform),

@@ -9,6 +9,8 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
 use droppedneedle_kernel::clock::Clock;
+use droppedneedle_kernel::runtime_config::Live;
+use droppedneedle_kernel::runtime_config::sections::SoundAnalysisSettings;
 use sha2::{Digest, Sha256};
 
 use super::cache::{SmartSummaryCache, UserSmartSnapshot};
@@ -27,7 +29,7 @@ const _: () = assert!(APP_TRACK_CAP == 10_000);
 /// Most playlist stamps kept in memory (the summary cache's own bound).
 const MAX_KEPT: usize = 2_000;
 
-type ServedStamp = (u64, Option<i64>, Option<i64>, u64);
+type ServedStamp = (u64, Option<i64>, Option<bool>, Option<i64>, u64);
 
 /// Saved smart playlists as music apps see them.
 #[derive(Clone)]
@@ -35,6 +37,7 @@ pub struct AppSmartPlaylists {
     catalog: LocalCatalog,
     clock: Arc<dyn Clock>,
     summaries: Arc<SmartSummaryCache>,
+    sound_analysis: Live<SoundAnalysisSettings>,
     kept: Arc<Mutex<HashMap<String, Kept>>>,
 }
 
@@ -88,6 +91,7 @@ impl AppSmartPlaylists {
             catalog: deps.catalog.clone(),
             clock: deps.clock.clone(),
             summaries: deps.smart_summaries.clone(),
+            sound_analysis: deps.sound_analysis.clone(),
             kept: Arc::new(Mutex::new(HashMap::new())),
         }
     }
@@ -97,13 +101,21 @@ impl AppSmartPlaylists {
         catalog: LocalCatalog,
         clock: Arc<dyn Clock>,
         summaries: Arc<SmartSummaryCache>,
+        sound_analysis: Live<SoundAnalysisSettings>,
     ) -> Self {
         Self {
             catalog,
             clock,
             summaries,
+            sound_analysis,
             kept: Arc::new(Mutex::new(HashMap::new())),
         }
+    }
+
+    fn sound_analysis_enabled(&self) -> bool {
+        self.sound_analysis
+            .read()
+            .is_some_and(|settings| settings.sound_analysis_enabled)
     }
 
     /// Perf tests: warm only the summary snapshot, as a web list's cold read
@@ -218,7 +230,14 @@ impl AppSmartPlaylists {
     }
 
     async fn snapshot(&self, user_id: &str) -> Result<Arc<UserSmartSnapshot>, CollectionsError> {
-        snapshot_for(&self.catalog, self.clock.as_ref(), &self.summaries, user_id).await
+        snapshot_for(
+            &self.catalog,
+            self.clock.as_ref(),
+            &self.summaries,
+            self.sound_analysis_enabled(),
+            user_id,
+        )
+        .await
     }
 
     async fn describe(
@@ -294,6 +313,7 @@ impl AppSmartPlaylists {
                 user_id: view.user_id().to_owned(),
                 group: def.rule_group.clone(),
                 now_ms,
+                sound_enabled: self.sound_analysis_enabled(),
             }),
             ..TrackFilter::default()
         };
@@ -336,9 +356,10 @@ impl AppSmartPlaylists {
         seed_day: Option<i64>,
     ) -> Option<u64> {
         let kept = self.kept.lock().unwrap_or_else(|error| error.into_inner());
-        let (db_commit, clock_bucket, day, seconds) = kept.get(id)?.served?;
+        let (db_commit, clock_bucket, sound_enabled, day, seconds) = kept.get(id)?.served?;
         (db_commit == snapshot.db_commit
             && clock_bucket == snapshot.clock_bucket
+            && sound_enabled == snapshot.sound_enabled
             && day == seed_day)
             .then_some(seconds)
     }
@@ -359,8 +380,15 @@ impl AppSmartPlaylists {
         fresh_seconds: Option<u64>,
         now_ms: i64,
     ) -> (i64, i64) {
-        let served = fresh_seconds
-            .map(|seconds| (snapshot.db_commit, snapshot.clock_bucket, seed_day, seconds));
+        let served = fresh_seconds.map(|seconds| {
+            (
+                snapshot.db_commit,
+                snapshot.clock_bucket,
+                snapshot.sound_enabled,
+                seed_day,
+                seconds,
+            )
+        });
         let mut kept = self.kept.lock().unwrap_or_else(|error| error.into_inner());
         if let Some(entry) = kept.get_mut(id) {
             if let Some(served) = served {

@@ -172,6 +172,19 @@ fn forgotten_row(table: &str, user: &str, at: i64) -> (String, &'static str) {
             ),
             "built_at",
         ),
+        "catalog_time_mixes" => (
+            format!(
+                "INSERT INTO catalog_time_mixes (id, user_id, slot, day, timezone, built_at, \
+                 name, top_tags, track_count) VALUES \
+                 ('time-mix-{user}', '{user}', 'morning', '2026-11-28', 'UTC', {at}, \
+                 'Morning Mix', '[\"acoustic\"]', 1); \
+                 INSERT INTO catalog_time_mix_tracks (mix_id, position, kind, local_track_id, \
+                 title, artist_name, release_group_mbid) VALUES \
+                 ('time-mix-{user}', 0, 'history', 'track-1', 'Song', 'Someone', \
+                 'eeeeeeee-0000-4000-8000-000000000006');"
+            ),
+            "built_at",
+        ),
         // A pick needs its set; each is written once whichever comes first.
         "catalog_weekly_sets" | "catalog_weekly_set_picks" => (
             format!(

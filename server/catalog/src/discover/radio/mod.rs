@@ -58,6 +58,7 @@ use super::queue::build::{
 use super::queue::select::{MAX_PER_ARTIST, Shuffler, round_robin};
 use super::queue::store::QueueDb;
 use super::queue::{QueueSettings, SETTINGS_UNREADABLE};
+use super::skips::SkipProfile;
 use crate::discover::models::{
     ChartSection, PlaylistProfile, PlaylistSuggestionsRequest, PlaylistSuggestionsResponse,
     RadioMode, RadioPlanRequest, RadioPlanResponse, RadioPlanTrack, RadioReason, RadioRequest,
@@ -95,13 +96,6 @@ const SUGGESTIONS_TITLE: &str = "Suggestions for your playlist";
 const SEED_TRACKS: usize = 20;
 /// Most tracks of an album a station by sound grows from: all of them.
 const ALBUM_SEED_TRACKS: i64 = 200;
-/// A skip this early in a track counts toward resting it.
-const EARLY_SKIP_MS: i64 = 30_000;
-/// How far back early skips are counted.
-const REST_WINDOW_MS: i64 = 30 * 24 * 60 * 60 * 1000;
-/// Early skips on a station in that window that rest a track from
-/// stations.
-const REST_AFTER_SKIPS: i64 = 2;
 /// What a station asks while the sound analysis settings cannot be read:
 /// it waits rather than play as if analysis were off.
 const SOUND_SETTINGS_UNREADABLE: &str =
@@ -1041,22 +1035,17 @@ impl LiveRadio {
         Ok(youtube.enabled && youtube.api_enabled && !youtube.api_key.expose().trim().is_empty())
     }
 
-    /// The library tracks `user_id` skipped early on a station often
-    /// enough lately to rest them from stations.
-    async fn rested(&self, user_id: &str) -> Result<HashSet<String>, RadioFailure> {
-        let since = self.clock.now_ms() - REST_WINDOW_MS;
-        Ok(self
-            .tracks
-            .rested(user_id, EARLY_SKIP_MS, since, REST_AFTER_SKIPS)
+    /// `user_id`'s private skip profile (rested exclusions + demotion penalties).
+    async fn skip_profile(&self, user_id: &str) -> Result<SkipProfile, RadioFailure> {
+        SkipProfile::load(self.tracks.db(), user_id, self.clock.now_ms())
             .await
-            .map_err(store)?
-            .into_iter()
-            .collect())
+            .map_err(store)
     }
 
     /// The next library tracks of a station grown from `seeds` by how they
     /// sound, each with its reason; `None` while sound analysis is off or
     /// holds none of the seeds.
+    #[allow(clippy::too_many_arguments)]
     async fn by_sound(
         &self,
         view: &LibraryView,
@@ -1064,6 +1053,7 @@ impl LiveRadio {
         seeds: &[sound::Seed],
         names: &HashMap<String, (String, String)>,
         excluded: &HashSet<String>,
+        skip_penalties: &HashMap<String, f32>,
         count: usize,
     ) -> Result<Option<Vec<RadioPlanTrack>>, RadioFailure> {
         if seeds.is_empty() {
@@ -1094,6 +1084,7 @@ impl LiveRadio {
         let search = self.sound.clone();
         let seeds = seeds.to_vec();
         let excluded = excluded.clone();
+        let skip_penalties = skip_penalties.clone();
         let not_this = request.not_this.clone();
         let played = station_ids(request);
         let sound_only = request.sound_only;
@@ -1123,6 +1114,7 @@ impl LiveRadio {
                 not_this: &not_this,
                 played: &played,
                 groups: &groups,
+                skip_penalties: &skip_penalties,
                 sound_only,
             };
             Ok::<_, SoundError>(Some(sound::station(&index, &seeds, &steering, count)))
@@ -1168,7 +1160,9 @@ impl LiveRadio {
         let hybrid = request.mode == RadioMode::Hybrid;
         let unowned = hybrid && self.plays_unowned()?;
         let library_only = hybrid && !unowned;
-        let mut excluded: HashSet<String> = self.rested(view.user_id()).await?;
+        let skips = self.skip_profile(view.user_id()).await?;
+        let mut excluded: HashSet<String> = skips.rested;
+        let skip_penalties = skips.demoted;
         excluded.extend(station_ids(request));
         excluded.extend(request.not_this.iter().cloned());
         if request.seed_type == RadioSeedKind::Items
@@ -1215,7 +1209,15 @@ impl LiveRadio {
             })
             .collect();
         let (library, artists) = match self
-            .by_sound(view, request, &seeds, &names, &excluded, count)
+            .by_sound(
+                view,
+                request,
+                &seeds,
+                &names,
+                &excluded,
+                &skip_penalties,
+                count,
+            )
             .await?
         {
             Some(library) => {
