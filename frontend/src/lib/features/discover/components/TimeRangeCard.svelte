@@ -70,6 +70,7 @@
 						albumName={itemName}
 						artistName={(item as AlbumRef).artist_name || 'Unknown'}
 						coverUrl={(item as AlbumRef).cover_url || null}
+						artistId={(item as AlbumRef).artist_id ?? undefined}
 					/>
 				{/if}
 			{:else}
@@ -162,6 +163,7 @@
 						albumName={itemName}
 						artistName={(item as AlbumRef).artist_name || 'Unknown'}
 						coverUrl={(item as AlbumRef).cover_url || null}
+						artistId={(item as AlbumRef).artist_id ?? undefined}
 						size="sm"
 					/>
 				{/if}
