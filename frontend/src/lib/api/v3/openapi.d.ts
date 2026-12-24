@@ -17238,20 +17238,6 @@ export interface components {
              */
             cleared: number;
         };
-        /** @description One track on a Time-of-Day mix. */
-        ClockMixTrack: {
-            album_id: string;
-            album_title?: string | null;
-            artist_mbid?: string | null;
-            artist_name: string;
-            /** Format: double */
-            duration_seconds?: number | null;
-            file_format?: string | null;
-            kind: components["schemas"]["TimeMixTrackKind"];
-            local_track_id: string;
-            release_group_mbid?: string | null;
-            title: string;
-        };
         /** @description One hydrated track inside a Time-of-Day mix on `GET /api/v3/sound/clock`. */
         ClockMixTrackView: {
             /** @description Owning local album id. */
@@ -17290,17 +17276,6 @@ export interface components {
              */
             track_number?: number | null;
         };
-        /** @description Summary of one of the four circadian slots. */
-        ClockSlotSummary: {
-            active: boolean;
-            /** Format: int32 */
-            distinct_tracks: number;
-            mix?: null | components["schemas"]["ClockTimeMix"];
-            /** Format: int32 */
-            play_count: number;
-            slot: components["schemas"]["TimeSlot"];
-            top_tags: string[];
-        };
         /** @description Honest 3-state Listening Clock readiness status. */
         ClockStatus: {
             /** Format: int32 */
@@ -17324,15 +17299,6 @@ export interface components {
             shift_summary?: string | null;
             /** @enum {string} */
             state: "ready";
-        };
-        /** @description One populated Time-of-Day mix. */
-        ClockTimeMix: {
-            day: string;
-            id: string;
-            name: string;
-            slot: components["schemas"]["TimeSlot"];
-            top_tags: string[];
-            tracks: components["schemas"]["ClockMixTrack"][];
         };
         /** @description One hydrated Time-of-Day mix returned by `GET /api/v3/sound/clock`. */
         ClockTimeMixView: {
@@ -33959,12 +33925,34 @@ export interface components {
              * @description Number of library tracks currently rested by caller's private skip learning.
              */
             rested_track_count: number;
-            /** @description Summary for each of the four circadian slots. */
-            slots: components["schemas"]["ClockSlotSummary"][];
+            /** @description Metadata summary for each of the four circadian slots. */
+            slots: components["schemas"]["SoundClockSlotView"][];
             /** @description Honest 3-state circadian readiness status. */
             status: components["schemas"]["ClockStatus"];
             /** @description Effective IANA timezone name used to bucket plays. */
             timezone: string;
+        };
+        /**
+         * @description Metadata summary for one circadian slot on `GET /api/v3/sound/clock`
+         *     (hydrated tracks live solely in top-level `mixes` to avoid duplicating payloads).
+         */
+        SoundClockSlotView: {
+            /** @description Whether this slot cleared the play/distinctiveness gate and has a mix. */
+            active: boolean;
+            /**
+             * Format: int32
+             * @description Distinct analysed tracks played in this discrete slot.
+             */
+            distinct_tracks: number;
+            /**
+             * Format: int32
+             * @description Analysed plays falling in this discrete slot over the last 365 days.
+             */
+            play_count: number;
+            /** @description Circadian time window. */
+            slot: components["schemas"]["TimeSlot"];
+            /** @description Top descriptive sound tags for this window. */
+            top_tags: string[];
         };
         /** @description Detailed hover/inspection metadata for one album on the 2D Sound Map. */
         SoundMapAlbumDetail: {

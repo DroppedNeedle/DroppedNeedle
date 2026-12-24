@@ -290,7 +290,7 @@ async fn intersect_lineage_artists(
                 let Some((matched_mbid, link)) = matched else {
                     continue;
                 };
-                let Some(cand_vec) = idx.track_vector(&track.track_id) else {
+                let Some(cand_vec) = idx.vector_at(pos) else {
                     continue;
                 };
                 let dist = unit_distance(cur_vec, cand_vec);

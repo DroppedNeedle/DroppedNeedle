@@ -179,7 +179,10 @@ pub struct SoundAnalysis {
     activity: Arc<Mutex<Activity>>,
     /// Moved after every write that kept or dropped rows, for [`SoundMark`].
     changes: Arc<AtomicU64>,
-    /// The search over what is analysed, which hears `changes`.
+    /// Moved before committing any in-place update or old-version drop so
+    /// [`SoundSearch`] runs a full reload instead of an incremental delta.
+    full_reloads: Arc<AtomicU64>,
+    /// The search over what is analysed, which hears `changes` and `full_reloads`.
     search: SoundSearch,
 }
 
@@ -217,8 +220,14 @@ impl SoundAnalysis {
         clock: Arc<dyn Clock>,
     ) -> Self {
         let changes: Arc<AtomicU64> = Arc::default();
+        let full_reloads: Arc<AtomicU64> = Arc::default();
         Self {
-            search: SoundSearch::sharing(db.clone(), settings.clone(), Arc::clone(&changes)),
+            search: SoundSearch::sharing(
+                db.clone(),
+                settings.clone(),
+                Arc::clone(&changes),
+                Arc::clone(&full_reloads),
+            ),
             db,
             core,
             coordinator,
@@ -227,6 +236,7 @@ impl SoundAnalysis {
             clock,
             activity: Arc::default(),
             changes,
+            full_reloads,
         }
     }
 
@@ -271,13 +281,28 @@ impl SoundAnalysis {
         busy: &dyn Fn() -> bool,
         rest: &dyn Fn(Duration) -> bool,
     ) -> Result<PassReport, SoundError> {
+        self.pass_inner(sweep, engine, pace, stop, busy, rest, &|| {}, false)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn pass_inner(
+        &self,
+        sweep: &mut Sweep,
+        engine: &mut dyn SoundEngine,
+        pace: &Pace,
+        stop: &dyn Fn() -> bool,
+        busy: &dyn Fn() -> bool,
+        rest: &dyn Fn(Duration) -> bool,
+        heartbeat: &dyn Fn(),
+        skip_tag_backfill: bool,
+    ) -> Result<PassReport, SoundError> {
         let mut report = PassReport::default();
         self.note(|activity| activity.started = true);
         // Zero-ONNX curated tag backfill runs before `holds_back` whenever
         // sound analysis is on or paused, covering both the serving version
-        // and `ANALYSIS_VERSION`.
-        if matches!(self.switch(), Switch::On | Switch::Paused) {
-            match self.backfill_curated_tags(stop) {
+        // and `ANALYSIS_VERSION` (skipped when `run.rs` already synced tags).
+        if !skip_tag_backfill && matches!(self.switch(), Switch::On | Switch::Paused) {
+            match self.backfill_curated_tags(stop, heartbeat) {
                 Ok(_) => {}
                 Err(SoundError::Busy(_)) => {}
                 Err(error) => return Err(error),
@@ -363,6 +388,7 @@ impl SoundAnalysis {
             0
         } else {
             let roots = self.configured_roots()?;
+            let full_reloads = Arc::clone(&self.full_reloads);
             self.db
                 .write_blocking(Lane::Background, "library.sound_drop_old", |tx| {
                     let dropped = tx
@@ -372,6 +398,7 @@ impl SoundAnalysis {
                     if dropped > 0 {
                         tx.prepare_cached(sql::DROP_OLD_TAG_VERSIONS.text())?
                             .execute(rusqlite::params![ANALYSIS_VERSION])?;
+                        full_reloads.fetch_add(1, Ordering::Release);
                     }
                     Ok::<_, SoundError>(dropped)
                 })?
@@ -628,8 +655,12 @@ impl SoundAnalysis {
 
     /// Backfill `library_track_sound_tags` in 500-row zero-ONNX chunks for both
     /// the current serving version and [`ANALYSIS_VERSION`] while sound analysis
-    /// is on or paused. Blocking.
-    pub fn backfill_curated_tags(&self, stop: &dyn Fn() -> bool) -> Result<usize, SoundError> {
+    /// is on or paused, calling `heartbeat` after every batch. Blocking.
+    pub fn backfill_curated_tags(
+        &self,
+        stop: &dyn Fn() -> bool,
+        heartbeat: &dyn Fn(),
+    ) -> Result<usize, SoundError> {
         if !matches!(self.switch(), Switch::On | Switch::Paused) {
             return Ok(0);
         }
@@ -652,6 +683,7 @@ impl SoundAnalysis {
                             .map_err(SoundError::from)
                     },
                 )?;
+                heartbeat();
                 total += done;
                 if done < tags::BACKFILL_BATCH_LIMIT {
                     break;
@@ -673,26 +705,41 @@ impl SoundAnalysis {
             return Ok(0);
         }
         let held = &sweep.held;
+        let full_reloads = Arc::clone(&self.full_reloads);
         let kept = self
             .db
             .write_blocking(Lane::Background, "library.sound_keep", |tx| {
+                let mut high_water: i64 = tx
+                    .prepare_cached(sql::MAX_ROWID.text())?
+                    .query_row([], |row| row.get(0))?;
                 let mut keep = tx.prepare_cached(sql::KEEP.text())?;
-                let mut kept = 0;
+                let mut kept = 0usize;
+                let mut updated_existing = false;
                 for found in held {
-                    let changed = keep.execute(rusqlite::params![
-                        found.track_id,
-                        found.stat_revision,
-                        ANALYSIS_VERSION,
-                        MODEL,
-                        found.outcome,
-                        found.sound.as_ref().map(TrackSound::vector_bytes),
-                        found.sound.as_ref().map(|sound| sound.tags.clone()),
-                        found.seconds,
-                        found.at_ms,
-                        tags::CURATED_TAG_VERSION,
-                    ])?;
-                    // Update or delete curated tags only when KEEP affected 1 row.
-                    if changed > 0 {
+                    let rowids = keep
+                        .query_map(
+                            rusqlite::params![
+                                found.track_id,
+                                found.stat_revision,
+                                ANALYSIS_VERSION,
+                                MODEL,
+                                found.outcome,
+                                found.sound.as_ref().map(TrackSound::vector_bytes),
+                                found.sound.as_ref().map(|sound| sound.tags.clone()),
+                                found.seconds,
+                                found.at_ms,
+                                tags::CURATED_TAG_VERSION,
+                            ],
+                            |row| row.get::<_, i64>(0),
+                        )?
+                        .collect::<rusqlite::Result<Vec<_>>>()?;
+                    // Update or delete curated tags only when KEEP affected a row.
+                    if let Some(&rowid) = rowids.first() {
+                        if rowid <= high_water {
+                            updated_existing = true;
+                        } else {
+                            high_water = rowid;
+                        }
                         tags::write_track_tags(
                             tx,
                             &found.track_id,
@@ -700,8 +747,13 @@ impl SoundAnalysis {
                             &found.stat_revision,
                             found.sound.as_ref().map(|sound| sound.tags.as_slice()),
                         )?;
-                        kept += changed;
+                        kept += rowids.len();
                     }
+                }
+                if updated_existing {
+                    // Bump BEFORE commit so any SoundSearch::mark() seeing the
+                    // committed transaction is guaranteed to see the new count.
+                    full_reloads.fetch_add(1, Ordering::Release);
                 }
                 Ok::<_, SoundError>(kept)
             });
@@ -709,7 +761,7 @@ impl SoundAnalysis {
             sweep.held.clear();
         }
         if matches!(kept, Ok(count) if count > 0) {
-            self.changes.fetch_add(1, Ordering::AcqRel);
+            self.changes.fetch_add(1, Ordering::Release);
         }
         kept
     }

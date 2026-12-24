@@ -6,7 +6,7 @@ use droppedneedle_library::sound::{Closeness, CuratedSoundTag, SoundViewScope};
 use serde::{Deserialize, Serialize};
 use utoipa::{IntoParams, ToSchema};
 
-use crate::discover::clock::{ClockSlotSummary, ClockStatus};
+use crate::discover::clock::ClockStatus;
 use crate::discover::models::{TimeMixTrackKind, TimeSlot};
 
 // ---------------------------------------------------------------------------
@@ -498,6 +498,22 @@ pub struct ClockTimeMixView {
     pub tracks: Vec<ClockMixTrackView>,
 }
 
+/// Metadata summary for one circadian slot on `GET /api/v3/sound/clock`
+/// (hydrated tracks live solely in top-level `mixes` to avoid duplicating payloads).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct SoundClockSlotView {
+    /// Circadian time window.
+    pub slot: TimeSlot,
+    /// Analysed plays falling in this discrete slot over the last 365 days.
+    pub play_count: u32,
+    /// Distinct analysed tracks played in this discrete slot.
+    pub distinct_tracks: u32,
+    /// Whether this slot cleared the play/distinctiveness gate and has a mix.
+    pub active: bool,
+    /// Top descriptive sound tags for this window.
+    pub top_tags: Vec<String>,
+}
+
 /// Strictly private (`S2-5`) Listening Clock response for `GET /api/v3/sound/clock`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
 pub struct SoundClockResponse {
@@ -509,8 +525,8 @@ pub struct SoundClockResponse {
     pub current_slot: TimeSlot,
     /// Caller's 24-hour play counts (index `0..24` in local time).
     pub hourly_plays: Vec<u32>,
-    /// Summary for each of the four circadian slots.
-    pub slots: Vec<ClockSlotSummary>,
+    /// Metadata summary for each of the four circadian slots.
+    pub slots: Vec<SoundClockSlotView>,
     /// Hydrated Time-of-Day mixes passing the play and distinctiveness gate.
     pub mixes: Vec<ClockTimeMixView>,
     /// Number of library tracks currently rested by caller's private skip learning.

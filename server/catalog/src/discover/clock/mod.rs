@@ -15,7 +15,9 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use droppedneedle_kernel::db::{Db, DbError};
-use droppedneedle_library::sound::{AlbumAllow, SoundIndex, SoundViewScope};
+use droppedneedle_library::sound::{
+    AlbumAllow, SoundError, SoundIndex, SoundSearch, SoundViewScope,
+};
 use jiff::Timestamp;
 use jiff::tz::TimeZone;
 use serde::{Deserialize, Serialize};
@@ -157,8 +159,7 @@ pub struct ListeningClock {
 pub struct ClockReadResult {
     pub clock: ListeningClock,
     /// True when stored `catalog_time_mixes` were missing, stale, or for a
-    /// different timezone (and no temporary `?tz=` override was given). Callers
-    /// may nudge `Due::nudge_mixes` asynchronously without writing inside GET.
+    /// different timezone (and no temporary `?tz=` override was given).
     pub needs_rebuild: bool,
 }
 
@@ -199,6 +200,9 @@ pub enum ClockError {
     /// Database read failure.
     #[error(transparent)]
     Db(#[from] DbError),
+    /// Sound index blocking CPU offload failure.
+    #[error(transparent)]
+    Sound(#[from] SoundError),
 }
 
 /// Parse and validate an IANA timezone name (rejecting `is_unknown()` and
@@ -246,7 +250,7 @@ pub(crate) async fn build_for_job(
     feedback: &Feedback,
     server_zone: &ServerZone,
     now_ms: i64,
-) -> Result<(String, String, Vec<BuiltTimeMix>), DbError> {
+) -> Result<(String, String, Vec<BuiltTimeMix>), ClockError> {
     let stored_tz = store::user_timezone(db, user_id).await?;
     let (tz, tz_name) = resolve_timezone(None, stored_tz.as_deref(), server_zone)
         .unwrap_or_else(|_| (server_zone.zone().clone(), server_zone.name().to_owned()));
@@ -257,20 +261,39 @@ pub(crate) async fn build_for_job(
     };
 
     let allow = resolve_allow(db, user_id, SoundViewScope::Mine, Arc::clone(&index)).await?;
-    let analyzed = build::analyze(plays, Some(index.as_ref()), &allow, &tz, now_ms);
-    if !matches!(analyzed.status, ClockStatus::Ready { .. }) {
+    let plays_owned = plays.to_vec();
+    let tz_owned = tz.clone();
+    let skips_owned = skips.clone();
+    let feedback_owned = feedback.clone();
+    let user_owned = user_id.to_owned();
+    let day_owned = day.clone();
+    let index_for_cpu = Arc::clone(&index);
+    let selections = SoundSearch::run_cpu(move || {
+        let analyzed = build::analyze(
+            &plays_owned,
+            Some(index_for_cpu.as_ref()),
+            &allow,
+            &tz_owned,
+            now_ms,
+        );
+        if !matches!(analyzed.status, ClockStatus::Ready { .. }) {
+            return Vec::new();
+        }
+        build::select_candidates(
+            &analyzed,
+            index_for_cpu.as_ref(),
+            &allow,
+            &skips_owned,
+            &feedback_owned,
+            &user_owned,
+            &day_owned,
+        )
+    })
+    .await?;
+    if selections.is_empty() {
         return Ok((tz_name, day, Vec::new()));
     }
 
-    let selections = build::select_candidates(
-        &analyzed,
-        index.as_ref(),
-        &allow,
-        skips,
-        feedback,
-        user_id,
-        &day,
-    );
     let all_ids = collect_selection_ids(&selections);
     let hydrated: HashMap<String, crate::discover::sql::MixLibraryTrack> =
         mixes::store::tracks_by_id(db, user_id, &all_ids)
@@ -289,9 +312,9 @@ pub(crate) async fn build_for_job(
 /// Strictly read-only Listening Clock evaluation for `GET /api/v3/sound/clock?tz=`.
 ///
 /// Performs ZERO SQLite writes. Uses persisted `catalog_time_mixes` (live-filtered
-/// through `Feedback` and `view`'s `LibraryView`) when fresh and matching the
-/// effective timezone, or computes mixes cleanly in memory and reports
-/// `needs_rebuild = true` when background persistence should refresh.
+/// through `SkipProfile`, `Feedback`, and `view`'s `LibraryView`) when fresh and
+/// matching the effective timezone, or computes mixes cleanly off Tokio workers
+/// and reports `needs_rebuild = true` when background persistence should refresh.
 pub async fn read_clock_for_user(
     db: &Db,
     view: &LibraryView,
@@ -316,17 +339,28 @@ pub async fn read_clock_for_user(
     } else {
         SoundViewScope::Mine
     };
-    let index = sound.as_ref();
-    let allow = match index {
+    let allow = match sound.as_ref() {
         Some(idx) => resolve_allow(db, user_id, scope, Arc::clone(idx)).await?,
         None => AlbumAllow::Empty,
     };
 
-    let mut analyzed = build::analyze(&plays, index.map(Arc::as_ref), &allow, &tz, now_ms);
+    let sound_for_analyze = sound.clone();
+    let allow_for_analyze = allow.clone();
+    let tz_for_analyze = tz.clone();
+    let mut analyzed = SoundSearch::run_cpu(move || {
+        build::analyze(
+            &plays,
+            sound_for_analyze.as_ref().map(Arc::as_ref),
+            &allow_for_analyze,
+            &tz_for_analyze,
+            now_ms,
+        )
+    })
+    .await?;
     let stored = store::kept_for_view(db, view).await?;
     let has_explicit_tz = explicit_tz.is_some_and(|raw| !raw.trim().is_empty());
 
-    let needs_rebuild = match (&analyzed.status, index.map(Arc::as_ref)) {
+    let needs_rebuild = match (&analyzed.status, sound.as_ref()) {
         (ClockStatus::Ready { .. }, Some(idx)) => {
             let expected_slots: HashSet<TimeSlot> =
                 analyzed.distinct_slots.iter().copied().collect();
@@ -341,10 +375,11 @@ pub async fn read_clock_for_user(
                 for kept in stored {
                     let mut mix = kept.mix;
                     mix.tracks.retain(|track| {
-                        !feedback.hides_album(
-                            track.release_group_mbid.as_deref(),
-                            track.artist_mbid.as_deref(),
-                        )
+                        !skips.is_rested(&track.local_track_id)
+                            && !feedback.hides_album(
+                                track.release_group_mbid.as_deref(),
+                                track.artist_mbid.as_deref(),
+                            )
                     });
                     if let Some(slot_summary) = analyzed.slots.get_mut(build::slot_index(mix.slot))
                     {
@@ -353,9 +388,25 @@ pub async fn read_clock_for_user(
                 }
                 false
             } else {
-                let selections = build::select_candidates(
-                    &analyzed, idx, &allow, &skips, &feedback, user_id, &day,
-                );
+                let idx_for_cpu = Arc::clone(idx);
+                let skips_for_cpu = skips.clone();
+                let feedback_for_cpu = feedback.clone();
+                let user_owned = user_id.to_owned();
+                let day_owned = day.clone();
+                let (returned_analyzed, selections) = SoundSearch::run_cpu(move || {
+                    let selections = build::select_candidates(
+                        &analyzed,
+                        idx_for_cpu.as_ref(),
+                        &allow,
+                        &skips_for_cpu,
+                        &feedback_for_cpu,
+                        &user_owned,
+                        &day_owned,
+                    );
+                    (analyzed, selections)
+                })
+                .await?;
+                analyzed = returned_analyzed;
                 let all_ids = collect_selection_ids(&selections);
                 let hydrated: HashMap<String, crate::discover::sql::MixLibraryTrack> =
                     mixes::store::tracks_by_id_in_view(db, view, &all_ids)
@@ -365,7 +416,7 @@ pub async fn read_clock_for_user(
                         .collect();
                 for sel in &selections {
                     if let Some(built) =
-                        build::assemble_slot_mix(sel, &hydrated, Some(idx), &feedback)
+                        build::assemble_slot_mix(sel, &hydrated, Some(idx.as_ref()), &feedback)
                     {
                         let slot_idx = build::slot_index(built.slot);
                         if let Some(slot_summary) = analyzed.slots.get_mut(slot_idx) {

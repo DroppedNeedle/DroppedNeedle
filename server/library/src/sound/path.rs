@@ -384,13 +384,18 @@ fn dp_journey(
         return vec![start_at, end_at];
     }
 
-    // Precompute M x M symmetric cosine distance matrix.
+    // Precompute M x M symmetric cosine distance matrix and penalty-free
+    // hop-cost lower bounds (`d^HOP_EXPONENT`).
     let mut dist = vec![0.0f32; m * m];
+    let mut dist_pow = vec![0.0f32; m * m];
     for i in 0..m {
         for j in (i + 1)..m {
             let d = index.between_indices(nodes[i], nodes[j]);
+            let dp = d.powf(HOP_EXPONENT);
             dist[i * m + j] = d;
             dist[j * m + i] = d;
+            dist_pow[i * m + j] = dp;
+            dist_pow[j * m + i] = dp;
         }
     }
 
@@ -427,13 +432,22 @@ fn dp_journey(
         index,
         &nodes,
         &dist,
+        &dist_pow,
         &neighbors,
         waypoints,
         strict_artist_cap,
     ) {
         return best;
     }
-    if let Some(best) = run_dp(index, &nodes, &dist, &neighbors, waypoints, usize::MAX) {
+    if let Some(best) = run_dp(
+        index,
+        &nodes,
+        &dist,
+        &dist_pow,
+        &neighbors,
+        waypoints,
+        usize::MAX,
+    ) {
         return best;
     }
     vec![start_at, end_at]
@@ -491,10 +505,12 @@ fn edge_cost(
     Some(eff.powf(HOP_EXPONENT))
 }
 
+#[allow(clippy::too_many_arguments)]
 fn run_dp(
     index: &SoundIndex,
     nodes: &[usize],
     dist: &[f32],
+    dist_pow: &[f32],
     neighbors: &[Vec<usize>],
     waypoints: usize,
     artist_cap: usize,
@@ -521,7 +537,17 @@ fn run_dp(
             }
             for &v in &neighbors[u] {
                 let track_v = &tracks[nodes[v]];
+                let min_step_cost = dist_pow[u * m + v];
                 for state in states {
+                    // Monotone O(1) lower-bound prune before `same_song` / `steps` scans:
+                    // penalties are non-negative, and `states` is sorted by ascending `cost`.
+                    if next_layer[v].len() == BEAM_WIDTH
+                        && next_layer[v]
+                            .last()
+                            .is_some_and(|worst| state.cost + min_step_cost >= worst.cost)
+                    {
+                        break;
+                    }
                     if state.steps.contains(&(v as u16)) {
                         continue;
                     }

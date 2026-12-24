@@ -76,9 +76,11 @@ fn tick(
         let changed = settings.has_changed().unwrap_or(true);
         settings.mark_unchanged();
         let stop = ctx.token();
+        let heartbeat = || ctx.heartbeat();
         if !tags_synced || changed {
-            match analysis.backfill_curated_tags(&|| stop.is_cancelled()) {
-                Ok(_) => tags_synced = true,
+            match analysis.backfill_curated_tags(&|| stop.is_cancelled(), &heartbeat) {
+                Ok(_) if !stop.is_cancelled() => tags_synced = true,
+                Ok(_) => {}
                 Err(SoundError::Busy(cause)) => {
                     tracing::info!(%cause, "curated sound tag backfill waits: the database is busy");
                 }
@@ -98,13 +100,15 @@ fn tick(
             )
         };
         let pass = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            analysis.pass(
+            analysis.pass_inner(
                 &mut sweep,
                 &mut engine,
                 &PACE,
                 &|| stop.is_cancelled(),
                 &busy,
                 &rest,
+                &heartbeat,
+                tags_synced,
             )
         }))
         .map_err(|_| TickError::new(SOUND_PANICKED, "sound analysis pass panicked"))?;

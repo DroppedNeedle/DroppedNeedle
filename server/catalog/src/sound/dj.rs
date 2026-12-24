@@ -25,9 +25,7 @@ const MAX_EXCLUDE: usize = 200;
 const MAX_TRACE_CHARS: usize = 48;
 /// Maximum blended score accepted by `Freeze` DJ.
 const FREEZE_CUT_OFF: f32 = 0.25;
-/// Primary acoustic pool cutoff for `DeepCut` DJ.
-const DEEP_CUT_PRIMARY: f32 = 0.15;
-/// Relaxed acoustic pool cutoff when primary yields fewer than `limit`.
+/// Maximum acoustic distance for the `DeepCut` DJ candidate pool.
 const DEEP_CUT_FALLBACK: f32 = 0.25;
 /// Bounded candidate pool size for `DeepCut` play-history seeks.
 const DEEP_CUT_POOL: usize = 250;
@@ -436,7 +434,7 @@ async fn freeze_picks(
                 {
                     continue;
                 }
-                let Some(cand_vec) = idx.track_vector(&track.track_id) else {
+                let Some(cand_vec) = idx.vector_at(pos) else {
                     continue;
                 };
                 let d_cur = unit_distance(cur_vec, cand_vec);
@@ -590,7 +588,7 @@ async fn deep_cut_picks(
                 {
                     continue;
                 }
-                let Some(cand_vec) = idx.track_vector(&track.track_id) else {
+                let Some(cand_vec) = idx.vector_at(pos) else {
                     continue;
                 };
                 let dist = unit_distance(cur_vec, cand_vec);
@@ -610,15 +608,7 @@ async fn deep_cut_picks(
                     .then_with(|| idx.tracks()[a.1].track_id.cmp(&idx.tracks()[b.1].track_id))
             };
             normal.sort_by(cmp);
-            let within_primary = normal
-                .iter()
-                .take_while(|(d, _)| *d <= DEEP_CUT_PRIMARY)
-                .count();
-            if within_primary >= limit {
-                normal.truncate(within_primary.min(DEEP_CUT_POOL));
-            } else {
-                normal.truncate(DEEP_CUT_POOL);
-            }
+            normal.truncate(DEEP_CUT_POOL);
             skits.sort_by(cmp);
             skits.truncate(DEEP_CUT_SKIT_FALLBACK_POOL);
             let map_pool = |v: Vec<(f32, usize)>| -> Vec<(String, usize)> {

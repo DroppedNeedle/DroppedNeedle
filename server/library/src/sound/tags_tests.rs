@@ -210,18 +210,25 @@ fn backfill_and_carry_forward_keep_stat_revision_parity() {
     // 6. keep_held 0-row vs 1-row guard + DROP_OLD_VERSIONS guard.
     db.write_blocking(Lane::Foreground, "test.keep_and_drop", |tx| {
         // Stale KEEP (stat_revision mismatch -> 0 rows) must NOT wipe existing tags.
-        let stale_changed = tx.prepare_cached(sql::KEEP.text())?.execute(params![
-            "t1",
-            "stale_rev",
-            old_ver,
-            "MSD_musicnn",
-            SoundOutcome::Undecodable,
-            Option::<Vec<u8>>::None,
-            Option::<Vec<u8>>::None,
-            0.0f64,
-            99i64,
-            CURATED_TAG_VERSION,
-        ])?;
+        let stale_changed = tx
+            .prepare_cached(sql::KEEP.text())?
+            .query_map(
+                params![
+                    "t1",
+                    "stale_rev",
+                    old_ver,
+                    "MSD_musicnn",
+                    SoundOutcome::Undecodable,
+                    Option::<Vec<u8>>::None,
+                    Option::<Vec<u8>>::None,
+                    0.0f64,
+                    99i64,
+                    CURATED_TAG_VERSION,
+                ],
+                |r| r.get::<_, i64>(0),
+            )?
+            .collect::<rusqlite::Result<Vec<_>>>()?
+            .len();
         assert_eq!(stale_changed, 0);
         if stale_changed > 0 {
             write_track_tags(tx, "t1", old_ver, "stale_rev", None)?;
@@ -236,18 +243,25 @@ fn backfill_and_carry_forward_keep_stat_revision_parity() {
     );
 
     db.write_blocking(Lane::Foreground, "test.keep_undecodable", |tx| {
-        let fresh_changed = tx.prepare_cached(sql::KEEP.text())?.execute(params![
-            "t1",
-            "sr1_moved",
-            old_ver,
-            "MSD_musicnn",
-            SoundOutcome::Undecodable,
-            Option::<Vec<u8>>::None,
-            Option::<Vec<u8>>::None,
-            0.0f64,
-            100i64,
-            CURATED_TAG_VERSION,
-        ])?;
+        let fresh_changed = tx
+            .prepare_cached(sql::KEEP.text())?
+            .query_map(
+                params![
+                    "t1",
+                    "sr1_moved",
+                    old_ver,
+                    "MSD_musicnn",
+                    SoundOutcome::Undecodable,
+                    Option::<Vec<u8>>::None,
+                    Option::<Vec<u8>>::None,
+                    0.0f64,
+                    100i64,
+                    CURATED_TAG_VERSION,
+                ],
+                |r| r.get::<_, i64>(0),
+            )?
+            .collect::<rusqlite::Result<Vec<_>>>()?
+            .len();
         assert_eq!(fresh_changed, 1);
         if fresh_changed > 0 {
             write_track_tags(tx, "t1", old_ver, "sr1_moved", None)?;

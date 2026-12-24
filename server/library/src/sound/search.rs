@@ -55,11 +55,17 @@ pub struct SoundSearch {
     settings: Live<SoundAnalysisSettings>,
     /// Moved by the analysis loop after every write that kept or dropped rows.
     changes: Arc<AtomicU64>,
+    /// Moved by the analysis loop before committing any in-place row update
+    /// (`ON CONFLICT DO UPDATE`) or old-version drop, forcing a full reload
+    /// instead of a `rowid > prev_newest` incremental delta.
+    full_reloads: Arc<AtomicU64>,
     /// Fast in-memory cache slot; never held across database reads.
     pub(crate) loaded: Arc<Mutex<Option<Loaded>>>,
     /// Serialises cold/incremental rebuilds without blocking cache reads or
     /// eviction on `loaded`.
     load_lock: Arc<Mutex<()>>,
+    /// Serialises cold 2D Sound Map builds without holding `loaded`.
+    map_lock: Arc<Mutex<()>>,
     loads: Arc<AtomicU64>,
 }
 
@@ -67,21 +73,25 @@ impl SoundSearch {
     /// A search over `db`, answering while `settings` has the switch on.
     #[must_use]
     pub fn new(db: Db, settings: Live<SoundAnalysisSettings>) -> Self {
-        Self::sharing(db, settings, Arc::default())
+        Self::sharing(db, settings, Arc::default(), Arc::default())
     }
 
-    /// A search that hears the analysis loop's writes through `changes`.
+    /// A search that hears the analysis loop's writes through `changes` and
+    /// in-place updates / drops through `full_reloads`.
     pub(crate) fn sharing(
         db: Db,
         settings: Live<SoundAnalysisSettings>,
         changes: Arc<AtomicU64>,
+        full_reloads: Arc<AtomicU64>,
     ) -> Self {
         Self {
             db,
             settings,
             changes,
+            full_reloads,
             loaded: Arc::default(),
             load_lock: Arc::default(),
+            map_lock: Arc::default(),
             loads: Arc::default(),
         }
     }
@@ -150,15 +160,52 @@ impl SoundSearch {
     }
 
     /// Public status counts over `library_sound_analyses` indexes (no admin
-    /// paths, no per-user data).
+    /// paths, no per-user data). Never cold-loads `SoundIndex` or bumps
+    /// `last_used`: reuses the resident album count when fresh, else runs an
+    /// indexed count query driven from `idx_library_sound_analyses_serving`.
     pub async fn status_counts(&self) -> Result<SoundStatusCounts, SoundError> {
         let enabled = self.enabled()?;
-        let row = self
+        let resident = {
+            let loaded = self.loaded.lock().unwrap_or_else(PoisonError::into_inner);
+            loaded.as_ref().map(|entry| {
+                let mapped = entry
+                    .index
+                    .albums()
+                    .iter()
+                    .filter(|album| album.analysed_count >= 1)
+                    .count() as u64;
+                (entry.mark, mapped)
+            })
+        };
+        let changes = self.changes.load(Ordering::Acquire);
+        let full_reloads = Arc::clone(&self.full_reloads);
+        let (row, albums_mapped) = self
             .db
-            .read("library.sound_status_counts", |conn| {
-                conn.prepare_cached(sql::ANALYSED_COUNTS.text())?
-                    .query_row([ANALYSIS_VERSION], sql::AnalysedCountsRow::read)
-                    .map_err(SoundError::from)
+            .read("library.sound_status_counts", move |conn| {
+                // Track and mapped-album counts at the serving version must agree on one WAL snapshot.
+                let row = conn
+                    .prepare_cached(sql::ANALYSED_COUNTS.text())?
+                    .query_row([ANALYSIS_VERSION], sql::AnalysedCountsRow::read)?;
+                let current_mark = SoundMark {
+                    enabled,
+                    catalog_revision: row.catalog_revision,
+                    newest_row: row.newest_row,
+                    changes,
+                    full_reloads: full_reloads.load(Ordering::Acquire),
+                };
+                let albums_mapped = if row.analysed_tracks <= 0 {
+                    0
+                } else if let Some((res_mark, mapped)) = resident
+                    && res_mark == current_mark
+                {
+                    mapped
+                } else {
+                    let count: i64 = conn
+                        .prepare_cached(sql::ANALYSED_ALBUM_COUNT.text())?
+                        .query_row([row.serving_version], |r| r.get(0))?;
+                    u64::try_from(count).unwrap_or(0)
+                };
+                Ok::<_, SoundError>((row, albums_mapped))
             })
             .await?;
         Ok(SoundStatusCounts {
@@ -166,6 +213,7 @@ impl SoundSearch {
             serving_version: row.serving_version,
             analysed_tracks: u64::try_from(row.analysed_tracks).unwrap_or(0),
             failed_tracks: u64::try_from(row.failed_tracks).unwrap_or(0),
+            albums_mapped,
         })
     }
 
@@ -183,11 +231,16 @@ impl SoundSearch {
                 .query_row([], sql::Mark::read)
                 .map_err(SoundError::from)
         })?;
+        // Read `full_reloads` AFTER the DB snapshot (writers bump it BEFORE
+        // commit) so any committed in-place update visible in `mark` is
+        // guaranteed to carry a newer `full_reloads`.
+        let full_reloads = self.full_reloads.load(Ordering::Acquire);
         Ok(SoundMark {
             enabled: self.switch() == Some(true),
             catalog_revision: mark.catalog_revision,
             newest_row: mark.newest_row,
             changes,
+            full_reloads,
         })
     }
 
@@ -359,6 +412,7 @@ impl SoundSearch {
             let can_extend = loaded.as_ref().is_some_and(|entry| {
                 entry.mark.enabled
                     && entry.mark.catalog_revision == mark.catalog_revision
+                    && entry.mark.full_reloads == mark.full_reloads
                     && mark.newest_row > entry.mark.newest_row
             });
             if can_extend {
@@ -462,10 +516,21 @@ impl SoundSearch {
         Ok(Some(index))
     }
 
-    /// Return the shared 2D Sound Map for `index`, computing it lazily outside
-    /// the cache lock on first demand and reusing it across all concurrent
-    /// callers until the index reloads or appends rows.
+    /// Return the shared 2D Sound Map for `index`, computing it lazily once
+    /// outside the cache lock (`map_lock` singleflights concurrent cold builds)
+    /// and cloning its `Arc<[MapPoint]>` handle in O(1) until the index reloads
+    /// or appends rows.
     fn cached_map_for(&self, index: &Arc<SoundIndex>) -> AlbumMap2D {
+        {
+            let loaded = self.loaded.lock().unwrap_or_else(PoisonError::into_inner);
+            if let Some(entry) = loaded.as_ref()
+                && Arc::ptr_eq(&entry.index, index)
+                && let Some(map) = entry.map_2d.as_ref()
+            {
+                return map.clone();
+            }
+        }
+        let _building = self.map_lock.lock().unwrap_or_else(PoisonError::into_inner);
         {
             let loaded = self.loaded.lock().unwrap_or_else(PoisonError::into_inner);
             if let Some(entry) = loaded.as_ref()
@@ -491,6 +556,14 @@ impl SoundSearch {
         crate::http::spawn_raw(work)
             .await
             .map_err(|error| SoundError::Failed(error.to_string()))?
+    }
+
+    /// Run pure CPU work over an already-held [`SoundIndex`] on the blocking
+    /// pool so callers never scan vectors on a Tokio async worker thread.
+    pub async fn run_cpu<T: Send + 'static>(
+        work: impl FnOnce() -> T + Send + 'static,
+    ) -> Result<T, SoundError> {
+        Self::run_blocking(move || Ok(work())).await
     }
 
     /// Async handle returning the current [`SoundIndex`] snapshot (`None` when off).
@@ -684,3 +757,7 @@ impl SoundSearch {
         .await
     }
 }
+
+#[cfg(test)]
+#[path = "search_tests.rs"]
+mod tests;

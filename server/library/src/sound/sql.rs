@@ -49,9 +49,14 @@ droppedneedle_kernel::sql! {
         no_current_row!(),
         ")"
     ));
+    /// Highest rowid currently in `library_sound_analyses`, read in O(log N)
+    /// before a `KEEP` batch so in-place `ON CONFLICT DO UPDATE` writes are
+    /// distinguished from pure inserts.
+    pub(super) MAX_ROWID = "SELECT COALESCE(MAX(rowid), 0) FROM library_sound_analyses";
     /// Keep track `?1`'s result at analysis version `?3` (`?4` to `?10`),
     /// only while its file is still at stat revision `?2`: a file the scan
-    /// has read again since is analysed again instead.
+    /// has read again since is analysed again instead. Returns the written
+    /// `rowid` so callers can tell an in-place update from a new insert.
     pub(super) KEEP = "INSERT INTO library_sound_analyses \
                        (local_track_id, analysis_version, stat_revision, model, outcome, \
                        vector, tags, analysed_seconds, analysed_at, tags_indexed_version) \
@@ -62,7 +67,8 @@ droppedneedle_kernel::sql! {
                        outcome = excluded.outcome, vector = excluded.vector, \
                        tags = excluded.tags, analysed_seconds = excluded.analysed_seconds, \
                        analysed_at = excluded.analysed_at, \
-                       tags_indexed_version = excluded.tags_indexed_version";
+                       tags_indexed_version = excluded.tags_indexed_version \
+                       RETURNING rowid";
     /// Drop every row of another analysis version than `?1`, once every
     /// indexed track under the library folders `?2` (a JSON array of root
     /// ids) has a row at `?1` (for any bytes): until then the old rows keep
@@ -215,10 +221,12 @@ droppedneedle_kernel::sql! {
         + " WHERE s.analysis_version = ?1 AND s.outcome = 'analysed' \
             AND +t.availability = 'indexed' ORDER BY s.local_track_id";
     /// Newly analysed tracks at version `?1` inserted after rowid `?2`, for
-    /// incremental index updates while analysis is running.
+    /// incremental index updates while analysis is running. Unary `+` on
+    /// `analysis_version`/`outcome` keeps SQLite seeking `INTEGER PRIMARY KEY
+    /// (rowid>?)` directly instead of scanning `idx_library_sound_analyses_serving`.
     pub(super) SEARCH_TRACKS_SINCE = SEARCH_TRACK_SELECT
-        + " WHERE s.analysis_version = ?1 AND s.rowid > ?2 AND s.outcome = 'analysed' \
-            AND +t.availability = 'indexed' ORDER BY s.local_track_id";
+        + " WHERE +s.analysis_version = ?1 AND s.rowid > ?2 AND +s.outcome = 'analysed' \
+            AND +t.availability = 'indexed' ORDER BY s.rowid";
     pub(super) row SearchTrack for [SEARCH_TRACKS, SEARCH_TRACKS_SINCE] {
         track_id: String,
         vector: Vec<u8>,
@@ -325,8 +333,9 @@ droppedneedle_kernel::sql! {
         album_title: Option<String>,
         duration_seconds: Option<f64>,
     }
-    /// Analysed and failed row counts at the serving version, read strictly from
-    /// `library_sound_analyses` indexes (zero `local_tracks` scan).
+    /// Analysed and failed row counts at the serving version plus the cache
+    /// mark fields, read strictly from `library_sound_analyses` indexes and
+    /// `library_catalog_revision` (zero `local_tracks` scan).
     pub(super) ANALYSED_COUNTS = "WITH v AS (SELECT COALESCE(MAX(analysis_version), ?1) AS version \
                                   FROM library_sound_analyses WHERE analysis_version <> ?1) \
                                   SELECT (SELECT version FROM v) AS serving_version, \
@@ -335,12 +344,27 @@ droppedneedle_kernel::sql! {
                                    AND outcome = 'analysed') AS analysed_tracks, \
                                   (SELECT COUNT(*) FROM library_sound_analyses \
                                    WHERE analysis_version = (SELECT version FROM v) \
-                                   AND outcome <> 'analysed') AS failed_tracks";
+                                   AND outcome <> 'analysed') AS failed_tracks, \
+                                  COALESCE((SELECT value FROM library_catalog_revision \
+                                   WHERE singleton = 1), 0) AS catalog_revision, \
+                                  COALESCE((SELECT MAX(rowid) FROM library_sound_analyses), 0) \
+                                   AS newest_row";
     pub(super) row AnalysedCountsRow for [ANALYSED_COUNTS] {
         serving_version: i64,
         analysed_tracks: i64,
         failed_tracks: i64,
+        catalog_revision: i64,
+        newest_row: i64,
     }
+    /// Distinct albums with at least one valid analysed track at serving
+    /// version `?1`, driven from `idx_library_sound_analyses_serving` with PK
+    /// seeks on `local_tracks` (used when `SoundIndex` is not resident).
+    pub(super) ANALYSED_ALBUM_COUNT = "SELECT COUNT(DISTINCT t.local_album_id) \
+                                       FROM library_sound_analyses s \
+                                       JOIN local_tracks t ON t.id = s.local_track_id \
+                                       AND t.stat_revision = s.stat_revision \
+                                       WHERE s.analysis_version = ?1 AND s.outcome = 'analysed' \
+                                       AND +t.availability = 'indexed'";
     /// Carry a track's sound analysis forward across a publish whose audio
     /// payload stayed byte-identical, only when the row matches the previous
     /// stat revision.

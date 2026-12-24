@@ -30,7 +30,6 @@ use droppedneedle_library::sound::{SoundError, SoundSearch, SoundViewScope};
 
 use crate::artwork::ArtworkService;
 use crate::discover::clock::{ClockError, ClockSound, read_clock_for_user};
-use crate::discover::due::Due;
 use crate::local::store::LocalCatalog;
 use crate::local::stores::StoreError;
 use crate::local::view::LibraryView;
@@ -41,11 +40,11 @@ pub use models::{
     ClockMixTrackView, ClockTimeMixView, DjDiscoverTrack, DjPick, DjPickKind, DjPicksRequest,
     DjPicksResponse, JourneyRequest, JourneyResponse, JourneyStepItem, QueueDjMode,
     SimilarAlbumByEarItem, SimilarAlbumsByEarQuery, SimilarAlbumsByEarResponse, SoundClockQuery,
-    SoundClockResponse, SoundMapAlbumDetail, SoundMapInspectRequest, SoundMapInspectResponse,
-    SoundMapRegion, SoundMapResponse, SoundMapTracksRequest, SoundMapTracksResponse,
-    SoundStatusResponse, SoundStatusState, SoundTagSummary, SoundTagTracksQuery,
-    SoundTagTracksResponse, SoundTaggedTrackItem, SoundTagsQuery, SoundTagsResponse,
-    SoundTrackItem, SoundViewQuery,
+    SoundClockResponse, SoundClockSlotView, SoundMapAlbumDetail, SoundMapInspectRequest,
+    SoundMapInspectResponse, SoundMapRegion, SoundMapResponse, SoundMapTracksRequest,
+    SoundMapTracksResponse, SoundStatusResponse, SoundStatusState, SoundTagSummary,
+    SoundTagTracksQuery, SoundTagTracksResponse, SoundTaggedTrackItem, SoundTagsQuery,
+    SoundTagsResponse, SoundTrackItem, SoundViewQuery,
 };
 
 /// Shared concrete dependencies for Sound Hub & Queue DJ routes.
@@ -63,8 +62,6 @@ pub struct SoundDeps {
     pub sound_analysis: Live<SoundAnalysisSettings>,
     /// Live YouTube playback switch for Scout Tier 1 vs Tier 2 selection.
     pub youtube: Live<YouTubeConnection>,
-    /// Background scheduler nudge handle for stale Listening Clock mixes.
-    pub due: Arc<Due>,
     /// Kernel wall clock.
     pub clock: Arc<dyn Clock>,
     /// Server default timezone for Listening Clock fallback.
@@ -141,6 +138,7 @@ impl From<ClockError> for SoundApiError {
         match err {
             ClockError::InvalidTimezone(msg) => Self::InvalidInput(msg),
             ClockError::Db(db) => Self::from(db),
+            ClockError::Sound(sound) => Self::from(sound),
         }
     }
 }
@@ -169,8 +167,8 @@ impl From<SoundApiError> for ApiError {
 }
 
 /// `GET /api/v3/sound/clock?tz=<iana>`: strictly read-only evaluation of
-/// caller's private Listening Clock (`S2-5`), hydrating playable track metadata
-/// and nudging `discover.mixes` asynchronously when persisted mixes are stale.
+/// caller's private Listening Clock (`S2-5`), performing zero SQLite writes
+/// and hydrating playable track metadata for top-level `mixes`.
 pub(crate) async fn clock(
     deps: &SoundDeps,
     caller: &Principal,
@@ -197,10 +195,6 @@ pub(crate) async fn clock(
     )
     .await?;
 
-    if result.needs_rebuild {
-        deps.due.nudge_mixes(caller.user_id()).await;
-    }
-
     let mut all_track_ids: Vec<String> = Vec::new();
     for slot in &result.clock.slots {
         if let Some(mix) = &slot.mix {
@@ -211,14 +205,22 @@ pub(crate) async fn clock(
     }
     let hydrated = map::hydrate_tracks(deps, caller, SoundViewScope::Mine, &all_track_ids).await?;
 
+    let mut slots: Vec<SoundClockSlotView> = Vec::with_capacity(result.clock.slots.len());
     let mut mixes: Vec<ClockTimeMixView> = Vec::new();
-    for slot in &result.clock.slots {
-        let Some(mix) = &slot.mix else {
+    for slot in result.clock.slots {
+        slots.push(SoundClockSlotView {
+            slot: slot.slot,
+            play_count: slot.play_count,
+            distinct_tracks: slot.distinct_tracks,
+            active: slot.active,
+            top_tags: slot.top_tags,
+        });
+        let Some(mix) = slot.mix else {
             continue;
         };
         let tracks: Vec<ClockMixTrackView> = mix
             .tracks
-            .iter()
+            .into_iter()
             .filter_map(|track| {
                 let item = hydrated.get(&track.local_track_id)?;
                 Some(ClockMixTrackView {
@@ -239,11 +241,11 @@ pub(crate) async fn clock(
             })
             .collect();
         mixes.push(ClockTimeMixView {
-            id: mix.id.clone(),
+            id: mix.id,
             slot: mix.slot,
-            name: mix.name.clone(),
-            day: mix.day.clone(),
-            top_tags: mix.top_tags.clone(),
+            name: mix.name,
+            day: mix.day,
+            top_tags: mix.top_tags,
             tracks,
         });
     }
@@ -253,7 +255,7 @@ pub(crate) async fn clock(
         timezone: result.clock.timezone,
         current_slot: result.clock.current_slot,
         hourly_plays: result.clock.hourly_plays.to_vec(),
-        slots: result.clock.slots,
+        slots,
         mixes,
         rested_track_count: result.clock.rested_track_count,
     })

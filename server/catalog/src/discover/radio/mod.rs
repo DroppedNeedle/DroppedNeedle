@@ -65,13 +65,14 @@ use crate::discover::models::{
     RadioSeedItem, RadioSeedKind, SectionItem, SectionKind,
 };
 use crate::discover::ports::{BoxFuture, ProviderFailure, RadioFailure};
+use crate::local::models::LibraryViewKind;
 use crate::local::view::LibraryView;
 use crate::metadata::Catalog;
 use crate::metadata::error::CatalogError;
 use droppedneedle_kernel::clock::Clock;
 use droppedneedle_kernel::runtime_config::Live;
 use droppedneedle_kernel::runtime_config::secret_sections::{AdvancedSettings, YouTubeConnection};
-use droppedneedle_library::sound::{SoundError, SoundSearch};
+use droppedneedle_library::sound::{SoundError, SoundSearch, SoundViewScope};
 use droppedneedle_providers::error::ProviderError;
 use droppedneedle_providers::musicbrainz::is_valid_mbid;
 use droppedneedle_providers::preview::{PreviewClient, PreviewTrack};
@@ -1082,6 +1083,12 @@ impl LiveRadio {
                 .map_err(store)?
         };
         let search = self.sound.clone();
+        let user_id = view.user_id().to_owned();
+        let scope = if view.kind() == LibraryViewKind::Server {
+            SoundViewScope::Server
+        } else {
+            SoundViewScope::Mine
+        };
         let seeds = seeds.to_vec();
         let excluded = excluded.clone();
         let skip_penalties = skip_penalties.clone();
@@ -1100,6 +1107,7 @@ impl LiveRadio {
             {
                 return Ok(None);
             }
+            let allow = search.allow_for_user_id(&user_id, scope, &index)?;
             // "Not this artist" holds on a station too, except for the
             // artists the station itself grows from.
             let own: HashSet<String> = seeds
@@ -1117,7 +1125,9 @@ impl LiveRadio {
                 skip_penalties: &skip_penalties,
                 sound_only,
             };
-            Ok::<_, SoundError>(Some(sound::station(&index, &seeds, &steering, count)))
+            Ok::<_, SoundError>(Some(sound::station_in(
+                &index, &seeds, &steering, &allow, count,
+            )))
         })
         .await;
         let found = match searched {

@@ -342,18 +342,20 @@ impl Coverage {
 
 /// A cheap answer to "has the analysis changed", read without walking a
 /// table. It differs whenever [`super::SoundAnalysis::vectors`] could answer
-/// differently: this process kept or dropped rows (`changes`), a row was
+/// differently: this process kept or dropped rows (`changes`), updated an
+/// existing row in place or dropped old versions (`full_reloads`), a row was
 /// added (`newest_row`, its rowid), a commit changed catalog rows, such as
 /// a scan reading a file again (its row stops counting) or a track going
 /// (its row goes with it) (`catalog_revision`), or the switch moved
-/// (`enabled`). A restart starts `changes` again, so a reader keeps its
-/// mark in memory only.
+/// (`enabled`). A restart starts `changes` and `full_reloads` again, so a
+/// reader keeps its mark in memory only.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SoundMark {
     pub enabled: bool,
     pub catalog_revision: i64,
     pub newest_row: i64,
     pub changes: u64,
+    pub full_reloads: u64,
 }
 
 /// The last file found not analysable, where it lies below its library
@@ -500,6 +502,7 @@ pub struct SoundStatusCounts {
     pub serving_version: i64,
     pub analysed_tracks: u64,
     pub failed_tracks: u64,
+    pub albums_mapped: u64,
 }
 
 /// Interned artist entry inside [`super::SoundIndex`].

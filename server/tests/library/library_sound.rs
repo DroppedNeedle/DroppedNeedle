@@ -353,3 +353,214 @@ fn sound_index_evicts_after_idle_ttl_and_reloads_cleanly() {
     assert_eq!(reloaded.len(), 1);
     assert_eq!(search.loads(), 2);
 }
+
+/// Editing an already-analysed track on disk invalidates its row via `stat_revision`;
+/// when it is later re-analysed in-place (`ON CONFLICT DO UPDATE`, preserving its old
+/// `rowid <= prev_newest`) alongside a newly inserted track (`rowid > prev_newest`),
+/// `SoundSearch::index()` must pick up BOTH tracks on the next read.
+#[tokio::test]
+async fn in_place_reanalysis_is_not_skipped_by_incremental_reload() {
+    use std::time::{Duration, Instant};
+
+    use droppedneedle_kernel::db::{Db, Lane};
+    use droppedneedle_kernel::runtime_config::secret_sections::{LibraryRoot, TypedLibrary};
+    use droppedneedle_kernel::runtime_config::sections::SoundAnalysisSettings;
+    use droppedneedle_library::sound::{
+        EMBEDDING, Pace, SoundEngine, Sweep, TAG_COUNT, TrackSound, Unanalysed,
+    };
+    use droppedneedle_library::tags::TrackFile;
+
+    struct StubEngine {
+        next_dim: std::cell::Cell<usize>,
+    }
+
+    impl SoundEngine for StubEngine {
+        fn ensure_loaded(&mut self) -> Result<(), String> {
+            Ok(())
+        }
+        fn unload(&mut self) {}
+        fn analyse_file(
+            &self,
+            _file: TrackFile<'_>,
+            _deadline: Instant,
+            _stop: &dyn Fn() -> bool,
+        ) -> Result<TrackSound, Unanalysed> {
+            let dim = self.next_dim.get() % EMBEDDING;
+            self.next_dim.set(dim + 1);
+            let mut vector = vec![0.0f32; EMBEDDING];
+            vector[dim] = 1.0;
+            Ok(TrackSound {
+                vector,
+                tags: vec![10u8; TAG_COUNT],
+                patches: 1,
+                seconds: 10.0,
+            })
+        }
+    }
+
+    let dir = crate::common::ScratchDir::new("sound-inplace-reload");
+    let music_dir = dir.join("music");
+    std::fs::create_dir_all(&music_dir).unwrap();
+    let f1 = music_dir.join("a.flac");
+    let f2 = music_dir.join("b.flac");
+    std::fs::write(&f1, b"audio-v1").unwrap();
+    let m1 = std::fs::metadata(&f1).unwrap();
+    let mtime_ns = |m: &std::fs::Metadata| {
+        use std::os::unix::fs::MetadataExt;
+        m.mtime() * 1_000_000_000 + m.mtime_nsec()
+    };
+
+    let db_path = dir.join("app.db");
+    crate::common::migrated_db(&db_path);
+    let db = Db::open_for_tests(&db_path).unwrap();
+    let platform = crate::common::TestPlatform::on(&db, &dir).build().await;
+    platform
+        .settings
+        .save_secret_blocking(TypedLibrary {
+            library_roots: vec![LibraryRoot {
+                id: "r1".to_owned(),
+                label: "Music".to_owned(),
+                path: music_dir.to_string_lossy().into_owned(),
+                ..LibraryRoot::default()
+            }],
+            ..TypedLibrary::default()
+        })
+        .unwrap();
+    platform
+        .settings
+        .save_blocking(SoundAnalysisSettings {
+            sound_analysis_enabled: true,
+            sound_analysis_paused: false,
+        })
+        .unwrap();
+
+    let f1_str = f1.to_string_lossy().into_owned();
+    let f1_size = m1.len() as i64;
+    let f1_mtime = mtime_ns(&m1);
+    db.write_blocking(Lane::Foreground, "seed.tr1", |tx| {
+        tx.execute_batch(
+            "INSERT INTO local_artists (id, display_name, folded_name, kind, created_at, updated_at)
+               VALUES ('ar1', 'Artist', 'artist', 'person', 1, 1);
+             INSERT INTO local_albums (id, root_id, grouping_key, title, title_folded,
+               album_artist_id, grouping_source, created_at, updated_at)
+               VALUES ('al1', 'r1', 'g1', 'Album', 'album', 'ar1', 'automatic', 1, 1);",
+        )?;
+        tx.execute(
+            "INSERT INTO local_tracks
+               (id, local_album_id, root_id, file_path, relative_path, path_hash,
+                file_size_bytes, file_mtime_ns, stat_revision, title, title_folded,
+                album_title, album_title_folded, file_format, ingest_source, imported_at,
+                membership_source)
+             VALUES ('tr1', 'al1', 'r1', ?1, 'a.flac', 'h1', ?2, ?3, 'sr1', 'Song 1',
+                     'song 1', 'Album', 'album', 'flac', 'scan', 1, 'automatic')",
+            rusqlite::params![f1_str, f1_size, f1_mtime],
+        )?;
+        tx.execute(
+            "INSERT INTO library_loudness_measurements
+               (local_track_id, stat_revision, outcome, measured_at)
+             VALUES ('tr1', 'sr1', 'unmeasurable', 1)",
+            [],
+        )?;
+        Ok::<_, droppedneedle_kernel::db::DbError>(())
+    })
+    .unwrap();
+
+    let (library, _) = crate::common::library::library_at(&platform);
+    let analysis = library.sound.clone();
+    let mut sweep = Sweep::default();
+    let mut engine = StubEngine {
+        next_dim: std::cell::Cell::new(0),
+    };
+    let unpaced = Pace {
+        min_rest: Duration::ZERO,
+        rest_per_spent: 0.0,
+    };
+
+    // 1. Initial analysis of tr1 (gets rowid = 1).
+    let report = analysis
+        .pass(
+            &mut sweep,
+            &mut engine,
+            &unpaced,
+            &|| false,
+            &|| false,
+            &|_| true,
+        )
+        .expect("initial pass");
+    assert_eq!(report.kept, 1, "{report:?}");
+    let idx1 = analysis.search().index().unwrap().expect("idx1");
+    assert_eq!(idx1.len(), 1);
+    assert!(idx1.track("tr1").is_some());
+
+    // 2. Edit tr1 on disk -> scan updates stat_revision to sr2 and bumps catalog_revision.
+    //    Also add brand-new tr2 on disk.
+    std::fs::write(&f1, b"audio-v2-edited").unwrap();
+    std::fs::write(&f2, b"audio-tr2").unwrap();
+    let m1_v2 = std::fs::metadata(&f1).unwrap();
+    let m2 = std::fs::metadata(&f2).unwrap();
+    let f2_str = f2.to_string_lossy().into_owned();
+    db.write_blocking(Lane::Foreground, "edit.tr1.add.tr2", |tx| {
+        tx.execute(
+            "UPDATE local_tracks SET file_size_bytes = ?1, file_mtime_ns = ?2, stat_revision = 'sr2'
+             WHERE id = 'tr1'",
+            rusqlite::params![m1_v2.len() as i64, mtime_ns(&m1_v2)],
+        )?;
+        tx.execute(
+            "UPDATE library_loudness_measurements SET stat_revision = 'sr2' WHERE local_track_id = 'tr1'",
+            [],
+        )?;
+        tx.execute(
+            "INSERT INTO local_tracks
+               (id, local_album_id, root_id, file_path, relative_path, path_hash,
+                file_size_bytes, file_mtime_ns, stat_revision, title, title_folded,
+                album_title, album_title_folded, file_format, ingest_source, imported_at,
+                membership_source)
+             VALUES ('tr2', 'al1', 'r1', ?1, 'b.flac', 'h2', ?2, ?3, 'sr1', 'Song 2',
+                     'song 2', 'Album', 'album', 'flac', 'scan', 2, 'automatic')",
+            rusqlite::params![f2_str, m2.len() as i64, mtime_ns(&m2)],
+        )?;
+        tx.execute(
+            "INSERT INTO library_loudness_measurements
+               (local_track_id, stat_revision, outcome, measured_at)
+             VALUES ('tr2', 'sr1', 'unmeasurable', 2)",
+            [],
+        )?;
+        tx.execute(
+            "INSERT INTO library_catalog_revision (singleton, value) VALUES (1, 1)
+             ON CONFLICT (singleton) DO UPDATE SET value = value + 1",
+            [],
+        )?;
+        Ok::<_, droppedneedle_kernel::db::DbError>(())
+    })
+    .unwrap();
+
+    // Load index while tr1 is stale -> excludes tr1 (len == 0), newest_row == 1.
+    let idx2 = analysis.search().index().unwrap().expect("idx2");
+    assert_eq!(idx2.len(), 0);
+
+    // 3. Re-analyse tr1 in-place (preserves rowid = 1!) AND insert tr2 (rowid = 2) in one pass.
+    let report2 = analysis
+        .pass(
+            &mut sweep,
+            &mut engine,
+            &unpaced,
+            &|| false,
+            &|| false,
+            &|_| true,
+        )
+        .expect("reanalysis pass");
+    assert_eq!(report2.kept, 2, "{report2:?}");
+
+    // 4. Next index read MUST include BOTH tr1 (re-analysed in-place) AND tr2!
+    let idx3 = analysis.search().index().unwrap().expect("idx3");
+    assert_eq!(
+        idx3.len(),
+        2,
+        "must include both in-place re-analysed tr1 and new tr2"
+    );
+    assert!(
+        idx3.track("tr1").is_some(),
+        "in-place re-analysed tr1 must be present"
+    );
+    assert!(idx3.track("tr2").is_some(), "new tr2 must be present");
+}

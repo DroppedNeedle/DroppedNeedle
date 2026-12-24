@@ -11,6 +11,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::f32::consts::TAU;
+use std::sync::Arc;
 
 use super::EMBEDDING;
 use super::scope::AlbumAllow;
@@ -39,10 +40,11 @@ pub(crate) struct MapPoint {
     pub(crate) primary_tag: u8,
 }
 
-/// Shared immutable 2D layout cached inside `SoundIndex::map_2d`.
+/// Shared immutable 2D layout cached alongside the resident `SoundIndex`.
+/// Backed by `Arc<[MapPoint]>` so cache hits clone in O(1) with zero allocation.
 #[derive(Debug, Clone)]
 pub struct AlbumMap2D {
-    pub(crate) points: Vec<MapPoint>,
+    pub(crate) points: Arc<[MapPoint]>,
 }
 
 /// One organic spatial region label computed per caller via TF-IDF over
@@ -102,24 +104,26 @@ impl AlbumMap2D {
 
         let n = eligible.len();
         if n == 0 {
-            return Self { points: Vec::new() };
+            return Self {
+                points: Arc::from([]),
+            };
         }
         if n == 1 {
             let a = eligible[0];
             return Self {
-                points: vec![MapPoint {
+                points: Arc::from([MapPoint {
                     album_idx: a,
                     x: 32_768,
                     y: 32_768,
                     primary_tag: MapLabelTag::primary_for_raw(index.album_mean_tags(a as usize)),
-                }],
+                }]),
             };
         }
         if n == 2 {
             let a0 = eligible[0];
             let a1 = eligible[1];
             return Self {
-                points: vec![
+                points: Arc::from([
                     MapPoint {
                         album_idx: a0,
                         x: 16_384,
@@ -136,7 +140,7 @@ impl AlbumMap2D {
                             index.album_mean_tags(a1 as usize),
                         ),
                     },
-                ],
+                ]),
             };
         }
 
@@ -273,7 +277,7 @@ impl AlbumMap2D {
         // 6. 15-iteration 32 x 32 spatial-grid overlap repulsion.
         repel_overlaps(&mut xs, &mut ys);
 
-        let points = eligible
+        let points: Vec<MapPoint> = eligible
             .into_iter()
             .enumerate()
             .map(|(i, album_idx)| MapPoint {
@@ -286,7 +290,9 @@ impl AlbumMap2D {
             })
             .collect();
 
-        Self { points }
+        Self {
+            points: Arc::from(points),
+        }
     }
 }
 
@@ -636,7 +642,7 @@ pub fn project_with_map(
     let mut visible_points: Vec<MapPoint> = Vec::with_capacity(cap);
     let mut artist_remap: HashMap<u32, u32> = HashMap::new();
 
-    for &pt in &map.points {
+    for &pt in map.points.iter() {
         if !allow.allows(pt.album_idx) {
             continue;
         }

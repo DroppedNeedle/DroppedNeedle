@@ -432,6 +432,15 @@ impl SoundIndex {
         &self.vectors[at * EMBEDDING..(at + 1) * EMBEDDING]
     }
 
+    /// Normalised 200-dim embedding vector for dense track index `pos`, when in bounds.
+    #[inline]
+    #[must_use]
+    pub fn vector_at(&self, pos: usize) -> Option<&[f32]> {
+        let start = pos.checked_mul(EMBEDDING)?;
+        let end = start.checked_add(EMBEDDING)?;
+        self.vectors.get(start..end)
+    }
+
     /// Normalised 200-dim embedding vector for `track_id`, when analysed.
     #[must_use]
     pub fn track_vector(&self, track_id: &str) -> Option<&[f32]> {

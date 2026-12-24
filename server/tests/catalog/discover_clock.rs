@@ -672,16 +672,30 @@ async fn clock_and_skips_enforce_s2_5_isolation_and_divergence_gate() {
         "fresh stored time mixes need no rebuild"
     );
 
-    // Live Feedback + LibraryView filtering on read:
+    // Live Feedback + LibraryView + SkipProfile filtering on read:
     // - Hide album m1 via Feedback::no on release_group_mbid -> m1 drops immediately!
     // - Remove album alb-m2 from Ada's library view -> m2 drops immediately!
+    // - Rest track m3 via 2 recent explicit skips -> m3 drops live from stored_fresh mix!
     insert(
         &db,
-        "INSERT INTO catalog_discover_feedback (user_id, target, target_mbid_lower, kind, created_at) \
-         VALUES ('ada', 'album', '11111111-0000-4000-8000-000000000001', 'no', 1); \
-         INSERT INTO library_user_albums (user_id, local_album_id, state, changed_at) \
-         VALUES ('ada', 'alb-m2', 'removed', 1);"
-            .to_owned(),
+        format!(
+            "INSERT INTO catalog_discover_feedback (user_id, target, target_mbid_lower, kind, created_at) \
+             VALUES ('ada', 'album', '11111111-0000-4000-8000-000000000001', 'no', 1); \
+             INSERT INTO library_user_albums (user_id, local_album_id, state, changed_at) \
+             VALUES ('ada', 'alb-m2', 'removed', 1); \
+             INSERT INTO media_playback_events \
+               (id, user_id, local_track_id, track_name, artist_name, source, client, \
+                started_at, ended_at, listened_ms, duration_ms, ended_by, came_from, counted) \
+             VALUES \
+               ('sk-live-1', 'ada', 'm3', 'Morning 3', 'Morning Artist', 'local', 'web', \
+                {}, {}, 15000, 200000, 'skipped', 'library', 0), \
+               ('sk-live-2', 'ada', 'm3', 'Morning 3', 'Morning Artist', 'local', 'web', \
+                {}, {}, 15000, 200000, 'skipped', 'library', 0);",
+            now_ms - 120_000,
+            now_ms - 105_000,
+            now_ms - 60_000,
+            now_ms - 45_000,
+        ),
     )
     .await;
     let filtered = read_clock_for_user(
@@ -714,6 +728,13 @@ async fn clock_and_skips_enforce_s2_5_isolation_and_divergence_gate() {
             .iter()
             .any(|t| t.local_track_id == "m2"),
         "LibraryView removal must live-filter stored time mix on read"
+    );
+    assert!(
+        !morning_filtered
+            .tracks
+            .iter()
+            .any(|t| t.local_track_id == "m3"),
+        "newly rested skip track m3 must be excluded live when serving stored_fresh clock mix"
     );
 
     // AppListJobs publishes DiscoverList::TimeMix(Morning) and TimeMix(LateNight) when sound is ON,

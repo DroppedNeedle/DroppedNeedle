@@ -59919,65 +59919,6 @@
           }
         }
       },
-      "ClockMixTrack": {
-        "type": "object",
-        "description": "One track on a Time-of-Day mix.",
-        "required": [
-          "kind",
-          "local_track_id",
-          "album_id",
-          "title",
-          "artist_name"
-        ],
-        "properties": {
-          "album_id": {
-            "type": "string"
-          },
-          "album_title": {
-            "type": [
-              "string",
-              "null"
-            ]
-          },
-          "artist_mbid": {
-            "type": [
-              "string",
-              "null"
-            ]
-          },
-          "artist_name": {
-            "type": "string"
-          },
-          "duration_seconds": {
-            "type": [
-              "number",
-              "null"
-            ],
-            "format": "double"
-          },
-          "file_format": {
-            "type": [
-              "string",
-              "null"
-            ]
-          },
-          "kind": {
-            "$ref": "#/components/schemas/TimeMixTrackKind"
-          },
-          "local_track_id": {
-            "type": "string"
-          },
-          "release_group_mbid": {
-            "type": [
-              "string",
-              "null"
-            ]
-          },
-          "title": {
-            "type": "string"
-          }
-        }
-      },
       "ClockMixTrackView": {
         "type": "object",
         "description": "One hydrated track inside a Time-of-Day mix on `GET /api/v3/sound/clock`.",
@@ -60061,51 +60002,6 @@
             ],
             "format": "int64",
             "description": "Track number within the disc (> 0), when known."
-          }
-        }
-      },
-      "ClockSlotSummary": {
-        "type": "object",
-        "description": "Summary of one of the four circadian slots.",
-        "required": [
-          "slot",
-          "play_count",
-          "distinct_tracks",
-          "active",
-          "top_tags"
-        ],
-        "properties": {
-          "active": {
-            "type": "boolean"
-          },
-          "distinct_tracks": {
-            "type": "integer",
-            "format": "int32",
-            "minimum": 0
-          },
-          "mix": {
-            "oneOf": [
-              {
-                "type": "null"
-              },
-              {
-                "$ref": "#/components/schemas/ClockTimeMix"
-              }
-            ]
-          },
-          "play_count": {
-            "type": "integer",
-            "format": "int32",
-            "minimum": 0
-          },
-          "slot": {
-            "$ref": "#/components/schemas/TimeSlot"
-          },
-          "top_tags": {
-            "type": "array",
-            "items": {
-              "type": "string"
-            }
           }
         }
       },
@@ -60200,44 +60096,6 @@
           }
         ],
         "description": "Honest 3-state Listening Clock readiness status."
-      },
-      "ClockTimeMix": {
-        "type": "object",
-        "description": "One populated Time-of-Day mix.",
-        "required": [
-          "id",
-          "slot",
-          "name",
-          "day",
-          "top_tags",
-          "tracks"
-        ],
-        "properties": {
-          "day": {
-            "type": "string"
-          },
-          "id": {
-            "type": "string"
-          },
-          "name": {
-            "type": "string"
-          },
-          "slot": {
-            "$ref": "#/components/schemas/TimeSlot"
-          },
-          "top_tags": {
-            "type": "array",
-            "items": {
-              "type": "string"
-            }
-          },
-          "tracks": {
-            "type": "array",
-            "items": {
-              "$ref": "#/components/schemas/ClockMixTrack"
-            }
-          }
-        }
       },
       "ClockTimeMixView": {
         "type": "object",
@@ -97293,9 +97151,9 @@
           "slots": {
             "type": "array",
             "items": {
-              "$ref": "#/components/schemas/ClockSlotSummary"
+              "$ref": "#/components/schemas/SoundClockSlotView"
             },
-            "description": "Summary for each of the four circadian slots."
+            "description": "Metadata summary for each of the four circadian slots."
           },
           "status": {
             "$ref": "#/components/schemas/ClockStatus",
@@ -97304,6 +97162,46 @@
           "timezone": {
             "type": "string",
             "description": "Effective IANA timezone name used to bucket plays."
+          }
+        }
+      },
+      "SoundClockSlotView": {
+        "type": "object",
+        "description": "Metadata summary for one circadian slot on `GET /api/v3/sound/clock`\n(hydrated tracks live solely in top-level `mixes` to avoid duplicating payloads).",
+        "required": [
+          "slot",
+          "play_count",
+          "distinct_tracks",
+          "active",
+          "top_tags"
+        ],
+        "properties": {
+          "active": {
+            "type": "boolean",
+            "description": "Whether this slot cleared the play/distinctiveness gate and has a mix."
+          },
+          "distinct_tracks": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Distinct analysed tracks played in this discrete slot.",
+            "minimum": 0
+          },
+          "play_count": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Analysed plays falling in this discrete slot over the last 365 days.",
+            "minimum": 0
+          },
+          "slot": {
+            "$ref": "#/components/schemas/TimeSlot",
+            "description": "Circadian time window."
+          },
+          "top_tags": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Top descriptive sound tags for this window."
           }
         }
       },

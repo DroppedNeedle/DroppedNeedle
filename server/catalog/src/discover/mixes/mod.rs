@@ -49,7 +49,9 @@ use droppedneedle_kernel::jobs::BoxFuture;
 use droppedneedle_kernel::jobs::queue::{JobCtx, JobError, JobHandler, JobKind, KindSpec, Outcome};
 use droppedneedle_kernel::runtime_config::Live;
 use droppedneedle_kernel::runtime_config::secret_sections::YouTubeConnection;
-use droppedneedle_library::sound::{SoundError, SoundIndex, SoundSearch, SoundTrack};
+use droppedneedle_library::sound::{
+    AlbumAllow, SoundError, SoundIndex, SoundSearch, SoundTrack, SoundViewScope,
+};
 use droppedneedle_library::tags::loudness::BlockSummary;
 use rusqlite::Transaction;
 
@@ -325,37 +327,37 @@ fn centre(own: &[LibraryTrack]) -> Vec<(String, f64)> {
         .collect()
 }
 
-/// For each group, the library tracks by other artists nearest its sound,
-/// nearest first, leaving out artists the person hid and rested tracks,
-/// demoting skipped tracks by their skip penalty.
+/// Compact per-group inputs moved onto the blocking sound pool for [`by_sound`].
+struct SoundGroupInput {
+    artists: HashSet<String>,
+    own_ids: HashSet<String>,
+    centre: Vec<(String, f64)>,
+}
+
+/// For each group, the library tracks within `allow` by other artists nearest
+/// its sound, nearest first, leaving out artists the person hid and rested
+/// tracks, demoting skipped tracks by their skip penalty.
 fn by_sound(
-    groups: &[Group],
-    own: &[Vec<LibraryTrack>],
+    groups: &[SoundGroupInput],
     index: &SoundIndex,
+    allow: &AlbumAllow,
     feedback: &Feedback,
     skips: &SkipProfile,
 ) -> Vec<Vec<String>> {
     groups
         .iter()
-        .zip(own)
-        .map(|(group, own)| {
-            let artists: HashSet<&str> = group
-                .artists
-                .iter()
-                .map(|artist| artist.artist_mbid.as_str())
-                .collect();
-            let own_ids: HashSet<&str> = own.iter().map(|track| track.id.as_str()).collect();
+        .map(|group| {
             let skip = |track: &SoundTrack| {
-                own_ids.contains(track.track_id.as_str())
+                group.own_ids.contains(&track.track_id)
                     || skips.is_rested(&track.track_id)
                     || track
                         .artist_mbid
                         .as_deref()
-                        .is_some_and(|artist| artists.contains(artist))
+                        .is_some_and(|artist| group.artists.contains(artist))
                     || feedback.hides_artist(track.artist_mbid.as_deref())
             };
             let mut found = index
-                .near(&centre(own), SOUND_MOST * WINDOW, &skip)
+                .near_in(&group.centre, allow, SOUND_MOST * WINDOW, &skip)
                 .unwrap_or_default();
             found.sort_by(|a, b| {
                 let da = a.distance + skips.penalty(&a.track_id);
@@ -469,7 +471,12 @@ impl MixJobs {
             &inner.timezone,
             now_ms,
         )
-        .await?;
+        .await
+        .map_err(|err| match err {
+            clock::ClockError::Db(db) => MixError::from(db),
+            clock::ClockError::Sound(sound) => MixError::Sound(sound),
+            clock::ClockError::InvalidTimezone(msg) => MixError::Sound(SoundError::Failed(msg)),
+        })?;
         // The day's mixes are what their app playlists play.
         let (due, user) = (Arc::clone(&inner.due), user_id.to_owned());
         let complete = move |tx: &Transaction| {
@@ -545,9 +552,31 @@ impl MixJobs {
             }
         }
         unweigh_phases(&mut own, phase_artists);
-        let sound = match index {
-            Some(index) => by_sound(&groups, &own, index, feedback, skips),
-            None => vec![Vec::new(); groups.len()],
+        let sound = if index.is_some() {
+            let group_inputs: Vec<SoundGroupInput> = groups
+                .iter()
+                .zip(&own)
+                .map(|(group, own)| SoundGroupInput {
+                    artists: group
+                        .artists
+                        .iter()
+                        .map(|artist| artist.artist_mbid.clone())
+                        .collect(),
+                    own_ids: own.iter().map(|track| track.id.clone()).collect(),
+                    centre: centre(own),
+                })
+                .collect();
+            let feedback_owned = feedback.clone();
+            let skips_owned = skips.clone();
+            self.inner
+                .sound
+                .query_index_for_user(user_id, SoundViewScope::Mine, move |index, allow| {
+                    by_sound(&group_inputs, index, allow, &feedback_owned, &skips_owned)
+                })
+                .await?
+                .unwrap_or_else(|| vec![Vec::new(); groups.len()])
+        } else {
+            vec![Vec::new(); groups.len()]
         };
         let mut sound = self
             .sound_tracks(user_id, sound, &weights, skips, index)

@@ -156,6 +156,7 @@ async fn kept_stored(
 ) -> Result<(Vec<sql::KeptTimeMixRow>, Vec<sql::StoredTimeMixTrackRow>), DbError> {
     let user = user_id.to_owned();
     db.read("discover.clock.kept_stored", move |conn| {
+        // TIME_MIXES_KEPT and TIME_MIX_TRACKS_STORED share one WAL snapshot so headers and rows agree.
         let headers = conn
             .prepare_cached(sql::TIME_MIXES_KEPT.text())?
             .query_map([&user], sql::KeptTimeMixRow::read)?

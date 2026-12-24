@@ -160,7 +160,7 @@ impl LivePreviews {
             if let Some(cached) = Self::cached_lookup(&self.cache, &key, Instant::now()) {
                 return Ok(cached);
             }
-            let flight_key = format!("{}\0{}", key.0, key.1);
+            let flight_key = format!("{}:{}:{}", key.0.len(), key.0, key.1);
             let client = self.client.clone();
             let cache = Arc::clone(&self.cache);
             let artist_owned = artist.to_owned();

@@ -302,6 +302,23 @@ async fn scout_respects_may_play_and_feedback() {
             10.0,
             &[(28, 205), (4, 195), (17, 190)],
         )?;
+        // Mid-distance unplayed Deep Cut (34 deg -> d = 1 - cos(34 deg) = 0.171, between 0.15 and 0.25).
+        insert_album_track(
+            tx,
+            "ar_deep_mid",
+            "Mid Deep Artist",
+            None,
+            "al_deep_mid",
+            "Mid Deep Album",
+            None,
+            "t_deep_mid",
+            "Mid Deep Cut Song",
+            1,
+            1,
+            225.0,
+            34.0,
+            &[(28, 200), (17, 190)],
+        )?;
         insert_album_track(
             tx,
             "ar_skit",
@@ -596,6 +613,7 @@ async fn scout_respects_may_play_and_feedback() {
             "al_seed",
             "al_smooth",
             "al_deep",
+            "al_deep_mid",
             "al_skit",
             "al_lowrated",
             "al_rested",
@@ -727,7 +745,13 @@ async fn scout_respects_may_play_and_feedback() {
     .await
     .expect("seed sound_dj fixtures");
 
-    // 2. GET /api/v3/sound/status (enabled) - no admin paths or private data.
+    // 2. GET /api/v3/sound/status (enabled) - no admin paths or private data,
+    //    and MUST NOT cold-load SoundIndex into RAM!
+    app.state().catalog.sound.sound_search.release();
+    assert!(
+        !app.state().catalog.sound.sound_search.is_loaded(),
+        "SoundIndex starts unloaded before status check"
+    );
     let (status, body) = api(
         &app,
         &ada.authorization,
@@ -740,6 +764,10 @@ async fn scout_respects_may_play_and_feedback() {
     assert_eq!(body["enabled"], json!(true), "{body}");
     assert!(body["analysed_count"].as_u64().unwrap_or(0) >= 15, "{body}");
     assert!(body["albums_mapped"].as_u64().unwrap_or(0) >= 10, "{body}");
+    assert!(
+        !app.state().catalog.sound.sound_search.is_loaded(),
+        "GET /api/v3/sound/status must not cold-load SoundIndex into RAM"
+    );
     let serialized = body.to_string();
     assert!(
         !serialized.contains("/music/") && !serialized.contains("relative_path"),
@@ -994,6 +1022,36 @@ async fn scout_respects_may_play_and_feedback() {
     );
     assert_eq!(body["picks"][0]["trace"], json!("Unplayed · matches feel"));
 
+    // 6b. Deep Cut fallback pool (0.15 < d <= 0.25): when closer tracks (d <= 0.15)
+    //     are all played (t_smooth) or below min_rating (t_lowrated), unplayed
+    //     t_deep_mid at d = 0.171 must still be selected (no premature truncation!).
+    let (status, body) = api(
+        &app,
+        &ada.authorization,
+        "POST",
+        "/api/v3/sound/dj/picks",
+        Some(json!({
+            "mode": "deep_cut",
+            "current_track_id": "t_seed",
+            "exclude_track_ids": ["t_deep", "t_member", "t_b1"],
+            "min_rating": 4,
+            "limit": 1
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let deep_mid_ids: Vec<&str> = body["picks"]
+        .as_array()
+        .expect("deep mid picks")
+        .iter()
+        .filter_map(|p| p["track"]["track_id"].as_str())
+        .collect();
+    assert_eq!(
+        deep_mid_ids,
+        vec!["t_deep_mid"],
+        "Deep Cut must not truncate 0.15 < d <= 0.25 candidates before play/rating filtering: {body}"
+    );
+
     // 7. Lineage: band-link 1-hop + neighbour fallback.
     let (status, body) = api(
         &app,
@@ -1221,7 +1279,8 @@ async fn scout_respects_may_play_and_feedback() {
     assert_eq!(sim_albums[0]["release_group_mbid"], Value::Null);
     assert_eq!(sim_albums[0]["art_missing"], json!(true));
 
-    // 12. GET /api/v3/sound/clock is strictly read-only & S2-5 isolated.
+    // 12. GET /api/v3/sound/clock is strictly read-only (0 SQLite writes/commits,
+    //     0 discover.mixes jobs enqueued), S2-5 isolated, and does not duplicate tracks in slots[].
     let (status, _) = api(
         &app,
         &ada.authorization,
@@ -1231,6 +1290,112 @@ async fn scout_respects_may_play_and_feedback() {
     )
     .await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
+
+    // Seed Ready morning (08:00 UTC) and late-night (01:00 UTC) plays for ada with no stored
+    // catalog_time_mixes so read_clock_for_user sees needs_rebuild=true.
+    let ada_clock_id = ada.user_id.clone();
+    let recent_day_ms = (now_ms / 86_400_000 - 2) * 86_400_000;
+    app.seed_tx(move |tx| -> Result<(), rusqlite::Error> {
+        tx.execute(
+            "INSERT OR REPLACE INTO user_listening_prefs (user_id, timezone, updated_at) \
+             VALUES (?1, 'UTC', 1)",
+            [&ada_clock_id],
+        )?;
+        let morning_tracks = [
+            ("t_seed", "al_seed", "ar_seed"),
+            ("t_smooth", "al_smooth", "ar_smooth"),
+            ("t_deep", "al_deep", "ar_deep"),
+            ("t_member", "al_member", "ar_member"),
+            ("t_b1", "al_b1", "ar_b1"),
+        ];
+        let night_tracks = [
+            ("t_neigh_seed", "al_neigh_seed", "ar_neigh_seed"),
+            ("t_neigh_hit", "al_neigh_hit", "ar_neigh_hit"),
+            ("t_b3", "al_b3", "ar_b3"),
+            ("t_far", "al_far", "ar_far"),
+            ("t_unm1_a", "al_unm1", "ar_unm1"),
+        ];
+        for i in 0..10usize {
+            let (tid, aid, arid) = morning_tracks[i % morning_tracks.len()];
+            tx.execute(
+                "INSERT INTO library_play_history \
+                 (id, user_id, local_track_id, local_album_id, local_artist_id, track_name, artist_name, played_at) \
+                 VALUES (?1, ?2, ?3, ?4, ?5, 'Morning', 'Artist', ?6)",
+                rusqlite::params![
+                    format!("clk-m-{i}"),
+                    &ada_clock_id,
+                    tid,
+                    aid,
+                    arid,
+                    recent_day_ms + 8 * 3_600_000 + (i as i64) * 60_000,
+                ],
+            )?;
+            let (tid, aid, arid) = night_tracks[i % night_tracks.len()];
+            tx.execute(
+                "INSERT INTO library_play_history \
+                 (id, user_id, local_track_id, local_album_id, local_artist_id, track_name, artist_name, played_at) \
+                 VALUES (?1, ?2, ?3, ?4, ?5, 'Night', 'Artist', ?6)",
+                rusqlite::params![
+                    format!("clk-n-{i}"),
+                    &ada_clock_id,
+                    tid,
+                    aid,
+                    arid,
+                    recent_day_ms + 3_600_000 + (i as i64) * 60_000,
+                ],
+            )?;
+        }
+        Ok(())
+    })
+    .await
+    .expect("seed ready clock plays for ada");
+
+    let commits_before_clock = *app.state().catalog.sound.db.commits().borrow();
+    let (status, ada_clock_default) =
+        api(&app, &ada.authorization, "GET", "/api/v3/sound/clock", None).await;
+    assert_eq!(status, StatusCode::OK, "{ada_clock_default}");
+    assert_eq!(
+        *app.state().catalog.sound.db.commits().borrow(),
+        commits_before_clock,
+        "GET /api/v3/sound/clock must perform ZERO SQLite commits"
+    );
+    let mix_jobs: i64 = app
+        .state()
+        .catalog
+        .sound
+        .db
+        .read("check_no_clock_mix_jobs", |conn| {
+            conn.query_row(
+                "SELECT COUNT(*) FROM durable_jobs WHERE kind = 'discover.mixes'",
+                [],
+                |row| row.get(0),
+            )
+            .map_err(droppedneedle_kernel::db::DbError::from)
+        })
+        .await
+        .expect("count mix jobs");
+    assert_eq!(
+        mix_jobs, 0,
+        "GET /api/v3/sound/clock must not enqueue discover.mixes jobs"
+    );
+    assert_eq!(
+        ada_clock_default["status"]["state"],
+        json!("ready"),
+        "{ada_clock_default}"
+    );
+    assert!(
+        !ada_clock_default["mixes"]
+            .as_array()
+            .expect("mixes array")
+            .is_empty(),
+        "Ready clock should include hydrated top-level mixes: {ada_clock_default}"
+    );
+    for slot in ada_clock_default["slots"].as_array().expect("slots array") {
+        assert!(
+            slot.get("mix").is_none(),
+            "SoundClockResponse.slots must carry metadata only (no duplicate mix payload): {slot}"
+        );
+    }
 
     let (status, ada_clock) = api(
         &app,

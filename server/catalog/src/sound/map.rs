@@ -2,7 +2,6 @@
 //! Similar Albums by Ear, and shared view-scoped track/album hydration helpers.
 
 use std::collections::{HashMap, HashSet};
-use std::sync::Arc;
 
 use droppedneedle_auth::Principal;
 use droppedneedle_kernel::db::DbError;
@@ -279,20 +278,7 @@ pub(super) async fn status(deps: &SoundDeps) -> Result<SoundStatusResponse, Soun
     let analysed_count = counts.analysed_tracks;
     let remaining_count =
         total_tracks.saturating_sub(counts.analysed_tracks + counts.failed_tracks);
-    let albums_mapped = if analysed_count == 0 {
-        0
-    } else {
-        deps.sound_search
-            .index_snapshot()
-            .await?
-            .map_or(0, |index| {
-                index
-                    .albums()
-                    .iter()
-                    .filter(|album| album.analysed_count >= 1)
-                    .count() as u64
-            })
-    };
+    let albums_mapped = counts.albums_mapped;
     let paused = settings.sound_analysis_paused;
     let state = if remaining_count > 0 {
         SoundStatusState::Indexing
@@ -410,30 +396,51 @@ pub(super) async fn map_inspect(
 
     deps.require_enabled()?;
     let scope = req.view.unwrap_or(SoundViewScope::Mine);
-    let index = deps
-        .sound_search
-        .index_snapshot()
-        .await?
-        .ok_or(SoundApiError::SoundOff)?;
-
     let mut hydrated = hydrate_albums(deps, caller, scope, &ordered_ids).await?;
 
-    let wanted_indices: HashSet<u32> = ordered_ids
+    let hydrated_ids: Vec<String> = ordered_ids
         .iter()
         .filter(|id| hydrated.contains_key(*id))
-        .filter_map(|id| index.album_index(id))
+        .cloned()
         .collect();
-    let (index, sample_map) = if wanted_indices.is_empty() {
-        (index, HashMap::new())
-    } else {
-        deps.sound_search
-            .query_index(move |idx| {
-                let samples = sample_tracks_for_albums(idx, &wanted_indices);
-                (Arc::clone(idx), samples)
-            })
-            .await?
-            .ok_or(SoundApiError::SoundOff)?
-    };
+    let mut sound_info: HashMap<String, (u32, Vec<CuratedSoundTag>, Option<String>)> =
+        if hydrated_ids.is_empty() {
+            HashMap::new()
+        } else {
+            deps.sound_search
+                .query_index(move |idx| {
+                    let mut id_to_idx: Vec<(String, u32)> = Vec::with_capacity(hydrated_ids.len());
+                    let mut wanted_indices: HashSet<u32> =
+                        HashSet::with_capacity(hydrated_ids.len());
+                    for id in hydrated_ids {
+                        if let Some(album_idx) = idx.album_index(&id) {
+                            wanted_indices.insert(album_idx);
+                            id_to_idx.push((id, album_idx));
+                        }
+                    }
+                    let sample_map = if wanted_indices.is_empty() {
+                        HashMap::new()
+                    } else {
+                        sample_tracks_for_albums(idx, &wanted_indices)
+                    };
+                    let mut info = HashMap::with_capacity(id_to_idx.len());
+                    for (id, album_idx) in id_to_idx {
+                        let sa = idx.album(album_idx);
+                        let mask = idx.album_curated_mask(album_idx as usize);
+                        info.insert(
+                            id,
+                            (
+                                sa.analysed_count,
+                                tags_from_mask(mask),
+                                sample_map.get(&album_idx).cloned(),
+                            ),
+                        );
+                    }
+                    info
+                })
+                .await?
+                .ok_or(SoundApiError::SoundOff)?
+        };
 
     // If caller is restricted under `view=server`, check `MAY_PLAY` on sample
     // tracks of albums outside their library so `playable` matches playback.
@@ -446,8 +453,7 @@ pub(super) async fn map_inspect(
                 if *place == LibraryPlace::Yours {
                     return None;
                 }
-                let album_idx = index.album_index(id)?;
-                sample_map.get(&album_idx).cloned()
+                sound_info.get(id).and_then(|(_, _, sample)| sample.clone())
             })
             .collect();
         if check_ids.is_empty() {
@@ -470,18 +476,9 @@ pub(super) async fn map_inspect(
         let Some((row, place, art_missing)) = hydrated.remove(&id) else {
             continue;
         };
-        let (analysed_count, top_tags, sample_track_id) = match index.album_index(&id) {
-            Some(album_idx) => {
-                let sa = index.album(album_idx);
-                let mask = index.album_curated_mask(album_idx as usize);
-                (
-                    sa.analysed_count,
-                    tags_from_mask(mask),
-                    sample_map.get(&album_idx).cloned(),
-                )
-            }
-            None => (0, Vec::new(), None),
-        };
+        let (analysed_count, top_tags, sample_track_id) = sound_info
+            .remove(&id)
+            .unwrap_or_else(|| (0, Vec::new(), None));
         let playable = match scope {
             SoundViewScope::Mine => true,
             SoundViewScope::Server => {

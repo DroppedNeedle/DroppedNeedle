@@ -198,7 +198,6 @@ impl CatalogSetup {
             sound_search: sound,
             sound_analysis: settings.live(),
             youtube: settings.live(),
-            due: discover.due.clone(),
             clock: Arc::clone(&platform.clock),
             timezone: zone.clone(),
         };

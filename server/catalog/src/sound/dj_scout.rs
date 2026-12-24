@@ -88,7 +88,10 @@ pub(super) async fn scout_picks(
 ) -> Result<DjPicksResponse, SoundApiError> {
     let now_ms = deps.clock.now_ms();
     let limit = req.limit.unwrap_or(2);
-    let youtube_enabled = deps.youtube.read().is_some_and(|yt| yt.enabled);
+    let youtube_enabled = deps
+        .youtube
+        .read()
+        .is_some_and(|yt| yt.enabled && yt.api_enabled && !yt.api_key.expose().trim().is_empty());
     let include_previews = req.include_previews.unwrap_or(true);
     let feedback = Feedback::load(&deps.db, caller.user_id(), now_ms).await?;
 
@@ -168,7 +171,7 @@ pub(super) async fn scout_picks(
                 if fb.hides_album(album.release_group_mbid.as_deref(), artist_mbid) {
                     continue;
                 }
-                let Some(cand_vec) = idx.track_vector(&track.track_id) else {
+                let Some(cand_vec) = idx.vector_at(pos) else {
                     continue;
                 };
                 let dist = unit_distance(cur_vec, cand_vec);

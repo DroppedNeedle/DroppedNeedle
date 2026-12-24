@@ -16737,13 +16737,15 @@ fn upgrade_0243_to_0244_and_explain_plans() {
 
     // EXPLAIN QUERY PLAN assertions for all 5 new indexes.
     let plan_of = |query: &str| -> Vec<String> {
-        connection
+        let mut stmt = connection
             .prepare(&format!("EXPLAIN QUERY PLAN {query}"))
-            .unwrap()
-            .query_map([], |row| row.get::<_, String>(3))
-            .unwrap()
-            .collect::<Result<Vec<_>, _>>()
-            .unwrap()
+            .unwrap();
+        let mut rows = stmt.raw_query();
+        let mut out = Vec::new();
+        while let Some(row) = rows.next().unwrap() {
+            out.push(row.get::<_, String>(3).unwrap());
+        }
+        out
     };
 
     let serving = plan_of(
@@ -16759,6 +16761,59 @@ fn upgrade_0243_to_0244_and_explain_plans() {
     assert!(
         serving.iter().all(|line| !line.contains("TEMP B-TREE")),
         "serving scan must not use temp B-tree: {serving:?}"
+    );
+
+    let since_sql = droppedneedle_library::test_support::statement_files()
+        .into_iter()
+        .flat_map(|file| file.declared)
+        .find_map(|declared| match declared {
+            Declared::Statement(one)
+                if one.name() == "droppedneedle_library::sound::sql::SEARCH_TRACKS_SINCE" =>
+            {
+                Some(one.text().to_owned())
+            }
+            _ => None,
+        })
+        .expect("SEARCH_TRACKS_SINCE registered");
+    let since_plan = plan_of(&since_sql);
+    assert!(
+        since_plan
+            .iter()
+            .any(|line| line.contains("INTEGER PRIMARY KEY (rowid>?)")),
+        "SEARCH_TRACKS_SINCE must seek INTEGER PRIMARY KEY (rowid>?): {since_plan:?}"
+    );
+    assert!(
+        since_plan
+            .iter()
+            .all(|line| !line.contains("idx_library_sound_analyses_serving")
+                && !line.contains("TEMP B-TREE")),
+        "SEARCH_TRACKS_SINCE must not scan idx_library_sound_analyses_serving or sort: {since_plan:?}"
+    );
+
+    let albums_sql = droppedneedle_library::test_support::statement_files()
+        .into_iter()
+        .flat_map(|file| file.declared)
+        .find_map(|declared| match declared {
+            Declared::Statement(one)
+                if one.name() == "droppedneedle_library::sound::sql::ANALYSED_ALBUM_COUNT" =>
+            {
+                Some(one.text().to_owned())
+            }
+            _ => None,
+        })
+        .expect("ANALYSED_ALBUM_COUNT registered");
+    let albums_plan = plan_of(&albums_sql);
+    assert!(
+        albums_plan
+            .iter()
+            .any(|line| line.contains("idx_library_sound_analyses_serving")),
+        "ANALYSED_ALBUM_COUNT must drive from idx_library_sound_analyses_serving: {albums_plan:?}"
+    );
+    assert!(
+        albums_plan
+            .iter()
+            .all(|line| !line.contains("SCAN local_tracks") && !line.contains("SCAN t")),
+        "ANALYSED_ALBUM_COUNT must not scan local_tracks: {albums_plan:?}"
     );
 
     let failed = plan_of(

@@ -1671,11 +1671,14 @@ async fn by_ear_suggestions(
     }
     let user_id = view.user_id();
     let now_ms = deps.clock.now_ms();
-    let Ok(skips) =
-        crate::discover::skips::SkipProfile::load(deps.catalog.db(), user_id, now_ms).await
-    else {
-        return Vec::new();
-    };
+    let skips =
+        match crate::discover::skips::SkipProfile::load(deps.catalog.db(), user_id, now_ms).await {
+            Ok(skips) => skips,
+            Err(error) => {
+                tracing::warn!(%error, "by_ear suggestions skipped: skip profile read failed");
+                return Vec::new();
+            }
+        };
     let scope = if view.kind() == super::models::LibraryViewKind::Server {
         droppedneedle_library::sound::SoundViewScope::Server
     } else {
@@ -1683,7 +1686,7 @@ async fn by_ear_suggestions(
     };
     let seed_owned = seed.to_owned();
     let want = cap.min(BY_EAR_SUGGESTIONS);
-    let Ok(Some(picked_ids)) = deps
+    let picked_ids = match deps
         .sound
         .query_index_for_user(user_id, scope, move |index, allow| {
             let Some(seed_track) = index.track(&seed_owned) else {
@@ -1700,14 +1703,23 @@ async fn by_ear_suggestions(
                 .collect::<Vec<String>>()
         })
         .await
-    else {
-        return Vec::new();
+    {
+        Ok(Some(ids)) => ids,
+        Ok(None) => return Vec::new(),
+        Err(error) => {
+            tracing::warn!(%error, "by_ear suggestions skipped: sound search failed");
+            return Vec::new();
+        }
     };
     if picked_ids.is_empty() {
         return Vec::new();
     }
-    let Ok(mut by_id) = deps.catalog.tracks_for_ids(&picked_ids).await else {
-        return Vec::new();
+    let mut by_id = match deps.catalog.tracks_for_ids(&picked_ids).await {
+        Ok(by_id) => by_id,
+        Err(error) => {
+            tracing::warn!(%error, "by_ear suggestions skipped: track hydration failed");
+            return Vec::new();
+        }
     };
     picked_ids
         .into_iter()
