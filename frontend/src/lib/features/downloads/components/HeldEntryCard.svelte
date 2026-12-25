@@ -168,12 +168,20 @@
 	const mismatchCount = $derived(files.filter(fileHasDiffEvidence).length);
 	const singleHasDiff = $derived(single && files[0] ? fileHasDiffEvidence(files[0]) : false);
 	const audioSummary = $derived(single ? null : summarizeHeldFilesAudio(files));
+	// An admin sees everyone's held entries: say whose request this is, by the
+	// display name they chose (never their login name).
+	const owner = $derived(
+		authStore.isAdmin && entry.user_id && entry.user_id !== authStore.user?.id
+			? `For ${entry.user_name ?? 'No display name'}`
+			: null
+	);
 	const subtitle = $derived(
 		[
 			entry.artist_name,
 			`${files.length} ${files.length === 1 ? 'file' : 'files'}`,
 			audioSummary,
-			ORIGINS[entry.origin]
+			ORIGINS[entry.origin],
+			owner
 		]
 			.filter(Boolean)
 			.join(' · ')

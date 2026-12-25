@@ -415,6 +415,9 @@ pub struct Entry {
     pub id: i64,
     /// `None` for import-folder work, which only admins see.
     pub user_id: Option<String>,
+    /// The owner's display name as other users see it; `None` for
+    /// import-folder work.
+    pub user_name: Option<String>,
     pub origin: EntryOrigin,
     pub group_key: String,
     pub release_group_mbid: Option<String>,
@@ -454,6 +457,7 @@ impl Entry {
             retry_at: row.get(12)?,
             has_resolved_files: row.get(13)?,
             is_loose_unit: row.get(14)?,
+            user_name: row.get(15)?,
             files: Vec::new(),
         })
     }

@@ -22444,6 +22444,13 @@ export interface components {
             release_group_mbid?: string | null;
             /** @description `held` while it waits, `placing` while an action runs on it. */
             state: components["schemas"]["EntryState"];
+            /** @description The account that owns the held files; `None` for import-folder work. */
+            user_id?: string | null;
+            /**
+             * @description The owner's display name as other users see it; `None` for
+             *     import-folder work.
+             */
+            user_name?: string | null;
         };
         /**
          * @description What a person can do with one held file, besides listening and
@@ -28167,6 +28174,13 @@ export interface components {
                 release_group_mbid?: string | null;
                 /** @description `held` while it waits, `placing` while an action runs on it. */
                 state: components["schemas"]["EntryState"];
+                /** @description The account that owns the held files; `None` for import-folder work. */
+                user_id?: string | null;
+                /**
+                 * @description The owner's display name as other users see it; `None` for
+                 *     import-folder work.
+                 */
+                user_name?: string | null;
             }[];
             /** @description Pass back as `cursor` for the next page; null on the last. */
             next_cursor: string | null;

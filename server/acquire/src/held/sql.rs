@@ -1,20 +1,25 @@
 //! The statements of the held list (`acquire_held_entries`,
 //! `acquire_held_files`).
 
+use droppedneedle_auth::shown_name;
 use droppedneedle_kernel::db::statement::ListLen;
 
 droppedneedle_kernel::sql! {
     /// The entry states that still wait for a person: the one meaning of
     /// an open entry.
     pub fragment OPEN = "('held', 'placing')";
-    /// Every entry column, in the order `Entry::from_row` reads them.
+    /// Every entry column, in the order `Entry::from_row` reads them. The
+    /// owner's display name is read from `auth_users` for attribution only;
+    /// import-folder entries belong to no user and get NULL.
     pub(super) fragment ENTRY_ROW = "SELECT e.id, e.user_id, e.origin, e.group_key, \
              e.release_group_mbid, e.recording_mbid, e.drop_item_id, e.artist_name, \
              e.album_title, e.state, e.created_at, e.expires_at, e.retry_at, \
              EXISTS (SELECT 1 FROM acquire_held_files o \
                  WHERE o.entry_id = e.id AND o.state != 'held'), \
              COALESCE((SELECT i.folder_name = 'Loose tracks' FROM drop_import_items i \
-                 WHERE i.id = e.drop_item_id), 0) \
+                 WHERE i.id = e.drop_item_id), 0), \
+             (SELECT " + (shown_name!("u")) + " FROM auth_users u WHERE u.id = e.user_id) \
+                 AS user_name \
              FROM acquire_held_entries e";
     /// Every file column, in the order `HeldFile::from_row` reads them.
     pub(super) fragment FILE_ROW = "SELECT id, entry_id, root, path, original_name, release_mbid, \

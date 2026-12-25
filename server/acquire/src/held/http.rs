@@ -219,6 +219,11 @@ impl HeldFileResponse {
 #[derive(Debug, Clone, Serialize, ToSchema)]
 pub struct HeldEntryResponse {
     pub id: i64,
+    /// The account that owns the held files; `None` for import-folder work.
+    pub user_id: Option<String>,
+    /// The owner's display name as other users see it; `None` for
+    /// import-folder work.
+    pub user_name: Option<String>,
     pub origin: EntryOrigin,
     /// `held` while it waits, `placing` while an action runs on it.
     pub state: EntryState,
@@ -279,6 +284,8 @@ impl From<Entry> for HeldEntryResponse {
             bulk_importable,
             forensic_summary,
             id: entry.id,
+            user_id: entry.user_id,
+            user_name: entry.user_name,
             origin: entry.origin,
             state: entry.state,
             release_group_mbid: entry.release_group_mbid,

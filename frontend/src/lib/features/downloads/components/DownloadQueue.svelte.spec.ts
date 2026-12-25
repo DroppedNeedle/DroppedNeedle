@@ -47,6 +47,8 @@ function file(id: number, over: Partial<HeldFile> = {}): HeldFile {
 
 const download: HeldEntry = {
 	id: 1,
+	user_id: 'curator-1',
+	user_name: 'Curator',
 	origin: 'download',
 	state: 'held',
 	is_loose_unit: false,
@@ -63,6 +65,8 @@ const download: HeldEntry = {
 
 const upload: HeldEntry = {
 	id: 2,
+	user_id: 'curator-1',
+	user_name: 'Curator',
 	origin: 'upload',
 	state: 'held',
 	is_loose_unit: false,
