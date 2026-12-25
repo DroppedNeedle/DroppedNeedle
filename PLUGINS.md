@@ -464,8 +464,8 @@ Example: `examples/plugins/stream-toy`.
 ### indexer and download_client
 
 A plugin with `download_client` is a download source with the key
-`plugin:<name>`. It shows up in the source list and in Order under Settings > Download
-Client; sources not listed there are tried after the listed ones.
+`plugin:<name>`. It shows up in the source list and in Order under Settings >
+Sources; sources not listed there are tried after the listed ones.
 
 An `indexer` searches for releases. Its results go to the source named in
 `target_source`: its own client (the default when it also has

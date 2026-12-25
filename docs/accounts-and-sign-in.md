@@ -108,11 +108,11 @@ Things worth knowing:
 
 ## Signing in with Plex or Jellyfin
 
-Turn on **Allow login with Plex** on the Plex page (with a valid `http://` or `https://` Plex URL and token saved), or **Sign in with Jellyfin** on the Jellyfin page, whose URL must be an http or https address. Jellyfin sign-in works without **Use Jellyfin**, as Plex sign-in works without the Plex integration, so a Jellyfin server you use only for accounts doesn't need its music shown in DroppedNeedle. The login page then shows the matching tab, and the sign-in only works while the switch is on.
+Turn on **Allow login with Plex** under Settings > Services > Plex (with a valid `http://` or `https://` Plex URL and token saved), or **Sign in with Jellyfin** under Settings > Services > Jellyfin, whose URL must be an http or https address. Jellyfin sign-in works without **Use Jellyfin**, as Plex sign-in works without **Use Plex**, so a Jellyfin server you use only for accounts doesn't need its music shown in DroppedNeedle. The login page then shows the matching tab, and the sign-in only works while the switch is on.
 
 - Jellyfin checks the username and password against your Jellyfin server. A redirect from it to another host or port is not followed, so the password goes nowhere else, and the sign-in fails until the Jellyfin URL is the address the server answers on.
 - Plex sends the user to plex.tv to approve the sign-in, then verifies that the account has access to the configured Plex server. Only accounts that can reach that server get in, and if DroppedNeedle cannot reach the server to check, nobody gets in until it can.
-- Plex login always requires a valid `http://` or `https://` Plex URL (with no credentials, query, or fragment) and a Plex token under Settings > Services > Plex, even when **Enable Plex integration** itself is switched off. Saving **Allow login with Plex** without both is refused, and if an older database already carried the switch without a valid URL and token, Plex sign-in stays off until both are set.
+- Plex login always requires a valid `http://` or `https://` Plex URL (with no credentials, query, or fragment) and a Plex token under Settings > Services > Plex, even when **Use Plex** itself is switched off. Saving **Allow login with Plex** without both is refused, and if an older database already carried the switch without a valid URL and token, Plex sign-in stays off until both are set.
 
 Either way the user's own media account is linked for playback, so plays count for them without extra setup. Admins can also pre-create accounts for everyone on the media server from Settings > Users > Import; those people then sign in with Plex or Jellyfin and land in their account.
 
@@ -122,7 +122,7 @@ The OpenAPI document is served at `/openapi.json` on your instance. Apart from s
 
 ### API keys
 
-Admins can create long-lived, named API keys under Settings > API Keys for dashboards (Homepage, Homarr, Grafana) and automation scripts. Each key starts with `dnk_`, is shown once on creation, and is stored only as a SHA-256 hash. Send the key in either header:
+Admins can create long-lived, named API keys under Settings > Apps and keys > API keys for dashboards (Homepage, Homarr, Grafana) and automation scripts. Each key starts with `dnk_`, is shown once on creation, and is stored only as a SHA-256 hash. Send the key in either header:
 
 ```bash
 curl -H "X-Api-Key: dnk_..." https://music.example.com/api/v3/library/stats

@@ -1,7 +1,7 @@
 <!--
 	The slskd connection, setup first: the address and key, where its
 	downloads land, Test, then the switch that turns it on. On Settings >
-	Download Client it is the slskd row's body and saves with the page; in
+	Sources it is the slskd row's body and saves with the page; in
 	the setup guide it has its own Save.
 -->
 <script lang="ts">
@@ -221,7 +221,7 @@
 							{MOUNT_REASONS[mount?.reason ?? ''] ?? mount?.reason}
 							<a
 								class="link"
-								href={outsideLink(docsUrl('connect-slskd'))}
+								href={outsideLink(docsUrl('download-clients', 'slskd'))}
 								target="_blank"
 								rel="noopener noreferrer"
 							>

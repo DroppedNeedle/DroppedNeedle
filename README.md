@@ -30,7 +30,7 @@ One container. No Lidarr.
 <img src="Images/Library.webp" alt="Library overview with counts and local files" width="100%" />
 <img src="Images/ListeningRoom.webp" alt="Listening Room deck playing a record" width="100%" />
 <img src="Images/Album.webp" alt="Album page with its edition and tracks" width="100%" />
-<img src="Images/Settings.webp" alt="Settings grouped into Setup, Personalize and System" width="100%" />
+<img src="Images/Settings.webp" alt="Settings grouped into Music, Downloads, Connections, People, Look and Server" width="100%" />
 
 </details>
 
@@ -46,9 +46,9 @@ One container. No Lidarr.
 - **A library each**: everyone sees their own albums or the whole server, adds what the server holds in one press with no download, and an admin can make a person's adds wait for approval.
 - **Library Management**: Picard-style tags, artwork and file naming behind a preview, with undo. Automatic management waits until you turn it on.
 - **Drop imports** for music you bought elsewhere: drag in a zip or loose files.
-- **Discovery**: a weekly set of picks with real reasons, editable taste groups, Daily Mixes, endless radio and By ear powered by optional local sound analysis, new releases, library gaps, a weekly mix, upcoming gigs in your cities, Your year in review, and charts on Home.
+- **Discovery**: a weekly set of picks with real reasons, editable taste groups, Daily Mixes, endless radio, the [Sound](docs/discovery.md#sound) hub (2D Sound Map, Sonic Journeys, By ear, Listening Clock, Sound Tags and Queue DJs) powered by optional local sound analysis, new releases, library gaps, a weekly mix, upcoming gigs in your cities, Your year in review, and charts on Home.
 - **A web player** with a queue, gapless playback, crossfade that starts the next song where this one fades out, even volume, a 10-band EQ, lyrics and live now-playing.
-- **Playlists** mixing your library, Jellyfin, Navidrome, Plex, YouTube and Spotify imports, with Spotify playlist and Liked Songs sync and five lists on rotation made from your library.
+- **Playlists** mixing your library, Jellyfin, Navidrome, Plex, YouTube, Spotify and ListenBrainz imports, with smart playlists, Spotify playlist and Liked Songs sync, saved albums and followed artists import, and five lists on rotation made from your library.
 - **Plugins** for more download sources, scrobble targets and purchase links.
 
 Every feature, one line each: [docs/features.md](docs/features.md).
@@ -139,7 +139,7 @@ Follow [Upgrading from v2](docs/upgrading-from-v2.md), and read [What changed in
 
 - **Music apps.** DroppedNeedle answers the OpenSubsonic and Jellyfin APIs, so Subsonic apps (Symfonium, Feishin, Arpeggi, Music Assistant) and Jellyfin apps (Finamp, Jellify, Manet) can play your library. [Connect your music app](docs/connect-your-app.md) says what to enter.
 - **Media servers.** It plays from Jellyfin, Navidrome, Plex or local files, and reports plays back to your own account there.
-- **Scrobbling.** ListenBrainz and Last.fm, per user.
+- **Scrobbling.** ListenBrainz, Last.fm and custom ListenBrainz-compatible scrobble servers such as Koito and Maloja, per user.
 - **Sign-in.** Single sign-on through any OpenID Connect provider, and sign-in with Plex or Jellyfin: see [Accounts and sign-in](docs/accounts-and-sign-in.md).
 
 ## Docs
@@ -175,7 +175,7 @@ If DroppedNeedle earns its keep, fuel it. Monthly or one-off, both welcome.
 
 </div>
 
-DroppedNeedle is [AGPL-3.0](LICENSE). Copyright (c) 2025 DroppedNeedle and contributors. For commercial licensing, write to contact@droppedneedle.com.
+DroppedNeedle is [AGPL-3.0](LICENSE). Copyright (c) 2025-2026 DroppedNeedle and contributors. For commercial licensing, write to contact@droppedneedle.com.
 
 The Docker image bundles [FFmpeg](https://ffmpeg.org) under the LGPL, built with libmp3lame and libopus, to transcode FLAC, MP3, Ogg Vorbis, Opus, AAC, ALAC and WAV. Its license files, configure line and source are in `/usr/share/doc/ffmpeg/` inside the image, and libmp3lame's Debian source is in `/usr/share/doc/ffmpeg/lame/`.
 

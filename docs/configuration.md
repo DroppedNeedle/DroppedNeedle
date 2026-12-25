@@ -127,13 +127,14 @@ Settings holds what applies to everyone on the server and is for admins. What ap
 | Spotify client ID and secret | Settings > Services > Spotify |
 | JamBase, Ticketmaster and Skiddle keys, sweep scope and source tie-break order (defaults to JamBase, Ticketmaster, Skiddle). A JamBase Developer key is personal and non-commercial with a soft limit of 1,000 calls a month where JamBase bills overage; DroppedNeedle reads the free `/quota` endpoint (sitting JamBase out if unreadable), holds back a 20-call reserve, paces calls across the days left in the period, serializes sweeps so overlapping triggers cannot double-spend, and never auto-retries billed lookups. Turning a source off hides its gigs immediately (re-enabling restores them without extra calls). Saving starts a sweep of artists not checked in the last 20 hours | Settings > Services > Live events |
 | Lidarr import ([below](#lidarr-import)) | Settings > Services > Lidarr import |
+| Outbound notifications (ntfy server, Discord and generic webhooks) and admin alert targets ([Notifications and webhooks](notifications.md)) | Settings > Services > Notifications, Admin notifications |
 | Users, roles, quotas, Jellyfin and Plex user import, default limits | Settings > Users |
 | Minimum password length, password breach checking, single sign-on (OIDC), who can download library files, share links | Settings > Sign-in and access |
 | Subsonic and Jellyfin APIs, transcoding, everyone's app-passwords, apps that sign in through the browser, API keys | Settings > Apps and keys |
 | Wrapped API key ([Wrapped API](accounts-and-sign-in.md#wrapped-api)) | Settings > Apps and keys > Wrapped API |
 | Who arranges Home, and the house layout | Settings > Home and look > Home layout |
 | Who may make Code cards for Home, the plugin routes they may call and the named feeds they read, see [Custom cards](custom-cards.md#for-admins) | Settings > Home and look > Code cards |
-| Site CSS for every signed-in page, and whether people may add their own | Settings > Home and look > Site CSS |
+| Site CSS for every signed-in page, whether people may add their own, and moderating shared CSS themes | Settings > Home and look > Site CSS |
 | Buy links | Settings > Home and look > Buy links |
 | Current server problems, worst first ([Health](health.md)), and the setup checklist until it is done | Settings > Health |
 | Outbound provider calls, rate limits, background jobs, recent problems (by error ref) and support bundle download | Settings > Health > Diagnostics |
@@ -144,12 +145,16 @@ Settings holds what applies to everyone on the server and is for admins. What ap
 | Plugins | Settings > Plugins |
 | App version, update check, release notes, supporting development | Settings > About |
 | Your Home layout | Customise on Home ([Arranging Home](discovery.md#arranging-home)) |
+| Username, email, password and active sessions ("Sign out everywhere") | Profile > Account |
+| Theme, popular track flames on album pages and your own CSS (with saved and shared themes, kept on your account along with desktop sidebar expanded state) | Profile > Appearance |
+| Sidebar | Profile > Appearance > Sidebar |
+| Discover page sections, the weekly set's day, Your Weekly Mix, playlists in your apps, lists on rotation | Profile > Home and Discover |
 | Scrobbling accounts, Now Playing and your listening history | Profile > Scrobbling |
 | Your own Navidrome, Jellyfin and Plex logins, Spotify | Profile > Linked accounts |
+| Personal notification targets (ntfy topic, Discord webhook) and alert switches ([Notifications and webhooks](notifications.md)) | Profile > Linked accounts > Notifications |
 | App-passwords, addresses for music apps, share links | Profile > Apps and sharing |
-| Discover page sections, the weekly set's day, Your Weekly Mix, playlists in your apps, lists on rotation | Profile > Home and Discover |
-| Sidebar | Profile > Appearance > Sidebar |
-| Theme, popular track flames on album pages and your own CSS (kept on your account, along with desktop sidebar expanded state) | Profile > Appearance |
+| Showing other people's public playlists and your smart playlists in music apps | Profile > Apps and sharing > Other people's playlists, Smart playlists |
+| Your library counts and sources, and sharing ratings across verified copies of a song | Profile > Your music |
 
 The setup guide (Settings > Health > Setup guide, and once by itself after the first account is made) only suggests. It asks nine fixed names on the container network, each at its usual port: `slskd:5030`, `sabnzbd:8080`, `nzbget:6789`, `prowlarr:9696`, `lidarr:8686`, `jellyfin:8096`, `navidrome:4533`, `plex:32400` and `deemix:6595`. The names are looked up through the container's own DNS, so a service shows only when it is on a network the DroppedNeedle container shares. Each gets one request with no key or password, and only to a private or local address. It also looks at the folders mounted into the container and one level inside them, reading folder listings only. Its "Set up" fills in the same form Settings shows, and only that form's Save changes anything. If SABnzbd answers but refuses the name, add `sabnzbd` to its host whitelist (Config > Special in SABnzbd).
 

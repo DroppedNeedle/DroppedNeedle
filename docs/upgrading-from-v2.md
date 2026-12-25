@@ -17,7 +17,7 @@ checks the library against your files on its first scan.
     `/api/v3/auth/oidc/callback` instead of `/api/v1/auth/oidc/callback`,
     to the client at your provider. When v2's address ends in
     `/api/v1/auth/oidc/callback`, the upgrade changes it under Settings >
-    Security for you; when it ends in a path of your reverse proxy's, the
+    Sign-in and access for you; when it ends in a path of your reverse proxy's, the
     upgrade keeps it, so enter the new one there after the upgrade. Check
     before you upgrade that at least
     one admin can also sign in with a username and password. If single
@@ -510,7 +510,7 @@ report lists it too (`left_behind`). In short:
   each one as needing porting. Port it, install it again from Settings >
   Plugins, then switch it on.
 - The instance ListenBrainz account (username and token) under Settings >
-  ListenBrainz. Each person links their own ListenBrainz account instead.
+  Services > ListenBrainz. Each person links their own ListenBrainz account instead.
 
 ## Library Management originals
 
@@ -584,10 +584,10 @@ Then check:
   its library pages say to reconnect it. Under Profile > Linked accounts
   its row says Reconnect: sign in again there, or disconnect it.
 - If you import Spotify playlists: the redirect address under Settings >
-  Spotify is listed in your Spotify app in the developer dashboard. Linked
+  Services > Spotify is listed in your Spotify app in the developer dashboard. Linked
   Spotify accounts carry over, so nobody has to click Connect again.
 - If you use single sign-on: you can sign in with it, and Settings >
-  Security shows the v3 redirect address. Once it works, remove v2's
+  Sign-in and access shows the v3 redirect address. Once it works, remove v2's
   address from your provider.
 
 ## Going back to v2
