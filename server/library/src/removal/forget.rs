@@ -1,5 +1,14 @@
 //! Forget a live album with no indexed files: delete its catalog and missing
 //! track rows atomically without touching files on disk or play history.
+//!
+//! Preconditions: zero indexed files, nothing put-backable in the recycle bin,
+//! and no active scan, unsettled publish, live work, or surviving custom
+//! edition referencing the album. Album hearts and ratings move to a live copy
+//! accepted on the same release group (keeping the target's rating when both
+//! exist); plays and playlist entries unlink while keeping song details. The
+//! repairs loop prunes empty duplicate copies the same way (accepted same
+//! group, no excluded tracks, no open retag) after 1 day missing or when its
+//! library folder was removed.
 
 use droppedneedle_kernel::db::Lane;
 use rusqlite::{OptionalExtension, Transaction, params};

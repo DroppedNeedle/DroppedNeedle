@@ -23,6 +23,17 @@
 //! A playlist file's album ([`FileAlbum`]) is proven the same way by an
 //! ISRC the file gives, else by its listing, read from one recording
 //! search a song ([`AlbumResolver::resolve_file_album`]).
+//!
+//! Compilation override (`pick_own_group` / `pick_own_group_unproven`): when
+//! Spotify files a song on a compilation (type, Various Artists, or all MB
+//! groups under that title are Compilation/Soundtrack), or on an unproven
+//! single whose ISRC hits match none of its title forms, request it on the
+//! artist's own album if MB shows an ISRC-matching recording credited first to
+//! the recording's first non-special artist on an official Album/EP/Single
+//! with no secondary type (Album > EP > Single, then earliest; ties or
+//! disagreements keep Spotify's album). Written onto the playlist entry while
+//! the source row keeps Spotify's album; the owner's "Use Spotify's album"
+//! action locks it back and withdraws any waiting solo ask.
 
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashMap};

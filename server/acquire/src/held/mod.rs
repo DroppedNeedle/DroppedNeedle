@@ -21,6 +21,14 @@
 //! when a person discards it or once the library holds its exact bytes.
 //! They are read and removed beneath the import folder, and only while
 //! that folder is still the import folder.
+//!
+//! Safety & auto-retry: active items are never removed mid-action, and held
+//! files are judged gone only on filesystem not-found (never read errors).
+//! `Gate::HeldRetry` auto-retries library-blocked held files: uploads and
+//! import-folder copies with no track matches place local-only from tags with
+//! no identification, never place onto an album the user moved them from or
+//! add a second copy, and replace an existing copy only to finish an
+//! `UpgradeBlocked` upgrade.
 
 pub mod http;
 pub mod service;

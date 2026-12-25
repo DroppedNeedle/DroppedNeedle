@@ -4,6 +4,13 @@
 //! thread, so each call is driven to completion there with a time limit;
 //! an answer that does not come in time counts as *deferred*, never as
 //! "nothing there", so a partial answer never replaces what a file holds.
+//!
+//! Deferred vs unasked sources: a plan records every source without an answer
+//! in `deferred_sources`. Only a source the plan actually asked (`LiveSources`)
+//! and could not reach/read adds a warning (making the file a warning). A
+//! source a cache-only plan did not ask (`AlbumExtras::unasked`) adds neither,
+//! though the file is still not counted as organized; ReplayGain counts as
+//! unasked for a file only while it is also in `replaygain_deferred`.
 
 use std::time::Duration;
 

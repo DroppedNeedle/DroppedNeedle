@@ -10,6 +10,17 @@
 //! bin entry is an absolute path that must sit under one of the session's
 //! bins with no symlink below the bin's own folder, and library audio
 //! never resolves into a bin.
+//!
+//! Folder casing: imports and management canonicalize destination ancestors via
+//! `canonicalize_existing_ancestors` (`AncestorDirCache` shared across a
+//! preview or import batch, calling `begin_album()` per album). Existing
+//! on-disk folders win, brand-new folders settle to the first decided spelling
+//! across the batch at any depth, and single-album case-only renames stay
+//! scoped to that album. Fails closed on symlinks, non-dirs,
+//! `.recycle`/`.droppedneedle-*`, and twin folders; publish-time races refuse
+//! with `PublishError::Collision` (`Detail::folder_case` ->
+//! `FOLDER_CASE_COLLISION`), serialized via
+//! `InFlightRegistry::try_claim_with_ancestors`.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io::Write as _;

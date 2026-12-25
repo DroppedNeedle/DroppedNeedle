@@ -10,6 +10,11 @@
 //! `Eligibility::Warning` plans; only Direct Organize records over files a
 //! baseline restore put back. It reads rows and stats only, never tags or
 //! bytes, so a re-preview of an organized folder is cheap.
+//!
+//! Folder cover freshness is tracked via
+//! `library_track_management_state.applied_folder_artwork_hash` (written cover
+//! `blob_sha256` or folder hash, advanced on zero-artwork wide previews only
+//! when the profile matches and tracks local folder art).
 
 use std::collections::HashMap;
 

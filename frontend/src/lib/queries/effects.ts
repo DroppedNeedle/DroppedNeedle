@@ -1,3 +1,15 @@
+/**
+ * Centralized TanStack Query invalidation registry.
+ *
+ * Every `createAppMutation` declares named effects from here (`() => []` when
+ * nothing cached changes); no other module invalidates queries directly.
+ * Import key factories from `$lib/queries/featureKeys` (or dedicated key
+ * factories) rather than feature hook modules to keep dependency boundaries
+ * clean. Prefer narrow scoped keys over `.all()` / `everyScope` sweeps, and
+ * preserve 7-day IndexedDB stale-while-revalidate by default (set `dropSaved:
+ * true` on a `Sweep` only when a stale paint would be actively wrong, which
+ * passes `removePersisted: true` to `invalidateQueriesWithPersister`).
+ */
 import {
 	type Accessor,
 	type CreateMutationOptions,

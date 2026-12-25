@@ -46,6 +46,13 @@
 //!
 //! `WAV` and `AAC` are read-only (the ID3-chunk fork and the never-persist
 //! APE tag, per the measured format matrix), and WMA is unrecognized like everywhere.
+//!
+//! Non-UTF-8 Vorbis & tag healing: edits replacing non-UTF-8 Vorbis values
+//! succeed cleanly (capturing header-only raw bytes in `UndoDir` for existing
+//! library tracks). Untouched non-UTF-8 Vorbis values or vendors refuse unless
+//! opt-in `normalize_tags` heals them via pure byte-level FLAC/Ogg rewrite
+//! (Windows-1252) after `AudioDigest` verification, storing header-only raw
+//! bytes in `UndoDir`.
 
 mod audio;
 mod document;
