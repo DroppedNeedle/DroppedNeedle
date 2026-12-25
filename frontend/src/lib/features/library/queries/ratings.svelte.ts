@@ -15,6 +15,7 @@ import type { components } from '$lib/api/v3/openapi';
 import { authStore } from '$lib/stores/authStore.svelte';
 import { toastStore } from '$lib/stores/toast';
 import { queryClient, setQueryDataWithPersister } from '$lib/queries/QueryClient';
+import { captureUserContext, isSameUser } from '$lib/queries/userContext';
 
 export type RatingKind = 'album' | 'track' | 'artist';
 
@@ -196,32 +197,41 @@ export function createSetRatingMutation() {
 				includeRecordingCopies ? { rating, include_recording_copies: true } : { rating }
 			),
 		onMutate: async (vars: RateVars) => {
-			const user = authStore.user?.id;
-			const root = RatingQueryKeyFactory.user(user);
+			const { userId } = captureUserContext();
+			const applied: [QueryKey, RatingLookup][] = [];
+			if (!userId) return { userId, previous: applied };
+			const root = RatingQueryKeyFactory.user(userId);
 			await queryClient.cancelQueries({ queryKey: root });
 			// Another account signed in meanwhile: its stars are not this click's.
-			if (authStore.user?.id !== user) return;
-			const previous = queryClient
+			if (!isSameUser(userId)) return { userId, previous: applied };
+			const matches = queryClient
 				.getQueriesData<RatingLookup>({ queryKey: root })
-				.filter(([key, data]) => data && lookupHolds(key, vars));
-			for (const [key, data] of previous) {
-				if (data) await setQueryDataWithPersister<RatingLookup>(key, withRating(data, vars));
+				.filter(
+					(entry): entry is [QueryKey, RatingLookup] =>
+						Boolean(entry[1]) && lookupHolds(entry[0], vars)
+				);
+			for (const [key, data] of matches) {
+				if (!isSameUser(userId)) return { userId, previous: applied };
+				applied.push([key, data]);
+				await setQueryDataWithPersister<RatingLookup>(key, withRating(data, vars));
 			}
-			return { previous };
+			return { userId, previous: applied };
 		},
 		onError: (_error, _vars, context) => {
-			for (const [key, data] of context?.previous ?? []) {
+			if (!context || !isSameUser(context)) return;
+			for (const [key, data] of context.previous) {
 				void setQueryDataWithPersister<RatingLookup>(key, data);
 			}
 			toastStore.show({ message: "Couldn't save the rating.", type: 'error' });
 		},
 		// The item was merged: move the page to its current ids.
-		effects: (answer, vars) =>
-			answer.item_id !== vars.itemId ? [catalogChanged(authStore.user?.id)] : [],
-		onSettled: () => {
+		effects: (answer, vars, context) =>
+			isSameUser(context) && answer.item_id !== vars.itemId ? [catalogChanged(context.userId)] : [],
+		onSettled: (_data, _error, _vars, context) => {
+			if (!context || !isSameUser(context)) return;
 			// A later click is still saving: its own settle reads the result.
 			if (queryClient.isMutating({ mutationKey: SET_RATING }) > 1) return;
-			void applyEffects(ratingsChanged(authStore.user?.id));
+			void applyEffects(ratingsChanged(context.userId));
 		}
 	}));
 }

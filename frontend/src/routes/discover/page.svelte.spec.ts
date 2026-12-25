@@ -1,5 +1,5 @@
 import { page } from 'vitest/browser';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { toAuthUser } from '$lib/features/auth/queries/types';
 import { queryClient } from '$lib/queries/QueryClient';
 import { authStore } from '$lib/stores/authStore.svelte';
@@ -440,5 +440,127 @@ describe('the listening post', () => {
 		await expect.poll(() => deckSampler.status).toBe('playing');
 		expect(deckSampler.currentTrack?.title).toBe('Album 1 best_known');
 		await expect.element(post.getByRole('button', { name: 'Stop' })).toBeVisible();
+	});
+
+	it('cancels land timers and guards late Keep resolutions against mutating deckSampler after unmount', async () => {
+		const keepGate = Promise.withResolvers<RouteData<typeof KEEP>>();
+		let immediateKeep = true;
+		const api = fakeApi({
+			...routes(ready()),
+			'GET /api/v3/discover/album-preview': ({ query }) => ({
+				provider: 'itunes',
+				tracks: ['opener'].map((role, i) => ({
+					title: `${query.get('album')} ${role}`,
+					artist_name: 'Artist',
+					preview_url: `https://cdn.example/${i}.mp3`,
+					duration_s: 30,
+					position: i + 1,
+					role: role as 'opener',
+					source: 'itunes' as const
+				}))
+			}),
+			[KEEP]: () =>
+				immediateKeep
+					? {
+							success: true,
+							message: 'Requested',
+							musicbrainz_id: 'rg-1',
+							status: 'pending'
+						}
+					: keepGate.promise
+		});
+
+		// Case 1: Keep succeeds -> 300ms sticker timer scheduled -> unmount before 300ms.
+		const view1 = await renderWithQuery(Discover, PROPS, { client: queryClient });
+		await expect.element(pickCard().getByRole('heading', { name: 'Album 1' })).toBeVisible();
+		const post = page.getByRole('group', { name: 'Listening post' });
+		await post.getByRole('button', { name: 'Play the week' }).click();
+		await expect.poll(() => deckSampler.activeKey).toBe('rg-1');
+
+		vi.useFakeTimers();
+		try {
+			const nextSpy = vi.spyOn(deckSampler, 'next');
+			const stopSpy = vi.spyOn(deckSampler, 'stop');
+
+			await pickCard().getByRole('button', { name: /^Keep/ }).click();
+			await vi.advanceTimersByTimeAsync(50);
+			expect(api.calls(KEEP)).toHaveLength(1);
+			view1.unmount();
+
+			await vi.advanceTimersByTimeAsync(2000);
+			expect(nextSpy).not.toHaveBeenCalled();
+			expect(stopSpy).not.toHaveBeenCalled();
+
+			nextSpy.mockRestore();
+			stopSpy.mockRestore();
+		} finally {
+			vi.useRealTimers();
+			deckSampler.stop();
+		}
+
+		// Case 2: Keep request is still in flight on unmount -> resolves after unmount.
+		immediateKeep = false;
+		queryClient.clear();
+		const view2 = await renderWithQuery(Discover, PROPS, { client: queryClient });
+		await expect.element(pickCard().getByRole('heading', { name: 'Album 1' })).toBeVisible();
+		await post.getByRole('button', { name: 'Play the week' }).click();
+		await expect.poll(() => deckSampler.activeKey).toBe('rg-1');
+
+		vi.useFakeTimers();
+		try {
+			const nextSpy = vi.spyOn(deckSampler, 'next');
+			const stopSpy = vi.spyOn(deckSampler, 'stop');
+
+			await pickCard().getByRole('button', { name: /^Keep/ }).click();
+			await vi.advanceTimersByTimeAsync(0);
+			expect(api.calls(KEEP)).toHaveLength(2);
+			view2.unmount();
+
+			keepGate.resolve({
+				success: true,
+				message: 'Requested',
+				musicbrainz_id: 'rg-1',
+				status: 'pending'
+			});
+			await vi.advanceTimersByTimeAsync(2000);
+			expect(nextSpy).not.toHaveBeenCalled();
+			expect(stopSpy).not.toHaveBeenCalled();
+
+			nextSpy.mockRestore();
+			stopSpy.mockRestore();
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
+	it('clears the arriving state after 1600ms even when the week query refreshes for the same week', async () => {
+		let weekCalls = 0;
+		fakeApi(
+			routes(() => {
+				weekCalls += 1;
+				return ready();
+			})
+		);
+
+		vi.useFakeTimers();
+		try {
+			const view = await renderWithQuery(Discover, PROPS, { client: queryClient });
+			await vi.advanceTimersByTimeAsync(0);
+			await expect.element(bin()).toHaveClass(/is-arriving/);
+
+			// Trigger a same-week refresh within the 1600ms arrival window.
+			await vi.advanceTimersByTimeAsync(400);
+			await queryClient.refetchQueries();
+			await vi.advanceTimersByTimeAsync(0);
+			expect(weekCalls).toBeGreaterThanOrEqual(2);
+			await expect.element(bin()).toHaveClass(/is-arriving/);
+
+			// Remaining time elapses: arriving must settle to false, never stuck true.
+			await vi.advanceTimersByTimeAsync(1300);
+			await expect.element(bin()).not.toHaveClass(/is-arriving/);
+			view.unmount();
+		} finally {
+			vi.useRealTimers();
+		}
 	});
 });

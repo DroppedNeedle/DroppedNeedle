@@ -1,6 +1,6 @@
 <script lang="ts">
 	import { profileHref } from '$lib/features/settings/state/settingsPages';
-	import { untrack } from 'svelte';
+	import { onDestroy, untrack } from 'svelte';
 	import { prefersReducedMotion } from 'svelte/motion';
 	import {
 		ArrowRight,
@@ -382,14 +382,22 @@
 		deck.answer(key, state);
 	}
 
+	let destroyed = false;
+	let landTimer: ReturnType<typeof setTimeout> | undefined;
+
 	/** Lands the sticker, then sends the card on its way; at once under reduced motion. */
 	function land(key: string, state: PickState, look: 'kept' | 'later') {
+		if (destroyed) return;
+		clearTimeout(landTimer);
+		landTimer = undefined;
 		if (prefersReducedMotion.current) {
 			moveOut(key, state, look);
 			return;
 		}
 		landing = { key, look };
-		setTimeout(() => {
+		landTimer = setTimeout(() => {
+			landTimer = undefined;
+			if (destroyed) return;
 			if (landing?.key === key) landing = null;
 			moveOut(key, state, look);
 		}, STICKER_MS);
@@ -533,6 +541,7 @@
 
 	let arriving = $state(false);
 	const ARRIVAL_MS = 1600;
+	let arrivalTimer: ReturnType<typeof setTimeout> | undefined;
 	const lastArrivalWeek = createUserChoice<string | null>({
 		keyPrefix: 'dn:discover-arrival',
 		fallback: null,
@@ -541,15 +550,35 @@
 	});
 	$effect(() => {
 		const weekAt = set?.week_start_at;
-		if (status !== 'ready' || !weekAt || !authStore.user?.id || prefersReducedMotion.current)
+		if (!authStore.user?.id || prefersReducedMotion.current) {
+			if (arrivalTimer !== undefined) {
+				clearTimeout(arrivalTimer);
+				arrivalTimer = undefined;
+				arriving = false;
+			}
 			return;
+		}
+		if (status !== 'ready' || !weekAt) return;
 		const stamp = String(weekAt);
 		untrack(() => {
 			if (lastArrivalWeek.value === stamp) return;
 			lastArrivalWeek.set(stamp);
 			arriving = true;
-			setTimeout(() => (arriving = false), ARRIVAL_MS);
+			clearTimeout(arrivalTimer);
+			arrivalTimer = setTimeout(() => {
+				arrivalTimer = undefined;
+				arriving = false;
+			}, ARRIVAL_MS);
 		});
+	});
+
+	onDestroy(() => {
+		destroyed = true;
+		clearTimeout(landTimer);
+		landTimer = undefined;
+		clearTimeout(arrivalTimer);
+		arrivalTimer = undefined;
+		arriving = false;
 	});
 
 	const binLabel = $derived.by(() => {

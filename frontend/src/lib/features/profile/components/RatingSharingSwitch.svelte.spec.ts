@@ -4,17 +4,26 @@ import { apiError, fakeApi } from '$lib/test/api';
 import { renderWithQuery } from '$lib/test/render';
 import { queryClient } from '$lib/queries/QueryClient';
 
+const auth = vi.hoisted(() => ({
+	user: { id: 'u1', providers: [] as string[] },
+	isAuthenticated: true,
+	isAdmin: false
+}));
 vi.mock('$lib/stores/authStore.svelte', () => ({
 	LAST_USER_ID_KEY: 'test:last-user',
-	authStore: { user: { id: 'u1', providers: [] }, isAuthenticated: true, isAdmin: false }
+	authStore: auth
 }));
 
 const toast = vi.hoisted(() => ({ show: vi.fn() }));
 vi.mock('$lib/stores/toast', () => ({ toastStore: toast }));
 
 import RatingSharingSwitch from './RatingSharingSwitch.svelte';
+import { fetchRatingSharingConflicts } from '../queries/ratingSharing.svelte';
 
-afterEach(() => toast.show.mockClear());
+afterEach(() => {
+	toast.show.mockClear();
+	auth.user = { id: 'u1', providers: [] };
+});
 
 /** The server's switch, with `conflicts` answering the count read. */
 function server(conflicts: () => number) {
@@ -97,5 +106,45 @@ describe('the rating sharing switch on Profile', () => {
 			.poll(() => toast.show.mock.calls[0]?.[0])
 			.toEqual({ message: "Couldn't change rating sharing", type: 'error' });
 		await expect.element(toggle()).not.toBeChecked();
+	});
+
+	it('skips rating-sharing invalidations when another user signs in mid-flight', async () => {
+		const gate = Promise.withResolvers<{ enabled: boolean }>();
+		const api = server(() => 0);
+		api.use({ 'PUT /api/v3/me/rating-sharing': () => gate.promise });
+		await renderWithQuery(RatingSharingSwitch, {}, { client: queryClient });
+
+		await expect.element(toggle()).not.toBeChecked();
+		const invalidateSpy = vi.spyOn(queryClient, 'invalidateQueries');
+		try {
+			await toggle().click();
+			await expect.poll(() => api.calls('PUT /api/v3/me/rating-sharing').length).toBe(1);
+
+			auth.user = { id: 'u2', providers: [] };
+			invalidateSpy.mockClear();
+			gate.resolve({ enabled: true });
+			await expect.element(toggle()).toBeEnabled();
+
+			expect(invalidateSpy).not.toHaveBeenCalled();
+		} finally {
+			invalidateSpy.mockRestore();
+		}
+	});
+
+	it('forwards caller AbortSignal through fetchRatingSharingConflicts', async () => {
+		const gate = Promise.withResolvers<{ conflicts: number }>();
+		const api = fakeApi({
+			'GET /api/v3/me/rating-sharing/conflicts': () => gate.promise
+		});
+		const controller = new AbortController();
+		const pending = fetchRatingSharingConflicts(controller.signal).catch(() => undefined);
+		await vi.waitFor(() =>
+			expect(api.calls('GET /api/v3/me/rating-sharing/conflicts')).toHaveLength(1)
+		);
+		expect(api.calls('GET /api/v3/me/rating-sharing/conflicts')[0]?.signal?.aborted).toBe(false);
+		controller.abort();
+		expect(api.calls('GET /api/v3/me/rating-sharing/conflicts')[0]?.signal?.aborted).toBe(true);
+		gate.resolve({ conflicts: 0 });
+		await pending;
 	});
 });

@@ -7,6 +7,7 @@ import { authStore } from '$lib/stores/authStore.svelte';
 import { STALE_LIVE } from '$lib/queries/staleTime';
 import { createAppMutation, ratingSharingChanged } from '$lib/queries/effects';
 import { RatingQueryKeyFactory } from '$lib/queries/featureKeys';
+import { captureUserContext, isSameUser } from '$lib/queries/userContext';
 
 /** Whether the caller shares ratings across copies of a recording. */
 export const getRatingSharingQuery = (getEnabled: Getter<boolean>) =>
@@ -22,12 +23,13 @@ export const getRatingSharingQuery = (getEnabled: Getter<boolean>) =>
  * How many recordings the caller rated copies of differently, read fresh on
  * the click that turns sharing on.
  */
-export const fetchRatingSharingConflicts = async (): Promise<number> =>
-	(await api.v3.GET(v3('/api/v3/me/rating-sharing/conflicts'))).conflicts;
+export const fetchRatingSharingConflicts = async (signal?: AbortSignal): Promise<number> =>
+	(await api.v3.GET(v3('/api/v3/me/rating-sharing/conflicts'), { signal })).conflicts;
 
 /** Turns sharing ratings across copies on or off. */
 export const createSetRatingSharingMutation = () =>
 	createAppMutation(() => ({
 		mutationFn: (enabled: boolean) => api.v3.PUT(v3('/api/v3/me/rating-sharing'), { enabled }),
-		effects: () => [ratingSharingChanged(authStore.user?.id)]
+		onMutate: captureUserContext,
+		effects: (_data, _enabled, ctx) => (isSameUser(ctx) ? [ratingSharingChanged(ctx.userId)] : [])
 	}));

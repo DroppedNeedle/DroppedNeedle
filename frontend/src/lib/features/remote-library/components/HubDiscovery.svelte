@@ -72,11 +72,22 @@
 	const genreTracks = new SvelteMap<string, RemoteTrack>();
 	const GENRE_TRACKS_MAX = 500;
 
-	async function fetchGenreSongs(chosen: string[], limit: number, offset: number) {
-		const tracks = await fetchRemoteGenreSongs(remote.source, chosen, caps.multiGenre, {
-			limit,
-			offset
-		});
+	async function fetchGenreSongs(
+		chosen: string[],
+		limit: number,
+		offset: number,
+		signal?: AbortSignal
+	) {
+		const tracks = await fetchRemoteGenreSongs(
+			remote.source,
+			chosen,
+			caps.multiGenre,
+			{
+				limit,
+				offset
+			},
+			signal
+		);
 		if (genreTracks.size > GENRE_TRACKS_MAX) genreTracks.clear();
 		for (const t of tracks) genreTracks.set(t.id, t);
 		return tracks.map(toBrowseTrack);

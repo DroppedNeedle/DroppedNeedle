@@ -1,21 +1,33 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { entries, get } from 'idb-keyval';
+import { notifyManager } from '@tanstack/svelte-query';
+import { PERSISTER_KEY_PREFIX } from '@tanstack/svelte-query-persist-client';
 
-import { WantedQueryKeyFactory } from '$lib/queries/featureKeys';
+import { RatingQueryKeyFactory, WantedQueryKeyFactory } from '$lib/queries/featureKeys';
+import { clearPersistedQueryCache } from '$lib/queries/IndexedDbPersister.svelte';
+import { PERSIST } from '$lib/queries/persistedCache';
 import { queryClient } from '$lib/queries/QueryClient';
 import { libraryStore } from '$lib/stores/library';
-import { fakeApi, type RouteData } from '$lib/test/api';
+import { toastStore } from '$lib/stores/toast';
+import { apiError, fakeApi, type RouteData } from '$lib/test/api';
 import { signInAs } from '$lib/test/fixtures';
 import { mountQueryHook } from '$lib/test/render';
+import { clearUserSessionState } from '$lib/utils/userSessionCleanup';
+import { createSetFavoriteMutation } from './FavoriteMutations.svelte';
 import { createRemoveLibraryAlbumMutation } from './LibraryMutations.svelte';
 import { LibraryQueryKeyFactory } from './LibraryQueryKeyFactory';
+import { createSetRatingMutation, type RatingLookup } from './ratings.svelte';
 
-beforeEach(() => {
+beforeEach(async () => {
 	queryClient.clear();
+	await clearPersistedQueryCache();
 	signInAs('admin', { id: 'admin-1' });
 });
 
-afterEach(() => {
+afterEach(async () => {
 	vi.restoreAllMocks();
+	queryClient.clear();
+	await clearPersistedQueryCache();
 });
 
 describe('album removal mutation', () => {
@@ -96,5 +108,141 @@ describe('album removal mutation', () => {
 			})
 		).resolves.toMatchObject({ id: 'rg-1' });
 		expect(consoleError).toHaveBeenCalledTimes(1);
+	});
+});
+
+describe('cross-account favorite and rating rollback isolation', () => {
+	it('never resurrects User A favorite rows in memory or IDB or toasts User B on mid-flight switch', async () => {
+		const toastSpy = vi.spyOn(toastStore, 'show').mockImplementation(() => undefined);
+
+		for (const outcome of ['error', 'merged'] as const) {
+			await clearUserSessionState();
+			toastSpy.mockClear();
+			signInAs('user', { id: 'user-a' });
+
+			const keyA = LibraryQueryKeyFactory.catalog.albumDetail('user-a', 'album-1');
+			await queryClient.fetchQuery({
+				queryKey: keyA,
+				meta: PERSIST,
+				queryFn: async () => ({
+					id: 'album-1',
+					is_compilation: false,
+					favorite: false
+				})
+			});
+			const hashA = queryClient.getQueryCache().find({ queryKey: keyA, exact: true })!.queryHash;
+			const storageKeyA = `${PERSISTER_KEY_PREFIX}-${hashA}`;
+
+			const gate = Promise.withResolvers<
+				RouteData<'PUT /api/v3/favorites/{kind}/{item_id}'> | ReturnType<typeof apiError>
+			>();
+			const api = fakeApi({
+				'PUT /api/v3/favorites/{kind}/{item_id}': () => gate.promise
+			});
+			const mounted = await mountQueryHook(() => createSetFavoriteMutation(), {
+				client: queryClient
+			});
+
+			const pending = mounted.result
+				.mutateAsync({ kind: 'album', itemId: 'album-1', favorited: true })
+				.catch(() => undefined);
+			await vi.waitFor(() =>
+				expect(api.calls('PUT /api/v3/favorites/{kind}/{item_id}')).toHaveLength(1)
+			);
+
+			await clearUserSessionState();
+			signInAs('user', { id: 'user-b' });
+			const keyB = LibraryQueryKeyFactory.catalog.stats('user-b');
+			queryClient.setQueryData(keyB, { albums: 5 });
+			const invalidateSpy = vi.spyOn(queryClient, 'invalidateQueries');
+
+			if (outcome === 'error') {
+				gate.resolve(apiError(500, 'INTERNAL', 'Favorite failed'));
+			} else {
+				gate.resolve({
+					kind: 'album',
+					item_id: 'album-merged-2',
+					favorited: true
+				});
+			}
+			await pending;
+			await new Promise<void>((resolve) => notifyManager.schedule(resolve));
+			await Promise.resolve();
+
+			expect(queryClient.getQueryData(keyA)).toBeUndefined();
+			expect(await get(storageKeyA)).toBeUndefined();
+			expect(await entries()).toEqual([]);
+			expect(invalidateSpy).not.toHaveBeenCalled();
+			expect(toastSpy).not.toHaveBeenCalled();
+
+			mounted.unmount();
+			invalidateSpy.mockRestore();
+		}
+	});
+
+	it('never resurrects User A ratings in memory or IDB, invalidates User B, or toasts on mid-flight switch', async () => {
+		const toastSpy = vi.spyOn(toastStore, 'show').mockImplementation(() => undefined);
+
+		for (const outcome of ['error', 'merged'] as const) {
+			await clearUserSessionState();
+			toastSpy.mockClear();
+			signInAs('user', { id: 'user-a' });
+
+			const keyA = RatingQueryKeyFactory.lookup('user-a', [], ['track-1'], []);
+			const lookupA: RatingLookup = { albums: {}, tracks: { 'track-1': 2 }, artists: {} };
+			await queryClient.fetchQuery({
+				queryKey: keyA,
+				meta: PERSIST,
+				queryFn: async () => lookupA
+			});
+			const hashA = queryClient.getQueryCache().find({ queryKey: keyA, exact: true })!.queryHash;
+			const storageKeyA = `${PERSISTER_KEY_PREFIX}-${hashA}`;
+
+			const gate = Promise.withResolvers<
+				RouteData<'PUT /api/v3/ratings/{kind}/{item_id}'> | ReturnType<typeof apiError>
+			>();
+			const api = fakeApi({
+				'PUT /api/v3/ratings/{kind}/{item_id}': () => gate.promise
+			});
+			const mounted = await mountQueryHook(() => createSetRatingMutation(), {
+				client: queryClient
+			});
+
+			const pending = mounted.result
+				.mutateAsync({ kind: 'track', itemId: 'track-1', rating: 5 })
+				.catch(() => undefined);
+			await vi.waitFor(() =>
+				expect(api.calls('PUT /api/v3/ratings/{kind}/{item_id}')).toHaveLength(1)
+			);
+
+			await clearUserSessionState();
+			signInAs('user', { id: 'user-b' });
+			const keyB = RatingQueryKeyFactory.lookup('user-b', [], ['track-1'], []);
+			queryClient.setQueryData(keyB, { albums: {}, tracks: { 'track-1': 4 }, artists: {} });
+			const invalidateSpy = vi.spyOn(queryClient, 'invalidateQueries');
+
+			if (outcome === 'error') {
+				gate.resolve(apiError(500, 'INTERNAL', 'Rating failed'));
+			} else {
+				gate.resolve({
+					kind: 'track',
+					item_id: 'track-merged-2',
+					rating: 5,
+					recording_copy_ids: []
+				});
+			}
+			await pending;
+			await new Promise<void>((resolve) => notifyManager.schedule(resolve));
+			await Promise.resolve();
+
+			expect(queryClient.getQueryData(keyA)).toBeUndefined();
+			expect(await get(storageKeyA)).toBeUndefined();
+			expect(await entries()).toEqual([]);
+			expect(invalidateSpy).not.toHaveBeenCalled();
+			expect(toastSpy).not.toHaveBeenCalled();
+
+			mounted.unmount();
+			invalidateSpy.mockRestore();
+		}
 	});
 });

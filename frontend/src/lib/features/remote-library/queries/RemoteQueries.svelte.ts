@@ -20,6 +20,7 @@ import { readNow } from '$lib/queries/readNow';
 import { RemoteQueryKeyFactory } from './RemoteQueryKeyFactory';
 import type { RemoteAlbumPage, RemoteFolders, RemoteSource, RemoteTrack } from './types';
 import { PERSIST, type CacheMeta } from '$lib/queries/persistedCache';
+import { STALE_LIVE } from '$lib/queries/staleTime';
 import { applyEffects, remoteSourceChanged } from '$lib/queries/effects';
 
 type Source = Getter<RemoteSource>;
@@ -38,13 +39,15 @@ function query<T>(
 		getEnabled: Enabled;
 		extraGate?: boolean;
 		meta?: CacheMeta;
+		staleTime?: number;
 	}
 ) {
 	return createQuery(() => {
-		const { key, load, getEnabled, extraGate = true, meta } = build();
+		const { key, load, getEnabled, extraGate = true, meta, staleTime } = build();
 		return {
 			queryKey: key,
 			meta,
+			...(staleTime !== undefined ? { staleTime } : {}),
 			queryFn: ({ signal }: { signal: AbortSignal }) => load(signal),
 			enabled: authed(getEnabled) && extraGate
 		};
@@ -409,6 +412,26 @@ export const getRemoteAlbumsInfiniteQuery = (
 		};
 	});
 
+/** One album's tracks, read fresh on mount and cancelled on close or album switch. */
+export const getRemoteAlbumTracksQuery = (
+	getSource: Source,
+	getId: Getter<string>,
+	getEnabled: Enabled = () => true
+) =>
+	query(() => ({
+		staleTime: STALE_LIVE,
+		key: RemoteQueryKeyFactory.albumTracks(userId(), getSource(), getId()),
+		load: (signal: AbortSignal) =>
+			api.v3.GET(
+				v3('/api/v3/remotes/{source}/albums/{id}/tracks', {
+					path: { source: getSource(), id: getId() }
+				}),
+				{ signal }
+			),
+		getEnabled,
+		extraGate: getId().length > 0
+	}));
+
 /** An album's tracks, for playing or queueing it from a list. */
 export const fetchRemoteAlbumTracks = (source: RemoteSource, id: string) =>
 	queryClient.fetchQuery({
@@ -442,27 +465,40 @@ export async function fetchRemoteGenreSongs(
 	source: RemoteSource,
 	genres: string[],
 	multi: boolean,
-	params: RemotePageParams
+	params: RemotePageParams,
+	signal?: AbortSignal
 ): Promise<RemoteTrack[]> {
 	const chosen = multi ? genres : genres.slice(0, 1);
 	if (chosen.length === 0) return [];
-	const page = await queryClient.fetchQuery({
-		queryKey: RemoteQueryKeyFactory.genreSongs(userId(), source, chosen, params),
-		queryFn: ({ signal }) =>
-			api.v3.GET(
-				multi
-					? v3('/api/v3/remotes/{source}/genres/songs', {
-							path: { source },
-							query: remoteQuery({ genres: chosen.join(','), ...params })
-						})
-					: v3('/api/v3/remotes/{source}/genres/songs', {
-							path: { source },
-							query: remoteQuery({ genre: chosen[0], ...params })
-						}),
-				{ signal }
-			)
-	});
-	return page.items;
+	if (signal?.aborted) {
+		throw new DOMException('The request was cancelled', 'AbortError');
+	}
+	const queryKey = RemoteQueryKeyFactory.genreSongs(userId(), source, chosen, params);
+	const onAbort = () => {
+		void queryClient.cancelQueries({ queryKey, exact: true });
+	};
+	signal?.addEventListener('abort', onAbort, { once: true });
+	try {
+		const page = await queryClient.fetchQuery({
+			queryKey,
+			queryFn: ({ signal: querySignal }) =>
+				api.v3.GET(
+					multi
+						? v3('/api/v3/remotes/{source}/genres/songs', {
+								path: { source },
+								query: remoteQuery({ genres: chosen.join(','), ...params })
+							})
+						: v3('/api/v3/remotes/{source}/genres/songs', {
+								path: { source },
+								query: remoteQuery({ genre: chosen[0], ...params })
+							}),
+					{ signal: signal ? AbortSignal.any([signal, querySignal]) : querySignal }
+				)
+		});
+		return page.items;
+	} finally {
+		signal?.removeEventListener('abort', onAbort);
+	}
 }
 
 /** The error's code from the server, or `fallback` when it has none. */
@@ -503,6 +539,8 @@ export const fetchRemoteAlbumInfo = (source: RemoteSource, id: string) =>
 		})
 	);
 
-/** One album's tracks, read fresh past the cache (the source album modal). */
-export const readRemoteAlbumTracks = (source: RemoteSource, id: string) =>
-	api.v3.GET(v3('/api/v3/remotes/{source}/albums/{id}/tracks', { path: { source, id } }));
+/** One album's tracks, read fresh past the cache (e.g. Play All on an album tile). */
+export const readRemoteAlbumTracks = (source: RemoteSource, id: string, signal?: AbortSignal) =>
+	api.v3.GET(v3('/api/v3/remotes/{source}/albums/{id}/tracks', { path: { source, id } }), {
+		signal
+	});

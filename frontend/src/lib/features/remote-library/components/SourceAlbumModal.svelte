@@ -1,8 +1,8 @@
 <script lang="ts">
-	import { readRemoteAlbumTracks } from '$lib/features/remote-library/queries/RemoteQueries.svelte';
 	import {
 		fetchRemoteAlbumInfo,
-		fetchRemoteMix
+		fetchRemoteMix,
+		getRemoteAlbumTracksQuery
 	} from '$lib/features/remote-library/queries/RemoteQueries.svelte';
 	import { Shuffle, Play, ListMusic, Info } from 'lucide-svelte';
 	import { goto } from '$app/navigation';
@@ -47,10 +47,22 @@
 
 	let { open = $bindable(), sourceType, album, onclose }: Props = $props();
 
-	let remoteTracks = $state<RemoteTrack[]>([]);
-	let loadingTracks = $state(false);
-	let trackError = $state('');
-	let fetchId = 0;
+	const tracksQuery = getRemoteAlbumTracksQuery(
+		() => album?.source ?? sourceType,
+		() => (open && album ? album.id : ''),
+		() => open && Boolean(album)
+	);
+	let remoteTracks = $derived(open && album ? (tracksQuery.data?.items ?? []) : []);
+	let loadingTracks = $derived(
+		open && Boolean(album) && tracksQuery.isFetching && remoteTracks.length === 0
+	);
+	let trackError = $derived(
+		open && Boolean(album) && tracksQuery.isError
+			? tracksQuery.error instanceof Error && tracksQuery.error.message
+				? tracksQuery.error.message
+				: "Couldn't load the track list."
+			: ''
+	);
 	let playlistModalRef = $state<{ open: (tracks: QueueItem[]) => void } | null>(null);
 	let mixLoading = $state(false);
 	let infoOpen = $state(false);
@@ -78,34 +90,6 @@
 	);
 	let canNavigateArtist = $derived(!!artistMbid);
 	let trackCount = $derived(remoteTracks.length);
-
-	$effect(() => {
-		if (open && album) {
-			fetchTracks();
-		}
-		if (!open) {
-			remoteTracks = [];
-			trackError = '';
-		}
-	});
-
-	async function fetchTracks(): Promise<void> {
-		const id = ++fetchId;
-		loadingTracks = true;
-		trackError = '';
-		try {
-			if (album) {
-				const page = await readRemoteAlbumTracks(album.source, album.id);
-				if (id !== fetchId) return;
-				remoteTracks = page.items;
-			}
-		} catch (e) {
-			if (id === fetchId)
-				trackError = e instanceof Error ? e.message : "Couldn't load the track list.";
-		} finally {
-			if (id === fetchId) loadingTracks = false;
-		}
-	}
 
 	function handleClose(): void {
 		open = false;
@@ -406,7 +390,9 @@
 			{:else if trackError}
 				<div role="alert" class="alert alert-error alert-soft">
 					<span>{trackError}</span>
-					<Button variant="ghost" size="sm" onclick={fetchTracks}>Try again</Button>
+					<Button variant="ghost" size="sm" onclick={() => void tracksQuery.refetch()}>
+						Try again
+					</Button>
 				</div>
 			{:else if trackCount > 0}
 				<div class="flex flex-col">

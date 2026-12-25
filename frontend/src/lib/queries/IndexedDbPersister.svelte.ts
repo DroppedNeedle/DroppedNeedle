@@ -1,14 +1,59 @@
-import { type AsyncStorage, PERSISTER_KEY_PREFIX } from '@tanstack/svelte-query-persist-client';
-import { clear, createStore, del, entries, get } from 'idb-keyval';
-import type { StoredQuery } from './persistedCache';
+import { PERSISTER_KEY_PREFIX } from '@tanstack/svelte-query-persist-client';
+import { clear, createStore, del, entries, get, promisifyRequest } from 'idb-keyval';
+import type { PersistedStorage, StoredQuery } from './persistedCache';
+
+const persistedStore = createStore('keyval-store', 'keyval');
+const REMOVAL_BATCH_SIZE = 128;
+
+let cacheEpoch = 0;
+let activeClear: Promise<void> | null = null;
+// Tracks ONLY writes/sweeps that have already passed `activeClear` and entered IDB.
+// Each entry is wrapped with `.then(noop, noop)` so draining never triggers unhandled rejections.
+const inFlightWrites = new Set<Promise<void>>(); // eslint-disable-line svelte/prefer-svelte-reactivity -- non-reactive internal write barrier
+const noop = () => undefined;
+
+/** Monotonic generation incremented synchronously on every full cache clear. */
+export function getPersistedCacheEpoch(): number {
+	return cacheEpoch;
+}
+
+async function waitForClear(): Promise<void> {
+	while (activeClear !== null) {
+		await activeClear;
+	}
+}
+
+async function trackWrite<T>(writePromise: Promise<T>): Promise<T> {
+	const tracked = writePromise.then(noop, noop);
+	inFlightWrites.add(tracked);
+	try {
+		return await writePromise;
+	} finally {
+		inFlightWrites.delete(tracked);
+	}
+}
+
 /**
- * Wipe every persisted query from IndexedDB on a user switch: the
- * per-query entries written by {@link createIDBStorage}. idb-keyval's default
- * store is used only by this persister (verified), so a blanket `clear()` is safe
- * and cannot drop unrelated app data.
+ * Wipe every persisted query from IndexedDB on a user switch: the per-query
+ * entries written by {@link createIDBStorage}. All reads, writes, sweeps, and
+ * clears share `persistedStore`, and clears serialize behind in-flight writes
+ * while synchronously fencing prior-epoch saves via `cacheEpoch`.
  */
 export async function clearPersistedQueryCache(): Promise<void> {
-	await clear();
+	cacheEpoch += 1;
+	const prevClear = activeClear;
+	const { promise: myGate, resolve: release } = Promise.withResolvers<void>();
+	activeClear = myGate;
+	try {
+		if (prevClear) await prevClear;
+		while (inFlightWrites.size > 0) {
+			await Promise.allSettled([...inFlightWrites]);
+		}
+		await clear(persistedStore);
+	} finally {
+		if (activeClear === myGate) activeClear = null;
+		release();
+	}
 }
 
 export type PersistedQueryPredicate = (
@@ -30,14 +75,12 @@ function asPersistedQuery(value: unknown): StoredQuery | null {
 	return candidate as StoredQuery;
 }
 
-const persistedStore = createStore('keyval-store', 'keyval');
-const REMOVAL_BATCH_SIZE = 128;
-
 /**
  * Remove only persisted query rows whose decoded query key matches `predicate`.
  * Rows outside the persister key namespace and malformed rows are retained.
  */
 export async function removePersistedQueries(predicate: PersistedQueryPredicate): Promise<void> {
+	const startEpoch = cacheEpoch;
 	const storageKeyPrefix = `${PERSISTER_KEY_PREFIX}-`;
 	let firstFailure: unknown;
 	let removalFailed = false;
@@ -50,69 +93,81 @@ export async function removePersistedQueries(predicate: PersistedQueryPredicate)
 		after: IDBValidKey | undefined,
 		until: IDBValidKey | undefined,
 		batchSize: number
-	): Promise<{ last: IDBValidKey | undefined; exhausted: boolean; aborted: boolean }> =>
-		persistedStore('readwrite', (store) => {
-			const { promise, resolve } = Promise.withResolvers<{
-				last: IDBValidKey | undefined;
-				exhausted: boolean;
-				aborted: boolean;
-			}>();
-			let last = after;
-			let visited = 0;
-			let exhausted = false;
-			const range =
-				after === undefined
-					? until === undefined
-						? undefined
-						: IDBKeyRange.upperBound(until)
-					: until === undefined
-						? IDBKeyRange.lowerBound(after, true)
-						: IDBKeyRange.bound(after, until, true);
-			const request = store.openCursor(range);
-			request.onsuccess = () => {
-				const cursor = request.result;
-				if (!cursor) {
-					exhausted = true;
-					return;
+	): Promise<{ last: IDBValidKey | undefined; exhausted: boolean; aborted: boolean }> => {
+		while (activeClear !== null) {
+			if (startEpoch !== cacheEpoch) return { last: after, exhausted: true, aborted: false };
+			await activeClear;
+		}
+		if (startEpoch !== cacheEpoch) return { last: after, exhausted: true, aborted: false };
+
+		return trackWrite(
+			persistedStore('readwrite', (store) => {
+				if (startEpoch !== cacheEpoch) {
+					return { last: after, exhausted: true, aborted: false };
 				}
-				last = cursor.key;
-				visited++;
-				if (typeof cursor.key === 'string' && cursor.key.startsWith(storageKeyPrefix)) {
-					const query = asPersistedQuery(cursor.value);
-					let matches = false;
-					try {
-						matches = query !== null && predicate(query);
-					} catch {
-						// A malformed predicate result must not remove the row.
+				const { promise, resolve } = Promise.withResolvers<{
+					last: IDBValidKey | undefined;
+					exhausted: boolean;
+					aborted: boolean;
+				}>();
+				let last = after;
+				let visited = 0;
+				let exhausted = false;
+				const range =
+					after === undefined
+						? until === undefined
+							? undefined
+							: IDBKeyRange.upperBound(until)
+						: until === undefined
+							? IDBKeyRange.lowerBound(after, true)
+							: IDBKeyRange.bound(after, until, true);
+				const request = store.openCursor(range);
+				request.onsuccess = () => {
+					const cursor = request.result;
+					if (!cursor) {
+						exhausted = true;
+						return;
 					}
-					if (matches) {
+					last = cursor.key;
+					visited++;
+					if (typeof cursor.key === 'string' && cursor.key.startsWith(storageKeyPrefix)) {
+						const query = asPersistedQuery(cursor.value);
+						let matches = false;
 						try {
-							const deletion = store.delete(cursor.key);
-							deletion.onerror = (event) => {
-								recordFailure(deletion.error);
-								event.preventDefault();
-								event.stopPropagation();
-							};
+							matches = query !== null && predicate(query);
+						} catch {
+							// A malformed predicate result must not remove the row.
+						}
+						if (matches) {
+							try {
+								const deletion = store.delete(cursor.key);
+								deletion.onerror = (event) => {
+									recordFailure(deletion.error);
+									event.preventDefault();
+									event.stopPropagation();
+								};
+							} catch (error) {
+								recordFailure(error);
+							}
+						}
+					}
+					if (visited < batchSize) {
+						try {
+							cursor.continue();
 						} catch (error) {
 							recordFailure(error);
 						}
 					}
-				}
-				if (visited < batchSize) {
-					try {
-						cursor.continue();
-					} catch (error) {
-						recordFailure(error);
-					}
-				}
-			};
-			store.transaction.oncomplete = () => resolve({ last, exhausted, aborted: false });
-			store.transaction.onabort = () => {
-				recordFailure(store.transaction.error);
-				resolve({ last, exhausted, aborted: true });
-			};
-			return promise;
-		});
+				};
+				store.transaction.oncomplete = () => resolve({ last, exhausted, aborted: false });
+				store.transaction.onabort = () => {
+					recordFailure(store.transaction.error);
+					resolve({ last, exhausted, aborted: true });
+				};
+				return promise;
+			})
+		);
+	};
 
 	let after: IDBValidKey | undefined;
 	while (true) {
@@ -133,23 +188,42 @@ export async function removePersistedQueries(predicate: PersistedQueryPredicate)
 	if (removalFailed) throw firstFailure;
 }
 
-export function createIDBStorage(): AsyncStorage<StoredQuery> {
+export function createIDBStorage(): PersistedStorage {
 	return {
-		getItem: async (key: string) => await get<StoredQuery>(key),
-		setItem: async (key: string, value: StoredQuery) => {
-			await persistedStore('readwrite', (store) => {
-				return new Promise<void>((resolve, reject) => {
-					store.transaction.oncomplete = () => resolve();
-					store.transaction.onabort = () => reject(store.transaction.error);
-					store.put($state.snapshot(value), key);
-				});
-			});
+		getEpoch: getPersistedCacheEpoch,
+		getItem: async (key: string) => {
+			await waitForClear();
+			return await get<StoredQuery>(key, persistedStore);
 		},
-		removeItem: async (key: string) => {
-			await del(key);
+		setItem: async (key: string, value: StoredQuery, expectedEpoch?: number) => {
+			const writeEpoch = expectedEpoch ?? cacheEpoch;
+			while (activeClear !== null) {
+				if (writeEpoch !== cacheEpoch) return;
+				await activeClear;
+			}
+			if (writeEpoch !== cacheEpoch) return;
+
+			const snapshot = $state.snapshot(value);
+			const writePromise = persistedStore('readwrite', (store) => {
+				if (writeEpoch !== cacheEpoch) return;
+				store.put(snapshot, key);
+				return promisifyRequest(store.transaction);
+			});
+			await trackWrite(writePromise);
+		},
+		removeItem: async (key: string, expectedEpoch?: number) => {
+			const opEpoch = expectedEpoch ?? cacheEpoch;
+			while (activeClear !== null) {
+				if (opEpoch !== cacheEpoch) return;
+				await activeClear;
+			}
+			if (opEpoch !== cacheEpoch) return;
+
+			await trackWrite(del(key, persistedStore));
 		},
 		entries: async () => {
-			return await entries();
+			await waitForClear();
+			return await entries<string, StoredQuery>(persistedStore);
 		}
 	};
 }
