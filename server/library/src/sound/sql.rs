@@ -320,7 +320,14 @@ droppedneedle_kernel::sql! {
          WHERE a.analysis_version = v.version AND a.outcome = 'analysed' \
          AND +lt.availability = 'indexed') AS analysed, \
          seed.track_id, seed.title, seed.artist_name, seed.album_id, seed.album_title, \
-         seed.duration_seconds FROM v LEFT JOIN seed ON 1 = 1";
+         seed.duration_seconds, \
+         CASE WHEN seed.album_id IS NULL THEN NULL \
+         ELSE (w.local_album_id IS NULL AND NULLIF(TRIM(COALESCE(ale.release_group_mbid, '')), '') IS NULL) \
+         END AS art_missing \
+         FROM v LEFT JOIN seed ON 1 = 1 \
+         LEFT JOIN local_album_artwork w ON w.local_album_id = seed.album_id \
+         LEFT JOIN local_album_external_identities ale \
+         ON ale.local_album_id = seed.album_id AND ale.provider = 'musicbrainz'";
     /// The bench seed, from the person's library or every track.
     family BENCH_SEED = bench_seed;
     pub(super) row BenchSeedRow for family [bench_seed] {
@@ -332,6 +339,7 @@ droppedneedle_kernel::sql! {
         album_id: Option<String>,
         album_title: Option<String>,
         duration_seconds: Option<f64>,
+        art_missing: Option<bool>,
     }
     /// Analysed and failed row counts at the serving version plus the cache
     /// mark fields, read strictly from `library_sound_analyses` indexes and

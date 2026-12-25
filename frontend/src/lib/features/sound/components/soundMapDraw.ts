@@ -327,26 +327,30 @@ export function renderSoundMap(input: MapDrawInput): void {
 			ctx.stroke();
 			ctx.restore();
 		}
-		ctx.strokeStyle = pal.secondary;
-		ctx.lineWidth = 1.5;
-		ctx.beginPath();
-		ctx.arc(nowPt.x, nowPt.y, 9, 0, Math.PI * 2);
-		ctx.stroke();
-		ctx.beginPath();
-		ctx.arc(nowPt.x, nowPt.y, 14, 0, Math.PI * 2);
-		ctx.stroke();
-		drawLabelPlate(
-			ctx,
-			'NOW',
-			nowPt.x,
-			nowPt.y - 24,
-			'center',
-			vp,
-			pal,
-			pal.secondary,
-			pal.secondary,
-			`700 9px ${monoFont}`
-		);
+		const nowVisible =
+			nowPt.x >= -24 && nowPt.x <= width + 24 && nowPt.y >= -24 && nowPt.y <= height + 24;
+		if (nowVisible) {
+			ctx.strokeStyle = pal.secondary;
+			ctx.lineWidth = 1.5;
+			ctx.beginPath();
+			ctx.arc(nowPt.x, nowPt.y, 9, 0, Math.PI * 2);
+			ctx.stroke();
+			ctx.beginPath();
+			ctx.arc(nowPt.x, nowPt.y, 14, 0, Math.PI * 2);
+			ctx.stroke();
+			drawLabelPlate(
+				ctx,
+				'NOW',
+				nowPt.x,
+				nowPt.y - 24,
+				'center',
+				vp,
+				pal,
+				pal.secondary,
+				pal.secondary,
+				`700 9px ${monoFont}`
+			);
+		}
 	}
 
 	// 8. Pin A preview chord while picking Pin B

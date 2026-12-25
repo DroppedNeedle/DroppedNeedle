@@ -15,7 +15,11 @@ use super::{TAG_COUNT, sql};
 
 /// Materialization version stored in `library_sound_analyses.tags_indexed_version`.
 /// Bump whenever thresholds or conflict rules change to trigger zero-ONNX backfill.
-pub const CURATED_TAG_VERSION: i64 = 1;
+pub const CURATED_TAG_VERSION: i64 = 2;
+
+/// Minimum raw `instrumental` score (`0..=255`) at which sub-strong vocal tags
+/// are suppressed.
+pub const INSTRUMENTAL_SUPPRESS_SCORE: u8 = 34;
 
 /// Maximum curated tags kept per track after two-gate calibration.
 pub const MAX_CURATED_PER_TRACK: usize = 4;
@@ -151,20 +155,20 @@ impl CuratedSoundTag {
     #[must_use]
     pub const fn thresholds(self) -> (u8, u8) {
         match self {
-            Self::Electronic => (42, 85),
-            Self::FemaleVocals => (38, 80),
-            Self::Acoustic => (36, 75),
-            Self::MaleVocals => (34, 75),
-            Self::Dance => (34, 72),
-            Self::Guitar => (32, 70),
-            Self::Instrumental => (28, 60),
-            Self::Chill => (24, 55),
-            Self::Ambient => (24, 55),
-            Self::Mellow => (22, 52),
-            Self::Experimental => (20, 48),
-            Self::Party => (16, 40),
-            Self::Sad => (14, 36),
-            Self::Happy => (14, 36),
+            Self::Mellow => (11, 16),
+            Self::Chill => (20, 34),
+            Self::Ambient => (19, 34),
+            Self::Sad => (4, 6),
+            Self::Happy => (2, 4),
+            Self::Party => (3, 5),
+            Self::Dance => (24, 48),
+            Self::Experimental => (16, 26),
+            Self::Acoustic => (17, 34),
+            Self::Instrumental => (20, 34),
+            Self::Guitar => (8, 12),
+            Self::Electronic => (58, 92),
+            Self::FemaleVocals => (56, 82),
+            Self::MaleVocals => (5, 7),
         }
     }
 
@@ -442,10 +446,10 @@ pub fn curated_for_raw(raw: &[u8; TAG_COUNT]) -> Vec<(CuratedSoundTag, u8)> {
         return Vec::new();
     }
 
-    // Conflict guard 1: strong instrumental (>= 45) suppresses sub-strong vocal tags.
+    // Conflict guard 1: strong instrumental (>= INSTRUMENTAL_SUPPRESS_SCORE) suppresses sub-strong vocal tags.
     let strong_instrumental = cands
         .iter()
-        .any(|c| c.tag == CuratedSoundTag::Instrumental && c.score >= 45);
+        .any(|c| c.tag == CuratedSoundTag::Instrumental && c.score >= INSTRUMENTAL_SUPPRESS_SCORE);
     if strong_instrumental {
         cands.retain(|c| {
             !matches!(

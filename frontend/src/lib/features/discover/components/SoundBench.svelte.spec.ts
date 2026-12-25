@@ -18,7 +18,8 @@ const BENCH = {
 		artist_name: 'Julie Christmas',
 		album_id: 'al-seed',
 		album_title: 'Ridiculous and Full of Blood',
-		duration_seconds: 216
+		duration_seconds: 216,
+		art_missing: false
 	},
 	model: 'Test model 9',
 	analysis_version: 7
@@ -37,6 +38,7 @@ const station = (
 	album_id: `al-${id}`,
 	album_title: null,
 	duration_seconds: 200,
+	art_missing: false,
 	distance,
 	closeness,
 	place: 'yours' as const,
@@ -155,6 +157,35 @@ describe('the sound bench', () => {
 		await expect.element(stop).toBeVisible();
 		await stop.click();
 		await expect.element(page.getByRole('button', { name: 'Start radio' })).toBeVisible();
+	});
+
+	it('hydrates a deep-linked seed track from /similar when navigation state is absent', async () => {
+		fakeApi({
+			'GET /api/v3/library/tracks/{id}/similar': {
+				...SIMILAR,
+				seed: {
+					track_id: 'linked-1',
+					title: 'A Forest',
+					artist_name: 'The Cure',
+					album_id: 'al-cure',
+					album_title: 'Seventeen Seconds',
+					duration_seconds: 355,
+					art_missing: true
+				}
+			},
+			'GET /api/v3/library/tracks/{id}/sound': measures(0)
+		});
+		await renderWithQuery(SoundBench, {
+			bench: { seed: null, model: 'MSD MusiCNN', analysis_version: 1 },
+			initialSeedId: 'linked-1'
+		});
+
+		await expect.element(page.getByText('A Forest').first()).toBeVisible();
+		await expect.element(page.getByText('The Cure')).toBeVisible();
+		await expect.element(page.getByText('Sounds very close to A Forest')).toBeVisible();
+		await expect
+			.element(page.getByText('Tuned to linked track from your shelves.'))
+			.not.toBeInTheDocument();
 	});
 
 	it('is not drawn while sound analysis is off', async () => {

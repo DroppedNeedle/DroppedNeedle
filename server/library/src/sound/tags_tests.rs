@@ -68,14 +68,15 @@ fn backfill_and_carry_forward_keep_stat_revision_parity() {
     assert_eq!(TAGS[33], "Hip-Hop");
     assert_eq!(TAGS[36], "country");
 
-    // 2. Two-gate calibration + relative-lift top-4 cap.
+    // 2. Two-gate calibration + relative-lift top-4 cap (v2 real-data thresholds).
+    assert_eq!(CURATED_TAG_VERSION, 2);
     let mut raw = [0u8; TAG_COUNT];
-    raw[4] = 168; // electronic: lift = 168/42 = 4.0 (best)
-    raw[6] = 102; // dance: lift = 102/34 = 3.0 (>= 0.45*4 = 1.8)
-    raw[28] = 60; // ambient: lift = 60/24 = 2.5
-    raw[22] = 48; // chill: lift = 48/24 = 2.0
-    raw[30] = 22; // experimental: lift = 1.1 (< 1.8 and < strong 48 -> dropped!)
-    raw[47] = 36; // sad: strong_score = 36 -> lift = 36/14 = 2.57 (enters top 4, pushes chill out)
+    raw[4] = 232; // electronic: lift = 232/58 = 4.0 (best; relative floor = 1.8)
+    raw[6] = 72; // dance: lift = 72/24 = 3.0 (>= 1.8)
+    raw[28] = 48; // ambient: lift = 48/19 = 2.526 (>= 1.8)
+    raw[22] = 40; // chill: lift = 40/20 = 2.0 (>= 1.8)
+    raw[30] = 18; // experimental: lift = 18/16 = 1.125 (< 1.8 and < strong 26 -> dropped!)
+    raw[47] = 11; // sad: strong_score = 6 -> lift = 11/4 = 2.75 (enters top 4, pushes chill out)
     let tags = curated_for_raw(&raw);
     assert_eq!(tags.len(), 4, "capped at top 4: {tags:?}");
     let slugs: Vec<CuratedSoundTag> = tags.iter().map(|(t, _)| *t).collect();
@@ -85,12 +86,12 @@ fn backfill_and_carry_forward_keep_stat_revision_parity() {
     assert!(slugs.contains(&CuratedSoundTag::Ambient), "{tags:?}");
     assert!(!slugs.contains(&CuratedSoundTag::Experimental), "{tags:?}");
 
-    // 3. Conflict guard: instrumental >= 45 suppresses sub-strong vocals,
-    //    and single vocal gender unless both clear strong_score.
+    // 3. Conflict guard: instrumental >= INSTRUMENTAL_SUPPRESS_SCORE (34) suppresses
+    //    sub-strong vocals, and single vocal gender unless both clear strong_score.
     let mut inst_raw = [0u8; TAG_COUNT];
-    inst_raw[23] = 50; // instrumental >= 45
-    inst_raw[5] = 60; // female_vocals < strong(80) -> suppressed
-    inst_raw[13] = 75; // male_vocals == strong(75) -> survives!
+    inst_raw[23] = INSTRUMENTAL_SUPPRESS_SCORE; // instrumental == 34
+    inst_raw[5] = 70; // female_vocals >= min(56), < strong(82) -> suppressed
+    inst_raw[13] = 7; // male_vocals == strong(7) -> survives!
     let inst_tags: Vec<CuratedSoundTag> = curated_for_raw(&inst_raw)
         .into_iter()
         .map(|(t, _)| t)
@@ -100,8 +101,8 @@ fn backfill_and_carry_forward_keep_stat_revision_parity() {
     assert!(inst_tags.contains(&CuratedSoundTag::MaleVocals));
 
     let mut duet_raw = [0u8; TAG_COUNT];
-    duet_raw[5] = 50; // female lift = 50/38 = 1.316 (< strong 80)
-    duet_raw[13] = 55; // male lift = 55/34 = 1.618 (< strong 75) -> wins single gender
+    duet_raw[5] = 60; // female lift = 60/56 = 1.071 (< strong 82)
+    duet_raw[13] = 6; // male lift = 6/5 = 1.200 (< strong 7) -> wins single gender
     let single_gender: Vec<CuratedSoundTag> = curated_for_raw(&duet_raw)
         .into_iter()
         .map(|(t, _)| t)
@@ -109,8 +110,8 @@ fn backfill_and_carry_forward_keep_stat_revision_parity() {
     assert!(!single_gender.contains(&CuratedSoundTag::FemaleVocals));
     assert!(single_gender.contains(&CuratedSoundTag::MaleVocals));
 
-    duet_raw[5] = 85; // both >= strong -> both survive
-    duet_raw[13] = 80;
+    duet_raw[5] = 85; // both >= strong (82, 7) -> both survive
+    duet_raw[13] = 8;
     let both_genders: Vec<CuratedSoundTag> = curated_for_raw(&duet_raw)
         .into_iter()
         .map(|(t, _)| t)
@@ -138,8 +139,8 @@ fn backfill_and_carry_forward_keep_stat_revision_parity() {
               vector, tags, analysed_seconds, analysed_at, tags_indexed_version)
              VALUES
              ('t1', ?1, 'sr1', 'MSD_musicnn', 'analysed', ?3, ?4, 100.0, 10, 0),
-             ('t2', ?1, 'sr2', 'MSD_musicnn', 'analysed', ?3, ?5, 100.0, 10, 0),
-             ('t1', ?2, 'sr1', 'MSD_musicnn', 'analysed', ?3, ?4, 100.0, 20, 0)",
+             ('t2', ?1, 'sr2', 'MSD_musicnn', 'analysed', ?3, ?5, 100.0, 10, 1),
+             ('t1', ?2, 'sr1', 'MSD_musicnn', 'analysed', ?3, ?4, 100.0, 20, 1)",
             params![old_ver, new_ver, vec_bytes, t1_tags, t2_tags],
         )?;
         assert_eq!(backfill_batch(tx, old_ver, 500)?, 2);

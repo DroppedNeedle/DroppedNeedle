@@ -68,18 +68,19 @@
 
 	const HOVER_INSPECT_DEBOUNCE_MS = 120;
 	const SWATCH_CLASSES = [
-		'bg-secondary',
 		'bg-primary',
+		'bg-secondary',
 		'bg-info',
 		'bg-warning',
 		'bg-success',
-		'bg-muted'
+		'bg-error'
 	] as const;
 
 	let plateEl = $state<HTMLDivElement | null>(null);
 	let canvasEl = $state<HTMLCanvasElement | null>(null);
 	let width = $state(640);
 	let height = $state(420);
+	let sized = $state(false);
 	let dpr = $state(1);
 	let highContrast = $state(false);
 
@@ -177,11 +178,12 @@
 			style?.getPropertyValue(prop).trim() || fallback;
 		const isLight = resolvedTheme === 'light';
 
-		const secondary = read('--color-secondary', 'currentColor');
-		const primary = read('--color-primary', secondary);
+		const primary = read('--color-primary', 'currentColor');
+		const secondary = read('--color-secondary', primary);
 		const info = read('--color-info', secondary);
 		const warning = read('--color-warning', primary);
 		const success = read('--color-success', secondary);
+		const error = read('--color-error', warning);
 		const muted = read('--dn-muted', 'currentColor');
 
 		return {
@@ -194,19 +196,40 @@
 			muted,
 			secondary,
 			primary,
-			tags: [secondary, primary, info, warning, success, muted],
+			tags: [primary, secondary, info, warning, success, error],
 			isLight,
 			highContrast: hc,
 			monoFont: read('--font-mono', 'monospace')
 		};
 	});
 
+	function clampPan(
+		nextPanX: number,
+		nextPanY: number,
+		nextZoom: number
+	): { x: number; y: number } {
+		const usableW = Math.max(1, width - MAP_PADDING_PX * 2);
+		const usableH = Math.max(1, height - MAP_PADDING_PX * 2);
+		const slack = 32;
+		const maxPanX = Math.max(0, (usableW / 2) * Math.max(0, nextZoom - 1) + slack);
+		const maxPanY = Math.max(0, (usableH / 2) * Math.max(0, nextZoom - 1) + slack);
+		return {
+			x: Math.max(-maxPanX, Math.min(maxPanX, nextPanX)),
+			y: Math.max(-maxPanY, Math.min(maxPanY, nextPanY))
+		};
+	}
+
 	function zoomAround(factor: number, anchorX = width / 2, anchorY = height / 2) {
 		const nextZoom = Math.min(MAP_MAX_ZOOM, Math.max(MAP_MIN_ZOOM, zoom * factor));
 		if (nextZoom === zoom) return;
 		const ratio = nextZoom / zoom;
-		panX = anchorX - width / 2 - (anchorX - width / 2 - panX) * ratio;
-		panY = anchorY - height / 2 - (anchorY - height / 2 - panY) * ratio;
+		const next = clampPan(
+			anchorX - width / 2 - (anchorX - width / 2 - panX) * ratio,
+			anchorY - height / 2 - (anchorY - height / 2 - panY) * ratio,
+			nextZoom
+		);
+		panX = next.x;
+		panY = next.y;
 		zoom = nextZoom;
 	}
 
@@ -222,14 +245,20 @@
 		const usableH = Math.max(1, height - MAP_PADDING_PX * 2);
 		const baseX = MAP_PADDING_PX + (map.xs[index] / 65535) * usableW;
 		const baseY = MAP_PADDING_PX + (map.ys[index] / 65535) * usableH;
-		zoom = Math.min(MAP_MAX_ZOOM, Math.max(MAP_MIN_ZOOM, nextZoom));
-		panX = -(baseX - width / 2) * zoom;
-		panY = -(baseY - height / 2) * zoom;
+		const clampedZoom = Math.min(MAP_MAX_ZOOM, Math.max(MAP_MIN_ZOOM, nextZoom));
+		const next = clampPan(
+			-(baseX - width / 2) * clampedZoom,
+			-(baseY - height / 2) * clampedZoom,
+			clampedZoom
+		);
+		zoom = clampedZoom;
+		panX = next.x;
+		panY = next.y;
 	}
 
 	function locatePlaying() {
 		if (nowPlayingIndex === null) return;
-		centerOnIndex(nowPlayingIndex, 2.8);
+		centerOnIndex(nowPlayingIndex, 2.2);
 		onselectalbum(map.album_ids[nowPlayingIndex]);
 		statusText = 'Centered on currently playing album';
 	}
@@ -300,11 +329,11 @@
 	let lastHandledFocusSeq = 0;
 	$effect(() => {
 		const req = focusAlbumRequest;
-		if (!req || req.seq === lastHandledFocusSeq) return;
+		if (!sized || !req || req.seq === lastHandledFocusSeq) return;
 		const idx = albumIndexById.get(req.albumId);
 		if (idx === undefined) return;
 		lastHandledFocusSeq = req.seq;
-		untrack(() => centerOnIndex(idx, 3));
+		untrack(() => centerOnIndex(idx, 2.2));
 	});
 
 	// 120ms debounced desktop hover inspection for the surveyor loupe plate.
@@ -362,6 +391,10 @@
 				width = Math.max(240, Math.round(rect.width));
 				height = Math.max(280, Math.round(rect.height));
 				dpr = Math.min(2, window.devicePixelRatio || 1);
+				sized = true;
+				const clamped = clampPan(panX, panY, zoom);
+				panX = clamped.x;
+				panY = clamped.y;
 			};
 			updateSize();
 			observer = new ResizeObserver(updateSize);
@@ -477,8 +510,9 @@
 					lassoPath = [...lassoPath, pt];
 				}
 			} else if (mode === 'pan') {
-				panX += pt.x - lastPointerX;
-				panY += pt.y - lastPointerY;
+				const clamped = clampPan(panX + (pt.x - lastPointerX), panY + (pt.y - lastPointerY), zoom);
+				panX = clamped.x;
+				panY = clamped.y;
 				lastPointerX = pt.x;
 				lastPointerY = pt.y;
 			}

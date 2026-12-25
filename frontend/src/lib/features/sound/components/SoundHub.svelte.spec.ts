@@ -44,7 +44,7 @@ const READY_STATUS: StatusData = {
 	remaining_count: 0,
 	total_tracks: 140,
 	albums_mapped: 18,
-	model_label: 'MSD_musicnn'
+	model_label: 'MSD MusiCNN'
 };
 
 const MAP_DATA: MapData = {
@@ -182,7 +182,7 @@ describe('SoundHub', () => {
 			remaining_count: 0,
 			total_tracks: 512,
 			albums_mapped: 0,
-			model_label: 'MSD_musicnn'
+			model_label: 'MSD MusiCNN'
 		};
 
 		signIn('admin');
@@ -218,7 +218,7 @@ describe('SoundHub', () => {
 				remaining_count: 100,
 				total_tracks: 100,
 				albums_mapped: 0,
-				model_label: 'MSD_musicnn'
+				model_label: 'MSD MusiCNN'
 			}
 		});
 		const warmUp = await renderWithQuery(SoundHub, {});
@@ -237,7 +237,7 @@ describe('SoundHub', () => {
 				remaining_count: 70,
 				total_tracks: 100,
 				albums_mapped: 3,
-				model_label: 'MSD_musicnn'
+				model_label: 'MSD MusiCNN'
 			},
 			'GET /api/v3/sound/tags': ({ query }) => tagsResponse(query.get('selected'))
 		});

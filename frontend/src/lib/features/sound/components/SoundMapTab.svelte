@@ -310,6 +310,9 @@
 			pinB = { albumId: album.album_id, trackId: album.sample_track_id };
 			if (pinA && pinA.trackId !== album.sample_track_id) {
 				void runJourney(pinA.trackId, pinB.trackId, journeySteps);
+			} else {
+				routeGeneration += 1;
+				plottedJourney = null;
 			}
 		}
 	}

@@ -9,7 +9,7 @@ use droppedneedle_library::holdings::LibraryPlace;
 use droppedneedle_library::sound::path::smoothness_pct;
 use droppedneedle_library::sound::scope::{album_places_on, is_playable_in_library};
 use droppedneedle_library::sound::{
-    CuratedSoundTag, MODEL, MapLabelTag, SoundIndex, SoundViewScope,
+    CuratedSoundTag, MODEL_LABEL, MapLabelTag, SoundIndex, SoundViewScope,
 };
 use droppedneedle_media::stream::local_files::may_play_on;
 use rusqlite::types::Value;
@@ -268,7 +268,7 @@ pub(super) async fn status(deps: &SoundDeps) -> Result<SoundStatusResponse, Soun
             total_tracks,
             remaining_count: 0,
             albums_mapped: 0,
-            model_label: MODEL.to_owned(),
+            model_label: MODEL_LABEL.to_owned(),
             is_indexing: false,
             paused: settings.sound_analysis_paused,
         });
@@ -294,7 +294,7 @@ pub(super) async fn status(deps: &SoundDeps) -> Result<SoundStatusResponse, Soun
         total_tracks,
         remaining_count,
         albums_mapped,
-        model_label: MODEL.to_owned(),
+        model_label: MODEL_LABEL.to_owned(),
         is_indexing,
         paused,
     })

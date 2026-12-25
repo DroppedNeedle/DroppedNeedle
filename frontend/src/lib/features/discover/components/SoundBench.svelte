@@ -86,7 +86,7 @@
 		further: 'Sounds a little like'
 	};
 
-	type BenchSeed = BenchTrack & {
+	type BenchSeed = Omit<BenchTrack, 'art_missing'> & {
 		art_missing?: boolean;
 		release_group_mbid?: string | null;
 		cover_url?: string | null;
@@ -152,16 +152,17 @@
 			artist_name: '',
 			album_id: '',
 			album_title: null,
+			art_missing: true,
 			duration_seconds: null
 		};
 	});
-	const seed = $derived<BenchSeed | null>(picked ?? deepLinkedSeed ?? bench.seed ?? null);
-	const seedDisplayTitle = $derived(seed?.title || 'this track');
+	const seedBase = $derived<BenchSeed | null>(picked ?? deepLinkedSeed ?? bench.seed ?? null);
+	const activeSeedId = $derived(seedBase?.track_id ?? null);
 
 	const nowPlayingLocal = $derived.by<BenchSeed | null>(() => {
 		const item = playerStore.currentQueueItem;
 		if (!item || item.sourceType !== 'local' || !item.trackSourceId) return null;
-		if (item.trackSourceId === seed?.track_id) return null;
+		if (item.trackSourceId === activeSeedId) return null;
 		return queueItemToBenchSeed(item);
 	});
 
@@ -172,7 +173,26 @@
 		onseedchange?.(nowPlayingLocal.track_id);
 	}
 
-	const similarQuery = getSimilarTracksQuery(() => seed?.track_id ?? null);
+	const similarQuery = getSimilarTracksQuery(() => activeSeedId);
+	const seed = $derived.by<BenchSeed | null>(() => {
+		if (!seedBase) return null;
+		if (seedBase.title) return seedBase;
+		const hydrated = similarQuery.data?.seed;
+		if (hydrated && hydrated.track_id === seedBase.track_id) {
+			return {
+				track_id: hydrated.track_id,
+				title: hydrated.title,
+				artist_name: hydrated.artist_name,
+				album_id: hydrated.album_id,
+				album_title: hydrated.album_title ?? null,
+				art_missing: hydrated.art_missing,
+				duration_seconds:
+					hydrated.duration_seconds != null ? Math.round(hydrated.duration_seconds) : null
+			};
+		}
+		return seedBase;
+	});
+	const seedDisplayTitle = $derived(seed?.title || 'this track');
 	const stations = $derived<SimilarTrack[]>(similarQuery.data?.tracks ?? []);
 	const off = $derived(soundOff(similarQuery.error));
 
@@ -181,7 +201,7 @@
 	const tunedAt = $derived(tuned ? stations.indexOf(tuned) : 0);
 
 	const version = () => bench.analysis_version;
-	const seedSound = getTrackSoundQuery(() => seed?.track_id ?? null, version);
+	const seedSound = getTrackSoundQuery(() => activeSeedId, version);
 	const tunedSound = getTrackSoundQuery(() => tuned?.track_id ?? null, version);
 	const seedMeasures = $derived(seedSound.data?.measures ?? []);
 	// The white trace keeps its last shape while the next one loads, so it morphs.
@@ -282,6 +302,7 @@
 				artist_name: tuned.artist_name,
 				album_id: tuned.album_id,
 				album_title: tuned.album_title,
+				art_missing: tuned.art_missing,
 				duration_seconds: tuned.duration_seconds ?? null
 			}
 		};
@@ -374,7 +395,13 @@
 							max={BENCH_CUT_OFF}
 						>
 							{#snippet cover(station)}
-								<AlbumImage albumId={station.album_id} alt="" size="xs" rounded="full" />
+								<AlbumImage
+									albumId={station.album_id}
+									artMissing={station.art_missing}
+									alt=""
+									size="xs"
+									rounded="full"
+								/>
 							{/snippet}
 						</TunerScale>
 					{/snippet}
@@ -419,6 +446,7 @@
 					<div class="dn-bench__tuned">
 						<AlbumImage
 							albumId={tuned.album_id}
+							artMissing={tuned.art_missing}
 							alt={tuned.album_title ?? tuned.title}
 							size="sm"
 							rounded="sm"

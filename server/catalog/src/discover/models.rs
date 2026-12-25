@@ -619,6 +619,9 @@ pub struct BenchTrack {
     pub album_title: Option<String>,
     /// Its length in whole seconds, when known.
     pub duration_seconds: Option<i64>,
+    /// True when the owning album is known to have no cover art.
+    #[serde(default)]
+    pub art_missing: bool,
 }
 
 /// One release on a person's list of new releases from their artists.

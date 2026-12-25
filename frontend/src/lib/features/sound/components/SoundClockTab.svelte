@@ -116,7 +116,10 @@
 
 	const timezoneOptions = $derived.by(() => {
 		const seen = new SvelteSet<string>();
-		const list: { value: string; label: string }[] = [{ value: '', label: 'Server default' }];
+		const defaultLabel = clockQuery.data?.timezone
+			? `Server default (${clockQuery.data.timezone})`
+			: 'Server default';
+		const list: { value: string; label: string }[] = [{ value: '', label: defaultLabel }];
 		const candidates = [
 			...(prefsQuery.data?.timezone ? [prefsQuery.data.timezone] : []),
 			...(clockQuery.data?.timezone ? [clockQuery.data.timezone] : []),
@@ -389,7 +392,7 @@
 				<div class="flex flex-wrap items-center gap-3">
 					<span class="inline-flex items-center gap-1.5 font-mono text-xs text-muted">
 						<Clock class="size-3.5" aria-hidden="true" />
-						Local time: {clock.timezone}
+						Local time
 					</span>
 					<div class="w-full sm:w-52">
 						<SelectField

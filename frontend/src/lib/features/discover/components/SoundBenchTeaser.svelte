@@ -36,6 +36,7 @@
 			{#if seed}
 				<AlbumImage
 					albumId={seed.album_id}
+					artMissing={seed.art_missing}
 					alt={seed.album_title ?? seed.title}
 					size="sm"
 					rounded="none"
@@ -113,7 +114,7 @@
 	.dn-sound-teaser__meta {
 		margin: 0.2rem 0 0;
 		font-family: var(--font-mono);
-		font-size: 0.6875rem;
+		font-size: 0.75rem;
 		letter-spacing: 0.06em;
 		color: var(--dn-muted);
 	}

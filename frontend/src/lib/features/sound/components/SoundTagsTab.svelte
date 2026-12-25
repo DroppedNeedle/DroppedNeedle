@@ -137,11 +137,11 @@
 							aria-pressed={isSelected}
 							onclick={() => toggleTag(item.tag)}
 						>
-							<span class="dn-tag-tile__head">
-								<span class="dn-tag-tile__label">{item.label}</span>
+							<span class="dn-tag-tile__label">{item.label}</span>
+							<span class="dn-tag-tile__foot">
+								<span class="dn-tag-tile__count">{item.count.toLocaleString()}</span>
 								<span class="dn-tag-tile__cat" aria-hidden="true">{TAG_CATEGORY[item.tag]}</span>
 							</span>
-							<span class="dn-tag-tile__count">{item.count.toLocaleString()}</span>
 							<span class="dn-tag-tile__share" aria-hidden="true">
 								<span class="dn-tag-tile__share-fill" style:width="{sharePct}%"></span>
 							</span>
@@ -347,18 +347,18 @@
 		background-color: var(--color-base-100);
 		cursor: not-allowed;
 	}
-	.dn-tag-tile__head {
+	.dn-tag-tile__label {
+		width: 100%;
+		font-size: 0.8125rem;
+		font-weight: 600;
+		line-height: 1.25;
+	}
+	.dn-tag-tile__foot {
 		display: flex;
 		width: 100%;
-		flex-wrap: wrap;
 		align-items: baseline;
 		justify-content: space-between;
-		gap: 0.125rem 0.375rem;
-	}
-	.dn-tag-tile__label {
-		font-size: 0.8125rem;
-		font-weight: 700;
-		line-height: 1.2;
+		gap: 0.375rem;
 	}
 	.dn-tag-tile__cat {
 		flex: none;

@@ -57369,6 +57369,10 @@
               "null"
             ]
           },
+          "art_missing": {
+            "type": "boolean",
+            "description": "True when the owning album is known to have no cover art."
+          },
           "artist_name": {
             "type": "string"
           },
@@ -96580,6 +96584,51 @@
           }
         }
       },
+      "SimilarSeedView": {
+        "type": "object",
+        "description": "Hydrated metadata for the seed track asked for on `/similar`.",
+        "required": [
+          "track_id",
+          "title",
+          "artist_name",
+          "album_id",
+          "art_missing"
+        ],
+        "properties": {
+          "album_id": {
+            "type": "string",
+            "description": "The local album id."
+          },
+          "album_title": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "art_missing": {
+            "type": "boolean",
+            "description": "True when the owning album is known to have no cover art."
+          },
+          "artist_name": {
+            "type": "string"
+          },
+          "duration_seconds": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double",
+            "description": "Track length in seconds, when known."
+          },
+          "title": {
+            "type": "string"
+          },
+          "track_id": {
+            "type": "string",
+            "description": "The local track id."
+          }
+        }
+      },
       "SimilarTrackView": {
         "type": "object",
         "description": "One library track that sounds like the asked one.",
@@ -96604,6 +96653,10 @@
               "string",
               "null"
             ]
+          },
+          "art_missing": {
+            "type": "boolean",
+            "description": "True when the owning album is known to have no cover art."
           },
           "artist_name": {
             "type": "string"
@@ -96676,6 +96729,17 @@
             "type": "integer",
             "format": "int64",
             "description": "The analysis version the distances were read at."
+          },
+          "seed": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/SimilarSeedView"
+              }
+            ],
+            "description": "Hydrated seed track metadata, when visible in the requested scope."
           },
           "tracks": {
             "type": "array",
@@ -97617,7 +97681,7 @@
           },
           "model_label": {
             "type": "string",
-            "description": "Model label (`MSD_musicnn`)."
+            "description": "Human-readable model label (`MSD MusiCNN`)."
           },
           "paused": {
             "type": "boolean",

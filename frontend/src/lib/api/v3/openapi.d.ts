@@ -16067,6 +16067,8 @@ export interface components {
             /** @description The local album id. */
             album_id: string;
             album_title?: string | null;
+            /** @description True when the owning album is known to have no cover art. */
+            art_missing?: boolean;
             artist_name: string;
             /**
              * Format: int64
@@ -33639,11 +33641,30 @@ export interface components {
             /** @description Services that failed, or are switched off, while the list was built. */
             unavailable_sources: components["schemas"]["ListenSource"][];
         };
+        /** @description Hydrated metadata for the seed track asked for on `/similar`. */
+        SimilarSeedView: {
+            /** @description The local album id. */
+            album_id: string;
+            album_title?: string | null;
+            /** @description True when the owning album is known to have no cover art. */
+            art_missing: boolean;
+            artist_name: string;
+            /**
+             * Format: double
+             * @description Track length in seconds, when known.
+             */
+            duration_seconds?: number | null;
+            title: string;
+            /** @description The local track id. */
+            track_id: string;
+        };
         /** @description One library track that sounds like the asked one. */
         SimilarTrackView: {
             /** @description The local album id. */
             album_id: string;
             album_title?: string | null;
+            /** @description True when the owning album is known to have no cover art. */
+            art_missing?: boolean;
             artist_name: string;
             /** @description That distance in words. */
             closeness: components["schemas"]["Closeness"];
@@ -33682,6 +33703,8 @@ export interface components {
              * @description The analysis version the distances were read at.
              */
             analysis_version: number;
+            /** @description Hydrated seed track metadata, when visible in the requested scope. */
+            seed?: null | components["schemas"]["SimilarSeedView"];
             /** @description Nearest first. Short, or empty, when few tracks sound close. */
             tracks: components["schemas"]["SimilarTrackView"][];
         };
@@ -34109,7 +34132,7 @@ export interface components {
             enabled: boolean;
             /** @description True while enabled, unpaused, and tracks remain to analyse. */
             is_indexing: boolean;
-            /** @description Model label (`MSD_musicnn`). */
+            /** @description Human-readable model label (`MSD MusiCNN`). */
             model_label: string;
             /** @description True when an admin paused background analysis. */
             paused: boolean;

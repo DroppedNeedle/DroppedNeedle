@@ -191,6 +191,7 @@ async fn scout_respects_may_play_and_feedback() {
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(body["enabled"], json!(false), "{body}");
     assert_eq!(body["state"], json!("off"), "{body}");
+    assert_eq!(body["model_label"], json!("MSD MusiCNN"), "{body}");
 
     // Enable sound analysis via settings API.
     let (status, body) = api(
@@ -762,6 +763,7 @@ async fn scout_respects_may_play_and_feedback() {
     .await;
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(body["enabled"], json!(true), "{body}");
+    assert_eq!(body["model_label"], json!("MSD MusiCNN"), "{body}");
     assert!(body["analysed_count"].as_u64().unwrap_or(0) >= 15, "{body}");
     assert!(body["albums_mapped"].as_u64().unwrap_or(0) >= 10, "{body}");
     assert!(
@@ -1278,6 +1280,36 @@ async fn scout_respects_may_play_and_feedback() {
     assert_eq!(sim_albums[0]["album_id"], json!("al_unm2"));
     assert_eq!(sim_albums[0]["release_group_mbid"], Value::Null);
     assert_eq!(sim_albums[0]["art_missing"], json!(true));
+
+    // 11b. GET /api/v3/library/tracks/{id}/similar hydrates seed metadata (and art_missing)
+    //      so direct links and hard reloads on /sound?tab=bench&seed=<id> render full details.
+    let (status, body) = api(
+        &app,
+        &ada.authorization,
+        "GET",
+        "/api/v3/library/tracks/t_seed/similar?limit=5",
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["seed"]["track_id"], json!("t_seed"), "{body}");
+    assert_eq!(body["seed"]["title"], json!("Seed Song"), "{body}");
+    assert_eq!(body["seed"]["artist_name"], json!("Seed Band"), "{body}");
+    assert_eq!(body["seed"]["album_id"], json!("al_seed"), "{body}");
+    assert_eq!(body["seed"]["art_missing"], json!(false), "{body}");
+
+    let (status, body) = api(
+        &app,
+        &ada.authorization,
+        "GET",
+        "/api/v3/library/tracks/t_smooth/similar?limit=5",
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["seed"]["track_id"], json!("t_smooth"), "{body}");
+    assert_eq!(body["seed"]["title"], json!("Smooth Song"), "{body}");
+    assert_eq!(body["seed"]["art_missing"], json!(true), "{body}");
 
     // 12. GET /api/v3/sound/clock is strictly read-only (0 SQLite writes/commits,
     //     0 discover.mixes jobs enqueued), S2-5 isolated, and does not duplicate tracks in slots[].

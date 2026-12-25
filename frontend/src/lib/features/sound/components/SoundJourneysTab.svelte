@@ -600,7 +600,12 @@
 			<PaperPanel>
 				{#snippet head()}
 					<div class="dn-journey-head">
-						<ReceiptStrip flat cells={receiptCells} label="Journey summary" />
+						<ReceiptStrip
+							flat
+							cells={receiptCells}
+							label="Journey summary"
+							class="w-full sm:w-auto sm:min-w-64 sm:max-w-md sm:flex-1"
+						/>
 						<div class="flex flex-wrap items-center gap-2">
 							<Button variant="primary" size="sm" icon={Play} onclick={() => playJourney()}>
 								Play journey

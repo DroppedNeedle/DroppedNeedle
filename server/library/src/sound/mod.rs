@@ -58,11 +58,11 @@ pub use crate::sweep::{PACE, Pace};
 pub use index::SoundIndex;
 pub use map::{AlbumMap2D, MapRegionLabel, SoundMapProjection};
 pub use models::{
-    ANALYSIS_VERSION, Closeness, Coverage, EMBEDDING, LastNotAnalysed, MODEL, Neighbour,
-    PassReport, SECONDS_PER_TRACK, SimilarAlbumHit, SoundAlbum, SoundArtist, SoundEngine,
-    SoundError, SoundMark, SoundOutcome, SoundState, SoundStatus, SoundStatusCounts, SoundTrack,
-    SoundVectors, SoundWaitReason, StoredSound, TAG_COUNT, TAGS, TagCount, TaggedTrackHit,
-    TagsSummary, TrackDisplay, TrackSound, Unanalysed,
+    ANALYSIS_VERSION, Closeness, Coverage, EMBEDDING, LastNotAnalysed, MODEL, MODEL_LABEL,
+    Neighbour, PassReport, SECONDS_PER_TRACK, SimilarAlbumHit, SoundAlbum, SoundArtist,
+    SoundEngine, SoundError, SoundMark, SoundOutcome, SoundState, SoundStatus, SoundStatusCounts,
+    SoundTrack, SoundVectors, SoundWaitReason, StoredSound, TAG_COUNT, TAGS, TagCount,
+    TaggedTrackHit, TagsSummary, TrackDisplay, TrackSound, Unanalysed,
 };
 pub use path::{JourneyPath, JourneyStep};
 pub use run::{SOUND_JOB, spawn_on};

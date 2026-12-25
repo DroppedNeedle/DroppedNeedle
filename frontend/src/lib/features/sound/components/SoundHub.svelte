@@ -137,7 +137,7 @@
 		}
 		return {
 			analysis_version: 1,
-			model: statusQuery.data?.model_label ?? 'MSD_musicnn',
+			model: statusQuery.data?.model_label ?? 'MSD MusiCNN',
 			seed: null
 		};
 	});

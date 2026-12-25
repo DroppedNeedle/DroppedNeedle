@@ -87,7 +87,7 @@ pub struct SoundStatusResponse {
     pub remaining_count: u64,
     /// Albums currently mapped on the 2D Sound Map.
     pub albums_mapped: u64,
-    /// Model label (`MSD_musicnn`).
+    /// Human-readable model label (`MSD MusiCNN`).
     pub model_label: String,
     /// True while enabled, unpaused, and tracks remain to analyse.
     pub is_indexing: bool,

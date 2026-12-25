@@ -18,6 +18,8 @@ pub const ANALYSIS_VERSION: i64 = 1;
 
 /// The model's name, as rows and the status say it.
 pub const MODEL: &str = "MSD_musicnn";
+/// Human-readable label for the embedded sound model shown in public UI surfaces.
+pub const MODEL_LABEL: &str = "MSD MusiCNN";
 /// Values in a track vector.
 pub const EMBEDDING: usize = 200;
 /// Tag scores.
@@ -442,6 +444,8 @@ pub struct BenchSeedTrack {
     pub album_title: Option<String>,
     /// Its length in seconds, when known.
     pub duration_seconds: Option<f64>,
+    /// True when the owning album is known to have no cover art.
+    pub art_missing: bool,
 }
 
 /// One track a similarity search found.

@@ -150,6 +150,7 @@ impl SoundSearch {
                 album_id,
                 album_title: row.album_title,
                 duration_seconds: row.duration_seconds,
+                art_missing: row.art_missing.unwrap_or(false),
             }),
             _ => None,
         };
