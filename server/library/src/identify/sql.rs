@@ -1,8 +1,5 @@
 //! The SQL of the identify module.
 
-// `sql!` needs a macro call in parentheses to take it as one part.
-#![allow(unused_parens, clippy::double_parens)]
-
 use droppedneedle_kernel::db::time::Millis;
 
 use super::artist_links::ProofSubject;

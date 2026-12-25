@@ -1,10 +1,6 @@
 //! The statements of `app_user_appearances`, `app_custom_css_saves` and
 //! `app_css_themes`.
 
-// `sql!` joins one token per part, so a part built by a definition macro
-// is written in parentheses.
-#![allow(unused_parens, clippy::double_parens)]
-
 use super::{CssThemeVisibility, ThemeChoice, TrackPopularityFlames};
 use droppedneedle_auth::shown_name;
 use droppedneedle_kernel::db::time::Millis;

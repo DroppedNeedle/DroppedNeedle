@@ -32,7 +32,7 @@ use crate::local::view::sql::{ViewAlbumLetterSort, ViewCountLead, ViewLead, View
 use crate::local::view::{FILTER_KEEPS, Seen, Walked, every_row};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum AlbumSeedArm {
+pub enum AlbumSeedArm {
     Favorite,
     Rating { low: u8, high: u8 },
     Artist(String),
@@ -41,12 +41,12 @@ pub(crate) enum AlbumSeedArm {
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub(crate) struct AlbumSeedBinds {
-    pub(crate) fav: bool,
-    pub(crate) ratings: Vec<RatingRangeJson>,
-    pub(crate) artists: Vec<String>,
-    pub(crate) genres: Vec<String>,
-    pub(crate) years: Vec<AlbumYearRangeJson>,
+pub struct AlbumSeedBinds {
+    pub fav: bool,
+    pub ratings: Vec<RatingRangeJson>,
+    pub artists: Vec<String>,
+    pub genres: Vec<String>,
+    pub years: Vec<AlbumYearRangeJson>,
 }
 
 impl AlbumSeedBinds {
@@ -86,7 +86,7 @@ impl AlbumSeedBinds {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub(crate) struct AlbumYearRangeJson {
+pub struct AlbumYearRangeJson {
     s1: String,
     s2: String,
 }
@@ -195,7 +195,7 @@ impl CompiledAlbumRule {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum AlbumSmartPlan {
+pub enum AlbumSmartPlan {
     Empty,
     Seeded {
         mode: MatchMode,
@@ -209,7 +209,7 @@ pub(crate) enum AlbumSmartPlan {
 }
 
 impl AlbumSmartPlan {
-    pub(super) fn active_dispatch(&self) -> Option<(bool, MatchMode)> {
+    pub fn active_dispatch(&self) -> Option<(bool, MatchMode)> {
         match self {
             Self::Empty => None,
             Self::Seeded { mode, .. } => Some((true, *mode)),
@@ -350,7 +350,7 @@ fn probe_album_arm(conn: &Connection, user_id: &str, arm: &AlbumSeedArm) -> rusq
 
 /// Resolve artists, probe positive album seed arms (`LIMIT 5001`), and pick
 /// `Empty`, `Seeded`, or `Catalog`.
-pub(crate) fn plan_album_rules(
+pub fn plan_album_rules(
     conn: &Connection,
     user_id: &str,
     group: &AlbumRuleGroup,
@@ -496,7 +496,7 @@ fn seeded_cte_binds(user_id: &str, seed: &AlbumSeedBinds, residual_json: &str) -
     ]
 }
 
-pub(super) fn build_walk_binds(
+pub fn build_walk_binds(
     plan: &AlbumSmartPlan,
     user_id: &str,
     sort: AlbumSort,
@@ -544,7 +544,7 @@ pub(super) fn build_walk_binds(
 /// filters, uses the warm `library.albums.formats` memo share (or 0.5 when
 /// cold) so common formats like FLAC keep the index walk instead of sorting all
 /// member albums.
-pub(super) fn walked(
+pub fn walked(
     filter: &AlbumFilter,
     counted: &Counted,
     seen: &Seen,
@@ -612,12 +612,12 @@ pub(super) fn walked(
 
 /// One album list's filter as a total reads it.
 #[derive(Clone)]
-pub(super) struct Counted {
-    pub(super) user_id: String,
-    pub(super) group: AlbumRuleGroup,
-    pub(super) effective_favorites: bool,
-    pub(super) toolbar: Toolbar<AlbumField>,
-    pub(super) filter_values: Vec<Value>,
+pub struct Counted {
+    pub user_id: String,
+    pub group: AlbumRuleGroup,
+    pub effective_favorites: bool,
+    pub toolbar: Toolbar<AlbumField>,
+    pub filter_values: Vec<Value>,
     genre: Option<String>,
 }
 
@@ -626,7 +626,7 @@ pub(super) struct Counted {
 /// of the genre. Small `Members`/`Removed` sets against a common genre use
 /// the per-album probe; large `Members` sets walk the sort index instead of
 /// temp-sorting all member albums.
-pub(super) fn choose_genre_exists(
+pub fn choose_genre_exists(
     conn: &Connection,
     memo: &CatalogMemo,
     seen: &Seen,
@@ -656,7 +656,7 @@ pub(super) fn choose_genre_exists(
 
 /// An album list's toolbar filters.
 #[derive(Debug, Clone, Copy)]
-pub(super) enum AlbumField {
+pub enum AlbumField {
     Missing,
     Q,
     Artist,
@@ -719,7 +719,7 @@ impl Counted {
     /// `filter` as caller `user_id`'s totals read it, and whether hearts or
     /// ratings make them theirs alone. The missing-tracks list moves with
     /// release documents, not the revision, so its totals are never kept.
-    pub(super) fn of(user_id: &str, filter: &AlbumFilter, sort: AlbumSort) -> (Self, bool) {
+    pub fn of(user_id: &str, filter: &AlbumFilter, sort: AlbumSort) -> (Self, bool) {
         let rules = filter.rules.clone().unwrap_or_else(|| AlbumRulesFilter {
             user_id: user_id.to_owned(),
             group: AlbumRuleGroup::default(),
@@ -740,12 +740,12 @@ impl Counted {
         (counted, personal)
     }
 
-    pub(super) fn plan(&self, conn: &Connection) -> rusqlite::Result<AlbumSmartPlan> {
+    pub fn plan(&self, conn: &Connection) -> rusqlite::Result<AlbumSmartPlan> {
         plan_album_rules(conn, &self.user_id, &self.group, self.effective_favorites)
     }
 
     /// How many of `lead`'s albums match.
-    pub(super) fn count(
+    pub fn count(
         &self,
         conn: &Connection,
         memo: &CatalogMemo,
@@ -757,7 +757,7 @@ impl Counted {
     }
 
     /// [`Counted::count`] by a plan already made.
-    pub(super) fn count_planned(
+    pub fn count_planned(
         &self,
         conn: &Connection,
         memo: &CatalogMemo,
@@ -889,7 +889,7 @@ impl Counted {
 /// `ALBUM_COUNT` and the letters there must count every filter as
 /// `smart_album_catalog_count` and its letters do with the `Everything`
 /// lead.
-pub(super) fn total_key(
+pub fn total_key(
     list: &str,
     filter: &AlbumFilter,
     group: &AlbumRuleGroup,
@@ -919,7 +919,7 @@ pub(super) fn total_key(
 }
 
 /// How many albums the view keeps inside an already-open WAL snapshot.
-pub(crate) fn seen_album_count_on_conn(
+pub fn seen_album_count_on_conn(
     conn: &Connection,
     seen: &Seen,
     memo: &CatalogMemo,
@@ -938,7 +938,7 @@ pub(crate) fn seen_album_count_on_conn(
 
 /// Letter index counts for the albums [`list_smart_albums_on_conn`] lists,
 /// inside an already-open WAL snapshot.
-pub(crate) fn smart_album_letters_on_conn(
+pub fn smart_album_letters_on_conn(
     conn: &Connection,
     seen: &Seen,
     memo: &CatalogMemo,

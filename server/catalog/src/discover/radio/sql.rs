@@ -2,10 +2,6 @@
 //! MusicBrainz ids, by artist, album or id. Each keeps what the listener's
 //! library shows ([`MineRule`]).
 
-// `sql!` joins one token per part, so a part built by a definition macro
-// is written in parentheses.
-#![allow(unused_parens, clippy::double_parens)]
-
 use droppedneedle_kernel::db::statement::ListLen;
 use droppedneedle_library::{not_yet_identified, recording_mbid};
 

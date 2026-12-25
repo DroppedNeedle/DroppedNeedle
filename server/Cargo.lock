@@ -924,7 +924,6 @@ dependencies = [
  "lofty",
  "percent-encoding",
  "quick-xml",
- "regex",
  "rubato",
  "rusqlite",
  "rusty-chromaprint",
@@ -1039,7 +1038,7 @@ dependencies = [
 
 [[package]]
 name = "droppedneedle-testkit"
-version = "0.1.0"
+version = "3.5.0"
 dependencies = [
  "axum",
  "serde_json",

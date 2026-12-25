@@ -6,10 +6,6 @@
 //! reads for everyone. The person's plays are their own history, read by
 //! id.
 
-// `sql!` joins one token per part, so a part built by a definition macro
-// is written in parentheses.
-#![allow(unused_parens, clippy::double_parens)]
-
 use droppedneedle_kernel::db::statement::ListLen;
 use droppedneedle_kernel::db::time::Millis;
 use droppedneedle_library::{hidden_from_whole, member_rows};
@@ -221,7 +217,7 @@ pub(in crate::discover) fn recent_albums(rule: MineRule) -> String {
 }
 
 /// `LATEST_RELEASE_ALBUMS`: binds the limit.
-pub(crate) fn latest_release_albums(rule: MineRule) -> String {
+pub fn latest_release_albums(rule: MineRule) -> String {
     rule.text(format!(
         "{HOME_ALBUM_SELECT} AND a.has_indexed_track = 1{} AND {ALBUM_RELEASE_KEY} > '' \
          ORDER BY {ALBUM_RELEASE_KEY} DESC, a.created_at DESC, a.id DESC LIMIT ?1",

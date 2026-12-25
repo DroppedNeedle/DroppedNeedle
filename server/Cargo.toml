@@ -29,6 +29,7 @@ droppedneedle-media = { path = "media", version = "3.5.0" }
 droppedneedle-plugins = { path = "plugins", version = "3.5.0" }
 droppedneedle-providers = { path = "providers", version = "3.5.0" }
 droppedneedle-sound = { path = "sound", version = "3.5.0" }
+droppedneedle-testkit = { path = "testkit", version = "3.5.0" }
 droppedneedle-tool = { path = "tool", version = "3.5.0" }
 argon2 = { version = "0.6", features = ["alloc"] }
 axum = { version = "0.8", features = ["json", "query", "http1", "matched-path", "multipart"] }
@@ -58,7 +59,7 @@ percent-encoding = "2"
 rusqlite = { version = "0.43", features = ["bundled", "backup", "hooks", "fallible_uint"] }
 rusty-chromaprint = "0.3"
 serde = { version = "1", features = ["derive"] }
-serde_json = { version = "1", features = ["float_roundtrip"] }
+serde_json = { version = "1", features = ["float_roundtrip", "raw_value"] }
 socket2 = "0.6"
 sha2 = "0.11"
 subtle = "2"
@@ -103,10 +104,8 @@ quick-xml = { version = "0.42", default-features = false }
 # 2026-11-18), and 2.2.0 relaxed quoted-scalar indentation defaults in
 # granit-parser 2.2.0 unless `strict_indentation: true` is passed.
 serde-saphyr = { version = "=2.2.0", default-features = false, features = ["deserialize"] }
-# Unicode script classes for Picard's "is this name in Latin script" test
-# when translating artist names. Already in the tree under tracing's
-# env-filter (regex-automata, regex-syntax).
-regex = { version = "1.13.1", default-features = false, features = ["std", "unicode-gencat", "unicode-script"] }
+# Regular expressions for tests and source gates (dev-dependencies only).
+regex = "1.13.1"
 # Joins the parts of a declared SQL statement at compile time, so a
 # statement built from a column list is still one `&'static str` the schema
 # test can prepare. Zlib. It brings three small crates of the same author
@@ -180,15 +179,15 @@ test-support = [
 
 [dev-dependencies]
 droppedneedle = { path = ".", features = ["test-support"] }
-droppedneedle-testkit = { path = "testkit", version = "0.1.0" }
+droppedneedle-testkit.workspace = true
 droppedneedle-tool = { workspace = true, features = ["test-support"] }
-tokio = { version = "1", features = ["test-util"] }
+tokio = { workspace = true, features = ["test-util"] }
 flate2.workspace = true
 hex.workspace = true
 image.workspace = true
 md5.workspace = true
 lofty.workspace = true
-regex = { workspace = true, features = ["default"] }
+regex.workspace = true
 ring.workspace = true
 toml.workspace = true
 tracing-subscriber.workspace = true

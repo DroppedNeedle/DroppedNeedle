@@ -1,9 +1,5 @@
 //! The duplicate album list's statement.
 
-// `sql!` joins one token per part, so a part built by a definition macro
-// is written in parentheses.
-#![allow(unused_parens, clippy::double_parens)]
-
 use crate::identity::DecisionSource;
 
 droppedneedle_kernel::sql! {

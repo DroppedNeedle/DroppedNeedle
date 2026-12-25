@@ -8,7 +8,7 @@ droppedneedle_kernel::sql! {
     /// this copy first, then by album title, disc, track and id; at most
     /// 200. `+t.availability` keeps the planner on the track's key: on the
     /// column it walks every playable track in album-title order.
-    pub(crate) TRACK_COPIES = "SELECT c.local_track_id AS track_id, \
+    pub TRACK_COPIES = "SELECT c.local_track_id AS track_id, \
          c.local_track_id = m.local_track_id AS this_copy, m.recording_mbid AS recording_mbid \
          FROM library_track_recordings m \
          CROSS JOIN library_track_recordings c ON c.recording_mbid = m.recording_mbid \
@@ -17,15 +17,15 @@ droppedneedle_kernel::sql! {
          ORDER BY this_copy DESC, t.album_title_folded, t.disc_number, t.track_number, t.id \
          LIMIT 200";
     /// One copy of a recording.
-    pub(crate) row CopyRow for [TRACK_COPIES] {
+    pub row CopyRow for [TRACK_COPIES] {
         track_id: String,
         this_copy: bool,
         recording_mbid: String,
     }
     /// Whether person `?1` shares ratings across copies.
-    pub(crate) USER_SHARING = "SELECT EXISTS (SELECT 1 FROM catalog_rating_sharing WHERE user_id = ?1)";
+    pub USER_SHARING = "SELECT EXISTS (SELECT 1 FROM catalog_rating_sharing WHERE user_id = ?1)";
     /// The tracks of album `?1` whose recording is verified.
-    pub(crate) ALBUM_VERIFIED_TRACKS = "SELECT m.local_track_id FROM local_tracks t \
+    pub ALBUM_VERIFIED_TRACKS = "SELECT m.local_track_id FROM local_tracks t \
          CROSS JOIN library_track_recordings m ON m.local_track_id = t.id \
          WHERE t.local_album_id = ?1";
 }

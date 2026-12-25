@@ -370,179 +370,186 @@ pub struct PlayerIds {
     pub artists: HashMap<String, String>,
 }
 
-droppedneedle_kernel::sql_choice! {
-    /// How a player track list matches its text.
-    pub(crate) enum TextMatch {
-        /// No text filter.
-        Off,
-        /// The whole query as a substring of the title, artist or album.
-        Like,
-        /// The FTS index.
-        Words,
-        /// The FTS index, with one short word as a substring.
-        OneShort,
-        /// The FTS index, with two short words as substrings.
-        TwoShort,
-        /// The FTS index, with more short words as substrings.
-        ManyShort,
+pub(crate) mod shapes {
+    droppedneedle_kernel::sql_choice! {
+        /// How a player track list matches its text.
+        pub enum TextMatch {
+            /// No text filter.
+            Off,
+            /// The whole query as a substring of the title, artist or album.
+            Like,
+            /// The FTS index.
+            Words,
+            /// The FTS index, with one short word as a substring.
+            OneShort,
+            /// The FTS index, with two short words as substrings.
+            TwoShort,
+            /// The FTS index, with more short words as substrings.
+            ManyShort,
+        }
+    }
+
+    droppedneedle_kernel::sql_choice! {
+        /// The played filter of a player list.
+        pub enum PlayedFilter {
+            /// Played or not.
+            Any,
+            /// Only the listener's played items.
+            Played,
+            /// Only the rest.
+            Unplayed,
+        }
+    }
+
+    droppedneedle_kernel::sql_choice! {
+        /// The track filters that steer a statement's plan, so each set is its
+        /// own statement. The others bind NULL when unset.
+        pub struct TrackShape {
+            /// How the text matches.
+            pub text: TextMatch,
+            /// Some album artists, which reads the album row.
+            pub album_artists: bool,
+            /// A lowest or highest year.
+            pub years: bool,
+            /// Any of the credited artists, genre or exact artist name.
+            pub scoped: bool,
+            /// The played filter.
+            pub played: PlayedFilter,
+        }
+    }
+
+    droppedneedle_kernel::sql_choice! {
+        /// A player track page's order outside the play history.
+        pub enum TrackSequence {
+            /// Album artist, album, disc, track.
+            Album,
+            /// Disc then track.
+            Disc,
+            /// Title ascending.
+            Title,
+            /// Newest import first.
+            Newest,
+            /// A fresh random sample.
+            Random,
+            /// One fixed shuffle per seed.
+            Shuffle,
+            /// Insertion order.
+            Natural,
+            /// Import time ascending.
+            AddedUp,
+            /// Import time descending.
+            AddedDown,
+            /// Title descending.
+            TitleDown,
+            /// Year ascending.
+            YearUp,
+            /// Year descending.
+            YearDown,
+        }
+    }
+
+    droppedneedle_kernel::sql_choice! {
+        /// The album filters that steer a statement's plan. The others bind
+        /// NULL when unset.
+        pub struct AlbumShape {
+            /// One album artist.
+            pub artist: bool,
+            /// Any of some album artists.
+            pub album_artists: bool,
+            /// Albums some artists appear on without leading.
+            pub appears: bool,
+            /// A genre on any streamable track.
+            pub genre: bool,
+            /// The title or artist pattern, or years.
+            pub scoped: bool,
+            /// The played filter.
+            pub played: PlayedFilter,
+        }
+    }
+
+    droppedneedle_kernel::sql_choice! {
+        /// A player album page's order outside the play history.
+        pub enum AlbumSequence {
+            /// Newest import first.
+            Newest,
+            /// Title ascending.
+            Title,
+            /// Album artist, then title.
+            Artist,
+            /// Year ascending, unknown last.
+            Year,
+            /// Year descending, unknown last.
+            YearDescending,
+            /// One fixed shuffle per seed.
+            Shuffle,
+            /// Insertion order.
+            Natural,
+            /// Import time ascending.
+            AddedUp,
+            /// Import time descending.
+            AddedDown,
+            /// Title descending.
+            TitleDown,
+            /// Year ascending, unknown first.
+            YearUp,
+            /// Year descending, unknown last.
+            YearDown,
+        }
+    }
+
+    droppedneedle_kernel::sql_choice! {
+        /// The value a play-history order sorts by.
+        pub enum HistoryKey {
+            /// The last play.
+            LastPlayed,
+            /// The play count.
+            PlayCount,
+        }
+    }
+
+    droppedneedle_kernel::sql_choice! {
+        /// What an id names.
+        pub enum ItemKind {
+            /// An artist.
+            Artist,
+            /// An album.
+            Album,
+            /// A track.
+            Track,
+        }
+    }
+
+    impl TrackShape {
+        /// No filter but streamability.
+        pub const OPEN: Self = Self {
+            text: TextMatch::Off,
+            album_artists: false,
+            years: false,
+            scoped: false,
+            played: PlayedFilter::Any,
+        };
+    }
+
+    droppedneedle_kernel::sql_choice! {
+        /// The tracks a player track statement is narrowed to by an index: the
+        /// whole library, one album, one exact title, or both.
+        pub enum TrackKey {
+            /// The whole library.
+            Open,
+            /// One album.
+            Album,
+            /// One exact title.
+            Title,
+            /// One exact title on one album.
+            AlbumAndTitle,
+        }
     }
 }
 
-droppedneedle_kernel::sql_choice! {
-    /// The played filter of a player list.
-    pub(crate) enum PlayedFilter {
-        /// Played or not.
-        Any,
-        /// Only the listener's played items.
-        Played,
-        /// Only the rest.
-        Unplayed,
-    }
-}
-
-droppedneedle_kernel::sql_choice! {
-    /// The track filters that steer a statement's plan, so each set is its
-    /// own statement. The others bind NULL when unset.
-    pub(crate) struct TrackShape {
-        /// How the text matches.
-        pub text: TextMatch,
-        /// Some album artists, which reads the album row.
-        pub album_artists: bool,
-        /// A lowest or highest year.
-        pub years: bool,
-        /// Any of the credited artists, genre or exact artist name.
-        pub scoped: bool,
-        /// The played filter.
-        pub played: PlayedFilter,
-    }
-}
-
-droppedneedle_kernel::sql_choice! {
-    /// A player track page's order outside the play history.
-    pub(crate) enum TrackSequence {
-        /// Album artist, album, disc, track.
-        Album,
-        /// Disc then track.
-        Disc,
-        /// Title ascending.
-        Title,
-        /// Newest import first.
-        Newest,
-        /// A fresh random sample.
-        Random,
-        /// One fixed shuffle per seed.
-        Shuffle,
-        /// Insertion order.
-        Natural,
-        /// Import time ascending.
-        AddedUp,
-        /// Import time descending.
-        AddedDown,
-        /// Title descending.
-        TitleDown,
-        /// Year ascending.
-        YearUp,
-        /// Year descending.
-        YearDown,
-    }
-}
-
-droppedneedle_kernel::sql_choice! {
-    /// The album filters that steer a statement's plan. The others bind
-    /// NULL when unset.
-    pub(crate) struct AlbumShape {
-        /// One album artist.
-        pub artist: bool,
-        /// Any of some album artists.
-        pub album_artists: bool,
-        /// Albums some artists appear on without leading.
-        pub appears: bool,
-        /// A genre on any streamable track.
-        pub genre: bool,
-        /// The title or artist pattern, or years.
-        pub scoped: bool,
-        /// The played filter.
-        pub played: PlayedFilter,
-    }
-}
-
-droppedneedle_kernel::sql_choice! {
-    /// A player album page's order outside the play history.
-    pub(crate) enum AlbumSequence {
-        /// Newest import first.
-        Newest,
-        /// Title ascending.
-        Title,
-        /// Album artist, then title.
-        Artist,
-        /// Year ascending, unknown last.
-        Year,
-        /// Year descending, unknown last.
-        YearDescending,
-        /// One fixed shuffle per seed.
-        Shuffle,
-        /// Insertion order.
-        Natural,
-        /// Import time ascending.
-        AddedUp,
-        /// Import time descending.
-        AddedDown,
-        /// Title descending.
-        TitleDown,
-        /// Year ascending, unknown first.
-        YearUp,
-        /// Year descending, unknown last.
-        YearDown,
-    }
-}
-
-droppedneedle_kernel::sql_choice! {
-    /// The value a play-history order sorts by.
-    pub(crate) enum HistoryKey {
-        /// The last play.
-        LastPlayed,
-        /// The play count.
-        PlayCount,
-    }
-}
-
-droppedneedle_kernel::sql_choice! {
-    /// What an id names.
-    pub(crate) enum ItemKind {
-        /// An artist.
-        Artist,
-        /// An album.
-        Album,
-        /// A track.
-        Track,
-    }
-}
-
-impl TrackShape {
-    /// No filter but streamability.
-    pub(crate) const OPEN: Self = Self {
-        text: TextMatch::Off,
-        album_artists: false,
-        years: false,
-        scoped: false,
-        played: PlayedFilter::Any,
-    };
-}
-
-droppedneedle_kernel::sql_choice! {
-    /// The tracks a player track statement is narrowed to by an index: the
-    /// whole library, one album, one exact title, or both.
-    pub(crate) enum TrackKey {
-        /// The whole library.
-        Open,
-        /// One album.
-        Album,
-        /// One exact title.
-        Title,
-        /// One exact title on one album.
-        AlbumAndTitle,
-    }
-}
+pub(crate) use shapes::{
+    AlbumSequence, AlbumShape, HistoryKey, ItemKind, PlayedFilter, TextMatch, TrackKey,
+    TrackSequence, TrackShape,
+};
 
 droppedneedle_kernel::sql_choice! {
     /// A [`TrackKey`] that names one album.

@@ -31,7 +31,7 @@ single DB open, `rusqlite`-only, `STRICT`, FK indexes, `spelled!` checks, no
 
 ## Query performance, SQL and schema
 
-- **100k budgets (`perf_tests.rs`)**: keep warm 100k reads < 10 ms p95 and cold
+- **100k budgets (`tests/perf/main.rs`)**: keep warm 100k reads < 10 ms p95 and cold
   reads < 100 ms p95. Check `EXPLAIN QUERY PLAN` both **without** `sqlite_stat1`
   (fresh install) and **with** `sqlite_stat1` (post-`ANALYZE`), avoiding table
   `SCAN` and `USE TEMP B-TREE FOR ORDER BY` on hot pages.

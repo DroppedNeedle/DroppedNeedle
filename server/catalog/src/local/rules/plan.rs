@@ -22,10 +22,10 @@ use crate::local::store::{rows, scalar, unsigned};
 
 /// Maximum seed cardinality allowed for `Seeded` queries before falling back
 /// to a `Catalog` sort-index walk.
-pub(crate) const SEED_CAP: u64 = 5_000;
+pub const SEED_CAP: u64 = 5_000;
 
 /// Stop probing additional positive arms once a very selective seed is found.
-pub(crate) const EARLY_STOP_SEED: u64 = 64;
+pub const EARLY_STOP_SEED: u64 = 64;
 
 /// Unbounded lower year bound for `at_most` track year rules (includes archival tracks < 1800).
 const TRACK_YEAR_UNBOUNDED_MIN: i64 = 1;
@@ -34,7 +34,7 @@ const TRACK_YEAR_UNBOUNDED_MIN: i64 = 1;
 const TRACK_YEAR_UNBOUNDED_MAX: i64 = 9999;
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub(crate) enum SeedArm {
+pub enum SeedArm {
     Favorite,
     Rating { low: u8, high: u8 },
     Artist(String),
@@ -48,21 +48,21 @@ pub(crate) enum SeedArm {
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub(crate) struct SeedBinds {
-    pub(crate) fav: bool,
-    pub(crate) ratings: Vec<RatingRangeJson>,
-    pub(crate) artists: Vec<String>,
-    pub(crate) genres: Vec<String>,
-    pub(crate) years: Vec<RangeJson>,
-    pub(crate) plays: Vec<RangeJson>,
-    pub(crate) recent: Vec<i64>,
-    pub(crate) added: Vec<i64>,
-    pub(crate) album_artists: Vec<String>,
-    pub(crate) sound_tags: Vec<SoundTagJson>,
+pub struct SeedBinds {
+    pub fav: bool,
+    pub ratings: Vec<RatingRangeJson>,
+    pub artists: Vec<String>,
+    pub genres: Vec<String>,
+    pub years: Vec<RangeJson>,
+    pub plays: Vec<RangeJson>,
+    pub recent: Vec<i64>,
+    pub added: Vec<i64>,
+    pub album_artists: Vec<String>,
+    pub sound_tags: Vec<SoundTagJson>,
 }
 
 impl SeedBinds {
-    pub(crate) fn from_arm(arm: SeedArm) -> Self {
+    pub fn from_arm(arm: SeedArm) -> Self {
         let mut out = Self::default();
         out.push(arm);
         out
@@ -128,19 +128,19 @@ impl SeedBinds {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub(crate) struct SoundTagJson {
-    pub(crate) n1: i64,
-    pub(crate) s: String,
+pub struct SoundTagJson {
+    pub n1: i64,
+    pub s: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub(crate) struct RatingRangeJson {
-    pub(crate) n1: u8,
-    pub(crate) n2: u8,
+pub struct RatingRangeJson {
+    pub n1: u8,
+    pub n2: u8,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub(crate) struct RangeJson {
+pub struct RangeJson {
     n1: i64,
     n2: i64,
 }
@@ -332,7 +332,7 @@ impl CompiledRule {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum SmartPlan {
+pub enum SmartPlan {
     Empty,
     Seeded {
         mode: TrackMatch,
@@ -347,7 +347,7 @@ pub(crate) enum SmartPlan {
 }
 
 impl SmartPlan {
-    pub(crate) fn active_dispatch(&self) -> Option<(bool, TrackMatch)> {
+    pub fn active_dispatch(&self) -> Option<(bool, TrackMatch)> {
         match self {
             Self::Empty => None,
             Self::Seeded { mode, .. } => Some((true, *mode)),
@@ -381,7 +381,7 @@ fn track_match(top: RuleMatch, clauses: &[Vec<CompiledRule>]) -> TrackMatch {
 /// Resolve a deduplicated list of artist identifiers through live rows,
 /// merged aliases, and retired-into pointers in one batched query.
 /// Returns `(asked_id -> live_id, asked_id -> live_display_name)`.
-pub(crate) fn resolve_artists_on_conn(
+pub fn resolve_artists_on_conn(
     conn: &Connection,
     artist_ids: &[String],
 ) -> rusqlite::Result<(HashMap<String, String>, HashMap<String, String>)> {
@@ -563,7 +563,7 @@ fn compile_clauses(
     clauses
 }
 
-pub(crate) fn probe_arm(conn: &Connection, user_id: &str, arm: &SeedArm) -> rusqlite::Result<u64> {
+pub fn probe_arm(conn: &Connection, user_id: &str, arm: &SeedArm) -> rusqlite::Result<u64> {
     let (sql_text, binds) = match arm {
         SeedArm::Favorite => (
             sql::track_seed_probe(TrackSeedProbe::Favorite),
@@ -633,7 +633,7 @@ fn probe_cached(
 
 /// Resolve artists, probe positive seed arms (`LIMIT 5001`), and pick the
 /// cheapest safe execution plan (`Empty`, `Seeded`, or `Catalog`).
-pub(crate) fn plan_track_rules(
+pub fn plan_track_rules(
     conn: &Connection,
     user_id: &str,
     group: &TrackRuleGroup,
@@ -655,7 +655,7 @@ pub(crate) fn plan_track_rules(
 
 /// Plan a [`TrackRuleGroup`] using an already-resolved `asked_id -> live_id`
 /// artist map from [`resolve_artists_on_conn`].
-pub(crate) fn plan_track_rules_with_artists(
+pub fn plan_track_rules_with_artists(
     conn: &Connection,
     user_id: &str,
     group: &TrackRuleGroup,

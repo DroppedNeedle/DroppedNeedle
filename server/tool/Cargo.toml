@@ -56,9 +56,9 @@ droppedneedle-compat.workspace = true
 droppedneedle-media.workspace = true
 droppedneedle-plugins.workspace = true
 droppedneedle-providers.workspace = true
-droppedneedle-testkit = { path = "../testkit", version = "0.1.0" }
+droppedneedle-testkit.workspace = true
 axum.workspace = true
-regex = { workspace = true, features = ["default"] }
+regex.workspace = true
 tower.workspace = true
 tracing-subscriber.workspace = true
 utoipa.workspace = true

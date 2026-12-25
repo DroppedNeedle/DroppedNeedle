@@ -30,7 +30,7 @@ droppedneedle_kernel::sql! {
     family VIEW_FAVORITE_ARTIST_PAGE = view_favorite_artist_page;
     /// Lean favorite artist scope totals `(total, led, contributors)` with mode-split view rule.
     family VIEW_FAVORITE_ARTIST_TOTALS = view_favorite_artist_totals;
-    pub(crate) row FavoriteArtistTotalsRow for family [view_favorite_artist_totals] {
+    pub row FavoriteArtistTotalsRow for family [view_favorite_artist_totals] {
         total: i64,
         led: i64,
         contributors: i64,
@@ -39,7 +39,7 @@ droppedneedle_kernel::sql! {
 
 droppedneedle_kernel::sql_choice! {
     /// Artist sorts supported by lean favorite artist pages.
-    pub(crate) enum ViewFavArtistSort {
+    pub enum ViewFavArtistSort {
         Name,
         DateAdded,
         Favorited,
@@ -47,7 +47,7 @@ droppedneedle_kernel::sql_choice! {
 }
 
 impl ViewFavArtistSort {
-    pub(crate) fn from_sort(sort: ArtistSort) -> Option<Self> {
+    pub fn from_sort(sort: ArtistSort) -> Option<Self> {
         match sort {
             ArtistSort::Name => Some(Self::Name),
             ArtistSort::DateAdded => Some(Self::DateAdded),
@@ -70,7 +70,7 @@ impl ViewFavArtistSort {
 
 droppedneedle_kernel::sql_choice! {
     /// Count-ordered artist sorts supporting top-K delta-adjusted walks.
-    pub(crate) enum ViewArtistCountSort {
+    pub enum ViewArtistCountSort {
         AlbumCount,
         AppearanceCount,
     }
@@ -79,7 +79,7 @@ droppedneedle_kernel::sql_choice! {
 droppedneedle_kernel::sql_choice! {
     /// Complement leads for top-K count-ordered artist pages (names match
     /// `ArtistTally` so the leak sentinel tests them as `Mine`).
-    pub(crate) enum ViewArtistCountLead {
+    pub enum ViewArtistCountLead {
         LessRemoved,
         LessRestAlbums,
     }
@@ -99,7 +99,7 @@ droppedneedle_kernel::sql_choice! {
     /// scopes by. Everyone's are the kept `library_artist_counts`. One
     /// view's are counted from its albums, or, where the other albums are
     /// fewer, are the kept counts less what those hold.
-    pub(crate) enum ArtistTally {
+    pub enum ArtistTally {
         /// The kept counts.
         Everything,
         /// Counted from the person's own albums.
@@ -122,7 +122,7 @@ droppedneedle_kernel::sql_choice! {
 impl ArtistTally {
     /// The artists a view counts from the albums of `tally`, or with `less`
     /// from all the others.
-    pub(crate) fn of(tally: ViewTally, less: bool) -> Self {
+    pub fn of(tally: ViewTally, less: bool) -> Self {
         match (tally, less) {
             (ViewTally::Members, false) => Self::Members,
             (ViewTally::Members, true) => Self::LessMembers,
@@ -150,7 +150,7 @@ impl ArtistTally {
     }
 
     /// The albums this view's artists are credited on, as a rule.
-    pub(crate) fn rule(self) -> ViewRule {
+    pub fn rule(self) -> ViewRule {
         match self {
             Self::Everything => ViewRule::Everything,
             Self::Members | Self::LessRestAlbums | Self::LessRemoved => ViewRule::Mine,
@@ -161,7 +161,7 @@ impl ArtistTally {
 
     /// The table of artists as `s`, with the columns of
     /// `library_artist_counts` a list reads.
-    pub(crate) fn table(self) -> &'static str {
+    pub fn table(self) -> &'static str {
         match self {
             Self::Everything => "library_artist_counts s",
             _ => "view_artists s",
@@ -170,7 +170,7 @@ impl ArtistTally {
 
     /// Whether this tally computes counts directly from `view_albums` (so
     /// `view_artists` carries `led_tracks` and `appear_tracks` inline).
-    pub(crate) fn has_inline_tracks(self) -> bool {
+    pub fn has_inline_tracks(self) -> bool {
         matches!(
             self,
             Self::Members | Self::RestAlbums | Self::Removed | Self::Nobody
@@ -180,7 +180,7 @@ impl ArtistTally {
     /// The common table expressions [`ArtistTally::table`] needs, after a
     /// statement's own. An artist leads an album as its first album artist
     /// or any other one, once; an appearance is the kept credit pair's.
-    pub(crate) fn with(self) -> String {
+    pub fn with(self) -> String {
         let Some((lead, less)) = self.counted() else {
             return String::new();
         };
@@ -216,7 +216,7 @@ impl ArtistTally {
 
 /// Which artist-count arms [`view_counts_cte`] computes.
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) enum ViewCountKind {
+pub enum ViewCountKind {
     /// Both led-album and appearance counts.
     Both,
     /// Only led-album counts (omits `library_artist_album_credits`).
@@ -232,7 +232,7 @@ pub(crate) enum ViewCountKind {
 /// the same domain rule. When `with_tracks` is true, also sums each artist's
 /// led and appearance indexed tracks inline from `local_albums.indexed_track_count`
 /// and `library_artist_album_credits.indexed_tracks`.
-pub(crate) fn view_counts_cte(
+pub fn view_counts_cte(
     lead: ViewLead,
     materialize_counts: bool,
     with_tracks: bool,
@@ -331,7 +331,7 @@ pub(crate) fn view_counts_cte(
 
 /// How many artists of `scope` the list at an offset keeps under `rule`
 /// ([`crate::local::sql::artist_offset_page`]), matching the name filter.
-pub(crate) fn view_artist_offset_count(scope: ArtistScope, rule: MineRule) -> String {
+pub fn view_artist_offset_count(scope: ArtistScope, rule: MineRule) -> String {
     format!(
         "SELECT COUNT(*) FROM local_artists r \
          WHERE r.retired_into_artist_id IS NULL AND ({}) \
@@ -342,11 +342,7 @@ pub(crate) fn view_artist_offset_count(scope: ArtistScope, rule: MineRule) -> St
 
 /// Whether artist `r` is in `scope` under `rule`, probing the materialized
 /// `hidden` CTE when `hidden` is set.
-pub(crate) fn artist_in_view_scope(
-    scope: WebArtistScope,
-    rule: ViewWalkRule,
-    hidden: bool,
-) -> String {
+pub fn artist_in_view_scope(scope: WebArtistScope, rule: ViewWalkRule, hidden: bool) -> String {
     match scope {
         WebArtistScope::AlbumArtists => rule.leads_on("r.id", hidden),
         WebArtistScope::Contributors => rule.appears_on("r.id", hidden),
@@ -361,7 +357,7 @@ pub(crate) fn artist_in_view_scope(
 /// Lean unfiltered narrowed artist letter counts over `Members` or `Removed`:
 /// deduplicates artist ids across the view's albums directly instead of summing
 /// album/appearance/track counts in `ArtistTally`.
-pub(crate) fn view_artist_letters(scope: WebArtistScope, lead: ViewOffsetLead) -> String {
+pub fn view_artist_letters(scope: WebArtistScope, lead: ViewOffsetLead) -> String {
     let (from, clause) = lead.lead().albums();
     let artists = match scope {
         WebArtistScope::AlbumArtists => {
@@ -402,7 +398,7 @@ pub(crate) fn view_artist_letters(scope: WebArtistScope, lead: ViewOffsetLead) -
 /// Lean unfiltered narrowed artist page in name order: walks
 /// `idx_local_artists_folded` directly without joining `library_artist_counts`
 /// or smart CTEs.
-pub(crate) fn view_artist_by_name_page(
+pub fn view_artist_by_name_page(
     scope: WebArtistScope,
     shape: ViewPageShape,
     rule: ViewWalkRule,
@@ -425,7 +421,7 @@ pub(crate) fn view_artist_by_name_page(
 
 /// Lean favorite artist page with mode-split view rule, checking only the
 /// user's favorited artists instead of materializing `ArtistTally`.
-pub(crate) fn view_favorite_artist_page(
+pub fn view_favorite_artist_page(
     scope: WebArtistScope,
     sort: ViewFavArtistSort,
     shape: ViewPageShape,
@@ -445,7 +441,7 @@ pub(crate) fn view_favorite_artist_page(
 
 /// Lean favorite artist `(total, led, contributors)` counts with mode-split
 /// view rule, checking only the user's favorited artists.
-pub(crate) fn view_favorite_artist_totals(rule: ViewWalkRule) -> String {
+pub fn view_favorite_artist_totals(rule: ViewWalkRule) -> String {
     let leads = rule.leads();
     let appears = rule.appears();
     format!(
@@ -465,7 +461,7 @@ pub(crate) fn view_favorite_artist_totals(rule: ViewWalkRule) -> String {
 /// re-checks (having `> ?` tracks with `? >= 0` already guarantees the artist
 /// is in view and scope), and short-circuits primary-led album sums before
 /// touching `local_album_artists`.
-pub(crate) fn view_artist_min_tracks_page(
+pub fn view_artist_min_tracks_page(
     scope: WebArtistScope,
     shape: ViewPageShape,
     rule: ViewWalkRule,
@@ -517,7 +513,7 @@ pub(crate) fn view_artist_min_tracks_page(
 /// raw index order for the `is_top = 1` arm so the caller tracks the last
 /// visible raw bound, sorts the `<= cap` candidates in Rust, and falls back to
 /// `ArtistTally` if fewer than `limit + 1` rows beat that bound.
-pub(crate) fn view_artist_count_page(
+pub fn view_artist_count_page(
     scope: WebArtistScope,
     sort: ViewArtistCountSort,
     after_cursor: bool,
@@ -658,7 +654,7 @@ pub(crate) fn view_artist_count_page(
 }
 
 /// Artist `r` is in `scope` on the albums `rule` keeps.
-pub(crate) fn artist_kept_scope(scope: ArtistScope, rule: MineRule) -> String {
+pub fn artist_kept_scope(scope: ArtistScope, rule: MineRule) -> String {
     match rule {
         MineRule::Everything => artist_scope_predicate(scope),
         _ => artist_in_view_scope(WebArtistScope::from_scope(scope), rule.walk(), false),

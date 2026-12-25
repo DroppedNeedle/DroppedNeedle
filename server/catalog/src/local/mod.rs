@@ -24,8 +24,6 @@ pub mod file_lyrics;
 pub mod handlers;
 pub mod lookups;
 pub mod models;
-#[cfg(test)]
-mod perf_tests;
 mod play_totals;
 pub mod player;
 pub mod rules;

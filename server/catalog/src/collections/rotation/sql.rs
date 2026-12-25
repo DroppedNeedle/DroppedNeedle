@@ -7,10 +7,6 @@
 //! songs of the person's library ([`MineRule`] on the song's album, in its
 //! `KEPT` slot after the live test).
 
-// `sql!` joins one token per part, so a part built by a definition macro
-// is written in parentheses.
-#![allow(unused_parens, clippy::double_parens)]
-
 use droppedneedle_kernel::db::time::Millis;
 
 use super::RotationIdea;
@@ -237,7 +233,7 @@ pub(crate) fn a_year_ago(rule: MineRule) -> String {
 }
 
 /// `FORGOTTEN_FAVOURITES`.
-pub(crate) fn forgotten_favourites(rule: MineRule) -> String {
+pub fn forgotten_favourites(rule: MineRule) -> String {
     kept(FORGOTTEN_FAVOURITES_TEXT, rule)
 }
 
@@ -247,7 +243,7 @@ pub(crate) fn deep_cuts(rule: MineRule) -> String {
 }
 
 /// `FIVE_STARS`.
-pub(crate) fn five_stars(rule: MineRule) -> String {
+pub fn five_stars(rule: MineRule) -> String {
     kept(FIVE_STARS_TEXT, rule)
 }
 

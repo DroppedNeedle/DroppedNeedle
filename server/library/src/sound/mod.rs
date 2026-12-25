@@ -70,6 +70,12 @@ pub use scope::{AlbumAllow, SoundViewScope};
 pub use search::SoundSearch;
 pub use tags::{CURATED_TAG_VERSION, CuratedSoundTag, MapLabelTag};
 
+/// The API error code sound routes answer while sound analysis is off.
+pub const SOUND_ANALYSIS_OFF: &str = "SOUND_ANALYSIS_OFF";
+/// The API error code sound routes answer while sound analysis settings cannot
+/// be read.
+pub const SOUND_ANALYSIS_UNREADABLE: &str = "SOUND_ANALYSIS_UNREADABLE";
+
 /// Tracks read from the database at a time; their results go back in one
 /// short write.
 const BATCH: usize = 10;

@@ -1,7 +1,5 @@
 //! The scrobble servers store's statements.
 
-#![allow(unused_parens, clippy::double_parens)]
-
 use droppedneedle_kernel::db::time::Millis;
 
 use super::models::ScrobblerProblem;

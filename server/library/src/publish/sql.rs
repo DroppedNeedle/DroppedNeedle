@@ -1,9 +1,6 @@
 //! The publish journal's statements, the operation record, and the
 //! maintenance tick's purge and sweep.
 
-// `sql!` needs a macro call in parentheses to take it as one part.
-#![allow(unused_parens, clippy::double_parens)]
-
 use super::journal::{JournalKind, JournalState, MgmtState};
 use crate::scan::models::Availability;
 

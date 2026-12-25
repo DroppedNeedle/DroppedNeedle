@@ -1,9 +1,5 @@
 //! Local album art lookups.
 
-// `sql!` joins one token per part, so a part built by a definition macro
-// is written in parentheses.
-#![allow(unused_parens, clippy::double_parens)]
-
 /// The tracks that can place art row `w` in its library folder, as a JSON
 /// array of `[file_path, relative_path]` pairs: the `embedded` alias, the
 /// track holding the picture, for embedded art, else every indexed track

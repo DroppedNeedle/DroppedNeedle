@@ -2,9 +2,6 @@
 //! records, and for its chunked clean-ups the rows each one reads before
 //! it starts and the one-row deletes its chunks run.
 
-// `sql!` needs a macro call in parentheses to take it as one part.
-#![allow(unused_parens, clippy::double_parens)]
-
 use droppedneedle_kernel::db::statement::Choice;
 use droppedneedle_kernel::db::time::Millis;
 

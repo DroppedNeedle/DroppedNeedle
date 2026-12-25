@@ -1,9 +1,5 @@
 //! The loudness loop's and the levelling route's statements.
 
-// `sql!` joins one token per part, so a part built by a definition macro
-// is written in parentheses.
-#![allow(unused_parens, clippy::double_parens)]
-
 use super::LoudnessOutcome;
 
 /// `column` set from the new measurement, unless the row was measured at

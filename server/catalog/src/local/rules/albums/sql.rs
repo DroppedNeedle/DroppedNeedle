@@ -20,7 +20,7 @@ use crate::local::view::sql::{ViewLead, ViewRule};
 
 droppedneedle_kernel::sql_choice! {
     /// Positive seed arm for capped album-driver probing (`LIMIT 5001`).
-    pub(crate) enum AlbumSeedProbe {
+    pub enum AlbumSeedProbe {
         Favorite,
         Rating,
         Artist,
@@ -31,10 +31,10 @@ droppedneedle_kernel::sql_choice! {
 
 droppedneedle_kernel::sql_choice! {
     /// Packs album page dimensions to stay within `sql!`'s 4-parameter builder limit.
-    pub(crate) struct SmartAlbumShape {
-        pub(crate) mode: MatchMode,
-        pub(crate) descending: bool,
-        pub(crate) after_cursor: bool,
+    pub struct SmartAlbumShape {
+        pub mode: MatchMode,
+        pub descending: bool,
+        pub after_cursor: bool,
     }
 }
 
@@ -49,7 +49,7 @@ droppedneedle_kernel::sql! {
     /// Binds: `s_fav` (0/1), `user_id`, `s_rating` JSON, `user_id`,
     /// `s_artist` JSON (for primary artist), `s_artist` JSON (for co-credited
     /// artists), `s_genre` JSON, `s_year` JSON, `residual` JSON.
-    pub(crate) fragment ALBUM_SEED_WITH = "WITH \
+    pub fragment ALBUM_SEED_WITH = "WITH \
         seed(album_id) AS MATERIALIZED ( \
             SELECT fav.item_id \
             FROM catalog_user_favorites fav \
@@ -107,7 +107,7 @@ droppedneedle_kernel::sql! {
 
     /// Catalog album CTE: materializes `residual_rules` and `rule_genre_albums`
     /// once per query without a seed CTE. Binds: `residual` JSON.
-    pub(crate) fragment ALBUM_CATALOG_WITH = "WITH \
+    pub fragment ALBUM_CATALOG_WITH = "WITH \
         residual_rules(idx, k, op, n1, n2, s, s2) AS MATERIALIZED ( \
             SELECT \
                 rowid, \
@@ -131,7 +131,7 @@ droppedneedle_kernel::sql! {
     /// Residual single-rule predicate over `a` (`local_albums`) and `r`
     /// (`residual_rules`). Binds `user_id` three times (rating unrated,
     /// rating range, favorite).
-    pub(crate) fragment ALBUM_RULE_PRED = "CASE r.k \
+    pub fragment ALBUM_RULE_PRED = "CASE r.k \
         WHEN 'rating' THEN CASE \
             WHEN r.op = 'is_unrated' THEN NOT EXISTS ( \
                 SELECT 1 FROM catalog_user_ratings ur \
@@ -167,7 +167,7 @@ droppedneedle_kernel::sql! {
 
     /// Optional effective-favourites predicate for `Catalog` album queries that
     /// do not already join `FAVORITE_ALBUMS`. Binds `user_id` twice or NULL twice.
-    pub(crate) fragment EFFECTIVE_ALBUM_FAV_PRED = " AND (? IS NULL OR EXISTS ( \
+    pub fragment EFFECTIVE_ALBUM_FAV_PRED = " AND (? IS NULL OR EXISTS ( \
         SELECT 1 FROM catalog_user_favorites ef \
         WHERE ef.user_id = ? AND ef.item_kind = 'album' AND ef.item_id = a.id \
     ))";
@@ -183,7 +183,7 @@ droppedneedle_kernel::sql! {
     family SMART_ALBUM_CATALOG_COUNT = smart_album_catalog_count;
 
     /// Letter counts returned by the smart album letters families.
-    pub(crate) row SmartAlbumLetterCount for family [
+    pub row SmartAlbumLetterCount for family [
         smart_album_seeded_letters,
         smart_album_catalog_letters,
     ] {
@@ -193,7 +193,7 @@ droppedneedle_kernel::sql! {
 }
 
 /// Capped (`LIMIT 5001`) indexed probe for one positive album seed arm.
-pub(crate) fn album_seed_probe(probe: AlbumSeedProbe) -> String {
+pub fn album_seed_probe(probe: AlbumSeedProbe) -> String {
     match probe {
         AlbumSeedProbe::Favorite => "SELECT COUNT(*) FROM ( \
             SELECT fav.item_id \
@@ -346,15 +346,11 @@ fn top(mode: MatchMode, descending: bool) -> SmartAlbumShape {
     }
 }
 
-pub(crate) fn smart_album_seeded_page(
-    sort: AlbumSort,
-    shape: SmartAlbumShape,
-    rule: ViewRule,
-) -> String {
+pub fn smart_album_seeded_page(sort: AlbumSort, shape: SmartAlbumShape, rule: ViewRule) -> String {
     format!("{ALBUM_SEED_WITH}{}", seeded_walk_inner(sort, shape, rule))
 }
 
-pub(crate) fn smart_album_seeded_key_at(
+pub fn smart_album_seeded_key_at(
     mode: MatchMode,
     sort: AlbumSort,
     descending: bool,
@@ -366,18 +362,14 @@ pub(crate) fn smart_album_seeded_key_at(
     )
 }
 
-pub(crate) fn smart_album_seeded_letters(
-    mode: MatchMode,
-    sort: AlbumSort,
-    rule: ViewRule,
-) -> String {
+pub fn smart_album_seeded_letters(mode: MatchMode, sort: AlbumSort, rule: ViewRule) -> String {
     let walk = seeded_walk_inner(sort, top(mode, false), rule);
     format!(
         "{ALBUM_SEED_WITH}SELECT {LETTER_BUCKET} AS letter, COUNT(*) AS counted FROM ({walk}) GROUP BY letter"
     )
 }
 
-pub(crate) fn smart_album_seeded_count(mode: MatchMode, rule: ViewRule) -> String {
+pub fn smart_album_seeded_count(mode: MatchMode, rule: ViewRule) -> String {
     let residual = residual_clause(mode);
     format!(
         "{ALBUM_SEED_WITH}SELECT COUNT(*) FROM seed CROSS JOIN local_albums a ON a.id = seed.album_id WHERE {ALBUM_FILTER}{residual}{}",
@@ -385,18 +377,14 @@ pub(crate) fn smart_album_seeded_count(mode: MatchMode, rule: ViewRule) -> Strin
     )
 }
 
-pub(crate) fn smart_album_catalog_page(
-    sort: AlbumSort,
-    shape: SmartAlbumShape,
-    lead: ViewLead,
-) -> String {
+pub fn smart_album_catalog_page(sort: AlbumSort, shape: SmartAlbumShape, lead: ViewLead) -> String {
     format!(
         "{ALBUM_CATALOG_WITH}{}",
         catalog_walk_inner(sort, shape, lead)
     )
 }
 
-pub(crate) fn smart_album_catalog_key_at(
+pub fn smart_album_catalog_key_at(
     mode: MatchMode,
     sort: AlbumSort,
     descending: bool,
@@ -408,18 +396,14 @@ pub(crate) fn smart_album_catalog_key_at(
     )
 }
 
-pub(crate) fn smart_album_catalog_letters(
-    mode: MatchMode,
-    sort: AlbumSort,
-    lead: ViewLead,
-) -> String {
+pub fn smart_album_catalog_letters(mode: MatchMode, sort: AlbumSort, lead: ViewLead) -> String {
     let walk = catalog_walk_inner(sort, top(mode, false), lead);
     format!(
         "{ALBUM_CATALOG_WITH}SELECT {LETTER_BUCKET} AS letter, COUNT(*) AS counted FROM ({walk}) GROUP BY letter"
     )
 }
 
-pub(crate) fn smart_album_catalog_count(mode: MatchMode, lead: ViewLead) -> String {
+pub fn smart_album_catalog_count(mode: MatchMode, lead: ViewLead) -> String {
     let residual = residual_clause(mode);
     let (from, view) = lead.albums();
     format!(

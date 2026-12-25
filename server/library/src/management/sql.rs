@@ -1,9 +1,6 @@
 //! Management's statements over its applied work: each album's outcome
 //! and the publish bundles a job wrote, for its results and its undo.
 
-// `sql!` needs a macro call in parentheses to take it as one part.
-#![allow(unused_parens, clippy::double_parens)]
-
 use droppedneedle_kernel::db::time::Millis;
 
 use super::models::{Eligibility, OverrideMode, TagScope};

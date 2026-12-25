@@ -9,25 +9,24 @@
 //! endpoints on a seeded 100k catalog. Nothing here touches the network;
 //! every database is a scratch file.
 
-use crate::local;
-use crate::local::view::sql::MineRule;
-use crate::search::service::song_hits;
-use droppedneedle_library::holdings::sql::Keep;
-
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use droppedneedle_catalog::local;
+use droppedneedle_catalog::test_support::perf::{
+    self, AppSmartPlaylistsPerfExt as _, LibraryReadsPerfExt as _, LocalCatalogPerfExt as _, Seen,
+    TextSearch, Walked, local_sql as sql, song_hits,
+    view_sql::{MineRule, ViewLead, ViewRule, ViewTally, ViewWalkRule},
+};
 use droppedneedle_kernel::db::statement::ListLen;
 use droppedneedle_kernel::db::{Db, DbConfig, DbError, DbRuntime, Lane, fold_text, open_runtime};
-use local::sql;
-use local::sqlite::TextSearch;
+use droppedneedle_library::holdings::sql::Keep;
 use local::store::LocalCatalog;
 use local::stores::{
     After, AlbumFilter, AlbumRecord, AlbumSort, ArtistBounds, ArtistRecord, ArtistScope,
     ArtistSort, TrackFilter, TrackRecord, TrackSort,
 };
 use local::view::LibraryView;
-use local::view::sql::{ViewLead, ViewRule, ViewTally, ViewWalkRule};
 use rusqlite::types::Value;
 
 /// Every album the server holds, as the player apps read it.
@@ -174,7 +173,7 @@ async fn fetch<T: Send + 'static>(
 ) -> Vec<T> {
     let text = text.to_owned();
     db.read("perf test read", move |conn| -> Result<Vec<T>, DbError> {
-        Ok(local::store::rows(conn, &text, &values, map)?)
+        Ok(perf::rows(conn, &text, &values, map)?)
     })
     .await
     .expect("test read")
@@ -298,7 +297,7 @@ async fn explain_view(db: &Db, text: &str) -> Vec<String> {
     db.read(
         "perf view plan",
         move |conn| -> Result<Vec<String>, DbError> {
-            let seen = local::view::Seen::everything();
+            let seen = Seen::everything();
             Ok(seen.rows(conn, &text, &values, |row| row.get(3))?)
         },
     )
@@ -576,8 +575,8 @@ async fn a_dropped_request_leaves_its_missing_tracks_pass_to_finish() {
 /// Wait, at most ten seconds of wall time, until the kept missing-tracks
 /// list passes `check`.
 async fn within(
-    seen: &mut tokio::sync::watch::Receiver<local::store::MissingState>,
-    check: impl FnMut(&local::store::MissingState) -> bool,
+    seen: &mut tokio::sync::watch::Receiver<perf::MissingState>,
+    check: impl FnMut(&perf::MissingState) -> bool,
 ) {
     tokio::time::timeout(std::time::Duration::from_secs(10), seen.wait_for(check))
         .await
@@ -1628,8 +1627,7 @@ async fn hot_plans_avoid_scans_and_sorts() {
 async fn assert_genre_filter_count_parity(fixture: &Fixture) {
     use droppedneedle_auth::{LibraryMode, LibrarySetting, Principal, Role};
     use local::models::LibraryViewKind;
-    use local::view::Seen;
-    use local::view::sql::{ViewAlbumSort, view_album_filtered_count, view_album_filtered_page};
+    use perf::view_sql::{ViewAlbumSort, view_album_filtered_count, view_album_filtered_page};
 
     write_batch(
         fixture,
@@ -1664,18 +1662,18 @@ async fn assert_genre_filter_count_parity(fixture: &Fixture) {
     let views = [
         (
             LibraryView::mine(&own),
-            local::view::sql::ViewPageLead::Members,
+            perf::view_sql::ViewPageLead::Members,
         ),
         (
             LibraryView::of(&whole, LibraryViewKind::NotMine).expect("not mine view"),
-            local::view::sql::ViewPageLead::Removed,
+            perf::view_sql::ViewPageLead::Removed,
         ),
     ];
     let filter = AlbumFilter {
         genre: Some("rock".to_owned()),
         ..AlbumFilter::default()
     };
-    let filter_values = local::sqlite::album_filter_values(&filter);
+    let filter_values = perf::album_filter_values(&filter);
     let memo = fixture.catalog.catalog_memo();
     for (view, lead) in views {
         let filter_values = filter_values.clone();
@@ -1688,7 +1686,7 @@ async fn assert_genre_filter_count_parity(fixture: &Fixture) {
                     let seen = Seen::read_in(conn, &view, &memo)?;
                     let page_text = view_album_filtered_page(
                         ViewAlbumSort::Name,
-                        local::view::sql::ViewPageShape {
+                        perf::view_sql::ViewPageShape {
                             descending: false,
                             after_cursor: false,
                         },
@@ -1787,7 +1785,7 @@ async fn decades_plans_walk_latest_release_index() {
 /// scans the track table.
 #[tokio::test]
 async fn song_search_plans_avoid_track_scans() {
-    use crate::search::service::song_query;
+    use perf::song_query;
 
     let fixture = seed_small().await;
     for (query, wants) in [
@@ -1817,7 +1815,7 @@ async fn song_search_plans_avoid_track_scans() {
 async fn assert_hot_plans(db: &Db, analyzed: bool) {
     let plan = explain(
         db,
-        &sql::artist_credit_counts(ListLen::new(2), super::view::sql::ViewWalkRule::Everything),
+        &sql::artist_credit_counts(ListLen::new(2), perf::view_sql::ViewWalkRule::Everything),
         &[ExplainBind::Text(Some("a1")), ExplainBind::Text(Some("a2"))],
     )
     .await;
@@ -2113,25 +2111,25 @@ async fn assert_hot_plans(db: &Db, analyzed: bool) {
     // Count-ordered artist pages resumed from a cursor seek the descending
     // count index directly for both complement leads, sorting nothing.
     for lead in [
-        local::view::sql::ViewArtistCountLead::LessRemoved,
-        local::view::sql::ViewArtistCountLead::LessRestAlbums,
+        perf::view_sql::ViewArtistCountLead::LessRemoved,
+        perf::view_sql::ViewArtistCountLead::LessRestAlbums,
     ] {
         for scope in [
-            local::rules::artists::sql::WebArtistScope::All,
-            local::rules::artists::sql::WebArtistScope::AlbumArtists,
-            local::rules::artists::sql::WebArtistScope::Contributors,
+            perf::rules::WebArtistScope::All,
+            perf::rules::WebArtistScope::AlbumArtists,
+            perf::rules::WebArtistScope::Contributors,
         ] {
             for (sort, index) in [
                 (
-                    local::view::sql::ViewArtistCountSort::AlbumCount,
+                    perf::view_sql::ViewArtistCountSort::AlbumCount,
                     "idx_artist_counts_albums_desc",
                 ),
                 (
-                    local::view::sql::ViewArtistCountSort::AppearanceCount,
+                    perf::view_sql::ViewArtistCountSort::AppearanceCount,
                     "idx_artist_counts_appearances_desc",
                 ),
             ] {
-                let text = local::view::sql::view_artist_count_page(scope, sort, true, lead);
+                let text = perf::view_sql::view_artist_count_page(scope, sort, true, lead);
                 let plan = explain_view(db, &text).await;
                 assert!(
                     plan.iter().any(|line| line.contains(index)),
@@ -2151,10 +2149,10 @@ async fn assert_hot_plans(db: &Db, analyzed: bool) {
     // membership per album through the album's track index, not by scanning
     // every track of that genre.
     for lead in [
-        local::view::sql::ViewPageLead::Members,
-        local::view::sql::ViewPageLead::Removed,
+        perf::view_sql::ViewPageLead::Members,
+        perf::view_sql::ViewPageLead::Removed,
     ] {
-        let text = local::view::sql::view_album_filtered_count(lead, true);
+        let text = perf::view_sql::view_album_filtered_count(lead, true);
         let plan = explain_view(db, &text).await;
         assert!(
             plan.iter().any(|line| {
@@ -2173,16 +2171,16 @@ async fn assert_hot_plans(db: &Db, analyzed: bool) {
     // Few-removal whole-library artist-by-name walks materialize the removed
     // album ids once in scopes with two or more probes.
     for scope in [
-        local::rules::artists::sql::WebArtistScope::All,
-        local::rules::artists::sql::WebArtistScope::AlbumArtists,
+        perf::rules::WebArtistScope::All,
+        perf::rules::WebArtistScope::AlbumArtists,
     ] {
-        let text = local::view::sql::view_artist_by_name_page(
+        let text = perf::view_sql::view_artist_by_name_page(
             scope,
-            local::view::sql::ViewPageShape {
+            perf::view_sql::ViewPageShape {
                 descending: false,
                 after_cursor: false,
             },
-            local::view::sql::ViewWalkRule::WalkWholeNotIn,
+            perf::view_sql::ViewWalkRule::WalkWholeNotIn,
         );
         let plan = explain_view(db, &text).await;
         assert!(
@@ -2613,7 +2611,7 @@ async fn assert_hot_plans(db: &Db, analyzed: bool) {
     // A track's copies seek each copy's track by key, never the walk of
     // every playable track in album-title order the availability column
     // would pick.
-    let plan = explain_unbound(db, local::copies::sql::TRACK_COPIES.text()).await;
+    let plan = explain_unbound(db, perf::copies_sql::TRACK_COPIES.text()).await;
     assert!(
         plan.iter().any(|line| {
             line.contains("SEARCH t USING INDEX sqlite_autoindex_local_tracks_1 (id=?)")
@@ -2628,7 +2626,7 @@ async fn assert_hot_plans(db: &Db, analyzed: bool) {
         "a track's copies reach each copy by key: {plan:?}"
     );
     // An album's verified tracks: the album's tracks, then the map by key.
-    let plan = explain_unbound(db, local::copies::sql::ALBUM_VERIFIED_TRACKS.text()).await;
+    let plan = explain_unbound(db, perf::copies_sql::ALBUM_VERIFIED_TRACKS.text()).await;
     assert!(
         plan.iter()
             .any(|line| line.starts_with("SEARCH t ") && line.contains("(local_album_id=?)"))
@@ -2644,7 +2642,7 @@ async fn assert_hot_plans(db: &Db, analyzed: bool) {
     // entries by recording. No playlist's entries are scanned.
     let plan = explain(
         db,
-        crate::collections::sql::HELD_COPIES.text(),
+        perf::area_sql::HELD_COPIES.text(),
         &[
             ExplainBind::Text(Some("u1")),
             ExplainBind::Text(Some(r#"[["t1", null], [null, "rec"]]"#)),
@@ -2672,7 +2670,7 @@ async fn assert_hot_plans(db: &Db, analyzed: bool) {
     // walk of every playable track the availability column would pick.
     let plan = explain(
         db,
-        crate::collections::sql::COPY_IDS.text(),
+        perf::area_sql::COPY_IDS.text(),
         &[ExplainBind::Text(Some("rec"))],
     )
     .await;
@@ -2697,13 +2695,13 @@ async fn assert_hot_plans(db: &Db, analyzed: bool) {
     for (name, text, binds, recordings) in [
         (
             "SEED_RATINGS",
-            crate::discover::sql::SEED_RATINGS.text(),
+            perf::area_sql::SEED_RATINGS.text(),
             vec![ExplainBind::Text(Some("u1"))],
             "SEARCH m USING PRIMARY KEY (local_track_id=?)",
         ),
         (
             "FIVE_STARS",
-            crate::collections::rotation::sql::five_stars(MineRule::Everything).leak(),
+            perf::area_sql::five_stars(MineRule::Everything).leak(),
             vec![
                 seed(1),
                 seed(2),
@@ -2715,7 +2713,7 @@ async fn assert_hot_plans(db: &Db, analyzed: bool) {
         ),
         (
             "FORGOTTEN_FAVOURITES",
-            crate::collections::rotation::sql::forgotten_favourites(MineRule::Everything).leak(),
+            perf::area_sql::forgotten_favourites(MineRule::Everything).leak(),
             vec![
                 seed(1),
                 seed(2),
@@ -2746,14 +2744,10 @@ async fn assert_hot_plans(db: &Db, analyzed: bool) {
     // Rating sharing reads a track's recording and the sharing row by key,
     // and the rated recordings and conflict count from the person's own
     // ratings in the covering index, then the map by key.
-    use crate::collections::rating_sharing::sql as sharing;
+    use perf::area_sql as sharing;
     for (name, text, own_ratings) in [
         ("SHARING_TARGET", sharing::SHARING_TARGET.text(), false),
-        (
-            "USER_SHARING",
-            local::copies::sql::USER_SHARING.text(),
-            false,
-        ),
+        ("USER_SHARING", perf::copies_sql::USER_SHARING.text(), false),
         ("RATED_RECORDINGS", sharing::RATED_RECORDINGS.text(), true),
         ("CONFLICTS", sharing::CONFLICTS.text(), true),
     ] {
@@ -3111,7 +3105,7 @@ async fn assert_filter_plans(db: &Db) {
     // never scan `local_tracks` or walk `idx_local_tracks_availability*`.
     let plan = explain(
         db,
-        &crate::collections::smart_playlists::sql::smart_rating_summary(MineRule::Everything),
+        &perf::area_sql::smart_rating_summary(MineRule::Everything),
         &[ExplainBind::Text(Some("u1"))],
     )
     .await;
@@ -3180,7 +3174,7 @@ async fn assert_filter_plans(db: &Db) {
 
     let latest_plan = explain_outer(
         db,
-        &crate::discover::home::sql::latest_release_albums(MineRule::Everything),
+        &perf::area_sql::latest_release_albums(MineRule::Everything),
     )
     .await;
     assert!(
@@ -3861,12 +3855,15 @@ fn marked(user: &str, tracks: &str, played: bool, at: i64) -> String {
 async fn assert_primary_formats(db: &Db, step: &str) {
     let wrong: Vec<String> = fetch(
         db,
-        concat!(
-            "SELECT a.id FROM local_albums a WHERE a.primary_format IS NOT ",
-            sql::album_primary_format!("a"),
-            " OR a.indexed_track_count IS NOT (SELECT COUNT(*) FROM local_tracks t \
-                WHERE t.local_album_id = a.id AND t.availability = 'indexed') \
-              OR a.has_indexed_track IS NOT (a.indexed_track_count > 0)"
+        &format!(
+            "SELECT a.id FROM local_albums a WHERE a.primary_format IS NOT \
+             LOWER((SELECT {} AS codec FROM local_tracks t2 WHERE {} \
+             GROUP BY codec ORDER BY COUNT(*) DESC, codec LIMIT 1)) \
+             OR a.indexed_track_count IS NOT (SELECT COUNT(*) FROM local_tracks t \
+             WHERE t.local_album_id = a.id AND t.availability = 'indexed') \
+             OR a.has_indexed_track IS NOT (a.indexed_track_count > 0)",
+            perf::track_codec_t2(),
+            perf::album_track_t2_a(),
         ),
         Vec::new(),
         |row| row.get(0),
@@ -3973,8 +3970,8 @@ fn more_tracks(prefix: &str, album: &str, availability: &str, count: usize) -> S
 /// and tied titles broken by id.
 #[tokio::test]
 async fn a_natural_page_from_a_checkpoint_matches_the_walk() {
-    use super::player::{TrackSequence, TrackShape};
-    use super::view::tracks::sql::{CheckpointOrder, view_tracks_from};
+    use perf::view_sql::{CheckpointOrder, view_tracks_from};
+    use perf::{TrackSequence, TrackShape};
 
     let fixture = seed_small().await;
     let sql = more_tracks("n", "al1", "indexed", 12)
@@ -4200,10 +4197,10 @@ async fn suggestions_deal_fresh_recent_and_rediscover_picks_inside_their_windows
     .into_iter()
     .collect();
 
-    let first = local::services::deal_suggestions(&fixture.catalog, &everything(), 16, None)
+    let first = perf::deal_suggestions(&fixture.catalog, &everything(), 16, None)
         .await
         .expect("first suggestions");
-    let second = local::services::deal_suggestions(&fixture.catalog, &everything(), 16, None)
+    let second = perf::deal_suggestions(&fixture.catalog, &everything(), 16, None)
         .await
         .expect("second suggestions");
 
@@ -4251,10 +4248,9 @@ async fn suggestions_deal_fresh_recent_and_rediscover_picks_inside_their_windows
         "refresh must draw different Rediscover picks"
     );
 
-    let with_decade =
-        local::services::deal_suggestions(&fixture.catalog, &everything(), 16, Some(1990))
-            .await
-            .expect("decade suggestions");
+    let with_decade = perf::deal_suggestions(&fixture.catalog, &everything(), 16, Some(1990))
+        .await
+        .expect("decade suggestions");
     check("decade", &with_decade).await;
     let era: Vec<_> = with_decade
         .iter()
@@ -4952,7 +4948,7 @@ async fn artist_counts_follow_every_write() {
 /// the same two indexes. The artist list's play figures and its order by
 /// plays read the index of plays filed under an artist.
 async fn assert_history_plans(db: &Db, state: &str) {
-    use local::player::{
+    use perf::{
         AlbumSequence, AlbumShape, HistoryKey, ItemKind, PlayedFilter, TrackKey, TrackShape,
     };
     const BY_TRACK: &str = "idx_play_history_user_track (user_id=?";
@@ -5312,7 +5308,7 @@ async fn assert_history_plans(db: &Db, state: &str) {
     // local_tracks per listen.
     let plan = explain(
         db,
-        crate::year::sql::YEAR_LISTENS.text(),
+        perf::area_sql::YEAR_LISTENS.text(),
         &[
             ExplainBind::Text(Some("u1")),
             ExplainBind::Int(0),
@@ -5711,7 +5707,7 @@ async fn perf_100k_owned_reads_hold_p95() {
 /// tags), hold the 100 ms page budget. Ignored by default, as the other
 /// timings are.
 #[tokio::test]
-#[ignore = "100k acceptance timing; run explicitly with --profile local: cargo test --profile local -p droppedneedle-catalog --lib perf_100k_artist_songs -- --ignored --nocapture"]
+#[ignore = "100k acceptance timing; run explicitly with --profile local: cargo test --profile local --test perf perf_100k_artist_songs -- --ignored --nocapture"]
 async fn perf_100k_artist_songs_hold_the_page_budget() {
     const ARTIST: &str = "0a0b0c0d-1111-4000-8000-000000000000";
     let fixture = seed_small().await;
@@ -5742,7 +5738,7 @@ async fn perf_100k_artist_songs_hold_the_page_budget() {
         let tick = std::time::Instant::now();
         let found = fetch(
             &db,
-            &super::view::sql::artist_songs(Keep::Everything),
+            &perf::view_sql::artist_songs(Keep::Everything),
             vec![text(ARTIST)],
             sql::ArtistSongColumns::read,
         )
@@ -5991,7 +5987,7 @@ fn percentile(sorted: &mut [f64], pct: f64) -> f64 {
 /// store, optimized build). Debug runs only report timings: an unoptimized
 /// build adds milliseconds per call there.
 #[tokio::test]
-#[ignore = "100k acceptance timing; run explicitly with --profile local: cargo test --profile local -p droppedneedle-catalog --lib perf_100k_endpoints -- --ignored --nocapture"]
+#[ignore = "100k acceptance timing; run explicitly with --profile local: cargo test --profile local --test perf perf_100k_endpoints -- --ignored --nocapture"]
 async fn perf_100k_endpoints_hold_p95() {
     let fixture = seed_small().await;
     seed_100k(&fixture).await;
@@ -6310,15 +6306,11 @@ async fn admin_add_cost(fixture: &Fixture) {
             admin_add(tx, &users, &albums, 1)?;
             for (text, ids, found) in [
                 (
-                    super::admin_library::sql::EXISTING_ACCOUNTS.text(),
+                    perf::admin_library_sql::EXISTING_ACCOUNTS.text(),
                     &users,
                     50,
                 ),
-                (
-                    super::admin_library::sql::HELD_ALBUM_IDS.text(),
-                    &albums,
-                    100,
-                ),
+                (perf::admin_library_sql::HELD_ALBUM_IDS.text(), &albums, 100),
             ] {
                 let mut read = tx.prepare(text)?;
                 let rows = read.query_map([json_ids(ids)?], |row| row.get::<_, String>(0))?;
@@ -6335,7 +6327,7 @@ async fn admin_add_cost(fixture: &Fixture) {
     let started = std::time::Instant::now();
     let people: Vec<String> = fetch(
         fixture.db(),
-        super::admin_library::sql::ALBUM_PEOPLE.text(),
+        perf::admin_library_sql::ALBUM_PEOPLE.text(),
         vec![Value::Text("p-al00097".to_owned())],
         |row| row.get(3),
     )
@@ -6590,11 +6582,10 @@ enum KeptRead {
 async fn time_views(fixture: &Fixture, deep: &(After, After, After)) -> Vec<String> {
     use droppedneedle_auth::{LibraryMode, LibrarySetting, Principal, Role};
 
-    use super::models::LibraryViewKind;
-    use super::rules::TrackRuleGroup;
-    use super::rules::eval::by_genre;
-    use super::rules::plan::{SmartPlan, plan_track_rules};
-    use super::view::Walked;
+    use local::models::LibraryViewKind;
+    use local::rules::TrackRuleGroup;
+    use perf::rules::by_genre;
+    use perf::rules::{SmartPlan, plan_track_rules};
 
     // Genres: one in 60 tracks, one in 7, from the album they are on.
     let mut genres = Vec::new();
@@ -6791,7 +6782,7 @@ async fn time_views(fixture: &Fixture, deep: &(After, After, After)) -> Vec<Stri
             "{} title",
             person.name
         );
-        let (common, _) = seen.track_page(page(super::view::FILTER_KEEPS), false);
+        let (common, _) = seen.track_page(page(perf::FILTER_KEEPS), false);
         assert_eq!(common, person.common, "{} common genre", person.name);
         assert_eq!(seen.totals(), person.totals, "{} totals", person.name);
         let held = seen.clone();
@@ -6799,7 +6790,7 @@ async fn time_views(fixture: &Fixture, deep: &(After, After, After)) -> Vec<Stri
         let rare = catalog
             .read("perf.rare", move |conn| {
                 let plan = plan_track_rules(conn, "", &TrackRuleGroup::default(), false, 0, false)?;
-                let page = page(super::view::FILTER_KEEPS);
+                let page = page(perf::FILTER_KEEPS);
                 Ok(
                     match by_genre(conn, &held, &memo, plan, Some("perf rare"), page, false)? {
                         (SmartPlan::Seeded { .. }, _) => "seeded",
@@ -7935,7 +7926,7 @@ async fn time_views(fixture: &Fixture, deep: &(After, After, After)) -> Vec<Stri
     ));
     callers.push((
         "nobody",
-        LibraryView::nobody_for_test(&principal_of("admin", Role::Admin, LibraryMode::Whole)),
+        perf::nobody_view(&principal_of("admin", Role::Admin, LibraryMode::Whole)),
     ));
 
     let median3 = |a: f64, b: f64, c: f64| {
@@ -9570,9 +9561,9 @@ async fn time_views(fixture: &Fixture, deep: &(After, After, After)) -> Vec<Stri
 /// One read outside the library lists for `view`, as its route or build
 /// makes it.
 async fn kept_read(fixture: &Fixture, view: &LibraryView, read: KeptRead, track_ids: &[String]) {
-    use crate::discover::home::library::HomeLibrary;
-    use crate::discover::page::library::LibraryReads;
-    use crate::discover::radio::library::RadioLibrary;
+    use droppedneedle_catalog::discover::home::library::HomeLibrary;
+    use droppedneedle_catalog::discover::page::library::LibraryReads;
+    use droppedneedle_catalog::discover::radio::library::RadioLibrary;
     let db = fixture.db();
     let home = HomeLibrary::new(db.clone());
     let genres = ["perf common".to_owned(), "perf rare".to_owned()];
@@ -9611,9 +9602,15 @@ async fn kept_read(fixture: &Fixture, view: &LibraryView, read: KeptRead, track_
                 .expect("genre index"),
         ),
         KeptRead::OwnershipMarks => drop(
-            crate::discover::ownership::marks(db, view, &group_refs, &group_refs, &[])
-                .await
-                .expect("marks"),
+            droppedneedle_catalog::discover::ownership::marks(
+                db,
+                view,
+                &group_refs,
+                &group_refs,
+                &[],
+            )
+            .await
+            .expect("marks"),
         ),
         KeptRead::RadioTracksByIds => drop(
             RadioLibrary::new(db.clone())
@@ -9629,8 +9626,8 @@ async fn kept_read(fixture: &Fixture, view: &LibraryView, read: KeptRead, track_
             };
             let clock = std::sync::Arc::new(droppedneedle_kernel::test_support::ManualClock::at(1));
             drop(
-                crate::collections::store::PlaylistStore::new(
-                    crate::collections::db::CollectionsDb::new(db.clone(), clock),
+                droppedneedle_catalog::collections::store::PlaylistStore::new(
+                    droppedneedle_catalog::collections::db::CollectionsDb::new(db.clone(), clock),
                 )
                 .visible_to(user)
                 .tracks_placed(view, "p-playlist")
@@ -9639,7 +9636,7 @@ async fn kept_read(fixture: &Fixture, view: &LibraryView, read: KeptRead, track_
             );
         }
         KeptRead::LaterPage => drop(
-            crate::discover::later::LaterPile::new(
+            droppedneedle_catalog::discover::later::LaterPile::new(
                 db.clone(),
                 std::sync::Arc::new(droppedneedle_kernel::test_support::ManualClock::at(1)),
             )
@@ -9667,7 +9664,7 @@ async fn player_read(
     listener: &str,
     (tracks, albums, artists): (&Vec<String>, &Vec<String>, &Vec<String>),
 ) {
-    use super::player::{AlbumOrder, AlbumQuery, OrderKey, TrackOrder, TrackQuery};
+    use local::player::{AlbumOrder, AlbumQuery, OrderKey, TrackOrder, TrackQuery};
     let open = TrackQuery::default();
     let page = |query: TrackQuery, order| async move {
         drop(
@@ -9792,7 +9789,7 @@ async fn player_read(
         ),
         PlayerRead::Changed => drop(catalog.revision_of(view).await.expect("change key")),
         PlayerRead::ArtistSongs => drop(
-            crate::metadata::library::LocalCatalog::new(fixture.db().clone())
+            droppedneedle_catalog::metadata::library::LocalCatalog::new(fixture.db().clone())
                 .artist_songs(view, "p-mbid-a0000")
                 .await
                 .expect("artist songs"),
@@ -10207,7 +10204,7 @@ async fn read_endpoint(catalog: &LocalCatalog, name: &str, deep: &(After, After,
 /// albums) hold the same 10 ms p95 budget on the seeded 100k catalog, and
 /// the common-word search page and the 1000-row search3 page 100 ms.
 #[tokio::test]
-#[ignore = "100k acceptance timing; run explicitly with --profile local: cargo test --profile local -p droppedneedle-catalog --lib perf_100k_player -- --ignored --nocapture"]
+#[ignore = "100k acceptance timing; run explicitly with --profile local: cargo test --profile local --test perf perf_100k_player -- --ignored --nocapture"]
 async fn perf_100k_player_pages_hold_p95() {
     use local::player::{AlbumOrder, AlbumQuery, OrderKey, TrackOrder, TrackQuery};
 
@@ -10578,16 +10575,15 @@ async fn perf_100k_player_pages_hold_p95() {
 /// broad positive rules (> 5,000 rows) cap back to `Catalog` sort-index walks.
 #[tokio::test]
 async fn smart_track_rules_plans_seed_narrow_and_cap_broad_rules() {
-    use local::rules::plan::{SmartPlan, plan_track_rules};
-    use local::rules::sql::{
+    use local::rules::{MembershipOperator, RatingOperator, RuleMatch, TrackRule, TrackRuleGroup};
+    use local::stores::TrackRulesFilter;
+    use perf::rules::{
         CURRENT_ARTISTS, SmartSort, SmartTrackShape, SummarySort, TrackMatch, TrackSeedProbe,
         smart_playlist_catalog_count, smart_playlist_catalog_covers, smart_playlist_summary_seeded,
         smart_track_catalog_page_like, smart_track_seeded_count_like, smart_track_seeded_page_like,
         track_seed_probe,
     };
-    use local::rules::{MembershipOperator, RatingOperator, RuleMatch, TrackRule, TrackRuleGroup};
-    use local::stores::TrackRulesFilter;
-    use local::view::sql::MineRule;
+    use perf::rules::{SmartPlan, plan_track_rules};
 
     let fixture = seed_small().await;
     write_batch(
@@ -10805,8 +10801,7 @@ async fn smart_track_rules_plans_seed_narrow_and_cap_broad_rules() {
             .any(|line| line.contains("SCAN local_artists") || line.contains("SCAN a")),
         "CURRENT_ARTISTS must probe local_artists by PK/alias: {artist_plan:?}"
     );
-    let folded_artists =
-        crate::collections::smart_playlists::sql::artists_by_folded_name(MineRule::Everything);
+    let folded_artists = perf::area_sql::artists_by_folded_name(MineRule::Everything);
     let folded_artists_plan = explain_unbound(fixture.db(), &folded_artists).await;
     assert!(
         folded_artists_plan
@@ -11068,8 +11063,7 @@ async fn smart_track_rules_plans_seed_narrow_and_cap_broad_rules() {
             false,
             MineRule::Everything,
         );
-        let rating =
-            crate::collections::smart_playlists::sql::smart_rating_summary(MineRule::Everything);
+        let rating = perf::area_sql::smart_rating_summary(MineRule::Everything);
         for (name, text, expected) in [
             (
                 "smart_playlist_summary_seeded",
@@ -11110,15 +11104,15 @@ async fn smart_track_rules_plans_seed_narrow_and_cap_broad_rules() {
 
 #[tokio::test]
 async fn smart_album_and_artist_rule_plans_use_indexes_materialize_genre_and_cap_broad_seeds() {
-    use local::rules::albums::eval::{AlbumSmartPlan, plan_album_rules};
-    use local::rules::albums::sql::{
+    use local::rules::{AlbumRule, AlbumRuleGroup, NumberRangeOperator, RuleMatch};
+    use local::stores::{AlbumFilter, AlbumRulesFilter};
+    use perf::rules::MatchMode;
+    use perf::rules::{
         AlbumSeedProbe, SmartAlbumShape, album_seed_probe, smart_album_catalog_page,
         smart_album_seeded_count, smart_album_seeded_page,
     };
-    use local::rules::artists::sql::{ArtistSeedProbe, artist_seed_probe};
-    use local::rules::sql::MatchMode;
-    use local::rules::{AlbumRule, AlbumRuleGroup, NumberRangeOperator, RuleMatch};
-    use local::stores::{AlbumFilter, AlbumRulesFilter};
+    use perf::rules::{AlbumSmartPlan, plan_album_rules};
+    use perf::rules::{ArtistSeedProbe, artist_seed_probe};
 
     let fixture = seed_small().await;
     write_batch(
@@ -11321,13 +11315,13 @@ async fn smart_album_and_artist_rule_plans_use_indexes_materialize_genre_and_cap
 
 #[tokio::test]
 async fn smart_track_listening_history_plans_use_covering_indexes_without_temp_group_by() {
-    use local::rules::plan::{SmartPlan, plan_track_rules};
-    use local::rules::sql::{
-        SmartSort, SmartTrackShape, TrackMatch, TrackSeedProbe, smart_track_seeded_count_like,
-        smart_track_seeded_page_like, track_seed_probe,
-    };
     use local::rules::{
         NumberRangeOperator, RatingOperator, RecencyOperator, RuleMatch, TrackRule, TrackRuleGroup,
+    };
+    use perf::rules::{SmartPlan, plan_track_rules};
+    use perf::rules::{
+        SmartSort, SmartTrackShape, TrackMatch, TrackSeedProbe, smart_track_seeded_count_like,
+        smart_track_seeded_page_like, track_seed_probe,
     };
 
     let fixture = seed_small().await;
@@ -11590,7 +11584,7 @@ async fn read_smart_perf(
     broad: &TrackFilter,
     artist_names: &str,
 ) {
-    use local::rules::sql::SmartSort;
+    use perf::rules::SmartSort;
     let after = After::default();
     let random_after = After {
         seed: 42,
@@ -11662,9 +11656,7 @@ async fn read_smart_perf(
                 .expect("lists catalog random");
         }
         "smart_playlist_import_artist_lookup" => {
-            let text = crate::collections::smart_playlists::sql::artists_by_folded_name(
-                MineRule::Everything,
-            );
+            let text = perf::area_sql::artists_by_folded_name(MineRule::Everything);
             let found: Vec<String> = fetch(
                 fixture.db(),
                 &text,
@@ -11696,7 +11688,7 @@ async fn read_smart_perf(
 /// reads hold their budgets on a seeded 100k catalog. Ignored by default like
 /// the other timing tests; run with --profile local on a quiet host.
 #[tokio::test]
-#[ignore = "100k acceptance timing; run explicitly with --profile local: cargo test --profile local -p droppedneedle-catalog --lib perf_100k_smart_playlists -- --ignored --nocapture"]
+#[ignore = "100k acceptance timing; run explicitly with --profile local: cargo test --profile local --test perf perf_100k_smart_playlists -- --ignored --nocapture"]
 async fn perf_100k_smart_playlists_hold_p95() {
     use local::rules::TrackRuleGroup;
     use local::stores::{TrackFilter, TrackRulesFilter};
@@ -11865,10 +11857,10 @@ async fn perf_100k_smart_playlists_hold_p95() {
 /// snapshots, served 5k and 10k windows, and a deep personal offset page.
 /// Every row reports its p50 and p95; release runs enforce the budgets.
 async fn time_smart_app_port(fixture: &Fixture) -> (Vec<String>, Vec<String>) {
-    use crate::collections::smart_playlists::SmartSummaryCache;
-    use crate::collections::smart_playlists::app::AppSmartPlaylists;
+    use droppedneedle_catalog::collections::smart_playlists::SmartSummaryCache;
+    use droppedneedle_catalog::collections::smart_playlists::app::AppSmartPlaylists;
     use local::rules::TrackRuleGroup;
-    use local::rules::sql::SmartSort;
+    use perf::rules::SmartSort;
     use std::sync::Arc;
 
     const SEEDED: &str =

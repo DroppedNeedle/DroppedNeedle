@@ -1,9 +1,6 @@
 //! The rules a scan judges tracks by, as SQL fragments, and the macros
 //! that write them for a given run parameter and row alias.
 
-// `sql!` needs a macro call in parentheses to take it as one part.
-#![allow(unused_parens, clippy::double_parens)]
-
 /// Whether the folder at the SQL expression `$ancestor` covers the path at
 /// `$descendant`: `.` covers everything, otherwise the path itself or
 /// anything below it ([`scope_covers_path`](crate::scan::models::scope_covers_path)).

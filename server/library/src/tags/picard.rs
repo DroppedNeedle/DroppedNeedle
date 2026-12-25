@@ -5,7 +5,6 @@
 //! file has them.
 
 use std::collections::BTreeMap;
-use std::sync::LazyLock;
 
 use super::fields::TagField;
 use crate::matching::model::{
@@ -181,12 +180,88 @@ fn pick_alias<'n>(aliases: &'n [ArtistAlias], preferred: &[String]) -> Option<&'
         .map(|(_, alias)| *alias)
 }
 
-/// A letter outside the Latin script. Picard tests "a letter whose
-/// Unicode name lacks LATIN"; the script property agrees except for a few
-/// Latin-script letters without LATIN in their names (ª, º and the
+/// Sorted, disjoint inclusive Unicode codepoint ranges treated as Latin by
+/// `is_non_latin_letter`: `Script=Latin` (Unicode 16/17/18, including Latin
+/// Extended-A..G, Phonetic Extensions, `ª`/`º`, Latin modifier letters,
+/// Roman numerals and fullwidth Latin), plus the `Script=Common`/`Inherited`
+/// `Other_Alphabetic` Latin characters (combining Latin superscript letters
+/// and circled/squared Latin letter symbols) that satisfy
+/// `char::is_alphabetic()`. Remaining `Other_Alphabetic`/`Nl` characters not
+/// in this table are non-Latin vowel marks and non-Latin letter numbers (such
+/// as `〇`). Unassigned slots inside all-Latin blocks fail
+/// `char::is_alphabetic()`.
+const LATIN_SCRIPT_RANGES: &[(u32, u32)] = &[
+    (0x0041, 0x005A),   // A..Z
+    (0x0061, 0x007A),   // a..z
+    (0x00AA, 0x00AA),   // ª (feminine ordinal indicator)
+    (0x00BA, 0x00BA),   // º (masculine ordinal indicator)
+    (0x00C0, 0x00D6),   // À..Ö
+    (0x00D8, 0x00F6),   // Ø..ö
+    (0x00F8, 0x02B8),   // ø..ʸ (Latin-1, Latin Ext-A/B, IPA, Latin modifier letters)
+    (0x02E0, 0x02E4),   // ˠ..ˤ (Latin modifier letters)
+    (0x0363, 0x036F),   // Combining Latin small letters (Other_Alphabetic, Mn)
+    (0x1ABF, 0x1AC0),   // Combining Latin small letters below (Other_Alphabetic, Mn)
+    (0x1ACC, 0x1ACE),   // Combining Latin small letters below (Other_Alphabetic, Mn)
+    (0x1D00, 0x1D25),   // Phonetic Extensions (Latin)
+    (0x1D2C, 0x1D5C),   // Phonetic Extensions (Latin modifiers)
+    (0x1D62, 0x1D65),   // Latin subscript letters
+    (0x1D6B, 0x1D77),   // Phonetic Extensions (Latin)
+    (0x1D79, 0x1DBE),   // Phonetic Extensions Supplement (Latin)
+    (0x1DD3, 0x1DF4),   // Combining Latin small letters above (Other_Alphabetic, Mn)
+    (0x1E00, 0x1EFF),   // Latin Extended Additional
+    (0x2071, 0x2071),   // Superscript Latin small i
+    (0x207F, 0x207F),   // Superscript Latin small n
+    (0x2090, 0x209C),   // Latin subscript letters
+    (0x212A, 0x212B),   // Kelvin sign, Angstrom sign
+    (0x2132, 0x2132),   // Turned capital F
+    (0x214E, 0x214E),   // Turned small f
+    (0x2160, 0x2188),   // Roman numerals
+    (0x24B6, 0x24E9),   // Circled Latin letters (Other_Alphabetic, So)
+    (0x2C60, 0x2C7F),   // Latin Extended-C
+    (0xA722, 0xA787),   // Latin Extended-D (before U+A788..=U+A78A Common)
+    (0xA78B, 0xA7FF),   // Latin Extended-D (incl. Unicode 16/17/18 Latin letters)
+    (0xAB30, 0xAB5A),   // Latin Extended-E (before U+AB5B Common)
+    (0xAB5C, 0xAB64),   // Latin Extended-E (before U+AB65 Greek small capital omega)
+    (0xAB66, 0xAB69),   // Latin Extended-E (before U+AB6A..=U+AB6B Common)
+    (0xAB6C, 0xAB6D),   // Latin Extended-E (Unicode 17/18 Latin extensions)
+    (0xFB00, 0xFB06),   // Latin ligatures ff..st
+    (0xFF21, 0xFF3A),   // Fullwidth Latin A..Z
+    (0xFF41, 0xFF5A),   // Fullwidth Latin a..z
+    (0x10780, 0x10785), // Latin Extended-F
+    (0x10787, 0x107B0), // Latin Extended-F
+    (0x107B2, 0x107BF), // Latin Extended-F
+    (0x1DF00, 0x1DFFF), // Latin Extended-G
+    (0x1F130, 0x1F149), // Squared Latin letters (Other_Alphabetic, So)
+    (0x1F150, 0x1F169), // Negative circled Latin letters (Other_Alphabetic, So)
+    (0x1F170, 0x1F189), // Negative squared Latin letters (Other_Alphabetic, So)
+];
+
+/// Whether `c` belongs to the Unicode `Latin` script.
+fn is_latin_letter(c: char) -> bool {
+    if c.is_ascii() {
+        return c.is_ascii_alphabetic();
+    }
+    let cp = c as u32;
+    LATIN_SCRIPT_RANGES
+        .binary_search_by(|&(lo, hi)| {
+            if cp < lo {
+                std::cmp::Ordering::Greater
+            } else if cp > hi {
+                std::cmp::Ordering::Less
+            } else {
+                std::cmp::Ordering::Equal
+            }
+        })
+        .is_ok()
+}
+
+/// Whether `c` is a letter outside the Latin script. Picard tests "a letter
+/// whose Unicode name lacks LATIN"; the script property agrees except for a
+/// few Latin-script letters without LATIN in their names (`ª`, `º` and the
 /// modifier letters), which count as Latin here.
-static NON_LATIN_LETTER: LazyLock<Option<regex::Regex>> =
-    LazyLock::new(|| regex::Regex::new(r"[\p{L}--\p{Latin}]").ok());
+fn is_non_latin_letter(c: char) -> bool {
+    c.is_alphabetic() && !is_latin_letter(c)
+}
 
 /// Picard's `translate_from_sortname` (`picard/util/__init__.py`): a
 /// name with a letter outside the Latin script becomes its sort name
@@ -194,10 +269,7 @@ static NON_LATIN_LETTER: LazyLock<Option<regex::Regex>> =
 /// separators found in it ("Sakamoto, Ryuichi" reads "Ryuichi
 /// Sakamoto"); any other name stays as it is.
 pub fn translate_from_sortname(name: &str, sort_name: &str) -> String {
-    let foreign = NON_LATIN_LETTER
-        .as_ref()
-        .is_some_and(|letter| letter.is_match(name));
-    if !foreign {
+    if !name.chars().any(is_non_latin_letter) {
         return name.to_owned();
     }
     const SEPARATORS: [&str; 6] = [" & ", "; ", " and ", " vs. ", " with ", " y "];
@@ -826,5 +898,76 @@ mod tests {
             tags(&settings(Credited, true, &["ja"])),
             (owned("G. Gould (piano)"), owned("Ryūichi Sakamoto"))
         );
+    }
+
+    #[test]
+    fn latin_vs_non_latin_script_classification() {
+        // The range table must stay strictly sorted and disjoint for binary_search.
+        for window in LATIN_SCRIPT_RANGES.windows(2) {
+            assert!(window[0].0 <= window[0].1, "inverted range {:?}", window[0]);
+            assert!(
+                window[0].1 < window[1].0,
+                "unsorted or overlapping ranges {:?} and {:?}",
+                window[0],
+                window[1]
+            );
+        }
+        let last = LATIN_SCRIPT_RANGES.last().expect("non-empty table");
+        assert!(last.0 <= last.1, "inverted range {last:?}");
+
+        // ASCII, accented Latin, Latin Extended-A..G, ordinals/modifiers, and
+        // non-letter digits/punctuation must NOT trigger sort-name reversal.
+        let stay_as_is = [
+            "Glenn Gould",
+            "Björk",
+            "Ryūichi Sakamoto",
+            "Ångström",
+            "Łódź",
+            "Øresund",
+            "1ª 2º ʰ ˠ Ⅳ Ａ",
+            // Latin Extended-A, B, Additional, C, D (incl. Unicode 17), E, F, G
+            "Ā ƀ Ḁ Ⱡ Ꜣ ꟎ ꬰ ꭬ 𐞀 𝼀 𝼥",
+            // Other_Alphabetic Latin symbols and combining Latin letters
+            "Crass Ⓐ",
+            "🅰",
+            "H\u{0364}ll",
+            // Digits, punctuation, CJK punctuation, symbols
+            "2026",
+            "123 & 456 - !@#$%",
+            "「・」",
+            "",
+        ];
+        for name in stay_as_is {
+            assert_eq!(
+                translate_from_sortname(name, "Last, First"),
+                name,
+                "expected Latin or non-letter name to stay unchanged: {name:?}"
+            );
+        }
+
+        // Greek (incl. U+AB65 inside the Latin Extended-E block), Cyrillic,
+        // CJK, Hiragana, Katakana, Hangul, Arabic, Hebrew, Devanagari, and
+        // mixed strings with any non-Latin letter must reverse the sort name.
+        let translate_cases = [
+            "Ω",
+            "Θεοδωράκης",
+            "\u{AB65}", // GREEK LETTER SMALL CAPITAL OMEGA
+            "Чайковский",
+            "坂本龍一",
+            "ひらがな",
+            "カタカナ",
+            "서태지",
+            "فيروز",
+            "עברית",
+            "रवि",
+            "DJ 坂本",
+        ];
+        for name in translate_cases {
+            assert_eq!(
+                translate_from_sortname(name, "Last, First"),
+                "First Last",
+                "expected non-Latin letter to trigger sort-name reversal: {name:?}"
+            );
+        }
     }
 }

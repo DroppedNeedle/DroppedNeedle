@@ -1,10 +1,6 @@
 //! Statements for forgetting an empty album and deciding whether one can be
 //! forgotten.
 
-// `sql!` joins one token per part, so a part built by a definition macro
-// is written in parentheses.
-#![allow(unused_parens, clippy::double_parens)]
-
 /// Whether album `$album` (a `local_albums` alias) has an unsettled publish
 /// journal row touching its retired closure, its closure's tracks (directly or
 /// via `replaced_track_id`), or its `files_recycled` bundles.

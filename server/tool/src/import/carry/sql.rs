@@ -10,10 +10,6 @@
 //! families prepare them over every spec column, which names every column
 //! a smaller list can.
 
-// `sql!` joins one token per part, so a part built by a definition macro
-// is written in parentheses.
-#![allow(unused_parens, clippy::double_parens)]
-
 use droppedneedle_kernel::db::statement::Choice;
 use droppedneedle_library::owns_group;
 

@@ -58,7 +58,7 @@ droppedneedle_kernel::sql! {
 droppedneedle_kernel::sql_choice! {
     /// The player orders a deep page starts from a checkpoint in, over the
     /// whole library or a narrowed view.
-    pub(crate) enum CheckpointOrder {
+    pub enum CheckpointOrder {
         /// Insertion order: by search key.
         Natural,
         /// By title, ids breaking ties.
@@ -78,7 +78,7 @@ impl CheckpointOrder {
 }
 
 /// The search key of every streamable track `rule` keeps, in `order`.
-pub(crate) fn view_track_marks(order: CheckpointOrder, rule: ViewWalkRule) -> String {
+pub fn view_track_marks(order: CheckpointOrder, rule: ViewWalkRule) -> String {
     let (live, by) = order.walk();
     format!(
         "SELECT t.search_key FROM local_tracks t WHERE {live}{} ORDER BY {by}",
@@ -88,7 +88,7 @@ pub(crate) fn view_track_marks(order: CheckpointOrder, rule: ViewWalkRule) -> St
 
 /// A page of the streamable tracks `rule` keeps in `order`, from the track
 /// with search key `?` on. Binds: that key, limit, offset.
-pub(crate) fn view_tracks_from(order: CheckpointOrder, rule: ViewWalkRule) -> String {
+pub fn view_tracks_from(order: CheckpointOrder, rule: ViewWalkRule) -> String {
     let (live, by) = order.walk();
     let from = match order {
         CheckpointOrder::Natural => "t.search_key >= ?",
@@ -105,7 +105,7 @@ pub(crate) fn view_tracks_from(order: CheckpointOrder, rule: ViewWalkRule) -> St
 
 droppedneedle_kernel::sql_choice! {
     /// Track sorts supported by lean favorite track pages.
-    pub(crate) enum ViewFavTrackSort {
+    pub enum ViewFavTrackSort {
         Title,
         DateAdded,
         Album,
@@ -115,7 +115,7 @@ droppedneedle_kernel::sql_choice! {
 }
 
 impl ViewFavTrackSort {
-    pub(crate) fn from_sort(sort: TrackSort) -> Option<Self> {
+    pub fn from_sort(sort: TrackSort) -> Option<Self> {
         match sort {
             TrackSort::Title => Some(Self::Title),
             TrackSort::DateAdded => Some(Self::DateAdded),
@@ -139,7 +139,7 @@ impl ViewFavTrackSort {
 
 droppedneedle_kernel::sql_choice! {
     /// Track sorts backed by a sort index for lean narrowed pages.
-    pub(crate) enum ViewTrackSort {
+    pub enum ViewTrackSort {
         Title,
         DateAdded,
         Album,
@@ -148,7 +148,7 @@ droppedneedle_kernel::sql_choice! {
 }
 
 impl ViewTrackSort {
-    pub(crate) fn from_sort(sort: TrackSort) -> Option<Self> {
+    pub fn from_sort(sort: TrackSort) -> Option<Self> {
         match sort {
             TrackSort::Title => Some(Self::Title),
             TrackSort::DateAdded => Some(Self::DateAdded),
@@ -170,7 +170,7 @@ impl ViewTrackSort {
 
 droppedneedle_kernel::sql_choice! {
     /// Track sorts that carry a letter index (`Title`, `Artist`, or `Album`).
-    pub(crate) enum ViewTrackLetterSort {
+    pub enum ViewTrackLetterSort {
         Title,
         Artist,
         Album,
@@ -178,7 +178,7 @@ droppedneedle_kernel::sql_choice! {
 }
 
 impl ViewTrackLetterSort {
-    pub(crate) fn from_sort(sort: TrackSort) -> Option<Self> {
+    pub fn from_sort(sort: TrackSort) -> Option<Self> {
         match sort {
             TrackSort::Title => Some(Self::Title),
             TrackSort::Artist => Some(Self::Artist),
@@ -193,7 +193,7 @@ impl ViewTrackLetterSort {
 
 droppedneedle_kernel::sql_choice! {
     /// How suggestions pick tracks at random from a person's view.
-    pub(crate) enum RandomPick {
+    pub enum RandomPick {
         /// Any track of the person's own albums.
         Members,
         /// A track of theirs from some years.
@@ -210,7 +210,7 @@ droppedneedle_kernel::sql_choice! {
 /// Lean unfiltered narrowed track letter counts over `Members`, `RestAlbums`,
 /// or `Removed`, checking `owned_album!` once per album via `tally_tracks_from`
 /// and bucketing directly without `ORDER BY`, `TRACK_FILTER`, or smart CTEs.
-pub(crate) fn view_track_letters(sort: ViewTrackLetterSort, lead: ViewCountLead) -> String {
+pub fn view_track_letters(sort: ViewTrackLetterSort, lead: ViewCountLead) -> String {
     let tally = match lead {
         ViewCountLead::Members => ViewTally::Members,
         ViewCountLead::RestAlbums => ViewTally::RestAlbums,
@@ -246,11 +246,7 @@ fn track_walk_from(sort: ViewTrackSort, lead: ViewPageLead) -> &'static str {
 /// [`TRACK_LOOKUPS`] directly after filtering `t` (no subquery materialization,
 /// duplicate `local_tracks` seeks, or outer re-sort); on `Members`/`Removed`
 /// or mixed-direction descending sorts, hydrates only the `LIMIT` winners.
-pub(crate) fn view_track_page(
-    sort: ViewTrackSort,
-    shape: ViewPageShape,
-    lead: ViewPageLead,
-) -> String {
+pub fn view_track_page(sort: ViewTrackSort, shape: ViewPageShape, lead: ViewPageLead) -> String {
     let keys = track_keys(sort.sort(), shape.descending);
     let monotonic_walk = lead.is_walk()
         && (!shape.descending || matches!(sort, ViewTrackSort::Title | ViewTrackSort::DateAdded));
@@ -287,11 +283,7 @@ pub(crate) fn view_track_page(
 }
 
 /// Lean unfiltered narrowed track offset key lookup (no smart CTEs).
-pub(crate) fn view_track_key_at(
-    sort: ViewTrackSort,
-    descending: bool,
-    lead: ViewPageLead,
-) -> String {
+pub fn view_track_key_at(sort: ViewTrackSort, descending: bool, lead: ViewPageLead) -> String {
     let keys = track_keys(sort.sort(), descending);
     let (_, view) = lead.tracks();
     let from = track_walk_from(sort, lead);
@@ -306,7 +298,7 @@ pub(crate) fn view_track_key_at(
 /// unfiltered server key `k0` at `OFFSET ?` on the covering sort index (zero
 /// filter predicates), counts removed tracks strictly before `k0`, then reads
 /// `LIMIT ? OFFSET skipped` visible tracks `>= k0` and hydrates only the page.
-pub(crate) fn view_track_few_removed_offset_page(
+pub fn view_track_few_removed_offset_page(
     sort: ViewTrackSort,
     descending: bool,
     _lead: ViewFewRemoved,
@@ -342,7 +334,7 @@ pub(crate) fn view_track_few_removed_offset_page(
 
 /// Single-pass offset track page for `Members` or `Removed`: sorts the
 /// person's tracks once with `LIMIT ? OFFSET ?` and hydrates only the page.
-pub(crate) fn view_track_offset_page(
+pub fn view_track_offset_page(
     sort: ViewTrackSort,
     descending: bool,
     lead: ViewOffsetLead,
@@ -359,7 +351,7 @@ pub(crate) fn view_track_offset_page(
 
 /// Lean format-filtered narrowed track page (`without = false` keeps formats
 /// in the comma-wrapped list; `without = true` excludes them).
-pub(crate) fn view_track_format_page(
+pub fn view_track_format_page(
     sort: ViewTrackSort,
     shape: ViewPageShape,
     lead: ViewPageLead,
@@ -413,7 +405,7 @@ pub(crate) fn view_track_format_page(
 /// Lean FTS word-search narrowed track page: drives straight from
 /// `local_tracks_fts` via `track_words(short)` and checks the view with a
 /// mode-split rule instead of `CROSS JOIN`ing from `library_user_albums`.
-pub(crate) fn view_track_words_page(
+pub fn view_track_words_page(
     short: ListLen,
     sort: ViewTrackSort,
     shape: ViewPageShape,
@@ -432,7 +424,7 @@ pub(crate) fn view_track_words_page(
 }
 
 /// Lean FTS word-search narrowed track count driving from `local_tracks_fts`.
-pub(crate) fn view_track_words_count(short: ListLen, rule: ViewWalkRule) -> String {
+pub fn view_track_words_count(short: ListLen, rule: ViewWalkRule) -> String {
     format!(
         "SELECT COUNT(*) FROM local_tracks t WHERE +{}{TRACK_SCOPE}{}",
         track_words(short),
@@ -441,7 +433,7 @@ pub(crate) fn view_track_words_count(short: ListLen, rule: ViewWalkRule) -> Stri
 }
 
 /// Lean favorite track page with mode-split view rule.
-pub(crate) fn view_favorite_track_page(
+pub fn view_favorite_track_page(
     sort: ViewFavTrackSort,
     shape: ViewPageShape,
     rule: ViewWalkRule,
@@ -458,7 +450,7 @@ pub(crate) fn view_favorite_track_page(
 }
 
 /// Lean favorite track count with mode-split view rule.
-pub(crate) fn view_favorite_track_count(rule: ViewWalkRule) -> String {
+pub fn view_favorite_track_count(rule: ViewWalkRule) -> String {
     format!(
         "SELECT COUNT(*) FROM {FAVORITE_TRACKS} WHERE {LIVE_TRACK_WALK}{}",
         rule.on("t", "local_album_id"),
@@ -468,7 +460,7 @@ pub(crate) fn view_favorite_track_count(rule: ViewWalkRule) -> String {
 /// Lean single-genre seeded narrowed track page: drives straight from
 /// `local_track_genres` without the 7-way smart seed UNION, residual CTE, or
 /// redundant genre re-check, then hydrates only the `LIMIT` winners.
-pub(crate) fn view_genre_seeded_track_page(
+pub fn view_genre_seeded_track_page(
     sort: ViewTrackSort,
     shape: ViewPageShape,
     rule: ViewWalkRule,
@@ -492,7 +484,7 @@ pub(crate) fn view_genre_seeded_track_page(
 /// `local_track_genres` before joining `local_tracks` so non-matching tracks
 /// never fetch wide heap rows; `LIMIT 1` keeps the correlated PK probe without
 /// a post-ANALYZE Bloom filter.
-pub(crate) fn view_genre_track_walk(
+pub fn view_genre_track_walk(
     sort: ViewTrackSort,
     shape: ViewPageShape,
     lead: ViewPageLead,
@@ -530,7 +522,7 @@ pub(crate) fn view_genre_track_walk(
 
 /// Lean unfiltered narrowed track count over `Members`, `RestAlbums`, or
 /// `Removed`, summing trigger-kept `local_albums.indexed_track_count`.
-pub(crate) fn view_track_count(lead: ViewCountLead) -> String {
+pub fn view_track_count(lead: ViewCountLead) -> String {
     let (from, view) = lead.lead().albums();
     format!(
         "SELECT COALESCE(SUM(a.indexed_track_count), 0) FROM {from} WHERE {}{view}",
@@ -539,7 +531,7 @@ pub(crate) fn view_track_count(lead: ViewCountLead) -> String {
 }
 
 /// Random tracks from the person's own or removed albums (all years, or `t.year BETWEEN ? AND ?`).
-pub(crate) fn view_random_tracks(pick: RandomPick) -> String {
+pub fn view_random_tracks(pick: RandomPick) -> String {
     let (lead, live, years) = match pick {
         RandomPick::Members => (ViewLead::Members, LIVE_TRACK_WALK, ""),
         RandomPick::MembersOfYears => (
@@ -562,7 +554,7 @@ pub(crate) fn view_random_tracks(pick: RandomPick) -> String {
 /// Random tracks from a year span (`t.year BETWEEN ? AND ?`) filtered by `rule`.
 /// When `sampled` is true, over-fetches `LIMIT ?` from the year index before
 /// filtering (for high-share views) and returns `LIMIT ?`.
-pub(crate) fn view_random_year_tracks(sampled: bool, rule: ViewWalkRule) -> String {
+pub fn view_random_year_tracks(sampled: bool, rule: ViewWalkRule) -> String {
     if sampled {
         return format!(
             "SELECT p.id FROM ( \

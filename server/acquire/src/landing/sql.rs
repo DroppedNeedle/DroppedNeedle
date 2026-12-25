@@ -2,10 +2,6 @@
 //! already has, one track a download would replace, and the files a
 //! finished import placed.
 
-// `sql!` joins one token per part, so a part built by a definition macro
-// is written in parentheses.
-#![allow(unused_parens, clippy::double_parens)]
-
 use droppedneedle_library::{names_another_group, not_yet_identified, owns_group, recording_mbid};
 
 droppedneedle_kernel::sql! {

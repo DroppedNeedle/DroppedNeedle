@@ -172,9 +172,8 @@ jobs:
         run: rustup toolchain install
 
       # The shards share one cache and only one saves it. The other targets
-      # shard saves, because its doc test run builds the kernel's dependencies
-      # a second time, with the kernel's own features, on top of the set both
-      # shards build.
+      # shard saves, because it builds the remaining test targets and kernel's
+      # doc tests on top of the set both shards build.
       - name: Cache Rust build
         uses: Swatinem/rust-cache@v2
         with:
@@ -338,7 +337,6 @@ jobs:
           grep -qxF 'ENV LIBSQLITE3_FLAGS="-DSQLITE_DEFAULT_MEMSTATUS=0 -USQLITE_ENABLE_STAT4"' Dockerfile
           grep -q "^FROM rust:${rust_version}-bookworm " server/scripts/e2e-mocks.Dockerfile
           grep -qxF "rust-version = \"${rust_version%.*}\"" server/Cargo.toml
-          grep -qxF "rust-version = \"${rust_version%.*}\"" server/testkit/Cargo.toml
 
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v4

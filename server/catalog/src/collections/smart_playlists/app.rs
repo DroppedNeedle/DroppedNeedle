@@ -34,14 +34,14 @@ type ServedStamp = (u64, Option<i64>, Option<bool>, Option<i64>, u64);
 /// Saved smart playlists as music apps see them.
 #[derive(Clone)]
 pub struct AppSmartPlaylists {
-    catalog: LocalCatalog,
-    clock: Arc<dyn Clock>,
-    summaries: Arc<SmartSummaryCache>,
-    sound_analysis: Live<SoundAnalysisSettings>,
-    kept: Arc<Mutex<HashMap<String, Kept>>>,
+    pub(crate) catalog: LocalCatalog,
+    pub(crate) clock: Arc<dyn Clock>,
+    pub(crate) summaries: Arc<SmartSummaryCache>,
+    pub(crate) sound_analysis: Live<SoundAnalysisSettings>,
+    pub(crate) kept: Arc<Mutex<HashMap<String, Kept>>>,
 }
 
-struct Kept {
+pub(crate) struct Kept {
     fingerprint: u64,
     created_ms: i64,
     changed_ms: i64,
@@ -96,36 +96,10 @@ impl AppSmartPlaylists {
         }
     }
 
-    #[cfg(test)]
-    pub(crate) fn for_test(
-        catalog: LocalCatalog,
-        clock: Arc<dyn Clock>,
-        summaries: Arc<SmartSummaryCache>,
-        sound_analysis: Live<SoundAnalysisSettings>,
-    ) -> Self {
-        Self {
-            catalog,
-            clock,
-            summaries,
-            sound_analysis,
-            kept: Arc::new(Mutex::new(HashMap::new())),
-        }
-    }
-
     fn sound_analysis_enabled(&self) -> bool {
         self.sound_analysis
             .read()
             .is_some_and(|settings| settings.sound_analysis_enabled)
-    }
-
-    /// Perf tests: warm only the summary snapshot, as a web list's cold read
-    /// does before covers, without the app port's served reads.
-    #[cfg(test)]
-    pub(crate) async fn snapshot_only_for_test(
-        &self,
-        view: &LibraryView,
-    ) -> Result<(), CollectionsError> {
-        self.snapshot(view.user_id()).await.map(|_| ())
     }
 
     /// The caller's saved smart playlists, in name order.
@@ -229,7 +203,10 @@ impl AppSmartPlaylists {
         snapshot.defs.iter().find(|def| def.id == id)
     }
 
-    async fn snapshot(&self, user_id: &str) -> Result<Arc<UserSmartSnapshot>, CollectionsError> {
+    pub(crate) async fn snapshot(
+        &self,
+        user_id: &str,
+    ) -> Result<Arc<UserSmartSnapshot>, CollectionsError> {
         snapshot_for(
             &self.catalog,
             self.clock.as_ref(),

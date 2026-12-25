@@ -2,10 +2,6 @@
 //! tables (the page cache, activity, what people told Discover, the
 //! release-group map and the genres builds learned).
 
-// `sql!` joins one token per part, so a part built by a definition macro
-// is written in parentheses.
-#![allow(unused_parens, clippy::double_parens)]
-
 use droppedneedle_kernel::db::statement::ListLen;
 use droppedneedle_kernel::db::time::Millis;
 
@@ -264,7 +260,7 @@ droppedneedle_kernel::sql! {
     /// fours, and ones or twos. Copies of one verified recording count once
     /// per artist, at the latest rating (SQLite takes the bare `rating`
     /// from the row `MAX` picks).
-    pub(crate) SEED_RATINGS = "WITH s(rating, artist_id) AS (\
+    pub SEED_RATINGS = "WITH s(rating, artist_id) AS (\
          SELECT rating, item_id FROM catalog_user_ratings \
            WHERE user_id = ?1 AND item_kind = 'artist' \
          UNION ALL SELECT f.rating, a.album_artist_id FROM catalog_user_ratings f \

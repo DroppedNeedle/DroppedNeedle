@@ -136,47 +136,54 @@ fn searched_words(folded: &str) -> Vec<&str> {
 /// word of 3+ characters ("U2", "xx", one CJK character), or with a NUL
 /// byte, which would truncate the bind, is not a `TextSearch`; callers keep
 /// the LIKE substring match on the whole query for it.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct TextSearch {
-    /// The FTS expression: the phrase of every long word.
-    pub fts: String,
-    /// Escaped LIKE patterns for the words under 3 characters.
-    pub short_words: Vec<String>,
-}
+pub(crate) mod search_types {
+    use super::{fts_phrase, like_pattern, searched_words};
 
-impl TextSearch {
-    /// Split a query, or `None` when the LIKE path must run.
-    pub(crate) fn parse(raw: &str) -> Option<Self> {
-        let folded = droppedneedle_kernel::db::fold_text(raw);
-        let (long, short): (Vec<_>, Vec<_>) = searched_words(&folded)
-            .into_iter()
-            .partition(|word| word.chars().count() >= 3);
-        if long.is_empty() || folded.contains('\0') {
-            return None;
-        }
-        let phrases: Vec<String> = long.into_iter().map(fts_phrase).collect();
-        let short_words = short
-            .into_iter()
-            // A lone "-" or "&" between words is punctuation, not a word.
-            .filter(|word| word.chars().any(char::is_alphanumeric))
-            .map(like_pattern)
-            .collect();
-        Some(Self {
-            fts: phrases.join(" AND "),
-            short_words,
-        })
+    /// A text search split into its FTS phrase and any short-word LIKE patterns.
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub struct TextSearch {
+        /// The FTS expression: the phrase of every long word.
+        pub fts: String,
+        /// Escaped LIKE patterns for the words under 3 characters.
+        pub short_words: Vec<String>,
     }
 
-    /// The binds of the text match: the FTS expression, then each short
-    /// word's pattern once per column.
-    pub(crate) fn binds(&self) -> Vec<String> {
-        let mut binds = vec![self.fts.clone()];
-        for word in &self.short_words {
-            binds.extend(std::iter::repeat_n(word.clone(), 3));
+    impl TextSearch {
+        /// Split a query, or `None` when the LIKE path must run.
+        pub fn parse(raw: &str) -> Option<Self> {
+            let folded = droppedneedle_kernel::db::fold_text(raw);
+            let (long, short): (Vec<_>, Vec<_>) = searched_words(&folded)
+                .into_iter()
+                .partition(|word| word.chars().count() >= 3);
+            if long.is_empty() || folded.contains('\0') {
+                return None;
+            }
+            let phrases: Vec<String> = long.into_iter().map(fts_phrase).collect();
+            let short_words = short
+                .into_iter()
+                // A lone "-" or "&" between words is punctuation, not a word.
+                .filter(|word| word.chars().any(char::is_alphanumeric))
+                .map(like_pattern)
+                .collect();
+            Some(Self {
+                fts: phrases.join(" AND "),
+                short_words,
+            })
         }
-        binds
+
+        /// The binds of the text match: the FTS expression, then each short
+        /// word's pattern once per column.
+        pub fn binds(&self) -> Vec<String> {
+            let mut binds = vec![self.fts.clone()];
+            for word in &self.short_words {
+                binds.extend(std::iter::repeat_n(word.clone(), 3));
+            }
+            binds
+        }
     }
 }
+
+pub(crate) use search_types::TextSearch;
 
 /// The album list's filter values, in [`sql::ALBUM_FILTER`]'s order.
 pub(crate) fn album_filter_values(filter: &AlbumFilter) -> Vec<Value> {

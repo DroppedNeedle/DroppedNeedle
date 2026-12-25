@@ -5,6 +5,7 @@
 //! Compiled for this crate's tests and for the `test-support` feature only.
 
 mod covers;
+pub mod perf;
 mod search;
 mod version;
 mod wrapped;

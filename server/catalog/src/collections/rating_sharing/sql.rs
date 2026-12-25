@@ -8,7 +8,7 @@
 droppedneedle_kernel::sql! {
     /// The verified recording of track `?2`, and whether person `?1`
     /// shares ratings across copies.
-    pub(crate) SHARING_TARGET = "SELECT \
+    pub SHARING_TARGET = "SELECT \
          (SELECT recording_mbid FROM library_track_recordings WHERE local_track_id = ?2), \
          EXISTS (SELECT 1 FROM catalog_rating_sharing WHERE user_id = ?1)";
     /// Person `?1` rates recording `?2` `?3` stars at `?4`. Unconditional,
@@ -37,7 +37,7 @@ droppedneedle_kernel::sql! {
     /// When person `?1` turned sharing on; no row while off.
     pub(crate) SHARING_SINCE = "SELECT enabled_at FROM catalog_rating_sharing WHERE user_id = ?1";
     /// The verified recordings person `?1` rated a copy of.
-    pub(crate) RATED_RECORDINGS = "SELECT DISTINCT m.recording_mbid FROM catalog_user_ratings r \
+    pub RATED_RECORDINGS = "SELECT DISTINCT m.recording_mbid FROM catalog_user_ratings r \
          CROSS JOIN library_track_recordings m ON m.local_track_id = r.item_id \
          WHERE r.user_id = ?1 AND r.item_kind = 'track' ORDER BY 1";
     /// Converge person `?1`'s recordings in the JSON list `?2`, only while
@@ -47,7 +47,7 @@ droppedneedle_kernel::sql! {
          (user_id, recording_mbid) SELECT ?1, value FROM json_each(?2) \
          WHERE EXISTS (SELECT 1 FROM catalog_rating_sharing WHERE user_id = ?1 AND enabled_at = ?3)";
     /// How many verified recordings person `?1` rated copies of differently.
-    pub(crate) CONFLICTS = "SELECT COUNT(*) FROM (SELECT 1 FROM catalog_user_ratings r \
+    pub CONFLICTS = "SELECT COUNT(*) FROM (SELECT 1 FROM catalog_user_ratings r \
          CROSS JOIN library_track_recordings m ON m.local_track_id = r.item_id \
          WHERE r.user_id = ?1 AND r.item_kind = 'track' \
          GROUP BY m.recording_mbid HAVING MIN(r.rating) <> MAX(r.rating))";

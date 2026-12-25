@@ -21,10 +21,6 @@
 //! 0231 triggers on the same state) and every reader of the albums a whole
 //! library hides use that one definition.
 
-// `sql!` joins one token per part, so a part built by a macro is written
-// in parentheses.
-#![allow(unused_parens)]
-
 use droppedneedle_auth::LibraryMode;
 
 /// The rows of `library_user_albums` alias `$m` a whole library hides: the

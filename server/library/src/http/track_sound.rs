@@ -23,11 +23,12 @@ use utoipa::{IntoParams, ToSchema};
 
 use super::blocking;
 use crate::holdings::LibraryPlace;
-use crate::sound::{Closeness, SoundAnalysis, SoundError, SoundIndex, SoundViewScope};
+use crate::sound::{
+    Closeness, SOUND_ANALYSIS_OFF, SOUND_ANALYSIS_UNREADABLE, SoundAnalysis, SoundError,
+    SoundIndex, SoundViewScope,
+};
 use crate::wiring::LibraryServices;
 
-/// The code both routes answer while sound analysis is off.
-pub const SOUND_ANALYSIS_OFF: &str = "SOUND_ANALYSIS_OFF";
 /// Tracks a similar list holds unless asked for fewer.
 const SIMILAR_DEFAULT: usize = 10;
 /// Most tracks a similar list holds.
@@ -39,10 +40,6 @@ pub fn routes() -> Routes<LibraryServices> {
         .user(routes!(get_similar_tracks))
         .user(routes!(get_track_sound))
 }
-
-/// The code both routes answer while the sound analysis settings cannot
-/// be read.
-pub const SOUND_ANALYSIS_UNREADABLE: &str = "SOUND_ANALYSIS_UNREADABLE";
 
 /// Whether the routes may answer: off and unreadable settings are each
 /// their own 409.

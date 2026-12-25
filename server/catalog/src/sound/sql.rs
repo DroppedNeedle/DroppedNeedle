@@ -5,10 +5,6 @@
 //! `local_albums` / `local_tracks` / `local_artists` is a [`MineRule`] family
 //! so the caller's library view is enforced inside SQLite.
 
-// `sql!` joins one token per part, so a part built by a definition macro
-// is written in parentheses.
-#![allow(unused_parens, clippy::double_parens)]
-
 use droppedneedle_kernel::db::time::Millis;
 
 use crate::discover::listening::band_links::{BandLinkKind, LinkDirection};

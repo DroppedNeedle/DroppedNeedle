@@ -291,10 +291,6 @@ const IDENTITY_RULES: &[Rule] = &[
             IDENTITY,
             IDENTITY_TOOL,
             place(
-                "catalog/src/local/perf_tests.rs",
-                "the read benchmarks seed their own database",
-            ),
-            place(
                 "library/src/identify/sqlite/tests.rs",
                 "a unit test seeds two chosen matches that disagree, which the module refuses to write",
             ),
@@ -433,10 +429,6 @@ const RATING_WRITERS: &[Place] = &[
     place(
         "library/src/corrections/sql.rs",
         "RESTORE_RATING and DROP_RATING work on artist ratings, never a shared track row",
-    ),
-    place(
-        "catalog/src/local/perf_tests.rs",
-        "the read benchmarks seed their own database",
     ),
 ];
 
@@ -996,6 +988,7 @@ fn only_listed_code_reads_everyones_library() {
         if !source.path.starts_with("catalog/src/")
             || source.path == "catalog/src/local/sql.rs"
             || source.is_unit_test_file()
+            || source.is_test_support_file()
         {
             continue;
         }
@@ -1340,11 +1333,6 @@ const MATCH_STATE_READS: IdentityRead = IdentityRead {
             2,
             "a unit test seeds and asserts the person's decline flag directly",
         ),
-        (
-            "catalog/src/local/perf_tests.rs",
-            2,
-            "the verified-recordings benchmark flags an album and clears it to count the map's refresh",
-        ),
     ],
 };
 
@@ -1411,11 +1399,6 @@ const TAG_GROUP_READS: IdentityRead = IdentityRead {
             "acquire/src/landing/sql.rs",
             2,
             "the landing keeps copies on an album whose files' tags disagree, which own nothing",
-        ),
-        (
-            "catalog/src/local/perf_tests.rs",
-            1,
-            "the read benchmarks seed their own database",
         ),
     ],
 };
@@ -1513,7 +1496,6 @@ const DISCOVER_BUILD: &str = "a discover or home build a visit starts; it logs i
 const SESSION_TOUCH: &str = "a session's last-seen touch, queued off the request path, one per session; it logs its own failure";
 const WARM_ENQUEUE: &str =
     "a page's image warm, queued off the request path; it logs its own failure";
-const BENCHMARKS: &str = "the read benchmarks, a test-only module";
 const COVER_FLIGHT: &str =
     "a cover fetch that still lands in the cache when its request stops waiting";
 const COVER_INDEX_LOAD: &str = "the cover cache index load a library view starts once, so the view never waits on the disk; its file work logs its own failure";
@@ -1548,7 +1530,6 @@ const SPAWN_SITES: &[(&str, usize, &str)] = &[
     ("catalog/src/discover/content.rs", 1, DISCOVER_BUILD),
     ("catalog/src/discover/home/mod.rs", 1, DISCOVER_BUILD),
     ("catalog/src/discover/page/mod.rs", 2, DISCOVER_BUILD),
-    ("catalog/src/local/perf_tests.rs", 1, BENCHMARKS),
     ("catalog/src/metadata/artist.rs", 1, CATALOG_WARM),
     ("catalog/src/metadata/discovery.rs", 1, CATALOG_WARM),
     ("catalog/src/metadata/search.rs", 1, CATALOG_WARM),

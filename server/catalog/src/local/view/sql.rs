@@ -11,8 +11,6 @@
 //! `:view_open`), so a slot moves no other bind; [`super::Seen`] binds
 //! them by name and the rest in order.
 
-#![allow(unused_parens)]
-
 use crate::local::sql::{
     ALBUM_RELEASE_YEAR, ARTIST_SONGS_FROM, ARTIST_SONGS_ORDER, OrderKey, TRACK_COLUMNS,
     TRACK_LOOKUPS, owned_album, owned_album_indexed, rated_within,
@@ -25,14 +23,14 @@ use droppedneedle_library::{
     view_whole_sees_album, whole_hidden_album_ids,
 };
 
-pub(crate) use super::albums::sql::*;
-pub(crate) use super::artists::sql::*;
+pub use super::albums::sql::*;
+pub use super::artists::sql::*;
 pub(crate) use super::tallies::sql::*;
-pub(crate) use super::tracks::sql::*;
+pub use super::tracks::sql::*;
 
 droppedneedle_kernel::sql_choice! {
     /// Which albums a statement keeps.
-    pub(crate) enum ViewRule {
+    pub enum ViewRule {
         /// Every album the server holds: the statement without the rule.
         Everything,
         /// The ones the person's library shows.
@@ -46,7 +44,7 @@ droppedneedle_kernel::sql_choice! {
 
 impl ViewRule {
     /// The rule on the album id column `album_id`, as ` AND ...`.
-    pub(crate) fn on(self, album_id: &str) -> String {
+    pub fn on(self, album_id: &str) -> String {
         match self {
             Self::Everything => String::new(),
             Self::Mine => format!(" AND {}", SEES.replace("@.id", album_id)),
@@ -61,7 +59,7 @@ impl ViewRule {
 
 droppedneedle_kernel::sql_choice! {
     /// Which rows a list starts from, and which albums it keeps.
-    pub(crate) enum ViewLead {
+    pub enum ViewLead {
         /// Every row, as a list with no view.
         Everything,
         /// The list's own order, keeping what the person sees.
@@ -81,7 +79,7 @@ droppedneedle_kernel::sql_choice! {
 
 impl ViewLead {
     /// The albums this lead keeps, as a rule.
-    pub(crate) fn rule(self) -> ViewRule {
+    pub fn rule(self) -> ViewRule {
         match self {
             Self::Everything => ViewRule::Everything,
             Self::Walk | Self::Members => ViewRule::Mine,
@@ -92,7 +90,7 @@ impl ViewLead {
 
     /// The albums `a` a list reads: its `FROM`, and what it adds to the
     /// end of the `WHERE`. The caller keeps its own owned-album test.
-    pub(crate) fn albums(self) -> (&'static str, String) {
+    pub fn albums(self) -> (&'static str, String) {
         match self {
             Self::Everything | Self::Walk | Self::Rest | Self::Nobody => {
                 ("local_albums a", self.rule().on("a.id"))
@@ -108,7 +106,7 @@ impl ViewLead {
 
     /// The tracks `t` a list reads, as [`ViewLead::albums`]. The caller
     /// keeps its own live-track test.
-    pub(crate) fn tracks(self) -> (&'static str, String) {
+    pub fn tracks(self) -> (&'static str, String) {
         match self {
             Self::Everything | Self::Walk | Self::Rest => {
                 ("local_tracks t", self.rule().on("t.local_album_id"))
@@ -133,7 +131,7 @@ impl ViewLead {
 droppedneedle_kernel::sql_choice! {
     /// The albums a total is counted over: a lead that reads every row it
     /// counts, never a walk that stops at a page.
-    pub(crate) enum ViewTally {
+    pub enum ViewTally {
         /// Every album: the total with no view.
         Everything,
         /// The person's own albums.
@@ -149,7 +147,7 @@ droppedneedle_kernel::sql_choice! {
 
 impl ViewTally {
     /// The lead that reads these albums.
-    pub(crate) fn lead(self) -> ViewLead {
+    pub fn lead(self) -> ViewLead {
         match self {
             Self::Everything => ViewLead::Everything,
             Self::Members => ViewLead::Members,
@@ -165,7 +163,7 @@ droppedneedle_kernel::sql_choice! {
     /// `Mine` by library mode and set size so SQLite uses direct
     /// `EXISTS`/`NOT EXISTS` (`LIMIT 1`) or Bloom-filtered `IN`/`NOT IN`, and
     /// `NotMine`/`Nobody` keep the other views.
-    pub(crate) enum ViewWalkRule {
+    pub enum ViewWalkRule {
         /// Every album on the server.
         Everything,
         /// Own library (`:view_whole = 0`), correlated PK probe (`LIMIT 1`).
@@ -190,7 +188,7 @@ droppedneedle_kernel::sql_choice! {
 impl ViewWalkRule {
     /// The `hidden(id)` CTE materializing the removed album ids of a
     /// few-removal whole library walk, for statements probing it repeatedly.
-    pub(crate) fn hidden_cte(self) -> Option<String> {
+    pub fn hidden_cte(self) -> Option<String> {
         (self == Self::WalkWholeNotIn).then(|| {
             let ids = whole_hidden_album_ids!();
             format!("hidden(id) AS MATERIALIZED ({ids})")
@@ -198,7 +196,7 @@ impl ViewWalkRule {
     }
 
     /// The predicate on `{table}.{column}`, as ` AND ...` (empty for `Everything`).
-    pub(crate) fn on(self, table: &str, column: &str) -> String {
+    pub fn on(self, table: &str, column: &str) -> String {
         let col = format!("{table}.{column}");
         match self {
             Self::Everything => String::new(),
@@ -233,7 +231,7 @@ impl ViewWalkRule {
 
     /// [`Self::on`] probing the materialized `hidden` CTE when `hidden` is
     /// set, instead of repeating the removed-album subquery.
-    pub(crate) fn on_with_hidden(self, table: &str, column: &str, hidden: bool) -> String {
+    pub fn on_with_hidden(self, table: &str, column: &str, hidden: bool) -> String {
         if hidden {
             debug_assert_eq!(
                 self,
@@ -246,7 +244,7 @@ impl ViewWalkRule {
     }
 
     /// Whether artist `{artist}` leads an album this rule keeps.
-    pub(crate) fn leads_on(self, artist: &str, hidden: bool) -> String {
+    pub fn leads_on(self, artist: &str, hidden: bool) -> String {
         format!(
             "(EXISTS (SELECT 1 FROM local_albums la WHERE la.album_artist_id = {artist} AND {}{}) \
              OR EXISTS (SELECT 1 FROM local_album_artists laa \
@@ -261,7 +259,7 @@ impl ViewWalkRule {
 
     /// Whether artist `{artist}` appears, without leading, on an album this
     /// rule keeps.
-    pub(crate) fn appears_on(self, artist: &str, hidden: bool) -> String {
+    pub fn appears_on(self, artist: &str, hidden: bool) -> String {
         format!(
             "EXISTS (SELECT 1 FROM library_artist_album_credits pa \
              WHERE pa.local_artist_id = {artist} AND pa.appearance = 1{})",
@@ -270,12 +268,12 @@ impl ViewWalkRule {
     }
 
     /// Whether artist `r` leads an album this rule keeps.
-    pub(crate) fn leads(self) -> String {
+    pub fn leads(self) -> String {
         self.leads_on("r.id", false)
     }
 
     /// Whether artist `r` appears, without leading, on an album this rule keeps.
-    pub(crate) fn appears(self) -> String {
+    pub fn appears(self) -> String {
         self.appears_on("r.id", false)
     }
 }
@@ -284,7 +282,7 @@ droppedneedle_kernel::sql_choice! {
     /// What a read outside the library lists keeps of the albums it
     /// meets: every one with no view, else the person's library by the rule
     /// for their mode, probed per row.
-    pub(crate) enum MineRule {
+    pub enum MineRule {
         /// Every album on the server: the statement as it reads with no view.
         Everything,
         /// A whole library less what it removed (`NOT EXISTS`).
@@ -296,7 +294,7 @@ droppedneedle_kernel::sql_choice! {
 
 impl MineRule {
     /// The same rule as a list walk applies it.
-    pub(crate) fn walk(self) -> ViewWalkRule {
+    pub fn walk(self) -> ViewWalkRule {
         match self {
             Self::Everything => ViewWalkRule::Everything,
             Self::WalkWhole => ViewWalkRule::WalkWhole,
@@ -305,18 +303,18 @@ impl MineRule {
     }
 
     /// The rule on `table.column`, as ` AND ...` (nothing for `Everything`).
-    pub(crate) fn on(self, table: &str, column: &str) -> String {
+    pub fn on(self, table: &str, column: &str) -> String {
         self.walk().on(table, column)
     }
 
     /// The rule on `table.column` opening a `WHERE` (nothing for `Everything`).
-    pub(crate) fn filter(self, table: &str, column: &str) -> String {
+    pub fn filter(self, table: &str, column: &str) -> String {
         self.on(table, column).replacen(" AND ", " WHERE ", 1)
     }
 
     /// The albums of an `owns_group!` query `owners` the rule keeps, for
     /// `EXISTS (...)` or `NOT EXISTS (...)`.
-    pub(crate) fn held_by(self, owners: &str) -> String {
+    pub fn held_by(self, owners: &str) -> String {
         owns_group_exists(owners, &self.on("ogb", "id"))
     }
 
@@ -324,7 +322,7 @@ impl MineRule {
     /// numbered binds made plain, so the rule's named binds never share a
     /// number with them. [`bind_order`] says which value each plain bind
     /// takes.
-    pub(crate) fn text(self, text: String) -> String {
+    pub fn text(self, text: String) -> String {
         if self == Self::Everything {
             return text;
         }
@@ -341,7 +339,7 @@ impl MineRule {
 
 /// `owned_artist!` over artist alias `artist`, counting only the albums
 /// `rule` keeps: live and credited as an album artist on one of them.
-pub(crate) fn owned_artist_kept(artist: &str, rule: MineRule) -> String {
+pub fn owned_artist_kept(artist: &str, rule: MineRule) -> String {
     format!(
         "({artist}.retired_into_artist_id IS NULL AND (EXISTS (SELECT 1 FROM local_albums oa \
          WHERE oa.album_artist_id = {artist}.id AND {}{}) OR EXISTS (SELECT 1 \
@@ -356,7 +354,7 @@ pub(crate) fn owned_artist_kept(artist: &str, rule: MineRule) -> String {
 
 /// The value each bind of `text` takes, in the order it reads them: `?N`
 /// takes value `N` (from 1), a plain `?` the one after the highest taken.
-pub(crate) fn bind_order(text: &str) -> Vec<usize> {
+pub fn bind_order(text: &str) -> Vec<usize> {
     let mut highest = 0;
     numbered_binds(text)
         .map(|(_, _, number)| {
@@ -396,7 +394,7 @@ droppedneedle_kernel::sql_choice! {
     /// Narrowed leads that read lean pages through an index (never a full
     /// table scan), splitting `Walk` by library mode and set size so SQLite
     /// uses direct `EXISTS`/`NOT EXISTS` or a Bloom-filtered `IN`/`NOT IN`.
-    pub(crate) enum ViewPageLead {
+    pub enum ViewPageLead {
         /// Walk the sort index for an own library (`EXISTS`).
         WalkOwn,
         /// Walk the sort index for a small/medium own library (`IN` Bloom filter).
@@ -415,7 +413,7 @@ droppedneedle_kernel::sql_choice! {
 }
 
 impl ViewPageLead {
-    pub(super) fn walk_rule(self) -> Option<ViewWalkRule> {
+    pub fn walk_rule(self) -> Option<ViewWalkRule> {
         match self {
             Self::WalkOwn => Some(ViewWalkRule::WalkOwn),
             Self::WalkOwnIn => Some(ViewWalkRule::WalkOwnIn),
@@ -426,11 +424,11 @@ impl ViewPageLead {
         }
     }
 
-    pub(super) fn is_walk(self) -> bool {
+    pub fn is_walk(self) -> bool {
         self.walk_rule().is_some()
     }
 
-    pub(super) fn albums(self) -> (&'static str, String) {
+    pub fn albums(self) -> (&'static str, String) {
         if let Some(rule) = self.walk_rule() {
             return ("local_albums a", rule.on("a", "id"));
         }
@@ -441,7 +439,7 @@ impl ViewPageLead {
         }
     }
 
-    pub(super) fn tracks(self) -> (&'static str, String) {
+    pub fn tracks(self) -> (&'static str, String) {
         if let Some(rule) = self.walk_rule() {
             return ("local_tracks t", rule.on("t", "local_album_id"));
         }
@@ -455,7 +453,7 @@ impl ViewPageLead {
 
 droppedneedle_kernel::sql_choice! {
     /// Album-driven leads that can serve a track offset page in one sort pass.
-    pub(crate) enum ViewOffsetLead {
+    pub enum ViewOffsetLead {
         /// The person's own albums.
         Members,
         /// The albums a whole-library person removed.
@@ -464,7 +462,7 @@ droppedneedle_kernel::sql_choice! {
 }
 
 impl ViewOffsetLead {
-    pub(crate) fn from_lead(lead: ViewLead) -> Option<Self> {
+    pub fn from_lead(lead: ViewLead) -> Option<Self> {
         match lead {
             ViewLead::Members => Some(Self::Members),
             ViewLead::Removed => Some(Self::Removed),
@@ -472,7 +470,7 @@ impl ViewOffsetLead {
         }
     }
 
-    pub(super) fn lead(self) -> ViewLead {
+    pub fn lead(self) -> ViewLead {
         match self {
             Self::Members => ViewLead::Members,
             Self::Removed => ViewLead::Removed,
@@ -482,7 +480,7 @@ impl ViewOffsetLead {
 
 droppedneedle_kernel::sql_choice! {
     /// Left-out album leads for single-pass stats delta counts.
-    pub(crate) enum ViewEmptiedLead {
+    pub enum ViewEmptiedLead {
         /// The albums a whole-library person removed.
         Removed,
         /// Every album an own library does not see.
@@ -491,7 +489,7 @@ droppedneedle_kernel::sql_choice! {
 }
 
 impl ViewEmptiedLead {
-    pub(super) fn lead(self) -> ViewLead {
+    pub fn lead(self) -> ViewLead {
         match self {
             Self::Removed => ViewLead::Removed,
             Self::RestAlbums => ViewLead::RestAlbums,
@@ -501,23 +499,23 @@ impl ViewEmptiedLead {
 
 droppedneedle_kernel::sql_choice! {
     /// Direction and cursor state for lean narrowed pages.
-    pub(crate) struct ViewPageShape {
-        pub(crate) descending: bool,
-        pub(crate) after_cursor: bool,
+    pub struct ViewPageShape {
+        pub descending: bool,
+        pub after_cursor: bool,
     }
 }
 
 droppedneedle_kernel::sql_choice! {
     /// Single-variant choice carrying `WalkWholeNotIn` so the leak sentinel
     /// enumerates single-statement few-removal offset pages as whole-library `Mine`.
-    pub(crate) enum ViewFewRemoved {
+    pub enum ViewFewRemoved {
         WalkWholeNotIn,
     }
 }
 
 droppedneedle_kernel::sql_choice! {
     /// Narrowed leads that count unfiltered tracks via `local_albums.indexed_track_count`.
-    pub(crate) enum ViewCountLead {
+    pub enum ViewCountLead {
         /// The person's own albums.
         Members,
         /// Every album the person does not see.
@@ -528,7 +526,7 @@ droppedneedle_kernel::sql_choice! {
 }
 
 impl ViewCountLead {
-    pub(crate) fn from_lead(lead: ViewLead) -> Option<Self> {
+    pub fn from_lead(lead: ViewLead) -> Option<Self> {
         match lead {
             ViewLead::Members => Some(Self::Members),
             ViewLead::RestAlbums => Some(Self::RestAlbums),
@@ -537,7 +535,7 @@ impl ViewCountLead {
         }
     }
 
-    pub(super) fn lead(self) -> ViewLead {
+    pub fn lead(self) -> ViewLead {
         match self {
             Self::Members => ViewLead::Members,
             Self::RestAlbums => ViewLead::RestAlbums,
@@ -551,7 +549,7 @@ impl ViewCountLead {
 /// for the `LIMIT` winners, preserving the exact key columns at the end.
 /// Projects `t.rowid` from the inner scan so hydration uses a single integer
 /// primary-key seek instead of a text secondary-index lookup per row.
-pub(crate) fn hydrate_track_page(keys: &[OrderKey], inner: &str) -> String {
+pub fn hydrate_track_page(keys: &[OrderKey], inner: &str) -> String {
     debug_assert!(inner.starts_with("SELECT "));
     let inner_with_rowid = inner.replacen("SELECT ", "SELECT t.rowid AS _rid, ", 1);
     let (outer_keys, outer_order) = outer_key_parts(keys);
@@ -564,7 +562,7 @@ pub(crate) fn hydrate_track_page(keys: &[OrderKey], inner: &str) -> String {
 
 /// A key page `p`'s key columns `p.k0, ...` and its order over them, for a
 /// query that reads the page's rows again outside it.
-pub(super) fn outer_key_parts(keys: &[OrderKey]) -> (String, String) {
+pub fn outer_key_parts(keys: &[OrderKey]) -> (String, String) {
     let columns = (0..keys.len())
         .map(|i| format!("p.k{i}"))
         .collect::<Vec<_>>()
@@ -580,7 +578,7 @@ pub(super) fn outer_key_parts(keys: &[OrderKey]) -> (String, String) {
 
 /// Strictly-before tuple predicate against CTE columns `{cte}.k0, ...`, exact
 /// mirror of `local::sql::after` for both single- and mixed-direction keys.
-pub(super) fn before_cte(keys: &[OrderKey], cte: &str) -> String {
+pub fn before_cte(keys: &[OrderKey], cte: &str) -> String {
     if keys.iter().all(|(_, desc)| *desc == keys[0].1) {
         let cols: Vec<&str> = keys.iter().map(|(expr, _)| *expr).collect();
         let rhs: Vec<String> = (0..keys.len()).map(|i| format!("{cte}.k{i}")).collect();
@@ -604,7 +602,7 @@ pub(super) fn before_cte(keys: &[OrderKey], cte: &str) -> String {
 /// At-or-after tuple predicate against scalar subqueries over 1-row CTE `{cte}`
 /// so `{cte}` stays out of the outer `FROM` clause and SQLite seeks the sort
 /// index directly without a temp B-tree sort.
-pub(super) fn at_or_after_cte(keys: &[OrderKey], cte: &str) -> String {
+pub fn at_or_after_cte(keys: &[OrderKey], cte: &str) -> String {
     let (first, first_desc) = keys[0];
     let bound_op = if first_desc { "<=" } else { ">=" };
     if keys.iter().all(|(_, desc)| *desc == first_desc) {
@@ -638,10 +636,10 @@ droppedneedle_kernel::sql! {
     /// [`ViewRule::on`] puts the column in its place.
     fragment SEES = (view_sees_album!("@", "id"));
     /// A person's rows as the albums a list starts from.
-    pub(super) fragment PERSONS_ALBUMS =
+    pub fragment PERSONS_ALBUMS =
         "library_user_albums mine CROSS JOIN local_albums a ON a.id = mine.local_album_id";
     /// A person's rows as the tracks a list starts from.
-    pub(super) fragment PERSONS_TRACKS = "library_user_albums mine \
+    pub fragment PERSONS_TRACKS = "library_user_albums mine \
         CROSS JOIN local_tracks t INDEXED BY idx_local_tracks_album_availability \
         ON t.local_album_id = mine.local_album_id";
     /// The tracks of albums read first, as `va`.
@@ -672,14 +670,14 @@ droppedneedle_kernel::sql! {
          ON t.local_album_id = va.id"
     ));
     /// The rows of the albums a whole library hides.
-    pub(super) fragment REMOVED_ROWS = (concat!(
+    pub fragment REMOVED_ROWS = (concat!(
         " AND mine.user_id = :view_user AND ",
         hidden_from_whole!("mine")
     ));
     /// Narrowed plain-toolbar album filter matching `local::sql::ALBUM_FILTER`'s
     /// 30 binds, replacing the `local_tracks` min-tracks probe with O(1)
     /// `a.indexed_track_count > ?` maintained by migration 0232.
-    pub(super) fragment VIEW_ALBUM_FILTER = (owned_album!("a"))
+    pub fragment VIEW_ALBUM_FILTER = (owned_album!("a"))
         + " AND (? IS NULL OR a.title_folded LIKE ? ESCAPE '\\' \
          OR a.album_artist_name_folded LIKE ? ESCAPE '\\') \
          AND (? IS NULL OR a.album_artist_id = ? \
@@ -700,7 +698,7 @@ droppedneedle_kernel::sql! {
          AND (? IS NULL OR " + ALBUM_RELEASE_YEAR + " >= ?) \
          AND (? IS NULL OR " + ALBUM_RELEASE_YEAR + " <= ?) \
          AND (? IS NULL OR (instr(?, ',' || LOWER(COALESCE(a.primary_format, '')) || ',') > 0) = ?)";
-    pub(super) fragment VIEW_ALBUM_FILTER_EXISTS = (owned_album!("a"))
+    pub fragment VIEW_ALBUM_FILTER_EXISTS = (owned_album!("a"))
         + " AND (? IS NULL OR a.title_folded LIKE ? ESCAPE '\\' \
          OR a.album_artist_name_folded LIKE ? ESCAPE '\\') \
          AND (? IS NULL OR a.album_artist_id = ? \
@@ -722,19 +720,19 @@ droppedneedle_kernel::sql! {
          AND (? IS NULL OR (instr(?, ',' || LOWER(COALESCE(a.primary_format, '')) || ',') > 0) = ?)";
     /// Whether an album can be in nobody's library at all: none is while a
     /// whole-library account has removed nothing.
-    pub(super) ANY_IN_NOBODYS = "SELECT NOT EXISTS (SELECT 1 FROM auth_users u \
+    pub ANY_IN_NOBODYS = "SELECT NOT EXISTS (SELECT 1 FROM auth_users u \
          WHERE u.library_mode = 'whole' AND NOT EXISTS (SELECT 1 FROM library_user_albums m \
          WHERE m.user_id = u.id AND " + (hidden_from_whole!("m")) + "))";
     /// The album ids a whole library hides, read once per request.
-    pub(crate) VIEW_HIDDEN_ALBUM_IDS = (whole_hidden_album_ids!());
+    pub VIEW_HIDDEN_ALBUM_IDS = (whole_hidden_album_ids!());
     /// The albums an own library holds, read once per request.
-    pub(crate) VIEW_MEMBER_ALBUM_IDS = (concat!(
+    pub VIEW_MEMBER_ALBUM_IDS = (concat!(
         "SELECT vm.local_album_id FROM library_user_albums vm WHERE ",
         member_rows!("vm")
     ));
     /// Where each of a JSON list of albums (`?`) stands for the person:
     /// whether their library shows it, and whether they asked for it.
-    pub(super) ALBUM_PLACES = (concat!(
+    pub ALBUM_PLACES = (concat!(
         "SELECT q.value AS album_id, ",
         view_sees_row!("vm"),
         " AS seen, COALESCE(vm.state = 'asked', 0) AS asked \
@@ -742,20 +740,20 @@ droppedneedle_kernel::sql! {
          LEFT JOIN library_user_albums vm \
          ON vm.user_id = :view_user AND vm.local_album_id = q.value"
     ));
-    pub(super) row AlbumPlaceRow for [ALBUM_PLACES] {
+    pub row AlbumPlaceRow for [ALBUM_PLACES] {
         album_id: String,
         seen: bool,
         asked: bool,
     }
     /// The newest albums of an own library, by when each joined it.
-    pub(crate) OWN_RECENT_ALBUM_IDS = (concat!(
+    pub OWN_RECENT_ALBUM_IDS = (concat!(
         "SELECT a.id FROM library_user_albums mine INDEXED BY idx_library_user_albums_changed \
          CROSS JOIN local_albums a ON a.id = mine.local_album_id WHERE ",
         member_rows!("mine"), " AND ", owned_album!("a"),
         " ORDER BY mine.changed_at DESC, mine.local_album_id DESC LIMIT ?"
     ));
     /// The newest albums a whole library shows, walking the creation index.
-    pub(crate) VIEW_RECENT_ALBUM_IDS = (concat!(
+    pub VIEW_RECENT_ALBUM_IDS = (concat!(
         "SELECT a.id FROM local_albums a WHERE ", owned_album!("a"), " AND ",
         view_sees_album!("a", "id"), " ORDER BY a.created_at DESC, a.id DESC LIMIT ?"
     ));
@@ -763,7 +761,7 @@ droppedneedle_kernel::sql! {
 
 /// What a player read keeps of the albums on column `album_id`: every one,
 /// or those the reader's library shows (as ` AND ...`).
-pub(crate) fn kept_on(keep: Keep, album_id: &str) -> String {
+pub fn kept_on(keep: Keep, album_id: &str) -> String {
     match keep {
         Keep::Everything => String::new(),
         Keep::Mine => ViewRule::Mine.on(album_id),
@@ -771,7 +769,7 @@ pub(crate) fn kept_on(keep: Keep, album_id: &str) -> String {
 }
 
 /// Every year an album the read keeps has, ascending.
-pub(crate) fn player_album_years(keep: Keep) -> String {
+pub fn player_album_years(keep: Keep) -> String {
     format!(
         "SELECT DISTINCT a.year FROM local_albums a WHERE a.year IS NOT NULL AND {}{} \
          ORDER BY a.year",
@@ -782,7 +780,7 @@ pub(crate) fn player_album_years(keep: Keep) -> String {
 
 /// `ARTIST_SONGS` keeping the albums `keep` keeps: a narrowed reader's top
 /// songs take their copies from their own library.
-pub(crate) fn artist_songs(keep: Keep) -> String {
+pub fn artist_songs(keep: Keep) -> String {
     format!(
         "{ARTIST_SONGS_FROM}{}{ARTIST_SONGS_ORDER}",
         kept_on(keep, "b.id")

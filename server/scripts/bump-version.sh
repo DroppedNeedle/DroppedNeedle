@@ -61,7 +61,7 @@ def update_tool_toml(text: str) -> str:
 rewrite(root / "server" / "tool" / "Cargo.toml", update_tool_toml)
 
 # 3. server/Cargo.lock: only workspace [[package]] blocks whose Cargo.toml uses
-# version.workspace = true (skips fixed-version helper crates like droppedneedle-testkit).
+# version.workspace = true.
 workspace_packages = set()
 for cargo_toml in (root / "server").glob("**/Cargo.toml"):
     content = cargo_toml.read_text(encoding="utf-8")

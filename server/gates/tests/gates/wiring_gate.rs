@@ -81,10 +81,6 @@ const RULES: &[Rule] = &[
                 "measured loudness by file content hash, a bounded cache of results that never change",
             ),
             (
-                "library/src/tags/picard.rs",
-                "a compiled regular expression",
-            ),
-            (
                 "compat/src/subsonic/share_page.rs",
                 "the share page's policy, hashed once from its compiled-in stylesheet and script",
             ),

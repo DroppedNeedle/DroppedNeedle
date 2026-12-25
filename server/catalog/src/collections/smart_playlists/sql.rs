@@ -1,7 +1,5 @@
 //! SQL statements for saved smart playlists and their legacy-shape rating batch summary.
 
-#![allow(unused_parens, clippy::double_parens)]
-
 use crate::collections::sql::preferred_album_cover_expr;
 use crate::local::view::sql::MineRule;
 
@@ -121,7 +119,7 @@ droppedneedle_kernel::sql! {
 }
 
 /// `SMART_RATING_SUMMARY`: binds the person.
-pub(crate) fn smart_rating_summary(rule: MineRule) -> String {
+pub fn smart_rating_summary(rule: MineRule) -> String {
     rule.text(format!(
         "{SMART_RATING_SUMMARY_HEAD}{}{SMART_RATING_SUMMARY_TAIL}",
         rule.on("a", "id")
@@ -130,7 +128,7 @@ pub(crate) fn smart_rating_summary(rule: MineRule) -> String {
 
 /// `ARTISTS_BY_FOLDED_NAME`: live artists matching the folded names on an
 /// album or track the reader's library shows.
-pub(crate) fn artists_by_folded_name(rule: MineRule) -> String {
+pub fn artists_by_folded_name(rule: MineRule) -> String {
     let owned = crate::local::view::sql::owned_artist_kept("a", rule);
     format!(
         "SELECT q.value AS folded, a.id AS id, a.display_name AS display_name \

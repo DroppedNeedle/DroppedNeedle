@@ -43,10 +43,6 @@
 //! The album predicates write the columns with a unary plus, so an ordered
 //! page keeps walking its title or date index instead of the retired one.
 
-// `sql!` joins one token per part, so a part built by a definition macro
-// is written in parentheses.
-#![allow(unused_parens, clippy::double_parens)]
-
 use droppedneedle_kernel::db::statement::ListLen;
 use droppedneedle_kernel::db::time::Millis;
 use droppedneedle_library::corrections::continuation::CURRENT_TRACK;
@@ -132,7 +128,7 @@ macro_rules! owned_artist {
     };
 }
 
-pub(crate) use droppedneedle_library::{owned_album, owned_album_indexed};
+pub use droppedneedle_library::{owned_album, owned_album_indexed};
 pub(crate) use {live_album, musicbrainz, owned_artist, track_codec};
 
 /// A track an album's track count counts, over a track alias and the
@@ -148,25 +144,6 @@ macro_rules! album_track {
             " AND ",
             $track,
             ".availability = 'indexed'"
-        )
-    };
-}
-
-/// Album `$album`'s primary format: its most common indexed track format
-/// as [`track_codec!`] names it (ALAC apart from AAC), lowercased; NULL for
-/// an album without indexed tracks. Reads use the kept
-/// `local_albums.primary_format`, which triggers hold to this rule; the
-/// read-model test compares the two. A change to the rule needs a new
-/// migration with its refresh and backfill.
-#[cfg(test)]
-macro_rules! album_primary_format {
-    ($album:literal) => {
-        concat!(
-            "LOWER((SELECT ",
-            $crate::local::sql::track_codec!("t2"),
-            " AS codec FROM local_tracks t2 WHERE ",
-            $crate::local::sql::album_track!("t2", concat!($album, ".id")),
-            " GROUP BY codec ORDER BY COUNT(*) DESC, codec LIMIT 1))"
         )
     };
 }
@@ -252,7 +229,7 @@ fn artist_led_albums(artist_id: &str, column: &str, on_mla: &str, on_mlb: &str) 
 /// Whether artist `artist_id` leads more than `?` indexed tracks on
 /// [`artist_led_albums`], summing the trigger-kept `indexed_track_count`
 /// without touching `local_tracks`.
-pub(crate) fn artist_led_tracks_over(artist_id: &str, on_mla: &str, on_mlb: &str) -> String {
+pub fn artist_led_tracks_over(artist_id: &str, on_mla: &str, on_mlb: &str) -> String {
     format!(
         "(SELECT COALESCE(SUM(owned.tracks), 0) FROM ( {}) owned) > ?",
         artist_led_albums(artist_id, "indexed_track_count AS tracks", on_mla, on_mlb),
@@ -265,7 +242,7 @@ pub(crate) fn artist_led_tracks_over(artist_id: &str, on_mla: &str, on_mlb: &str
 /// Narrowed rules sum the trigger-kept `indexed_track_count` inline without
 /// touching `local_tracks`; `Everything` keeps the baseline statement text.
 /// Binds the number less one.
-pub(crate) fn artist_min_led_tracks(artist_id: &str, rule: ViewRule) -> String {
+pub fn artist_min_led_tracks(artist_id: &str, rule: ViewRule) -> String {
     let (on_mla, on_mlb) = (rule.on("mla.id"), rule.on("mlb.id"));
     if rule != ViewRule::Everything {
         return artist_led_tracks_over(artist_id, &on_mla, &on_mlb);
@@ -283,7 +260,7 @@ pub(crate) fn artist_min_led_tracks(artist_id: &str, rule: ViewRule) -> String {
 /// number of appearances: its tracks on live albums of the view someone
 /// else leads, as the kept credit pairs count them and its card shows.
 /// Binds the number less one.
-pub(crate) fn artist_min_appearances(artist_id: &str, rule: ViewRule) -> String {
+pub fn artist_min_appearances(artist_id: &str, rule: ViewRule) -> String {
     format!(
         "(SELECT COALESCE(SUM(map.indexed_tracks), 0) \
          FROM library_artist_album_credits map WHERE map.local_artist_id = {artist_id} \
@@ -307,16 +284,14 @@ macro_rules! rated_within {
     };
 }
 
-#[cfg(test)]
-pub(crate) use album_primary_format;
 pub(crate) use {album_track, first_co_credit, rated_within};
 
 droppedneedle_kernel::sql! {
     /// Original date from the album's tags, including year or month precision.
     /// Fall back to its indexed year when the original tag is absent or malformed.
-    pub(crate) fragment ALBUM_RELEASE_DATE = "a.release_sort_date";
-    pub(crate) fragment ALBUM_RELEASE_YEAR = "CAST(substr(" + ALBUM_RELEASE_DATE + ", 1, 4) AS INTEGER)";
-    pub(crate) fragment ALBUM_RELEASE_KEY = "COALESCE(" + ALBUM_RELEASE_DATE + ", '')";
+    pub fragment ALBUM_RELEASE_DATE = "a.release_sort_date";
+    pub fragment ALBUM_RELEASE_YEAR = "CAST(substr(" + ALBUM_RELEASE_DATE + ", 1, 4) AS INTEGER)";
+    pub fragment ALBUM_RELEASE_KEY = "COALESCE(" + ALBUM_RELEASE_DATE + ", '')";
 
     /// One album's aggregate columns over [`ALBUM_JOINS`], apart from its year.
     fragment ALBUM_SUMMARY_COLUMNS = "a.id AS id, a.title AS title, \
@@ -343,10 +318,10 @@ droppedneedle_kernel::sql! {
         (SELECT c.state FROM library_contribution_drafts c WHERE c.local_album_id = a.id \
          AND c.state NOT IN ('linked','cancelled','stale')) AS contribution_state";
     /// The album projection for library views.
-    pub(crate) fragment ALBUM_COLUMNS = ALBUM_SUMMARY_COLUMNS + ", " + ALBUM_RELEASE_YEAR + " AS year";
+    pub fragment ALBUM_COLUMNS = ALBUM_SUMMARY_COLUMNS + ", " + ALBUM_RELEASE_YEAR + " AS year";
     /// The album projection's joins. Track joins keep indexed tracks only;
     /// a statement over them groups by `a.id`.
-    pub(crate) fragment ALBUM_JOINS = (concat!(
+    pub fragment ALBUM_JOINS = (concat!(
         "FROM local_albums a \
          LEFT JOIN local_artists an ON an.id = a.album_artist_id \
          LEFT JOIN local_album_external_identities ae ON ae.local_album_id = a.id AND ",
@@ -367,7 +342,7 @@ droppedneedle_kernel::sql! {
     /// the optional folded genre twice, `year_from` twice, `year_to`
     /// twice, then the lossless format filter (`? IS NULL`, the comma-wrapped
     /// lossless format list, and `1` for lossless or `0` for lossy).
-    pub(crate) fragment ALBUM_FILTER = (owned_album!("a"))
+    pub fragment ALBUM_FILTER = (owned_album!("a"))
         + " AND (? IS NULL OR a.title_folded LIKE ? ESCAPE '\\' \
          OR a.album_artist_name_folded LIKE ? ESCAPE '\\') \
          AND (? IS NULL OR a.album_artist_id = ? \
@@ -392,7 +367,7 @@ droppedneedle_kernel::sql! {
     /// no custom edition), so a guess never counts tracks of a release the
     /// files may not be: each copy's release and indexed file count, in
     /// release order so copies of one edition read its document once.
-    pub(crate) ALBUMS_WITH_EDITIONS = (concat!(
+    pub ALBUMS_WITH_EDITIONS = (concat!(
         "SELECT a.id AS album_id, ae.release_mbid AS release_mbid, \
          (SELECT COUNT(*) FROM local_tracks t WHERE ",
         album_track!("t", "a.id"),
@@ -402,7 +377,7 @@ droppedneedle_kernel::sql! {
         owned_album!("a"),
         " ORDER BY ae.release_mbid"
     ));
-    pub(crate) row AlbumWithEdition for [ALBUMS_WITH_EDITIONS] {
+    pub row AlbumWithEdition for [ALBUMS_WITH_EDITIONS] {
         album_id: String,
         release_mbid: String,
         indexed_count: i64,
@@ -412,26 +387,26 @@ droppedneedle_kernel::sql! {
     /// fetch time (a document written again may take the row of the one it
     /// replaced). Rows of `library_management_metadata_snapshots` are only
     /// ever inserted or deleted.
-    pub(crate) MISSING_TRACKS_INPUTS = "SELECT COALESCE((SELECT value \
+    pub MISSING_TRACKS_INPUTS = "SELECT COALESCE((SELECT value \
         FROM library_catalog_revision WHERE singleton = 1), 0) AS catalog_revision, \
         s.rowid AS snapshot_row, s.fetched_at AS snapshot_fetched_at \
         FROM (SELECT 1) LEFT JOIN (SELECT rowid, fetched_at \
         FROM library_management_metadata_snapshots ORDER BY rowid DESC LIMIT 1) s ON 1";
-    pub(crate) row MissingTracksInputs for [MISSING_TRACKS_INPUTS] {
+    pub row MissingTracksInputs for [MISSING_TRACKS_INPUTS] {
         catalog_revision: i64,
         snapshot_row: Option<i64>,
         snapshot_fetched_at: Option<Millis>,
     }
     /// How many albums with files each primary format has, most first,
-    /// from the kept `primary_format` (`album_primary_format!`'s rule).
-    pub(super) ALBUM_FORMAT_COUNTS = (concat!(
+    /// from the kept `primary_format` (the rule in migration 0174).
+    pub ALBUM_FORMAT_COUNTS = (concat!(
         "SELECT a.primary_format AS format, COUNT(*) FROM local_albums a WHERE ",
         owned_album!("a"),
         " AND a.primary_format IS NOT NULL GROUP BY 1 ORDER BY 2 DESC, 1"
     ));
     /// A shuffle seed's three numbers as one row `s` beside the rows a
     /// random list shuffles, from [`shuffle_values`].
-    pub(crate) fragment SHUFFLE_SEED = " CROSS JOIN (SELECT ? AS sa, ? AS sb, ? AS sk) s";
+    pub fragment SHUFFLE_SEED = " CROSS JOIN (SELECT ? AS sa, ? AS sb, ? AS sk) s";
     /// One page of the album list's keys, one statement per sort and
     /// direction, from the start or after a cursor.
     family ALBUM_PAGE = album_page;
@@ -442,32 +417,32 @@ droppedneedle_kernel::sql! {
     /// `k0`: 0 for no text or a first character before `a`, 1 to 26 for `a`
     /// to `z`, 27 for one after `z`. Text sorts by its bytes, so each
     /// letter's rows follow one another in the list.
-    pub(crate) fragment LETTER_BUCKET = "CASE WHEN k0 IS NULL OR k0 < 'a' THEN 0 \
+    pub fragment LETTER_BUCKET = "CASE WHEN k0 IS NULL OR k0 < 'a' THEN 0 \
         WHEN k0 >= '{' THEN 27 ELSE unicode(k0) - 96 END";
     /// How many albums each letter files, over the first page's walk.
     family ALBUM_LETTERS = album_letters;
     /// The album projection for a page of ids.
     family ALBUM_ROWS = album_rows;
     /// The album list's total.
-    pub(super) ALBUM_COUNT = "SELECT COUNT(*) FROM local_albums a WHERE " + ALBUM_FILTER;
+    pub ALBUM_COUNT = "SELECT COUNT(*) FROM local_albums a WHERE " + ALBUM_FILTER;
     /// One user's (bound) favourite albums `a`, read from the favourites
     /// `fav` first: a handful of hearts never walks the whole catalog.
-    pub(crate) fragment FAVORITE_ALBUMS = "catalog_user_favorites fav CROSS JOIN local_albums a \
+    pub fragment FAVORITE_ALBUMS = "catalog_user_favorites fav CROSS JOIN local_albums a \
         ON a.id = fav.item_id AND fav.item_kind = 'album' AND fav.user_id = ?";
     /// One page of a user's favourite albums, as [`ALBUM_PAGE`] with the
     /// user bound first.
     family FAVORITE_ALBUM_PAGE = favorite_album_page;
     /// How many of the album list a user favorited: the user, then the
     /// filter.
-    pub(super) FAVORITE_ALBUM_COUNT = "SELECT COUNT(*) FROM " + FAVORITE_ALBUMS + " WHERE "
+    pub FAVORITE_ALBUM_COUNT = "SELECT COUNT(*) FROM " + FAVORITE_ALBUMS + " WHERE "
         + ALBUM_FILTER;
     /// One live album by id.
-    pub(crate) ALBUM_BY_ID = "SELECT " + ALBUM_COLUMNS + " " + ALBUM_JOINS
+    pub ALBUM_BY_ID = "SELECT " + ALBUM_COLUMNS + " " + ALBUM_JOINS
         + " WHERE a.id = ? AND " + (live_album!("a")) + " GROUP BY a.id";
     /// What only an album's own page shows: its revisions, its newest
     /// pending identification review, whether its grouping is locked, and
     /// whether it can be forgotten.
-    pub(crate) ALBUM_PAGE_STATE = "SELECT a.row_revision AS row_revision, \
+    pub ALBUM_PAGE_STATE = "SELECT a.row_revision AS row_revision, \
         a.listing_revision AS listing_revision, \
         (SELECT r.id FROM library_identify_reviews r \
          WHERE r.local_album_id = a.id AND r.state = 'pending' \
@@ -476,7 +451,7 @@ droppedneedle_kernel::sql! {
         " + (album_can_forget!("a")) + " AS can_forget \
         FROM local_albums a WHERE a.id = ?";
     /// Revisions, pending review, grouping lock and forget eligibility for one album page.
-    pub(crate) row AlbumPageStateRow for [ALBUM_PAGE_STATE] {
+    pub row AlbumPageStateRow for [ALBUM_PAGE_STATE] {
         row_revision: i64,
         listing_revision: i64,
         pending_review_id: Option<String>,
@@ -485,7 +460,7 @@ droppedneedle_kernel::sql! {
     }
     /// Why library management leaves an album's files alone: a person's
     /// exclusion first, else the app's step back.
-    pub(crate) MANAGEMENT_HOLD = "SELECT 'your_choice' AS kind, \
+    pub MANAGEMENT_HOLD = "SELECT 'your_choice' AS kind, \
         excluded_at AS held_at, \
         row_revision AS exclusion_revision, 0 AS handing_back \
         FROM library_management_exclusions WHERE local_album_id = ?1 \
@@ -495,12 +470,12 @@ droppedneedle_kernel::sql! {
         AND NOT EXISTS (SELECT 1 FROM library_management_exclusions \
         WHERE local_album_id = ?1) LIMIT 1";
     /// The album one release group (`?1`, any case) opens.
-    pub(crate) ALBUM_BY_GROUP = "SELECT " + ALBUM_COLUMNS + " " + ALBUM_JOINS
+    pub ALBUM_BY_GROUP = "SELECT " + ALBUM_COLUMNS + " " + ALBUM_JOINS
         + " WHERE a.id = (" + (copy_of_group!("= lower(?1)")) + ") GROUP BY a.id";
     /// Other listed albums of an album's release group, oldest first. The
     /// provider term on `ae` drops the left join, so the lowered group index
     /// is searched instead of every album.
-    pub(crate) ALBUM_COPIES = "SELECT " + ALBUM_COLUMNS + " " + ALBUM_JOINS
+    pub ALBUM_COPIES = "SELECT " + ALBUM_COLUMNS + " " + ALBUM_JOINS
         + " WHERE " + (musicbrainz!("ae")) + " AND lower(ae.release_group_mbid) = \
         (SELECT lower(i.release_group_mbid) FROM local_album_external_identities i \
          WHERE i.local_album_id = ? AND " + (musicbrainz!("i")) + ") \
@@ -509,31 +484,31 @@ droppedneedle_kernel::sql! {
     /// A page of the listed albums an artist leads, by title.
     family LED_ALBUM_PAGE = led_album_page;
     /// How many listed albums an artist leads, from the trigger-kept counts.
-    pub(super) LED_ALBUM_COUNT = "SELECT COALESCE((SELECT album_count \
+    pub LED_ALBUM_COUNT = "SELECT COALESCE((SELECT album_count \
         FROM library_artist_counts WHERE local_artist_id = ?), 0)";
     /// Live albums an artist appears on without leading, from the kept
     /// artist-album credit pairs (`idx_artist_album_credits_appearances`).
-    pub(crate) fragment APPEARANCE_FILTER = "a.id IN (SELECT p.local_album_id \
+    pub fragment APPEARANCE_FILTER = "a.id IN (SELECT p.local_album_id \
         FROM library_artist_album_credits p \
         WHERE p.local_artist_id = ? AND p.appearance = 1)";
     /// A page of an artist's appearances, by title.
     family APPEARANCE_PAGE = appearance_page;
     /// How many albums an artist appears on, from the trigger-kept counts.
-    pub(super) APPEARANCE_COUNT = "SELECT COALESCE((SELECT appearance_count \
+    pub APPEARANCE_COUNT = "SELECT COALESCE((SELECT appearance_count \
         FROM library_artist_counts WHERE local_artist_id = ?), 0)";
     /// The newest owned albums' ids, walking the creation index.
-    pub(super) RECENT_ALBUM_IDS = "SELECT a.id FROM local_albums a WHERE "
+    pub RECENT_ALBUM_IDS = "SELECT a.id FROM local_albums a WHERE "
         + (owned_album!("a")) + " ORDER BY a.created_at DESC, a.id DESC LIMIT ?";
     /// Owned albums per decade, oldest first, walking
     /// `idx_local_albums_release_sort_newest` for dated rows.
-    pub(super) DECADES = "SELECT (" + ALBUM_RELEASE_YEAR + " / 10 * 10) AS decade, \
+    pub DECADES = "SELECT (" + ALBUM_RELEASE_YEAR + " / 10 * 10) AS decade, \
         COUNT(*) AS album_count FROM local_albums a \
         WHERE a.retired_into_album_id IS NULL AND a.has_indexed_track = 1 \
         AND " + ALBUM_RELEASE_KEY + " > '' \
         GROUP BY decade ORDER BY decade ASC";
     /// Newest owned album in `[?1, ?2)` carrying local artwork, walking
     /// `idx_local_albums_release_sort_newest` and stopping at the first match.
-    pub(super) DECADE_COVER_LOCAL = "SELECT a.id FROM local_albums a \
+    pub DECADE_COVER_LOCAL = "SELECT a.id FROM local_albums a \
         WHERE a.retired_into_album_id IS NULL AND a.has_indexed_track = 1 \
         AND " + ALBUM_RELEASE_KEY + " >= printf('%04d', ?1) \
         AND " + ALBUM_RELEASE_KEY + " < printf('%04d', ?2) \
@@ -545,7 +520,7 @@ droppedneedle_kernel::sql! {
         LIMIT 1";
     /// Newest owned album in `[?1, ?2)` linked to a MusicBrainz release group,
     /// walking `idx_local_albums_release_sort_newest` and stopping at the first match.
-    pub(super) DECADE_COVER_GROUP = "SELECT a.id FROM local_albums a \
+    pub DECADE_COVER_GROUP = "SELECT a.id FROM local_albums a \
         WHERE a.retired_into_album_id IS NULL AND a.has_indexed_track = 1 \
         AND " + ALBUM_RELEASE_KEY + " >= printf('%04d', ?1) \
         AND " + ALBUM_RELEASE_KEY + " < printf('%04d', ?2) \
@@ -558,7 +533,7 @@ droppedneedle_kernel::sql! {
         LIMIT 1";
 
     /// One track's columns over [`TRACK_JOINS`].
-    pub(crate) fragment TRACK_COLUMNS = (concat!(
+    pub fragment TRACK_COLUMNS = (concat!(
         "t.id AS id, t.title AS title, \
          t.local_album_id AS album_id, t.album_title AS album_title, \
          COALESCE(t.artist_name, '') AS artist_name, \
@@ -586,9 +561,9 @@ droppedneedle_kernel::sql! {
     /// row, so pages keep walking their driving index. The track artist's
     /// MusicBrainz id falls back to the album artist's when the track
     /// carries no credit.
-    pub(crate) fragment TRACK_JOINS = "FROM local_tracks t " + TRACK_LOOKUPS;
+    pub fragment TRACK_JOINS = "FROM local_tracks t " + TRACK_LOOKUPS;
     /// The lookups of [`TRACK_JOINS`] after the track table `t`.
-    pub(crate) fragment TRACK_LOOKUPS = "LEFT JOIN local_track_artists ta \
+    pub fragment TRACK_LOOKUPS = "LEFT JOIN local_track_artists ta \
             ON ta.local_track_id = t.id AND ta.position = 0 \
         LEFT JOIN local_album_artwork w ON w.local_album_id = t.local_album_id \
         LEFT JOIN local_albums tal ON tal.id = t.local_album_id \
@@ -609,7 +584,7 @@ droppedneedle_kernel::sql! {
     /// [`rated_within!`]'s binds, then the lossless codec filter (`? IS NULL`,
     /// the comma-wrapped lossless codec list, and `1` for lossless or `0` for
     /// lossy).
-    pub(crate) fragment TRACK_SCOPE = " AND (? IS NULL OR t.local_album_id = ?) \
+    pub fragment TRACK_SCOPE = " AND (? IS NULL OR t.local_album_id = ?) \
         AND (? IS NULL OR EXISTS (SELECT 1 FROM local_track_artists x \
         WHERE x.local_track_id = t.id AND x.local_artist_id = ?)) \
         AND (? IS NULL OR EXISTS (SELECT 1 FROM local_track_genres g \
@@ -618,14 +593,14 @@ droppedneedle_kernel::sql! {
         AND (? IS NULL OR " + (rated_within!("track", "t.id")) + ") \
         AND (? IS NULL OR (instr(?, ',' || LOWER(" + (track_codec!("t")) + ") || ',') > 0) = ?)";
     /// A live track `t`: indexed, on a live album.
-    pub(crate) fragment LIVE_TRACK = (live_track!("t"));
+    pub fragment LIVE_TRACK = (live_track!("t"));
     /// [`LIVE_TRACK`] for a walk over many tracks' keys. An album is emptied
     /// before it is retired, so a retired album almost never holds an
     /// indexed track; while none does, the album probe is skipped and the
     /// walk reads its index alone, never a track's row. `>= ''` is every
     /// retired album (the column is text) and seeks its index, where
     /// `IS NOT NULL` would scan the albums.
-    pub(crate) fragment LIVE_TRACK_WALK = (concat!(
+    pub fragment LIVE_TRACK_WALK = (concat!(
         "t.availability = 'indexed' AND (NOT EXISTS (SELECT 1 FROM local_albums ra \
          CROSS JOIN local_tracks rt ON rt.local_album_id = ra.id \
          AND rt.availability = 'indexed' WHERE ra.retired_into_album_id >= '') OR ",
@@ -634,23 +609,23 @@ droppedneedle_kernel::sql! {
     ));
     /// The track list's text filter as a substring match, after the live
     /// test: the pattern four times.
-    pub(crate) fragment TRACK_TEXT_LIKE = " AND (? IS NULL OR t.title_folded LIKE ? ESCAPE '\\' \
+    pub fragment TRACK_TEXT_LIKE = " AND (? IS NULL OR t.title_folded LIKE ? ESCAPE '\\' \
         OR t.artist_name_folded LIKE ? ESCAPE '\\' \
         OR t.album_title_folded LIKE ? ESCAPE '\\')";
     /// The track list's text filter as a substring match on live tracks.
-    pub(crate) fragment TRACK_LIKE = LIVE_TRACK + TRACK_TEXT_LIKE;
+    pub fragment TRACK_LIKE = LIVE_TRACK + TRACK_TEXT_LIKE;
     /// Tracks whose text matches an FTS expression. The FTS rowid is the
     /// track's `search_key`.
-    pub(crate) fragment TRACK_TEXT_MATCH =
+    pub fragment TRACK_TEXT_MATCH =
         "t.search_key IN (SELECT rowid FROM local_tracks_fts WHERE local_tracks_fts MATCH ?)";
     /// One short word that must appear in the title, artist or album.
-    pub(crate) fragment TRACK_WORD_LIKE = " AND (t.title_folded LIKE ? ESCAPE '\\' \
+    pub fragment TRACK_WORD_LIKE = " AND (t.title_folded LIKE ? ESCAPE '\\' \
         OR t.artist_name_folded LIKE ? ESCAPE '\\' OR t.album_title_folded LIKE ? ESCAPE '\\')";
     /// True when any track text matches an FTS expression.
-    pub(crate) fragment TRACK_MISS_ORACLE =
+    pub fragment TRACK_MISS_ORACLE =
         "SELECT EXISTS(SELECT 1 FROM local_tracks_fts WHERE local_tracks_fts MATCH ?)";
     /// The miss oracle: no match means an empty page whatever else narrows.
-    pub(crate) TRACK_MISS = TRACK_MISS_ORACLE;
+    pub TRACK_MISS = TRACK_MISS_ORACLE;
     /// A page of the track list on the substring match.
     family TRACK_PAGE_LIKE = track_page_like;
     /// A page of the track list on the FTS index, with its short words.
@@ -665,13 +640,13 @@ droppedneedle_kernel::sql! {
     /// How many tracks each letter files on the FTS index.
     family TRACK_LETTERS_WORDS = track_letters_words;
     /// The track list's total on the substring match.
-    pub(super) TRACK_COUNT_LIKE = "SELECT COUNT(*) FROM local_tracks t WHERE " + TRACK_LIKE
+    pub TRACK_COUNT_LIKE = "SELECT COUNT(*) FROM local_tracks t WHERE " + TRACK_LIKE
         + TRACK_SCOPE;
     /// The track list's total on the FTS index.
     family TRACK_COUNT_WORDS = track_count_words;
     /// One user's (bound) favourite tracks `t`, read from the favourites
     /// `fav` first: a handful of hearts never walks the whole catalog.
-    pub(crate) fragment FAVORITE_TRACKS = "catalog_user_favorites fav CROSS JOIN local_tracks t \
+    pub fragment FAVORITE_TRACKS = "catalog_user_favorites fav CROSS JOIN local_tracks t \
         ON t.id = fav.item_id AND fav.item_kind = 'track' AND fav.user_id = ?";
     /// A page of a user's favourite tracks on the substring match, the user
     /// bound first.
@@ -680,28 +655,28 @@ droppedneedle_kernel::sql! {
     /// first.
     family FAVORITE_TRACK_PAGE_WORDS = favorite_track_page_words;
     /// How many of the track list a user favorited on the substring match.
-    pub(super) FAVORITE_TRACK_COUNT_LIKE = "SELECT COUNT(*) FROM " + FAVORITE_TRACKS + " WHERE "
+    pub FAVORITE_TRACK_COUNT_LIKE = "SELECT COUNT(*) FROM " + FAVORITE_TRACKS + " WHERE "
         + TRACK_LIKE + TRACK_SCOPE;
     /// How many of the track list a user favorited on the FTS index.
     family FAVORITE_TRACK_COUNT_WORDS = favorite_track_count_words;
     /// Every indexed track, from the maintained per-format totals.
-    pub(super) TRACK_TOTAL = "SELECT COALESCE(SUM(indexed_tracks), 0) \
+    pub TRACK_TOTAL = "SELECT COALESCE(SUM(indexed_tracks), 0) \
         FROM catalog_track_format_stats";
     /// One live track by the id it has now.
-    pub(crate) TRACK_BY_ID = "SELECT " + TRACK_COLUMNS + " " + TRACK_JOINS
+    pub TRACK_BY_ID = "SELECT " + TRACK_COLUMNS + " " + TRACK_JOINS
         + " WHERE t.id = (" + CURRENT_TRACK + ") AND " + LIVE_TRACK;
     /// Whether one live track's file carries lyrics.
-    pub(crate) TRACK_HAS_LYRICS = "SELECT EXISTS (SELECT 1 FROM local_tracks t \
+    pub TRACK_HAS_LYRICS = "SELECT EXISTS (SELECT 1 FROM local_tracks t \
         JOIN local_track_lyrics l ON l.local_track_id = t.id \
         WHERE t.id = (" + CURRENT_TRACK + ") AND " + LIVE_TRACK + ")";
     /// The identity of every live track, for matching an imported
     /// playlist: id, root-relative path, folded title, folded artist and
     /// folded album.
-    pub(crate) IMPORT_TRACKS = "SELECT t.id, t.relative_path, t.title_folded, \
+    pub IMPORT_TRACKS = "SELECT t.id, t.relative_path, t.title_folded, \
          t.artist_name_folded, t.album_title_folded FROM local_tracks t \
          WHERE " + LIVE_TRACK;
     /// One live track as the playlist import matches it.
-    pub(crate) row ImportTrack for [IMPORT_TRACKS] {
+    pub row ImportTrack for [IMPORT_TRACKS] {
         id: String,
         relative_path: String,
         title_folded: String,
@@ -709,11 +684,11 @@ droppedneedle_kernel::sql! {
         album_title_folded: String,
     }
     /// A page of an album's indexed tracks, disc and track order.
-    pub(crate) ALBUM_TRACKS = "SELECT " + TRACK_COLUMNS + " " + TRACK_JOINS
+    pub ALBUM_TRACKS = "SELECT " + TRACK_COLUMNS + " " + TRACK_JOINS
         + " WHERE t.local_album_id = ? AND t.availability = 'indexed' \
         ORDER BY t.disc_number ASC, t.track_number ASC, t.id ASC LIMIT ? OFFSET ?";
     /// How many indexed tracks an album holds.
-    pub(crate) ALBUM_TRACK_COUNT = "SELECT COUNT(*) FROM local_tracks t \
+    pub ALBUM_TRACK_COUNT = "SELECT COUNT(*) FROM local_tracks t \
         WHERE t.local_album_id = ? AND t.availability = 'indexed'";
     /// The indexed tracks of several albums, by album, disc and track.
     family ALBUM_TRACKS_IN = album_tracks_in;
@@ -724,7 +699,7 @@ droppedneedle_kernel::sql! {
     /// indexed tracks and art of its own.
     family ARTIST_ART_IN = artist_art_in;
     /// Genres by track count, name tiebreak.
-    pub(super) GENRES = "SELECT g.folded_name AS folded_name, MIN(g.name) AS name, \
+    pub GENRES = "SELECT g.folded_name AS folded_name, MIN(g.name) AS name, \
         COUNT(*) AS track_count, COUNT(DISTINCT t.local_album_id) AS album_count \
         FROM local_track_genres g \
         JOIN local_tracks t ON t.id = g.local_track_id AND " + LIVE_TRACK + " \
@@ -735,26 +710,26 @@ droppedneedle_kernel::sql! {
     /// One artist's identity columns over [`ARTIST_JOINS`]. Counts come
     /// from the grouped passes, so a page pays one pass, not a correlated
     /// subquery per row.
-    pub(crate) fragment ARTIST_COLUMNS = "r.id AS id, r.display_name AS name, \
+    pub fragment ARTIST_COLUMNS = "r.id AS id, r.display_name AS name, \
         e.provider_artist_id AS artist_mbid, (e.local_artist_id IS NOT NULL) AS linked, \
         r.created_at / 1000.0 AS date_added, " + ARTIST_DISAMBIGUATION;
     /// MusicBrainz's note on artist `r`'s linked artist (`e`), as
     /// identification stored it, while another live ordinary record has
     /// the same folded name: what tells two of one name apart.
-    pub(crate) fragment ARTIST_DISAMBIGUATION = "(SELECT NULLIF(c.disambiguation, '') \
+    pub fragment ARTIST_DISAMBIGUATION = "(SELECT NULLIF(c.disambiguation, '') \
         FROM library_identify_artist_id_checks c WHERE c.artist_mbid = lower(e.provider_artist_id) \
         AND EXISTS (SELECT 1 FROM local_artists o WHERE o.folded_name = r.folded_name \
          AND o.id <> r.id AND o.retired_into_artist_id IS NULL \
          AND o.kind <> 'various_artists')) AS disambiguation";
     /// The artist projection's joins.
-    pub(crate) fragment ARTIST_JOINS = "FROM local_artists r " + ARTIST_IDENTITY;
+    pub fragment ARTIST_JOINS = "FROM local_artists r " + ARTIST_IDENTITY;
     /// The artist `r`'s MusicBrainz link, `e`.
-    pub(crate) fragment ARTIST_IDENTITY = (concat!(
+    pub fragment ARTIST_IDENTITY = (concat!(
         "LEFT JOIN local_artist_external_identities e ON e.local_artist_id = r.id AND ",
         musicbrainz!("e")
     ));
     /// Artists leading at least one owned album (primary or co-credited).
-    pub(crate) fragment LED_PREDICATE = (concat!(
+    pub fragment LED_PREDICATE = (concat!(
         "(EXISTS (SELECT 1 FROM local_albums la WHERE la.album_artist_id = r.id AND ",
         owned_album!("la"),
         ") OR EXISTS (SELECT 1 FROM local_album_artists laa \
@@ -767,7 +742,7 @@ droppedneedle_kernel::sql! {
     /// one, or leading an owned album. The unary plus on `availability`
     /// keeps the track probe on the artist's credits, not a walk over
     /// every indexed track.
-    pub(crate) fragment CREDITED_PREDICATE = (concat!(
+    pub fragment CREDITED_PREDICATE = (concat!(
         "(EXISTS (SELECT 1 FROM local_album_artists laa \
          JOIN local_albums lca ON lca.id = laa.local_album_id \
          WHERE laa.local_artist_id = r.id AND ",
@@ -784,11 +759,11 @@ droppedneedle_kernel::sql! {
     ));
     /// Artists appearing on a live album someone else leads, as the kept
     /// credit pairs count them and the contributor card shows.
-    pub(crate) fragment APPEARS_PREDICATE = "EXISTS (SELECT 1 FROM library_artist_album_credits pa \
+    pub fragment APPEARS_PREDICATE = "EXISTS (SELECT 1 FROM library_artist_album_credits pa \
          WHERE pa.local_artist_id = r.id AND pa.appearance = 1)";
     /// Artists leading an album or credited on a live track, with the
     /// leading half written `(LED)`.
-    pub(crate) fragment WITH_MUSIC_PREDICATE = (concat!(
+    pub fragment WITH_MUSIC_PREDICATE = (concat!(
         "((LED) OR EXISTS (SELECT 1 \
          FROM local_track_artists lta JOIN local_tracks lt ON lt.id = lta.local_track_id \
          WHERE lta.local_artist_id = r.id AND ",
@@ -810,24 +785,24 @@ droppedneedle_kernel::sql! {
     family ARTIST_CREDIT_COUNTS = artist_credit_counts;
     /// Credited, leading and contributing artists among the trigger-kept
     /// `library_artist_counts` rows read.
-    pub(crate) fragment ARTIST_TOTAL_COLUMNS = "SELECT \
+    pub fragment ARTIST_TOTAL_COLUMNS = "SELECT \
         COUNT(*) AS total, \
         COALESCE(SUM(CASE WHEN s.album_count > 0 THEN 1 ELSE 0 END), 0) AS led, \
         COALESCE(SUM(CASE WHEN s.album_count = 0 OR s.appearance_count > 0 THEN 1 ELSE 0 END), 0) AS contributors ";
     /// Live artists matching the name filter (bound twice).
-    pub(crate) fragment ARTIST_NAME_FILTER = " WHERE r.retired_into_artist_id IS NULL \
+    pub fragment ARTIST_NAME_FILTER = " WHERE r.retired_into_artist_id IS NULL \
         AND (? IS NULL OR r.folded_name LIKE ? ESCAPE '\\')";
     /// The artist list's totals: credited, leading and contributing artists
     /// matching the name filter (bound twice).
-    pub(super) ARTIST_TOTALS = ARTIST_TOTAL_COLUMNS
+    pub ARTIST_TOTALS = ARTIST_TOTAL_COLUMNS
         + "FROM library_artist_counts s WHERE (? IS NULL OR s.folded_name LIKE ? ESCAPE '\\')";
     /// One user's (bound) favourite artists `r`, read from the favourites
     /// `fav` first.
-    pub(crate) fragment FAVORITE_ARTISTS = "catalog_user_favorites fav CROSS JOIN local_artists r \
+    pub fragment FAVORITE_ARTISTS = "catalog_user_favorites fav CROSS JOIN local_artists r \
         ON r.id = fav.item_id AND fav.item_kind = 'artist' AND fav.user_id = ?";
     /// The artist list's totals among a user's favourites: the user, then
     /// the name filter.
-    pub(super) FAVORITE_ARTIST_TOTALS = ARTIST_TOTAL_COLUMNS
+    pub FAVORITE_ARTIST_TOTALS = ARTIST_TOTAL_COLUMNS
         + "FROM catalog_user_favorites fav \
          CROSS JOIN library_artist_counts s ON s.local_artist_id = fav.item_id \
          WHERE fav.item_kind = 'artist' AND fav.user_id = ? \
@@ -845,7 +820,7 @@ droppedneedle_kernel::sql! {
     /// How many artists of a scope each letter files, by name.
     family ARTIST_LETTERS = artist_letters;
     /// One letter and the rows it files, from a letters statement.
-    pub(crate) row LetterCount for family [
+    pub row LetterCount for family [
         album_letters,
         track_letters_like,
         track_letters_words,
@@ -855,14 +830,14 @@ droppedneedle_kernel::sql! {
         counted: i64,
     }
     /// One live artist by id.
-    pub(crate) ARTIST_BY_ID = "SELECT " + ARTIST_COLUMNS + " " + ARTIST_JOINS
+    pub ARTIST_BY_ID = "SELECT " + ARTIST_COLUMNS + " " + ARTIST_JOINS
         + " WHERE r.id = ? AND r.retired_into_artist_id IS NULL";
 
     /// Library totals: owned albums, every credited artist, and the
     /// maintained track totals. Uses `owned_album_indexed!` so SQLite
     /// counts the covering partial index `idx_local_albums_owned_leader`
     /// instead of scanning `local_albums`.
-    pub(super) STATS = "SELECT (SELECT COUNT(*) FROM local_albums a WHERE "
+    pub STATS = "SELECT (SELECT COUNT(*) FROM local_albums a WHERE "
         + (owned_album_indexed!("a")) + ") AS albums, \
         (SELECT COUNT(*) FROM library_artist_counts) AS artists, \
         (SELECT COALESCE(SUM(indexed_tracks), 0) \
@@ -872,11 +847,11 @@ droppedneedle_kernel::sql! {
     /// Indexed tracks, and the folders holding at least one, across every
     /// library folder. `rtrim` with the path's own non-slash characters
     /// cuts the file name off, leaving the folder.
-    pub(crate) PLAYABLE_COUNTS = "SELECT COALESCE(SUM(tracks), 0), COUNT(*) FROM \
+    pub PLAYABLE_COUNTS = "SELECT COALESCE(SUM(tracks), 0), COUNT(*) FROM \
         (SELECT COUNT(*) AS tracks FROM local_tracks WHERE availability = 'indexed' \
          GROUP BY root_id, rtrim(relative_path, replace(relative_path, '/', '')))";
     /// Indexed tracks per format, the zero rows left out as GROUP BY would.
-    pub(super) STATS_FORMATS = "SELECT file_format AS format, indexed_tracks AS total \
+    pub STATS_FORMATS = "SELECT file_format AS format, indexed_tracks AS total \
         FROM catalog_track_format_stats WHERE indexed_tracks > 0";
     /// Review, Check albums, local-only and last-scan totals; `to_check`
     /// counts each album once, whichever of the three lists it is on. Local-only
@@ -884,7 +859,7 @@ droppedneedle_kernel::sql! {
     /// nothing fits and albums flagged as looking wrong are listed albums
     /// with that state, as the Check albums tabs list them; the last scan
     /// is the newest completed run.
-    pub(crate) STATS_EXTRAS = "SELECT \
+    pub STATS_EXTRAS = "SELECT \
         (SELECT COUNT(*) FROM library_identify_reviews r JOIN local_albums a \
          ON a.id = r.local_album_id WHERE r.state = 'pending' AND " + (owned_album!("a")) + ") \
          AS reviews, \
@@ -908,11 +883,11 @@ droppedneedle_kernel::sql! {
     /// Which of a page of ids a user favorited, for one kind.
     family FAVORITES_IN = favorites_in;
     /// Total plays recorded by one user, via the covering user-played index.
-    pub(crate) USER_PLAY_COUNT = "SELECT COUNT(*) FROM library_play_history WHERE user_id = ?1";
+    pub USER_PLAY_COUNT = "SELECT COUNT(*) FROM library_play_history WHERE user_id = ?1";
     /// Whether artist `?1` (lowercased MusicBrainz id) already has a kept
     /// discography in SQLite - either cached rows in `catalog_artist_albums`
     /// or a completed `albums` fetch in `catalog_fact_fetches`.
-    pub(crate) ARTIST_GAP_LISTED = "SELECT EXISTS (SELECT 1 FROM catalog_artist_albums \
+    pub ARTIST_GAP_LISTED = "SELECT EXISTS (SELECT 1 FROM catalog_artist_albums \
         WHERE artist_mbid = lower(?1)) \
         OR EXISTS (SELECT 1 FROM catalog_fact_fetches \
             WHERE artist_mbid = lower(?1) AND kind = 'albums' \
@@ -920,7 +895,7 @@ droppedneedle_kernel::sql! {
     /// Cached release groups for artist `?1` (lowercased MusicBrainz id) that
     /// the library does not own, in cached discography order, capped at `?2`.
     /// Reads strictly from cached SQLite rows and never records a want.
-    pub(crate) ARTIST_GAP_ALBUMS = "SELECT c.release_group_mbid AS release_group_mbid, \
+    pub ARTIST_GAP_ALBUMS = "SELECT c.release_group_mbid AS release_group_mbid, \
         c.title AS title, c.artist_name AS artist_name, \
         c.primary_type AS primary_type, c.secondary_types AS secondary_types, \
         c.credited_artist_mbids AS credited_artist_mbids, \
@@ -935,7 +910,7 @@ droppedneedle_kernel::sql! {
         + (owns_group!("= lower(c.release_group_mbid)"))
         + ") \
         ORDER BY c.position ASC, c.release_group_mbid ASC LIMIT ?2";
-    pub(crate) row ArtistGapRow for [ARTIST_GAP_ALBUMS] {
+    pub row ArtistGapRow for [ARTIST_GAP_ALBUMS] {
         release_group_mbid: String,
         title: String,
         artist_name: String,
@@ -950,16 +925,16 @@ droppedneedle_kernel::sql! {
     /// The live album a local id or alias names now: the album itself while
     /// it is live, else the album its alias points at (every merge points
     /// older aliases at the survivor), else the album it was retired into.
-    pub(crate) CURRENT_ALBUM = "SELECT id FROM (" + ALBUM_ITSELF + " \
+    pub CURRENT_ALBUM = "SELECT id FROM (" + ALBUM_ITSELF + " \
         UNION ALL SELECT b.id, 1 FROM local_album_aliases x \
          JOIN local_albums b ON b.id = x.local_album_id \
          WHERE x.alias = lower(?1) AND b.retired_into_album_id IS NULL \
         UNION ALL " + ALBUM_RETIRED_INTO + ") ORDER BY rank LIMIT 1";
     /// The album `?1` names while it is live, ranked first.
-    pub(crate) fragment ALBUM_ITSELF = "SELECT id, 0 AS rank FROM local_albums \
+    pub fragment ALBUM_ITSELF = "SELECT id, 0 AS rank FROM local_albums \
         WHERE id = ?1 AND retired_into_album_id IS NULL";
     /// The live album `?1` was retired into, ranked after its aliases.
-    pub(crate) fragment ALBUM_RETIRED_INTO = "SELECT b.id, 2 FROM local_albums a \
+    pub fragment ALBUM_RETIRED_INTO = "SELECT b.id, 2 FROM local_albums a \
         JOIN local_albums b ON b.id = a.retired_into_album_id \
         WHERE a.id = ?1 AND b.retired_into_album_id IS NULL";
     /// [`CURRENT_ALBUM`] for a list of identifiers at once: each asked
@@ -969,7 +944,7 @@ droppedneedle_kernel::sql! {
     /// [`CURRENT_ALBUM`]. An artist merge never repoints
     /// `retired_into_artist_id` of artists merged earlier, so the alias
     /// comes before it.
-    pub(crate) CURRENT_ARTIST = "SELECT id FROM ( \
+    pub CURRENT_ARTIST = "SELECT id FROM ( \
         SELECT id, 0 AS rank FROM local_artists WHERE id = ?1 AND retired_into_artist_id IS NULL \
         UNION ALL SELECT r.id, 1 FROM local_artist_aliases x \
          JOIN local_artists r ON r.id = x.local_artist_id \
@@ -979,22 +954,22 @@ droppedneedle_kernel::sql! {
          WHERE a.id = ?1 AND r.retired_into_artist_id IS NULL) \
         ORDER BY rank LIMIT 1";
     /// The track a local id names now, or the id itself.
-    pub(crate) CURRENT_TRACK_ID = CURRENT_TRACK;
+    pub CURRENT_TRACK_ID = CURRENT_TRACK;
     /// The live artist linked to one MusicBrainz artist id, by the lowercase
     /// expression index.
-    pub(crate) ARTIST_FOR_MBID = "SELECT r.id FROM local_artist_external_identities e \
+    pub ARTIST_FOR_MBID = "SELECT r.id FROM local_artist_external_identities e \
         JOIN local_artists r ON r.id = e.local_artist_id \
         WHERE e.provider = 'musicbrainz' AND lower(e.provider_artist_id) = lower(?1) \
         AND r.retired_into_artist_id IS NULL ORDER BY r.id LIMIT 1";
     /// The live artist linked to each MusicBrainz artist id in the JSON
     /// array `?1`, compared without case: the id lowercased and the
     /// artist, the first by id where several carry it.
-    pub(crate) ARTISTS_FOR_MBIDS = "SELECT lower(e.provider_artist_id) AS mbid, MIN(r.id) AS artist_id \
+    pub ARTISTS_FOR_MBIDS = "SELECT lower(e.provider_artist_id) AS mbid, MIN(r.id) AS artist_id \
         FROM local_artist_external_identities e JOIN local_artists r ON r.id = e.local_artist_id \
         WHERE e.provider = 'musicbrainz' \
         AND lower(e.provider_artist_id) IN (SELECT lower(value) FROM json_each(?1)) \
         AND r.retired_into_artist_id IS NULL GROUP BY lower(e.provider_artist_id)";
-    pub(crate) row ArtistForMbid for [ARTISTS_FOR_MBIDS] {
+    pub row ArtistForMbid for [ARTISTS_FOR_MBIDS] {
         mbid: String,
         artist_id: String,
     }
@@ -1009,11 +984,11 @@ droppedneedle_kernel::sql! {
     /// The asked recordings (lowercase) an indexed library track is.
     family OWNED_RECORDINGS = owned_recordings_in;
     /// The album one release group (`?1`, lowercase) opens, owned or not.
-    pub(crate) LIVE_COPY_BY_GROUP = (copy_of_group!("= ?1"));
+    pub LIVE_COPY_BY_GROUP = (copy_of_group!("= ?1"));
     /// Owned albums titled `?1` by `?2` (both folded) that have no
     /// MusicBrainz match row, oldest first, three at most: the name match
     /// import's local-only twin check makes, kept to unlinked albums.
-    pub(crate) UNLINKED_COPIES = "SELECT a.id AS id, a.title AS title, \
+    pub UNLINKED_COPIES = "SELECT a.id AS id, a.title AS title, \
         (SELECT COUNT(*) FROM local_tracks t WHERE " + (album_track!("t", "a.id")) + ") \
         AS track_count, a.primary_format AS format \
         FROM local_albums a WHERE " + (owned_album!("a")) + " \
@@ -1022,7 +997,7 @@ droppedneedle_kernel::sql! {
         WHERE e.local_album_id = a.id AND " + (musicbrainz!("e")) + ") \
         ORDER BY a.created_at, a.id LIMIT 3";
     /// One unlinked copy: id, title, indexed tracks and primary format.
-    pub(crate) row UnlinkedCopyRow for [UNLINKED_COPIES] {
+    pub row UnlinkedCopyRow for [UNLINKED_COPIES] {
         id: String,
         title: String,
         track_count: i64,
@@ -1031,7 +1006,7 @@ droppedneedle_kernel::sql! {
 
     /// Every identified artist credited on an owned album: lowercase MBID
     /// and display name, by name.
-    pub(crate) IDENTIFIED_ARTISTS = "SELECT lower(e.provider_artist_id), \
+    pub IDENTIFIED_ARTISTS = "SELECT lower(e.provider_artist_id), \
         MIN(a.display_name) FROM local_artist_external_identities e \
         JOIN local_artists a ON a.id = e.local_artist_id \
         JOIN local_album_artists credit ON credit.local_artist_id = e.local_artist_id \
@@ -1040,7 +1015,7 @@ droppedneedle_kernel::sql! {
         + (owned_album!("b")) + " GROUP BY lower(e.provider_artist_id) ORDER BY 2";
     /// Identified artists credited on an owned album that was added or
     /// identified at or after `?1` (unix ms).
-    pub(crate) IDENTIFIED_ARTISTS_SINCE = "SELECT lower(e.provider_artist_id), \
+    pub IDENTIFIED_ARTISTS_SINCE = "SELECT lower(e.provider_artist_id), \
         MIN(a.display_name) FROM local_artist_external_identities e \
         JOIN local_artists a ON a.id = e.local_artist_id \
         JOIN local_album_artists credit ON credit.local_artist_id = e.local_artist_id \
@@ -1051,13 +1026,13 @@ droppedneedle_kernel::sql! {
         GROUP BY lower(e.provider_artist_id) ORDER BY 2";
     /// Every identified owned album: lowercase release group, title and
     /// album artist name.
-    pub(crate) IDENTIFIED_ALBUMS = "SELECT lower(e.release_group_mbid), MIN(b.title), \
+    pub IDENTIFIED_ALBUMS = "SELECT lower(e.release_group_mbid), MIN(b.title), \
         MIN(COALESCE(b.album_artist_name, '')) \
         FROM local_album_external_identities e \
         JOIN local_albums b ON b.id = e.local_album_id WHERE " + (musicbrainz!("e"))
         + " AND " + (owned_album!("b")) + " GROUP BY lower(e.release_group_mbid) ORDER BY 3, 2";
     /// Identified owned albums added or identified at or after `?1` (unix ms).
-    pub(crate) IDENTIFIED_ALBUMS_SINCE = "SELECT lower(e.release_group_mbid), MIN(b.title), \
+    pub IDENTIFIED_ALBUMS_SINCE = "SELECT lower(e.release_group_mbid), MIN(b.title), \
         MIN(COALESCE(b.album_artist_name, '')) \
         FROM local_album_external_identities e \
         JOIN local_albums b ON b.id = e.local_album_id WHERE " + (musicbrainz!("e"))
@@ -1066,25 +1041,25 @@ droppedneedle_kernel::sql! {
         GROUP BY lower(e.release_group_mbid) ORDER BY 3, 2";
     /// Whether an artist (lowercase MBID) appears on a live album someone
     /// else leads, from the trigger-kept `library_artist_counts`.
-    pub(crate) ARTIST_APPEARS = "SELECT 1 FROM local_artist_external_identities e \
+    pub ARTIST_APPEARS = "SELECT 1 FROM local_artist_external_identities e \
         JOIN library_artist_counts s ON s.local_artist_id = e.local_artist_id \
         WHERE lower(e.provider_artist_id) = ? AND " + (musicbrainz!("e"))
         + " AND s.appearance_count > 0 LIMIT 1";
     /// Every owned release group, lowercase and sorted.
-    pub(crate) OWNED_GROUPS = "SELECT DISTINCT group_mbid FROM (" + (all_owners!())
+    pub OWNED_GROUPS = "SELECT DISTINCT group_mbid FROM (" + (all_owners!())
         + ") ORDER BY 1";
     /// Request statuses that count as requested on catalog pages: open, not
     /// finished.
-    pub(crate) fragment OPEN_STATUS = "status IN ('pending','downloading','queued','awaiting_approval')";
+    pub fragment OPEN_STATUS = "status IN ('pending','downloading','queued','awaiting_approval')";
     /// An open album request.
-    pub(crate) fragment OPEN_REQUEST = "request_kind = 'album' AND " + OPEN_STATUS;
+    pub fragment OPEN_REQUEST = "request_kind = 'album' AND " + OPEN_STATUS;
     /// The album MBIDs among a list with an open request.
     family REQUESTED_IN = requested_in;
     /// The recording MBIDs among a list with an open request. A song's
     /// ledger key is its MBID behind `track:`.
     family REQUESTED_TRACKS_IN = requested_tracks_in;
     /// The live local artist behind one lowercase MBID.
-    pub(crate) LOCAL_ARTIST = "SELECT a.display_name FROM local_artist_external_identities e \
+    pub LOCAL_ARTIST = "SELECT a.display_name FROM local_artist_external_identities e \
         JOIN local_artists a ON a.id = e.local_artist_id \
         WHERE e.provider = 'musicbrainz' AND a.retired_into_artist_id IS NULL \
         AND lower(e.provider_artist_id) = ? LIMIT 1";
@@ -1092,7 +1067,7 @@ droppedneedle_kernel::sql! {
     /// its match row ([`owns_group!`]), newest first: the lowercase group,
     /// and the title and year of its oldest owning copy, one row per group.
     /// The bare columns come from the row `MIN(b.created_at)` picks.
-    pub(crate) LOCAL_ARTIST_ALBUMS = "SELECT release_group_mbid, title, year FROM ( \
+    pub LOCAL_ARTIST_ALBUMS = "SELECT release_group_mbid, title, year FROM ( \
         SELECT lower(e.release_group_mbid) AS release_group_mbid, b.title AS title, \
         CAST(substr(b.release_sort_date, 1, 4) AS INTEGER) AS year, \
         b.title_folded AS title_folded, MIN(b.created_at) \
@@ -1123,7 +1098,7 @@ droppedneedle_kernel::sql! {
     /// artist's credits by key, as in [`ARTIST_APPEARS`].
     family ARTIST_SONGS = super::view::sql::artist_songs;
     /// [`ARTIST_SONGS`] up to the album rule.
-    pub(crate) fragment ARTIST_SONGS_FROM = "SELECT title, recording_mbid, release_group_mbid, album_title, \
+    pub fragment ARTIST_SONGS_FROM = "SELECT title, recording_mbid, release_group_mbid, album_title, \
         disc_number, track_number, own_album FROM (SELECT t.title AS title, "
         + (recording_mbid!("ti", "t")) + " AS recording_mbid, \
         CASE WHEN EXISTS (SELECT 1 FROM (" + (owns_group!("= lower(e.release_group_mbid)"))
@@ -1146,9 +1121,9 @@ droppedneedle_kernel::sql! {
         + " WHERE lower(ae.provider_artist_id) = ? AND " + (musicbrainz!("ae"))
         + " AND " + (owned_album!("b")) + " AND t.availability = 'indexed'";
     /// [`ARTIST_SONGS`] after the album rule.
-    pub(crate) fragment ARTIST_SONGS_ORDER = ") WHERE release_group_mbid IS NOT NULL \
+    pub fragment ARTIST_SONGS_ORDER = ") WHERE release_group_mbid IS NOT NULL \
         ORDER BY own_album DESC, year IS NULL, year, album_id, disc_number, track_number";
-    pub(crate) row ArtistSongColumns for family [super::view::sql::artist_songs] {
+    pub row ArtistSongColumns for family [super::view::sql::artist_songs] {
         title: String,
         recording_mbid: Option<String>,
         release_group_mbid: String,
@@ -1160,23 +1135,23 @@ droppedneedle_kernel::sql! {
     /// The live copy of one release group (lowercase), with or without
     /// files, for the catalog pages: its id, title, tagged album artist,
     /// release date, album artist MBID and whether it has files.
-    pub(crate) LOCAL_ALBUM = "SELECT a.id, a.title, COALESCE(a.album_artist_name, ''), "
+    pub LOCAL_ALBUM = "SELECT a.id, a.title, COALESCE(a.album_artist_name, ''), "
         + ALBUM_RELEASE_DATE + ", (SELECT ae.provider_artist_id FROM local_artist_external_identities ae \
          WHERE ae.local_artist_id = a.album_artist_id AND " + (musicbrainz!("ae"))
         + "), a.has_indexed_track FROM local_albums a WHERE a.id = ("
         + (copy_of_group!("= ?1")) + ")";
     /// The catalog pages' tracks of one album: disc, track and title order.
-    pub(crate) LOCAL_ALBUM_TRACKS = "SELECT " + TRACK_COLUMNS + " " + TRACK_JOINS
+    pub LOCAL_ALBUM_TRACKS = "SELECT " + TRACK_COLUMNS + " " + TRACK_JOINS
         + " WHERE t.local_album_id = ? AND t.availability = 'indexed' \
         ORDER BY t.disc_number, t.track_number, t.title_folded";
     /// The catalog revision: moves with every write to the catalog, so a
     /// total counted at one revision holds until it moves.
-    pub(crate) CATALOG_REVISION = "SELECT COALESCE((SELECT value \
+    pub CATALOG_REVISION = "SELECT COALESCE((SELECT value \
         FROM library_catalog_revision WHERE singleton = 1), 0)";
     /// The release group the album a local id or alias names now is
     /// identified as, in [`CURRENT_ALBUM`]'s order. A v2 release-group
     /// alias is left out: it is a real MusicBrainz id, asked as one.
-    pub(crate) GROUP_FOR_ALBUM = "SELECT e.release_group_mbid \
+    pub GROUP_FOR_ALBUM = "SELECT e.release_group_mbid \
         FROM local_album_external_identities e WHERE e.local_album_id = ( \
         SELECT id FROM (" + ALBUM_ITSELF + " \
         UNION ALL SELECT b.id, 1 FROM local_album_aliases x \
@@ -1188,7 +1163,7 @@ droppedneedle_kernel::sql! {
 
     /// A player track's columns over [`PLAYER_TRACK_JOINS`]: every tag a
     /// player shows, all genres joined by the unit separator.
-    pub(crate) fragment PLAYER_TRACK_COLUMNS = (concat!(
+    pub fragment PLAYER_TRACK_COLUMNS = (concat!(
         "t.id AS id, t.title AS title, t.local_album_id AS album_id, \
          t.album_title AS album_title, COALESCE(t.artist_name, '') AS artist_name, \
          ta.local_artist_id AS artist_id, a.album_artist_id AS album_artist_id, \
@@ -1215,7 +1190,7 @@ droppedneedle_kernel::sql! {
          EXISTS (SELECT 1 FROM local_track_lyrics l WHERE l.local_track_id = t.id) AS has_lyrics"
     ));
     /// The player track projection's joins.
-    pub(crate) fragment PLAYER_TRACK_JOINS = (concat!(
+    pub fragment PLAYER_TRACK_JOINS = (concat!(
         "FROM local_tracks t \
          JOIN local_albums a ON a.id = t.local_album_id \
          LEFT JOIN local_artists an ON an.id = a.album_artist_id \
@@ -1237,13 +1212,13 @@ droppedneedle_kernel::sql! {
     /// The player projection for the streamable tracks of some recordings.
     family PLAYER_TRACKS_OF_RECORDINGS = player_tracks_of_recordings;
     /// One genre on track `t`, folded: the genre once.
-    pub(crate) fragment TRACK_GENRE_MATCH = "EXISTS (SELECT 1 FROM local_track_genres g \
+    pub fragment TRACK_GENRE_MATCH = "EXISTS (SELECT 1 FROM local_track_genres g \
         WHERE g.local_track_id = t.id AND g.folded_name = ?)";
     /// The player track filters that never steer a plan, written only when
     /// one of them is set, each skipped when its first bind is NULL: the
     /// credited artists as a JSON list twice, the genre twice, the
     /// exact artist name three times.
-    pub(crate) fragment PLAYER_TRACK_SCOPE = " AND (? IS NULL OR EXISTS (SELECT 1 \
+    pub fragment PLAYER_TRACK_SCOPE = " AND (? IS NULL OR EXISTS (SELECT 1 \
         FROM local_track_artists x WHERE x.local_track_id = t.id \
         AND x.local_artist_id IN (SELECT value FROM json_each(?)))) \
         AND (? IS NULL OR " + TRACK_GENRE_MATCH + ") \
@@ -1251,7 +1226,7 @@ droppedneedle_kernel::sql! {
     /// The short words of a search (a JSON list of LIKE patterns), each in
     /// the title, artist or album. A word one column leaves unknown (NULL)
     /// and the others miss is missing, as it is in [`TRACK_WORD_LIKE`].
-    pub(crate) fragment PLAYER_SHORT_WORDS = " AND NOT EXISTS (SELECT 1 FROM json_each(?) w \
+    pub fragment PLAYER_SHORT_WORDS = " AND NOT EXISTS (SELECT 1 FROM json_each(?) w \
         WHERE (t.title_folded LIKE w.value ESCAPE '\\' \
         OR t.artist_name_folded LIKE w.value ESCAPE '\\' \
         OR t.album_title_folded LIKE w.value ESCAPE '\\') IS NOT 1)";
@@ -1261,7 +1236,7 @@ droppedneedle_kernel::sql! {
     /// every track on each page, so it reads the search key twice where the
     /// library list's shuffle reads it six times: a quadratic in the key,
     /// as that one is, at three quarters of the cost per page.
-    pub(crate) fragment PLAYER_SHUFFLE_KEY =
+    pub fragment PLAYER_SHUFFLE_KEY =
         "((t.search_key * ?1 + ?2) % 2147483647 * (t.search_key + ?3)) % 2147483647";
     /// Every streamable track in insertion (`search_key`) order, one page
     /// at an offset: the full-library sync. The keys come from the index
@@ -1269,7 +1244,7 @@ droppedneedle_kernel::sql! {
     /// them in order for each time; nearly every streamable track has
     /// none, and the few that have one are merged in. Only the page's rows
     /// are read for their ids. Binds: limit, offset.
-    pub(crate) fragment PLAYER_NATURAL_PAGE = "SELECT pt.id FROM (\
+    pub fragment PLAYER_NATURAL_PAGE = "SELECT pt.id FROM (\
         SELECT t.search_key AS k FROM local_tracks t \
         WHERE t.availability = 'indexed' AND t.missing_at IS NULL \
         UNION ALL SELECT t.search_key FROM local_tracks t \
@@ -1279,7 +1254,7 @@ droppedneedle_kernel::sql! {
     /// Every streamable track's search key in [`PLAYER_NATURAL_PAGE`]'s
     /// order, from the same index: a deep page's checkpoints are taken
     /// from it.
-    pub(super) PLAYER_NATURAL_KEYS = "SELECT t.search_key FROM local_tracks t \
+    pub PLAYER_NATURAL_KEYS = "SELECT t.search_key FROM local_tracks t \
         WHERE t.availability = 'indexed' AND t.missing_at IS NULL \
         UNION ALL SELECT t.search_key FROM local_tracks t \
         WHERE t.availability = 'indexed' AND t.missing_at IS NOT NULL \
@@ -1287,7 +1262,7 @@ droppedneedle_kernel::sql! {
     /// The lowest and the highest search key, as two rows; none in an
     /// empty library. The bounds over the whole integer range make each
     /// side a seek on the key, not a walk of the table.
-    pub(super) TRACK_KEY_SPAN = "SELECT k FROM (SELECT search_key AS k FROM local_tracks \
+    pub TRACK_KEY_SPAN = "SELECT k FROM (SELECT search_key AS k FROM local_tracks \
         WHERE search_key >= -9223372036854775808 ORDER BY search_key LIMIT 1) \
         UNION ALL SELECT k FROM (SELECT search_key AS k FROM local_tracks \
         WHERE search_key <= 9223372036854775807 ORDER BY search_key DESC LIMIT 1)";
@@ -1307,11 +1282,11 @@ droppedneedle_kernel::sql! {
     /// How many tracks of one album or one exact title pass the filters.
     family PLAYER_KEYED_TRACK_COUNT = player_keyed_track_count;
     /// How many of a JSON list of track ids are streamable.
-    pub(super) PLAYER_LISTED_TRACK_COUNT = "SELECT COUNT(*) FROM json_each(?) p \
+    pub PLAYER_LISTED_TRACK_COUNT = "SELECT COUNT(*) FROM json_each(?) p \
         CROSS JOIN local_tracks t WHERE t.id = p.value AND +t.availability = 'indexed'";
     /// The listener's played tracks; see [`player_track_values`]. Binds: the
     /// listener three times.
-    pub(crate) PLAYER_PLAYED_TRACKS = "SELECT h.local_track_id AS id FROM " + PLAYS
+    pub PLAYER_PLAYED_TRACKS = "SELECT h.local_track_id AS id FROM " + PLAYS
         + " WHERE h.user_id = ? AND h.local_track_id IS NOT NULL \
         EXCEPT SELECT m.local_track_id FROM " + MARKS
         + " WHERE m.user_id = ? AND m.marked_unplayed_at IS NOT NULL \
@@ -1342,15 +1317,15 @@ droppedneedle_kernel::sql! {
     /// The listener's marks as `m`, read through their primary key: with
     /// statistics over one listener's marks the planner would otherwise walk
     /// the table, or reach a mark from its track's index.
-    pub(crate) fragment MARKS =
+    pub fragment MARKS =
         "catalog_user_play_marks m INDEXED BY sqlite_autoindex_catalog_user_play_marks_1";
     /// The plays, as `h`, through the index over listener, track and time.
-    pub(crate) fragment PLAYS = "library_play_history h INDEXED BY idx_play_history_user_track";
+    pub fragment PLAYS = "library_play_history h INDEXED BY idx_play_history_user_track";
     /// The time of the play `h` in whole seconds, from its milliseconds.
-    pub(crate) fragment PLAY_SECONDS = "h.played_at / 1000";
+    pub fragment PLAY_SECONDS = "h.played_at / 1000";
     /// Whether the play `h` is later than the unplayed mark `m`, in whole
     /// seconds.
-    pub(crate) fragment AFTER_MARK = "h.played_at / 1000 > m.marked_unplayed_at / 1000";
+    pub fragment AFTER_MARK = "h.played_at / 1000 > m.marked_unplayed_at / 1000";
     /// One listener's plays per album, one row each: `id`, `plays` and
     /// `played_at`, the latest. Subsonic's recently and most played album
     /// lists read them here; marks do not weigh in. Binds: the listener
@@ -1367,7 +1342,7 @@ droppedneedle_kernel::sql! {
     /// with a track come from the index over listener, track and time
     /// alone, grouped per track, then each track's album. The plays with an
     /// album and no track come from the small index that holds only those.
-    pub(crate) fragment ALBUM_PLAYS = "SELECT id, SUM(plays) AS plays, \
+    pub fragment ALBUM_PLAYS = "SELECT id, SUM(plays) AS plays, \
         MAX(played_at) AS played_at FROM (\
         SELECT pt.local_album_id AS id, p.plays AS plays, p.played_at AS played_at \
         FROM (SELECT local_track_id, COUNT(*) AS plays, MAX(played_at) AS played_at \
@@ -1385,7 +1360,7 @@ droppedneedle_kernel::sql! {
     /// The release date is kept only when every indexed track has the same one,
     /// as Navidrome does. The release type is the one most indexed tracks carry,
     /// trimmed and lowercased, the first by name on a tie, and NULL when none has one.
-    pub(crate) fragment ALBUM_EXTRAS = "(SELECT group_concat(name, char(31)) FROM ( \
+    pub fragment ALBUM_EXTRAS = "(SELECT group_concat(name, char(31)) FROM ( \
          SELECT MIN(g.name) AS name FROM local_tracks gt INDEXED BY idx_local_tracks_album_availability \
          CROSS JOIN local_track_genres g ON g.local_track_id = gt.id \
          WHERE " + (album_track!("gt", "a.id")) + " \
@@ -1400,7 +1375,7 @@ droppedneedle_kernel::sql! {
          GROUP BY 1 ORDER BY COUNT(*) DESC, 1 LIMIT 1) AS release_type";
     /// The edition hints of the tracks [`ALBUM_JOINS`] joins, at most one
     /// row each, for the release date in [`ALBUM_EXTRAS`].
-    pub(crate) fragment ALBUM_EXTRA_JOINS =
+    pub fragment ALBUM_EXTRA_JOINS =
         "LEFT JOIN local_track_edition_tags h ON h.local_track_id = t.id";
     /// The player projection for some owned album ids.
     family PLAYER_ALBUMS_IN = player_albums_in;
@@ -1408,12 +1383,12 @@ droppedneedle_kernel::sql! {
     /// one of them is set, each skipped when its first bind is NULL: the
     /// title or artist pattern three times, the lowest and highest year
     /// twice each.
-    pub(crate) fragment PLAYER_ALBUM_SCOPE = " AND (? IS NULL \
+    pub fragment PLAYER_ALBUM_SCOPE = " AND (? IS NULL \
         OR a.title_folded LIKE ? ESCAPE '\\' OR a.album_artist_name_folded LIKE ? ESCAPE '\\') \
         AND (? IS NULL OR a.year >= ?) AND (? IS NULL OR a.year <= ?)";
     /// Albums some artists (a JSON list, bound three times) are credited on
     /// without leading.
-    pub(crate) fragment PLAYER_APPEARS_ON = " AND a.album_artist_id NOT IN \
+    pub fragment PLAYER_APPEARS_ON = " AND a.album_artist_id NOT IN \
         (SELECT value FROM json_each(?)) \
         AND NOT EXISTS (SELECT 1 FROM local_album_artists laa \
         WHERE laa.local_album_id = a.id \
@@ -1423,7 +1398,7 @@ droppedneedle_kernel::sql! {
         WHERE t.local_album_id = a.id AND t.availability = 'indexed' \
         AND x.local_artist_id IN (SELECT value FROM json_each(?)))";
     /// Albums with a streamable track of one genre (bound once).
-    pub(crate) fragment PLAYER_ALBUM_GENRE = " AND a.id IN ( \
+    pub fragment PLAYER_ALBUM_GENRE = " AND a.id IN ( \
         SELECT tg.local_album_id \
         FROM local_track_genres g \
         CROSS JOIN local_tracks tg ON tg.id = g.local_track_id AND tg.availability = 'indexed' \
@@ -1434,10 +1409,10 @@ droppedneedle_kernel::sql! {
     family PLAYER_ALBUM_COUNT = player_album_count;
     /// The listener's played albums, from the album play summary
     /// (`library_user_album_plays`).
-    pub(crate) PLAYER_PLAYED_ALBUMS = "SELECT local_album_id FROM library_user_album_plays \
+    pub PLAYER_PLAYED_ALBUMS = "SELECT local_album_id FROM library_user_album_plays \
         WHERE user_id = ? AND played = 1";
     /// The albums with a play count above 0 for the listener.
-    pub(crate) PLAYER_ALBUM_PLAYED_IDS = "SELECT local_album_id FROM library_user_album_plays \
+    pub PLAYER_ALBUM_PLAYED_IDS = "SELECT local_album_id FROM library_user_album_plays \
         WHERE user_id = ?";
     /// The listener's values for some album ids, from the album play
     /// summary.
@@ -1456,12 +1431,12 @@ droppedneedle_kernel::sql! {
     family PLAYER_PLAY_STATS = player_play_stats;
     /// Counts only, by the requested local IDs. Album counts already roll up
     /// direct album plays and plays of tracks currently on the album.
-    pub(crate) SERVER_PLAY_TOTALS = "WITH requested(kind, id) AS MATERIALIZED ( \
+    pub SERVER_PLAY_TOTALS = "WITH requested(kind, id) AS MATERIALIZED ( \
         SELECT DISTINCT groups.key, ids.value FROM json_each(?1) groups \
         CROSS JOIN json_each(groups.value) ids \
     ) SELECT q.kind, q.id, p.plays FROM requested q CROSS JOIN media_server_play_counts p \
     ON p.item_kind = q.kind AND p.item_id = q.id";
-    pub(super) row ServerPlayRow for [SERVER_PLAY_TOTALS] {
+    pub row ServerPlayRow for [SERVER_PLAY_TOTALS] {
         kind: crate::collections::store::ratings::RatedKind, id: String, plays: i64,
     }
     /// Which of some ids of one kind exist for a player.
@@ -1477,7 +1452,7 @@ droppedneedle_kernel::sql! {
     /// The first indexed track title of some albums, for distinguishing copies.
     family ALBUM_SAMPLE_TRACKS = album_sample_tracks;
     /// One album's first indexed track title and library-relative path.
-    pub(crate) row AlbumSampleTrackRow for family [album_sample_tracks] {
+    pub row AlbumSampleTrackRow for family [album_sample_tracks] {
         album_id: String,
         sample_track_title: Option<String>,
         sample_relative_path: Option<String>,
@@ -1486,7 +1461,7 @@ droppedneedle_kernel::sql! {
     /// release MBID.
     family STORED_RELEASE_DOCUMENTS = stored_release_documents;
     /// One stored release document row.
-    pub(crate) row StoredReleaseDocumentRow for family [stored_release_documents] {
+    pub row StoredReleaseDocumentRow for family [stored_release_documents] {
         entity_id: String,
         canonical_payload_json: String,
     }
@@ -1504,7 +1479,7 @@ droppedneedle_kernel::sql! {
     /// Live album-artist credits for some albums, in position order.
     family ALBUM_ARTIST_CREDITS = album_artist_credits;
     /// One album-artist credit row.
-    pub(crate) row AlbumArtistCreditRow for family [album_artist_credits] {
+    pub row AlbumArtistCreditRow for family [album_artist_credits] {
         album_id: String,
         artist_id: String,
         name: String,
@@ -1520,7 +1495,7 @@ fn marks(len: ListLen) -> String {
 /// One column of a list's order: its expression and whether it runs
 /// descending. Every order ends in the row's id, so it is total and a
 /// cursor names one place in it.
-pub(crate) type OrderKey = (&'static str, bool);
+pub type OrderKey = (&'static str, bool);
 
 /// A seeded shuffle key over a row's integer key (an album's rowid, a
 /// track's `search_key`): `h = (key * a + b) mod p`, then
@@ -1543,7 +1518,7 @@ macro_rules! shuffle_key {
 }
 
 /// The binds of [`SHUFFLE_SEED`] for one seed.
-pub(crate) fn shuffle_values(seed: u32) -> [Value; 3] {
+pub fn shuffle_values(seed: u32) -> [Value; 3] {
     let prime: i64 = 2_147_483_647;
     let seed = i64::from(seed);
     [
@@ -1555,7 +1530,7 @@ pub(crate) fn shuffle_values(seed: u32) -> [Value; 3] {
 
 /// The binds of [`PLAYER_SHUFFLE_KEY`] for one seed. The multiplier is spread
 /// over the whole range: with a small one, neighbouring tracks stay together.
-pub(crate) fn track_shuffle_values(seed: u32) -> [Value; 3] {
+pub fn track_shuffle_values(seed: u32) -> [Value; 3] {
     let prime: i64 = 2_147_483_647;
     let seed = i64::from(seed);
     [
@@ -1566,7 +1541,7 @@ pub(crate) fn track_shuffle_values(seed: u32) -> [Value; 3] {
 }
 
 /// The key columns a page selects, `k0`, `k1`, ..., in order.
-pub(crate) fn key_columns(keys: &[OrderKey]) -> String {
+pub fn key_columns(keys: &[OrderKey]) -> String {
     keys.iter()
         .enumerate()
         .map(|(index, (expr, _))| format!("{expr} AS k{index}"))
@@ -1575,7 +1550,7 @@ pub(crate) fn key_columns(keys: &[OrderKey]) -> String {
 }
 
 /// The `ORDER BY` list of `keys`.
-pub(crate) fn order_by(keys: &[OrderKey]) -> String {
+pub fn order_by(keys: &[OrderKey]) -> String {
     keys.iter()
         .map(|(expr, descending)| format!("{expr} {}", if *descending { "DESC" } else { "ASC" }))
         .collect::<Vec<_>>()
@@ -1598,7 +1573,7 @@ fn expression_led(keys: &[OrderKey]) -> bool {
 /// the first page. One direction throughout is one row-value comparison,
 /// which an index over those columns serves; mixed directions are spelled
 /// out, with a leading bound on the first key. Bind [`after_values`].
-pub(crate) fn after(keys: &[OrderKey], after_cursor: bool) -> String {
+pub fn after(keys: &[OrderKey], after_cursor: bool) -> String {
     if !after_cursor {
         return String::new();
     }
@@ -1639,7 +1614,7 @@ fn spelled(keys: &[OrderKey]) -> String {
 }
 
 /// The binds of [`after`] for the last row's `key`.
-pub(crate) fn after_values(keys: &[OrderKey], key: &[Value]) -> Vec<Value> {
+pub fn after_values(keys: &[OrderKey], key: &[Value]) -> Vec<Value> {
     if one_direction(keys) {
         let mut values = Vec::with_capacity(key.len() + 1);
         if expression_led(keys) {
@@ -1661,7 +1636,7 @@ pub(crate) fn after_values(keys: &[OrderKey], key: &[Value]) -> Vec<Value> {
 
 /// The album list's order for one sort and direction. Ties fall the way
 /// the order runs.
-pub(crate) fn album_keys(sort: AlbumSort, descending: bool) -> Vec<OrderKey> {
+pub fn album_keys(sort: AlbumSort, descending: bool) -> Vec<OrderKey> {
     let d = descending;
     match sort {
         AlbumSort::Name => vec![("a.title_folded", d), ("a.id", d)],
@@ -1699,12 +1674,12 @@ pub(crate) fn album_keys(sort: AlbumSort, descending: bool) -> Vec<OrderKey> {
 /// track aggregation runs over the page, never the catalog. A random page
 /// binds the seed first, then the filter, the cursor and the limit; the
 /// favourites order binds the user first.
-pub(super) fn album_page(sort: AlbumSort, descending: bool, after_cursor: bool) -> String {
+pub fn album_page(sort: AlbumSort, descending: bool, after_cursor: bool) -> String {
     album_list_page(sort, descending, after_cursor, false)
 }
 
 /// [`album_page`] over one user's favourites, the user bound first.
-pub(super) fn favorite_album_page(sort: AlbumSort, descending: bool, after_cursor: bool) -> String {
+pub fn favorite_album_page(sort: AlbumSort, descending: bool, after_cursor: bool) -> String {
     album_list_page(sort, descending, after_cursor, true)
 }
 
@@ -1741,7 +1716,7 @@ fn album_list_page(
 
 /// A first page's walk made to answer the key of the row at a position: one
 /// row (bind 1 as the limit) past that many (bind the position).
-pub(crate) fn key_at(walk: String) -> String {
+pub fn key_at(walk: String) -> String {
     format!("{walk} OFFSET ?")
 }
 
@@ -1754,24 +1729,24 @@ fn letters(walk: &str) -> String {
 /// The key of the album at a position in [`album_page`]'s order, over one
 /// user's favourites when `favorites`: that page's binds from the top, then
 /// 1 and the position.
-pub(super) fn album_key_at(sort: AlbumSort, descending: bool, favorites: bool) -> String {
+pub fn album_key_at(sort: AlbumSort, descending: bool, favorites: bool) -> String {
     key_at(album_list_page(sort, descending, false, favorites))
 }
 
 /// How many albums each letter files in `sort` order, over one user's
 /// favourites when `favorites`: the first page's binds, the limit -1.
-pub(super) fn album_letters(sort: AlbumSort, favorites: bool) -> String {
+pub fn album_letters(sort: AlbumSort, favorites: bool) -> String {
     letters(&album_list_page(sort, false, false, favorites))
 }
 
 /// The order of an artist's led albums and appearances: by title.
-pub(crate) fn title_keys() -> Vec<OrderKey> {
+pub fn title_keys() -> Vec<OrderKey> {
     vec![("a.title_folded", false), ("a.id", false)]
 }
 
 /// A page of the listed albums of the view an artist leads: the artist
 /// twice, the cursor, the limit.
-pub(crate) fn led_album_page(rule: ViewRule, after_cursor: bool) -> String {
+pub fn led_album_page(rule: ViewRule, after_cursor: bool) -> String {
     let keys = title_keys();
     format!(
         "SELECT {} FROM ( \
@@ -1791,7 +1766,7 @@ pub(crate) fn led_album_page(rule: ViewRule, after_cursor: bool) -> String {
 
 /// A page of an artist's appearances in the view: the artist, the cursor,
 /// the limit.
-pub(crate) fn appearance_page(rule: ViewRule, after_cursor: bool) -> String {
+pub fn appearance_page(rule: ViewRule, after_cursor: bool) -> String {
     let keys = title_keys();
     format!(
         "SELECT {} FROM local_albums a WHERE {APPEARANCE_FILTER}{}{} ORDER BY {} LIMIT ?",
@@ -1803,7 +1778,7 @@ pub(crate) fn appearance_page(rule: ViewRule, after_cursor: bool) -> String {
 }
 
 /// The album projection for `ids` albums.
-pub(crate) fn album_rows(ids: ListLen) -> String {
+pub fn album_rows(ids: ListLen) -> String {
     format!(
         "SELECT {ALBUM_COLUMNS} {ALBUM_JOINS} WHERE a.id IN ({}) GROUP BY a.id",
         marks(ids)
@@ -1812,7 +1787,7 @@ pub(crate) fn album_rows(ids: ListLen) -> String {
 
 /// The track list's order for one sort and direction. Within an album,
 /// tracks keep disc and track order whichever way the albums run.
-pub(crate) fn track_keys(sort: TrackSort, descending: bool) -> Vec<OrderKey> {
+pub fn track_keys(sort: TrackSort, descending: bool) -> Vec<OrderKey> {
     let d = descending;
     match sort {
         TrackSort::Title => vec![("t.title_folded", d), ("t.id", d)],
@@ -1858,7 +1833,7 @@ fn track_from(sort: TrackSort, favorites: bool) -> String {
     }
 }
 
-pub(crate) fn track_play_sort_join(sort: TrackSort) -> &'static str {
+pub fn track_play_sort_join(sort: TrackSort) -> &'static str {
     if sort == TrackSort::ServerPlays {
         " LEFT JOIN media_server_play_counts server_plays \
             ON server_plays.item_kind = 'track' AND server_plays.item_id = t.id"
@@ -1869,12 +1844,12 @@ pub(crate) fn track_play_sort_join(sort: TrackSort) -> &'static str {
 
 /// The track list's text filter on the FTS index: the FTS expression, then
 /// each of `short` words three times.
-pub(crate) fn track_words(short: ListLen) -> String {
+pub fn track_words(short: ListLen) -> String {
     live_track_words(LIVE_TRACK, short)
 }
 
 /// [`track_words`] after the live test `live`.
-pub(crate) fn live_track_words(live: &str, short: ListLen) -> String {
+pub fn live_track_words(live: &str, short: ListLen) -> String {
     format!(
         "{live} AND {TRACK_TEXT_MATCH}{}",
         TRACK_WORD_LIKE.repeat(short.get())
@@ -1908,7 +1883,7 @@ fn track_walk(text: &str, sort: TrackSort, descending: bool, favorites: bool) ->
 /// The key of the track at a position in [`track_page_like`]'s order, over
 /// one user's favourites when `favorites`: that page's binds from the top,
 /// then 1 and the position.
-pub(super) fn track_key_at_like(sort: TrackSort, descending: bool, favorites: bool) -> String {
+pub fn track_key_at_like(sort: TrackSort, descending: bool, favorites: bool) -> String {
     key_at(track_walk(
         &format!("{LIVE_TRACK_WALK}{TRACK_TEXT_LIKE}"),
         sort,
@@ -1918,7 +1893,7 @@ pub(super) fn track_key_at_like(sort: TrackSort, descending: bool, favorites: bo
 }
 
 /// [`track_key_at_like`] on the FTS index with `short` short words.
-pub(super) fn track_key_at_words(
+pub fn track_key_at_words(
     short: ListLen,
     sort: TrackSort,
     descending: bool,
@@ -1935,7 +1910,7 @@ pub(super) fn track_key_at_words(
 /// How many tracks each letter files in `sort` order on the substring
 /// match, over one user's favourites when `favorites`: the first page's
 /// binds, the limit -1.
-pub(super) fn track_letters_like(sort: TrackSort, favorites: bool) -> String {
+pub fn track_letters_like(sort: TrackSort, favorites: bool) -> String {
     letters(&track_walk(
         &format!("{LIVE_TRACK_WALK}{TRACK_TEXT_LIKE}"),
         sort,
@@ -1945,7 +1920,7 @@ pub(super) fn track_letters_like(sort: TrackSort, favorites: bool) -> String {
 }
 
 /// [`track_letters_like`] on the FTS index with `short` short words.
-pub(super) fn track_letters_words(short: ListLen, sort: TrackSort, favorites: bool) -> String {
+pub fn track_letters_words(short: ListLen, sort: TrackSort, favorites: bool) -> String {
     letters(&track_walk(
         &live_track_words(LIVE_TRACK_WALK, short),
         sort,
@@ -1957,16 +1932,12 @@ pub(super) fn track_letters_words(short: ListLen, sort: TrackSort, favorites: bo
 /// A page of the track list on the substring match: the user of the
 /// favourites order, the seed of a random order, the filter, the cursor,
 /// the limit.
-pub(super) fn track_page_like(sort: TrackSort, descending: bool, after_cursor: bool) -> String {
+pub fn track_page_like(sort: TrackSort, descending: bool, after_cursor: bool) -> String {
     track_list_like(sort, descending, after_cursor, false)
 }
 
 /// [`track_page_like`] over one user's favourites, the user bound first.
-pub(super) fn favorite_track_page_like(
-    sort: TrackSort,
-    descending: bool,
-    after_cursor: bool,
-) -> String {
+pub fn favorite_track_page_like(sort: TrackSort, descending: bool, after_cursor: bool) -> String {
     track_list_like(sort, descending, after_cursor, true)
 }
 
@@ -1987,7 +1958,7 @@ fn track_list_like(
 }
 
 /// A page of the track list on the FTS index with `short` short words.
-pub(super) fn track_page_words(
+pub fn track_page_words(
     short: ListLen,
     sort: TrackSort,
     descending: bool,
@@ -1997,7 +1968,7 @@ pub(super) fn track_page_words(
 }
 
 /// [`track_page_words`] over one user's favourites, the user bound first.
-pub(super) fn favorite_track_page_words(
+pub fn favorite_track_page_words(
     short: ListLen,
     sort: TrackSort,
     descending: bool,
@@ -2025,7 +1996,7 @@ fn track_list_words(
 }
 
 /// The track list's total on the FTS index with `short` short words.
-pub(super) fn track_count_words(short: ListLen) -> String {
+pub fn track_count_words(short: ListLen) -> String {
     format!(
         "SELECT COUNT(*) FROM local_tracks t WHERE {}{TRACK_SCOPE}",
         track_words(short)
@@ -2033,7 +2004,7 @@ pub(super) fn track_count_words(short: ListLen) -> String {
 }
 
 /// [`track_count_words`] over one user's favourites, the user bound first.
-pub(super) fn favorite_track_count_words(short: ListLen) -> String {
+pub fn favorite_track_count_words(short: ListLen) -> String {
     format!(
         "SELECT COUNT(*) FROM {FAVORITE_TRACKS} WHERE {}{TRACK_SCOPE}",
         track_words(short)
@@ -2041,7 +2012,7 @@ pub(super) fn favorite_track_count_words(short: ListLen) -> String {
 }
 
 /// The indexed tracks of `ids` albums, by album, disc and track.
-pub(crate) fn album_tracks_in(ids: ListLen) -> String {
+pub fn album_tracks_in(ids: ListLen) -> String {
     format!(
         "SELECT {TRACK_COLUMNS} {TRACK_JOINS} \
          WHERE t.local_album_id IN ({}) AND t.availability = 'indexed' \
@@ -2053,7 +2024,7 @@ pub(crate) fn album_tracks_in(ids: ListLen) -> String {
 /// The release groups among `groups` that a live album with a folder image
 /// or an embedded picture is identified as: the art the release-group
 /// cover route serves before asking the archive.
-pub(crate) fn group_art_in(groups: ListLen) -> String {
+pub fn group_art_in(groups: ListLen) -> String {
     format!(
         "SELECT DISTINCT ae.release_group_mbid FROM local_album_external_identities ae \
          JOIN local_albums a ON a.id = ae.local_album_id AND a.retired_into_album_id IS NULL \
@@ -2067,7 +2038,7 @@ pub(crate) fn group_art_in(groups: ListLen) -> String {
 /// The artists among `ids` whose picture the library artist artwork route
 /// can draw: some live album with indexed tracks that they lead or are
 /// credited on has a folder image or an embedded picture.
-pub(crate) fn artist_art_in(ids: ListLen) -> String {
+pub fn artist_art_in(ids: ListLen) -> String {
     format!(
         "SELECT r.id FROM local_artists r WHERE r.id IN ({}) \
          AND (EXISTS (SELECT 1 FROM local_albums a \
@@ -2086,7 +2057,7 @@ pub(crate) fn artist_art_in(ids: ListLen) -> String {
 }
 
 /// The track projection for `ids` live tracks.
-pub(crate) fn tracks_in(ids: ListLen) -> String {
+pub fn tracks_in(ids: ListLen) -> String {
     format!(
         "SELECT {TRACK_COLUMNS} {TRACK_JOINS} \
          WHERE {LIVE_TRACK} AND t.id IN ({})",
@@ -2097,7 +2068,7 @@ pub(crate) fn tracks_in(ids: ListLen) -> String {
 /// The predicate of one artist scope, with `(LED)`, `(CREDITED)` and
 /// `(APPEARS)` spelled out. Contributors are the artists credited without
 /// leading, and those leading albums who also appear on others'.
-pub(crate) fn artist_scope_predicate(scope: ArtistScope) -> String {
+pub fn artist_scope_predicate(scope: ArtistScope) -> String {
     let predicate = match scope {
         ArtistScope::All => CREDITED_PREDICATE,
         ArtistScope::AlbumArtists => LED_PREDICATE,
@@ -2127,7 +2098,7 @@ fn server_plays_counts_drive(scope: ArtistScope, sort: ArtistSort) -> bool {
 /// sorts break ties by name, A to Z, in both directions. Over the kept
 /// counts every key runs one way, so most first reads the negated count;
 /// elsewhere the counts are joined to the artist, zero with no row.
-pub(crate) fn artist_keys(scope: ArtistScope, sort: ArtistSort, descending: bool) -> Vec<OrderKey> {
+pub fn artist_keys(scope: ArtistScope, sort: ArtistSort, descending: bool) -> Vec<OrderKey> {
     let d = descending;
     if server_plays_counts_drive(scope, sort) {
         return vec![
@@ -2188,7 +2159,7 @@ fn counts_scope(
 /// plays, the name filter (bound twice), the cursor, with `min_tracks` the
 /// minimum tracks as [`min_tracks_test`] binds it, the limit. A count sort
 /// walks the kept counts.
-pub(crate) fn artist_page(
+pub fn artist_page(
     scope: ArtistScope,
     sort: ArtistSort,
     descending: bool,
@@ -2339,15 +2310,15 @@ droppedneedle_kernel::sql_choice! {
     /// Where an artist page starts and whether it filters by a track
     /// bound and by the caller's rating: the last choices of
     /// [`artist_page`], as one for the family list.
-    pub(crate) struct ArtistPageShape {
-        pub(crate) after_cursor: bool,
-        pub(crate) min_tracks: bool,
-        pub(crate) rated: bool,
+    pub struct ArtistPageShape {
+        pub after_cursor: bool,
+        pub min_tracks: bool,
+        pub rated: bool,
     }
 }
 
 /// [`artist_page`] over one [`ArtistPageShape`]: the family's builder.
-pub(super) fn artist_page_shapes(
+pub fn artist_page_shapes(
     scope: ArtistScope,
     sort: ArtistSort,
     descending: bool,
@@ -2365,7 +2336,7 @@ pub(super) fn artist_page_shapes(
 
 /// [`favorite_artist_page`] over one [`ArtistPageShape`]: the family's
 /// builder.
-pub(super) fn favorite_artist_page_shapes(
+pub fn favorite_artist_page_shapes(
     scope: ArtistScope,
     sort: ArtistSort,
     descending: bool,
@@ -2384,10 +2355,10 @@ pub(super) fn favorite_artist_page_shapes(
 droppedneedle_kernel::sql_choice! {
     /// What a first page of artists reads besides its scope and order: one
     /// user's favourites, a track bound, the caller's rating.
-    pub(crate) struct ArtistWalk {
-        pub(crate) favorites: bool,
-        pub(crate) min_tracks: bool,
-        pub(crate) rated: bool,
+    pub struct ArtistWalk {
+        pub favorites: bool,
+        pub min_tracks: bool,
+        pub rated: bool,
     }
 }
 
@@ -2404,7 +2375,7 @@ fn artist_walk(scope: ArtistScope, sort: ArtistSort, descending: bool, walk: Art
 
 /// The key of the artist at a position in a scope's order: the first
 /// page's binds, then 1 and the position.
-pub(super) fn artist_key_at(
+pub fn artist_key_at(
     scope: ArtistScope,
     sort: ArtistSort,
     descending: bool,
@@ -2415,13 +2386,13 @@ pub(super) fn artist_key_at(
 
 /// How many artists of a scope each letter files by name: the first page's
 /// binds, the limit -1.
-pub(super) fn artist_letters(scope: ArtistScope, walk: ArtistWalk) -> String {
+pub fn artist_letters(scope: ArtistScope, walk: ArtistWalk) -> String {
     letters(&artist_walk(scope, ArtistSort::Name, false, walk))
 }
 
 /// The order of a user's favourite artists: [`artist_keys`] off the kept
 /// counts, since the favourites drive the walk.
-pub(crate) fn favorite_artist_keys(sort: ArtistSort, descending: bool) -> Vec<OrderKey> {
+pub fn favorite_artist_keys(sort: ArtistSort, descending: bool) -> Vec<OrderKey> {
     artist_keys(ArtistScope::WithMusic, sort, descending)
 }
 
@@ -2429,7 +2400,7 @@ pub(crate) fn favorite_artist_keys(sort: ArtistSort, descending: bool) -> Vec<Or
 /// listener for the order by plays, the name filter (bound twice), the
 /// cursor, with `min_tracks` the minimum tracks as [`min_tracks_test`]
 /// binds it, the limit. Ordered by [`favorite_artist_keys`].
-pub(crate) fn favorite_artist_page(
+pub fn favorite_artist_page(
     scope: ArtistScope,
     sort: ArtistSort,
     descending: bool,
@@ -2488,7 +2459,7 @@ fn artist_list_page(
 /// One page of artist ids in a scope at an offset, for the player apps:
 /// the name filter (bound twice), the limit, the offset. The store refuses
 /// the order by plays, whose listener this page does not bind.
-pub(crate) fn artist_offset_page(
+pub fn artist_offset_page(
     scope: ArtistScope,
     sort: ArtistSort,
     descending: bool,
@@ -2546,7 +2517,7 @@ fn counts_scope_filter(scope: ArtistScope) -> Option<&'static str> {
 /// How many artists of one scope match the name filter (bound twice) and,
 /// with `min_tracks`, hold the scope's minimum tracks as
 /// [`min_tracks_test`] binds it.
-pub(super) fn artist_scope_count(scope: ArtistScope, min_tracks: bool, rated: bool) -> String {
+pub fn artist_scope_count(scope: ArtistScope, min_tracks: bool, rated: bool) -> String {
     if let Some(filter) = counts_scope_filter(scope) {
         format!(
             "SELECT COUNT(*) FROM library_artist_counts s \
@@ -2564,11 +2535,7 @@ pub(super) fn artist_scope_count(scope: ArtistScope, min_tracks: bool, rated: bo
 
 /// [`artist_scope_count`] among one user's favourites, the user bound
 /// first.
-pub(super) fn favorite_artist_scope_count(
-    scope: ArtistScope,
-    min_tracks: bool,
-    rated: bool,
-) -> String {
+pub fn favorite_artist_scope_count(scope: ArtistScope, min_tracks: bool, rated: bool) -> String {
     if let Some(filter) = counts_scope_filter(scope) {
         format!(
             "SELECT COUNT(*) FROM catalog_user_favorites fav \
@@ -2601,7 +2568,7 @@ fn scope_min_tracks(
 }
 
 /// The live artist projection for `ids` artists.
-pub(crate) fn artist_rows(ids: ListLen) -> String {
+pub fn artist_rows(ids: ListLen) -> String {
     format!(
         "SELECT {ARTIST_COLUMNS} {ARTIST_JOINS} WHERE r.id IN ({}) AND r.retired_into_artist_id IS NULL",
         marks(ids)
@@ -2613,7 +2580,7 @@ pub(crate) fn artist_rows(ids: ListLen) -> String {
 /// twice). Making the `local_album_artists` arm disjoint from primary leaders
 /// avoids `UNION` deduplication sorts across all rows; narrowed rules also
 /// read the trigger-kept `indexed_track_count` inline.
-pub(crate) fn artist_album_counts(ids: ListLen, rule: ViewWalkRule) -> String {
+pub fn artist_album_counts(ids: ListLen, rule: ViewWalkRule) -> String {
     let ids = marks(ids);
     if rule == ViewWalkRule::Everything {
         let tracks_sum = format!(
@@ -2665,7 +2632,7 @@ pub(crate) fn artist_album_counts(ids: ListLen, rule: ViewWalkRule) -> String {
 /// Indexed credited tracks, appearance albums and appearance tracks per
 /// artist id, from the kept artist and album pairs of the view's live
 /// albums. An appearance is on an album led by someone else.
-pub(crate) fn artist_credit_counts(ids: ListLen, rule: ViewWalkRule) -> String {
+pub fn artist_credit_counts(ids: ListLen, rule: ViewWalkRule) -> String {
     let p_where = rule.on("p", "local_album_id");
     format!(
         "SELECT p.local_artist_id AS id, SUM(p.indexed_tracks) AS tracks, \
@@ -2679,7 +2646,7 @@ pub(crate) fn artist_credit_counts(ids: ListLen, rule: ViewWalkRule) -> String {
 
 /// Which of `ids` items of one kind a user favorited: the user, the kind,
 /// then the ids.
-pub(crate) fn favorites_in(ids: ListLen) -> String {
+pub fn favorites_in(ids: ListLen) -> String {
     format!(
         "SELECT item_id FROM catalog_user_favorites \
          WHERE user_id = ? AND item_kind = ? AND item_id IN ({})",
@@ -2690,7 +2657,7 @@ pub(crate) fn favorites_in(ids: ListLen) -> String {
 /// Each of `ids` identifiers with the live album it names now, or NULL, in
 /// [`CURRENT_ALBUM`]'s order: the live album itself, its alias, the album
 /// it was retired into.
-pub(crate) fn current_albums(ids: ListLen) -> String {
+pub fn current_albums(ids: ListLen) -> String {
     let asked = vec!["(?)"; ids.get()].join(", ");
     format!(
         "WITH asked(identifier) AS (VALUES {asked}) \
@@ -2708,7 +2675,7 @@ pub(crate) fn current_albums(ids: ListLen) -> String {
 }
 
 /// Owned albums holding one of `ids` lowercase release groups.
-pub(crate) fn owners_by_group(ids: ListLen) -> String {
+pub fn owners_by_group(ids: ListLen) -> String {
     format!(
         "{}SELECT album_id, group_mbid FROM ({})",
         asked_groups(ids),
@@ -2719,7 +2686,7 @@ pub(crate) fn owners_by_group(ids: ListLen) -> String {
 /// Owned albums identified as one of `ids` lowercase releases, never through
 /// a guess flagged `NAMED_GROUP_DIFFERS`. Tags are not read: nothing indexes
 /// a track's tagged release, and a tag-only album is reached by its group.
-pub(crate) fn owners_by_release(ids: ListLen) -> String {
+pub fn owners_by_release(ids: ListLen) -> String {
     format!(
         "SELECT e.local_album_id, lower(e.release_mbid) \
          FROM local_album_external_identities e JOIN local_albums b ON b.id = e.local_album_id \
@@ -2733,7 +2700,7 @@ pub(crate) fn owners_by_release(ids: ListLen) -> String {
 }
 
 /// The album MBIDs among `ids` with an open request.
-pub(crate) fn requested_in(ids: ListLen) -> String {
+pub fn requested_in(ids: ListLen) -> String {
     format!(
         "SELECT musicbrainz_id_lower FROM request_history \
          WHERE {OPEN_REQUEST} AND musicbrainz_id_lower IN ({})",
@@ -2744,7 +2711,7 @@ pub(crate) fn requested_in(ids: ListLen) -> String {
 /// The ISRCs among `ids` (uppercase) an indexed library track's tags carry.
 /// Seeks `idx_local_track_isrcs_isrc` directly and checks `local_tracks` by
 /// primary key for `availability = 'indexed'`.
-pub(crate) fn owned_isrcs_in(ids: ListLen) -> String {
+pub fn owned_isrcs_in(ids: ListLen) -> String {
     format!(
         "SELECT DISTINCT i.isrc \
          FROM local_track_isrcs i \
@@ -2757,7 +2724,7 @@ pub(crate) fn owned_isrcs_in(ids: ListLen) -> String {
 /// The recordings among `ids` (lowercase) an indexed library track is: by
 /// its identity's recording, else by the one its tags carry. Each side is
 /// reached by its lowercase index.
-pub(crate) fn owned_recordings_in(ids: ListLen) -> String {
+pub fn owned_recordings_in(ids: ListLen) -> String {
     format!(
         "{}SELECT a.g FROM asked a WHERE EXISTS (SELECT 1 \
          FROM local_track_external_identities tri JOIN local_tracks t ON t.id = tri.local_track_id \
@@ -2775,7 +2742,7 @@ pub(crate) fn owned_recordings_in(ids: ListLen) -> String {
 
 /// The recording MBIDs among `ids` ledger keys (`track:` and the lowercase
 /// MBID) with an open request.
-pub(crate) fn requested_tracks_in(ids: ListLen) -> String {
+pub fn requested_tracks_in(ids: ListLen) -> String {
     format!(
         "SELECT substr(musicbrainz_id_lower, 7) FROM request_history \
          WHERE request_kind = 'track' AND {OPEN_STATUS} AND musicbrainz_id_lower IN ({})",
@@ -2894,7 +2861,7 @@ fn player_track_order(sequence: TrackSequence) -> String {
 
 /// `PLAYER_DRAWN_TRACKS`: the streamable tracks among drawn search keys (a
 /// JSON list), in the order drawn, keeping only albums `keep` shows.
-pub(crate) fn player_drawn_tracks(keep: Keep) -> String {
+pub fn player_drawn_tracks(keep: Keep) -> String {
     format!(
         "SELECT t.id FROM json_each(?) d \
          CROSS JOIN local_tracks t ON t.search_key = d.value \
@@ -2904,12 +2871,12 @@ pub(crate) fn player_drawn_tracks(keep: Keep) -> String {
 }
 
 /// One page of player track ids over the whole library.
-pub(crate) fn player_track_page(shape: TrackShape, sequence: TrackSequence, keep: Keep) -> String {
+pub fn player_track_page(shape: TrackShape, sequence: TrackSequence, keep: Keep) -> String {
     track_page(shape, TrackKey::Open, sequence, keep)
 }
 
 /// One page of one album's player track ids.
-pub(crate) fn player_album_track_page(
+pub fn player_album_track_page(
     shape: TrackShape,
     key: AlbumKey,
     sequence: TrackSequence,
@@ -2918,11 +2885,7 @@ pub(crate) fn player_album_track_page(
 }
 
 /// One page of the player track ids with an exact title.
-pub(crate) fn player_title_track_page(
-    shape: TrackShape,
-    sequence: TrackSequence,
-    keep: Keep,
-) -> String {
+pub fn player_title_track_page(shape: TrackShape, sequence: TrackSequence, keep: Keep) -> String {
     track_page(shape, TrackKey::Title, sequence, keep)
 }
 
@@ -2962,12 +2925,12 @@ fn track_page(shape: TrackShape, key: TrackKey, sequence: TrackSequence, keep: K
 }
 
 /// How many tracks pass the filters, over the whole library.
-pub(crate) fn player_track_count(shape: TrackShape, keep: Keep) -> String {
+pub fn player_track_count(shape: TrackShape, keep: Keep) -> String {
     track_count(shape, TrackKey::Open, keep)
 }
 
 /// How many tracks of one album or one exact title pass the filters.
-pub(crate) fn player_keyed_track_count(shape: TrackShape, key: KeyedBy, keep: Keep) -> String {
+pub fn player_keyed_track_count(shape: TrackShape, key: KeyedBy, keep: Keep) -> String {
     track_count(shape, key.into(), keep)
 }
 
@@ -2980,7 +2943,7 @@ fn track_count(shape: TrackShape, key: TrackKey, keep: Keep) -> String {
 }
 
 /// The player projection for `ids` streamable tracks on live albums.
-pub(crate) fn player_tracks_in(ids: ListLen) -> String {
+pub fn player_tracks_in(ids: ListLen) -> String {
     format!(
         "SELECT {PLAYER_TRACK_COLUMNS} {PLAYER_TRACK_JOINS} \
          WHERE {LIVE_TRACK} AND t.id IN ({})",
@@ -2992,7 +2955,7 @@ pub(crate) fn player_tracks_in(ids: ListLen) -> String {
 /// bound three times: the streamable tracks whose recording id as pages
 /// read it (the match row's, else the tags') is one of them, on an album
 /// the lists show, by album, disc and track.
-pub(crate) fn player_tracks_of_recordings(ids: ListLen, keep: Keep) -> String {
+pub fn player_tracks_of_recordings(ids: ListLen, keep: Keep) -> String {
     let marks = marks(ids);
     format!(
         "SELECT {PLAYER_TRACK_COLUMNS} {PLAYER_TRACK_JOINS} \
@@ -3070,7 +3033,7 @@ fn track_values(ids: Option<ListLen>) -> String {
 }
 
 /// The listener's played values for `ids` tracks; see [`track_values`].
-pub(crate) fn player_track_values(ids: ListLen) -> String {
+pub fn player_track_values(ids: ListLen) -> String {
     track_values(Some(ids))
 }
 
@@ -3194,7 +3157,7 @@ impl History {
 
 /// A page of the played tracks in a play-history order, over the whole
 /// library.
-pub(crate) fn player_tracks_played(
+pub fn player_tracks_played(
     shape: TrackShape,
     order: HistoryKey,
     descending: bool,
@@ -3205,7 +3168,7 @@ pub(crate) fn player_tracks_played(
 
 /// A page of the played tracks of one album or one exact title in a
 /// play-history order.
-pub(crate) fn player_keyed_tracks_played(
+pub fn player_keyed_tracks_played(
     shape: TrackShape,
     key: KeyedBy,
     order: HistoryKey,
@@ -3216,7 +3179,7 @@ pub(crate) fn player_keyed_tracks_played(
 }
 
 /// A page of the unplayed tracks in id order, over the whole library.
-pub(crate) fn player_tracks_unplayed(
+pub fn player_tracks_unplayed(
     shape: TrackShape,
     descending: bool,
     listed: bool,
@@ -3226,7 +3189,7 @@ pub(crate) fn player_tracks_unplayed(
 }
 
 /// A page of the unplayed tracks of one album or one exact title.
-pub(crate) fn player_keyed_tracks_unplayed(
+pub fn player_keyed_tracks_unplayed(
     shape: TrackShape,
     key: KeyedBy,
     descending: bool,
@@ -3237,22 +3200,18 @@ pub(crate) fn player_keyed_tracks_unplayed(
 }
 
 /// How many played tracks pass the filters.
-pub(crate) fn player_tracks_played_count(shape: TrackShape, key: TrackKey, keep: Keep) -> String {
+pub fn player_tracks_played_count(shape: TrackShape, key: TrackKey, keep: Keep) -> String {
     History::tracks(shape, key, keep).played_count()
 }
 
 /// How many unplayed tracks pass the filters, over the whole library.
-pub(crate) fn player_tracks_unplayed_count(shape: TrackShape, keep: Keep) -> String {
+pub fn player_tracks_unplayed_count(shape: TrackShape, keep: Keep) -> String {
     History::tracks(shape, TrackKey::Open, keep).unplayed_count()
 }
 
 /// How many unplayed tracks of one album or one exact title pass the
 /// filters.
-pub(crate) fn player_keyed_tracks_unplayed_count(
-    shape: TrackShape,
-    key: KeyedBy,
-    keep: Keep,
-) -> String {
+pub fn player_keyed_tracks_unplayed_count(shape: TrackShape, key: KeyedBy, keep: Keep) -> String {
     History::tracks(shape, key.into(), keep).unplayed_count()
 }
 
@@ -3330,7 +3289,7 @@ fn player_album_order(sequence: AlbumSequence) -> String {
 
 /// One page of player album ids: the seed of a shuffle, the filters, limit,
 /// offset.
-pub(crate) fn player_album_page(shape: AlbumShape, sequence: AlbumSequence, keep: Keep) -> String {
+pub fn player_album_page(shape: AlbumShape, sequence: AlbumSequence, keep: Keep) -> String {
     let seed = if sequence == AlbumSequence::Shuffle {
         SHUFFLE_SEED
     } else {
@@ -3344,7 +3303,7 @@ pub(crate) fn player_album_page(shape: AlbumShape, sequence: AlbumSequence, keep
 }
 
 /// How many albums pass the filters.
-pub(crate) fn player_album_count(shape: AlbumShape, keep: Keep) -> String {
+pub fn player_album_count(shape: AlbumShape, keep: Keep) -> String {
     format!(
         "SELECT COUNT(*) FROM local_albums a WHERE {}",
         player_album_filter(shape, keep)
@@ -3353,7 +3312,7 @@ pub(crate) fn player_album_count(shape: AlbumShape, keep: Keep) -> String {
 
 /// The player projection for `ids` albums. An album that is merged away or
 /// has no files answers as an unknown id.
-pub(crate) fn player_albums_in(ids: ListLen) -> String {
+pub fn player_albums_in(ids: ListLen) -> String {
     format!(
         "SELECT {ALBUM_SUMMARY_COLUMNS}, a.year AS year, {ALBUM_EXTRAS} {ALBUM_JOINS} {ALBUM_EXTRA_JOINS} \
          WHERE a.id IN ({}) AND {} GROUP BY a.id",
@@ -3365,7 +3324,7 @@ pub(crate) fn player_albums_in(ids: ListLen) -> String {
 /// The listener's values for `ids` albums, from the album play summary:
 /// `id`, `plays`, `played_at` (whole seconds) and `played`. Binds: the
 /// listener, then the ids.
-pub(crate) fn player_album_values(ids: ListLen) -> String {
+pub fn player_album_values(ids: ListLen) -> String {
     format!(
         "SELECT local_album_id AS id, plays, last_played_at / 1000 AS played_at, played \
          FROM library_user_album_plays WHERE user_id = ? AND local_album_id IN ({})",
@@ -3374,7 +3333,7 @@ pub(crate) fn player_album_values(ids: ListLen) -> String {
 }
 
 /// A page of the played albums in a play-history order.
-pub(crate) fn player_albums_played(
+pub fn player_albums_played(
     shape: AlbumShape,
     key: HistoryKey,
     descending: bool,
@@ -3384,7 +3343,7 @@ pub(crate) fn player_albums_played(
 }
 
 /// A page of the unplayed albums in id order.
-pub(crate) fn player_albums_unplayed(
+pub fn player_albums_unplayed(
     shape: AlbumShape,
     descending: bool,
     listed: bool,
@@ -3394,19 +3353,19 @@ pub(crate) fn player_albums_unplayed(
 }
 
 /// How many played albums pass the filters.
-pub(crate) fn player_albums_played_count(shape: AlbumShape, keep: Keep) -> String {
+pub fn player_albums_played_count(shape: AlbumShape, keep: Keep) -> String {
     History::albums(shape, keep).played_count()
 }
 
 /// How many unplayed albums pass the filters.
-pub(crate) fn player_albums_unplayed_count(shape: AlbumShape, keep: Keep) -> String {
+pub fn player_albums_unplayed_count(shape: AlbumShape, keep: Keep) -> String {
     History::albums(shape, keep).unplayed_count()
 }
 
 /// The albums with a streamable track the listener played most often
 /// (`frequent`; latest play breaks ties) or most recently, then by id.
 /// Binds: the listener twice, limit, offset.
-pub(crate) fn player_history_albums(frequent: bool, keep: Keep) -> String {
+pub fn player_history_albums(frequent: bool, keep: Keep) -> String {
     let order = if frequent {
         "h.plays DESC, h.played_at DESC"
     } else {
@@ -3430,7 +3389,7 @@ pub(crate) fn player_history_albums(frequent: bool, keep: Keep) -> String {
 /// it: with statistics the planner otherwise walks every play of the
 /// listener that names no track, and an upgraded history can hold very
 /// many.
-pub(crate) fn player_play_stats(kind: ItemKind, ids: ListLen) -> String {
+pub fn player_play_stats(kind: ItemKind, ids: ListLen) -> String {
     let ids = marks(ids);
     let plays = match kind {
         // The term on null lets the planner take the index of plays filed
@@ -3461,7 +3420,7 @@ pub(crate) fn player_play_stats(kind: ItemKind, ids: ListLen) -> String {
 
 /// Which of `ids` exist for a player: live artists, owned albums,
 /// streamable tracks.
-pub(crate) fn player_existing(kind: ItemKind, ids: ListLen) -> String {
+pub fn player_existing(kind: ItemKind, ids: ListLen) -> String {
     let (table, extra) = match kind {
         ItemKind::Artist => ("local_artists", "retired_into_artist_id IS NULL"),
         ItemKind::Album => ("local_albums", owned_album!("local_albums")),
@@ -3477,7 +3436,7 @@ pub(crate) fn player_existing(kind: ItemKind, ids: ListLen) -> String {
 /// album identification has not reached, each indexed track's tag ids: a
 /// matched album is one row with no tracks joined, and an album whose match
 /// was taken off or that found none sends no ids.
-pub(crate) fn player_album_ids(ids: ListLen) -> String {
+pub fn player_album_ids(ids: ListLen) -> String {
     format!(
         "SELECT a.id, ae.release_mbid, ae.release_group_mbid, \
          t.embedded_release_mbid, t.embedded_release_group_mbid \
@@ -3494,7 +3453,7 @@ pub(crate) fn player_album_ids(ids: ListLen) -> String {
 
 /// For `ids` albums: each one's id, its held tracks, and the release of
 /// its match row unless that match is a guess its files' tags contradict.
-pub(crate) fn album_edition_tracks(ids: ListLen) -> String {
+pub fn album_edition_tracks(ids: ListLen) -> String {
     format!(
         "SELECT a.id, (SELECT COUNT(*) FROM local_tracks t WHERE {}), \
          CASE WHEN {} THEN NULL ELSE ae.release_mbid END \
@@ -3510,7 +3469,7 @@ pub(crate) fn album_edition_tracks(ids: ListLen) -> String {
 
 /// For `ids` albums: each album's id plus the title and library-relative path
 /// of its first indexed track by disc, track number and title.
-pub(crate) fn album_sample_tracks(ids: ListLen) -> String {
+pub fn album_sample_tracks(ids: ListLen) -> String {
     format!(
         "SELECT a.id AS album_id, t.title AS sample_track_title, \
          t.relative_path AS sample_relative_path \
@@ -3527,7 +3486,7 @@ pub(crate) fn album_sample_tracks(ids: ListLen) -> String {
 
 /// The newest locally stored MusicBrainz release documents for `release_mbids`
 /// (lowercased).
-pub(crate) fn stored_release_documents(release_mbids: ListLen) -> String {
+pub fn stored_release_documents(release_mbids: ListLen) -> String {
     format!(
         "SELECT entity_id, canonical_payload_json \
          FROM library_management_metadata_snapshots \
@@ -3541,7 +3500,7 @@ pub(crate) fn stored_release_documents(release_mbids: ListLen) -> String {
 /// For `ids` albums, one row per disc their indexed tracks are on: the
 /// largest track total and disc total the tracks' tags carry, NULL when
 /// none carries one; a total of 0 is a file read that names none.
-pub(crate) fn player_album_disc_totals(ids: ListLen) -> String {
+pub fn player_album_disc_totals(ids: ListLen) -> String {
     format!(
         "SELECT t.local_album_id, t.disc_number, MAX(h.total_tracks), MAX(h.total_discs) \
          FROM local_tracks t \
@@ -3553,7 +3512,7 @@ pub(crate) fn player_album_disc_totals(ids: ListLen) -> String {
 }
 
 /// The matched MusicBrainz ids of `ids` artists.
-pub(crate) fn player_artist_ids(ids: ListLen) -> String {
+pub fn player_artist_ids(ids: ListLen) -> String {
     format!(
         "SELECT e.local_artist_id, e.provider_artist_id \
          FROM local_artist_external_identities e \
@@ -3567,7 +3526,7 @@ pub(crate) fn player_artist_ids(ids: ListLen) -> String {
 /// a live track or a live album took from its file, set by the scan
 /// only where the file pairs its artist names and ids one for one. The
 /// credits lead, so a chunk never walks the tracks.
-pub(crate) fn artist_tag_ids(ids: ListLen) -> String {
+pub fn artist_tag_ids(ids: ListLen) -> String {
     let live_album = live_album!("a");
     let ids = marks(ids);
     format!(
@@ -3585,7 +3544,7 @@ pub(crate) fn artist_tag_ids(ids: ListLen) -> String {
 
 /// One page of album artist ids: name order, or insertion order when
 /// `natural`. Binds: the folded name pattern twice, limit, offset.
-pub(crate) fn player_album_artist_page(natural: bool, rule: MineRule) -> String {
+pub fn player_album_artist_page(natural: bool, rule: MineRule) -> String {
     let order = if natural {
         "r.rowid ASC"
     } else {
@@ -3608,7 +3567,7 @@ pub(crate) fn player_album_artist_page(natural: bool, rule: MineRule) -> String 
 /// UNION keeps one row per (artist, track), so a track that credits its
 /// album artist is counted once; the credits lead, so each track is
 /// reached by key.
-pub(crate) fn player_artist_durations(ids: ListLen) -> String {
+pub fn player_artist_durations(ids: ListLen) -> String {
     let ids = marks(ids);
     format!(
         "SELECT c.artist_id, COALESCE(SUM(t.duration_seconds), 0.0), COUNT(*) \
@@ -3631,7 +3590,7 @@ pub(crate) fn player_artist_durations(ids: ListLen) -> String {
 }
 
 /// Live album-artist credits for `ids` albums, in album and position order.
-pub(crate) fn album_artist_credits(ids: ListLen) -> String {
+pub fn album_artist_credits(ids: ListLen) -> String {
     format!(
         "SELECT laa.local_album_id AS album_id, \
          laa.local_artist_id AS artist_id, \

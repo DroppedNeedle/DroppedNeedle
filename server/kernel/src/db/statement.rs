@@ -338,78 +338,353 @@ pub use rusqlite as __rusqlite;
 #[macro_export]
 macro_rules! sql {
     (schema = $schema:ident; $($body:tt)*) => {
-        $crate::__sql_items! { $schema [] $($body)* }
+        $crate::__sql_batch! { __sql_emit_s, __sql_emit_r; [] $($body)* }
+
+        /// This file's declarations, for the schema test.
+        #[cfg(any(test, feature = "test-support"))]
+        pub(crate) fn registered() -> $crate::db::statement::StatementFile {
+            #[allow(unused_mut)]
+            let mut declared = ::std::vec::Vec::new();
+            $crate::__sql_batch! { __sql_reg_s, __sql_reg_r; [declared] $($body)* }
+            $crate::db::statement::StatementFile {
+                module: module_path!(),
+                schema: $crate::db::statement::Schema::$schema,
+                declared,
+            }
+        }
     };
     ($($body:tt)*) => {
-        $crate::__sql_items! { App [] $($body)* }
+        $crate::sql! { schema = App; $($body)* }
+    };
+}
+
+/// Dispatches items in bounded batches (up to 16 semicolon items or 4 mixed/row
+/// items per step) without carrying a growing `[$($done:tt)*]` accumulator, so
+/// large `sql!` blocks expand well below Rust's default recursion limit and
+/// shipping builds expand zero registration code.
+#[doc(hidden)]
+#[macro_export]
+macro_rules! __sql_batch {
+    // 16 semicolon items (fragments, families, statements)
+    (
+        $s_cb:ident, $r_cb:ident; [$($ctx:tt)*]
+        $(#[$m1:meta])* $v1:vis $($w1:ident)+ = $f1:tt $(:: $fs1:ident)* $(+ $p1:tt $(:: $ps1:ident)*)* ;
+        $(#[$m2:meta])* $v2:vis $($w2:ident)+ = $f2:tt $(:: $fs2:ident)* $(+ $p2:tt $(:: $ps2:ident)*)* ;
+        $(#[$m3:meta])* $v3:vis $($w3:ident)+ = $f3:tt $(:: $fs3:ident)* $(+ $p3:tt $(:: $ps3:ident)*)* ;
+        $(#[$m4:meta])* $v4:vis $($w4:ident)+ = $f4:tt $(:: $fs4:ident)* $(+ $p4:tt $(:: $ps4:ident)*)* ;
+        $(#[$m5:meta])* $v5:vis $($w5:ident)+ = $f5:tt $(:: $fs5:ident)* $(+ $p5:tt $(:: $ps5:ident)*)* ;
+        $(#[$m6:meta])* $v6:vis $($w6:ident)+ = $f6:tt $(:: $fs6:ident)* $(+ $p6:tt $(:: $ps6:ident)*)* ;
+        $(#[$m7:meta])* $v7:vis $($w7:ident)+ = $f7:tt $(:: $fs7:ident)* $(+ $p7:tt $(:: $ps7:ident)*)* ;
+        $(#[$m8:meta])* $v8:vis $($w8:ident)+ = $f8:tt $(:: $fs8:ident)* $(+ $p8:tt $(:: $ps8:ident)*)* ;
+        $(#[$m9:meta])* $v9:vis $($w9:ident)+ = $f9:tt $(:: $fs9:ident)* $(+ $p9:tt $(:: $ps9:ident)*)* ;
+        $(#[$m10:meta])* $v10:vis $($w10:ident)+ = $f10:tt $(:: $fs10:ident)* $(+ $p10:tt $(:: $ps10:ident)*)* ;
+        $(#[$m11:meta])* $v11:vis $($w11:ident)+ = $f11:tt $(:: $fs11:ident)* $(+ $p11:tt $(:: $ps11:ident)*)* ;
+        $(#[$m12:meta])* $v12:vis $($w12:ident)+ = $f12:tt $(:: $fs12:ident)* $(+ $p12:tt $(:: $ps12:ident)*)* ;
+        $(#[$m13:meta])* $v13:vis $($w13:ident)+ = $f13:tt $(:: $fs13:ident)* $(+ $p13:tt $(:: $ps13:ident)*)* ;
+        $(#[$m14:meta])* $v14:vis $($w14:ident)+ = $f14:tt $(:: $fs14:ident)* $(+ $p14:tt $(:: $ps14:ident)*)* ;
+        $(#[$m15:meta])* $v15:vis $($w15:ident)+ = $f15:tt $(:: $fs15:ident)* $(+ $p15:tt $(:: $ps15:ident)*)* ;
+        $(#[$m16:meta])* $v16:vis $($w16:ident)+ = $f16:tt $(:: $fs16:ident)* $(+ $p16:tt $(:: $ps16:ident)*)* ;
+        $($rest:tt)*
+    ) => {
+        $crate::$s_cb! { [$($ctx)*] $(#[$m1])* $v1 $($w1)+ = $f1 $(:: $fs1)* $(+ $p1 $(:: $ps1)*)* ; }
+        $crate::$s_cb! { [$($ctx)*] $(#[$m2])* $v2 $($w2)+ = $f2 $(:: $fs2)* $(+ $p2 $(:: $ps2)*)* ; }
+        $crate::$s_cb! { [$($ctx)*] $(#[$m3])* $v3 $($w3)+ = $f3 $(:: $fs3)* $(+ $p3 $(:: $ps3)*)* ; }
+        $crate::$s_cb! { [$($ctx)*] $(#[$m4])* $v4 $($w4)+ = $f4 $(:: $fs4)* $(+ $p4 $(:: $ps4)*)* ; }
+        $crate::$s_cb! { [$($ctx)*] $(#[$m5])* $v5 $($w5)+ = $f5 $(:: $fs5)* $(+ $p5 $(:: $ps5)*)* ; }
+        $crate::$s_cb! { [$($ctx)*] $(#[$m6])* $v6 $($w6)+ = $f6 $(:: $fs6)* $(+ $p6 $(:: $ps6)*)* ; }
+        $crate::$s_cb! { [$($ctx)*] $(#[$m7])* $v7 $($w7)+ = $f7 $(:: $fs7)* $(+ $p7 $(:: $ps7)*)* ; }
+        $crate::$s_cb! { [$($ctx)*] $(#[$m8])* $v8 $($w8)+ = $f8 $(:: $fs8)* $(+ $p8 $(:: $ps8)*)* ; }
+        $crate::$s_cb! { [$($ctx)*] $(#[$m9])* $v9 $($w9)+ = $f9 $(:: $fs9)* $(+ $p9 $(:: $ps9)*)* ; }
+        $crate::$s_cb! { [$($ctx)*] $(#[$m10])* $v10 $($w10)+ = $f10 $(:: $fs10)* $(+ $p10 $(:: $ps10)*)* ; }
+        $crate::$s_cb! { [$($ctx)*] $(#[$m11])* $v11 $($w11)+ = $f11 $(:: $fs11)* $(+ $p11 $(:: $ps11)*)* ; }
+        $crate::$s_cb! { [$($ctx)*] $(#[$m12])* $v12 $($w12)+ = $f12 $(:: $fs12)* $(+ $p12 $(:: $ps12)*)* ; }
+        $crate::$s_cb! { [$($ctx)*] $(#[$m13])* $v13 $($w13)+ = $f13 $(:: $fs13)* $(+ $p13 $(:: $ps13)*)* ; }
+        $crate::$s_cb! { [$($ctx)*] $(#[$m14])* $v14 $($w14)+ = $f14 $(:: $fs14)* $(+ $p14 $(:: $ps14)*)* ; }
+        $crate::$s_cb! { [$($ctx)*] $(#[$m15])* $v15 $($w15)+ = $f15 $(:: $fs15)* $(+ $p15 $(:: $ps15)*)* ; }
+        $crate::$s_cb! { [$($ctx)*] $(#[$m16])* $v16 $($w16)+ = $f16 $(:: $fs16)* $(+ $p16 $(:: $ps16)*)* ; }
+        $crate::__sql_batch! { $s_cb, $r_cb; [$($ctx)*] $($rest)* }
+    };
+    // 8 semicolon items
+    (
+        $s_cb:ident, $r_cb:ident; [$($ctx:tt)*]
+        $(#[$m1:meta])* $v1:vis $($w1:ident)+ = $f1:tt $(:: $fs1:ident)* $(+ $p1:tt $(:: $ps1:ident)*)* ;
+        $(#[$m2:meta])* $v2:vis $($w2:ident)+ = $f2:tt $(:: $fs2:ident)* $(+ $p2:tt $(:: $ps2:ident)*)* ;
+        $(#[$m3:meta])* $v3:vis $($w3:ident)+ = $f3:tt $(:: $fs3:ident)* $(+ $p3:tt $(:: $ps3:ident)*)* ;
+        $(#[$m4:meta])* $v4:vis $($w4:ident)+ = $f4:tt $(:: $fs4:ident)* $(+ $p4:tt $(:: $ps4:ident)*)* ;
+        $(#[$m5:meta])* $v5:vis $($w5:ident)+ = $f5:tt $(:: $fs5:ident)* $(+ $p5:tt $(:: $ps5:ident)*)* ;
+        $(#[$m6:meta])* $v6:vis $($w6:ident)+ = $f6:tt $(:: $fs6:ident)* $(+ $p6:tt $(:: $ps6:ident)*)* ;
+        $(#[$m7:meta])* $v7:vis $($w7:ident)+ = $f7:tt $(:: $fs7:ident)* $(+ $p7:tt $(:: $ps7:ident)*)* ;
+        $(#[$m8:meta])* $v8:vis $($w8:ident)+ = $f8:tt $(:: $fs8:ident)* $(+ $p8:tt $(:: $ps8:ident)*)* ;
+        $($rest:tt)*
+    ) => {
+        $crate::$s_cb! { [$($ctx)*] $(#[$m1])* $v1 $($w1)+ = $f1 $(:: $fs1)* $(+ $p1 $(:: $ps1)*)* ; }
+        $crate::$s_cb! { [$($ctx)*] $(#[$m2])* $v2 $($w2)+ = $f2 $(:: $fs2)* $(+ $p2 $(:: $ps2)*)* ; }
+        $crate::$s_cb! { [$($ctx)*] $(#[$m3])* $v3 $($w3)+ = $f3 $(:: $fs3)* $(+ $p3 $(:: $ps3)*)* ; }
+        $crate::$s_cb! { [$($ctx)*] $(#[$m4])* $v4 $($w4)+ = $f4 $(:: $fs4)* $(+ $p4 $(:: $ps4)*)* ; }
+        $crate::$s_cb! { [$($ctx)*] $(#[$m5])* $v5 $($w5)+ = $f5 $(:: $fs5)* $(+ $p5 $(:: $ps5)*)* ; }
+        $crate::$s_cb! { [$($ctx)*] $(#[$m6])* $v6 $($w6)+ = $f6 $(:: $fs6)* $(+ $p6 $(:: $ps6)*)* ; }
+        $crate::$s_cb! { [$($ctx)*] $(#[$m7])* $v7 $($w7)+ = $f7 $(:: $fs7)* $(+ $p7 $(:: $ps7)*)* ; }
+        $crate::$s_cb! { [$($ctx)*] $(#[$m8])* $v8 $($w8)+ = $f8 $(:: $fs8)* $(+ $p8 $(:: $ps8)*)* ; }
+        $crate::__sql_batch! { $s_cb, $r_cb; [$($ctx)*] $($rest)* }
+    };
+    // 4 semicolon items
+    (
+        $s_cb:ident, $r_cb:ident; [$($ctx:tt)*]
+        $(#[$m1:meta])* $v1:vis $($w1:ident)+ = $f1:tt $(:: $fs1:ident)* $(+ $p1:tt $(:: $ps1:ident)*)* ;
+        $(#[$m2:meta])* $v2:vis $($w2:ident)+ = $f2:tt $(:: $fs2:ident)* $(+ $p2:tt $(:: $ps2:ident)*)* ;
+        $(#[$m3:meta])* $v3:vis $($w3:ident)+ = $f3:tt $(:: $fs3:ident)* $(+ $p3:tt $(:: $ps3:ident)*)* ;
+        $(#[$m4:meta])* $v4:vis $($w4:ident)+ = $f4:tt $(:: $fs4:ident)* $(+ $p4:tt $(:: $ps4:ident)*)* ;
+        $($rest:tt)*
+    ) => {
+        $crate::$s_cb! { [$($ctx)*] $(#[$m1])* $v1 $($w1)+ = $f1 $(:: $fs1)* $(+ $p1 $(:: $ps1)*)* ; }
+        $crate::$s_cb! { [$($ctx)*] $(#[$m2])* $v2 $($w2)+ = $f2 $(:: $fs2)* $(+ $p2 $(:: $ps2)*)* ; }
+        $crate::$s_cb! { [$($ctx)*] $(#[$m3])* $v3 $($w3)+ = $f3 $(:: $fs3)* $(+ $p3 $(:: $ps3)*)* ; }
+        $crate::$s_cb! { [$($ctx)*] $(#[$m4])* $v4 $($w4)+ = $f4 $(:: $fs4)* $(+ $p4 $(:: $ps4)*)* ; }
+        $crate::__sql_batch! { $s_cb, $r_cb; [$($ctx)*] $($rest)* }
+    };
+    // Mixed statement + row patterns (keeps interleaved files well below default recursion_limit)
+    (
+        $s_cb:ident, $r_cb:ident; [$($ctx:tt)*]
+        $(#[$m1:meta])* $v1:vis $($w1:ident)+ = $f1:tt $(:: $fs1:ident)* $(+ $p1:tt $(:: $ps1:ident)*)* ;
+        $(#[$rm2:meta])* $rv2:vis row $rn2:ident for $($rfk2:ident)? [ $($rt2:path),+ $(,)? ] { $($rf2:ident : $rty2:ty),+ $(,)? }
+        $(#[$m3:meta])* $v3:vis $($w3:ident)+ = $f3:tt $(:: $fs3:ident)* $(+ $p3:tt $(:: $ps3:ident)*)* ;
+        $(#[$rm4:meta])* $rv4:vis row $rn4:ident for $($rfk4:ident)? [ $($rt4:path),+ $(,)? ] { $($rf4:ident : $rty4:ty),+ $(,)? }
+        $($rest:tt)*
+    ) => {
+        $crate::$s_cb! { [$($ctx)*] $(#[$m1])* $v1 $($w1)+ = $f1 $(:: $fs1)* $(+ $p1 $(:: $ps1)*)* ; }
+        $crate::$r_cb! { [$($ctx)*] $(#[$rm2])* $rv2 row $rn2 for $($rfk2)? [ $($rt2),+ ] { $($rf2 : $rty2),+ } }
+        $crate::$s_cb! { [$($ctx)*] $(#[$m3])* $v3 $($w3)+ = $f3 $(:: $fs3)* $(+ $p3 $(:: $ps3)*)* ; }
+        $crate::$r_cb! { [$($ctx)*] $(#[$rm4])* $rv4 row $rn4 for $($rfk4)? [ $($rt4),+ ] { $($rf4 : $rty4),+ } }
+        $crate::__sql_batch! { $s_cb, $r_cb; [$($ctx)*] $($rest)* }
+    };
+    (
+        $s_cb:ident, $r_cb:ident; [$($ctx:tt)*]
+        $(#[$m1:meta])* $v1:vis $($w1:ident)+ = $f1:tt $(:: $fs1:ident)* $(+ $p1:tt $(:: $ps1:ident)*)* ;
+        $(#[$m2:meta])* $v2:vis $($w2:ident)+ = $f2:tt $(:: $fs2:ident)* $(+ $p2:tt $(:: $ps2:ident)*)* ;
+        $(#[$rm3:meta])* $rv3:vis row $rn3:ident for $($rfk3:ident)? [ $($rt3:path),+ $(,)? ] { $($rf3:ident : $rty3:ty),+ $(,)? }
+        $($rest:tt)*
+    ) => {
+        $crate::$s_cb! { [$($ctx)*] $(#[$m1])* $v1 $($w1)+ = $f1 $(:: $fs1)* $(+ $p1 $(:: $ps1)*)* ; }
+        $crate::$s_cb! { [$($ctx)*] $(#[$m2])* $v2 $($w2)+ = $f2 $(:: $fs2)* $(+ $p2 $(:: $ps2)*)* ; }
+        $crate::$r_cb! { [$($ctx)*] $(#[$rm3])* $rv3 row $rn3 for $($rfk3)? [ $($rt3),+ ] { $($rf3 : $rty3),+ } }
+        $crate::__sql_batch! { $s_cb, $r_cb; [$($ctx)*] $($rest)* }
+    };
+    (
+        $s_cb:ident, $r_cb:ident; [$($ctx:tt)*]
+        $(#[$m1:meta])* $v1:vis $($w1:ident)+ = $f1:tt $(:: $fs1:ident)* $(+ $p1:tt $(:: $ps1:ident)*)* ;
+        $(#[$rm2:meta])* $rv2:vis row $rn2:ident for $($rfk2:ident)? [ $($rt2:path),+ $(,)? ] { $($rf2:ident : $rty2:ty),+ $(,)? }
+        $(#[$m3:meta])* $v3:vis $($w3:ident)+ = $f3:tt $(:: $fs3:ident)* $(+ $p3:tt $(:: $ps3:ident)*)* ;
+        $($rest:tt)*
+    ) => {
+        $crate::$s_cb! { [$($ctx)*] $(#[$m1])* $v1 $($w1)+ = $f1 $(:: $fs1)* $(+ $p1 $(:: $ps1)*)* ; }
+        $crate::$r_cb! { [$($ctx)*] $(#[$rm2])* $rv2 row $rn2 for $($rfk2)? [ $($rt2),+ ] { $($rf2 : $rty2),+ } }
+        $crate::$s_cb! { [$($ctx)*] $(#[$m3])* $v3 $($w3)+ = $f3 $(:: $fs3)* $(+ $p3 $(:: $ps3)*)* ; }
+        $crate::__sql_batch! { $s_cb, $r_cb; [$($ctx)*] $($rest)* }
+    };
+    (
+        $s_cb:ident, $r_cb:ident; [$($ctx:tt)*]
+        $(#[$rm1:meta])* $rv1:vis row $rn1:ident for $($rfk1:ident)? [ $($rt1:path),+ $(,)? ] { $($rf1:ident : $rty1:ty),+ $(,)? }
+        $(#[$m2:meta])* $v2:vis $($w2:ident)+ = $f2:tt $(:: $fs2:ident)* $(+ $p2:tt $(:: $ps2:ident)*)* ;
+        $(#[$m3:meta])* $v3:vis $($w3:ident)+ = $f3:tt $(:: $fs3:ident)* $(+ $p3:tt $(:: $ps3:ident)*)* ;
+        $($rest:tt)*
+    ) => {
+        $crate::$r_cb! { [$($ctx)*] $(#[$rm1])* $rv1 row $rn1 for $($rfk1)? [ $($rt1),+ ] { $($rf1 : $rty1),+ } }
+        $crate::$s_cb! { [$($ctx)*] $(#[$m2])* $v2 $($w2)+ = $f2 $(:: $fs2)* $(+ $p2 $(:: $ps2)*)* ; }
+        $crate::$s_cb! { [$($ctx)*] $(#[$m3])* $v3 $($w3)+ = $f3 $(:: $fs3)* $(+ $p3 $(:: $ps3)*)* ; }
+        $crate::__sql_batch! { $s_cb, $r_cb; [$($ctx)*] $($rest)* }
+    };
+    // 4 row items
+    (
+        $s_cb:ident, $r_cb:ident; [$($ctx:tt)*]
+        $(#[$rm1:meta])* $rv1:vis row $rn1:ident for $($rfk1:ident)? [ $($rt1:path),+ $(,)? ] { $($rf1:ident : $rty1:ty),+ $(,)? }
+        $(#[$rm2:meta])* $rv2:vis row $rn2:ident for $($rfk2:ident)? [ $($rt2:path),+ $(,)? ] { $($rf2:ident : $rty2:ty),+ $(,)? }
+        $(#[$rm3:meta])* $rv3:vis row $rn3:ident for $($rfk3:ident)? [ $($rt3:path),+ $(,)? ] { $($rf3:ident : $rty3:ty),+ $(,)? }
+        $(#[$rm4:meta])* $rv4:vis row $rn4:ident for $($rfk4:ident)? [ $($rt4:path),+ $(,)? ] { $($rf4:ident : $rty4:ty),+ $(,)? }
+        $($rest:tt)*
+    ) => {
+        $crate::$r_cb! { [$($ctx)*] $(#[$rm1])* $rv1 row $rn1 for $($rfk1)? [ $($rt1),+ ] { $($rf1 : $rty1),+ } }
+        $crate::$r_cb! { [$($ctx)*] $(#[$rm2])* $rv2 row $rn2 for $($rfk2)? [ $($rt2),+ ] { $($rf2 : $rty2),+ } }
+        $crate::$r_cb! { [$($ctx)*] $(#[$rm3])* $rv3 row $rn3 for $($rfk3)? [ $($rt3),+ ] { $($rf3 : $rty3),+ } }
+        $crate::$r_cb! { [$($ctx)*] $(#[$rm4])* $rv4 row $rn4 for $($rfk4)? [ $($rt4),+ ] { $($rf4 : $rty4),+ } }
+        $crate::__sql_batch! { $s_cb, $r_cb; [$($ctx)*] $($rest)* }
+    };
+    // 2-item combinations
+    (
+        $s_cb:ident, $r_cb:ident; [$($ctx:tt)*]
+        $(#[$m1:meta])* $v1:vis $($w1:ident)+ = $f1:tt $(:: $fs1:ident)* $(+ $p1:tt $(:: $ps1:ident)*)* ;
+        $(#[$m2:meta])* $v2:vis $($w2:ident)+ = $f2:tt $(:: $fs2:ident)* $(+ $p2:tt $(:: $ps2:ident)*)* ;
+        $($rest:tt)*
+    ) => {
+        $crate::$s_cb! { [$($ctx)*] $(#[$m1])* $v1 $($w1)+ = $f1 $(:: $fs1)* $(+ $p1 $(:: $ps1)*)* ; }
+        $crate::$s_cb! { [$($ctx)*] $(#[$m2])* $v2 $($w2)+ = $f2 $(:: $fs2)* $(+ $p2 $(:: $ps2)*)* ; }
+        $crate::__sql_batch! { $s_cb, $r_cb; [$($ctx)*] $($rest)* }
+    };
+    (
+        $s_cb:ident, $r_cb:ident; [$($ctx:tt)*]
+        $(#[$m1:meta])* $v1:vis $($w1:ident)+ = $f1:tt $(:: $fs1:ident)* $(+ $p1:tt $(:: $ps1:ident)*)* ;
+        $(#[$rm2:meta])* $rv2:vis row $rn2:ident for $($rfk2:ident)? [ $($rt2:path),+ $(,)? ] { $($rf2:ident : $rty2:ty),+ $(,)? }
+        $($rest:tt)*
+    ) => {
+        $crate::$s_cb! { [$($ctx)*] $(#[$m1])* $v1 $($w1)+ = $f1 $(:: $fs1)* $(+ $p1 $(:: $ps1)*)* ; }
+        $crate::$r_cb! { [$($ctx)*] $(#[$rm2])* $rv2 row $rn2 for $($rfk2)? [ $($rt2),+ ] { $($rf2 : $rty2),+ } }
+        $crate::__sql_batch! { $s_cb, $r_cb; [$($ctx)*] $($rest)* }
+    };
+    (
+        $s_cb:ident, $r_cb:ident; [$($ctx:tt)*]
+        $(#[$rm1:meta])* $rv1:vis row $rn1:ident for $($rfk1:ident)? [ $($rt1:path),+ $(,)? ] { $($rf1:ident : $rty1:ty),+ $(,)? }
+        $(#[$m2:meta])* $v2:vis $($w2:ident)+ = $f2:tt $(:: $fs2:ident)* $(+ $p2:tt $(:: $ps2:ident)*)* ;
+        $($rest:tt)*
+    ) => {
+        $crate::$r_cb! { [$($ctx)*] $(#[$rm1])* $rv1 row $rn1 for $($rfk1)? [ $($rt1),+ ] { $($rf1 : $rty1),+ } }
+        $crate::$s_cb! { [$($ctx)*] $(#[$m2])* $v2 $($w2)+ = $f2 $(:: $fs2)* $(+ $p2 $(:: $ps2)*)* ; }
+        $crate::__sql_batch! { $s_cb, $r_cb; [$($ctx)*] $($rest)* }
+    };
+    (
+        $s_cb:ident, $r_cb:ident; [$($ctx:tt)*]
+        $(#[$rm1:meta])* $rv1:vis row $rn1:ident for $($rfk1:ident)? [ $($rt1:path),+ $(,)? ] { $($rf1:ident : $rty1:ty),+ $(,)? }
+        $(#[$rm2:meta])* $rv2:vis row $rn2:ident for $($rfk2:ident)? [ $($rt2:path),+ $(,)? ] { $($rf2:ident : $rty2:ty),+ $(,)? }
+        $($rest:tt)*
+    ) => {
+        $crate::$r_cb! { [$($ctx)*] $(#[$rm1])* $rv1 row $rn1 for $($rfk1)? [ $($rt1),+ ] { $($rf1 : $rty1),+ } }
+        $crate::$r_cb! { [$($ctx)*] $(#[$rm2])* $rv2 row $rn2 for $($rfk2)? [ $($rt2),+ ] { $($rf2 : $rty2),+ } }
+        $crate::__sql_batch! { $s_cb, $r_cb; [$($ctx)*] $($rest)* }
+    };
+    // Single remaining item
+    (
+        $s_cb:ident, $r_cb:ident; [$($ctx:tt)*]
+        $(#[$m1:meta])* $v1:vis $($w1:ident)+ = $f1:tt $(:: $fs1:ident)* $(+ $p1:tt $(:: $ps1:ident)*)* ;
+        $($rest:tt)*
+    ) => {
+        $crate::$s_cb! { [$($ctx)*] $(#[$m1])* $v1 $($w1)+ = $f1 $(:: $fs1)* $(+ $p1 $(:: $ps1)*)* ; }
+        $crate::__sql_batch! { $s_cb, $r_cb; [$($ctx)*] $($rest)* }
+    };
+    (
+        $s_cb:ident, $r_cb:ident; [$($ctx:tt)*]
+        $(#[$rm1:meta])* $rv1:vis row $rn1:ident for $($rfk1:ident)? [ $($rt1:path),+ $(,)? ] { $($rf1:ident : $rty1:ty),+ $(,)? }
+        $($rest:tt)*
+    ) => {
+        $crate::$r_cb! { [$($ctx)*] $(#[$rm1])* $rv1 row $rn1 for $($rfk1)? [ $($rt1),+ ] { $($rf1 : $rty1),+ } }
+        $crate::__sql_batch! { $s_cb, $r_cb; [$($ctx)*] $($rest)* }
+    };
+    ($s_cb:ident, $r_cb:ident; [$($ctx:tt)*]) => {};
+}
+
+#[doc(hidden)]
+#[macro_export]
+macro_rules! __sql_emit_s {
+    (
+        []
+        $(#[$meta:meta])* $vis:vis fragment $name:ident = $first:tt $(:: $fseg:ident)* $(+ $part:tt $(:: $pseg:ident)*)* ;
+    ) => {
+        $(#[$meta])*
+        #[allow(unused_parens, clippy::double_parens)]
+        $vis const $name: &str = $crate::db::statement::__concatcp!(
+            $first $(:: $fseg)* $(, $part $(:: $pseg)*)*
+        );
+    };
+    (
+        []
+        $(#[$meta:meta])* $vis:vis family $name:ident = $builder:path ;
+    ) => {};
+    (
+        []
+        $(#[$meta:meta])* $vis:vis $name:ident = $first:tt $(:: $fseg:ident)* $(+ $part:tt $(:: $pseg:ident)*)* ;
+    ) => {
+        $(#[$meta])*
+        #[allow(unused_parens, clippy::double_parens)]
+        $vis const $name: $crate::db::statement::Statement = $crate::db::statement::Statement::new(
+            concat!(module_path!(), "::", stringify!($name)),
+            $crate::db::statement::__concatcp!($first $(:: $fseg)* $(, $part $(:: $pseg)*)*),
+        );
     };
 }
 
 #[doc(hidden)]
 #[macro_export]
-macro_rules! __sql_items {
+macro_rules! __sql_emit_r {
     (
-        $schema:ident [$($done:tt)*]
-        $(#[$meta:meta])* $vis:vis fragment $name:ident = $first:tt $(+ $part:tt)* ;
-        $($rest:tt)*
-    ) => {
-        $(#[$meta])*
-        $vis const $name: &str = $crate::db::statement::__concatcp!($first $(, $part)*);
-        $crate::__sql_items! { $schema [$($done)* (fragment $name)] $($rest)* }
-    };
-    (
-        $schema:ident [$($done:tt)*]
-        $(#[$meta:meta])* family $name:ident = $builder:path ;
-        $($rest:tt)*
-    ) => {
-        $crate::__sql_items! { $schema [$($done)* (family $name $builder)] $($rest)* }
-    };
-    (
-        $schema:ident [$($done:tt)*]
-        $(#[$meta:meta])* $vis:vis row $name:ident for family [$($builder:path),+ $(,)?] {
-            $($field:ident : $ty:ty),+ $(,)?
+        []
+        $(#[$meta:meta])* $vis:vis row $name:ident for family [$($target:path),+] {
+            $($field:ident : $ty:ty),+
         }
-        $($rest:tt)*
     ) => {
         $crate::__sql_row! { $(#[$meta])* $vis $name { $($field: $ty),+ } }
-        $crate::__sql_items! {
-            $schema [$($done)* (family_row $name [$($builder),+] [$($field),+])] $($rest)*
-        }
     };
     (
-        $schema:ident [$($done:tt)*]
-        $(#[$meta:meta])* $vis:vis row $name:ident for [$($statement:path),+ $(,)?] {
-            $($field:ident : $ty:ty),+ $(,)?
+        []
+        $(#[$meta:meta])* $vis:vis row $name:ident for [$($target:path),+] {
+            $($field:ident : $ty:ty),+
         }
-        $($rest:tt)*
     ) => {
         $crate::__sql_row! { $(#[$meta])* $vis $name { $($field: $ty),+ } }
-        $crate::__sql_items! {
-            $schema [$($done)* (row $name [$($statement),+] [$($field),+])] $($rest)*
-        }
+    };
+}
+
+#[doc(hidden)]
+#[macro_export]
+macro_rules! __sql_reg_s {
+    (
+        [$out:ident]
+        $(#[$meta:meta])* $vis:vis fragment $name:ident = $first:tt $(:: $fseg:ident)* $(+ $part:tt $(:: $pseg:ident)*)* ;
+    ) => {
+        $out.push($crate::db::statement::Declared::Fragment(concat!(
+            module_path!(),
+            "::",
+            stringify!($name),
+        )));
     };
     (
-        $schema:ident [$($done:tt)*]
-        $(#[$meta:meta])* $vis:vis $name:ident = $first:tt $(+ $part:tt)* ;
-        $($rest:tt)*
+        [$out:ident]
+        $(#[$meta:meta])* $vis:vis family $name:ident = $builder:path ;
     ) => {
-        $(#[$meta])*
-        $vis const $name: $crate::db::statement::Statement = $crate::db::statement::Statement::new(
-            concat!(module_path!(), "::", stringify!($name)),
-            $crate::db::statement::__concatcp!($first $(, $part)*),
-        );
-        $crate::__sql_items! { $schema [$($done)* (statement $name)] $($rest)* }
+        $out.push($crate::db::statement::Declared::Family(
+            $crate::sql_family!($name, $builder),
+        ));
     };
-    ($schema:ident [$($done:tt)*]) => {
-        /// This file's declarations, for the schema test.
-        #[cfg(any(test, feature = "test-support"))]
-        pub(crate) fn registered() -> $crate::db::statement::StatementFile {
-            $crate::db::statement::StatementFile {
-                module: module_path!(),
-                schema: $crate::db::statement::Schema::$schema,
-                declared: vec![$($crate::__sql_declared!($done)),*],
-            }
+    (
+        [$out:ident]
+        $(#[$meta:meta])* $vis:vis $name:ident = $first:tt $(:: $fseg:ident)* $(+ $part:tt $(:: $pseg:ident)*)* ;
+    ) => {
+        $out.push($crate::db::statement::Declared::Statement($name));
+    };
+}
+
+#[doc(hidden)]
+#[macro_export]
+macro_rules! __sql_reg_r {
+    (
+        [$out:ident]
+        $(#[$meta:meta])* $vis:vis row $name:ident for family [$($builder:path),+] {
+            $($field:ident : $ty:ty),+
         }
+    ) => {
+        $out.push($crate::db::statement::Declared::Row(
+            $crate::db::statement::RowShape::new(
+                concat!(module_path!(), "::", stringify!($name)),
+                &[$(stringify!($field)),+],
+                &[],
+                {
+                    const FAMILIES: &[$crate::db::statement::Family] =
+                        &[$($crate::sql_family!(@row $builder)),+];
+                    FAMILIES
+                },
+            ),
+        ));
+    };
+    (
+        [$out:ident]
+        $(#[$meta:meta])* $vis:vis row $name:ident for [$($statement:path),+] {
+            $($field:ident : $ty:ty),+
+        }
+    ) => {
+        $out.push($crate::db::statement::Declared::Row(
+            $crate::db::statement::RowShape::new(
+                concat!(module_path!(), "::", stringify!($name)),
+                &[$(stringify!($field)),+],
+                &[$($statement),+],
+                &[],
+            ),
+        ));
     };
 }
 
@@ -438,40 +713,6 @@ macro_rules! __sql_row {
                 })
             }
         }
-    };
-}
-
-#[doc(hidden)]
-#[macro_export]
-macro_rules! __sql_declared {
-    ((fragment $name:ident)) => {
-        $crate::db::statement::Declared::Fragment(concat!(module_path!(), "::", stringify!($name)))
-    };
-    ((statement $name:ident)) => {
-        $crate::db::statement::Declared::Statement($name)
-    };
-    ((family $name:ident $builder:path)) => {
-        $crate::db::statement::Declared::Family($crate::sql_family!($name, $builder))
-    };
-    ((row $name:ident [$($statement:path),+] [$($field:ident),+])) => {
-        $crate::db::statement::Declared::Row($crate::db::statement::RowShape::new(
-            concat!(module_path!(), "::", stringify!($name)),
-            &[$(stringify!($field)),+],
-            &[$($statement),+],
-            &[],
-        ))
-    };
-    ((family_row $name:ident [$($builder:path),+] [$($field:ident),+])) => {
-        $crate::db::statement::Declared::Row($crate::db::statement::RowShape::new(
-            concat!(module_path!(), "::", stringify!($name)),
-            &[$(stringify!($field)),+],
-            &[],
-            {
-                const FAMILIES: &[$crate::db::statement::Family] =
-                    &[$($crate::sql_family!(@row $builder)),+];
-                FAMILIES
-            },
-        ))
     };
 }
 

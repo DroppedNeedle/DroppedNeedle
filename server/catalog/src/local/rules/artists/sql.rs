@@ -12,8 +12,6 @@
 //! instead, testing each artist, which a large library's first pages do
 //! with far fewer rows.
 
-#![allow(unused_parens)]
-
 use super::super::sql::MatchMode;
 use crate::local::sql::{
     ARTIST_TOTAL_COLUMNS, LETTER_BUCKET, after, artist_led_tracks_over, artist_min_appearances,
@@ -24,7 +22,7 @@ use crate::local::view::sql::{ArtistTally, ViewRule, ViewWalkRule};
 
 droppedneedle_kernel::sql_choice! {
     /// Artist scopes served on `/api/v3/library/artists`.
-    pub(crate) enum WebArtistScope {
+    pub enum WebArtistScope {
         All,
         AlbumArtists,
         Contributors,
@@ -32,7 +30,7 @@ droppedneedle_kernel::sql_choice! {
 }
 
 impl WebArtistScope {
-    pub(crate) const fn from_scope(scope: ArtistScope) -> Self {
+    pub const fn from_scope(scope: ArtistScope) -> Self {
         match scope {
             ArtistScope::All | ArtistScope::WithMusic => Self::All,
             ArtistScope::AlbumArtists => Self::AlbumArtists,
@@ -43,7 +41,7 @@ impl WebArtistScope {
 
 droppedneedle_kernel::sql_choice! {
     /// Positive seed arm for capped artist-driver probing (`LIMIT 5001`).
-    pub(crate) enum ArtistSeedProbe {
+    pub enum ArtistSeedProbe {
         Favorite,
         Rating,
     }
@@ -51,10 +49,10 @@ droppedneedle_kernel::sql_choice! {
 
 droppedneedle_kernel::sql_choice! {
     /// Packs artist page dimensions to stay within `sql!`'s 4-parameter builder limit.
-    pub(crate) struct SmartArtistShape {
-        pub(crate) mode: MatchMode,
-        pub(crate) descending: bool,
-        pub(crate) after_cursor: bool,
+    pub struct SmartArtistShape {
+        pub mode: MatchMode,
+        pub descending: bool,
+        pub after_cursor: bool,
     }
 }
 
@@ -66,7 +64,7 @@ droppedneedle_kernel::sql! {
     /// Seeded artist CTE (favourite and rating positive arms) plus materialized
     /// `residual_rules` parsed once per query.
     /// Binds: `s_fav` (0/1), `user_id`, `s_rating` JSON, `user_id`, `residual` JSON.
-    pub(crate) fragment ARTIST_SEED_WITH = "WITH \
+    pub fragment ARTIST_SEED_WITH = "WITH \
         seed(artist_id) AS MATERIALIZED ( \
             SELECT fav.item_id \
             FROM catalog_user_favorites fav \
@@ -90,7 +88,7 @@ droppedneedle_kernel::sql! {
 
     /// Catalog artist CTE: materializes `residual_rules` once per query without
     /// a seed CTE. Binds: `residual` JSON.
-    pub(crate) fragment ARTIST_CATALOG_WITH = "WITH \
+    pub fragment ARTIST_CATALOG_WITH = "WITH \
         residual_rules(k, op, n1, n2) AS MATERIALIZED ( \
             SELECT \
                 json_extract(value, '$.k'), \
@@ -103,7 +101,7 @@ droppedneedle_kernel::sql! {
     /// Residual single-rule predicate over `s.local_artist_id` (`library_artist_counts`)
     /// and `r` (`residual_rules`). Binds `user_id` three times (rating unrated,
     /// rating range, favorite).
-    pub(crate) fragment ARTIST_RULE_PRED = "CASE r.k \
+    pub fragment ARTIST_RULE_PRED = "CASE r.k \
         WHEN 'rating' THEN CASE \
             WHEN r.op = 'is_unrated' THEN NOT EXISTS ( \
                 SELECT 1 FROM catalog_user_ratings ur \
@@ -124,14 +122,14 @@ droppedneedle_kernel::sql! {
 
     /// Optional effective-favourites predicate for `Catalog` artist queries that
     /// do not already join `catalog_user_favorites fav`. Binds `user_id` twice or NULL twice.
-    pub(crate) fragment EFFECTIVE_ARTIST_FAV_PRED = " AND (? IS NULL OR EXISTS ( \
+    pub fragment EFFECTIVE_ARTIST_FAV_PRED = " AND (? IS NULL OR EXISTS ( \
         SELECT 1 FROM catalog_user_favorites ef \
         WHERE ef.user_id = ? AND ef.item_kind = 'artist' AND ef.item_id = s.local_artist_id \
     ))";
 
     /// Optional toolbar rating filter over `s.local_artist_id`.
     /// Binds `user_id` (or NULL), `user_id` (or NULL), `low`, `high`.
-    pub(crate) fragment ARTIST_RATED_PRED = (concat!(
+    pub fragment ARTIST_RATED_PRED = (concat!(
         " AND (? IS NULL OR ",
         rated_within!("artist", "s.local_artist_id"),
         ")"
@@ -154,7 +152,7 @@ droppedneedle_kernel::sql! {
     family SMART_ARTIST_BY_NAME_KEY_AT = smart_artist_by_name_key_at;
 
     /// Letter counts returned by the smart artist letters families.
-    pub(crate) row SmartArtistLetterCount for family [
+    pub row SmartArtistLetterCount for family [
         smart_artist_seeded_letters,
         smart_artist_catalog_letters,
     ] {
@@ -163,7 +161,7 @@ droppedneedle_kernel::sql! {
     }
 
     /// Combined `(total, led, contributors)` row when `min_tracks` is absent.
-    pub(crate) row SmartArtistTotalsRow for family [
+    pub row SmartArtistTotalsRow for family [
         smart_artist_seeded_totals,
         smart_artist_catalog_totals,
     ] {
@@ -174,7 +172,7 @@ droppedneedle_kernel::sql! {
 }
 
 /// Capped (`LIMIT 5001`) covering-index probe for one positive artist seed arm.
-pub(crate) fn artist_seed_probe(probe: ArtistSeedProbe) -> String {
+pub fn artist_seed_probe(probe: ArtistSeedProbe) -> String {
     match probe {
         ArtistSeedProbe::Favorite => "SELECT COUNT(*) FROM ( \
             SELECT fav.item_id \
@@ -360,7 +358,7 @@ fn top(mode: MatchMode, descending: bool) -> SmartArtistShape {
     }
 }
 
-pub(crate) fn smart_artist_seeded_page(
+pub fn smart_artist_seeded_page(
     scope: WebArtistScope,
     sort: ArtistSort,
     shape: SmartArtistShape,
@@ -380,7 +378,7 @@ pub(crate) fn smart_artist_seeded_page(
     )
 }
 
-pub(crate) fn smart_artist_seeded_key_at(
+pub fn smart_artist_seeded_key_at(
     scope: WebArtistScope,
     mode: MatchMode,
     sort: ArtistSort,
@@ -392,14 +390,14 @@ pub(crate) fn smart_artist_seeded_key_at(
     )
 }
 
-pub(crate) fn smart_artist_seeded_letters(scope: WebArtistScope, mode: MatchMode) -> String {
+pub fn smart_artist_seeded_letters(scope: WebArtistScope, mode: MatchMode) -> String {
     let walk = seeded_walk_inner(scope, mode, ArtistSort::Name, false);
     format!(
         "{ARTIST_SEED_WITH}SELECT {LETTER_BUCKET} AS letter, COUNT(*) AS counted FROM ({walk}) GROUP BY letter"
     )
 }
 
-pub(crate) fn smart_artist_seeded_scope_count(scope: WebArtistScope, mode: MatchMode) -> String {
+pub fn smart_artist_seeded_scope_count(scope: WebArtistScope, mode: MatchMode) -> String {
     let sf = scope_filter(scope);
     let mt = min_tracks_pred(scope, ViewRule::Everything);
     let residual = residual_clause(mode);
@@ -410,7 +408,7 @@ pub(crate) fn smart_artist_seeded_scope_count(scope: WebArtistScope, mode: Match
     )
 }
 
-pub(crate) fn smart_artist_seeded_totals(mode: MatchMode) -> String {
+pub fn smart_artist_seeded_totals(mode: MatchMode) -> String {
     let residual = residual_clause(mode);
     format!(
         "{ARTIST_SEED_WITH}{ARTIST_TOTAL_COLUMNS}FROM seed \
@@ -419,7 +417,7 @@ pub(crate) fn smart_artist_seeded_totals(mode: MatchMode) -> String {
     )
 }
 
-pub(crate) fn smart_artist_catalog_page(
+pub fn smart_artist_catalog_page(
     scope: WebArtistScope,
     sort: ArtistSort,
     shape: SmartArtistShape,
@@ -432,7 +430,7 @@ pub(crate) fn smart_artist_catalog_page(
     )
 }
 
-pub(crate) fn smart_artist_catalog_key_at(
+pub fn smart_artist_catalog_key_at(
     scope: WebArtistScope,
     mode: MatchMode,
     sort: ArtistSort,
@@ -451,7 +449,7 @@ pub(crate) fn smart_artist_catalog_key_at(
     )
 }
 
-pub(crate) fn smart_artist_catalog_letters(
+pub fn smart_artist_catalog_letters(
     scope: WebArtistScope,
     mode: MatchMode,
     tally: ArtistTally,
@@ -463,7 +461,7 @@ pub(crate) fn smart_artist_catalog_letters(
     )
 }
 
-pub(crate) fn smart_artist_catalog_scope_count(
+pub fn smart_artist_catalog_scope_count(
     scope: WebArtistScope,
     mode: MatchMode,
     tally: ArtistTally,
@@ -479,7 +477,7 @@ pub(crate) fn smart_artist_catalog_scope_count(
     )
 }
 
-pub(crate) fn smart_artist_catalog_totals(mode: MatchMode, tally: ArtistTally) -> String {
+pub fn smart_artist_catalog_totals(mode: MatchMode, tally: ArtistTally) -> String {
     let residual = residual_clause(mode);
     format!(
         "{ARTIST_CATALOG_WITH}{}{ARTIST_TOTAL_COLUMNS}FROM {} \
@@ -578,7 +576,7 @@ fn by_name_with(rule: ViewWalkRule) -> String {
     }
 }
 
-pub(crate) fn smart_artist_by_name_page(
+pub fn smart_artist_by_name_page(
     scope: WebArtistScope,
     shape: SmartArtistShape,
     rule: ViewWalkRule,
@@ -586,7 +584,7 @@ pub(crate) fn smart_artist_by_name_page(
     format!("{}{}", by_name_with(rule), by_name_walk(scope, shape, rule))
 }
 
-pub(crate) fn smart_artist_by_name_key_at(
+pub fn smart_artist_by_name_key_at(
     scope: WebArtistScope,
     mode: MatchMode,
     descending: bool,

@@ -7,10 +7,6 @@
 //! `?1`, `?2` and `?3`. The spans are worked out in Rust in the person's
 //! time zone and bound as milliseconds; no statement here does dates.
 
-// `sql!` joins one token per part, so a part built by a definition macro
-// is written in parentheses.
-#![allow(unused_parens, clippy::double_parens)]
-
 use droppedneedle_kernel::db::time::Millis;
 use droppedneedle_library::recording_mbid;
 use droppedneedle_library::scan::models::Availability;
@@ -82,7 +78,7 @@ droppedneedle_kernel::sql! {
     /// so a listen the library lacks adds no time. A listen this leaves
     /// without a track is linked by title and artist in Rust, through
     /// [`TITLED_TRACKS`].
-    pub(crate) YEAR_LISTENS = "SELECT l.listened_at AS played_at, \
+    pub YEAR_LISTENS = "SELECT l.listened_at AS played_at, \
          t.id AS track_id, t.availability AS availability, \
          t.title AS track_title, l.track_name AS track_name, \
          a.id AS album_id, a.title AS album_title, \

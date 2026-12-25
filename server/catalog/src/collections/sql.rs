@@ -1,10 +1,6 @@
 //! The collections stores' statements. In each playlist read that names a
 //! caller, `?1` is that user's id.
 
-// `sql!` joins one token per part, so a part built by a definition macro
-// is written in parentheses.
-#![allow(unused_parens, clippy::double_parens)]
-
 use droppedneedle_kernel::db::statement::ListLen;
 use droppedneedle_kernel::db::time::Millis;
 
@@ -233,7 +229,7 @@ droppedneedle_kernel::sql! {
     /// file's recording, never the recording it was saved with, and an
     /// unlinked one by the recording it names. Driven from the asked
     /// tracks, so no playlist's entries are walked.
-    pub(crate) HELD_COPIES = "WITH asked(idx, id, rec) AS (SELECT CAST(key AS INTEGER), \
+    pub HELD_COPIES = "WITH asked(idx, id, rec) AS (SELECT CAST(key AS INTEGER), \
          json_extract(value, '$[0]'), json_extract(value, '$[1]') FROM json_each(?2)), \
          files(idx, file_id, rec) AS MATERIALIZED (SELECT a.idx, (" + (current_track!("a.id")) + "), a.rec \
          FROM asked a), \
@@ -950,7 +946,7 @@ droppedneedle_kernel::sql! {
     /// The playable copies of recording `?1`. `+t.availability` keeps the
     /// planner on the track's key: on the column it walks every playable
     /// track in album-title order.
-    pub(crate) COPY_IDS = "SELECT m.local_track_id FROM library_track_recordings m \
+    pub COPY_IDS = "SELECT m.local_track_id FROM library_track_recordings m \
          CROSS JOIN local_tracks t ON t.id = m.local_track_id \
          WHERE m.recording_mbid = ?1 AND +t.availability = 'indexed' ORDER BY 1";
     /// Set user `?1`'s rating `?2` at `?3` of each track in the JSON list
