@@ -361,7 +361,13 @@ async fn mixes_follow_what_the_person_said_about_their_tastes() {
     });
     build(&deps, "user-1").await;
     assert!(mixes(&rig, "user-1").await.is_empty());
-    let page = settled_page(&discover_routes(deps.clone()), "the page").await;
+    let page = settled_page(
+        &deps.content,
+        "user-1",
+        &discover_routes(deps.clone()),
+        "the page",
+    )
+    .await;
     let state = page["section_states"]
         .as_array()
         .expect("states")
@@ -474,7 +480,8 @@ async fn the_page_reads_the_kept_mixes_and_no_provider() {
         ("Kept as stored", 1)
     );
 
-    let page = settled_page(&discover_routes(deps), "the page").await;
+    let content = Arc::clone(&deps.content);
+    let page = settled_page(&content, "user-1", &discover_routes(deps), "the page").await;
     let section = page["sections"]
         .as_array()
         .expect("sections")
@@ -803,7 +810,9 @@ async fn a_mix_leaves_out_what_the_person_hid() {
     );
     insert(&rig.platform.db, rows).await;
     let dir = crate::common::ScratchDir::new("mixes-hidden");
-    let page = settled_page(&discover_routes(deps(&rig, &dir)), "the page").await;
+    let deps = deps(&rig, &dir);
+    let content = Arc::clone(&deps.content);
+    let page = settled_page(&content, "user-1", &discover_routes(deps), "the page").await;
     let section = page["sections"]
         .as_array()
         .expect("sections")
@@ -1019,7 +1028,9 @@ async fn a_new_track_asked_for_since_is_served_requested() {
     );
     insert(&rig.platform.db, rows).await;
     let dir = crate::common::ScratchDir::new("mixes-requested");
-    let page = settled_page(&discover_routes(deps(&rig, &dir)), "the page").await;
+    let deps = deps(&rig, &dir);
+    let content = Arc::clone(&deps.content);
+    let page = settled_page(&content, "user-1", &discover_routes(deps), "the page").await;
     let section = page["sections"]
         .as_array()
         .expect("sections")

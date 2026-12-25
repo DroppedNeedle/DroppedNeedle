@@ -3369,7 +3369,7 @@ async fn cancelled_task_during_enqueue_skips_client_and_emits_no_warn() {
     let mock = MockSlskd::start().await.expect("mock starts");
     mock.script_responses(vec![crate::common::acquire::soulseek_peer(1)]);
     mock.queue_enqueued(true);
-    mock.set_handler_delay_ms(300);
+    let search_gate = mock.hold_next_search();
 
     let db = AcquireDb::scratch().expect("scratch db");
     db.add_user("u1", "brief", "user").await.expect("user");
@@ -3418,21 +3418,16 @@ async fn cancelled_task_during_enqueue_skips_client_and_emits_no_warn() {
         async move { worker.run_once(1).await }.with_subscriber(dispatch_a)
     };
     let cancel_a = async {
-        // `max_in_flight` bumps before MockSlskd's search handler delay, whereas
-        // `search_texts` is recorded only after the sleep finishes.
-        tokio::time::timeout(std::time::Duration::from_secs(10), async {
-            while mock.max_in_flight() == 0 {
-                tokio::time::sleep(std::time::Duration::from_millis(5)).await;
-            }
-        })
-        .await
-        .expect("Race A search entered mock handler within 10s");
+        tokio::time::timeout(crate::common::PATIENCE, search_gate.wait_entered())
+            .await
+            .expect("Race A search entered mock handler");
         journal
             .run("test.cancel_a", |store| {
                 store.cancel_task("t-cancel-search", 1_001.0)
             })
             .await
             .expect("cancel A");
+        search_gate.release();
     };
     tokio::join!(run_a, cancel_a);
 
@@ -3490,7 +3485,7 @@ async fn cancelled_task_during_enqueue_skips_client_and_emits_no_warn() {
     mock.reset();
     mock.script_responses(vec![crate::common::acquire::soulseek_peer(1)]);
     mock.queue_enqueued(true);
-    mock.set_handler_delay_ms(350);
+    let enqueue_gate = mock.hold_next_enqueue();
 
     journal
         .run("test.seed_race_b", |store| {
@@ -3512,22 +3507,18 @@ async fn cancelled_task_during_enqueue_skips_client_and_emits_no_warn() {
         async move { worker.run_once(2).await }.with_subscriber(dispatch_b)
     };
     let cancel_b = async {
-        // Wait for the search to be deleted, then briefly for POST /transfers/downloads/peer-1
-        // to pass the pre-enqueue check and enter MockSlskd's 350ms delayed enqueue handler.
-        tokio::time::timeout(std::time::Duration::from_secs(10), async {
-            while mock.deleted_searches() == 0 {
-                tokio::time::sleep(std::time::Duration::from_millis(5)).await;
-            }
-        })
-        .await
-        .expect("Race B search completed and deleted within 10s");
-        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        // Wait deterministically until POST /transfers/downloads/peer-1 has
+        // entered MockSlskd's enqueue handler (past the pre-enqueue cancel check).
+        tokio::time::timeout(crate::common::PATIENCE, enqueue_gate.wait_entered())
+            .await
+            .expect("Race B enqueue entered mock handler");
         journal
             .run("test.cancel_b", |store| {
                 store.cancel_task("t-cancel-journal", 1_001.0)
             })
             .await
             .expect("cancel B");
+        enqueue_gate.release();
     };
     tokio::join!(run_b, cancel_b);
 

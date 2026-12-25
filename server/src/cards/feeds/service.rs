@@ -94,7 +94,7 @@ impl From<FeedStoreError> for FeedError {
 pub struct FeedService {
     store: FeedStore,
     fetcher: FeedFetcher,
-    cache: FeedCache,
+    pub(crate) cache: FeedCache,
     custom_cards: Live<CustomCards>,
     clock: Arc<dyn Clock>,
 }

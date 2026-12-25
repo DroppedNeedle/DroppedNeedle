@@ -219,7 +219,7 @@ impl ProviderShelves {
     }
 }
 
-struct Inner {
+pub(crate) struct Inner {
     listening: ListeningData,
     library: HomeLibrary,
     catalog: LocalCatalog,
@@ -228,7 +228,7 @@ struct Inner {
     integrations: IntegrationSettings,
     warm: CoverWarm,
     covers: ArtworkCache,
-    cache: UserPageCache<ProviderShelves>,
+    pub(crate) cache: UserPageCache<ProviderShelves>,
     discover: DiscoverPages,
     personalization: Live<Personalization>,
 }
@@ -236,7 +236,7 @@ struct Inner {
 /// The live home page.
 #[derive(Clone)]
 pub struct LiveHome {
-    inner: Arc<Inner>,
+    pub(crate) inner: Arc<Inner>,
 }
 
 /// What home is built over.

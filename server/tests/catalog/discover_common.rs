@@ -17,6 +17,7 @@ use axum::{
 };
 use droppedneedle_auth::Role;
 use droppedneedle_auth::session::store::SessionKind;
+use droppedneedle_catalog::discover::content::LiveContent;
 use droppedneedle_catalog::discover::due::Due;
 use droppedneedle_catalog::discover::facts::KeptFacts;
 use droppedneedle_catalog::discover::facts::job::FactJobs;
@@ -759,14 +760,25 @@ pub fn section<'a>(page: &'a Value, key: &str) -> (&'a Value, Value) {
 }
 
 /// The user's saved discover page, once no build is running.
-pub async fn settled_page(app: &Router, what: &str) -> Value {
-    tokio::time::timeout(Duration::from_secs(30), async {
+pub async fn settled_page(content: &LiveContent, user: &str, app: &Router, what: &str) -> Value {
+    tokio::time::timeout(crate::common::PATIENCE, async {
+        let mut rechecked = false;
         loop {
             let (_, page) = call(app, "GET", "/api/v3/discover", None).await;
             if page["refreshing"] == false && page["generated_at"].is_number() {
                 return page;
             }
-            tokio::time::sleep(Duration::from_millis(10)).await;
+            if page["refreshing"] == true {
+                content.wait_discover_idle(user).await;
+                rechecked = false;
+            } else if !rechecked {
+                // A fast build can complete between `cache.load` and `cache.building`
+                // inside `GET /api/v3/discover`; one recheck reads the saved page.
+                content.wait_discover_idle(user).await;
+                rechecked = true;
+            } else {
+                panic!("discover page settled without a build ({what}): {page}");
+            }
         }
     })
     .await
@@ -774,8 +786,15 @@ pub async fn settled_page(app: &Router, what: &str) -> Value {
 }
 
 /// The page once a build newer than `before` has landed and settled.
-pub async fn page_after(app: &Router, before: &Value, what: &str) -> Value {
-    tokio::time::timeout(Duration::from_secs(30), async {
+pub async fn page_after(
+    content: &LiveContent,
+    user: &str,
+    app: &Router,
+    before: &Value,
+    what: &str,
+) -> Value {
+    tokio::time::timeout(crate::common::PATIENCE, async {
+        let mut rechecked = false;
         loop {
             let (_, page) = call(app, "GET", "/api/v3/discover", None).await;
             if page["refreshing"] == false
@@ -784,7 +803,15 @@ pub async fn page_after(app: &Router, before: &Value, what: &str) -> Value {
             {
                 return page;
             }
-            tokio::time::sleep(Duration::from_millis(10)).await;
+            if page["refreshing"] == true {
+                content.wait_discover_idle(user).await;
+                rechecked = false;
+            } else if !rechecked {
+                content.wait_discover_idle(user).await;
+                rechecked = true;
+            } else {
+                panic!("discover page settled without advancing past before ({what}): {page}");
+            }
         }
     })
     .await
@@ -799,7 +826,7 @@ where
     Fut: Future<Output = Option<T>>,
 {
     let mut commits = db.commits();
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
+    let deadline = tokio::time::Instant::now() + crate::common::PATIENCE;
     loop {
         commits.borrow_and_update();
         if let Some(found) = check().await {

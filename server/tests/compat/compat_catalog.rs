@@ -1526,7 +1526,7 @@ impl Rig {
     /// As [`Rig::open`], with a read that waits `read_wait` for a pooled
     /// connection answering busy after it.
     async fn open_with_read_wait(read_wait: Duration) -> Self {
-        use droppedneedle_kernel::db::{DbConfig, LaneLimits, open_runtime};
+        use droppedneedle_kernel::db::{DbConfig, LaneLimits};
         let dir = ScratchDir::new("compat-catalog");
         let path = dir.join("app.db");
         crate::common::migrated_db(&path);
@@ -1536,18 +1536,7 @@ impl Rig {
         )
         .with_lane_limits(LaneLimits::patient())
         .with_read_wait(read_wait);
-        let deadline = std::time::Instant::now() + crate::common::PATIENCE;
-        let runtime = loop {
-            match open_runtime(&config).await {
-                Ok(runtime) => break runtime,
-                Err(error)
-                    if crate::common::busy_open(&error) && std::time::Instant::now() < deadline =>
-                {
-                    tokio::time::sleep(Duration::from_secs(1)).await;
-                }
-                Err(error) => panic!("runtime opens: {error}"),
-            }
-        };
+        let runtime = crate::common::open_runtime_patient(&config).await;
         Self::over(dir, runtime).await
     }
 
@@ -1855,7 +1844,7 @@ async fn eventually<F: std::future::Future<Output = bool>>(
     let deadline = std::time::Instant::now() + crate::common::PATIENCE;
     while !check().await {
         assert!(std::time::Instant::now() < deadline, "{what}");
-        tokio::time::sleep(Duration::from_millis(20)).await;
+        tokio::time::sleep(Duration::from_millis(5)).await;
     }
 }
 

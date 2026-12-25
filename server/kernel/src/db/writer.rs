@@ -691,7 +691,7 @@ impl CancelFlag {
 /// nothing outside this module reaches it.
 #[derive(Clone)]
 pub(in crate::db) struct WriteLane {
-    shared: Arc<Shared>,
+    pub(super) shared: Arc<Shared>,
 }
 
 impl std::fmt::Debug for WriteLane {
@@ -702,14 +702,15 @@ impl std::fmt::Debug for WriteLane {
     }
 }
 
-struct Shared {
+pub(super) struct Shared {
     id: LaneId,
     db_path: PathBuf,
     limits: LaneLimits,
-    state: Mutex<State>,
-    /// Signalled when no turn is out and nobody waits.
-    drained: Condvar,
-    idle: Arc<LaneIdle>,
+    pub(super) state: Mutex<State>,
+    /// Signalled when no turn is out and nobody waits, and when a contending
+    /// write enters the queue behind a live holder.
+    pub(super) drained: Condvar,
+    pub(super) idle: Arc<LaneIdle>,
     hold: Arc<WalHold>,
     /// Moves after each commit that changed a row. Taken when the lane
     /// closes, so every receiver sees the end. Kept apart from `state`:
@@ -723,7 +724,7 @@ struct Shared {
 }
 
 /// The lane's bookkeeping. Locked briefly, never while a closure runs.
-struct State {
+pub(super) struct State {
     foreground: VecDeque<Waiter>,
     /// Background and bulk writes in one queue, in arrival order, so
     /// neither starves the other.
@@ -881,7 +882,11 @@ impl Shared {
             grantee,
         });
         self.idle.queued.fetch_add(1, Ordering::AcqRel);
+        let contended = state.holder.is_some();
         drop(state);
+        if contended {
+            self.drained.notify_all();
+        }
         self.grant_next();
         Ok(())
     }

@@ -368,6 +368,26 @@ async fn import_serializes_with_a_concurrent_writer() {
     let target_db = db.clone();
 
     let writer = rusqlite::Connection::open(&db).unwrap();
+    let (ready_tx, ready_rx) = tokio::sync::oneshot::channel();
+    let (locked_tx, locked_rx) = std::sync::mpsc::channel::<()>();
+    let mut import = tokio::spawn(
+        droppedneedle_tool::test_support::run_import_around_write_lock(
+            import_request(&export, target_db.clone(), config_path, crypto),
+            move |busy_timeout_ms| {
+                assert_eq!(
+                    busy_timeout_ms,
+                    i64::try_from(droppedneedle_kernel::db::BUSY_TIMEOUT.as_millis()).unwrap(),
+                    "open_connection must configure SQLite's production busy_timeout"
+                );
+                let _ = ready_tx.send(());
+                let _ = locked_rx.recv_timeout(crate::common::PATIENCE);
+            },
+        ),
+    );
+    tokio::time::timeout(crate::common::PATIENCE, ready_rx)
+        .await
+        .expect("import finished key derivation and opened database within patience")
+        .expect("import signaled readiness before write lock");
     writer
         .execute_batch(&format!(
             "BEGIN IMMEDIATE;
@@ -378,15 +398,15 @@ async fn import_serializes_with_a_concurrent_writer() {
                  VALUES ('u1', '{MBID}', '{MBID}', 'Live', 1, 1, 1);"
         ))
         .unwrap();
-    let import = tokio::spawn(run_import(import_request(
-        &export,
-        target_db.clone(),
-        config_path,
-        crypto,
-    )));
-    // Long enough for the import to derive its key and wait on the lock,
-    // well inside its 5 s busy timeout.
-    tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+    locked_tx.send(()).unwrap();
+    // With Argon2 already complete, the import enters BEGIN IMMEDIATE right away
+    // and must wait inside SQLite's real busy_timeout while `writer` holds the lock.
+    assert!(
+        tokio::time::timeout(std::time::Duration::from_millis(25), &mut import)
+            .await
+            .is_err(),
+        "import must wait for the contending writer instead of failing or bypassing the lock"
+    );
     writer.execute_batch("COMMIT").unwrap();
     let report = import.await.unwrap();
 

@@ -354,6 +354,10 @@ pub struct ProviderCacheStore {
     clock: Arc<dyn Clock>,
     flights: Arc<Mutex<Flights>>,
     batch_flights: Arc<Mutex<BatchFlights>>,
+    #[cfg(test)]
+    batch_joined_keys: Arc<Mutex<std::collections::HashSet<String>>>,
+    #[cfg(test)]
+    batch_joined: Arc<tokio::sync::Notify>,
     next: Arc<AtomicU64>,
     /// Differs per start, so installs that upgrade together do not spread
     /// their rows the same way.
@@ -421,6 +425,10 @@ impl ProviderCacheStore {
             clock,
             flights: Arc::new(Mutex::new(HashMap::new())),
             batch_flights: Arc::new(Mutex::new(HashMap::new())),
+            #[cfg(test)]
+            batch_joined_keys: Arc::new(Mutex::new(std::collections::HashSet::new())),
+            #[cfg(test)]
+            batch_joined: Arc::new(tokio::sync::Notify::new()),
             next: Arc::new(AtomicU64::new(0)),
         }
     }
@@ -749,6 +757,17 @@ impl ProviderCacheStore {
                     if let Some(rx) = map.get(key.as_str()) {
                         in_flight.push((id.clone(), rx.clone()));
                     }
+                }
+                #[cfg(test)]
+                if !in_flight.is_empty() {
+                    let mut joined = self
+                        .batch_joined_keys
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                    for (id, _) in &in_flight {
+                        joined.insert(key_of(id).as_str().to_owned());
+                    }
+                    self.batch_joined.notify_waiters();
                 }
                 if in_flight.is_empty() {
                     let mut keys = Vec::with_capacity(missing.len());
@@ -1089,10 +1108,18 @@ mod tests {
     async fn fetch_each_coalesces_concurrent_overlapping_ids() {
         use std::sync::atomic::AtomicUsize;
 
+        struct ReleaseOnDrop(Arc<tokio::sync::Notify>);
+        impl Drop for ReleaseOnDrop {
+            fn drop(&mut self) {
+                self.0.notify_waiters();
+            }
+        }
+
         let (store, _) = store();
         let calls = Arc::new(AtomicUsize::new(0));
         let asked_a = Arc::new(AtomicUsize::new(0));
         let gate = Arc::new(tokio::sync::Notify::new());
+        let _release_gate = ReleaseOnDrop(Arc::clone(&gate));
         let entered = Arc::new(tokio::sync::Notify::new());
 
         let s1 = store.clone();
@@ -1111,8 +1138,13 @@ mod tests {
                     if missing.iter().any(|id| id == "a") {
                         a1.fetch_add(1, Ordering::SeqCst);
                     }
+                    let released = g1.notified();
+                    tokio::pin!(released);
+                    released.as_mut().enable();
                     e1.notify_one();
-                    g1.notified().await;
+                    tokio::time::timeout(Duration::from_secs(5), released)
+                        .await
+                        .expect("test released first batch fetch");
                     let map: HashMap<String, u32> = missing
                         .into_iter()
                         .map(|id| (id.clone(), if id == "a" { 10 } else { 20 }))
@@ -1123,7 +1155,9 @@ mod tests {
             .await
         });
 
-        entered.notified().await;
+        tokio::time::timeout(Duration::from_secs(5), entered.notified())
+            .await
+            .expect("first batch fetch entered");
 
         let s2 = store.clone();
         let c2 = Arc::clone(&calls);
@@ -1147,8 +1181,26 @@ mod tests {
             .await
         });
 
-        tokio::time::sleep(Duration::from_millis(25)).await;
-        gate.notify_one();
+        let key_a = CacheKey::new(Source::ListenBrainz, &["batch_test", "a"]);
+        tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                let notified = store.batch_joined.notified();
+                tokio::pin!(notified);
+                notified.as_mut().enable();
+                let joined = store
+                    .batch_joined_keys
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .contains(key_a.as_str());
+                if joined {
+                    break;
+                }
+                notified.await;
+            }
+        })
+        .await
+        .expect("second batch coalesced onto overlapping id 'a'");
+        gate.notify_waiters();
 
         let r1 = first.await.unwrap().unwrap();
         let r2 = second.await.unwrap().unwrap();

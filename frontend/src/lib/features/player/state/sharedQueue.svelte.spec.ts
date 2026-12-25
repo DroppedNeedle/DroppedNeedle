@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { tick } from 'svelte';
 import { userEvent } from 'vitest/browser';
 import { get } from 'svelte/store';
 
@@ -118,11 +119,16 @@ describe('a queue the player plays and does not own', () => {
 	// The deck of the song shown, not one that fades out after a skip.
 	const sounding = () => decks.find((deck) => deck.element.src.endsWith(`/${shown()}`))!;
 
+	async function flushPending(): Promise<void> {
+		for (let i = 0; i < 4; i++) await Promise.resolve();
+		await tick();
+	}
+
 	async function setHidden(hidden: boolean): Promise<void> {
 		const value = hidden ? 'hidden' : 'visible';
 		Object.defineProperty(document, 'visibilityState', { value, configurable: true });
 		document.dispatchEvent(new Event('visibilitychange'));
-		await new Promise((resolve) => setTimeout(resolve, 10));
+		await flushPending();
 	}
 
 	/** Their own second song, 42 seconds in. */
@@ -307,7 +313,8 @@ describe('a queue the player plays and does not own', () => {
 		await isNow('in-1');
 		playerStore.nextTrack();
 		player.letGo('left');
-		await new Promise((resolve) => setTimeout(resolve, 20));
+		await flushPending();
+		await flushStoredQueue();
 		expect(JSON.stringify(await readStored('user-1'))).toBe(before);
 
 		// Paused here with an old queue, while another tab stored a newer one.
@@ -370,7 +377,8 @@ describe('a queue the player plays and does not own', () => {
 		await restoreOwnQueue(false);
 		answer();
 		await isNow('o-5', 'paused');
-		await new Promise((resolve) => setTimeout(resolve, 20));
+		await flushPending();
+		await flushStoredQueue();
 		expect([queued().length, await readStored('user-1')]).toEqual([6, before]);
 	});
 
@@ -534,7 +542,7 @@ describe('a queue the player plays and does not own', () => {
 		await isNow('app-3', 'paused');
 		const looks = server.calls(GET_QUEUE).length;
 		streamOpens();
-		await new Promise((resolve) => setTimeout(resolve, 20));
+		await flushPending();
 		expect(server.calls(GET_QUEUE)).toHaveLength(looks);
 	});
 
@@ -671,7 +679,7 @@ describe('a queue the player plays and does not own', () => {
 		const player = playerStore.share(keeper({ elsewhere: true }));
 		const sent = beats();
 		player.show(songs('in-1'), 0, 5);
-		await new Promise((resolve) => setTimeout(resolve, 20));
+		await flushPending();
 		playerStore.stop();
 		nowPlayingReporter.stop();
 

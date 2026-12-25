@@ -691,28 +691,40 @@ impl Catalog {
                 *failing = Some(tokio::time::Instant::now());
             }
         }
-        let claim = |ids: Vec<String>, kind: &str| -> Vec<String> {
+        let claim = |ids: Vec<String>, kind: &str| -> (Vec<String>, Vec<String>) {
             let mut warming = self
                 .inner
                 .warming
                 .lock()
                 .unwrap_or_else(|poison| poison.into_inner());
-            let mut ids: Vec<String> = ids
+            let mut clean: Vec<String> = ids
                 .into_iter()
                 .map(|id| id.trim().to_ascii_lowercase())
-                .filter(|id| !id.is_empty() && warming.insert(format!("listens:{kind}:{id}")))
+                .filter(|id| !id.is_empty())
                 .collect();
-            ids.sort();
-            ids.dedup();
-            ids
+            clean.sort();
+            clean.dedup();
+            let mut claimed_ids = Vec::with_capacity(clean.len());
+            let mut claimed_keys = Vec::with_capacity(clean.len());
+            for id in clean {
+                let key = format!("listens:{kind}:{id}");
+                if warming.insert(key.clone()) {
+                    claimed_ids.push(id);
+                    claimed_keys.push(key);
+                }
+            }
+            (claimed_ids, claimed_keys)
         };
-        let groups = claim(release_groups, "group");
-        let tracks = claim(recordings, "recording");
+        let (groups, mut keys) = claim(release_groups, "group");
+        let (tracks, track_keys) = claim(recordings, "recording");
         if groups.is_empty() && tracks.is_empty() {
             return;
         }
+        keys.extend(track_keys);
         let catalog = self.clone();
+        let guard = super::WarmGuard::new(self.clone(), keys);
         tokio::spawn(async move {
+            let _guard = guard;
             let outcome = catalog.fetch_listen_counts(&client, &groups, &tracks).await;
             let was_failing = {
                 let mut failing = catalog
@@ -741,17 +753,6 @@ impl Catalog {
                     );
                 }
                 _ => {}
-            }
-            let mut warming = catalog
-                .inner
-                .warming
-                .lock()
-                .unwrap_or_else(|poison| poison.into_inner());
-            for id in &groups {
-                warming.remove(&format!("listens:group:{id}"));
-            }
-            for id in &tracks {
-                warming.remove(&format!("listens:recording:{id}"));
             }
         });
     }

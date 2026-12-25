@@ -333,3 +333,49 @@ impl Providers {
         )
     }
 }
+
+impl<T: Send + Sync + 'static, E: Send + Sync + 'static> crate::singleflight::Singleflight<T, E> {
+    /// Wait until every in-flight fetch in this table has finished.
+    pub async fn drain(&self) {
+        loop {
+            let active: Vec<crate::singleflight::Flight<T, E>> = self
+                .pending
+                .lock()
+                .await
+                .values()
+                .filter(|entry| entry.running())
+                .map(|entry| entry.flight.clone())
+                .collect();
+            if active.is_empty() {
+                return;
+            }
+            for flight in active {
+                let _ = flight.await;
+            }
+        }
+    }
+
+    /// Wait until any running flight whose key starts with `prefix` has at
+    /// least `min_followers` coalesced waiters.
+    pub async fn wait_followers_prefix(&self, prefix: &str, min_followers: usize) {
+        // The flight table holds 1 Shared clone, and both the leader and each
+        // awaiting follower hold 2 (`flight` plus `flight.clone().await`), so
+        // `3 + 2 * min_followers` proves at least `min_followers` followers
+        // joined the active flight.
+        let target = 3 + 2 * min_followers;
+        loop {
+            let ready = {
+                let pending = self.pending.lock().await;
+                pending.iter().any(|(key, entry)| {
+                    key.starts_with(prefix)
+                        && entry.running()
+                        && entry.flight.strong_count().unwrap_or(0) >= target
+                })
+            };
+            if ready {
+                return;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(1)).await;
+        }
+    }
+}

@@ -146,3 +146,24 @@ pub fn server_lock_path(db_path: &Path) -> PathBuf {
     name.push(".server.lock");
     PathBuf::from(name)
 }
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+    use std::os::fd::AsRawFd;
+
+    /// Lock file descriptors carry `FD_CLOEXEC` so a child process spawned
+    /// concurrently never inherits the flock past `exec`.
+    #[test]
+    fn lock_files_set_cloexec() {
+        let dir = crate::test_support::ScratchDir::new("datalock-cloexec").expect("scratch dir");
+        let lock = DataLock::server(&dir.path().join("library.db")).expect("server locks");
+        assert_eq!(lock._files.len(), 2);
+        for file in &lock._files {
+            // SAFETY: `file` is an open descriptor owned by `lock`; `F_GETFD` only reads flags.
+            let flags = unsafe { libc::fcntl(file.as_raw_fd(), libc::F_GETFD) };
+            assert!(flags >= 0, "fcntl(F_GETFD) failed");
+            assert_ne!(flags & libc::FD_CLOEXEC, 0, "lock fd must have FD_CLOEXEC");
+        }
+    }
+}

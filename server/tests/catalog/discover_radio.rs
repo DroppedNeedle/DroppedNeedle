@@ -835,8 +835,12 @@ async fn similar_tracks_answer_in_order_with_their_closeness() {
 }
 
 /// The Discover page once a build for the signed-in person has settled.
-async fn settled_page(app: &Router) -> Value {
-    wait_settled_page(app, "the page was built").await
+async fn settled_page(
+    content: &droppedneedle_catalog::discover::content::LiveContent,
+    user: &str,
+    app: &Router,
+) -> Value {
+    wait_settled_page(content, user, app, "the page was built").await
 }
 
 /// The bench's section on `page`, and whether it has a state line.
@@ -903,7 +907,7 @@ async fn the_bench_is_tuned_to_the_most_played_analysed_track() {
     let deps = discover_deps(&rig, &dir, Providers::closed(), |_| {});
     let app = discover_routes(deps.clone());
 
-    let page = settled_page(&app).await;
+    let page = settled_page(&deps.content, "user-1", &app).await;
     let (section, stated) = bench(&page);
     let section = section.expect("the bench is on the page");
     assert_eq!(section["seed"]["track_id"], "c3", "{page}");
@@ -911,13 +915,14 @@ async fn the_bench_is_tuned_to_the_most_played_analysed_track() {
     assert_eq!(section["analysis_version"], 1);
     assert!(!stated, "{page}");
 
+    let content = std::sync::Arc::clone(&deps.content);
     let bea = with_test_principal(
         droppedneedle_catalog::discover::routes()
             .with_state(deps)
             .into_router(),
         test_principal("user-2", Role::User, "sess-bea", SessionKind::Standard),
     );
-    let page = settled_page(&bea).await;
+    let page = settled_page(&content, "user-2", &bea).await;
     let section = bench(&page).0.expect("the bench is on Bea's page too");
     assert!(section.get("seed").is_none(), "{page}");
 
@@ -954,9 +959,11 @@ async fn turning_sound_analysis_on_brings_the_bench_to_a_built_page() {
     sound_on(&rig, false);
     seen_now(&rig, "user-1").await;
     let dir = crate::common::ScratchDir::new("radio-bench-on");
-    let app = discover_routes(discover_deps(&rig, &dir, Providers::closed(), |_| {}));
+    let deps = discover_deps(&rig, &dir, Providers::closed(), |_| {});
+    let content = std::sync::Arc::clone(&deps.content);
+    let app = discover_routes(deps);
 
-    let page = settled_page(&app).await;
+    let page = settled_page(&content, "user-1", &app).await;
     assert_eq!(bench(&page), (None, false), "{page}");
 
     sound_on(&rig, true);
@@ -965,7 +972,7 @@ async fn turning_sound_analysis_on_brings_the_bench_to_a_built_page() {
         asked["refreshing"], true,
         "the old page is built again: {asked}"
     );
-    let page = settled_page(&app).await;
+    let page = settled_page(&content, "user-1", &app).await;
     let section = bench(&page).0.expect("the bench is on the new page");
     assert_eq!(section["analysis_version"], 1, "{page}");
     assert_eq!(section["model"], "MSD_musicnn");
@@ -1003,7 +1010,7 @@ async fn turning_sound_analysis_on_brings_the_bench_to_a_built_page() {
         asked["refreshing"], true,
         "a page that never built the bench is built again: {asked}"
     );
-    let page = settled_page(&app).await;
+    let page = settled_page(&content, "user-1", &app).await;
     assert!(bench(&page).0.is_some(), "{page}");
 }
 

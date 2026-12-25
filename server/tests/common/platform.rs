@@ -16,7 +16,7 @@ use droppedneedle_kernel::{
     clock::{Clock, SystemClock},
     config::AppConfig,
     db::Db,
-    http_client::HttpClientFactory,
+    http_client::{HttpClientFactory, HttpSettings},
     ids::{IdGenerator, UuidGenerator},
     jobs::{CancellationToken, Supervisor},
     platform::{Platform, PlatformParts},
@@ -118,7 +118,12 @@ impl TestPlatform {
             db: self.db,
             settings,
             crypto: Arc::new(Crypto::from_key_bytes(&TEST_KEY).expect("test key")),
-            http: HttpClientFactory::new().expect("http factory builds"),
+            http: HttpClientFactory::with_settings(&HttpSettings {
+                timeout: std::time::Duration::from_secs(60),
+                connect_timeout: std::time::Duration::from_secs(60),
+                ..HttpSettings::default()
+            })
+            .expect("http factory builds"),
             ids: self.ids.unwrap_or_else(|| Arc::new(UuidGenerator)),
             supervisor,
         })

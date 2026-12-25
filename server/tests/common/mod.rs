@@ -221,12 +221,29 @@ pub fn migrated_file(tag: &str) -> (PathBuf, ScratchDir) {
     (path, dir)
 }
 
+/// Open `config` with short backoff while the database reports busy,
+/// bounded by [`PATIENCE`].
+pub async fn open_runtime_patient(
+    config: &droppedneedle_kernel::db::DbConfig,
+) -> droppedneedle_kernel::db::DbRuntime {
+    let deadline = Instant::now() + PATIENCE;
+    loop {
+        match droppedneedle_kernel::db::open_runtime(config).await {
+            Ok(runtime) => return runtime,
+            Err(error) if busy_open(&error) && Instant::now() < deadline => {
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+            Err(error) => panic!("runtime opens: {error}"),
+        }
+    }
+}
+
 /// The production runtime on a fresh migrated database at `path`, with
 /// patient limits: a write or read waits up to a minute for its turn and a
 /// write may run that long, so a loaded host slows a test instead of
 /// answering `Busy`. A test that checks a limit opens its own runtime.
 pub async fn scratch_runtime(path: &Path) -> droppedneedle_kernel::db::DbRuntime {
-    use droppedneedle_kernel::db::{DbConfig, LaneLimits, TEST_PATIENCE, open_runtime};
+    use droppedneedle_kernel::db::{DbConfig, LaneLimits, TEST_PATIENCE};
 
     migrated_db(path);
     let config = DbConfig::new(
@@ -235,16 +252,7 @@ pub async fn scratch_runtime(path: &Path) -> droppedneedle_kernel::db::DbRuntime
     )
     .with_lane_limits(LaneLimits::patient())
     .with_read_wait(TEST_PATIENCE);
-    let deadline = Instant::now() + PATIENCE;
-    loop {
-        match open_runtime(&config).await {
-            Ok(runtime) => return runtime,
-            Err(error) if busy_open(&error) && Instant::now() < deadline => {
-                tokio::time::sleep(Duration::from_secs(1)).await;
-            }
-            Err(error) => panic!("scratch runtime opens: {error}"),
-        }
-    }
+    open_runtime_patient(&config).await
 }
 
 /// Whether opening a database failed only because it was busy: a lock

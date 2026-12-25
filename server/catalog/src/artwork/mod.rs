@@ -299,14 +299,14 @@ pub struct ArtworkService {
     local: LocalArtwork,
     remote: Arc<dyn RemoteCovers>,
     settings: Live<AdvancedSettings>,
-    flights: Singleflight<Fetched>,
+    pub(crate) flights: Singleflight<Fetched>,
     resizes: Singleflight<Option<Rendition>>,
     mosaics: Singleflight<MosaicBuild>,
     resize_permits: Arc<tokio::sync::Semaphore>,
     original_permits: Arc<tokio::sync::Semaphore>,
     images: Arc<dyn RemoteImages>,
     artist_source: Arc<dyn ArtistImageSource>,
-    artist_flights: Singleflight<Fetched>,
+    pub(crate) artist_flights: Singleflight<Fetched>,
     artist_permits: Arc<tokio::sync::Semaphore>,
 }
 
@@ -330,7 +330,7 @@ enum LocalArtScope<'a> {
 
 /// What one fetch or resolve learned.
 #[derive(Debug, Clone)]
-enum Fetched {
+pub(crate) enum Fetched {
     /// The image, now stored.
     Found(CoverBytes),
     /// The source has none.

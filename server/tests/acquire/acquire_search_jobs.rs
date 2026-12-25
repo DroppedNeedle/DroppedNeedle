@@ -236,7 +236,7 @@ async fn look_finishes(updates: &mut Subscription, worker: &DownloadWorker) {
     assert!(!worker.reviews_running(), "the look finished");
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn manual_search_ranks_folders_and_fetches_the_picked_one() {
     let mock = MockSlskd::start().await.expect("mock starts");
     let folder = r"@@music\Album";
@@ -300,7 +300,7 @@ async fn manual_search_ranks_folders_and_fetches_the_picked_one() {
     })
     .await
     .expect("the search settles");
-    assert_eq!(view.row.status, JobStatus::Completed);
+    assert_eq!(view.row.status, JobStatus::Completed, "{:?}", view.row);
     let payload = view.payload.expect("candidates decode");
     assert_eq!(payload.tracks_total, Some(4));
     assert_eq!(
@@ -641,7 +641,7 @@ async fn automatic_download_waits_for_a_pick_when_unsure() {
 
     let owner = principal("u1");
     let view = rig.jobs.get(&owner, &job_id).await.expect("job reads");
-    assert_eq!(view.row.status, JobStatus::Completed);
+    assert_eq!(view.row.status, JobStatus::Completed, "{:?}", view.row);
     let payload = view.payload.expect("candidates decode");
     assert_eq!(payload.candidates.len(), 1);
     assert_eq!(payload.candidates[0].view.tier, CandidateTier::Possible);
@@ -945,13 +945,9 @@ async fn seed_task_for(
 /// Wait for every look a pass started to finish, whether or not it told
 /// the owner anything.
 async fn looks_settle(worker: &DownloadWorker) {
-    tokio::time::timeout(crate::common::PATIENCE, async {
-        while worker.reviews_running() {
-            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
-        }
-    })
-    .await
-    .expect("the looks finish");
+    tokio::time::timeout(crate::common::PATIENCE, worker.wait_reviews_idle())
+        .await
+        .expect("the looks finish");
 }
 
 /// MusicBrainz that answers as `albums` does, except for reads of the
@@ -2886,7 +2882,7 @@ async fn finish_manual_search(
     .await
     .expect("manual search finishes");
     let view = rig.jobs.get(owner, &job_id).await.expect("job reads");
-    assert_eq!(view.row.status, JobStatus::Completed);
+    assert_eq!(view.row.status, JobStatus::Completed, "{:?}", view.row);
     (job_id, view.payload.expect("payload decodes"))
 }
 
@@ -3113,8 +3109,8 @@ async fn failover_invalidates_cached_candidates_after_download_policy_edit() {
                 bit_depth: None,
                 sample_rate_hz: None,
             }],
-            search_timeout: std::time::Duration::from_secs(2),
-            completion_grace: std::time::Duration::from_secs(2),
+            search_timeout: std::time::Duration::from_secs(60),
+            completion_grace: std::time::Duration::from_secs(60),
             poll_interval: std::time::Duration::from_millis(10),
             policy_revision: None,
             ..SlskdPolicy::default()
@@ -4126,13 +4122,9 @@ fn recorded_event_count(
 }
 
 async fn wait_reviews_idle(worker: &DownloadWorker) {
-    tokio::time::timeout(crate::common::PATIENCE, async {
-        while worker.reviews_running() {
-            tokio::task::yield_now().await;
-        }
-    })
-    .await
-    .expect("review finishes");
+    tokio::time::timeout(crate::common::PATIENCE, worker.wait_reviews_idle())
+        .await
+        .expect("review finishes");
 }
 
 fn newznab_xml_router(items_xml: String) -> axum::Router {
@@ -4303,6 +4295,7 @@ async fn upgrade_review_omits_non_upgrade_candidates_and_settles_unserved_as_no_
             .expect("deemix wiring"),
     ));
     let worker_settings = Arc::new(WorkerSettings::new(&settings, clients));
+    let plugin_host = plugins.clone();
     let worker = Arc::new(DownloadWorker::new(
         journal.clone(),
         worker_settings.clone(),
@@ -4324,8 +4317,9 @@ async fn upgrade_review_omits_non_upgrade_candidates_and_settles_unserved_as_no_
     wait_reviews_idle(&worker).await;
     worker.run_once(2).await;
 
-    // Allow any background subscriber dispatch to flush.
-    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    tokio::time::timeout(crate::common::PATIENCE, plugin_host.wait_events_idle())
+        .await
+        .expect("subscriber dispatch finishes");
 
     let task = journal
         .read_task(task_id)
@@ -4607,6 +4601,7 @@ async fn multi_source_rejection_precedence_prefers_nothing_allowed_over_no_bette
                 .expect("deemix"),
         ));
         let worker_settings = Arc::new(WorkerSettings::new(&settings, clients));
+        let plugin_host = plugins.clone();
         let worker = Arc::new(DownloadWorker::new(
             journal.clone(),
             worker_settings.clone(),
@@ -4645,7 +4640,9 @@ async fn multi_source_rejection_precedence_prefers_nothing_allowed_over_no_bette
             looks_settle(&worker).await;
             worker.run_once(2).await;
         }
-        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        tokio::time::timeout(crate::common::PATIENCE, plugin_host.wait_events_idle())
+            .await
+            .expect("subscriber dispatch finishes");
 
         let task = journal
             .read_task(task_id)

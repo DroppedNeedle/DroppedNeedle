@@ -8,3 +8,21 @@ use droppedneedle_kernel::db::statement::StatementFile;
 pub fn statement_files() -> Vec<StatementFile> {
     vec![crate::capabilities::sql::registered()]
 }
+
+impl crate::host::PluginHost {
+    /// Wait until every background subscriber event delivery has finished.
+    pub async fn wait_events_idle(&self) {
+        loop {
+            let empty = self
+                .events
+                .inflight
+                .lock()
+                .map(|guard| guard.is_empty())
+                .unwrap_or(true);
+            if empty {
+                return;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(1)).await;
+        }
+    }
+}

@@ -1344,18 +1344,11 @@ impl Catalog {
     /// Each warm logs its own failure; a panic is logged here, and every
     /// claimed key is released either way so a later page can warm it again.
     fn spawn_warm(&self, keys: Vec<String>, work: impl Future<Output = ()> + Send + 'static) {
-        let catalog = self.clone();
+        let guard = super::WarmGuard::new(self.clone(), keys);
         tokio::spawn(async move {
+            let guard = guard;
             if AssertUnwindSafe(work).catch_unwind().await.is_err() {
-                tracing::error!(warm = ?keys, "a catalog warm panicked");
-            }
-            let mut warming = catalog
-                .inner
-                .warming
-                .lock()
-                .unwrap_or_else(|poison| poison.into_inner());
-            for key in &keys {
-                warming.remove(key);
+                tracing::error!(warm = ?guard.keys(), "a catalog warm panicked");
             }
         });
     }

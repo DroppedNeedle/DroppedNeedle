@@ -495,9 +495,9 @@ async fn a_web_session_counts_its_play_once() {
     }
 }
 
-/// A session that stops while another write holds the lane for two
-/// seconds still records its play, once: the play waits its turn and a
-/// repeated stop does not count it again.
+/// A session that stops while another write holds the lane still records
+/// its play, once: the play waits its turn and a repeated stop does not
+/// count it again.
 #[tokio::test]
 async fn a_play_waits_out_a_held_lane_and_lands_once() {
     let rig = rig();
@@ -505,13 +505,17 @@ async fn a_play_waits_out_a_held_lane_and_lands_once() {
     assert_eq!(status, StatusCode::OK);
     let (held_tx, held_rx) = std::sync::mpsc::channel();
     let holder_db = rig.db.clone();
+    let observe_db = rig.db.clone();
     let holder = std::thread::spawn(move || {
         holder_db.write_blocking(
             droppedneedle_kernel::db::Lane::Background,
             "brief-hold",
             |_tx| {
                 held_tx.send(()).expect("the test waits");
-                std::thread::sleep(Duration::from_secs(2));
+                assert!(
+                    observe_db.wait_queued_writes(1, crate::common::PATIENCE),
+                    "the stop write queues behind the held lane"
+                );
                 Ok::<_, droppedneedle_kernel::db::DbError>(())
             },
         )

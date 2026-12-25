@@ -9,7 +9,6 @@
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::time::Duration;
 
 use axum::Router;
 use axum::extract::State;
@@ -33,6 +32,7 @@ struct MockState {
     other_hits: Arc<AtomicUsize>,
     last_token: Arc<std::sync::Mutex<Option<String>>>,
     other_port: u16,
+    coalesce_release: Arc<std::sync::Mutex<Option<tokio::sync::watch::Receiver<bool>>>>,
 }
 
 async fn start_mock_upstream() -> (
@@ -65,6 +65,7 @@ async fn start_mock_upstream() -> (
         other_hits,
         last_token: Arc::new(std::sync::Mutex::new(None)),
         other_port,
+        coalesce_release: Arc::new(std::sync::Mutex::new(None)),
     };
 
     let router = Router::new()
@@ -90,7 +91,14 @@ async fn start_mock_upstream() -> (
             "/slow-coalesce",
             get(|State(st): State<MockState>| async move {
                 let n = st.hits.fetch_add(1, Ordering::SeqCst) + 1;
-                tokio::time::sleep(Duration::from_millis(160)).await;
+                let release = st.coalesce_release.lock().unwrap().take();
+                if let Some(mut release) = release {
+                    let _ = tokio::time::timeout(
+                        crate::common::PATIENCE,
+                        release.wait_for(|done| *done),
+                    )
+                    .await;
+                }
                 (
                     StatusCode::OK,
                     [(header::CONTENT_TYPE, "application/json")],
@@ -843,8 +851,11 @@ async fn singleflight_coalescing_cache_invalidation_and_member_visibility() {
         .await;
     assert_eq!(status, StatusCode::OK, "{body}");
 
-    // Reset counter, then fire 6 concurrent reads of `shared-coalesce` -> 1 upstream GET
+    // Reset counter, then fire 6 concurrent reads of `shared-coalesce` -> 1 upstream GET.
+    // Hold the leader on a latched release gate until all 5 followers join singleflight.
     mock.hits.store(0, Ordering::SeqCst);
+    let (release_tx, release_rx) = tokio::sync::watch::channel(false);
+    *mock.coalesce_release.lock().unwrap() = Some(release_rx);
     let futs = (0..6).map(|_| {
         let auth = member.authorization.clone();
         let app = &app;
@@ -858,7 +869,17 @@ async fn singleflight_coalescing_cache_invalidation_and_member_visibility() {
             .await
         }
     });
-    let results: Vec<(StatusCode, Value)> = futures_util::future::join_all(futs).await;
+    let releaser = async {
+        tokio::time::timeout(
+            crate::common::PATIENCE,
+            app.state().wait_card_feed_waiters("shared-coalesce", 5),
+        )
+        .await
+        .expect("all 5 followers joined singleflight");
+        let _ = release_tx.send(true);
+    };
+    let (results, ()): (Vec<(StatusCode, Value)>, ()) =
+        tokio::join!(futures_util::future::join_all(futs), releaser);
     for (st, val) in &results {
         assert_eq!(*st, StatusCode::OK, "{val}");
         assert_eq!(val["data"]["coalesced_hit"], 1);

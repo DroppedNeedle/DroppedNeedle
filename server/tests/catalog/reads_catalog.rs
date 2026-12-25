@@ -2058,7 +2058,6 @@ async fn a_song_nothing_places_is_asked_again_after_a_day() {
     use droppedneedle_kernel::test_support::ManualClock;
     use droppedneedle_providers::test_support::ScriptedWire;
     use droppedneedle_providers::{ProviderEndpoints, Source, listenbrainz};
-    use std::time::Duration;
 
     const HOUR: i64 = 3_600_000;
     let mb = "http://127.0.0.1:9/ws/2";
@@ -2111,40 +2110,34 @@ async fn a_song_nothing_places_is_asked_again_after_a_day() {
     };
     let view = user_view();
     let page = || catalog.artist_page_top_songs(&view, ARTIST, 5, Some(ListenSource::Listenbrainz));
-    // Waits until `want` searches went out and an answer is stored.
-    let searched = |want: usize| {
-        let cache = cache.clone();
-        async move {
-            for _ in 0..1000 {
-                cache.forget(&[]).await;
-                let stored = cache
-                    .stats()
-                    .await
-                    .iter()
-                    .any(|stats| stats.source == Source::MusicBrainz && stats.rows > 0);
-                if searches() >= want && stored {
-                    return;
-                }
-                tokio::time::sleep(Duration::from_millis(10)).await;
-            }
-            panic!("{want} searches never landed");
-        }
-    };
 
     let first = page().await.unwrap();
     assert_eq!(first.songs[0].release_group_mbid, None);
-    searched(1).await;
+    tokio::time::timeout(crate::common::PATIENCE, catalog.drain_warming())
+        .await
+        .expect("first search warm finishes");
+    assert_eq!(searches(), 1);
+    assert!(
+        cache
+            .stats()
+            .await
+            .iter()
+            .any(|stats| stats.source == Source::MusicBrainz && stats.rows > 0),
+        "first search miss stored"
+    );
 
     clock.advance(23 * HOUR);
     page().await.unwrap();
-    // A settle for an absence: a search the page started would be out by now.
-    cache.forget(&[]).await;
-    tokio::time::sleep(Duration::from_millis(200)).await;
+    tokio::time::timeout(crate::common::PATIENCE, catalog.drain_warming())
+        .await
+        .expect("no warm runs for fresh miss");
     assert_eq!(searches(), 1, "a stored miss holds for a day");
 
     clock.advance(2 * HOUR);
     page().await.unwrap();
-    searched(2).await;
+    tokio::time::timeout(crate::common::PATIENCE, catalog.drain_warming())
+        .await
+        .expect("expired miss warm finishes");
     assert_eq!(searches(), 2, "a miss older than a day is asked again");
 }
 
@@ -2345,25 +2338,18 @@ async fn owned_top_songs_skip_mb_and_keep_owned_track_numbers() {
     assert_eq!(first.songs[0].track_number, Some(5));
     assert_eq!(first.songs[0].release_group_mbid.as_deref(), Some(LOCAL_RG));
 
-    // Wait for background release & recording warming to commit to cache.
-    for _ in 0..200 {
-        providers.cache.forget(&[]).await;
-        let mb_rows = providers
-            .cache
-            .stats()
-            .await
-            .iter()
-            .find(|stats| stats.source == droppedneedle_providers::Source::MusicBrainz)
-            .map_or(0, |stats| stats.rows);
-        let sent = wire.sent();
-        if mb_rows >= 2
-            && sent.iter().any(|s| s.url.path().ends_with(SHARED_REL))
-            && sent.iter().any(|s| s.url.path().ends_with(REC_UNOWNED))
-        {
-            break;
-        }
-        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
-    }
+    // Wait deterministically for background release & recording warming to commit.
+    tokio::time::timeout(crate::common::PATIENCE, catalog.drain_warming())
+        .await
+        .expect("background warming finishes");
+    let mb_rows = providers
+        .cache
+        .stats()
+        .await
+        .iter()
+        .find(|stats| stats.source == droppedneedle_providers::Source::MusicBrainz)
+        .map_or(0, |stats| stats.rows);
+    assert!(mb_rows >= 2, "expected release and recording cache rows");
 
     // Second call reads the now-cached shared release: owned song must keep disc 2 track 5!
     let second = catalog
@@ -2491,16 +2477,9 @@ async fn warm_song_group_falls_back_to_search_for_compilation_only_recording() {
         .artist_page_top_songs(&user_view(), ARTIST, 5, Some(ListenSource::Listenbrainz))
         .await
         .unwrap();
-    for _ in 0..200 {
-        if wire
-            .sent()
-            .iter()
-            .any(|s| s.url.path().ends_with("/ws/2/recording"))
-        {
-            break;
-        }
-        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
-    }
+    tokio::time::timeout(crate::common::PATIENCE, catalog.drain_warming())
+        .await
+        .expect("fallback search warm finishes");
     let sent = wire.sent();
     assert!(
         sent.iter().any(|s| s.url.path().ends_with(REC_COMP)),
@@ -2810,23 +2789,9 @@ async fn warm_releases_and_song_groups_meter_and_stop_at_daily_budget() {
         .artist_page_top_songs(&user_view(), ARTIST_1, 5, Some(ListenSource::Listenbrainz))
         .await
         .unwrap();
-    for _ in 0..200 {
-        providers.cache.forget(&[]).await;
-        if mb_reads().await >= 3 {
-            let mb_rows = providers
-                .cache
-                .stats()
-                .await
-                .iter()
-                .find(|stats| stats.source == droppedneedle_providers::Source::MusicBrainz)
-                .map_or(0, |stats| stats.rows);
-            if mb_rows >= 2 {
-                break;
-            }
-        }
-        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
-    }
-    tokio::time::sleep(std::time::Duration::from_millis(60)).await;
+    tokio::time::timeout(crate::common::PATIENCE, catalog.drain_warming())
+        .await
+        .expect("initial warm finishes");
     assert_eq!(mb_calls(), 3, "expected 1 release + 2 song_group MB calls");
     assert_eq!(
         mb_reads().await,
@@ -2844,7 +2809,9 @@ async fn warm_releases_and_song_groups_meter_and_stop_at_daily_budget() {
         cached.songs[0].release_group_mbid.as_deref(),
         Some(OK_COMPUTER)
     );
-    tokio::time::sleep(std::time::Duration::from_millis(60)).await;
+    tokio::time::timeout(crate::common::PATIENCE, catalog.drain_warming())
+        .await
+        .expect("cache hit leaves no background warm running");
     assert_eq!(mb_calls(), 3, "cache hits must not dial MusicBrainz");
     assert_eq!(mb_reads().await, 3, "cache hits must not burn MB budget");
 
@@ -2855,13 +2822,9 @@ async fn warm_releases_and_song_groups_meter_and_stop_at_daily_budget() {
         .artist_page_top_songs(&user_view(), ARTIST_2, 5, Some(ListenSource::Listenbrainz))
         .await
         .unwrap();
-    for _ in 0..200 {
-        if mb_reads().await >= ceiling {
-            break;
-        }
-        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
-    }
-    tokio::time::sleep(std::time::Duration::from_millis(80)).await;
+    tokio::time::timeout(crate::common::PATIENCE, catalog.drain_warming())
+        .await
+        .expect("warm_releases finishes");
     assert_eq!(
         mb_calls() - before,
         1,
@@ -2882,14 +2845,9 @@ async fn warm_releases_and_song_groups_meter_and_stop_at_daily_budget() {
         .artist_page_top_songs(&user_view(), ARTIST_3, 5, Some(ListenSource::Listenbrainz))
         .await
         .unwrap();
-    for _ in 0..200 {
-        if mb_reads().await >= ceiling {
-            break;
-        }
-        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
-    }
-    providers.cache.forget(&[]).await;
-    tokio::time::sleep(std::time::Duration::from_millis(60)).await;
+    tokio::time::timeout(crate::common::PATIENCE, catalog.drain_warming())
+        .await
+        .expect("warm_song_group finishes");
     assert_eq!(
         mb_calls() - before,
         1,
@@ -2911,24 +2869,21 @@ async fn warm_releases_and_song_groups_meter_and_stop_at_daily_budget() {
         "mid-lookup budget exhaustion must not cache a partial compilation group"
     );
     set_mb_reads(0).await;
-    let mut resolved = None;
-    for _ in 0..200 {
-        let retry = catalog
-            .artist_page_top_songs(&user_view(), ARTIST_3, 5, Some(ListenSource::Listenbrainz))
-            .await
-            .unwrap();
-        if retry.songs[0].release_group_mbid.is_some()
-            && retry.songs[1].release_group_mbid.is_some()
-            && mb_reads().await >= 4
-        {
-            resolved = retry.songs[0].release_group_mbid.clone();
-            break;
-        }
-        providers.cache.forget(&[]).await;
-        tokio::time::sleep(std::time::Duration::from_millis(15)).await;
-    }
+    catalog
+        .artist_page_top_songs(&user_view(), ARTIST_3, 5, Some(ListenSource::Listenbrainz))
+        .await
+        .unwrap();
+    tokio::time::timeout(crate::common::PATIENCE, catalog.drain_warming())
+        .await
+        .expect("retry warm finishes");
+    let retry = catalog
+        .artist_page_top_songs(&user_view(), ARTIST_3, 5, Some(ListenSource::Listenbrainz))
+        .await
+        .unwrap();
+    assert!(retry.songs[1].release_group_mbid.is_some());
+    assert!(mb_reads().await >= 4);
     assert_eq!(
-        resolved.as_deref(),
+        retry.songs[0].release_group_mbid.as_deref(),
         Some(OK_COMPUTER),
         "restoring budget must let the unpoisoned song_to_rg entry retry and resolve OK_COMPUTER"
     );
@@ -2941,27 +2896,18 @@ async fn warm_releases_and_song_groups_meter_and_stop_at_daily_budget() {
         .artist_page_top_songs(&user_view(), ARTIST_5, 5, Some(ListenSource::Listenbrainz))
         .await
         .unwrap();
-    let mut combined_track = None;
-    for _ in 0..200 {
-        providers.cache.forget(&[]).await;
-        if mb_reads().await >= ceiling {
-            let check = catalog
-                .artist_page_top_songs(&user_view(), ARTIST_5, 5, Some(ListenSource::Listenbrainz))
-                .await
-                .unwrap();
-            if check.songs[0].track_number == Some(1) {
-                combined_track = check.songs[0].track_number;
-                break;
-            }
-        }
-        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
-    }
+    tokio::time::timeout(crate::common::PATIENCE, catalog.drain_warming())
+        .await
+        .expect("combined cold warm finishes");
+    let check = catalog
+        .artist_page_top_songs(&user_view(), ARTIST_5, 5, Some(ListenSource::Listenbrainz))
+        .await
+        .unwrap();
     assert_eq!(
-        combined_track,
+        check.songs[0].track_number,
         Some(1),
         "combined cold page must warm its release track number"
     );
-    tokio::time::sleep(std::time::Duration::from_millis(60)).await;
     assert_eq!(
         mb_calls() - before,
         1,
@@ -2980,7 +2926,9 @@ async fn warm_releases_and_song_groups_meter_and_stop_at_daily_budget() {
         .await
         .unwrap();
     assert_eq!(page.songs.len(), 1);
-    tokio::time::sleep(std::time::Duration::from_millis(60)).await;
+    tokio::time::timeout(crate::common::PATIENCE, catalog.drain_warming())
+        .await
+        .expect("exhausted budget leaves no warm running");
     assert_eq!(
         mb_calls() - before,
         0,

@@ -10,7 +10,7 @@ use droppedneedle_acquire::follows::{self, Follows};
 use droppedneedle_auth::Role;
 use droppedneedle_auth::session::store::SessionKind;
 use droppedneedle_catalog::collections::{self, CollectionsState, db::CollectionsDb};
-use droppedneedle_kernel::db::{DbConfig, DbRuntime, LaneLimits, TEST_PATIENCE, open_runtime};
+use droppedneedle_kernel::db::{DbConfig, DbRuntime, LaneLimits, TEST_PATIENCE};
 
 use axum::{
     Router,
@@ -115,18 +115,7 @@ impl Rig {
         )
         .with_lane_limits(LaneLimits::patient())
         .with_read_wait(TEST_PATIENCE);
-        let deadline = std::time::Instant::now() + crate::common::PATIENCE;
-        loop {
-            match open_runtime(&config).await {
-                Ok(runtime) => return runtime,
-                Err(error)
-                    if crate::common::busy_open(&error) && std::time::Instant::now() < deadline =>
-                {
-                    tokio::time::sleep(std::time::Duration::from_secs(1)).await;
-                }
-                Err(error) => panic!("database opens: {error}"),
-            }
-        }
+        crate::common::open_runtime_patient(&config).await
     }
 
     fn state(&self) -> CollectionsState {

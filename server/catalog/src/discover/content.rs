@@ -124,9 +124,9 @@ impl IntegrationSettings {
 /// The live discover and home pages, with the real integration status.
 pub struct LiveContent {
     settings: IntegrationSettings,
-    db: Db,
-    page: LiveDiscover,
-    home: LiveHome,
+    pub(crate) db: Db,
+    pub(crate) page: LiveDiscover,
+    pub(crate) home: LiveHome,
     art: Arc<GenreArt>,
     due: Arc<Due>,
 }

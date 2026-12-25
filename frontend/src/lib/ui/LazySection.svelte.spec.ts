@@ -33,10 +33,16 @@ describe('LazySection', () => {
 		expect(page.getByText('More by Lumen').query()).toBeNull();
 		expect(onshow).not.toHaveBeenCalled();
 
+		// Force layout so the spacer establishes scroll height before scrolling.
+		void document.body.offsetHeight;
+		const targetY = Math.max(1, spacer.offsetHeight - window.innerHeight * 1.5);
 		// Half a screen below the bottom of the view.
-		window.scrollTo(0, spacer.offsetHeight - window.innerHeight * 1.5);
+		window.scrollTo({ top: targetY, behavior: 'instant' });
+		await frame();
+		await frame();
+		expect(window.scrollY).toBeGreaterThan(0);
 		// The observer reports on a later frame, which can take a while on a busy host.
-		await expect.poll(() => onshow.mock.calls.length, { timeout: 5000, interval: 200 }).toBe(1);
+		await expect.poll(() => onshow.mock.calls.length, { timeout: 5000, interval: 100 }).toBe(1);
 		await expect.element(page.getByText('More by Lumen')).toBeInTheDocument();
 	});
 });

@@ -114,6 +114,23 @@ impl AcquireDb {
     }
 }
 
+impl DownloadWorker {
+    /// Wait until every background search review spawned by this worker has
+    /// finished.
+    pub async fn wait_reviews_idle(&self) {
+        let mut wakes = self.journal().worker_wakes();
+        loop {
+            wakes.borrow_and_update();
+            if !self.reviews_running() {
+                return;
+            }
+            if wakes.changed().await.is_err() {
+                return;
+            }
+        }
+    }
+}
+
 /// Every imports route in one router with no layers, for tests.
 pub fn imports_router(deps: ImportsDeps) -> axum::Router {
     crate::imports::handlers::routes()

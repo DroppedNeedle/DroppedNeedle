@@ -154,11 +154,11 @@ pub struct PageInputs {
     pub sound: SoundSearch,
 }
 
-struct Inner {
+pub(crate) struct Inner {
     listening: ListeningData,
     queue_db: QueueDb,
     library: LibraryReads,
-    cache: UserPageCache<BuiltPage>,
+    pub(crate) cache: UserPageCache<BuiltPage>,
     advanced: Live<AdvancedSettings>,
     integrations: IntegrationSettings,
     warm: CoverWarm,
@@ -168,7 +168,7 @@ struct Inner {
 /// The discover pages: their cache and their build.
 #[derive(Clone)]
 pub struct DiscoverPages {
-    inner: Arc<Inner>,
+    pub(crate) inner: Arc<Inner>,
 }
 
 impl DiscoverPages {
@@ -371,7 +371,7 @@ impl Warm for DiscoverPages {
 /// The live discover page and the warm scheduler behind it.
 #[derive(Clone)]
 pub struct LiveDiscover {
-    pages: DiscoverPages,
+    pub(crate) pages: DiscoverPages,
     scheduler: Arc<WarmScheduler>,
 }
 

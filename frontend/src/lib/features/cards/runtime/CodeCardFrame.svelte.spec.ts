@@ -3,7 +3,7 @@
 
 import { page } from 'vitest/browser';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { render } from 'vitest-browser-svelte';
+import { cleanup, render } from 'vitest-browser-svelte';
 import { toAuthUser } from '$lib/features/auth/queries/types';
 import { authStore } from '$lib/stores/authStore.svelte';
 import { fakeApi } from '$lib/test/api';
@@ -55,13 +55,16 @@ function makeCardHtml(scriptBody: string, markup = '<div id="out">loading</div>'
 }
 
 beforeEach(() => {
+	authStore.clear();
 	window.sessionStorage.clear();
 	cardSafeStart.reset();
 	cardConsole.clearAll();
 	resetCardFontCache();
 });
 
-afterEach(() => {
+afterEach(async () => {
+	await cleanup();
+	authStore.clear();
 	window.sessionStorage.clear();
 	cardSafeStart.reset();
 });
@@ -579,8 +582,10 @@ it('pauses all code cards under ?nocustomcards=1 until Start them is clicked', a
 			.poll(() => api.calls('GET /api/v3/custom-cards/{card_id}').length, { timeout: 10_000 })
 			.toBe(1);
 	} finally {
+		await cleanup();
 		window.history.replaceState({}, '', originalHref);
 		cardSafeStart.reset();
+		authStore.clear();
 	}
 });
 

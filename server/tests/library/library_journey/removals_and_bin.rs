@@ -1488,15 +1488,17 @@ async fn a_plugin_write_past_its_budget_is_never_placed() {
     ] {
         let cancelled = Arc::new(AtomicBool::new(false));
         let flag = cancelled.clone();
-        let budget = if late {
-            Duration::from_millis(200)
+        let deadline = if late {
+            Instant::now() + Duration::from_millis(5)
         } else {
-            Duration::from_secs(30)
+            Instant::now() + Duration::from_secs(30)
         };
         library.publishing.set_publish_hooks(
             Some(Box::new(move |_: &Path| {
                 if late {
-                    std::thread::sleep(Duration::from_millis(400));
+                    if let Some(remaining) = deadline.checked_duration_since(Instant::now()) {
+                        std::thread::sleep(remaining + Duration::from_millis(1));
+                    }
                 } else {
                     flag.store(true, Ordering::SeqCst);
                 }
@@ -1507,7 +1509,7 @@ async fn a_plugin_write_past_its_budget_is_never_placed() {
             "notes",
             "plugin/late.txt",
             b"hello".to_vec(),
-            Instant::now() + budget,
+            deadline,
             &cancelled,
             &|_, _| Ok(true),
             &|_, _, _| Ok(()),
@@ -1909,12 +1911,20 @@ async fn expiry_and_an_empty_at_once_mark_every_copy() {
         .await
         .expect("expiry thread")
         .expect("expiry runs");
-    // The runner's work runs on blocking threads: the bound is wall time.
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
-    while recycle_bin::state(publishing).await.expect("state") != EmptyingState::Idle {
-        assert!(std::time::Instant::now() < deadline, "the empty finishes");
-        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
-    }
+    // The runner's work runs on blocking threads and commits its completion to
+    // SQLite, so wake on `db.commits()` instead of sleeping in a poll loop.
+    let mut commits = library.db.commits();
+    tokio::time::timeout(crate::common::PATIENCE, async {
+        loop {
+            commits.borrow_and_update();
+            if recycle_bin::state(publishing).await.expect("state") == EmptyingState::Idle {
+                return;
+            }
+            commits.changed().await.expect("database stays open");
+        }
+    })
+    .await
+    .expect("the empty finishes");
 
     for (copy, row) in &copies {
         assert!(!copy.exists());
@@ -1930,12 +1940,9 @@ async fn expiry_and_an_empty_at_once_mark_every_copy() {
         "each copy is counted once"
     );
 
-    supervisor.token().cancel();
     let runner = droppedneedle_kernel::jobs::queue::runner::runner_name(recycle_bin::EMPTY);
-    while supervisor.is_running(&runner) {
-        assert!(std::time::Instant::now() < deadline, "the runner stops");
-        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
-    }
+    supervisor.cancel(&runner, crate::common::PATIENCE).await;
+    assert!(!supervisor.is_running(&runner), "the runner stops");
     let d = remove("D");
     recycle_bin::request_empty(publishing, library.clock.now_ms(), "admin").expect("queued");
     conn.execute(

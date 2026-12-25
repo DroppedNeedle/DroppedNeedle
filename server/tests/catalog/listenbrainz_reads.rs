@@ -5,7 +5,6 @@
 //! nothing from ListenBrainz while it is off.
 
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
 
 use axum::Router;
 use axum::body::{Body, to_bytes};
@@ -726,17 +725,11 @@ async fn search_and_album_pages_share_recording_counts() {
     );
     let ids: Vec<String> = (1..=3).map(seed).collect();
     reads.catalog.cached_listen_counts(&[], &ids, true).await;
-    let kept = tokio::time::timeout(PATIENCE, async {
-        loop {
-            let (_, tracks) = reads.catalog.cached_listen_counts(&[], &ids, false).await;
-            if tracks.len() == 3 {
-                return tracks;
-            }
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-    })
-    .await
-    .expect("search kept the counts");
+    tokio::time::timeout(PATIENCE, reads.catalog.drain_warming())
+        .await
+        .expect("search kept the counts");
+    let (_, kept) = reads.catalog.cached_listen_counts(&[], &ids, false).await;
+    assert_eq!(kept.len(), 3);
     assert_eq!(kept.get(&seed(2)), Some(&800));
     assert_eq!(reads.sent(), 1);
 
@@ -818,23 +811,16 @@ async fn discover_reads_no_listenbrainz_while_it_is_off() {
         .expect("off");
     let dir = ScratchDir::new("discover-listenbrainz-off");
     let content = discover_deps(&rig, &dir, providers, |_| {}).content;
-    // A build ends with no commit after its in-flight mark clears, so this
-    // asks until the page says it has settled.
     let settled = || async {
-        tokio::time::timeout(PATIENCE, async {
-            loop {
-                let page = content
-                    .discover(&crate::common::whole_view(&user.id))
-                    .await
-                    .expect("page");
-                if !page.refreshing {
-                    return page;
-                }
-                tokio::time::sleep(Duration::from_millis(10)).await;
-            }
-        })
-        .await
-        .expect("the build finished")
+        tokio::time::timeout(PATIENCE, content.wait_discover_idle(&user.id))
+            .await
+            .expect("the build finished");
+        let page = content
+            .discover(&crate::common::whole_view(&user.id))
+            .await
+            .expect("page");
+        assert!(!page.refreshing, "discover build settled");
+        page
     };
 
     content

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { QueryClient } from '@tanstack/svelte-query';
+import { notifyManager, QueryClient } from '@tanstack/svelte-query';
 import { PERSISTER_KEY_PREFIX, type AsyncStorage } from '@tanstack/svelte-query-persist-client';
 import {
 	PERSIST,
@@ -58,7 +58,10 @@ function setup(stamp = () => 'source-a') {
 	return { rows, persister, client };
 }
 
-const settled = () => new Promise((resolve) => setTimeout(resolve, 10));
+const settled = async () => {
+	await new Promise<void>((resolve) => notifyManager.schedule(resolve));
+	await Promise.resolve();
+};
 
 describe('the browser copy of query answers', () => {
 	it('keeps nothing of a query that does not ask to persist', async () => {

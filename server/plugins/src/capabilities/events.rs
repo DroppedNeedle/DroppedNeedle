@@ -68,7 +68,7 @@ pub struct PublishedRecord {
 #[derive(Default)]
 pub struct EventState {
     /// Plugin name -> (causation, depth) of the event it is handling.
-    inflight: Mutex<HashMap<String, (String, u32)>>,
+    pub(crate) inflight: Mutex<HashMap<String, (String, u32)>>,
     dropped: Mutex<HashMap<String, u64>>,
     seen: Mutex<HashMap<(String, String), Instant>>,
     publish_rate: Mutex<HashMap<(String, String), Vec<Instant>>>,

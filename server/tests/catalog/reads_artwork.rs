@@ -306,8 +306,9 @@ async fn archive_failures_are_remembered_for_as_long_as_they_mean() {
             .wire
             .answer(&front_url(&mbid), status, headers, vec![0u8; body_len]);
         let before = unix_now();
+        let service = rig.service(true);
         let (status, _, _) = get(
-            rig.app(true),
+            Rig::router(service.clone()),
             &format!("/api/v3/covers/release-group/{mbid}?size=500"),
         )
         .await;
@@ -321,26 +322,21 @@ async fn archive_failures_are_remembered_for_as_long_as_they_mean() {
                 "{name}: no cover to serve, got {status}"
             );
         }
+        // Drain any background flight still landing its failure marker.
+        tokio::time::timeout(crate::common::PATIENCE, service.drain_flights())
+            .await
+            .unwrap_or_else(|_| panic!("{name}: background flight finished"));
         let cache = ArtworkCache::new(
             rig.dir.join("covers"),
             1024 * 1024,
             std::sync::Arc::new(droppedneedle_kernel::clock::SystemClock),
         );
         let key = format!("caa:release-group:{mbid}:500");
-        // The route answers after a bounded wait while the fetch carries on
-        // in the background, so the marker can land after the answer.
-        let until = tokio::time::timeout(std::time::Duration::from_secs(30), async {
-            loop {
-                match cache.key(&key).await {
-                    Some(KeyEntry::Miss { until }) if !unreachable => break until,
-                    Some(KeyEntry::Unreachable { until }) if unreachable => break until,
-                    _ => {}
-                }
-                tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-            }
-        })
-        .await
-        .unwrap_or_else(|_| panic!("{name}: the failure is remembered"));
+        let until = match cache.key(&key).await {
+            Some(KeyEntry::Miss { until }) if !unreachable => until,
+            Some(KeyEntry::Unreachable { until }) if unreachable => until,
+            other => panic!("{name}: the failure is remembered, got {other:?}"),
+        };
         let upper = unix_now();
         assert!(
             (before + ttl..=upper + ttl).contains(&until),
@@ -436,16 +432,69 @@ async fn a_cover_the_archive_cannot_give_yet_is_warming_until_it_can() {
 #[tokio::test]
 async fn a_compat_cover_joins_a_running_fetch() {
     use droppedneedle_catalog::artwork::covers::CoverArt as _;
+    use droppedneedle_providers::executor::{Prepared, Wire, WireAnswer, WireError};
+    use std::future::Future;
+    use tokio::sync::Notify;
+
+    struct GatedWire {
+        inner: Arc<ScriptedWire>,
+        entered: Arc<Notify>,
+        release: tokio::sync::watch::Receiver<bool>,
+    }
+
+    impl Wire for GatedWire {
+        fn send<'a>(
+            &'a self,
+            prepared: Prepared<'a>,
+        ) -> std::pin::Pin<Box<dyn Future<Output = Result<WireAnswer, WireError>> + Send + 'a>>
+        {
+            Box::pin(async move {
+                if prepared.url.as_str().contains("/front-500") {
+                    let mut released = self.release.clone();
+                    self.entered.notify_one();
+                    let _ = tokio::time::timeout(
+                        crate::common::PATIENCE,
+                        released.wait_for(|done| *done),
+                    )
+                    .await;
+                }
+                self.inner.send(prepared).await
+            })
+        }
+    }
 
     let rig = rig(None).await;
-    let service = rig.service(true);
-    // The archive's turn comes in one second, inside the page's `WARM_WAIT`
-    // (2.5 s), which leaves the fetch time to finish.
-    rig.archive
-        .providers
-        .limiter("coverartarchive")
-        .unwrap()
-        .cool_down(std::time::Duration::from_secs(1));
+    let entered = Arc::new(Notify::new());
+    let (release_tx, release_rx) = tokio::sync::watch::channel(false);
+    let wire = Arc::new(GatedWire {
+        inner: Arc::clone(&rig.archive.wire),
+        entered: Arc::clone(&entered),
+        release: release_rx,
+    });
+    let providers = Arc::new(Providers::over_wire(
+        wire,
+        Arc::new(SystemClock),
+        ProviderEndpoints {
+            coverart: COVER_ART_ARCHIVE_BASE.to_owned(),
+            ..ProviderEndpoints::closed()
+        },
+    ));
+    let config = crate::common::config_store(&rig.dir.join("settings-compat-join"));
+    config
+        .save_secret_blocking(AdvancedSettings {
+            prefer_local_cover_art: true,
+            ..AdvancedSettings::default()
+        })
+        .expect("art preference saves");
+    let service = Arc::new(ArtworkService::new(
+        ArtworkCache::new(rig.dir.join("covers"), 1024 * 1024, Arc::new(SystemClock)),
+        LocalArtwork::new(rig.runtime.db().clone()),
+        Arc::new(providers.coverart.clone()),
+        config.live(),
+        Arc::new(providers.images.clone()),
+        Arc::new(NoArtistImages),
+    ));
+
     let router = Rig::router(service.clone());
     let page = tokio::spawn(async move {
         get(
@@ -454,16 +503,53 @@ async fn a_compat_cover_joins_a_running_fetch() {
         )
         .await
     });
-    tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+    tokio::time::timeout(crate::common::PATIENCE, entered.notified())
+        .await
+        .expect("page fetch entered archive wire");
 
-    let cover = service.album_cover("al1", Some("500")).await.unwrap();
+    // A web page polling while the fetch is running is answered 202 at once.
+    let (poll_status, _, _) = get(
+        Rig::router(service.clone()),
+        &format!("/api/v3/covers/release-group/{RG}?size=500"),
+    )
+    .await;
+    assert_eq!(poll_status, StatusCode::ACCEPTED);
+
+    // Compat caller joins the running singleflight instead of returning early.
+    let compat_svc = Arc::clone(&service);
+    let compat = tokio::spawn(async move { compat_svc.album_cover("al1", Some("500")).await });
+    tokio::time::timeout(
+        crate::common::PATIENCE,
+        service.wait_release_group_cover_followers(RG, Some("500"), 1),
+    )
+    .await
+    .expect("compat joined running singleflight");
+    let _ = release_tx.send(true);
+
+    let cover = tokio::time::timeout(crate::common::PATIENCE, compat)
+        .await
+        .expect("compat cover fetch finishes after release")
+        .unwrap()
+        .unwrap();
     assert_eq!(
         cover.map(|cover| cover.bytes),
         Some(PNG_BYTES.to_vec()),
         "the app gets the cover"
     );
-    let (status, _, _) = page.await.unwrap();
+    let (status, _, _) = tokio::time::timeout(crate::common::PATIENCE, page)
+        .await
+        .expect("page cover fetch finishes after release")
+        .unwrap();
     assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        rig.archive
+            .calls()
+            .iter()
+            .filter(|url| url.contains("/front-500"))
+            .count(),
+        1,
+        "compat joined the page's singleflight instead of starting a second fetch"
+    );
 }
 
 const RED: [u8; 3] = [220, 20, 20];
@@ -2073,14 +2159,16 @@ async fn stale_inflight_page_fetch_cannot_overwrite_refresh_album_cover() {
         assert_eq!(refreshed.outcome, CoverRefreshOutcome::Found, "{label}");
         assert_eq!(refreshed.cover_hash.as_deref(), Some(fresh_hash.as_str()));
 
-        // Now let the old `page:` fetch and the background ones finish.
+        // Now let the old `page:` fetch and the background ones finish, then
+        // drain all flights deterministically before inspecting cache entries.
         released.add_permits(8);
         let _ = page_task.await;
         for task in busy {
             let _ = task.await;
         }
-        // Give the spawned flight task a tick to settle any attempted cache write.
-        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        tokio::time::timeout(crate::common::PATIENCE, service.drain_flights())
+            .await
+            .expect("flights drain");
 
         let key_500 = format!("caa:release-group:{RG}:500");
         let miss_key = format!("caa:release-group:{RG}:miss");

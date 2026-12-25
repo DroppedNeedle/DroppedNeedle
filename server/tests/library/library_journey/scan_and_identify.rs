@@ -447,13 +447,25 @@ async fn an_artist_renamed_by_a_managed_run_keeps_its_row() {
 /// is refused there and undone from History.
 #[tokio::test]
 async fn a_managed_change_is_undone_only_by_its_writer_or_an_admin() {
+    use droppedneedle_kernel::runtime_config::sections::FilesystemWatcher;
     use droppedneedle_library::publish::planner::PlanKind;
     use droppedneedle_library::publish::session::PreviewItemInput;
     use droppedneedle_library::tags::read_fields;
 
-    let rig = Rig::start("lib-manage-undo-roles").await;
+    let rig = Rig::start_hooked("lib-manage-undo-roles").await;
     rig.identify.recall_from(ambiguous_from);
     let app = &rig.app;
+    // Keep the live filesystem watcher off so an inotify re-stat cannot race
+    // back-to-back retag() and undo calls under load.
+    app.state()
+        .settings
+        .service()
+        .save(FilesystemWatcher {
+            enabled: false,
+            ..FilesystemWatcher::default()
+        })
+        .await
+        .expect("watcher off");
     let admin_auth = app.login_admin().await;
     let admin = [("authorization", admin_auth.as_str())];
     let mut curators = Vec::new();

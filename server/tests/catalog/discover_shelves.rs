@@ -3,7 +3,7 @@
 //! caller's own taste, plays and requests, and the library everyone
 //! shares.
 
-use axum::Router;
+use droppedneedle_catalog::discover::services::DiscoverDeps;
 use droppedneedle_kernel::clock::Clock as _;
 use droppedneedle_kernel::jobs::queue::JobError;
 use serde_json::Value;
@@ -19,8 +19,9 @@ const COLLECTED: &str = "a0000000-0000-4000-8000-000000000001";
 const OTHER: &str = "b0000000-0000-4000-8000-000000000002";
 
 /// The page once a build has settled.
-async fn built_page(app: &Router) -> Value {
-    settled_page(app, "the page was built").await
+async fn built_page(deps: &DiscoverDeps, user: &str) -> Value {
+    let app = routes_for(deps, user);
+    settled_page(&deps.content, user, &app, "the page was built").await
 }
 
 /// The content of section `key` on `page`, and its state.
@@ -185,7 +186,7 @@ async fn each_person_gets_the_gaps_in_their_own_artists() {
             .expect("the pool was built");
     }
 
-    let page = built_page(&routes_for(&deps, "user-1")).await;
+    let page = built_page(&deps, "user-1").await;
     let (gaps, _) = section(&page, "gaps_in_your_artists");
     let gaps = &gaps["gaps"];
     assert_eq!(
@@ -219,7 +220,7 @@ async fn each_person_gets_the_gaps_in_their_own_artists() {
     );
     assert_eq!(gaps[0]["album"]["year"], 2016, "the missing album's year");
 
-    let page = built_page(&routes_for(&deps, "user-2")).await;
+    let page = built_page(&deps, "user-2").await;
     let (gaps, _) = section(&page, "gaps_in_your_artists");
     assert_eq!(
         ids(&gaps["gaps"], "album"),
@@ -276,7 +277,7 @@ async fn own_shelves_hold_only_the_callers_plays_and_requests() {
     seen_now(&rig, "user-2").await;
     let deps = deps(&rig, &dir);
 
-    let page = built_page(&routes_for(&deps, "user-1")).await;
+    let page = built_page(&deps, "user-1").await;
     let (content, _) = section(&page, "from_your_shelves");
     let shelves = &content["own_shelves"];
     let local = |list: &str| -> Vec<&str> {
@@ -301,7 +302,7 @@ async fn own_shelves_hold_only_the_callers_plays_and_requests() {
     assert_eq!(shelves["history_from"], "2023-09");
     assert_eq!(shelves["month"], "2024-01");
 
-    let page = built_page(&routes_for(&deps, "user-2")).await;
+    let page = built_page(&deps, "user-2").await;
     let (content, state) = section(&page, "from_your_shelves");
     assert!(
         content.is_null(),

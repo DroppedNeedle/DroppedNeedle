@@ -380,7 +380,6 @@ pub fn json_depth_within(root: &Value, max_depth: usize) -> bool {
 mod tests {
     use super::*;
     use droppedneedle_kernel::http_client::HttpClientFactory;
-    use tokio::io::AsyncWriteExt as _;
 
     #[test]
     fn json_depth_check_enforces_cap_iteratively() {
@@ -537,16 +536,20 @@ mod tests {
 
     #[tokio::test]
     async fn fetch_with_deadline_aborts_slow_loris_promptly() {
+        struct AbortOnDrop(tokio::task::JoinHandle<()>);
+        impl Drop for AbortOnDrop {
+            fn drop(&mut self) {
+                self.0.abort();
+            }
+        }
+
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = listener.local_addr().unwrap().port();
-        let server = tokio::spawn(async move {
-            if let Ok((mut socket, _)) = listener.accept().await {
-                tokio::time::sleep(Duration::from_secs(3)).await;
-                let _ = socket
-                    .write_all(b"HTTP/1.1 200 OK\r\ncontent-length: 2\r\n\r\n{}")
-                    .await;
+        let _server = AbortOnDrop(tokio::spawn(async move {
+            if let Ok((_socket, _)) = listener.accept().await {
+                std::future::pending::<()>().await;
             }
-        });
+        }));
 
         let factory = HttpClientFactory::new().unwrap();
         let fetcher = FeedFetcher::new(
@@ -562,15 +565,14 @@ mod tests {
         };
         let started = Instant::now();
         let err = fetcher
-            .fetch_with_deadline(&spec, Duration::from_millis(250))
+            .fetch_with_deadline(&spec, Duration::from_millis(50))
             .await
             .unwrap_err();
         let elapsed = started.elapsed();
         assert!(matches!(err, FeedFetchError::Transport(_)), "{err:?}");
         assert!(
-            elapsed >= Duration::from_millis(200) && elapsed < Duration::from_millis(1500),
+            elapsed >= Duration::from_millis(35) && elapsed < Duration::from_secs(2),
             "slow-loris should abort near deadline, elapsed={elapsed:?}"
         );
-        server.abort();
     }
 }

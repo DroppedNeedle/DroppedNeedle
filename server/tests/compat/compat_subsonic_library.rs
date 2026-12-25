@@ -3360,7 +3360,7 @@ async fn a_busy_read_answers_503_with_retry_after_in_both_protocols() {
                 {
                     return status;
                 }
-                tokio::time::sleep(Duration::from_secs(1)).await;
+                tokio::time::sleep(Duration::from_millis(25)).await;
             }
         }
     };
@@ -3551,7 +3551,7 @@ async fn a_busy_playlist_create_writes_nothing_and_asking_again_makes_one() {
         if answer.0 != StatusCode::SERVICE_UNAVAILABLE || std::time::Instant::now() > deadline {
             break answer;
         }
-        tokio::time::sleep(Duration::from_secs(1)).await;
+        tokio::time::sleep(Duration::from_millis(25)).await;
     };
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(body["subsonic-response"]["playlist"]["songCount"], 1);

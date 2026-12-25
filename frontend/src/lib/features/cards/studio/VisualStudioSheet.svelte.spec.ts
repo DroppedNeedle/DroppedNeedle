@@ -1,4 +1,5 @@
 import { page, userEvent } from 'vitest/browser';
+import { tick } from 'svelte';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { toAuthUser } from '$lib/features/auth/queries/types';
 import { queryClient } from '$lib/queries/QueryClient';
@@ -499,8 +500,9 @@ describe('the Card Studio', () => {
 					bubbles: true
 				})
 			);
-			// Let the post-drag click suppression timeout clear before the next click.
-			await new Promise((resolve) => setTimeout(resolve, 10));
+			// Let the post-drag zero-delay click suppression timer clear before the next click.
+			await new Promise<void>((resolve) => setTimeout(resolve, 0));
+			await tick();
 		};
 
 		const order = () =>
@@ -684,7 +686,8 @@ describe('the Card Studio', () => {
 			})
 		);
 		await expect.poll(() => order()).toEqual(['note', 'custom']);
-		await new Promise((resolve) => setTimeout(resolve, 10));
+		await new Promise<void>((resolve) => setTimeout(resolve, 0));
+		await tick();
 
 		// Click the Custom block and press Edit code to open BlockCodeEditor.
 		customNode.click();
@@ -750,7 +753,12 @@ describe('the Card Studio', () => {
 		// Toggle Proof theme Dark -> Light and Rows 1 -> 2; iframe must stay mounted and ready.
 		await page.getByRole('radio', { name: 'Light', exact: true }).click();
 		await page.getByRole('radio', { name: '2', exact: true }).click();
-		await new Promise((resolve) => setTimeout(resolve, 150));
+		await expect.element(page.getByRole('radio', { name: 'Light', exact: true })).toBeChecked();
+		await expect.element(page.getByRole('radio', { name: '2', exact: true })).toBeChecked();
+		await tick();
+		await new Promise<void>((resolve) =>
+			requestAnimationFrame(() => requestAnimationFrame(() => resolve()))
+		);
 
 		const afterFrame = document.querySelector<HTMLIFrameElement>('.dn-vc iframe.dn-code-iframe');
 		expect(afterFrame).toBe(initialFrame);

@@ -26,21 +26,25 @@ use futures_util::{
     future::{BoxFuture, Shared},
 };
 use tokio::sync::Mutex;
+#[cfg(test)]
+use tokio::sync::Notify;
 
 use super::error::ProviderError;
 
 type FlightResult<T, E> = Result<Arc<T>, Arc<E>>;
-type Flight<T, E> = Shared<BoxFuture<'static, FlightResult<T, E>>>;
+pub(crate) type Flight<T, E> = Shared<BoxFuture<'static, FlightResult<T, E>>>;
 
 /// A flight in the table: the shared result, and whether its task finished
 /// (a flight nobody awaits any more never shows as done through `peek`).
-struct Entry<T, E> {
-    flight: Flight<T, E>,
+pub(crate) struct Entry<T, E> {
+    pub(crate) flight: Flight<T, E>,
     done: Arc<AtomicBool>,
+    #[cfg(test)]
+    followers: usize,
 }
 
 impl<T, E> Entry<T, E> {
-    fn running(&self) -> bool {
+    pub(crate) fn running(&self) -> bool {
         !self.done.load(Ordering::Acquire) && self.flight.peek().is_none()
     }
 }
@@ -50,13 +54,17 @@ impl<T, E> Entry<T, E> {
 /// error type defaults to the core [`ProviderError`]; services that
 /// coalesce whole page builds share their own typed error instead.
 pub struct Singleflight<T, E = ProviderError> {
-    pending: Arc<Mutex<HashMap<String, Entry<T, E>>>>,
+    pub(crate) pending: Arc<Mutex<HashMap<String, Entry<T, E>>>>,
+    #[cfg(test)]
+    follower_joined: Arc<Notify>,
 }
 
 impl<T, E> Clone for Singleflight<T, E> {
     fn clone(&self) -> Self {
         Self {
             pending: Arc::clone(&self.pending),
+            #[cfg(test)]
+            follower_joined: Arc::clone(&self.follower_joined),
         }
     }
 }
@@ -73,6 +81,8 @@ impl<T: Send + Sync + 'static, E: Send + Sync + 'static> Singleflight<T, E> {
     pub fn new() -> Self {
         Self {
             pending: Arc::new(Mutex::new(HashMap::new())),
+            #[cfg(test)]
+            follower_joined: Arc::new(Notify::new()),
         }
     }
 
@@ -86,8 +96,15 @@ impl<T: Send + Sync + 'static, E: Send + Sync + 'static> Singleflight<T, E> {
     {
         let flight = {
             let mut pending = self.pending.lock().await;
-            match pending.get(key) {
-                Some(existing) if existing.running() => existing.flight.clone(),
+            match pending.get_mut(key) {
+                Some(existing) if existing.running() => {
+                    #[cfg(test)]
+                    {
+                        existing.followers += 1;
+                        self.follower_joined.notify_waiters();
+                    }
+                    existing.flight.clone()
+                }
                 _ => {
                     // No flight, or a finished one nobody collected: this
                     // caller becomes the leader. The fetch runs on its own
@@ -126,6 +143,8 @@ impl<T: Send + Sync + 'static, E: Send + Sync + 'static> Singleflight<T, E> {
                         Entry {
                             flight: flight.clone(),
                             done,
+                            #[cfg(test)]
+                            followers: 0,
                         },
                     );
                     flight
@@ -187,15 +206,50 @@ impl<T: Send + Sync + 'static, E: Send + Sync + 'static> Default for Singlefligh
 mod tests {
     use super::*;
     use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::time::Duration;
+
+    struct ReleaseOnDrop(Arc<Notify>);
+    impl Drop for ReleaseOnDrop {
+        fn drop(&mut self) {
+            self.0.notify_waiters();
+        }
+    }
+
+    async fn wait_followers<T, E>(flights: &Singleflight<T, E>, key: &str, min_followers: usize) {
+        tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                let notified = flights.follower_joined.notified();
+                tokio::pin!(notified);
+                notified.as_mut().enable();
+                {
+                    let pending = flights.pending.lock().await;
+                    if pending
+                        .get(key)
+                        .is_some_and(|entry| entry.running() && entry.followers >= min_followers)
+                    {
+                        return;
+                    }
+                }
+                notified.await;
+            }
+        })
+        .await
+        .expect("followers joined singleflight within timeout");
+    }
 
     #[tokio::test]
     async fn concurrent_callers_share_one_flight() {
         let flights = Singleflight::<String>::new();
         let runs = Arc::new(AtomicUsize::new(0));
+        let entered = Arc::new(Notify::new());
+        let release = Arc::new(Notify::new());
+        let _release_guard = ReleaseOnDrop(Arc::clone(&release));
         let mut handles = Vec::new();
         for _ in 0..8 {
             let flights = flights.clone();
             let runs = Arc::clone(&runs);
+            let entered = Arc::clone(&entered);
+            let release = Arc::clone(&release);
             handles.push(tokio::spawn(async move {
                 let owned = runs;
                 flights
@@ -203,13 +257,24 @@ mod tests {
                         let runs = owned;
                         async move {
                             runs.fetch_add(1, Ordering::SeqCst);
-                            tokio::time::sleep(std::time::Duration::from_millis(30)).await;
+                            let released = release.notified();
+                            tokio::pin!(released);
+                            released.as_mut().enable();
+                            entered.notify_one();
+                            tokio::time::timeout(Duration::from_secs(5), released)
+                                .await
+                                .expect("test released leader flight");
                             Ok::<_, ProviderError>("album".to_owned())
                         }
                     })
                     .await
             }));
         }
+        tokio::time::timeout(Duration::from_secs(5), entered.notified())
+            .await
+            .expect("leader entered flight");
+        wait_followers(&flights, "mb:rg:detail:x", 7).await;
+        release.notify_waiters();
         for handle in handles {
             let outcome = handle.await.expect("joins");
             assert_eq!(outcome.as_deref().map(String::as_str), Ok("album"));
@@ -222,9 +287,14 @@ mod tests {
     async fn failures_are_shared_not_retried_per_follower() {
         let flights = Singleflight::<String>::new();
         let runs = Arc::new(AtomicUsize::new(0));
+        let entered = Arc::new(Notify::new());
+        let release = Arc::new(Notify::new());
+        let _release_guard = ReleaseOnDrop(Arc::clone(&release));
         let counter = Arc::clone(&runs);
         let first = {
             let flights = flights.clone();
+            let entered = Arc::clone(&entered);
+            let release = Arc::clone(&release);
             tokio::spawn(async move {
                 let owned = Arc::clone(&counter);
                 flights
@@ -232,7 +302,13 @@ mod tests {
                         let runs = owned;
                         async move {
                             runs.fetch_add(1, Ordering::SeqCst);
-                            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+                            let released = release.notified();
+                            tokio::pin!(released);
+                            released.as_mut().enable();
+                            entered.notify_one();
+                            tokio::time::timeout(Duration::from_secs(5), released)
+                                .await
+                                .expect("test released failing leader flight");
                             Err::<String, _>(ProviderError::Transport {
                                 provider: "lastfm",
                                 kind: crate::error::TransportKind::Other,
@@ -242,13 +318,24 @@ mod tests {
                     .await
             })
         };
-        // Start the follower while the leader still flies.
-        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
-        let second = flights.run("lfm:x", || async {
-            Ok::<_, ProviderError>("must-not-run".to_owned())
+        tokio::time::timeout(Duration::from_secs(5), entered.notified())
+            .await
+            .expect("leader entered failing flight");
+        let second = tokio::spawn({
+            let flights = flights.clone();
+            async move {
+                flights
+                    .run("lfm:x", || async {
+                        Ok::<_, ProviderError>("must-not-run".to_owned())
+                    })
+                    .await
+            }
         });
+        wait_followers(&flights, "lfm:x", 1).await;
+        release.notify_waiters();
         let (first, second) = tokio::join!(first, second);
         let first = first.expect("joins");
+        let second = second.expect("joins");
         assert!(first.is_err());
         assert!(second.is_err());
         assert_eq!(runs.load(Ordering::SeqCst), 1);

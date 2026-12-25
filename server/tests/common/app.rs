@@ -219,14 +219,15 @@ impl TestApp {
                 Err(bootstrap::BootError::Database(error))
                     if busy_open(&error) && Instant::now() < deadline =>
                 {
-                    tokio::time::sleep(Duration::from_secs(1)).await;
+                    tokio::time::sleep(Duration::from_millis(50)).await;
                 }
-                // On a restart, a blocking read the old app started may
-                // still hold its handle for a moment after the shutdown.
+                // On a restart, a blocking read the old app started (or a
+                // sibling test's forked child before exec) may still hold the
+                // lock handle for a moment after shutdown.
                 Err(bootstrap::BootError::DataLock(DataLockError::Held { .. }))
                     if Instant::now() < deadline =>
                 {
-                    tokio::time::sleep(Duration::from_millis(100)).await;
+                    tokio::time::sleep(Duration::from_millis(25)).await;
                 }
                 Err(error) => panic!("the app builds: {error:?}"),
             }
@@ -669,7 +670,7 @@ impl TestApp {
                         failed && Instant::now() < deadline,
                         "setup: {status} {body}; sign-in: {signed} {session}"
                     );
-                    tokio::time::sleep(Duration::from_secs(1)).await;
+                    tokio::time::sleep(Duration::from_millis(50)).await;
                 }
             })
             .await

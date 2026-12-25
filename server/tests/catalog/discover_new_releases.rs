@@ -7,6 +7,7 @@ use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
 use axum::Router;
+use droppedneedle_catalog::discover::content::LiveContent;
 use droppedneedle_catalog::discover::listening::FreshRow;
 use droppedneedle_kernel::clock::Clock as _;
 use droppedneedle_providers::test_support::ScriptedWire;
@@ -59,8 +60,8 @@ fn groups_of(rows: &Value) -> Vec<String> {
 }
 
 /// The page once a build newer than `before` (none: any) has settled.
-async fn page_after(app: &Router, before: &Value) -> Value {
-    wait_page_after(app, before, "the page was built").await
+async fn page_after(content: &LiveContent, user: &str, app: &Router, before: &Value) -> Value {
+    wait_page_after(content, user, app, before, "the page was built").await
 }
 
 /// One read of the feed serves everyone that day. Each person sees only
@@ -259,7 +260,7 @@ async fn each_person_sees_their_own_artists_new_releases_from_one_read() {
     );
 
     call(&ada, "GET", "/api/v3/discover", None).await;
-    let page = page_after(&ada, &Value::Null).await;
+    let page = page_after(&deps.content, "user-1", &ada, &Value::Null).await;
     let (content, state) = section(&page, "new_from_your_artists");
     assert_eq!(
         groups_of(&content["new_releases"]["releases"]).len(),
@@ -329,7 +330,7 @@ async fn each_person_sees_their_own_artists_new_releases_from_one_read() {
     assert_eq!(groups_of(&kept["items"]), groups_of(items));
 
     rig.clock().advance(11 * HOUR_MS);
-    let page = page_after(&ada, &page).await;
+    let page = page_after(&deps.content, "user-1", &ada, &page).await;
     let (content, state) = section(&page, "new_from_your_artists");
     assert_eq!(groups_of(&content["new_releases"]["releases"]).len(), 8);
     assert_eq!(

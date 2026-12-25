@@ -1,4 +1,5 @@
 import { page } from 'vitest/browser';
+import { tick } from 'svelte';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { readLibraryManagementPreviewToken } from '$lib/features/library-management/queries/LibraryManagementPreviewTokens';
@@ -949,7 +950,8 @@ describe('SingleAlbumOrganizeModal', () => {
 			has_local_art: false,
 			prefer_local_cover_art: true
 		});
-		await new Promise((r) => setTimeout(r, 50));
+		for (let i = 0; i < 4; i++) await Promise.resolve();
+		await tick();
 		expect(api.calls('POST /api/v3/library/management/previews')).toHaveLength(2);
 
 		// Now start another refresh and close the modal mid-flight -> must NOT trigger a preview!
@@ -967,7 +969,8 @@ describe('SingleAlbumOrganizeModal', () => {
 			has_local_art: false,
 			prefer_local_cover_art: true
 		});
-		await new Promise((r) => setTimeout(r, 50));
+		for (let i = 0; i < 4; i++) await Promise.resolve();
+		await tick();
 		expect(api.calls('POST /api/v3/library/management/previews')).toHaveLength(2);
 	});
 

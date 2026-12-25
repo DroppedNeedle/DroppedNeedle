@@ -134,13 +134,16 @@ fn search_deps(
     users: droppedneedle_auth::users::UsersDeps,
     wire: Option<Arc<dyn Wire>>,
     settings: crate::common::bundles::TestCatalogSettings,
-) -> SearchDeps {
+) -> (SearchDeps, Catalog) {
     let db = droppedneedle_kernel::db::Db::open_for_tests(&app_db).expect("search database opens");
     let remote = match wire {
         Some(wire) => scripted_catalog(&db, users, wire, settings),
         None => crate::common::bundles::offline_catalog(&db, users),
     };
-    SearchDeps::new(SearchService::new(db, remote), enrichment)
+    (
+        SearchDeps::new(SearchService::new(db, remote.clone()), enrichment),
+        remote,
+    )
 }
 
 /// A metadata catalog over `db` reading the official MusicBrainz, which
@@ -195,9 +198,10 @@ fn official_musicbrainz(
         .with_song_links(links)
 }
 
-/// What a test's router needs alive: the rig its session lives in and the
-/// app whose request wrapper it runs under.
-type Held = (AuthRig, TestApp);
+/// What a test's router needs alive: the rig its session lives in, the app
+/// whose request wrapper it runs under, and the catalog whose background
+/// warming tasks tests may drain deterministically.
+type Held = (AuthRig, TestApp, Catalog);
 
 /// The search router behind the real middleware stack: session gate
 /// inside, request scope outside, shared 404/405 fallbacks. Mirrors the
@@ -260,25 +264,14 @@ async fn app_with(
     let user = rig.seed_user("ada", Role::User).await;
     rig.sign_in(&user.id, TEST_TOKEN).await;
     let scope = TestApp::start("reads-search").await;
+    let (deps, catalog) = search_deps(app_db, enrichment, rig.deps.clone(), wire, settings);
     let app = scope
-        .request_scope(
-            search::routes()
-                .with_state(search_deps(
-                    app_db,
-                    enrichment,
-                    rig.deps.clone(),
-                    wire,
-                    settings,
-                ))
-                .into_router()
-                .layer(middleware::from_fn_with_state(
-                    rig.session_gate(),
-                    require_session,
-                )),
-        )
+        .request_scope(search::routes().with_state(deps).into_router().layer(
+            middleware::from_fn_with_state(rig.session_gate(), require_session),
+        ))
         .fallback(droppedneedle::handlers::fallback_404)
         .method_not_allowed_fallback(droppedneedle::handlers::fallback_405);
-    (app, (rig, scope))
+    (app, (rig, scope, catalog))
 }
 
 /// The search router with ListenBrainz reads on and the real search
@@ -307,7 +300,7 @@ async fn app_counting(app_db: PathBuf, wire: Arc<dyn Wire>) -> (axum::Router, He
         .request_scope(
             search::routes()
                 .with_state(SearchDeps::new(
-                    SearchService::new(db, catalog),
+                    SearchService::new(db, catalog.clone()),
                     Arc::new(counts),
                 ))
                 .into_router()
@@ -317,7 +310,7 @@ async fn app_counting(app_db: PathBuf, wire: Arc<dyn Wire>) -> (axum::Router, He
                 )),
         )
         .fallback(droppedneedle::handlers::fallback_404);
-    (app, (rig, scope))
+    (app, (rig, scope, catalog))
 }
 
 /// The enrichment the web UI asks for an album bucket's counts.
@@ -1951,15 +1944,10 @@ async fn popular_albums_and_songs_rank_above_namesakes() {
     let songs = ["rec-score", "rec-calling", "rec-cover"];
     let body = get("/api/v3/search", "").await;
     assert_ne!(ids(&body["albums"]), ranked, "text order first: {body}");
-    let started = std::time::Instant::now();
-    let body = loop {
-        let body = get("/api/v3/search", "").await;
-        let landed = ids(&body["albums"]) == ranked && ids(&body["tracks"]) == songs;
-        if landed || started.elapsed() > Duration::from_secs(10) {
-            break body;
-        }
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    };
+    tokio::time::timeout(crate::common::PATIENCE, _held.2.drain_warming())
+        .await
+        .expect("listen count fill finishes");
+    let body = get("/api/v3/search", "").await;
     assert_eq!(ids(&body["albums"]), ranked, "{body}");
     assert_eq!(ids(&body["tracks"]), songs, "{body}");
 }
@@ -2011,21 +1999,20 @@ async fn search_ranks_by_text_when_listenbrainz_is_down() {
     )
     .await;
     let uri = format!("/api/v3/search?{}", urlencode_query("ok computer"));
-    let started = std::time::Instant::now();
-    while listens_asked(&wire).is_empty() && started.elapsed() < Duration::from_secs(10) {
-        let (status, _, bytes) = call(app.clone(), Method::GET, &uri, Some(TEST_TOKEN), None).await;
-        assert_eq!(status, StatusCode::OK);
-        let body = json(&bytes);
-        assert_eq!(body["album_status"], "ok", "{body}");
-        let ids: Vec<&str> = body["albums"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|row| row["musicbrainz_id"].as_str().unwrap())
-            .collect();
-        assert_eq!(ids, ["rg-radiohead", "rg-lemaitre"], "{body}");
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    }
+    let (status, _, bytes) = call(app.clone(), Method::GET, &uri, Some(TEST_TOKEN), None).await;
+    assert_eq!(status, StatusCode::OK);
+    let body = json(&bytes);
+    assert_eq!(body["album_status"], "ok", "{body}");
+    let ids: Vec<&str> = body["albums"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|row| row["musicbrainz_id"].as_str().unwrap())
+        .collect();
+    assert_eq!(ids, ["rg-radiohead", "rg-lemaitre"], "{body}");
+    tokio::time::timeout(crate::common::PATIENCE, _held.2.drain_warming())
+        .await
+        .expect("listenbrainz background attempt finishes");
     let asked = listens_asked(&wire);
     assert!(
         !asked.is_empty()
@@ -2140,12 +2127,10 @@ async fn a_missing_listen_count_never_delays_a_search_and_is_kept_for_the_next()
     );
 
     wire.open();
-    let started = std::time::Instant::now();
-    let mut order = albums(app.clone()).await;
-    while order != ["rg-loud", "rg-quiet"] && started.elapsed() < Duration::from_secs(10) {
-        tokio::time::sleep(Duration::from_millis(20)).await;
-        order = albums(app.clone()).await;
-    }
+    tokio::time::timeout(crate::common::PATIENCE, _held.2.drain_warming())
+        .await
+        .expect("listen count fill finishes");
+    let order = albums(app.clone()).await;
     assert_eq!(order, ["rg-loud", "rg-quiet"], "the kept count ranks");
     assert_eq!(listens_asked(&script).len(), 1, "asked once, then kept");
 }
@@ -2212,11 +2197,9 @@ async fn a_new_search_asks_listenbrainz_once_per_kind() {
 
     let (status, _, _) = call(app.clone(), Method::GET, &uri, Some(TEST_TOKEN), None).await;
     assert_eq!(status, StatusCode::OK);
-    let started = std::time::Instant::now();
-    while posts("/recording") == 0 && started.elapsed() < Duration::from_secs(10) {
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    }
-    tokio::time::sleep(Duration::from_millis(100)).await;
+    tokio::time::timeout(crate::common::PATIENCE, _held.2.drain_warming())
+        .await
+        .expect("listen count fill finishes");
     let asked = listens_asked(&script);
     assert_eq!(posts("/release-group"), 1, "{asked:?}");
     assert_eq!(posts("/recording"), 1, "{asked:?}");
@@ -2224,7 +2207,9 @@ async fn a_new_search_asks_listenbrainz_once_per_kind() {
     enrich_albums(app.clone(), &["rg-quiet", "rg-loud"]).await;
     let (status, _, _) = call(app, Method::GET, &uri, Some(TEST_TOKEN), None).await;
     assert_eq!(status, StatusCode::OK);
-    tokio::time::sleep(Duration::from_millis(100)).await;
+    tokio::time::timeout(crate::common::PATIENCE, _held.2.drain_warming())
+        .await
+        .expect("repeat search starts no fill");
     assert_eq!(
         listens_asked(&script).len(),
         asked.len(),
@@ -2342,7 +2327,9 @@ async fn fill_listen_counts_meters_chunked_calls_and_stops_at_daily_budget() {
     assert_eq!(status, StatusCode::OK);
     let body = json(&bytes);
     assert_eq!(body["albums"][0]["musicbrainz_id"], "rg-budget-1");
-    tokio::time::sleep(Duration::from_millis(80)).await;
+    tokio::time::timeout(crate::common::PATIENCE, _held.2.drain_warming())
+        .await
+        .expect("exhausted budget leaves no fill running");
     assert!(
         listens_asked(&wire).is_empty(),
         "exhausted budget must skip ListenBrainz calls: {:?}",
@@ -2363,24 +2350,18 @@ async fn fill_listen_counts_meters_chunked_calls_and_stops_at_daily_budget() {
     let rg_ids = vec!["rg-budget-1".to_owned()];
     set_reads_today(&app_db, today, 0);
     catalog.cached_listen_counts(&rg_ids, &[], true).await;
-    let started = std::time::Instant::now();
-    loop {
-        providers.cache.forget(&[]).await;
-        let (groups, _) = catalog.cached_listen_counts(&rg_ids, &[], false).await;
-        if groups.get("rg-budget-1") == Some(&1234) && lb_reads_today(&app_db, today) >= 1 {
-            break;
-        }
-        assert!(
-            started.elapsed() < Duration::from_secs(5),
-            "timed out waiting for release_group listen count fill"
-        );
-        tokio::time::sleep(Duration::from_millis(15)).await;
-    }
+    tokio::time::timeout(crate::common::PATIENCE, catalog.drain_warming())
+        .await
+        .expect("release_group listen count fill finishes");
+    let (groups, _) = catalog.cached_listen_counts(&rg_ids, &[], false).await;
+    assert_eq!(groups.get("rg-budget-1"), Some(&1234));
     assert_eq!(listens_asked(&wire).len(), 1);
     assert_eq!(lb_reads_today(&app_db, today), 1);
 
     catalog.cached_listen_counts(&rg_ids, &[], true).await;
-    providers.cache.forget(&[]).await;
+    tokio::time::timeout(crate::common::PATIENCE, catalog.drain_warming())
+        .await
+        .expect("cached release_group fill stays idle");
     assert_eq!(
         listens_asked(&wire).len(),
         1,
@@ -2399,21 +2380,13 @@ async fn fill_listen_counts_meters_chunked_calls_and_stops_at_daily_budget() {
     catalog
         .cached_listen_counts(&[], &batch_plus_one, true)
         .await;
-    let started = std::time::Instant::now();
-    loop {
-        providers.cache.forget(&[]).await;
-        let (_, tracks) = catalog
-            .cached_listen_counts(&[], std::slice::from_ref(&first_rec), false)
-            .await;
-        if tracks.get(&first_rec) == Some(&500) && lb_reads_today(&app_db, today) >= ceiling {
-            break;
-        }
-        assert!(
-            started.elapsed() < Duration::from_secs(5),
-            "timed out waiting for first recording chunk"
-        );
-        tokio::time::sleep(Duration::from_millis(15)).await;
-    }
+    tokio::time::timeout(crate::common::PATIENCE, catalog.drain_warming())
+        .await
+        .expect("first recording chunk finishes");
+    let (_, tracks) = catalog
+        .cached_listen_counts(&[], std::slice::from_ref(&first_rec), false)
+        .await;
+    assert_eq!(tracks.get(&first_rec), Some(&500));
     assert_eq!(
         listens_asked(&wire).len() - before,
         1,
@@ -2429,24 +2402,16 @@ async fn fill_listen_counts_meters_chunked_calls_and_stops_at_daily_budget() {
     //    goes out and is counted; repeating cached IDs burns 0 budget.
     set_reads_today(&app_db, today, 0);
     let before = listens_asked(&wire).len();
-    let started = std::time::Instant::now();
-    loop {
-        catalog
-            .cached_listen_counts(&[], &batch_plus_one, true)
-            .await;
-        providers.cache.forget(&[]).await;
-        let (_, tracks) = catalog
-            .cached_listen_counts(&[], std::slice::from_ref(&last_rec), false)
-            .await;
-        if tracks.get(&last_rec) == Some(&750) && lb_reads_today(&app_db, today) >= 1 {
-            break;
-        }
-        assert!(
-            started.elapsed() < Duration::from_secs(5),
-            "timed out waiting for second recording chunk"
-        );
-        tokio::time::sleep(Duration::from_millis(15)).await;
-    }
+    catalog
+        .cached_listen_counts(&[], &batch_plus_one, true)
+        .await;
+    tokio::time::timeout(crate::common::PATIENCE, catalog.drain_warming())
+        .await
+        .expect("second recording chunk finishes");
+    let (_, tracks) = catalog
+        .cached_listen_counts(&[], std::slice::from_ref(&last_rec), false)
+        .await;
+    assert_eq!(tracks.get(&last_rec), Some(&750));
     assert_eq!(
         listens_asked(&wire).len() - before,
         1,
@@ -2463,7 +2428,9 @@ async fn fill_listen_counts_meters_chunked_calls_and_stops_at_daily_budget() {
     catalog
         .cached_listen_counts(&[], &batch_plus_one, true)
         .await;
-    providers.cache.forget(&[]).await;
+    tokio::time::timeout(crate::common::PATIENCE, catalog.drain_warming())
+        .await
+        .expect("all-cached recordings fill stays idle");
     assert_eq!(
         listens_asked(&wire).len(),
         before,

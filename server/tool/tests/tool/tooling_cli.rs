@@ -18,6 +18,24 @@ use droppedneedle_tool::tooling::upgrade::{self, CHECK_SCRATCH_PREFIX};
 
 use crate::common;
 
+/// Take the shared server lock, retrying `DataLockError::Held` up to
+/// [`common::PATIENCE`]: a sibling test's `fork()` before `exec()` can
+/// briefly duplicate an `O_CLOEXEC` lock fd while an in-process run just
+/// dropped its exclusive lock.
+fn shared_lock(db_path: &Path) -> droppedneedle_kernel::db::datalock::DataLock {
+    use droppedneedle_kernel::db::datalock::{DataLock, DataLockError};
+    let deadline = std::time::Instant::now() + common::PATIENCE;
+    loop {
+        match DataLock::shared(db_path) {
+            Ok(lock) => return lock,
+            Err(DataLockError::Held { .. }) if std::time::Instant::now() < deadline => {
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            Err(error) => panic!("server lock: {error}"),
+        }
+    }
+}
+
 /// Scratch directory, removed when the test ends.
 /// The settings stored in the database at `db`, key by key; empty when it
 /// holds none (or does not exist).
@@ -482,7 +500,7 @@ fn import_refuses_a_held_database() {
     let config_dir = root.join("served").join("config");
     std::fs::create_dir_all(&config_dir).expect("config dir");
     let db = root.join("served").join("v3.db");
-    let _server = droppedneedle_kernel::db::datalock::DataLock::shared(&db).expect("server lock");
+    let _server = shared_lock(&db);
     let status = import_verb(
         "import",
         &export,
@@ -1174,8 +1192,7 @@ async fn recovery_code_from_the_host_gives_a_locked_out_admin_a_password() {
         );
     };
     {
-        let _server =
-            droppedneedle_kernel::db::datalock::DataLock::shared(&db_path).expect("server lock");
+        let _server = shared_lock(&db_path);
         refused(&["recovery-code", "alice"], "Stop the server");
         refused(&["recovery-code", "--list-admins"], "Stop the server");
     }
@@ -1183,8 +1200,7 @@ async fn recovery_code_from_the_host_gives_a_locked_out_admin_a_password() {
     // even while the server holds the data directory.
     refused(&["recovery-code", "-x"], "unknown flag");
     {
-        let _server =
-            droppedneedle_kernel::db::datalock::DataLock::shared(&db_path).expect("server lock");
+        let _server = shared_lock(&db_path);
         let help = tool_in(&root, &["recovery-code", "-h"]);
         assert!(help.status.success(), "stderr: {}", stderr_of(&help));
         assert!(String::from_utf8_lossy(&help.stdout).contains("--list-admins"));
@@ -1339,10 +1355,7 @@ async fn a_failed_upgrade_leaves_the_v2_directory_as_it_was() {
 
     // A running server holds the data lock: refused.
     {
-        let _server = droppedneedle_kernel::db::datalock::DataLock::shared(
-            &root.join("cache").join("library.db"),
-        )
-        .expect("server lock");
+        let _server = shared_lock(&root.join("cache").join("library.db"));
         let run = tool_in(&root, &["upgrade"]);
         assert!(!run.status.success());
         assert!(
@@ -1425,10 +1438,7 @@ async fn an_interrupted_upgrade_is_rolled_back_first() {
     // A run refused by a running server moves nothing itself, and still
     // says the v2 files are in the backup.
     {
-        let _server = droppedneedle_kernel::db::datalock::DataLock::shared(
-            &root.join("cache").join("library.db"),
-        )
-        .expect("server lock");
+        let _server = shared_lock(&root.join("cache").join("library.db"));
         let refused = tool_in(&root, &["upgrade", "--progress", "json"]);
         assert_eq!(refused.status.code(), Some(1));
         let lines = json_lines(&refused);
@@ -1730,10 +1740,7 @@ fn undo_returns_the_v2_files_and_no_backup_keeps_none() {
 
     // A running server holds the data lock: refused.
     {
-        let _server = droppedneedle_kernel::db::datalock::DataLock::shared(
-            &root.join("cache").join("library.db"),
-        )
-        .expect("server lock");
+        let _server = shared_lock(&root.join("cache").join("library.db"));
         let refused = tool_in(&root, &["upgrade", "--undo", "--yes"]);
         assert!(!refused.status.success());
         assert!(
