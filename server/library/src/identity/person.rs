@@ -619,6 +619,9 @@ pub fn remove(
     }
     tx.prepare_cached(sql::MARK_UNMATCHED.text())?
         .execute(params![album_id, reason, crate::clock::ms(now)])?;
+    if matches!(removal, Removal::Person { .. }) {
+        crate::management::automatic::drop_unstamped(tx, album_id)?;
+    }
     let action = record_action(
         tx,
         CatalogAction {

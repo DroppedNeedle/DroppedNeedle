@@ -13,26 +13,79 @@ use rusqlite::{Connection, OptionalExtension as _, Transaction, params};
 use super::person::{TrackRow, forget_hand_match, upsert_track_identity};
 use super::reads::identity_revision;
 use super::sql;
-use super::{DecisionSource, PROVIDER, Rows, delete_album_row};
+use super::{DecisionSource, PROVIDER, Rows, declined, delete_album_row};
 use crate::catalog_revision::raise_catalog;
+use crate::identify::queue::bump_identification_stream;
 
 /// Move `from`'s edition, with its match state and pending remap, onto
 /// `to`. What `to` held goes first: its edition and both its undo rows
-/// (they name revisions the moved row could reach), and its match state
-/// or queued placement where `from` has one to take its place.
-pub(crate) fn move_edition(tx: &Transaction<'_>, from: &str, to: &str) -> rusqlite::Result<()> {
+/// (they name revisions the moved row could reach), any active custom
+/// edition, its match state and any queued placement. If `to` carried a
+/// person's decline that a moved edition ends, pending reviews on `to` are
+/// dismissed.
+pub(crate) fn move_edition(
+    tx: &Transaction<'_>,
+    from: &str,
+    to: &str,
+    now: f64,
+) -> rusqlite::Result<()> {
+    let was_declined = declined(tx, to)?;
     delete_album_row(tx, to, Rows::Any)?;
+    tx.prepare_cached(sql::DROP_CUSTOM.text())?
+        .execute(params![to])?;
     raise_catalog(tx, identity_revision(tx, from)?)?;
     tx.prepare_cached(sql::MOVE_EDITION_ROW.text())?
         .execute(params![from, to, PROVIDER])?;
-    for (room, moved) in [
-        (sql::MAKE_ROOM_FOR_MATCH_STATE, sql::MOVE_MATCH_STATE),
-        (sql::MAKE_ROOM_FOR_REMAP, sql::MOVE_REMAP),
-    ] {
-        tx.prepare_cached(room.text())?.execute(params![from, to])?;
-        tx.prepare_cached(moved.text())?
-            .execute(params![from, to])?;
+    tx.prepare_cached(sql::CLEAR_FLAG.text())?
+        .execute(params![to])?;
+    tx.prepare_cached(sql::MOVE_MATCH_STATE.text())?
+        .execute(params![from, to])?;
+    tx.prepare_cached(sql::DROP_REMAP.text())?
+        .execute(params![to])?;
+    tx.prepare_cached(sql::MOVE_REMAP.text())?
+        .execute(params![from, to])?;
+    if was_declined {
+        let dismissed = tx
+            .prepare_cached(sql::DISMISS_PENDING_REVIEWS.text())?
+            .execute(params![to, crate::clock::ms(now)])?;
+        if dismissed > 0 {
+            bump_identification_stream(tx)?;
+        }
     }
+    Ok(())
+}
+
+/// Settle a manual membership change where a person's decline survives on
+/// `to` (no single person's pin won):
+/// - `from = Some(src)`: drop any edition row, queued placement, active custom
+///   edition, pending reviews, and unstamped automatic management queue row on
+///   `to`, then move `src`'s decline flag onto `to`.
+/// - `from = None`: keep `to`'s existing decline flag (and any live pending
+///   review such as `AUTOMATIC_EDITION_CLEARED_TO_REVIEW`) while dropping any
+///   edition row, queued placement, active custom edition, and unstamped
+///   management queue row on `to`.
+pub(crate) fn apply_decline_to_edition(
+    tx: &Transaction<'_>,
+    from: Option<&str>,
+    to: &str,
+) -> rusqlite::Result<()> {
+    delete_album_row(tx, to, Rows::Any)?;
+    for statement in [sql::DROP_REMAP, sql::DROP_CUSTOM] {
+        tx.prepare_cached(statement.text())?.execute(params![to])?;
+    }
+    if let Some(src) = from {
+        let dropped_reviews = tx
+            .prepare_cached(sql::DROP_PENDING_REVIEWS.text())?
+            .execute(params![to])?;
+        tx.prepare_cached(sql::CLEAR_FLAG.text())?
+            .execute(params![to])?;
+        tx.prepare_cached(sql::MOVE_MATCH_STATE.text())?
+            .execute(params![src, to])?;
+        if dropped_reviews > 0 {
+            bump_identification_stream(tx)?;
+        }
+    }
+    crate::management::automatic::drop_unstamped(tx, to)?;
     Ok(())
 }
 
@@ -161,6 +214,8 @@ pub(crate) fn link(
             link.selected_by,
             crate::clock::ms(now),
         ])?;
+        tx.prepare_cached(sql::CLEAR_FLAG.text())?
+            .execute(params![link.album_id])?;
     }
     let mut statement = tx.prepare_cached(sql::LINK_TRACK.text())?;
     for track in tracks {
@@ -189,4 +244,57 @@ pub(crate) fn release_track(conn: &Connection, local_track_id: &str) -> rusqlite
     conn.prepare_cached(sql::DELETE_TRACK_ROW.text())?
         .execute(params![local_track_id, PROVIDER])?;
     forget_hand_match(conn, local_track_id)
+}
+
+#[cfg(test)]
+mod tests {
+    use droppedneedle_kernel::db::{Db, DbError, Lane};
+    use droppedneedle_kernel::test_support::{ScratchDir, template};
+
+    use super::*;
+
+    #[test]
+    fn link_clears_prior_decline_flag_on_album() {
+        let dir = ScratchDir::new("link-clears-decline").unwrap();
+        let path = dir.path().join("app.db");
+        template::copy_to(&path).unwrap();
+        let db = Db::open_for_tests(&path).unwrap();
+        db.write_blocking(Lane::Background, "test.link", |tx| {
+            tx.execute_batch(
+                "INSERT INTO local_albums (id, root_id, grouping_key, title, title_folded, \
+                 album_artist_id, grouping_source, created_at, updated_at) VALUES \
+                 ('alb', 'r', 'alb', 'T', 't', '00000000-0000-4000-8000-000000000002', \
+                  'automatic', 1, 1); \
+                 INSERT INTO library_identification_attempts (id, local_album_id, trigger, \
+                 input_tag_revision, input_policy_revision, input_file_revision, matcher_version, \
+                 state, terminal_reason_code, started_at, completed_at) VALUES \
+                 ('att-1', 'alb', 'manual', '', '', '', 'contrib-v1', 'identified', 'LINKED', 1, 1); \
+                 INSERT INTO library_album_match_state (local_album_id, state, reason_code, \
+                 candidates_json, updated_at) VALUES \
+                 ('alb', 'unmatched', 'DETACHED_BY_PERSON', '[]', 1);",
+            )?;
+            link(
+                tx,
+                &Link {
+                    album_id: "alb",
+                    release_group_mbid: "rg-1",
+                    release_mbid: "rel-1",
+                    matcher_version: "contrib-v1",
+                    attempt_id: "att-1",
+                    selected_by: None,
+                },
+                true,
+                &[],
+                2.0,
+            )?;
+            let flag_count: i64 = tx.query_row(
+                "SELECT COUNT(*) FROM library_album_match_state WHERE local_album_id = 'alb'",
+                [],
+                |row| row.get(0),
+            )?;
+            assert_eq!(flag_count, 0, "linking a manual MB contribution clears decline");
+            Ok::<_, DbError>(())
+        })
+        .unwrap();
+    }
 }

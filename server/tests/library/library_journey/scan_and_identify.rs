@@ -4208,7 +4208,21 @@ async fn library_journey_undo_automatic_edition() {
         )
         .await;
     assert_eq!(status, StatusCode::ACCEPTED, "{body}");
-    rig.identified(&album, 1).await;
+    let run_id = body["run_id"].as_str().expect("rescan run id").to_owned();
+    app.until("the rescan ends", || async {
+        let ended: i64 = app
+            .db()
+            .query_row(
+                "SELECT COUNT(*) FROM library_scan_runs WHERE id = ?1 \
+                 AND terminal_at IS NOT NULL AND next_end_pass IS NULL",
+                [&run_id],
+                |row| row.get(0),
+            )
+            .expect("runs read");
+        (ended == 1).then_some(())
+    })
+    .await;
+    rig.identified(&album, 0).await;
     assert!(rig.identify_store.album_identity(&album).unwrap().is_none());
     assert_eq!(flag_and_reviews(), before, "flag and reviews as they were");
     assert_eq!(recalls.load(std::sync::atomic::Ordering::SeqCst), 0);

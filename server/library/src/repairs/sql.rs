@@ -375,7 +375,7 @@ droppedneedle_kernel::sql! {
          WHERE a.retired_into_album_id IS NULL \
          AND (i.local_album_id IS NOT NULL OR m.local_album_id IS NOT NULL) \
          AND (i.decision_source IS NULL OR i.decision_source IN " + REVISABLE + ") \
-         AND COALESCE(m.reason_code, '') != 'DETACHED_BY_PERSON' \
+         AND NOT " + (crate::declined_flag!("a.id")) + " \
          AND NOT EXISTS (SELECT 1 FROM library_identify_reviews r \
              WHERE r.local_album_id = a.id AND r.state IN ('rejected','dismissed','excluded')) \
          AND ((i.local_album_id IS NOT NULL AND EXISTS (SELECT 1 FROM local_tracks t \
@@ -406,6 +406,7 @@ droppedneedle_kernel::sql! {
              ON i.local_album_id = a.id AND i.provider = ?1 \
          WHERE a.retired_into_album_id IS NULL \
          AND i.release_mbid IS NULL AND i.decision_source IN " + REVISABLE + " \
+         AND NOT " + (crate::declined_flag!("a.id")) + " \
          AND NOT EXISTS (SELECT 1 FROM library_custom_edition_active c \
              WHERE c.local_album_id = a.id) \
          AND NOT EXISTS (SELECT 1 FROM library_identify_reviews r \
@@ -431,8 +432,7 @@ droppedneedle_kernel::sql! {
              ON i.local_album_id = a.id AND i.provider = ?1 \
          WHERE a.retired_into_album_id IS NULL \
          AND i.release_mbid IS NOT NULL AND i.decision_source IN " + REVISABLE + " \
-         AND NOT EXISTS (SELECT 1 FROM library_album_match_state m \
-             WHERE m.local_album_id = a.id) \
+         AND NOT " + (crate::match_flagged!("a.id")) + " \
          AND NOT EXISTS (SELECT 1 FROM library_custom_edition_active c \
              WHERE c.local_album_id = a.id) \
          AND NOT EXISTS (SELECT 1 FROM library_identify_reviews r \
@@ -460,8 +460,7 @@ droppedneedle_kernel::sql! {
              ON i.local_album_id = a.id AND i.provider = ?1 \
          WHERE a.retired_into_album_id IS NULL \
          AND i.release_mbid IS NOT NULL AND i.decision_source IN " + REVISABLE + " \
-         AND NOT EXISTS (SELECT 1 FROM library_album_match_state m \
-             WHERE m.local_album_id = a.id) \
+         AND NOT " + (crate::match_flagged!("a.id")) + " \
          AND NOT EXISTS (SELECT 1 FROM library_custom_edition_active c \
              WHERE c.local_album_id = a.id) \
          AND NOT EXISTS (SELECT 1 FROM library_identify_reviews r \

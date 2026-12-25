@@ -133,9 +133,8 @@ pub(crate) fn merge_retagged(
     let dropped = carried
         .as_ref()
         .and_then(|carried| carried.dropped.as_ref());
-    if live_work(tx, old, now)?
-        || ((merge_moves_match(tx, old, new)? || dropped.is_some()) && live_work(tx, new, now)?)
-    {
+    let dst_standing_changes = merge_moves_match(tx, old, new)? || carried.is_some();
+    if live_work(tx, old, now)? || (dst_standing_changes && live_work(tx, new, now)?) {
         return refused(RetagPairReason::LiveWork);
     }
     let chosen_release = release_chosen(tx, old)?;
@@ -168,11 +167,11 @@ pub(crate) fn merge_retagged(
                 .execute(params![old])?;
         }
         retire(tx, old, new, now)?;
-        let stamped =
-            kept.is_none() && chosen_release && !new_chosen && !album_has_record(tx, new)?;
-        if stamped {
-            automatic::stamp_retag_followed(tx, new, now)?;
-        }
+        let stamped = kept.is_none()
+            && chosen_release
+            && !new_chosen
+            && !album_has_record(tx, new)?
+            && automatic::stamp_retag_followed(tx, new, now)?;
         record_action(
             tx,
             CatalogAction {

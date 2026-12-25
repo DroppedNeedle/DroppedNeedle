@@ -112,15 +112,23 @@ droppedneedle_kernel::sql! {
               JOIN library_publish_snapshots s ON s.bundle_id = b.bundle_id \
               WHERE s.expires_at > ?2 \
               GROUP BY b.job_id";
-    /// Queue album `?1` at `?2`. An album waiting to retry the sources its
-    /// last run missed (`?3`) keeps its count of retries, so the scan of
-    /// that run's own writes does not start the count again.
+    /// Queue album `?1` at `?2`, never an album carrying a person's decline.
+    /// An album waiting to retry the sources its last run missed (`?3`) keeps
+    /// its count of retries, so the scan of that run's own writes does not
+    /// start the count again.
     pub(super) QUEUE = "INSERT INTO library_management_automatic_queue (local_album_id, queued_at, not_before_at) \
          SELECT ?1, ?2, ?2 WHERE EXISTS (SELECT 1 FROM local_albums WHERE id = ?1) \
+         AND NOT " + (crate::declined_flag!("?1")) + " \
          ON CONFLICT (local_album_id) DO UPDATE SET queued_at = excluded.queued_at, \
          not_before_at = excluded.not_before_at, \
          attempts = CASE WHEN last_reason_code IS ?3 THEN attempts ELSE 0 END, \
          last_reason_code = CASE WHEN last_reason_code IS ?3 THEN last_reason_code ELSE NULL END";
+    /// Drop album `?1`'s automatic-management queue row when it does not carry
+    /// a "retagged by hand" stamp.
+    pub(super) DROP_UNSTAMPED_AUTOMATIC_QUEUE_ROW = "DELETE FROM library_management_automatic_queue \
+         WHERE local_album_id = ?1 AND retag_followed_at IS NULL";
+    /// Whether album `?1` carries a person's decline flag.
+    pub(super) ALBUM_DECLINED = "SELECT " + (crate::declined_flag!("?1"));
     /// After an automatic run of album `?1` (`?2` now) that missed a
     /// source: it waits for its retry (`?3`), due by its count of retries
     /// so far at `?4` (none), `?5` (one) or `?6` (two), and at `?7` once

@@ -24,6 +24,7 @@ use crate::catalog_revision::bump_catalog;
 use crate::edition::choice;
 use crate::identify::models::{ReviewItem, ReviewState};
 use crate::identify::sqlite::{bump_identification_stream, review_item};
+use crate::identity::DETACHED_BY_PERSON;
 use crate::jobs::models::OperationError;
 use crate::reasons;
 use crate::reviews::sql::ReopenGuard;
@@ -32,9 +33,6 @@ use crate::reviews::sql::ReviewCount;
 use crate::reviews::sql::ReviewGuard;
 use crate::reviews::sql::ReviewPageRow;
 use crate::reviews::sql::TrackTitle;
-
-/// The match-state reason a detached album shows.
-const DETACHED: &str = "DETACHED_BY_PERSON";
 
 /// Which reviews a listing returns. Empty lists and `None` filter
 /// nothing.
@@ -655,7 +653,7 @@ pub fn settle(
         ReviewAction::KeepTagged => ReviewState::Rejected,
         ReviewAction::Dismiss => ReviewState::Dismissed,
         ReviewAction::Detach => {
-            choice::detach_by_person(tx, &album_id, DETACHED, actor, now)?;
+            choice::detach_by_person(tx, &album_id, DETACHED_BY_PERSON, actor, now)?;
             ReviewState::Rejected
         }
         ReviewAction::Exclude => {

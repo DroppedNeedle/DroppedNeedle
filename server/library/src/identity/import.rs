@@ -14,7 +14,7 @@ use rusqlite::{Connection, OptionalExtension as _, Transaction, params};
 use super::reads::{read_album_identity, read_track_identity, stored_release};
 use super::release::ReleaseIdentity;
 use super::sql;
-use super::{DecisionSource, PROVIDER, write_match_flag};
+use super::{DecisionSource, PROVIDER, declined, write_match_flag};
 use crate::corrections::continuation::{
     NoopTrackRetargeter, Scope, TrackRetargeter, continue_tracks,
 };
@@ -97,9 +97,11 @@ pub(crate) fn adopt_import_retargeting(
             continue;
         }
         queued.push(other);
-        crate::management::automatic::queue(tx, other, now)?;
-        if *other != album {
-            offer_album(tx, other, now_ms)?;
+        if !declined(tx, other)? {
+            crate::management::automatic::queue(tx, other, now)?;
+            if *other != album {
+                offer_album(tx, other, now_ms)?;
+            }
         }
     }
     // A local-only album names no release: nothing is sealed, and it is
@@ -271,6 +273,13 @@ pub(crate) fn save_album(
     identity: &AlbumIdentity,
     now: f64,
 ) -> rusqlite::Result<usize> {
+    if identity.decision_source.is_revisable() && declined(tx, &identity.local_album_id)? {
+        tracing::warn!(
+            album = identity.local_album_id,
+            "automatic identity not written over a person's decline"
+        );
+        return Ok(0);
+    }
     let Some(group) = identity.release_group_mbid.as_deref() else {
         tracing::warn!(
             album = identity.local_album_id,

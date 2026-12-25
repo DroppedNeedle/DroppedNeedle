@@ -181,16 +181,13 @@ droppedneedle_kernel::sql! {
     /// none, or an automatic one without an edition or still unconfirmed.
     /// Only `automatic`: a match v2 took from the files' own ids already
     /// rests on stronger evidence than edition hints. Albums a person
-    /// detached, or whose review they turned down, are left alone.
+    /// declined, or whose review they turned down, are left alone.
     pub(super) UNSETTLED_ALBUM_OF_TRACK = "SELECT t.local_album_id FROM local_tracks t \
              WHERE t.id = ?1 AND NOT EXISTS (SELECT 1 FROM local_album_external_identities i \
                WHERE i.local_album_id = t.local_album_id AND i.provider = 'musicbrainz' \
                AND (i.decision_source != 'automatic' OR (i.release_mbid IS NOT NULL \
-                 AND NOT EXISTS (SELECT 1 FROM library_album_match_state s \
-                   WHERE s.local_album_id = t.local_album_id)))) \
-             AND NOT EXISTS (SELECT 1 FROM library_album_match_state s \
-               WHERE s.local_album_id = t.local_album_id \
-               AND s.reason_code = 'DETACHED_BY_PERSON') \
+                 AND NOT " + (crate::match_flagged!("t.local_album_id")) + "))) \
+             AND NOT " + (crate::declined_flag!("t.local_album_id")) + " \
              AND NOT EXISTS (SELECT 1 FROM library_identify_reviews r \
                WHERE r.local_album_id = t.local_album_id \
                AND r.state IN ('rejected','dismissed','excluded'))";

@@ -1050,6 +1050,10 @@ const IDENTITY_USES: &[(&str, &str)] = &[
         "carries an album's holders back when an undo moves its tracks",
     ),
     (
+        "management::automatic::drop_unstamped",
+        "clears unstamped automatic management queue rows when an album is declined",
+    ),
+    (
         "management::automatic::queue",
         "queues the album for automatic management, one statement",
     ),
@@ -1314,14 +1318,9 @@ const MATCH_STATE_READS: IdentityRead = IdentityRead {
             "identification reads the flag it decides on and folds it into its input stamp",
         ),
         (
-            "library/src/scan/sql.rs",
-            2,
-            "the scan offers an unsettled album to identification, never one a person detached",
-        ),
-        (
             "library/src/repairs/sql.rs",
-            3,
-            "the repairs read a flag's reason and its candidates' evidence",
+            1,
+            "track-ID backfill reads candidates_json on the match state row",
         ),
         (
             "library/src/corrections/sql.rs",
@@ -1463,6 +1462,118 @@ fn identity_reads_go_through_their_definitions() {
         wrong.is_empty(),
         "read identity through library/src/identity/, or list the file with its reason:\n{}",
         wrong.join("\n")
+    );
+}
+
+/// Names a person's decline reason string literal outside
+/// `library/src/identity/`, where `declined_flag!`, `DETACHED_BY_PERSON`,
+/// and `AUTOMATIC_EDITION_UNDONE` define the set once.
+const DECLINE_REASON_READS: IdentityRead = IdentityRead {
+    what: "names a decline reason literal directly",
+    within: &[],
+    sites: &[(
+        "library/src/reasons.rs",
+        4,
+        "human-readable descriptions of match reason codes",
+    )],
+};
+
+fn decline_reason_violations(sources: &[Source], read: &IdentityRead) -> Vec<String> {
+    let literal = Regex::new(r"(?i)\b(?:DETACHED_BY_PERSON|AUTOMATIC_EDITION_UNDONE)\b").unwrap();
+    let mut found = std::collections::BTreeMap::new();
+    for source in sources {
+        if source.path.starts_with(IDENTITY.path)
+            || source.is_unit_test_file()
+            || source.is_test_support_file()
+        {
+            continue;
+        }
+        let (_, literals) = split_literals(&source.shipping_code());
+        let count: usize = literals
+            .iter()
+            .map(|(_, value)| literal.find_iter(value).count())
+            .sum();
+        if count > 0 {
+            found.insert(source.path.clone(), count);
+        }
+    }
+    let mut wrong = Vec::new();
+    for (path, count) in &found {
+        match read.sites.iter().find(|(listed, _, _)| listed == path) {
+            Some((_, want, _)) if want == count => {}
+            Some((_, want, why)) => wrong.push(format!(
+                "{path}: {count} found, {want} listed ({why}); {}",
+                read.what
+            )),
+            None => wrong.push(format!("{path}: {count} found, none listed; {}", read.what)),
+        }
+    }
+    for (path, want, why) in read.sites {
+        if !found.contains_key(*path) {
+            wrong.push(format!(
+                "{path}: {want} listed, none found; remove the entry ({why})"
+            ));
+        }
+    }
+    wrong
+}
+
+/// Shipping code outside `library/src/identity/` and `library/src/reasons.rs`
+/// never spells `'DETACHED_BY_PERSON'` or `'AUTOMATIC_EDITION_UNDONE'` as raw
+/// literals; it uses `declined_flag!` or the shared constants in `identity`.
+#[test]
+fn decline_reasons_stay_in_identity() {
+    let wrong = decline_reason_violations(&workspace_sources(), &DECLINE_REASON_READS);
+    assert!(
+        wrong.is_empty(),
+        "use library/src/identity/ constants or declined_flag! instead of raw decline literals:\n{}",
+        wrong.join("\n")
+    );
+
+    let bait = [
+        Source {
+            path: "library/src/bait_sql.rs".to_owned(),
+            text: "const Q: &str = \"WHERE reason_code = 'DETACHED_BY_PERSON'\";\n\
+                   const R: &str = \"AUTOMATIC_EDITION_UNDONE\";\n\
+                   const CONT: &str = \"WHERE reason_code = 'DETACHED_\\\n\
+                       BY_PERSON'\";\n\
+                   const LIKE: &str = \"WHERE reason_code LIKE '%DETACHED_BY_PERSON%'\";\n\
+                   const LOWER: &str = \"automatic_edition_undone\";\n"
+                .to_owned(),
+        },
+        Source {
+            path: "library/src/ok_const.rs".to_owned(),
+            text: "// 'DETACHED_BY_PERSON' and \"AUTOMATIC_EDITION_UNDONE\" in a comment\n\
+                   /* 'DETACHED_BY_PERSON' */\n\
+                   use crate::identity::DETACHED_BY_PERSON;\n\
+                   fn f() -> &'static str { DETACHED_BY_PERSON }\n"
+                .to_owned(),
+        },
+        Source {
+            path: "library/src/identity/ok.rs".to_owned(),
+            text: "pub const X: &str = \"DETACHED_BY_PERSON\";\n".to_owned(),
+        },
+        Source {
+            path: "library/src/identify/sqlite/tests.rs".to_owned(),
+            text: "const T: &str = \"'DETACHED_BY_PERSON'\";\n".to_owned(),
+        },
+    ];
+    let caught = decline_reason_violations(
+        &bait,
+        &IdentityRead {
+            what: "names a decline reason literal directly",
+            within: &[],
+            sites: &[],
+        },
+    );
+    assert_eq!(
+        caught.len(),
+        1,
+        "expected only bait_sql.rs caught: {caught:#?}"
+    );
+    assert!(
+        caught[0].starts_with("library/src/bait_sql.rs: 5 found"),
+        "{caught:#?}"
     );
 }
 

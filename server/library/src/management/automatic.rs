@@ -251,6 +251,14 @@ pub fn queue(conn: &Connection, album_id: &str, now: f64) -> rusqlite::Result<()
     Ok(())
 }
 
+/// Drop any unstamped automatic-management queue row for `album_id`,
+/// preserving rows stamped as retagged by hand.
+pub(crate) fn drop_unstamped(conn: &Connection, album_id: &str) -> rusqlite::Result<()> {
+    conn.prepare_cached(crate::management::sql::DROP_UNSTAMPED_AUTOMATIC_QUEUE_ROW.text())?
+        .execute(params![album_id])?;
+    Ok(())
+}
+
 /// After an automatic run of the album: when it missed a source, it waits
 /// for its next retry (or, once the retries are used, until something
 /// changes); when it missed none, any retry it waited for is done with.
@@ -289,17 +297,19 @@ pub(super) fn after_run(
 /// edition someone chose and no file the app has a record of: the app
 /// would otherwise write the edition's old name over the retag. [`queue`]
 /// keeps the stamp; marking the album or handing it back clears it.
+/// Returns whether a queue row was stamped (`false` when the album is gone
+/// or carries a person's decline).
 pub(crate) fn stamp_retag_followed(
     conn: &Connection,
     album_id: &str,
     now: f64,
-) -> rusqlite::Result<()> {
+) -> rusqlite::Result<bool> {
     queue(conn, album_id, now)?;
-    conn.execute(
+    let updated = conn.execute(
         crate::management::sql::STAMP_RETAG_FOLLOWED.text(),
         params![album_id, crate::clock::ms(now)],
     )?;
-    Ok(())
+    Ok(updated > 0)
 }
 
 /// Whether a person asked for the album's taken-over mark to be lifted and
@@ -820,8 +830,12 @@ impl Management {
                 let retag_is_followed = retag_followed(conn, album_id)?;
                 let custom_active = super::custom::active(conn, album_id)?.is_some();
                 let match_gate = planner::match_gate(conn, album_id, manage_unconfirmed)?;
-                let settled_unmatched = planner::match_gate(conn, album_id, false)?
-                    .is_some_and(|reason| reason.code == "UNMATCHED_ALBUM");
+                let declined: bool = conn
+                    .prepare_cached(crate::management::sql::ALBUM_DECLINED.text())?
+                    .query_row(params![album_id], |row| row.get(0))?;
+                let settled_unmatched = !declined
+                    && planner::match_gate(conn, album_id, false)?
+                        .is_some_and(|reason| reason.code == "UNMATCHED_ALBUM");
                 let identifying = status::identifying(conn, album_id)?;
                 Ok::<_, ManagementError>((
                     states,

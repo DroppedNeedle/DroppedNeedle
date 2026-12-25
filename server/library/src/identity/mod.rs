@@ -43,15 +43,15 @@ pub(crate) mod sql;
 mod undo;
 
 use rusqlite::types::{FromSql, FromSqlError, FromSqlResult, ToSql, ToSqlOutput, ValueRef};
-use rusqlite::{Transaction, params};
+use rusqlite::{Connection, OptionalExtension as _, Transaction, params};
 use serde::{Deserialize, Serialize};
 
 use crate::catalog_revision::raise_catalog;
 
 pub(crate) use automatic::write_match_flag;
 pub use automatic::{
-    Accepted, AutomaticOutcome, CARRIED_EDITION_FOUND, Expected, Inputs, Placed, accept_automatic,
-    fill_carried_edition, retract, seal_automatic,
+    Accepted, AutomaticOutcome, CARRIED_EDITION_FOUND, DeclinePolicy, Expected, Inputs, Placed,
+    accept_automatic, fill_carried_edition, retract, seal_automatic,
 };
 pub use copies::{
     COPIES_JOIN_UNDONE_REASON, COPIES_JOINED_REASON, JoinedCopy, ReleaseCopy, SiblingCopy,
@@ -69,8 +69,8 @@ pub use fold::{
 pub use import::{ImportedFile, adopt_import, import_album};
 pub(crate) use import::{adopt_import_retargeting, save_album, save_track};
 pub(crate) use moves::{
-    Link, LinkedTrack, Spot, clear_chosen_flag, link, move_edition, place_scanned, release_track,
-    settle_tracks,
+    Link, LinkedTrack, Spot, apply_decline_to_edition, clear_chosen_flag, link, move_edition,
+    place_scanned, release_track, settle_tracks,
 };
 pub use person::{
     Approved, Chosen, Matched, Offer, Removal, approve, choose, confirm, hand_back, hand_match,
@@ -147,6 +147,48 @@ impl From<Refusal> for IdentityError {
 
 /// The provider every identity row here names.
 pub(crate) const PROVIDER: &str = "musicbrainz";
+
+/// Match-state reason left when a person explicitly takes an album's match off.
+pub const DETACHED_BY_PERSON: &str = "DETACHED_BY_PERSON";
+/// Match-state reason left when an admin undoes an automatic edition with no
+/// earlier match to put back.
+pub const AUTOMATIC_EDITION_UNDONE: &str = "AUTOMATIC_EDITION_UNDONE";
+
+/// A person's decline, ordered by strength: an explicit detach outranks an
+/// undone automatic edition awaiting review.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum DeclineReason {
+    AutomaticEditionUndone,
+    DetachedByPerson,
+}
+
+impl DeclineReason {
+    pub(crate) fn parse(code: &str) -> Option<Self> {
+        match code {
+            DETACHED_BY_PERSON => Some(Self::DetachedByPerson),
+            AUTOMATIC_EDITION_UNDONE => Some(Self::AutomaticEditionUndone),
+            _ => None,
+        }
+    }
+}
+
+/// Whether the album carries the flag a person's decline left.
+pub(super) fn declined(conn: &Connection, album_id: &str) -> rusqlite::Result<bool> {
+    conn.prepare_cached(sql::DECLINED.text())?
+        .query_row(params![album_id], |row| row.get(0))
+}
+
+/// The person's decline on `album_id`, when its match-state row names one.
+pub(crate) fn decline_reason(
+    conn: &Connection,
+    album_id: &str,
+) -> rusqlite::Result<Option<DeclineReason>> {
+    let reason: Option<String> = conn
+        .prepare_cached(sql::DECLINE_REASON.text())?
+        .query_row(params![album_id], |row| row.get(0))
+        .optional()?;
+    Ok(reason.as_deref().and_then(DeclineReason::parse))
+}
 
 /// Who last set an identity row.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, utoipa::ToSchema)]
@@ -334,5 +376,19 @@ mod tests {
             assert_eq!(DecisionSource::parse(source.as_str()), Some(source));
         }
         assert_eq!(DecisionSource::parse("pinned"), None);
+    }
+
+    #[test]
+    fn decline_reason_orders_detach_above_undo() {
+        assert!(DeclineReason::DetachedByPerson > DeclineReason::AutomaticEditionUndone);
+        assert_eq!(
+            DeclineReason::parse(DETACHED_BY_PERSON),
+            Some(DeclineReason::DetachedByPerson)
+        );
+        assert_eq!(
+            DeclineReason::parse(AUTOMATIC_EDITION_UNDONE),
+            Some(DeclineReason::AutomaticEditionUndone)
+        );
+        assert_eq!(DeclineReason::parse("NO_CANDIDATES"), None);
     }
 }

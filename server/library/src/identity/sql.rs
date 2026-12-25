@@ -561,10 +561,11 @@ droppedneedle_kernel::sql! {
                  IS NOT excluded.release_track_mbid)";
 
     /// Save an album's match. The write itself refuses to put an
-    /// automatic or embedded row over a person's.
+    /// automatic or embedded row over a person's match or a person's decline.
     pub(super) SAVE_ALBUM_IDENTITY = "INSERT INTO local_album_external_identities \
              (local_album_id, provider, release_group_mbid, release_mbid, decision_source, \
-             selected_at, row_revision) VALUES (?1, ?2, ?3, ?4, ?5, ?6, " + NEXT_REVISION + ") \
+             selected_at, row_revision) SELECT ?1, ?2, ?3, ?4, ?5, ?6, " + NEXT_REVISION + " \
+             WHERE ?5 NOT IN " + REVISABLE + " OR NOT " + (declined_flag!("?1")) + " \
              ON CONFLICT (local_album_id, provider) DO UPDATE SET \
              release_group_mbid = excluded.release_group_mbid, \
              release_mbid = excluded.release_mbid, \
@@ -586,21 +587,24 @@ droppedneedle_kernel::sql! {
     pub(super) TRACK_ALBUM = "SELECT local_album_id FROM local_tracks WHERE id = ?1";
 
     /// Accept an automatic exact edition (`?1`, provider `?2`, group `?3`,
-    /// release `?4`, at `?5`). An automatic row that already names that
-    /// group and release is left as it is.
+    /// release `?4`, at `?5`), never over a person's choice or a person's
+    /// decline. An automatic row that already names that group and release is
+    /// left as it is.
     pub(super) ACCEPT_ALBUM = "INSERT INTO local_album_external_identities (local_album_id, \
              provider, release_group_mbid, release_mbid, decision_source, selected_at, \
-             row_revision) VALUES (?1, ?2, ?3, ?4, 'automatic', ?5, " + NEXT_REVISION + ") \
+             row_revision) SELECT ?1, ?2, ?3, ?4, 'automatic', ?5, " + NEXT_REVISION + " \
+             WHERE NOT " + (declined_flag!("?1")) + " \
              ON CONFLICT (local_album_id, provider) DO UPDATE SET \
              release_group_mbid = excluded.release_group_mbid, \
              release_mbid = excluded.release_mbid, decision_source = 'automatic', \
              selected_by_user_id = NULL, selected_at = excluded.selected_at, \
              row_revision = row_revision + 1 \
-             WHERE local_album_external_identities.decision_source <> 'automatic' \
+             WHERE local_album_external_identities.decision_source IN " + REVISABLE + " \
+             AND (local_album_external_identities.decision_source <> 'automatic' \
              OR local_album_external_identities.release_group_mbid \
                  IS NOT excluded.release_group_mbid \
              OR local_album_external_identities.release_mbid IS NOT excluded.release_mbid \
-             OR local_album_external_identities.selected_by_user_id IS NOT NULL";
+             OR local_album_external_identities.selected_by_user_id IS NOT NULL)";
     /// Place a file (`?1`) the album (`?9`) holds on its release track
     /// (provider `?2`, recording `?3`, release `?4`, release track `?5`,
     /// disc `?6`, position `?7`, at `?8`), never over a person's row. An
@@ -678,6 +682,23 @@ droppedneedle_kernel::sql! {
              AND lower(release_mbid) = lower(?2) \
              AND local_track_id IN (SELECT t.id FROM " + ALBUM_TRACKS + " \
              WHERE t.local_album_id = ?1 AND t.availability = 'indexed')";
+    /// Delete the album's (`?1`) automatic track rows on release `?2`
+    /// (provider `?3`), whatever each file's availability, when a decline
+    /// drops the release.
+    pub(super) DELETE_ALL_AUTOMATIC_ON_RELEASE = "DELETE FROM local_track_external_identities \
+             WHERE provider = ?3 AND decision_source = 'automatic' \
+             AND lower(release_mbid) = lower(?2) \
+             AND local_track_id IN (SELECT t.id FROM local_tracks t \
+             WHERE t.local_album_id = ?1)";
+    /// Take the album's (`?1`) embedded track rows off release `?2` at `?3`
+    /// (provider `?4`), whatever each file's availability; the recording stays.
+    pub(super) UNPLACE_ALL_EMBEDDED_ON_RELEASE = "UPDATE local_track_external_identities \
+             SET release_mbid = NULL, release_track_mbid = NULL, medium_position = NULL, \
+             release_track_position = NULL, selected_at = ?3, row_revision = row_revision + 1 \
+             WHERE provider = ?4 AND decision_source = 'embedded' \
+             AND lower(release_mbid) = lower(?2) \
+             AND local_track_id IN (SELECT t.id FROM local_tracks t \
+             WHERE t.local_album_id = ?1)";
 
     /// Clear the album's match flag.
     pub(super) CLEAR_FLAG = "DELETE FROM library_album_match_state WHERE local_album_id = ?1";
@@ -751,10 +772,8 @@ droppedneedle_kernel::sql! {
     /// Whether the album (`?1`) carries a flag a landing must keep: a
     /// person's detach, an undone automatic edition, or a guess the files
     /// contradict.
-    pub(super) FLAG_A_LANDING_KEEPS = "SELECT EXISTS (SELECT 1 FROM library_album_match_state \
-             WHERE local_album_id = ?1 \
-             AND reason_code IN ('NAMED_GROUP_DIFFERS', 'DETACHED_BY_PERSON', \
-             'AUTOMATIC_EDITION_UNDONE'))";
+    pub(super) FLAG_A_LANDING_KEEPS = "SELECT (" + (named_group_guess!("?1"))
+        + " OR " + (declined_flag!("?1")) + ")";
 
     // -----------------------------------------------------------------
     // Reads.
@@ -1268,6 +1287,9 @@ droppedneedle_kernel::sql! {
              FROM local_album_external_identities WHERE local_album_id = ?1 AND provider = ?2";
     /// The album (`?1`) carries the flag a person's decline left.
     pub(super) DECLINED = "SELECT " + (declined_flag!("?1"));
+    /// The match-state reason code on album `?1`, if any.
+    pub(super) DECLINE_REASON = "SELECT reason_code FROM library_album_match_state \
+             WHERE local_album_id = ?1";
     pub(super) MANAGEMENT_QUEUED = "SELECT EXISTS(SELECT 1 \
              FROM library_management_automatic_queue WHERE local_album_id = ?1)";
     /// Move the reviews a person closed on `?1` to `?2`.
@@ -1316,14 +1338,6 @@ droppedneedle_kernel::sql! {
     pub(super) MOVE_EDITION_ROW = "UPDATE local_album_external_identities \
              SET local_album_id = ?2, row_revision = " + NEXT_REVISION + " \
              WHERE local_album_id = ?1 AND provider = ?3";
-    /// Drop the match state of `?2` when `?1` has one to move onto it.
-    pub(super) MAKE_ROOM_FOR_MATCH_STATE = "DELETE FROM library_album_match_state \
-             WHERE local_album_id = ?2 AND EXISTS (SELECT 1 FROM library_album_match_state \
-             WHERE local_album_id = ?1)";
-    /// Drop the queued placement of `?2` when `?1` has one to move onto it.
-    pub(super) MAKE_ROOM_FOR_REMAP = "DELETE FROM library_edition_remap_queue \
-             WHERE local_album_id = ?2 AND EXISTS (SELECT 1 FROM library_edition_remap_queue \
-             WHERE local_album_id = ?1)";
     pub(super) MOVE_REMAP = "UPDATE library_edition_remap_queue SET local_album_id = ?2 \
              WHERE local_album_id = ?1";
     /// Take file `?3` off a release track unless that track is on release

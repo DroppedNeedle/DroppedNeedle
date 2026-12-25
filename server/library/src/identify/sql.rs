@@ -447,8 +447,8 @@ droppedneedle_kernel::sql! {
     /// Job `j` ran out of deferrals on an outage and is due again: it is
     /// in Attention with code `?1`, `?3` or `?5`, landed at or before that
     /// code's cutoff (`?2`, `?4`, `?6`), and is its album's newest job with
-    /// no other job live on the album. A person's own job on an album
-    /// whose match they have since taken off waits for them.
+    /// no other job live on the album. An album whose match a person declined
+    /// waits for them.
     pub(super) fragment WAITED_OUT = "j.state = 'attention' \
      AND ((j.failure_code = ?1 AND j.updated_at <= ?2) OR (j.failure_code = ?3 AND j.updated_at <= ?4) \
       OR (j.failure_code = ?5 AND j.updated_at <= ?6)) \
@@ -456,7 +456,7 @@ droppedneedle_kernel::sql! {
       WHERE o.local_album_id = j.local_album_id AND o.id <> j.id \
       AND (o.state IN ('queued','running','deferred') OR o.updated_at > j.updated_at \
        OR (o.updated_at = j.updated_at AND o.rowid > j.rowid))) \
-     AND NOT (j.kind = 'manual' AND " + (crate::declined_flag!("j.local_album_id")) + ")";
+     AND NOT " + (crate::declined_flag!("j.local_album_id"));
     /// The job to try first after an outage: the one waiting longest, while
     /// no job on an outage code is live and none landed after `?7`.
     pub(super) OUTAGE_PROBE = "SELECT j.id, j.failure_code FROM library_identify_jobs j \

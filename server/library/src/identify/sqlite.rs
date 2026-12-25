@@ -55,7 +55,7 @@ pub(crate) use crate::identity::follow::{
 use crate::identity::reads::{RELEASE_KIND, release_input_hash};
 pub use crate::identity::reads::{album_identity_row, track_identity_rows};
 pub(crate) use crate::identity::reads::{read_album_identity, read_track_identity, stored_release};
-use crate::identity::{self, AutomaticOutcome, Inputs};
+use crate::identity::{self, AutomaticOutcome, DeclinePolicy, Inputs};
 use crate::matching::Release;
 
 const PROVIDER: &str = "musicbrainz";
@@ -303,6 +303,7 @@ impl SqliteIdentifyStore {
                     let revision = album_input_revision(tx, &seal.local_album_id)?;
                     let inputs = Inputs {
                         input_revision: &revision,
+                        decline: DeclinePolicy::Respect,
                         now: self.clock.now_secs(),
                     };
                     Ok(matches!(
@@ -326,14 +327,12 @@ impl SqliteIdentifyStore {
         job: &IdentifyJob,
     ) -> Result<Option<(AutomaticOutcome, IdentifyJob)>, StoreError> {
         self.land_with("identify.seal_automatic", job, |tx| {
-            if declined_for(tx, job, &seal.local_album_id)? {
-                return Ok(AutomaticOutcome::PersonsChoice);
-            }
             identity::seal_automatic(
                 tx,
                 seal,
                 Inputs {
                     input_revision,
+                    decline: decline_policy(job.kind),
                     now: self.clock.now_secs(),
                 },
                 self.track_retargeter.as_ref(),
@@ -354,9 +353,6 @@ impl SqliteIdentifyStore {
         job: &IdentifyJob,
     ) -> Result<Option<(AutomaticOutcome, IdentifyJob)>, StoreError> {
         self.land_with("identify.retract", job, |tx| {
-            if declined_for(tx, job, local_album_id)? {
-                return Ok(AutomaticOutcome::PersonsChoice);
-            }
             identity::retract(
                 tx,
                 local_album_id,
@@ -364,6 +360,7 @@ impl SqliteIdentifyStore {
                 flag,
                 Inputs {
                     input_revision,
+                    decline: decline_policy(job.kind),
                     now: self.clock.now_secs(),
                 },
             )
@@ -390,6 +387,7 @@ impl SqliteIdentifyStore {
                 release,
                 Inputs {
                     input_revision,
+                    decline: decline_policy(job.kind),
                     now: self.clock.now_secs(),
                 },
             )
@@ -539,14 +537,12 @@ fn album_declined(conn: &Connection, local_album_id: &str) -> rusqlite::Result<b
         .query_row(params![local_album_id], |row| row.get(0))
 }
 
-/// A job no person asked for, on an album a person declined: the seal or
-/// retraction it would land writes nothing.
-fn declined_for(
-    tx: &Transaction<'_>,
-    job: &IdentifyJob,
-    local_album_id: &str,
-) -> rusqlite::Result<bool> {
-    Ok(job.kind != IdentifyKind::Manual && album_declined(tx, local_album_id)?)
+fn decline_policy(kind: IdentifyKind) -> DeclinePolicy {
+    if kind == IdentifyKind::Manual {
+        DeclinePolicy::ManualRetry
+    } else {
+        DeclinePolicy::Respect
+    }
 }
 
 /// Why a landing wrote nothing.

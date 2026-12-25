@@ -7270,8 +7270,26 @@ async fn first_half_of_a_declined_album_keeps_the_decline() {
         )),
         0
     );
+    assert_eq!(
+        rig.count(&format!(
+            "SELECT COUNT(*) FROM library_management_automatic_queue WHERE local_album_id = '{half}'"
+        )),
+        0,
+        "declined first half drops its unstamped automatic management queue row"
+    );
+    assert_eq!(
+        rig.queued_jobs(&half),
+        0,
+        "declined first half is not offered to automatic identification"
+    );
+    // Even if an automatic identification job was already queued before the
+    // decline landed, running it leaves the declined half alone.
     rig.run(&format!(
-        "DELETE FROM library_identify_jobs WHERE local_album_id <> '{half}'"
+        "DELETE FROM library_identify_jobs; \
+         INSERT INTO library_identify_jobs (id, local_album_id, kind, priority, state, attempts, \
+         not_before_at, input_revision, idempotency_key, created_at, updated_at) \
+         VALUES ('job-half', '{half}', 'automatic', 20, 'queued', 0, 0, 'rev-half', \
+         '{half}:rev-half', 0, 0)"
     ));
     assert_eq!(identify_now(&rig, &half).await, "PERSON_DECLINED");
     assert_eq!(match_of(&rig, &half), None);
@@ -14836,5 +14854,164 @@ async fn rescan_files_recovers_slashed_id3v23_artists_and_links_them() {
     assert!(
         has_member(&bogus_with_history),
         "emptied row with favorites/plays must stay recoverable in Duplicate artists: {groups:?}"
+    );
+}
+
+/// Across-scans retag merge (`old = Revisable`, `new = Declined`) and
+/// single-scan follow (`gone = Declined`, `kept = Revisable` through
+/// `commit_window`) must both preserve the decline, drop the revisable match,
+/// keep `AUTOMATIC_EDITION_CLEARED_TO_REVIEW` when `new` keeps its own undo,
+/// and never queue automatic identification or automatic management.
+#[tokio::test]
+async fn declined_album_survives_retag_merge_and_scan_follow_end_to_end() {
+    // 1. Across-scans retag merge: old = Revisable, new = Declined (DET & UNDO).
+    for (suffix, reason) in [
+        ("det", "DETACHED_BY_PERSON"),
+        ("undo", "AUTOMATIC_EDITION_UNDONE"),
+    ] {
+        let (rig, old, new) = two_sittings(
+            &format!("scan-across-rev-into-{suffix}"),
+            old_with("automatic", "rel-1"),
+            |_, new| {
+                let review = if suffix == "undo" {
+                    format!(
+                        "INSERT INTO library_identify_reviews (id, local_album_id, reason_code, \
+                         candidates_json, state, created_at, updated_at) \
+                         VALUES ('rev-{suffix}', '{new}', 'AUTOMATIC_EDITION_CLEARED_TO_REVIEW', \
+                         '[]', 'pending', 1, 1);"
+                    )
+                } else {
+                    String::new()
+                };
+                format!(
+                    "DELETE FROM library_identify_jobs WHERE local_album_id = '{new}'; \
+                     INSERT INTO library_album_match_state (local_album_id, state, reason_code, \
+                     candidates_json, updated_at) VALUES ('{new}', 'unmatched', '{reason}', '[]', 7); \
+                     {review}"
+                )
+            },
+        )
+        .await;
+        assert_eq!(rig.retired_into(&old), Some(new.clone()), "{suffix}");
+        assert_eq!(match_of(&rig, &new), None, "{suffix}: must not resurrect");
+        assert_eq!(
+            rig.text(&format!(
+                "SELECT reason_code FROM library_album_match_state WHERE local_album_id = '{new}'"
+            ))
+            .as_deref(),
+            Some(reason),
+            "{suffix}: decline flag stays"
+        );
+        assert_eq!(
+            rig.queued_jobs(&new),
+            0,
+            "{suffix}: merge must not offer declined survivor"
+        );
+        assert_eq!(
+            rig.count(&format!(
+                "SELECT COUNT(*) FROM library_management_automatic_queue \
+                 WHERE local_album_id = '{new}'"
+            )),
+            0,
+            "{suffix}: merge must not leave automatic management queue row"
+        );
+        if suffix == "undo" {
+            assert_eq!(
+                rig.count(&format!(
+                    "SELECT COUNT(*) FROM library_identify_reviews WHERE id = 'rev-{suffix}' \
+                     AND local_album_id = '{new}' AND state = 'pending'"
+                )),
+                1,
+                "undo review must survive merge"
+            );
+        }
+    }
+
+    // 2. Single-scan follow via commit_window: gone = Declined, kept = Revisable.
+    for (suffix, reason) in [
+        ("det", "DETACHED_BY_PERSON"),
+        ("undo", "AUTOMATIC_EDITION_UNDONE"),
+    ] {
+        let (rig, album) = retag_with_matches(
+            &format!("scan-follow-{suffix}-over-rev"),
+            Some(("automatic", "rel-1")),
+            |new_row| {
+                format!(
+                    "DELETE FROM library_identify_jobs; \
+                     INSERT INTO library_album_match_state (local_album_id, state, reason_code, \
+                     candidates_json, updated_at) \
+                     SELECT {new_row}, 'unmatched', '{reason}', '[]', 7 \
+                     WHERE {new_row} IS NOT NULL; \
+                     INSERT OR REPLACE INTO library_management_automatic_queue \
+                     (local_album_id, queued_at, not_before_at) \
+                     SELECT {new_row}, 1, 1 WHERE {new_row} IS NOT NULL;"
+                )
+            },
+        )
+        .await;
+        assert_eq!(rig.album_of("a/t000.flac"), album, "{suffix}");
+        assert_eq!(
+            rig.count("SELECT COUNT(*) FROM local_albums"),
+            1,
+            "{suffix}"
+        );
+        assert_eq!(
+            match_of(&rig, &album),
+            None,
+            "{suffix}: gone decline must drop kept automatic match"
+        );
+        assert_eq!(
+            rig.text(&format!(
+                "SELECT reason_code FROM library_album_match_state WHERE local_album_id = '{album}'"
+            ))
+            .as_deref(),
+            Some(reason),
+            "{suffix}: gone decline must move onto kept"
+        );
+        assert_eq!(
+            rig.queued_jobs(&album),
+            0,
+            "{suffix}: window.rs must not offer declined kept album"
+        );
+        assert_eq!(
+            rig.count(&format!(
+                "SELECT COUNT(*) FROM library_management_automatic_queue \
+                 WHERE local_album_id = '{album}'"
+            )),
+            0,
+            "{suffix}: window.rs must not queue automatic management on declined kept album"
+        );
+    }
+}
+
+/// An album flagged `AUTOMATIC_EDITION_UNDONE` is excluded from
+/// `UNSETTLED_ALBUM_OF_TRACK`: filling edition hints on an unchanged file must
+/// not queue a relook identification job.
+#[tokio::test]
+async fn automatic_edition_undone_excluded_from_unsettled_edition_tag_relooks() {
+    let (_scratch, library) = carried_file("scan-undo-no-relook", "management_full.flac").await;
+    library
+        .scan_store
+        .db()
+        .run_sql(
+            "UPDATE library_album_match_state SET reason_code = 'AUTOMATIC_EDITION_UNDONE'; \
+             DELETE FROM library_identify_jobs;",
+        )
+        .expect("mark undone");
+
+    let run = scan(&library).await;
+    assert_eq!(run.state.scan_state(), ScanState::Completed);
+    assert_eq!(
+        query(
+            &library,
+            "SELECT COUNT(*) FROM local_track_edition_tags WHERE barcode = '1234567890123'"
+        ),
+        1,
+        "edition hints still filled from unchanged file"
+    );
+    assert_eq!(
+        query(&library, "SELECT COUNT(*) FROM library_identify_jobs"),
+        0,
+        "AUTOMATIC_EDITION_UNDONE must not trigger unsettled relook"
     );
 }

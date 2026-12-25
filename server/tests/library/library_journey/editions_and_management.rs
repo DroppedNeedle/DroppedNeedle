@@ -6095,6 +6095,124 @@ async fn unmatched_local_tags_preview_tag_editor_automatic_and_undo() {
     assert_eq!(runs[0].0, "succeeded");
 }
 
+/// Under `UnmatchedAlbumsPolicy::LocalTags`, automatic management skips albums
+/// carrying `DETACHED_BY_PERSON` or `AUTOMATIC_EDITION_UNDONE` (refusing to
+/// queue them and refusing to run even if a queue row exists) while still
+/// automatically managing a settled `NO_CANDIDATES` album.
+#[tokio::test(flavor = "multi_thread")]
+async fn library_management_local_tags_skips_declined_albums() {
+    use droppedneedle_kernel::runtime_config::sections::UnmatchedAlbumsPolicy;
+    use droppedneedle_kernel::test_support::ManualClock;
+    use droppedneedle_library::management::automatic;
+
+    let clock = Arc::new(ManualClock::at(1_720_000_000_000));
+    let managed = ManagedLibrary::start_on(
+        "lib-local-tags-declined",
+        |profile| {
+            disable_artwork_and_genres(profile);
+            profile.organization.move_enabled = true;
+            profile.organization.rename_enabled = true;
+            profile.identity.unmatched_albums = UnmatchedAlbumsPolicy::LocalTags;
+        },
+        None,
+        clock.clone(),
+    )
+    .await;
+
+    let album_for = |rel: &str| {
+        let track = managed
+            .library
+            .scan_store
+            .track_at("music", rel)
+            .unwrap()
+            .expect("track indexed");
+        managed
+            .library
+            .scan_store
+            .album_for_track(&track)
+            .unwrap()
+            .expect("album")
+    };
+    plant(&managed.music, "unmatched-ok/01.flac", "flac_full_01.flac");
+    plant(&managed.music, "declined-det/01.flac", "flac_full_02.flac");
+    let undo_file = plant(&managed.music, "declined-undo/01.flac", "flac_full_01.flac");
+    droppedneedle_library::test_support::save_tags(
+        &undo_file,
+        &[droppedneedle_library::tags::save::TagEdit::verbatim(
+            droppedneedle_library::tags::TagField::Album,
+            vec!["Undone Local Album".to_owned()],
+        )],
+    )
+    .expect("distinct album tag");
+    rescan(&managed.library).await;
+    managed.identify_and_drain(RecallResult::default()).await;
+
+    let ok_album = album_for("unmatched-ok/01.flac");
+    let det_album = album_for("declined-det/01.flac");
+    let undo_album = album_for("declined-undo/01.flac");
+    assert_ne!(ok_album, det_album);
+    assert_ne!(ok_album, undo_album);
+    assert_ne!(det_album, undo_album);
+
+    // Activate automatic management with LocalTags on this root.
+    managed.activate().await;
+
+    // Mark the two declined albums and clear any pre-existing queue rows.
+    managed
+        .db()
+        .execute_batch(&format!(
+            "UPDATE library_album_match_state SET reason_code = 'DETACHED_BY_PERSON' \
+             WHERE local_album_id = '{det_album}'; \
+             UPDATE library_album_match_state SET reason_code = 'AUTOMATIC_EDITION_UNDONE' \
+             WHERE local_album_id = '{undo_album}'; \
+             DELETE FROM library_management_automatic_queue;"
+        ))
+        .expect("seed declined states");
+
+    // 1. automatic::queue must refuse both declined albums.
+    let conn = managed.db();
+    automatic::queue(&conn, &det_album, 1_720_000_000.0).expect("queue det ok");
+    automatic::queue(&conn, &undo_album, 1_720_000_000.0).expect("queue undo ok");
+    let queued: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM library_management_automatic_queue \
+             WHERE local_album_id IN (?1, ?2)",
+            rusqlite::params![&det_album, &undo_album],
+            |row| row.get(0),
+        )
+        .expect("queue count");
+    assert_eq!(
+        queued, 0,
+        "management::automatic::queue must skip declined albums"
+    );
+
+    // 2. Even if queue rows exist directly in SQLite, automatic_gate must not
+    // organize either declined album under UnmatchedAlbumsPolicy::LocalTags.
+    managed
+        .db()
+        .execute_batch(&format!(
+            "INSERT INTO library_management_automatic_queue \
+             (local_album_id, queued_at, not_before_at) VALUES \
+             ('{det_album}', 0, 0), ('{undo_album}', 0, 0);"
+        ))
+        .expect("seed queue rows directly");
+    managed.worker_looks().await;
+    assert!(
+        managed.automatic_runs().is_empty(),
+        "LocalTags must not auto-manage DETACHED_BY_PERSON or AUTOMATIC_EDITION_UNDONE albums"
+    );
+
+    // 3. The settled NO_CANDIDATES album still runs automatically under LocalTags.
+    managed.look(&ok_album).await;
+    let runs = managed.automatic_runs();
+    assert_eq!(
+        runs.len(),
+        1,
+        "LocalTags must still auto-manage settled NO_CANDIDATES album"
+    );
+    assert_eq!(runs[0].0, "succeeded");
+}
+
 /// Ordered `organization.path_rules` pick the first rule whose condition is
 /// truthy and fall back to the multi-disc or standard naming script when none
 /// match.

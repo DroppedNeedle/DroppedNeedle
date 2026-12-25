@@ -208,10 +208,25 @@ fn decide(
 
 pub(super) fn settle(tx: &Transaction<'_>, s: &Settle<'_>) -> rusqlite::Result<Settled> {
     let own = identity(tx, s.dest)?;
+    let own_pinned = own.as_ref().is_some_and(Identity::pinned);
+    let own_decline = if own_pinned {
+        None
+    } else {
+        identity::decline_reason(tx, s.dest)?
+    };
     let mut incoming = Vec::new();
+    let mut best_incoming_decline: Option<(&str, identity::DeclineReason)> = None;
     for album in s.retired_into {
-        if let Some(found) = identity(tx, album)? {
+        let found = identity(tx, album)?;
+        let pinned = found.as_ref().is_some_and(Identity::pinned);
+        if let Some(found) = found {
             incoming.push(found);
+        }
+        if !pinned
+            && let Some(reason) = identity::decline_reason(tx, album)?
+            && best_incoming_decline.is_none_or(|(_, best)| reason > best)
+        {
+            best_incoming_decline = Some((album.as_str(), reason));
         }
     }
     let all: Vec<&Identity> = own.iter().chain(incoming.iter()).collect();
@@ -222,6 +237,66 @@ pub(super) fn settle(tx: &Transaction<'_>, s: &Settle<'_>) -> rusqlite::Result<S
         Vec::new()
     };
     let verdict = decide(own.as_ref(), &incoming, keys.len(), s.choice);
+    let pin_wins = match verdict {
+        Verdict::KeepOwn(_) => own_pinned,
+        Verdict::Take(index, _) => incoming[index].pinned(),
+        Verdict::DropAll(_) | Verdict::Nothing => false,
+    };
+    if !pin_wins && (own_decline.is_some() || best_incoming_decline.is_some()) {
+        let from = best_incoming_decline
+            .filter(|(_, incoming_reason)| own_decline.is_none_or(|own_r| *incoming_reason > own_r))
+            .map(|(album, _)| album);
+        identity::apply_decline_to_edition(tx, from, s.dest)?;
+        for album in s.retired_into {
+            drop_edition(tx, album)?;
+        }
+        let mut changes = Vec::new();
+        if let Verdict::DropAll(reason) = verdict {
+            let title = album_title(tx, s.dest)?;
+            let dropped_all: Vec<DroppedEdition> =
+                all.iter().map(|identity| identity.dropped()).collect();
+            changes.push(EditionChange {
+                album_id: s.dest.to_owned(),
+                album_title: title.clone(),
+                change: EditionChangeKind::Cleared,
+                from_album_id: None,
+                release_mbid: None,
+                reason,
+                dropped: dropped_all,
+            });
+            let dropped_pins: Vec<DroppedEdition> = all
+                .iter()
+                .filter(|identity| identity.pinned())
+                .map(|identity| identity.dropped())
+                .collect();
+            if !dropped_pins.is_empty() {
+                open_review(tx, s.dest, reason, &title, &dropped_pins, s.now)?;
+            }
+        } else if let Some(own_id) = &own {
+            let title = album_title(tx, s.dest)?;
+            changes.push(EditionChange {
+                album_id: s.dest.to_owned(),
+                album_title: title,
+                change: EditionChangeKind::Cleared,
+                from_album_id: None,
+                release_mbid: None,
+                reason: reasons::EDITION_CONFLICT_CLEARED,
+                dropped: vec![own_id.dropped()],
+            });
+        }
+        let checked = album_tracks(tx, s.dest)?;
+        if !checked.is_empty() {
+            identity::settle_tracks(tx, None, &checked)?;
+        }
+        return Ok(Settled {
+            conflicts: if matches!(verdict, Verdict::DropAll(_)) {
+                conflicts
+            } else {
+                Vec::new()
+            },
+            changes,
+        });
+    }
     let winner: Option<&Identity> = match verdict {
         Verdict::KeepOwn(_) => own.as_ref(),
         Verdict::Take(index, _) => incoming.get(index),
@@ -267,10 +342,9 @@ pub(super) fn settle(tx: &Transaction<'_>, s: &Settle<'_>) -> rusqlite::Result<S
         Verdict::Take(index, reason) => {
             let from = incoming[index].clone();
             if own.is_some() {
-                drop_edition(tx, s.dest)?;
                 replaced = true;
             }
-            identity::move_edition(tx, &from.album_id, s.dest)?;
+            identity::move_edition(tx, &from.album_id, s.dest, s.now)?;
             changes.push(change(
                 EditionChangeKind::Moved,
                 Some(&from.album_id),

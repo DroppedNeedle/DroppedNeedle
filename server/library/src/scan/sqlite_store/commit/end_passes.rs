@@ -620,6 +620,12 @@ fn carry_one(
         return Ok(());
     }
     let chosen_there = match_chosen(tx, new)?;
+    // Defer copying a decline while a person or live job is actively working
+    // on `new`; skipping the audit row lets a later scan or merge carry the
+    // decline once the work ends.
+    if !chosen_there && merge_carried_decline(tx, old, new)?.is_some() && live_work(tx, new, now)? {
+        return Ok(());
+    }
     let excluded =
         !chosen_there && tx.execute(crate::scan::sql::CARRY_ONE.text(), params![old, new])? > 0;
     let unmarked = !takeover::is_marked(tx, new)?;
