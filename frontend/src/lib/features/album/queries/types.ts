@@ -63,8 +63,12 @@ export type LibraryStatusTrack = Schemas['LibraryStatusTrack'];
 
 export type LocalTrackInfo = {
 	track_file_id: string;
+	/** Owning local library album id, when known. */
+	album_id?: string | null;
 	/** Server-selected cover of the track's local album, when resolved. */
 	cover_url?: string | null;
+	/** True when the server knows this track's album has no cover art. */
+	art_missing?: boolean;
 	/** What removing this file sends back. Absent where the view offers no removal. */
 	row_revision?: Schemas['TrackView']['row_revision'];
 	title: string;

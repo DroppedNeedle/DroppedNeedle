@@ -23,7 +23,7 @@
 	import Button from '$lib/ui/Button.svelte';
 	import Knob from '$lib/ui/Knob.svelte';
 	import Meter from '$lib/ui/Meter.svelte';
-	import { formatDurationSec } from '$lib/utils/formatting';
+	import { formatDurationSec, isValidMbid } from '$lib/utils/formatting';
 	import Modal from '$lib/ui/Modal.svelte';
 	import Panel from '$lib/ui/Panel.svelte';
 	import QueryBoundary from '$lib/ui/QueryBoundary.svelte';
@@ -40,6 +40,7 @@
 		steerRadio
 	} from '$lib/features/player/playback/launchRadio';
 	import { tryGetAudioEngine } from '$lib/features/player/playback/audioElement';
+	import type { QueueItem } from '$lib/features/player/playback/types';
 	import { playerStore } from '$lib/features/player/state/player.svelte';
 	import {
 		BENCH_CUT_OFF,
@@ -85,7 +86,27 @@
 		further: 'Sounds a little like'
 	};
 
-	type BenchSeed = BenchTrack & { art_missing?: boolean };
+	type BenchSeed = BenchTrack & {
+		art_missing?: boolean;
+		release_group_mbid?: string | null;
+		cover_url?: string | null;
+	};
+
+	function queueItemToBenchSeed(item: QueueItem): BenchSeed {
+		const localAlbumId = item.localAlbumId?.trim() ?? '';
+		return {
+			track_id: item.trackSourceId,
+			title: item.trackName,
+			artist_name: item.artistName,
+			album_id: localAlbumId,
+			release_group_mbid:
+				!localAlbumId && !item.coverUrl && isValidMbid(item.albumId) ? item.albumId : null,
+			cover_url: localAlbumId ? null : item.coverUrl,
+			album_title: item.albumName || null,
+			art_missing: item.artMissing ?? !item.coverUrl,
+			duration_seconds: item.duration ? Math.round(item.duration) : null
+		};
+	}
 
 	// The seed starts from `initialSeedId` when deep-linked, else the server's pick,
 	// and changes when the user picks another track, clicks Now Playing, or follows a new ?seed= link.
@@ -112,6 +133,8 @@
 				title: initialSeedTrack.title,
 				artist_name: initialSeedTrack.artist_name,
 				album_id: initialSeedTrack.album_id,
+				release_group_mbid: initialSeedTrack.release_group_mbid ?? null,
+				cover_url: initialSeedTrack.cover_url ?? null,
 				album_title: initialSeedTrack.album_title ?? null,
 				art_missing: initialSeedTrack.art_missing,
 				duration_seconds: initialSeedTrack.duration_seconds
@@ -122,17 +145,7 @@
 		const inQueue = playerStore.queue.find(
 			(item) => item.sourceType === 'local' && item.trackSourceId === id
 		);
-		if (inQueue) {
-			return {
-				track_id: id,
-				title: inQueue.trackName,
-				artist_name: inQueue.artistName,
-				album_id: inQueue.albumId,
-				album_title: inQueue.albumName || null,
-				art_missing: !inQueue.coverUrl,
-				duration_seconds: inQueue.duration ? Math.round(inQueue.duration) : null
-			};
-		}
+		if (inQueue) return queueItemToBenchSeed(inQueue);
 		return {
 			track_id: id,
 			title: '',
@@ -145,18 +158,11 @@
 	const seed = $derived<BenchSeed | null>(picked ?? deepLinkedSeed ?? bench.seed ?? null);
 	const seedDisplayTitle = $derived(seed?.title || 'this track');
 
-	const nowPlayingLocal = $derived.by<BenchTrack | null>(() => {
+	const nowPlayingLocal = $derived.by<BenchSeed | null>(() => {
 		const item = playerStore.currentQueueItem;
 		if (!item || item.sourceType !== 'local' || !item.trackSourceId) return null;
 		if (item.trackSourceId === seed?.track_id) return null;
-		return {
-			track_id: item.trackSourceId,
-			title: item.trackName,
-			artist_name: item.artistName,
-			album_id: item.albumId,
-			album_title: item.albumName || null,
-			duration_seconds: item.duration ? Math.round(item.duration) : null
-		};
+		return queueItemToBenchSeed(item);
 	});
 
 	function useNowPlaying() {
@@ -300,6 +306,8 @@
 				<div class="dn-bench__seed">
 					<AlbumImage
 						albumId={seed.album_id}
+						mbid={seed.release_group_mbid ?? ''}
+						customUrl={seed.cover_url ?? null}
 						artMissing={seed.art_missing}
 						alt={seed.album_title ?? seed.title}
 						size="sm"

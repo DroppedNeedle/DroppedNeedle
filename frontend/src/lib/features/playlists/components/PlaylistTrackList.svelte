@@ -487,7 +487,12 @@
 						...soundTrackMenuItems(track.library_file_id, integrations.current.sound_analysis, {
 							title: track.track_name,
 							artist_name: track.artist_name,
-							album_id: track.local_album_id ?? track.album_id ?? '',
+							album_id: track.local_album_id ?? '',
+							release_group_mbid:
+								!track.local_album_id && !track.cover_url && isValidMbid(track.album_id)
+									? track.album_id
+									: null,
+							cover_url: track.local_album_id ? null : (track.cover_url ?? null),
 							album_title: track.album_name || null,
 							art_missing: !track.cover_url,
 							duration_seconds: track.duration ?? null

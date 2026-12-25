@@ -17,6 +17,7 @@ import {
 	normalizeDiscNumber
 } from '$lib/features/player/playback/queueHelpers';
 import { getCoverUrl } from '$lib/utils/errorHandling';
+import { isValidMbid } from '$lib/utils/formatting';
 import { launchRemotePlayback } from '$lib/features/player/playback/launchRemotePlayback';
 import { launchLocalPlayback } from '$lib/features/player/playback/launchLocalPlayback';
 import { queueMenuItems } from '$lib/features/player/state/queueMenu';
@@ -218,12 +219,21 @@ export function getTrackContextMenuItems(
 			icon: Radio,
 			onclick: () => void startRadio({ seed_type: 'track', seed_id: resolvedLocal.track_file_id })
 		});
+		const localAlbumId = resolvedLocal.album_id?.trim() ?? '';
+		const releaseGroupMbid =
+			!localAlbumId && isValidMbid(album.musicbrainz_id) ? album.musicbrainz_id : null;
+		const coverUrl = !localAlbumId
+			? (resolvedLocal.cover_url ?? (releaseGroupMbid ? null : (album.cover_url ?? null)))
+			: null;
 		items.push(
 			...soundTrackMenuItems(resolvedLocal.track_file_id, soundAnalysisEnabled, {
 				title: track.title,
 				artist_name: album.artist_name,
-				album_id: album.musicbrainz_id,
+				album_id: localAlbumId,
+				release_group_mbid: releaseGroupMbid,
+				cover_url: coverUrl,
 				album_title: album.title,
+				art_missing: resolvedLocal.art_missing,
 				duration_seconds: resolvedLocal.duration_seconds ?? null
 			})
 		);

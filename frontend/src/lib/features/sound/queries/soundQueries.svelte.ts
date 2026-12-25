@@ -278,7 +278,9 @@ export function soundTrackToQueueItem(track: SoundPlayableTrack): QueueItem {
 		artistId: track.artist_id ?? undefined,
 		availableSources: ['local'] as SourceType[],
 		duration: track.duration_seconds ?? undefined,
-		playedFrom: { kind: 'library' }
+		playedFrom: { kind: 'library' },
+		localAlbumId: track.album_id,
+		artMissing: track.art_missing
 	};
 }
 

@@ -163,6 +163,7 @@
 	let deckHeight = $state(0);
 
 	function crateToQueueItem(t: CrateTrack): QueueItem {
+		const coverUrl = crateCoverUrl(t);
 		return {
 			trackSourceId: t.track_file_id,
 			trackName: t.title,
@@ -172,11 +173,13 @@
 			discNumber: t.disc_number ?? 1,
 			albumId: t.album_mbid ?? t.album_id,
 			albumName: t.album_name,
-			coverUrl: crateCoverUrl(t),
+			coverUrl,
 			sourceType: 'local',
 			format: (t.format ?? '').toLowerCase(),
 			duration: t.duration_seconds ?? undefined,
-			playedFrom: { kind: 'library' }
+			playedFrom: { kind: 'library' },
+			localAlbumId: t.album_id,
+			artMissing: !coverUrl
 		};
 	}
 

@@ -177,7 +177,9 @@ export function buildQueueItem(meta: TrackMeta, data: TrackSourceData): QueueIte
 		recordingIds: Object.keys(recordingIds).length > 0 ? recordingIds : undefined,
 		duration: data.trackLength,
 		plexRatingKey: data.plexTrack?.id,
-		playedFrom: fromAlbum(meta)
+		playedFrom: fromAlbum(meta),
+		localAlbumId: data.localTrack?.album_id ?? undefined,
+		artMissing: best.sourceType === 'local' ? data.localTrack?.art_missing : undefined
 	};
 }
 
@@ -232,7 +234,9 @@ export function buildQueueItemsFromLocal(tracks: LocalTrackInfo[], meta: TrackMe
 		audioChannels: t.channels ?? null,
 		availableSources: ['local'] as SourceType[],
 		duration: t.duration_seconds ?? undefined,
-		playedFrom: fromAlbum(meta)
+		playedFrom: fromAlbum(meta),
+		localAlbumId: t.album_id ?? undefined,
+		artMissing: t.art_missing
 	}));
 }
 
@@ -309,7 +313,9 @@ export function playlistTrackToQueueItem(track: PlaylistTrack): QueueItem | null
 		recordingIds: recordingFor(track.source_type as SourceType, track.recording_mbid),
 		duration: track.duration ?? undefined,
 		playlistTrackId: track.id,
-		plexRatingKey: track.source_type === 'plex' ? (track.plex_rating_key ?? undefined) : undefined
+		plexRatingKey: track.source_type === 'plex' ? (track.plex_rating_key ?? undefined) : undefined,
+		localAlbumId: track.local_album_id ?? undefined,
+		artMissing: sourceType === 'local' ? !track.cover_url : undefined
 	};
 }
 
@@ -351,7 +357,9 @@ export function buildDiscoveryQueueFromLocal(tracks: LocalQueueTrack[]): QueueIt
 			sampleRate: t.sample_rate ?? null,
 			audioChannels: t.channels ?? null,
 			availableSources: ['local'] as SourceType[],
-			duration: t.duration_seconds ?? undefined
+			duration: t.duration_seconds ?? undefined,
+			localAlbumId: t.album_id,
+			artMissing: t.art_missing ?? false
 		};
 	});
 }

@@ -1,3 +1,4 @@
+import { untrack } from 'svelte';
 import { SvelteMap, SvelteSet } from 'svelte/reactivity';
 import { api } from '$lib/api/client';
 import { getApiUrl } from '$lib/api/api-utils';
@@ -86,7 +87,6 @@ export interface QueueDjPlayer {
 	undoLastQueueEdit(): boolean | undefined;
 	canUndoQueueEdit(): boolean;
 	lastUndoLabel?(): string | null;
-	patchQueueItemByEntryId?(entryId: string, patch: Partial<QueueItem>): boolean | undefined;
 }
 
 export interface QueueDjDeps {
@@ -206,7 +206,8 @@ export function pickToQueueItem(
 			djBatchId: batchId,
 			libraryPlace:
 				pick.kind === 'server_track' || track.place === 'on_server' ? 'on_server' : 'in_library',
-			localAlbumId: track.album_id
+			localAlbumId: track.album_id,
+			artMissing: track.art_missing
 		};
 	}
 
@@ -775,7 +776,9 @@ export function createQueueDj(deps: QueueDjDeps) {
 					deferred = false;
 					return;
 				}
-				void evaluate();
+				untrack(() => {
+					void evaluate();
+				});
 			});
 		});
 	}
@@ -856,6 +859,8 @@ export function createQueueDj(deps: QueueDjDeps) {
 
 	function undo(): boolean {
 		const activeMode = modeChoice.value;
+		const undone = Boolean(deps.player.undoLastQueueEdit());
+		if (!undone) return false;
 		if (activeMode === 'bridge') {
 			const boundary = findBridgeBoundary(
 				deps.player.queue,
@@ -873,11 +878,8 @@ export function createQueueDj(deps: QueueDjDeps) {
 			const anchorId = activeMode === 'freeze' ? (freezeAnchorTrackId ?? seedId) : seedId;
 			suppressedSeedKey = `${activeMode}:${deps.player.playId}:${anchorId}:${scoutPreviewsChoice.value}`;
 		}
-		const undone = Boolean(deps.player.undoLastQueueEdit());
-		if (undone) {
-			statusNote = 'Undid last DJ picks.';
-		}
-		return undone;
+		statusNote = 'Undid last DJ picks.';
+		return true;
 	}
 
 	function reset(): void {

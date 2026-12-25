@@ -183,6 +183,7 @@
 		const cur = view;
 		if (prevView !== null && prevView !== cur) {
 			untrack(() => {
+				routeGeneration += 1;
 				detailCache.clear();
 				lassoIds = [];
 				lassoTrackCount = 0;
@@ -245,7 +246,11 @@
 		});
 	});
 
+	let routeGeneration = 0;
+
 	async function runJourney(fromTrackId: string, toTrackId: string, steps: number) {
+		const reqView = view;
+		const gen = ++routeGeneration;
 		lassoIds = [];
 		lassoTrackCount = 0;
 		try {
@@ -253,14 +258,16 @@
 				fromTrackId,
 				toTrackId,
 				steps,
-				view
+				view: reqView
 			});
+			if (gen !== routeGeneration || reqView !== view) return;
 			plottedJourney = res;
 			const first = res.steps[0];
 			const last = res.steps.at(-1);
 			if (first) pinA = { albumId: first.album_id, trackId: first.track_id };
 			if (last) pinB = { albumId: last.album_id, trackId: last.track_id };
 		} catch {
+			if (gen !== routeGeneration || reqView !== view) return;
 			toastStore.show({ message: "Couldn't plot a journey between those points", type: 'error' });
 		}
 	}
@@ -275,6 +282,7 @@
 		lassoIds = [];
 		lassoTrackCount = 0;
 		if (!pinA || (pinA && pinB)) {
+			routeGeneration += 1;
 			pinA = { albumId: detail.album_id, trackId: detail.sample_track_id };
 			pinB = null;
 			plottedJourney = null;
@@ -295,6 +303,7 @@
 			if (pinB && pinB.trackId !== album.sample_track_id) {
 				void runJourney(pinA.trackId, pinB.trackId, journeySteps);
 			} else {
+				routeGeneration += 1;
 				plottedJourney = null;
 			}
 		} else {
@@ -384,6 +393,7 @@
 	}
 
 	function clearRoute() {
+		routeGeneration += 1;
 		pinA = null;
 		pinB = null;
 		plottedJourney = null;
@@ -608,7 +618,9 @@
 					<SoundMapInspector
 						album={inspectedAlbum}
 						loading={inspectMutation.isPending && Boolean(selectedAlbumId)}
-						playingAlbumId={playerStore.currentQueueItem?.albumId ?? null}
+						playingAlbumId={playerStore.currentQueueItem?.localAlbumId ??
+							playerStore.currentQueueItem?.albumId ??
+							null}
 						pinAAlbumId={pinA?.albumId ?? null}
 						pinBAlbumId={pinB?.albumId ?? null}
 						artistSpreadActive={selectedArtistSpreadActive}

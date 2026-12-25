@@ -350,9 +350,10 @@
 	.dn-tag-tile__head {
 		display: flex;
 		width: 100%;
+		flex-wrap: wrap;
 		align-items: baseline;
 		justify-content: space-between;
-		gap: 0.375rem;
+		gap: 0.125rem 0.375rem;
 	}
 	.dn-tag-tile__label {
 		font-size: 0.8125rem;
@@ -362,7 +363,7 @@
 	.dn-tag-tile__cat {
 		flex: none;
 		font-family: var(--font-mono);
-		font-size: 0.5625rem;
+		font-size: 0.75rem;
 		font-weight: 600;
 		letter-spacing: 0.08em;
 		text-transform: uppercase;

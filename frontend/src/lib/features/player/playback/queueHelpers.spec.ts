@@ -169,6 +169,16 @@ describe('buildQueueItemsFromLocal', () => {
 			const items = buildQueueItemsFromLocal([localTrack], { ...baseMeta, coverUrl: remoteCover });
 			expect(items[0].coverRemoteUrl).toBe(remoteCover);
 		}
+
+		{
+			// Carries the real local album id and art_missing separately from an MBID albumId.
+			const items = buildQueueItemsFromLocal(
+				[{ ...localTrack, album_id: 'local-alb-42', art_missing: true }],
+				{ ...baseMeta, albumId: '11111111-2222-4333-8444-555555555555' }
+			);
+			expect(items[0].localAlbumId).toBe('local-alb-42');
+			expect(items[0].artMissing).toBe(true);
+		}
 	});
 });
 
@@ -214,6 +224,8 @@ describe('buildDiscoveryQueueFromLocal', () => {
 			expect(item.artistName).toBe('Flat Artist');
 			expect(item.albumName).toBe('Cross Album');
 			expect(item.albumId).toBe('local-album-9');
+			expect(item.localAlbumId).toBe('local-album-9');
+			expect(item.artMissing).toBe(false);
 			expect(item.sourceType).toBe('local');
 			expect(streamUrlFor(item)).toBe('/api/v3/stream/local/file-7');
 			expect(item.format).toBe('flac');

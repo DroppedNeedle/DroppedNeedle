@@ -11,6 +11,7 @@
 	import { goto } from '$app/navigation';
 	import { ApiError } from '$lib/api/errors';
 	import NowPlayingIndicator from '$lib/features/player/components/NowPlayingIndicator.svelte';
+	import type { QueueItem } from '$lib/features/player/playback/types';
 	import { playerStore } from '$lib/features/player/state/player.svelte';
 	import AlbumImage from '$lib/media/AlbumImage.svelte';
 	import Button from '$lib/ui/Button.svelte';
@@ -22,7 +23,7 @@
 	import SegmentedChoice from '$lib/ui/SegmentedChoice.svelte';
 	import { toastStore } from '$lib/stores/toast';
 	import { withBasePath } from '$lib/utils/basePath';
-	import { formatDurationSec } from '$lib/utils/formatting';
+	import { formatDurationSec, isValidMbid } from '$lib/utils/formatting';
 	import {
 		createBuildSoundJourneyMutation,
 		createSaveSoundPlaylistMutation,
@@ -38,6 +39,8 @@
 		title: string;
 		artist_name: string;
 		album_id: string;
+		release_group_mbid?: string | null;
+		cover_url?: string | null;
 		art_missing?: boolean;
 	}
 
@@ -146,19 +149,26 @@
 	let journeyError = $state<string | null>(null);
 	let lastRequestKey = '';
 
+	function queueItemToPickedTrack(item: QueueItem): PickedTrack {
+		const localAlbumId = item.localAlbumId?.trim() ?? '';
+		return {
+			id: item.trackSourceId,
+			title: item.trackName,
+			artist_name: item.artistName,
+			album_id: localAlbumId,
+			release_group_mbid:
+				!localAlbumId && !item.coverUrl && isValidMbid(item.albumId) ? item.albumId : null,
+			cover_url: localAlbumId ? null : item.coverUrl,
+			art_missing: item.artMissing ?? !item.coverUrl
+		};
+	}
+
 	function queueTrackMeta(trackId: string): PickedTrack | null {
 		if (!trackId) return null;
 		const item = playerStore.queue.find(
 			(entry) => entry.sourceType === 'local' && entry.trackSourceId === trackId
 		);
-		if (!item) return null;
-		return {
-			id: trackId,
-			title: item.trackName,
-			artist_name: item.artistName,
-			album_id: item.albumId,
-			art_missing: !item.coverUrl
-		};
+		return item ? queueItemToPickedTrack(item) : null;
 	}
 
 	function seedStateMeta(trackId: string): PickedTrack | null {
@@ -168,6 +178,8 @@
 			title: initialSeedTrack.title,
 			artist_name: initialSeedTrack.artist_name,
 			album_id: initialSeedTrack.album_id,
+			release_group_mbid: initialSeedTrack.release_group_mbid ?? null,
+			cover_url: initialSeedTrack.cover_url ?? null,
 			art_missing: initialSeedTrack.art_missing
 		};
 	}
@@ -225,13 +237,7 @@
 	const nowPlayingLocal = $derived.by<PickedTrack | null>(() => {
 		const item = playerStore.currentQueueItem;
 		if (!item || item.sourceType !== 'local' || !item.trackSourceId) return null;
-		return {
-			id: item.trackSourceId,
-			title: item.trackName,
-			artist_name: item.artistName,
-			album_id: item.albumId,
-			art_missing: !item.coverUrl
-		};
+		return queueItemToPickedTrack(item);
 	});
 
 	const currentPlayingTrackId = $derived(
@@ -392,6 +398,8 @@
 						<div class="size-10 shrink-0 overflow-hidden border border-line">
 							<AlbumImage
 								albumId={resolvedFrom.album_id}
+								mbid={resolvedFrom.release_group_mbid ?? ''}
+								customUrl={resolvedFrom.cover_url ?? null}
 								artMissing={resolvedFrom.art_missing}
 								alt={resolvedFrom.title}
 								size="xs"
@@ -486,6 +494,8 @@
 						<div class="size-10 shrink-0 overflow-hidden border border-line">
 							<AlbumImage
 								albumId={resolvedTo.album_id}
+								mbid={resolvedTo.release_group_mbid ?? ''}
+								customUrl={resolvedTo.cover_url ?? null}
 								artMissing={resolvedTo.art_missing}
 								alt={resolvedTo.title}
 								size="xs"

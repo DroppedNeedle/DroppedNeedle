@@ -25,7 +25,9 @@ const localMatchUrl = (mbid: string) =>
 function toLocalTrack(track: components['schemas']['TrackView']): LocalTrackInfo {
 	return {
 		track_file_id: track.id,
+		album_id: track.album_id,
 		cover_url: libraryCoverPath(track.album_id, track.art_missing),
+		art_missing: track.art_missing,
 		row_revision: track.row_revision,
 		title: track.title,
 		track_number: track.track_number,

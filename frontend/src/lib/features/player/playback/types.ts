@@ -3,8 +3,12 @@ import type { components } from '$lib/api/v3/openapi';
 // The track and link shapes the player reads.
 export type LocalTrackInfo = {
 	track_file_id: string;
+	/** Owning local library album id, when known. */
+	album_id?: string | null;
 	/** Server-selected cover of the track's local album, when resolved. */
 	cover_url?: string | null;
+	/** True when the server knows this track's album has no cover art. */
+	art_missing?: boolean;
 	title: string;
 	track_number: number;
 	disc_number?: number | null;
@@ -189,8 +193,10 @@ export interface QueueItem {
 	discoverPreviewQuery?: { artist: string; title: string };
 	/** Where a Scout or library track stands relative to the caller's library. */
 	libraryPlace?: 'in_library' | 'on_server' | 'not_held';
-	/** Owning local album id for `on_server` tracks so one-click Add targets the local album. */
+	/** Owning local library album id for local tracks (disambiguating from a MusicBrainz release-group `albumId`). */
 	localAlbumId?: string;
+	/** True when the server knows this track's album has no cover art. */
+	artMissing?: boolean;
 }
 
 /** Why a station put a track on: its line, and the seed track for one found by sound. */

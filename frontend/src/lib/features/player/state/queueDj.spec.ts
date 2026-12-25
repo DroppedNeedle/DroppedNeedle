@@ -423,8 +423,7 @@ describe('Queue DJ personalities and invariants', () => {
 			earliestTransitionStart: () => earliestStart,
 			applyQueueEdit: edits.applyQueueEdit,
 			undoLastQueueEdit: edits.undoLastQueueEdit,
-			canUndoQueueEdit: edits.canUndoQueueEdit,
-			patchQueueItemByEntryId: edits.patchQueueItemByEntryId
+			canUndoQueueEdit: edits.canUndoQueueEdit
 		};
 
 		const dj = createQueueDj({
@@ -880,5 +879,28 @@ describe('Queue DJ personalities and invariants', () => {
 			'a2',
 			'f2'
 		]);
+	});
+
+	it('leaves suppression untouched when undo is a no-op', async () => {
+		const noopUndo = makeDjHarness({
+			queue: [makeTrack('a1', 'alb-a', 1)],
+			fetchPicks: async (req) => ({
+				mode: req.mode,
+				picks: [
+					{
+						kind: 'local',
+						trace: 'Filled after no-op undo',
+						track: soundTrack('u1', 'alb-u', 1),
+						discover: null
+					}
+				],
+				status_note: null
+			})
+		});
+		noopUndo.dj.setMode('freeze');
+		expect(noopUndo.dj.undo()).toBe(false);
+		await noopUndo.dj.evaluate();
+		expect(noopUndo.fetchPicks).toHaveBeenCalledTimes(1);
+		expect(noopUndo.player.queue.map((i) => i.trackSourceId)).toEqual(['a1', 'u1']);
 	});
 });

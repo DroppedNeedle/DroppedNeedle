@@ -86,6 +86,7 @@
 		getLibraryAlbumDetailQuery,
 		getLibraryAlbumTracksQuery
 	} from '$lib/features/library/queries/LibraryQueries.svelte';
+	import { libraryCoverPath } from '$lib/features/library/queries/LocalV3Adapters';
 	import type { AlbumBasicInfo, LocalTrackInfo } from '$lib/features/album/queries/types';
 	import type { TrackView } from '$lib/features/library/queries/types';
 	import { createLibraryContributionMutation } from '$lib/features/library/queries/LibraryContributionMutations.svelte';
@@ -193,6 +194,9 @@
 		};
 		const resolvedLocal: LocalTrackInfo = {
 			track_file_id: track.id,
+			album_id: track.album_id,
+			cover_url: libraryCoverPath(track.album_id, track.art_missing),
+			art_missing: track.art_missing,
 			title: track.title,
 			track_number: track.track_number,
 			disc_number: track.disc_number,

@@ -14,6 +14,8 @@ declare global {
 				title: string;
 				artist_name: string;
 				album_id: string;
+				release_group_mbid?: string | null;
+				cover_url?: string | null;
 				album_title?: string | null;
 				art_missing?: boolean;
 				duration_seconds?: number | null;

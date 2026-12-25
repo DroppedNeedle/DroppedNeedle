@@ -113,6 +113,8 @@ export function matchTrackToQueueItem(track: TrackView, coverUrl: string | null)
 		sampleRate: track.sample_rate ?? null,
 		audioChannels: track.channels ?? null,
 		availableSources: ['local'] as SourceType[],
-		duration: track.duration_seconds ?? undefined
+		duration: track.duration_seconds ?? undefined,
+		localAlbumId: track.album_id,
+		artMissing: track.art_missing
 	};
 }

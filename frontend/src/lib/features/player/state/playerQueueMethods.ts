@@ -269,18 +269,6 @@ export function createQueueEdits(holder: QueueHolder) {
 		return null;
 	}
 
-	/** Patches an upcoming queue item by its stable `entryId`, never touching the current track. */
-	function patchQueueItemByEntryId(entryId: string, patch: Partial<QueueItem>): boolean {
-		const { queue, currentIndex } = holder.read();
-		const index = queue.findIndex((item) => item.entryId === entryId);
-		if (index < 0 || index === currentIndex) return false;
-		const newQueue = [...queue];
-		newQueue[index] = { ...newQueue[index], ...patch };
-		holder.set({ queue: newQueue });
-		holder.persist();
-		return true;
-	}
-
 	function append(items: QueueItem[]): void {
 		const { queue, shuffleEnabled, shuffleOrder } = holder.read();
 		holder.set({
@@ -477,7 +465,6 @@ export function createQueueEdits(holder: QueueHolder) {
 		canUndoQueueEdit,
 		lastUndoLabel,
 		clearUndo,
-		patchQueueItemByEntryId: own(patchQueueItemByEntryId),
 		regenerateShuffleOrder: own(regenerateShuffleOrder),
 		dropTracks: own(dropTracks),
 		removeFromQueue: own(removeFromQueue),

@@ -8,7 +8,12 @@ export interface SoundSeedTrack {
 	id: string;
 	title: string;
 	artist_name: string;
+	/** Owning local library album id, when known (empty when only an MBID or cover URL is available). */
 	album_id: string;
+	/** MusicBrainz release-group MBID fallback when no local album_id is carried. */
+	release_group_mbid?: string | null;
+	/** Resolved cover URL fallback when no local album_id is carried. */
+	cover_url?: string | null;
 	album_title?: string | null;
 	art_missing?: boolean;
 	duration_seconds?: number | null;

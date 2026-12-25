@@ -36,6 +36,8 @@ jobs:
     name: Lint, Format & Type Check
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    env:
+      NODE_OPTIONS: --max-old-space-size=4096
     steps:
       - name: Checkout code
         uses: actions/checkout@v7

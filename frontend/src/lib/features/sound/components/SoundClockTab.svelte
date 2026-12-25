@@ -409,8 +409,8 @@
 				{#if clock.rested_track_count > 0}
 					<p class="text-xs text-muted">
 						Skip learning is resting {clock.rested_track_count.toLocaleString()} recently skipped
-						{clock.rested_track_count === 1 ? 'track' : 'tracks'} across radio, mixes and Queue DJs -
-						playing a track through clears it.
+						{clock.rested_track_count === 1 ? 'track' : 'tracks'} across radio, mixes and Queue DJ - playing
+						a track through clears it.
 					</p>
 				{/if}
 			</div>
