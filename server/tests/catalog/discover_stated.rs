@@ -16,28 +16,16 @@ use droppedneedle_providers::Providers;
 
 use crate::common::Probe;
 use crate::common::auth::AuthRig;
-use crate::discover_pool::{album, albums, counted, id, list};
-use crate::discover_queue::{Script, discover_deps, insert};
-
-const DAY: i64 = 86_400_000;
-const MINUTE: i64 = 60_000;
-const VARIOUS_ARTISTS: &str = "89ad4ac3-39f7-470e-963a-56509c546377";
-
-const USERS: &str = "INSERT INTO auth_users (id, display_name, role, created_at) \
-     VALUES ('user-1', 'Ada', 'user', 0), ('user-2', 'Bob', 'user', 0);";
+use crate::discover_common::{
+    DAY, MINUTE, Script, USERS, VARIOUS as VARIOUS_ARTISTS, album, albums, build_taste as taste,
+    counted, discover_deps, id, insert, list, listens as listens_for, queued,
+};
 
 async fn name(deps: &DiscoverDeps, user: &str, artist: &str) {
     deps.stated
         .name(user, artist, &format!("Artist {}", &artist[..8]))
         .await
         .expect("named");
-}
-
-async fn taste(deps: &DiscoverDeps, user: &str) {
-    deps.taste
-        .run_once(user, |_| Ok(()))
-        .await
-        .expect("the taste job runs");
 }
 
 fn named(db: &Db, user: &str) -> Vec<String> {
@@ -66,31 +54,12 @@ fn weight(db: &Db, user: &str, artist: &str) -> f64 {
 
 /// Whether `user`'s taste build is queued, clearing it.
 async fn taste_queued(db: &Db, user: &str) -> bool {
-    let queued: i64 = db.one(
-        "SELECT COUNT(*) FROM durable_jobs WHERE kind = 'discover.taste' \
-         AND idempotency_key = ?1 AND state = 'queued'",
-        [user],
-    );
-    insert(
-        db,
-        "DELETE FROM durable_jobs WHERE kind = 'discover.taste'".to_owned(),
-    )
-    .await;
-    queued > 0
+    queued(db, "discover.taste", user)
 }
 
 /// `count` listens imported for `user` of `artist`, the latest at `at`.
 fn listens(user: &str, artist: &str, count: i64, at: i64) -> String {
-    (0..count)
-        .map(|n| {
-            format!(
-                "INSERT INTO media_imported_listens (user_id, listened_at, artist_mbid, \
-                 artist_name, track_name, imported_at) \
-                 VALUES ('{user}', {}, '{artist}', 'Named', 'Song {n}', 1);",
-                at - MINUTE * n
-            )
-        })
-        .collect()
+    listens_for(user, artist, "Named", count, at, 1)
 }
 
 /// Ada has no plays, hearts or follows. She names three artists: each

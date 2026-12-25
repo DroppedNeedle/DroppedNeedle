@@ -3,70 +3,30 @@
 //! caller's own taste, plays and requests, and the library everyone
 //! shares.
 
-use std::sync::Arc;
-
 use axum::Router;
-use droppedneedle_auth::Role;
-use droppedneedle_auth::session::store::SessionKind;
-use droppedneedle_catalog::discover::services::DiscoverDeps;
 use droppedneedle_kernel::clock::Clock as _;
 use droppedneedle_kernel::jobs::queue::JobError;
-use droppedneedle_providers::Providers;
 use serde_json::Value;
 
-use crate::common::auth::{AuthRig, test_principal, with_test_principal};
-use crate::discover_pool::{album, albums};
-use crate::discover_queue::{Script, call, discover_deps, insert, library_artist, seen_now};
+use crate::common::auth::AuthRig;
+use crate::discover_common::{
+    DAY, album, albums, deps, group, insert, library_artist, routes_for,
+    section as section_with_state, seen_now, settled_page, taste_artist_sql, taste_build_sql,
+    taste_group_sql,
+};
 
-const DAY: i64 = 86_400_000;
 const COLLECTED: &str = "a0000000-0000-4000-8000-000000000001";
 const OTHER: &str = "b0000000-0000-4000-8000-000000000002";
 
-fn group(tag: char, n: u8) -> String {
-    format!("{n:08x}-{tag}{tag}{tag}{tag}-4000-8000-000000000000")
-}
-
-/// Discover's routes over `deps`, signed in as `user`.
-fn routes_for(deps: &DiscoverDeps, user: &str) -> Router {
-    let router = droppedneedle_catalog::discover::routes()
-        .with_state(deps.clone())
-        .into_router();
-    with_test_principal(
-        router,
-        test_principal(
-            user,
-            Role::User,
-            &format!("sess-{user}"),
-            SessionKind::Standard,
-        ),
-    )
-}
-
 /// The page once a build has settled.
 async fn built_page(app: &Router) -> Value {
-    tokio::time::timeout(crate::common::PATIENCE, async {
-        loop {
-            let (_, page) = call(app, "GET", "/api/v3/discover", None).await;
-            if page["refreshing"] == false && page["generated_at"].is_number() {
-                return page;
-            }
-            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
-        }
-    })
-    .await
-    .expect("the page was built")
+    settled_page(app, "the page was built").await
 }
 
 /// The content of section `key` on `page`, and its state.
-fn section<'a>(page: &'a Value, key: &str) -> (&'a Value, &'a Value) {
-    let find = |list: &'a Value| {
-        list.as_array()
-            .and_then(|rows| rows.iter().find(|row| row["key"] == key))
-    };
-    (
-        find(&page["sections"]).map_or(&Value::Null, |section| &section["content"]),
-        find(&page["section_states"]).map_or(&Value::Null, |state| &state["state"]),
-    )
+fn section(page: &Value, key: &str) -> (Value, Value) {
+    let (content, state) = section_with_state(page, key);
+    (content.clone(), state["state"].clone())
 }
 
 fn ids<'a>(rows: &'a Value, at: &str) -> Vec<&'a str> {
@@ -108,20 +68,17 @@ fn held(artist: &str, rows: &[(&str, &str, i64)], indexed: bool) -> String {
 /// `user`'s taste build at `at`, its history from `from`, naming
 /// `artists` (id, weight).
 fn taste(user: &str, artists: &[(&str, f64)], at: i64, from: i64) -> String {
-    let mut rows = format!(
-        "INSERT INTO catalog_taste_builds (user_id, built_at, plays_counted, \
-         imported_listens_counted, artists_played, seeds, incomplete, history_from_at) \
-         VALUES ('{user}', {at}, 10, 0, 1, 1, 0, {from}); \
-         INSERT INTO catalog_taste_groups (user_id, group_no, anchor_artist_mbid, anchor_name, \
-         share, recent_share, trend) VALUES ('{user}', 0, 'anchor', 'Anchor', 1.0, 1.0, \
-         'steady');"
-    );
+    let mut rows = taste_build_sql(user, at, 10, 0, 1, 1, (Some(from), None))
+        + &taste_group_sql(user, 0, "anchor", "Anchor", 1.0);
     for (artist, weight) in artists {
-        rows += &format!(
-            "INSERT INTO catalog_taste_artists (user_id, artist_mbid_lower, artist_mbid, name, \
-             plays, imported_listens, months_active, weight, is_seed, group_no) \
-             VALUES ('{user}', '{artist}', '{artist}', 'Name {}', 5, 0, 1, {weight}, 1, 0);",
-            &artist[..2]
+        rows += &taste_artist_sql(
+            user,
+            artist,
+            &format!("Name {}", &artist[..2]),
+            5,
+            0,
+            *weight,
+            Some(0),
         );
     }
     rows
@@ -140,12 +97,6 @@ fn plays_of(user: &str, album: &str, count: i64, at: i64) -> String {
             )
         })
         .collect()
-}
-
-fn deps(rig: &AuthRig, dir: &std::path::Path) -> DiscoverDeps {
-    discover_deps(rig, dir, Providers::closed(), |slot| {
-        *slot = Arc::new(Script::default())
-    })
 }
 
 /// Two people on one library get the gaps of their own artists, heaviest

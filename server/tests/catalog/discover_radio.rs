@@ -9,13 +9,15 @@ use droppedneedle_auth::Role;
 use droppedneedle_auth::session::store::SessionKind;
 use droppedneedle_kernel::clock::Clock as _;
 use droppedneedle_kernel::db::{DbError, Lane};
-use droppedneedle_kernel::runtime_config::sections::SoundAnalysisSettings;
 use droppedneedle_library::sound::{Closeness, SoundSearch};
 use droppedneedle_providers::Providers;
 use serde_json::{Value, json};
 
 use crate::common::auth::{AuthRig, test_principal, with_test_principal};
-use crate::discover_queue::{call, discover_deps, discover_routes};
+use crate::discover_common::{
+    Script, call, deps, discover_deps, discover_routes, mbid_num as mbid, seen_now,
+    settled_page as wait_settled_page, sound_on, vec_at_f32 as at_angle,
+};
 
 /// The seed track, at 0 degrees, by the seed artist.
 const SEED: &str = "seed";
@@ -37,10 +39,6 @@ const AROUND: [(&str, f64); 8] = [
 /// distance from the seed.
 const WALKED: [&str; 8] = ["c1", "c3", "c5", "c7", "c2", "c4", "c6", "c8"];
 
-fn mbid(n: usize) -> String {
-    format!("{n:08x}-0000-4000-8000-000000000000")
-}
-
 /// One planted library track and its sound.
 struct Planted {
     id: &'static str,
@@ -49,14 +47,6 @@ struct Planted {
     title: &'static str,
     recording: Option<String>,
     vector: Vec<f32>,
-}
-
-fn at_angle(degrees: f64) -> Vec<f32> {
-    let radians = degrees.to_radians();
-    let mut vector = vec![0.0f32; 200];
-    vector[0] = radians.cos() as f32;
-    vector[1] = radians.sin() as f32;
-    vector
 }
 
 fn planted(id: &'static str, artist: usize, degrees: f64) -> Planted {
@@ -152,18 +142,9 @@ async fn plant(rig: &AuthRig, tracks: Vec<Planted>) {
         .expect("library planted");
 }
 
-fn sound_on(rig: &AuthRig, on: bool) {
-    rig.config
-        .save_blocking(SoundAnalysisSettings {
-            sound_analysis_enabled: on,
-            sound_analysis_paused: false,
-        })
-        .expect("sound analysis saved");
-}
-
 async fn radio(rig: &AuthRig, tag: &str) -> (crate::common::ScratchDir, Router) {
     let dir = crate::common::ScratchDir::new(tag);
-    let app = discover_routes(discover_deps(rig, &dir, Providers::closed(), |_| {}));
+    let app = discover_routes(deps(rig, &dir));
     (dir, app)
 }
 
@@ -855,17 +836,7 @@ async fn similar_tracks_answer_in_order_with_their_closeness() {
 
 /// The Discover page once a build for the signed-in person has settled.
 async fn settled_page(app: &Router) -> Value {
-    tokio::time::timeout(crate::common::PATIENCE, async {
-        loop {
-            let (_, page) = call(app, "GET", "/api/v3/discover", None).await;
-            if page["refreshing"] == false && page["generated_at"].is_number() {
-                return page;
-            }
-            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
-        }
-    })
-    .await
-    .expect("the page was built")
+    wait_settled_page(app, "the page was built").await
 }
 
 /// The bench's section on `page`, and whether it has a state line.
@@ -926,8 +897,8 @@ async fn the_bench_is_tuned_to_the_most_played_analysed_track() {
         .await
         .expect("plays written");
     sound_on(&rig, true);
-    crate::discover_queue::seen_now(&rig, "user-1").await;
-    crate::discover_queue::seen_now(&rig, "user-2").await;
+    seen_now(&rig, "user-1").await;
+    seen_now(&rig, "user-2").await;
     let dir = crate::common::ScratchDir::new("radio-bench-seed");
     let deps = discover_deps(&rig, &dir, Providers::closed(), |_| {});
     let app = discover_routes(deps.clone());
@@ -981,7 +952,7 @@ async fn turning_sound_analysis_on_brings_the_bench_to_a_built_page() {
         .await
         .expect("plays written");
     sound_on(&rig, false);
-    crate::discover_queue::seen_now(&rig, "user-1").await;
+    seen_now(&rig, "user-1").await;
     let dir = crate::common::ScratchDir::new("radio-bench-on");
     let app = discover_routes(discover_deps(&rig, &dir, Providers::closed(), |_| {}));
 
@@ -1047,7 +1018,7 @@ async fn genre_radio_tops_up_seeds_from_musicbrainz_tag_artists_not_lastfm() {
 
     let rig = AuthRig::new("radio-genre-mb").await;
     plant(&rig, vec![planted(SEED, 0, 0.0)]).await;
-    let script = Arc::new(crate::discover_queue::Script {
+    let script = Arc::new(Script {
         tag_artists: vec![ArtistRow {
             name: "artist-0".to_owned(),
             mbid: Some(mbid(0)),
@@ -1098,7 +1069,7 @@ async fn listening_data_loved_uses_six_hour_stats_cache_ttl() {
     let rig = AuthRig::new("loved-stats-ttl").await;
     let clock = Arc::new(ManualClock::at(1_790_000_000_000));
     let cache = ProviderCacheStore::new(CacheDb::scratch(), clock.clone());
-    let script = Arc::new(crate::discover_queue::Script {
+    let script = Arc::new(Script {
         loved: vec![LovedTrack {
             name: "Creep".to_owned(),
             artist_name: "Radiohead".to_owned(),

@@ -18,16 +18,17 @@ use droppedneedle_catalog::discover::listening::{PlaylistTrack, UserMusic, Weekl
 use droppedneedle_catalog::discover::services::DiscoverDeps;
 use droppedneedle_kernel::clock::Clock as _;
 use droppedneedle_kernel::db::Db;
-use droppedneedle_providers::Providers;
 use serde_json::{Value, json};
 use utoipa::OpenApi as _;
 
 use crate::common::Probe;
 use crate::common::auth::AuthRig;
-use crate::discover_pool::{album, albums, counted, id, list};
-use crate::discover_queue::{Script, call, discover_deps, discover_routes, insert, seen_now};
-
-const DAY: i64 = 86_400_000;
+pub(crate) use crate::discover_common::seed;
+use crate::discover_common::{
+    DAY, MINUTE, Script, USER, USERS, album, albums, build_pool, call, counted, deps_with,
+    discover_routes, id, insert, list, listens as listens_for, queued, seen_now, taste_artist_sql,
+    taste_build_sql, taste_group_sql,
+};
 
 /// The person's seeds: id tag 1, with their plays (all imported listens)
 /// and weights. The fifth has no plays: it comes from the shelves alone.
@@ -40,10 +41,6 @@ const SEEDS: [(usize, i64, f64); 5] = [
 ];
 /// How many albums the library holds of the fifth seed.
 const SHELF_ALBUMS: usize = 4;
-
-pub(crate) fn seed(n: usize) -> String {
-    id(1, n)
-}
 
 fn seed_name(n: usize) -> String {
     format!("Seed {}", &seed(n)[..8])
@@ -74,49 +71,21 @@ const PICKED: usize = 6;
 
 /// `count` imported listens of `artist`, a minute apart before `at`.
 fn listens(artist: &str, name: &str, count: i64, at: i64) -> String {
-    (0..count)
-        .map(|n| {
-            format!(
-                "INSERT INTO media_imported_listens (user_id, listened_at, artist_mbid, \
-                 artist_name, track_name, imported_at) VALUES ('user-1', {}, '{artist}', \
-                 '{name}', 'Song {n}', {at});",
-                at - 60_000 * (n + 1)
-            )
-        })
-        .collect()
+    listens_for(USER, artist, name, count, at - MINUTE, at)
 }
 
 /// Ada's taste build and history: the five seeds in one group, and three
 /// artists she plays that are not seeds, each with that many listens.
 fn taste(at: i64) -> String {
-    let mut rows = format!(
-        "INSERT INTO auth_users (id, display_name, role, created_at) \
-         VALUES ('user-1', 'Ada', 'user', 0), ('user-2', 'Bob', 'user', 0); \
-         INSERT INTO catalog_taste_builds (user_id, built_at, plays_counted, \
-         imported_listens_counted, artists_played, seeds, incomplete) \
-         VALUES ('user-1', {at}, 0, 83, 8, 5, 0); \
-         INSERT INTO catalog_taste_groups (user_id, group_no, anchor_artist_mbid, \
-         anchor_name, share, recent_share, trend) VALUES ('user-1', 0, '{}', 'Seed', 1.0, \
-         1.0, 'steady');",
-        seed(1)
-    );
+    let mut rows = String::from(USERS)
+        + &taste_build_sql(USER, at, 0, 83, 8, 5, (None, None))
+        + &taste_group_sql(USER, 0, &seed(1), "Seed", 1.0);
     for (n, plays, weight) in SEEDS {
-        rows += &format!(
-            "INSERT INTO catalog_taste_artists (user_id, artist_mbid_lower, artist_mbid, name, \
-             plays, imported_listens, months_active, weight, is_seed, group_no) \
-             VALUES ('user-1', '{id}', '{id}', '{name}', 0, {plays}, 1, {weight}, 1, 0);",
-            id = seed(n),
-            name = seed_name(n),
-        );
+        rows += &taste_artist_sql(USER, &seed(n), &seed_name(n), 0, plays, weight, Some(0));
         rows += &listens(&seed(n), &seed_name(n), plays, at);
     }
     for n in 1..=3 {
-        rows += &format!(
-            "INSERT INTO catalog_taste_artists (user_id, artist_mbid_lower, artist_mbid, name, \
-             plays, imported_listens, months_active, weight, is_seed) \
-             VALUES ('user-1', '{id}', '{id}', 'Known {n}', 0, 2, 1, 0.1, 0);",
-            id = known(n)
-        );
+        rows += &taste_artist_sql(USER, &known(n), &format!("Known {n}"), 0, 2, 0.1, None);
         rows += &listens(&known(n), &format!("Known {n}"), 2, at);
     }
     rows
@@ -302,11 +271,7 @@ impl Rig {
     }
 
     pub(crate) async fn build(&self) {
-        self.deps
-            .pool
-            .run_once("user-1", |_| Ok(()))
-            .await
-            .expect("the pool job runs");
+        build_pool(&self.deps, USER).await;
     }
 
     async fn ranked(&self) -> Vec<String> {
@@ -330,14 +295,7 @@ impl Rig {
 
     /// Whether Ada's pool build is queued, clearing it.
     pub(crate) fn pool_queued(&self) -> bool {
-        let queued: i64 = self.db().one(
-            "SELECT COUNT(*) FROM durable_jobs WHERE kind = 'discover.pool' \
-             AND idempotency_key = 'user-1' AND state = 'queued'",
-            [],
-        );
-        self.db()
-            .exec("DELETE FROM durable_jobs WHERE kind = 'discover.pool'", []);
-        queued > 0
+        queued(self.db(), "discover.pool", USER)
     }
 }
 
@@ -365,10 +323,7 @@ async fn rig_with(name: &str, extra: &str) -> Rig {
         recording_groups: recordings.clone(),
         ..Script::default()
     });
-    let network = Arc::clone(&script);
-    let deps = discover_deps(&rig, &dir, Providers::closed(), move |slot| {
-        *slot = network;
-    });
+    let deps = deps_with(&rig, &dir, script);
     let app = discover_routes(deps.clone());
     let built = Rig {
         rig,

@@ -13,6 +13,7 @@ use droppedneedle_catalog::discover::listening::{
     AlbumRow, ArtistRow, Ask, ListeningData, ListeningNetwork, RankedAlbum, ScoredArtist,
     SourceContext,
 };
+use droppedneedle_catalog::discover::wiring::live_network;
 use droppedneedle_kernel::clock::Clock as _;
 use droppedneedle_kernel::db::{Db, DbError, Lane};
 use droppedneedle_kernel::jobs::queue::JobQueue;
@@ -24,36 +25,12 @@ use droppedneedle_providers::{ProviderEndpoints, Providers, RequestPriority};
 
 use crate::common::Probe;
 use crate::common::auth::AuthRig;
-use crate::discover_queue::{Script, discover_inputs};
-use droppedneedle_catalog::discover::wiring::live_network;
-
-const DAY_MS: i64 = 86_400_000;
-const USER: &str = "user-1";
+use crate::discover_common::{
+    DAY as DAY_MS, Script, USER, discover_inputs, fresh_feed, mbid as mbid_u32, seen_at as seen,
+};
 
 fn mbid(prefix: char, n: u8) -> String {
-    let p = prefix.to_string().repeat(4);
-    format!("{n:08x}-{p}-4{}-8{}-{}", &p[..3], &p[..3], p.repeat(3))
-}
-
-/// `user` was last seen at `at_ms`: their one session was used then.
-async fn seen(db: &Db, user: &str, at_ms: i64) {
-    let user = user.to_owned();
-    db.write(Lane::Foreground, "test.seen", move |tx| {
-        tx.execute(
-            "INSERT OR IGNORE INTO auth_users (id, display_name, role, created_at) \
-             VALUES (?1, ?1, 'user', 0)",
-            [&user],
-        )?;
-        tx.execute(
-            "INSERT INTO auth_tokens (id, user_id, token_hash, issued_at, expires_at, \
-             last_seen_at, revoked) VALUES (?1, ?1, ?1, 0, ?2, ?2, 0) \
-             ON CONFLICT (id) DO UPDATE SET last_seen_at = excluded.last_seen_at",
-            rusqlite::params![user, at_ms],
-        )?;
-        Ok::<_, DbError>(())
-    })
-    .await
-    .expect("seen");
+    mbid_u32(prefix, u32::from(n))
 }
 
 fn neighbour(n: u8, score: f64) -> ScoredArtist {
@@ -350,7 +327,7 @@ async fn nothing_runs_for_a_person_unseen_for_a_week_and_a_request_wakes_it() {
             )
             .due(),
             crate::common::history_store(&rig.rig.platform),
-            crate::discover_queue::fresh_feed(&rig.rig.platform),
+            fresh_feed(&rig.rig.platform),
         ),
     );
     let queued = |db: &Db| -> i64 {

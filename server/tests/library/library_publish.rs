@@ -314,6 +314,60 @@ fn plan_item(
     }
 }
 
+fn plan_bundle(id: impl Into<String>, items: Vec<PlanItem>) -> PlanBundle {
+    PlanBundle {
+        id: id.into(),
+        items,
+        profile_revision: 7,
+        naming_revision: 3,
+        policy_revision: 5,
+        put_back: None,
+        added: None,
+        removal: None,
+        from_match: false,
+        commit_as_undone: false,
+    }
+}
+
+fn sidecar_plan(source_rel: &str, dest_rel: &str, fingerprint: FileFingerprint) -> SidecarPlan {
+    SidecarPlan {
+        source_root: "music".to_owned(),
+        source_rel: source_rel.to_owned(),
+        dest_root: "music".to_owned(),
+        dest_rel: dest_rel.to_owned(),
+        fingerprint,
+        rewritten: None,
+    }
+}
+
+/// Build a `LibrarySetup` over a `Fixture`'s migrated DB with its `music`
+/// root added, on a fixed clock matching the publish tests.
+async fn fixture_library(
+    fix: &Fixture,
+    db: &droppedneedle_kernel::db::Db,
+) -> (
+    droppedneedle_kernel::platform::Platform,
+    droppedneedle_library::wiring::LibrarySetup,
+) {
+    let mut config = droppedneedle_kernel::config::AppConfig::with_root(0, &fix.dir);
+    config.library_db_path = fix.db_path.clone();
+    let platform = crate::common::TestPlatform::on(db, &fix.dir)
+        .config(config)
+        .clock(std::sync::Arc::new(ManualClock::at(60 * 86_400_000)))
+        .build()
+        .await;
+    let (library, _) = crate::common::library::library_at(&platform);
+    library
+        .scans
+        .add_root(
+            Some("music".to_owned()),
+            fix.dir.join("music").to_string_lossy().into_owned(),
+            droppedneedle_library::scan::EffectivePolicy::Automatic,
+        )
+        .expect("root adds");
+    (platform, library)
+}
+
 fn two_track_bundle(fix: &Fixture, kind: PlanKind) -> (PlanBundle, BTreeMap<String, TagDocument>) {
     let dest_a = match kind {
         PlanKind::Move => "organized/a.flac",
@@ -328,28 +382,14 @@ fn two_track_bundle(fix: &Fixture, kind: PlanKind) -> (PlanBundle, BTreeMap<Stri
     let mut item_a = plan_item("track-a", "staging/a.flac", dest_a, fp_a, kind);
     if kind == PlanKind::Move {
         let fp_cover = write_source(fix, "music", "staging/cover.jpg", b"cover-bytes");
-        item_a.sidecars.push(SidecarPlan {
-            source_root: "music".to_string(),
-            source_rel: "staging/cover.jpg".to_string(),
-            dest_root: "music".to_string(),
-            dest_rel: "organized/cover.jpg".to_string(),
-            fingerprint: fp_cover,
-            rewritten: None,
-        });
+        item_a.sidecars.push(sidecar_plan(
+            "staging/cover.jpg",
+            "organized/cover.jpg",
+            fp_cover,
+        ));
     }
     let item_b = plan_item("track-b", "staging/b.flac", dest_b, fp_b, kind);
-    let bundle = PlanBundle {
-        id: "bundle-1".to_string(),
-        items: vec![item_a, item_b],
-        profile_revision: 7,
-        naming_revision: 3,
-        policy_revision: 5,
-        put_back: None,
-        added: None,
-        removal: None,
-        from_match: false,
-        commit_as_undone: false,
-    };
+    let bundle = plan_bundle("bundle-1", vec![item_a, item_b]);
     let mut docs = BTreeMap::new();
     docs.insert("track-a".to_string(), TagDocument::empty());
     docs.insert("track-b".to_string(), TagDocument::empty());
@@ -2375,18 +2415,7 @@ fn generated_files_land_and_go_away_journaled() {
         PlanKind::SamePath,
     );
     item.outputs.push(output.clone());
-    let bundle = PlanBundle {
-        id: "bundle-gen".to_string(),
-        items: vec![item],
-        profile_revision: 7,
-        naming_revision: 3,
-        policy_revision: 5,
-        put_back: None,
-        added: None,
-        removal: None,
-        from_match: false,
-        commit_as_undone: false,
-    };
+    let bundle = plan_bundle("bundle-gen", vec![item]);
     let mut docs = BTreeMap::new();
     docs.insert("track-a".to_string(), TagDocument::empty());
     let (sealed, live) = seal(&bundle);
@@ -2499,18 +2528,7 @@ fn replace_cover(
         }),
         put_back: run.put_back,
     });
-    let bundle = PlanBundle {
-        id: format!("bundle-{name}"),
-        items: vec![item],
-        profile_revision: 7,
-        naming_revision: 3,
-        policy_revision: 5,
-        put_back: None,
-        added: None,
-        removal: None,
-        from_match: false,
-        commit_as_undone: false,
-    };
+    let bundle = plan_bundle(format!("bundle-{name}"), vec![item]);
     let mut docs = BTreeMap::new();
     docs.insert("track-a".to_string(), TagDocument::empty());
     let (sealed, live) = seal(&bundle);
@@ -2765,18 +2783,7 @@ fn interrupted_generated_put_back_is_finished_by_recovery() {
         replaces: None,
         put_back: false,
     });
-    let bundle = PlanBundle {
-        id: "bundle-undo".to_string(),
-        items: vec![item],
-        profile_revision: 7,
-        naming_revision: 3,
-        policy_revision: 5,
-        put_back: None,
-        added: None,
-        removal: None,
-        from_match: false,
-        commit_as_undone: false,
-    };
+    let bundle = plan_bundle("bundle-undo", vec![item]);
     let mut docs = BTreeMap::new();
     docs.insert("track-a".to_string(), TagDocument::empty());
     let (sealed, live) = seal(&bundle);
@@ -4513,18 +4520,7 @@ fn a_remove_only_root_takes_removals_only() {
     );
     item.dest_root = "excluded".to_string();
     item.capabilities.push(Capability::CrossRootMove);
-    let bundle = PlanBundle {
-        id: "bundle-into-excluded".to_string(),
-        items: vec![item],
-        profile_revision: 7,
-        naming_revision: 3,
-        policy_revision: 5,
-        put_back: None,
-        added: None,
-        removal: None,
-        from_match: false,
-        commit_as_undone: false,
-    };
+    let bundle = plan_bundle("bundle-into-excluded", vec![item]);
     let (sealed, live) = seal(&bundle);
     let mut docs = BTreeMap::new();
     docs.insert("track-a".to_string(), TagDocument::empty());
@@ -4579,18 +4575,7 @@ fn unknown_empty_and_multivalued_tags_survive_apply() {
         PlanKind::SamePath,
     );
     item.managed_updates = updates;
-    let bundle = PlanBundle {
-        id: "bundle-preserve".to_string(),
-        items: vec![item],
-        profile_revision: 7,
-        naming_revision: 3,
-        policy_revision: 5,
-        put_back: None,
-        added: None,
-        removal: None,
-        from_match: false,
-        commit_as_undone: false,
-    };
+    let bundle = plan_bundle("bundle-preserve", vec![item]);
     let mut docs = BTreeMap::new();
     docs.insert("track-s".to_string(), before);
     let (sealed, live) = seal(&bundle);
@@ -5213,18 +5198,7 @@ fn retag_bundle(
     let mut item = plan_item("track-s", rel, rel, fingerprint, PlanKind::SamePath);
     item.managed_updates
         .insert(TagTarget::Field(TagField::Title), vec![title.to_string()]);
-    let bundle = PlanBundle {
-        id: id.to_string(),
-        items: vec![item],
-        profile_revision: 7,
-        naming_revision: 3,
-        policy_revision: 5,
-        put_back: None,
-        added: None,
-        removal: None,
-        from_match: false,
-        commit_as_undone: false,
-    };
+    let bundle = plan_bundle(id, vec![item]);
     let mut docs = BTreeMap::new();
     docs.insert("track-s".to_string(), TagDocument::empty());
     (bundle, docs)
@@ -5240,18 +5214,7 @@ fn a_240_byte_file_name_is_published_and_retagged() {
     assert_eq!(long_rel.len() - "organized/".len(), 240);
     let fp = write_fixture_source(&fix, "music", "staging/s.flac", "management_full.flac");
     let item = plan_item("track-s", "staging/s.flac", &long_rel, fp, PlanKind::Move);
-    let bundle = PlanBundle {
-        id: "bundle-long-move".to_string(),
-        items: vec![item],
-        profile_revision: 7,
-        naming_revision: 3,
-        policy_revision: 5,
-        put_back: None,
-        added: None,
-        removal: None,
-        from_match: false,
-        commit_as_undone: false,
-    };
+    let bundle = plan_bundle("bundle-long-move", vec![item]);
     let mut docs = BTreeMap::new();
     docs.insert("track-s".to_string(), TagDocument::empty());
     let (sealed, live) = seal(&bundle);
@@ -5465,18 +5428,7 @@ fn mp3_unknown_frames_survive_publish_staging() {
         PlanKind::SamePath,
     );
     item.format = AudioFormat::Mp3;
-    let bundle = PlanBundle {
-        id: "bundle-mp3".to_string(),
-        items: vec![item],
-        profile_revision: 7,
-        naming_revision: 3,
-        policy_revision: 5,
-        put_back: None,
-        added: None,
-        removal: None,
-        from_match: false,
-        commit_as_undone: false,
-    };
+    let bundle = plan_bundle("bundle-mp3", vec![item]);
     let mut docs = BTreeMap::new();
     docs.insert("track-s".to_string(), TagDocument::empty());
     let (sealed, live) = seal(&bundle);
@@ -5568,515 +5520,521 @@ fn expired_at(fix: &Fixture, track: &str) -> Option<i64> {
 
 /// One expiry pass over `sandbox`'s bins, reading `page` rows at a time.
 fn run_expiry(fix: &Fixture, sandbox: &Sandbox, page: usize) -> publish::expiry::ExpiryReport {
-    publish::expiry::expire(
-        &restart(fix),
-        &publish::expiry::ExpiryPass {
+    expire_with(
+        fix,
+        sandbox,
+        publish::expiry::ExpiryPass {
             retention_days: RETENTION_DAYS,
             now_ms: EXPIRY_NOW_MS,
             page,
             due_before_ms: None,
         },
-        &publish::expiry::ExpiryMemory::default(),
-        &|| Some(sandbox.clone()),
         || (),
-        &|| true,
     )
     .unwrap()
 }
 
-/// A copy past its retention goes with its entry folder and its row is
-/// marked; one inside it stays. A copy someone deleted is marked, as long
-/// as its entry folder is still there.
-#[test]
-fn an_expired_copy_goes_and_a_young_one_stays() {
-    let fix = fixture("expiry-age");
-    let copies = recycle_two(&fix);
-    recycled_at(&fix, "track-a", RECYCLED_OLD);
-    recycled_at(&fix, "track-b", RECYCLED_YOUNG);
-
-    let report = run_expiry(&fix, &fix.sandbox, 200);
-
-    assert_eq!(report.deleted, 1);
-    assert!(!copies["track-a"].parent().unwrap().exists());
-    assert_eq!(expired_at(&fix, "track-a"), Some(EXPIRY_NOW_MS));
-    assert!(copies["track-b"].is_file());
-    assert_eq!(expired_at(&fix, "track-b"), None);
-
-    std::fs::remove_file(&copies["track-b"]).unwrap();
-    recycled_at(&fix, "track-b", RECYCLED_OLD);
-    let report = run_expiry(&fix, &fix.sandbox, 200);
-    assert_eq!(report.gone, 1);
-    assert_eq!(expired_at(&fix, "track-b"), Some(EXPIRY_NOW_MS));
-    assert!(!copies["track-b"].parent().unwrap().exists());
-}
-
-/// An empty bin folder may be a share that is not mounted: a copy whose
-/// entry folder is gone counts as gone only while the bin shows another
-/// entry, and until then its row is left for a later pass. The bin is
-/// looked at again under the lock, so one that empties between the first
-/// look and the lock proves nothing gone. What proves a copy gone is read
-/// before the pass deletes anything, so a pass that deletes the last other
-/// entry still marks the gone copy beside it.
-#[test]
-fn a_copy_counts_as_gone_only_while_its_bin_shows_other_entries() {
-    let case = "every entry gone";
-    let fix = fixture("expiry-unmounted");
-    let copies = recycle_two(&fix);
-    recycled_at(&fix, "track-a", RECYCLED_OLD);
-    recycled_at(&fix, "track-b", RECYCLED_OLD);
-    for copy in copies.values() {
-        std::fs::remove_dir_all(copy.parent().unwrap()).unwrap();
-    }
-    let report = run_expiry(&fix, &fix.sandbox, 200);
-    assert_eq!(report.waited, 2, "{case}");
-    assert_eq!(expired_at(&fix, "track-a"), None, "{case}");
-    assert_eq!(expired_at(&fix, "track-b"), None, "{case}");
-    let case = "every entry gone, then another entry shows";
-    std::fs::create_dir_all(fix.dir.join("bin/29990101T000000-0a0b0c0d")).unwrap();
-    run_expiry(&fix, &fix.sandbox, 200);
-    assert_eq!(expired_at(&fix, "track-a"), Some(EXPIRY_NOW_MS), "{case}");
-    assert_eq!(expired_at(&fix, "track-b"), Some(EXPIRY_NOW_MS), "{case}");
-
-    let case = "the other entry goes before the lock";
-    let fix = fixture("expiry-unmounted-late");
-    let copies = recycle_two(&fix);
-    recycled_at(&fix, "track-a", RECYCLED_OLD);
-    recycled_at(&fix, "track-b", RECYCLED_YOUNG);
-    std::fs::remove_dir_all(copies["track-a"].parent().unwrap()).unwrap();
-    let other = copies["track-b"].parent().unwrap().to_path_buf();
-    let aside = fix.dir.join("aside");
-    let report = publish::expiry::expire(
-        &restart(&fix),
-        &publish::expiry::ExpiryPass {
-            retention_days: RETENTION_DAYS,
-            now_ms: EXPIRY_NOW_MS,
-            page: 200,
-            due_before_ms: None,
-        },
-        &publish::expiry::ExpiryMemory::default(),
-        &|| Some(fix.sandbox.clone()),
-        || {
-            let _ = std::fs::rename(&other, &aside);
-        },
-        &|| true,
-    )
-    .unwrap();
-    assert_eq!(report.waited, 1, "{case}");
-    assert_eq!(report.gone, 0, "{case}");
-    assert_eq!(expired_at(&fix, "track-a"), None, "{case}");
-
-    let case = "the pass deletes the last other entry";
-    let fix = fixture("expiry-gone-and-due");
-    let copies = recycle_two(&fix);
-    recycled_at(&fix, "track-a", RECYCLED_OLD);
-    recycled_at(&fix, "track-b", RECYCLED_OLD + 10.0);
-    std::fs::remove_dir_all(copies["track-b"].parent().unwrap()).unwrap();
-    let report = publish::expiry::expire(
-        &restart(&fix),
-        &publish::expiry::ExpiryPass {
-            retention_days: 0,
-            now_ms: EXPIRY_NOW_MS,
-            page: 200,
-            due_before_ms: Some(EXPIRY_NOW_MS),
-        },
-        &publish::expiry::ExpiryMemory::default(),
-        &|| Some(fix.sandbox.clone()),
-        || (),
-        &|| true,
-    )
-    .unwrap();
-    assert_eq!((report.deleted, report.gone), (1, 1), "{case}");
-    assert!(!copies["track-a"].exists(), "{case}");
-    assert_eq!(expired_at(&fix, "track-a"), Some(EXPIRY_NOW_MS), "{case}");
-    assert_eq!(expired_at(&fix, "track-b"), Some(EXPIRY_NOW_MS), "{case}");
-}
-
-/// A removed file edited in place before it reached the bin, keeping its
-/// size and modified time, is binned as it is now. Once due, that copy
-/// goes: what the bin holds is compared with the bytes it received.
-#[test]
-fn a_file_edited_before_it_was_binned_expires_when_due() {
-    let fix = fixture("expiry-edited-before-bin");
-    write_fixture_source(&fix, "music", "staging/a.flac", "management_full.flac");
-    let bundle = removal_bundle(
-        &fix,
-        &fix.sandbox,
-        "music",
-        &[("track-a", "staging/a.flac")],
-    );
-    let (sealed, live) = seal(&bundle);
-    let mut publisher = open_publisher(&fix);
-    publisher.set_crash_point(Some(CrashPoint::AfterCatalogCommit));
-    assert!(matches!(
-        publisher.publish(&sealed, &live, &BTreeMap::new()),
-        Err(PublishError::InjectedCrash(_))
-    ));
-    drop(publisher);
-    let hidden = hidden_leftovers(&fix.dir.join("music"));
-    assert_eq!(hidden.len(), 1);
-    edit_keeping_size_and_mtime(&hidden[0]);
-    reconcile(&restart(&fix), &fix.sandbox).unwrap();
-    let binned = files_under(&fix.dir.join("bin"));
-    assert_eq!(binned.len(), 1, "the edited file is in the bin");
-    recycled_at(&fix, "track-a", RECYCLED_OLD);
-
-    let report = run_expiry(&fix, &fix.sandbox, 200);
-
-    assert_eq!((report.deleted, report.changed), (1, 0));
-    assert!(!binned[0].exists());
-    assert_eq!(expired_at(&fix, "track-a"), Some(EXPIRY_NOW_MS));
-}
-
-/// A copy is stamped when it lands in the bin, not when its removal
-/// began: an Empty confirmed while a removal was still running, before it
-/// had written any row, keeps that removal's files.
-#[test]
-fn an_empty_keeps_files_that_landed_after_its_confirm() {
-    let fix = fixture("empty-in-flight");
-    write_source(&fix, "music", "staging/a.flac", b"removed while confirming");
-    let bundle = removal_bundle(
-        &fix,
-        &fix.sandbox,
-        "music",
-        &[("track-a", "staging/a.flac")],
-    );
-    let (sealed, live) = seal(&bundle);
-    let clock = ManualClock::at(DAY_50_MS);
-    let mut publisher = Publisher::new(
-        fix.sandbox.clone(),
-        restart(&fix),
-        FixedSpace(u64::MAX),
-        jobs(&restart(&fix)),
-        std::sync::Arc::new(clock.clone()),
-        blobs(&fix),
-    );
-    let confirmed = DAY_50_MS + 1_000;
-    let landing = clock.clone();
-    publisher.set_before_set_aside(Some(Box::new(move |_| landing.set(DAY_50_MS + 2_000))));
-    let outcome = publisher.publish(&sealed, &live, &BTreeMap::new());
-    assert_eq!(outcome.unwrap(), PublishOutcome::Committed);
-    let binned = files_under(&fix.dir.join("bin"));
-    assert_eq!(binned.len(), 1);
-
-    let report = publish::expiry::expire(
-        &restart(&fix),
-        &publish::expiry::ExpiryPass {
-            retention_days: 0,
-            now_ms: DAY_50_MS + 3_000,
-            page: 200,
-            due_before_ms: Some(confirmed),
-        },
-        &publish::expiry::ExpiryMemory::default(),
-        &|| Some(fix.sandbox.clone()),
-        || (),
-        &|| true,
-    )
-    .unwrap();
-
-    assert_eq!(report.deleted, 0);
-    assert!(binned[0].is_file());
-    assert_eq!(expired_at(&fix, "track-a"), None);
-}
-
-/// A pass that deletes copies and stops before their marks are written (a
-/// crash, a failed write) leaves their entry folders: the next pass finds
-/// the copies gone there and marks their rows.
-#[test]
-fn copies_deleted_before_a_crash_are_marked_by_the_next_pass() {
-    let fix = fixture("expiry-crash-before-mark");
-    let copies = recycle_two(&fix);
-    recycled_at(&fix, "track-a", RECYCLED_OLD);
-    recycled_at(&fix, "track-b", RECYCLED_OLD);
-    // The mark fails the way a crash before it would: nothing is written.
-    open_db(&fix)
-        .execute_batch(
-            "CREATE TRIGGER no_marks BEFORE UPDATE OF expired_at \
-             ON library_publish_replacements BEGIN SELECT RAISE(ABORT, 'no marks'); END;",
-        )
-        .unwrap();
-    let memory = publish::expiry::ExpiryMemory::default();
-    let pass = publish::expiry::ExpiryPass {
-        retention_days: RETENTION_DAYS,
-        now_ms: EXPIRY_NOW_MS,
-        page: 200,
-        due_before_ms: None,
-    };
-    let first = publish::expiry::expire(
-        &restart(&fix),
+fn expire_with(
+    fix: &Fixture,
+    sandbox: &Sandbox,
+    pass: publish::expiry::ExpiryPass,
+    before_lock: impl Fn(),
+) -> Result<publish::expiry::ExpiryReport, PublishError> {
+    publish::expiry::expire(
+        &restart(fix),
         &pass,
-        &memory,
-        &|| Some(fix.sandbox.clone()),
-        || (),
+        &publish::expiry::ExpiryMemory::default(),
+        &|| Some(sandbox.clone()),
+        before_lock,
         &|| true,
-    );
-    assert!(first.is_err(), "the marks were not written");
-    assert!(copies.values().all(|copy| !copy.exists()));
-    assert_eq!(expired_at(&fix, "track-a"), None);
-    open_db(&fix)
-        .execute_batch("DROP TRIGGER no_marks")
-        .unwrap();
-
-    // A restart: nothing is remembered.
-    let report = run_expiry(&fix, &fix.sandbox, 200);
-
-    assert_eq!(report.gone, 2);
-    assert_eq!(expired_at(&fix, "track-a"), Some(EXPIRY_NOW_MS));
-    assert_eq!(expired_at(&fix, "track-b"), Some(EXPIRY_NOW_MS));
-    assert!(copies.values().all(|copy| !copy.parent().unwrap().exists()));
+    )
 }
 
-/// A copy edited in the bin after it landed, keeping its size and
-/// modified time, is kept: the change time it got no longer matches the
-/// identity recorded when it landed, and its bytes are not the ones read.
+/// Recycle-bin expiry lifecycle and safety rules: retention cutoff, deleted
+/// entries, unmounted-bin protection (including racing before lock and
+/// deleting the last other entry), pre-bin and post-bin edits, Empty confirm
+/// racing in-flight removals, crash before marking expired_at, outside-bin
+/// and symlink safety, active put-back hold, untracked legacy entry pruning,
+/// and v2 bin marker gating.
 #[test]
-fn a_copy_edited_in_the_bin_after_it_landed_is_kept() {
-    let fix = fixture("expiry-edited-in-bin");
-    let copies = recycle_two(&fix);
-    recycled_at(&fix, "track-a", RECYCLED_OLD);
-    edit_keeping_size_and_mtime(&copies["track-a"]);
-    let edited = std::fs::read(&copies["track-a"]).unwrap();
+fn recycle_bin_expiry_lifecycle_and_safety_matrix() {
+    // 1. Expired copy goes with its entry folder, young stays, user-deleted copy marked gone.
+    {
+        let case = "expired_goes_young_stays_and_deleted_marked_gone";
+        let fix = fixture("expiry-age");
+        let copies = recycle_two(&fix);
+        recycled_at(&fix, "track-a", RECYCLED_OLD);
+        recycled_at(&fix, "track-b", RECYCLED_YOUNG);
 
-    let report = run_expiry(&fix, &fix.sandbox, 200);
+        let report = run_expiry(&fix, &fix.sandbox, 200);
+        assert_eq!(report.deleted, 1, "{case}");
+        assert!(!copies["track-a"].parent().unwrap().exists(), "{case}");
+        assert_eq!(expired_at(&fix, "track-a"), Some(EXPIRY_NOW_MS), "{case}");
+        assert!(copies["track-b"].is_file(), "{case}");
+        assert_eq!(expired_at(&fix, "track-b"), None, "{case}");
 
-    assert_eq!(report.changed, 1);
-    assert_eq!(std::fs::read(&copies["track-a"]).unwrap(), edited);
-    assert_eq!(expired_at(&fix, "track-a"), None);
-    assert!(!copies["track-b"].exists(), "the unchanged copy goes");
-}
+        std::fs::remove_file(&copies["track-b"]).unwrap();
+        recycled_at(&fix, "track-b", RECYCLED_OLD);
+        let report = run_expiry(&fix, &fix.sandbox, 200);
+        assert_eq!(report.gone, 1, "{case}");
+        assert_eq!(expired_at(&fix, "track-b"), Some(EXPIRY_NOW_MS), "{case}");
+        assert!(!copies["track-b"].parent().unwrap().exists(), "{case}");
+    }
 
-/// A copy in a bin that is no longer set is kept, and does not hold up a
-/// due copy behind it, however small the page. A copy reached through a
-/// link below the bin is kept, and what the link leads to is untouched.
-#[test]
-fn copies_outside_the_current_bins_or_below_a_link_are_kept() {
-    let fix = fixture("expiry-old-bin");
-    let copies = recycle_two(&fix);
-    let entry = copies["track-a"].parent().unwrap();
-    let moved = fix.dir.join("old-bin").join(entry.file_name().unwrap());
-    std::fs::create_dir_all(fix.dir.join("old-bin")).unwrap();
-    std::fs::rename(entry, &moved).unwrap();
-    let moved_copy = moved.join(copies["track-a"].file_name().unwrap());
-    open_db(&fix)
-        .execute(
-            "UPDATE library_publish_replacements SET recycle_to = ?1 \
-             WHERE replaced_track_id = 'track-a'",
-            [moved_copy.to_string_lossy()],
+    // 2. Unmounted-bin guard: empty bin waits until another entry shows, re-checks under lock,
+    //    and records proof before deleting the last other entry.
+    {
+        let case = "unmounted_bin_every_entry_gone";
+        let fix = fixture("expiry-unmounted");
+        let copies = recycle_two(&fix);
+        recycled_at(&fix, "track-a", RECYCLED_OLD);
+        recycled_at(&fix, "track-b", RECYCLED_OLD);
+        for copy in copies.values() {
+            std::fs::remove_dir_all(copy.parent().unwrap()).unwrap();
+        }
+        let report = run_expiry(&fix, &fix.sandbox, 200);
+        assert_eq!(report.waited, 2, "{case}");
+        assert_eq!(expired_at(&fix, "track-a"), None, "{case}");
+        assert_eq!(expired_at(&fix, "track-b"), None, "{case}");
+
+        let case = "unmounted_bin_other_entry_shows";
+        std::fs::create_dir_all(fix.dir.join("bin/29990101T000000-0a0b0c0d")).unwrap();
+        run_expiry(&fix, &fix.sandbox, 200);
+        assert_eq!(expired_at(&fix, "track-a"), Some(EXPIRY_NOW_MS), "{case}");
+        assert_eq!(expired_at(&fix, "track-b"), Some(EXPIRY_NOW_MS), "{case}");
+
+        let case = "unmounted_bin_other_goes_before_lock";
+        let fix = fixture("expiry-unmounted-late");
+        let copies = recycle_two(&fix);
+        recycled_at(&fix, "track-a", RECYCLED_OLD);
+        recycled_at(&fix, "track-b", RECYCLED_YOUNG);
+        std::fs::remove_dir_all(copies["track-a"].parent().unwrap()).unwrap();
+        let other = copies["track-b"].parent().unwrap().to_path_buf();
+        let aside = fix.dir.join("aside");
+        let report = expire_with(
+            &fix,
+            &fix.sandbox,
+            publish::expiry::ExpiryPass {
+                retention_days: RETENTION_DAYS,
+                now_ms: EXPIRY_NOW_MS,
+                page: 200,
+                due_before_ms: None,
+            },
+            || {
+                let _ = std::fs::rename(&other, &aside);
+            },
         )
         .unwrap();
-    recycled_at(&fix, "track-a", RECYCLED_OLD - 10.0);
-    recycled_at(&fix, "track-b", RECYCLED_OLD);
+        assert_eq!((report.waited, report.gone), (1, 0), "{case}");
+        assert_eq!(expired_at(&fix, "track-a"), None, "{case}");
 
-    run_expiry(&fix, &fix.sandbox, 1);
-
-    assert!(moved_copy.is_file(), "a bin no longer set is left alone");
-    assert_eq!(expired_at(&fix, "track-a"), None);
-    assert!(!copies["track-b"].exists(), "the due copy behind it goes");
-
-    let fix = fixture("expiry-link");
-    let copies = recycle_two(&fix);
-    recycled_at(&fix, "track-a", RECYCLED_OLD);
-    let entry = copies["track-a"].parent().unwrap();
-    let elsewhere = fix.dir.join("elsewhere");
-    std::fs::create_dir_all(&elsewhere).unwrap();
-    let target = elsewhere.join(copies["track-a"].file_name().unwrap());
-    std::fs::rename(&copies["track-a"], &target).unwrap();
-    std::fs::remove_dir(entry).unwrap();
-    std::os::unix::fs::symlink(&elsewhere, entry).unwrap();
-
-    run_expiry(&fix, &fix.sandbox, 200);
-
-    assert_eq!(std::fs::read(&target).unwrap(), b"first removed file");
-    assert_eq!(expired_at(&fix, "track-a"), None);
-}
-
-/// A copy a put-back still holds stays until the put-back is done.
-#[test]
-fn a_copy_a_put_back_holds_is_kept() {
-    let fix = fixture("expiry-put-back");
-    let copies = recycle_two(&fix);
-    recycled_at(&fix, "track-a", RECYCLED_OLD);
-    open_db(&fix)
-        .execute_batch(
-            "INSERT INTO library_publish_journal (id, bundle_id, kind, dest_root, dest_rel, \
-             staged, staged_sha256, track_id, state) VALUES ('pb-putback-000', 'pb', \
-             'put_back', 'music', 'staging/a.flac', '.dn-pb', 'x', 'track-a', 'staged')",
+        let case = "unmounted_bin_deletes_last_other_entry";
+        let fix = fixture("expiry-gone-and-due");
+        let copies = recycle_two(&fix);
+        recycled_at(&fix, "track-a", RECYCLED_OLD);
+        recycled_at(&fix, "track-b", RECYCLED_OLD + 10.0);
+        std::fs::remove_dir_all(copies["track-b"].parent().unwrap()).unwrap();
+        let report = expire_with(
+            &fix,
+            &fix.sandbox,
+            publish::expiry::ExpiryPass {
+                retention_days: 0,
+                now_ms: EXPIRY_NOW_MS,
+                page: 200,
+                due_before_ms: Some(EXPIRY_NOW_MS),
+            },
+            || (),
         )
         .unwrap();
-
-    run_expiry(&fix, &fix.sandbox, 200);
-    assert!(copies["track-a"].is_file());
-    assert_eq!(expired_at(&fix, "track-a"), None);
-
-    open_db(&fix)
-        .execute_batch(
-            "UPDATE library_publish_journal SET state = 'cleaned' WHERE id = 'pb-putback-000'",
-        )
-        .unwrap();
-    run_expiry(&fix, &fix.sandbox, 200);
-    assert!(!copies["track-a"].exists());
-}
-
-/// Entries no row names keep the old rule, narrowed: a folder named like
-/// ours and past the retention by its name loses its plain files, then
-/// itself. One holding anything else, or named otherwise, is kept, and so
-/// is any entry a row names.
-#[test]
-fn old_entries_no_row_names_lose_only_their_plain_files() {
-    let fix = fixture("expiry-legacy");
-    let copies = recycle_two(&fix);
-    recycled_at(&fix, "track-a", RECYCLED_YOUNG);
-    recycled_at(&fix, "track-b", RECYCLED_YOUNG);
-    let bin = fix.dir.join("bin");
-    let plain = bin.join("20200101T000000-0a1b2c3d");
-    let nested = bin.join("20200101T000000-1a2b3c4d");
-    let foreign = bin.join("20200101T000000-notours");
-    let young = bin.join("20960920T000000-2a2b2c2d");
-    for dir in [&plain, &nested.join("sub"), &foreign, &young] {
-        std::fs::create_dir_all(dir).unwrap();
+        assert_eq!((report.deleted, report.gone), (1, 1), "{case}");
+        assert!(!copies["track-a"].exists(), "{case}");
+        assert_eq!(expired_at(&fix, "track-a"), Some(EXPIRY_NOW_MS), "{case}");
+        assert_eq!(expired_at(&fix, "track-b"), Some(EXPIRY_NOW_MS), "{case}");
     }
-    std::fs::write(plain.join("old.flac"), b"old").unwrap();
-    std::fs::write(nested.join("sub/old.flac"), b"old").unwrap();
-    std::fs::write(foreign.join("old.flac"), b"old").unwrap();
-    std::fs::write(young.join("young.flac"), b"young").unwrap();
 
-    let report = run_expiry(&fix, &fix.sandbox, 200);
-
-    assert_eq!(report.legacy_deleted, 1);
-    assert!(!plain.exists());
-    assert!(nested.join("sub/old.flac").is_file());
-    assert!(foreign.join("old.flac").is_file());
-    assert!(young.join("young.flac").is_file());
-    assert!(copies.values().all(|copy| copy.is_file()));
-}
-
-/// The old entries v2 left in its bin are deleted by their date only once
-/// the bin is marked: a pass over the folder before any removal or upgrade
-/// marked it keeps an entry past the retention, so the first use still
-/// finds them and marks the folder. The next pass deletes it.
-#[test]
-fn a_v2_bin_keeps_its_old_entries_until_it_is_marked() {
-    use droppedneedle_library::scan::models::EffectivePolicy;
-    use droppedneedle_library::scan::roots::{LibraryRoot, RootRegistry};
-    use publish::bin::{BIN_MARKER, record_v2_path};
-
-    let fix = fixture("bin-v2-expiry");
-    let vault = fix.dir.join("vault");
-    std::fs::create_dir_all(vault.join("bin")).unwrap();
-    let bin = std::fs::canonicalize(vault.join("bin")).unwrap();
-    let configured = bin.display().to_string();
-    let old = bin.join("20200101T000000-0a1b2c3d");
-    std::fs::create_dir(&old).unwrap();
-    std::fs::write(old.join("old.flac"), b"v2-binned-file").unwrap();
-    let db = restart(&fix);
-    let mut conn = open_db(&fix);
-    let tx = conn.transaction().unwrap();
-    record_v2_path(&tx, &configured, 1).unwrap();
-    tx.commit().unwrap();
-    let (_runtime, _platform, bins) = bin_source(&fix, &db, &configured);
-    let (library, resolved) = fixture_roots(&fix);
-    let registry = RootRegistry::new(
-        library
-            .iter()
-            .map(|root| LibraryRoot::new(&root.id, root.dir.clone(), EffectivePolicy::Automatic))
-            .collect(),
-        true,
-        "rev-1",
-    );
-    let pruned = || {
-        let mut roots = library.clone();
-        roots.extend(bins.for_expiry(&registry).unwrap().0);
-        Sandbox::new(roots).unwrap()
-    };
-
-    let report = run_expiry(&fix, &pruned(), 200);
-    assert_eq!(report.legacy_deleted, 0);
-    assert!(old.join("old.flac").is_file(), "the old entry stays");
-    assert!(!bin.join(BIN_MARKER).exists(), "expiry marks nothing");
-
-    assert!(
-        bins.current_over(&resolved).is_ok(),
-        "its first use marks it"
-    );
-    let report = run_expiry(&fix, &pruned(), 200);
-    assert_eq!(report.legacy_deleted, 1);
-    assert!(!old.exists());
-}
-
-/// Expiry never deletes from a bin that is `/`, is or holds a download
-/// folder, or holds a library folder, a library folder's own `.recycle`
-/// included. A bin beside them, or inside a download folder, is used.
-#[test]
-fn expiry_never_prunes_a_bin_over_downloads_or_a_library() {
-    let scratch = ScratchDir::new("expiry-guard");
-    let dir = scratch.to_path_buf();
-    let music = dir.join("music");
-    let staging = music.join(".recycle/staging");
-    let complete = dir.join("downloads/complete");
-    for folder in [&staging, &complete, &dir.join("bin")] {
-        std::fs::create_dir_all(folder).unwrap();
-    }
-    let bins = vec![
-        Root::bin("root", "/"),
-        Root::bin("staging", staging.clone()),
-        Root::bin("holds-downloads", dir.join("downloads")),
-        Root::bin("holds-library", dir.clone()),
-        Root::recycle_of("music", &music),
-        Root::bin("inside-downloads", complete.join("bin")),
-        Root::bin("beside", dir.join("bin")),
-    ];
-    let (kept, dropped) = publish::bin::expiry_guard(
-        bins,
-        &[Root::library("music", music.clone())],
-        &[staging, complete],
-        &[],
-    );
-    let kept: Vec<&str> = kept.iter().map(|bin| bin.id.as_str()).collect();
-    assert_eq!(kept, ["inside-downloads", "beside"]);
-    assert_eq!(dropped.len(), 5);
-}
-
-/// slskd's downloads and incomplete folders are download folders: a
-/// configured bin inside either is not used.
-#[test]
-fn a_bin_inside_slskds_folders_is_refused() {
-    use droppedneedle_kernel::runtime_config::secret_sections::SlskdConnection;
-    use publish::bin::BinRefusal;
-
-    let scratch = ScratchDir::new("bin-slskd");
-    let dir = scratch.to_path_buf();
-    let (music, downloads, incomplete) = (
-        dir.join("music"),
-        dir.join("slskd/downloads"),
-        dir.join("slskd/incomplete"),
-    );
-    for folder in [&music, &downloads, &incomplete] {
-        std::fs::create_dir_all(folder).unwrap();
-    }
-    let store = crate::common::config_store(&dir);
-    store
-        .save_secret_blocking(SlskdConnection {
-            url: "http://slskd.invalid:5030".to_owned(),
-            slskd_incomplete_mount: incomplete.to_string_lossy().into_owned(),
-            ..SlskdConnection::default()
-        })
-        .unwrap();
-    let guard = droppedneedle_acquire::wiring::recycle_guard(
-        &store,
-        dir.join("imports"),
-        downloads.clone(),
-        dir.join("plugins"),
-    );
-    let trees = guard().expect("the download settings read");
-    let library = [Root::library("music", music)];
-
-    for bin in [incomplete.join("bin"), downloads.join("bin")] {
-        let choice = choose_bins(&bin.to_string_lossy(), &library, &trees).unwrap();
-        assert_eq!(
-            choice.refused,
-            Some(BinRefusal::OverlapsDownloads),
-            "{}",
-            bin.display()
+    // 3. A removed file edited in place before reaching the bin expires cleanly once due.
+    {
+        let case = "edited_before_bin_expires_when_due";
+        let fix = fixture("expiry-edited-before-bin");
+        write_fixture_source(&fix, "music", "staging/a.flac", "management_full.flac");
+        let bundle = removal_bundle(
+            &fix,
+            &fix.sandbox,
+            "music",
+            &[("track-a", "staging/a.flac")],
         );
+        let (sealed, live) = seal(&bundle);
+        let mut publisher = open_publisher(&fix);
+        publisher.set_crash_point(Some(CrashPoint::AfterCatalogCommit));
+        assert!(
+            matches!(
+                publisher.publish(&sealed, &live, &BTreeMap::new()),
+                Err(PublishError::InjectedCrash(_))
+            ),
+            "{case}"
+        );
+        drop(publisher);
+        let hidden = hidden_leftovers(&fix.dir.join("music"));
+        assert_eq!(hidden.len(), 1, "{case}");
+        edit_keeping_size_and_mtime(&hidden[0]);
+        reconcile(&restart(&fix), &fix.sandbox).unwrap();
+        let binned = files_under(&fix.dir.join("bin"));
+        assert_eq!(binned.len(), 1, "{case}: the edited file is in the bin");
+        recycled_at(&fix, "track-a", RECYCLED_OLD);
+
+        let report = run_expiry(&fix, &fix.sandbox, 200);
+        assert_eq!((report.deleted, report.changed), (1, 0), "{case}");
+        assert!(!binned[0].exists(), "{case}");
+        assert_eq!(expired_at(&fix, "track-a"), Some(EXPIRY_NOW_MS), "{case}");
+    }
+
+    // 4. Empty confirmed while a removal is in flight keeps files stamped after confirmation.
+    {
+        let case = "empty_confirm_keeps_in_flight_removal";
+        let fix = fixture("empty-in-flight");
+        write_source(&fix, "music", "staging/a.flac", b"removed while confirming");
+        let bundle = removal_bundle(
+            &fix,
+            &fix.sandbox,
+            "music",
+            &[("track-a", "staging/a.flac")],
+        );
+        let (sealed, live) = seal(&bundle);
+        let clock = ManualClock::at(DAY_50_MS);
+        let mut publisher = Publisher::new(
+            fix.sandbox.clone(),
+            restart(&fix),
+            FixedSpace(u64::MAX),
+            jobs(&restart(&fix)),
+            std::sync::Arc::new(clock.clone()),
+            blobs(&fix),
+        );
+        let confirmed = DAY_50_MS + 1_000;
+        let landing = clock.clone();
+        publisher.set_before_set_aside(Some(Box::new(move |_| landing.set(DAY_50_MS + 2_000))));
+        assert_eq!(
+            publisher.publish(&sealed, &live, &BTreeMap::new()).unwrap(),
+            PublishOutcome::Committed,
+            "{case}"
+        );
+        let binned = files_under(&fix.dir.join("bin"));
+        assert_eq!(binned.len(), 1, "{case}");
+
+        let report = expire_with(
+            &fix,
+            &fix.sandbox,
+            publish::expiry::ExpiryPass {
+                retention_days: 0,
+                now_ms: DAY_50_MS + 3_000,
+                page: 200,
+                due_before_ms: Some(confirmed),
+            },
+            || (),
+        )
+        .unwrap();
+        assert_eq!(report.deleted, 0, "{case}");
+        assert!(binned[0].is_file(), "{case}");
+        assert_eq!(expired_at(&fix, "track-a"), None, "{case}");
+    }
+
+    // 5. Copies deleted before a crash leave entry folders and are marked gone on the next pass.
+    {
+        let case = "crash_before_mark_marked_on_next_pass";
+        let fix = fixture("expiry-crash-before-mark");
+        let copies = recycle_two(&fix);
+        recycled_at(&fix, "track-a", RECYCLED_OLD);
+        recycled_at(&fix, "track-b", RECYCLED_OLD);
+        open_db(&fix)
+            .execute_batch(
+                "CREATE TRIGGER no_marks BEFORE UPDATE OF expired_at \
+                 ON library_publish_replacements BEGIN SELECT RAISE(ABORT, 'no marks'); END;",
+            )
+            .unwrap();
+        let first = expire_with(
+            &fix,
+            &fix.sandbox,
+            publish::expiry::ExpiryPass {
+                retention_days: RETENTION_DAYS,
+                now_ms: EXPIRY_NOW_MS,
+                page: 200,
+                due_before_ms: None,
+            },
+            || (),
+        );
+        assert!(first.is_err(), "{case}: the marks were not written");
+        assert!(copies.values().all(|copy| !copy.exists()), "{case}");
+        assert_eq!(expired_at(&fix, "track-a"), None, "{case}");
+        open_db(&fix)
+            .execute_batch("DROP TRIGGER no_marks")
+            .unwrap();
+
+        let report = run_expiry(&fix, &fix.sandbox, 200);
+        assert_eq!(report.gone, 2, "{case}");
+        assert_eq!(expired_at(&fix, "track-a"), Some(EXPIRY_NOW_MS), "{case}");
+        assert_eq!(expired_at(&fix, "track-b"), Some(EXPIRY_NOW_MS), "{case}");
+        assert!(
+            copies.values().all(|copy| !copy.parent().unwrap().exists()),
+            "{case}"
+        );
+    }
+
+    // 6. A copy edited in the bin after landing (keeping size and mtime) is kept.
+    {
+        let case = "edited_in_bin_after_landing_is_kept";
+        let fix = fixture("expiry-edited-in-bin");
+        let copies = recycle_two(&fix);
+        recycled_at(&fix, "track-a", RECYCLED_OLD);
+        edit_keeping_size_and_mtime(&copies["track-a"]);
+        let edited = std::fs::read(&copies["track-a"]).unwrap();
+
+        let report = run_expiry(&fix, &fix.sandbox, 200);
+        assert_eq!(report.changed, 1, "{case}");
+        assert_eq!(std::fs::read(&copies["track-a"]).unwrap(), edited, "{case}");
+        assert_eq!(expired_at(&fix, "track-a"), None, "{case}");
+        assert!(
+            !copies["track-b"].exists(),
+            "{case}: the unchanged copy goes"
+        );
+    }
+
+    // 7. Copies in an old bin or behind a symlink stay untouched without stalling later due copies.
+    {
+        let case = "outside_current_bin_is_kept";
+        let fix = fixture("expiry-old-bin");
+        let copies = recycle_two(&fix);
+        let entry = copies["track-a"].parent().unwrap();
+        let moved = fix.dir.join("old-bin").join(entry.file_name().unwrap());
+        std::fs::create_dir_all(fix.dir.join("old-bin")).unwrap();
+        std::fs::rename(entry, &moved).unwrap();
+        let moved_copy = moved.join(copies["track-a"].file_name().unwrap());
+        open_db(&fix)
+            .execute(
+                "UPDATE library_publish_replacements SET recycle_to = ?1 \
+                 WHERE replaced_track_id = 'track-a'",
+                [moved_copy.to_string_lossy()],
+            )
+            .unwrap();
+        recycled_at(&fix, "track-a", RECYCLED_OLD - 10.0);
+        recycled_at(&fix, "track-b", RECYCLED_OLD);
+
+        run_expiry(&fix, &fix.sandbox, 1);
+        assert!(moved_copy.is_file(), "{case}: old bin left alone");
+        assert_eq!(expired_at(&fix, "track-a"), None, "{case}");
+        assert!(
+            !copies["track-b"].exists(),
+            "{case}: due copy behind it goes"
+        );
+
+        let case = "symlink_entry_is_kept";
+        let fix = fixture("expiry-link");
+        let copies = recycle_two(&fix);
+        recycled_at(&fix, "track-a", RECYCLED_OLD);
+        let entry = copies["track-a"].parent().unwrap();
+        let elsewhere = fix.dir.join("elsewhere");
+        std::fs::create_dir_all(&elsewhere).unwrap();
+        let target = elsewhere.join(copies["track-a"].file_name().unwrap());
+        std::fs::rename(&copies["track-a"], &target).unwrap();
+        std::fs::remove_dir(entry).unwrap();
+        std::os::unix::fs::symlink(&elsewhere, entry).unwrap();
+
+        run_expiry(&fix, &fix.sandbox, 200);
+        assert_eq!(
+            std::fs::read(&target).unwrap(),
+            b"first removed file",
+            "{case}"
+        );
+        assert_eq!(expired_at(&fix, "track-a"), None, "{case}");
+    }
+
+    // 8. A copy held by an active put-back stays until the journal reaches cleaned.
+    {
+        let case = "put_back_held_copy_kept_until_cleaned";
+        let fix = fixture("expiry-put-back");
+        let copies = recycle_two(&fix);
+        recycled_at(&fix, "track-a", RECYCLED_OLD);
+        open_db(&fix)
+            .execute_batch(
+                "INSERT INTO library_publish_journal (id, bundle_id, kind, dest_root, dest_rel, \
+                 staged, staged_sha256, track_id, state) VALUES ('pb-putback-000', 'pb', \
+                 'put_back', 'music', 'staging/a.flac', '.dn-pb', 'x', 'track-a', 'staged')",
+            )
+            .unwrap();
+
+        run_expiry(&fix, &fix.sandbox, 200);
+        assert!(copies["track-a"].is_file(), "{case}");
+        assert_eq!(expired_at(&fix, "track-a"), None, "{case}");
+
+        open_db(&fix)
+            .execute_batch(
+                "UPDATE library_publish_journal SET state = 'cleaned' WHERE id = 'pb-putback-000'",
+            )
+            .unwrap();
+        run_expiry(&fix, &fix.sandbox, 200);
+        assert!(!copies["track-a"].exists(), "{case}");
+    }
+
+    // 9. Untracked legacy entries prune only old plain-file folders matching our naming shape.
+    {
+        let case = "untracked_legacy_entries_prune_only_old_plain_files";
+        let fix = fixture("expiry-legacy");
+        let copies = recycle_two(&fix);
+        recycled_at(&fix, "track-a", RECYCLED_YOUNG);
+        recycled_at(&fix, "track-b", RECYCLED_YOUNG);
+        let bin = fix.dir.join("bin");
+        let plain = bin.join("20200101T000000-0a1b2c3d");
+        let nested = bin.join("20200101T000000-1a2b3c4d");
+        let foreign = bin.join("20200101T000000-notours");
+        let young = bin.join("20960920T000000-2a2b2c2d");
+        for dir in [&plain, &nested.join("sub"), &foreign, &young] {
+            std::fs::create_dir_all(dir).unwrap();
+        }
+        std::fs::write(plain.join("old.flac"), b"old").unwrap();
+        std::fs::write(nested.join("sub/old.flac"), b"old").unwrap();
+        std::fs::write(foreign.join("old.flac"), b"old").unwrap();
+        std::fs::write(young.join("young.flac"), b"young").unwrap();
+
+        let report = run_expiry(&fix, &fix.sandbox, 200);
+        assert_eq!(report.legacy_deleted, 1, "{case}");
+        assert!(!plain.exists(), "{case}");
+        assert!(nested.join("sub/old.flac").is_file(), "{case}");
+        assert!(foreign.join("old.flac").is_file(), "{case}");
+        assert!(young.join("young.flac").is_file(), "{case}");
+        assert!(copies.values().all(|copy| copy.is_file()), "{case}");
+    }
+
+    // 10. A v2 bin keeps old entries until first use marks it with BIN_MARKER.
+    {
+        use droppedneedle_library::scan::models::EffectivePolicy;
+        use droppedneedle_library::scan::roots::{LibraryRoot, RootRegistry};
+        use publish::bin::{BIN_MARKER, record_v2_path};
+
+        let case = "v2_bin_waits_for_marker_before_pruning";
+        let fix = fixture("bin-v2-expiry");
+        let vault = fix.dir.join("vault");
+        std::fs::create_dir_all(vault.join("bin")).unwrap();
+        let bin = std::fs::canonicalize(vault.join("bin")).unwrap();
+        let configured = bin.display().to_string();
+        let old = bin.join("20200101T000000-0a1b2c3d");
+        std::fs::create_dir(&old).unwrap();
+        std::fs::write(old.join("old.flac"), b"v2-binned-file").unwrap();
+        let db = restart(&fix);
+        let mut conn = open_db(&fix);
+        let tx = conn.transaction().unwrap();
+        record_v2_path(&tx, &configured, 1).unwrap();
+        tx.commit().unwrap();
+        let (_runtime, _platform, bins) = bin_source(&fix, &db, &configured);
+        let (library, resolved) = fixture_roots(&fix);
+        let registry = RootRegistry::new(
+            library
+                .iter()
+                .map(|root| {
+                    LibraryRoot::new(&root.id, root.dir.clone(), EffectivePolicy::Automatic)
+                })
+                .collect(),
+            true,
+            "rev-1",
+        );
+        let pruned = || {
+            let mut roots = library.clone();
+            roots.extend(bins.for_expiry(&registry).unwrap().0);
+            Sandbox::new(roots).unwrap()
+        };
+
+        let report = run_expiry(&fix, &pruned(), 200);
+        assert_eq!(report.legacy_deleted, 0, "{case}");
+        assert!(old.join("old.flac").is_file(), "{case}: old entry stays");
+        assert!(
+            !bin.join(BIN_MARKER).exists(),
+            "{case}: expiry marks nothing"
+        );
+
+        assert!(
+            bins.current_over(&resolved).is_ok(),
+            "{case}: first use marks"
+        );
+        let report = run_expiry(&fix, &pruned(), 200);
+        assert_eq!(report.legacy_deleted, 1, "{case}");
+        assert!(!old.exists(), "{case}");
+    }
+}
+
+/// Expiry and recycle-bin selection guards: refuses `/`, download folders,
+/// library roots (including `.recycle`), and slskd downloads/incomplete trees.
+#[test]
+fn recycle_bin_path_overlap_guards() {
+    // 1. expiry_guard keeps only bins beside or strictly inside downloads.
+    {
+        let case = "expiry_guard_over_downloads_or_library";
+        let scratch = ScratchDir::new("expiry-guard");
+        let dir = scratch.to_path_buf();
+        let music = dir.join("music");
+        let staging = music.join(".recycle/staging");
+        let complete = dir.join("downloads/complete");
+        for folder in [&staging, &complete, &dir.join("bin")] {
+            std::fs::create_dir_all(folder).unwrap();
+        }
+        let bins = vec![
+            Root::bin("root", "/"),
+            Root::bin("staging", staging.clone()),
+            Root::bin("holds-downloads", dir.join("downloads")),
+            Root::bin("holds-library", dir.clone()),
+            Root::recycle_of("music", &music),
+            Root::bin("inside-downloads", complete.join("bin")),
+            Root::bin("beside", dir.join("bin")),
+        ];
+        let (kept, dropped) = publish::bin::expiry_guard(
+            bins,
+            &[Root::library("music", music.clone())],
+            &[staging, complete],
+            &[],
+        );
+        let kept: Vec<&str> = kept.iter().map(|bin| bin.id.as_str()).collect();
+        assert_eq!(kept, ["inside-downloads", "beside"], "{case}");
+        assert_eq!(dropped.len(), 5, "{case}");
+    }
+
+    // 2. Configured bins inside slskd's downloads or incomplete folders are refused.
+    {
+        use droppedneedle_kernel::runtime_config::secret_sections::SlskdConnection;
+        use publish::bin::BinRefusal;
+
+        let case = "bin_inside_slskd_folders";
+        let scratch = ScratchDir::new("bin-slskd");
+        let dir = scratch.to_path_buf();
+        let (music, downloads, incomplete) = (
+            dir.join("music"),
+            dir.join("slskd/downloads"),
+            dir.join("slskd/incomplete"),
+        );
+        for folder in [&music, &downloads, &incomplete] {
+            std::fs::create_dir_all(folder).unwrap();
+        }
+        let store = crate::common::config_store(&dir);
+        store
+            .save_secret_blocking(SlskdConnection {
+                url: "http://slskd.invalid:5030".to_owned(),
+                slskd_incomplete_mount: incomplete.to_string_lossy().into_owned(),
+                ..SlskdConnection::default()
+            })
+            .unwrap();
+        let guard = droppedneedle_acquire::wiring::recycle_guard(
+            &store,
+            dir.join("imports"),
+            downloads.clone(),
+            dir.join("plugins"),
+        );
+        let trees = guard().expect("the download settings read");
+        let library = [Root::library("music", music)];
+
+        for bin in [incomplete.join("bin"), downloads.join("bin")] {
+            let choice = choose_bins(&bin.to_string_lossy(), &library, &trees).unwrap();
+            assert_eq!(
+                choice.refused,
+                Some(BinRefusal::OverlapsDownloads),
+                "{case}: {}",
+                bin.display()
+            );
+        }
     }
 }
 
@@ -6953,18 +6911,7 @@ fn undo_takes_away_the_lyrics_a_move_generated() {
         replaces: None,
         put_back: false,
     });
-    let bundle = PlanBundle {
-        id: "bundle-move".to_string(),
-        items: vec![item],
-        profile_revision: 7,
-        naming_revision: 3,
-        policy_revision: 5,
-        put_back: None,
-        added: None,
-        removal: None,
-        from_match: false,
-        commit_as_undone: false,
-    };
+    let bundle = plan_bundle("bundle-move", vec![item]);
     let mut docs = BTreeMap::new();
     docs.insert("track-b".to_string(), TagDocument::empty());
     let (sealed, live) = seal(&bundle);
@@ -6980,23 +6927,7 @@ fn undo_takes_away_the_lyrics_a_move_generated() {
         .build()
         .unwrap();
     runtime.block_on(async {
-        // The fixture's database, so the platform finds its undo folder.
-        let mut config = droppedneedle_kernel::config::AppConfig::with_root(0, &fix.dir);
-        config.library_db_path = fix.db_path.clone();
-        let platform = crate::common::TestPlatform::on(&db, &fix.dir)
-            .config(config)
-            .clock(std::sync::Arc::new(ManualClock::at(60 * 86_400_000)))
-            .build()
-            .await;
-        let (library, _) = crate::common::library::library_at(&platform);
-        library
-            .scans
-            .add_root(
-                Some("music".to_owned()),
-                fix.dir.join("music").to_string_lossy().into_owned(),
-                droppedneedle_library::scan::EffectivePolicy::Automatic,
-            )
-            .expect("root adds");
+        let (_platform, library) = fixture_library(&fix, &db).await;
         crate::common::library::services(&library)
             .management
             .undo_bundle("bundle-move", None)
@@ -7137,18 +7068,7 @@ fn intra_album_two_track_swap_and_identical_bytes_swap() {
         TagTarget::Field(TagField::Title),
         vec!["Now At A".to_owned()],
     );
-    let bundle = PlanBundle {
-        id: "bundle-swap".to_owned(),
-        items: vec![item_a, item_b],
-        profile_revision: 7,
-        naming_revision: 3,
-        policy_revision: 5,
-        put_back: None,
-        added: None,
-        removal: None,
-        from_match: false,
-        commit_as_undone: false,
-    };
+    let bundle = plan_bundle("bundle-swap", vec![item_a, item_b]);
     let mut docs = BTreeMap::new();
     docs.insert("track-a".to_owned(), TagDocument::empty());
     docs.insert("track-b".to_owned(), TagDocument::empty());
@@ -7210,18 +7130,7 @@ fn intra_album_two_track_swap_and_identical_bytes_swap() {
     );
     it1.managed_updates = TagUpdates::new();
     it2.managed_updates = TagUpdates::new();
-    let bundle2 = PlanBundle {
-        id: "bundle-swap-same".to_owned(),
-        items: vec![it1, it2],
-        profile_revision: 7,
-        naming_revision: 3,
-        policy_revision: 5,
-        put_back: None,
-        added: None,
-        removal: None,
-        from_match: false,
-        commit_as_undone: false,
-    };
+    let bundle2 = plan_bundle("bundle-swap-same", vec![it1, it2]);
     let (sealed2, live2) = seal(&bundle2);
     let pub2 = open_publisher(&fix2);
     assert_eq!(
@@ -7280,18 +7189,7 @@ fn intra_album_shift_chain_with_replace_and_duplicate_dest_still_blocked() {
         track_id: None,
         recycle_to: recycle_c.to_string_lossy().into_owned(),
     });
-    let bundle = PlanBundle {
-        id: "bundle-shift".to_owned(),
-        items: vec![item_a, item_b],
-        profile_revision: 7,
-        naming_revision: 3,
-        policy_revision: 5,
-        put_back: None,
-        added: None,
-        removal: None,
-        from_match: false,
-        commit_as_undone: false,
-    };
+    let bundle = plan_bundle("bundle-shift", vec![item_a, item_b]);
     let mut docs = BTreeMap::new();
     docs.insert("track-a".to_owned(), TagDocument::empty());
     docs.insert("track-b".to_owned(), TagDocument::empty());
@@ -7328,9 +7226,9 @@ fn intra_album_shift_chain_with_replace_and_duplicate_dest_still_blocked() {
     let fix_dup = fixture("dup-dest-regression");
     let fp1 = write_fixture_source(&fix_dup, "music", "staging/a.flac", "management_full.flac");
     let fp2 = write_fixture_source(&fix_dup, "music", "staging/b.flac", "management_full.flac");
-    let dup_bundle = PlanBundle {
-        id: "bundle-dup".to_owned(),
-        items: vec![
+    let dup_bundle = plan_bundle(
+        "bundle-dup",
+        vec![
             plan_item(
                 "track-a",
                 "staging/a.flac",
@@ -7346,15 +7244,7 @@ fn intra_album_shift_chain_with_replace_and_duplicate_dest_still_blocked() {
                 PlanKind::Move,
             ),
         ],
-        profile_revision: 7,
-        naming_revision: 3,
-        policy_revision: 5,
-        put_back: None,
-        added: None,
-        removal: None,
-        from_match: false,
-        commit_as_undone: false,
-    };
+    );
     assert!(matches!(
         CollisionGate::check_bundle(&fix_dup.sandbox, &dup_bundle),
         Err(PublishError::Collision(_))
@@ -7509,18 +7399,7 @@ fn swap_crash_point_matrix_recovers_and_unwinds_cleanly() {
         fp_b,
         PlanKind::Move,
     );
-    let bundle = PlanBundle {
-        id: "bundle-swap-unwind".to_owned(),
-        items: vec![item_a, item_b],
-        profile_revision: 7,
-        naming_revision: 3,
-        policy_revision: 5,
-        put_back: None,
-        added: None,
-        removal: None,
-        from_match: false,
-        commit_as_undone: false,
-    };
+    let bundle = plan_bundle("bundle-swap-unwind", vec![item_a, item_b]);
     let mut docs = BTreeMap::new();
     docs.insert("track-a".to_owned(), TagDocument::empty());
     docs.insert("track-b".to_owned(), TagDocument::empty());
@@ -7694,26 +7573,12 @@ fn case_only_sidecar_and_ancestor_fold_sibling_checks() {
         fp_a,
         PlanKind::SamePath,
     );
-    item_a.sidecars.push(SidecarPlan {
-        source_root: "music".to_owned(),
-        source_rel: "staging/Cover.jpg".to_owned(),
-        dest_root: "music".to_owned(),
-        dest_rel: "staging/cover.jpg".to_owned(),
-        fingerprint: fp_cover,
-        rewritten: None,
-    });
-    let bundle = PlanBundle {
-        id: "bundle-sidecar-case".to_owned(),
-        items: vec![item_a],
-        profile_revision: 7,
-        naming_revision: 3,
-        policy_revision: 5,
-        put_back: None,
-        added: None,
-        removal: None,
-        from_match: false,
-        commit_as_undone: false,
-    };
+    item_a.sidecars.push(sidecar_plan(
+        "staging/Cover.jpg",
+        "staging/cover.jpg",
+        fp_cover,
+    ));
+    let bundle = plan_bundle("bundle-sidecar-case", vec![item_a]);
     CollisionGate::check_bundle(&fix.sandbox, &bundle).unwrap();
     let mut docs = BTreeMap::new();
     docs.insert("track-a".to_owned(), TagDocument::empty());
@@ -7739,24 +7604,16 @@ fn case_only_sidecar_and_ancestor_fold_sibling_checks() {
         "artist/album/01.flac",
         "management_full.flac",
     );
-    let move_bundle = PlanBundle {
-        id: "bundle-anc".to_owned(),
-        items: vec![plan_item(
+    let move_bundle = plan_bundle(
+        "bundle-anc",
+        vec![plan_item(
             "track-a",
             "artist/album/01.flac",
             "Artist/album/01.flac",
             fp_only,
             PlanKind::Move,
         )],
-        profile_revision: 7,
-        naming_revision: 3,
-        policy_revision: 5,
-        put_back: None,
-        added: None,
-        removal: None,
-        from_match: false,
-        commit_as_undone: false,
-    };
+    );
     CollisionGate::check_bundle(&fix2.sandbox, &move_bundle)
         .expect("ancestor fold-sibling allowed when old ancestor is completely emptied");
     // Now add an unrelated staying file under `artist/other/02.flac` -> MUST refuse!
@@ -7778,24 +7635,16 @@ fn case_only_sidecar_and_ancestor_fold_sibling_checks() {
     //    from an unrelated folder (`beta/01.flac -> Artist/album/01.flac` while
     //    `artist/other/02.flac` is still on disk).
     let fp_beta = write_fixture_source(&fix2, "music", "beta/01.flac", "management_full.flac");
-    let cross_folder_bundle = PlanBundle {
-        id: "bundle-anc-cross".to_owned(),
-        items: vec![plan_item(
+    let cross_folder_bundle = plan_bundle(
+        "bundle-anc-cross",
+        vec![plan_item(
             "track-b",
             "beta/01.flac",
             "Artist/album/01.flac",
             fp_beta,
             PlanKind::Move,
         )],
-        profile_revision: 7,
-        naming_revision: 3,
-        policy_revision: 5,
-        put_back: None,
-        added: None,
-        removal: None,
-        from_match: false,
-        commit_as_undone: false,
-    };
+    );
     assert!(
         matches!(
             CollisionGate::check_bundle(&fix2.sandbox, &cross_folder_bundle),
@@ -7823,26 +7672,12 @@ fn case_only_sidecar_and_ancestor_fold_sibling_checks() {
             fp_x,
             PlanKind::SamePath,
         );
-        item_x.sidecars.push(SidecarPlan {
-            source_root: "music".to_owned(),
-            source_rel: "staging/01.lrc".to_owned(),
-            dest_root: "music".to_owned(),
-            dest_rel: "staging/01.LRC".to_owned(),
-            fingerprint: fp_lrc_lower,
-            rewritten: None,
-        });
-        let clash_bundle = PlanBundle {
-            id: "bundle-distinct-case".to_owned(),
-            items: vec![item_x],
-            profile_revision: 7,
-            naming_revision: 3,
-            policy_revision: 5,
-            put_back: None,
-            added: None,
-            removal: None,
-            from_match: false,
-            commit_as_undone: false,
-        };
+        item_x.sidecars.push(sidecar_plan(
+            "staging/01.lrc",
+            "staging/01.LRC",
+            fp_lrc_lower,
+        ));
+        let clash_bundle = plan_bundle("bundle-distinct-case", vec![item_x]);
         assert!(
             matches!(
                 CollisionGate::check_bundle(&fix3.sandbox, &clash_bundle),
@@ -7882,18 +7717,7 @@ fn two_hop_dir_rename_crash_and_unwind() {
         fp1.clone(),
         PlanKind::Move,
     );
-    let bundle1 = PlanBundle {
-        id: "bundle-dir1".to_owned(),
-        items: vec![item1],
-        profile_revision: 7,
-        naming_revision: 3,
-        policy_revision: 5,
-        put_back: None,
-        added: None,
-        removal: None,
-        from_match: false,
-        commit_as_undone: false,
-    };
+    let bundle1 = plan_bundle("bundle-dir1", vec![item1]);
     let (sealed1, _) = seal(&bundle1);
     std::fs::rename(&old_dir, &temp_dir).unwrap();
     let db1 = restart(&fix);
@@ -8008,18 +7832,7 @@ fn two_hop_dir_rename_crash_and_unwind() {
         fp2.clone(),
         PlanKind::Move,
     );
-    let bundle2 = PlanBundle {
-        id: "bundle-dir2".to_owned(),
-        items: vec![item2],
-        profile_revision: 7,
-        naming_revision: 3,
-        policy_revision: 5,
-        put_back: None,
-        added: None,
-        removal: None,
-        from_match: false,
-        commit_as_undone: false,
-    };
+    let bundle2 = plan_bundle("bundle-dir2", vec![item2]);
     let (sealed2, _) = seal(&bundle2);
     // Simulate: `dir-000` finished (`artist/album -> artist/Album`), then `dir-001`
     // executed Hop 1 (`artist -> .dircase-dir-001`) and crashed.
@@ -8370,18 +8183,7 @@ fn identical_byte_swap_unwind_preserves_files_on_phase1_refusal_and_after_first_
         PlanKind::Move,
     );
     item_b.managed_updates = TagUpdates::new();
-    let bundle = PlanBundle {
-        id: "bundle-id-b".to_owned(),
-        items: vec![item_a, item_b],
-        profile_revision: 7,
-        naming_revision: 3,
-        policy_revision: 5,
-        put_back: None,
-        added: None,
-        removal: None,
-        from_match: false,
-        commit_as_undone: false,
-    };
+    let bundle = plan_bundle("bundle-id-b", vec![item_a, item_b]);
     let mut docs = BTreeMap::new();
     docs.insert("track-a".to_owned(), TagDocument::empty());
     docs.insert("track-b".to_owned(), TagDocument::empty());
@@ -8450,18 +8252,7 @@ fn identical_byte_swap_unwind_preserves_files_on_phase1_refusal_and_after_first_
         PlanKind::Move,
     );
     item_c_b.managed_updates = TagUpdates::new();
-    let bundle_c = PlanBundle {
-        id: "bundle-id-c".to_owned(),
-        items: vec![item_c_a, item_c_b],
-        profile_revision: 7,
-        naming_revision: 3,
-        policy_revision: 5,
-        put_back: None,
-        added: None,
-        removal: None,
-        from_match: false,
-        commit_as_undone: false,
-    };
+    let bundle_c = plan_bundle("bundle-id-c", vec![item_c_a, item_c_b]);
     let (sealed_c, live_c) = seal(&bundle_c);
     let mut pub_c = open_publisher(&fix_c);
     let db_path_c = fix_c.db_path.clone();
@@ -8616,26 +8407,10 @@ fn sidecar_baselines_survive_swaps_unwinds_verbatim_then_rewrite_and_undo() {
         fp_a.clone(),
         PlanKind::Move,
     );
-    item_unwound.sidecars.push(SidecarPlan {
-        source_root: "music".to_owned(),
-        source_rel: "staging/a.lrc".to_owned(),
-        dest_root: "music".to_owned(),
-        dest_rel: "org/a.lrc".to_owned(),
-        fingerprint: fp_lrc_a.clone(),
-        rewritten: None,
-    });
-    let unwind_bundle = PlanBundle {
-        id: "bundle-sc-unwind".to_owned(),
-        items: vec![item_unwound],
-        profile_revision: 7,
-        naming_revision: 3,
-        policy_revision: 5,
-        put_back: None,
-        added: None,
-        removal: None,
-        from_match: false,
-        commit_as_undone: false,
-    };
+    item_unwound
+        .sidecars
+        .push(sidecar_plan("staging/a.lrc", "org/a.lrc", fp_lrc_a.clone()));
+    let unwind_bundle = plan_bundle("bundle-sc-unwind", vec![item_unwound]);
     let mut docs = BTreeMap::new();
     docs.insert("track-a".to_owned(), TagDocument::empty());
     docs.insert("track-b".to_owned(), TagDocument::empty());
@@ -8675,14 +8450,9 @@ fn sidecar_baselines_survive_swaps_unwinds_verbatim_then_rewrite_and_undo() {
         fp_a,
         PlanKind::Move,
     );
-    item_a1.sidecars.push(SidecarPlan {
-        source_root: "music".to_owned(),
-        source_rel: "staging/a.lrc".to_owned(),
-        dest_root: "music".to_owned(),
-        dest_rel: "mid/a.lrc".to_owned(),
-        fingerprint: fp_lrc_a.clone(),
-        rewritten: None,
-    });
+    item_a1
+        .sidecars
+        .push(sidecar_plan("staging/a.lrc", "mid/a.lrc", fp_lrc_a.clone()));
     let mut item_b1 = plan_item(
         "track-b",
         "staging/b.flac",
@@ -8690,26 +8460,10 @@ fn sidecar_baselines_survive_swaps_unwinds_verbatim_then_rewrite_and_undo() {
         fp_b,
         PlanKind::Move,
     );
-    item_b1.sidecars.push(SidecarPlan {
-        source_root: "music".to_owned(),
-        source_rel: "staging/b.lrc".to_owned(),
-        dest_root: "music".to_owned(),
-        dest_rel: "mid/b.lrc".to_owned(),
-        fingerprint: fp_lrc_b.clone(),
-        rewritten: None,
-    });
-    let b1 = PlanBundle {
-        id: "bundle-sc-1".to_owned(),
-        items: vec![item_a1, item_b1],
-        profile_revision: 7,
-        naming_revision: 3,
-        policy_revision: 5,
-        put_back: None,
-        added: None,
-        removal: None,
-        from_match: false,
-        commit_as_undone: false,
-    };
+    item_b1
+        .sidecars
+        .push(sidecar_plan("staging/b.lrc", "mid/b.lrc", fp_lrc_b.clone()));
+    let b1 = plan_bundle("bundle-sc-1", vec![item_a1, item_b1]);
     let (s1, l1) = seal(&b1);
     assert_eq!(
         open_publisher(&fix).publish(&s1, &l1, &docs).unwrap(),
@@ -8732,14 +8486,9 @@ fn sidecar_baselines_survive_swaps_unwinds_verbatim_then_rewrite_and_undo() {
         },
         PlanKind::SamePath,
     );
-    item_a2.sidecars.push(SidecarPlan {
-        source_root: "music".to_owned(),
-        source_rel: "mid/a.lrc".to_owned(),
-        dest_root: "music".to_owned(),
-        dest_rel: "mid/b.lrc".to_owned(),
-        fingerprint: fp_lrc_a.clone(),
-        rewritten: None,
-    });
+    item_a2
+        .sidecars
+        .push(sidecar_plan("mid/a.lrc", "mid/b.lrc", fp_lrc_a.clone()));
     let mut item_b2 = plan_item(
         "track-b",
         "mid/b.flac",
@@ -8751,26 +8500,10 @@ fn sidecar_baselines_survive_swaps_unwinds_verbatim_then_rewrite_and_undo() {
         },
         PlanKind::SamePath,
     );
-    item_b2.sidecars.push(SidecarPlan {
-        source_root: "music".to_owned(),
-        source_rel: "mid/b.lrc".to_owned(),
-        dest_root: "music".to_owned(),
-        dest_rel: "mid/a.lrc".to_owned(),
-        fingerprint: fp_lrc_b.clone(),
-        rewritten: None,
-    });
-    let b2 = PlanBundle {
-        id: "bundle-sc-swap".to_owned(),
-        items: vec![item_a2, item_b2],
-        profile_revision: 7,
-        naming_revision: 3,
-        policy_revision: 5,
-        put_back: None,
-        added: None,
-        removal: None,
-        from_match: false,
-        commit_as_undone: false,
-    };
+    item_b2
+        .sidecars
+        .push(sidecar_plan("mid/b.lrc", "mid/a.lrc", fp_lrc_b.clone()));
+    let b2 = plan_bundle("bundle-sc-swap", vec![item_a2, item_b2]);
     let (s2, l2) = seal(&b2);
     assert_eq!(
         open_publisher(&fix).publish(&s2, &l2, &docs).unwrap(),
@@ -8827,14 +8560,9 @@ fn sidecar_baselines_survive_swaps_unwinds_verbatim_then_rewrite_and_undo() {
         PlanKind::Move,
     );
     undo_a.sealed.as_mut().unwrap().stat_revision = current_stat_rev();
-    undo_a.sidecars.push(SidecarPlan {
-        source_root: "music".to_owned(),
-        source_rel: "mid/b.lrc".to_owned(),
-        dest_root: "music".to_owned(),
-        dest_rel: "staging/a.lrc".to_owned(),
-        fingerprint: fp_lrc_a.clone(),
-        rewritten: None,
-    });
+    undo_a
+        .sidecars
+        .push(sidecar_plan("mid/b.lrc", "staging/a.lrc", fp_lrc_a.clone()));
     let b_undo = PlanBundle {
         id: "bundle-sc-undo".to_owned(),
         items: vec![undo_a],
@@ -8883,26 +8611,12 @@ fn sidecar_baselines_survive_swaps_unwinds_verbatim_then_rewrite_and_undo() {
         PlanKind::Move,
     );
     item_v.sealed.as_mut().unwrap().stat_revision = current_stat_rev();
-    item_v.sidecars.push(SidecarPlan {
-        source_root: "music".to_owned(),
-        source_rel: "staging/album.m3u8".to_owned(),
-        dest_root: "music".to_owned(),
-        dest_rel: "v1/album.m3u8".to_owned(),
-        fingerprint: fp_m3u.clone(),
-        rewritten: None,
-    });
-    let bv = PlanBundle {
-        id: "bundle-m3u-verbatim".to_owned(),
-        items: vec![item_v],
-        profile_revision: 7,
-        naming_revision: 3,
-        policy_revision: 5,
-        put_back: None,
-        added: None,
-        removal: None,
-        from_match: false,
-        commit_as_undone: false,
-    };
+    item_v.sidecars.push(sidecar_plan(
+        "staging/album.m3u8",
+        "v1/album.m3u8",
+        fp_m3u.clone(),
+    ));
+    let bv = plan_bundle("bundle-m3u-verbatim", vec![item_v]);
     let (sv, lv) = seal(&bv);
     assert_eq!(
         open_publisher(&fix).publish(&sv, &lv, &docs).unwrap(),
@@ -8953,18 +8667,7 @@ fn sidecar_baselines_survive_swaps_unwinds_verbatim_then_rewrite_and_undo() {
             stat: None,
         }),
     });
-    let brw = PlanBundle {
-        id: "bundle-m3u-rewrite".to_owned(),
-        items: vec![item_rw],
-        profile_revision: 7,
-        naming_revision: 3,
-        policy_revision: 5,
-        put_back: None,
-        added: None,
-        removal: None,
-        from_match: false,
-        commit_as_undone: false,
-    };
+    let brw = plan_bundle("bundle-m3u-rewrite", vec![item_rw]);
     let (srw, lrw) = seal(&brw);
     assert_eq!(
         open_publisher(&fix).publish(&srw, &lrw, &docs).unwrap(),
@@ -9020,26 +8723,12 @@ fn delete_generated_output_frees_destination_before_placement_and_unwinds_after(
         replaces: None,
         put_back: false,
     });
-    item_a.sidecars.push(SidecarPlan {
-        source_root: "music".to_owned(),
-        source_rel: "staging/source.lrc".to_owned(),
-        dest_root: "music".to_owned(),
-        dest_rel: "staging/target.lrc".to_owned(),
-        fingerprint: fp_new_lrc.clone(),
-        rewritten: None,
-    });
-    let bundle = PlanBundle {
-        id: "bundle-del-place".to_owned(),
-        items: vec![item_a],
-        profile_revision: 7,
-        naming_revision: 3,
-        policy_revision: 5,
-        put_back: None,
-        added: None,
-        removal: None,
-        from_match: false,
-        commit_as_undone: false,
-    };
+    item_a.sidecars.push(sidecar_plan(
+        "staging/source.lrc",
+        "staging/target.lrc",
+        fp_new_lrc.clone(),
+    ));
+    let bundle = plan_bundle("bundle-del-place", vec![item_a]);
     let mut docs = BTreeMap::new();
     docs.insert("track-a".to_owned(), TagDocument::empty());
 
@@ -9108,26 +8797,9 @@ fn undo_and_baseline_restore_skip_sidecar_when_distinct_case_file_occupies_old_p
             PlanKind::SamePath,
         );
         item.override_revision = 0;
-        item.sidecars.push(SidecarPlan {
-            source_root: "music".to_owned(),
-            source_rel: "staging/01.lrc".to_owned(),
-            dest_root: "music".to_owned(),
-            dest_rel: "staging/01.LRC".to_owned(),
-            fingerprint: fp_lrc,
-            rewritten: None,
-        });
-        let bundle = PlanBundle {
-            id: format!("bundle-{label}"),
-            items: vec![item],
-            profile_revision: 7,
-            naming_revision: 3,
-            policy_revision: 5,
-            put_back: None,
-            added: None,
-            removal: None,
-            from_match: false,
-            commit_as_undone: false,
-        };
+        item.sidecars
+            .push(sidecar_plan("staging/01.lrc", "staging/01.LRC", fp_lrc));
+        let bundle = plan_bundle(format!("bundle-{label}"), vec![item]);
         let mut docs = BTreeMap::new();
         docs.insert("track-a".to_owned(), TagDocument::empty());
         let (sealed, live) = seal(&bundle);
@@ -9151,22 +8823,7 @@ fn undo_and_baseline_restore_skip_sidecar_when_distinct_case_file_occupies_old_p
             .build()
             .unwrap();
         runtime.block_on(async {
-            let mut config = droppedneedle_kernel::config::AppConfig::with_root(0, &fix.dir);
-            config.library_db_path = fix.db_path.clone();
-            let platform = crate::common::TestPlatform::on(&db, &fix.dir)
-                .config(config)
-                .clock(std::sync::Arc::new(ManualClock::at(60 * 86_400_000)))
-                .build()
-                .await;
-            let (library, _) = crate::common::library::library_at(&platform);
-            library
-                .scans
-                .add_root(
-                    Some("music".to_owned()),
-                    fix.dir.join("music").to_string_lossy().into_owned(),
-                    droppedneedle_library::scan::EffectivePolicy::Automatic,
-                )
-                .expect("root adds");
+            let (_platform, library) = fixture_library(&fix, &db).await;
             if use_baseline {
                 library
                     .publishing
@@ -9241,18 +8898,7 @@ fn inline_refresh_and_zero_trigger_storm_on_pure_move_and_tag_edits() {
     );
     move_item.managed_updates = TagUpdates::new();
     move_item.capabilities = vec![Capability::SameRootMove];
-    let move_bundle = PlanBundle {
-        id: "bundle-pure-move".to_owned(),
-        items: vec![move_item],
-        profile_revision: 7,
-        naming_revision: 3,
-        policy_revision: 5,
-        put_back: None,
-        added: None,
-        removal: None,
-        from_match: false,
-        commit_as_undone: false,
-    };
+    let move_bundle = plan_bundle("bundle-pure-move", vec![move_item]);
     let mut docs = BTreeMap::new();
     docs.insert("track-a".to_owned(), TagDocument::empty());
     let (sealed, live) = seal(&move_bundle);
@@ -9520,18 +9166,7 @@ fn loudness_and_sound_analyses_carry_forward_on_audio_preserving_publish() {
     move_item.managed_updates = TagUpdates::new();
     move_item.capabilities = vec![Capability::SameRootMove];
     move_item.sealed.as_mut().unwrap().stat_revision = initial_rev;
-    let move_bundle = PlanBundle {
-        id: "bundle-cf-move".to_owned(),
-        items: vec![move_item],
-        profile_revision: 7,
-        naming_revision: 3,
-        policy_revision: 5,
-        put_back: None,
-        added: None,
-        removal: None,
-        from_match: false,
-        commit_as_undone: false,
-    };
+    let move_bundle = plan_bundle("bundle-cf-move", vec![move_item]);
     let mut docs = BTreeMap::new();
     docs.insert("track-a".to_owned(), TagDocument::empty());
     let (sealed, live) = seal(&move_bundle);
@@ -9656,18 +9291,7 @@ fn loudness_and_sound_analyses_carry_forward_on_audio_preserving_publish() {
     final_item.managed_updates = TagUpdates::new();
     final_item.capabilities = vec![Capability::SameRootMove];
     final_item.sealed.as_mut().unwrap().stat_revision = rev_after_tag;
-    let final_bundle = PlanBundle {
-        id: "bundle-cf-stale".to_owned(),
-        items: vec![final_item],
-        profile_revision: 7,
-        naming_revision: 3,
-        policy_revision: 5,
-        put_back: None,
-        added: None,
-        removal: None,
-        from_match: false,
-        commit_as_undone: false,
-    };
+    let final_bundle = plan_bundle("bundle-cf-stale", vec![final_item]);
     let (sealed_final, live_final) = seal(&final_bundle);
     assert_eq!(
         open_publisher(&fix)
@@ -9728,18 +9352,7 @@ fn post_cleanup_watcher_sync_and_empty_root_baseline_guard() {
     );
     item1.managed_updates = TagUpdates::new();
     item1.capabilities = vec![Capability::SameRootMove];
-    let move1 = PlanBundle {
-        id: "bundle-ws-empty".to_owned(),
-        items: vec![item1],
-        profile_revision: 7,
-        naming_revision: 3,
-        policy_revision: 5,
-        put_back: None,
-        added: None,
-        removal: None,
-        from_match: false,
-        commit_as_undone: false,
-    };
+    let move1 = plan_bundle("bundle-ws-empty", vec![item1]);
     let mut docs = BTreeMap::new();
     docs.insert("track-a".to_owned(), TagDocument::empty());
     let (sealed1, live1) = seal(&move1);
@@ -9980,42 +9593,26 @@ fn concurrency_inflight_registry_parallel_publishes_and_tag_edit_buffer() {
     let fp_a = write_fixture_source(&fix, "music", "staging/a.flac", "management_full.flac");
     let fp_b = write_fixture_source(&fix, "music", "staging/b.flac", "management_full.flac");
     let publisher = std::sync::Arc::new(open_publisher(&fix));
-    let bundle_a = PlanBundle {
-        id: "bundle-par-a".to_owned(),
-        items: vec![plan_item(
+    let bundle_a = plan_bundle(
+        "bundle-par-a",
+        vec![plan_item(
             "track-a",
             "staging/a.flac",
             "par/a.flac",
             fp_a,
             PlanKind::Move,
         )],
-        profile_revision: 7,
-        naming_revision: 3,
-        policy_revision: 5,
-        put_back: None,
-        added: None,
-        removal: None,
-        from_match: false,
-        commit_as_undone: false,
-    };
-    let bundle_b = PlanBundle {
-        id: "bundle-par-b".to_owned(),
-        items: vec![plan_item(
+    );
+    let bundle_b = plan_bundle(
+        "bundle-par-b",
+        vec![plan_item(
             "track-b",
             "staging/b.flac",
             "par/b.flac",
             fp_b,
             PlanKind::Move,
         )],
-        profile_revision: 7,
-        naming_revision: 3,
-        policy_revision: 5,
-        put_back: None,
-        added: None,
-        removal: None,
-        from_match: false,
-        commit_as_undone: false,
-    };
+    );
     let (sealed_a, live_a) = seal(&bundle_a);
     let (sealed_b, live_b) = seal(&bundle_b);
     let mut docs_a = BTreeMap::new();
@@ -10062,22 +9659,7 @@ fn pure_move_wakes_sweep_and_non_from_match_tag_edit_marks_dirty() {
         .build()
         .unwrap();
     runtime.block_on(async {
-        let mut config = droppedneedle_kernel::config::AppConfig::with_root(0, &fix.dir);
-        config.library_db_path = fix.db_path.clone();
-        let platform = crate::common::TestPlatform::on(&db, &fix.dir)
-            .config(config)
-            .clock(std::sync::Arc::new(ManualClock::at(60 * 86_400_000)))
-            .build()
-            .await;
-        let (library, _) = crate::common::library::library_at(&platform);
-        library
-            .scans
-            .add_root(
-                Some("music".to_owned()),
-                fix.dir.join("music").to_string_lossy().into_owned(),
-                droppedneedle_library::scan::EffectivePolicy::Automatic,
-            )
-            .expect("root adds");
+        let (_platform, library) = fixture_library(&fix, &db).await;
 
         // Clear initial root-add dirty mark and snapshot wakeup revisions.
         library.dirty.clear(&["music".to_owned()]);
@@ -10330,22 +9912,7 @@ fn sync_watcher_skips_plugin_add_and_recovered_unknown_plan_tag_edits() {
         .execute("DELETE FROM library_folder_digests", [])
         .unwrap();
     runtime.block_on(async {
-        let mut config = droppedneedle_kernel::config::AppConfig::with_root(0, &fix.dir);
-        config.library_db_path = fix.db_path.clone();
-        let platform = crate::common::TestPlatform::on(&db, &fix.dir)
-            .config(config)
-            .clock(std::sync::Arc::new(ManualClock::at(60 * 86_400_000)))
-            .build()
-            .await;
-        let (library, _) = crate::common::library::library_at(&platform);
-        library
-            .scans
-            .add_root(
-                Some("music".to_owned()),
-                music_dir.to_string_lossy().into_owned(),
-                EffectivePolicy::Automatic,
-            )
-            .expect("root adds");
+        let (_platform, library) = fixture_library(&fix, &db).await;
 
         let mut plugin_watcher_state = WatcherState::new();
         let baseline = poll_once(
@@ -10585,18 +10152,7 @@ fn normalize_tags_heals_flac_and_undo_and_baseline_restore_exact_bytes() {
         vec!["Healed Title".to_owned()],
     )]))
     .unwrap();
-    let bundle = PlanBundle {
-        id: "bundle-heal-1".to_owned(),
-        items: vec![item],
-        profile_revision: 7,
-        naming_revision: 3,
-        policy_revision: 5,
-        put_back: None,
-        added: None,
-        removal: None,
-        from_match: false,
-        commit_as_undone: false,
-    };
+    let bundle = plan_bundle("bundle-heal-1", vec![item]);
     let mut docs = BTreeMap::new();
     docs.insert(
         "track-a".to_owned(),
@@ -10681,18 +10237,7 @@ fn normalize_tags_heals_flac_and_undo_and_baseline_restore_exact_bytes() {
         snapshot: undo_raw,
         expected_source_sha256: undo_plan.eligible[0].source_sha256.clone(),
     });
-    let undo_bundle = PlanBundle {
-        id: "bundle-heal-undo".to_owned(),
-        items: vec![undo_item],
-        profile_revision: 7,
-        naming_revision: 3,
-        policy_revision: 5,
-        put_back: None,
-        added: None,
-        removal: None,
-        from_match: false,
-        commit_as_undone: false,
-    };
+    let undo_bundle = plan_bundle("bundle-heal-undo", vec![undo_item]);
     let (sealed_undo, live_undo) = seal(&undo_bundle);
     publisher.publish(&sealed_undo, &live_undo, &docs).unwrap();
     let after_undo_bytes = std::fs::read(&file_path).unwrap();
@@ -10721,18 +10266,7 @@ fn normalize_tags_heals_flac_and_undo_and_baseline_restore_exact_bytes() {
         vec!["Healed Again".to_owned()],
     )]))
     .unwrap();
-    let bundle2 = PlanBundle {
-        id: "bundle-heal-2".to_owned(),
-        items: vec![item2],
-        profile_revision: 7,
-        naming_revision: 3,
-        policy_revision: 5,
-        put_back: None,
-        added: None,
-        removal: None,
-        from_match: false,
-        commit_as_undone: false,
-    };
+    let bundle2 = plan_bundle("bundle-heal-2", vec![item2]);
     let docs2 = BTreeMap::from([(
         "track-a".to_owned(),
         publish::staging::document_for_write(
@@ -10790,18 +10324,7 @@ fn normalize_tags_heals_flac_and_undo_and_baseline_restore_exact_bytes() {
         snapshot: base_raw,
         expected_source_sha256: base_plan.eligible[0].1.source_sha256.clone(),
     });
-    let base_bundle = PlanBundle {
-        id: "bundle-heal-base".to_owned(),
-        items: vec![base_item],
-        profile_revision: 7,
-        naming_revision: 3,
-        policy_revision: 5,
-        put_back: None,
-        added: None,
-        removal: None,
-        from_match: false,
-        commit_as_undone: false,
-    };
+    let base_bundle = plan_bundle("bundle-heal-base", vec![base_item]);
     let (sealed_base, live_base) = seal(&base_bundle);
     publisher.publish(&sealed_base, &live_base, &docs).unwrap();
     let after_base_bytes = std::fs::read(&file_path).unwrap();
@@ -10877,18 +10400,7 @@ fn undo_restores_exact_bytes_for_non_utf8_vorbis_edit() {
         vec!["Cocaïne".to_owned()],
     )]))
     .unwrap();
-    let bundle = PlanBundle {
-        id: "bundle-non-utf8-1".to_owned(),
-        items: vec![item],
-        profile_revision: 7,
-        naming_revision: 3,
-        policy_revision: 5,
-        put_back: None,
-        added: None,
-        removal: None,
-        from_match: false,
-        commit_as_undone: false,
-    };
+    let bundle = plan_bundle("bundle-non-utf8-1", vec![item]);
     let docs = BTreeMap::from([(
         "track-a".to_owned(),
         publish::staging::document_for_write(
@@ -10968,18 +10480,7 @@ fn undo_restores_exact_bytes_for_non_utf8_vorbis_edit() {
         snapshot: undo_raw,
         expected_source_sha256: undo_plan.eligible[0].source_sha256.clone(),
     });
-    let undo_bundle = PlanBundle {
-        id: "bundle-non-utf8-undo".to_owned(),
-        items: vec![undo_item],
-        profile_revision: 7,
-        naming_revision: 3,
-        policy_revision: 5,
-        put_back: None,
-        added: None,
-        removal: None,
-        from_match: false,
-        commit_as_undone: false,
-    };
+    let undo_bundle = plan_bundle("bundle-non-utf8-undo", vec![undo_item]);
     let (sealed_undo, live_undo) = seal(&undo_bundle);
     publisher.publish(&sealed_undo, &live_undo, &docs).unwrap();
     let after_undo_bytes = std::fs::read(&file_path).unwrap();
@@ -11024,18 +10525,7 @@ fn normalize_tags_on_mixed_v23_mp3_with_empty_updates_upgrades_and_restores_exac
     // Empty managed_updates and no pictures: healing alone must still upgrade
     // the mixed ID3v2.3 tag to ID3v2.4 rather than leaving it untouched.
     item.managed_updates = TagUpdates::new();
-    let bundle = PlanBundle {
-        id: "bundle-mixed-heal".to_owned(),
-        items: vec![item],
-        profile_revision: 7,
-        naming_revision: 3,
-        policy_revision: 5,
-        put_back: None,
-        added: None,
-        removal: None,
-        from_match: false,
-        commit_as_undone: false,
-    };
+    let bundle = plan_bundle("bundle-mixed-heal", vec![item]);
     let docs = BTreeMap::from([(
         "track-a".to_owned(),
         publish::staging::document_for_write(
@@ -11084,18 +10574,7 @@ fn normalize_tags_on_mixed_v23_mp3_with_empty_updates_upgrades_and_restores_exac
         snapshot: raw_snap.clone(),
         expected_source_sha256: "0".repeat(64),
     });
-    let bad_bundle = PlanBundle {
-        id: "bundle-mixed-bad-sha".to_owned(),
-        items: vec![bad_restore_item],
-        profile_revision: 7,
-        naming_revision: 3,
-        policy_revision: 5,
-        put_back: None,
-        added: None,
-        removal: None,
-        from_match: false,
-        commit_as_undone: false,
-    };
+    let bad_bundle = plan_bundle("bundle-mixed-bad-sha", vec![bad_restore_item]);
     let (sealed_bad, live_bad) = seal(&bad_bundle);
     let bad_err = publisher.publish(&sealed_bad, &live_bad, &docs);
     assert!(
@@ -11117,18 +10596,7 @@ fn normalize_tags_on_mixed_v23_mp3_with_empty_updates_upgrades_and_restores_exac
         snapshot: raw_snap,
         expected_source_sha256: before.source_sha256,
     });
-    let good_bundle = PlanBundle {
-        id: "bundle-mixed-undo".to_owned(),
-        items: vec![good_restore_item],
-        profile_revision: 7,
-        naming_revision: 3,
-        policy_revision: 5,
-        put_back: None,
-        added: None,
-        removal: None,
-        from_match: false,
-        commit_as_undone: false,
-    };
+    let good_bundle = plan_bundle("bundle-mixed-undo", vec![good_restore_item]);
     let (sealed_good, live_good) = seal(&good_bundle);
     publisher.publish(&sealed_good, &live_good, &docs).unwrap();
     let restored_bytes = std::fs::read(&file_path).unwrap();

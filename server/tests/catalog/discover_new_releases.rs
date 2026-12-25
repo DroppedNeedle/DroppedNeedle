@@ -7,19 +7,17 @@ use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
 use axum::Router;
-use droppedneedle_auth::Role;
-use droppedneedle_auth::session::store::SessionKind;
 use droppedneedle_catalog::discover::listening::FreshRow;
-use droppedneedle_catalog::discover::services::DiscoverDeps;
 use droppedneedle_kernel::clock::Clock as _;
 use droppedneedle_providers::test_support::ScriptedWire;
 use droppedneedle_providers::{ProviderEndpoints, Providers};
 use serde_json::{Value, json};
 
 use crate::common::Probe;
-use crate::common::auth::{AuthRig, test_principal, with_test_principal};
-use crate::discover_queue::{
-    Script, call, discover_deps, insert, library_artist, own, pool_of, seen_now,
+use crate::common::auth::AuthRig;
+use crate::discover_common::{
+    HOUR as HOUR_MS, Script, VARIOUS, call, discover_deps, insert, library_artist, own,
+    page_after as wait_page_after, pool_of, routes_for, section, seen_now,
 };
 
 const PLAYED: &str = "10000000-0000-4000-8000-000000000001";
@@ -28,8 +26,6 @@ const FOLLOWED: &str = "10000000-0000-4000-8000-000000000003";
 const NEAR: &str = "10000000-0000-4000-8000-000000000004";
 const NOBODY: &str = "10000000-0000-4000-8000-000000000005";
 const HERS: &str = "10000000-0000-4000-8000-000000000006";
-const VARIOUS: &str = "89ad4ac3-39f7-470e-963a-56509c546377";
-const HOUR_MS: i64 = 3_600_000;
 
 fn group(n: u8) -> String {
     format!("{n:08x}-eeee-4eee-8eee-eeeeeeeeeeee")
@@ -48,22 +44,6 @@ fn release(n: u8, artist: &str, date: &str, kind: &str) -> FreshRow {
     }
 }
 
-/// Discover's routes over `deps`, signed in as `user`.
-fn routes_for(deps: &DiscoverDeps, user: &str) -> Router {
-    let router = droppedneedle_catalog::discover::routes()
-        .with_state(deps.clone())
-        .into_router();
-    with_test_principal(
-        router,
-        test_principal(
-            user,
-            Role::User,
-            &format!("sess-{user}"),
-            SessionKind::Standard,
-        ),
-    )
-}
-
 /// The release groups of a list's rows, in order.
 fn groups_of(rows: &Value) -> Vec<String> {
     rows.as_array()
@@ -78,39 +58,9 @@ fn groups_of(rows: &Value) -> Vec<String> {
         .collect()
 }
 
-/// The section of `key` on a page and how it stands.
-fn section<'a>(page: &'a Value, key: &str) -> (&'a Value, Value) {
-    let content = page["sections"]
-        .as_array()
-        .and_then(|sections| sections.iter().find(|section| section["key"] == key))
-        .map_or(&Value::Null, |section| &section["content"]);
-    let mut state = page["section_states"]
-        .as_array()
-        .and_then(|states| states.iter().find(|state| state["key"] == key))
-        .cloned()
-        .unwrap_or(Value::Null);
-    if let Some(state) = state.as_object_mut() {
-        state.remove("zone");
-    }
-    (content, state)
-}
-
 /// The page once a build newer than `before` (none: any) has settled.
 async fn page_after(app: &Router, before: &Value) -> Value {
-    tokio::time::timeout(std::time::Duration::from_secs(30), async {
-        loop {
-            let (_, page) = call(app, "GET", "/api/v3/discover", None).await;
-            if page["refreshing"] == false
-                && page["generated_at"].is_number()
-                && page["generated_at"] != before["generated_at"]
-            {
-                return page;
-            }
-            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
-        }
-    })
-    .await
-    .expect("the page was built")
+    wait_page_after(app, before, "the page was built").await
 }
 
 /// One read of the feed serves everyone that day. Each person sees only

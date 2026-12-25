@@ -140,9 +140,8 @@ async fn preview_local_cache_only_marks_will_fetch_on_apply_without_network() {
         FieldMode, GenreSource, ManagedField, ReplayGainMode,
     };
     use droppedneedle_library::management::enrich::{COVER_UNANSWERED, LRCLIB_UNANSWERED};
-    use droppedneedle_library::management::models::{Selection, SelectionKind};
+    use droppedneedle_library::management::models::SelectionKind;
     use droppedneedle_library::management::service::PreviewRequest;
-    use droppedneedle_library::management::settings as lm;
     use droppedneedle_library::test_support::ScriptedEnrichment;
 
     let enrichment = Arc::new(ScriptedEnrichment::default());
@@ -180,24 +179,12 @@ async fn preview_local_cache_only_marks_will_fetch_on_apply_without_network() {
     let handle = management
         .create_preview(
             PreviewRequest {
-                selection: Selection {
-                    kind: SelectionKind::Albums,
-                    ids: vec![album.clone()],
-                    catalog_filter: None,
-                },
-                profile_id: Some(lm::PICARD_ORGANIZER_PROFILE_ID.to_owned()),
-                expected_settings_revision: managed.settings_revision(),
-                expected_policy_revision: managed
-                    .library
-                    .core
-                    .policy_revision()
-                    .expect("policy revision"),
-                idempotency_key: Some("local-only-1".to_owned()),
-                target_root_id: None,
-                overrides: None,
-                include_organized: false,
                 fetch_online: false,
-                stale_rules_only: false,
+                ..managed.preview_request(
+                    SelectionKind::Albums,
+                    vec![album.clone()],
+                    "local-only-1",
+                )
             },
             "admin",
         )
@@ -261,26 +248,7 @@ async fn preview_local_cache_only_marks_will_fetch_on_apply_without_network() {
         .extend(["listenbrainz_genres", "lyrics", "front_cover"]);
     let live_handle = management
         .create_preview(
-            PreviewRequest {
-                selection: Selection {
-                    kind: SelectionKind::Albums,
-                    ids: vec![album],
-                    catalog_filter: None,
-                },
-                profile_id: Some(lm::PICARD_ORGANIZER_PROFILE_ID.to_owned()),
-                expected_settings_revision: managed.settings_revision(),
-                expected_policy_revision: managed
-                    .library
-                    .core
-                    .policy_revision()
-                    .expect("policy revision"),
-                idempotency_key: Some("live-fetch-1".to_owned()),
-                target_root_id: None,
-                overrides: None,
-                include_organized: false,
-                fetch_online: true,
-                stale_rules_only: false,
-            },
+            managed.preview_request(SelectionKind::Albums, vec![album], "live-fetch-1"),
             "admin",
         )
         .expect("live preview queued");
@@ -491,13 +459,14 @@ async fn apply_all_writable_with_exclusions_skips_excluded_and_rejects_unknown_s
     let bad = management.apply(
         &handle.job_id,
         ApplyRequest {
-            preview_token: handle.preview_token.clone(),
-            expected_row_revision: detail.job.row_revision,
-            idempotency_key: "apply-bad-ord".to_owned(),
-            confirmation: true,
             selection: Some(ApplySelection::SelectedBundles {
                 bundle_ordinals: vec![9999],
             }),
+            ..apply_request(
+                handle.preview_token.clone(),
+                detail.job.row_revision,
+                "apply-bad-ord",
+            )
         },
         "admin",
     );
@@ -514,11 +483,12 @@ async fn apply_all_writable_with_exclusions_skips_excluded_and_rejects_unknown_s
         .apply(
             &handle.job_id,
             ApplyRequest {
-                preview_token: handle.preview_token.clone(),
-                expected_row_revision: detail.job.row_revision,
-                idempotency_key: "apply-excl-b".to_owned(),
-                confirmation: true,
                 selection: Some(sel.clone()),
+                ..apply_request(
+                    handle.preview_token.clone(),
+                    detail.job.row_revision,
+                    "apply-excl-b",
+                )
             },
             "admin",
         )
@@ -528,13 +498,14 @@ async fn apply_all_writable_with_exclusions_skips_excluded_and_rejects_unknown_s
     let mismatch = management.apply(
         &handle.job_id,
         ApplyRequest {
-            preview_token: handle.preview_token.clone(),
-            expected_row_revision: detail.job.row_revision,
-            idempotency_key: "apply-excl-b".to_owned(),
-            confirmation: true,
             selection: Some(ApplySelection::AllWritable {
                 exclude_bundle_ordinals: Vec::new(),
             }),
+            ..apply_request(
+                handle.preview_token.clone(),
+                detail.job.row_revision,
+                "apply-excl-b",
+            )
         },
         "admin",
     );
@@ -548,11 +519,12 @@ async fn apply_all_writable_with_exclusions_skips_excluded_and_rejects_unknown_s
         .apply(
             &handle.job_id,
             ApplyRequest {
-                preview_token: handle.preview_token.clone(),
-                expected_row_revision: detail.job.row_revision,
-                idempotency_key: "apply-excl-b".to_owned(),
-                confirmation: true,
                 selection: Some(sel),
+                ..apply_request(
+                    handle.preview_token.clone(),
+                    detail.job.row_revision,
+                    "apply-excl-b",
+                )
             },
             "admin",
         )
@@ -660,7 +632,6 @@ async fn unrelated_root_or_profile_edit_does_not_stale_active_preview_or_abort_a
 #[tokio::test]
 async fn per_album_freshness_failure_isolates_and_replan_failed_rebuilds_only_failed() {
     use droppedneedle_library::management::models::SelectionKind;
-    use droppedneedle_library::management::service::ApplyRequest;
 
     let managed = ManagedLibrary::start("freshness-isolate", |_| {}).await;
     let (album_a, tracks_a) = managed.add_album("Fresh A", 1).await;
@@ -677,13 +648,11 @@ async fn per_album_freshness_failure_isolates_and_replan_failed_rebuilds_only_fa
     management
         .apply(
             &handle.job_id,
-            ApplyRequest {
-                preview_token: handle.preview_token.clone(),
-                expected_row_revision: detail.job.row_revision,
-                idempotency_key: "fresh-apply".to_owned(),
-                confirmation: true,
-                selection: None,
-            },
+            apply_request(
+                handle.preview_token.clone(),
+                detail.job.row_revision,
+                "fresh-apply",
+            ),
             "admin",
         )
         .expect("apply queued");
@@ -727,7 +696,7 @@ async fn per_album_freshness_failure_isolates_and_replan_failed_rebuilds_only_fa
 
 #[tokio::test]
 async fn direct_organize_with_limit_applies_clean_albums_with_safety_gates_and_undo() {
-    use droppedneedle_library::management::models::{Selection, SelectionKind};
+    use droppedneedle_library::management::models::SelectionKind;
     use droppedneedle_library::management::service::DirectOrganizeRequest;
 
     let managed = ManagedLibrary::start("direct-organize", |_| {}).await;
@@ -739,16 +708,12 @@ async fn direct_organize_with_limit_applies_clean_albums_with_safety_gates_and_u
     let handle = management
         .direct_organize(
             DirectOrganizeRequest {
-                selection: Selection {
-                    kind: SelectionKind::Roots,
-                    ids: vec!["music".to_owned()],
-                    catalog_filter: None,
-                },
-                profile_id: None,
                 limit: Some(2),
-                idempotency_key: "direct-limit-2".to_owned(),
-                target_root_id: None,
-                overrides: None,
+                ..direct_organize_request(
+                    SelectionKind::Roots,
+                    vec!["music".to_owned()],
+                    "direct-limit-2",
+                )
             },
             "admin",
         )
@@ -798,19 +763,16 @@ async fn direct_organize_with_limit_applies_clean_albums_with_safety_gates_and_u
     let safe_handle = safety_mgmt
         .direct_organize(
             DirectOrganizeRequest {
-                selection: Selection {
-                    kind: SelectionKind::Albums,
-                    ids: vec![album_d.clone()],
-                    catalog_filter: None,
-                },
                 profile_id: Some(
                     droppedneedle_library::management::settings::PICARD_ORGANIZER_PROFILE_ID
                         .to_owned(),
                 ),
                 limit: Some(1),
-                idempotency_key: "direct-safety-d".to_owned(),
-                target_root_id: None,
-                overrides: None,
+                ..direct_organize_request(
+                    SelectionKind::Albums,
+                    vec![album_d.clone()],
+                    "direct-safety-d",
+                )
             },
             "admin",
         )
@@ -1235,8 +1197,7 @@ async fn replan_use_local_tags_applies_to_completion_on_matched_and_unconfirmed_
         release.id = format!("99990001-{idx:04x}-4111-8111-111111111111");
         release.release_group_id = format!("rg-unconfirmed-{idx}");
     }
-    managed.scratch.identify.set_recall(recall);
-    assert_eq!(managed.library.identification.identify_tick().await, 1);
+    managed.identify_with(recall).await;
 
     let (handle, _) = managed
         .preview(
@@ -1434,10 +1395,9 @@ async fn overview_respects_deferred_sources_excluded_roots_and_tagging_scripts()
 async fn replan_rejects_non_preview_modes_normalizes_without_cross_root_move_and_blocks_intra_bundle_alternate()
  {
     use droppedneedle_library::management::models::{
-        DuplicateAction, Eligibility, ManagementError, ReplanAction, Selection, SelectionKind,
+        DuplicateAction, Eligibility, ManagementError, ReplanAction, SelectionKind,
     };
     use droppedneedle_library::management::service::PreviewRequest;
-    use droppedneedle_library::management::settings as lm;
     use droppedneedle_library::scan::EffectivePolicy;
 
     let managed = ManagedLibrary::start("replan-guards", |_| {}).await;
@@ -1461,24 +1421,13 @@ async fn replan_rejects_non_preview_modes_normalizes_without_cross_root_move_and
     let cross_handle = management
         .create_preview(
             PreviewRequest {
-                selection: Selection {
-                    kind: SelectionKind::Albums,
-                    ids: vec![album_a.clone()],
-                    catalog_filter: None,
-                },
-                profile_id: Some(lm::PICARD_ORGANIZER_PROFILE_ID.to_owned()),
-                expected_settings_revision: managed.settings_revision(),
-                expected_policy_revision: managed
-                    .library
-                    .core
-                    .policy_revision()
-                    .expect("policy revision"),
-                idempotency_key: Some("cross-root-norm".to_owned()),
                 target_root_id: Some("dest".to_owned()),
-                overrides: None,
-                include_organized: false,
                 fetch_online: false,
-                stale_rules_only: false,
+                ..managed.preview_request(
+                    SelectionKind::Albums,
+                    vec![album_a.clone()],
+                    "cross-root-norm",
+                )
             },
             "admin",
         )
@@ -1613,7 +1562,7 @@ async fn local_cache_only_skips_unkeyed_acoustid_and_sample_and_search_behave_ac
     use droppedneedle_kernel::runtime_config::sections::{
         FieldMode, ReplayGainMode, TaggingScript,
     };
-    use droppedneedle_library::management::models::{AlbumFilter, Selection, SelectionKind};
+    use droppedneedle_library::management::models::{AlbumFilter, SelectionKind};
     use droppedneedle_library::management::sample::SamplePreviewRequest;
     use droppedneedle_library::management::service::PreviewRequest;
     use droppedneedle_library::management::settings as lm;
@@ -1698,24 +1647,12 @@ async fn local_cache_only_skips_unkeyed_acoustid_and_sample_and_search_behave_ac
     let handle = management
         .create_preview(
             PreviewRequest {
-                selection: Selection {
-                    kind: SelectionKind::Albums,
-                    ids: vec![album_a.clone(), album_b.clone()],
-                    catalog_filter: None,
-                },
-                profile_id: Some(lm::PICARD_ORGANIZER_PROFILE_ID.to_owned()),
-                expected_settings_revision: managed.settings_revision(),
-                expected_policy_revision: managed
-                    .library
-                    .core
-                    .policy_revision()
-                    .expect("policy revision"),
-                idempotency_key: Some("unkeyed-acoustid-1".to_owned()),
-                target_root_id: None,
-                overrides: None,
-                include_organized: false,
                 fetch_online: false,
-                stale_rules_only: false,
+                ..managed.preview_request(
+                    SelectionKind::Albums,
+                    vec![album_a.clone(), album_b.clone()],
+                    "unkeyed-acoustid-1",
+                )
             },
             "admin",
         )
@@ -1903,7 +1840,7 @@ async fn preview_activity_mode_progress_and_stateless_preflight() {
     use droppedneedle_kernel::runtime_config::sections::LibraryManagementRootAssignment;
     use droppedneedle_library::activity::feed::WorkKind;
     use droppedneedle_library::management::activation::ActivationPreflightRequest;
-    use droppedneedle_library::management::models::{Selection, SelectionKind};
+    use droppedneedle_library::management::models::SelectionKind;
     use droppedneedle_library::management::sample::SamplePreviewRequest;
     use droppedneedle_library::management::service::PreviewRequest;
 
@@ -1938,20 +1875,15 @@ async fn preview_activity_mode_progress_and_stateless_preflight() {
     let handle = management
         .create_preview(
             PreviewRequest {
-                selection: Selection {
-                    kind: SelectionKind::Albums,
-                    ids: album_ids.clone(),
-                    catalog_filter: None,
-                },
-                profile_id: Some(profile_id.clone()),
-                expected_settings_revision: current.settings_revision.clone(),
-                expected_policy_revision: policy_rev.clone(),
-                idempotency_key: Some("preview-activity-progress".to_owned()),
-                target_root_id: None,
-                overrides: None,
-                include_organized: false,
                 fetch_online: false,
-                stale_rules_only: false,
+                ..preview_request_with(
+                    SelectionKind::Albums,
+                    album_ids.clone(),
+                    Some(profile_id.clone()),
+                    current.settings_revision.clone(),
+                    policy_rev.clone(),
+                    "preview-activity-progress",
+                )
             },
             "admin",
         )
@@ -2113,8 +2045,8 @@ async fn preview_activity_mode_progress_and_stateless_preflight() {
 async fn stale_rules_only_preview_plans_only_stale_albums() {
     use droppedneedle_kernel::runtime_config::sections::{FieldMode, LibraryManagement};
     use droppedneedle_library::management::enrich::{CachePeek, Cover, LyricsFound, credit_asked};
-    use droppedneedle_library::management::models::{Eligibility, Selection, SelectionKind};
-    use droppedneedle_library::management::service::{DirectOrganizeRequest, PreviewRequest};
+    use droppedneedle_library::management::models::{Eligibility, SelectionKind};
+    use droppedneedle_library::management::service::PreviewRequest;
     use droppedneedle_library::management::settings as lm;
     use droppedneedle_library::tags::{TagEdit, TagField};
     use droppedneedle_library::test_support::ScriptedEnrichment;
@@ -2148,9 +2080,7 @@ async fn stale_rules_only_preview_plans_only_stale_albums() {
     let managed = ManagedLibrary::scripted(
         "stale-rules-loop",
         |profile| {
-            profile.genres.enabled = false;
-            profile.artwork.embedded_enabled = false;
-            profile.artwork.external_enabled = false;
+            disable_artwork_and_genres(profile);
             profile.artwork.use_edition_cover = false;
             profile.enrichment.lyrics.enabled = false;
             profile.enrichment.replaygain.enabled = false;
@@ -2274,20 +2204,16 @@ async fn stale_rules_only_preview_plans_only_stale_albums() {
     let handle = management
         .create_preview(
             PreviewRequest {
-                selection: Selection {
-                    kind: SelectionKind::Roots,
-                    ids: vec!["music".to_owned()],
-                    catalog_filter: None,
-                },
-                profile_id: None,
-                expected_settings_revision: current.settings_revision.clone(),
-                expected_policy_revision: policy_rev,
-                idempotency_key: Some("stale-rules-only-run".to_owned()),
-                target_root_id: None,
-                overrides: None,
-                include_organized: false,
                 fetch_online: false,
                 stale_rules_only: true,
+                ..preview_request_with(
+                    SelectionKind::Roots,
+                    vec!["music".to_owned()],
+                    None,
+                    current.settings_revision.clone(),
+                    policy_rev,
+                    "stale-rules-only-run",
+                )
             },
             "admin",
         )
@@ -2372,18 +2298,11 @@ async fn stale_rules_only_preview_plans_only_stale_albums() {
 
     let direct = management
         .direct_organize(
-            DirectOrganizeRequest {
-                selection: Selection {
-                    kind: SelectionKind::Albums,
-                    ids: vec![stale_1.clone()],
-                    catalog_filter: None,
-                },
-                profile_id: None,
-                limit: None,
-                idempotency_key: "stale-direct-1".to_owned(),
-                target_root_id: None,
-                overrides: None,
-            },
+            direct_organize_request(
+                SelectionKind::Albums,
+                vec![stale_1.clone()],
+                "stale-direct-1",
+            ),
             "admin",
         )
         .expect("direct organize stale_1");
@@ -2416,7 +2335,7 @@ async fn deferred_fingerprint_apply_safety_and_undo() {
     use droppedneedle_library::management::enrich::{Cover, LyricsFound, credit_asked};
     use droppedneedle_library::management::genre::Candidate;
     use droppedneedle_library::management::models::{
-        Selection, SelectionKind, UndoMode, UndoOutcome, UndoRequest,
+        SelectionKind, UndoMode, UndoOutcome, UndoRequest,
     };
     use droppedneedle_library::management::service::PreviewRequest;
     use droppedneedle_library::management::settings as lm;
@@ -2509,20 +2428,15 @@ async fn deferred_fingerprint_apply_safety_and_undo() {
     let handle = management
         .create_preview(
             PreviewRequest {
-                selection: Selection {
-                    kind: SelectionKind::Albums,
-                    ids: vec![album_a.clone(), album_b.clone()],
-                    catalog_filter: None,
-                },
-                profile_id: Some(lm::PICARD_ORGANIZER_PROFILE_ID.to_owned()),
-                expected_settings_revision: current.settings_revision.clone(),
-                expected_policy_revision: policy_rev.clone(),
-                idempotency_key: Some("deferred-preview-both".to_owned()),
-                target_root_id: None,
-                overrides: None,
-                include_organized: false,
                 fetch_online: false,
-                stale_rules_only: false,
+                ..preview_request_with(
+                    SelectionKind::Albums,
+                    vec![album_a.clone(), album_b.clone()],
+                    Some(lm::PICARD_ORGANIZER_PROFILE_ID.to_owned()),
+                    current.settings_revision.clone(),
+                    policy_rev.clone(),
+                    "deferred-preview-both",
+                )
             },
             "admin",
         )
@@ -2680,20 +2594,16 @@ async fn deferred_fingerprint_apply_safety_and_undo() {
     let wide_handle = management
         .create_preview(
             PreviewRequest {
-                selection: Selection {
-                    kind: SelectionKind::Roots,
-                    ids: vec!["music".to_owned()],
-                    catalog_filter: None,
-                },
-                profile_id: Some(lm::PICARD_ORGANIZER_PROFILE_ID.to_owned()),
-                expected_settings_revision: current.settings_revision,
-                expected_policy_revision: policy_rev,
-                idempotency_key: Some("deferred-wide-takeover".to_owned()),
-                target_root_id: None,
-                overrides: None,
                 include_organized: true,
                 fetch_online: false,
-                stale_rules_only: false,
+                ..preview_request_with(
+                    SelectionKind::Roots,
+                    vec!["music".to_owned()],
+                    Some(lm::PICARD_ORGANIZER_PROFILE_ID.to_owned()),
+                    current.settings_revision,
+                    policy_rev,
+                    "deferred-wide-takeover",
+                )
             },
             "admin",
         )
@@ -2744,7 +2654,6 @@ async fn applying_a_cache_only_preview_fills_in_only_what_it_waited_for() {
     use droppedneedle_library::management::enrich::Cover;
     use droppedneedle_library::management::genre::Candidate;
     use droppedneedle_library::management::models::{PlannedItem, PreviewHandle, SelectionKind};
-    use droppedneedle_library::management::service::ApplyRequest;
     use droppedneedle_library::management::settings as lm;
     use droppedneedle_library::publish::paths::hash_regular_file;
     use droppedneedle_library::tags::{TagEdit, TagField, read_fields};
@@ -2956,13 +2865,11 @@ async fn applying_a_cache_only_preview_fills_in_only_what_it_waited_for() {
     management
         .apply(
             &handle.job_id,
-            ApplyRequest {
-                preview_token: handle.preview_token.clone(),
-                expected_row_revision: detail.job.row_revision,
-                idempotency_key: "apply-fill-in-stop".to_owned(),
-                confirmation: true,
-                selection: None,
-            },
+            apply_request(
+                handle.preview_token.clone(),
+                detail.job.row_revision,
+                "apply-fill-in-stop",
+            ),
             "admin",
         )
         .expect("apply queued");
@@ -2975,7 +2882,7 @@ async fn applying_a_cache_only_preview_fills_in_only_what_it_waited_for() {
 
 #[tokio::test]
 async fn mtime_preserving_edit_without_managed_path_revision_triggers_takeover() {
-    use droppedneedle_library::management::models::{Selection, SelectionKind};
+    use droppedneedle_library::management::models::SelectionKind;
     use droppedneedle_library::management::service::PreviewRequest;
     use droppedneedle_library::management::settings as lm;
     use droppedneedle_library::management::takeover;
@@ -3078,20 +2985,16 @@ async fn mtime_preserving_edit_without_managed_path_revision_triggers_takeover()
     let wide_handle = management
         .create_preview(
             PreviewRequest {
-                selection: Selection {
-                    kind: SelectionKind::Roots,
-                    ids: vec!["music".to_owned()],
-                    catalog_filter: None,
-                },
-                profile_id: Some(lm::PICARD_ORGANIZER_PROFILE_ID.to_owned()),
-                expected_settings_revision: current.settings_revision,
-                expected_policy_revision: policy_rev,
-                idempotency_key: Some("mtime-preserving-wide-preview".to_owned()),
-                target_root_id: None,
-                overrides: None,
                 include_organized: true,
                 fetch_online: false,
-                stale_rules_only: false,
+                ..preview_request_with(
+                    SelectionKind::Roots,
+                    vec!["music".to_owned()],
+                    Some(lm::PICARD_ORGANIZER_PROFILE_ID.to_owned()),
+                    current.settings_revision,
+                    policy_rev,
+                    "mtime-preserving-wide-preview",
+                )
             },
             "admin",
         )
@@ -3122,7 +3025,7 @@ async fn multi_folder_default_profile_pins_each_folders_rules_overrides_stale_ru
         LibraryManagement, LibraryManagementRootAssignment, LibraryManagementRootOverrides,
         NamingScript, TaggingScript,
     };
-    use droppedneedle_library::management::models::{Selection, SelectionKind};
+    use droppedneedle_library::management::models::SelectionKind;
     use droppedneedle_library::management::service::PreviewRequest;
     use droppedneedle_library::management::settings as lm;
     use droppedneedle_library::scan::EffectivePolicy;
@@ -3230,22 +3133,14 @@ async fn multi_folder_default_profile_pins_each_folders_rules_overrides_stale_ru
     let policy_rev = managed.library.core.policy_revision().expect("policy");
     let handle = management
         .create_preview(
-            PreviewRequest {
-                selection: Selection {
-                    kind: SelectionKind::Roots,
-                    ids: vec!["music".to_owned(), "classical".to_owned()],
-                    catalog_filter: None,
-                },
-                profile_id: None,
-                expected_settings_revision: current.settings_revision.clone(),
-                expected_policy_revision: policy_rev.clone(),
-                idempotency_key: Some("multi-folder-preview-1".to_owned()),
-                target_root_id: None,
-                overrides: None,
-                include_organized: false,
-                fetch_online: true,
-                stale_rules_only: false,
-            },
+            preview_request_with(
+                SelectionKind::Roots,
+                vec!["music".to_owned(), "classical".to_owned()],
+                None,
+                current.settings_revision.clone(),
+                policy_rev.clone(),
+                "multi-folder-preview-1",
+            ),
             "admin",
         )
         .expect("mixed-folder preview queued");
@@ -3347,20 +3242,15 @@ async fn multi_folder_default_profile_pins_each_folders_rules_overrides_stale_ru
     let stale_handle = management
         .create_preview(
             PreviewRequest {
-                selection: Selection {
-                    kind: SelectionKind::Roots,
-                    ids: vec!["music".to_owned(), "classical".to_owned()],
-                    catalog_filter: None,
-                },
-                profile_id: None,
-                expected_settings_revision: current_after.settings_revision,
-                expected_policy_revision: policy_rev,
-                idempotency_key: Some("multi-folder-stale-only".to_owned()),
-                target_root_id: None,
-                overrides: None,
-                include_organized: false,
-                fetch_online: true,
                 stale_rules_only: true,
+                ..preview_request_with(
+                    SelectionKind::Roots,
+                    vec!["music".to_owned(), "classical".to_owned()],
+                    None,
+                    current_after.settings_revision,
+                    policy_rev,
+                    "multi-folder-stale-only",
+                )
             },
             "admin",
         )
@@ -3420,8 +3310,7 @@ async fn single_folder_direct_organize_pins_folders_assigned_rules_and_overrides
         LibraryManagement, LibraryManagementRootAssignment, LibraryManagementRootOverrides,
         NamingScript,
     };
-    use droppedneedle_library::management::models::{Selection, SelectionKind};
-    use droppedneedle_library::management::service::DirectOrganizeRequest;
+    use droppedneedle_library::management::models::SelectionKind;
     use droppedneedle_library::management::settings as lm;
     use droppedneedle_library::scan::EffectivePolicy;
 
@@ -3475,18 +3364,11 @@ async fn single_folder_direct_organize_pins_folders_assigned_rules_and_overrides
     let management = managed.management();
     let handle = management
         .direct_organize(
-            DirectOrganizeRequest {
-                selection: Selection {
-                    kind: SelectionKind::Roots,
-                    ids: vec!["classical".to_owned()],
-                    catalog_filter: None,
-                },
-                profile_id: None,
-                limit: None,
-                idempotency_key: "direct-classical-1".to_owned(),
-                target_root_id: None,
-                overrides: None,
-            },
+            direct_organize_request(
+                SelectionKind::Roots,
+                vec!["classical".to_owned()],
+                "direct-classical-1",
+            ),
             "admin",
         )
         .expect("direct organize queued");
@@ -3524,7 +3406,7 @@ async fn left_alone_folder_excluded_from_overview_and_wide_runs_while_unconfigur
     use droppedneedle_kernel::runtime_config::sections::{
         LibraryManagement, LibraryManagementRootAssignment,
     };
-    use droppedneedle_library::management::models::{ManagementError, Selection, SelectionKind};
+    use droppedneedle_library::management::models::{ManagementError, SelectionKind};
     use droppedneedle_library::management::overview::RootActivationState;
     use droppedneedle_library::management::service::{
         DirectOrganizeRequest, NO_MANAGED_FOLDERS, PreviewRequest,
@@ -3647,20 +3529,15 @@ async fn left_alone_folder_excluded_from_overview_and_wide_runs_while_unconfigur
     let err_preview = management
         .create_preview(
             PreviewRequest {
-                selection: Selection {
-                    kind: SelectionKind::Roots,
-                    ids: vec!["archive".to_owned()],
-                    catalog_filter: None,
-                },
-                profile_id: None,
-                expected_settings_revision: current.settings_revision.clone(),
-                expected_policy_revision: policy_rev.clone(),
-                idempotency_key: Some("only-left-alone-preview".to_owned()),
-                target_root_id: None,
-                overrides: None,
-                include_organized: false,
                 fetch_online: false,
-                stale_rules_only: false,
+                ..preview_request_with(
+                    SelectionKind::Roots,
+                    vec!["archive".to_owned()],
+                    None,
+                    current.settings_revision.clone(),
+                    policy_rev.clone(),
+                    "only-left-alone-preview",
+                )
             },
             "admin",
         )
@@ -3672,18 +3549,11 @@ async fn left_alone_folder_excluded_from_overview_and_wide_runs_while_unconfigur
 
     let err_direct = management
         .direct_organize(
-            DirectOrganizeRequest {
-                selection: Selection {
-                    kind: SelectionKind::Roots,
-                    ids: vec!["archive".to_owned()],
-                    catalog_filter: None,
-                },
-                profile_id: None,
-                limit: None,
-                idempotency_key: "only-left-alone-direct".to_owned(),
-                target_root_id: None,
-                overrides: None,
-            },
+            direct_organize_request(
+                SelectionKind::Roots,
+                vec!["archive".to_owned()],
+                "only-left-alone-direct",
+            ),
             "admin",
         )
         .expect_err("direct organize of only left-alone folder must be refused");
@@ -3696,20 +3566,15 @@ async fn left_alone_folder_excluded_from_overview_and_wide_runs_while_unconfigur
     let wide_preview = management
         .create_preview(
             PreviewRequest {
-                selection: Selection {
-                    kind: SelectionKind::Roots,
-                    ids: vec!["music".to_owned(), "archive".to_owned(), "fresh".to_owned()],
-                    catalog_filter: None,
-                },
-                profile_id: None,
-                expected_settings_revision: current.settings_revision.clone(),
-                expected_policy_revision: policy_rev.clone(),
-                idempotency_key: Some("wide-skips-left-alone".to_owned()),
-                target_root_id: None,
-                overrides: None,
-                include_organized: false,
                 fetch_online: false,
-                stale_rules_only: false,
+                ..preview_request_with(
+                    SelectionKind::Roots,
+                    vec!["music".to_owned(), "archive".to_owned(), "fresh".to_owned()],
+                    None,
+                    current.settings_revision.clone(),
+                    policy_rev.clone(),
+                    "wide-skips-left-alone",
+                )
             },
             "admin",
         )
@@ -3740,16 +3605,12 @@ async fn left_alone_folder_excluded_from_overview_and_wide_runs_while_unconfigur
     let try5 = management
         .direct_organize(
             DirectOrganizeRequest {
-                selection: Selection {
-                    kind: SelectionKind::Roots,
-                    ids: vec!["music".to_owned(), "archive".to_owned(), "fresh".to_owned()],
-                    catalog_filter: None,
-                },
-                profile_id: None,
                 limit: Some(5),
-                idempotency_key: "try5-skips-left-alone".to_owned(),
-                target_root_id: None,
-                overrides: None,
+                ..direct_organize_request(
+                    SelectionKind::Roots,
+                    vec!["music".to_owned(), "archive".to_owned(), "fresh".to_owned()],
+                    "try5-skips-left-alone",
+                )
             },
             "admin",
         )
@@ -3780,20 +3641,15 @@ async fn left_alone_folder_excluded_from_overview_and_wide_runs_while_unconfigur
     let single_preview = management
         .create_preview(
             PreviewRequest {
-                selection: Selection {
-                    kind: SelectionKind::Albums,
-                    ids: vec![archive_album.clone()],
-                    catalog_filter: None,
-                },
-                profile_id: None,
-                expected_settings_revision: current.settings_revision,
-                expected_policy_revision: policy_rev,
-                idempotency_key: Some("explicit-single-album-in-archive".to_owned()),
-                target_root_id: None,
-                overrides: None,
-                include_organized: false,
                 fetch_online: false,
-                stale_rules_only: false,
+                ..preview_request_with(
+                    SelectionKind::Albums,
+                    vec![archive_album.clone()],
+                    None,
+                    current.settings_revision,
+                    policy_rev,
+                    "explicit-single-album-in-archive",
+                )
             },
             "admin",
         )
@@ -3813,10 +3669,7 @@ async fn disabling_folder_after_queue_stales_preview_and_blocks_direct_organize_
     use droppedneedle_kernel::runtime_config::sections::{
         LibraryManagement, LibraryManagementRootAssignment,
     };
-    use droppedneedle_library::management::models::{ManagementError, Selection, SelectionKind};
-    use droppedneedle_library::management::service::{
-        ApplyRequest, DirectOrganizeRequest, PreviewRequest,
-    };
+    use droppedneedle_library::management::models::{ManagementError, SelectionKind};
     use droppedneedle_library::management::settings as lm;
     use droppedneedle_library::scan::EffectivePolicy;
 
@@ -3883,22 +3736,14 @@ async fn disabling_folder_after_queue_stales_preview_and_blocks_direct_organize_
         .expect("settings");
     let preview = management
         .create_preview(
-            PreviewRequest {
-                selection: Selection {
-                    kind: SelectionKind::Roots,
-                    ids: vec!["music".to_owned(), "classical".to_owned()],
-                    catalog_filter: None,
-                },
-                profile_id: None,
-                expected_settings_revision: current.settings_revision,
-                expected_policy_revision: policy_rev.clone(),
-                idempotency_key: Some("disable-between-preview-and-apply".to_owned()),
-                target_root_id: None,
-                overrides: None,
-                include_organized: false,
-                fetch_online: true,
-                stale_rules_only: false,
-            },
+            preview_request_with(
+                SelectionKind::Roots,
+                vec!["music".to_owned(), "classical".to_owned()],
+                None,
+                current.settings_revision,
+                policy_rev.clone(),
+                "disable-between-preview-and-apply",
+            ),
             "admin",
         )
         .expect("preview queued");
@@ -3914,13 +3759,11 @@ async fn disabling_folder_after_queue_stales_preview_and_blocks_direct_organize_
     let err = management
         .apply(
             &preview.job_id,
-            ApplyRequest {
-                preview_token: preview.preview_token.clone(),
-                expected_row_revision: stale_detail.job.row_revision,
-                idempotency_key: "apply-after-disable".to_owned(),
-                confirmation: true,
-                selection: None,
-            },
+            apply_request(
+                preview.preview_token.clone(),
+                stale_detail.job.row_revision,
+                "apply-after-disable",
+            ),
             "admin",
         )
         .expect_err("apply must refuse after folder disabled");
@@ -3938,18 +3781,11 @@ async fn disabling_folder_after_queue_stales_preview_and_blocks_direct_organize_
     set_classical_enabled(true);
     let direct = management
         .direct_organize(
-            DirectOrganizeRequest {
-                selection: Selection {
-                    kind: SelectionKind::Roots,
-                    ids: vec!["classical".to_owned()],
-                    catalog_filter: None,
-                },
-                profile_id: None,
-                limit: None,
-                idempotency_key: "direct-disable-post-queue".to_owned(),
-                target_root_id: None,
-                overrides: None,
-            },
+            direct_organize_request(
+                SelectionKind::Roots,
+                vec!["classical".to_owned()],
+                "direct-disable-post-queue",
+            ),
             "admin",
         )
         .expect("direct organize queued");
@@ -4004,22 +3840,14 @@ async fn disabling_folder_after_queue_stales_preview_and_blocks_direct_organize_
         .expect("settings");
     let cross_preview = management
         .create_preview(
-            PreviewRequest {
-                selection: Selection {
-                    kind: SelectionKind::Roots,
-                    ids: vec!["music".to_owned()],
-                    catalog_filter: None,
-                },
-                profile_id: None,
-                expected_settings_revision: current_cross.settings_revision,
-                expected_policy_revision: policy_rev,
-                idempotency_key: Some("skip-cross-root-disabled-track".to_owned()),
-                target_root_id: None,
-                overrides: None,
-                include_organized: false,
-                fetch_online: true,
-                stale_rules_only: false,
-            },
+            preview_request_with(
+                SelectionKind::Roots,
+                vec!["music".to_owned()],
+                None,
+                current_cross.settings_revision,
+                policy_rev,
+                "skip-cross-root-disabled-track",
+            ),
             "admin",
         )
         .expect("cross-root preview queued");
@@ -4039,8 +3867,7 @@ async fn editing_folder_profile_or_overrides_stales_root_assigned_preview() {
     use droppedneedle_kernel::runtime_config::sections::{
         LibraryManagement, LibraryManagementRootAssignment, LibraryManagementRootOverrides,
     };
-    use droppedneedle_library::management::models::{ManagementError, Selection, SelectionKind};
-    use droppedneedle_library::management::service::{ApplyRequest, PreviewRequest};
+    use droppedneedle_library::management::models::{ManagementError, SelectionKind};
     use droppedneedle_library::management::settings as lm;
     use droppedneedle_library::scan::EffectivePolicy;
 
@@ -4100,22 +3927,14 @@ async fn editing_folder_profile_or_overrides_stales_root_assigned_preview() {
             .expect("settings");
         management
             .create_preview(
-                PreviewRequest {
-                    selection: Selection {
-                        kind: SelectionKind::Roots,
-                        ids: vec!["music".to_owned(), "classical".to_owned()],
-                        catalog_filter: None,
-                    },
-                    profile_id: None,
-                    expected_settings_revision: current.settings_revision,
-                    expected_policy_revision: policy_rev.clone(),
-                    idempotency_key: Some(key.to_owned()),
-                    target_root_id: None,
-                    overrides: None,
-                    include_organized: false,
-                    fetch_online: true,
-                    stale_rules_only: false,
-                },
+                preview_request_with(
+                    SelectionKind::Roots,
+                    vec!["music".to_owned(), "classical".to_owned()],
+                    None,
+                    current.settings_revision,
+                    policy_rev.clone(),
+                    key,
+                ),
                 "admin",
             )
             .expect("preview queued")
@@ -4131,13 +3950,7 @@ async fn editing_folder_profile_or_overrides_stales_root_assigned_preview() {
         let err = management
             .apply(
                 job_id,
-                ApplyRequest {
-                    preview_token: token.to_owned(),
-                    expected_row_revision: detail.job.row_revision,
-                    idempotency_key: apply_key.to_owned(),
-                    confirmation: true,
-                    selection: None,
-                },
+                apply_request(token, detail.job.row_revision, apply_key),
                 "admin",
             )
             .expect_err("apply must refuse stale preview");
@@ -4241,16 +4054,12 @@ async fn editing_folder_profile_or_overrides_stales_root_assigned_preview() {
 #[tokio::test]
 async fn direct_organize_converges_mixed_batch_reports_last_direct_run_and_replans_blocked() {
     use droppedneedle_library::jobs::OperationState;
-    use droppedneedle_library::management::models::{Selection, SelectionKind};
+    use droppedneedle_library::management::models::SelectionKind;
     use droppedneedle_library::management::service::DirectOrganizeRequest;
     use droppedneedle_library::management::settings as lm;
 
     let managed = ManagedLibrary::start("direct-mixed-converge", |profile| {
-        profile.genres.enabled = false;
-        profile.artwork.embedded_enabled = false;
-        profile.artwork.external_enabled = false;
-        profile.enrichment.lyrics.enabled = false;
-        profile.enrichment.replaygain.enabled = false;
+        bare_organizer_profile(profile);
     })
     .await;
     managed.edit_settings(
@@ -4333,16 +4142,12 @@ async fn direct_organize_converges_mixed_batch_reports_last_direct_run_and_repla
     let direct = management
         .direct_organize(
             DirectOrganizeRequest {
-                selection: Selection {
-                    kind: SelectionKind::Roots,
-                    ids: vec!["music".to_owned()],
-                    catalog_filter: None,
-                },
                 profile_id: Some(lm::PICARD_ORGANIZER_PROFILE_ID.to_owned()),
-                limit: None,
-                idempotency_key: "direct-mixed-1".to_owned(),
-                target_root_id: None,
-                overrides: None,
+                ..direct_organize_request(
+                    SelectionKind::Roots,
+                    vec!["music".to_owned()],
+                    "direct-mixed-1",
+                )
             },
             "admin",
         )
@@ -4442,16 +4247,12 @@ async fn direct_organize_converges_mixed_batch_reports_last_direct_run_and_repla
     let direct_blocked_only = management
         .direct_organize(
             DirectOrganizeRequest {
-                selection: Selection {
-                    kind: SelectionKind::Roots,
-                    ids: vec!["music".to_owned()],
-                    catalog_filter: None,
-                },
                 profile_id: Some(lm::PICARD_ORGANIZER_PROFILE_ID.to_owned()),
-                limit: None,
-                idempotency_key: "direct-blocked-only".to_owned(),
-                target_root_id: None,
-                overrides: None,
+                ..direct_organize_request(
+                    SelectionKind::Roots,
+                    vec!["music".to_owned()],
+                    "direct-blocked-only",
+                )
             },
             "admin",
         )
@@ -4505,16 +4306,12 @@ async fn direct_organize_converges_mixed_batch_reports_last_direct_run_and_repla
     let direct_clean = management
         .direct_organize(
             DirectOrganizeRequest {
-                selection: Selection {
-                    kind: SelectionKind::Roots,
-                    ids: vec!["music".to_owned()],
-                    catalog_filter: None,
-                },
                 profile_id: Some(lm::PICARD_ORGANIZER_PROFILE_ID.to_owned()),
-                limit: None,
-                idempotency_key: "direct-mixed-2".to_owned(),
-                target_root_id: None,
-                overrides: None,
+                ..direct_organize_request(
+                    SelectionKind::Roots,
+                    vec!["music".to_owned()],
+                    "direct-mixed-2",
+                )
             },
             "admin",
         )
@@ -4549,16 +4346,12 @@ async fn direct_organize_converges_mixed_batch_reports_last_direct_run_and_repla
     let direct_unchanged = management
         .direct_organize(
             DirectOrganizeRequest {
-                selection: Selection {
-                    kind: SelectionKind::Roots,
-                    ids: vec!["music".to_owned()],
-                    catalog_filter: None,
-                },
                 profile_id: Some(lm::PICARD_ORGANIZER_PROFILE_ID.to_owned()),
-                limit: None,
-                idempotency_key: "direct-unchanged-atomic".to_owned(),
-                target_root_id: None,
-                overrides: None,
+                ..direct_organize_request(
+                    SelectionKind::Roots,
+                    vec!["music".to_owned()],
+                    "direct-unchanged-atomic",
+                )
             },
             "admin",
         )
@@ -4585,17 +4378,13 @@ async fn overview_direct_organize_parity_and_excluded_takeover_filtering() {
     use droppedneedle_kernel::runtime_config::secret_sections::{
         IdentificationPolicy, LibraryPathRule, TypedLibrary,
     };
-    use droppedneedle_library::management::models::{Selection, SelectionKind};
+    use droppedneedle_library::management::models::SelectionKind;
     use droppedneedle_library::management::service::DirectOrganizeRequest;
     use droppedneedle_library::management::settings as lm;
     use droppedneedle_library::scan::EffectivePolicy;
 
     let managed = ManagedLibrary::start("parity-and-takeovers", |profile| {
-        profile.genres.enabled = false;
-        profile.artwork.embedded_enabled = false;
-        profile.artwork.external_enabled = false;
-        profile.enrichment.lyrics.enabled = false;
-        profile.enrichment.replaygain.enabled = false;
+        bare_organizer_profile(profile);
     })
     .await;
     managed.edit_settings(
@@ -4824,16 +4613,12 @@ async fn overview_direct_organize_parity_and_excluded_takeover_filtering() {
     let direct = management
         .direct_organize(
             DirectOrganizeRequest {
-                selection: Selection {
-                    kind: SelectionKind::Roots,
-                    ids: vec!["music".to_owned(), "local-root".to_owned()],
-                    catalog_filter: None,
-                },
                 profile_id: Some(lm::PICARD_ORGANIZER_PROFILE_ID.to_owned()),
-                limit: None,
-                idempotency_key: "parity-direct-1".to_owned(),
-                target_root_id: None,
-                overrides: None,
+                ..direct_organize_request(
+                    SelectionKind::Roots,
+                    vec!["music".to_owned(), "local-root".to_owned()],
+                    "parity-direct-1",
+                )
             },
             "admin",
         )
@@ -4931,20 +4716,16 @@ async fn overview_direct_organize_parity_and_excluded_takeover_filtering() {
     let stale_handle = management
         .create_preview(
             droppedneedle_library::management::service::PreviewRequest {
-                selection: Selection {
-                    kind: SelectionKind::Roots,
-                    ids: vec!["music".to_owned(), "local-root".to_owned()],
-                    catalog_filter: None,
-                },
-                profile_id: None,
-                expected_settings_revision: current.settings_revision.clone(),
-                expected_policy_revision: policy_rev,
-                idempotency_key: Some("parity-stale-only".to_owned()),
-                target_root_id: None,
-                overrides: None,
-                include_organized: false,
                 fetch_online: false,
                 stale_rules_only: true,
+                ..preview_request_with(
+                    SelectionKind::Roots,
+                    vec!["music".to_owned(), "local-root".to_owned()],
+                    None,
+                    current.settings_revision.clone(),
+                    policy_rev,
+                    "parity-stale-only",
+                )
             },
             "admin",
         )
@@ -5010,24 +4791,19 @@ async fn overview_direct_organize_parity_and_excluded_takeover_filtering() {
         .management()
         .create_preview(
             droppedneedle_library::management::service::PreviewRequest {
-                selection: Selection {
-                    kind: SelectionKind::Albums,
-                    ids: vec![album_pres.clone(), album_pres_dirty.clone()],
-                    catalog_filter: None,
-                },
-                profile_id: Some(lm::PICARD_ORGANIZER_PROFILE_ID.to_owned()),
-                expected_settings_revision: preserve_managed.settings_revision(),
-                expected_policy_revision: preserve_managed
-                    .library
-                    .core
-                    .policy_revision()
-                    .expect("policy revision"),
-                idempotency_key: Some("pres-2".to_owned()),
-                target_root_id: None,
-                overrides: None,
                 include_organized: true,
-                stale_rules_only: false,
-                fetch_online: true,
+                ..preview_request_with(
+                    SelectionKind::Albums,
+                    vec![album_pres.clone(), album_pres_dirty.clone()],
+                    Some(lm::PICARD_ORGANIZER_PROFILE_ID.to_owned()),
+                    preserve_managed.settings_revision(),
+                    preserve_managed
+                        .library
+                        .core
+                        .policy_revision()
+                        .expect("policy revision"),
+                    "pres-2",
+                )
             },
             "admin",
         )
@@ -5080,11 +4856,7 @@ async fn sidecars_and_file_errors_name_exact_paths_and_fix_lrc_bugs() {
     // 1. SIDECAR_COLLISION names exact .lrc destination path and does NOT falsely
     //    report the audio file's dest_rel in ManagementPlanItemView.collisions.
     let managed = ManagedLibrary::start("sidecar-exact-paths", |profile| {
-        profile.genres.enabled = false;
-        profile.artwork.embedded_enabled = false;
-        profile.artwork.external_enabled = false;
-        profile.enrichment.lyrics.enabled = false;
-        profile.enrichment.replaygain.enabled = false;
+        bare_organizer_profile(profile);
         profile.organization.move_sidecars = true;
         profile.organization.sidecar_patterns = vec!["*.lrc".to_owned(), "*.jpg".to_owned()];
     })
@@ -5296,9 +5068,7 @@ async fn sidecars_and_file_errors_name_exact_paths_and_fix_lrc_bugs() {
     let lrc_managed = ManagedLibrary::scripted(
         "case-folded-lrc",
         |profile| {
-            profile.genres.enabled = false;
-            profile.artwork.embedded_enabled = false;
-            profile.artwork.external_enabled = false;
+            disable_artwork_and_genres(profile);
             profile.enrichment.replaygain.enabled = false;
             profile.enrichment.lyrics.enabled = true;
             profile.enrichment.lyrics.write_plain = false;

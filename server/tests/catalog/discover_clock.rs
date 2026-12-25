@@ -19,19 +19,7 @@ use droppedneedle_providers::Providers;
 
 use crate::common::ScratchDir;
 use crate::common::auth::{AuthRig, test_principal};
-use crate::discover_queue::{discover_deps, insert};
-use crate::discover_week::{due, queued, seen_at};
-
-const DAY_MS: i64 = 86_400_000;
-
-/// Unit vector pointing at `degrees` in the `(0, 1)` plane, encoded as 200 LE f32s.
-fn vec_at(degrees: f64) -> Vec<u8> {
-    let rad = degrees.to_radians();
-    let mut v = vec![0.0f32; 200];
-    v[0] = rad.cos() as f32;
-    v[1] = rad.sin() as f32;
-    v.iter().flat_map(|f| f.to_le_bytes()).collect()
-}
+use crate::discover_common::{DAY as DAY_MS, discover_deps, due, insert, queued, seen_at, vec_at};
 
 /// 50-byte raw MSD_musicnn sigmoid scores with selected raw indices boosted.
 fn tags_with(boosts: &[(usize, u8)]) -> Vec<u8> {

@@ -707,8 +707,7 @@ async fn a_run_stays_undoable_after_identification_finds_the_same_release() {
         .unwrap()
         .expect("album");
     let release = fitting_release(&managed.library, &album);
-    managed.scratch.identify.set_recall(release);
-    while managed.library.identification.identify_tick().await > 0 {}
+    managed.identify_and_drain(release).await;
     let held = || -> Vec<String> {
         let db = managed.db();
         let mut statement = db
@@ -1799,8 +1798,7 @@ fn isrc(index: usize) -> String {
 #[tokio::test]
 async fn a_mixed_id3v23_file_is_saved_as_v24() {
     use crate::library_tags::{id3_frames, id3_txxx_values, mp3_audio_tail};
-    use droppedneedle_library::management::models::{Eligibility, Selection, SelectionKind};
-    use droppedneedle_library::management::restore::RestoreRequest;
+    use droppedneedle_library::management::models::{Eligibility, SelectionKind};
     use droppedneedle_library::tags::read_fields;
 
     let managed = ManagedLibrary::start("lib-mixed-v23", |_| {}).await;
@@ -1867,20 +1865,7 @@ async fn a_mixed_id3v23_file_is_saved_as_v24() {
     assert_eq!(applied.job.state.as_str(), "succeeded");
     let restore = management
         .create_restore_preview(
-            RestoreRequest {
-                selection: Selection {
-                    kind: SelectionKind::Albums,
-                    ids: vec![album.clone()],
-                    catalog_filter: None,
-                },
-                expected_settings_revision: managed.settings_revision(),
-                expected_policy_revision: managed
-                    .library
-                    .core
-                    .policy_revision()
-                    .expect("policy revision"),
-                idempotency_key: "restore".to_owned(),
-            },
+            restore_request_on(&managed.library, vec![album.clone()], "restore"),
             "admin",
         )
         .expect("restore preview");
@@ -3773,10 +3758,12 @@ async fn an_import_that_cannot_read_the_albums_match_leaves_it_alone() {
 
     let (scratch, library, _, at_rest, _) = album_at_rest("lib-import-unreadable-match", 3).await;
     let db = scratch_db(&scratch);
-    scratch
-        .identify
-        .set_recall(fitting_release(&library, &at_rest));
-    while library.identification.identify_tick().await > 0 {}
+    identify_and_drain(
+        &library,
+        &scratch.identify,
+        fitting_release(&library, &at_rest),
+    )
+    .await;
     let payload: String = db
         .query_row(
             "SELECT canonical_payload_json FROM library_management_metadata_snapshots \
@@ -3933,8 +3920,8 @@ async fn import_and_management_name_a_file_alike() {
         ExtensionCase, LibraryManagementRootAssignment, NamingScript,
     };
     use droppedneedle_library::import::{DownloadImport, ImportError, ImportOrigin, ImportSource};
-    use droppedneedle_library::management::models::{ItemFilter, Selection, SelectionKind};
-    use droppedneedle_library::management::service::{Management, PreviewRequest};
+    use droppedneedle_library::management::models::{ItemFilter, SelectionKind};
+    use droppedneedle_library::management::service::Management;
     use droppedneedle_library::management::settings as lm;
     use droppedneedle_library::matching::model::ReleaseMedium;
 
@@ -4059,25 +4046,13 @@ async fn import_and_management_name_a_file_alike() {
 
         let handle = management
             .create_preview(
-                PreviewRequest {
-                    selection: Selection {
-                        kind: SelectionKind::Albums,
-                        ids: vec![imported.album_id.clone()],
-                        catalog_filter: None,
-                    },
-                    profile_id: Some(format!("profile-{n}")),
-                    expected_settings_revision: lm::settings_revision(&settings),
-                    expected_policy_revision: library
-                        .core
-                        .policy_revision()
-                        .expect("policy revision"),
-                    idempotency_key: Some(format!("alike-{n}")),
-                    target_root_id: None,
-                    overrides: None,
-                    include_organized: false,
-                    fetch_online: true,
-                    stale_rules_only: false,
-                },
+                preview_request_on(
+                    &library,
+                    SelectionKind::Albums,
+                    vec![imported.album_id.clone()],
+                    Some(format!("profile-{n}")),
+                    format!("alike-{n}"),
+                ),
                 "admin",
             )
             .expect("preview queued");
@@ -4125,7 +4100,7 @@ async fn import_and_management_name_a_file_alike() {
             enabled: true,
             ..LibraryManagementRootAssignment::default()
         });
-    let settings = library
+    library
         .settings
         .store()
         .save_blocking(settings)
@@ -4202,22 +4177,13 @@ async fn import_and_management_name_a_file_alike() {
     assert_eq!(compat_placed, "Alpha/Why- Waste Time-/Together-.FLAC");
     let compat_handle = management
         .create_preview(
-            PreviewRequest {
-                selection: Selection {
-                    kind: SelectionKind::Albums,
-                    ids: vec![compat_imported.album_id.clone()],
-                    catalog_filter: None,
-                },
-                profile_id: Some("profile-compat".to_owned()),
-                expected_settings_revision: lm::settings_revision(&settings),
-                expected_policy_revision: library.core.policy_revision().expect("policy revision"),
-                idempotency_key: Some("alike-compat".to_owned()),
-                target_root_id: None,
-                overrides: None,
-                include_organized: false,
-                fetch_online: true,
-                stale_rules_only: false,
-            },
+            preview_request_on(
+                &library,
+                SelectionKind::Albums,
+                vec![compat_imported.album_id.clone()],
+                Some("profile-compat".to_owned()),
+                "alike-compat",
+            ),
             "admin",
         )
         .expect("compat preview queued");
@@ -5325,9 +5291,7 @@ async fn import_into_auto_managed_root_writes_and_moves_once_and_automatic_skips
     let managed = ManagedLibrary::scripted(
         "lib-import-single-pass",
         |profile| {
-            profile.genres.enabled = false;
-            profile.artwork.embedded_enabled = false;
-            profile.artwork.external_enabled = false;
+            disable_artwork_and_genres(profile);
             profile.organization.move_enabled = true;
             profile.organization.rename_enabled = true;
         },
@@ -5764,8 +5728,7 @@ async fn organizing_pure_v23_multi_artist_mp3_upgrades_to_v24_and_links_artists(
     use crate::library_tags::{
         id3_frames, id3_people, id3_text_values, id3_txxx_values, id3v23_raw, mp3_audio_tail,
     };
-    use droppedneedle_library::management::models::{Eligibility, Selection, SelectionKind};
-    use droppedneedle_library::management::restore::RestoreRequest;
+    use droppedneedle_library::management::models::{Eligibility, SelectionKind};
     use droppedneedle_library::matching::CreditedArtist;
     use droppedneedle_library::tags::read_fields;
 
@@ -5779,11 +5742,7 @@ async fn organizing_pure_v23_multi_artist_mp3_upgrades_to_v24_and_links_artists(
     };
 
     let managed = ManagedLibrary::start("lib-pure-v23-multi", |profile| {
-        profile.genres.enabled = false;
-        profile.artwork.embedded_enabled = false;
-        profile.artwork.external_enabled = false;
-        profile.organization.move_enabled = false;
-        profile.organization.rename_enabled = false;
+        tags_only_profile(profile);
     })
     .await;
 
@@ -5993,20 +5952,7 @@ async fn organizing_pure_v23_multi_artist_mp3_upgrades_to_v24_and_links_artists(
 
     let restore = management
         .create_restore_preview(
-            RestoreRequest {
-                selection: Selection {
-                    kind: SelectionKind::Albums,
-                    ids: vec![album.clone()],
-                    catalog_filter: None,
-                },
-                expected_settings_revision: managed.settings_revision(),
-                expected_policy_revision: managed
-                    .library
-                    .core
-                    .policy_revision()
-                    .expect("policy revision"),
-                idempotency_key: "restore-pure-v23".to_owned(),
-            },
+            restore_request_on(&managed.library, vec![album.clone()], "restore-pure-v23"),
             "admin",
         )
         .expect("restore preview");
@@ -6049,11 +5995,7 @@ async fn organizing_already_slashed_v23_mp3_heals_tags_to_v24() {
     };
 
     let managed = ManagedLibrary::start("lib-slashed-v23-heal", |profile| {
-        profile.genres.enabled = false;
-        profile.artwork.embedded_enabled = false;
-        profile.artwork.external_enabled = false;
-        profile.organization.move_enabled = false;
-        profile.organization.rename_enabled = false;
+        tags_only_profile(profile);
     })
     .await;
 
@@ -6174,11 +6116,7 @@ async fn organizing_pure_v23_with_trailer_and_normalize_tags_warns_and_refuses_l
     };
 
     let managed = ManagedLibrary::start("lib-norm-v23-multi", |profile| {
-        profile.genres.enabled = false;
-        profile.artwork.embedded_enabled = false;
-        profile.artwork.external_enabled = false;
-        profile.organization.move_enabled = false;
-        profile.organization.rename_enabled = false;
+        tags_only_profile(profile);
         profile.metadata.normalize_tags = true;
     })
     .await;
@@ -6294,11 +6232,7 @@ async fn organizing_pure_v23_with_trailer_and_normalize_tags_warns_and_refuses_l
 
     // 2. Pure v2.3 + ID3v1 trailer + LINK frame: blocks at preview instead of failing mid-Apply.
     let managed_link = ManagedLibrary::start("lib-norm-v23-multi-link", |profile| {
-        profile.genres.enabled = false;
-        profile.artwork.embedded_enabled = false;
-        profile.artwork.external_enabled = false;
-        profile.organization.move_enabled = false;
-        profile.organization.rename_enabled = false;
+        tags_only_profile(profile);
         profile.metadata.normalize_tags = true;
     })
     .await;
@@ -6360,11 +6294,7 @@ async fn organizing_pure_v23_with_trailer_and_normalize_tags_warns_and_refuses_l
     };
 
     let managed_mixed = ManagedLibrary::start("lib-norm-mixed-v23-ok", |profile| {
-        profile.genres.enabled = false;
-        profile.artwork.embedded_enabled = false;
-        profile.artwork.external_enabled = false;
-        profile.organization.move_enabled = false;
-        profile.organization.rename_enabled = false;
+        tags_only_profile(profile);
         profile.metadata.normalize_tags = true;
     })
     .await;
@@ -6412,11 +6342,7 @@ async fn organizing_pure_v23_with_trailer_and_normalize_tags_warns_and_refuses_l
     assert_eq!(id3_frames(&managed_mixed.path(&tracks3[0])).0, 4);
 
     let managed_mixed_link = ManagedLibrary::start("lib-norm-mixed-v23-link", |profile| {
-        profile.genres.enabled = false;
-        profile.artwork.embedded_enabled = false;
-        profile.artwork.external_enabled = false;
-        profile.organization.move_enabled = false;
-        profile.organization.rename_enabled = false;
+        tags_only_profile(profile);
         profile.metadata.normalize_tags = true;
     })
     .await;
@@ -6484,11 +6410,7 @@ async fn edit_tags_multi_value_on_pure_v23_warns_applies_and_refuses_link() {
         p
     };
     let managed = ManagedLibrary::start("lib-edit-tags-v23", |profile| {
-        profile.genres.enabled = false;
-        profile.artwork.embedded_enabled = false;
-        profile.artwork.external_enabled = false;
-        profile.organization.move_enabled = false;
-        profile.organization.rename_enabled = false;
+        tags_only_profile(profile);
     })
     .await;
 
@@ -6584,11 +6506,7 @@ async fn edit_tags_multi_value_on_pure_v23_warns_applies_and_refuses_link() {
     // 2. Pure ID3v2.3 MP3 with a LINK frame: Edit Tags refuses at preview and
     // refuses direct apply with Conflict, leaving the file untouched.
     let managed_link = ManagedLibrary::start("lib-edit-tags-v23-link", |profile| {
-        profile.genres.enabled = false;
-        profile.artwork.embedded_enabled = false;
-        profile.artwork.external_enabled = false;
-        profile.organization.move_enabled = false;
-        profile.organization.rename_enabled = false;
+        tags_only_profile(profile);
     })
     .await;
     let link = b"TIT2https://example.invalid/\0ref".to_vec();

@@ -9,8 +9,7 @@
 use std::sync::Arc;
 
 use axum::Router;
-use axum::body::Body;
-use axum::http::{Request, StatusCode};
+use axum::http::StatusCode;
 use droppedneedle_catalog::discover::cache::{
     self, ForgetCounts, Generation, PageKind, Timing, UserPageCache, Variant,
 };
@@ -19,14 +18,14 @@ use droppedneedle_catalog::discover::record::{self, EVIDENCE_VERSION, Evidence, 
 use droppedneedle_kernel::clock::Clock;
 use droppedneedle_kernel::db::Db;
 use droppedneedle_providers::Providers;
-use tower::ServiceExt as _;
 
 use crate::common::Probe;
 use crate::common::auth::AuthRig;
+use crate::discover_common::{
+    DAY, after_commits, call as call_json, discover_deps, discover_routes, insert, keep_facts_of,
+};
 use crate::discover_page::page_script;
-use crate::discover_queue::{after_commits, discover_deps, discover_routes, insert, keep_facts_of};
 
-const DAY: i64 = 86_400_000;
 const FORGET: &str = "/api/v3/discover/history";
 
 /// The tables `server/forget-coverage.txt` lists as `class`.
@@ -209,16 +208,7 @@ fn count(db: &Db, sql: &str) -> i64 {
 }
 
 async fn call(app: &Router, method: &str, uri: &str) -> StatusCode {
-    let request = Request::builder()
-        .method(method)
-        .uri(uri)
-        .body(Body::empty())
-        .expect("request builds");
-    app.clone()
-        .oneshot(request)
-        .await
-        .expect("router answers")
-        .status()
+    call_json(app, method, uri, None).await.0
 }
 
 async fn forget(app: &Router) -> StatusCode {

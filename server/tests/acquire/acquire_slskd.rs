@@ -2644,8 +2644,9 @@ async fn search_cache_reuses_complete_non_empty_results_until_ttl_and_skips_empt
 
 #[tokio::test]
 async fn self_titled_album_keeps_year_at_rung_zero_and_bounds_unyeared_fallback() {
-    // With year: rung 0 and 1 carry the year with default limits; un-yeared
-    // fallback carries bounded limits (30 responses / 2,000 files).
+    // Wire-level check: yeared rungs omit limits while the un-yeared fallback
+    // serializes bounded limits (30 responses / 2,000 files). Pure rung
+    // matrices (including no-year self-titled) live in `slskd::query::tests`.
     let mock = MockSlskd::start().await.expect("mock starts");
     mock.script_responses(Vec::new());
     mock.script_query("Weezer Weezer", vec![album_peer("alice", "flac")]);
@@ -2660,22 +2661,6 @@ async fn self_titled_album_keeps_year_at_rung_zero_and_bounds_unyeared_fallback(
         ["Weezer Weezer 2016", "*eezer Weezer 2016", "Weezer Weezer"]
     );
     assert_eq!(mock.search_limits(), [None, None, Some((30, 2_000))]);
-
-    // Without year: every self-titled rung is bounded.
-    let no_year_mock = MockSlskd::start().await.expect("mock starts");
-    no_year_mock.script_responses(Vec::new());
-    let no_year_repo = repository(&no_year_mock);
-    let empty = no_year_repo
-        .search_album("Weezer", "Weezer", None)
-        .await
-        .expect("search succeeds");
-    assert!(empty.is_empty());
-    let limits = no_year_mock.search_limits();
-    assert!(!limits.is_empty());
-    assert!(
-        limits.iter().all(|limit| *limit == Some((30, 2_000))),
-        "self-titled without year must bound every rung: {limits:?}"
-    );
 }
 
 #[tokio::test]

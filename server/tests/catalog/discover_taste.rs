@@ -10,35 +10,26 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
-use axum::body::Body;
-use axum::http::{Request, StatusCode};
-use droppedneedle_catalog::discover::due::Due;
+use axum::http::StatusCode;
 use droppedneedle_catalog::discover::engine::history::SAME_PLAY_MS;
-use droppedneedle_catalog::discover::facts::KeptFacts;
-use droppedneedle_catalog::discover::facts::job::FactJobs;
 use droppedneedle_catalog::discover::listening::{ArtistRow, ScoredArtist, UserMusic};
 use droppedneedle_catalog::discover::services::DiscoverDeps;
 use droppedneedle_kernel::clock::Clock as _;
 use droppedneedle_kernel::db::Db;
-use droppedneedle_kernel::jobs::queue::JobQueue;
 use droppedneedle_providers::Providers;
 use droppedneedle_providers::listenbrainz::ArtistPopularity;
 use serde_json::json;
-use tower::ServiceExt as _;
 
 use crate::common::Probe;
 use crate::common::auth::AuthRig;
-use crate::discover_queue::{
-    Script, after_commits, call, discover_deps, discover_routes, insert, keep_facts_of,
-    library_artist, seen_now,
+use crate::discover_common::{
+    DAY, MINUTE, Script, USER, after_commits, build_taste, call, deps_with, discover_deps,
+    discover_routes, due_on_visit as visit_due, insert, keep_facts_of, library_artist,
+    listens as listens_for, mbid as mbid_u32, queued as queued_for, seen_now,
 };
 
-const DAY: i64 = 86_400_000;
-const MINUTE: i64 = 60_000;
-
 fn mbid(prefix: char, n: u8) -> String {
-    let p = prefix.to_string().repeat(4);
-    format!("{n:08x}-{p}-4{}-8{}-{}", &p[..3], &p[..3], p.repeat(3))
+    mbid_u32(prefix, u32::from(n))
 }
 
 fn neighbour(mbid: &str, score: f64) -> ScoredArtist {
@@ -106,16 +97,7 @@ fn plays(artist: &str, group: &str, count: i64, at: i64) -> String {
 
 /// `count` listens imported for user-1 of `name`, the latest at `at`.
 fn listens(artist: &str, name: &str, count: i64, at: i64) -> String {
-    (0..count)
-        .map(|n| {
-            format!(
-                "INSERT INTO media_imported_listens (user_id, listened_at, artist_mbid, \
-                 artist_name, track_name, imported_at) \
-                 VALUES ('user-1', {}, '{artist}', '{name}', 'Song {n}', 1);",
-                at - MINUTE * n
-            )
-        })
-        .collect()
+    listens_for(USER, artist, name, count, at, 1)
 }
 
 /// Ada and Bob; Ada played two Alphas in the app on three albums and has
@@ -154,10 +136,7 @@ async fn import_current(db: &Db) {
 }
 
 async fn build(deps: &DiscoverDeps) {
-    deps.taste
-        .run_once("user-1", |_| Ok(()))
-        .await
-        .expect("the taste job runs");
+    build_taste(deps, USER).await;
 }
 
 type BuildCounts = (i64, i64, i64, i64, bool);
@@ -205,46 +184,12 @@ fn reads(script: &Script) -> (usize, usize, usize, usize, usize) {
 }
 
 async fn get(app: &axum::Router, uri: &str) -> (StatusCode, serde_json::Value) {
-    let response = app
-        .clone()
-        .oneshot(Request::get(uri).body(Body::empty()).expect("request"))
-        .await
-        .expect("router answers");
-    let status = response.status();
-    let bytes = axum::body::to_bytes(response.into_body(), 4 << 20)
-        .await
-        .expect("body");
-    (status, serde_json::from_slice(&bytes).unwrap_or_default())
+    call(app, "GET", uri, None).await
 }
 
 /// Whether a visit by Ada now queues her taste build.
 async fn due_on_visit(rig: &AuthRig) -> bool {
-    let db = rig.platform.db.clone();
-    let clear = "DELETE FROM durable_jobs WHERE kind = 'discover.taste'";
-    insert(&db, clear.to_owned()).await;
-    let due = Due::new(
-        db.clone(),
-        JobQueue::new(db.clone(), rig.platform.clock.clone()),
-        rig.platform.clock.clone(),
-        false,
-        (
-            FactJobs::new(
-                KeptFacts::new(db.clone(), rig.platform.clock.clone()),
-                Arc::new(Script::default()),
-            )
-            .due(),
-            crate::common::history_store(&rig.platform),
-            crate::discover_queue::fresh_feed(&rig.platform),
-        ),
-    );
-    due.visit("user-1").await;
-    let queued: i64 = db.one(
-        "SELECT COUNT(*) FROM durable_jobs WHERE kind = 'discover.taste' \
-         AND idempotency_key = 'user-1' AND state = 'queued'",
-        [],
-    );
-    insert(&db, clear.to_owned()).await;
-    queued > 0
+    visit_due(rig, "discover.taste").await
 }
 
 /// Ada's plays and imported listens make two groups, the heavier first,
@@ -619,13 +564,7 @@ async fn discover_taste_two_plays_make_a_seed() {
 
 /// Whether Ada's job of `kind` is queued, clearing every queued job of it.
 fn queued(db: &Db, kind: &str) -> bool {
-    let queued: i64 = db.one(
-        "SELECT COUNT(*) FROM durable_jobs WHERE kind = ?1 AND idempotency_key = 'user-1' \
-         AND state = 'queued'",
-        [kind],
-    );
-    db.exec("DELETE FROM durable_jobs WHERE kind = ?1", [kind]);
-    queued > 0
+    queued_for(db, kind, USER)
 }
 
 /// Ada's tunings: kind, name and group.
@@ -646,10 +585,7 @@ async fn built(name: &str) -> (AuthRig, crate::common::ScratchDir, DiscoverDeps)
     history(&db, rig.clock().now_ms() - 10 * DAY).await;
     import_current(&db).await;
     keep_facts_of(&rig, Arc::new(two_circles(Vec::new()))).await;
-    let network = Arc::new(two_circles(Vec::new()));
-    let deps = discover_deps(&rig, &dir, Providers::closed(), move |slot| {
-        *slot = network;
-    });
+    let deps = deps_with(&rig, &dir, Arc::new(two_circles(Vec::new())));
     build(&deps).await;
     // The build queued her pool; it is taken as built.
     clear_jobs(&db);

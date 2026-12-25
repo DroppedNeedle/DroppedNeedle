@@ -6,6 +6,7 @@ mod common;
 mod concerts;
 mod discover_band_links;
 mod discover_clock;
+mod discover_common;
 mod discover_depth;
 mod discover_forget;
 mod discover_health;

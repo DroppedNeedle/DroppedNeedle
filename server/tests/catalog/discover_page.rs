@@ -19,8 +19,7 @@ use std::sync::{Arc, Mutex};
 use axum::response::IntoResponse;
 use axum::{
     Router,
-    body::Body,
-    http::{Request, StatusCode, Uri},
+    http::{StatusCode, Uri},
 };
 use droppedneedle_catalog::discover::cache::{
     ForgetCounts, PageKind, Timing, UserPageCache, Variant, clear_all,
@@ -51,20 +50,19 @@ use droppedneedle_providers::executor::Method;
 use droppedneedle_providers::test_support::{Scripted, ScriptedWire};
 use droppedneedle_providers::{ProviderEndpoints, RequestPriority, ReqwestWire, listenbrainz};
 use serde_json::{Value, json};
-use tower::ServiceExt as _;
 
 use crate::common::auth::AuthRig;
 use crate::common::platform::TEST_KEY;
-use crate::discover_queue::{
-    Script, after_commits, discover_deps, discover_inputs, discover_routes, insert, keep_facts_of,
-    library_artist, plays, seen_now,
+use crate::discover_common::{
+    Script, after_commits, call, discover_deps, discover_inputs, discover_routes, fresh_feed,
+    insert, keep_facts_of, library_artist, mbid as mbid_u32, page_after, plays, section, seed_user,
+    seen_now, settled_page as wait_settled_page,
 };
 
 const SEED: &str = "11111111-1111-4111-8111-111111111111";
 
 fn mbid(prefix: char, n: u8) -> String {
-    let p = prefix.to_string().repeat(4);
-    format!("{n:08x}-{p}-4{}-8{}-{}", &p[..3], &p[..3], p.repeat(3))
+    mbid_u32(prefix, u32::from(n))
 }
 
 fn ranked(n: u8, artist: &str, listens: i64) -> RankedAlbum {
@@ -162,51 +160,15 @@ fn page_parts(rig: &AuthRig, dir: &std::path::Path) -> (Router, Arc<LiveContent>
     (discover_routes(deps), content)
 }
 
-async fn call(app: &Router, method: &str, uri: &str, body: Option<Value>) -> (StatusCode, Value) {
-    let mut builder = Request::builder().method(method).uri(uri);
-    let body = match body {
-        Some(json) => {
-            builder = builder.header("content-type", "application/json");
-            Body::from(json.to_string())
-        }
-        None => Body::empty(),
-    };
-    let response = app
-        .clone()
-        .oneshot(builder.body(body).expect("request builds"))
-        .await
-        .expect("router answers");
-    let status = response.status();
-    let bytes = axum::body::to_bytes(response.into_body(), 4 * 1024 * 1024)
-        .await
-        .expect("body reads");
-    (
-        status,
-        serde_json::from_slice(&bytes).unwrap_or(Value::Null),
-    )
-}
-
 /// How section `key` of a page stands, without its zone, `null` when it is
 /// plainly built.
 fn state_of(page: &Value, key: &str) -> Value {
-    let mut state = page["section_states"]
-        .as_array()
-        .and_then(|states| states.iter().find(|state| state["key"] == key))
-        .cloned()
-        .unwrap_or(Value::Null);
-    if let Some(state) = state.as_object_mut() {
-        state.remove("zone");
-    }
-    state
+    section(page, key).1
 }
 
 /// The content of section `key` of a page.
 fn content<'a>(page: &'a Value, key: &str) -> &'a Value {
-    page["sections"]
-        .as_array()
-        .and_then(|sections| sections.iter().find(|section| section["key"] == key))
-        .map(|section| &section["content"])
-        .unwrap_or(&Value::Null)
+    section(page, key).0
 }
 
 #[tokio::test]
@@ -336,19 +298,6 @@ async fn page_builds_in_the_background_is_saved_and_records_activity() {
         StatusCode::BAD_REQUEST,
         "artist activity needs an artist"
     );
-}
-
-async fn seed_user(db: &droppedneedle_kernel::db::Db) {
-    db.write(Lane::Foreground, "test.seed", |tx| {
-        tx.execute(
-            "INSERT INTO auth_users (id, display_name, role, created_at) \
-                 VALUES ('user-1', 'Ada', 'user', 0)",
-            [],
-        )?;
-        Ok::<_, droppedneedle_kernel::db::DbError>(())
-    })
-    .await
-    .expect("user row");
 }
 
 fn page_cache(rig: &AuthRig) -> UserPageCache<String> {
@@ -538,20 +487,8 @@ async fn the_page_cache_keeps_what_it_should() {
 }
 
 /// The user's saved discover page, once no build is running.
-pub(crate) async fn settled_page(_rig: &AuthRig, app: &Router, what: &str) -> Value {
-    // The build's last write comes before its in-flight mark clears, so no
-    // commit follows the clear: this asks until the page says it has settled.
-    tokio::time::timeout(std::time::Duration::from_secs(30), async {
-        loop {
-            let (_, page) = call(app, "GET", "/api/v3/discover", None).await;
-            if page["refreshing"] == false && page["generated_at"].is_number() {
-                return page;
-            }
-            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
-        }
-    })
-    .await
-    .unwrap_or_else(|_| panic!("never happened: {what}"))
+async fn settled_page(_rig: &AuthRig, app: &Router, what: &str) -> Value {
+    wait_settled_page(app, what).await
 }
 
 /// While the advanced settings cannot be read no build starts, asked for
@@ -663,21 +600,6 @@ async fn a_shelf_whose_read_failed_is_built_again_soon() {
     rig.clock().advance(301_000);
     let (_, page) = call(&app, "GET", "/api/v3/discover", None).await;
     assert_eq!(page["refreshing"], false, "a whole page is kept");
-}
-
-/// The page once a build newer than `before` has landed and settled.
-async fn page_after(app: &Router, before: &Value, what: &str) -> Value {
-    tokio::time::timeout(std::time::Duration::from_secs(30), async {
-        loop {
-            let (_, page) = call(app, "GET", "/api/v3/discover", None).await;
-            if page["refreshing"] == false && page["generated_at"] != before["generated_at"] {
-                return page;
-            }
-            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
-        }
-    })
-    .await
-    .unwrap_or_else(|_| panic!("never happened: {what}"))
 }
 
 /// A rebuild that finds no similar-artist list kept (provider data was
@@ -923,7 +845,7 @@ async fn a_warm_that_kept_nothing_waits_before_it_is_tried_again() {
             (
                 FactJobs::new(facts, Arc::new(Script::default())).due(),
                 crate::common::history_store(&rig.platform),
-                crate::discover_queue::fresh_feed(&rig.platform),
+                fresh_feed(&rig.platform),
             ),
         )),
         vec![warm.clone()],

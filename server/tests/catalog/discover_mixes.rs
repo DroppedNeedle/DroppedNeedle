@@ -9,19 +9,16 @@ use std::sync::Arc;
 
 use droppedneedle_catalog::discover::mixes::store::kept;
 use droppedneedle_catalog::discover::models::{DailyMix, MixTrackKind};
-use droppedneedle_catalog::discover::services::DiscoverDeps;
 use droppedneedle_kernel::db::{DbError, Lane};
-use droppedneedle_kernel::runtime_config::sections::SoundAnalysisSettings;
 use droppedneedle_providers::Providers;
 use serde_json::Value;
 
 use crate::common::auth::AuthRig;
-use crate::discover_page::settled_page;
-use crate::discover_queue::{Script, discover_deps, discover_routes, insert};
-
-fn mbid(n: usize) -> String {
-    format!("{n:08x}-0000-4000-8000-000000000000")
-}
+use crate::discover_common::{
+    Script, build_mixes as build, call, deps, discover_deps, discover_routes, due, insert,
+    mbid_num as mbid, queued, seen_at, seen_now, settled_page, sound_on, taste_artist_sql,
+    taste_build_sql, taste_group_sql, vec_at as at_angle,
+};
 
 /// One planted library track.
 struct Planted {
@@ -56,17 +53,6 @@ fn by(artist: usize, count: usize, angle: Option<f64>) -> Vec<Planted> {
                 angle.map(|angle| angle + n as f64),
             )
         })
-        .collect()
-}
-
-fn at_angle(degrees: f64) -> Vec<u8> {
-    let radians = degrees.to_radians();
-    let mut vector = vec![0.0f32; 200];
-    vector[0] = radians.cos() as f32;
-    vector[1] = radians.sin() as f32;
-    vector
-        .iter()
-        .flat_map(|value| value.to_le_bytes())
         .collect()
 }
 
@@ -135,50 +121,28 @@ async fn plant(rig: &AuthRig, tracks: Vec<Planted>) {
 /// `user`'s taste build with one group a list of `(artist, plays)`, the
 /// group's share and its anchor the first artist.
 fn taste(user: &str, groups: &[(f64, &[(usize, i64)])]) -> String {
-    let mut sql = format!(
-        "INSERT INTO catalog_taste_builds (user_id, built_at, plays_counted, \
-         imported_listens_counted, artists_played, seeds, incomplete) \
-         VALUES ('{user}', 1, 1, 0, 1, 1, 0);"
-    );
+    let mut sql = taste_build_sql(user, 1, 1, 0, 1, 1, (None, None));
     for (group_no, (share, artists)) in groups.iter().enumerate() {
-        sql.push_str(&format!(
-            "INSERT INTO catalog_taste_groups (user_id, group_no, anchor_artist_mbid, \
-             anchor_name, share, recent_share, trend) VALUES ('{user}', {group_no}, '{}', \
-             'Artist {}', {share}, {share}, 'steady');",
-            mbid(artists[0].0),
-            artists[0].0
+        sql.push_str(&taste_group_sql(
+            user,
+            group_no as i64,
+            &mbid(artists[0].0),
+            &format!("Artist {}", artists[0].0),
+            *share,
         ));
         for (artist, plays) in artists.iter() {
-            sql.push_str(&format!(
-                "INSERT INTO catalog_taste_artists (user_id, artist_mbid_lower, artist_mbid, \
-                 name, plays, imported_listens, months_active, last_played_at, weight, \
-                 is_seed, group_no) VALUES ('{user}', '{m}', '{m}', 'Artist {artist}', \
-                 {plays}, 0, 1, NULL, 1.0, 1, {group_no});",
-                m = mbid(*artist)
+            sql.push_str(&taste_artist_sql(
+                user,
+                &mbid(*artist),
+                &format!("Artist {artist}"),
+                *plays,
+                0,
+                1.0,
+                Some(group_no as i64),
             ));
         }
     }
     sql
-}
-
-fn sound_on(rig: &AuthRig, on: bool) {
-    rig.config
-        .save_blocking(SoundAnalysisSettings {
-            sound_analysis_enabled: on,
-            sound_analysis_paused: false,
-        })
-        .expect("sound analysis saved");
-}
-
-fn deps(rig: &AuthRig, dir: &crate::common::ScratchDir) -> DiscoverDeps {
-    discover_deps(rig, dir, Providers::closed(), |_| {})
-}
-
-async fn build(deps: &DiscoverDeps, user: &str) {
-    deps.mixes
-        .run_once(user, |_| Ok(()))
-        .await
-        .expect("mixes built");
 }
 
 async fn mixes(rig: &AuthRig, user: &str) -> Vec<DailyMix> {
@@ -397,7 +361,7 @@ async fn mixes_follow_what_the_person_said_about_their_tastes() {
     });
     build(&deps, "user-1").await;
     assert!(mixes(&rig, "user-1").await.is_empty());
-    let page = settled_page(&rig, &discover_routes(deps.clone()), "the page").await;
+    let page = settled_page(&discover_routes(deps.clone()), "the page").await;
     let state = page["section_states"]
         .as_array()
         .expect("states")
@@ -510,7 +474,7 @@ async fn the_page_reads_the_kept_mixes_and_no_provider() {
         ("Kept as stored", 1)
     );
 
-    let page = settled_page(&rig, &discover_routes(deps), "the page").await;
+    let page = settled_page(&discover_routes(deps), "the page").await;
     let section = page["sections"]
         .as_array()
         .expect("sections")
@@ -645,7 +609,7 @@ async fn new_tracks_are_unowned_unrequested_and_not_hidden() {
         .save_listenbrainz("user-1", "ada-lb", "ada-token")
         .await
         .expect("ListenBrainz link");
-    crate::discover_queue::seen_now(&rig, "user-1").await;
+    seen_now(&rig, "user-1").await;
     rig.config
         .save_secret_blocking(YouTubeConnection {
             api_key: Secret::new("youtube-key"),
@@ -839,7 +803,7 @@ async fn a_mix_leaves_out_what_the_person_hid() {
     );
     insert(&rig.platform.db, rows).await;
     let dir = crate::common::ScratchDir::new("mixes-hidden");
-    let page = settled_page(&rig, &discover_routes(deps(&rig, &dir)), "the page").await;
+    let page = settled_page(&discover_routes(deps(&rig, &dir)), "the page").await;
     let section = page["sections"]
         .as_array()
         .expect("sections")
@@ -873,7 +837,6 @@ async fn a_mix_leaves_out_what_the_person_hid() {
 /// queues them while the warm cycle is off.
 #[tokio::test]
 async fn mixes_are_queued_once_a_day() {
-    use crate::discover_week::{due, queued, seen_at};
     use droppedneedle_catalog::discover::mixes::KIND;
     use droppedneedle_kernel::clock::Clock as _;
 
@@ -1012,7 +975,7 @@ async fn a_station_grows_from_a_mix() {
     let dir = crate::common::ScratchDir::new("mixes-radio");
     let app = discover_routes(deps(&rig, &dir));
     let ask = |seed: &str| serde_json::json!({"seed_type": "playlist", "seed_id": seed, "mode": "library", "count": 5});
-    let (status, plan) = crate::discover_queue::call(
+    let (status, plan) = call(
         &app,
         "POST",
         "/api/v3/discover/radio/plan",
@@ -1024,7 +987,7 @@ async fn a_station_grows_from_a_mix() {
     let tracks = plan["tracks"].as_array().expect("tracks");
     assert!(!tracks.is_empty(), "{plan}");
     assert!(tracks.iter().all(|track| track["in_library"] == true));
-    let (status, _) = crate::discover_queue::call(
+    let (status, _) = call(
         &app,
         "POST",
         "/api/v3/discover/radio/plan",
@@ -1056,7 +1019,7 @@ async fn a_new_track_asked_for_since_is_served_requested() {
     );
     insert(&rig.platform.db, rows).await;
     let dir = crate::common::ScratchDir::new("mixes-requested");
-    let page = settled_page(&rig, &discover_routes(deps(&rig, &dir)), "the page").await;
+    let page = settled_page(&discover_routes(deps(&rig, &dir)), "the page").await;
     let section = page["sections"]
         .as_array()
         .expect("sections")
@@ -1110,7 +1073,7 @@ async fn an_unlinked_person_gets_no_new_tracks_and_sends_nothing() {
         )
         .await
         .expect("Last.fm key");
-    crate::discover_queue::seen_now(&rig, "user-1").await;
+    seen_now(&rig, "user-1").await;
     rig.config
         .save_secret_blocking(YouTubeConnection {
             api_key: Secret::new("youtube-key"),

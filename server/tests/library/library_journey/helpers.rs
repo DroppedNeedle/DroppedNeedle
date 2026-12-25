@@ -235,14 +235,14 @@ impl Rig {
     pub(super) async fn choose_first_edition(&self, album: &str) {
         let auth = self.app.login_admin().await;
         let headers = [("authorization", auth.as_str())];
-        let revision = edition_revision(&self.app, &headers, album).await;
+        let body = edition_choice_body(&self.app, &headers, album, REL_1).await;
         let (status, body) = self
             .app
             .call(
                 "PUT",
                 &format!("/api/v3/library/albums/{album}/edition"),
                 &headers,
-                Some(json!({"release_mbid": REL_1, "expected_identity_revision": revision})),
+                Some(body),
             )
             .await;
         assert_eq!(status, StatusCode::OK, "{body}");
@@ -968,7 +968,7 @@ pub(super) async fn management_run(
     library: &LibrarySetup,
     request: droppedneedle_library::management::service::PreviewRequest,
 ) -> String {
-    use droppedneedle_library::management::service::{ApplyRequest, Management};
+    use droppedneedle_library::management::service::Management;
     let management = Management::new(library);
     let handle = management
         .create_preview(request, "admin")
@@ -979,13 +979,11 @@ pub(super) async fn management_run(
     management
         .apply(
             &handle.job_id,
-            ApplyRequest {
-                preview_token: handle.preview_token,
-                expected_row_revision: detail.job.row_revision,
-                idempotency_key: format!("apply-{}", handle.job_id),
-                confirmation: true,
-                selection: None,
-            },
+            apply_request(
+                handle.preview_token,
+                detail.job.row_revision,
+                format!("apply-{}", handle.job_id),
+            ),
             "admin",
         )
         .expect("apply queued");
@@ -1016,20 +1014,18 @@ pub(super) async fn management_apply(
     library: &LibrarySetup,
     handle: &droppedneedle_library::management::models::PreviewHandle,
 ) -> droppedneedle_library::management::models::JobDetail {
-    use droppedneedle_library::management::service::{ApplyRequest, Management};
+    use droppedneedle_library::management::service::Management;
     let management = Management::new(library);
     let detail = management.detail(&handle.job_id).expect("detail");
     assert!(detail.ready_for_confirmation, "{:?}", detail.stale_reasons);
     let job = management
         .apply(
             &handle.job_id,
-            ApplyRequest {
-                preview_token: handle.preview_token.clone(),
-                expected_row_revision: detail.job.row_revision,
-                idempotency_key: format!("apply-{}", handle.job_id),
-                confirmation: true,
-                selection: None,
-            },
+            apply_request(
+                handle.preview_token.clone(),
+                detail.job.row_revision,
+                format!("apply-{}", handle.job_id),
+            ),
             "admin",
         )
         .expect("apply queued");
@@ -1134,29 +1130,50 @@ impl ManagedLibrary {
                  VALUES ('admin', 'Admin', 'admin', 0)",
             )
             .expect("admin row");
-        let mut settings = lm::initial_settings();
-        settings.profiles.push(lm::picard_style_organizer_profile());
-        for profile in settings
-            .profiles
-            .iter_mut()
-            .filter(|profile| profile.id == lm::PICARD_ORGANIZER_PROFILE_ID)
-        {
-            configure(profile);
-        }
-        library
-            .settings
-            .store()
-            .save_blocking(settings)
-            .expect("settings saved");
-        lm::service::LibraryManagementService::new(Arc::new(library.settings.store().clone()))
-            .get_settings()
-            .expect("settings normalized");
+        save_management_settings(&library, |settings| {
+            for profile in settings
+                .profiles
+                .iter_mut()
+                .filter(|profile| profile.id == lm::PICARD_ORGANIZER_PROFILE_ID)
+            {
+                configure(profile);
+            }
+        });
         Self {
             scratch,
             library,
             music,
             albums: Cell::new(0),
         }
+    }
+
+    pub(super) async fn identify_with(&self, recall: RecallResult) {
+        identify_with(&self.library, &self.scratch.identify, recall).await;
+    }
+
+    pub(super) async fn identify_unmatched(&self) {
+        self.identify_with(RecallResult::default()).await;
+    }
+
+    pub(super) async fn identify_and_drain(&self, recall: RecallResult) {
+        identify_and_drain(&self.library, &self.scratch.identify, recall).await;
+    }
+
+    pub(super) fn preview_request(
+        &self,
+        kind: droppedneedle_library::management::models::SelectionKind,
+        ids: Vec<String>,
+        key: impl Into<String>,
+    ) -> droppedneedle_library::management::service::PreviewRequest {
+        preview_request_on(
+            &self.library,
+            kind,
+            ids,
+            Some(
+                droppedneedle_library::management::settings::PICARD_ORGANIZER_PROFILE_ID.to_owned(),
+            ),
+            key,
+        )
     }
 
     pub(super) fn db(&self) -> rusqlite::Connection {
@@ -1169,14 +1186,7 @@ impl ManagedLibrary {
     }
 
     pub(super) fn settings_revision(&self) -> String {
-        droppedneedle_library::management::settings::settings_revision(
-            &self
-                .library
-                .settings
-                .store()
-                .get::<droppedneedle_kernel::runtime_config::sections::LibraryManagement>()
-                .expect("settings read"),
-        )
+        settings_revision_on(&self.library)
     }
 
     /// Plant `tracks` copies of the fixture as one album in `folder`,
@@ -1577,31 +1587,9 @@ impl ManagedLibrary {
         droppedneedle_library::management::models::PreviewHandle,
         Vec<droppedneedle_library::management::models::PlannedItem>,
     ) {
-        use droppedneedle_library::management::models::Selection;
-        use droppedneedle_library::management::service::PreviewRequest;
         let management = self.management();
-        let mut request = PreviewRequest {
-            selection: Selection {
-                kind,
-                ids: ids.iter().map(|id| (*id).to_owned()).collect(),
-                catalog_filter: None,
-            },
-            profile_id: Some(
-                droppedneedle_library::management::settings::PICARD_ORGANIZER_PROFILE_ID.to_owned(),
-            ),
-            expected_settings_revision: self.settings_revision(),
-            expected_policy_revision: self
-                .library
-                .core
-                .policy_revision()
-                .expect("policy revision"),
-            idempotency_key: Some(key.to_owned()),
-            target_root_id: None,
-            overrides: None,
-            include_organized: false,
-            fetch_online: true,
-            stale_rules_only: false,
-        };
+        let mut request =
+            self.preview_request(kind, ids.iter().map(|id| (*id).to_owned()).collect(), key);
         change(&mut request);
         let handle = management
             .create_preview(request, "admin")
@@ -1651,43 +1639,11 @@ impl ManagedLibrary {
         droppedneedle_library::management::models::PreviewHandle,
         Vec<droppedneedle_library::management::models::PlannedItem>,
     ) {
-        use droppedneedle_library::management::models::{Selection, SelectionKind};
-        use droppedneedle_library::management::service::PreviewRequest;
-        let management = self.management();
-        let handle = management
-            .create_preview(
-                PreviewRequest {
-                    selection: Selection {
-                        kind: SelectionKind::Albums,
-                        ids: vec![album.to_owned()],
-                        catalog_filter: None,
-                    },
-                    profile_id: Some(
-                        droppedneedle_library::management::settings::PICARD_ORGANIZER_PROFILE_ID
-                            .to_owned(),
-                    ),
-                    expected_settings_revision: self.settings_revision(),
-                    expected_policy_revision: self
-                        .library
-                        .core
-                        .policy_revision()
-                        .expect("policy revision"),
-                    idempotency_key: Some(key.to_owned()),
-                    target_root_id: None,
-                    overrides: Some(overrides),
-                    include_organized: false,
-                    fetch_online: true,
-                    stale_rules_only: false,
-                },
-                "admin",
-            )
-            .expect("preview queued");
-        assert!(management_step(&self.library).await, "planning runs");
-        let items = management
-            .items(&handle.job_id, -1, 100, &Default::default())
-            .expect("items")
-            .items;
-        (handle, items)
+        use droppedneedle_library::management::models::SelectionKind;
+        self.preview_as(SelectionKind::Albums, &[album], key, |request| {
+            request.overrides = Some(overrides);
+        })
+        .await
     }
 }
 
@@ -1883,33 +1839,9 @@ impl ManagedLibrary {
         ids: &[&str],
         key: &str,
     ) -> String {
-        use droppedneedle_library::management::models::Selection;
-        use droppedneedle_library::management::service::PreviewRequest;
         management_run(
             &self.library,
-            PreviewRequest {
-                selection: Selection {
-                    kind,
-                    ids: ids.iter().map(|id| (*id).to_owned()).collect(),
-                    catalog_filter: None,
-                },
-                profile_id: Some(
-                    droppedneedle_library::management::settings::PICARD_ORGANIZER_PROFILE_ID
-                        .to_owned(),
-                ),
-                expected_settings_revision: self.settings_revision(),
-                expected_policy_revision: self
-                    .library
-                    .core
-                    .policy_revision()
-                    .expect("policy revision"),
-                idempotency_key: Some(key.to_owned()),
-                target_root_id: None,
-                overrides: None,
-                include_organized: false,
-                fetch_online: true,
-                stale_rules_only: false,
-            },
+            self.preview_request(kind, ids.iter().map(|id| (*id).to_owned()).collect(), key),
         )
         .await
     }
@@ -1922,25 +1854,14 @@ impl ManagedLibrary {
         ids: &[&str],
         key: &str,
     ) -> Vec<droppedneedle_library::management::models::PlannedItem> {
-        use droppedneedle_library::management::models::{Selection, SelectionKind};
-        use droppedneedle_library::management::restore::RestoreRequest;
         let management = self.management();
         let handle = management
             .create_restore_preview(
-                RestoreRequest {
-                    selection: Selection {
-                        kind: SelectionKind::Albums,
-                        ids: ids.iter().map(|id| (*id).to_owned()).collect(),
-                        catalog_filter: None,
-                    },
-                    expected_settings_revision: self.settings_revision(),
-                    expected_policy_revision: self
-                        .library
-                        .core
-                        .policy_revision()
-                        .expect("policy revision"),
-                    idempotency_key: key.to_owned(),
-                },
+                restore_request_on(
+                    &self.library,
+                    ids.iter().map(|id| (*id).to_owned()).collect(),
+                    key,
+                ),
                 "admin",
             )
             .expect("restore preview queued");
@@ -2923,25 +2844,10 @@ impl ManagedLibrary {
 
     /// Restore the album's originals.
     pub(super) async fn restore_album(&self, album: &str, key: &str) {
-        use droppedneedle_library::management::models::{Selection, SelectionKind};
-        use droppedneedle_library::management::restore::RestoreRequest;
         let management = self.management();
         let handle = management
             .create_restore_preview(
-                RestoreRequest {
-                    selection: Selection {
-                        kind: SelectionKind::Albums,
-                        ids: vec![album.to_owned()],
-                        catalog_filter: None,
-                    },
-                    expected_settings_revision: self.settings_revision(),
-                    expected_policy_revision: self
-                        .library
-                        .core
-                        .policy_revision()
-                        .expect("policy revision"),
-                    idempotency_key: key.to_owned(),
-                },
+                restore_request_on(&self.library, vec![album.to_owned()], key),
                 "admin",
             )
             .expect("restore preview queued");
@@ -3002,6 +2908,254 @@ impl ManagedLibrary {
         let (_, items) = self.preview(SelectionKind::Roots, &["music"], key).await;
         items.iter().any(|item| item.album_id == album)
     }
+}
+
+/// Scripted recall offering `releases`.
+pub(super) fn recall_of(releases: Vec<Release>) -> RecallResult {
+    RecallResult {
+        releases,
+        ..RecallResult::default()
+    }
+}
+
+/// Script `recall` and run one identification tick (expecting 1 job).
+pub(super) async fn identify_with(
+    library: &LibrarySetup,
+    identify: &FakeProviders,
+    recall: RecallResult,
+) {
+    identify.set_recall(recall);
+    assert_eq!(library.identification.identify_tick().await, 1);
+}
+
+/// Script [`ambiguous_recall`] for `album` and run one identification tick.
+pub(super) async fn identify_ambiguous(
+    library: &LibrarySetup,
+    identify: &FakeProviders,
+    album: &str,
+) {
+    identify_with(
+        library,
+        identify,
+        ambiguous_recall(&library.identify_store, album),
+    )
+    .await;
+}
+
+/// Script `recall` and drain identification ticks until idle.
+pub(super) async fn identify_and_drain(
+    library: &LibrarySetup,
+    identify: &FakeProviders,
+    recall: RecallResult,
+) {
+    identify.set_recall(recall);
+    while library.identification.identify_tick().await > 0 {}
+}
+
+/// JSON body carrying `album`'s current `expected_identity_revision`.
+pub(super) async fn edition_revision_body(
+    app: &TestApp,
+    headers: &[(&str, &str)],
+    album: &str,
+) -> Value {
+    json!({
+        "expected_identity_revision": edition_revision(app, headers, album).await,
+    })
+}
+
+/// JSON body choosing `release_mbid` with `album`'s current
+/// `expected_identity_revision`.
+pub(super) async fn edition_choice_body(
+    app: &TestApp,
+    headers: &[(&str, &str)],
+    album: &str,
+    release_mbid: &str,
+) -> Value {
+    json!({
+        "release_mbid": release_mbid,
+        "expected_identity_revision": edition_revision(app, headers, album).await,
+    })
+}
+
+/// Current `LibraryManagement` settings revision on `library`.
+fn settings_revision_on(library: &LibrarySetup) -> String {
+    droppedneedle_library::management::settings::settings_revision(
+        &library
+            .settings
+            .store()
+            .get::<droppedneedle_kernel::runtime_config::sections::LibraryManagement>()
+            .expect("settings read"),
+    )
+}
+
+/// Current library policy revision on `library`.
+fn policy_revision_on(library: &LibrarySetup) -> String {
+    library.core.policy_revision().expect("policy revision")
+}
+
+/// Build initial settings (with the Picard preset included), run `configure`,
+/// save them into `library`, and normalize through `LibraryManagementService`.
+fn save_management_settings(
+    library: &LibrarySetup,
+    configure: impl FnOnce(&mut droppedneedle_kernel::runtime_config::sections::LibraryManagement),
+) {
+    use droppedneedle_library::management::settings as lm;
+    let mut settings = lm::initial_settings();
+    settings.profiles.push(lm::picard_style_organizer_profile());
+    configure(&mut settings);
+    library
+        .settings
+        .store()
+        .save_blocking(settings)
+        .expect("settings saved");
+    lm::service::LibraryManagementService::new(Arc::new(library.settings.store().clone()))
+        .get_settings()
+        .expect("settings normalized");
+}
+
+/// Standard `PreviewRequest` with explicit `expected_settings_revision` and
+/// `expected_policy_revision`.
+pub(super) fn preview_request_with(
+    kind: droppedneedle_library::management::models::SelectionKind,
+    ids: Vec<String>,
+    profile_id: Option<String>,
+    expected_settings_revision: impl Into<String>,
+    expected_policy_revision: impl Into<String>,
+    key: impl Into<String>,
+) -> droppedneedle_library::management::service::PreviewRequest {
+    use droppedneedle_library::management::models::Selection;
+    use droppedneedle_library::management::service::PreviewRequest;
+    PreviewRequest {
+        selection: Selection {
+            kind,
+            ids,
+            catalog_filter: None,
+        },
+        profile_id,
+        expected_settings_revision: expected_settings_revision.into(),
+        expected_policy_revision: expected_policy_revision.into(),
+        idempotency_key: Some(key.into()),
+        target_root_id: None,
+        overrides: None,
+        include_organized: false,
+        fetch_online: true,
+        stale_rules_only: false,
+    }
+}
+
+/// Standard `PreviewRequest` carrying `library`'s current settings and policy
+/// revisions.
+pub(super) fn preview_request_on(
+    library: &LibrarySetup,
+    kind: droppedneedle_library::management::models::SelectionKind,
+    ids: Vec<String>,
+    profile_id: Option<String>,
+    key: impl Into<String>,
+) -> droppedneedle_library::management::service::PreviewRequest {
+    preview_request_with(
+        kind,
+        ids,
+        profile_id,
+        settings_revision_on(library),
+        policy_revision_on(library),
+        key,
+    )
+}
+
+/// Standard `ApplyRequest` for a preview handle at `expected_row_revision`.
+pub(super) fn apply_request(
+    preview_token: impl Into<String>,
+    expected_row_revision: i64,
+    key: impl Into<String>,
+) -> droppedneedle_library::management::service::ApplyRequest {
+    droppedneedle_library::management::service::ApplyRequest {
+        preview_token: preview_token.into(),
+        expected_row_revision,
+        idempotency_key: key.into(),
+        confirmation: true,
+        selection: None,
+    }
+}
+
+/// Standard `RestoreRequest` for `albums` carrying `library`'s current
+/// revisions.
+pub(super) fn restore_request_on(
+    library: &LibrarySetup,
+    albums: Vec<String>,
+    key: impl Into<String>,
+) -> droppedneedle_library::management::restore::RestoreRequest {
+    use droppedneedle_library::management::models::{Selection, SelectionKind};
+    use droppedneedle_library::management::restore::RestoreRequest;
+    RestoreRequest {
+        selection: Selection {
+            kind: SelectionKind::Albums,
+            ids: albums,
+            catalog_filter: None,
+        },
+        expected_settings_revision: settings_revision_on(library),
+        expected_policy_revision: policy_revision_on(library),
+        idempotency_key: key.into(),
+    }
+}
+
+/// Standard `DirectOrganizeRequest` with default profile/limit/target/overrides.
+pub(super) fn direct_organize_request(
+    kind: droppedneedle_library::management::models::SelectionKind,
+    ids: Vec<String>,
+    key: impl Into<String>,
+) -> droppedneedle_library::management::service::DirectOrganizeRequest {
+    use droppedneedle_library::management::models::Selection;
+    use droppedneedle_library::management::service::DirectOrganizeRequest;
+    DirectOrganizeRequest {
+        selection: Selection {
+            kind,
+            ids,
+            catalog_filter: None,
+        },
+        profile_id: None,
+        limit: None,
+        idempotency_key: key.into(),
+        target_root_id: None,
+        overrides: None,
+    }
+}
+
+/// Turn off genres and embedded/external artwork on `profile`.
+pub(super) fn disable_artwork_and_genres(
+    profile: &mut droppedneedle_kernel::runtime_config::sections::LibraryManagementProfile,
+) {
+    profile.genres.enabled = false;
+    profile.artwork.embedded_enabled = false;
+    profile.artwork.external_enabled = false;
+}
+
+/// Configure `profile` for tag-only tests (no genres, artwork, moves, or
+/// renames).
+pub(super) fn tags_only_profile(
+    profile: &mut droppedneedle_kernel::runtime_config::sections::LibraryManagementProfile,
+) {
+    disable_artwork_and_genres(profile);
+    profile.organization.move_enabled = false;
+    profile.organization.rename_enabled = false;
+}
+
+/// Configure `profile` without genres, artwork, lyrics, or ReplayGain
+/// enrichment.
+pub(super) fn bare_organizer_profile(
+    profile: &mut droppedneedle_kernel::runtime_config::sections::LibraryManagementProfile,
+) {
+    disable_artwork_and_genres(profile);
+    profile.enrichment.lyrics.enabled = false;
+    profile.enrichment.replaygain.enabled = false;
+}
+
+/// Enable embedded + external artwork and unmanaged-tag scrubbing on `profile`.
+pub(super) fn enable_artwork_and_scrub(
+    profile: &mut droppedneedle_kernel::runtime_config::sections::LibraryManagementProfile,
+) {
+    profile.artwork.embedded_enabled = true;
+    profile.artwork.external_enabled = true;
+    profile.metadata.scrub_unmanaged_tags = true;
 }
 
 /// Queue one catalog album for identification on the foreground lane.

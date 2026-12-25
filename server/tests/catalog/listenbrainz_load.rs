@@ -16,8 +16,8 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
 use axum::Router;
-use axum::body::{Body, Bytes};
-use axum::http::{Method, Request, Uri};
+use axum::body::Bytes;
+use axum::http::{Method, Uri};
 use axum::response::{IntoResponse, Response};
 use droppedneedle_acquire::requests::{RequestsState, mix_sources};
 use droppedneedle_catalog::collections::store::playlists::PlaylistStore;
@@ -43,11 +43,12 @@ use droppedneedle_providers::{
     CallOutcome, ProviderEndpoints, Providers, RequestPriority, ReqwestWire, listenbrainz,
 };
 use serde_json::{Value, json};
-use tower::ServiceExt as _;
 
-use crate::common::ScratchDir;
 use crate::common::auth::AuthRig;
-use crate::discover_queue::{after_commits, discover_inputs, discover_routes};
+use crate::discover_common::{
+    HOUR as HOUR_MS, MUSICBRAINZ, RADIOHEAD, USER, VARIOUS as VARIOUS_ARTISTS, after_commits,
+    auth_rig, call as call_json, discover_inputs, discover_routes, mbid, seen_now as seen_user_now,
+};
 
 /// The most ListenBrainz calls each day of this journey may make. The code
 /// before similar artists, counts and album lists were kept facts made 197,
@@ -67,8 +68,6 @@ const MUSICBRAINZ_BOUNDS: [(&str, u64); 4] = [
     ("day 15", 140),
 ];
 
-const USER: &str = "user-1";
-const HOUR_MS: i64 = 3_600_000;
 const GENRES: [&str; 4] = ["rock", "jazz", "folk", "metal"];
 const FEEDBACK_BODY: &str = include_str!("../fixtures/listenbrainz/feedback_account.json");
 const RECOMMENDATION_PLAYLISTS_BODY: &str =
@@ -76,11 +75,6 @@ const RECOMMENDATION_PLAYLISTS_BODY: &str =
 const LIBRARY_ARTISTS: u32 = 20;
 const SIMILAR_POOL: u32 = 5_000;
 const DAYS: [(&str, u32); 4] = [("cold", 0), ("warm", 1), ("monday", 7), ("day 15", 15)];
-
-fn mbid(kind: char, n: u32) -> String {
-    let p = kind.to_string().repeat(4);
-    format!("{n:08x}-{p}-4{}-8{}-{}", &p[..3], &p[..3], p.repeat(3))
-}
 
 fn number_of(text: &str) -> u32 {
     text.bytes().fold(7u32, |sum, byte| {
@@ -469,20 +463,7 @@ async fn seed_library(rig: &AuthRig) {
 
 /// The user's session is used now: they are seen.
 async fn seen_now(rig: &AuthRig) {
-    let now = rig.clock().now_ms();
-    rig.platform
-        .db
-        .write(Lane::Foreground, "test.seen", move |tx| {
-            tx.execute(
-                "INSERT INTO auth_tokens (id, user_id, token_hash, issued_at, expires_at, \
-                 last_seen_at, revoked) VALUES ('s1', 'user-1', 'h1', 0, ?1, ?1, 0) \
-                 ON CONFLICT (id) DO UPDATE SET last_seen_at = excluded.last_seen_at",
-                [now],
-            )?;
-            Ok::<_, droppedneedle_kernel::db::DbError>(())
-        })
-        .await
-        .expect("seen");
+    seen_user_now(rig, USER).await;
 }
 
 async fn get(app: &Router, uri: &str) -> Value {
@@ -490,23 +471,7 @@ async fn get(app: &Router, uri: &str) -> Value {
 }
 
 async fn call(app: &Router, method: Method, uri: &str, body: Option<Value>) -> Value {
-    let mut request = Request::builder().method(method).uri(uri);
-    let body = match body {
-        Some(body) => {
-            request = request.header("content-type", "application/json");
-            Body::from(body.to_string())
-        }
-        None => Body::empty(),
-    };
-    let response = app
-        .clone()
-        .oneshot(request.body(body).unwrap())
-        .await
-        .unwrap();
-    let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
-        .await
-        .unwrap();
-    serde_json::from_slice(&bytes).unwrap_or(Value::Null)
+    call_json(app, method.as_str(), uri, body).await.1
 }
 
 fn search_batch(day: u32, search: u32) -> EnrichmentBatchRequest {
@@ -563,8 +528,7 @@ fn musicbrainz_total(calls: &BTreeMap<String, u64>) -> u64 {
 
 /// The journey for a user who follows ListenBrainz.
 async fn journey(tag: &str) -> Measured {
-    let dir = ScratchDir::new(tag);
-    let rig = AuthRig::new(tag).await;
+    let (rig, dir) = auth_rig(tag).await;
     seed_library(&rig).await;
     let tally: Tally = Arc::default();
     let origin = mock(tally.clone()).await;
@@ -782,7 +746,6 @@ async fn one_active_users_days_stay_under_their_bounds() {
     }
 }
 
-const RADIOHEAD: &str = "a74b1b7f-71a5-4011-9441-d0b5e4122711";
 const RADIOHEAD_GROUPS: &str =
     include_str!("../fixtures/listenbrainz/top_release_groups_radiohead.json");
 
@@ -807,11 +770,8 @@ fn faceted(
     }
 }
 
-const MUSICBRAINZ: &str = "https://musicbrainz.test/ws/2";
 const RADIOHEAD_COUNTS: &str =
     include_str!("../fixtures/listenbrainz/popularity_release_group_radiohead_post.json");
-/// Various Artists, credited alone on one recorded group.
-const VARIOUS_ARTISTS: &str = "89ad4ac3-39f7-470e-963a-56509c546377";
 
 /// Radiohead's release groups of these titles in MusicBrainz's browse
 /// shape, `count` listed in all: the ids, titles and dates of the recorded

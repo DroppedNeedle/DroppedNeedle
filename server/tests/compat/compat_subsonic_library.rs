@@ -38,20 +38,20 @@ fn uri(endpoint: &str, pairs: &[(&str, &str)]) -> String {
     format!("/subsonic/rest/{endpoint}?{}", url.query().unwrap_or(""))
 }
 
-/// One request with `pairs` as its query and `body` under `content_type`,
-/// asked again while the app answers busy.
-async fn request(
+/// One request with `pairs` as its query, extra headers, and `body` under
+/// `content_type`, asked again while the app answers busy.
+async fn request_with_headers(
     rig: &CompatApp,
     method: &str,
     endpoint: &str,
     pairs: &[(&str, &str)],
+    mut headers: Vec<(&str, &str)>,
     content_type: Option<&str>,
     body: &[u8],
 ) -> Answer {
-    let headers: Vec<(&str, &str)> = content_type
-        .map(|kind| ("content-type", kind))
-        .into_iter()
-        .collect();
+    if let Some(kind) = content_type {
+        headers.push(("content-type", kind));
+    }
     let target = uri(endpoint, pairs);
     let (status, headers, body) =
         crate::common::through_busy(|| rig.app.raw_bytes(method, &target, &headers, body.to_vec()))
@@ -63,9 +63,43 @@ async fn request(
     }
 }
 
+/// One request with `pairs` as its query and `body` under `content_type`,
+/// asked again while the app answers busy.
+async fn request(
+    rig: &CompatApp,
+    method: &str,
+    endpoint: &str,
+    pairs: &[(&str, &str)],
+    content_type: Option<&str>,
+    body: &[u8],
+) -> Answer {
+    request_with_headers(rig, method, endpoint, pairs, Vec::new(), content_type, body).await
+}
+
 /// A request carrying only `pairs`, no credentials of its own.
 async fn unsigned(rig: &CompatApp, method: &str, endpoint: &str, pairs: &[(&str, &str)]) -> Answer {
     request(rig, method, endpoint, pairs, None, &[]).await
+}
+
+/// An unsigned request sent from a distinct forwarded address so refusal
+/// checks across phases never share a lockout counter.
+async fn unsigned_from(
+    rig: &CompatApp,
+    method: &str,
+    endpoint: &str,
+    pairs: &[(&str, &str)],
+    from: &str,
+) -> Answer {
+    request_with_headers(
+        rig,
+        method,
+        endpoint,
+        pairs,
+        vec![("x-forwarded-for", from)],
+        None,
+        &[],
+    )
+    .await
 }
 
 /// A Subsonic app signed in as one account, as the client `golden`.
@@ -89,6 +123,15 @@ impl<'a> Client<'a> {
             rig,
             user: "admin".to_owned(),
             secret: rig.admin_secret().await,
+        }
+    }
+
+    async fn user(rig: &'a CompatApp, name: &str) -> Self {
+        let login = rig.app.login_user(name).await;
+        Self {
+            rig,
+            user: name.to_owned(),
+            secret: rig.app_password(&login.authorization).await,
         }
     }
 
@@ -251,10 +294,51 @@ const ATTRS: &str = concat!(
     "\" openSubsonic=\"true\""
 );
 
+/// Read-only and disjoint additive Subsonic wire-shape checks sharing one
+/// booted app: pure read-only phases run first over the untouched scanned
+/// library, then additive non-interfering wire-shape phases, then the
+/// terminal disabled-API check right before shutdown. Mutating, rate-limit,
+/// sound-analysis, transcoding, unscanned, restricted-library and fault
+/// tests stay isolated on their own boots.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn envelopes_are_byte_exact() {
-    let rig = CompatApp::start("compat-sub-envelopes").await;
+async fn subsonic_read_wire_shapes() {
+    let (outbound_origin, server) = wire_shape_outbound_server().await;
+    let rig = CompatApp::start_with(
+        "compat-sub-read-wire-shapes",
+        crate::common::outbound_at(&outbound_origin),
+    )
+    .await;
     let client = Client::player(&rig);
+    // Split read-only phases across two regular-user principals so both stay
+    // well inside the per-principal 120-request browse burst without sleeping.
+    let reader = Client::user(&rig, "bob").await;
+    let ids = Ids::read(&client).await;
+
+    // Layer 1: strictly read-only checks over the untouched scanned library.
+    phase_envelopes_are_byte_exact(&rig, &reader).await;
+    phase_xml_leaves_out_empty_values(&reader, &ids).await;
+    phase_similar_songs_take_a_song_or_album_id(&reader, &ids).await;
+    phase_search3_counts_go_up_to_the_cap(&reader).await;
+    phase_transcode_decision_needs_a_json_post_for_an_existing_song(&rig, &reader, &ids).await;
+    phase_error_codes(&rig, &reader, &ids).await;
+    phase_binary_endpoints_render_errors_as_text(&rig, &client, &ids).await;
+
+    // Layer 2: disjoint additive wire-shape checks in non-interfering order.
+    phase_album_lists_name_the_release_type_of_their_tracks(&rig, &reader, &ids).await;
+    phase_search3_finds_a_song_links_library_copy(&rig, &reader).await;
+    phase_response_shapes(&rig, &client, &ids).await;
+    phase_synced_lyrics_with_an_untimed_line_go_out_unsynced(&rig, &client, &ids).await;
+    phase_cover_art_buckets_caching_and_misses(&rig, &client, &ids).await;
+    phase_artist_info_lists_the_library_artists_kept_as_similar(&rig, &client, &ids).await;
+
+    // Layer 3: terminal disabled-API check right before shutdown.
+    phase_disabled_subsonic_api(&rig, &client).await;
+
+    rig.stop().await;
+    server.abort();
+}
+
+async fn phase_envelopes_are_byte_exact(rig: &CompatApp, client: &Client<'_>) {
     let ok = format!("{XML_HEAD} status=\"ok\" {ATTRS}");
     let cases = [
         (
@@ -280,12 +364,12 @@ async fn envelopes_are_byte_exact() {
         ),
         // Extensions are public and list every served extension.
         (
-            unsigned(&rig, "GET", "getOpenSubsonicExtensions", &[]).await,
+            unsigned(rig, "GET", "getOpenSubsonicExtensions", &[]).await,
             "application/xml",
             format!("{ok}><openSubsonicExtensions name=\"apiKeyAuthentication\"><versions>1</versions></openSubsonicExtensions><openSubsonicExtensions name=\"formPost\"><versions>1</versions></openSubsonicExtensions><openSubsonicExtensions name=\"transcodeOffset\"><versions>1</versions></openSubsonicExtensions><openSubsonicExtensions name=\"songLyrics\"><versions>1</versions><versions>2</versions></openSubsonicExtensions><openSubsonicExtensions name=\"playbackReport\"><versions>1</versions></openSubsonicExtensions><openSubsonicExtensions name=\"indexBasedQueue\"><versions>1</versions></openSubsonicExtensions><openSubsonicExtensions name=\"transcoding\"><versions>1</versions></openSubsonicExtensions></subsonic-response>"),
         ),
         (
-            unsigned(&rig, "GET", "ping", &[]).await,
+            unsigned_from(rig, "GET", "ping", &[], "198.51.100.1").await,
             "application/xml",
             format!(
                 "{XML_HEAD} status=\"failed\" {ATTRS}><error code=\"10\" message=\"Required parameter is missing.\"/></subsonic-response>"
@@ -293,23 +377,22 @@ async fn envelopes_are_byte_exact() {
         ),
     ];
     for (answer, content_type, expected) in cases {
-        assert_eq!(answer.status, StatusCode::OK, "{expected}");
-        assert_eq!(answer.content_type(), content_type, "{expected}");
-        assert_eq!(answer.text(), expected);
+        assert_eq!(answer.status, StatusCode::OK, "envelopes: {expected}");
+        assert_eq!(answer.content_type(), content_type, "envelopes: {expected}");
+        assert_eq!(answer.text(), expected, "envelopes");
     }
-    assert_ok(&client.get("Ping.VIEW", &[]).await, "ping.view");
+    assert_ok(&client.get("Ping.VIEW", &[]).await, "envelopes: ping.view");
 
     // Credentials that are neither one password, one token pair nor one
-    // API key. They are here and not with the other sign-in codes because
-    // five refusals from one address lock it out.
+    // API key. Sent from their own address so refusal counts stay isolated.
     let malformed: [&[(&str, &str)]; 3] = [
         &[("u", PLAYER), ("t", "abc")],
         &[("u", PLAYER), ("p", "secret"), ("t", "a"), ("s", "b")],
         &[("u", PLAYER), ("u", PLAYER), ("p", "secret")],
     ];
     for pairs in malformed {
-        let answer = unsigned(&rig, "GET", "ping", pairs).await;
-        assert_code(&answer, 10, &format!("{pairs:?}"));
+        let answer = unsigned_from(rig, "GET", "ping", pairs, "198.51.100.1").await;
+        assert_code(&answer, 10, &format!("envelopes malformed: {pairs:?}"));
     }
 
     // An unknown method is a plain 404 in every format, for GET and POST.
@@ -319,9 +402,9 @@ async fn envelopes_are_byte_exact() {
             assert_eq!(
                 (answer.status, answer.content_type()),
                 (StatusCode::NOT_FOUND, "text/plain"),
-                "{method} {format}"
+                "envelopes unknown: {method} {format}"
             );
-            assert_eq!(answer.text(), "404 page not found\n");
+            assert_eq!(answer.text(), "404 page not found\n", "envelopes unknown");
         }
     }
 
@@ -329,29 +412,36 @@ async fn envelopes_are_byte_exact() {
     let answer = client
         .get("ping", &[("f", "jsonp"), ("callback", "app.cb$1")])
         .await;
-    assert_eq!(answer.content_type(), "application/javascript");
+    assert_eq!(
+        answer.content_type(),
+        "application/javascript",
+        "envelopes jsonp"
+    );
     let text = answer.text();
     assert!(
         text.starts_with("app.cb$1({\"subsonic-response\":") && text.ends_with("});"),
-        "{text}"
+        "envelopes jsonp: {text}"
     );
     let answer = client
         .get("ping", &[("f", "jsonp"), ("callback", "alert(1)")])
         .await;
-    assert_eq!(answer.content_type(), "application/json");
-    assert!(answer.text().starts_with("{\"subsonic-response\":"));
-    rig.stop().await;
+    assert_eq!(
+        answer.content_type(),
+        "application/json",
+        "envelopes unsafe jsonp"
+    );
+    assert!(
+        answer.text().starts_with("{\"subsonic-response\":"),
+        "envelopes unsafe jsonp"
+    );
 }
 
 /// The OpenSubsonic values JSON sends empty are left out of XML, as
 /// Navidrome 0.62.0 leaves them out (recording
 /// `navidrome-0.62.0-plays/getAlbum.xml`): an empty date or replay gain, an
 /// empty string, a zero count, an empty list.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn xml_leaves_out_empty_values() {
-    let rig = CompatApp::start("compat-sub-xml-empty").await;
-    let client = Client::player(&rig);
-    let album = Ids::read(&client).await.album("Mezzanine");
+async fn phase_xml_leaves_out_empty_values(client: &Client<'_>, ids: &Ids) {
+    let album = ids.album("Mezzanine");
     let json = client.ok("getAlbum", &[("id", &album)]).await;
     let (album_json, song_json) = (&json["album"], &json["album"]["song"][0]);
     for (value, empty) in [
@@ -362,17 +452,21 @@ async fn xml_leaves_out_empty_values() {
         (&song_json["comment"], json!("")),
         (&song_json["bpm"], json!(0)),
     ] {
-        assert_eq!(*value, empty, "JSON sends every value: {json}");
+        assert_eq!(*value, empty, "xml_empty: JSON sends every value: {json}");
     }
     let listed = client.ok("getAlbumList", &[("type", "newest")]).await;
-    assert_eq!(listed["albumList"]["album"][0]["replayGain"], json!({}));
+    assert_eq!(
+        listed["albumList"]["album"][0]["replayGain"],
+        json!({}),
+        "xml_empty"
+    );
 
     for (endpoint, pairs) in [
         ("getAlbum", vec![("id", album.as_str())]),
         ("getAlbumList", vec![("type", "newest")]),
     ] {
         let answer = client.get(endpoint, &pairs).await;
-        assert_ok(&answer, endpoint);
+        assert_ok(&answer, &format!("xml_empty: {endpoint}"));
         let xml = answer.text();
         for left_out in [
             "<originalReleaseDate",
@@ -388,26 +482,21 @@ async fn xml_leaves_out_empty_values() {
         ] {
             assert!(
                 !xml.contains(left_out),
-                "{endpoint} sends {left_out}: {xml}"
+                "xml_empty: {endpoint} sends {left_out}: {xml}"
             );
         }
-        assert!(xml.contains(" duration=\""), "{endpoint}: {xml}");
+        assert!(xml.contains(" duration=\""), "xml_empty: {endpoint}: {xml}");
     }
     let album_xml = client.get("getAlbum", &[("id", &album)]).await.text();
     assert!(
         album_xml.contains("<releaseDate year=\"1998\""),
-        "{album_xml}"
+        "xml_empty: {album_xml}"
     );
-    rig.stop().await;
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn error_codes() {
+async fn phase_error_codes(rig: &CompatApp, client: &Client<'_>, ids: &Ids) {
     /// Endpoint, query pairs and the expected Subsonic error code.
     type Case<'a> = (&'a str, Vec<(&'a str, &'a str)>, u32);
-    let rig = CompatApp::start("compat-sub-errors").await;
-    let client = Client::player(&rig);
-    let ids = Ids::read(&client).await;
     let (one, airbag) = (ids.song("One"), ids.song("Airbag"));
     let (one, airbag) = (one.as_str(), airbag.as_str());
 
@@ -484,13 +573,16 @@ async fn error_codes() {
         assert_code(
             &client.get(endpoint, &pairs).await,
             code,
-            &format!("{endpoint} {pairs:?}"),
+            &format!("error_codes: {endpoint} {pairs:?}"),
         );
     }
 
     // The app password is also an API key, on its own.
     let key = [("apiKey", rig.secret.as_str()), ("c", "golden")];
-    assert_ok(&unsigned(&rig, "GET", "ping", &key).await, "apiKey alone");
+    assert_ok(
+        &unsigned(rig, "GET", "ping", &key).await,
+        "error_codes: apiKey alone",
+    );
     let refused: [Case; 3] = [
         (
             "ping",
@@ -505,27 +597,31 @@ async fn error_codes() {
         ),
     ];
     for (endpoint, pairs, code) in refused {
-        let answer = unsigned(&rig, "GET", endpoint, &pairs).await;
-        assert_code(&answer, code, &format!("{endpoint} {pairs:?}"));
+        let answer = unsigned_from(rig, "GET", endpoint, &pairs, "198.51.100.2").await;
+        assert_code(
+            &answer,
+            code,
+            &format!("error_codes refused: {endpoint} {pairs:?}"),
+        );
     }
+}
 
-    // A disabled API answers code 0 before any lookup or auth.
-    set_subsonic(&rig, false).await;
+/// A disabled API answers code 0 before any lookup or auth.
+async fn phase_disabled_subsonic_api(rig: &CompatApp, client: &Client<'_>) {
+    set_subsonic(rig, false).await;
     for endpoint in ["ping", "nope"] {
         let answer = client.get(endpoint, &[]).await;
-        assert_code(&answer, 0, endpoint);
-        assert!(answer.text().contains("disabled"));
+        assert_code(&answer, 0, &format!("disabled_api: {endpoint}"));
+        assert!(
+            answer.text().contains("disabled"),
+            "disabled_api: {endpoint}"
+        );
     }
-    rig.stop().await;
 }
 
 /// Track radio (Music Assistant sends a song id): a song or album id stands
 /// for its album artist, so both answer the songs the artist's own id does.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn similar_songs_take_a_song_or_album_id() {
-    let rig = CompatApp::start("compat-sub-similar").await;
-    let client = Client::player(&rig);
-    let ids = Ids::read(&client).await;
+async fn phase_similar_songs_take_a_song_or_album_id(client: &Client<'_>, ids: &Ids) {
     let titles = |answer: Value| {
         let mut titles: Vec<String> = answer["similarSongs"]["song"]
             .as_array()
@@ -541,20 +637,21 @@ async fn similar_songs_take_a_song_or_album_id() {
             .ok("getSimilarSongs", &[("id", &ids.artist("Radiohead"))])
             .await,
     );
-    assert_eq!(by_artist, ["Airbag", "Paranoid Android"]);
+    assert_eq!(by_artist, ["Airbag", "Paranoid Android"], "similar_songs");
     for id in [ids.song("Airbag"), ids.album("OK Computer")] {
         let answer = client.ok("getSimilarSongs", &[("id", &id)]).await;
-        assert_eq!(titles(answer), by_artist, "{id}");
+        assert_eq!(titles(answer), by_artist, "similar_songs: {id}");
     }
-    rig.stop().await;
 }
 
 /// An album's release types in every list that names it, not only in
 /// `getAlbum`: the type most of its tracks carry, lowercased, plus
 /// "compilation" for a compilation, and "album" when no track names one.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn album_lists_name_the_release_type_of_their_tracks() {
-    let rig = CompatApp::start("compat-sub-release-types").await;
+async fn phase_album_lists_name_the_release_type_of_their_tracks(
+    rig: &CompatApp,
+    client: &Client<'_>,
+    ids: &Ids,
+) {
     rig.app
         .seed(
             "UPDATE local_tracks SET release_type = ' EP ' WHERE title = 'Airbag'; \
@@ -564,8 +661,6 @@ async fn album_lists_name_the_release_type_of_their_tracks() {
              UPDATE local_tracks SET release_type = '  ' WHERE title = 'One'",
         )
         .await;
-    let client = Client::player(&rig);
-    let ids = Ids::read(&client).await;
     let expected = [
         ("OK Computer", json!(["ep"])),
         ("Mezzanine", json!(["single"])),
@@ -591,15 +686,18 @@ async fn album_lists_name_the_release_type_of_their_tracks() {
         assert_eq!(
             &types_in(&listed["albumList2"]["album"], name),
             types,
-            "list {name}"
+            "release_types list {name}"
         );
         assert_eq!(
             &types_in(&searched["searchResult3"]["album"], name),
             types,
-            "search {name}"
+            "release_types search {name}"
         );
         let album = client.ok("getAlbum", &[("id", &ids.album(name))]).await;
-        assert_eq!(&album["album"]["releaseTypes"], types, "getAlbum {name}");
+        assert_eq!(
+            &album["album"]["releaseTypes"], types,
+            "release_types getAlbum {name}"
+        );
     }
     let artist = client
         .ok("getArtist", &[("id", &ids.artist("Radiohead"))])
@@ -607,9 +705,8 @@ async fn album_lists_name_the_release_type_of_their_tracks() {
     assert_eq!(
         types_in(&artist["artist"]["album"], "OK Computer"),
         json!(["ep"]),
-        "getArtist"
+        "release_types getArtist"
     );
-    rig.stop().await;
 }
 
 /// The library's six tracks planted around Airbag, at these angles: their
@@ -810,15 +907,15 @@ async fn sound_answers_similar_songs_and_the_sonic_endpoints() {
 /// listeners, so the famous U2 goes after Massive Attack), in each
 /// endpoint's shape. An artist with no kept answer lists none, and asking
 /// records nothing as wanted.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn artist_info_lists_the_library_artists_kept_as_similar() {
+async fn phase_artist_info_lists_the_library_artists_kept_as_similar(
+    rig: &CompatApp,
+    client: &Client<'_>,
+    ids: &Ids,
+) {
     const RADIOHEAD: &str = "a74b1b7f-71a5-4011-9441-d0b5e4122711";
     const U2: &str = "a3cb23fc-acd3-4ce0-8f36-1e5aa6a18432";
     const MASSIVE_ATTACK: &str = "10adbe5e-a2c0-4bf3-8249-2b4cbf6e6ca8";
     const ELSEWHERE: &str = "00000000-0000-4000-8000-0000000000aa";
-    let rig = CompatApp::start("compat-sub-similar-artists").await;
-    let client = Client::player(&rig);
-    let ids = Ids::read(&client).await;
     for (name, mbid) in [
         ("Radiohead", RADIOHEAD),
         ("U2", U2),
@@ -870,40 +967,62 @@ async fn artist_info_lists_the_library_artists_kept_as_similar() {
     };
     let radiohead = ids.artist("Radiohead");
     let info2 = client.ok("getArtistInfo2", &[("id", &radiohead)]).await;
-    assert_eq!(names(&info2, "artistInfo2"), ["Massive Attack", "U2"]);
+    assert_eq!(
+        names(&info2, "artistInfo2"),
+        ["Massive Attack", "U2"],
+        "artist_info"
+    );
     assert_eq!(
         info2["artistInfo2"]["similarArtist"][0]["id"],
-        json!(ids.artist("Massive Attack"))
+        json!(ids.artist("Massive Attack")),
+        "artist_info"
     );
     assert!(
         info2["artistInfo2"]["similarArtist"][0]["albumCount"].is_number(),
-        "an ID3 artist: {info2}"
+        "artist_info: an ID3 artist: {info2}"
     );
     let info = client.ok("getArtistInfo", &[("id", &radiohead)]).await;
-    assert_eq!(names(&info, "artistInfo"), ["Massive Attack", "U2"]);
+    assert_eq!(
+        names(&info, "artistInfo"),
+        ["Massive Attack", "U2"],
+        "artist_info"
+    );
     assert!(
         info["artistInfo"]["similarArtist"][0]["albumCount"].is_null(),
-        "a file-structure artist: {info}"
+        "artist_info: a file-structure artist: {info}"
     );
     let one = client
         .ok("getArtistInfo2", &[("id", &radiohead), ("count", "1")])
         .await;
-    assert_eq!(names(&one, "artistInfo2"), ["Massive Attack"]);
+    assert_eq!(
+        names(&one, "artistInfo2"),
+        ["Massive Attack"],
+        "artist_info count=1"
+    );
     let before = fetch_rows();
     let u2 = client
         .ok("getArtistInfo2", &[("id", &ids.artist("U2"))])
         .await;
-    assert_eq!(names(&u2, "artistInfo2"), Vec::<String>::new());
-    assert_eq!(fetch_rows(), before, "nothing is wanted for U2");
-    rig.stop().await;
+    assert_eq!(
+        names(&u2, "artistInfo2"),
+        Vec::<String>::new(),
+        "artist_info u2"
+    );
+    assert_eq!(
+        fetch_rows(),
+        before,
+        "artist_info: nothing is wanted for U2"
+    );
 }
 
 /// OpenSubsonic requires a start on every line of a synced set, and Music
 /// Assistant drops its whole track sync on a line without one: synced
 /// lyrics with an untimed line go out unsynced, with no times at all.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn synced_lyrics_with_an_untimed_line_go_out_unsynced() {
-    let rig = CompatApp::start("compat-sub-untimed-lyrics").await;
+async fn phase_synced_lyrics_with_an_untimed_line_go_out_unsynced(
+    rig: &CompatApp,
+    client: &Client<'_>,
+    ids: &Ids,
+) {
     std::fs::write(
         rig.app
             .config
@@ -914,8 +1033,7 @@ async fn synced_lyrics_with_an_untimed_line_go_out_unsynced() {
     .expect("lyrics file writes");
     rig.app.scan_library().await;
     rig.wait_for_lyrics_mark("Airbag").await;
-    let client = Client::player(&rig);
-    let airbag = Ids::read(&client).await.song("Airbag");
+    let airbag = ids.song("Airbag");
     for enhanced in ["false", "true"] {
         let answer = client
             .ok(
@@ -924,23 +1042,26 @@ async fn synced_lyrics_with_an_untimed_line_go_out_unsynced() {
             )
             .await;
         let structured = &answer["lyricsList"]["structuredLyrics"][0];
-        assert_eq!(structured["synced"], json!(false), "{answer}");
+        assert_eq!(
+            structured["synced"],
+            json!(false),
+            "untimed_lyrics({enhanced}): {answer}"
+        );
         assert_eq!(
             structured["line"],
             json!([
                 {"value": "A line with its time"},
                 {"value": "A line without one"},
             ]),
-            "{answer}"
+            "untimed_lyrics({enhanced}): {answer}"
         );
         assert!(
             structured
                 .get("cueLine")
                 .is_none_or(|cues| cues.as_array().is_some_and(Vec::is_empty)),
-            "{answer}"
+            "untimed_lyrics({enhanced}): {answer}"
         );
     }
-    rig.stop().await;
 }
 
 /// A playlist an app sees as two songs, S1 and S2, holding four entries
@@ -1100,10 +1221,7 @@ async fn playlist_edits_change_only_the_songs_an_app_sees() {
 /// Syncing clients page search3 through its counts. Artist and album counts of
 /// 1000 and a song count of 2000 answer ok at offsets 0 and 1000; one past the
 /// cap is the parameter error, never a shorter page.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn search3_counts_go_up_to_the_cap() {
-    let rig = CompatApp::start("compat-sub-search-cap").await;
-    let client = Client::player(&rig);
+async fn phase_search3_counts_go_up_to_the_cap(client: &Client<'_>) {
     for offset in ["0", "1000"] {
         client
             .ok(
@@ -1121,15 +1239,12 @@ async fn search3_counts_go_up_to_the_cap() {
     let over = client
         .get("search3", &[("query", ""), ("artistCount", "2001")])
         .await;
-    assert_code(&over, 10, "artistCount above the cap");
-    rig.stop().await;
+    assert_code(&over, 10, "search_cap: artistCount above the cap");
 }
 
-/// iTunes and MusicBrainz as an Apple Music song link sees them: iTunes'
-/// recorded lookup answer for `1440783625` (rewritten to "One" by U2 for the
-/// seeded library track), and a recording search that names `rec-link-one`
-/// for that title and artist and nothing for any other query.
-async fn song_link_server() -> (String, droppedneedle_testkit::usenet::ServerGuard) {
+/// Combined outbound loopback server for the shared read wire-shape suite:
+/// iTunes/MusicBrainz for Apple Music song links plus LRCLIB for lyrics lookup.
+async fn wire_shape_outbound_server() -> (String, droppedneedle_testkit::usenet::ServerGuard) {
     use axum::extract::Query;
     use axum::http::header::CONTENT_TYPE;
     use axum::response::IntoResponse;
@@ -1177,23 +1292,35 @@ async fn song_link_server() -> (String, droppedneedle_testkit::usenet::ServerGua
         )
             .into_response()
     };
+    let lrclib_get = |Query(query): Query<HashMap<String, String>>| async move {
+        if query.get("track_name").map(String::as_str) != Some("One") {
+            return (
+                StatusCode::NOT_FOUND,
+                [(CONTENT_TYPE, "application/json")],
+                include_str!("../fixtures/lrclib/get_not_found.json"),
+            )
+                .into_response();
+        }
+        (
+            [(CONTENT_TYPE, "application/json")],
+            include_str!("../fixtures/lrclib/get_found.json"),
+        )
+            .into_response()
+    };
     let router = axum::Router::new()
         .route("/itunes/lookup", axum::routing::get(itunes_lookup))
         // The app reads MusicBrainz through BrainzMash, its default source.
-        .route("/brainzmash/recording", axum::routing::get(recordings));
+        .route("/brainzmash/recording", axum::routing::get(recordings))
+        .route("/lrclib/api/get", axum::routing::get(lrclib_get));
     droppedneedle_testkit::usenet::serve_loopback(router)
         .await
-        .expect("song link server starts")
+        .expect("wire shape outbound server starts")
 }
 
 /// An app searching a song link gets the library's copy of the song it
 /// names, and no artists or albums; a link MusicBrainz knows nothing for
 /// finds nothing, never a text search of the link.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn search3_finds_a_song_links_library_copy() {
-    let (origin, _server) = song_link_server().await;
-    let rig =
-        CompatApp::start_with("compat-sub-song-link", crate::common::outbound_at(&origin)).await;
+async fn phase_search3_finds_a_song_links_library_copy(rig: &CompatApp, client: &Client<'_>) {
     rig.app
         .seed(
             "UPDATE local_tracks SET embedded_recording_mbid = 'rec-link-one' \
@@ -1203,7 +1330,6 @@ async fn search3_finds_a_song_links_library_copy() {
              WHERE relative_path = 'U2/Achtung Baby/03 One.mp3')",
         )
         .await;
-    let client = Client::player(&rig);
 
     let found = client
         .ok(
@@ -1221,14 +1347,14 @@ async fn search3_finds_a_song_links_library_copy() {
                 .collect()
         })
         .unwrap_or_default();
-    assert_eq!(titles, vec!["One"], "{found}");
+    assert_eq!(titles, vec!["One"], "song_link: {found}");
     assert!(
         result["artist"].as_array().is_none_or(Vec::is_empty),
-        "{found}"
+        "song_link: {found}"
     );
     assert!(
         result["album"].as_array().is_none_or(Vec::is_empty),
-        "{found}"
+        "song_link: {found}"
     );
 
     let other = client
@@ -1241,45 +1367,12 @@ async fn search3_finds_a_song_links_library_copy() {
         other["searchResult3"]["song"]
             .as_array()
             .is_none_or(Vec::is_empty),
-        "{other}"
+        "song_link miss: {other}"
     );
-    rig.stop().await;
 }
 
-/// LRCLIB as the lyrics lookup sees it: its recorded found answer for "One"
-/// by U2, its recorded 404 for anything else.
-async fn lyrics_server() -> (String, droppedneedle_testkit::usenet::ServerGuard) {
-    use axum::extract::Query;
-    use axum::http::header::CONTENT_TYPE;
-    use axum::response::IntoResponse;
-    use std::collections::HashMap;
-
-    let get = |Query(query): Query<HashMap<String, String>>| async move {
-        if query.get("track_name").map(String::as_str) != Some("One") {
-            return (
-                StatusCode::NOT_FOUND,
-                [(CONTENT_TYPE, "application/json")],
-                include_str!("../fixtures/lrclib/get_not_found.json"),
-            )
-                .into_response();
-        }
-        (
-            [(CONTENT_TYPE, "application/json")],
-            include_str!("../fixtures/lrclib/get_found.json"),
-        )
-            .into_response()
-    };
-    let router = axum::Router::new().route("/lrclib/api/get", axum::routing::get(get));
-    droppedneedle_testkit::usenet::serve_loopback(router)
-        .await
-        .expect("lyrics server starts")
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn response_shapes() {
+async fn phase_response_shapes(rig: &CompatApp, client: &Client<'_>, ids: &Ids) {
     type Case<'a> = (&'a str, Vec<(&'a str, &'a str)>, Vec<&'a str>, Vec<&'a str>);
-    let (lrclib, server) = lyrics_server().await;
-    let rig = CompatApp::start_with("compat-sub-shapes", crate::common::outbound_at(&lrclib)).await;
     // The lyrics lookup skips a track shorter than a second, as every
     // fixture track is.
     rig.app
@@ -1316,8 +1409,6 @@ async fn response_shapes() {
              UPDATE library_catalog_revision SET value = value + 1;",
         )
         .await;
-    let client = Client::player(&rig);
-    let ids = Ids::read(&client).await;
     let (one, airbag) = (ids.song("One"), ids.song("Airbag"));
     let teardrop = ids.song("Teardrop");
     let ok_computer = ids.album("OK Computer");
@@ -1336,11 +1427,14 @@ async fn response_shapes() {
     let changed_at = indexes["indexes"]["lastModified"]
         .as_i64()
         .expect("lastModified");
-    assert!(changed_at > 1_700_000_000_000, "a time: {changed_at}");
+    assert!(
+        changed_at > 1_700_000_000_000,
+        "response_shapes: a time: {changed_at}"
+    );
     assert_eq!(
         client.ok("getArtists", &[]).await["artists"]["lastModified"],
         changed_at,
-        "both answers say the same"
+        "response_shapes: both answers say the same"
     );
     let earlier = (changed_at - 1).to_string();
     let echoed = changed_at.to_string();
@@ -1351,20 +1445,26 @@ async fn response_shapes() {
     assert!(
         unchanged.contains(&format!("lastModified=\"{changed_at}\""))
             && !unchanged.contains("<index "),
-        "{unchanged}"
+        "response_shapes: unchanged {unchanged}"
     );
     let changed = client
         .get("getIndexes", &[("ifModifiedSince", &earlier)])
         .await
         .text();
-    assert!(changed.contains("<index "), "{changed}");
+    assert!(
+        changed.contains("<index "),
+        "response_shapes: changed {changed}"
+    );
     rig.app
         .seed("UPDATE library_catalog_revision SET value = value + 1".to_owned())
         .await;
     let moved = client.ok("getIndexes", &[]).await["indexes"]["lastModified"]
         .as_i64()
         .expect("lastModified");
-    assert!(moved > changed_at, "{moved} after {changed_at}");
+    assert!(
+        moved > changed_at,
+        "response_shapes: {moved} after {changed_at}"
+    );
 
     // What the calls below read: a playlist with two songs and an entry
     // with no library file, a star, a song playing, a queue and a bookmark.
@@ -1375,7 +1475,7 @@ async fn response_shapes() {
         )
         .await;
     let playlist = id_of(&made["playlist"]);
-    let bearer = player_session(&rig).await;
+    let bearer = player_session(rig).await;
     let (status, added) = rig
         .app
         .call(
@@ -1393,7 +1493,7 @@ async fn response_shapes() {
             }]})),
         )
         .await;
-    assert_eq!(status, StatusCode::OK, "{added}");
+    assert_eq!(status, StatusCode::OK, "response_shapes: {added}");
     client.ok("star", &[("id", &one)]).await;
     client
         .ok("scrobble", &[("id", &one), ("submission", "false")])
@@ -1830,7 +1930,7 @@ async fn response_shapes() {
     ];
     for (endpoint, pairs, present, absent) in cases {
         let answer = client.get(endpoint, &pairs).await;
-        let case = format!("{endpoint} {pairs:?}");
+        let case = format!("response_shapes: {endpoint} {pairs:?}");
         assert_ok(&answer, &case);
         let text = answer.text();
         for needle in present {
@@ -1902,7 +2002,7 @@ async fn response_shapes() {
     assert_eq!(
         enhanced["lyricsList"]["structuredLyrics"],
         json!([main, french]),
-        "{enhanced}"
+        "response_shapes: {enhanced}"
     );
     assert_code(
         &client
@@ -1912,7 +2012,7 @@ async fn response_shapes() {
             )
             .await,
         10,
-        "enhanced=maybe",
+        "response_shapes: enhanced=maybe",
     );
 
     // A scan's time and length are a time and a whole number.
@@ -1923,7 +2023,7 @@ async fn response_shapes() {
             .as_str()
             .is_some_and(|at| at.ends_with('Z'))
             && scan["elapsedTime"].is_u64(),
-        "{scan}"
+        "response_shapes: {scan}"
     );
 
     // An offset page of the unfiltered song list is the next song in it.
@@ -1944,7 +2044,7 @@ async fn response_shapes() {
     assert_eq!(
         second["searchResult3"]["song"],
         json!([all["searchResult3"]["song"][1]]),
-        "{second}"
+        "response_shapes: {second}"
     );
 
     // Album lists: newest first; byYear direction follows the bounds' order.
@@ -1957,7 +2057,7 @@ async fn response_shapes() {
         .collect();
     assert!(
         created.windows(2).all(|pair| pair[0] >= pair[1]),
-        "{newest}"
+        "response_shapes: {newest}"
     );
     let names = |list: Value| -> Vec<String> {
         list["albumList2"]["album"]
@@ -1970,15 +2070,15 @@ async fn response_shapes() {
     let up = [("type", "byYear"), ("fromYear", "1990"), ("toYear", "2000")];
     assert_eq!(
         names(client.ok("getAlbumList2", &up).await),
-        ["Achtung Baby", "OK Computer", "Mezzanine"]
+        ["Achtung Baby", "OK Computer", "Mezzanine"],
+        "response_shapes: byYear up"
     );
     let down = [("type", "byYear"), ("fromYear", "2000"), ("toYear", "1990")];
     assert_eq!(
         names(client.ok("getAlbumList2", &down).await),
-        ["Mezzanine", "OK Computer", "Achtung Baby"]
+        ["Mezzanine", "OK Computer", "Achtung Baby"],
+        "response_shapes: byYear down"
     );
-    rig.stop().await;
-    server.abort();
 }
 
 /// The `authorization` header value of the player's own session.
@@ -2070,11 +2170,12 @@ async fn covered(rig: &CompatApp, client: &Client<'_>) -> [String; 3] {
     [album, artist, id_of(&song)]
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn cover_art_buckets_caching_and_misses() {
-    let rig = CompatApp::start("compat-sub-covers").await;
-    let client = Client::player(&rig);
-    let [album, artist, song] = covered(&rig, &client).await;
+async fn phase_cover_art_buckets_caching_and_misses(
+    rig: &CompatApp,
+    client: &Client<'_>,
+    ids: &Ids,
+) {
+    let [album, artist, song] = covered(rig, client).await;
     let immutable = Some("public, max-age=31536000, immutable");
     // A resized cover is a JPEG; one served at its own size keeps its PNG.
     for (id, size, colour, side, kind) in [
@@ -2091,20 +2192,24 @@ async fn cover_art_buckets_caching_and_misses() {
         assert_eq!(
             (answer.status, answer.content_type()),
             (StatusCode::OK, kind),
-            "{id} {size:?}"
+            "cover_art: {id} {size:?}"
         );
-        assert_eq!(answer.header("cache-control"), immutable, "{id} {size:?}");
+        assert_eq!(
+            answer.header("cache-control"),
+            immutable,
+            "cover_art: {id} {size:?}"
+        );
         let picture = image::load_from_memory(&answer.body)
             .expect("a picture")
             .to_rgb8();
         let corner = picture.get_pixel(0, 0).0;
-        assert_eq!(picture.width(), side, "{id} {size:?}");
+        assert_eq!(picture.width(), side, "cover_art: {id} {size:?}");
         assert!(
             corner
                 .iter()
                 .zip(colour)
                 .all(|(got, want)| got.abs_diff(want) <= 30),
-            "{id} {size:?}: corner {corner:?}, wanted {colour:?}"
+            "cover_art: {id} {size:?}: corner {corner:?}, wanted {colour:?}"
         );
     }
     let made = client
@@ -2115,14 +2220,18 @@ async fn cover_art_buckets_caching_and_misses() {
         .await;
     assert_eq!(
         playlist.header("cache-control"),
-        Some("private, max-age=3600")
+        Some("private, max-age=3600"),
+        "cover_art playlist"
     );
     // A playlist mosaic is drawn opaque, so it comes as a JPEG.
-    assert_eq!(playlist.content_type(), "image/jpeg");
+    assert_eq!(
+        playlist.content_type(),
+        "image/jpeg",
+        "cover_art playlist jpeg"
+    );
     // A known album without art gets a WebP placeholder drawn from its id:
     // the same id always gets the same bytes, another album other colours.
     // An unknown id is code 70, enveloped, as Navidrome 0.62.0 answers it.
-    let ids = Ids::read(&client).await;
     let mut drawn = Vec::new();
     for id in [
         ids.album("Achtung Baby"),
@@ -2133,29 +2242,36 @@ async fn cover_art_buckets_caching_and_misses() {
         assert_eq!(
             (placeholder.status, placeholder.content_type()),
             (StatusCode::OK, "image/webp"),
-            "{id}"
+            "cover_art placeholder: {id}"
         );
         assert_eq!(
             placeholder.header("cache-control"),
             Some("public, max-age=86400"),
-            "{id}"
+            "cover_art placeholder: {id}"
         );
         drawn.push(placeholder.body);
     }
-    assert_eq!(drawn[0], drawn[1], "one album, one placeholder");
-    assert_ne!(drawn[0], drawn[2], "two albums, two placeholders");
+    assert_eq!(drawn[0], drawn[1], "cover_art: one album, one placeholder");
+    assert_ne!(
+        drawn[0], drawn[2],
+        "cover_art: two albums, two placeholders"
+    );
     for id in ["al-nope", "xx-1"] {
         let answer = client.get("getCoverArt", &[("id", id)]).await;
-        assert_code(&answer, 70, id);
+        assert_code(&answer, 70, &format!("cover_art unknown: {id}"));
     }
 
     // An artist with no MusicBrainz link gets the picture the web UI shows,
     // the mosaic of their albums' art, at the bucket the size asks for. One
     // with no art keeps its placeholder. This gives two albums above art, so
     // it runs after their placeholders.
-    let radiohead = format!("ar-{}", two_covers_for_radiohead(&rig).await);
+    let radiohead = format!("ar-{}", two_covers_for_radiohead(rig).await);
     let info = client.ok("getArtist", &[("id", &radiohead)]).await;
-    assert_eq!(info["artist"]["coverArt"], radiohead.as_str(), "{info}");
+    assert_eq!(
+        info["artist"]["coverArt"],
+        radiohead.as_str(),
+        "cover_art mosaic: {info}"
+    );
     for (size, side) in [(Some("100"), 250), (None, 500)] {
         let mut pairs = vec![("id", radiohead.as_str())];
         pairs.extend(size.map(|size| ("size", size)));
@@ -2163,7 +2279,7 @@ async fn cover_art_buckets_caching_and_misses() {
         assert_eq!(
             (answer.status, answer.content_type()),
             (StatusCode::OK, "image/jpeg"),
-            "mosaic {size:?}"
+            "cover_art mosaic {size:?}"
         );
         assert_quadrants(&answer.body, side, [RED, GREEN, GREEN, RED]);
     }
@@ -2173,9 +2289,8 @@ async fn cover_art_buckets_caching_and_misses() {
     assert_eq!(
         (bare.status, bare.content_type()),
         (StatusCode::OK, "image/webp"),
-        "an artist with no art"
+        "cover_art: an artist with no art"
     );
-    rig.stop().await;
 }
 
 pub(crate) const RED: [u8; 3] = [220, 20, 20];
@@ -2248,29 +2363,31 @@ pub(crate) fn assert_quadrants(body: &[u8], side: u32, quadrants: [[u8; 3]; 4]) 
     }
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn binary_endpoints_render_errors_as_text() {
+async fn phase_binary_endpoints_render_errors_as_text(
+    rig: &CompatApp,
+    client: &Client<'_>,
+    ids: &Ids,
+) {
     use base64::Engine as _;
 
-    let rig = CompatApp::start("compat-sub-binary").await;
-    let client = Client::player(&rig);
-    let one = Ids::read(&client).await.song("One");
+    let one = ids.song("One");
 
     let answer = client.get("stream", &[("id", &one)]).await;
-    assert_eq!(answer.header("content-encoding"), None);
-    assert_eq!(answer.body, rig.file("one"));
+    assert_eq!(answer.header("content-encoding"), None, "binary stream");
+    assert_eq!(answer.body, rig.file("one"), "binary stream body");
 
     let answer = client.get("download", &[("id", &one)]).await;
     assert_eq!(
         answer.header("content-disposition"),
-        Some("attachment; filename=\"One.mp3\"")
+        Some("attachment; filename=\"One.mp3\""),
+        "binary download"
     );
     use droppedneedle_compat::subsonic::stream::download_filename;
     assert_eq!(download_filename("a/b:c*d", "MP3"), "a_b_c_d.mp3");
     assert_eq!(download_filename("...", "flac"), "track.flac");
 
     let avatar = png([10, 10, 200], 8);
-    let session = player_session(&rig).await;
+    let session = player_session(rig).await;
     let (status, body) = rig
         .app
         .call(
@@ -2283,22 +2400,25 @@ async fn binary_endpoints_render_errors_as_text() {
             })),
         )
         .await;
-    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(status, StatusCode::OK, "binary avatar upload: {body}");
     let answer = client.get("getAvatar", &[("username", PLAYER)]).await;
     assert_eq!(
         (answer.content_type(), answer.body.as_slice()),
-        ("image/png", avatar.as_slice())
+        ("image/png", avatar.as_slice()),
+        "binary getAvatar"
     );
     let answer = client
         .get("getAvatar", &[("username", "someone-else")])
         .await;
     assert_eq!(
         (answer.status, answer.content_type()),
-        (StatusCode::FORBIDDEN, "text/plain")
+        (StatusCode::FORBIDDEN, "text/plain"),
+        "binary getAvatar other user"
     );
     assert_eq!(
         answer.text(),
-        "Avatar access is limited to the authenticated user"
+        "Avatar access is limited to the authenticated user",
+        "binary getAvatar refusal text"
     );
 
     // Auth failures stay enveloped on binary endpoints. A stream, download
@@ -2312,16 +2432,16 @@ async fn binary_endpoints_render_errors_as_text() {
     assert_code(
         &client.get("download", &[("id", "no-such-id")]).await,
         70,
-        "download",
+        "binary download miss",
     );
-    rig.stop().await;
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn transcode_decision_needs_a_json_post_for_an_existing_song() {
-    let rig = CompatApp::start("compat-sub-decision").await;
-    let client = Client::player(&rig);
-    let airbag = Ids::read(&client).await.song("Airbag");
+async fn phase_transcode_decision_needs_a_json_post_for_an_existing_song(
+    rig: &CompatApp,
+    client: &Client<'_>,
+    ids: &Ids,
+) {
+    let airbag = ids.song("Airbag");
     let song = [("mediaId", airbag.as_str()), ("mediaType", "song")];
     // A client that names no profile it can play gets no playback path.
     let bare = br#"{"name":"Feishin","platform":"web","maxAudioBitrate":0}"#;
@@ -2334,7 +2454,7 @@ async fn transcode_decision_needs_a_json_post_for_an_existing_song() {
         "canDirectPlay=\"false\"",
         "canTranscode=\"false\"",
     ] {
-        assert!(text.contains(needle), "{text}");
+        assert!(text.contains(needle), "transcode_decision: {text}");
     }
     let flac = br#"{"name":"Feishin","platform":"web","maxAudioBitrate":0,
         "directPlayProfiles":[{"containers":["flac"],"audioCodecs":["flac"],"protocols":["http"]}]}"#;
@@ -2342,7 +2462,10 @@ async fn transcode_decision_needs_a_json_post_for_an_existing_song() {
         .post("getTranscodeDecision", &song, "application/json", flac)
         .await
         .text();
-    assert!(text.contains("canDirectPlay=\"true\""), "{text}");
+    assert!(
+        text.contains("canDirectPlay=\"true\""),
+        "transcode_decision: {text}"
+    );
     // The signed parameters of a direct play stream the original file.
     let params = regex::Regex::new("transcodeParams=\"([^\"]+)\"")
         .expect("pattern")
@@ -2359,7 +2482,7 @@ async fn transcode_decision_needs_a_json_post_for_an_existing_song() {
             ],
         )
         .await;
-    assert_eq!(stream.body, rig.file("airbag"));
+    assert_eq!(stream.body, rig.file("airbag"), "transcode_decision direct");
 
     // Symfonium sends empty audioCodecs/protocols and maxAudioChannels: 0 for
     // "no limit", and protocol matching is case-insensitive.
@@ -2374,7 +2497,10 @@ async fn transcode_decision_needs_a_json_post_for_an_existing_song() {
         )
         .await
         .text();
-    assert!(text.contains("canDirectPlay=\"true\""), "{text}");
+    assert!(
+        text.contains("canDirectPlay=\"true\""),
+        "transcode_decision symfonium: {text}"
+    );
     let params = regex::Regex::new("transcodeParams=\"([^\"]+)\"")
         .expect("pattern")
         .captures(&text)
@@ -2390,7 +2516,11 @@ async fn transcode_decision_needs_a_json_post_for_an_existing_song() {
             ],
         )
         .await;
-    assert_eq!(stream.body, rig.file("airbag"));
+    assert_eq!(
+        stream.body,
+        rig.file("airbag"),
+        "transcode_decision symfonium stream"
+    );
 
     let upper_http = br#"{"name":"Symfonium","platform":"Android","maxAudioBitrate":0,
         "directPlayProfiles":[{"containers":["flac"],"audioCodecs":[],"protocols":["HTTP"],"maxAudioChannels":0}]}"#;
@@ -2403,7 +2533,10 @@ async fn transcode_decision_needs_a_json_post_for_an_existing_song() {
         )
         .await
         .text();
-    assert!(text.contains("canDirectPlay=\"true\""), "{text}");
+    assert!(
+        text.contains("canDirectPlay=\"true\""),
+        "transcode_decision upper http: {text}"
+    );
 
     /// Query pairs, content type, body and a needle the answer carries.
     type Case<'a> = (&'a [(&'a str, &'a str)], &'a str, &'a [u8], &'a str);
@@ -2457,16 +2590,16 @@ async fn transcode_decision_needs_a_json_post_for_an_existing_song() {
             .post("getTranscodeDecision", pairs, content_type, body)
             .await
             .text();
-        assert!(text.contains(needle), "{needle}: {text}");
+        assert!(text.contains(needle), "transcode_decision {needle}: {text}");
     }
     assert!(
         client
             .get("getTranscodeDecision", &song)
             .await
             .text()
-            .contains("requires POST")
+            .contains("requires POST"),
+        "transcode_decision GET"
     );
-    rig.stop().await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

@@ -38,7 +38,7 @@ use tower::ServiceExt as _;
 
 use crate::common::auth::AuthRig;
 use crate::common::{PATIENCE, ScratchDir};
-use crate::discover_queue::{discover_deps, discover_inputs};
+use crate::discover_common::{MUSICBRAINZ, RADIOHEAD, discover_deps, discover_inputs, mbid_num};
 
 const USER: &str = "user-ada";
 /// OK Computer, the release group the recorded genre answer is for.
@@ -47,9 +47,6 @@ const COUNTS: &str = include_str!("../fixtures/listenbrainz/popularity_artist_po
 const GROUPS: &str = include_str!("../fixtures/listenbrainz/top_release_groups_radiohead.json");
 const GENRES: &str = include_str!("../fixtures/listenbrainz/release_group_metadata.json");
 const SITEWIDE: &str = include_str!("../fixtures/listenbrainz/sitewide_artists.json");
-/// Radiohead, whose top albums the recorded answer holds.
-const RADIOHEAD: &str = "a74b1b7f-71a5-4011-9441-d0b5e4122711";
-const MUSICBRAINZ: &str = "https://musicbrainz.test/ws/2";
 /// Five of Radiohead's release groups, as recorded from a browse.
 const BROWSE: &str = include_str!("../fixtures/musicbrainz/browse_release_groups_radiohead.json");
 const GROUP_COUNTS: &str =
@@ -73,7 +70,7 @@ fn endpoints() -> ProviderEndpoints {
 }
 
 fn seed(n: u32) -> String {
-    format!("{n:08x}-0000-4000-8000-000000000000")
+    mbid_num(n as usize)
 }
 
 fn lb(path: &str) -> String {

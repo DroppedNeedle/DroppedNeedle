@@ -9,152 +9,42 @@
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
-use droppedneedle_catalog::discover::due::Due;
 use droppedneedle_catalog::discover::engine::candidate::PathKind;
 use droppedneedle_catalog::discover::engine::pool_store;
 use droppedneedle_catalog::discover::engine::select::{self, Exposure, Floors, Share};
-use droppedneedle_catalog::discover::facts::KeptFacts;
-use droppedneedle_catalog::discover::facts::job::FactJobs;
 use droppedneedle_catalog::discover::services::DiscoverDeps;
 use droppedneedle_kernel::clock::Clock as _;
 use droppedneedle_kernel::db::Db;
-use droppedneedle_kernel::jobs::queue::JobQueue;
-use droppedneedle_providers::Providers;
 
 use crate::common::Probe;
 use crate::common::auth::AuthRig;
-use crate::discover_queue::{Script, discover_deps, insert, own};
-
-const DAY: i64 = 86_400_000;
-const MINUTE: i64 = 60_000;
-
-/// A MusicBrainz-shaped id: `n` under `tag`.
-pub(crate) fn id(tag: u16, n: usize) -> String {
-    format!("{n:08x}-{tag:04x}-4000-8000-000000000000")
-}
-
-/// One fetch row: the fact answered `outcome` at `at`.
-fn fetched(artist: &str, kind: &str, source: &str, outcome: &str, at: i64) -> String {
-    format!(
-        "INSERT INTO catalog_fact_fetches (artist_mbid, kind, source, outcome, fetched_at, \
-         failures, due_at, read_at) VALUES ('{artist}', '{kind}', '{source}', '{outcome}', {at}, \
-         0, {due}, {at}) ON CONFLICT (artist_mbid, kind, source) DO UPDATE SET \
-         outcome = excluded.outcome, fetched_at = excluded.fetched_at, wanted_at = NULL, \
-         want_order = NULL;",
-        due = at + 30 * DAY
-    )
-}
-
-/// `seed`'s kept labs list, `neighbours` best first by their raw score.
-pub(crate) fn list(seed: &str, neighbours: &[(String, f64)], at: i64) -> String {
-    let mut rows: String = neighbours
-        .iter()
-        .enumerate()
-        .map(|(rank, (neighbour, score))| {
-            format!(
-                "INSERT INTO catalog_artist_neighbours (artist_mbid, source, rank, \
-                 neighbour_mbid, neighbour_name, score) VALUES ('{seed}', 'listenbrainz_labs', \
-                 {rank}, '{neighbour}', 'Artist {}', {score});",
-                &neighbour[..8]
-            )
-        })
-        .collect();
-    rows += &fetched(seed, "neighbours", "listenbrainz_labs", "found", at);
-    rows
-}
-
-/// `artist`'s kept listener count.
-pub(crate) fn counted(artist: &str, listeners: i64, at: i64) -> String {
-    format!(
-        "INSERT INTO catalog_artist_listeners (artist_mbid, listeners, listens) \
-         VALUES ('{artist}', {listeners}, {listeners});"
-    ) + &fetched(artist, "listeners", "listenbrainz", "found", at)
-}
-
-/// One kept album row: its release group, primary type, secondary types
-/// and credited artists (both JSON) and listeners.
-pub(crate) struct Album<'a> {
-    group: &'a str,
-    primary: &'a str,
-    secondary: &'a str,
-    credited: String,
-    listeners: i64,
-}
-
-/// `artist`'s kept album list, counted; "nothing there" when `albums` is
-/// empty.
-pub(crate) fn albums(artist: &str, albums: &[Album<'_>], at: i64) -> String {
-    let mut rows: String = albums
-        .iter()
-        .enumerate()
-        .map(|(position, album)| {
-            format!(
-                "INSERT INTO catalog_artist_albums (artist_mbid, release_group_mbid, position, \
-                 title, artist_name, primary_type, secondary_types, first_release_date, \
-                 credited_artist_mbids, listeners, listens) VALUES ('{artist}', '{group}', \
-                 {position}, 'Title of {group}', 'Credit of {group}', '{primary}', \
-                 '{secondary}', '2016', '{credited}', {listeners}, {listeners});",
-                group = album.group,
-                primary = album.primary,
-                secondary = album.secondary,
-                credited = album.credited,
-                listeners = album.listeners,
-            )
-        })
-        .collect();
-    let outcome = if albums.is_empty() { "none" } else { "found" };
-    rows += &fetched(artist, "albums", "musicbrainz", outcome, at);
-    rows += &fetched(artist, "album_counts", "listenbrainz", "found", at);
-    rows
-}
-
-pub(crate) fn album<'a>(
-    group: &'a str,
-    primary: &'a str,
-    secondary: &'a str,
-    credited: &[&str],
-) -> Album<'a> {
-    Album {
-        group,
-        primary,
-        secondary,
-        credited: serde_json::to_string(credited).expect("ids"),
-        listeners: 500,
-    }
-}
+use crate::discover_common::{
+    DAY, MINUTE, Script, USER, album, albums, build_pool, counted, deps_with as deps, fetched, id,
+    insert, list, own, pool_due, stored, taste_artist_sql, taste_build_sql, taste_group_sql,
+};
 
 /// user-1's taste build: `seeds` (id, weight, group), `groups` (number,
 /// share) and the other artists they know. Each seed's band links are kept
 /// as none.
 fn taste(seeds: &[(&str, f64, i64)], groups: &[(i64, f64)], known: &[&str], at: i64) -> String {
-    let mut rows = format!(
-        "INSERT INTO catalog_taste_builds (user_id, built_at, plays_counted, \
-         imported_listens_counted, artists_played, seeds, incomplete) \
-         VALUES ('user-1', {at}, 10, 0, 1, {}, 0);",
-        seeds.len()
-    );
+    let mut rows = taste_build_sql(USER, at, 10, 0, 1, seeds.len(), (None, None));
     for (no, share) in groups {
-        rows += &format!(
-            "INSERT INTO catalog_taste_groups (user_id, group_no, anchor_artist_mbid, \
-             anchor_name, share, recent_share, trend) VALUES ('user-1', {no}, 'anchor-{no}', \
-             'Anchor', {share}, {share}, 'steady');"
-        );
+        rows += &taste_group_sql(USER, *no, &format!("anchor-{no}"), "Anchor", *share);
     }
     for (seed, weight, group) in seeds {
-        rows += &format!(
-            "INSERT INTO catalog_taste_artists (user_id, artist_mbid_lower, artist_mbid, name, \
-             plays, imported_listens, months_active, weight, is_seed, group_no) \
-             VALUES ('user-1', '{seed}', '{seed}', 'Seed {}', 5, 0, 1, {weight}, 1, {group});",
-            &seed[..8]
+        rows += &taste_artist_sql(
+            USER,
+            seed,
+            &format!("Seed {}", &seed[..8]),
+            5,
+            0,
+            *weight,
+            Some(*group),
         );
         rows += &fetched(seed, "band_links", "musicbrainz", "none", at);
     }
     for artist in known {
-        rows += &format!(
-            "INSERT INTO catalog_taste_artists (user_id, artist_mbid_lower, artist_mbid, name, \
-             plays, imported_listens, months_active, weight, is_seed) \
-             VALUES ('user-1', '{artist}', '{artist}', 'Known', 1, 0, 1, 0.1, 0);"
-        );
+        rows += &taste_artist_sql(USER, artist, "Known", 1, 0, 0.1, None);
     }
     rows
 }
@@ -180,23 +70,8 @@ fn bobs(db: &Db) -> Vec<String> {
     )
 }
 
-fn deps(rig: &AuthRig, dir: &std::path::Path, script: Arc<Script>) -> DiscoverDeps {
-    discover_deps(rig, dir, Providers::closed(), move |slot| *slot = script)
-}
-
 async fn build(deps: &DiscoverDeps) {
-    deps.pool
-        .run_once("user-1", |_| Ok(()))
-        .await
-        .expect("the pool job runs");
-}
-
-fn stored(db: &Db) -> Vec<String> {
-    db.column(
-        "SELECT release_group_mbid_lower FROM catalog_discover_candidates \
-         WHERE user_id = 'user-1' ORDER BY rank",
-        [],
-    )
+    build_pool(deps, USER).await;
 }
 
 fn calls(script: &Script) -> usize {
@@ -491,36 +366,6 @@ async fn discover_pool_cold_build_wants_80_lists_then_one_more_for_each_empty() 
     assert_eq!(wanted, next, "the next five in the ranking");
     assert_eq!(calls(&script), 0, "the job asked no provider");
     assert_eq!(bobs(&db), bob, "Bob's pool is untouched");
-}
-
-/// Whether a visit by Ada now queues her pool build.
-async fn pool_due(rig: &AuthRig) -> bool {
-    let db = rig.platform.db.clone();
-    let clear = "DELETE FROM durable_jobs WHERE kind = 'discover.pool'";
-    insert(&db, clear.to_owned()).await;
-    let due = Due::new(
-        db.clone(),
-        JobQueue::new(db.clone(), rig.platform.clock.clone()),
-        rig.platform.clock.clone(),
-        false,
-        (
-            FactJobs::new(
-                KeptFacts::new(db.clone(), rig.platform.clock.clone()),
-                Arc::new(Script::default()),
-            )
-            .due(),
-            crate::common::history_store(&rig.platform),
-            crate::discover_queue::fresh_feed(&rig.platform),
-        ),
-    );
-    due.visit("user-1").await;
-    let queued: i64 = db.one(
-        "SELECT COUNT(*) FROM durable_jobs WHERE kind = 'discover.pool' \
-         AND idempotency_key = 'user-1' AND state = 'queued'",
-        [],
-    );
-    insert(&db, clear.to_owned()).await;
-    queued > 0
 }
 
 /// An artist ListenBrainz counted and found no listeners for has none, and

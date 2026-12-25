@@ -86,7 +86,7 @@ use crate::common::replay::{
     WEEK_MS,
 };
 use crate::common::{Probe, ScratchDir, TestPlatform};
-use crate::discover_queue::discover_deps;
+use crate::discover_common::discover_deps;
 
 /// How many picks a set holds.
 const SET: usize = 8;
