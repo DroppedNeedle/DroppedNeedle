@@ -1,55 +1,15 @@
 import { page } from 'vitest/browser';
-import { createSubscriber } from 'svelte/reactivity';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, render } from 'vitest-browser-svelte';
+import { cleanup } from 'vitest-browser-svelte';
+
 import type { ServiceHealthItem } from '$lib/features/settings/queries/system.svelte';
-
-type QueryData = { degraded: ServiceHealthItem[] };
-
-const queryState = vi.hoisted(() => {
-	let data: QueryData = { degraded: [] };
-	let notify: (() => void) | undefined;
-
-	return {
-		get data(): QueryData {
-			return data;
-		},
-		set data(next: QueryData) {
-			data = next;
-			notify?.();
-		},
-		setNotify(listener: (() => void) | undefined) {
-			notify = listener;
-		}
-	};
-});
-
-vi.mock('$lib/features/settings/queries/system.svelte', () => {
-	const subscribe = createSubscriber((update) => {
-		queryState.setNotify(update);
-		return () => queryState.setNotify(undefined);
-	});
-
-	return {
-		getSystemHealthQuery: () => ({
-			get data(): QueryData {
-				subscribe();
-				return queryState.data;
-			}
-		})
-	};
-});
-
-// These cases are a plain user's: the admin's problems list stays empty.
-vi.mock('$lib/features/health/queries/problems.svelte', () => ({
-	getAdminProblemsQuery: () => ({ data: undefined }),
-	countBySeverity: () => ({ broken: 0, warning: 0, info: 0 })
-}));
-
-const toast = vi.hoisted(() => ({ show: vi.fn() }));
-vi.mock('$lib/stores/toast', () => ({ toastStore: toast }));
-
+import { SystemQueryKeyFactory } from '$lib/queries/featureKeys';
+import { toastStore } from '$lib/stores/toast';
+import { fakeApi } from '$lib/test/api';
+import { signInAs } from '$lib/test/fixtures';
+import { renderWithQuery } from '$lib/test/render';
 import ServiceHealthIndicator from './ServiceHealthIndicator.svelte';
+
 const START_TIME = 1_000_000;
 const NOTIFICATION_COOLDOWN = 10 * 60 * 1000;
 
@@ -72,8 +32,8 @@ function degradedItem(
 describe('ServiceHealthIndicator', () => {
 	beforeEach(() => {
 		vi.useRealTimers();
-		queryState.data = { degraded: [] };
-		toast.show.mockClear();
+		// Plain user: the admin problems query stays disabled.
+		signInAs('user');
 	});
 
 	afterEach(() => {
@@ -82,22 +42,24 @@ describe('ServiceHealthIndicator', () => {
 	});
 
 	it('renders acquisition cleanup debt without exposing a path', async () => {
-		toast.show.mockClear();
-		queryState.data = {
-			degraded: [
-				{
-					service: 'acquisition_cleanup',
-					capability: 'source-files-only',
-					severity: 'degraded',
-					message:
-						"Temporary files couldn't be removed for 2 downloads. Your library is safe. Retrying automatically.",
-					fallback: null,
-					degraded_seconds: 0
-				}
-			]
-		};
+		const toast = vi.spyOn(toastStore, 'show');
+		fakeApi({
+			'GET /api/v3/system/health': {
+				degraded: [
+					{
+						service: 'acquisition_cleanup',
+						capability: 'source-files-only',
+						severity: 'degraded',
+						message:
+							"Temporary files couldn't be removed for 2 downloads. Your library is safe. Retrying automatically.",
+						fallback: null,
+						degraded_seconds: 0
+					}
+				]
+			}
+		});
 
-		await render(ServiceHealthIndicator);
+		await renderWithQuery(ServiceHealthIndicator, {});
 		await page.getByRole('button', { name: /service status/i }).click();
 		await expect.element(page.getByText('Download cleanup', { exact: true })).toBeVisible();
 		await expect
@@ -107,11 +69,15 @@ describe('ServiceHealthIndicator', () => {
 				)
 			)
 			.toBeVisible();
-		await vi.waitFor(() => expect(toast.show).toHaveBeenCalledTimes(1));
-		expect(toast.show.mock.calls[0][0].message).toContain('Your library is safe.');
+		await vi.waitFor(() => expect(toast).toHaveBeenCalledTimes(1));
+		expect(toast.mock.calls[0]?.[0].message).toContain('Your library is safe.');
 	});
 
 	it('toasts a degraded capability once per ten minutes, through polls and flapping', async () => {
+		const toast = vi.spyOn(toastStore, 'show');
+		let current: { degraded: ServiceHealthItem[] } = { degraded: [] };
+		fakeApi({ 'GET /api/v3/system/health': () => current });
+
 		{
 			// Does not duplicate a toast when a degraded capability polls again.
 			vi.spyOn(Date, 'now').mockReturnValue(START_TIME);
@@ -121,60 +87,64 @@ describe('ServiceHealthIndicator', () => {
 				'lastfm',
 				'Popularity is temporarily unavailable.'
 			);
-			queryState.data = { degraded: [initial] };
+			current = { degraded: [initial] };
 
-			await render(ServiceHealthIndicator);
-			await vi.waitFor(() => expect(toast.show).toHaveBeenCalledTimes(1));
+			const { client } = await renderWithQuery(ServiceHealthIndicator, {});
+			await vi.waitFor(() => expect(toast).toHaveBeenCalledTimes(1));
 
-			queryState.data = {
+			current = {
 				degraded: [{ ...initial, message: 'Popularity is still temporarily unavailable.' }]
 			};
+			await client.refetchQueries({ queryKey: SystemQueryKeyFactory.health() });
 			await page.getByRole('button', { name: /service status/i }).click();
 			await expect
 				.element(page.getByText('Popularity is still temporarily unavailable.'))
 				.toBeVisible();
-			await vi.waitFor(() => expect(toast.show).toHaveBeenCalledTimes(1));
+			await vi.waitFor(() => expect(toast).toHaveBeenCalledTimes(1));
 		}
 
 		{
 			// Does not re-toast a capability that heals and returns inside ten minutes.
 			cleanup();
-			toast.show.mockClear();
+			toast.mockClear();
 			vi.spyOn(Date, 'now').mockReturnValue(START_TIME);
 			const initial = degradedItem('listenbrainz', 'flapping-popularity');
-			queryState.data = { degraded: [initial] };
+			current = { degraded: [initial] };
 
-			await render(ServiceHealthIndicator);
-			await vi.waitFor(() => expect(toast.show).toHaveBeenCalledTimes(1));
+			const { client } = await renderWithQuery(ServiceHealthIndicator, {});
+			await vi.waitFor(() => expect(toast).toHaveBeenCalledTimes(1));
 
-			queryState.data = { degraded: [] };
+			current = { degraded: [] };
+			await client.refetchQueries({ queryKey: SystemQueryKeyFactory.health() });
 			await expect
 				.element(page.getByRole('button', { name: /service status/i }))
 				.not.toBeInTheDocument();
 
-			queryState.data = { degraded: [initial] };
+			current = { degraded: [initial] };
+			await client.refetchQueries({ queryKey: SystemQueryKeyFactory.health() });
 			await expect.element(page.getByRole('button', { name: /service status/i })).toBeVisible();
-			await vi.waitFor(() => expect(toast.show).toHaveBeenCalledTimes(1));
+			await vi.waitFor(() => expect(toast).toHaveBeenCalledTimes(1));
 		}
 
 		{
 			// Toasts again when the same capability reaches the ten-minute boundary.
 			cleanup();
-			toast.show.mockClear();
+			toast.mockClear();
 			const now = vi.spyOn(Date, 'now').mockReturnValue(START_TIME);
 			const initial = degradedItem('listenbrainz', 'slow-popularity');
-			queryState.data = { degraded: [initial] };
+			current = { degraded: [initial] };
 
-			await render(ServiceHealthIndicator);
-			await vi.waitFor(() => expect(toast.show).toHaveBeenCalledTimes(1));
+			const { client } = await renderWithQuery(ServiceHealthIndicator, {});
+			await vi.waitFor(() => expect(toast).toHaveBeenCalledTimes(1));
 
 			now.mockReturnValue(START_TIME + NOTIFICATION_COOLDOWN);
-			queryState.data = {
+			current = {
 				degraded: [{ ...initial, message: 'Popularity is unavailable again.' }]
 			};
+			await client.refetchQueries({ queryKey: SystemQueryKeyFactory.health() });
 			await page.getByRole('button', { name: /service status/i }).click();
 			await expect.element(page.getByText('Popularity is unavailable again.')).toBeVisible();
-			await vi.waitFor(() => expect(toast.show).toHaveBeenCalledTimes(2));
+			await vi.waitFor(() => expect(toast).toHaveBeenCalledTimes(2));
 		}
 	});
 });

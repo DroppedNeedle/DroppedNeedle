@@ -1,24 +1,9 @@
 import { page } from 'vitest/browser';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { render } from 'vitest-browser-svelte';
+import { fakeApi } from '$lib/test/api';
+import { signInAs } from '$lib/test/fixtures';
+import { renderWithQuery } from '$lib/test/render';
 import type { LibraryContribution, MusicBrainzSeed } from '$lib/features/library/queries/types';
-
-const h = vi.hoisted(() => ({
-	check: vi.fn(),
-	attach: vi.fn(),
-	seed: vi.fn(),
-	recordResult: vi.fn(),
-	retry: vi.fn(),
-	closePopup: vi.fn()
-}));
-
-vi.mock('$lib/features/library/queries/LibraryContributionMutations.svelte', () => ({
-	createCheckMusicBrainzDuplicatesMutation: () => ({ isPending: false, mutate: h.check }),
-	createAttachExistingMusicBrainzReleaseMutation: () => ({ isPending: false, mutate: h.attach }),
-	createMusicBrainzSeedMutation: () => ({ isPending: false, mutateAsync: h.seed }),
-	createRecordMusicBrainzResultMutation: () => ({ isPending: false, mutate: h.recordResult }),
-	createRetryMusicBrainzVerificationMutation: () => ({ isPending: false, mutate: h.retry })
-}));
 
 import ContributionMusicBrainzReview from './ContributionMusicBrainzReview.svelte';
 
@@ -81,19 +66,25 @@ const contribution = (overrides: Partial<LibraryContribution> = {}): LibraryCont
 });
 
 beforeEach(() => {
-	vi.clearAllMocks();
+	signInAs('trusted', { id: 'curator-1' });
 });
 
 describe('ContributionMusicBrainzReview', () => {
 	it('runs the duplicate check against the current revision', async () => {
-		await render(ContributionMusicBrainzReview, { contribution: contribution() });
+		const record = contribution();
+		const api = fakeApi({
+			'POST /api/v3/library/contributions/{id}/musicbrainz/duplicates': record
+		});
+		await renderWithQuery(ContributionMusicBrainzReview, { contribution: record });
 
 		await page.getByRole('button', { name: 'Check MusicBrainz' }).click();
 
-		expect(h.check).toHaveBeenCalledWith({
-			contributionId: 'contribution-1',
-			expectedRowRevision: 4,
-			differentEditionConfirmed: false
+		const route = 'POST /api/v3/library/contributions/{id}/musicbrainz/duplicates' as const;
+		await expect.poll(() => api.calls(route).length).toBe(1);
+		expect(api.calls(route)[0]?.params).toEqual({ id: 'contribution-1' });
+		expect(api.calls(route)[0]?.body).toEqual({
+			expected_row_revision: 4,
+			different_edition_confirmed: false
 		});
 	});
 
@@ -119,7 +110,10 @@ describe('ContributionMusicBrainzReview', () => {
 			},
 			next_actions: ['edit_draft', 'run_duplicate_check', 'attach_existing', 'cancel']
 		});
-		await render(ContributionMusicBrainzReview, { contribution: exact });
+		const api = fakeApi({
+			'POST /api/v3/library/contributions/{id}/musicbrainz/attach': { ...exact, state: 'linked' }
+		});
+		await renderWithQuery(ContributionMusicBrainzReview, { contribution: exact });
 
 		await expect.element(page.getByText('Exact match found')).toBeVisible();
 		await expect
@@ -127,10 +121,12 @@ describe('ContributionMusicBrainzReview', () => {
 			.not.toBeInTheDocument();
 		await page.getByRole('button', { name: 'Use this MusicBrainz release' }).click();
 
-		expect(h.attach).toHaveBeenCalledWith({
-			contributionId: 'contribution-1',
-			expectedRowRevision: 4,
-			releaseMbid: 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa'
+		const route = 'POST /api/v3/library/contributions/{id}/musicbrainz/attach' as const;
+		await expect.poll(() => api.calls(route).length).toBe(1);
+		expect(api.calls(route)[0]?.params).toEqual({ id: 'contribution-1' });
+		expect(api.calls(route)[0]?.body).toEqual({
+			expected_row_revision: 4,
+			release_mbid: 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa'
 		});
 	});
 
@@ -148,13 +144,15 @@ describe('ContributionMusicBrainzReview', () => {
 			contribution_revision: 5,
 			expires_at: 1_900_000_000
 		};
-		h.seed.mockResolvedValue(seed);
+		const api = fakeApi({
+			'POST /api/v3/library/contributions/{id}/musicbrainz/seed': seed
+		});
 		const popup = {
 			opener: window,
 			document: { title: '', body: { textContent: '' } },
-			close: h.closePopup
+			close: vi.fn()
 		} as unknown as Window;
-		vi.spyOn(window, 'open').mockReturnValue(popup);
+		const openSpy = vi.spyOn(window, 'open').mockReturnValue(popup);
 		let submitted:
 			| {
 					action: string;
@@ -163,7 +161,7 @@ describe('ContributionMusicBrainzReview', () => {
 					entries: Array<[string, FormDataEntryValue]>;
 			  }
 			| undefined;
-		vi.spyOn(HTMLFormElement.prototype, 'submit').mockImplementation(function (
+		const submitSpy = vi.spyOn(HTMLFormElement.prototype, 'submit').mockImplementation(function (
 			this: HTMLFormElement
 		) {
 			submitted = {
@@ -173,48 +171,57 @@ describe('ContributionMusicBrainzReview', () => {
 				entries: Array.from(new FormData(this).entries())
 			};
 		});
-		await render(ContributionMusicBrainzReview, {
-			contribution: contribution({
-				state: 'seeded',
-				duplicate_result: {
-					schema_version: 1,
-					checked_at: 2,
-					input_revision: 'input-1',
-					candidates: [],
-					different_edition_confirmed: false
-				},
-				next_actions: ['seed_musicbrainz', 'cancel']
-			})
-		});
+		try {
+			await renderWithQuery(ContributionMusicBrainzReview, {
+				contribution: contribution({
+					state: 'seeded',
+					duplicate_result: {
+						schema_version: 1,
+						checked_at: 2,
+						input_revision: 'input-1',
+						candidates: [],
+						different_edition_confirmed: false
+					},
+					next_actions: ['seed_musicbrainz', 'cancel']
+				})
+			});
 
-		await page.getByRole('button', { name: 'Continue again' }).click();
+			await page.getByRole('button', { name: 'Continue again' }).click();
 
-		expect(h.seed).toHaveBeenCalledWith({
-			contributionId: 'contribution-1',
-			expectedRowRevision: 4
-		});
-		expect(submitted).toEqual({
-			action: 'https://musicbrainz.org/release/add',
-			method: 'post',
-			target: 'droppedneedle-musicbrainz-contribution-1',
-			entries: fields.map((field) => [field.name, field.value])
-		});
+			const route = 'POST /api/v3/library/contributions/{id}/musicbrainz/seed' as const;
+			await expect.poll(() => api.calls(route).length).toBe(1);
+			expect(api.calls(route)[0]?.params).toEqual({ id: 'contribution-1' });
+			expect(api.calls(route)[0]?.body).toEqual({ expected_row_revision: 4 });
+			await expect
+				.poll(() => submitted)
+				.toEqual({
+					action: 'https://musicbrainz.org/release/add',
+					method: 'post',
+					target: 'droppedneedle-musicbrainz-contribution-1',
+					entries: fields.map((field) => [field.name, field.value])
+				});
+		} finally {
+			openSpy.mockRestore();
+			submitSpy.mockRestore();
+		}
 	});
 
 	it('validates and queues a pasted MusicBrainz recovery result locally', async () => {
-		await render(ContributionMusicBrainzReview, {
-			contribution: contribution({
-				state: 'seeded',
-				duplicate_result: {
-					schema_version: 1,
-					checked_at: 2,
-					input_revision: 'input-1',
-					candidates: [],
-					different_edition_confirmed: false
-				},
-				next_actions: ['seed_musicbrainz', 'cancel']
-			})
+		const record = contribution({
+			state: 'seeded',
+			duplicate_result: {
+				schema_version: 1,
+				checked_at: 2,
+				input_revision: 'input-1',
+				candidates: [],
+				different_edition_confirmed: false
+			},
+			next_actions: ['seed_musicbrainz', 'cancel']
 		});
+		const api = fakeApi({
+			'PUT /api/v3/library/contributions/{id}/musicbrainz/result': record
+		});
+		await renderWithQuery(ContributionMusicBrainzReview, { contribution: record });
 		const input = page.getByRole('textbox', { name: 'MusicBrainz release MBID or URL' });
 
 		await input.fill('https://evil.example/release/aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa');
@@ -225,11 +232,13 @@ describe('ContributionMusicBrainzReview', () => {
 		await input.fill('https://musicbrainz.org/release/AAAAAAAA-AAAA-AAAA-AAAA-AAAAAAAAAAAA');
 		await page.getByRole('button', { name: 'Verify result' }).click();
 
-		expect(h.recordResult).toHaveBeenCalledWith({
-			contributionId: 'contribution-1',
-			expectedRowRevision: 4,
-			releaseIdOrUrl: 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa',
-			replaceExistingResult: false
+		const route = 'PUT /api/v3/library/contributions/{id}/musicbrainz/result' as const;
+		await expect.poll(() => api.calls(route).length).toBe(1);
+		expect(api.calls(route)[0]?.params).toEqual({ id: 'contribution-1' });
+		expect(api.calls(route)[0]?.body).toEqual({
+			expected_row_revision: 4,
+			release_id_or_url: 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa',
+			replace_existing_result: false
 		});
 	});
 });

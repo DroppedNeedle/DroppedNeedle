@@ -1,15 +1,11 @@
 import { page } from 'vitest/browser';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { render } from 'vitest-browser-svelte';
+import { fakeApi, textReply, type RouteData } from '$lib/test/api';
 
-const h = vi.hoisted(() => ({ head: vi.fn(), list: vi.fn(), address: '' }));
-
-vi.mock('$lib/api/client', () => ({
-	api: { head: h.head, v3: { GET: h.list } }
-}));
-vi.mock('$lib/api/api-utils', () => ({ getApiUrl: () => h.address }));
-vi.mock('$lib/features/settings/queries/plugins/PluginSourceQueries.svelte', () => ({
-	fetchPluginSources: vi.fn()
+const h = vi.hoisted(() => ({ address: '', probed: false }));
+vi.mock('$lib/api/api-utils', () => ({
+	getApiUrl: (path: string) => (h.probed && path.endsWith('/ui/panel') ? h.address : path)
 }));
 
 import PluginPanel from './PluginPanel.svelte';
@@ -41,22 +37,26 @@ describe('PluginPanel', () => {
 		stranger?.remove();
 		stranger = null;
 		heard.length = 0;
-		h.head.mockReset();
-		h.list.mockReset();
+		h.probed = false;
 	});
 
 	it('frames the served page sandboxed and answers only that frame', async () => {
-		h.head.mockResolvedValue({ ok: true, status: 200 });
-		h.list.mockResolvedValue({
-			plugins: [
-				{
-					name: 'toy',
-					enabled: true,
-					error: null,
-					active_capabilities: ['indexer'],
-					settings_values: {}
-				}
-			]
+		const api = fakeApi({
+			'GET /api/v3/plugins/{name}/ui/panel': () => {
+				h.probed = true;
+				return textReply(200, '');
+			},
+			'GET /api/v3/plugins': {
+				plugins: [
+					{
+						name: 'toy',
+						enabled: true,
+						error: null,
+						active_capabilities: ['indexer'],
+						settings_values: {}
+					}
+				]
+			} as unknown as RouteData<'GET /api/v3/plugins'>
 		});
 		h.address = framePage('panel');
 		window.addEventListener('message', listen);
@@ -87,7 +87,7 @@ describe('PluginPanel', () => {
 			.poll(() => heard.some((message) => message.from === 'stranger' && message.asked))
 			.toBe(true);
 
-		expect(h.list).toHaveBeenCalledTimes(1);
+		expect(api.calls('GET /api/v3/plugins')).toHaveLength(1);
 		expect(heard.some((message) => message.from === 'stranger' && message.reply)).toBe(false);
 	});
 });

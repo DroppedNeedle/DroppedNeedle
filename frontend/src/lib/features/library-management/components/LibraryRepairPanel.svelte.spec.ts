@@ -1,10 +1,14 @@
 import { page } from 'vitest/browser';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { render } from 'vitest-browser-svelte';
+import { beforeEach, describe, expect, it } from 'vitest';
+import { fakeApi, type FakeRoutes, type RouteData } from '$lib/test/api';
+import { signInAs } from '$lib/test/fixtures';
+import { renderWithQuery } from '$lib/test/render';
 import type {
 	OperationResponse,
 	RepairReportSummary
 } from '$lib/features/library-management/queries/LibraryOperationsTypes';
+
+import LibraryRepairPanel from './LibraryRepairPanel.svelte';
 
 const summary: RepairReportSummary = {
 	total_identities: 12,
@@ -58,120 +62,97 @@ function repair(overrides: Partial<OperationResponse> = {}): OperationResponse {
 	};
 }
 
-const h = vi.hoisted(() => ({
-	repairs: {
-		data: { pages: [{ items: [] }] },
-		isLoading: false
-	} as Record<string, unknown>,
-	estimate: {
-		data: { identity_count: 12, selected_root_count: 0, queued_repair_count: 0 },
-		isLoading: false,
-		isError: false
-	} as Record<string, unknown>,
-	findings: {
-		data: {
-			pages: [
+function serve(items: OperationResponse[], overrides: FakeRoutes = {}) {
+	return fakeApi({
+		'GET /api/v3/library/identity-repairs': { items, next_cursor: null, total: items.length },
+		'GET /api/v3/library/identity-repairs/estimate': {
+			identity_count: 12,
+			selected_root_count: 0,
+			queued_repair_count: 0
+		},
+		'GET /api/v3/library/identity-repairs/{job_id}/findings': {
+			items: [
 				{
-					items: [
-						{
-							id: 'finding-1',
-							local_album_id: 'album-1',
-							review_id: 'review-1',
-							album_title: 'Low Tide',
-							album_artist_name: 'The Alphas',
-							finding_code: 'safe_detach',
-							reason_code: 'ZERO_SUPPORT',
-							reason: {
-								code: 'ZERO_SUPPORT',
-								message: 'Not one file fits the release this album is linked to.',
-								action: 'Apply the report to remove the link; the album is then matched again.'
-							},
-							confidence: 'complete',
-							apply_eligible: true,
-							state: 'open',
-							apply_result: null,
-							updated_at: 2,
-							row_revision: 1
-						}
-					],
-					next_cursor: null,
-					total: null
+					id: 'finding-1',
+					local_album_id: 'album-1',
+					review_id: 'review-1',
+					album_title: 'Low Tide',
+					album_artist_name: 'The Alphas',
+					finding_code: 'safe_detach',
+					reason_code: 'ZERO_SUPPORT',
+					reason: {
+						code: 'ZERO_SUPPORT',
+						message: 'Not one file fits the release this album is linked to.',
+						action: 'Apply the report to remove the link; the album is then matched again.'
+					},
+					confidence: 'complete',
+					apply_eligible: true,
+					state: 'open',
+					apply_result: null,
+					updated_at: 2,
+					row_revision: 1
+				}
+			],
+			next_cursor: null,
+			total: 1
+		} as RouteData<'GET /api/v3/library/identity-repairs/{job_id}/findings'>,
+		'GET /api/v3/settings/library/policy-tree': {
+			policy_revision: 'p1',
+			warnings: [],
+			roots: [
+				{
+					id: 'root-1',
+					kind: 'root',
+					label: 'Main library',
+					path: '/music',
+					policy: 'automatic',
+					inherited_from_id: 'root-1',
+					available: true,
+					indexed_file_count: 10,
+					on_disk_file_count: 10,
+					children: []
+				},
+				{
+					id: 'root-2',
+					kind: 'root',
+					label: 'Archive',
+					path: '/archive',
+					policy: 'automatic',
+					inherited_from_id: 'root-2',
+					available: true,
+					indexed_file_count: 10,
+					on_disk_file_count: 10,
+					children: []
 				}
 			]
 		},
-		isLoading: false,
-		isError: false,
-		hasNextPage: false,
-		isFetchingNextPage: false,
-		fetchNextPage: vi.fn()
-	} as Record<string, unknown>,
-	categoryGetter: (() => '') as () => string,
-	create: vi.fn(),
-	apply: vi.fn(),
-	pause: vi.fn(),
-	resume: vi.fn(),
-	stop: vi.fn()
-}));
-
-vi.mock('$lib/features/library-management/queries/LibraryRepairQueries.svelte', () => ({
-	getLibraryRepairsQuery: () => h.repairs,
-	getLibraryRepairEstimateQuery: () => h.estimate,
-	getLibraryRepairFindingsQuery: (_getId: () => string | null, getCategory: () => string) => {
-		h.categoryGetter = getCategory;
-		return h.findings;
-	}
-}));
-vi.mock('$lib/features/library-management/queries/LibraryPolicyQueries.svelte', () => ({
-	getLibraryPolicyTreeQuery: () => ({
-		data: {
-			roots: [
-				{ id: 'root-1', label: 'Main library', available: true },
-				{ id: 'root-2', label: 'Archive', available: true }
-			]
-		},
-		isLoading: false
-	})
-}));
-vi.mock('$lib/features/library-management/queries/LibraryRepairMutations.svelte', () => ({
-	createLibraryRepairMutation: () => ({ mutateAsync: h.create, isPending: false }),
-	createApplyLibraryRepairMutation: () => ({ mutateAsync: h.apply, isPending: false })
-}));
-vi.mock('$lib/features/library-management/queries/LibraryOperationMutations.svelte', () => ({
-	createControlLibraryOperationMutation: (action: string) => ({
-		mutateAsync: action === 'pause' ? h.pause : action === 'resume' ? h.resume : h.stop,
-		isPending: false
-	})
-}));
-
-import LibraryRepairPanel from './LibraryRepairPanel.svelte';
+		'POST /api/v3/library/operations/{job_id}/pause': repair({ state: 'paused' }),
+		'POST /api/v3/library/identity-repairs/{job_id}/apply': repair({ state: 'succeeded' }),
+		...overrides
+	});
+}
 
 beforeEach(() => {
-	vi.clearAllMocks();
-	h.repairs = { data: { pages: [{ items: [] }] }, isLoading: false };
-	h.estimate = {
-		data: { identity_count: 12, selected_root_count: 0, queued_repair_count: 0 },
-		isLoading: false,
-		isError: false
-	};
-	h.create.mockResolvedValue(repair({ state: 'queued', repair_summary: null }));
-	h.apply.mockResolvedValue(repair({ state: 'succeeded' }));
-	h.pause.mockResolvedValue(repair({ state: 'paused' }));
-	h.resume.mockResolvedValue(repair({ state: 'running' }));
-	h.stop.mockResolvedValue(repair({ state: 'stopped' }));
+	signInAs('admin');
 });
 
 describe('LibraryRepairPanel', () => {
 	it('uses durable controls and confirms the exact safe Apply count', async () => {
-		h.repairs = {
-			data: { pages: [{ items: [repair({ state: 'running', row_revision: 9 })] }] },
-			isLoading: false
-		};
-		await render(LibraryRepairPanel);
+		const api = serve([repair({ state: 'running', row_revision: 9 })]);
+		const running = await renderWithQuery(LibraryRepairPanel, {});
 		await page.getByRole('button', { name: 'Pause' }).click();
-		expect(h.pause).toHaveBeenCalledWith({ jobId: 'repair-1', expectedRevision: 9 });
+		await expect
+			.poll(() => api.calls('POST /api/v3/library/operations/{job_id}/pause').length)
+			.toBe(1);
+		const [pauseCall] = api.calls('POST /api/v3/library/operations/{job_id}/pause');
+		expect(pauseCall?.params).toEqual({ job_id: 'repair-1' });
+		expect(pauseCall?.body).toEqual({ expected_row_revision: 9 });
+		running.unmount();
 
-		h.repairs = { data: { pages: [{ items: [repair()] }] }, isLoading: false };
-		await render(LibraryRepairPanel);
+		api.use({
+			'GET /api/v3/library/identity-repairs': { items: [repair()], next_cursor: null, total: 1 }
+		});
+		await renderWithQuery(LibraryRepairPanel, {});
 		await page.getByRole('button', { name: 'View report' }).last().click();
 		await expect.element(page.getByText('Low Tide · The Alphas')).toBeVisible();
 		await expect
@@ -182,6 +163,12 @@ describe('LibraryRepairPanel', () => {
 		await expect.element(page.getByText(/Local files, album IDs/).last()).toBeVisible();
 		await expect.element(page.getByText('3 identities are eligible.')).toBeVisible();
 		await page.getByRole('button', { name: 'Apply safe repairs', exact: true }).click();
-		expect(h.apply).toHaveBeenCalledWith({ jobId: 'repair-1', expectedRevision: 7 });
+
+		await expect
+			.poll(() => api.calls('POST /api/v3/library/identity-repairs/{job_id}/apply').length)
+			.toBe(1);
+		const [applyCall] = api.calls('POST /api/v3/library/identity-repairs/{job_id}/apply');
+		expect(applyCall?.params).toEqual({ job_id: 'repair-1' });
+		expect(applyCall?.body).toEqual({ expected_row_revision: 7, confirmation: true });
 	});
 });

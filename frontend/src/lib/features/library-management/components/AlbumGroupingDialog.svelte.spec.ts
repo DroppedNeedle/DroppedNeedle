@@ -1,8 +1,12 @@
 import { page } from 'vitest/browser';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { render } from 'vitest-browser-svelte';
+import { beforeEach, describe, expect, it } from 'vitest';
+import { apiError, fakeApi, type FakeRoutes } from '$lib/test/api';
+import { makeTrack, signInAs } from '$lib/test/fixtures';
+import { renderWithQuery } from '$lib/test/render';
 import type { AlbumDetailView, TrackView } from '$lib/features/library/queries/types';
 import type { MembershipPreviewResponse } from '$lib/features/library-management/queries/LibraryOperationsTypes';
+
+import AlbumGroupingDialog from './AlbumGroupingDialog.svelte';
 
 const album: AlbumDetailView = {
 	id: 'album-1',
@@ -34,9 +38,9 @@ const album: AlbumDetailView = {
 	contribution_state: null
 };
 
-function track(id: string, number: number): TrackView {
-	return {
-		id,
+const tracks: TrackView[] = [1, 2].map((number) =>
+	makeTrack({
+		id: `track-${number}`,
 		title: `Track ${number}`,
 		album_id: album.id,
 		album_title: album.title,
@@ -44,31 +48,15 @@ function track(id: string, number: number): TrackView {
 		artist_name: album.artist_name,
 		album_artist_id: album.artist_id,
 		album_artist_name: album.artist_name,
-		recording_mbid: null,
 		release_group_mbid: album.release_group_mbid,
-		artist_mbid: null,
-		album_artist_mbid: null,
-		disc_number: 1,
 		track_number: number,
-		year: 2024,
 		genre: 'Rock',
 		duration_seconds: 150,
-		format: 'flac',
-		bit_rate: null,
-		sample_rate: null,
-		bit_depth: null,
-		channels: null,
 		file_size_bytes: 500,
-		date_added: 1,
-		cover_available: false,
-		art_missing: false,
-		favorite: false,
-		place: 'yours',
-		row_revision: 1
-	};
-}
+		art_missing: false
+	})
+);
 
-const tracks = [track('track-1', 1), track('track-2', 2)];
 const previewResult: MembershipPreviewResponse = {
 	preview_token: 'preview-1',
 	source_album_ids: ['album-1'],
@@ -81,52 +69,32 @@ const previewResult: MembershipPreviewResponse = {
 	edition_changes: []
 };
 
-const h = vi.hoisted(() => ({
-	previewData: undefined as MembershipPreviewResponse | undefined,
-	preview: vi.fn(),
-	apply: vi.fn(),
-	setLock: vi.fn(),
-	previewKinds: [] as string[],
-	applyKinds: [] as string[]
-}));
-
-vi.mock('$lib/stores/authStore.svelte', () => ({
-	authStore: { isAdmin: true, user: { id: 'admin-1' } },
-	LAST_USER_ID_KEY: 'msr:last_user_id'
-}));
-vi.mock('$lib/features/library/queries/LibraryQueries.svelte', () => ({
-	getLibraryAlbumsQuery: () => ({ data: { items: [] } }),
-	getLibraryAlbumDetailQuery: () => ({ data: undefined, refetch: vi.fn() })
-}));
-vi.mock('$lib/features/library/queries/LibraryCatalogMutations.svelte', () => ({
-	createPreviewAlbumMembershipMutation: (kind: string) => {
-		h.previewKinds.push(kind);
-		return {
-			mutateAsync: async (input: unknown) => {
-				const result = await h.preview(input);
-				h.previewData = previewResult;
-				return result;
-			},
-			get data() {
-				return h.previewData;
-			},
-			isPending: false,
-			reset: () => {
-				h.previewData = undefined;
-			}
-		};
-	},
-	createApplyAlbumMembershipMutation: (kind: string) => {
-		h.applyKinds.push(kind);
-		return { mutateAsync: h.apply, isPending: false };
-	},
-	createSetAlbumGroupingLockMutation: () => ({
-		mutateAsync: h.setLock,
-		isPending: false
-	})
-}));
-
-import AlbumGroupingDialog from './AlbumGroupingDialog.svelte';
+function serve(overrides: FakeRoutes = {}) {
+	let currentAlbum = { ...album };
+	return fakeApi({
+		'GET /api/v3/library/albums/{id}': () => currentAlbum,
+		'POST /api/v3/library/albums/{album_id}/split-preview': previewResult,
+		'POST /api/v3/library/albums/{album_id}/split': {
+			kind: 'split',
+			source_album_ids: ['album-1'],
+			retired_artist_ids: [],
+			track_ids: ['track-1'],
+			target_album_id: 'album-new',
+			catalog_revision: 13
+		},
+		'PUT /api/v3/library/albums/{album_id}/grouping-lock': ({ body }) => {
+			const locked = Boolean((body as { locked?: boolean })?.locked);
+			currentAlbum = { ...currentAlbum, grouping_locked: locked, row_revision: 6 };
+			return {
+				local_album_id: album.id,
+				grouping_locked: locked,
+				album_revision: 6,
+				catalog_revision: 12
+			};
+		},
+		...overrides
+	});
+}
 
 async function openSplitAndPreview(dialog: { start: (action: 'split') => void }): Promise<void> {
 	dialog.start('split');
@@ -135,26 +103,15 @@ async function openSplitAndPreview(dialog: { start: (action: 'split') => void })
 }
 
 beforeEach(() => {
-	vi.clearAllMocks();
-	h.previewData = undefined;
-	h.previewKinds = [];
-	h.applyKinds = [];
-	h.preview.mockResolvedValue(previewResult);
-	h.apply.mockResolvedValue({ kind: 'split' });
-	h.setLock.mockResolvedValue({
-		local_album_id: album.id,
-		grouping_locked: true,
-		album_revision: 6,
-		catalog_revision: 12
-	});
+	signInAs('admin');
 });
 
 describe('AlbumGroupingDialog', () => {
 	it('keeps a stale grouping open and returns to Preview', async () => {
-		h.apply.mockRejectedValue(new Error('stale revision'));
-		const view = await render(AlbumGroupingDialog, {
-			props: { album, tracks }
-		} as unknown as Parameters<typeof render>[1]);
+		serve({
+			'POST /api/v3/library/albums/{album_id}/split': apiError(409, 'CONFLICT', 'stale revision')
+		});
+		const view = await renderWithQuery(AlbumGroupingDialog, { album, tracks });
 		await openSplitAndPreview(view.component as unknown as { start: (action: 'split') => void });
 		await page.getByRole('checkbox', { name: /preserves files and tags/ }).click();
 		await page.getByRole('button', { name: 'Apply split album' }).click();
@@ -173,9 +130,14 @@ describe('AlbumGroupingDialog', () => {
 			edition_label: '1998 · US · CD',
 			sample_track_title: 'One Week'
 		};
-		const view = await render(AlbumGroupingDialog, {
-			props: { album, tracks, siblingCopies: [album, sibling] }
-		} as unknown as Parameters<typeof render>[1]);
+		serve({
+			'GET /api/v3/library/albums/{id}': ({ params }) => (params.id === 'album-2' ? sibling : album)
+		});
+		const view = await renderWithQuery(AlbumGroupingDialog, {
+			album,
+			tracks,
+			siblingCopies: [album, sibling]
+		});
 
 		(view.component as unknown as { start: (action: 'merge') => void }).start('merge');
 
@@ -188,9 +150,8 @@ describe('AlbumGroupingDialog', () => {
 	});
 
 	it('lets an admin toggle Lock track grouping from the dialog', async () => {
-		const view = await render(AlbumGroupingDialog, {
-			props: { album, tracks }
-		} as unknown as Parameters<typeof render>[1]);
+		const api = serve();
+		const view = await renderWithQuery(AlbumGroupingDialog, { album, tracks });
 
 		(view.component as unknown as { start: (action: 'split') => void }).start('split');
 
@@ -205,22 +166,22 @@ describe('AlbumGroupingDialog', () => {
 		await expect.element(toggle).not.toBeChecked();
 		await toggle.click();
 
-		expect(h.setLock).toHaveBeenCalledWith({
-			albumId: 'album-1',
+		const lockRoute = 'PUT /api/v3/library/albums/{album_id}/grouping-lock' as const;
+		await expect.poll(() => api.calls(lockRoute).length).toBe(1);
+		expect(api.calls(lockRoute)[0]?.params).toEqual({ album_id: 'album-1' });
+		expect(api.calls(lockRoute)[0]?.body).toEqual({
 			locked: true,
-			expectedAlbumRevision: 5
+			expected_album_revision: 5
 		});
 
 		// Subsequent preview uses the bumped revision (6), not the stale initial revision (5).
 		await page.getByRole('checkbox', { name: /1.1 Track 1/ }).click();
 		await page.getByRole('button', { name: 'Preview changes' }).click();
-		expect(h.preview).toHaveBeenCalledWith(
-			expect.objectContaining({
-				albumId: 'album-1',
-				request: expect.objectContaining({
-					expected_album_revisions: { 'album-1': 6 }
-				})
-			})
-		);
+		const previewRoute = 'POST /api/v3/library/albums/{album_id}/split-preview' as const;
+		await expect.poll(() => api.calls(previewRoute).length).toBe(1);
+		expect(api.calls(previewRoute)[0]?.params).toEqual({ album_id: 'album-1' });
+		expect(api.calls(previewRoute)[0]?.body).toMatchObject({
+			expected_album_revisions: { 'album-1': 6 }
+		});
 	});
 });

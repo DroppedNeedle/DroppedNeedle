@@ -1,23 +1,9 @@
 import { page } from 'vitest/browser';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { fakeApi, type RouteData } from '$lib/test/api';
+import { signInAs } from '$lib/test/fixtures';
 import { renderWithQuery } from '$lib/test/render';
-import { authStore } from '$lib/stores/authStore.svelte';
-import { toAuthUser } from '$lib/features/auth/queries/types';
-
-const invalidated = vi.hoisted(() => vi.fn());
-vi.mock('$lib/queries/QueryClient', async (importOriginal) => {
-	const actual = await importOriginal<typeof import('$lib/queries/QueryClient')>();
-	return {
-		...actual,
-		invalidateQueriesWithPersister: (...args: unknown[]) => {
-			invalidated(...args);
-			return actual.invalidateQueriesWithPersister(
-				...(args as Parameters<typeof actual.invalidateQueriesWithPersister>)
-			);
-		}
-	};
-});
+import { queryClient } from '$lib/queries/QueryClient';
 
 import ApprovalBatchCard from './ApprovalBatchCard.svelte';
 
@@ -46,18 +32,7 @@ const CARD: Card = {
 
 beforeEach(() => {
 	localStorage.clear();
-	invalidated.mockClear();
-	authStore.setUser(
-		toAuthUser({
-			id: 'admin-1',
-			display_name: 'Admin',
-			role: 'admin',
-			email: null,
-			avatar_url: null,
-			username: 'admin',
-			username_display: 'Admin'
-		})
-	);
+	signInAs('admin', { id: 'admin-1' });
 });
 
 describe('an approval card', () => {
@@ -198,7 +173,9 @@ describe('an approval card', () => {
 				}
 			]
 		};
-		await renderWithQuery(ApprovalBatchCard, { card: trackCard });
+		const invalidated = vi.spyOn(queryClient, 'invalidateQueries');
+		onTestFinished(() => invalidated.mockRestore());
+		await renderWithQuery(ApprovalBatchCard, { card: trackCard }, { client: queryClient });
 
 		await expect.element(page.getByText('2 songs', { exact: true })).toBeVisible();
 		await page.getByRole('button', { name: 'Show the 2 songs' }).click();

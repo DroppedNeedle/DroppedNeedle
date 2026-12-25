@@ -1,42 +1,7 @@
 import { page } from 'vitest/browser';
 import { describe, expect, it, vi } from 'vitest';
-import { render } from 'vitest-browser-svelte';
-
-vi.mock('$lib/features/library-management/queries/LibraryPolicyQueries.svelte', () => ({
-	getLibraryPolicyTreeQuery: () => ({
-		data: {
-			policy_revision: 'policy-1',
-			warnings: [],
-			roots: [
-				{
-					id: 'root-1',
-					kind: 'root',
-					label: 'Main library',
-					path: '/music',
-					policy: 'automatic',
-					inherited_from_id: 'root-1',
-					available: true,
-					indexed_file_count: 18,
-					on_disk_file_count: 20,
-					children: [
-						{
-							id: 'effective-baroque',
-							kind: 'rule',
-							label: 'Baroque',
-							path: 'Classical/Baroque',
-							policy: 'local_metadata',
-							inherited_from_id: 'effective-baroque',
-							available: true,
-							indexed_file_count: 4,
-							on_disk_file_count: 5,
-							children: []
-						}
-					]
-				}
-			]
-		}
-	})
-}));
+import { fakeApi } from '$lib/test/api';
+import { renderWithQuery } from '$lib/test/render';
 
 import LibraryRootPolicyEditor from './LibraryRootPolicyEditor.svelte';
 
@@ -51,23 +16,54 @@ describe('LibraryRootPolicyEditor', () => {
 	}
 
 	it('adds an override with a v4 UUID when randomUUID is unavailable on a LAN origin', async () => {
+		fakeApi({
+			'GET /api/v3/settings/library/policy-tree': {
+				policy_revision: 'policy-1',
+				warnings: [],
+				roots: [
+					{
+						id: 'root-1',
+						kind: 'root',
+						label: 'Main library',
+						path: '/music',
+						policy: 'automatic',
+						inherited_from_id: 'root-1',
+						available: true,
+						indexed_file_count: 18,
+						on_disk_file_count: 20,
+						children: [
+							{
+								id: 'effective-baroque',
+								kind: 'rule',
+								label: 'Baroque',
+								path: 'Classical/Baroque',
+								policy: 'local_metadata',
+								inherited_from_id: 'effective-baroque',
+								available: true,
+								indexed_file_count: 4,
+								on_disk_file_count: 5,
+								children: []
+							}
+						]
+					}
+				]
+			}
+		});
 		const restoreRandomUuid = disableRandomUuid();
 		const onchange = vi.fn();
 		try {
-			await render(LibraryRootPolicyEditor, {
-				props: {
-					roots: [
-						{
-							id: 'root-1',
-							path: '/music',
-							label: 'Main library',
-							policy: 'automatic',
-							rules: []
-						}
-					],
-					onchange
-				}
-			} as unknown as Parameters<typeof render>[1]);
+			await renderWithQuery(LibraryRootPolicyEditor, {
+				roots: [
+					{
+						id: 'root-1',
+						path: '/music',
+						label: 'Main library',
+						policy: 'automatic',
+						rules: []
+					}
+				],
+				onchange
+			});
 
 			await page.getByRole('button', { name: 'Folder overrides' }).click();
 			await page.getByRole('button', { name: 'Add override' }).click();

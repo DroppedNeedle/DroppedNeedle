@@ -1,125 +1,13 @@
 import { page } from 'vitest/browser';
-import { describe, expect, it, vi, beforeEach } from 'vitest';
-import { render } from 'vitest-browser-svelte';
-import type { PlaylistDetailV3 } from '$lib/features/playlists/queries/PlaylistV3Queries.svelte';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+
 import { PlaylistQueryKeyFactory } from '$lib/features/playlists/queries/PlaylistQueryKeyFactory';
-
-const mockShareMutate = vi.fn();
-const mockDeleteMutate = vi.fn();
-const mockResolveMutate = vi.fn();
-const mockRenameMutate = vi.fn();
-const mockForgetSources = vi.hoisted(() => vi.fn().mockResolvedValue(undefined));
-
-vi.mock('$lib/api/playlists', () => ({
-	isRedactedPlaylist: (p: { is_redacted?: boolean } | null | undefined) => p?.is_redacted === true,
-	downloadPlaylistExport: vi.fn()
-}));
-
-// The detail page consumes the user-scoped TanStack detail query + V3 mutations;
-// stub them so it renders without a QueryClientProvider and tests drive data directly.
-const detailQuery = {
-	data: undefined as PlaylistDetailV3 | undefined,
-	isLoading: false,
-	isError: false,
-	error: null as Error | null,
-	refetch: vi.fn()
-};
-
-vi.mock('$lib/features/playlists/queries/PlaylistV3Queries.svelte', () => ({
-	getPlaylistDetailV3Query: () => detailQuery,
-	// PlaylistDiscoveryModal (inside the header) reads the playlist list.
-	getPlaylistListV3Query: () => ({
-		data: [],
-		isLoading: false,
-		isError: false,
-		error: null,
-		refetch: vi.fn()
-	}),
-	isRedactedPlaylistV3: () => false,
-	getPlaylistMembersV3Query: () => ({ data: [], isPending: false, isError: false }),
-	getUserDirectoryV3Query: () => ({ data: [], isPending: false, isError: false }),
-	getPlaylistRequestStateQuery: () => ({ data: undefined, isPending: false, isError: false }),
-	getPlaylistSyncQuery: () => ({ data: undefined, isPending: false, isError: false }),
-	getPlaylistSourcesV3QueryOptions: (userId: string | undefined, id: string) => ({
-		queryKey: PlaylistQueryKeyFactory.sources(userId, id),
-		queryFn: async () => (await mockResolveMutate(id)).sources
-	})
-}));
-
-// The header's Move to folder dialog reads the caller's folders.
-vi.mock('$lib/features/playlists/queries/folders.svelte', () => ({
-	getPlaylistFoldersQuery: () => ({
-		data: { folders: [], placements: [] },
-		isLoading: false,
-		isError: false
-	}),
-	createMovePlaylistToFolderMutation: () => ({ mutateAsync: vi.fn(), isPending: false })
-}));
-
-vi.mock('$lib/features/playlists/queries/PlaylistV3Mutations.svelte', () => ({
-	createSetPlaylistVisibilityV3Mutation: () => ({ mutateAsync: mockShareMutate, isPending: false }),
-	createDeletePlaylistV3Mutation: () => ({ mutateAsync: mockDeleteMutate, isPending: false }),
-	createLeavePlaylistV3Mutation: () => ({ mutateAsync: vi.fn(), isPending: false }),
-	createSetPlaylistMembersV3Mutation: () => ({ mutateAsync: vi.fn(), isPending: false }),
-	createUpdatePlaylistV3Mutation: () => ({ mutateAsync: mockRenameMutate, isPending: false }),
-	createUploadPlaylistCoverV3Mutation: () => ({ mutateAsync: vi.fn(), isPending: false }),
-	createDeletePlaylistCoverV3Mutation: () => ({ mutateAsync: vi.fn(), isPending: false }),
-	createRemovePlaylistTrackV3Mutation: () => ({ mutateAsync: vi.fn(), isPending: false }),
-	createRemovePlaylistTracksV3Mutation: () => ({ mutateAsync: vi.fn(), isPending: false }),
-	createUpdatePlaylistTrackV3Mutation: () => ({ mutateAsync: vi.fn(), isPending: false }),
-	createReorderPlaylistTrackV3Mutation: () => ({ mutateAsync: vi.fn(), isPending: false }),
-	createRequestPlaylistMissingMutation: () => ({ mutateAsync: vi.fn(), isPending: false }),
-	createRequestPlaylistSongMutation: () => ({ mutateAsync: vi.fn(), isPending: false }),
-	createRequestPlaylistTracksMutation: () => ({ mutateAsync: vi.fn(), isPending: false }),
-	createSetPlaylistSyncMutation: () => ({ mutate: vi.fn(), isPending: false }),
-	createKeepSpotifyAlbumMutation: () => ({ mutateAsync: vi.fn(), isPending: false }),
-	refreshPlaylist: vi.fn().mockResolvedValue(undefined),
-	forgetPlaylistSources: mockForgetSources
-}));
-
-// A row's Add album, stubbed as the playlist mutations are.
-vi.mock('$lib/features/library/queries/LibraryPlaces.svelte', () => ({
-	createAddToLibraryMutation: () => ({ mutate: vi.fn(), isPending: false })
-}));
-
-// A real client with no persister.
-vi.mock('$lib/queries/QueryClient', async () => {
-	const { QueryClient } = await import('@tanstack/svelte-query');
-	const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-	return {
-		queryClient,
-		invalidateQueriesWithPersister: vi.fn(),
-		setQueryDataWithPersister: async (key: readonly unknown[], data: unknown): Promise<void> => {
-			queryClient.setQueryData(key, data);
-		}
-	};
-});
-
-// The header's Share link reads the caller's shares, which needs a query
-// provider this page renders without; nobody shares here.
-vi.mock('$lib/features/profile/queries/shares.svelte', () => ({
-	createShareLink: () => ({ can: false, ready: null, dismiss: vi.fn(), share: vi.fn() }),
-	formatShareDate: () => '1 Mar 2027',
-	hasShareSheet: () => false,
-	copyLink: vi.fn(),
-	sendLink: vi.fn()
-}));
-
-// The discovery modal (inside the header) reads V3 suggestions.
-vi.mock('$lib/features/discover/queries/DiscoverV3Queries.svelte', () => ({
-	getDiscoverPlaylistSuggestionsV3Query: () => ({
-		data: undefined,
-		isLoading: false,
-		isError: false,
-		error: null,
-		refetch: vi.fn()
-	})
-}));
-
-const mockToastShow = vi.fn();
-vi.mock('$lib/stores/toast', () => ({
-	toastStore: { show: (...args: unknown[]) => mockToastShow(...args) }
-}));
+import type { PlaylistDetailV3 } from '$lib/features/playlists/queries/PlaylistV3Queries.svelte';
+import { queryClient } from '$lib/queries/QueryClient';
+import { toastStore } from '$lib/stores/toast';
+import { fakeApi, type FakeRoutes, type RouteData } from '$lib/test/api';
+import { signInAs } from '$lib/test/fixtures';
+import { renderWithQuery } from '$lib/test/render';
 
 const mockPlayQueue = vi.fn();
 const mockAddToQueue = vi.fn();
@@ -138,12 +26,6 @@ vi.mock('$app/navigation', () => ({
 }));
 
 import DetailPage from './+page.svelte';
-
-async function renderDetail(playlistId = 'pl-1') {
-	return await render(DetailPage, {
-		props: { data: { playlistId } }
-	} as Parameters<typeof render<typeof DetailPage>>[1]);
-}
 
 function makeTrack(overrides: Record<string, unknown> = {}): PlaylistDetailV3['tracks'][number] {
 	return {
@@ -202,19 +84,43 @@ function makePlaylist(overrides: Record<string, unknown> = {}): PlaylistDetailV3
 	};
 }
 
+function servePlaylist(detail: PlaylistDetailV3, overrides: FakeRoutes = {}) {
+	return fakeApi({
+		'GET /api/v3/playlists/{playlist_id}': detail,
+		'POST /api/v3/playlists/{playlist_id}/resolve-sources': {
+			sources: {}
+		} as RouteData<'POST /api/v3/playlists/{playlist_id}/resolve-sources'>,
+		'GET /api/v3/playlists/{playlist_id}/request-state': {
+			finding_albums: false,
+			entries: [],
+			import: null,
+			track_request_job: null
+		} as unknown as RouteData<'GET /api/v3/playlists/{playlist_id}/request-state'>,
+		'GET /api/v3/playlists/{playlist_id}/sync': {
+			configured: false
+		} as unknown as RouteData<'GET /api/v3/playlists/{playlist_id}/sync'>,
+		'GET /api/v3/me/shares': {
+			can_share: false,
+			shares: []
+		} as unknown as RouteData<'GET /api/v3/me/shares'>,
+		'GET /api/v3/playlist-folders': { folders: [], placements: [] },
+		'GET /api/v3/playlists': { playlists: [] },
+		...overrides
+	});
+}
+
+async function renderDetail(playlistId = 'pl-1') {
+	return await renderWithQuery(
+		DetailPage,
+		{ data: { playlistId } } as unknown as Parameters<typeof DetailPage>[1],
+		{ client: queryClient }
+	);
+}
+
 describe('Playlist detail page', () => {
 	beforeEach(() => {
-		detailQuery.data = makePlaylist();
-		detailQuery.isLoading = false;
-		detailQuery.isError = false;
-		detailQuery.error = null;
-		detailQuery.refetch.mockReset();
-		mockShareMutate.mockReset();
-		mockDeleteMutate.mockReset();
-		mockRenameMutate.mockReset();
-		mockResolveMutate.mockReset();
-		mockResolveMutate.mockResolvedValue({ sources: {} });
-		mockToastShow.mockReset();
+		queryClient.clear();
+		signInAs('user', { id: 'user-1' });
 		mockPlayQueue.mockReset();
 		mockAddToQueue.mockReset();
 		mockPlayNext.mockReset();
@@ -226,39 +132,56 @@ describe('Playlist detail page', () => {
 		}
 	});
 
+	afterEach(() => {
+		vi.restoreAllMocks();
+	});
+
 	it('does not cache empty resolve results', async () => {
-		detailQuery.data = makePlaylist();
-		mockResolveMutate.mockResolvedValue({ sources: {} });
+		const invalidateSpy = vi.spyOn(queryClient, 'invalidateQueries');
+		const api = servePlaylist(makePlaylist());
 		await renderDetail('pl-1');
 
 		await expect
 			.element(page.getByRole('heading', { name: 'My Playlist', level: 1 }))
 			.toBeVisible();
 		await vi.waitFor(() => {
-			expect(mockResolveMutate).toHaveBeenCalledWith('pl-1');
+			expect(api.calls('POST /api/v3/playlists/{playlist_id}/resolve-sources')).toHaveLength(1);
 		});
-		// Empty resolve maps are never fresh, so the kept answer is dropped.
+		expect(api.calls('POST /api/v3/playlists/{playlist_id}/resolve-sources')[0]?.params).toEqual({
+			playlist_id: 'pl-1'
+		});
+
+		// Empty resolve maps are never fresh, so the kept answer is invalidated and dropped.
+		const sourcesKey = PlaylistQueryKeyFactory.sources('user-1', 'pl-1');
 		await vi.waitFor(() => {
-			expect(mockForgetSources).toHaveBeenCalledWith('pl-1');
+			expect(
+				invalidateSpy.mock.calls.some(
+					([filters]) => JSON.stringify(filters?.queryKey) === JSON.stringify(sourcesKey)
+				)
+			).toBe(true);
 		});
+		expect(queryClient.getQueryState(sourcesKey)?.isInvalidated).toBe(true);
 	});
 
 	it('plays the clicked row when an earlier row has no file to play', async () => {
-		detailQuery.data = makePlaylist({
-			track_count: 4,
-			tracks: [
-				makeTrack({
-					id: 'trk-0',
-					position: 0,
-					track_name: 'Unplayable Track',
-					track_source_id: null,
-					available_sources: []
-				}),
-				makeTrack({ id: 'trk-1', position: 1, track_name: 'Second Track' }),
-				makeTrack({ id: 'trk-2', position: 2, track_name: 'Third Track' }),
-				makeTrack({ id: 'trk-3', position: 3, track_name: 'Fourth Track' })
-			]
-		});
+		const toast = vi.spyOn(toastStore, 'show');
+		servePlaylist(
+			makePlaylist({
+				track_count: 4,
+				tracks: [
+					makeTrack({
+						id: 'trk-0',
+						position: 0,
+						track_name: 'Unplayable Track',
+						track_source_id: null,
+						available_sources: []
+					}),
+					makeTrack({ id: 'trk-1', position: 1, track_name: 'Second Track' }),
+					makeTrack({ id: 'trk-2', position: 2, track_name: 'Third Track' }),
+					makeTrack({ id: 'trk-3', position: 3, track_name: 'Fourth Track' })
+				]
+			})
+		);
 		await renderDetail('pl-1');
 
 		await page.getByRole('button', { name: 'Play Third Track' }).click();
@@ -268,6 +191,6 @@ describe('Playlist detail page', () => {
 
 		await page.getByRole('button', { name: 'Play Unplayable Track' }).click();
 		expect(mockPlayQueue).toHaveBeenCalledTimes(1);
-		expect(mockToastShow).toHaveBeenCalledWith({ message: 'Track is not playable', type: 'error' });
+		expect(toast).toHaveBeenCalledWith({ message: 'Track is not playable', type: 'error' });
 	});
 });

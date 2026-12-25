@@ -1,9 +1,8 @@
 import { page } from 'vitest/browser';
 import { describe, expect, it } from 'vitest';
-import { toAuthUser } from '$lib/features/auth/queries/types';
 import { queryClient } from '$lib/queries/QueryClient';
-import { authStore } from '$lib/stores/authStore.svelte';
 import { fakeApi, type RouteData } from '$lib/test/api';
+import { signInAs } from '$lib/test/fixtures';
 import { renderWithQuery } from '$lib/test/render';
 import TastePage from './+page.svelte';
 
@@ -22,19 +21,7 @@ const CREAM = '22222222-2222-4222-8222-222222222222';
 const GRIMES = '33333333-3333-4333-8333-333333333333';
 const SAID_AT = Date.UTC(2026, 10, 26, 12) / 1000;
 
-function signIn() {
-	authStore.setUser(
-		toAuthUser({
-			id: 'u1',
-			display_name: 'Ada',
-			role: 'user',
-			email: null,
-			avatar_url: null,
-			username: 'ada',
-			username_display: 'ada'
-		})
-	);
-}
+const signIn = () => signInAs('user', { id: 'u1', display_name: 'Ada', username: 'ada' });
 
 function artist(artist_mbid: string, name: string, plays: number): Group['artists'][number] {
 	return { artist_mbid, name, plays, imported_listens: 0, is_seed: true, tuning: null };

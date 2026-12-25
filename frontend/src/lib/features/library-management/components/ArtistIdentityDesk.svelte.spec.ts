@@ -1,6 +1,9 @@
 import { page } from 'vitest/browser';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { render } from 'vitest-browser-svelte';
+import { apiError, fakeApi, type FakeRoutes, type RouteData } from '$lib/test/api';
+import { signInAs } from '$lib/test/fixtures';
+import { renderWithQuery } from '$lib/test/render';
+import { testGoto, testPage } from '$lib/test/page.svelte';
 
 import type { ArtistMergePreviewResponse } from '$lib/features/library-management/queries/LibraryOperationsTypes';
 import type {
@@ -8,6 +11,13 @@ import type {
 	ArtistDuplicateGroupSummary,
 	ArtistReconciliationProgress
 } from '$lib/features/library/queries/artist-reconciliation.svelte';
+
+vi.mock('$app/navigation', async () => ({
+	goto: (await import('$lib/test/page.svelte')).testGoto
+}));
+vi.mock('$app/state', async () => ({ page: (await import('$lib/test/page.svelte')).testPage }));
+
+import ArtistIdentityDesk from './ArtistIdentityDesk.svelte';
 
 const memberOne = {
 	id: 'artist-1',
@@ -111,99 +121,49 @@ const previewResult: ArtistMergePreviewResponse = {
 	reference_counts: detail.reference_counts
 };
 
-const h = vi.hoisted(() => ({
-	pageUrl: new URL('https://example.test/library/management/artists'),
-	groups: [] as ArtistDuplicateGroupSummary[],
-	detail: null as ArtistDuplicateGroupDetail | null,
-	progress: null as ArtistReconciliationProgress | null,
-	paramsGetter: (() => ({})) as () => { state?: string; search?: string },
-	goto: vi.fn(),
-	preview: vi.fn(),
-	apply: vi.fn(),
-	dismiss: vi.fn(),
-	undo: vi.fn()
-}));
-
-vi.mock('$app/navigation', () => ({ goto: h.goto }));
-vi.mock('$app/state', () => ({
-	page: {
-		get url() {
-			return h.pageUrl;
-		}
-	}
-}));
-vi.mock('$lib/stores/authStore.svelte', () => ({
-	authStore: { isAdmin: true, user: { id: 'admin-1', role: 'admin' } }
-}));
-vi.mock('$lib/features/library/queries/artist-reconciliation.svelte', () => ({
-	createDismissArtistDuplicateGroupMutation: () => ({ mutateAsync: h.dismiss, isPending: false }),
-	createUndoArtistJoinMutation: () => ({ mutateAsync: h.undo, isPending: false }),
-	getArtistReconciliationProgressQuery: () => ({
-		get data() {
-			return h.progress;
+function serve(overrides: FakeRoutes = {}) {
+	return fakeApi({
+		'GET /api/v3/library/artists/reconciliation': progress,
+		'GET /api/v3/library/artists/duplicate-groups': {
+			items: [group],
+			next_cursor: null,
+			total: 1,
+			counts: {}
 		},
-		isLoading: false,
-		isError: false
-	}),
-	getArtistDuplicateGroupsQuery: (getter: typeof h.paramsGetter) => {
-		h.paramsGetter = getter;
-		return {
-			get data() {
-				return {
-					pages: [
-						{
-							items: h.groups,
-							next_cursor: null,
-							total: h.groups.length,
-							counts: {}
-						}
-					]
-				};
-			},
-			isLoading: false,
-			isError: false,
-			hasNextPage: false,
-			isFetchingNextPage: false,
-			fetchNextPage: vi.fn()
-		};
-	},
-	getArtistDuplicateGroupQuery: () => ({
-		get data() {
-			return h.detail;
+		'GET /api/v3/library/artists/duplicate-groups/{group_id}': detail,
+		'POST /api/v3/library/artists/merge-preview': previewResult,
+		'POST /api/v3/library/artists/merge': {
+			kind: 'merge_artists',
+			surviving_artist_id: 'artist-1',
+			affected_album_ids: [],
+			catalog_revision: 1
+		} as unknown as RouteData<'POST /api/v3/library/artists/merge'>,
+		'POST /api/v3/library/artists/duplicate-groups/{group_id}/dismiss': {
+			group_id: 'group-1',
+			dismissed_pairs: 1
 		},
-		isLoading: false,
-		isError: false
-	})
-}));
-vi.mock('$lib/features/library/queries/LibraryCatalogMutations.svelte', () => ({
-	createPreviewArtistMergeMutation: () => ({ mutateAsync: h.preview, isPending: false }),
-	createApplyArtistMergeMutation: () => ({ mutateAsync: h.apply, isPending: false })
-}));
-
-import ArtistIdentityDesk from './ArtistIdentityDesk.svelte';
+		'POST /api/v3/library/artists/duplicate-groups/{group_id}/undo': {
+			group_id: 'resolved:join-1',
+			surviving_artist_id: 'artist-1',
+			restored_artist_ids: ['artist-2'],
+			put_back: {},
+			left_in_place: {}
+		} as unknown as RouteData<'POST /api/v3/library/artists/duplicate-groups/{group_id}/undo'>,
+		...overrides
+	});
+}
 
 beforeEach(async () => {
-	vi.clearAllMocks();
+	testGoto.mockClear();
 	await page.viewport(1280, 720);
-	h.pageUrl = new URL('https://example.test/library/management/artists');
-	h.groups = [group];
-	h.detail = detail;
-	h.progress = progress;
-	h.preview.mockResolvedValue(previewResult);
-	h.apply.mockResolvedValue({ surviving_artist_id: 'artist-1' });
-	h.dismiss.mockResolvedValue({ group_id: 'group-1', dismissed_pairs: 1 });
-	h.undo.mockResolvedValue({
-		group_id: 'resolved:join-1',
-		surviving_artist_id: 'artist-1',
-		restored_artist_ids: ['artist-2'],
-		put_back: {},
-		left_in_place: {}
-	});
+	testPage.url = new URL('https://example.test/library/management/artists');
+	signInAs('admin', { id: 'admin-1' });
 });
 
 describe('ArtistIdentityDesk', () => {
 	it('previews and confirms the whole group while restoring focus', async () => {
-		await render(ArtistIdentityDesk);
+		const api = serve();
+		await renderWithQuery(ArtistIdentityDesk, {});
 		await page.getByRole('button', { name: /KIRA/ }).click();
 		const opener = page.getByRole('button', { name: 'Preview group merge' });
 		await opener.click();
@@ -215,7 +175,7 @@ describe('ArtistIdentityDesk', () => {
 		await expect.element(confirmation.getByText('artist-1', { exact: true })).toBeVisible();
 		await expect.element(confirmation.getByText('Retired records · 1')).toBeVisible();
 		await expect.element(confirmation.getByText('artist-2', { exact: true })).toBeVisible();
-		expect(h.preview).toHaveBeenCalledWith({
+		expect(api.calls('POST /api/v3/library/artists/merge-preview')[0]?.body).toEqual({
 			source_artist_ids: ['artist-1', 'artist-2'],
 			surviving_artist_id: 'artist-1',
 			expected_revisions: { 'artist-1': 3, 'artist-2': 5 },
@@ -226,14 +186,22 @@ describe('ArtistIdentityDesk', () => {
 		await opener.click();
 		await page.getByRole('checkbox', { name: /preserve retired IDs/ }).click();
 		await page.getByRole('button', { name: 'Merge artists' }).click();
-		expect(h.apply).toHaveBeenCalledWith(
-			expect.objectContaining({ preview_token: 'preview-1', provider_choice: 'retain_survivor' })
-		);
+
+		await expect.poll(() => api.calls('POST /api/v3/library/artists/merge').length).toBe(1);
+		expect(api.calls('POST /api/v3/library/artists/merge')[0]?.body).toMatchObject({
+			preview_token: 'preview-1',
+			provider_choice: 'retain_survivor'
+		});
 	});
 
 	it('resets a prior detach choice before every new merge preview', async () => {
-		h.preview.mockResolvedValue({ ...previewResult, identity_conflicts: ['mbid-conflict'] });
-		await render(ArtistIdentityDesk);
+		const api = serve({
+			'POST /api/v3/library/artists/merge-preview': {
+				...previewResult,
+				identity_conflicts: ['mbid-conflict']
+			}
+		});
+		await renderWithQuery(ArtistIdentityDesk, {});
 		await page.getByRole('button', { name: /KIRA/ }).first().click();
 		const opener = page.getByRole('button', { name: 'Preview group merge' });
 		await opener.click();
@@ -246,14 +214,18 @@ describe('ArtistIdentityDesk', () => {
 			.toBeChecked();
 		await page.getByRole('checkbox', { name: /preserve retired IDs/ }).click();
 		await page.getByRole('button', { name: 'Merge artists' }).click();
-		expect(h.apply).toHaveBeenCalledWith(
-			expect.objectContaining({ provider_choice: 'retain_survivor' })
-		);
+
+		await expect.poll(() => api.calls('POST /api/v3/library/artists/merge').length).toBe(1);
+		expect(api.calls('POST /api/v3/library/artists/merge')[0]?.body).toMatchObject({
+			provider_choice: 'retain_survivor'
+		});
 	});
 
 	it('keeps a stale preview safe and requires a new one', async () => {
-		h.apply.mockRejectedValue(new Error('stale'));
-		await render(ArtistIdentityDesk);
+		serve({
+			'POST /api/v3/library/artists/merge': apiError(409, 'CONFLICT', 'stale')
+		});
+		await renderWithQuery(ArtistIdentityDesk, {});
 		await page.getByRole('button', { name: /KIRA/ }).click();
 		await page.getByRole('button', { name: 'Preview group merge' }).click();
 		await page.getByRole('checkbox', { name: /preserve retired IDs/ }).click();
@@ -263,7 +235,8 @@ describe('ArtistIdentityDesk', () => {
 	});
 
 	it('dismisses the exact member revisions after confirmation', async () => {
-		await render(ArtistIdentityDesk);
+		const api = serve();
+		await renderWithQuery(ArtistIdentityDesk, {});
 		await page.getByRole('button', { name: /KIRA/ }).click();
 		await page.getByRole('button', { name: 'Mark records as distinct' }).click();
 		await expect
@@ -271,9 +244,12 @@ describe('ArtistIdentityDesk', () => {
 			.toHaveFocus();
 		await expect.element(page.getByText(/If any of these records/)).toBeVisible();
 		await page.getByRole('button', { name: 'Mark as distinct' }).click();
-		expect(h.dismiss).toHaveBeenCalledWith({
-			groupId: 'group-1',
-			expectedMemberRevisions: { 'artist-1': 3, 'artist-2': 5 }
+
+		const route = 'POST /api/v3/library/artists/duplicate-groups/{group_id}/dismiss' as const;
+		await expect.poll(() => api.calls(route).length).toBe(1);
+		expect(api.calls(route)[0]?.params).toEqual({ group_id: 'group-1' });
+		expect(api.calls(route)[0]?.body).toEqual({
+			expected_member_revisions: { 'artist-1': 3, 'artist-2': 5 }
 		});
 	});
 
@@ -295,9 +271,16 @@ describe('ArtistIdentityDesk', () => {
 			merge_basis: 'same_name',
 			can_undo: true
 		};
-		h.groups = [joined];
-		h.detail = { ...detail, ...joined };
-		const { unmount } = await render(ArtistIdentityDesk);
+		const api = serve({
+			'GET /api/v3/library/artists/duplicate-groups': {
+				items: [joined],
+				next_cursor: null,
+				total: 1,
+				counts: {}
+			},
+			'GET /api/v3/library/artists/duplicate-groups/{group_id}': { ...detail, ...joined }
+		});
+		const { unmount } = await renderWithQuery(ArtistIdentityDesk, {});
 		await page.getByRole('button', { name: /KIRA/ }).click();
 		await expect.element(page.getByText('US singer')).toBeVisible();
 		await expect
@@ -309,12 +292,26 @@ describe('ArtistIdentityDesk', () => {
 			.toHaveFocus();
 		await expect.element(page.getByText(/Anything added since the join/)).toBeVisible();
 		await page.getByRole('button', { name: 'Undo join' }).click();
-		expect(h.undo).toHaveBeenCalledWith({ groupId: 'resolved:join-1' });
+
+		const undoRoute = 'POST /api/v3/library/artists/duplicate-groups/{group_id}/undo' as const;
+		await expect.poll(() => api.calls(undoRoute).length).toBe(1);
+		expect(api.calls(undoRoute)[0]?.params).toEqual({ group_id: 'resolved:join-1' });
 		unmount();
 
-		h.groups = [{ ...joined, can_undo: false }];
-		h.detail = { ...detail, ...joined, can_undo: false };
-		await render(ArtistIdentityDesk);
+		api.use({
+			'GET /api/v3/library/artists/duplicate-groups': {
+				items: [{ ...joined, can_undo: false }],
+				next_cursor: null,
+				total: 1,
+				counts: {}
+			},
+			'GET /api/v3/library/artists/duplicate-groups/{group_id}': {
+				...detail,
+				...joined,
+				can_undo: false
+			}
+		});
+		await renderWithQuery(ArtistIdentityDesk, {});
 		await page.getByRole('button', { name: /KIRA/ }).click();
 		await expect
 			.element(page.getByRole('button', { name: 'Undo this join' }))

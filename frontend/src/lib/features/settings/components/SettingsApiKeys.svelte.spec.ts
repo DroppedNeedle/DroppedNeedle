@@ -1,30 +1,15 @@
 import { page } from 'vitest/browser';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { toAuthUser } from '$lib/features/auth/queries/types';
 import { queryClient } from '$lib/queries/QueryClient';
-import { authStore } from '$lib/stores/authStore.svelte';
 import { fakeApi, type RouteData } from '$lib/test/api';
+import { signInAs } from '$lib/test/fixtures';
 import { renderWithQuery } from '$lib/test/render';
 
 import SettingsApiKeys from './SettingsApiKeys.svelte';
 
 type KeyList = RouteData<'GET /api/v3/admin/api-keys'>;
 type KeySummary = KeyList['keys'][number];
-
-function signIn() {
-	authStore.setUser(
-		toAuthUser({
-			id: 'admin-1',
-			display_name: 'harvey',
-			role: 'admin',
-			email: null,
-			avatar_url: null,
-			username: 'harvey',
-			username_display: 'harvey'
-		})
-	);
-}
 
 function makeKey(overrides: Partial<KeySummary> = {}): KeySummary {
 	return {
@@ -44,7 +29,7 @@ function makeKey(overrides: Partial<KeySummary> = {}): KeySummary {
 
 beforeEach(() => {
 	queryClient.clear();
-	signIn();
+	signInAs('admin', { display_name: 'harvey', username: 'harvey', username_display: 'harvey' });
 });
 
 describe('SettingsApiKeys', () => {

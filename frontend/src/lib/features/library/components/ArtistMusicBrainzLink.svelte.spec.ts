@@ -1,13 +1,12 @@
 import { page } from 'vitest/browser';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { apiError, fakeApi, type RouteData } from '$lib/test/api';
+import { signInAs } from '$lib/test/fixtures';
 import { renderWithQuery } from '$lib/test/render';
 
 vi.mock('$app/navigation', () => ({ goto: vi.fn() }));
 
 import ArtistMusicBrainzLink from './ArtistMusicBrainzLink.svelte';
-import { authStore } from '$lib/stores/authStore.svelte';
-import { toAuthUser } from '$lib/features/auth/queries/types';
 
 const ROUTE = '/api/v3/library/artists/{id}/musicbrainz-link';
 const OLD = 'aaaaaaaa-0000-4000-8000-00000000000a';
@@ -22,27 +21,13 @@ const appLink: RouteData<`GET ${typeof ROUTE}`> = {
 	selected_at: 1
 };
 
-function signIn(role: 'user' | 'trusted') {
-	authStore.setUser(
-		toAuthUser({
-			id: 'user-1',
-			display_name: 'Someone',
-			role,
-			email: null,
-			avatar_url: null,
-			username: 'someone',
-			username_display: 'Someone'
-		})
-	);
-}
-
 beforeEach(() => {
 	localStorage.clear();
 });
 
 describe('artist MusicBrainz link', () => {
 	it('lets a curator link the artist by hand, from a page address', async () => {
-		signIn('trusted');
+		signInAs('trusted');
 		const api = fakeApi({
 			[`GET ${ROUTE}`]: appLink,
 			[`PUT ${ROUTE}`]: {
@@ -71,7 +56,7 @@ describe('artist MusicBrainz link', () => {
 	});
 
 	it('names the other artists when a link would join them', async () => {
-		signIn('trusted');
+		signInAs('trusted');
 		fakeApi({
 			[`GET ${ROUTE}`]: appLink,
 			[`PUT ${ROUTE}`]: apiError(
@@ -94,7 +79,7 @@ describe('artist MusicBrainz link', () => {
 	});
 
 	it('names the artists of its name a clear would join', async () => {
-		signIn('trusted');
+		signInAs('trusted');
 		fakeApi({
 			[`GET ${ROUTE}`]: { ...appLink, source: 'person', set_by: 'person' },
 			[`DELETE ${ROUTE}`]: apiError(

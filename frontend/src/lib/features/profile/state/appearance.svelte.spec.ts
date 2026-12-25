@@ -10,7 +10,7 @@ import { api as apiClient } from '$lib/api/client';
 import type { components } from '$lib/api/v3/openapi';
 import { AppearanceQueryKeyFactory } from '$lib/queries/featureKeys';
 import { queryClient } from '$lib/queries/QueryClient';
-import { authStore, type AuthUser } from '$lib/stores/authStore.svelte';
+import { authStore } from '$lib/stores/authStore.svelte';
 import { MAX_CUSTOM_CSS } from '$lib/stores/customCss.svelte';
 import { sidebarStore } from '$lib/stores/sidebar.svelte';
 import { themeStore } from '$lib/stores/theme.svelte';
@@ -18,24 +18,12 @@ import { toastStore } from '$lib/stores/toast';
 import { directRemoteImages } from './appearance.svelte';
 import AppearanceTestHarness from './AppearanceTestHarness.svelte';
 import { apiError, fakeApi, type FakeApi } from '$lib/test/api';
+import { signInAs } from '$lib/test/fixtures';
 import { renderWithQuery } from '$lib/test/render';
 import { clearUserSessionState } from '$lib/utils/userSessionCleanup';
 
 type MyAppearance = components['schemas']['MyAppearance'];
 type AppearanceUpdate = components['schemas']['AppearanceUpdate'];
-
-function user(id: string): AuthUser {
-	return {
-		id,
-		display_name: id,
-		role: 'user',
-		email: null,
-		avatar_url: null,
-		username: null,
-		username_display: null,
-		providers: []
-	};
-}
 
 function token(name: string): string {
 	return getComputedStyle(document.documentElement).getPropertyValue(name).trim();
@@ -51,7 +39,7 @@ async function tagOf(id: string): Promise<string> {
 }
 
 function signIn(id: string): void {
-	authStore.setUser(user(id));
+	signInAs('user', { id, display_name: id, username: null, username_display: null });
 	flushSync();
 }
 

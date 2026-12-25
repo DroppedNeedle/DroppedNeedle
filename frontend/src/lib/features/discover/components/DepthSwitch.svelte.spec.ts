@@ -1,29 +1,14 @@
 import { page } from 'vitest/browser';
 import { describe, expect, it } from 'vitest';
-import { toAuthUser } from '$lib/features/auth/queries/types';
 import { queryClient } from '$lib/queries/QueryClient';
-import { authStore } from '$lib/stores/authStore.svelte';
 import { fakeApi, type RouteData } from '$lib/test/api';
+import { signInAs } from '$lib/test/fixtures';
 import { renderWithQuery } from '$lib/test/render';
 import DepthSwitch from './DepthSwitch.svelte';
 
 const PREFS = 'GET /api/v3/discover/prefs';
 const SAVE = 'PUT /api/v3/discover/prefs';
 type Prefs = RouteData<typeof PREFS>;
-
-function signIn() {
-	authStore.setUser(
-		toAuthUser({
-			id: 'u1',
-			display_name: 'Ada',
-			role: 'user',
-			email: null,
-			avatar_url: null,
-			username: 'ada',
-			username_display: 'ada'
-		})
-	);
-}
 
 describe('DepthSwitch.svelte', () => {
 	it('shows the stored depth, and a choice saves it with the set day kept', async () => {
@@ -35,7 +20,7 @@ describe('DepthSwitch.svelte', () => {
 				return prefs;
 			}
 		});
-		signIn();
+		signInAs('user');
 		// The mutation's effects sweep the app's own client.
 		await renderWithQuery(DepthSwitch, {}, { client: queryClient });
 

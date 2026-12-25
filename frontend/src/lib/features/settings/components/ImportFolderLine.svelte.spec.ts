@@ -1,30 +1,15 @@
 import { page } from 'vitest/browser';
 import { describe, expect, it } from 'vitest';
 
-import { toAuthUser } from '$lib/features/auth/queries/types';
-import { authStore } from '$lib/stores/authStore.svelte';
 import { fakeApi } from '$lib/test/api';
+import { signInAs } from '$lib/test/fixtures';
 import { renderWithQuery } from '$lib/test/render';
 
 import ImportFolderLine from './ImportFolderLine.svelte';
 
-function signIn(role: 'admin' | 'trusted') {
-	authStore.setUser(
-		toAuthUser({
-			id: `${role}-1`,
-			display_name: role,
-			role,
-			email: null,
-			avatar_url: null,
-			username: role,
-			username_display: role
-		})
-	);
-}
-
 describe('the import folder line on the Downloads page', () => {
 	it('points an admin with no folder at the setting', async () => {
-		signIn('admin');
+		signInAs('admin');
 		fakeApi({
 			'GET /api/v3/settings/library/import-folder': { path: '' },
 			'GET /api/v3/settings/library/import-folder/status': {
@@ -43,7 +28,7 @@ describe('the import folder line on the Downloads page', () => {
 	});
 
 	it('shows the folder and what it is doing', async () => {
-		signIn('admin');
+		signInAs('admin');
 		fakeApi({
 			'GET /api/v3/settings/library/import-folder': { path: '/data/import' },
 			'GET /api/v3/settings/library/import-folder/status': {
@@ -61,7 +46,7 @@ describe('the import folder line on the Downloads page', () => {
 	});
 
 	it('shows nothing to anyone else', async () => {
-		signIn('trusted');
+		signInAs('trusted');
 		fakeApi({});
 		const screen = await renderWithQuery(ImportFolderLine, {});
 

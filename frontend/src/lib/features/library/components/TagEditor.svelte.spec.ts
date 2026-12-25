@@ -1,51 +1,17 @@
 import { page } from 'vitest/browser';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { render } from 'vitest-browser-svelte';
-
-import type { LibraryManagementTagEditorContext } from '$lib/features/library-management/queries/types';
+import { fakeApi, type FakeRoutes, type RouteData } from '$lib/test/api';
+import { makeTrack, signInAs } from '$lib/test/fixtures';
+import { renderWithQuery } from '$lib/test/render';
+import { toastStore } from '$lib/stores/toast';
 import type { TrackView } from '$lib/features/library/queries/types';
 
-const { mockSave, mockUndo, mockFetchOp, mockQuery, mockToast, mockGoto, mockRememberToken } =
-	vi.hoisted(() => ({
-		mockSave: vi.fn(),
-		mockUndo: vi.fn(),
-		mockFetchOp: vi.fn(),
-		mockQuery: vi.fn(),
-		mockToast: vi.fn(),
-		mockGoto: vi.fn(),
-		mockRememberToken: vi.fn()
-	}));
-
-vi.mock('$app/navigation', () => ({ goto: (...args: unknown[]) => mockGoto(...args) }));
-vi.mock('$lib/stores/authStore.svelte', () => ({
-	authStore: { isAdmin: true, user: { id: 'admin-1' } },
-	LAST_USER_ID_KEY: 'msr:last_user_id'
-}));
-vi.mock('$lib/stores/toast', () => ({
-	toastStore: { show: (...args: unknown[]) => mockToast(...args) }
-}));
-vi.mock('$lib/features/library-management/queries/LibraryManagementPreviewTokens', () => ({
-	rememberLibraryManagementPreviewToken: (...args: unknown[]) => mockRememberToken(...args)
-}));
-vi.mock('$lib/features/library-management/queries/LibraryManagementQueries.svelte', () => ({
-	getLibraryManagementTagEditorQuery: (...args: unknown[]) => mockQuery(...args),
-	fetchLibraryManagementOperation: (...args: unknown[]) => mockFetchOp(...args)
-}));
-vi.mock('$lib/features/library-management/queries/LibraryManagementMutations.svelte', () => ({
-	createLibraryManagementTagEditMutation: () => ({
-		mutateAsync: mockSave,
-		isPending: false
-	}),
-	createUndoLibraryManagementOperationMutation: () => ({
-		mutateAsync: mockUndo,
-		isPending: false
-	})
-}));
+vi.mock('$app/navigation', () => ({ goto: vi.fn() }));
 vi.mock('$lib/utils/uuid', () => ({ createUuid: () => 'edit-key-1' }));
 
 import TagEditor from './TagEditor.svelte';
 
-const track: TrackView = {
+const track: TrackView = makeTrack({
 	id: 'track-1',
 	title: 'Airbag',
 	album_id: 'album-1',
@@ -56,100 +22,88 @@ const track: TrackView = {
 	album_artist_name: 'Radiohead',
 	recording_mbid: 'rec-1',
 	release_group_mbid: 'rg-1',
-	artist_mbid: null,
-	album_artist_mbid: null,
-	disc_number: 1,
-	track_number: 1,
 	year: 1997,
 	genre: 'Rock',
 	duration_seconds: 260,
-	format: 'flac',
 	bit_rate: 900,
 	sample_rate: 44100,
 	bit_depth: 16,
 	channels: 2,
 	file_size_bytes: 1048576,
-	date_added: 1,
-	cover_available: false,
-	art_missing: false,
-	favorite: false,
-	place: 'yours',
-	row_revision: 1
-};
-
-const context = (
-	acceptedIdentity = true,
-	localTags = !acceptedIdentity
-): LibraryManagementTagEditorContext => ({
-	local_track_id: 'track-1',
-	local_album_id: 'album-1',
-	root_id: 'root-1',
-	profile_id: 'profile-1',
-	profile_name: 'Picard-style Organizer',
-	settings_revision: 'settings-1',
-	policy_revision: 'policy-1',
-	track_revision: 3,
-	album_revision: 5,
-	accepted_identity: acceptedIdentity,
-	local_tags: localTags,
-	identity_reason: acceptedIdentity ? null : 'TRACK_NOT_MAPPED',
-	fields: [
-		{
-			field_name: 'title',
-			scope: 'track',
-			cardinality: 'string',
-			current_value: 'Airbag',
-			override_id: null,
-			override_mode: null,
-			override_row_revision: null
-		},
-		{
-			field_name: 'artist',
-			scope: 'track',
-			cardinality: 'ordered_strings',
-			current_value: ['Radiohead'],
-			override_id: null,
-			override_mode: null,
-			override_row_revision: null
-		},
-		{
-			field_name: 'album',
-			scope: 'album',
-			cardinality: 'string',
-			current_value: 'OK Computer',
-			override_id: 'override-album',
-			override_mode: 'replace',
-			override_row_revision: 2
-		},
-		{
-			field_name: 'genre',
-			scope: 'track',
-			cardinality: 'ordered_strings',
-			current_value: ['Rock', 'Alternative'],
-			override_id: null,
-			override_mode: null,
-			override_row_revision: null
-		},
-		{
-			field_name: 'composer',
-			scope: 'track',
-			cardinality: 'ordered_strings',
-			current_value: [],
-			override_id: null,
-			override_mode: null,
-			override_row_revision: null
-		}
-	]
+	art_missing: false
 });
 
-async function renderEditor() {
-	return await render(TagEditor, { track, open: true });
+function editorContext(
+	acceptedIdentity = true,
+	localTags = !acceptedIdentity
+): RouteData<'GET /api/v3/library/management/tracks/{track_id}/tag-editor'> {
+	return {
+		local_track_id: 'track-1',
+		local_album_id: 'album-1',
+		root_id: 'root-1',
+		profile_id: 'profile-1',
+		profile_name: 'Picard-style Organizer',
+		settings_revision: 'settings-1',
+		policy_revision: 'policy-1',
+		track_revision: 3,
+		album_revision: 5,
+		accepted_identity: acceptedIdentity,
+		local_tags: localTags,
+		identity_reason: acceptedIdentity ? null : 'TRACK_NOT_MAPPED',
+		fields: [
+			{
+				field_name: 'title',
+				scope: 'track',
+				cardinality: 'string',
+				current_value: 'Airbag',
+				override_id: null,
+				override_mode: null,
+				override_row_revision: null
+			},
+			{
+				field_name: 'artist',
+				scope: 'track',
+				cardinality: 'ordered_strings',
+				current_value: ['Radiohead'],
+				override_id: null,
+				override_mode: null,
+				override_row_revision: null
+			},
+			{
+				field_name: 'album',
+				scope: 'album',
+				cardinality: 'string',
+				current_value: 'OK Computer',
+				override_id: 'override-album',
+				override_mode: 'replace',
+				override_row_revision: 2
+			},
+			{
+				field_name: 'genre',
+				scope: 'track',
+				cardinality: 'ordered_strings',
+				current_value: ['Rock', 'Alternative'],
+				override_id: null,
+				override_mode: null,
+				override_row_revision: null
+			},
+			{
+				field_name: 'composer',
+				scope: 'track',
+				cardinality: 'ordered_strings',
+				current_value: [],
+				override_id: null,
+				override_mode: null,
+				override_row_revision: null
+			}
+		]
+	} as unknown as RouteData<'GET /api/v3/library/management/tracks/{track_id}/tag-editor'>;
 }
 
-describe('TagEditor.svelte', () => {
-	beforeEach(() => {
-		mockSave.mockReset();
-		mockSave.mockResolvedValue({
+function serve(overrides: FakeRoutes = {}) {
+	return fakeApi({
+		'GET /api/v3/library/management/tracks/{track_id}/tag-editor': editorContext(),
+		'POST /api/v3/library/management/tag-edits': {
 			job_id: 'tag-edit-1',
 			preview_token: 'secret-token',
 			created_at: 1,
@@ -157,119 +111,147 @@ describe('TagEditor.svelte', () => {
 			existing: false,
 			operation_row_revision: 4,
 			state: 'queued'
-		});
-		mockUndo.mockReset();
-		mockUndo.mockResolvedValue({ status: 'applied', bundle_count: 1 });
-		mockFetchOp.mockReset();
-		mockFetchOp.mockResolvedValue({
+		} as unknown as RouteData<'POST /api/v3/library/management/tag-edits'>,
+		'GET /api/v3/library/management/operations/{job_id}': {
 			job_id: 'tag-edit-1',
 			state: 'succeeded',
 			operation_row_revision: 11,
 			succeeded_count: 1
-		});
-		mockToast.mockReset();
-		mockGoto.mockReset();
-		mockRememberToken.mockReset();
-		mockQuery.mockReset();
-		mockQuery.mockReturnValue({ data: context(), isPending: false, isError: false });
+		} as unknown as RouteData<'GET /api/v3/library/management/operations/{job_id}'>,
+		'POST /api/v3/library/management/operations/{job_id}/undo': {
+			status: 'applied',
+			bundle_count: 1
+		} as unknown as RouteData<'POST /api/v3/library/management/operations/{job_id}/undo'>,
+		...overrides
 	});
+}
 
+beforeEach(() => {
+	sessionStorage.clear();
+	signInAs('admin', { id: 'admin-1' });
+});
+
+describe('TagEditor.svelte', () => {
 	it('defaults to a local override and fetches live completed revision before Undo', async () => {
-		await renderEditor();
-		await expect.element(page.getByRole('heading', { name: 'Edit tags for Airbag' })).toHaveFocus();
-		await expect
-			.element(page.getByRole('button', { name: /Save as local override/ }))
-			.toHaveAttribute('aria-pressed', 'true');
-		await expect
-			.element(page.getByRole('button', { name: /Write once/ }))
-			.toHaveAttribute('aria-pressed', 'false');
+		const api = serve();
+		const toastSpy = vi.spyOn(toastStore, 'show');
+		try {
+			await renderWithQuery(TagEditor, { track, open: true });
+			await expect
+				.element(page.getByRole('heading', { name: 'Edit tags for Airbag' }))
+				.toHaveFocus();
+			await expect
+				.element(page.getByRole('button', { name: /Save as local override/ }))
+				.toHaveAttribute('aria-pressed', 'true');
+			await expect
+				.element(page.getByRole('button', { name: /Write once/ }))
+				.toHaveAttribute('aria-pressed', 'false');
 
-		await page.getByRole('textbox', { name: /Artist/ }).fill('Radiohead\nThom Yorke');
-		await page.getByRole('textbox', { name: /Genre/ }).fill('Rock\nArt Rock');
-		await page.getByRole('button', { name: 'Save 2 changes' }).click();
+			await page.getByRole('textbox', { name: /Artist/ }).fill('Radiohead\nThom Yorke');
+			await page.getByRole('textbox', { name: /Genre/ }).fill('Rock\nArt Rock');
+			await page.getByRole('button', { name: 'Save 2 changes' }).click();
 
-		expect(mockSave).toHaveBeenCalledWith({
-			local_track_id: 'track-1',
-			mode: 'save_override',
-			expected_settings_revision: 'settings-1',
-			expected_policy_revision: 'policy-1',
-			fields: [
-				{ field_name: 'artist', value: ['Radiohead', 'Thom Yorke'] },
-				{ field_name: 'genre', value: ['Rock', 'Art Rock'] }
-			],
-			apply_immediately: true,
-			idempotency_key: 'edit-key-1'
-		});
-		expect(mockToast).toHaveBeenCalledWith(
-			expect.objectContaining({
-				message: 'Saving 2 tag changes.',
-				type: 'success',
-				action: expect.objectContaining({ label: 'Undo' })
-			})
-		);
-
-		const toastArg = mockToast.mock.calls[0]?.[0] as { action: { run: () => void } };
-		toastArg.action.run();
-		await vi.waitFor(() => {
-			expect(mockFetchOp).toHaveBeenCalledWith('tag-edit-1');
-			expect(mockUndo).toHaveBeenCalledWith({
-				jobId: 'tag-edit-1',
-				request: {
-					expected_operation_row_revision: 11,
-					idempotency_key: 'edit-key-1',
-					mode: 'direct'
-				}
+			const saveRoute = 'POST /api/v3/library/management/tag-edits' as const;
+			await expect.poll(() => api.calls(saveRoute).length).toBe(1);
+			expect(api.calls(saveRoute)[0]?.body).toEqual({
+				local_track_id: 'track-1',
+				mode: 'save_override',
+				expected_settings_revision: 'settings-1',
+				expected_policy_revision: 'policy-1',
+				fields: [
+					{ field_name: 'artist', value: ['Radiohead', 'Thom Yorke'] },
+					{ field_name: 'genre', value: ['Rock', 'Art Rock'] }
+				],
+				apply_immediately: true,
+				idempotency_key: 'edit-key-1'
 			});
-		});
+			expect(toastSpy).toHaveBeenCalledWith(
+				expect.objectContaining({
+					message: 'Saving 2 tag changes.',
+					type: 'success',
+					action: expect.objectContaining({ label: 'Undo' })
+				})
+			);
+
+			const toastArg = toastSpy.mock.calls[0]?.[0] as { action: { run: () => void } };
+			toastArg.action.run();
+
+			const opRoute = 'GET /api/v3/library/management/operations/{job_id}' as const;
+			const undoRoute = 'POST /api/v3/library/management/operations/{job_id}/undo' as const;
+			await expect.poll(() => api.calls(undoRoute).length).toBe(1);
+			expect(api.calls(opRoute)[0]?.params).toEqual({ job_id: 'tag-edit-1' });
+			expect(api.calls(undoRoute)[0]?.params).toEqual({ job_id: 'tag-edit-1' });
+			expect(api.calls(undoRoute)[0]?.body).toEqual({
+				expected_operation_row_revision: 11,
+				idempotency_key: 'edit-key-1',
+				mode: 'direct'
+			});
+		} finally {
+			toastSpy.mockRestore();
+		}
 	});
 
 	it('opens MixedUndoSheet when tag-edit Undo returns needs_review', async () => {
-		mockUndo.mockResolvedValueOnce({
-			status: 'needs_review',
-			blocked_bundles: [
-				{
-					bundle_ordinal: 1,
-					local_album_id: 'album-1',
-					album_title: 'OK Computer',
-					artist_name: 'Radiohead',
-					reason_detail: 'Changed outside DroppedNeedle'
-				}
-			],
-			clean_bundles: []
+		serve({
+			'POST /api/v3/library/management/operations/{job_id}/undo': {
+				status: 'needs_review',
+				blocked_bundles: [
+					{
+						bundle_ordinal: 1,
+						local_album_id: 'album-1',
+						album_title: 'OK Computer',
+						artist_name: 'Radiohead',
+						reason_detail: 'Changed outside DroppedNeedle'
+					}
+				],
+				clean_bundles: []
+			} as unknown as RouteData<'POST /api/v3/library/management/operations/{job_id}/undo'>
 		});
-		await renderEditor();
-		await page.getByRole('textbox', { name: /Title/ }).fill('Airbag (Live)');
-		await page.getByRole('button', { name: 'Save 1 change' }).click();
+		const toastSpy = vi.spyOn(toastStore, 'show');
+		try {
+			await renderWithQuery(TagEditor, { track, open: true });
+			await page.getByRole('textbox', { name: /Title/ }).fill('Airbag (Live)');
+			await page.getByRole('button', { name: 'Save 1 change' }).click();
+			await expect.poll(() => toastSpy.mock.calls.length).toBeGreaterThan(0);
 
-		const toastArg = mockToast.mock.calls[0]?.[0] as { action: { run: () => void } };
-		toastArg.action.run();
-		await expect.element(page.getByText('OK Computer')).toBeVisible();
+			const toastArg = toastSpy.mock.calls[0]?.[0] as { action: { run: () => void } };
+			toastArg.action.run();
+			await expect.element(page.getByText('OK Computer')).toBeVisible();
+		} finally {
+			toastSpy.mockRestore();
+		}
 	});
 
 	it('reports info toast instead of calling undo when a tag edit wrote no files', async () => {
-		mockFetchOp.mockResolvedValueOnce({
-			job_id: 'tag-edit-1',
-			state: 'succeeded',
-			operation_row_revision: 5,
-			succeeded_count: 0
+		const api = serve({
+			'GET /api/v3/library/management/operations/{job_id}': {
+				job_id: 'tag-edit-1',
+				state: 'succeeded',
+				operation_row_revision: 5,
+				succeeded_count: 0
+			} as unknown as RouteData<'GET /api/v3/library/management/operations/{job_id}'>
 		});
-		await renderEditor();
-		await page.getByRole('textbox', { name: /Title/ }).fill('Airbag (Same)');
-		await page.getByRole('button', { name: 'Save 1 change' }).click();
+		const toastSpy = vi.spyOn(toastStore, 'show');
+		try {
+			await renderWithQuery(TagEditor, { track, open: true });
+			await page.getByRole('textbox', { name: /Title/ }).fill('Airbag (Same)');
+			await page.getByRole('button', { name: 'Save 1 change' }).click();
+			await expect.poll(() => toastSpy.mock.calls.length).toBeGreaterThan(0);
 
-		const toastArg = mockToast.mock.calls[0]?.[0] as { action: { run: () => void } };
-		toastArg.action.run();
-		await vi.waitFor(() => {
-			expect(mockToast).toHaveBeenCalledWith({
-				message: 'No file changes to undo.',
-				type: 'info'
-			});
-		});
-		expect(mockUndo).not.toHaveBeenCalled();
+			const toastArg = toastSpy.mock.calls[0]?.[0] as { action: { run: () => void } };
+			toastArg.action.run();
+			await expect
+				.poll(() => toastSpy.mock.calls.some(([arg]) => arg.message === 'No file changes to undo.'))
+				.toBe(true);
+			expect(api.calls('POST /api/v3/library/management/operations/{job_id}/undo')).toHaveLength(0);
+		} finally {
+			toastSpy.mockRestore();
+		}
 	});
 
 	it('never preselects override resets and warns when album scope expands', async () => {
-		await renderEditor();
+		const api = serve();
+		await renderWithQuery(TagEditor, { track, open: true });
 		await page.getByRole('button', { name: /Reset to MusicBrainz values/ }).click();
 		const albumOverride = page.getByRole('checkbox', { name: /Album/ });
 		await expect.element(albumOverride).not.toBeChecked();
@@ -278,18 +260,21 @@ describe('TagEditor.svelte', () => {
 		await albumOverride.click();
 		await expect.element(page.getByText(/apply to every track in this album/)).toBeVisible();
 		await page.getByRole('button', { name: 'Save 1 change' }).click();
-		expect(mockSave).toHaveBeenCalledWith(
-			expect.objectContaining({
-				mode: 'reset_canonical',
-				apply_immediately: true,
-				fields: [{ field_name: 'album' }]
-			})
-		);
+
+		const saveRoute = 'POST /api/v3/library/management/tag-edits' as const;
+		await expect.poll(() => api.calls(saveRoute).length).toBe(1);
+		expect(api.calls(saveRoute)[0]?.body).toMatchObject({
+			mode: 'reset_canonical',
+			apply_immediately: true,
+			fields: [{ field_name: 'album' }]
+		});
 	});
 
 	it('allows editing unmatched local-tag files and hides Reset to MusicBrainz values', async () => {
-		mockQuery.mockReturnValue({ data: context(false, true), isPending: false, isError: false });
-		await renderEditor();
+		const api = serve({
+			'GET /api/v3/library/management/tracks/{track_id}/tag-editor': editorContext(false, true)
+		});
+		await renderWithQuery(TagEditor, { track, open: true });
 		await expect.element(page.getByText(/Editing this file's local tags directly/)).toBeVisible();
 		await expect
 			.element(page.getByRole('button', { name: /Reset to MusicBrainz values/ }))
@@ -297,18 +282,21 @@ describe('TagEditor.svelte', () => {
 
 		await page.getByRole('textbox', { name: /Title/ }).fill('Airbag (Demo)');
 		await page.getByRole('button', { name: 'Save 1 change' }).click();
-		expect(mockSave).toHaveBeenCalledWith(
-			expect.objectContaining({
-				mode: 'save_override',
-				apply_immediately: true,
-				fields: [{ field_name: 'title', value: 'Airbag (Demo)' }]
-			})
-		);
+
+		const saveRoute = 'POST /api/v3/library/management/tag-edits' as const;
+		await expect.poll(() => api.calls(saveRoute).length).toBe(1);
+		expect(api.calls(saveRoute)[0]?.body).toMatchObject({
+			mode: 'save_override',
+			apply_immediately: true,
+			fields: [{ field_name: 'title', value: 'Airbag (Demo)' }]
+		});
 	});
 
 	it('blocks saving when neither accepted identity nor local tags are available', async () => {
-		mockQuery.mockReturnValue({ data: context(false, false), isPending: false, isError: false });
-		await renderEditor();
+		serve({
+			'GET /api/v3/library/management/tracks/{track_id}/tag-editor': editorContext(false, false)
+		});
+		await renderWithQuery(TagEditor, { track, open: true });
 		await expect.element(page.getByText(/Tags cannot be edited for this file/)).toBeVisible();
 		await expect.element(page.getByRole('button', { name: /Save changes/ })).toBeDisabled();
 	});

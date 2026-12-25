@@ -1,11 +1,10 @@
 import { page } from 'vitest/browser';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { fakeApi, type RouteData } from '$lib/test/api';
+import { signInAs } from '$lib/test/fixtures';
 import { renderWithQuery } from '$lib/test/render';
 import { clearCoverRefresh, coverRefreshToken } from '$lib/media/coverRefresh.svelte';
-import { authStore } from '$lib/stores/authStore.svelte';
 import { toastStore } from '$lib/stores/toast';
-import { toAuthUser } from '$lib/features/auth/queries/types';
 import type { AlbumBasicInfo } from '$lib/features/album/queries/types';
 import type { EditionRequestPick } from '$lib/features/library/components/edition/editionSheetState.svelte';
 
@@ -31,20 +30,6 @@ const baseAlbum: AlbumBasicInfo = {
 	disambiguation: null
 };
 
-function signIn(role: 'admin' | 'trusted' | 'user') {
-	authStore.setUser(
-		toAuthUser({
-			id: 'user-1',
-			display_name: 'Someone',
-			role,
-			email: null,
-			avatar_url: null,
-			username: 'someone',
-			username_display: 'Someone'
-		})
-	);
-}
-
 function defaultProps() {
 	return {
 		album: baseAlbum,
@@ -67,7 +52,7 @@ function defaultProps() {
 beforeEach(async () => {
 	await page.viewport(1280, 900);
 	clearCoverRefresh();
-	signIn('admin');
+	signInAs('admin');
 });
 
 describe('AlbumHeader cover refresh', () => {
@@ -192,7 +177,7 @@ describe('AlbumHeader cover refresh', () => {
 	});
 
 	it('hides Refresh cover for non-admins', async () => {
-		signIn('trusted');
+		signInAs('trusted');
 		fakeApi({
 			'GET /api/v3/discover/found': { items: [] }
 		});
@@ -207,7 +192,7 @@ describe('AlbumHeader cover refresh', () => {
 	});
 
 	it('hides Refresh cover when the album id is not a valid MBID', async () => {
-		signIn('admin');
+		signInAs('admin');
 		fakeApi({
 			'GET /api/v3/discover/found': { items: [] }
 		});
@@ -279,7 +264,7 @@ describe('AlbumHeader unowned edition picker', () => {
 		};
 
 	it('preserves existing unowned controls, makes 0 /editions calls on mount, and pins + clears lazily', async () => {
-		signIn('trusted');
+		signInAs('trusted');
 		const api = fakeApi({
 			'GET /api/v3/discover/found': { items: [] },
 			'GET /api/v3/albums/{album_id}/editions': editionsResponse,
@@ -348,7 +333,7 @@ describe('AlbumHeader unowned edition picker', () => {
 	});
 
 	it('hides edition picking for non-trusted users and makes 0 /editions calls', async () => {
-		signIn('user');
+		signInAs('user');
 		const api = fakeApi({
 			'GET /api/v3/discover/found': { items: [] },
 			'GET /api/v3/albums/{album_id}/editions': editionsResponse

@@ -1,27 +1,12 @@
 import { page } from 'vitest/browser';
-import { afterEach, describe, expect, it } from 'vitest';
-import { authStore } from '$lib/stores/authStore.svelte';
-import { toAuthUser } from '$lib/features/auth/queries/types';
+import { describe, expect, it } from 'vitest';
 import { fakeApi, type RouteData } from '$lib/test/api';
+import { signInAs } from '$lib/test/fixtures';
 import { renderWithQuery } from '$lib/test/render';
 import ServiceHealthIndicator from './ServiceHealthIndicator.svelte';
 
 type Problems = RouteData<'GET /api/v3/admin/problems'>;
 type Health = RouteData<'GET /api/v3/system/health'>;
-
-function signIn(role: 'admin' | 'user') {
-	authStore.setUser(
-		toAuthUser({
-			id: `${role}-1`,
-			display_name: role,
-			role,
-			email: null,
-			avatar_url: null,
-			username: role,
-			username_display: role
-		})
-	);
-}
 
 const broken: Problems = {
 	checked_at: 1_000,
@@ -52,10 +37,8 @@ const degraded: Health = {
 };
 
 describe('the header mark', () => {
-	afterEach(() => authStore.clear());
-
 	it('shows an admin what needs them and links to the Health tab', async () => {
-		signIn('admin');
+		signInAs('admin');
 		fakeApi({
 			'GET /api/v3/admin/problems': broken,
 			'GET /api/v3/system/health': { degraded: [] }
@@ -73,7 +56,7 @@ describe('the header mark', () => {
 	});
 
 	it('shows a plain user only the outside services', async () => {
-		signIn('user');
+		signInAs('user');
 		const api = fakeApi({ 'GET /api/v3/system/health': degraded });
 		await renderWithQuery(ServiceHealthIndicator, {});
 

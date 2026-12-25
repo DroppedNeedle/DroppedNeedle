@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { stubLocalStorage } from '$lib/test/fixtures';
 import { clearStoredMuxCursor, createMuxEventStream } from './MuxEventStream';
 
 class FakeEventSource {
@@ -219,16 +220,7 @@ describe('createMuxEventStream', () => {
 	});
 
 	it('persists (epoch, seq) per user in localStorage, skips stale reload, and resets on user switch or logout', () => {
-		const store = new Map<string, string>();
-		vi.stubGlobal('localStorage', {
-			getItem: (key: string) => store.get(key) ?? null,
-			setItem: (key: string, value: string) => {
-				store.set(key, value);
-			},
-			removeItem: (key: string) => {
-				store.delete(key);
-			}
-		});
+		stubLocalStorage();
 
 		const first = createMuxEventStream();
 		const firstCalls: boolean[] = [];

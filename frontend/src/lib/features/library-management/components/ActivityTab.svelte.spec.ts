@@ -1,10 +1,24 @@
 import { page } from 'vitest/browser';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { render } from 'vitest-browser-svelte';
+import { apiError, fakeApi, type FakeRoutes, type RouteData } from '$lib/test/api';
+import { signInAs } from '$lib/test/fixtures';
+import { baseSettings } from '$lib/test/libraryManagementTestFixtures';
+import { renderWithQuery } from '$lib/test/render';
+import { readLibraryManagementPreviewToken } from '$lib/features/library-management/queries/LibraryManagementPreviewTokens';
+
+vi.mock('$lib/utils/uuid', () => ({ createUuid: () => 'undo-key-1' }));
+
+import ActivityTab from './ActivityTab.svelte';
 
 const nowSec = Math.floor(Date.now() / 1000);
 const pastSec = nowSec - 86400 * 3;
 const futureSec = nowSec + 86400 * 20;
+const startOfToday = Math.floor(new Date().setHours(0, 0, 0, 0) / 1000);
+
+type HistoryItem = RouteData<'GET /api/v3/library/management/operations'>['items'][number];
+type ScanRun = RouteData<'GET /api/v3/library/scan/runs/history'>['items'][number];
+type ResultItem =
+	RouteData<'GET /api/v3/library/management/operations/{job_id}/results'>['items'][number];
 
 const manualOp = {
 	operation: {
@@ -26,7 +40,7 @@ const manualOp = {
 	expires_at: pastSec,
 	undo_available_count: 8,
 	undo_expires_at: futureSec
-};
+} as unknown as HistoryItem;
 
 const failedOp = {
 	operation: {
@@ -47,7 +61,7 @@ const failedOp = {
 	expires_at: pastSec,
 	undo_available_count: 0,
 	undo_expires_at: null
-};
+} as unknown as HistoryItem;
 
 const restoreOp = {
 	operation: {
@@ -68,7 +82,7 @@ const restoreOp = {
 	expires_at: null,
 	undo_available_count: 0,
 	undo_expires_at: null
-};
+} as unknown as HistoryItem;
 
 const autoOp1 = {
 	operation: {
@@ -89,7 +103,7 @@ const autoOp1 = {
 	expires_at: pastSec,
 	undo_available_count: 10,
 	undo_expires_at: futureSec
-};
+} as unknown as HistoryItem;
 
 const autoOp2 = {
 	operation: {
@@ -110,27 +124,20 @@ const autoOp2 = {
 	expires_at: pastSec,
 	undo_available_count: 12,
 	undo_expires_at: futureSec
-};
+} as unknown as HistoryItem;
 
 const scanRun = {
 	id: 'scan-1',
 	kind: 'incremental',
 	state: 'succeeded',
-	counters: {
-		new_count: 3,
-		changed_count: 1,
-		missing_count: 0,
-		errored_count: 0
-	},
+	counters: { new_count: 3, changed_count: 1, missing_count: 0, errored_count: 0 },
 	queued_at: nowSec - 300,
 	started_at: nowSec - 290,
 	terminal_at: nowSec - 200
-};
-
-const startOfToday = Math.floor(new Date().setHours(0, 0, 0, 0) / 1000);
+} as unknown as ScanRun;
 
 /** A finished scan that found nothing new, changed or missing. */
-function quietScan(id: string, at: number) {
+function quietScan(id: string, at: number): ScanRun {
 	return {
 		id,
 		kind: 'incremental',
@@ -139,182 +146,126 @@ function quietScan(id: string, at: number) {
 		queued_at: at - 20,
 		started_at: at - 10,
 		terminal_at: at
-	};
+	} as unknown as ScanRun;
 }
 
-const h = vi.hoisted(() => ({
-	failedResult: {
-		plan: {
-			ordinal: 0,
-			bundle_ordinal: 0,
-			local_album_id: 'album-failed',
-			local_artist_id: null,
-			local_track_id: 'track-failed',
-			source_root_id: 'music',
-			source_relative_path: 'incoming/Live at X/01.flac',
-			destination_root_id: 'music',
-			destination_relative_path: 'Artist/Live At X/01.flac',
-			eligibility: 'eligible',
-			reason_code: null,
-			reason: null,
-			estimated_temporary_bytes: 0,
-			desired_document: { fields: [{ name: 'album', value: 'Live at X' }] },
-			artwork_choices: [],
-			diff: {},
-			capability: {},
-			collisions: [],
-			will_fetch_on_apply: []
-		},
-		work_state: 'failed',
-		failure_code: 'FOLDER_CASE_COLLISION',
-		failure_reason: {
-			code: 'FOLDER_CASE_COLLISION',
-			message: 'Folder Artist/Live At X differs only in letter case from Artist/Live at X.',
-			action: "Review the album's folder names or start a new preview to use one spelling."
-		},
-		result: {},
-		journal_states: []
+const failedResult = {
+	plan: {
+		ordinal: 0,
+		bundle_ordinal: 0,
+		local_album_id: 'album-failed',
+		local_artist_id: null,
+		local_track_id: 'track-failed',
+		source_root_id: 'music',
+		source_relative_path: 'incoming/Live at X/01.flac',
+		destination_root_id: 'music',
+		destination_relative_path: 'Artist/Live At X/01.flac',
+		eligibility: 'eligible',
+		reason_code: null,
+		reason: null,
+		estimated_temporary_bytes: 0,
+		desired_document: { fields: [{ name: 'album', value: 'Live at X' }] },
+		artwork_choices: [],
+		diff: {},
+		capability: {},
+		collisions: [],
+		will_fetch_on_apply: []
 	},
-	okResult: {
-		plan: {
-			ordinal: 1,
-			bundle_ordinal: 1,
-			local_album_id: 'album-ok',
-			local_artist_id: null,
-			local_track_id: 'track-ok',
-			source_root_id: 'music',
-			source_relative_path: 'incoming/Other Album/01.flac',
-			destination_root_id: 'music',
-			destination_relative_path: 'Other Artist/Other Album/01.flac',
-			eligibility: 'eligible',
-			reason_code: null,
-			reason: null,
-			estimated_temporary_bytes: 0,
-			desired_document: { fields: [{ name: 'album', value: 'Other Album' }] },
-			artwork_choices: [],
-			diff: {},
-			capability: {},
-			collisions: [],
-			will_fetch_on_apply: []
-		},
-		work_state: 'succeeded',
-		failure_code: null,
-		failure_reason: null,
-		result: {},
-		journal_states: []
+	work_state: 'failed',
+	failure_code: 'FOLDER_CASE_COLLISION',
+	failure_reason: {
+		code: 'FOLDER_CASE_COLLISION',
+		message: 'Folder Artist/Live At X differs only in letter case from Artist/Live at X.',
+		action: "Review the album's folder names or start a new preview to use one spelling."
 	},
-	ops: {
-		data: { pages: [{ items: [] as unknown[] }] } as Record<string, unknown> | undefined,
-		isPending: false,
-		isError: false,
-		error: null as unknown,
-		hasNextPage: false,
-		isFetchingNextPage: false,
-		fetchNextPage: vi.fn(),
-		refetch: vi.fn()
-	},
-	scans: {
-		data: { pages: [{ items: [] as unknown[] }] } as Record<string, unknown> | undefined,
-		isPending: false,
-		isError: false,
-		error: null as unknown,
-		hasNextPage: false,
-		isFetchingNextPage: false,
-		fetchNextPage: vi.fn(),
-		refetch: vi.fn()
-	},
-	undo: vi.fn(),
-	replanFailed: vi.fn(),
-	rememberToken: vi.fn(),
-	onOpenPreview: vi.fn()
-}));
+	result: {},
+	journal_states: []
+} as unknown as ResultItem;
 
-vi.mock('$lib/stores/authStore.svelte', () => ({
-	authStore: { isAdmin: true, user: { id: 'admin-1' } },
-	LAST_USER_ID_KEY: 'msr:last_user_id'
-}));
-vi.mock('$lib/utils/uuid', () => ({ createUuid: () => 'undo-key-1' }));
-vi.mock('$lib/features/library-management/queries/LibraryManagementPreviewTokens', () => ({
-	rememberLibraryManagementPreviewToken: (...args: unknown[]) => h.rememberToken(...args)
-}));
-vi.mock('$lib/features/library-management/queries/LibraryManagementQueries.svelte', () => ({
-	getLibraryManagementOperationsQuery: () => h.ops,
-	getLibraryManagementOperationQuery: () => ({ data: undefined, isPending: false, isError: false }),
-	getLibraryManagementOperationResultsQuery: (
-		_userId: unknown,
-		_jobId: unknown,
-		_limit: unknown,
-		_state: unknown,
-		_scope: unknown,
-		getFailed?: () => boolean
-	) => {
-		return {
-			get data() {
-				const jobId = typeof _jobId === 'function' ? (_jobId as () => string | null)() : _jobId;
-				if (!jobId) return undefined;
-				const failed = getFailed?.() ?? false;
-				return {
-					pages: [{ items: failed ? [h.failedResult] : [h.okResult, h.failedResult] }]
-				};
-			},
-			isPending: false,
-			isError: false,
-			error: null,
-			hasNextPage: false,
-			isFetchingNextPage: false,
-			fetchNextPage: vi.fn(),
-			refetch: vi.fn()
-		};
+const okResult = {
+	plan: {
+		ordinal: 1,
+		bundle_ordinal: 1,
+		local_album_id: 'album-ok',
+		local_artist_id: null,
+		local_track_id: 'track-ok',
+		source_root_id: 'music',
+		source_relative_path: 'incoming/Other Album/01.flac',
+		destination_root_id: 'music',
+		destination_relative_path: 'Other Artist/Other Album/01.flac',
+		eligibility: 'eligible',
+		reason_code: null,
+		reason: null,
+		estimated_temporary_bytes: 0,
+		desired_document: { fields: [{ name: 'album', value: 'Other Album' }] },
+		artwork_choices: [],
+		diff: {},
+		capability: {},
+		collisions: [],
+		will_fetch_on_apply: []
 	},
-	getLibraryManagementSettingsQuery: () => ({
-		data: { settings_revision: 's1', undo_retention_days: 90, profiles: [], root_assignments: [] }
-	})
-}));
-vi.mock('$lib/features/library-management/queries/LibraryPolicyQueries.svelte', () => ({
-	getTargetLibrarySettingsQuery: () => ({ data: { policy_revision: 'p1', library_roots: [] } })
-}));
-vi.mock('$lib/features/library-management/queries/LibraryOperationQueries.svelte', () => ({
-	getLibraryRunHistoryQuery: () => h.scans,
-	getLibraryRunQuery: () => ({ data: undefined, isPending: false, isError: false }),
-	getLibraryRunFailuresQuery: () => ({ data: undefined, isPending: false, isError: false })
-}));
-vi.mock('$lib/features/library-management/queries/LibraryManagementMutations.svelte', () => ({
-	createUndoLibraryManagementOperationMutation: () => ({ mutateAsync: h.undo, isPending: false }),
-	createReplanFailedManagementJobMutation: () => ({
-		mutateAsync: h.replanFailed,
-		isPending: false
-	}),
-	createPreviewLibraryManagementBaselinePurgeMutation: () => ({
-		mutateAsync: vi.fn(),
-		isPending: false
-	}),
-	createPurgeLibraryManagementBaselinesMutation: () => ({
-		mutateAsync: vi.fn(),
-		isPending: false
-	}),
-	createLibraryManagementBaselineRestorePreviewMutation: () => ({
-		mutateAsync: vi.fn(),
-		isPending: false
-	})
-}));
+	work_state: 'succeeded',
+	failure_code: null,
+	failure_reason: null,
+	result: {},
+	journal_states: []
+} as unknown as ResultItem;
 
-import ActivityTab from './ActivityTab.svelte';
+function serve(overrides: FakeRoutes = {}) {
+	return fakeApi({
+		'GET /api/v3/library/management/operations': {
+			items: [manualOp, failedOp, restoreOp],
+			next_cursor: null,
+			total: 3
+		},
+		'GET /api/v3/library/management/operations/{job_id}': ({ params }) =>
+			({
+				job_id: params.job_id,
+				mode: 'apply',
+				state: params.job_id === 'op-failed' ? 'failed' : 'succeeded',
+				operation_row_revision: 2,
+				ready_for_confirmation: false,
+				stale: false,
+				expired: false,
+				summary: {}
+			}) as unknown as RouteData<'GET /api/v3/library/management/operations/{job_id}'>,
+		'GET /api/v3/library/management/operations/{job_id}/results': ({ query }) => {
+			const items = query.get('failed') === 'true' ? [failedResult] : [okResult, failedResult];
+			return { items, next_cursor: null, total: items.length };
+		},
+		'GET /api/v3/settings/library-management': {
+			...baseSettings(),
+			settings_revision: 's1',
+			undo_retention_days: 90,
+			profiles: [],
+			root_assignments: []
+		},
+		'GET /api/v3/settings/library': {
+			policy_revision: 'p1',
+			library_roots: []
+		} as unknown as RouteData<'GET /api/v3/settings/library'>,
+		'GET /api/v3/library/scan/runs/history': { items: [scanRun], next_cursor: null, total: 1 },
+		'POST /api/v3/library/management/operations/{job_id}/undo': {
+			status: 'queued',
+			bundle_count: 1
+		} as unknown as RouteData<'POST /api/v3/library/management/operations/{job_id}/undo'>,
+		'POST /api/v3/library/management/jobs/{job_id}/replan-failed': {
+			job_id: 'retry-1',
+			preview_token: 'tok-retry'
+		} as unknown as RouteData<'POST /api/v3/library/management/jobs/{job_id}/replan-failed'>,
+		...overrides
+	});
+}
 
 beforeEach(() => {
-	vi.clearAllMocks();
-	h.ops.data = { pages: [{ items: [manualOp, failedOp, restoreOp] }] };
-	h.ops.isError = false;
-	h.ops.error = null;
-	h.scans.data = { pages: [{ items: [scanRun] }] };
-	h.scans.isError = false;
-	h.scans.error = null;
-	h.undo.mockResolvedValue({ status: 'queued', bundle_count: 1 });
-	h.replanFailed.mockResolvedValue({ job_id: 'retry-1', preview_token: 'tok-retry' });
+	sessionStorage.clear();
+	signInAs('admin', { id: 'admin-1' });
 });
 
 describe('ActivityTab', () => {
 	it('renders interleaved scans and organize runs, leads with albums, and filters by type', async () => {
-		await render(ActivityTab, { onopenpreview: h.onOpenPreview });
+		serve();
+		await renderWithQuery(ActivityTab, { onopenpreview: vi.fn() });
 
 		await expect.element(page.getByText('Scanned library')).toBeVisible();
 		await expect.element(page.getByText('Organized 2 albums')).toBeVisible();
@@ -337,82 +288,103 @@ describe('ActivityTab', () => {
 	});
 
 	it('groups same-day non-manual automatic runs without a group-level Undo button', async () => {
-		h.ops.data = { pages: [{ items: [autoOp1, autoOp2] }] };
-		h.scans.data = { pages: [{ items: [] }] };
-		await render(ActivityTab, { onopenpreview: h.onOpenPreview });
+		serve({
+			'GET /api/v3/library/management/operations': {
+				items: [autoOp1, autoOp2],
+				next_cursor: null,
+				total: 2
+			},
+			'GET /api/v3/library/scan/runs/history': { items: [], next_cursor: null, total: 0 }
+		});
+		await renderWithQuery(ActivityTab, { onopenpreview: vi.fn() });
 
 		await expect.element(page.getByText('Auto-organized 3 albums')).toBeVisible();
 		await expect.element(page.getByRole('button', { name: 'Latest run' })).toBeVisible();
-		// No Undo button while collapsed
 		await expect.element(page.getByRole('button', { name: 'Undo...' })).not.toBeInTheDocument();
 
-		// Expanding shows per-run Undo buttons
 		await page.getByRole('button', { name: /^Show 2 runs from / }).click();
 		expect(page.getByRole('button', { name: 'Undo...' }).all()).toHaveLength(2);
 	});
 
 	it('triggers 1-click Undo and opens MixedUndoSheet when the backend reports needs_review', async () => {
-		h.undo.mockResolvedValueOnce({
-			status: 'needs_review',
-			blocked_bundles: [
-				{
-					bundle_ordinal: 1,
-					local_album_id: 'a1',
-					album_title: 'Kid A',
-					artist_name: 'Radiohead',
-					reason_detail: 'Edited externally'
+		let undoCalls = 0;
+		const api = serve({
+			'POST /api/v3/library/management/operations/{job_id}/undo': () => {
+				undoCalls += 1;
+				if (undoCalls === 1) {
+					return {
+						status: 'needs_review',
+						blocked_bundles: [
+							{
+								bundle_ordinal: 1,
+								local_album_id: 'a1',
+								album_title: 'Kid A',
+								artist_name: 'Radiohead',
+								reason_detail: 'Edited externally'
+							}
+						],
+						clean_bundles: [
+							{
+								bundle_ordinal: 2,
+								local_album_id: 'a2',
+								album_title: 'Amnesiac',
+								artist_name: 'Radiohead'
+							}
+						]
+					} as unknown as RouteData<'POST /api/v3/library/management/operations/{job_id}/undo'>;
 				}
-			],
-			clean_bundles: [
-				{
-					bundle_ordinal: 2,
-					local_album_id: 'a2',
-					album_title: 'Amnesiac',
-					artist_name: 'Radiohead'
-				}
-			]
+				return {
+					status: 'queued',
+					bundle_count: 1
+				} as unknown as RouteData<'POST /api/v3/library/management/operations/{job_id}/undo'>;
+			}
 		});
 
-		await render(ActivityTab, { onopenpreview: h.onOpenPreview });
+		await renderWithQuery(ActivityTab, { onopenpreview: vi.fn() });
 
 		await page.getByRole('button', { name: 'Undo...' }).first().click();
 		await expect.element(page.getByRole('button', { name: 'Undo changes' })).toBeVisible();
 		await page.getByRole('button', { name: 'Undo changes' }).click();
 
-		expect(h.undo).toHaveBeenCalledWith({
-			jobId: 'op-1',
-			request: {
-				expected_operation_row_revision: 4,
-				idempotency_key: 'undo-key-1',
-				mode: 'direct'
-			}
+		const undoRoute = 'POST /api/v3/library/management/operations/{job_id}/undo' as const;
+		await expect.poll(() => api.calls(undoRoute).length).toBe(1);
+		expect(api.calls(undoRoute)[0]?.params).toEqual({ job_id: 'op-1' });
+		expect(api.calls(undoRoute)[0]?.body).toEqual({
+			expected_operation_row_revision: 4,
+			idempotency_key: 'undo-key-1',
+			mode: 'direct'
 		});
 
 		await expect.element(page.getByText('Kid A')).toBeVisible();
 		await page.getByRole('button', { name: 'Undo 1 clean album' }).click();
-		expect(h.undo).toHaveBeenLastCalledWith({
-			jobId: 'op-1',
-			request: {
-				expected_operation_row_revision: 4,
-				idempotency_key: 'undo-key-1',
-				mode: 'direct',
-				bundle_ordinals: [2]
-			}
+		await expect.poll(() => api.calls(undoRoute).length).toBe(2);
+		expect(api.calls(undoRoute)[1]?.body).toEqual({
+			expected_operation_row_revision: 4,
+			idempotency_key: 'undo-key-1',
+			mode: 'direct',
+			bundle_ordinals: [2]
 		});
 	});
 
 	it('retries failed albums via Re-plan failed', async () => {
-		h.ops.data = { pages: [{ items: [failedOp] }] };
-		h.scans.data = { pages: [{ items: [] }] };
-		await render(ActivityTab, { onopenpreview: h.onOpenPreview });
+		const onopenpreview = vi.fn();
+		const api = serve({
+			'GET /api/v3/library/management/operations': {
+				items: [failedOp],
+				next_cursor: null,
+				total: 1
+			},
+			'GET /api/v3/library/scan/runs/history': { items: [], next_cursor: null, total: 0 }
+		});
+		await renderWithQuery(ActivityTab, { onopenpreview });
 
 		await page.getByRole('button', { name: 'Retry' }).click();
-		expect(h.replanFailed).toHaveBeenCalledWith({
-			jobId: 'op-failed',
-			request: { idempotency_key: 'undo-key-1' }
-		});
-		expect(h.rememberToken).toHaveBeenCalledWith('retry-1', 'tok-retry');
-		expect(h.onOpenPreview).toHaveBeenCalledWith('retry-1');
+		const replanRoute = 'POST /api/v3/library/management/jobs/{job_id}/replan-failed' as const;
+		await expect.poll(() => api.calls(replanRoute).length).toBe(1);
+		expect(api.calls(replanRoute)[0]?.params).toEqual({ job_id: 'op-failed' });
+		expect(api.calls(replanRoute)[0]?.body).toEqual({ idempotency_key: 'undo-key-1' });
+		expect(readLibraryManagementPreviewToken('retry-1')).toBe('tok-retry');
+		expect(onopenpreview).toHaveBeenCalledWith('retry-1');
 
 		await page.getByRole('button', { name: 'Details' }).click();
 		const message = 'Folder Artist/Live At X differs only in letter case from Artist/Live at X.';
@@ -421,38 +393,35 @@ describe('ActivityTab', () => {
 	});
 
 	it('surfaces query errors instead of a false empty state', async () => {
-		h.ops.data = undefined;
-		h.ops.isError = true;
-		h.ops.error = new Error('Network error');
-		h.scans.data = undefined;
-		h.scans.isError = true;
-		h.scans.error = new Error('Network error');
+		serve({
+			'GET /api/v3/library/management/operations': apiError(500, 'INTERNAL', 'Network error'),
+			'GET /api/v3/library/scan/runs/history': apiError(500, 'INTERNAL', 'Network error')
+		});
 
-		await render(ActivityTab, { onopenpreview: h.onOpenPreview });
-		await expect.element(page.getByText('No activity yet')).not.toBeInTheDocument();
+		await renderWithQuery(ActivityTab, { onopenpreview: vi.fn() });
 		await expect.element(page.getByRole('button', { name: /try again/i })).toBeVisible();
+		await expect.element(page.getByText('No activity yet')).not.toBeInTheDocument();
 	});
 
 	it('folds a day of scans that changed nothing into one row named by its day', async () => {
-		h.ops.data = { pages: [{ items: [] }] };
-		h.scans.data = {
-			pages: [
-				{
-					items: [
-						scanRun,
-						quietScan('quiet-1', startOfToday + 60),
-						quietScan('quiet-2', startOfToday + 120),
-						quietScan('quiet-3', startOfToday + 180),
-						quietScan('quiet-old', startOfToday - 86400 * 3)
-					]
-				}
-			]
-		};
-		await render(ActivityTab, { onopenpreview: h.onOpenPreview });
+		serve({
+			'GET /api/v3/library/management/operations': { items: [], next_cursor: null, total: 0 },
+			'GET /api/v3/library/scan/runs/history': {
+				items: [
+					scanRun,
+					quietScan('quiet-1', startOfToday + 60),
+					quietScan('quiet-2', startOfToday + 120),
+					quietScan('quiet-3', startOfToday + 180),
+					quietScan('quiet-old', startOfToday - 86400 * 3)
+				],
+				next_cursor: null,
+				total: 5
+			}
+		});
+		await renderWithQuery(ActivityTab, { onopenpreview: vi.fn() });
 
 		await expect.element(page.getByText('3 scans, no changes')).toBeVisible();
 		await expect.element(page.getByText('Today', { exact: true })).toBeVisible();
-		// A lone quiet scan on another day stays its own row; the scan with changes too.
 		expect(page.getByText('Scanned library').all()).toHaveLength(2);
 		expect(page.getByRole('button', { name: 'Details' }).all()).toHaveLength(2);
 
@@ -462,9 +431,11 @@ describe('ActivityTab', () => {
 	});
 
 	it('says what each filter would show when it has nothing', async () => {
-		h.ops.data = { pages: [{ items: [] }] };
-		h.scans.data = { pages: [{ items: [] }] };
-		await render(ActivityTab, { onopenpreview: h.onOpenPreview });
+		serve({
+			'GET /api/v3/library/management/operations': { items: [], next_cursor: null, total: 0 },
+			'GET /api/v3/library/scan/runs/history': { items: [], next_cursor: null, total: 0 }
+		});
+		await renderWithQuery(ActivityTab, { onopenpreview: vi.fn() });
 
 		await expect.element(page.getByText('No activity yet')).toBeVisible();
 		await page.getByRole('radio', { name: 'Scans' }).click();

@@ -1,66 +1,12 @@
 import { page } from 'vitest/browser';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { renderWithQuery } from '$lib/test/render';
-
-const h = vi.hoisted(() => ({
-	get: vi.fn(),
-	put: vi.fn(),
-	setUser: vi.fn(),
-	recoveryMutate: vi.fn(),
-	recoveryReset: vi.fn(),
-	toast: vi.fn()
-}));
-
-vi.mock('$lib/api/client', () => ({
-	api: {
-		v3: {
-			GET: (...args: unknown[]) => h.get(...args),
-			POST: vi.fn(),
-			PUT: (...args: unknown[]) => h.put(...args),
-			DELETE: vi.fn()
-		}
-	}
-}));
-
-vi.mock('$lib/features/auth/queries/AuthMutations.svelte', () => ({
-	createPasswordRecoveryCodeMutation: () => ({
-		mutateAsync: h.recoveryMutate,
-		reset: h.recoveryReset,
-		isPending: false
-	})
-}));
-
-vi.mock('$lib/features/settings/queries/ImportCandidatesQuery.svelte', () => ({
-	getImportCandidatesQuery: () => ({ data: { users: [] }, isLoading: false, isError: false })
-}));
-
-vi.mock('$lib/features/settings/queries/UserImportMutations.svelte', () => ({
-	createImportUsersMutation: () => ({ mutateAsync: vi.fn(), isPending: false })
-}));
-
-vi.mock('$lib/features/downloads/queries/DownloadClientsQueries.svelte', () => ({
-	getDownloadPolicyQuery: () => ({
-		data: {
-			default_request_quota_count: 0,
-			default_request_quota_days: 7,
-			default_storage_quota_gb: 0
-		}
-	}),
-	createSaveDownloadPolicyMutation: () => ({ mutateAsync: vi.fn(), isPending: false })
-}));
-
-vi.mock('$lib/stores/authStore.svelte', () => ({
-	authStore: {
-		user: { id: 'admin-1' },
-		setUser: (...args: unknown[]) => h.setUser(...args)
-	}
-}));
-
-vi.mock('$lib/stores/toast', () => ({
-	toastStore: { show: (...args: unknown[]) => h.toast(...args) }
-}));
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { queryClient } from '$lib/queries/QueryClient';
+import { authStore } from '$lib/stores/authStore.svelte';
+import { toastStore } from '$lib/stores/toast';
+import { apiError, fakeApi, type FakeRoutes, type RouteData } from '$lib/test/api';
+import { signInAs } from '$lib/test/fixtures';
+import { renderWithQuery } from '$lib/test/render';
 import SettingsUsers from './SettingsUsers.svelte';
 
 // With three rows the page opens none by itself.
@@ -68,7 +14,10 @@ async function openAccounts() {
 	await page.getByRole('button', { name: 'Accounts', exact: true }).click();
 }
 
-const NEW_ACCOUNTS = { library_mode: 'own', adds_need_approval: false };
+const NEW_ACCOUNTS = {
+	library_mode: 'own',
+	adds_need_approval: false
+} as RouteData<'GET /api/v3/settings/new-accounts'>;
 
 const QUOTA = {
 	user_id: 'local-1',
@@ -79,7 +28,7 @@ const QUOTA = {
 	effective_request_quota_days: 7,
 	effective_storage_quota_gb: 0,
 	storage_bytes: 0
-};
+} as RouteData<'GET /api/v3/admin/users/{id}/quota'>;
 
 const USERS = {
 	users: [
@@ -117,35 +66,73 @@ const USERS = {
 		}
 	],
 	total: 3
+} as unknown as RouteData<'GET /api/v3/admin/users'>;
+
+const POLICY = {
+	default_request_quota_count: 0,
+	default_request_quota_days: 7,
+	default_storage_quota_gb: 0
+} as unknown as RouteData<'GET /api/v3/settings/download-clients/policy'>;
+
+const PROVIDERS: RouteData<'GET /api/v3/auth/providers'> = {
+	local: true,
+	plex: false,
+	jellyfin: false,
+	oidc: false,
+	oidc_auto_redirect: false,
+	min_password_length: 8
 };
 
-beforeEach(() => {
-	h.get.mockReset();
-	h.get.mockImplementation(async (url: unknown) =>
-		String(url).includes('/new-accounts')
-			? NEW_ACCOUNTS
-			: String(url).includes('/quota')
-				? QUOTA
-				: USERS
-	);
-	h.put.mockReset();
-	h.put.mockResolvedValue({});
-	h.setUser.mockReset();
-	h.recoveryMutate.mockReset();
-	h.recoveryMutate.mockResolvedValue({
-		recovery_code: 'AAAA-BBBB-CCCC-DDDD-EEEE',
-		expires_at: 1784307600
+function serveUsers(overrides: FakeRoutes = {}) {
+	return fakeApi({
+		'GET /api/v3/admin/users': USERS,
+		'GET /api/v3/settings/new-accounts': NEW_ACCOUNTS,
+		'GET /api/v3/settings/download-clients/policy': POLICY,
+		'GET /api/v3/auth/providers': PROVIDERS,
+		'GET /api/v3/admin/users/{id}/quota': QUOTA,
+		'GET /api/v3/admin/users/{id}/custom-css': {
+			has_css: false,
+			enabled: false,
+			length: 0,
+			saved_at: null
+		},
+		'PUT /api/v3/admin/users/{id}/library': ({ params, body }) =>
+			({
+				user_id: params.id,
+				...(body as object)
+			}) as RouteData<'PUT /api/v3/admin/users/{id}/library'>,
+		'PUT /api/v3/admin/users/{id}/display-name': ({ params, body }) => {
+			const match = USERS.users.find((u) => u.id === params.id) ?? USERS.users[0];
+			return {
+				...match,
+				display_name: (body as { display_name: string }).display_name
+			} as RouteData<'PUT /api/v3/admin/users/{id}/display-name'>;
+		},
+		'POST /api/v3/admin/users/{id}/recovery-code': {
+			recovery_code: 'AAAA-BBBB-CCCC-DDDD-EEEE',
+			expires_at: 1784307600
+		},
+		...overrides
 	});
-	h.recoveryReset.mockReset();
-	h.toast.mockClear();
+}
+
+beforeEach(() => {
+	queryClient.clear();
+	signInAs('admin', { id: 'admin-1', display_name: 'Admin' });
+});
+
+afterEach(() => {
+	vi.restoreAllMocks();
 });
 
 describe("a person's library", () => {
 	it('saves Own and adds need approval for them with the page', async () => {
-		h.put.mockResolvedValue({
-			user_id: 'local-1',
-			library_mode: 'own',
-			adds_need_approval: true
+		const api = serveUsers({
+			'PUT /api/v3/admin/users/{id}/library': {
+				user_id: 'local-1',
+				library_mode: 'own',
+				adds_need_approval: true
+			}
 		});
 		await renderWithQuery(SettingsUsers, {});
 		await openAccounts();
@@ -155,14 +142,18 @@ describe("a person's library", () => {
 		await page.getByRole('checkbox', { name: 'Adds need approval' }).click();
 		await page.getByRole('button', { name: 'Save', exact: true }).click();
 
-		await expect.poll(() => h.put.mock.calls.length).toBe(1);
-		expect(String(h.put.mock.calls[0]?.[0])).toContain('/api/v3/admin/users/local-1/library');
-		expect(h.put.mock.calls[0]?.[1]).toEqual({ library_mode: 'own', adds_need_approval: true });
+		await expect.poll(() => api.calls('PUT /api/v3/admin/users/{id}/library')).toHaveLength(1);
+		expect(api.calls('PUT /api/v3/admin/users/{id}/library')[0]?.params).toEqual({ id: 'local-1' });
+		expect(api.calls('PUT /api/v3/admin/users/{id}/library')[0]?.body).toEqual({
+			library_mode: 'own',
+			adds_need_approval: true
+		});
 	});
 });
 
 describe('SettingsUsers renaming', () => {
 	it("saves another account's display name", async () => {
+		const api = serveUsers();
 		await renderWithQuery(SettingsUsers, {});
 		await openAccounts();
 		await page.getByLabelText('Rename SSO Listener').click();
@@ -176,13 +167,24 @@ describe('SettingsUsers renaming', () => {
 		await expect.element(save).toBeEnabled();
 		await save.click();
 
-		await expect.poll(() => h.put.mock.calls.length).toBe(1);
-		expect(h.put.mock.calls[0]?.[1]).toEqual({ display_name: 'Sam' });
-		expect(String(h.put.mock.calls[0]?.[0])).toContain('/api/v3/admin/users/sso-1/display-name');
+		await expect.poll(() => api.calls('PUT /api/v3/admin/users/{id}/display-name')).toHaveLength(1);
+		expect(api.calls('PUT /api/v3/admin/users/{id}/display-name')[0]?.params).toEqual({
+			id: 'sso-1'
+		});
+		expect(api.calls('PUT /api/v3/admin/users/{id}/display-name')[0]?.body).toEqual({
+			display_name: 'Sam'
+		});
 	});
 
 	it('shows a save error inline on the field and clears it when edited', async () => {
-		h.put.mockRejectedValueOnce(new Error('Display name is invalid'));
+		const toast = vi.spyOn(toastStore, 'show');
+		serveUsers({
+			'PUT /api/v3/admin/users/{id}/display-name': apiError(
+				400,
+				'INVALID_NAME',
+				'Display name is invalid'
+			)
+		});
 		await renderWithQuery(SettingsUsers, {});
 		await openAccounts();
 		await page.getByLabelText('Rename SSO Listener').click();
@@ -192,13 +194,15 @@ describe('SettingsUsers renaming', () => {
 
 		const alert = page.getByRole('alert');
 		await expect.element(alert).toHaveTextContent('Display name is invalid');
-		expect(h.toast).not.toHaveBeenCalled();
+		expect(toast).not.toHaveBeenCalled();
 
 		await name.fill('Sam');
 		await expect.element(alert).not.toBeInTheDocument();
 	});
 
 	it('refreshes the share list, which lists people by their chosen names', async () => {
+		serveUsers();
+		const setUser = vi.spyOn(authStore, 'setUser');
 		const invalidate = vi.spyOn(queryClient, 'invalidateQueries');
 		await renderWithQuery(SettingsUsers, {}, { client: queryClient });
 		await openAccounts();
@@ -211,8 +215,7 @@ describe('SettingsUsers renaming', () => {
 				invalidate.mock.calls.some(([filters]) => filters?.queryKey?.includes('playlists'))
 			)
 			.toBe(true);
-		expect(h.setUser).not.toHaveBeenCalled();
-		invalidate.mockRestore();
+		expect(setUser).not.toHaveBeenCalled();
 	});
 
 	it('updates the signed-in name when an admin renames themselves', async () => {
@@ -226,21 +229,30 @@ describe('SettingsUsers renaming', () => {
 			avatar_url: null,
 			providers: ['local']
 		};
-		h.get.mockResolvedValue({ users: [self], total: 1 });
-		h.put.mockResolvedValue({ ...self, display_name: 'Boss' });
+		serveUsers({
+			'GET /api/v3/admin/users': {
+				users: [self],
+				total: 1
+			} as unknown as RouteData<'GET /api/v3/admin/users'>,
+			'PUT /api/v3/admin/users/{id}/display-name': {
+				...self,
+				display_name: 'Boss'
+			} as unknown as RouteData<'PUT /api/v3/admin/users/{id}/display-name'>
+		});
 		await renderWithQuery(SettingsUsers, {});
 		await openAccounts();
 		await page.getByLabelText('Rename Admin').click();
 		await page.getByLabelText('Display name').fill('Boss');
 		await page.getByRole('button', { name: 'Save', exact: true }).click();
 
-		await expect.poll(() => h.setUser.mock.calls.length).toBe(1);
-		expect(h.setUser.mock.calls[0]?.[0]).toMatchObject({ id: 'admin-1', display_name: 'Boss' });
+		await expect.poll(() => authStore.user?.display_name).toBe('Boss');
+		expect(authStore.user?.id).toBe('admin-1');
 	});
 });
 
 describe('SettingsUsers password recovery', () => {
 	it('creates and displays a one-time code for a local account', async () => {
+		const api = serveUsers();
 		await renderWithQuery(SettingsUsers, {});
 		await openAccounts();
 		await expect.element(page.getByText('Local Listener')).toBeVisible();
@@ -249,14 +261,20 @@ describe('SettingsUsers password recovery', () => {
 		await expect.element(page.getByRole('heading', { name: 'Create recovery code' })).toBeVisible();
 		await page.getByRole('button', { name: 'Create code' }).click();
 
-		expect(h.recoveryMutate).toHaveBeenCalledWith('local-1');
+		await expect
+			.poll(() => api.calls('POST /api/v3/admin/users/{id}/recovery-code'))
+			.toHaveLength(1);
+		expect(api.calls('POST /api/v3/admin/users/{id}/recovery-code')[0]?.params).toEqual({
+			id: 'local-1'
+		});
 		await expect.element(page.getByText('AAAA-BBBB-CCCC-DDDD-EEEE')).toBeVisible();
 		await expect.element(page.getByText(/will not be shown again/)).toBeVisible();
 		await page.getByRole('button', { name: 'Done' }).click();
-		expect(h.recoveryReset).toHaveBeenCalled();
+		await expect.element(page.getByText('AAAA-BBBB-CCCC-DDDD-EEEE')).not.toBeInTheDocument();
 	});
 
 	it('disables DroppedNeedle recovery for an SSO-only account', async () => {
+		serveUsers();
 		await renderWithQuery(SettingsUsers, {});
 		await openAccounts();
 		await expect.element(page.getByText('SSO Listener')).toBeVisible();
@@ -266,18 +284,22 @@ describe('SettingsUsers password recovery', () => {
 	});
 
 	it('does not show a stale code after the dialog moves to another user', async () => {
-		let resolveFirst: (value: { recovery_code: string; expires_at: number }) => void;
-		h.recoveryMutate
-			.mockImplementationOnce(
-				() =>
-					new Promise((resolve) => {
+		let resolveFirst!: (value: RouteData<'POST /api/v3/admin/users/{id}/recovery-code'>) => void;
+		let callCount = 0;
+		serveUsers({
+			'POST /api/v3/admin/users/{id}/recovery-code': () => {
+				callCount += 1;
+				if (callCount === 1) {
+					return new Promise((resolve) => {
 						resolveFirst = resolve;
-					})
-			)
-			.mockResolvedValueOnce({
-				recovery_code: '2222-2222-2222-2222-2222',
-				expires_at: 1784307600
-			});
+					});
+				}
+				return {
+					recovery_code: '2222-2222-2222-2222-2222',
+					expires_at: 1784307600
+				};
+			}
+		});
 
 		await renderWithQuery(SettingsUsers, {});
 		await openAccounts();
@@ -290,7 +312,7 @@ describe('SettingsUsers password recovery', () => {
 		await page.getByRole('button', { name: 'Create code' }).click();
 		await expect.element(page.getByText('2222-2222-2222-2222-2222')).toBeVisible();
 
-		resolveFirst!({
+		resolveFirst({
 			recovery_code: '1111-1111-1111-1111-1111',
 			expires_at: 1784307600
 		});

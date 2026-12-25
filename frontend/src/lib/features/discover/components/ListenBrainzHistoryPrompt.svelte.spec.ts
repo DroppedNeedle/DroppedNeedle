@@ -1,11 +1,10 @@
 import { page } from 'vitest/browser';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { toAuthUser } from '$lib/features/auth/queries/types';
 import type { IntegrationStatus } from '$lib/features/home/queries/home.svelte';
 import type { ListeningHistory } from '$lib/features/profile/queries/listening-history.svelte';
 import { queryClient } from '$lib/queries/QueryClient';
-import { authStore } from '$lib/stores/authStore.svelte';
 import { apiError, fakeApi } from '$lib/test/api';
+import { signInAs } from '$lib/test/fixtures';
 import { renderWithQuery } from '$lib/test/render';
 import ListenBrainzHistoryPrompt from './ListenBrainzHistoryPrompt.svelte';
 
@@ -36,23 +35,9 @@ const integrations = (listenbrainz: boolean): IntegrationStatus => ({
 
 const linked = { connections: [{ service: 'listenbrainz', enabled: true, username: 'ada' }] };
 
-function signIn(id = 'u1') {
-	authStore.setUser(
-		toAuthUser({
-			id,
-			display_name: 'Ada',
-			role: 'user',
-			email: null,
-			avatar_url: null,
-			username: 'ada',
-			username_display: 'ada'
-		})
-	);
-}
-
 beforeEach(() => {
 	localStorage.clear();
-	signIn('u1');
+	signInAs('user', { id: 'u1' });
 });
 
 afterEach(() => {
@@ -141,7 +126,7 @@ describe('ListenBrainzHistoryPrompt', () => {
 		first.unmount();
 
 		// Another user still sees the prompt.
-		signIn('u2');
+		signInAs('user', { id: 'u2' });
 		const setItem = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
 			throw new DOMException('QuotaExceededError');
 		});

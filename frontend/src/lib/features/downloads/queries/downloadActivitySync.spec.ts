@@ -1,15 +1,7 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
-
-const h = vi.hoisted(() => ({
-	invalidate: vi.fn().mockResolvedValue(undefined)
-}));
-
-vi.mock('$lib/queries/QueryClient', () => ({
-	invalidateQueriesWithPersister: h.invalidate
-}));
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { DownloadActivitySummary } from '$lib/features/downloads/queries/types';
-
+import { queryClient } from '$lib/queries/QueryClient';
 import {
 	createDownloadActivityObservation,
 	reconcileDownloadActivity,
@@ -30,9 +22,16 @@ function summary(
 }
 
 describe('download activity revision reconciliation', () => {
+	let invalidateSpy: ReturnType<typeof vi.spyOn>;
+
 	beforeEach(() => {
-		h.invalidate.mockClear();
+		invalidateSpy = vi.spyOn(queryClient, 'invalidateQueries').mockResolvedValue(undefined);
 	});
+
+	afterEach(() => {
+		invalidateSpy.mockRestore();
+	});
+
 	it('uses historical landings only as a first-observation baseline', () => {
 		const observed = createDownloadActivityObservation();
 		const actions = reconcileDownloadActivity(observed, 'user-1', summary(4, ['RG-A']));
@@ -90,28 +89,32 @@ describe('download activity revision reconciliation', () => {
 			{ refreshDetails: true, landedMbids: [], invalidateLibrary: false },
 			{ fromSse: true }
 		);
-		expect(h.invalidate).not.toHaveBeenCalled();
+		expect(invalidateSpy).not.toHaveBeenCalled();
 
 		await refreshAfterDownloadActivity(
 			'user-1',
 			{ refreshDetails: true, landedMbids: ['rg-a'], invalidateLibrary: true },
 			{ fromSse: true }
 		);
-		expect(h.invalidate).toHaveBeenCalled();
-		const hasTaskList = h.invalidate.mock.calls.some(
-			([filter]) => Array.isArray(filter?.queryKey) && filter.queryKey.includes('downloads')
+		expect(invalidateSpy).toHaveBeenCalled();
+		const hasTaskList = invalidateSpy.mock.calls.some(
+			([filter]: unknown[]) =>
+				Array.isArray((filter as { queryKey?: unknown[] } | undefined)?.queryKey) &&
+				(filter as { queryKey: unknown[] }).queryKey.includes('downloads')
 		);
 		expect(hasTaskList).toBe(false);
 
-		h.invalidate.mockClear();
+		invalidateSpy.mockClear();
 		await refreshAfterDownloadActivity(
 			'user-1',
 			{ refreshDetails: true, landedMbids: [], invalidateLibrary: false },
 			{ fromSse: false }
 		);
-		expect(h.invalidate).toHaveBeenCalled();
-		const polledTaskList = h.invalidate.mock.calls.some(
-			([filter]) => Array.isArray(filter?.queryKey) && filter.queryKey.includes('downloads')
+		expect(invalidateSpy).toHaveBeenCalled();
+		const polledTaskList = invalidateSpy.mock.calls.some(
+			([filter]: unknown[]) =>
+				Array.isArray((filter as { queryKey?: unknown[] } | undefined)?.queryKey) &&
+				(filter as { queryKey: unknown[] }).queryKey.includes('downloads')
 		);
 		expect(polledTaskList).toBe(true);
 	});

@@ -1,9 +1,8 @@
 import { page } from 'vitest/browser';
 import { describe, expect, it } from 'vitest';
-import { toAuthUser } from '$lib/features/auth/queries/types';
 import { queryClient } from '$lib/queries/QueryClient';
-import { authStore } from '$lib/stores/authStore.svelte';
 import { fakeApi, type RouteData } from '$lib/test/api';
+import { signInAs } from '$lib/test/fixtures';
 import { renderWithQuery } from '$lib/test/render';
 import { withBasePath } from '$lib/utils/basePath';
 import LaterPile from './LaterPile.svelte';
@@ -35,20 +34,6 @@ const ROWS: Row[] = [
 	row('rg-3', 'Rumours', 'Fleetwood Mac', true)
 ];
 
-function signIn() {
-	authStore.setUser(
-		toAuthUser({
-			id: 'u1',
-			display_name: 'Ada',
-			role: 'user',
-			email: null,
-			avatar_url: null,
-			username: 'ada',
-			username_display: 'ada'
-		})
-	);
-}
-
 describe('LaterPile.svelte', () => {
 	it('lists the pile, and Remove takes one album off', async () => {
 		let items = ROWS;
@@ -58,7 +43,7 @@ describe('LaterPile.svelte', () => {
 				items = items.filter((later) => later.album.musicbrainz_id !== params.release_group_mbid);
 			}
 		});
-		signIn();
+		signInAs('user');
 		// The removal's effect sweeps the app's own client.
 		await renderWithQuery(LaterPile, {}, { client: queryClient });
 
@@ -77,7 +62,7 @@ describe('LaterPile.svelte', () => {
 
 	it('opens the batch dialog with the albums still to request', async () => {
 		fakeApi({ [PILE]: () => ({ items: ROWS, next_cursor: null, total: ROWS.length }) });
-		signIn();
+		signInAs('user');
 		await renderWithQuery(LaterPile, {});
 
 		await page.getByRole('button', { name: 'Keep all' }).click();
@@ -95,7 +80,7 @@ describe('LaterPile.svelte', () => {
 			row(`rg-${n + 1}`, `Album ${n + 1}`, 'Someone')
 		);
 		fakeApi({ [PILE]: () => ({ items: many, next_cursor: null, total: many.length }) });
-		signIn();
+		signInAs('user');
 		await renderWithQuery(LaterPile, {});
 
 		await expect.element(page.getByText('Keep all takes the newest 30.')).toBeVisible();
@@ -109,7 +94,7 @@ describe('LaterPile.svelte', () => {
 	it('offers no Keep all when nothing on the pile can be requested', async () => {
 		const asked = [ROWS[2]];
 		fakeApi({ [PILE]: () => ({ items: asked, next_cursor: null, total: asked.length }) });
-		signIn();
+		signInAs('user');
 		await renderWithQuery(LaterPile, {});
 
 		await expect.element(page.getByText('1 album for later')).toBeVisible();
@@ -118,7 +103,7 @@ describe('LaterPile.svelte', () => {
 
 	it('says when the pile is empty', async () => {
 		fakeApi({ [PILE]: () => ({ items: [], next_cursor: null, total: 0 }) });
-		signIn();
+		signInAs('user');
 		await renderWithQuery(LaterPile, {});
 
 		await expect.element(page.getByText('Nothing on your Later pile')).toBeVisible();

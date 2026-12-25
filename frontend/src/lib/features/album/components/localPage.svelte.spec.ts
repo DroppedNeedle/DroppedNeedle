@@ -1,6 +1,7 @@
 import { page } from 'vitest/browser';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { apiError, fakeApi, type FakeApi, type RouteData } from '$lib/test/api';
+import { makeTrack, signInAs } from '$lib/test/fixtures';
 import { renderWithQuery } from '$lib/test/render';
 
 vi.mock('$app/state', () => ({
@@ -19,9 +20,7 @@ vi.mock('$lib/features/player/state/player.svelte', () => ({
 import LocalAlbumPage from './LocalAlbumPage.svelte';
 import { goto } from '$app/navigation';
 import { clearCoverRefresh } from '$lib/media/coverRefresh.svelte';
-import { authStore } from '$lib/stores/authStore.svelte';
 import { toastStore } from '$lib/stores/toast';
-import { toAuthUser } from '$lib/features/auth/queries/types';
 import { applyEffects, ratingSharingChanged, ratingsChanged } from '$lib/queries/effects';
 import { withBasePath } from '$lib/utils/basePath';
 import { profileHref } from '$lib/features/settings/state/settingsPages';
@@ -51,33 +50,24 @@ const album: RouteData<'GET /api/v3/library/albums/{id}'> = {
 	grouping_locked: false
 };
 
-const track: RouteData<'GET /api/v3/library/albums/{id}/tracks'>['items'][number] = {
+const track: RouteData<'GET /api/v3/library/albums/{id}/tracks'>['items'][number] = makeTrack({
 	id: 'local-track-1',
 	title: 'Unmatched Song',
 	album_id: album.id,
-	row_revision: 1,
 	album_title: album.title,
 	artist_id: album.artist_id,
 	artist_name: album.artist_name,
 	album_artist_id: album.artist_id,
 	album_artist_name: album.artist_name,
-	disc_number: 1,
-	track_number: 1,
 	year: 2026,
 	genre: 'Electronic',
 	duration_seconds: 181,
-	format: 'flac',
 	bit_rate: 900000,
 	sample_rate: 48000,
 	bit_depth: 24,
 	channels: 2,
-	file_size_bytes: 1024,
-	date_added: 1,
-	cover_available: false,
-	art_missing: false,
-	favorite: false,
-	place: 'yours'
-};
+	art_missing: false
+});
 
 const appearance: RouteData<'GET /api/v3/me/appearance'> = {
 	theme: null,
@@ -129,17 +119,7 @@ function fakeLibrary(options: { downloadAllowed: boolean; verified?: string[] })
 beforeEach(() => {
 	localStorage.clear();
 	clearCoverRefresh();
-	authStore.setUser(
-		toAuthUser({
-			id: 'user-1',
-			display_name: 'Someone',
-			role: 'user',
-			email: null,
-			avatar_url: null,
-			username: 'someone',
-			username_display: 'Someone'
-		})
-	);
+	signInAs('user');
 });
 
 describe('an album on the server, for a person whose adds wait', () => {
@@ -158,13 +138,13 @@ describe('an album on the server, for a person whose adds wait', () => {
 			}
 		});
 		// The switch waits adds only on an own library: a whole one adds and plays.
-		authStore.setUser({ ...authStore.user!, adds_need_approval: true, library_mode: 'whole' });
+		signInAs('user', { adds_need_approval: true, library_mode: 'whole' });
 		const whole = await renderWithQuery(LocalAlbumPage, { albumId: album.id });
 		await expect.element(page.getByRole('button', { name: 'Add to my library' })).toBeVisible();
 		await expect.element(page.getByRole('button', { name: 'Play', exact: true })).toBeVisible();
 		whole.unmount();
 
-		authStore.setUser({ ...authStore.user!, library_mode: 'own' });
+		signInAs('user', { adds_need_approval: true, library_mode: 'own' });
 		// The Add's refresh goes to the app's client, as in the app.
 		await renderWithQuery(LocalAlbumPage, { albumId: album.id }, { client: queryClient });
 
@@ -342,17 +322,7 @@ describe('local album page track menu', () => {
 
 	it('an admin opens the tag editor for the clicked track', async () => {
 		const tagEditorRoute = 'GET /api/v3/library/management/tracks/{track_id}/tag-editor' as const;
-		authStore.setUser(
-			toAuthUser({
-				id: 'admin-1',
-				display_name: 'Admin',
-				role: 'admin',
-				email: null,
-				avatar_url: null,
-				username: 'admin',
-				username_display: 'Admin'
-			})
-		);
+		signInAs('admin');
 		const api = fakeLibrary({ downloadAllowed: true });
 		api.use({
 			'GET /api/v3/library/albums/{album_id}/removals': { items: [] },
@@ -431,17 +401,7 @@ describe('a local album with no files left', () => {
 	it('shows no files and reads no edition', async () => {
 		const editionRoute = 'GET /api/v3/library/albums/{album_id}/edition' as const;
 		const planRoute = 'GET /api/v3/library/albums/{album_id}/edition/plan' as const;
-		authStore.setUser(
-			toAuthUser({
-				id: 'user-1',
-				display_name: 'Someone',
-				role: 'trusted',
-				email: null,
-				avatar_url: null,
-				username: 'someone',
-				username_display: 'Someone'
-			})
-		);
+		signInAs('trusted');
 		const api = fakeLibrary({ downloadAllowed: true });
 		api.use({
 			'GET /api/v3/library/albums/{id}': { ...album, track_count: 0 },
@@ -512,21 +472,8 @@ describe('removing a local-only album', () => {
 	const statusRoute = 'GET /api/v3/library/albums/{id}/status' as const;
 	const removeRoute = 'DELETE /api/v3/library/albums/{id}' as const;
 
-	const signIn = (role: 'admin' | 'trusted') =>
-		authStore.setUser(
-			toAuthUser({
-				id: 'user-1',
-				display_name: 'Someone',
-				role,
-				email: null,
-				avatar_url: null,
-				username: 'someone',
-				username_display: 'Someone'
-			})
-		);
-
 	it('an admin removes a local-only album from its menu', async () => {
-		signIn('admin');
+		signInAs('admin');
 		vi.mocked(goto).mockClear();
 		const api = fakeLibrary({ downloadAllowed: true });
 		api.use({
@@ -566,7 +513,7 @@ describe('removing a local-only album', () => {
 	});
 
 	it('a trusted user sees no remove entry', async () => {
-		signIn('trusted');
+		signInAs('trusted');
 		const api = fakeLibrary({ downloadAllowed: true });
 		api.use({
 			'GET /api/v3/library/albums/{album_id}/removals': { items: [] }
@@ -608,22 +555,9 @@ describe('local album page with a pending review', () => {
 		looks_wrong: false,
 		looks_wrong_count: 0
 	};
-	const signIn = (role: 'admin' | 'user') =>
-		authStore.setUser(
-			toAuthUser({
-				id: 'user-1',
-				display_name: 'Someone',
-				role,
-				email: null,
-				avatar_url: null,
-				username: 'someone',
-				username_display: 'Someone'
-			})
-		);
-
 	it('shows a user why it is a guess and "Looks wrong", and an admin the review link', async () => {
 		for (const role of ['user', 'admin'] as const) {
-			signIn(role);
+			signInAs(role);
 			fakeLibrary({ downloadAllowed: true }).use({
 				'GET /api/v3/library/albums/{id}': pending,
 				'GET /api/v3/library/albums': { items: [], total: 0, next: null },
@@ -655,21 +589,8 @@ describe('local album page with a pending review', () => {
 describe('forgetting an empty local-only album', () => {
 	const forgetRoute = 'POST /api/v3/library/albums/{id}/forget' as const;
 
-	const signIn = (role: 'admin' | 'user') =>
-		authStore.setUser(
-			toAuthUser({
-				id: 'user-1',
-				display_name: 'Someone',
-				role,
-				email: null,
-				avatar_url: null,
-				username: 'someone',
-				username_display: 'Someone'
-			})
-		);
-
 	it('shows Forget album hero button and menu item for admin when can_forget is true, and navigates to library on confirm', async () => {
-		signIn('admin');
+		signInAs('admin');
 		vi.mocked(goto).mockClear();
 		const api = fakeLibrary({ downloadAllowed: true });
 		api.use({
@@ -708,7 +629,7 @@ describe('forgetting an empty local-only album', () => {
 	});
 
 	it('hides Forget album for plain users and when can_forget is false', async () => {
-		signIn('user');
+		signInAs('user');
 		const api = fakeLibrary({ downloadAllowed: true });
 		api.use({
 			'GET /api/v3/library/albums/{id}': { ...album, track_count: 0, can_forget: true },
@@ -728,7 +649,7 @@ describe('forgetting an empty local-only album', () => {
 		await expect.element(page.getByLabelText('More album actions')).not.toBeInTheDocument();
 		userView.unmount();
 
-		signIn('admin');
+		signInAs('admin');
 		api.use({
 			'GET /api/v3/library/albums/{id}': { ...album, track_count: 0, can_forget: false },
 			'GET /api/v3/library/albums/{id}/tracks': {
@@ -756,21 +677,8 @@ describe('forgetting an empty local-only album', () => {
 });
 
 describe('organizing a single album from the local album menu', () => {
-	const signIn = (role: 'admin' | 'trusted') =>
-		authStore.setUser(
-			toAuthUser({
-				id: 'user-1',
-				display_name: 'Someone',
-				role,
-				email: null,
-				avatar_url: null,
-				username: 'someone',
-				username_display: 'Someone'
-			})
-		);
-
 	it('shows Organize this album for admins on live albums and hides it for non-admins or keeps_own_tags', async () => {
-		signIn('admin');
+		signInAs('admin');
 		const api = fakeLibrary({ downloadAllowed: true });
 		api.use({
 			'GET /api/v3/library/albums': { items: [], total: 0, next: null },
@@ -820,7 +728,7 @@ describe('organizing a single album from the local album menu', () => {
 			.not.toBeInTheDocument();
 		keptView.unmount();
 
-		signIn('trusted');
+		signInAs('trusted');
 		api.use({
 			'GET /api/v3/library/albums/{album_id}/edition': {
 				album_id: album.id,
@@ -856,21 +764,8 @@ describe('organizing a single album from the local album menu', () => {
 
 describe('refreshing album cover from the local album menu', () => {
 	const RG_MBID = 'b1392450-e666-3926-a536-22c65f834433';
-	const signIn = (role: 'admin' | 'trusted') =>
-		authStore.setUser(
-			toAuthUser({
-				id: 'user-1',
-				display_name: 'Someone',
-				role,
-				email: null,
-				avatar_url: null,
-				username: 'someone',
-				username_display: 'Someone'
-			})
-		);
-
 	it('shows Refresh cover for admins on linked albums, invalidates art_missing, and busts cover URL', async () => {
-		signIn('admin');
+		signInAs('admin');
 		const toastSpy = vi.spyOn(toastStore, 'show');
 		let refreshed = false;
 		const linkedAlbum: RouteData<'GET /api/v3/library/albums/{id}'> = {
@@ -939,7 +834,7 @@ describe('refreshing album cover from the local album menu', () => {
 	});
 
 	it('hides Refresh cover on unlinked local-only albums and for non-admins', async () => {
-		signIn('admin');
+		signInAs('admin');
 		const api = fakeLibrary({ downloadAllowed: true });
 		api.use({
 			'GET /api/v3/library/albums': { items: [], total: 0, next: null },
@@ -954,7 +849,7 @@ describe('refreshing album cover from the local album menu', () => {
 			.not.toBeInTheDocument();
 		unlinkedView.unmount();
 
-		signIn('trusted');
+		signInAs('trusted');
 		api.use({
 			'GET /api/v3/library/albums/{id}': {
 				...album,

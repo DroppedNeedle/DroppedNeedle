@@ -1,8 +1,14 @@
-import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { get, set } from 'idb-keyval';
 import { PERSISTER_KEY_PREFIX } from '@tanstack/svelte-query-persist-client';
+import { fakeApi, type FakeRoutes } from '$lib/test/api';
+import { signInAs } from '$lib/test/fixtures';
+import { mountQueryHook } from '$lib/test/render';
 import { clearPersistedQueryCache } from './IndexedDbPersister.svelte';
 import { anyArtistChanged, applyEffects, createAppMutation } from './effects';
+import { createRevokeSessionMutation } from '$lib/features/profile/queries/sessions.svelte';
+import { createSourcePlaylistImportMutation } from '$lib/features/remote-library/queries/source-playlists.svelte';
+import { createCancelRequestMutation } from '$lib/features/requests/queries/RequestMutations.svelte';
 import {
 	invalidateMusicBrainzProviderQueries,
 	invalidateQueriesWithPersister,
@@ -255,5 +261,103 @@ it('drops persisted artist releases from IndexedDB when anyArtistChanged runs', 
 	expect(await get(releasesStorageKey)).toBeUndefined();
 	expect(await get(unrelatedStorageKey)).toEqual(
 		expect.objectContaining({ queryKey: unrelatedKey })
+	);
+});
+
+describe('mid-flight user-switch mutation guards', () => {
+	type GuardCase = {
+		name: string;
+		routes: (gate: Promise<void>) => FakeRoutes;
+		mount: () => Promise<{ fire: () => Promise<unknown>; unmount: () => void }>;
+	};
+
+	const CASES: GuardCase[] = [
+		{
+			name: 'revoke session',
+			routes: (gate) => ({
+				'DELETE /api/v3/auth/sessions/{id}': async () => {
+					await gate;
+					return undefined;
+				}
+			}),
+			mount: async () => {
+				const { result, unmount } = await mountQueryHook(() => createRevokeSessionMutation(), {
+					client: queryClient
+				});
+				return {
+					fire: () => result.mutateAsync({ id: 'sess-9', label: 'Office laptop' }),
+					unmount
+				};
+			}
+		},
+		{
+			name: 'import source playlist',
+			routes: (gate) => ({
+				'POST /api/v3/remotes/{source}/playlists/{id}/import': async () => {
+					await gate;
+					return {
+						already_imported: false,
+						local_playlist_id: 'pl-local-1',
+						tracks_imported: 1,
+						tracks_failed: 0
+					};
+				}
+			}),
+			mount: async () => {
+				const { result, unmount } = await mountQueryHook(
+					() => createSourcePlaylistImportMutation(() => 'plex'),
+					{ client: queryClient }
+				);
+				return {
+					fire: () => result.mutateAsync('pl-1'),
+					unmount
+				};
+			}
+		},
+		{
+			name: 'cancel request',
+			routes: (gate) => ({
+				'DELETE /api/v3/requests/active/{musicbrainz_id}': async () => {
+					await gate;
+					return { success: true, message: 'Cancelled' };
+				}
+			}),
+			mount: async () => {
+				const { result, unmount } = await mountQueryHook(() => createCancelRequestMutation(), {
+					client: queryClient
+				});
+				return {
+					fire: () => result.mutateAsync({ mbid: 'mbid-1', kind: 'album' }),
+					unmount
+				};
+			}
+		}
+	];
+
+	it.each(CASES)(
+		'$name skips cache invalidations when the signed-in user changes mid-flight, and sweeps when unchanged',
+		async ({ routes, mount }) => {
+			for (const switched of [true, false]) {
+				const invalidateSpy = vi.spyOn(queryClient, 'invalidateQueries');
+				const gate = Promise.withResolvers<void>();
+				const api = fakeApi(routes(gate.promise));
+				signInAs('user', { id: 'user-a' });
+
+				const { fire, unmount } = await mount();
+				try {
+					const pending = fire();
+					await vi.waitFor(() => expect(api.calls()).toHaveLength(1));
+					if (switched) signInAs('user', { id: 'user-b' });
+					gate.resolve();
+					await pending;
+
+					if (switched) expect(invalidateSpy).not.toHaveBeenCalled();
+					else expect(invalidateSpy).toHaveBeenCalled();
+				} finally {
+					unmount();
+					invalidateSpy.mockRestore();
+				}
+			}
+		}
 	);
 });

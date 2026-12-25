@@ -6,11 +6,10 @@ vi.mock('$app/navigation', async () => ({
 	goto: (await import('$lib/test/page.svelte')).testGoto
 }));
 
-import { toAuthUser } from '$lib/features/auth/queries/types';
 import { CURATED_SOUND_TAGS } from '$lib/features/library/state/rules/types';
 import { playerStore } from '$lib/features/player/state/player.svelte';
-import { authStore } from '$lib/stores/authStore.svelte';
 import { fakeApi, type RouteData } from '$lib/test/api';
+import { signInAs } from '$lib/test/fixtures';
 import { testGoto, testPage } from '$lib/test/page.svelte';
 import { renderWithQuery } from '$lib/test/render';
 import SoundHub from './SoundHub.svelte';
@@ -20,20 +19,6 @@ type MapData = RouteData<'GET /api/v3/sound/map'>;
 type ClockData = RouteData<'GET /api/v3/sound/clock'>;
 type TagsData = RouteData<'GET /api/v3/sound/tags'>;
 type TagTracksData = RouteData<'GET /api/v3/sound/tags/tracks'>;
-
-function signIn(role: 'admin' | 'user') {
-	authStore.setUser(
-		toAuthUser({
-			id: `${role}-sound-1`,
-			display_name: role === 'admin' ? 'Admin' : 'Ada',
-			role,
-			email: null,
-			avatar_url: null,
-			username: role,
-			username_display: role === 'admin' ? 'Admin' : 'Ada'
-		})
-	);
-}
 
 const READY_STATUS: StatusData = {
 	enabled: true,
@@ -168,7 +153,6 @@ describe('SoundHub', () => {
 
 	afterEach(() => {
 		playerStore.stop();
-		authStore.clear();
 		vi.restoreAllMocks();
 	});
 
@@ -185,7 +169,7 @@ describe('SoundHub', () => {
 			model_label: 'MSD MusiCNN'
 		};
 
-		signIn('admin');
+		signInAs('admin');
 		fakeApi({ 'GET /api/v3/sound/status': offStatus });
 		const first = await renderWithQuery(SoundHub, {});
 		await expect
@@ -195,7 +179,7 @@ describe('SoundHub', () => {
 		await expect.element(page.getByRole('link', { name: 'Open Library settings' })).toBeVisible();
 		first.unmount();
 
-		signIn('user');
+		signInAs('user');
 		fakeApi({ 'GET /api/v3/sound/status': offStatus });
 		await renderWithQuery(SoundHub, {});
 		await expect
@@ -207,7 +191,7 @@ describe('SoundHub', () => {
 	});
 
 	it('shows full warm-up stats at 0 analysed tracks and progressive banner above live tabs once > 0', async () => {
-		signIn('user');
+		signInAs('user');
 		fakeApi({
 			'GET /api/v3/sound/status': {
 				enabled: true,
@@ -264,7 +248,7 @@ describe('SoundHub', () => {
 	});
 
 	it('syncs all 5 tabs, LibraryViewSwitch, URL deep-links, and multi-tag selection in ready state', async () => {
-		signIn('user');
+		signInAs('user');
 		const seenTagViews: string[] = [];
 		const seenMapViews: string[] = [];
 

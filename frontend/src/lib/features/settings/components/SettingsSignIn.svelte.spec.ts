@@ -1,9 +1,8 @@
 import { page } from 'vitest/browser';
 import { describe, expect, it } from 'vitest';
 
-import { toAuthUser } from '$lib/features/auth/queries/types';
-import { authStore } from '$lib/stores/authStore.svelte';
 import { apiError, fakeApi, type RouteData } from '$lib/test/api';
+import { signInAs } from '$lib/test/fixtures';
 import { queryClient } from '$lib/queries/QueryClient';
 import { renderWithQuery } from '$lib/test/render';
 
@@ -11,20 +10,6 @@ import SettingsSignIn from './SettingsSignIn.svelte';
 
 type Security = RouteData<'GET /api/v3/settings/security'>;
 type Oidc = RouteData<'GET /api/v3/settings/oidc'>;
-
-function signIn() {
-	authStore.setUser(
-		toAuthUser({
-			id: 'admin-1',
-			display_name: 'admin',
-			role: 'admin',
-			email: null,
-			avatar_url: null,
-			username: 'admin',
-			username_display: 'admin'
-		})
-	);
-}
 
 function defaultSecurity(overrides: Partial<Security> = {}): Security {
 	return {
@@ -62,7 +47,7 @@ const emptyOidc: Oidc = {
 
 describe('Sign-in and access, minimum password length', () => {
 	it('shows the default 8-character minimum, preset toggles, warning below 8, and saves', async () => {
-		signIn();
+		signInAs('admin');
 		let saved = defaultSecurity();
 		const api = fakeApi({
 			'GET /api/v3/settings/security': () => saved,
@@ -122,7 +107,7 @@ describe('Sign-in and access, minimum password length', () => {
 	});
 
 	it('shows an inline error, disables Save, and hides the short-password warning for invalid values', async () => {
-		signIn();
+		signInAs('admin');
 		fakeApi({
 			'GET /api/v3/settings/security': () => defaultSecurity(),
 			'GET /api/v3/settings/oidc': emptyOidc,
@@ -156,7 +141,7 @@ describe('Sign-in and access, minimum password length', () => {
 
 describe('Sign-in and access, single sign-on page text', () => {
 	it('edits and saves custom SSO copy inside details and surfaces inline field errors', async () => {
-		signIn();
+		signInAs('admin');
 		let saved: Oidc = { ...emptyOidc };
 		let failNextSave = false;
 		const api = fakeApi({
@@ -227,7 +212,7 @@ describe('Sign-in and access, single sign-on page text', () => {
 
 describe('Sign-in and access, single sign-on role mapping', () => {
 	it('manages OIDC role mapping in ToggleSection with ListField, draft preservation, disabled inner controls, and collapsed header errors', async () => {
-		signIn();
+		signInAs('admin');
 		let saved: Oidc = {
 			...emptyOidc,
 			enabled: true,

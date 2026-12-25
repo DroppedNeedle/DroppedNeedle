@@ -1,14 +1,14 @@
 import type { ComponentProps } from 'svelte';
 import { page, userEvent } from 'vitest/browser';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 import type { RequestItem } from '$lib/features/requests/queries/types';
 import type {
 	WantedRetryingItem,
 	WantedWatchItem
 } from '$lib/features/requests/queries/wanted.svelte';
-import { authStore } from '$lib/stores/authStore.svelte';
 import { fakeApi, type FakeRoutes } from '$lib/test/api';
+import { signInAs } from '$lib/test/fixtures';
 import { renderWithQuery } from '$lib/test/render';
 
 import ApprovalsTab from './ApprovalsTab.svelte';
@@ -64,24 +64,9 @@ const emptyHistory: FakeRoutes = {
 	'GET /api/v3/requests/wanted': { count: 0, items: [], retrying: [] }
 };
 
-function signIn(role: 'admin' | 'user') {
-	authStore.setUser({
-		id: role === 'admin' ? 'admin-1' : 'user-1',
-		display_name: role,
-		role,
-		email: null,
-		avatar_url: null,
-		username: role,
-		username_display: role,
-		providers: []
-	});
-}
-
 describe('requests restores', () => {
-	afterEach(() => authStore.clear());
-
 	it('shows whose watch each wanted card is to an admin', async () => {
-		signIn('admin');
+		signInAs('admin');
 		fakeApi({
 			'GET /api/v3/requests/wanted': {
 				count: 1,
@@ -96,7 +81,7 @@ describe('requests restores', () => {
 	});
 
 	it('lets a user stop their own watch', async () => {
-		signIn('user');
+		signInAs('user');
 		fakeApi({
 			'GET /api/v3/requests/wanted': { count: 1, items: [watch], retrying: [] }
 		});
@@ -106,7 +91,7 @@ describe('requests restores', () => {
 	});
 
 	it('shows the album cover on a track approval', async () => {
-		signIn('admin');
+		signInAs('admin');
 		fakeApi({
 			'GET /api/v3/requests/approvals': { count: 1, items: [trackApproval] },
 			'GET /api/v3/requests/approvals/batches': { cards: [], library_adds: [] }
@@ -119,7 +104,7 @@ describe('requests restores', () => {
 	});
 
 	it('lets an admin list the requests that can be reimported', async () => {
-		signIn('admin');
+		signInAs('admin');
 		const api = fakeApi(emptyHistory);
 		await renderWithQuery(HistoryTab, { active: true });
 
@@ -133,7 +118,7 @@ describe('requests restores', () => {
 	});
 
 	it('combines the admin requester and status filters, each change back on page 1', async () => {
-		signIn('admin');
+		signInAs('admin');
 		const api = fakeApi({
 			...emptyHistory,
 			'GET /api/v3/requests/history': {
@@ -172,7 +157,7 @@ describe('requests restores', () => {
 	});
 
 	it('offers the reimport filter to admins only', async () => {
-		signIn('user');
+		signInAs('user');
 		fakeApi(emptyHistory);
 		await renderWithQuery(HistoryTab, { active: true });
 

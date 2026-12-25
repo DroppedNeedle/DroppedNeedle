@@ -2,14 +2,13 @@ import { page, type Locator } from 'vitest/browser';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { isHttpError } from '@sveltejs/kit';
 import type { Component } from 'svelte';
-import { toAuthUser } from '$lib/features/auth/queries/types';
 import type { RemoteSource } from '$lib/features/remote-library/queries/types';
 import { remoteSources } from '$lib/features/remote-library/queries/remoteSources';
 import { HomeQueryKeyFactory } from '$lib/queries/featureKeys';
 import { setQueryDataWithPersister } from '$lib/queries/QueryClient';
-import { authStore } from '$lib/stores/authStore.svelte';
 import { playerStore } from '$lib/features/player/state/player.svelte';
 import { apiError, fakeApi, type FakeRoutes, type RouteData } from '$lib/test/api';
+import { signInAs } from '$lib/test/fixtures';
 import { renderWithQuery } from '$lib/test/render';
 
 // The pages of /library/{source}: what differs per media server runs for each.
@@ -69,20 +68,6 @@ const track = (source: RemoteSource, i = 0): Track => ({
 	disc_number: 1,
 	part_key: `/library/parts/${i}/file.flac`
 });
-
-function signIn() {
-	authStore.setUser(
-		toAuthUser({
-			id: 'user-1',
-			display_name: 'Someone',
-			role: 'user',
-			email: null,
-			avatar_url: null,
-			username: 'someone',
-			username_display: 'Someone'
-		})
-	);
-}
 
 /** The layout's data for a page under /library/{source}. */
 const pageData = (source: RemoteSource) => ({
@@ -181,8 +166,8 @@ function remoteRoutes(): FakeRoutes {
 beforeEach(() => {
 	localStorage.clear();
 	location.url = new URL('http://localhost/');
-	signIn();
-	setQueryDataWithPersister(HomeQueryKeyFactory.integrationStatus(authStore.user?.id), {
+	const user = signInAs('user');
+	setQueryDataWithPersister(HomeQueryKeyFactory.integrationStatus(user.id), {
 		jellyfin: true,
 		navidrome: true,
 		plex: true

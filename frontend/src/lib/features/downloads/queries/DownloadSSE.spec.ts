@@ -1,11 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { EventDispatcher } from '$lib/queries/events/dispatcher';
+import { queryClient } from '$lib/queries/QueryClient';
 import { setDownloadScope } from './downloadScope.svelte';
-
-const { invalidate } = vi.hoisted(() => ({ invalidate: vi.fn().mockResolvedValue(undefined) }));
-vi.mock('$lib/queries/QueryClient', () => ({
-	invalidateQueriesWithPersister: invalidate
-}));
+import { createDownloadStream } from './DownloadSSE.svelte';
 
 // Stands in for the server events dispatcher.
 function fakeEvents() {
@@ -26,18 +23,19 @@ function fakeEvents() {
 	return { events, emit };
 }
 
+let invalidateSpy: ReturnType<typeof vi.spyOn>;
+
 beforeEach(() => {
 	vi.useFakeTimers();
 	setDownloadScope('user', 'user');
-	invalidate.mockClear();
+	invalidateSpy = vi.spyOn(queryClient, 'invalidateQueries').mockResolvedValue(undefined);
 });
 
 afterEach(() => {
 	vi.runAllTimers();
 	vi.useRealTimers();
+	invalidateSpy.mockRestore();
 });
-
-const { createDownloadStream } = await import('./DownloadSSE.svelte');
 
 describe('createDownloadStream', () => {
 	it('applies its own task progress and coalesces source changes', () => {
@@ -50,7 +48,7 @@ describe('createDownloadStream', () => {
 		}
 		emit('download_progress', { task_id: 'other', status: 'processing', bytes_downloaded: 7 });
 		vi.advanceTimersByTime(100);
-		expect(invalidate).toHaveBeenCalledTimes(1);
+		expect(invalidateSpy).toHaveBeenCalledTimes(1);
 		expect(stream.state.progress?.bytes_downloaded).toBe(99);
 		stream.stop();
 		emit('download_progress', { task_id: 'task', status: 'downloading', bytes_downloaded: 500 });
@@ -65,6 +63,6 @@ describe('createDownloadStream', () => {
 		emit('download_progress', { task_id: 'task', status: 'processing', bytes_downloaded: 5 });
 		vi.advanceTimersByTime(100);
 		expect(stream.state.progress).toBeNull();
-		expect(invalidate).not.toHaveBeenCalled();
+		expect(invalidateSpy).not.toHaveBeenCalled();
 	});
 });

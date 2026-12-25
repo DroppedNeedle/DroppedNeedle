@@ -1,6 +1,7 @@
 import { page } from 'vitest/browser';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { fakeApi, type RouteData } from '$lib/test/api';
+import { signInAs } from '$lib/test/fixtures';
 import { renderWithQuery } from '$lib/test/render';
 
 const h = vi.hoisted(() => ({
@@ -11,8 +12,6 @@ vi.mock('$app/state', () => ({ page: h.page }));
 vi.mock('$app/navigation', () => ({ goto: h.goto }));
 
 import ReviewQueue from './ReviewQueue.svelte';
-import { authStore } from '$lib/stores/authStore.svelte';
-import { toAuthUser } from '$lib/features/auth/queries/types';
 
 type ReviewPage = RouteData<'GET /api/v3/library/reviews'>;
 type Review = ReviewPage['items'][number];
@@ -75,20 +74,6 @@ function reviews(query: URLSearchParams): ReviewPage {
 	};
 }
 
-function signIn(role: 'user' | 'admin'): void {
-	authStore.setUser(
-		toAuthUser({
-			id: 'user-1',
-			display_name: 'Someone',
-			role,
-			email: null,
-			avatar_url: null,
-			username: 'someone',
-			username_display: 'Someone'
-		})
-	);
-}
-
 beforeEach(() => {
 	localStorage.clear();
 	h.goto.mockReset();
@@ -99,7 +84,7 @@ beforeEach(() => {
 
 describe('review queue', () => {
 	it("asks in the app's dialog before taking an album out", async () => {
-		signIn('admin');
+		signInAs('admin');
 		const native = vi.spyOn(window, 'confirm');
 		h.page.url = new URL('http://localhost/library/review?state=pending');
 		const api = fakeApi({
@@ -154,7 +139,7 @@ describe('review queue', () => {
 	});
 
 	it('keeps the reason in the address when the order changes, and counts each view', async () => {
-		signIn('user');
+		signInAs('user');
 		h.page.url = new URL('http://localhost/library/review?state=pending&reason=EDITION_MERGED');
 		const api = fakeApi({
 			'GET /api/v3/library/reviews': (request) => reviews(request.query),
@@ -193,7 +178,7 @@ describe('review queue', () => {
 	});
 
 	it('uses the release every selected review shares for all of them', async () => {
-		signIn('admin');
+		signInAs('admin');
 		h.page.url = new URL('http://localhost/library/review?state=pending');
 		const shared = {
 			candidate_key: 'rg:shared',
@@ -239,7 +224,7 @@ describe('review queue', () => {
 	});
 
 	it('shows a bulk change running in the background, and pauses it', async () => {
-		signIn('admin');
+		signInAs('admin');
 		h.page.url = new URL('http://localhost/library/review?state=pending');
 		const job: ReviewJob = {
 			id: 'job-1',

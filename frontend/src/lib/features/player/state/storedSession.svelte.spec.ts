@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { QueueItem } from '$lib/features/player/playback/types';
 import { authStore } from '$lib/stores/authStore.svelte';
+import { makeQueueItem, signInAs } from '$lib/test/fixtures';
 import {
 	freshStore,
 	forgetAsAnotherTab,
@@ -18,20 +19,18 @@ import {
 	type StoredSession
 } from './storedSession';
 
-const song = (id: string | number, long = false): QueueItem => ({
-	trackSourceId: `song-${id}`,
-	trackName: long ? `Song ${id} ${'x'.repeat(300)}` : `Song ${id}`,
-	artistName: 'Artist',
-	trackNumber: typeof id === 'number' ? id + 1 : 1,
-	albumId: 'album-1',
-	albumName: 'Album',
-	coverUrl: null,
-	sourceType: 'local',
-	format: 'flac',
-	duration: 240,
-	availableSources: ['local'],
-	sourceIds: { local: `song-${id}` }
-});
+const song = (id: string | number, long = false): QueueItem =>
+	makeQueueItem({
+		trackSourceId: `song-${id}`,
+		trackName: long ? `Song ${id} ${'x'.repeat(300)}` : `Song ${id}`,
+		artistName: 'Artist',
+		trackNumber: typeof id === 'number' ? id + 1 : 1,
+		albumName: 'Album',
+		format: 'flac',
+		duration: 240,
+		availableSources: ['local'],
+		sourceIds: { local: `song-${id}` }
+	});
 
 const session = (
 	userId: string,
@@ -65,12 +64,9 @@ const idsOf = (session: StoredSession | null) =>
 	session?.queue.map((item) => item.trackSourceId) ?? [];
 
 function signIn(id: string): void {
-	authStore.setUser({
+	signInAs('user', {
 		id,
 		display_name: id,
-		role: 'user',
-		email: null,
-		avatar_url: null,
 		username: id,
 		username_display: id,
 		providers: ['local']

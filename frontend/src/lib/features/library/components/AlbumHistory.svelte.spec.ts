@@ -1,9 +1,8 @@
 import { page } from 'vitest/browser';
 import { beforeEach, describe, expect, it } from 'vitest';
 import type { AlbumHistoryEntry } from '$lib/features/library/queries/LibraryAlbumHistoryQueries.svelte';
-import { toAuthUser } from '$lib/features/auth/queries/types';
-import { authStore } from '$lib/stores/authStore.svelte';
 import { apiError, fakeApi, type FakeRoutes } from '$lib/test/api';
+import { signInAs } from '$lib/test/fixtures';
 import { renderWithQuery } from '$lib/test/render';
 
 import AlbumHistory from './AlbumHistory.svelte';
@@ -26,20 +25,6 @@ function entry(overrides: Partial<AlbumHistoryEntry>): AlbumHistoryEntry {
 	};
 }
 
-function signIn(role: 'admin' | 'trusted' | 'user') {
-	authStore.setUser(
-		toAuthUser({
-			id: `${role}-1`,
-			display_name: role,
-			role,
-			email: null,
-			avatar_url: null,
-			username: role,
-			username_display: role
-		})
-	);
-}
-
 async function show(...items: AlbumHistoryEntry[]) {
 	fakeApi({ [HISTORY]: { items } });
 	await renderWithQuery(AlbumHistory, { albumId: 'album-1' });
@@ -49,7 +34,7 @@ const FIVE_OF_SIX = ['One', 'Two', 'Three', 'Four', 'Five'];
 
 beforeEach(() => {
 	localStorage.clear();
-	signIn('user');
+	signInAs('user');
 });
 
 describe('AlbumHistory', () => {
@@ -178,7 +163,7 @@ describe('undoing a fold, a join or an artist change', () => {
 			}
 		] as const;
 		for (const { item, route, other, params, confirm, stale } of cases) {
-			signIn('trusted');
+			signInAs('trusted');
 			const api = fakeApi({ [HISTORY]: { items: [item] }, [route]: undefined } as FakeRoutes);
 			let view = await renderWithQuery(AlbumHistory, { albumId: 'album-1' });
 
@@ -192,7 +177,7 @@ describe('undoing a fold, a join or an artist change', () => {
 			expect(api.calls(other)).toEqual([]);
 			view.unmount();
 
-			signIn('admin');
+			signInAs('admin');
 			fakeApi({
 				[HISTORY]: { items: [item] },
 				[route]: apiError(409, 'STALE_REVISION', stale)
@@ -208,7 +193,7 @@ describe('undoing a fold, a join or an artist change', () => {
 	});
 
 	it('lists an undone join as its own entry, with no Undo left on the join', async () => {
-		signIn('admin');
+		signInAs('admin');
 		await show(
 			entry({ kind: 'fold_undone', by: 'you', other_album_title: 'Old Name' }),
 			entry({ kind: 'leftover_joined', other_album_title: 'Old Name' })

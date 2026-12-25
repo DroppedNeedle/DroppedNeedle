@@ -1,13 +1,12 @@
 import { page, userEvent } from 'vitest/browser';
 import { beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
-import { toAuthUser } from '$lib/features/auth/queries/types';
 import type { ResolvedBoardItem } from '$lib/features/home/queries/layouts.svelte';
 import { queryClient } from '$lib/queries/QueryClient';
 import { get } from 'svelte/store';
 import { getTransferableCardFonts, resetCardFontCache } from '$lib/features/cards/bridge/fonts';
-import { authStore } from '$lib/stores/authStore.svelte';
 import { toastStore } from '$lib/stores/toast';
 import { apiError, fakeApi, type FakeRoutes, type RouteData } from '$lib/test/api';
+import { signInAs } from '$lib/test/fixtures';
 import { renderWithQuery } from '$lib/test/render';
 import { testPage } from '$lib/test/page.svelte';
 
@@ -201,17 +200,12 @@ async function openArranging() {
 let person = 0;
 const signIn = (role: 'user' | 'admin') => {
 	person += 1;
-	authStore.setUser(
-		toAuthUser({
-			id: `arrange-${role}-${person}`,
-			display_name: 'Ada',
-			role,
-			email: null,
-			avatar_url: null,
-			username: 'ada',
-			username_display: 'ada'
-		})
-	);
+	signInAs(role, {
+		id: `arrange-${role}-${person}`,
+		display_name: 'Ada',
+		username: 'ada',
+		username_display: 'ada'
+	});
 };
 
 beforeEach(async () => {

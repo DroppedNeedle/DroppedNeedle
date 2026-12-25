@@ -2,26 +2,11 @@ import { page } from 'vitest/browser';
 import '../../../../app.css';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { fakeApi, type RouteData } from '$lib/test/api';
+import { signInAs } from '$lib/test/fixtures';
 import { renderWithQuery } from '$lib/test/render';
-import { authStore } from '$lib/stores/authStore.svelte';
-import { toAuthUser } from '$lib/features/auth/queries/types';
 import YearHomeTicket from './YearHomeTicket.svelte';
 
 type Years = RouteData<'GET /api/v3/me/year-in-review'>;
-
-function signIn(id: string) {
-	authStore.setUser(
-		toAuthUser({
-			id,
-			display_name: id,
-			role: 'user',
-			email: null,
-			avatar_url: null,
-			username: id,
-			username_display: id
-		})
-	);
-}
 
 function setClock(year: number, month: number, day: number, hour = 12, minute = 0) {
 	vi.useFakeTimers({ toFake: ['Date'] });
@@ -39,7 +24,7 @@ function yearsPayload(entries: Years['years']): Years {
 
 beforeEach(() => {
 	localStorage.clear();
-	signIn('user-1');
+	signInAs('user', { id: 'user-1' });
 });
 
 afterEach(() => {
@@ -214,7 +199,7 @@ describe('the seasonal year-in-review ticket on Home', () => {
 
 		// Another user still sees 2026.
 		setClock(2026, 12, 12);
-		signIn('user-2');
+		signInAs('user', { id: 'user-2' });
 		await renderWithQuery(YearHomeTicket, {});
 		await expect
 			.element(page.getByRole('link', { name: /2026.*your year is ready/i }))

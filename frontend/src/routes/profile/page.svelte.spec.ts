@@ -2,11 +2,10 @@
 // an admin. A member's Profile never loads Settings' words or reads anything
 // an admin reads.
 import { page } from 'vitest/browser';
-import { expect, it, onTestFinished, vi } from 'vitest';
+import { expect, it, vi } from 'vitest';
 import { fakeApi } from '$lib/test/api';
+import { signInAs } from '$lib/test/fixtures';
 import { renderWithQuery } from '$lib/test/render';
-import { authStore } from '$lib/stores/authStore.svelte';
-import { toAuthUser } from '$lib/features/auth/queries/types';
 
 const loads = vi.hoisted(() => ({ settingsWords: 0 }));
 
@@ -24,20 +23,8 @@ vi.mock('$lib/features/settings/components/settingsSearch', async (original) => 
 import ProfilePage from './+page.svelte';
 import { testPage } from '$lib/test/page.svelte';
 
-function signIn(role: 'admin' | 'user') {
-	authStore.setUser(
-		toAuthUser({
-			id: `${role}-1`,
-			display_name: 'Robin',
-			role,
-			email: null,
-			avatar_url: null,
-			username: 'robin',
-			username_display: 'robin'
-		})
-	);
-	onTestFinished(() => authStore.clear());
-}
+const signIn = (role: 'admin' | 'user') =>
+	signInAs(role, { display_name: 'Robin', username: 'robin', username_display: 'robin' });
 
 function fakeProfile() {
 	const waits = () => new Promise<never>(() => {});

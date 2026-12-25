@@ -1,6 +1,21 @@
 import { page } from 'vitest/browser';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { render } from 'vitest-browser-svelte';
+import { fakeApi, type FakeRoutes, type RouteData } from '$lib/test/api';
+import { signInAs } from '$lib/test/fixtures';
+import { baseSettings } from '$lib/test/libraryManagementTestFixtures';
+import { renderWithQuery } from '$lib/test/render';
+import { rememberLibraryManagementPreviewToken } from '$lib/features/library-management/queries/LibraryManagementPreviewTokens';
+
+vi.mock('$lib/utils/uuid', () => ({ createUuid: () => 'apply-key-1' }));
+vi.mock('$lib/features/library/components/edition/EditionSheet.svelte', () => ({
+	default: () => null
+}));
+
+import PreviewReviewWorkspace from './PreviewReviewWorkspace.svelte';
+
+type PreviewData = RouteData<'GET /api/v3/library/management/previews/{job_id}'>;
+type PlanAlbum =
+	RouteData<'GET /api/v3/library/management/previews/{job_id}/albums'>['items'][number];
 
 const worthAlbum = {
 	bundle_ordinal: 1,
@@ -80,114 +95,8 @@ const routineAlbum = {
 	]
 };
 
-const h = vi.hoisted(() => ({
-	preview: {
-		data: {
-			job_id: 'prev-1',
-			mode: 'preview',
-			operation_row_revision: 7,
-			state: 'ready',
-			ready_for_confirmation: true,
-			fills_in_on_apply: true,
-			stale: false,
-			expired: false,
-			summary: {
-				eligible_count: 2,
-				warning_count: 0,
-				blocked_count: 1,
-				no_change_count: 0,
-				organized_album_count: 10,
-				ready_bundle_count: 2,
-				needs_call_bundle_count: 1,
-				organized_bundle_count: 10,
-				deferred_sources: {} as Record<string, number>
-			}
-		},
-		isPending: false,
-		isError: false,
-		error: null,
-		refetch: vi.fn()
-	},
-	albumsPages: {
-		data: {
-			pages: [{ items: [] as unknown[], total: 2, next_cursor: null as string | null }]
-		},
-		isPending: false,
-		isError: false,
-		error: null,
-		hasNextPage: false,
-		isFetchingNextPage: false,
-		fetchNextPage: vi.fn(),
-		refetch: vi.fn()
-	},
-	activity: { data: { work_items: [] as Record<string, unknown>[] } },
-	control: vi.fn(),
-	apply: vi.fn(),
-	reissue: vi.fn(),
-	discard: vi.fn(),
-	replan: vi.fn(),
-	onApplied: vi.fn(),
-	onDiscard: vi.fn(),
-	settings: {
-		data: {
-			undo_retention_days: 90,
-			settings_revision: 's1',
-			profiles: [] as Record<string, unknown>[],
-			root_assignments: []
-		}
-	}
-}));
-
-vi.mock('$lib/stores/authStore.svelte', () => ({
-	authStore: { isAdmin: true, isTrusted: true, user: { id: 'admin-1' } },
-	LAST_USER_ID_KEY: 'msr:last_user_id'
-}));
-vi.mock('$lib/utils/uuid', () => ({ createUuid: () => 'apply-key-1' }));
-vi.mock('$lib/features/library-management/queries/LibraryManagementPreviewTokens', () => ({
-	readLibraryManagementPreviewToken: () => 'tok-1',
-	rememberLibraryManagementPreviewToken: vi.fn()
-}));
-vi.mock('$lib/features/library-management/queries/LibraryManagementQueries.svelte', () => ({
-	getLibraryManagementPreviewQuery: () => h.preview,
-	getLibraryManagementPreviewAlbumsQuery: () => h.albumsPages,
-	getLibraryManagementSettingsQuery: () => h.settings
-}));
-vi.mock('$lib/features/library-management/queries/LibraryPolicyQueries.svelte', () => ({
-	getTargetLibrarySettingsQuery: () => ({
-		data: {
-			policy_revision: 'p1',
-			library_roots: [{ id: 'root-1', label: 'Music', path: '/music' }]
-		}
-	})
-}));
-vi.mock('$lib/features/library-management/queries/LibraryManagementMutations.svelte', () => ({
-	createApplyLibraryManagementPreviewMutation: () => ({ mutateAsync: h.apply, isPending: false }),
-	createReissueLibraryManagementPreviewMutation: () => ({
-		mutateAsync: h.reissue,
-		isPending: false
-	}),
-	createDiscardLibraryManagementPreviewMutation: () => ({
-		mutateAsync: h.discard,
-		isPending: false
-	}),
-	createReplanLibraryManagementAlbumMutation: () => ({ mutateAsync: h.replan, isPending: false }),
-	createControlLibraryManagementOperationMutation: (action: string) => ({
-		mutateAsync: (args: unknown) => h.control(action, args),
-		isPending: false
-	})
-}));
-vi.mock('$lib/features/library-management/queries/LibraryActivityQueries.svelte', () => ({
-	getLibraryActivityQuery: () => h.activity
-}));
-vi.mock('$lib/features/library/components/edition/EditionSheet.svelte', () => ({
-	default: () => null
-}));
-
-import PreviewReviewWorkspace from './PreviewReviewWorkspace.svelte';
-
-beforeEach(() => {
-	vi.clearAllMocks();
-	h.preview.data = {
+function basePreview(overrides: Record<string, unknown> = {}): PreviewData {
+	return {
 		job_id: 'prev-1',
 		mode: 'preview',
 		operation_row_revision: 7,
@@ -206,48 +115,106 @@ beforeEach(() => {
 			needs_call_bundle_count: 1,
 			organized_bundle_count: 10,
 			deferred_sources: {}
-		}
-	};
-	h.albumsPages.data = {
-		pages: [{ items: [worthAlbum, routineAlbum], total: 2, next_cursor: null }]
-	};
-	h.activity.data = { work_items: [] };
-	h.settings.data.profiles = [];
-	h.apply.mockResolvedValue({ id: 'op-applied-1' });
-	h.discard.mockResolvedValue({});
-	h.replan.mockResolvedValue({});
+		},
+		...overrides
+	} as unknown as PreviewData;
+}
+
+function serve(overrides: FakeRoutes = {}) {
+	return fakeApi({
+		'GET /api/v3/library/management/previews/{job_id}': basePreview(),
+		'GET /api/v3/library/management/previews/{job_id}/albums': {
+			items: [worthAlbum, routineAlbum] as unknown as PlanAlbum[],
+			total: 2,
+			next_cursor: null
+		},
+		'GET /api/v3/settings/library-management': {
+			...baseSettings(),
+			undo_retention_days: 90,
+			settings_revision: 's1',
+			profiles: [],
+			root_assignments: []
+		},
+		'GET /api/v3/settings/library': {
+			policy_revision: 'p1',
+			library_roots: [{ id: 'root-1', label: 'Music', path: '/music' }]
+		} as unknown as RouteData<'GET /api/v3/settings/library'>,
+		'GET /api/v3/library/activity': {
+			work_items: []
+		} as unknown as RouteData<'GET /api/v3/library/activity'>,
+		'POST /api/v3/library/management/previews/{job_id}/apply': {
+			id: 'op-applied-1'
+		} as unknown as RouteData<'POST /api/v3/library/management/previews/{job_id}/apply'>,
+		'POST /api/v3/library/management/previews/{job_id}/discard': basePreview({
+			state: 'discarded'
+		}),
+		'POST /api/v3/library/management/previews/{job_id}/albums/{album_id}/replan': {
+			album: routineAlbum,
+			operation_row_revision: 8
+		} as unknown as RouteData<'POST /api/v3/library/management/previews/{job_id}/albums/{album_id}/replan'>,
+		'POST /api/v3/library/operations/{job_id}/stop': {
+			id: 'prev-1',
+			state: 'stopped'
+		} as unknown as RouteData<'POST /api/v3/library/operations/{job_id}/stop'>,
+		...overrides
+	});
+}
+
+beforeEach(() => {
+	sessionStorage.clear();
+	rememberLibraryManagementPreviewToken('prev-1', 'tok-1');
+	signInAs('admin', { id: 'admin-1' });
 });
 
 describe('PreviewReviewWorkspace', () => {
 	it('shows the build progress and its Pause and Stop in the plan card while it is built', async () => {
-		h.preview.data = { ...h.preview.data, state: 'running', ready_for_confirmation: false };
-		h.activity.data = {
-			work_items: [
-				{
-					id: 'prev-1',
-					state: 'running',
-					processed: 3,
-					total: 10,
-					indeterminate: false,
-					phase: 'Planning paths'
-				}
-			]
-		};
-		await render(PreviewReviewWorkspace, { jobId: 'prev-1' });
+		const api = serve({
+			'GET /api/v3/library/management/previews/{job_id}': basePreview({
+				state: 'running',
+				ready_for_confirmation: false
+			}),
+			'GET /api/v3/library/activity': {
+				work_items: [
+					{
+						id: 'prev-1',
+						state: 'running',
+						processed: 3,
+						total: 10,
+						indeterminate: false,
+						phase: 'Planning paths'
+					}
+				]
+			} as unknown as RouteData<'GET /api/v3/library/activity'>
+		});
+		await renderWithQuery(PreviewReviewWorkspace, { jobId: 'prev-1' });
 
 		await expect.element(page.getByText('3 / 10 · 30%')).toBeVisible();
 		await expect.element(page.getByText('· Planning paths')).toBeVisible();
 		await page.getByRole('button', { name: 'Stop' }).click();
-		expect(h.control).toHaveBeenCalledWith('stop', { jobId: 'prev-1', expectedRevision: 7 });
+
+		const stopRoute = 'POST /api/v3/library/operations/{job_id}/stop' as const;
+		await expect.poll(() => api.calls(stopRoute).length).toBe(1);
+		expect(api.calls(stopRoute)[0]?.params).toEqual({ job_id: 'prev-1' });
+		expect(api.calls(stopRoute)[0]?.body).toEqual({ expected_row_revision: 7 });
 	});
 
 	it('opens on Needs a check when nothing is ready, and points the empty Ready list there', async () => {
-		h.preview.data = {
-			...h.preview.data,
-			summary: { ...h.preview.data.summary, ready_bundle_count: 0, needs_call_bundle_count: 1 }
-		};
-		h.albumsPages.data = { pages: [{ items: [], total: 0, next_cursor: null }] };
-		await render(PreviewReviewWorkspace, { jobId: 'prev-1', ondiscard: h.onDiscard });
+		const ondiscard = vi.fn();
+		serve({
+			'GET /api/v3/library/management/previews/{job_id}': basePreview({
+				summary: {
+					...basePreview().summary,
+					ready_bundle_count: 0,
+					needs_call_bundle_count: 1
+				}
+			}),
+			'GET /api/v3/library/management/previews/{job_id}/albums': {
+				items: [],
+				total: 0,
+				next_cursor: null
+			}
+		});
+		await renderWithQuery(PreviewReviewWorkspace, { jobId: 'prev-1', ondiscard });
 
 		const needsCheck = page.getByRole('tab', { name: /Needs a check/ });
 		await expect.element(needsCheck).toHaveAttribute('aria-selected', 'true');
@@ -258,18 +225,28 @@ describe('PreviewReviewWorkspace', () => {
 		await page.getByRole('button', { name: 'Needs a check (1)' }).click();
 		await expect.element(needsCheck).toHaveAttribute('aria-selected', 'true');
 		await page.getByRole('button', { name: 'Close preview' }).click();
-		expect(h.onDiscard).toHaveBeenCalled();
+		await expect.poll(() => ondiscard.mock.calls.length).toBe(1);
 	});
 
 	it('leaves its close control to the page that draws one in its own bar', async () => {
-		h.preview.data = {
-			...h.preview.data,
-			summary: { ...h.preview.data.summary, ready_bundle_count: 0, needs_call_bundle_count: 1 }
-		};
-		h.albumsPages.data = { pages: [{ items: [], total: 0, next_cursor: null }] };
-		const view = await render(PreviewReviewWorkspace, {
+		const ondiscard = vi.fn();
+		const api = serve({
+			'GET /api/v3/library/management/previews/{job_id}': basePreview({
+				summary: {
+					...basePreview().summary,
+					ready_bundle_count: 0,
+					needs_call_bundle_count: 1
+				}
+			}),
+			'GET /api/v3/library/management/previews/{job_id}/albums': {
+				items: [],
+				total: 0,
+				next_cursor: null
+			}
+		});
+		const view = await renderWithQuery(PreviewReviewWorkspace, {
 			jobId: 'prev-1',
-			ondiscard: h.onDiscard,
+			ondiscard,
 			headerClose: true
 		});
 
@@ -279,9 +256,9 @@ describe('PreviewReviewWorkspace', () => {
 		await expect
 			.element(page.getByRole('button', { name: 'Close preview' }))
 			.not.toBeInTheDocument();
-		await view.component.close();
-		expect(h.discard).toHaveBeenCalled();
-		expect(h.onDiscard).toHaveBeenCalled();
+		await (view.component as unknown as { close: () => Promise<void> }).close();
+		expect(api.calls('POST /api/v3/library/management/previews/{job_id}/discard')).toHaveLength(1);
+		expect(ondiscard).toHaveBeenCalled();
 	});
 
 	it('counts each warning once per album and says a warning every album shares above the list', async () => {
@@ -297,23 +274,21 @@ describe('PreviewReviewWorkspace', () => {
 			}))
 		});
 		const shared = 'Embedded art is larger than the size limit';
-		h.albumsPages.data = {
-			pages: [
-				{
-					items: [
-						warned(1, 'Kid A', [
-							[shared, 'Lyrics tag is too long'],
-							[shared, 'Lyrics tag is too long'],
-							[shared]
-						]),
-						warned(2, 'Amnesiac', [[shared], [shared]])
-					],
-					total: 2,
-					next_cursor: null
-				}
-			]
-		};
-		await render(PreviewReviewWorkspace, { jobId: 'prev-1' });
+		serve({
+			'GET /api/v3/library/management/previews/{job_id}/albums': {
+				items: [
+					warned(1, 'Kid A', [
+						[shared, 'Lyrics tag is too long'],
+						[shared, 'Lyrics tag is too long'],
+						[shared]
+					]),
+					warned(2, 'Amnesiac', [[shared], [shared]])
+				] as unknown as PlanAlbum[],
+				total: 2,
+				next_cursor: null
+			}
+		});
+		await renderWithQuery(PreviewReviewWorkspace, { jobId: 'prev-1' });
 
 		await expect.element(page.getByRole('note', { name: 'Warnings on every album' })).toBeVisible();
 		await expect.element(page.getByText(shared)).toBeVisible();
@@ -322,27 +297,40 @@ describe('PreviewReviewWorkspace', () => {
 	});
 
 	it('says in the apply confirm only what the plan holds and its rule set switches on', async () => {
-		h.settings.data.profiles = [
-			{
-				id: 'prof-1',
-				organization: { move_enabled: true, rename_enabled: false },
-				metadata: { enabled: true },
-				genres: { enabled: false },
-				enrichment: { lyrics: { enabled: false }, replaygain: { enabled: false } },
-				artwork: { embedded_enabled: false, external_enabled: false }
+		const settings = baseSettings();
+		settings.profiles[0] = {
+			...settings.profiles[0],
+			id: 'prof-1',
+			organization: {
+				...settings.profiles[0].organization,
+				move_enabled: true,
+				rename_enabled: false
+			},
+			metadata: { ...settings.profiles[0].metadata, enabled: true },
+			genres: { ...settings.profiles[0].genres, enabled: false },
+			enrichment: {
+				lyrics: { ...settings.profiles[0].enrichment.lyrics, enabled: false },
+				replaygain: { ...settings.profiles[0].enrichment.replaygain, enabled: false }
+			},
+			artwork: {
+				...settings.profiles[0].artwork,
+				embedded_enabled: false,
+				external_enabled: false
 			}
-		];
-		h.preview.data = {
-			...h.preview.data,
-			profile_id: 'prof-1',
-			summary: {
-				...h.preview.data.summary,
-				path_change_count: 1,
-				tag_change_count: 2,
-				artwork_change_count: 0
-			}
-		} as typeof h.preview.data;
-		await render(PreviewReviewWorkspace, { jobId: 'prev-1' });
+		};
+		serve({
+			'GET /api/v3/settings/library-management': settings,
+			'GET /api/v3/library/management/previews/{job_id}': basePreview({
+				profile_id: 'prof-1',
+				summary: {
+					...basePreview().summary,
+					path_change_count: 1,
+					tag_change_count: 2,
+					artwork_change_count: 0
+				}
+			})
+		});
+		await renderWithQuery(PreviewReviewWorkspace, { jobId: 'prev-1' });
 
 		await page.getByRole('button', { name: 'Organize 2 albums' }).click();
 		await expect
@@ -357,18 +345,16 @@ describe('PreviewReviewWorkspace', () => {
 	});
 
 	it('splits Ready albums into Worth a look (open) and Routine (collapsed) and applies selection exclusions', async () => {
-		await render(PreviewReviewWorkspace, {
-			jobId: 'prev-1',
-			onapplied: h.onApplied,
-			ondiscard: h.onDiscard
-		});
+		const onapplied = vi.fn();
+		const ondiscard = vi.fn();
+		const api = serve();
+		await renderWithQuery(PreviewReviewWorkspace, { jobId: 'prev-1', onapplied, ondiscard });
 
 		await expect.element(page.getByText('Worth a look (1)')).toBeVisible();
 		await expect.element(page.getByText('Kid A', { exact: true })).toBeVisible();
 		await expect.element(page.getByText('Routine (1)')).toBeVisible();
 		await expect.element(page.getByText('In Rainbows', { exact: true })).not.toBeInTheDocument();
 
-		// Uncheck Kid A so only album 2 stays selected
 		await page.getByRole('checkbox', { name: /Select Kid A/i }).click();
 		await expect.element(page.getByText('1 of 2 selected')).toBeVisible();
 
@@ -376,33 +362,32 @@ describe('PreviewReviewWorkspace', () => {
 		await expect.element(page.getByRole('heading', { name: 'Organize 1 album?' })).toBeVisible();
 		await page.getByRole('dialog').getByRole('button', { name: 'Organize 1 album' }).click();
 
-		expect(h.apply).toHaveBeenCalledWith({
-			jobId: 'prev-1',
-			request: {
-				preview_token: 'tok-1',
-				expected_operation_row_revision: 7,
-				idempotency_key: 'apply-key-1',
-				confirmation: true,
-				selection: { mode: 'all_writable', exclude_bundle_ordinals: [1] }
-			}
+		const applyRoute = 'POST /api/v3/library/management/previews/{job_id}/apply' as const;
+		await expect.poll(() => api.calls(applyRoute).length).toBe(1);
+		expect(api.calls(applyRoute)[0]?.params).toEqual({ job_id: 'prev-1' });
+		expect(api.calls(applyRoute)[0]?.body).toEqual({
+			preview_token: 'tok-1',
+			expected_operation_row_revision: 7,
+			idempotency_key: 'apply-key-1',
+			confirmation: true,
+			selection: { mode: 'all_writable', exclude_bundle_ordinals: [1] }
 		});
-		expect(h.onApplied).toHaveBeenCalledWith('op-applied-1');
+		expect(onapplied).toHaveBeenCalledWith('op-applied-1');
 	});
 
 	it('keeps exact unfiltered album totals when filtered and supports uncheck-all then pick-one', async () => {
-		h.albumsPages.data = {
-			pages: [{ items: [worthAlbum], total: 1, next_cursor: null }]
-		};
-		await render(PreviewReviewWorkspace, {
-			jobId: 'prev-1',
-			onapplied: h.onApplied
+		const api = serve({
+			'GET /api/v3/library/management/previews/{job_id}/albums': {
+				items: [worthAlbum] as unknown as PlanAlbum[],
+				total: 1,
+				next_cursor: null
+			}
 		});
+		await renderWithQuery(PreviewReviewWorkspace, { jobId: 'prev-1', onapplied: vi.fn() });
 
-		// Unfiltered total from summary stays 2 even when only 1 album matches the current view.
 		await expect.element(page.getByText('2 of 2 selected')).toBeVisible();
 		await expect.element(page.getByRole('button', { name: 'Organize 2 albums' })).toBeVisible();
 
-		// Uncheck all via master checkbox, then check Kid A -> sends selected_bundles: [1]
 		await page.getByLabelText('2 of 2 selected').click();
 		await expect.element(page.getByText('0 of 2 selected')).toBeVisible();
 		await page.getByRole('checkbox', { name: /Select Kid A/i }).click();
@@ -410,18 +395,19 @@ describe('PreviewReviewWorkspace', () => {
 
 		await page.getByRole('button', { name: 'Organize 1 album' }).click();
 		await page.getByRole('dialog').getByRole('button', { name: 'Organize 1 album' }).click();
-		expect(h.apply).toHaveBeenCalledWith(
-			expect.objectContaining({
-				request: expect.objectContaining({
-					selection: { mode: 'selected_bundles', bundle_ordinals: [1] }
-				})
-			})
-		);
+
+		const applyRoute = 'POST /api/v3/library/management/previews/{job_id}/apply' as const;
+		await expect.poll(() => api.calls(applyRoute).length).toBe(1);
+		expect(api.calls(applyRoute)[0]?.body).toMatchObject({
+			selection: { mode: 'selected_bundles', bundle_ordinals: [1] }
+		});
 	});
 
 	it('adapts SaveBar and ConfirmDialog wording for baseline_restore and undo previews', async () => {
-		h.preview.data = { ...h.preview.data, mode: 'baseline_restore' };
-		await render(PreviewReviewWorkspace, { jobId: 'prev-1' });
+		serve({
+			'GET /api/v3/library/management/previews/{job_id}': basePreview({ mode: 'baseline_restore' })
+		});
+		await renderWithQuery(PreviewReviewWorkspace, { jobId: 'prev-1' });
 
 		await expect.element(page.getByRole('button', { name: 'Restore 2 albums' })).toBeVisible();
 		await page.getByRole('button', { name: 'Restore 2 albums' }).click();
@@ -429,17 +415,18 @@ describe('PreviewReviewWorkspace', () => {
 	});
 
 	it('shows Close preview and Activity guidance on an expired undo preview instead of Refresh', async () => {
-		h.preview.data = {
-			...h.preview.data,
-			mode: 'undo',
-			expired: true,
-			ready_for_confirmation: false
-		};
-		const onrefresh = vi.fn();
-		await render(PreviewReviewWorkspace, {
+		const ondiscard = vi.fn();
+		serve({
+			'GET /api/v3/library/management/previews/{job_id}': basePreview({
+				mode: 'undo',
+				expired: true,
+				ready_for_confirmation: false
+			})
+		});
+		await renderWithQuery(PreviewReviewWorkspace, {
 			jobId: 'prev-1',
-			ondiscard: h.onDiscard,
-			onrefresh
+			ondiscard,
+			onrefresh: vi.fn()
 		});
 
 		await expect
@@ -447,7 +434,7 @@ describe('PreviewReviewWorkspace', () => {
 			.toBeVisible();
 		await expect.element(page.getByRole('button', { name: 'Refresh' })).not.toBeInTheDocument();
 		await page.getByRole('button', { name: 'Close preview' }).click();
-		expect(h.onDiscard).toHaveBeenCalled();
+		await expect.poll(() => ondiscard.mock.calls.length).toBe(1);
 	});
 
 	it('names a cover, a tag repair, a lyrics file and a sidecar instead of saying nothing changes', async () => {
@@ -483,11 +470,7 @@ describe('PreviewReviewWorkspace', () => {
 					source_relative_path: 'Radiohead/OK Computer/01 Airbag.flac',
 					destination_relative_path: 'Radiohead/OK Computer/01 Airbag.flac',
 					desired_document: { fields: [{ name: 'title', value: 'Airbag' }] },
-					diff: {
-						tags_changed: true,
-						path_changed: false,
-						field_mutations: []
-					},
+					diff: { tags_changed: true, path_changed: false, field_mutations: [] },
 					will_fetch_on_apply: []
 				}
 			]
@@ -548,7 +531,6 @@ describe('PreviewReviewWorkspace', () => {
 				}
 			]
 		};
-		// The server filed this album under Ready for a reason the row cannot name.
 		const unnamedAlbum = {
 			...worthAlbum,
 			bundle_ordinal: 5,
@@ -568,19 +550,22 @@ describe('PreviewReviewWorkspace', () => {
 				}
 			]
 		};
-		h.albumsPages.data = {
-			pages: [
-				{
-					items: [coverAlbum, layoutAlbum, lyricsAlbum, sidecarAlbum, unnamedAlbum],
-					total: 5,
-					next_cursor: null
-				}
-			]
-		};
-		const { unmount } = await render(PreviewReviewWorkspace, { jobId: 'prev-1' });
+		const api = serve({
+			'GET /api/v3/library/management/previews/{job_id}/albums': {
+				items: [
+					coverAlbum,
+					layoutAlbum,
+					lyricsAlbum,
+					sidecarAlbum,
+					unnamedAlbum
+				] as unknown as PlanAlbum[],
+				total: 5,
+				next_cursor: null
+			}
+		});
+		const { unmount } = await renderWithQuery(PreviewReviewWorkspace, { jobId: 'prev-1' });
 		await expect.element(page.getByText('Replaces cover')).toBeVisible();
 		await expect.element(page.getByText('TAG LAYOUT 1', { exact: true })).toBeVisible();
-		// An embedded cover is sent as a tag change too, and is not a repair.
 		await expect.element(page.getByText(/TAG LAYOUT 1 ·/)).not.toBeInTheDocument();
 		await expect.element(page.getByText('LYRICS 1', { exact: true })).toBeVisible();
 		await expect.element(page.getByText('SIDECARS 1', { exact: true })).toBeVisible();
@@ -598,18 +583,15 @@ describe('PreviewReviewWorkspace', () => {
 			.toBeVisible();
 		await expect.element(page.getByText('No tag changes for this file.')).not.toBeInTheDocument();
 
-		// Only an album the server filed under Organized says nothing changes.
 		unmount();
-		h.albumsPages.data = {
-			pages: [
-				{
-					items: [{ ...unnamedAlbum, bucket: 'organized' as const }],
-					total: 1,
-					next_cursor: null
-				}
-			]
-		};
-		await render(PreviewReviewWorkspace, { jobId: 'prev-1', initialBucket: 'organized' });
+		api.use({
+			'GET /api/v3/library/management/previews/{job_id}/albums': {
+				items: [{ ...unnamedAlbum, bucket: 'organized' as const }] as unknown as PlanAlbum[],
+				total: 1,
+				next_cursor: null
+			}
+		});
+		await renderWithQuery(PreviewReviewWorkspace, { jobId: 'prev-1', initialBucket: 'organized' });
 		await expect.element(page.getByText('NO FILE CHANGES')).toBeVisible();
 	});
 
@@ -637,18 +619,26 @@ describe('PreviewReviewWorkspace', () => {
 				}
 			]
 		};
-		h.albumsPages.data = {
-			pages: [{ items: [blockedAlbum], total: 1, next_cursor: null }]
-		};
-		await render(PreviewReviewWorkspace, { jobId: 'prev-1', initialBucket: 'needs_call' });
-		await page.getByRole('button', { name: 'Manage again' }).click();
-		expect(h.replan).toHaveBeenCalledWith({
-			jobId: 'prev-1',
-			albumId: 'album-blocked',
-			request: {
-				expected_operation_row_revision: 7,
-				action: { kind: 'override_external_edit' }
+		const api = serve({
+			'GET /api/v3/library/management/previews/{job_id}/albums': {
+				items: [blockedAlbum] as unknown as PlanAlbum[],
+				total: 1,
+				next_cursor: null
 			}
+		});
+		await renderWithQuery(PreviewReviewWorkspace, { jobId: 'prev-1', initialBucket: 'needs_call' });
+		await page.getByRole('button', { name: 'Manage again' }).click();
+
+		const replanRoute =
+			'POST /api/v3/library/management/previews/{job_id}/albums/{album_id}/replan' as const;
+		await expect.poll(() => api.calls(replanRoute).length).toBe(1);
+		expect(api.calls(replanRoute)[0]?.params).toEqual({
+			job_id: 'prev-1',
+			album_id: 'album-blocked'
+		});
+		expect(api.calls(replanRoute)[0]?.body).toEqual({
+			expected_operation_row_revision: 7,
+			action: { kind: 'override_external_edit' }
 		});
 	});
 
@@ -674,10 +664,14 @@ describe('PreviewReviewWorkspace', () => {
 				}
 			]
 		};
-		h.albumsPages.data = {
-			pages: [{ items: [collidedAlbum], total: 1, next_cursor: null }]
-		};
-		await render(PreviewReviewWorkspace, { jobId: 'prev-1', initialBucket: 'needs_call' });
+		serve({
+			'GET /api/v3/library/management/previews/{job_id}/albums': {
+				items: [collidedAlbum] as unknown as PlanAlbum[],
+				total: 1,
+				next_cursor: null
+			}
+		});
+		await renderWithQuery(PreviewReviewWorkspace, { jobId: 'prev-1', initialBucket: 'needs_call' });
 
 		const message = 'Folder Artist/Live At X differs only in letter case from Artist/Live at X.';
 		await expect.element(page.getByText(message)).toBeVisible();
@@ -692,41 +686,45 @@ describe('PreviewReviewWorkspace', () => {
 	});
 
 	it('expands Routine section on click and reveals routine albums', async () => {
-		await render(PreviewReviewWorkspace, { jobId: 'prev-1' });
+		serve();
+		await renderWithQuery(PreviewReviewWorkspace, { jobId: 'prev-1' });
 
 		await page.getByRole('button', { name: /Routine \(1\)/ }).click();
 		await expect.element(page.getByText('In Rainbows', { exact: true })).toBeVisible();
 	});
 
 	it('excludes no_change_count from the fallback selected file count', async () => {
-		h.preview.data = {
-			...h.preview.data,
-			summary: {
-				...h.preview.data.summary,
-				eligible_count: 14,
-				warning_count: 0,
-				no_change_count: 12,
-				ready_bundle_count: 2
+		serve({
+			'GET /api/v3/library/management/previews/{job_id}': basePreview({
+				summary: {
+					...basePreview().summary,
+					eligible_count: 14,
+					warning_count: 0,
+					no_change_count: 12,
+					ready_bundle_count: 2
+				}
+			}),
+			'GET /api/v3/library/management/previews/{job_id}/albums': {
+				items: [worthAlbum] as unknown as PlanAlbum[],
+				total: 2,
+				next_cursor: 'cursor-2'
 			}
-		};
-		// Simulate paginated ready list (only 1 of 2 ready albums loaded) so fallback summary count runs.
-		h.albumsPages.data = {
-			pages: [{ items: [worthAlbum], total: 2, next_cursor: 'cursor-2' }]
-		};
-		await render(PreviewReviewWorkspace, { jobId: 'prev-1' });
+		});
+		await renderWithQuery(PreviewReviewWorkspace, { jobId: 'prev-1' });
 
 		await expect.element(page.getByText(/2 albums · 2 files/)).toBeVisible();
 	});
 
 	it('says once that a cache-only review looks up genres, lyrics and covers when organizing', async () => {
-		h.preview.data = {
-			...h.preview.data,
-			summary: {
-				...h.preview.data.summary,
-				deferred_sources: { listenbrainz: 2, lrclib: 2, cover: 1, musicbrainz: 2 }
-			}
-		};
-		await render(PreviewReviewWorkspace, { jobId: 'prev-1' });
+		serve({
+			'GET /api/v3/library/management/previews/{job_id}': basePreview({
+				summary: {
+					...basePreview().summary,
+					deferred_sources: { listenbrainz: 2, lrclib: 2, cover: 1, musicbrainz: 2 }
+				}
+			})
+		});
+		await renderWithQuery(PreviewReviewWorkspace, { jobId: 'prev-1' });
 
 		await expect
 			.element(
@@ -737,29 +735,36 @@ describe('PreviewReviewWorkspace', () => {
 
 	it('keeps that line off a review that deferred nothing an apply looks up, off a live preview, and off an undo preview', async () => {
 		const line = /looked up when you organize/;
-		h.preview.data = {
-			...h.preview.data,
-			summary: { ...h.preview.data.summary, deferred_sources: { musicbrainz: 3, acoustid: 1 } }
-		};
-		await render(PreviewReviewWorkspace, { jobId: 'prev-1' });
+		const api = serve({
+			'GET /api/v3/library/management/previews/{job_id}': basePreview({
+				summary: { ...basePreview().summary, deferred_sources: { musicbrainz: 3, acoustid: 1 } }
+			})
+		});
+		const first = await renderWithQuery(PreviewReviewWorkspace, { jobId: 'prev-1' });
 		await expect.element(page.getByRole('tab', { name: /Ready/ })).toBeVisible();
 		await expect.element(page.getByText(line)).not.toBeInTheDocument();
+		first.unmount();
 
-		h.preview.data = {
-			...h.preview.data,
-			fills_in_on_apply: false,
-			summary: { ...h.preview.data.summary, deferred_sources: { lrclib: 3 } }
-		};
-		await render(PreviewReviewWorkspace, { jobId: 'prev-1' });
+		api.use({
+			'GET /api/v3/library/management/previews/{job_id}': basePreview({
+				fills_in_on_apply: false,
+				summary: { ...basePreview().summary, deferred_sources: { lrclib: 3 } }
+			})
+		});
+		const second = await renderWithQuery(PreviewReviewWorkspace, { jobId: 'prev-1' });
+		await expect.element(page.getByRole('tab', { name: /Ready/ })).toBeVisible();
 		await expect.element(page.getByText(line)).not.toBeInTheDocument();
+		second.unmount();
 
-		h.preview.data = {
-			...h.preview.data,
-			mode: 'undo',
-			fills_in_on_apply: false,
-			summary: { ...h.preview.data.summary, deferred_sources: { lrclib: 3 } }
-		};
-		await render(PreviewReviewWorkspace, { jobId: 'prev-1' });
+		api.use({
+			'GET /api/v3/library/management/previews/{job_id}': basePreview({
+				mode: 'undo',
+				fills_in_on_apply: false,
+				summary: { ...basePreview().summary, deferred_sources: { lrclib: 3 } }
+			})
+		});
+		await renderWithQuery(PreviewReviewWorkspace, { jobId: 'prev-1' });
+		await expect.element(page.getByRole('tab', { name: /Ready/ })).toBeVisible();
 		await expect.element(page.getByText(line)).not.toBeInTheDocument();
 	});
 });

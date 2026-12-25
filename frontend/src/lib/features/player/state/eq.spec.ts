@@ -1,4 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { stubLocalStorage } from '$lib/test/fixtures';
 
 const mockEngine = {
 	setAllGains: vi.fn(),
@@ -12,19 +13,7 @@ vi.mock('$lib/features/player/playback/audioElement', () => ({
 
 const STORAGE_KEY = 'droppedneedle_eq_settings';
 
-const storage = new Map<string, string>();
-const mockLocalStorage = {
-	getItem: vi.fn((key: string) => storage.get(key) ?? null),
-	setItem: vi.fn((key: string, value: string) => storage.set(key, value)),
-	removeItem: vi.fn((key: string) => storage.delete(key)),
-	clear: vi.fn(() => storage.clear()),
-	get length() {
-		return storage.size;
-	},
-	key: vi.fn((_i: number) => null)
-};
-
-vi.stubGlobal('localStorage', mockLocalStorage);
+const storage = stubLocalStorage().store;
 vi.stubGlobal('window', globalThis);
 
 // The first import compiles the store, which on a loaded host can outrun a

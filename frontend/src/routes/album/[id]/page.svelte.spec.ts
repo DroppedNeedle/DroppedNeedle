@@ -3,6 +3,7 @@ import { page, type Locator } from 'vitest/browser';
 import { beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { toastStore } from '$lib/stores/toast';
 import { apiError, fakeApi, type FakeApi, type RouteData } from '$lib/test/api';
+import { signInAs } from '$lib/test/fixtures';
 import { renderWithQuery } from '$lib/test/render';
 
 const h = vi.hoisted(() => ({
@@ -31,14 +32,15 @@ vi.mock('$lib/features/player/state/player.svelte', () => ({
 }));
 
 import { editionSheet } from '$lib/features/library/components/edition/editionSheetState.svelte';
+import AlbumCard from '$lib/features/album/components/AlbumCard.svelte';
 import AlbumPage from '$lib/features/album/components/ProviderAlbumPage.svelte';
 import AlbumRoute from './+page.svelte';
+import type { Album } from '$lib/features/album/queries/types';
 import { authStore } from '$lib/stores/authStore.svelte';
 import { AppearanceQueryKeyFactory, HomeQueryKeyFactory } from '$lib/queries/featureKeys';
 import { setQueryDataWithPersister } from '$lib/queries/QueryClient';
 import { STALE_DEFAULT } from '$lib/queries/staleTime';
 import { libraryStore } from '$lib/stores/library';
-import { toAuthUser } from '$lib/features/auth/queries/types';
 
 const albumId = '3f3a6d95-326e-4384-80b0-0744f20f24ff';
 const localAlbumId = 'local-album-1';
@@ -271,17 +273,12 @@ function routes(): FakeApi {
 }
 
 function signIn(role: 'admin' | 'trusted' | 'user'): void {
-	authStore.setUser(
-		toAuthUser({
-			id: 'user-1',
-			display_name: 'Someone',
-			role,
-			email: null,
-			avatar_url: null,
-			username: 'someone',
-			username_display: 'Someone'
-		})
-	);
+	signInAs(role, {
+		id: 'user-1',
+		display_name: 'Someone',
+		username: 'someone',
+		username_display: 'Someone'
+	});
 }
 
 async function renderPage(id = albumId) {
@@ -1912,17 +1909,12 @@ describe('per-copy album switcher and admin merge', () => {
 			.not.toBeInTheDocument();
 		keptView.unmount();
 
-		authStore.setUser(
-			toAuthUser({
-				id: 'user-2',
-				display_name: 'Trusted',
-				role: 'trusted',
-				email: null,
-				avatar_url: null,
-				username: 'trusted',
-				username_display: 'Trusted'
-			})
-		);
+		signInAs('trusted', {
+			id: 'user-2',
+			display_name: 'Trusted',
+			username: 'trusted',
+			username_display: 'Trusted'
+		});
 		api.use({
 			'GET /api/v3/library/albums/{album_id}/edition': ({ params }) => ({
 				album_id: params.album_id,
@@ -2020,5 +2012,218 @@ describe('album about card', () => {
 		await expect
 			.element(pluginRegion.getByText('dream pop', { exact: true }))
 			.not.toBeInTheDocument();
+	});
+});
+
+describe('track requests, video discs, and album cards', () => {
+	it('sends the displayed selected edition when requesting a missing track', async () => {
+		const requestTrackRoute = 'POST /api/v3/requests/tracks' as const;
+		await setQueryDataWithPersister(HomeQueryKeyFactory.integrationStatus('user-1'), {
+			download_client: true,
+			jellyfin: false,
+			lastfm: false,
+			library: true,
+			listenbrainz: false,
+			localfiles: false,
+			navidrome: false,
+			plex: false,
+			youtube: false,
+			youtube_api: false
+		});
+		api.use({
+			'GET /api/v3/albums/{album_id}/tracks': {
+				tracks: [
+					{
+						position: 1,
+						disc_number: 1,
+						title: 'Matched By MBID',
+						length: 100_000,
+						recording_id: 'rec-1'
+					},
+					{
+						position: 2,
+						disc_number: 1,
+						title: 'Matched By Position',
+						length: 100_000,
+						recording_id: 'rec-2'
+					},
+					{
+						position: 3,
+						disc_number: 1,
+						title: 'Genuinely Missing',
+						length: 100_000,
+						recording_id: 'rec-3'
+					}
+				],
+				total_tracks: 3,
+				total_length: 300_000,
+				selected_release_mbid: 'release-20'
+			},
+			'GET /api/v3/library/albums/match/{mbid}': {
+				items: [],
+				total: 0,
+				offset: 0,
+				limit: 500,
+				verified_track_ids: []
+			},
+			'GET /api/v3/downloads/tasks': {
+				items: [],
+				page: 1,
+				page_size: 100,
+				total: 0,
+				has_more: false
+			},
+			[requestTrackRoute]: {
+				status: 'pending',
+				task_id: 'task-1'
+			}
+		});
+		status = (id) =>
+			id === albumId
+				? {
+						album_id: localAlbumId,
+						in_library: true,
+						place: 'yours',
+						track_count: 2,
+						tracks: [
+							{
+								...localTrack(0, localAlbumId),
+								id: 'a',
+								recording_mbid: 'rec-1',
+								track_number: 1,
+								artist_id: 'artist-1',
+								album_artist_id: 'artist-1',
+								release_group_mbid: albumId,
+								artist_mbid: null,
+								album_artist_mbid: null,
+								year: null,
+								genre: null,
+								bit_rate: null,
+								sample_rate: null,
+								bit_depth: null,
+								channels: null,
+								date_added: 1,
+								current_tier: 'lossless',
+								below_cutoff: false
+							},
+							{
+								...localTrack(1, localAlbumId),
+								id: 'b',
+								recording_mbid: null,
+								track_number: 2,
+								artist_id: 'artist-1',
+								album_artist_id: 'artist-1',
+								release_group_mbid: albumId,
+								artist_mbid: null,
+								album_artist_mbid: null,
+								year: null,
+								genre: null,
+								bit_rate: null,
+								sample_rate: null,
+								bit_depth: null,
+								channels: null,
+								date_added: 1,
+								current_tier: 'lossless',
+								below_cutoff: false
+							}
+						]
+					}
+				: notHeld(id);
+
+		await renderPage();
+		const requestButtons = page.getByRole('button', { name: 'Request this track' });
+		await expect.element(requestButtons).toBeVisible();
+		expect(requestButtons.elements()).toHaveLength(1);
+		await requestButtons.click();
+
+		await expect.poll(() => api.calls(requestTrackRoute).length).toBe(1);
+		expect(api.calls(requestTrackRoute)[0]?.body).toMatchObject({
+			recording_mbid: 'rec-3',
+			release_group_mbid: albumId,
+			release_mbid: 'release-20'
+		});
+	});
+
+	it("lists a CD + DVD edition's DVD dimmed and not counted, with no Missing badge or request action", async () => {
+		status = (id) =>
+			id === albumId
+				? { album_id: localAlbumId, in_library: true, place: 'yours', track_count: 0, tracks: [] }
+				: notHeld(id);
+		plan = {
+			album_id: localAlbumId,
+			artist_name: 'Lumen',
+			title: 'Daylight Hours',
+			release_group_mbid: albumId,
+			release_mbid: 'release-cd-dvd',
+			identity_revision: 0,
+			is_current: true,
+			same_album: true,
+			edition: {
+				title: 'Daylight Hours',
+				disc_count: 2,
+				track_count: 1,
+				video_discs: [{ disc_number: 2, format: 'DVD-Video' }],
+				formats: ['CD', 'DVD-Video']
+			},
+			kept_count: 0,
+			missing_count: 1,
+			other_version_count: 0,
+			unowned_count: 1,
+			duplicate_count: 0,
+			extra_count: 0,
+			files: [],
+			tracks: [
+				{
+					disc_number: 1,
+					position: 1,
+					title: 'Opener',
+					length_ms: 200_000,
+					local_track_id: null,
+					recording_mbid: 'rec-cd',
+					release_track_mbid: 'rt-1'
+				},
+				{
+					disc_number: 2,
+					position: 1,
+					title: 'Video One',
+					length_ms: null,
+					local_track_id: null,
+					recording_mbid: 'rec-v1',
+					release_track_mbid: 'rt-2'
+				},
+				{
+					disc_number: 2,
+					position: 2,
+					title: 'Video Two',
+					length_ms: null,
+					local_track_id: null,
+					recording_mbid: 'rec-v2',
+					release_track_mbid: 'rt-3'
+				}
+			]
+		};
+
+		await renderPage();
+
+		await expect.element(page.getByText('Disc 2 · DVD-Video · not counted')).toBeVisible();
+		await expect.element(page.getByText('Video Two')).toBeVisible();
+		expect(page.getByText('Missing', { exact: true }).elements()).toHaveLength(1);
+		expect(page.getByRole('button', { name: 'Request this track' }).elements()).toHaveLength(1);
+	});
+
+	it('offers the album card request with no download source set up, since the request waits for one', async () => {
+		const album: Album = {
+			title: 'OK Computer',
+			artist: 'Radiohead',
+			year: 1997,
+			musicbrainz_id: 'b1392450-e666-3926-a536-22c65f834433',
+			in_library: false,
+			requested: false
+		} as Album;
+		await renderWithQuery(AlbumCard, { album });
+
+		await expect
+			.element(page.getByRole('button', { name: 'Request OK Computer' }))
+			.toBeInTheDocument();
 	});
 });

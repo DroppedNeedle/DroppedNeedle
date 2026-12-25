@@ -1,24 +1,13 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { components } from '$lib/api/v3/openapi';
 import type { PlaybackState, QueueItem } from '$lib/features/player/playback/types';
+import { makeQueueItem, stubLocalStorage } from '$lib/test/fixtures';
 
 type DjPicksRequest = components['schemas']['DjPicksRequest'];
 type DjPicksResponse = components['schemas']['DjPicksResponse'];
 type SoundTrackItem = components['schemas']['SoundTrackItem'];
 
-const storage = new Map<string, string>();
-vi.stubGlobal('localStorage', {
-	getItem: vi.fn((key: string) => (storage.has(key) ? storage.get(key)! : null)),
-	setItem: vi.fn((key: string, value: string) => {
-		storage.set(key, value);
-	}),
-	removeItem: vi.fn((key: string) => {
-		storage.delete(key);
-	}),
-	clear: vi.fn(() => {
-		storage.clear();
-	})
-});
+const storage = stubLocalStorage().store;
 
 vi.mock('$lib/stores/toast', () => ({
 	toastStore: {
@@ -58,7 +47,7 @@ function makeTrack(
 	trackNumber: number,
 	overrides: Partial<QueueItem> = {}
 ): QueueItem {
-	return {
+	return makeQueueItem({
 		entryId: `e-${id}`,
 		trackSourceId: id,
 		trackName: `Track ${id}`,
@@ -67,13 +56,11 @@ function makeTrack(
 		discNumber: 1,
 		albumId,
 		albumName: `Album ${albumId}`,
-		coverUrl: null,
-		sourceType: 'local',
 		format: 'flac',
 		duration: 200,
 		playedFrom: { kind: 'album', id: albumId },
 		...overrides
-	};
+	});
 }
 
 function soundTrack(

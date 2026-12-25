@@ -247,10 +247,17 @@ export function fakeApi(routes: FakeRoutes): FakeApi {
 			request ? request.url : input instanceof URL ? input.href : String(input),
 			globalThis.location?.origin ?? 'http://localhost'
 		);
-		for (const route of compiled) {
-			if (route.method !== method) continue;
-			const match = route.pattern.exec(url.pathname);
-			if (!match) continue;
+		const matchRoute = (wantMethod: string) => {
+			for (const route of compiled) {
+				if (route.method !== wantMethod) continue;
+				const match = route.pattern.exec(url.pathname);
+				if (match) return { route, match };
+			}
+			return undefined;
+		};
+		const hit = matchRoute(method) ?? (method === 'HEAD' ? matchRoute('GET') : undefined);
+		if (hit) {
+			const { route, match } = hit;
 			const params: Record<string, string> = {};
 			route.names.forEach((name, i) => {
 				params[name] = decodeURIComponent(match[i + 1] ?? '');
@@ -267,16 +274,19 @@ export function fakeApi(routes: FakeRoutes): FakeApi {
 			answered.push({ key: route.key, request: fake });
 			const handler = handlers.get(route.key);
 			const answer = typeof handler === 'function' ? await handler(fake) : handler;
-			if (!isReply(answer)) return jsonResponse(200, answer);
-			if (answer.body instanceof Blob) {
-				return new Response(answer.body, {
-					status: answer.status,
-					headers: { 'Content-Type': answer.body.type }
-				});
-			}
-			return typeof answer.body === 'string'
-				? new Response(answer.body, { status: answer.status })
-				: jsonResponse(answer.status, answer.body);
+			const response = !isReply(answer)
+				? jsonResponse(200, answer)
+				: answer.body instanceof Blob
+					? new Response(answer.body, {
+							status: answer.status,
+							headers: { 'Content-Type': answer.body.type }
+						})
+					: typeof answer.body === 'string'
+						? new Response(answer.body, { status: answer.status })
+						: jsonResponse(answer.status, answer.body);
+			return method === 'HEAD'
+				? new Response(null, { status: response.status, headers: response.headers })
+				: response;
 		}
 		unmatched.push(`${method} ${url.pathname}${url.search}`);
 		return jsonResponse(501, {

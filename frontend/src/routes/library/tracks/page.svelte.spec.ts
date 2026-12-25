@@ -10,40 +10,26 @@ vi.mock('$app/navigation', async () => ({
 }));
 
 import TracksPage from './+page.svelte';
+import { makeTrack, signInAs, type LibraryTrack } from '$lib/test/fixtures';
 import { testGoto, testPage } from '$lib/test/page.svelte';
 import { authStore } from '$lib/stores/authStore.svelte';
-import { toAuthUser } from '$lib/features/auth/queries/types';
 
 type TrackPage = RouteData<'GET /api/v3/library/tracks'>;
 
-function track(id: string, title: string, artist: string): TrackPage['items'][number] {
-	return {
+function track(id: string, title: string, artist: string): LibraryTrack {
+	return makeTrack({
 		id,
 		title,
 		album_id: `album-${id}`,
-		row_revision: 1,
 		album_title: `Album ${id}`,
 		artist_id: null,
 		artist_name: artist,
 		album_artist_id: null,
 		album_artist_name: artist,
-		disc_number: 1,
-		track_number: 1,
 		year: null,
-		genre: null,
 		duration_seconds: 200,
-		format: 'flac',
-		bit_rate: null,
-		sample_rate: null,
-		bit_depth: null,
-		channels: null,
-		file_size_bytes: 1024,
-		date_added: 1,
-		cover_available: false,
-		art_missing: false,
-		favorite: false,
-		place: 'yours'
-	};
+		art_missing: false
+	});
 }
 
 // The track list's format counts come from the library totals.
@@ -80,17 +66,7 @@ beforeEach(async () => {
 	queryClient.clear();
 	localStorage.clear();
 	testPage.url = new URL('http://localhost/library/tracks');
-	authStore.setUser(
-		toAuthUser({
-			id: 'user-1',
-			display_name: 'Someone',
-			role: 'user',
-			email: null,
-			avatar_url: null,
-			username: 'someone',
-			username_display: 'Someone'
-		})
-	);
+	signInAs('user');
 });
 
 describe('library tracks page', () => {

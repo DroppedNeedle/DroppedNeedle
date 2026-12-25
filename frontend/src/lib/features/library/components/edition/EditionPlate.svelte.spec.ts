@@ -1,29 +1,18 @@
 import { page } from 'vitest/browser';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { render } from 'vitest-browser-svelte';
 
-import { ApiError } from '$lib/api/errors';
 import type { components } from '$lib/api/v3/openapi';
 import type { AlbumView } from '$lib/features/library/queries/types';
+import { apiError, fakeApi, type FakeRoutes, type RouteData } from '$lib/test/api';
+import { signInAs } from '$lib/test/fixtures';
+import { renderWithQuery } from '$lib/test/render';
 
 type EditionStatus = components['schemas']['EditionStatusView'];
 type EditionPlan = components['schemas']['EditionPlanView'];
+type EditionChoice = components['schemas']['EditionChoiceView'];
+type EditionFetch = components['schemas']['EditionFetchView'];
 
 const h = vi.hoisted(() => ({
-	status: undefined as Record<string, unknown> | undefined,
-	plans: {} as Record<string, unknown>,
-	planErrors: {} as Record<string, unknown>,
-	editions: [] as unknown[],
-	choose: vi.fn(),
-	confirm: vi.fn(),
-	acquire: vi.fn(),
-	seal: vi.fn(),
-	leave: vi.fn(),
-	downloads: [] as unknown[],
-	latest: null as Record<string, unknown> | null,
-	cancel: vi.fn(),
-	isTrusted: true,
-	isAdmin: false,
 	url: new URL('http://localhost/album/group-1'),
 	goto: vi.fn()
 }));
@@ -36,120 +25,6 @@ vi.mock('$app/state', () => ({
 	}
 }));
 vi.mock('$app/navigation', () => ({ goto: h.goto }));
-vi.mock('$lib/stores/authStore.svelte', () => ({
-	authStore: {
-		user: { id: 'user-1' },
-		get isTrusted() {
-			return h.isTrusted;
-		},
-		get isAdmin() {
-			return h.isAdmin;
-		}
-	},
-	LAST_USER_ID_KEY: 'test:last-user'
-}));
-
-const mutation = (mutateAsync: () => unknown = vi.fn()) => ({ mutateAsync, isPending: false });
-
-vi.mock('$lib/features/library/queries/EditionQueries.svelte', () => ({
-	getAlbumEditionStatusQuery: (_user: () => string, getId: () => string) => ({
-		get data() {
-			return h.status ? { ...h.status, album_id: getId() } : undefined;
-		},
-		isPending: false,
-		isError: false,
-		error: null,
-		refetch: vi.fn()
-	}),
-	getEditionPlanQuery: (
-		_user: () => string,
-		_id: () => string,
-		getRelease: () => string | null
-	) => ({
-		get data() {
-			return h.plans[getRelease() ?? 'current'];
-		},
-		get error() {
-			return h.planErrors[getRelease() ?? 'current'] ?? null;
-		},
-		get isError() {
-			return Boolean(h.planErrors[getRelease() ?? 'current']);
-		},
-		get isPending() {
-			const key = getRelease() ?? 'current';
-			return !h.plans[key] && !h.planErrors[key];
-		},
-		refetch: vi.fn()
-	}),
-	getAlbumEditionsQuery: () => ({
-		get data() {
-			return { items: h.editions };
-		},
-		isLoading: false,
-		isError: false
-	}),
-	getEditionTracksQuery: () => ({ data: undefined, isPending: true, refetch: vi.fn() }),
-	createChooseAlbumEditionMutation: () => mutation((...args: unknown[]) => h.choose(...args)),
-	createConfirmAlbumEditionMutation: () => mutation((...args: unknown[]) => h.confirm(...args)),
-	createHandBackAlbumEditionMutation: () => mutation(),
-	createUndoAlbumEditionMutation: () => mutation(),
-	createAcquireEditionMutation: () => mutation((...args: unknown[]) => h.acquire(...args)),
-	getEditionFetchQuery: () => ({
-		get data() {
-			return { latest: h.latest };
-		}
-	}),
-	editionFetchLive: (edition: { state?: string } | null) =>
-		edition?.state === 'waiting' || edition?.state === 'fetching',
-	createPreviewEditionTagsMutation: () => mutation(),
-	getTagWriteQuery: () => ({ data: undefined, refetch: vi.fn() }),
-	createWriteEditionTagsMutation: () => mutation(),
-	createUndoTagWriteMutation: () => mutation(),
-	createRemoveEditionExtrasMutation: () => mutation(),
-	createMatchEditionFileMutation: () => mutation(),
-	createUnmatchEditionFileMutation: () => mutation(),
-	createSealCustomEditionMutation: () => mutation((...args: unknown[]) => h.seal(...args)),
-	createLeaveAlbumUnmanagedMutation: () => mutation((...args: unknown[]) => h.leave(...args)),
-	createMarkLooksWrongMutation: () => mutation(),
-	createClearLooksWrongMutation: () => mutation()
-}));
-vi.mock('$lib/features/downloads/queries/HeldQueries.svelte', () => ({
-	createImportHeldMutation: () => ({ mutate: vi.fn(), isPending: false })
-}));
-vi.mock('$lib/features/downloads/queries/DownloadQueries.svelte', () => ({
-	getAlbumDownloadsQuery: () => ({
-		get data() {
-			return { items: h.downloads };
-		}
-	})
-}));
-vi.mock('$lib/features/downloads/queries/DownloadMutations.svelte', () => ({
-	createCancelDownloadMutation: () => ({ mutate: h.cancel, isPending: false }),
-	createRetryDownloadMutation: () => ({ mutate: vi.fn(), isPending: false }),
-	createStopAutoRetryMutation: () => ({ mutate: vi.fn(), isPending: false }),
-	createTryNextSourceMutation: () => ({ mutate: vi.fn(), isPending: false })
-}));
-vi.mock('$lib/features/downloads/queries/DownloadSSE.svelte', () => ({
-	createDownloadStream: () => ({
-		start: vi.fn(),
-		stop: vi.fn(),
-		state: { progress: null, status: null, source: null, done: false }
-	})
-}));
-vi.mock('$lib/features/library/queries/LibraryQueries.svelte', () => ({
-	getLibraryAlbumDetailQuery: () => ({ data: undefined })
-}));
-vi.mock('$lib/features/library-management/queries/RemovalQueries.svelte', () => ({
-	getAlbumRemovalsQuery: () => ({ data: [] }),
-	createPutBackRemovalMutation: () => mutation(),
-	invalidateAlbumRemovals: () => Promise.resolve()
-}));
-vi.mock('$lib/features/library/queries/LibraryCatalogMutations.svelte', () => ({
-	createSetAlbumGroupingLockMutation: () => mutation()
-}));
-vi.mock('$lib/features/library/queries/LibraryEditionQueries.svelte', () => ({
-	getReleaseEditionSearchQuery: () => ({ data: undefined, isError: false, isFetching: false })
-}));
 vi.mock('$lib/media/AlbumImage.svelte', () => {
 	const Comp = function () {};
 	Comp.prototype = {};
@@ -158,7 +33,7 @@ vi.mock('$lib/media/AlbumImage.svelte', () => {
 
 import '../../../../../app.css';
 import { HomeQueryKeyFactory } from '$lib/queries/featureKeys';
-import { setQueryDataWithPersister } from '$lib/queries/QueryClient';
+import { queryClient, setQueryDataWithPersister } from '$lib/queries/QueryClient';
 import EditionPlate from './EditionPlate.svelte';
 
 function setDownloadSource(set_up: boolean): Promise<void> {
@@ -171,6 +46,7 @@ function setDownloadSource(set_up: boolean): Promise<void> {
 		localfiles: false,
 		navidrome: false,
 		plex: false,
+		sound_analysis: false,
 		youtube: false,
 		youtube_api: false
 	});
@@ -323,38 +199,70 @@ function edition(release: string, date: string, extra: Record<string, unknown> =
 	};
 }
 
+const DEFAULT_EDITIONS = [
+	edition('release-cd', '2019-05-01'),
+	edition('release-remaster', '2024-03-01', {
+		disambiguation: '5th anniversary remaster',
+		country: 'XW',
+		media_formats: ['Digital Media']
+	})
+];
+
+interface ServeOptions {
+	status?: EditionStatus;
+	plans?: Record<string, EditionPlan>;
+	latest?: EditionFetch | null;
+	routes?: FakeRoutes;
+}
+
+function serveEdition(options: ServeOptions = {}) {
+	const currentStatus = options.status ?? status();
+	const plans = options.plans ?? { current: cdPlan(), 'release-remaster': remasterPlan() };
+	const latest = options.latest ?? null;
+
+	return fakeApi({
+		'GET /api/v3/library/albums/{album_id}/edition': ({ params }) => ({
+			...currentStatus,
+			album_id: params.album_id
+		}),
+		'GET /api/v3/library/albums/{album_id}/edition/plan': ({ query }) => {
+			const key = query.get('release_mbid') ?? 'current';
+			const plan = plans[key];
+			if (!plan) return apiError(404, 'NOT_FOUND', `No plan for ${key}`);
+			return plan;
+		},
+		'GET /api/v3/albums/{album_id}/editions': {
+			items: DEFAULT_EDITIONS
+		} as unknown as RouteData<'GET /api/v3/albums/{album_id}/editions'>,
+		'GET /api/v3/albums/{album_id}/edition/acquire': () => ({ latest }),
+		'GET /api/v3/downloads/tasks': {
+			items: [],
+			page: 1,
+			page_size: 100,
+			total: 0,
+			has_more: false
+		} as unknown as RouteData<'GET /api/v3/downloads/tasks'>,
+		'GET /api/v3/library/albums/{album_id}/removals': { items: [] },
+		'GET /api/v3/library/albums/{id}':
+			copy as unknown as RouteData<'GET /api/v3/library/albums/{id}'>,
+		...options.routes
+	});
+}
+
 const sheet = () => page.getByRole('dialog', { name: 'Edition of Night Shift' });
 const plate = () => page.getByRole('button', { name: /^Edition: / });
 
 async function openSheet(): Promise<void> {
-	await render(EditionPlate, { copies: [copy], groupMbid: 'group-1' });
+	await renderWithQuery(EditionPlate, { copies: [copy], groupMbid: 'group-1' });
 	await plate().click();
 	await expect.element(sheet()).toBeVisible();
 }
 
 beforeEach(async () => {
 	await page.viewport(1280, 900);
-	h.status = status();
-	h.plans = { current: cdPlan(), 'release-remaster': remasterPlan() };
-	h.planErrors = {};
-	h.editions = [
-		edition('release-cd', '2019-05-01'),
-		edition('release-remaster', '2024-03-01', {
-			disambiguation: '5th anniversary remaster',
-			country: 'XW',
-			media_formats: ['Digital Media']
-		})
-	];
-	h.choose.mockReset();
-	h.acquire.mockReset();
-	h.seal.mockReset();
-	h.leave.mockReset();
-	h.downloads = [];
-	h.latest = null;
-	h.cancel.mockReset();
+	queryClient.clear();
+	signInAs('trusted', { id: 'user-1' });
 	await setDownloadSource(true);
-	h.isTrusted = true;
-	h.isAdmin = false;
 	h.url = new URL('http://localhost/album/group-1');
 	h.goto.mockReset();
 });
@@ -406,8 +314,8 @@ describe('the edition plate', () => {
 			'Nothing on MusicBrainz fits it yet'
 		]
 	])('reads right for an edition %s', async (_case, overrides, line1, chip, line2) => {
-		h.status = status(overrides as Partial<EditionStatus>);
-		await render(EditionPlate, { copies: [copy], groupMbid: 'group-1' });
+		serveEdition({ status: status(overrides as Partial<EditionStatus>) });
+		await renderWithQuery(EditionPlate, { copies: [copy], groupMbid: 'group-1' });
 
 		await expect.element(plate()).toHaveAccessibleName(new RegExp(`^Edition: ${line1}\\.`));
 		await expect.element(plate().getByText(line1, { exact: true })).toBeVisible();
@@ -416,21 +324,27 @@ describe('the edition plate', () => {
 	});
 
 	it('sets a warning apart by a spaced dot: "1 of 16 tracks · 15 missing"', async () => {
-		h.status = status({ state: 'chosen' });
 		const cd = cdPlan();
-		h.plans.current = {
-			...cd,
-			kept_count: 1,
-			missing_count: 15,
-			unowned_count: 15,
-			edition: { ...cd.edition, track_count: 16 }
-		} as EditionPlan;
-		await render(EditionPlate, { copies: [copy], groupMbid: 'group-1' });
+		serveEdition({
+			status: status({ state: 'chosen' }),
+			plans: {
+				current: {
+					...cd,
+					kept_count: 1,
+					missing_count: 15,
+					unowned_count: 15,
+					edition: { ...cd.edition, track_count: 16 }
+				} as EditionPlan,
+				'release-remaster': remasterPlan()
+			}
+		});
+		await renderWithQuery(EditionPlate, { copies: [copy], groupMbid: 'group-1' });
 
 		await expect.element(plate().getByText('1 of 16 tracks · 15 missing')).toBeVisible();
 	});
 
 	it('opens the sheet on the copy it shows', async () => {
+		serveEdition();
 		await openSheet();
 
 		await expect
@@ -443,27 +357,34 @@ describe('the edition plate', () => {
 describe('the edition sheet', () => {
 	it('offers "Use anyway" for an edition no file fits, and fetches nothing', async () => {
 		const remaster = remasterPlan();
-		h.plans['release-remaster'] = {
-			...remaster,
-			kept_count: 0,
-			missing_count: 4,
-			other_version_count: 0,
-			unowned_count: 4,
-			extra_count: 4,
-			files: remaster.files.map((file) => ({ ...file, fate: 'extra' })),
-			tracks: remaster.tracks.map((track) => ({ ...track, local_track_id: null }))
-		} as EditionPlan;
-		h.choose.mockResolvedValue({
-			album_id: 'local-1',
-			copy_join_blocked: null,
-			extra_track_ids: [],
-			joined_copy_count: 0,
-			joined_into_album_id: null,
-			missing_titles: [],
-			release_group_mbid: 'group-1',
-			release_mbid: 'release-remaster',
-			retag_files: [],
-			status: status({ release_mbid: 'release-remaster', state: 'unmatched' })
+		const api = serveEdition({
+			plans: {
+				current: cdPlan(),
+				'release-remaster': {
+					...remaster,
+					kept_count: 0,
+					missing_count: 4,
+					other_version_count: 0,
+					unowned_count: 4,
+					extra_count: 4,
+					files: remaster.files.map((file) => ({ ...file, fate: 'extra' })),
+					tracks: remaster.tracks.map((track) => ({ ...track, local_track_id: null }))
+				} as EditionPlan
+			},
+			routes: {
+				'PUT /api/v3/library/albums/{album_id}/edition': {
+					album_id: 'local-1',
+					copy_join_blocked: null,
+					extra_track_ids: [],
+					joined_copy_count: 0,
+					joined_into_album_id: null,
+					missing_titles: [],
+					release_group_mbid: 'group-1',
+					release_mbid: 'release-remaster',
+					retag_files: [],
+					status: status({ release_mbid: 'release-remaster', state: 'unmatched' })
+				} as unknown as EditionChoice
+			}
 		});
 		await openSheet();
 		await sheet()
@@ -475,16 +396,27 @@ describe('the edition sheet', () => {
 			.not.toBeInTheDocument();
 		await sheet().getByRole('button', { name: 'Use anyway' }).click();
 
-		expect(h.choose).toHaveBeenCalledWith(
-			expect.objectContaining({ releaseMbid: 'release-remaster', useAnyway: true })
-		);
-		expect(h.acquire).not.toHaveBeenCalled();
+		await expect
+			.poll(() => api.calls('PUT /api/v3/library/albums/{album_id}/edition'))
+			.toHaveLength(1);
+		expect(api.calls('PUT /api/v3/library/albums/{album_id}/edition')[0]?.body).toEqual({
+			release_mbid: 'release-remaster',
+			expected_identity_revision: 2,
+			use_anyway: true
+		});
+		expect(api.calls('POST /api/v3/albums/{album_id}/edition/acquire')).toHaveLength(0);
 		await expect.element(sheet()).toBeVisible();
 	});
 
 	it('says MusicBrainz is not answering, offers Retry and holds "Use this edition"', async () => {
-		delete h.plans['release-remaster'];
-		h.planErrors = { 'release-remaster': new ApiError(503, 'Service unavailable', 'UPSTREAM') };
+		serveEdition({
+			routes: {
+				'GET /api/v3/library/albums/{album_id}/edition/plan': ({ query }) =>
+					query.get('release_mbid') === 'release-remaster'
+						? apiError(503, 'UPSTREAM', 'Service unavailable')
+						: cdPlan()
+			}
+		});
 		await openSheet();
 		await sheet()
 			.getByRole('button', { name: /5th anniversary remaster/ })
@@ -510,36 +442,50 @@ describe('making your copy the chosen edition', () => {
 		release_mbid: 'release-remaster',
 		retag_files: [],
 		status: status({ release_mbid: 'release-remaster', state: 'chosen' })
-	};
+	} as unknown as EditionChoice;
 
-	async function pickRemaster(): Promise<void> {
-		h.plans['release-remaster'] = gapPlan();
-		h.choose.mockResolvedValue(chosenRemaster);
+	async function pickRemaster(options: ServeOptions = {}) {
+		const api = serveEdition({
+			plans: { current: cdPlan(), 'release-remaster': gapPlan() },
+			...options,
+			routes: {
+				'PUT /api/v3/library/albums/{album_id}/edition': chosenRemaster,
+				...options.routes
+			}
+		});
 		await openSheet();
 		await sheet()
 			.getByRole('button', { name: /5th anniversary remaster/ })
 			.click();
+		return api;
 	}
 
 	it('gets the missing tracks and replaces your versions by itself, with each track live in Next steps', async () => {
-		h.acquire.mockResolvedValue({
-			status: 'started',
-			message: "Downloading the 1 missing track of this edition and 1 in this edition's version.",
-			task_id: 'task-1'
+		const api = await pickRemaster({
+			latest: {
+				task_id: 'task-1',
+				release_mbid: 'release-remaster',
+				state: 'fetching',
+				tracks: [
+					{ disc: 1, position: 2, state: 'fetching' },
+					{ disc: 1, position: 5, state: 'waiting' }
+				],
+				replace_versions: true,
+				can_retry: false,
+				can_stop: true
+			} as EditionFetch,
+			routes: {
+				'POST /api/v3/albums/{album_id}/edition/acquire': {
+					status: 'started',
+					message:
+						"Downloading the 1 missing track of this edition and 1 in this edition's version.",
+					task_id: 'task-1'
+				},
+				'POST /api/v3/downloads/tasks/{task_id}/cancel': {
+					status: 'cancelled'
+				} as unknown as RouteData<'POST /api/v3/downloads/tasks/{task_id}/cancel'>
+			}
 		});
-		h.latest = {
-			task_id: 'task-1',
-			release_mbid: 'release-remaster',
-			state: 'fetching',
-			tracks: [
-				{ disc: 1, position: 2, state: 'fetching' },
-				{ disc: 1, position: 5, state: 'waiting' }
-			],
-			replace_versions: true,
-			can_retry: false,
-			can_stop: true
-		};
-		await pickRemaster();
 		await expect
 			.element(sheet().getByRole('checkbox', { name: 'Get the 1 missing track' }))
 			.toBeChecked();
@@ -555,31 +501,44 @@ describe('making your copy the chosen edition', () => {
 		const fetching = sheet().getByRole('list', { name: 'Tracks being fetched' });
 		await expect.element(fetching.getByRole('listitem').nth(0)).toHaveTextContent(/Fetching/);
 		await expect.element(fetching.getByRole('listitem').nth(1)).toHaveTextContent(/Waiting/);
-		expect(h.acquire).toHaveBeenCalledWith({
-			mbid: 'group-1',
-			copyId: 'local-1',
-			replaceVersions: true
-		});
+		const acquireCall = api.calls('POST /api/v3/albums/{album_id}/edition/acquire')[0];
+		expect(acquireCall?.params).toEqual({ album_id: 'group-1' });
+		expect(acquireCall?.query.get('album_id')).toBe('local-1');
+		expect(acquireCall?.query.get('replace_versions')).toBe('true');
+
 		await sheet().getByRole('button', { name: 'Stop' }).click();
-		expect(h.cancel).toHaveBeenCalledWith('task-1');
+		await expect
+			.poll(() => api.calls('POST /api/v3/downloads/tasks/{task_id}/cancel'))
+			.toHaveLength(1);
+		expect(api.calls('POST /api/v3/downloads/tasks/{task_id}/cancel')[0]?.params).toEqual({
+			task_id: 'task-1'
+		});
 	});
 
 	it("shows a failed fetch's tracks when the sheet opens, and Retry asks the same way again", async () => {
-		h.status = status({ release_mbid: 'release-remaster', state: 'chosen' });
-		h.plans.current = gapPlan();
-		h.latest = {
-			task_id: 'task-1',
-			release_mbid: 'release-remaster',
-			state: 'failed',
-			tracks: [
-				{ disc: 1, position: 2, state: 'landed' },
-				{ disc: 1, position: 5, state: 'failed' }
-			],
-			replace_versions: false,
-			can_retry: true,
-			can_stop: false
-		};
-		h.acquire.mockResolvedValue({ status: 'started', message: 'Downloading.', task_id: 'task-2' });
+		const api = serveEdition({
+			status: status({ release_mbid: 'release-remaster', state: 'chosen' }),
+			plans: { current: gapPlan(), 'release-remaster': gapPlan() },
+			latest: {
+				task_id: 'task-1',
+				release_mbid: 'release-remaster',
+				state: 'failed',
+				tracks: [
+					{ disc: 1, position: 2, state: 'landed' },
+					{ disc: 1, position: 5, state: 'failed' }
+				],
+				replace_versions: false,
+				can_retry: true,
+				can_stop: false
+			} as EditionFetch,
+			routes: {
+				'POST /api/v3/albums/{album_id}/edition/acquire': {
+					status: 'started',
+					message: 'Downloading.',
+					task_id: 'task-2'
+				}
+			}
+		});
 		await openSheet();
 
 		await expect.element(sheet().getByText("1 track couldn't be downloaded.")).toBeVisible();
@@ -592,16 +551,25 @@ describe('making your copy the chosen edition', () => {
 			.toHaveTextContent(/Harbour Lights.*Failed/);
 		await expect.element(sheet().getByRole('button', { name: 'Stop' })).not.toBeInTheDocument();
 		await sheet().getByRole('button', { name: 'Retry' }).click();
-		expect(h.acquire).toHaveBeenCalledWith({
-			mbid: 'group-1',
-			copyId: 'local-1',
-			replaceVersions: false
-		});
+		await expect
+			.poll(() => api.calls('POST /api/v3/albums/{album_id}/edition/acquire'))
+			.toHaveLength(1);
+		const retryCall = api.calls('POST /api/v3/albums/{album_id}/edition/acquire')[0];
+		expect(retryCall?.params).toEqual({ album_id: 'group-1' });
+		expect(retryCall?.query.get('album_id')).toBe('local-1');
+		expect(retryCall?.query.get('replace_versions')).toBe('false');
 	});
 
 	it('leaves your versions alone with the second toggle off', async () => {
-		h.acquire.mockResolvedValue({ status: 'started', message: 'Downloading.', task_id: null });
-		await pickRemaster();
+		const api = await pickRemaster({
+			routes: {
+				'POST /api/v3/albums/{album_id}/edition/acquire': {
+					status: 'started',
+					message: 'Downloading.',
+					task_id: null
+				}
+			}
+		});
 		await sheet()
 			.getByRole('checkbox', { name: 'Replace 1 track you have in another version' })
 			.click();
@@ -609,18 +577,23 @@ describe('making your copy the chosen edition', () => {
 		await sheet().getByRole('button', { name: 'Use this edition' }).click();
 
 		await expect.element(sheet().getByText('Downloading.')).toBeVisible();
-		expect(h.acquire).toHaveBeenCalledWith(expect.objectContaining({ replaceVersions: false }));
+		expect(
+			api.calls('POST /api/v3/albums/{album_id}/edition/acquire')[0]?.query.get('replace_versions')
+		).toBe('false');
 	});
 
 	it('with no download source still asks, and says the download waits for one', async () => {
 		await setDownloadSource(false);
-		h.acquire.mockResolvedValue({
-			status: 'started',
-			message:
-				'No download source is set up, so this edition waits. It starts by itself once Soulseek, Usenet or a plugin source is saved.',
-			task_id: null
+		const api = await pickRemaster({
+			routes: {
+				'POST /api/v3/albums/{album_id}/edition/acquire': {
+					status: 'started',
+					message:
+						'No download source is set up, so this edition waits. It starts by itself once Soulseek, Usenet or a plugin source is saved.',
+					task_id: null
+				}
+			}
 		});
-		await pickRemaster();
 		await expect
 			.element(sheet().getByRole('checkbox', { name: 'Get the 1 missing track' }))
 			.toBeChecked();
@@ -631,14 +604,28 @@ describe('making your copy the chosen edition', () => {
 		await expect
 			.element(sheet().getByText('Ask an admin to set up a download source.'))
 			.toBeVisible();
-		expect(h.acquire).toHaveBeenCalledWith(expect.objectContaining({ replaceVersions: true }));
+		expect(
+			api.calls('POST /api/v3/albums/{album_id}/edition/acquire')[0]?.query.get('replace_versions')
+		).toBe('true');
 	});
 
 	it("shows a refused download's reason with Try again, and the choice stands", async () => {
-		h.acquire.mockRejectedValueOnce(
-			new ApiError(400, 'There is not enough free disk space for these downloads.', 'BAD_REQUEST')
-		);
-		await pickRemaster();
+		let attempts = 0;
+		const api = await pickRemaster({
+			routes: {
+				'POST /api/v3/albums/{album_id}/edition/acquire': () => {
+					attempts += 1;
+					if (attempts === 1) {
+						return apiError(
+							400,
+							'BAD_REQUEST',
+							'There is not enough free disk space for these downloads.'
+						);
+					}
+					return { status: 'started', message: 'Downloading.', task_id: null };
+				}
+			}
+		});
 
 		await sheet().getByRole('button', { name: 'Use this edition' }).click();
 
@@ -652,10 +639,9 @@ describe('making your copy the chosen edition', () => {
 		await expect
 			.element(sheet().getByText('This is your edition now: 5th anniversary remaster'))
 			.toBeVisible();
-		h.acquire.mockResolvedValueOnce({ status: 'started', message: 'Downloading.', task_id: null });
 		await sheet().getByRole('button', { name: 'Try again' }).click();
 		await expect.element(sheet().getByText('Downloading.')).toBeVisible();
-		expect(h.acquire).toHaveBeenCalledTimes(2);
+		expect(api.calls('POST /api/v3/albums/{album_id}/edition/acquire')).toHaveLength(2);
 	});
 });
 
@@ -663,9 +649,18 @@ describe('when none of the editions is right', () => {
 	const noneRight = () => sheet().getByRole('region', { name: 'None of these is right' });
 
 	it('keeps the files as they are under the selected edition, for an admin', async () => {
-		h.isAdmin = true;
-		h.status = status({ undo_available: true });
-		h.seal.mockResolvedValue({});
+		signInAs('admin', { id: 'user-1' });
+		const api = serveEdition({
+			status: status({ undo_available: true }),
+			routes: {
+				'POST /api/v3/library/albums/{album_id}/edition/custom': status({
+					edition_kind: 'custom',
+					release_mbid: null,
+					state: 'chosen',
+					undo_available: true
+				})
+			}
+		});
 		await openSheet();
 		await sheet()
 			.getByRole('button', { name: /5th anniversary remaster/ })
@@ -680,13 +675,16 @@ describe('when none of the editions is right', () => {
 			.toBeVisible();
 		await noneRight().getByRole('button', { name: 'Keep your own track list' }).click();
 
-		expect(h.seal).toHaveBeenCalledWith(
-			expect.objectContaining({
-				localId: 'local-1',
-				releaseMbid: 'release-remaster',
-				identityRevision: 2
-			})
-		);
+		await expect
+			.poll(() => api.calls('POST /api/v3/library/albums/{album_id}/edition/custom'))
+			.toHaveLength(1);
+		expect(api.calls('POST /api/v3/library/albums/{album_id}/edition/custom')[0]?.params).toEqual({
+			album_id: 'local-1'
+		});
+		expect(api.calls('POST /api/v3/library/albums/{album_id}/edition/custom')[0]?.body).toEqual({
+			release_mbid: 'release-remaster',
+			expected_identity_revision: 2
+		});
 		await expect
 			.element(noneRight().getByText('Your own track list is the edition now.'))
 			.toBeVisible();
@@ -694,19 +692,27 @@ describe('when none of the editions is right', () => {
 	});
 
 	it('leaves the album unmanaged, showing a refusal in place', async () => {
-		h.isAdmin = true;
-		h.leave.mockRejectedValue(
-			new ApiError(409, 'The album changed since this was shown.', 'STALE_REVISION', {
-				action: 'Look again.'
-			})
-		);
+		signInAs('admin', { id: 'user-1' });
+		const api = serveEdition({
+			routes: {
+				'POST /api/v3/library/albums/{album_id}/edition/leave-unmanaged': apiError(
+					409,
+					'STALE_REVISION',
+					'The album changed since this was shown.',
+					{ action: 'Look again.' }
+				)
+			}
+		});
 		await openSheet();
 
 		await noneRight().getByRole('button', { name: 'Leave this album unmanaged' }).click();
 
-		expect(h.leave).toHaveBeenCalledWith(
-			expect.objectContaining({ localId: 'local-1', identityRevision: 2 })
-		);
+		await expect
+			.poll(() => api.calls('POST /api/v3/library/albums/{album_id}/edition/leave-unmanaged'))
+			.toHaveLength(1);
+		expect(
+			api.calls('POST /api/v3/library/albums/{album_id}/edition/leave-unmanaged')[0]?.body
+		).toEqual({ expected_identity_revision: 2 });
 		await expect
 			.element(noneRight().getByRole('alert'))
 			.toHaveTextContent('The album changed since this was shown. Look again.');
@@ -715,6 +721,7 @@ describe('when none of the editions is right', () => {
 
 describe('multi-copy labels and immediate join in the edition sheet', () => {
 	it('distinguishes copies in the "Which copy?" dropdown by edition, track count, format, and sample track', async () => {
+		serveEdition();
 		const copyOne = {
 			...copy,
 			id: 'local-1',
@@ -735,7 +742,7 @@ describe('multi-copy labels and immediate join in the edition sheet', () => {
 			edition_label: '2018 · US · CD · 20th anniversary',
 			sample_track_title: 'Alcohol'
 		} as AlbumView;
-		render(EditionPlate, { copies: [copyOne, copyTwo], groupMbid: 'group-1' });
+		await renderWithQuery(EditionPlate, { copies: [copyOne, copyTwo], groupMbid: 'group-1' });
 		await plate().click();
 
 		const stuntSheet = page.getByRole('dialog', { name: 'Edition of Stunt' });
@@ -753,25 +760,33 @@ describe('multi-copy labels and immediate join in the edition sheet', () => {
 	it('switches to the surviving copy and shows the join callout when choosing joins copies immediately', async () => {
 		const copyTwo = { ...copy, id: 'local-2', title: 'Night Shift' } as AlbumView;
 		const oncopychange = vi.fn();
-		h.plans['release-remaster'] = remasterPlan();
-		h.choose.mockResolvedValue({
-			album_id: 'local-1',
-			copy_join_blocked: null,
-			extra_track_ids: [],
-			joined_copy_count: 1,
-			joined_into_album_id: 'local-1',
-			missing_titles: [],
-			release_group_mbid: 'group-1',
-			release_mbid: 'release-remaster',
-			retag_files: [],
-			status: status({
-				album_id: 'local-1',
-				release_mbid: 'release-remaster',
-				state: 'chosen',
-				undo_available: false
-			})
+		serveEdition({
+			routes: {
+				'PUT /api/v3/library/albums/{album_id}/edition': {
+					album_id: 'local-1',
+					copy_join_blocked: null,
+					extra_track_ids: [],
+					joined_copy_count: 1,
+					joined_into_album_id: 'local-1',
+					missing_titles: [],
+					release_group_mbid: 'group-1',
+					release_mbid: 'release-remaster',
+					retag_files: [],
+					status: status({
+						album_id: 'local-1',
+						release_mbid: 'release-remaster',
+						state: 'chosen',
+						undo_available: false
+					})
+				} as unknown as EditionChoice,
+				'POST /api/v3/albums/{album_id}/edition/acquire': {
+					status: 'started',
+					message: 'Downloading.',
+					task_id: null
+				}
+			}
 		});
-		render(EditionPlate, {
+		await renderWithQuery(EditionPlate, {
 			copies: [copyTwo, copy],
 			groupMbid: 'group-1',
 			oncopychange
