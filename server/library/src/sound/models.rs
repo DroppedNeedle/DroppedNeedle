@@ -512,12 +512,15 @@ pub struct SoundStatusCounts {
 /// Interned artist entry inside [`super::SoundIndex`].
 #[derive(Debug, Clone)]
 pub struct SoundArtist {
-    /// Interning key (`"artist:<id>"` or `"name:<folded>"`).
+    /// Interning key (`"artist:<id>"`, `"artist:<id>:<tokens>"`, or `"name:<folded>"`).
     pub key: String,
     /// Display name.
     pub name: String,
     /// Lowercased MusicBrainz artist id, when known.
     pub mbid: Option<String>,
+    /// Interned normalized artist token ids split on `;` and featuring markers
+    /// (never `&`) so collaborations share tokens with solo credits.
+    pub(crate) token_ids: Vec<u32>,
 }
 
 /// Interned album entry inside [`super::SoundIndex`].
@@ -539,6 +542,9 @@ pub struct SoundAlbum {
     pub total_tracks: u32,
     /// True when `local_album_artwork` has no row for this album.
     pub art_missing: bool,
+    /// Dense index into `SoundIndex::tracks` of the first analysed track by
+    /// `(disc_number, track_number, track_id)`, for O(1) map inspection.
+    pub sample_track_pos: Option<u32>,
 }
 
 /// Compact per-track record inside [`super::SoundIndex`].
@@ -546,8 +552,6 @@ pub struct SoundAlbum {
 pub struct SoundTrack {
     /// The library track.
     pub track_id: String,
-    /// Its first credited artist's MusicBrainz id, lowercased, when known.
-    pub artist_mbid: Option<String>,
     /// Its recording's MusicBrainz id, lowercased, when known.
     pub(crate) recording: Option<String>,
     /// Its title folded for comparing versions.
@@ -560,10 +564,10 @@ pub struct SoundTrack {
     pub duration_s: u16,
     /// 14-bit bitmask of [`CuratedSoundTag`]s matching `library_track_sound_tags`.
     pub curated_mask: u16,
-    /// Track number when > 0.
-    pub track_number: Option<i64>,
-    /// Disc number when > 0.
-    pub disc_number: Option<i64>,
+    /// Track number (`0` = unknown, capped at `u16::MAX`).
+    pub track_number: u16,
+    /// Disc number (`0` = unknown, capped at `u16::MAX`).
+    pub disc_number: u16,
     /// Its strongest tags, strongest first.
     pub(crate) top_tags: [u8; TOP_TAGS],
 }

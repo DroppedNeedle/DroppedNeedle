@@ -945,10 +945,10 @@ async fn scout_respects_may_play_and_feedback() {
         "wide gap should yield 1..=3 bridge picks: {body}"
     );
     assert!(
-        bridge_picks[0]["trace"]
-            .as_str()
-            .is_some_and(|t| t.starts_with("Bridge ")),
-        "{body}"
+        bridge_picks[0]["trace"].as_str().is_some_and(|t| {
+            t.starts_with("Bridge 1/") && t.ends_with('%') && t.matches(" · ").count() == 1
+        }),
+        "bridge trace should be crisp 'Bridge step/total · smooth%': {body}"
     );
 
     // 5. Freeze + min_rating pre-filter (excludes 1-star t_lowrated and rested t_rested).
@@ -1022,7 +1022,7 @@ async fn scout_respects_may_play_and_feedback() {
         deep_ids.contains(&"t_deep"),
         "expected unplayed t_deep: {body}"
     );
-    assert_eq!(body["picks"][0]["trace"], json!("Unplayed · matches feel"));
+    assert_eq!(body["picks"][0]["trace"], json!("Unplayed · very close"));
 
     // 6b. Deep Cut fallback pool (0.15 < d <= 0.25): when closer tracks (d <= 0.15)
     //     are all played (t_smooth) or below min_rating (t_lowrated), unplayed
@@ -1477,6 +1477,219 @@ async fn scout_respects_may_play_and_feedback() {
     assert!(
         !by_ear.iter().any(|it| it["track_id"] == "t_rested"),
         "by_ear suggestions must exclude rested tracks: {body}"
+    );
+
+    // 14. Queue DJ quality upgrades:
+    //     - Lineage symmetric 2-hop (Solo -> Band -> Bandmate) + d <= 0.25 ceiling
+    //     - Scout Tier 3 d <= 0.25 ceiling (never queues unrelated server tracks)
+    //     - Scout Tier 2 acoustic Daily Mix ranking + real-track preference over album fallback
+    let ada_dj_id = ada.user_id.clone();
+    let mb_mate = "10000000-0000-4000-8000-000000000010";
+    let mb_mate_far = "10000000-0000-4000-8000-000000000011";
+    let rg_far_mix = "20000000-0000-4000-8000-000000000020";
+    let rg_near_mix = "20000000-0000-4000-8000-000000000021";
+    let mb_far_mix_artist = "10000000-0000-4000-8000-000000000020";
+    let mb_near_mix_artist = "10000000-0000-4000-8000-000000000021";
+
+    app.seed_tx(move |tx| -> Result<(), rusqlite::Error> {
+        // Close bandmate (15 deg, d ~ 0.0014 from t_member at 12 deg) and far bandmate (88 deg, d > 0.25).
+        insert_album_track(
+            tx,
+            "ar_mate",
+            "Bandmate Close",
+            Some(mb_mate),
+            "al_mate",
+            "Bandmate Album",
+            None,
+            "t_mate",
+            "Bandmate Song",
+            1,
+            1,
+            210.0,
+            15.0,
+            &[(28, 200)],
+        )?;
+        insert_album_track(
+            tx,
+            "ar_mate_far",
+            "Bandmate Far",
+            Some(mb_mate_far),
+            "al_mate_far",
+            "Bandmate Far Album",
+            None,
+            "t_mate_far",
+            "Bandmate Far Song",
+            1,
+            1,
+            210.0,
+            88.0,
+            &[(29, 210)],
+        )?;
+        // Unowned server track far away (85 deg -> d = 0.91 > 0.25 from t_seed).
+        insert_album_track(
+            tx,
+            "ar_srv_far",
+            "Server Far Artist",
+            None,
+            "al_srv_far",
+            "Server Far Album",
+            None,
+            "t_srv_far",
+            "Server Far Track",
+            1,
+            1,
+            210.0,
+            85.0,
+            &[(29, 210)],
+        )?;
+        for alb in ["al_mate", "al_mate_far"] {
+            tx.execute(
+                "INSERT INTO library_user_albums (user_id, local_album_id, state, changed_at) \
+                 VALUES (?1, ?2, 'added', 1000)",
+                rusqlite::params![&ada_dj_id, alb],
+            )?;
+        }
+        // Symmetric 2-hop links: Solo (mb_member) -Forward-> Band (mb_seed) -Backward-> Bandmates.
+        tx.execute(
+            "INSERT INTO catalog_band_links \
+             (artist_mbid, position, kind, direction, linked_mbid, linked_name, ended) \
+             VALUES (?1, 0, 'member_of_band', 'forward', ?2, 'Seed Band', 0)",
+            rusqlite::params![mb_member, mb_seed],
+        )?;
+        tx.execute(
+            "INSERT INTO catalog_band_links \
+             (artist_mbid, position, kind, direction, linked_mbid, linked_name, ended) \
+             VALUES (?1, 1, 'member_of_band', 'backward', ?2, 'Bandmate Close', 0), \
+                    (?1, 2, 'member_of_band', 'backward', ?3, 'Bandmate Far', 0)",
+            rusqlite::params![mb_seed, mb_mate, mb_mate_far],
+        )?;
+
+        // Two kept Daily Mixes for ada:
+        // - mix_0 (far, 85 deg via t_far) lists New track "Far Mix Song"
+        // - mix_1 (near, 5 deg via t_smooth) lists New track "Near Mix Song"
+        let reason_json = r#"{"kind":"your_artists","line":"Close to Seed Band.","artists":[]}"#;
+        tx.execute(
+            "INSERT INTO catalog_mixes \
+             (id, user_id, mix_no, day, built_at, name, group_anchor_mbid, named_artists, yours_count, new_count) \
+             VALUES ('mix_far', ?1, 0, '2026-12-25', ?2, 'Far Mix', ?3, '[]', 1, 1), \
+                    ('mix_near', ?1, 1, '2026-12-25', ?2, 'Near Mix', ?3, '[]', 1, 1)",
+            rusqlite::params![&ada_dj_id, now_ms, mb_seed],
+        )?;
+        tx.execute(
+            "INSERT INTO catalog_mix_tracks \
+             (mix_id, position, kind, local_track_id, recording_mbid, release_group_mbid, title, \
+              artist_name, artist_mbid, album_title, reason) \
+             VALUES ('mix_far', 0, 'artist', 't_far', NULL, NULL, 'Far Destination', 'Far Artist', NULL, 'Far Album', NULL), \
+                    ('mix_far', 1, 'new', NULL, NULL, ?1, 'Far Mix Song', 'Far Mix Artist', ?2, 'Far Mix Album', ?5), \
+                    ('mix_near', 0, 'artist', 't_smooth', NULL, NULL, 'Smooth Song', 'Smooth Artist', NULL, 'Smooth Album', NULL), \
+                    ('mix_near', 1, 'new', NULL, NULL, ?3, 'Near Mix Song', 'Near Mix Artist', ?4, 'Near Mix Album', ?5)",
+            rusqlite::params![
+                rg_far_mix,
+                mb_far_mix_artist,
+                rg_near_mix,
+                mb_near_mix_artist,
+                reason_json,
+            ],
+        )?;
+        Ok(())
+    })
+    .await
+    .expect("seed dj quality upgrades");
+
+    // 14a. Lineage symmetric 2-hop (Solo -> Band -> Bandmate) picks close bandmate and drops far (d > 0.25).
+    let (status, body) = api(
+        &app,
+        &ada.authorization,
+        "POST",
+        "/api/v3/sound/dj/picks",
+        Some(json!({
+            "mode": "lineage",
+            "current_track_id": "t_member",
+            "exclude_track_ids": ["t_seed"],
+            "limit": 4
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let lin_ids: Vec<&str> = body["picks"]
+        .as_array()
+        .expect("lineage picks")
+        .iter()
+        .filter_map(|p| p["track"]["track_id"].as_str())
+        .collect();
+    assert_eq!(
+        lin_ids,
+        vec!["t_mate"],
+        "symmetric 2-hop must find close bandmate and drop d > 0.25 bandmate: {body}"
+    );
+    assert_eq!(body["picks"][0]["trace"], json!("Via Seed Band"));
+
+    // 14b. Scout Tier 3 distance cap: far unowned server track (d = 0.91 > 0.25) is excluded!
+    let (status, body) = api(
+        &app,
+        &ada.authorization,
+        "POST",
+        "/api/v3/sound/dj/picks",
+        Some(json!({
+            "mode": "scout",
+            "current_track_id": "t_seed",
+            "exclude_track_ids": ["t_srv_ok", "t_srv_pl"],
+            "include_previews": false,
+            "limit": 4
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let scout_t3_ids: Vec<&str> = body["picks"]
+        .as_array()
+        .expect("scout t3 picks")
+        .iter()
+        .filter_map(|p| p["track"]["track_id"].as_str())
+        .collect();
+    assert!(
+        !scout_t3_ids.contains(&"t_srv_far"),
+        "Scout Tier 3 must cap distance at d <= 0.25: {body}"
+    );
+
+    // 14c. Scout Tier 2 acoustic Daily Mix ranking & real-track preference:
+    //      Even though mix_far is mix_no=0 and mix_near is mix_no=1, scouting from
+    //      t_seed (0 deg) picks "Near Mix Song" FIRST and excludes bare album fallback
+    //      "Fresh Horizon" while real track candidates exist!
+    let (status, body) = api(
+        &app,
+        &ada.authorization,
+        "POST",
+        "/api/v3/sound/dj/picks",
+        Some(json!({
+            "mode": "scout",
+            "current_track_id": "t_seed",
+            "include_previews": true,
+            "limit": 4
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let scout_titles: Vec<&str> = body["picks"]
+        .as_array()
+        .expect("scout mix picks")
+        .iter()
+        .filter_map(|p| p["discover"]["title"].as_str())
+        .collect();
+    assert_eq!(
+        scout_titles.first().copied(),
+        Some("Near Mix Song"),
+        "Scout must rank acoustically closest Daily Mix first: {body}"
+    );
+    assert!(
+        !scout_titles.contains(&"Fresh Horizon"),
+        "Scout must not mix in bare release-group album titles when real track candidates exist: {body}"
+    );
+
+    // Zero outbound HTTP calls across all new DJ assertions too!
+    assert_eq!(
+        outbound_hits.load(Ordering::SeqCst),
+        hits_before_dj,
+        "POST /api/v3/sound/dj/picks must still make ZERO outbound HTTP calls"
     );
 
     trap_handle.abort();

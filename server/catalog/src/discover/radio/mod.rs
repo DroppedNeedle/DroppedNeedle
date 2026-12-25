@@ -1112,7 +1112,11 @@ impl LiveRadio {
             // artists the station itself grows from.
             let own: HashSet<String> = seeds
                 .iter()
-                .filter_map(|seed| index.track(&seed.track_id)?.artist_mbid.clone())
+                .filter_map(|seed| {
+                    index
+                        .track_artist_mbid(index.track(&seed.track_id)?)
+                        .map(str::to_owned)
+                })
                 .collect();
             let hidden_artist =
                 |artist: &str| !own.contains(artist) && feedback.hides_artist(Some(artist));

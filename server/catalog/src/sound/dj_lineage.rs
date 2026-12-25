@@ -10,7 +10,8 @@ use droppedneedle_library::sound::{SoundIndex, SoundViewScope};
 use rusqlite::params;
 
 use super::dj::{
-    BOUNDED_CANDIDATE_POOL, clip_trace, local_pick_kind, rated_below, short_label, unit_distance,
+    BOUNDED_CANDIDATE_POOL, clip_trace, local_pick_kind, rated_below, short_label, skit_penalty,
+    unit_distance,
 };
 use super::map::hydrate_tracks;
 use super::models::{DjPick, DjPicksRequest, DjPicksResponse, QueueDjMode};
@@ -18,11 +19,15 @@ use super::{SoundApiError, SoundDeps, sql};
 use crate::discover::listening::band_links::{BandLinkKind, LinkDirection};
 use crate::discover::skips::SkipProfile;
 
+/// Cosine-distance ceiling for `Lineage` DJ picks so unrelated tracks never slip in.
+const LINEAGE_MAX_DIST: f32 = 0.25;
 /// Cosine-distance penalty for ended band links in `Lineage` DJ.
 const LINEAGE_ENDED_PENALTY: f32 = 0.04;
-/// Maximum 1-hop members on a band before skipping 2-hop member expansion.
+/// Per-rank distance weighting step for `catalog_artist_neighbours` fallback.
+const LINEAGE_NEIGHBOUR_RANK_STEP: f32 = 0.003;
+/// Maximum 1-hop members or bands before skipping 2-hop expansion.
 const LINEAGE_MAX_MEMBERS_FOR_2HOP: usize = 12;
-/// Maximum 1-hop members queried in the batched 2-hop band-link lookup.
+/// Maximum 1-hop bridges per direction queried in the batched 2-hop band-link lookup.
 const LINEAGE_2HOP_MEMBER_CAP: usize = 8;
 /// Maximum ListenBrainz Labs neighbours inspected by `Lineage` fallback.
 const LINEAGE_NEIGHBOUR_CAP: i64 = 30;
@@ -33,6 +38,7 @@ struct LineageArtist {
     trace: String,
     ended: bool,
     hop: u8,
+    rank_penalty: f32,
 }
 
 /// Fetch PK-indexed `catalog_band_links` rows for a bounded list of lowercased
@@ -79,11 +85,10 @@ pub(super) async fn lineage_picks(
     };
     let album_artist = index.artist(index.album(cur_track.album_idx).artist_idx);
     let track_artist = index.artist(cur_track.artist_idx);
-    let Some(seed_mbid) = cur_track
-        .artist_mbid
-        .clone()
-        .or_else(|| track_artist.mbid.clone())
-        .or_else(|| album_artist.mbid.clone())
+    let Some(seed_mbid) = index
+        .track_artist_mbid(cur_track)
+        .or_else(|| album_artist.mbid.as_deref())
+        .map(str::to_owned)
     else {
         return Ok(DjPicksResponse {
             mode: QueueDjMode::Lineage,
@@ -102,6 +107,7 @@ pub(super) async fn lineage_picks(
     let hop1 = read_band_links(deps, std::slice::from_ref(&seed_mbid)).await?;
     let mut linked: HashMap<String, LineageArtist> = HashMap::new();
     let mut hop1_members: Vec<(String, String, bool)> = Vec::new();
+    let mut hop1_bands: Vec<(String, String, bool)> = Vec::new();
     for row in hop1 {
         let target = row.linked_mbid.trim().to_ascii_lowercase();
         if target.is_empty() || target == seed_mbid {
@@ -111,7 +117,11 @@ pub(super) async fn lineage_picks(
             (BandLinkKind::IsPerson, _) => {
                 clip_trace(&format!("{} alias", short_label(&seed_name, 38)))
             }
-            (BandLinkKind::Subgroup, _) | (_, LinkDirection::Forward) => {
+            (BandLinkKind::Subgroup, _) => {
+                clip_trace(&format!("With {}", short_label(&seed_name, 42)))
+            }
+            (_, LinkDirection::Forward) => {
+                hop1_bands.push((target.clone(), row.linked_name.clone(), row.ended));
                 clip_trace(&format!("With {}", short_label(&seed_name, 42)))
             }
             (_, LinkDirection::Backward) => {
@@ -131,38 +141,76 @@ pub(super) async fn lineage_picks(
                 trace,
                 ended: row.ended,
                 hop: 1,
+                rank_penalty: 0.0,
             });
     }
 
-    // Bounded 2-hop expansion through current band members when band isn't a huge orchestra.
+    // Symmetric bounded 2-hop expansion in one batched read:
+    // - Band -> Member (Backward) -> Other Band (Forward)
+    // - Solo -> Band (Forward) -> Bandmate (Backward)
+    let mut bridges: HashMap<String, (String, bool, LinkDirection)> = HashMap::new();
     if !hop1_members.is_empty() && hop1_members.len() <= LINEAGE_MAX_MEMBERS_FOR_2HOP {
         hop1_members.sort_by_key(|(_, _, ended)| *ended);
         hop1_members.truncate(LINEAGE_2HOP_MEMBER_CAP);
-        let member_info: HashMap<String, (String, bool)> = hop1_members
-            .iter()
-            .map(|(mbid, name, ended)| (mbid.clone(), (name.clone(), *ended)))
-            .collect();
-        let member_ids: Vec<String> = hop1_members.into_iter().map(|(id, _, _)| id).collect();
-        let hop2 = read_band_links(deps, &member_ids).await?;
-        for row in hop2 {
-            if row.direction != LinkDirection::Forward {
+        for (mbid, name, ended) in hop1_members {
+            bridges.insert(mbid, (name, ended, LinkDirection::Forward));
+        }
+    }
+    if !hop1_bands.is_empty() && hop1_bands.len() <= LINEAGE_MAX_MEMBERS_FOR_2HOP {
+        hop1_bands.sort_by_key(|(_, _, ended)| *ended);
+        hop1_bands.truncate(LINEAGE_2HOP_MEMBER_CAP);
+        for (mbid, name, ended) in hop1_bands {
+            bridges
+                .entry(mbid)
+                .or_insert((name, ended, LinkDirection::Backward));
+        }
+    }
+    if !bridges.is_empty() {
+        let mut bridge_ids: Vec<String> = bridges.keys().cloned().collect();
+        bridge_ids.sort();
+        let hop2 = read_band_links(deps, &bridge_ids).await?;
+        let mut backward_counts: HashMap<&str, usize> = HashMap::new();
+        for row in &hop2 {
+            if row.direction == LinkDirection::Backward {
+                *backward_counts.entry(row.artist_mbid.as_str()).or_default() += 1;
+            }
+        }
+        for row in &hop2 {
+            let Some((bridge_name, hop1_ended, wanted_dir)) = bridges.get(&row.artist_mbid) else {
+                continue;
+            };
+            if row.direction != *wanted_dir {
+                continue;
+            }
+            if *wanted_dir == LinkDirection::Backward
+                && backward_counts
+                    .get(row.artist_mbid.as_str())
+                    .copied()
+                    .unwrap_or(0)
+                    > LINEAGE_MAX_MEMBERS_FOR_2HOP
+            {
                 continue;
             }
             let target = row.linked_mbid.trim().to_ascii_lowercase();
-            if target.is_empty() || target == seed_mbid || linked.contains_key(&target) {
+            if target.is_empty() || target == seed_mbid {
                 continue;
             }
-            let Some((member_name, hop1_ended)) = member_info.get(&row.artist_mbid) else {
-                continue;
-            };
-            linked.insert(
-                target,
-                LineageArtist {
-                    trace: clip_trace(&format!("Via {}", short_label(member_name, 43))),
-                    ended: *hop1_ended || row.ended,
+            let ended = *hop1_ended || row.ended;
+            let trace = clip_trace(&format!("Via {}", short_label(bridge_name, 43)));
+            linked
+                .entry(target)
+                .and_modify(|existing| {
+                    if existing.hop == 2 && !ended && existing.ended {
+                        existing.ended = false;
+                        existing.trace = trace.clone();
+                    }
+                })
+                .or_insert(LineageArtist {
+                    trace,
+                    ended,
                     hop: 2,
-                },
-            );
+                    rank_penalty: 0.0,
+                });
         }
     }
 
@@ -196,13 +244,14 @@ pub(super) async fn lineage_picks(
             .await?;
         let mut fallback_map: HashMap<String, LineageArtist> = HashMap::new();
         let close_trace = clip_trace(&format!("Close to {}", short_label(&seed_name, 38)));
-        for row in neighbours {
+        for (rank, row) in neighbours.into_iter().enumerate() {
             let mbid = row.neighbour_mbid.trim().to_ascii_lowercase();
             if !mbid.is_empty() && mbid != seed_mbid {
                 fallback_map.entry(mbid).or_insert_with(|| LineageArtist {
                     trace: close_trace.clone(),
                     ended: false,
                     hop: 1,
+                    rank_penalty: rank as f32 * LINEAGE_NEIGHBOUR_RANK_STEP,
                 });
             }
         }
@@ -262,6 +311,20 @@ async fn intersect_lineage_artists(
             else {
                 return (Arc::clone(idx), Vec::new());
             };
+            // Pre-map linked MBIDs onto interned `artist_idx` (~3k entries)
+            // before scanning tracks to avoid 300k string hash lookups.
+            let mut linked_by_artist: HashMap<u32, (&str, &LineageArtist)> = HashMap::new();
+            for (artist_idx, artist) in idx.artists().iter().enumerate() {
+                if let Some(mbid) = artist.mbid.as_deref()
+                    && let Some(link) = artist_map.get(mbid)
+                {
+                    linked_by_artist.insert(artist_idx as u32, (mbid, link));
+                }
+            }
+            if linked_by_artist.is_empty() {
+                return (Arc::clone(idx), Vec::new());
+            }
+
             let mut scored: Vec<(f32, u8, String, String, usize)> = Vec::new();
             for (pos, track) in idx.tracks().iter().enumerate() {
                 if !allow.allows(track.album_idx)
@@ -271,35 +334,29 @@ async fn intersect_lineage_artists(
                 {
                     continue;
                 }
-                let matched = track
-                    .artist_mbid
-                    .as_deref()
-                    .and_then(|id| artist_map.get(id).map(|link| (id, link)))
-                    .or_else(|| {
-                        idx.artist(track.artist_idx)
-                            .mbid
-                            .as_deref()
-                            .and_then(|id| artist_map.get(id).map(|link| (id, link)))
-                    })
-                    .or_else(|| {
-                        idx.artist(idx.album(track.album_idx).artist_idx)
-                            .mbid
-                            .as_deref()
-                            .and_then(|id| artist_map.get(id).map(|link| (id, link)))
-                    });
-                let Some((matched_mbid, link)) = matched else {
+                let matched = linked_by_artist
+                    .get(&track.artist_idx)
+                    .or_else(|| linked_by_artist.get(&idx.album(track.album_idx).artist_idx));
+                let Some(&(matched_mbid, link)) = matched else {
                     continue;
                 };
                 let Some(cand_vec) = idx.vector_at(pos) else {
                     continue;
                 };
                 let dist = unit_distance(cur_vec, cand_vec);
+                if dist > LINEAGE_MAX_DIST {
+                    continue;
+                }
                 let ended_pen = if link.ended {
                     LINEAGE_ENDED_PENALTY
                 } else {
                     0.0
                 };
-                let score = dist + ended_pen + skips_clone.penalty(&track.track_id);
+                let score = dist
+                    + ended_pen
+                    + link.rank_penalty
+                    + skit_penalty(track.duration_s)
+                    + skips_clone.penalty(&track.track_id);
                 scored.push((
                     score,
                     link.hop,
@@ -308,12 +365,17 @@ async fn intersect_lineage_artists(
                     pos,
                 ));
             }
-            scored.sort_by(|a, b| {
+            let cmp = |a: &(f32, u8, String, String, usize),
+                       b: &(f32, u8, String, String, usize)| {
                 a.0.total_cmp(&b.0)
                     .then_with(|| a.1.cmp(&b.1))
                     .then_with(|| idx.tracks()[a.4].track_id.cmp(&idx.tracks()[b.4].track_id))
-            });
-            scored.truncate(BOUNDED_CANDIDATE_POOL);
+            };
+            if scored.len() > BOUNDED_CANDIDATE_POOL {
+                scored.select_nth_unstable_by(BOUNDED_CANDIDATE_POOL, cmp);
+                scored.truncate(BOUNDED_CANDIDATE_POOL);
+            }
+            scored.sort_by(cmp);
             let out = scored
                 .into_iter()
                 .map(|(_, _, mbid, trace, pos)| {

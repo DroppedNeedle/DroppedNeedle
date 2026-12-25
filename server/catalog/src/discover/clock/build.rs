@@ -408,7 +408,7 @@ pub(crate) fn select_candidates(
             // hidden artists, then re-ranked by `distance + skip_penalty`.
             let skip_fn = |track: &SoundTrack| {
                 skips.is_rested(&track.track_id)
-                    || feedback.hides_artist(track.artist_mbid.as_deref())
+                    || feedback.hides_artist(index.track_artist_mbid(track))
             };
             let mut neighbours = index
                 .near_in(

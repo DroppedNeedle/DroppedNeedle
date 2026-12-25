@@ -348,13 +348,11 @@ fn by_sound(
         .iter()
         .map(|group| {
             let skip = |track: &SoundTrack| {
+                let mbid = index.track_artist_mbid(track);
                 group.own_ids.contains(&track.track_id)
                     || skips.is_rested(&track.track_id)
-                    || track
-                        .artist_mbid
-                        .as_deref()
-                        .is_some_and(|artist| group.artists.contains(artist))
-                    || feedback.hides_artist(track.artist_mbid.as_deref())
+                    || mbid.is_some_and(|artist| group.artists.contains(artist))
+                    || feedback.hides_artist(mbid)
             };
             let mut found = index
                 .near_in(&group.centre, allow, SOUND_MOST * WINDOW, &skip)

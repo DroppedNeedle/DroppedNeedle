@@ -90,7 +90,7 @@ fn fenced(
     let group = |track: &str| {
         index
             .track(track)
-            .and_then(|track| track.artist_mbid.as_deref())
+            .and_then(|track| index.track_artist_mbid(track))
             .and_then(|mbid| groups.get(mbid))
     };
     match (group(seed), group(candidate)) {
@@ -113,9 +113,8 @@ fn candidates(
     let skip = |track: &SoundTrack| {
         steering.excluded.contains(&track.track_id)
             || seed_ids.contains(track.track_id.as_str())
-            || track
-                .artist_mbid
-                .as_deref()
+            || index
+                .track_artist_mbid(track)
                 .is_some_and(|artist| (steering.hidden_artist)(artist))
     };
     let Some(found) = index.similar_in(&seed.track_id, allow, asked, &skip) else {

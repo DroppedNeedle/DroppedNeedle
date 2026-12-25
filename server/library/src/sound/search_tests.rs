@@ -378,3 +378,131 @@ async fn full_reloads_seqlock_reloads_after_odd_precommit_straddle() {
     drop(guard2);
     assert_eq!(full_reloads.load(Ordering::Acquire), 4);
 }
+
+#[test]
+fn album_curated_mask_uses_hit_share_and_similar_albums_enforces_diversity() {
+    let make_row = |tid: &str,
+                    aid: &str,
+                    arid: &str,
+                    total_tracks: i64,
+                    angle_deg: f32,
+                    tag_boosts: &[(usize, u8)]|
+     -> sql::SearchTrack {
+        let mut v = vec![0.0f32; EMBEDDING];
+        let rad = angle_deg.to_radians();
+        v[0] = rad.cos();
+        v[1] = rad.sin();
+        let mut tags = vec![0u8; TAG_COUNT];
+        for &(idx, score) in tag_boosts {
+            tags[idx] = score;
+        }
+        sql::SearchTrack {
+            track_id: tid.to_owned(),
+            vector: v.iter().flat_map(|x| x.to_le_bytes()).collect(),
+            tags,
+            title: format!("Song {tid}"),
+            artist_name: format!("Artist {arid}"),
+            artist_id: Some(arid.to_owned()),
+            artist_mbid: None,
+            recording_mbid: None,
+            album_id: aid.to_owned(),
+            album_title: format!("Album {aid}"),
+            album_artist_name: format!("Artist {arid}"),
+            album_artist_id: arid.to_owned(),
+            album_artist_mbid: None,
+            release_group_mbid: None,
+            is_various_artists: false,
+            album_total_tracks: total_tracks,
+            art_missing: false,
+            duration_seconds: Some(200.0),
+            disc_number: 1,
+            track_number: 1,
+        }
+    };
+
+    // 1. Hit-share album tags: 4-track album where 1 track (25%) has Guitar=16 (min=8)
+    //    and 3 tracks have Guitar=0 -> mean is 4 (< 8), so mean-based tagging missed it,
+    //    while hit-share (1 * 4 >= 4) sets CuratedSoundTag::Guitar!
+    //    Conversely, a 5-track album with only 1 track carrying Guitar (20%, 1*4 < 5) stays unset.
+    let mut rows = vec![
+        make_row("g1", "al_hit25", "ar_a", 4, 0.0, &[(32, 16)]),
+        make_row("g2", "al_hit25", "ar_a", 4, 0.0, &[]),
+        make_row("g3", "al_hit25", "ar_a", 4, 0.0, &[]),
+        make_row("g4", "al_hit25", "ar_a", 4, 0.0, &[]),
+        make_row("m1", "al_hit20", "ar_b", 5, 1.0, &[(32, 16)]),
+        make_row("m2", "al_hit20", "ar_b", 5, 1.0, &[]),
+        make_row("m3", "al_hit20", "ar_b", 5, 1.0, &[]),
+        make_row("m4", "al_hit20", "ar_b", 5, 1.0, &[]),
+        make_row("m5", "al_hit20", "ar_b", 5, 1.0, &[]),
+    ];
+
+    // 2. similar_albums diversity: seed album `al_seed` by `ar_seed` (2 tracks at 0 deg).
+    //    - 3 more multi-track albums by `ar_seed` (same artist -> cap <= 1!)
+    //    - 4 multi-track albums by `ar_other` (other artist -> cap <= 2!)
+    //    - 2 single-track albums (`total_tracks = 1`) very close at 0.5 deg -> must rank AFTER multi-track!
+    //    - 2 multi-track albums by `ar_c`, `ar_d` at 8..9 deg.
+    let add_album =
+        |rows: &mut Vec<sql::SearchTrack>, aid: &str, arid: &str, tracks: usize, deg: f32| {
+            for t in 0..tracks {
+                rows.push(make_row(
+                    &format!("{aid}_t{t}"),
+                    aid,
+                    arid,
+                    tracks as i64,
+                    deg,
+                    &[(32, 20)],
+                ));
+            }
+        };
+    add_album(&mut rows, "al_seed", "ar_seed", 2, 0.0);
+    add_album(&mut rows, "al_single_1", "ar_s1", 1, 0.5);
+    add_album(&mut rows, "al_single_2", "ar_s2", 1, 0.8);
+    add_album(&mut rows, "al_same_1", "ar_seed", 2, 1.0);
+    add_album(&mut rows, "al_same_2", "ar_seed", 2, 1.5);
+    add_album(&mut rows, "al_same_3", "ar_seed", 2, 2.0);
+    add_album(&mut rows, "al_oth_1", "ar_other", 2, 2.5);
+    add_album(&mut rows, "al_oth_2", "ar_other", 2, 3.0);
+    add_album(&mut rows, "al_oth_3", "ar_other", 2, 3.5);
+    add_album(&mut rows, "al_oth_4", "ar_other", 2, 4.0);
+    add_album(&mut rows, "al_c", "ar_c", 2, 8.0);
+    add_album(&mut rows, "al_d", "ar_d", 2, 9.0);
+
+    let idx = SoundIndex::build_for_test(1, rows);
+    let hit25 = idx.album_index("al_hit25").unwrap() as usize;
+    let hit20 = idx.album_index("al_hit20").unwrap() as usize;
+    assert_ne!(
+        idx.album_curated_mask(hit25) & CuratedSoundTag::Guitar.bit(),
+        0,
+        "25% track hit share must set album curated tag even when raw mean is diluted"
+    );
+    assert_eq!(
+        idx.album_curated_mask(hit20) & CuratedSoundTag::Guitar.bit(),
+        0,
+        "20% track hit share (1/5) must stay below the 25% threshold"
+    );
+
+    let hits = idx
+        .similar_albums("al_seed", &AlbumAllow::Everything, 6)
+        .expect("similar_albums");
+    let ids: Vec<&str> = hits.iter().map(|h| h.album_id.as_str()).collect();
+    let same_artist_count = hits
+        .iter()
+        .filter(|h| h.artist_name == "Artist ar_seed")
+        .count();
+    let other_artist_count = hits
+        .iter()
+        .filter(|h| h.artist_name == "Artist ar_other")
+        .count();
+    assert!(
+        same_artist_count <= 1,
+        "at most 1 same-artist album in similar_albums, got {same_artist_count}: {ids:?}"
+    );
+    assert!(
+        other_artist_count <= 2,
+        "at most 2 albums per other artist in similar_albums, got {other_artist_count}: {ids:?}"
+    );
+    assert!(
+        !ids.contains(&"al_single_1") && !ids.contains(&"al_single_2"),
+        "multi-track albums must be preferred ahead of 1-track singles when enough exist: {ids:?}"
+    );
+}

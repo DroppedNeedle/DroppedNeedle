@@ -9,34 +9,34 @@ use std::collections::{HashMap, HashSet};
 
 use super::models::{
     ALBUM_CUT_OFF, CUT_OFF, Closeness, EMBEDDING, Neighbour, PER_ARTIST, SAME_SOUND,
-    SimilarAlbumHit, SoundAlbum, SoundArtist, SoundTrack, TAG_COUNT, TOP_TAGS, TagCount,
-    TaggedTrackHit, decode_vector, title_key,
+    SimilarAlbumHit, SoundAlbum, SoundArtist, SoundTrack, TAG_COUNT, TagCount, TaggedTrackHit,
 };
 use super::path::{self, JourneyPath};
 use super::scope::AlbumAllow;
-use super::sql;
 use super::tags::{self, CuratedSoundTag};
-use crate::scan::naming::artist_name_key;
 
-/// The indexes of the [`TOP_TAGS`] highest scores, highest first.
-fn top_tags(scores: &[u8]) -> [u8; TOP_TAGS] {
-    let mut order: [u8; TAG_COUNT] = std::array::from_fn(|idx| idx as u8);
-    order.sort_by_key(|tag| (std::cmp::Reverse(scores[usize::from(*tag)]), *tag));
-    std::array::from_fn(|idx| order[idx])
-}
+#[path = "index_build.rs"]
+mod build;
 
-fn clean_mbid(raw: Option<String>) -> Option<String> {
-    raw.map(|id| id.trim().to_ascii_lowercase())
-        .filter(|id| !id.is_empty())
-}
+/// Number of curated sound tags in [`CuratedSoundTag::ALL`].
+const CURATED_TAG_COUNT: usize = CuratedSoundTag::ALL.len();
 
-fn clamp_duration_s(duration: Option<f64>) -> u16 {
-    match duration {
-        Some(secs) if secs.is_finite() && secs > 0.0 => {
-            secs.round().clamp(1.0, f64::from(u16::MAX)) as u16
-        }
-        _ => 0,
-    }
+/// Deterministic ordering key for choosing an album's first analysed track.
+#[inline]
+fn sample_sort_key(track: &SoundTrack) -> (u16, u16, &str) {
+    (
+        if track.disc_number == 0 {
+            1
+        } else {
+            track.disc_number
+        },
+        if track.track_number == 0 {
+            u16::MAX
+        } else {
+            track.track_number
+        },
+        track.track_id.as_str(),
+    )
 }
 
 /// Every analysed track's sound at one version, normalised in contiguous arrays,
@@ -55,6 +55,7 @@ pub struct SoundIndex {
     at: HashMap<String, usize>,
     artists: Vec<SoundArtist>,
     artist_at: HashMap<String, u32>,
+    artist_token_at: HashMap<String, u32>,
     albums: Vec<SoundAlbum>,
     album_at: HashMap<String, u32>,
     /// Unit centroid vector per album (`A * EMBEDDING`).
@@ -66,7 +67,9 @@ pub struct SoundIndex {
     album_tag_sums: Vec<u32>,
     /// Rounded mean tag scores per album (`A * TAG_COUNT`).
     album_mean_tags: Vec<u8>,
-    /// Cached `CuratedSoundTag` bitmask per album (`A`).
+    /// Running per-curated-tag track hit counts per album (`A * 14`).
+    album_tag_hits: Vec<[u16; CURATED_TAG_COUNT]>,
+    /// Cached `CuratedSoundTag` bitmask per album (`A`), computed by hit share.
     album_curated_masks: Vec<u16>,
 }
 
@@ -82,278 +85,6 @@ impl std::fmt::Debug for SoundIndex {
 }
 
 impl SoundIndex {
-    fn empty(analysis_version: i64, capacity: usize) -> Self {
-        Self {
-            analysis_version,
-            vectors: Vec::with_capacity(capacity * EMBEDDING),
-            raw_tags: Vec::with_capacity(capacity * TAG_COUNT),
-            tracks: Vec::with_capacity(capacity),
-            at: HashMap::with_capacity(capacity),
-            artists: Vec::new(),
-            artist_at: HashMap::new(),
-            albums: Vec::new(),
-            album_at: HashMap::new(),
-            album_centroids: Vec::new(),
-            album_centroid_norms: Vec::new(),
-            album_tag_sums: Vec::new(),
-            album_mean_tags: Vec::new(),
-            album_curated_masks: Vec::new(),
-        }
-    }
-
-    pub(super) fn build(analysis_version: i64, rows: Vec<sql::SearchTrack>) -> Self {
-        let mut index = Self::empty(analysis_version, rows.len());
-        index.append_rows(rows);
-        index
-    }
-
-    #[cfg(test)]
-    pub(super) fn build_for_test(analysis_version: i64, rows: Vec<sql::SearchTrack>) -> Self {
-        Self::build(analysis_version, rows)
-    }
-
-    #[cfg(test)]
-    pub(super) fn append_rows_for_test(&mut self, rows: Vec<sql::SearchTrack>) {
-        self.append_rows(rows);
-    }
-
-    fn intern_artist(&mut self, key: String, name: String, mbid: Option<String>) -> u32 {
-        if let Some(&idx) = self.artist_at.get(&key) {
-            if self.artists[idx as usize].mbid.is_none() && mbid.is_some() {
-                self.artists[idx as usize].mbid = mbid;
-            }
-            return idx;
-        }
-        let idx = self.artists.len() as u32;
-        self.artist_at.insert(key.clone(), idx);
-        self.artists.push(SoundArtist { key, name, mbid });
-        idx
-    }
-
-    fn intern_album(
-        &mut self,
-        album_id: String,
-        title: String,
-        artist_idx: u32,
-        release_group_mbid: Option<String>,
-        is_various_artists: bool,
-        total_tracks: u32,
-        art_missing: bool,
-    ) -> u32 {
-        if let Some(&idx) = self.album_at.get(&album_id) {
-            let album = &mut self.albums[idx as usize];
-            album.total_tracks = total_tracks;
-            album.art_missing = art_missing;
-            album.is_various_artists = is_various_artists;
-            if album.release_group_mbid.is_none() && release_group_mbid.is_some() {
-                album.release_group_mbid = release_group_mbid;
-            }
-            return idx;
-        }
-        let idx = self.albums.len() as u32;
-        self.album_at.insert(album_id.clone(), idx);
-        self.albums.push(SoundAlbum {
-            id: album_id,
-            title,
-            artist_idx,
-            release_group_mbid,
-            is_various_artists,
-            analysed_count: 0,
-            total_tracks,
-            art_missing,
-        });
-        self.album_centroids
-            .resize((idx as usize + 1) * EMBEDDING, 0.0);
-        self.album_centroid_norms.push(0.0);
-        self.album_tag_sums
-            .resize((idx as usize + 1) * TAG_COUNT, 0);
-        self.album_mean_tags
-            .resize((idx as usize + 1) * TAG_COUNT, 0);
-        self.album_curated_masks.push(0);
-        idx
-    }
-
-    /// Merge newly analysed rows into this index, updating album centroids and
-    /// mean tag vectors incrementally.
-    pub(super) fn append_rows(&mut self, rows: Vec<sql::SearchTrack>) {
-        if rows.is_empty() {
-            return;
-        }
-        self.vectors.reserve(rows.len() * EMBEDDING);
-        self.raw_tags.reserve(rows.len() * TAG_COUNT);
-        self.tracks.reserve(rows.len());
-        self.at.reserve(rows.len());
-
-        // Track dirty album sums as temporary f64 accumulators only for albums
-        // touched in this batch, guaranteeing exact normalization with zero drift.
-        let mut dirty_sums: HashMap<u32, Vec<f64>> = HashMap::new();
-        let mut unit = vec![0.0f32; EMBEDDING];
-
-        for row in rows {
-            let Some(vector) = decode_vector(&row.vector) else {
-                tracing::warn!(
-                    track_id = row.track_id,
-                    "a stored track sound does not read; it is left out"
-                );
-                continue;
-            };
-            let norm = vector.iter().map(|value| value * value).sum::<f32>().sqrt();
-            if row.tags.len() != TAG_COUNT || !norm.is_normal() {
-                tracing::warn!(
-                    track_id = row.track_id,
-                    "a stored track sound cannot be compared; it is left out"
-                );
-                continue;
-            }
-            for (slot, value) in unit.iter_mut().zip(vector.iter()) {
-                *slot = *value / norm;
-            }
-            let raw_arr: [u8; TAG_COUNT] = match row.tags.as_slice().try_into() {
-                Ok(arr) => arr,
-                Err(_) => continue,
-            };
-
-            let track_artist_key = match &row.artist_id {
-                Some(id) => format!("artist:{id}"),
-                None => format!("name:{}", artist_name_key(&row.artist_name)),
-            };
-            let track_artist_mbid = clean_mbid(row.artist_mbid);
-            let artist_idx = self.intern_artist(
-                track_artist_key,
-                row.artist_name.clone(),
-                track_artist_mbid.clone(),
-            );
-
-            let album_artist_key = format!("artist:{}", row.album_artist_id);
-            let album_artist_idx = self.intern_artist(
-                album_artist_key,
-                row.album_artist_name,
-                clean_mbid(row.album_artist_mbid),
-            );
-            let album_idx = self.intern_album(
-                row.album_id,
-                row.album_title,
-                album_artist_idx,
-                clean_mbid(row.release_group_mbid),
-                row.is_various_artists,
-                u32::try_from(row.album_total_tracks.max(0)).unwrap_or(u32::MAX),
-                row.art_missing,
-            );
-
-            let track = SoundTrack {
-                title_key: title_key(&row.title),
-                artist_idx,
-                album_idx,
-                recording: clean_mbid(row.recording_mbid),
-                artist_mbid: track_artist_mbid,
-                duration_s: clamp_duration_s(row.duration_seconds),
-                curated_mask: tags::curated_mask(&raw_arr),
-                track_number: (row.track_number > 0).then_some(row.track_number),
-                disc_number: (row.disc_number > 0).then_some(row.disc_number),
-                top_tags: top_tags(&raw_arr),
-                track_id: row.track_id,
-            };
-
-            if let Some(&pos) = self.at.get(&track.track_id) {
-                let old_album_idx = self.tracks[pos].album_idx;
-                let old_vec_start = pos * EMBEDDING;
-                let old_tag_start = pos * TAG_COUNT;
-                // Subtract previous contribution from its old album.
-                let old_sum = dirty_sums.entry(old_album_idx).or_insert_with(|| {
-                    let a = old_album_idx as usize;
-                    let scale = f64::from(self.album_centroid_norms[a]);
-                    self.album_centroids[a * EMBEDDING..(a + 1) * EMBEDDING]
-                        .iter()
-                        .map(|&v| f64::from(v) * scale)
-                        .collect()
-                });
-                for (acc, &old_v) in old_sum
-                    .iter_mut()
-                    .zip(&self.vectors[old_vec_start..old_vec_start + EMBEDDING])
-                {
-                    *acc -= f64::from(old_v);
-                }
-                let old_t_start = old_album_idx as usize * TAG_COUNT;
-                for (acc, &old_t) in self.album_tag_sums[old_t_start..old_t_start + TAG_COUNT]
-                    .iter_mut()
-                    .zip(&self.raw_tags[old_tag_start..old_tag_start + TAG_COUNT])
-                {
-                    *acc = acc.saturating_sub(u32::from(old_t));
-                }
-                self.albums[old_album_idx as usize].analysed_count = self.albums
-                    [old_album_idx as usize]
-                    .analysed_count
-                    .saturating_sub(1);
-
-                self.vectors[old_vec_start..old_vec_start + EMBEDDING].copy_from_slice(&unit);
-                self.raw_tags[old_tag_start..old_tag_start + TAG_COUNT].copy_from_slice(&raw_arr);
-                self.tracks[pos] = track;
-            } else {
-                self.vectors.extend_from_slice(&unit);
-                self.raw_tags.extend_from_slice(&raw_arr);
-                let pos = self.tracks.len();
-                self.at.insert(track.track_id.clone(), pos);
-                self.tracks.push(track);
-            }
-
-            // Add contribution to `album_idx`.
-            let sum = dirty_sums.entry(album_idx).or_insert_with(|| {
-                let a = album_idx as usize;
-                let scale = f64::from(self.album_centroid_norms[a]);
-                self.album_centroids[a * EMBEDDING..(a + 1) * EMBEDDING]
-                    .iter()
-                    .map(|&v| f64::from(v) * scale)
-                    .collect()
-            });
-            for (acc, &v) in sum.iter_mut().zip(unit.iter()) {
-                *acc += f64::from(v);
-            }
-            let a_tag_start = album_idx as usize * TAG_COUNT;
-            for (acc, &t) in self.album_tag_sums[a_tag_start..a_tag_start + TAG_COUNT]
-                .iter_mut()
-                .zip(raw_arr.iter())
-            {
-                *acc += u32::from(t);
-            }
-            self.albums[album_idx as usize].analysed_count += 1;
-        }
-
-        // Normalize every touched album centroid and recompute its mean tags & curated mask.
-        for (album_idx, sum) in dirty_sums {
-            let a = album_idx as usize;
-            let count = self.albums[a].analysed_count;
-            let c_start = a * EMBEDDING;
-            let t_start = a * TAG_COUNT;
-            if count == 0 {
-                self.album_centroids[c_start..c_start + EMBEDDING].fill(0.0);
-                self.album_centroid_norms[a] = 0.0;
-                self.album_mean_tags[t_start..t_start + TAG_COUNT].fill(0);
-                self.album_curated_masks[a] = 0;
-                continue;
-            }
-            let norm = sum.iter().map(|v| v * v).sum::<f64>().sqrt();
-            if norm.is_normal() {
-                for (slot, &val) in self.album_centroids[c_start..c_start + EMBEDDING]
-                    .iter_mut()
-                    .zip(sum.iter())
-                {
-                    *slot = (val / norm) as f32;
-                }
-                self.album_centroid_norms[a] = norm as f32;
-            } else {
-                self.album_centroids[c_start..c_start + EMBEDDING].fill(0.0);
-                self.album_centroid_norms[a] = 0.0;
-            }
-            let half = count / 2;
-            let mut mean = [0u8; TAG_COUNT];
-            for (i, slot) in mean.iter_mut().enumerate() {
-                *slot = ((self.album_tag_sums[t_start + i] + half) / count).min(255) as u8;
-            }
-            self.album_mean_tags[t_start..t_start + TAG_COUNT].copy_from_slice(&mean);
-            self.album_curated_masks[a] = tags::curated_mask(&mean);
-        }
-    }
-
     /// The analysis version this index was read at.
     #[must_use]
     pub fn analysis_version(&self) -> i64 {
@@ -390,16 +121,74 @@ impl SoundIndex {
         self.at.get(track_id).copied()
     }
 
+    /// All interned artists.
+    #[must_use]
+    pub fn artists(&self) -> &[SoundArtist] {
+        &self.artists
+    }
+
     /// Interned artist entry for `artist_idx`.
     #[must_use]
     pub fn artist(&self, artist_idx: u32) -> &SoundArtist {
         &self.artists[artist_idx as usize]
     }
 
+    /// Interned normalized artist token ids for `artist_idx`.
+    #[inline]
+    #[must_use]
+    pub(crate) fn artist_tokens(&self, artist_idx: u32) -> &[u32] {
+        &self.artists[artist_idx as usize].token_ids
+    }
+
+    /// Lowercased MusicBrainz id of `track`'s interned track artist, when known.
+    #[inline]
+    #[must_use]
+    pub fn track_artist_mbid(&self, track: &SoundTrack) -> Option<&str> {
+        self.artists
+            .get(track.artist_idx as usize)
+            .and_then(|artist| artist.mbid.as_deref())
+    }
+
     /// Interned artist key for `track` (used for per-artist spread rules).
     #[must_use]
     pub fn artist_key_of(&self, track: &SoundTrack) -> &str {
         &self.artists[track.artist_idx as usize].key
+    }
+
+    /// O(1) first analysed track id for `album_idx` by `(disc, track, id)`.
+    #[inline]
+    #[must_use]
+    pub fn album_sample_track_id(&self, album_idx: u32) -> Option<&str> {
+        let pos = self.albums.get(album_idx as usize)?.sample_track_pos? as usize;
+        self.tracks.get(pos).map(|t| t.track_id.as_str())
+    }
+
+    /// Ordered hit-share curated tags for `album_idx` matching `album_curated_mask`.
+    #[must_use]
+    pub fn album_curated_tags(&self, album_idx: usize) -> Vec<CuratedSoundTag> {
+        let mask = self.album_curated_masks[album_idx];
+        if mask == 0 {
+            return Vec::new();
+        }
+        let hits = &self.album_tag_hits[album_idx];
+        let mean = self.album_mean_tags(album_idx);
+        let mut out: Vec<(u16, f32, CuratedSoundTag)> = CuratedSoundTag::ALL
+            .into_iter()
+            .filter(|tag| mask & tag.bit() != 0)
+            .map(|tag| {
+                (
+                    hits[usize::from(tag.bit_index())],
+                    tags::curated_lift(tag, mean),
+                    tag,
+                )
+            })
+            .collect();
+        out.sort_by(|a, b| {
+            b.0.cmp(&a.0)
+                .then_with(|| b.1.total_cmp(&a.1))
+                .then_with(|| a.2.cmp(&b.2))
+        });
+        out.into_iter().map(|(_, _, tag)| tag).collect()
     }
 
     /// Number of interned albums.
@@ -727,8 +516,9 @@ impl SoundIndex {
 
     /// Albums most similar by ear to `album_id` within `allow`: linear scan
     /// over `album_centroids` (`< 0.5 ms @ 10k albums`), deduplicating editions
-    /// on the same `release_group_mbid`, excluding VA compilations, and
-    /// enforcing coverage (`analysed_count >= 2 || analysed_count * 2 >= total_tracks`).
+    /// on the same `release_group_mbid`, excluding VA compilations, capping at
+    /// `<= 1` same-artist album and `<= 2` per other artist, and strongly
+    /// preferring multi-track albums (`analysed_count >= 2`) over 1-track singles.
     #[must_use]
     pub fn similar_albums(
         &self,
@@ -745,7 +535,8 @@ impl SoundIndex {
         }
         let seed = &self.albums[seed_idx];
         let seed_vec = self.album_centroid(seed_idx);
-        let mut scored: Vec<(f32, usize)> = Vec::new();
+        let mut multi_track: Vec<(f32, usize)> = Vec::new();
+        let mut singles: Vec<(f32, usize)> = Vec::new();
         for (idx, album) in self.albums.iter().enumerate() {
             if idx == seed_idx || !allow.allows(idx as u32) {
                 continue;
@@ -753,9 +544,9 @@ impl SoundIndex {
             if album.is_various_artists || self.album_centroid_norms[idx] <= 0.0 {
                 continue;
             }
-            let covered =
-                album.analysed_count >= 2 || album.analysed_count * 2 >= album.total_tracks.max(1);
-            if !covered {
+            let is_multi = album.analysed_count >= 2;
+            let is_single = album.analysed_count == 1 && album.total_tracks <= 1;
+            if !is_multi && !is_single {
                 continue;
             }
             if seed.release_group_mbid.is_some()
@@ -770,30 +561,42 @@ impl SoundIndex {
                 .sum();
             let dist = (1.0 - dot).max(0.0);
             if dist <= ALBUM_CUT_OFF {
-                scored.push((dist, idx));
+                if is_multi {
+                    multi_track.push((dist, idx));
+                } else {
+                    singles.push((dist, idx));
+                }
             }
         }
-        scored.sort_by(|a, b| {
+        let cmp = |a: &(f32, usize), b: &(f32, usize)| {
             a.0.total_cmp(&b.0)
                 .then_with(|| self.albums[a.1].id.cmp(&self.albums[b.1].id))
-        });
+        };
+        multi_track.sort_by(cmp);
+        singles.sort_by(cmp);
 
         let mut seen_groups: HashSet<&str> = HashSet::new();
-        let mut hits = Vec::with_capacity(limit.min(scored.len()));
-        for (distance, idx) in scored {
+        let mut per_artist: HashMap<u32, usize> = HashMap::new();
+        let mut hits = Vec::with_capacity(limit.min(multi_track.len() + singles.len()));
+        for (distance, idx) in multi_track.into_iter().chain(singles) {
             if hits.len() >= limit {
                 break;
             }
             let album = &self.albums[idx];
+            let artist_cap = if album.artist_idx == seed.artist_idx {
+                1
+            } else {
+                2
+            };
+            if per_artist.get(&album.artist_idx).copied().unwrap_or(0) >= artist_cap {
+                continue;
+            }
             if let Some(group) = album.release_group_mbid.as_deref()
                 && !seen_groups.insert(group)
             {
                 continue;
             }
-            let top_tags = tags::curated_for_raw(self.album_mean_tags(idx))
-                .into_iter()
-                .map(|(tag, _)| tag)
-                .collect();
+            *per_artist.entry(album.artist_idx).or_default() += 1;
             hits.push(SimilarAlbumHit {
                 album_id: album.id.clone(),
                 title: album.title.clone(),
@@ -804,7 +607,7 @@ impl SoundIndex {
                 total_tracks: album.total_tracks,
                 distance,
                 closeness: Closeness::of(distance),
-                top_tags,
+                top_tags: self.album_curated_tags(idx),
             });
         }
         Some(hits)
@@ -887,15 +690,44 @@ impl SoundIndex {
                 .product::<f32>();
             scored.push((prod.powf(inv_k), at));
         }
-        scored.sort_by(|a, b| {
+        let cmp = |a: &(f32, usize), b: &(f32, usize)| {
             b.0.total_cmp(&a.0)
                 .then_with(|| self.tracks[a.1].track_id.cmp(&self.tracks[b.1].track_id))
-        });
+        };
+        // Pre-cap each artist to at most `PER_ARTIST * 2` best tracks in O(N)
+        // before `select_nth_unstable_by` so one prolific artist can never
+        // starve the top window.
+        let ask = (limit * (PER_ARTIST * 2)).max(64);
+        let mut candidates = if scored.len() > ask {
+            let cap_per_artist = PER_ARTIST * 2;
+            let mut per: HashMap<u32, Vec<(f32, usize)>> = HashMap::new();
+            for item in scored {
+                let bucket = per.entry(self.tracks[item.1].artist_idx).or_default();
+                if bucket.len() < cap_per_artist {
+                    bucket.push(item);
+                } else if let Some((worst_i, worst)) =
+                    bucket.iter().enumerate().max_by(|(_, a), (_, b)| cmp(a, b))
+                    && cmp(&item, worst) == std::cmp::Ordering::Less
+                {
+                    bucket[worst_i] = item;
+                }
+            }
+            let mut reduced: Vec<(f32, usize)> = per.into_values().flatten().collect();
+            if reduced.len() > ask {
+                reduced.select_nth_unstable_by(ask, cmp);
+                reduced.truncate(ask);
+            }
+            reduced.sort_by(cmp);
+            reduced
+        } else {
+            scored.sort_by(cmp);
+            scored
+        };
 
         let mut kept: Vec<usize> = Vec::new();
         let mut per_artist: HashMap<u32, usize> = HashMap::new();
-        let mut out = Vec::with_capacity(limit.min(scored.len()));
-        for (score, at) in scored {
+        let mut out = Vec::with_capacity(limit.min(candidates.len()));
+        for (score, at) in candidates.drain(..) {
             if out.len() >= limit {
                 break;
             }
@@ -948,14 +780,18 @@ impl SoundIndex {
             list.sort_by(|&a, &b| {
                 let ta = &self.tracks[a];
                 let tb = &self.tracks[b];
-                ta.disc_number
-                    .unwrap_or(1)
-                    .cmp(&tb.disc_number.unwrap_or(1))
-                    .then_with(|| {
-                        ta.track_number
-                            .unwrap_or(0)
-                            .cmp(&tb.track_number.unwrap_or(0))
-                    })
+                let da = if ta.disc_number == 0 {
+                    1
+                } else {
+                    ta.disc_number
+                };
+                let db = if tb.disc_number == 0 {
+                    1
+                } else {
+                    tb.disc_number
+                };
+                da.cmp(&db)
+                    .then_with(|| ta.track_number.cmp(&tb.track_number))
                     .then_with(|| ta.track_id.cmp(&tb.track_id))
             });
         }

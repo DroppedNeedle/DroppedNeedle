@@ -162,17 +162,18 @@ fn strip_release_kind(value: &str) -> Cow<'_, str> {
 
 /// A credit's text before a featured-artist marker, trimmed.
 ///
-/// Cuts at the earliest whitespace, `(` or `[` boundary followed by
+/// Splits at the earliest whitespace, `(` or `[` boundary followed by
 /// `feat.`, `ft.`, `featuring`, `feat:`, `ft:`, `featuring:` (or bare
 /// `feat`/`ft` inside parentheses/brackets) and a non-empty guest credit.
-/// Never cuts at offset 0 (`"Feat. C"` stays intact), never cuts when the
-/// marker is the last token (`"Little Feat"` and `"A feat."` stay intact),
-/// and never cuts a bare unbracketed `"feat"` or `"ft"` (`"A feat C"`).
+/// Returns `(prefix, guest, remainder)` with any matching closing bracket
+/// stripped from `guest`. Never splits at offset 0 (`"Feat. C"`), never splits
+/// when the marker is the last token (`"Little Feat"` and `"A feat."`), and
+/// never splits a bare unbracketed `"feat"` or `"ft"` (`"A feat C"`).
 #[must_use]
-pub fn strip_featuring_boundary(credit: &str) -> &str {
+pub fn split_featuring_boundary(credit: &str) -> Option<(&str, &str, &str)> {
     let trimmed = credit.trim();
     if trimmed.is_empty() {
-        return trimmed;
+        return None;
     }
     let bytes = trimmed.as_bytes();
     let skip_ws = |start: usize| {
@@ -183,17 +184,20 @@ pub fn strip_featuring_boundary(credit: &str) -> &str {
         if idx == 0 {
             continue;
         }
-        let (bracketed, marker_start) = if ch == '(' || ch == '[' {
-            (true, skip_ws(idx + 1))
+        let (close_char, marker_start) = if ch == '(' || ch == '[' {
+            (Some(if ch == '(' { ')' } else { ']' }), skip_ws(idx + 1))
         } else if ch.is_whitespace() {
             let next_start = skip_ws(idx + ch.len_utf8());
             if next_start >= trimmed.len() {
                 break;
             }
             if matches!(bytes[next_start], b'(' | b'[') {
-                (true, skip_ws(next_start + 1))
+                (
+                    Some(if bytes[next_start] == b'(' { ')' } else { ']' }),
+                    skip_ws(next_start + 1),
+                )
             } else {
-                (false, next_start)
+                (None, next_start)
             }
         } else {
             continue;
@@ -203,7 +207,7 @@ pub fn strip_featuring_boundary(credit: &str) -> &str {
             continue;
         }
         let after_marker = &trimmed[marker_start..];
-        let markers: &[&str] = if bracketed {
+        let markers: &[&str] = if close_char.is_some() {
             &[
                 "featuring:",
                 "featuring",
@@ -233,12 +237,34 @@ pub fn strip_featuring_boundary(credit: &str) -> &str {
                         .chars()
                         .any(|c| !c.is_whitespace())
                 {
-                    return prefix;
+                    let (guest, remainder) = if let Some(close) = close_char {
+                        if let Some(pos) = tail.find(close) {
+                            (tail[..pos].trim(), tail[pos + 1..].trim())
+                        } else {
+                            (tail.trim().trim_end_matches([')', ']']).trim(), "")
+                        }
+                    } else {
+                        (tail.trim(), "")
+                    };
+                    if !guest.is_empty() {
+                        return Some((prefix, guest, remainder));
+                    }
                 }
             }
         }
     }
-    trimmed
+    None
+}
+
+/// Cuts at the earliest whitespace, `(` or `[` boundary followed by
+/// `feat.`, `ft.`, `featuring`, `feat:`, `ft:`, `featuring:` (or bare
+/// `feat`/`ft` inside parentheses/brackets) and a non-empty guest credit.
+/// Never cuts at offset 0 (`"Feat. C"` stays intact), never cuts when the
+/// marker is the last token (`"Little Feat"` and `"A feat."` stay intact),
+/// and never cuts a bare unbracketed `"feat"` or `"ft"` (`"A feat C"`).
+#[must_use]
+pub fn strip_featuring_boundary(credit: &str) -> &str {
+    split_featuring_boundary(credit).map_or_else(|| credit.trim(), |(prefix, _, _)| prefix)
 }
 
 /// Drop everything from a "feat." / "ft." / "featuring" marker on.

@@ -8,9 +8,7 @@ use droppedneedle_kernel::db::DbError;
 use droppedneedle_library::holdings::LibraryPlace;
 use droppedneedle_library::sound::path::smoothness_pct;
 use droppedneedle_library::sound::scope::{album_places_on, is_playable_in_library};
-use droppedneedle_library::sound::{
-    CuratedSoundTag, MODEL_LABEL, MapLabelTag, SoundIndex, SoundViewScope,
-};
+use droppedneedle_library::sound::{CuratedSoundTag, MODEL_LABEL, MapLabelTag, SoundViewScope};
 use droppedneedle_media::stream::local_files::may_play_on;
 use rusqlite::types::Value;
 
@@ -56,14 +54,6 @@ pub(super) const fn map_label_slug(tag: MapLabelTag) -> &'static str {
         MapLabelTag::Blues => "blues",
         MapLabelTag::Country => "country",
     }
-}
-
-/// Decode a 14-bit curated tag bitmask into its ordered curated tags.
-fn tags_from_mask(mask: u16) -> Vec<CuratedSoundTag> {
-    CuratedSoundTag::ALL
-        .into_iter()
-        .filter(|tag| mask & tag.bit() != 0)
-        .collect()
 }
 
 /// Compute which album ids lack cover art, delegating to the single
@@ -340,35 +330,6 @@ pub(super) async fn sound_map(
     })
 }
 
-/// Find the first analysed track id per album in `wanted_indices` by
-/// `(disc_number, track_number, track_id)`.
-fn sample_tracks_for_albums(
-    index: &SoundIndex,
-    wanted_indices: &HashSet<u32>,
-) -> HashMap<u32, String> {
-    let mut best: HashMap<u32, (i64, i64, &str)> = HashMap::with_capacity(wanted_indices.len());
-    for track in index.tracks() {
-        if !wanted_indices.contains(&track.album_idx) {
-            continue;
-        }
-        let key = (
-            track.disc_number.unwrap_or(1),
-            track.track_number.unwrap_or(i64::MAX),
-            track.track_id.as_str(),
-        );
-        best.entry(track.album_idx)
-            .and_modify(|cur| {
-                if key < *cur {
-                    *cur = key;
-                }
-            })
-            .or_insert(key);
-    }
-    best.into_iter()
-        .map(|(album_idx, (_, _, id))| (album_idx, id.to_owned()))
-        .collect()
-}
-
 /// `POST /api/v3/sound/map/inspect`: PK-indexed metadata for `1..=20` map albums.
 pub(super) async fn map_inspect(
     deps: &SoundDeps,
@@ -409,32 +370,14 @@ pub(super) async fn map_inspect(
         } else {
             deps.sound_search
                 .query_index(move |idx| {
-                    let mut id_to_idx: Vec<(String, u32)> = Vec::with_capacity(hydrated_ids.len());
-                    let mut wanted_indices: HashSet<u32> =
-                        HashSet::with_capacity(hydrated_ids.len());
+                    let mut info = HashMap::with_capacity(hydrated_ids.len());
                     for id in hydrated_ids {
                         if let Some(album_idx) = idx.album_index(&id) {
-                            wanted_indices.insert(album_idx);
-                            id_to_idx.push((id, album_idx));
+                            let sa = idx.album(album_idx);
+                            let top_tags = idx.album_curated_tags(album_idx as usize);
+                            let sample = idx.album_sample_track_id(album_idx).map(str::to_owned);
+                            info.insert(id, (sa.analysed_count, top_tags, sample));
                         }
-                    }
-                    let sample_map = if wanted_indices.is_empty() {
-                        HashMap::new()
-                    } else {
-                        sample_tracks_for_albums(idx, &wanted_indices)
-                    };
-                    let mut info = HashMap::with_capacity(id_to_idx.len());
-                    for (id, album_idx) in id_to_idx {
-                        let sa = idx.album(album_idx);
-                        let mask = idx.album_curated_mask(album_idx as usize);
-                        info.insert(
-                            id,
-                            (
-                                sa.analysed_count,
-                                tags_from_mask(mask),
-                                sample_map.get(&album_idx).cloned(),
-                            ),
-                        );
                     }
                     info
                 })
@@ -549,12 +492,18 @@ pub(super) async fn map_tracks(
     let picked_ids: Vec<String> = deps
         .sound_search
         .query_index_for(caller, scope, move |index, allow| {
-            let mut by_album: HashMap<u32, Vec<usize>> = HashMap::new();
+            let wanted_albums: HashSet<u32> = asked_ids
+                .iter()
+                .filter_map(|id| index.album_index(id))
+                .filter(|&idx| allow.allows(idx))
+                .collect();
+            if wanted_albums.is_empty() {
+                return Vec::new();
+            }
+            let mut by_album: HashMap<u32, Vec<usize>> =
+                HashMap::with_capacity(wanted_albums.len());
             for (at, track) in index.tracks().iter().enumerate() {
-                if !allow.allows(track.album_idx) || skips.is_rested(&track.track_id) {
-                    continue;
-                }
-                if asked_ids.contains(&index.album(track.album_idx).id) {
+                if wanted_albums.contains(&track.album_idx) && !skips.is_rested(&track.track_id) {
                     by_album.entry(track.album_idx).or_default().push(at);
                 }
             }
@@ -571,14 +520,28 @@ pub(super) async fn map_tracks(
                     list.sort_by(|&a, &b| {
                         let ta = &index.tracks()[a];
                         let tb = &index.tracks()[b];
-                        ta.disc_number
-                            .unwrap_or(1)
-                            .cmp(&tb.disc_number.unwrap_or(1))
-                            .then_with(|| {
-                                ta.track_number
-                                    .unwrap_or(i64::MAX)
-                                    .cmp(&tb.track_number.unwrap_or(i64::MAX))
-                            })
+                        let da = if ta.disc_number == 0 {
+                            1
+                        } else {
+                            ta.disc_number
+                        };
+                        let db = if tb.disc_number == 0 {
+                            1
+                        } else {
+                            tb.disc_number
+                        };
+                        let na = if ta.track_number == 0 {
+                            u16::MAX
+                        } else {
+                            ta.track_number
+                        };
+                        let nb = if tb.track_number == 0 {
+                            u16::MAX
+                        } else {
+                            tb.track_number
+                        };
+                        da.cmp(&db)
+                            .then_with(|| na.cmp(&nb))
                             .then_with(|| ta.track_id.cmp(&tb.track_id))
                     });
                 }

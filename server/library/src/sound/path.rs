@@ -1,11 +1,13 @@
 //! Hybrid A-to-B Sonic Journeys over [`SoundIndex`].
 //!
-//! Uses a 1-pass 12-band progress corridor + 2-pivot wide-bridge guard
-//! (`d(start, end) > 0.25`, `M <= 320`), `M x M` pairwise cosine distances,
-//! convex `d^2.5` layered DP (beam `K = 3`) with soft artist/album/skit
-//! diversity penalties, and recursive bisection for OpenSubsonic `count > 30`.
+//! Uses a 1-pass 12-band progress corridor (signed-projection progress for
+//! close pairs, minimax-pivot two-leg banding for wide gaps `d > 0.25`, capped
+//! at `<= 2` tracks per artist per band, `M <= 320`), `M x M` pairwise cosine
+//! distances, convex `d^2.5` layered DP (beam `K = 3`) with shared-artist-token
+//! diversity caps and endpoint/album/skit penalties, and recursive bisection
+//! for OpenSubsonic `count > 30`.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use super::scope::AlbumAllow;
 use super::search::{SAME_SOUND, SoundIndex, SoundTrack};
@@ -17,10 +19,16 @@ const MAX_DP_COUNT: usize = 30;
 const PROGRESS_BANDS: usize = 12;
 /// Top off-corridor tracks kept per band (`12 * 22 = 264`).
 const PER_BAND: usize = 22;
-/// Extra stepping stones pulled around the 2-pivot bridge when `d(start, end) > 0.25`.
+/// Maximum tracks per normalized artist token inside one corridor band.
+const MAX_PER_ARTIST_PER_BAND: usize = 2;
+/// Extra stepping stones banded across `start -> pm` and `pm -> end` when `d(start, end) > 0.25`.
 const WIDE_BRIDGE_EXTRA: usize = 54;
-/// Distance threshold above which the 2-pivot wide-bridge guard activates.
+/// Bands per wide-bridge leg (`6` on `start -> pm`, `6` on `pm -> end`).
+const BRIDGE_LEG_BANDS: usize = 6;
+/// Distance threshold above which the minimax-pivot wide-bridge guard activates.
 const WIDE_BRIDGE_DIST: f32 = 0.25;
+/// Distance threshold below which progress uses exact signed projection along `v_e - v_s`.
+const CLOSE_PAIR_DIST: f32 = 0.10;
 /// Hard cap on DP candidate graph size `M` (including `start` and `end`).
 const MAX_CANDIDATES: usize = 320;
 /// Beam width per `(layer, node)` in the convex `d^2.5` DP.
@@ -31,12 +39,14 @@ const NEIGHBOR_FANOUT: usize = 64;
 /// Convex hop exponent: strongly penalizes large sonic jumps while preferring
 /// smooth sequences of smaller hops.
 const HOP_EXPONENT: f32 = 2.5;
-/// Soft penalty for consecutive tracks by the same artist.
+/// Soft penalty for consecutive tracks sharing an artist token.
 const PENALTY_CONSECUTIVE_ARTIST: f32 = 0.045;
 /// Soft penalty for an interior track sharing an album with an earlier step or `end`.
 const PENALTY_SAME_ALBUM: f32 = 0.030;
-/// Soft penalty for reusing a non-consecutive artist already present in the path.
+/// Soft penalty for reusing a non-consecutive artist token already present in the path.
 const PENALTY_EARLIER_ARTIST: f32 = 0.025;
+/// Strong soft penalty for repeating `start` or `end` artist tokens on interior steps.
+const PENALTY_ENDPOINT_ARTIST: f32 = 0.085;
 /// Soft penalty for short interior skits (`1..=75` seconds; `0` = unknown gets `0`).
 const PENALTY_INTERIOR_SKIT: f32 = 0.035;
 
@@ -48,7 +58,7 @@ pub struct JourneyStep {
     /// Cosine distance from the previous step (`None` on step 0).
     pub hop_distance: Option<f32>,
     /// Calibrated transition smoothness `5..=100` (`None` on step 0):
-    /// `round(100 * exp(-d / 0.22)).clamp(5, 100)`.
+    /// `round(100 * exp(-d / 0.30)).clamp(5, 100)`.
     pub smoothness_pct: Option<u8>,
 }
 
@@ -66,7 +76,7 @@ pub struct JourneyPath {
 /// Calibrated transition smoothness percentage for cosine distance `d`.
 #[must_use]
 pub fn smoothness_pct(distance: f32) -> u8 {
-    (100.0 * (-distance.max(0.0) / 0.22).exp())
+    (100.0 * (-distance.max(0.0) / 0.30).exp())
         .round()
         .clamp(5.0, 100.0) as u8
 }
@@ -190,7 +200,129 @@ fn dot200(a: &[f32], b: &[f32]) -> f32 {
     a.iter().zip(b).map(|(x, y)| x * y).sum()
 }
 
-/// 1-pass 12-band progress corridor + 2-pivot wide-bridge guard (`M <= 320`).
+#[inline]
+fn shares_artist(a: &[u32], b: &[u32]) -> bool {
+    a.iter().any(|tok| b.contains(tok))
+}
+
+/// Progress `t in [0, 1]` along the leg from `a` to `b`. For close pairs
+/// (`d_ab < CLOSE_PAIR_DIST`), uses exact signed projection along
+/// `(v_b - v_a) / ||v_b - v_a||` (algebraically `((dot_b - dot_a + d_ab) / (2 * d_ab))`
+/// on unit vectors) so candidates spread across all bands instead of piling near `0.5`.
+#[inline]
+fn leg_progress(d_a: f32, d_b: f32, dot_a: f32, dot_b: f32, d_ab: f32) -> f32 {
+    if d_ab < CLOSE_PAIR_DIST && d_ab > 1e-6 {
+        ((dot_b - dot_a + d_ab) / (2.0 * d_ab)).clamp(0.0, 1.0)
+    } else {
+        let sum = d_a + d_b;
+        if sum > 1e-6 {
+            (d_a / sum).clamp(0.0, 1.0)
+        } else {
+            0.5
+        }
+    }
+}
+
+/// Exact O(1) cosine distance from a candidate to the normalized chord point at `t`.
+#[inline]
+fn chord_distance(t: f32, dot_a: f32, dot_b: f32, dot_ab: f32) -> f32 {
+    let omt = 1.0 - t;
+    let norm_sq = (omt * omt + t * t + 2.0 * t * omt * dot_ab).max(1e-12);
+    (1.0 - (omt * dot_a + t * dot_b) / norm_sq.sqrt()).max(0.0)
+}
+
+/// Pick up to `cap` candidates from one band while enforcing `<= per_artist`
+/// tracks per normalized artist token so prolific artists cannot flood a band.
+/// Skipped entries are appended to `overflow` only when the caller asks for a
+/// sparse-library fallback.
+fn pick_diverse_band(
+    index: &SoundIndex,
+    mut band: Vec<(f32, f32, usize)>,
+    cap: usize,
+    per_artist: usize,
+    mut overflow: Option<&mut Vec<(f32, f32, usize)>>,
+) -> Vec<usize> {
+    if band.is_empty() || cap == 0 {
+        return Vec::new();
+    }
+    let tracks = index.tracks();
+    let cmp = |a: &(f32, f32, usize), b: &(f32, f32, usize)| {
+        a.0.total_cmp(&b.0)
+            .then_with(|| a.1.total_cmp(&b.1))
+            .then_with(|| tracks[a.2].track_id.cmp(&tracks[b.2].track_id))
+    };
+
+    // O(N) pre-cap per `artist_idx` to `per_artist` best tracks before partial sort
+    // so a single prolific artist never monopolizes the top window.
+    let mut per_idx: HashMap<u32, Vec<(f32, f32, usize)>> = HashMap::new();
+    for item in band.drain(..) {
+        let bucket = per_idx.entry(tracks[item.2].artist_idx).or_default();
+        if bucket.len() < per_artist {
+            bucket.push(item);
+        } else if let Some((worst_i, worst)) =
+            bucket.iter().enumerate().max_by(|(_, a), (_, b)| cmp(a, b))
+            && cmp(&item, worst) == std::cmp::Ordering::Less
+        {
+            if let Some(ov) = overflow.as_deref_mut() {
+                ov.push(*worst);
+            }
+            bucket[worst_i] = item;
+        } else if let Some(ov) = overflow.as_deref_mut() {
+            ov.push(item);
+        }
+    }
+    let mut reduced: Vec<(f32, f32, usize)> = per_idx.into_values().flatten().collect();
+    let window = (cap * 4).min(reduced.len());
+    if reduced.len() > window {
+        reduced.select_nth_unstable_by(window, cmp);
+    }
+    reduced[..window].sort_by(cmp);
+
+    let mut picked = Vec::with_capacity(cap.min(reduced.len()));
+    let mut token_counts: HashMap<u32, usize> = HashMap::new();
+    let scan = |slice: &[(f32, f32, usize)],
+                picked: &mut Vec<usize>,
+                token_counts: &mut HashMap<u32, usize>,
+                overflow: &mut Option<&mut Vec<(f32, f32, usize)>>| {
+        for &item in slice {
+            if picked.len() >= cap {
+                break;
+            }
+            let toks = index.artist_tokens(tracks[item.2].artist_idx);
+            if toks
+                .iter()
+                .any(|tok| token_counts.get(tok).copied().unwrap_or(0) >= per_artist)
+            {
+                if let Some(ov) = overflow.as_deref_mut() {
+                    ov.push(item);
+                }
+                continue;
+            }
+            for &tok in toks {
+                *token_counts.entry(tok).or_default() += 1;
+            }
+            picked.push(item.2);
+        }
+    };
+    scan(
+        &reduced[..window],
+        &mut picked,
+        &mut token_counts,
+        &mut overflow,
+    );
+    if picked.len() < cap && window < reduced.len() {
+        reduced[window..].sort_by(cmp);
+        scan(
+            &reduced[window..],
+            &mut picked,
+            &mut token_counts,
+            &mut overflow,
+        );
+    }
+    picked
+}
+
+/// 1-pass 12-band progress corridor + minimax-pivot wide-bridge guard (`M <= 320`).
 fn select_corridor(
     index: &SoundIndex,
     start_at: usize,
@@ -212,9 +344,8 @@ fn select_corridor(
 
     let mut bands: [Vec<(f32, f32, usize)>; PROGRESS_BANDS] = std::array::from_fn(|_| Vec::new());
 
-    // Best pivot leaning toward `start` and leaning toward `end` for wide gaps.
-    let mut pivot_a: Option<(f32, usize)> = None;
-    let mut pivot_b: Option<(f32, usize)> = None;
+    // Minimax pivot `pm = argmin max(d_s, d_e)` computed in pass 1 (zero extra scan).
+    let mut pivot_m: Option<(f32, f32, usize)> = None;
     let wide = d_se > WIDE_BRIDGE_DIST;
 
     for (at, track) in tracks.iter().enumerate() {
@@ -232,39 +363,23 @@ fn select_corridor(
         let dot_e = dot200(v_e, v);
         let d_s = (1.0 - dot_s).max(0.0);
         let d_e = (1.0 - dot_e).max(0.0);
-
         let sum_d = d_s + d_e;
-        let t = if sum_d > 1e-6 {
-            (d_s / sum_d).clamp(0.0, 1.0)
-        } else {
-            0.5
-        };
-        // Exact O(1) distance to unit chord point at progress `t`.
-        let one_minus_t = 1.0 - t;
-        let chord_norm_sq =
-            (one_minus_t * one_minus_t + t * t + 2.0 * t * one_minus_t * dot_se).max(1e-12);
-        let chord_dot = (one_minus_t * dot_s + t * dot_e) / chord_norm_sq.sqrt();
-        let d_chord = (1.0 - chord_dot).max(0.0);
+
+        let t = leg_progress(d_s, d_e, dot_s, dot_e, d_se);
+        let d_chord = chord_distance(t, dot_s, dot_e, dot_se);
 
         let band = ((t * PROGRESS_BANDS as f32).floor() as usize).min(PROGRESS_BANDS - 1);
         bands[band].push((d_chord, sum_d, at));
 
         if wide {
-            if d_s >= 0.03 && d_e < d_se {
-                let score_a = d_s + 0.45 * d_e;
-                if pivot_a.is_none_or(|(best, best_at)| {
-                    score_a < best || (score_a == best && track.track_id < tracks[best_at].track_id)
-                }) {
-                    pivot_a = Some((score_a, at));
-                }
-            }
-            if d_e >= 0.03 && d_s < d_se {
-                let score_b = 0.45 * d_s + d_e;
-                if pivot_b.is_none_or(|(best, best_at)| {
-                    score_b < best || (score_b == best && track.track_id < tracks[best_at].track_id)
-                }) {
-                    pivot_b = Some((score_b, at));
-                }
+            let minimax = d_s.max(d_e);
+            if pivot_m.is_none_or(|(best_mm, best_sum, best_at)| {
+                minimax < best_mm
+                    || (minimax == best_mm
+                        && (sum_d < best_sum
+                            || (sum_d == best_sum && track.track_id < tracks[best_at].track_id)))
+            }) {
+                pivot_m = Some((minimax, sum_d, at));
             }
         }
     }
@@ -272,22 +387,20 @@ fn select_corridor(
     let max_interior = MAX_CANDIDATES - 2;
     let mut nodes: Vec<usize> = Vec::with_capacity(MAX_CANDIDATES);
     let mut seen: HashSet<usize> = HashSet::with_capacity(MAX_CANDIDATES);
+    let mut overflow: Vec<(f32, f32, usize)> = Vec::new();
     nodes.push(start_at);
     seen.insert(start_at);
     seen.insert(end_at);
 
-    for band in &mut bands {
-        let cmp = |a: &(f32, f32, usize), b: &(f32, f32, usize)| {
-            a.0.total_cmp(&b.0)
-                .then_with(|| a.1.total_cmp(&b.1))
-                .then_with(|| tracks[a.2].track_id.cmp(&tracks[b.2].track_id))
-        };
-        if band.len() > PER_BAND {
-            band.select_nth_unstable_by(PER_BAND, cmp);
-            band.truncate(PER_BAND);
-        }
-        band.sort_by(cmp);
-        for &(_, _, at) in band.iter() {
+    for band in bands {
+        let picked = pick_diverse_band(
+            index,
+            band,
+            PER_BAND,
+            MAX_PER_ARTIST_PER_BAND,
+            Some(&mut overflow),
+        );
+        for at in picked {
             if nodes.len() - 1 >= max_interior {
                 break;
             }
@@ -297,59 +410,125 @@ fn select_corridor(
         }
     }
 
-    // Wide-bridge 2-pivot pull when `d(start, end) > 0.25`.
+    // Wide-bridge two-leg banding (`start -> pm` and `pm -> end`) when `d(start, end) > 0.25`.
     if wide
-        && let (Some((_, pa)), Some((_, pb))) = (pivot_a, pivot_b)
-        && pa != pb
+        && let Some((_, _, pm)) = pivot_m
         && nodes.len() - 1 < max_interior
     {
-        let v_pa = index.vector(pa);
-        let v_pb = index.vector(pb);
-        let dot_ab = dot200(v_pa, v_pb).clamp(-1.0, 1.0);
-        if (1.0 - dot_ab) > 0.02 {
-            let mut extra: Vec<(f32, usize)> = Vec::new();
-            for (at, track) in tracks.iter().enumerate() {
-                if seen.contains(&at)
-                    || blocked.contains(&at)
-                    || !allow.allows(track.album_idx)
-                    || skip(track)
-                    || track.same_song(start_track)
-                    || track.same_song(end_track)
-                {
-                    continue;
+        if seen.insert(pm) {
+            nodes.push(pm);
+        }
+        let room = (max_interior - (nodes.len() - 1)).min(WIDE_BRIDGE_EXTRA);
+        if room > 0 {
+            let v_pm = index.vector(pm);
+            let dot_spm = dot200(v_s, v_pm).clamp(-1.0, 1.0);
+            let d_spm = (1.0 - dot_spm).max(0.0);
+            let dot_pme = dot200(v_pm, v_e).clamp(-1.0, 1.0);
+            let d_pme = (1.0 - dot_pme).max(0.0);
+            let leg1_active = d_spm > 0.02;
+            let leg2_active = d_pme > 0.02;
+
+            if leg1_active || leg2_active {
+                let mut leg_bands: [Vec<(f32, f32, usize)>; BRIDGE_LEG_BANDS * 2] =
+                    std::array::from_fn(|_| Vec::new());
+                for (at, track) in tracks.iter().enumerate() {
+                    if seen.contains(&at)
+                        || blocked.contains(&at)
+                        || !allow.allows(track.album_idx)
+                        || skip(track)
+                        || track.same_song(start_track)
+                        || track.same_song(end_track)
+                    {
+                        continue;
+                    }
+                    let v = index.vector(at);
+                    let dot_pm = dot200(v_pm, v);
+                    let d_pm = (1.0 - dot_pm).max(0.0);
+
+                    let cand1 = if leg1_active {
+                        let dot_s = dot200(v_s, v);
+                        let d_s = (1.0 - dot_s).max(0.0);
+                        let t1 = leg_progress(d_s, d_pm, dot_s, dot_pm, d_spm);
+                        let dc1 = chord_distance(t1, dot_s, dot_pm, dot_spm);
+                        let b1 = ((t1 * BRIDGE_LEG_BANDS as f32).floor() as usize)
+                            .min(BRIDGE_LEG_BANDS - 1);
+                        Some((dc1, d_s + d_pm, b1))
+                    } else {
+                        None
+                    };
+                    let cand2 = if leg2_active {
+                        let dot_e = dot200(v_e, v);
+                        let d_e = (1.0 - dot_e).max(0.0);
+                        let t2 = leg_progress(d_pm, d_e, dot_pm, dot_e, d_pme);
+                        let dc2 = chord_distance(t2, dot_pm, dot_e, dot_pme);
+                        let b2 = BRIDGE_LEG_BANDS
+                            + ((t2 * BRIDGE_LEG_BANDS as f32).floor() as usize)
+                                .min(BRIDGE_LEG_BANDS - 1);
+                        Some((dc2, d_pm + d_e, b2))
+                    } else {
+                        None
+                    };
+
+                    let chosen = match (cand1, cand2) {
+                        (Some(a), Some(b)) => {
+                            if a.0 <= b.0 {
+                                a
+                            } else {
+                                b
+                            }
+                        }
+                        (Some(a), None) | (None, Some(a)) => a,
+                        (None, None) => continue,
+                    };
+                    leg_bands[chosen.2].push((chosen.0, chosen.1, at));
                 }
-                let v = index.vector(at);
-                let dot_a = dot200(v_pa, v);
-                let dot_b = dot200(v_pb, v);
-                let d_a = (1.0 - dot_a).max(0.0);
-                let d_b = (1.0 - dot_b).max(0.0);
-                let sum = d_a + d_b;
-                let t = if sum > 1e-6 {
-                    (d_a / sum).clamp(0.0, 1.0)
-                } else {
-                    0.5
-                };
-                let omt = 1.0 - t;
-                let norm = (omt * omt + t * t + 2.0 * t * omt * dot_ab)
-                    .max(1e-12)
-                    .sqrt();
-                let d_bridge = (1.0 - (omt * dot_a + t * dot_b) / norm).max(0.0);
-                extra.push((d_bridge, at));
-            }
-            let room = (max_interior - (nodes.len() - 1)).min(WIDE_BRIDGE_EXTRA);
-            let cmp = |a: &(f32, usize), b: &(f32, usize)| {
-                a.0.total_cmp(&b.0)
-                    .then_with(|| tracks[a.1].track_id.cmp(&tracks[b.1].track_id))
-            };
-            if extra.len() > room {
-                extra.select_nth_unstable_by(room, cmp);
-                extra.truncate(room);
-            }
-            extra.sort_by(cmp);
-            for (_, at) in extra {
-                if seen.insert(at) {
-                    nodes.push(at);
+
+                let per_leg_band = room.div_ceil(BRIDGE_LEG_BANDS * 2).max(2);
+                let picked_legs: Vec<Vec<usize>> = leg_bands
+                    .into_iter()
+                    .map(|b| {
+                        pick_diverse_band(index, b, per_leg_band, MAX_PER_ARTIST_PER_BAND, None)
+                    })
+                    .collect();
+                let mut added = 0usize;
+                let mut round = 0usize;
+                while added < room {
+                    let mut progress = false;
+                    for list in &picked_legs {
+                        if let Some(&at) = list.get(round) {
+                            progress = true;
+                            if seen.insert(at) {
+                                nodes.push(at);
+                                added += 1;
+                                if added >= room {
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                    if !progress {
+                        break;
+                    }
+                    round += 1;
                 }
+            }
+        }
+    }
+
+    // Tiny single-artist library fallback: only backfill capped overflow tracks
+    // when the entire diverse corridor holds fewer than `MAX_DP_COUNT` nodes.
+    if nodes.len() - 1 < MAX_DP_COUNT && !overflow.is_empty() {
+        overflow.sort_by(|a, b| {
+            a.0.total_cmp(&b.0)
+                .then_with(|| a.1.total_cmp(&b.1))
+                .then_with(|| tracks[a.2].track_id.cmp(&tracks[b.2].track_id))
+        });
+        for (_, _, at) in overflow {
+            if nodes.len() - 1 >= MAX_DP_COUNT {
+                break;
+            }
+            if seen.insert(at) {
+                nodes.push(at);
             }
         }
     }
@@ -418,6 +597,11 @@ fn dp_journey(
         neighbors.push(order);
     }
 
+    let node_tokens: Vec<&[u32]> = nodes
+        .iter()
+        .map(|&at| index.artist_tokens(tracks[at].artist_idx))
+        .collect();
+
     let strict_artist_cap = if count <= 10 {
         1usize
     } else if count <= 25 {
@@ -426,11 +610,12 @@ fn dp_journey(
         3usize
     };
 
-    // Primary pass with interior artist cap; fallback pass relaxes hard cap for
-    // small libraries while keeping soft penalties intact.
+    // Primary pass with interior artist-token cap; fallback pass relaxes hard cap
+    // for small libraries while keeping soft penalties intact.
     if let Some(best) = run_dp(
         index,
         &nodes,
+        &node_tokens,
         &dist,
         &dist_pow,
         &neighbors,
@@ -442,6 +627,7 @@ fn dp_journey(
     if let Some(best) = run_dp(
         index,
         &nodes,
+        &node_tokens,
         &dist,
         &dist_pow,
         &neighbors,
@@ -456,6 +642,7 @@ fn dp_journey(
 fn edge_cost(
     index: &SoundIndex,
     nodes: &[usize],
+    node_tokens: &[&[u32]],
     dist: &[f32],
     state: &DpState,
     v: usize,
@@ -477,17 +664,22 @@ fn edge_cost(
     }
 
     let mut eff = d;
-    if track_v.artist_idx == track_prev.artist_idx {
+    if shares_artist(node_tokens[v], node_tokens[prev]) {
         eff += PENALTY_CONSECUTIVE_ARTIST;
     } else if state
         .steps
         .iter()
-        .any(|&s| tracks[nodes[usize::from(s)]].artist_idx == track_v.artist_idx)
+        .any(|&s| shares_artist(node_tokens[v], node_tokens[usize::from(s)]))
     {
         eff += PENALTY_EARLIER_ARTIST;
     }
 
     if !is_end {
+        if shares_artist(node_tokens[v], node_tokens[0])
+            || shares_artist(node_tokens[v], node_tokens[end_node])
+        {
+            eff += PENALTY_ENDPOINT_ARTIST;
+        }
         let end_album = tracks[nodes[end_node]].album_idx;
         if track_v.album_idx == end_album
             || state
@@ -509,6 +701,7 @@ fn edge_cost(
 fn run_dp(
     index: &SoundIndex,
     nodes: &[usize],
+    node_tokens: &[&[u32]],
     dist: &[f32],
     dist_pow: &[f32],
     neighbors: &[Vec<usize>],
@@ -559,17 +752,20 @@ fn run_dp(
                         continue;
                     }
                     if artist_cap < usize::MAX {
-                        let used = state.steps[1..]
-                            .iter()
-                            .filter(|&&s| {
-                                tracks[nodes[usize::from(s)]].artist_idx == track_v.artist_idx
-                            })
-                            .count();
-                        if used >= artist_cap {
+                        let cap_hit = node_tokens[v].iter().any(|tok| {
+                            state.steps[1..]
+                                .iter()
+                                .filter(|&&s| node_tokens[usize::from(s)].contains(tok))
+                                .count()
+                                >= artist_cap
+                        });
+                        if cap_hit {
                             continue;
                         }
                     }
-                    let Some(step_cost) = edge_cost(index, nodes, dist, state, v, false) else {
+                    let Some(step_cost) =
+                        edge_cost(index, nodes, node_tokens, dist, state, v, false)
+                    else {
                         continue;
                     };
                     let total_cost = state.cost + step_cost;
@@ -613,7 +809,9 @@ fn run_dp(
         let mut best: Option<(f32, Vec<u16>)> = None;
         for states in &layers[layer] {
             for state in states {
-                let Some(close_cost) = edge_cost(index, nodes, dist, state, end_node, true) else {
+                let Some(close_cost) =
+                    edge_cost(index, nodes, node_tokens, dist, state, end_node, true)
+                else {
                     continue;
                 };
                 let total = state.cost + close_cost;
@@ -646,299 +844,5 @@ fn run_dp(
 }
 
 #[cfg(test)]
-mod tests {
-    use std::collections::HashSet;
-
-    use super::*;
-    use crate::sound::{EMBEDDING, TAG_COUNT, sql};
-
-    fn unit_vec(coords: &[f32]) -> Vec<u8> {
-        let mut v = vec![0.0f32; EMBEDDING];
-        for (slot, &val) in v.iter_mut().zip(coords.iter()) {
-            *slot = val;
-        }
-        v.iter().flat_map(|x| x.to_le_bytes()).collect()
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    fn row(
-        id: &str,
-        album: &str,
-        artist: &str,
-        recording: Option<&str>,
-        duration_s: Option<f64>,
-        coords: &[f32],
-    ) -> sql::SearchTrack {
-        sql::SearchTrack {
-            track_id: id.to_owned(),
-            vector: unit_vec(coords),
-            tags: vec![10u8; TAG_COUNT],
-            title: format!("Title {id}"),
-            artist_name: artist.to_owned(),
-            artist_id: Some(artist.to_owned()),
-            artist_mbid: None,
-            recording_mbid: recording.map(str::to_owned),
-            album_id: album.to_owned(),
-            album_title: format!("Album {album}"),
-            album_artist_name: artist.to_owned(),
-            album_artist_id: artist.to_owned(),
-            album_artist_mbid: None,
-            release_group_mbid: None,
-            is_various_artists: false,
-            album_total_tracks: 10,
-            art_missing: false,
-            duration_seconds: duration_s,
-            disc_number: 1,
-            track_number: 1,
-        }
-    }
-
-    #[test]
-    fn journey_bridges_genre_gap_and_respects_album_allow() {
-        // 1. Wide genre gap: start = (1, 0, 0), end = (0, 1, 0) -> d = 1.0.
-        //    Straight SLERP chord (cos t, sin t, 0) has NO tracks within CUT_OFF=0.15!
-        //    A curved 3-step bridge passes smoothly through z > 0.
-        let mut rows = vec![
-            row(
-                "start",
-                "al_start",
-                "ar_start",
-                None,
-                Some(210.0),
-                &[1.0, 0.0, 0.0],
-            ),
-            row(
-                "end",
-                "al_end",
-                "ar_end",
-                None,
-                Some(220.0),
-                &[0.0, 1.0, 0.0],
-            ),
-            row(
-                "b1",
-                "al_b1",
-                "ar_b1",
-                None,
-                Some(200.0),
-                &[0.85, 0.05, 0.52],
-            ),
-            row(
-                "b2",
-                "al_b2",
-                "ar_b2",
-                None,
-                Some(210.0),
-                &[0.45, 0.45, 0.77],
-            ),
-            row(
-                "b3",
-                "al_b3",
-                "ar_b3",
-                None,
-                Some(205.0),
-                &[0.05, 0.85, 0.52],
-            ),
-            // Skit at identical position as b2 (should lose to full-length b2).
-            row(
-                "b2_skit",
-                "al_b2s",
-                "ar_b2s",
-                None,
-                Some(30.0),
-                &[0.45, 0.45, 0.77],
-            ),
-            // Same artist as start at identical position as b1 (should lose to fresh artist b1).
-            row(
-                "b1_same",
-                "al_b1s",
-                "ar_start",
-                None,
-                Some(200.0),
-                &[0.85, 0.05, 0.52],
-            ),
-        ];
-
-        // 2. Plant 50 disallowed decoy tracks right on the straight chord (al_other)
-        //    plus 3 allowed tracks (al_mine) slightly further off-chord to verify
-        //    AlbumAllow pre-filtering prevents Keep::Mine starvation.
-        for i in 0..50 {
-            let t = (i as f32 + 1.0) / 51.0;
-            let angle = t * std::f32::consts::FRAC_PI_2;
-            rows.push(row(
-                &format!("decoy_{i:02}"),
-                "al_other",
-                &format!("ar_decoy_{i:02}"),
-                None,
-                Some(200.0),
-                &[angle.cos(), angle.sin(), 0.0],
-            ));
-        }
-
-        let index = SoundIndex::build_for_test(1, rows);
-
-        // Allow only the curved bridge albums (exclude al_other decoys).
-        let allowed: HashSet<String> = [
-            "al_start", "al_b1", "al_b2", "al_b3", "al_b2s", "al_b1s", "al_end",
-        ]
-        .into_iter()
-        .map(str::to_owned)
-        .collect();
-        let allow = AlbumAllow::from_album_ids(&index, &allowed);
-
-        let path =
-            journey(&index, "start", "end", &allow, 5, &|_| false).expect("journey succeeds");
-        let ids: Vec<&str> = path.steps.iter().map(|s| s.track_id.as_str()).collect();
-        assert_eq!(
-            ids,
-            vec!["start", "b1", "b2", "b3", "end"],
-            "corridor DP must bridge curved gap, skip decoys outside AlbumAllow, avoid skit & same-artist stall"
-        );
-        assert_eq!(path.steps[0].hop_distance, None);
-        assert_eq!(path.steps[0].smoothness_pct, None);
-        let max_hop = path.max_hop_distance.expect("max hop");
-        assert!(max_hop < 0.25, "all hops should be smooth, got {max_hop}");
-        assert!(path.weakest_hop_index.is_some());
-        for step in &path.steps[1..] {
-            let d = step.hop_distance.expect("hop distance");
-            assert_eq!(step.smoothness_pct, Some(smoothness_pct(d)));
-        }
-
-        // Verify similar_in with AlbumAllow is never starved by closer disallowed tracks.
-        let near_rows = {
-            let mut v = vec![
-                row(
-                    "seed",
-                    "al_seed",
-                    "ar_seed",
-                    None,
-                    Some(200.0),
-                    &[1.0, 0.0, 0.0, 0.0],
-                ),
-                row(
-                    "mine_1",
-                    "al_mine",
-                    "ar_m1",
-                    None,
-                    Some(200.0),
-                    &[0.95, 0.312, 0.0, 0.0],
-                ),
-                row(
-                    "mine_2",
-                    "al_mine",
-                    "ar_m2",
-                    None,
-                    Some(200.0),
-                    &[0.94, 0.0, 0.341, 0.0],
-                ),
-                row(
-                    "mine_3",
-                    "al_mine",
-                    "ar_m3",
-                    None,
-                    Some(200.0),
-                    &[0.93, 0.0, 0.0, 0.367],
-                ),
-            ];
-            for i in 0..45 {
-                v.push(row(
-                    &format!("other_{i:02}"),
-                    "al_other",
-                    &format!("ar_o_{i:02}"),
-                    None,
-                    Some(200.0),
-                    &[0.999, 0.044 + i as f32 * 0.001, 0.0],
-                ));
-            }
-            v
-        };
-        let near_idx = SoundIndex::build_for_test(1, near_rows);
-        let allow_mine =
-            AlbumAllow::from_album_ids(&near_idx, &["al_mine".to_owned()].into_iter().collect());
-        let hits = near_idx
-            .similar_in("seed", &allow_mine, 3, &|_| false)
-            .expect("similar_in");
-        assert_eq!(
-            hits.iter().map(|h| h.track_id.as_str()).collect::<Vec<_>>(),
-            vec!["mine_1", "mine_2", "mine_3"],
-            "AlbumAllow pre-filter must never starve Keep::Mine behind closer server tracks"
-        );
-
-        // 3. different_pieces recording-MBID rule: two tracks at d = 0.0 (< SAME_SOUND).
-        let dup_rows = vec![
-            row(
-                "s",
-                "al1",
-                "ar1",
-                Some("rec-s"),
-                Some(200.0),
-                &[1.0, 0.0, 0.0],
-            ),
-            row(
-                "e",
-                "al2",
-                "ar2",
-                Some("rec-e"),
-                Some(200.0),
-                &[0.92, 0.39, 0.0],
-            ),
-            row(
-                "same_no_rec",
-                "al3",
-                "ar3",
-                None,
-                Some(200.0),
-                &[1.0, 0.0, 0.0],
-            ),
-            row(
-                "same_with_rec",
-                "al4",
-                "ar4",
-                Some("rec-mid"),
-                Some(200.0),
-                &[1.0, 0.0, 0.0],
-            ),
-        ];
-        let dup_idx = SoundIndex::build_for_test(1, dup_rows);
-        let dup_path = journey(&dup_idx, "s", "e", &AlbumAllow::Everything, 3, &|_| false)
-            .expect("dup journey");
-        assert_eq!(
-            dup_path
-                .steps
-                .iter()
-                .map(|s| s.track_id.as_str())
-                .collect::<Vec<_>>(),
-            vec!["s", "same_with_rec", "e"],
-            "different_pieces allows distinct recordings at d < SAME_SOUND while skipping un-identified copies"
-        );
-
-        // 4. Degenerate cases & recursive bisection (count > 30).
-        let same = journey(
-            &index,
-            "start",
-            "start",
-            &AlbumAllow::Everything,
-            5,
-            &|_| false,
-        )
-        .expect("same");
-        assert_eq!(same.steps.len(), 1);
-        let pair = journey(&index, "start", "end", &AlbumAllow::Everything, 2, &|_| {
-            false
-        })
-        .expect("pair");
-        assert_eq!(pair.steps.len(), 2);
-
-        let long_path = journey(&index, "start", "end", &AlbumAllow::Everything, 35, &|_| {
-            false
-        })
-        .expect("bisection journey");
-        assert_eq!(long_path.steps.first().unwrap().track_id, "start");
-        assert_eq!(long_path.steps.last().unwrap().track_id, "end");
-        assert!(
-            long_path.steps.len() > 30,
-            "recursive bisection should support count > 30, got {}",
-            long_path.steps.len()
-        );
-    }
-}
+#[path = "path_tests.rs"]
+mod tests;

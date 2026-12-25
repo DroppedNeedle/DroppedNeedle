@@ -224,7 +224,11 @@ impl CompatSound {
             .run_on_index(user_id, move |index, allow, hides| {
                 let own: HashSet<String> = seeds
                     .iter()
-                    .filter_map(|seed| index.track(&seed.track_id)?.artist_mbid.clone())
+                    .filter_map(|seed| {
+                        index
+                            .track_artist_mbid(index.track(&seed.track_id)?)
+                            .map(str::to_owned)
+                    })
                     .collect();
                 let hidden_artist = |artist: &str| !own.contains(artist) && hides(artist);
                 let excluded = HashSet::new();
@@ -265,11 +269,12 @@ impl CompatSound {
         let seed = track_id.to_owned();
         let found = self
             .run_on_index(user_id, move |index, allow, hides| {
-                let own = index.track(&seed)?.artist_mbid.clone();
+                let own = index
+                    .track_artist_mbid(index.track(&seed)?)
+                    .map(str::to_owned);
                 let skip = |track: &SoundTrack| {
-                    track
-                        .artist_mbid
-                        .as_deref()
+                    index
+                        .track_artist_mbid(track)
                         .is_some_and(|artist| own.as_deref() != Some(artist) && hides(artist))
                 };
                 let near = index.similar_in(&seed, allow, count, &skip)?;
@@ -309,12 +314,11 @@ impl CompatSound {
             .run_on_index(user_id, move |index, allow, hides| {
                 let ends: HashSet<String> = [&start, &end]
                     .iter()
-                    .filter_map(|id| index.track(id)?.artist_mbid.clone())
+                    .filter_map(|id| index.track_artist_mbid(index.track(id)?).map(str::to_owned))
                     .collect();
                 let skip = |track: &SoundTrack| {
-                    track
-                        .artist_mbid
-                        .as_deref()
+                    index
+                        .track_artist_mbid(track)
                         .is_some_and(|artist| !ends.contains(artist) && hides(artist))
                 };
                 let path = index.path_in(&start, &end, allow, count, &skip)?;

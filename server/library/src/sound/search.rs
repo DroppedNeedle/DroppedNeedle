@@ -502,20 +502,24 @@ impl SoundSearch {
         let (version, index, map_2d) = match incremental {
             Some(triple) => triple,
             None => {
-                let (version, rows) = self.db.read_long(
+                let (version, index) = self.db.read_long(
                     "library.sound_search_load",
                     &CancelFlag::never(),
                     // The version and its rows must agree, as in `vectors`.
                     |conn| {
                         let version = super::serving_version_on(conn)?;
-                        let rows = conn
-                            .prepare_cached(sql::SEARCH_TRACKS.text())?
-                            .query_map([version], sql::SearchTrack::read)?
-                            .collect::<Result<Vec<_>, _>>()?;
-                        Ok::<_, SoundError>((version, rows))
+                        let mut index = SoundIndex::empty(version, 0);
+                        let mut state = index.begin_append();
+                        let mut stmt = conn.prepare_cached(sql::SEARCH_TRACKS.text())?;
+                        let mut rows = stmt.query([version])?;
+                        while let Some(row) = rows.next()? {
+                            index.push_row(&mut state, sql::SearchTrack::read(row)?);
+                        }
+                        index.finish_append(state);
+                        Ok::<_, SoundError>((version, index))
                     },
                 )?;
-                (version, Arc::new(SoundIndex::build(version, rows)), None)
+                (version, Arc::new(index), None)
             }
         };
 

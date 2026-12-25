@@ -9,7 +9,7 @@ use droppedneedle_auth::Principal;
 use droppedneedle_kernel::db::DbError;
 use droppedneedle_library::holdings::LibraryPlace;
 use droppedneedle_library::sound::path::smoothness_pct;
-use droppedneedle_library::sound::{Closeness, CuratedSoundTag, SoundIndex, SoundViewScope};
+use droppedneedle_library::sound::{Closeness, SoundIndex, SoundViewScope};
 use rusqlite::params;
 
 use super::dj_lineage::lineage_picks;
@@ -25,10 +25,19 @@ const MAX_EXCLUDE: usize = 200;
 const MAX_TRACE_CHARS: usize = 48;
 /// Maximum blended score accepted by `Freeze` DJ.
 const FREEZE_CUT_OFF: f32 = 0.25;
+/// Soft penalty in `Freeze` DJ for repeating the current or anchor artist.
+const FREEZE_SAME_ARTIST_PENALTY: f32 = 0.03;
+/// Soft penalty in `Freeze` DJ for repeating the current or anchor album.
+const FREEZE_SAME_ALBUM_PENALTY: f32 = 0.02;
+/// Soft penalty across DJ modes for short `1..=75s` skits (`0` = unknown gets `0`).
+const DJ_SKIT_PENALTY: f32 = 0.06;
 /// Maximum acoustic distance for the `DeepCut` DJ candidate pool.
 const DEEP_CUT_FALLBACK: f32 = 0.25;
 /// Bounded candidate pool size for `DeepCut` play-history seeks.
 const DEEP_CUT_POOL: usize = 250;
+/// Maximum candidates per artist kept when building the `DeepCut` pool so
+/// at least 50 distinct artists reach SQLite `play_stats`.
+const DEEP_CUT_MAX_PER_ARTIST: usize = 5;
 /// Bounded fallback pool size when every non-skit candidate was exhausted.
 const DEEP_CUT_SKIT_FALLBACK_POOL: usize = 64;
 /// Minimum untouched age for Deep Cut Tier 2 (180 days in ms).
@@ -37,6 +46,16 @@ const DEEP_CUT_UNTOUCHED_MS: i64 = 180 * 86_400_000;
 pub(super) const BOUNDED_CANDIDATE_POOL: usize = 200;
 /// Same-artist duplicate audio threshold (when neither track has a recording MBID).
 const SAME_ARTIST_DUPE_DIST: f32 = 0.008;
+
+/// Soft skit guard for Queue DJ modes (`1..=75s` penalized; unknown `0` gets `0.0`).
+#[inline]
+pub(super) const fn skit_penalty(duration_s: u16) -> f32 {
+    if duration_s >= 1 && duration_s <= 75 {
+        DJ_SKIT_PENALTY
+    } else {
+        0.0
+    }
+}
 
 /// Cosine distance between two unit-normalized vectors.
 #[inline]
@@ -75,17 +94,6 @@ pub(super) const fn closeness_word(closeness: Closeness) -> &'static str {
         Closeness::Close => "close",
         Closeness::Further => "similar",
     }
-}
-
-/// Short mood tag label for one analysed track, preferring curated sound tags.
-fn track_tag_label(index: &SoundIndex, track_id: &str) -> Option<&'static str> {
-    let track = index.track(track_id)?;
-    for tag in CuratedSoundTag::ALL {
-        if track.curated_mask & tag.bit() != 0 {
-            return Some(tag.slug());
-        }
-    }
-    track.top_tag_names().into_iter().next()
 }
 
 /// Map a library track's [`LibraryPlace`] to its [`DjPickKind`].
@@ -349,13 +357,7 @@ async fn bridge_picks(
         let Some(item) = hydrated.remove(&track_id) else {
             continue;
         };
-        let tag_suffix = track_tag_label(&index, &item.track_id)
-            .map(|tag| format!(" · {tag}"))
-            .unwrap_or_default();
-        let trace = clip_trace(&format!(
-            "Bridge {}/{total} · {smooth}%{tag_suffix}",
-            pos + 1
-        ));
+        let trace = clip_trace(&format!("Bridge {}/{total} · {smooth}%", pos + 1));
         picks.push(DjPick {
             kind: local_pick_kind(item.place),
             trace,
@@ -445,16 +447,39 @@ async fn freeze_picks(
                 if same_artist_dupe {
                     continue;
                 }
-                let score = 0.7 * d_cur + 0.3 * d_anc + skips_clone.penalty(&track.track_id);
+                let same_artist_pen = if track.artist_idx == cur_track.artist_idx
+                    || track.artist_idx == anc_track.artist_idx
+                {
+                    FREEZE_SAME_ARTIST_PENALTY
+                } else {
+                    0.0
+                };
+                let same_album_pen = if track.album_idx == cur_track.album_idx
+                    || track.album_idx == anc_track.album_idx
+                {
+                    FREEZE_SAME_ALBUM_PENALTY
+                } else {
+                    0.0
+                };
+                let score = 0.7 * d_cur
+                    + 0.3 * d_anc
+                    + same_artist_pen
+                    + same_album_pen
+                    + skit_penalty(track.duration_s)
+                    + skips_clone.penalty(&track.track_id);
                 if score <= FREEZE_CUT_OFF {
                     scored.push((score, d_anc, pos));
                 }
             }
-            scored.sort_by(|a, b| {
+            let cmp = |a: &(f32, f32, usize), b: &(f32, f32, usize)| {
                 a.0.total_cmp(&b.0)
                     .then_with(|| idx.tracks()[a.2].track_id.cmp(&idx.tracks()[b.2].track_id))
-            });
-            scored.truncate(BOUNDED_CANDIDATE_POOL);
+            };
+            if scored.len() > BOUNDED_CANDIDATE_POOL {
+                scored.select_nth_unstable_by(BOUNDED_CANDIDATE_POOL, cmp);
+                scored.truncate(BOUNDED_CANDIDATE_POOL);
+            }
+            scored.sort_by(cmp);
             let out = scored
                 .into_iter()
                 .map(|(_, d_anc, pos)| {
@@ -603,20 +628,43 @@ async fn deep_cut_picks(
                     normal.push((dist, pos));
                 }
             }
-            let cmp = |a: &(f32, usize), b: &(f32, usize)| {
-                a.0.total_cmp(&b.0)
-                    .then_with(|| idx.tracks()[a.1].track_id.cmp(&idx.tracks()[b.1].track_id))
-            };
-            normal.sort_by(cmp);
-            normal.truncate(DEEP_CUT_POOL);
-            skits.sort_by(cmp);
-            skits.truncate(DEEP_CUT_SKIT_FALLBACK_POOL);
-            let map_pool = |v: Vec<(f32, usize)>| -> Vec<(String, usize)> {
-                v.into_iter()
-                    .map(|(_, pos)| (idx.tracks()[pos].track_id.clone(), pos))
+            let cap_pool = |items: Vec<(f32, usize)>, limit: usize| -> Vec<(String, usize, f32)> {
+                let cmp = |a: &(f32, usize), b: &(f32, usize)| {
+                    a.0.total_cmp(&b.0)
+                        .then_with(|| idx.tracks()[a.1].track_id.cmp(&idx.tracks()[b.1].track_id))
+                };
+                // Keep at most `DEEP_CUT_MAX_PER_ARTIST` closest tracks per artist
+                // before O(N) top-K selection so >= 50 artists reach SQLite.
+                let mut per_artist: HashMap<u32, Vec<(f32, usize)>> = HashMap::new();
+                for item in items {
+                    let bucket = per_artist
+                        .entry(idx.tracks()[item.1].artist_idx)
+                        .or_default();
+                    if bucket.len() < DEEP_CUT_MAX_PER_ARTIST {
+                        bucket.push(item);
+                    } else if let Some((worst_i, worst)) =
+                        bucket.iter().enumerate().max_by(|(_, a), (_, b)| cmp(a, b))
+                        && cmp(&item, worst) == std::cmp::Ordering::Less
+                    {
+                        bucket[worst_i] = item;
+                    }
+                }
+                let mut capped: Vec<(f32, usize)> = per_artist.into_values().flatten().collect();
+                if capped.len() > limit {
+                    capped.select_nth_unstable_by(limit, cmp);
+                    capped.truncate(limit);
+                }
+                capped.sort_by(cmp);
+                capped
+                    .into_iter()
+                    .map(|(dist, pos)| (idx.tracks()[pos].track_id.clone(), pos, dist))
                     .collect()
             };
-            (Arc::clone(idx), map_pool(normal), map_pool(skits))
+            (
+                Arc::clone(idx),
+                cap_pool(normal, DEEP_CUT_POOL),
+                cap_pool(skits, DEEP_CUT_SKIT_FALLBACK_POOL),
+            )
         })
         .await?
         .ok_or(SoundApiError::SoundOff)?;
@@ -681,14 +729,14 @@ async fn select_deep_cuts(
     caller: &Principal,
     min_rating: Option<u8>,
     index: &SoundIndex,
-    pool: &[(String, usize)],
+    pool: &[(String, usize, f32)],
     now_ms: i64,
     limit: usize,
 ) -> Result<Vec<(String, String)>, SoundApiError> {
     if pool.is_empty() {
         return Ok(Vec::new());
     }
-    let cand_ids: Vec<String> = pool.iter().map(|(id, _)| id.clone()).collect();
+    let cand_ids: Vec<String> = pool.iter().map(|(id, _, _)| id.clone()).collect();
     let stats = play_stats(deps, caller.user_id(), &cand_ids).await?;
     let below = rated_below(deps, caller.user_id(), min_rating, &cand_ids).await?;
     let untouched_cutoff = now_ms.saturating_sub(DEEP_CUT_UNTOUCHED_MS);
@@ -698,7 +746,7 @@ async fn select_deep_cuts(
     let mut seen_artists: HashSet<u32> = HashSet::new();
 
     // Tier 1: never played.
-    for (track_id, pos) in pool {
+    for (track_id, pos, dist) in pool {
         if picked.len() >= limit {
             break;
         }
@@ -718,12 +766,13 @@ async fn select_deep_cuts(
             continue;
         }
         picked_positions.push(*pos);
-        picked.push((track_id.clone(), "Unplayed · matches feel".to_owned()));
+        let word = closeness_word(Closeness::of(*dist));
+        picked.push((track_id.clone(), clip_trace(&format!("Unplayed · {word}"))));
     }
 
     // Tier 2: played at most twice and untouched for 6+ months.
     if picked.len() < limit {
-        for (track_id, pos) in pool {
+        for (track_id, pos, dist) in pool {
             if picked.len() >= limit {
                 break;
             }
@@ -745,10 +794,11 @@ async fn select_deep_cuts(
                 continue;
             }
             let months = ((now_ms.saturating_sub(last_played)) / (30 * 86_400_000)).max(6);
+            let word = closeness_word(Closeness::of(*dist));
             picked_positions.push(*pos);
             picked.push((
                 track_id.clone(),
-                clip_trace(&format!("Untouched {months}m · matches feel")),
+                clip_trace(&format!("Untouched {months}m · {word}")),
             ));
         }
     }

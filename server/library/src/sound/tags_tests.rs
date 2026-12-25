@@ -314,3 +314,46 @@ fn backfill_and_carry_forward_keep_stat_revision_parity() {
     assert!(tag_rows(old_ver).is_empty(), "old version tags dropped");
     assert_eq!(tag_rows(new_ver).len(), 3, "new version tags preserved");
 }
+
+#[test]
+fn map_label_scores_match_curated_v2_thresholds_and_exclude_vocal_gender() {
+    let pairs = [
+        (MapLabelTag::Mellow, CuratedSoundTag::Mellow),
+        (MapLabelTag::Chill, CuratedSoundTag::Chill),
+        (MapLabelTag::Ambient, CuratedSoundTag::Ambient),
+        (MapLabelTag::Sad, CuratedSoundTag::Sad),
+        (MapLabelTag::Happy, CuratedSoundTag::Happy),
+        (MapLabelTag::Party, CuratedSoundTag::Party),
+        (MapLabelTag::Dance, CuratedSoundTag::Dance),
+        (MapLabelTag::Experimental, CuratedSoundTag::Experimental),
+        (MapLabelTag::Acoustic, CuratedSoundTag::Acoustic),
+        (MapLabelTag::Instrumental, CuratedSoundTag::Instrumental),
+        (MapLabelTag::Guitar, CuratedSoundTag::Guitar),
+        (MapLabelTag::Electronic, CuratedSoundTag::Electronic),
+        (MapLabelTag::FemaleVocals, CuratedSoundTag::FemaleVocals),
+        (MapLabelTag::MaleVocals, CuratedSoundTag::MaleVocals),
+    ];
+    for (map_tag, curated_tag) in pairs {
+        assert_eq!(
+            map_tag.min_label_score(),
+            f32::from(curated_tag.thresholds().0),
+            "MapLabelTag::{map_tag:?} must derive min_label_score from CuratedSoundTag::{curated_tag:?}"
+        );
+    }
+
+    // Vocal-gender tags must never win `primary_for_raw` over style/mood/texture tags.
+    let mut raw = [0u8; TAG_COUNT];
+    raw[5] = 250; // female vocalists
+    raw[13] = 250; // male vocalists
+    assert_eq!(
+        MapLabelTag::primary_for_raw(&raw),
+        255,
+        "vocal-gender-only scores must not become a map primary color"
+    );
+    raw[29] = 40; // acoustic (lift = 40 / 17 = 2.35)
+    assert_eq!(
+        MapLabelTag::primary_for_raw(&raw),
+        MapLabelTag::Acoustic.index(),
+        "music style/texture must win primary_for_raw despite 250 vocal-gender scores"
+    );
+}

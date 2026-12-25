@@ -1,13 +1,13 @@
 //! Pure-Rust deterministic 2D Sound Map over [`SoundIndex`] album centroids.
 //!
-//! Computes exact Classical MDS (`<= 192` albums) or deterministic
-//! Farthest-Point Sampling (192 landmarks) + Classical MDS + exact 200-dim
-//! Nyström projection (`> 192` albums), deterministic axis sign
-//! canonicalization, `[p2, p98]` scaling, and 15-iteration `32 x 32` grid
-//! overlap repulsion. Cached lazily alongside the resident [`SoundIndex`] in
-//! `SoundSearch` (zero SQLite writes, automatically dropped on reload,
-//! incremental append, or idle eviction); filtered and TF-IDF labeled per
-//! caller's [`AlbumAllow`].
+//! Computes exact `200 x 200` covariance PCA on unit-normalized album
+//! centroids (mathematically identical to exact Classical MDS on squared
+//! Euclidean distances without landmark outlier distortion), deterministic axis
+//! sign canonicalization, `[p2, p98]` scaling, and 15-iteration adaptive
+//! spatial-grid overlap repulsion. Cached lazily alongside the resident
+//! [`SoundIndex`] in `SoundSearch` (zero SQLite writes, automatically dropped
+//! on reload, incremental append, or idle eviction); filtered and TF-IDF
+//! labeled per caller's [`AlbumAllow`].
 
 use std::collections::{HashMap, HashSet};
 use std::f32::consts::TAU;
@@ -18,10 +18,6 @@ use super::scope::AlbumAllow;
 use super::search::SoundIndex;
 use super::tags::MapLabelTag;
 
-/// Maximum FPS landmarks for Classical MDS + Nyström.
-pub const LANDMARKS: usize = 192;
-/// Spatial grid resolution for 15-iteration overlap repulsion (`32 x 32`).
-const REPULSION_GRID: usize = 32;
 /// Overlap repulsion iterations.
 const REPULSION_ITERS: usize = 15;
 /// Spatial grid resolution for per-caller TF-IDF region labels (`6 x 6`).
@@ -75,18 +71,6 @@ pub struct SoundMapProjection {
     pub track_counts: Vec<u16>,
     /// Collision-culled TF-IDF region labels over caller-visible albums only.
     pub labels: Vec<MapRegionLabel>,
-}
-
-#[inline]
-fn dot200(a: &[f32], b: &[f32]) -> f32 {
-    a.iter().zip(b).map(|(x, y)| x * y).sum()
-}
-
-/// Squared Euclidean distance on unit vectors (`||a - b||^2 = 2 * (1 - dot)`),
-/// keeping the Classical MDS Gram matrix strictly positive semi-definite.
-#[inline]
-fn unit_sq_dist(a: &[f32], b: &[f32]) -> f32 {
-    (2.0 * (1.0 - dot200(a, b))).clamp(0.0, 4.0)
 }
 
 impl AlbumMap2D {
@@ -144,126 +128,64 @@ impl AlbumMap2D {
             };
         }
 
-        // 1. Landmark selection (exact for <= 192, deterministic FPS for > 192)
-        //    plus cached N x L squared Euclidean distances to landmarks.
-        let l = n.min(LANDMARKS);
-        let (landmarks, d2_to_landmarks) = if n <= LANDMARKS {
-            let landmarks: Vec<usize> = (0..n).collect();
-            let mut d2 = vec![0.0f32; n * l];
-            for i in 0..n {
-                let ci = index.album_centroid(eligible[i] as usize);
-                for j in (i + 1)..n {
-                    let cj = index.album_centroid(eligible[j] as usize);
-                    let dist2 = unit_sq_dist(ci, cj);
-                    d2[i * l + j] = dist2;
-                    d2[j * l + i] = dist2;
-                }
+        // 1. Exact 200 x 200 centered covariance matrix `C = X_c^T X_c` (320 KB scratch).
+        //    On unit vectors in R^200, top-2 eigenvectors of `C` equal exact
+        //    Classical MDS on squared Euclidean distances with zero landmark distortion.
+        let mut mean = [0.0f64; EMBEDDING];
+        for &a in &eligible {
+            for (acc, &v) in mean.iter_mut().zip(index.album_centroid(a as usize)) {
+                *acc += f64::from(v);
             }
-            (landmarks, d2)
-        } else {
-            // Pick landmark 0 deterministically as the album furthest from the global mean.
-            let mut mean = [0.0f64; EMBEDDING];
-            for &a in &eligible {
-                for (acc, &v) in mean.iter_mut().zip(index.album_centroid(a as usize)) {
-                    *acc += f64::from(v);
-                }
-            }
-            let norm = mean.iter().map(|v| v * v).sum::<f64>().sqrt();
-            let mean_f32: [f32; EMBEDDING] = if norm.is_normal() {
-                std::array::from_fn(|i| (mean[i] / norm) as f32)
-            } else {
-                [0.0; EMBEDDING]
-            };
-            let mut first = 0usize;
-            let mut best_d = -1.0f32;
-            for (i, &a) in eligible.iter().enumerate() {
-                let d = unit_sq_dist(index.album_centroid(a as usize), &mean_f32);
-                if d > best_d {
-                    best_d = d;
-                    first = i;
-                }
-            }
-
-            let mut landmarks = Vec::with_capacity(l);
-            let mut d2 = vec![0.0f32; n * l];
-            let mut min_d = vec![f32::INFINITY; n];
-            let mut chosen = vec![false; n];
-            let mut cur = first;
-
-            for step in 0..l {
-                landmarks.push(cur);
-                chosen[cur] = true;
-                let c_cur = index.album_centroid(eligible[cur] as usize);
-                let mut next = 0usize;
-                let mut next_d = -1.0f32;
-                for i in 0..n {
-                    let dist2 = unit_sq_dist(index.album_centroid(eligible[i] as usize), c_cur);
-                    d2[i * l + step] = dist2;
-                    if dist2 < min_d[i] {
-                        min_d[i] = dist2;
-                    }
-                    if !chosen[i] && min_d[i] > next_d {
-                        next_d = min_d[i];
-                        next = i;
-                    }
-                }
-                cur = next;
-            }
-            (landmarks, d2)
-        };
-
-        // 2. Classical MDS on L x L landmark squared-distance matrix.
-        let mut row_mean = vec![0.0f64; l];
-        let mut grand_mean = 0.0f64;
-        for (i, &li) in landmarks.iter().enumerate() {
-            let mut sum = 0.0f64;
-            for j in 0..l {
-                sum += f64::from(d2_to_landmarks[li * l + j]);
-            }
-            row_mean[i] = sum / l as f64;
-            grand_mean += row_mean[i];
         }
-        grand_mean /= l as f64;
+        let inv_n = 1.0 / n as f64;
+        for m in &mut mean {
+            *m *= inv_n;
+        }
 
-        let mut gram = vec![0.0f64; l * l];
-        for (i, &li) in landmarks.iter().enumerate() {
-            for j in 0..l {
-                let d2_ij = f64::from(d2_to_landmarks[li * l + j]);
-                gram[i * l + j] = -0.5 * (d2_ij - row_mean[i] - row_mean[j] + grand_mean);
+        let mut cov = vec![0.0f64; EMBEDDING * EMBEDDING];
+        let mut centered = [0.0f64; EMBEDDING];
+        for &a in &eligible {
+            let c = index.album_centroid(a as usize);
+            for k in 0..EMBEDDING {
+                centered[k] = f64::from(c[k]) - mean[k];
+            }
+            for r in 0..EMBEDDING {
+                let xr = centered[r];
+                let row = &mut cov[r * EMBEDDING..(r + 1) * EMBEDDING];
+                for col in r..EMBEDDING {
+                    row[col] += xr * centered[col];
+                }
+            }
+        }
+        for r in 0..EMBEDDING {
+            for col in (r + 1)..EMBEDDING {
+                cov[col * EMBEDDING + r] = cov[r * EMBEDDING + col];
             }
         }
 
-        let ((lam1, v1), (lam2, v2)) = top_two_eigenpairs(&gram, l);
+        // 2. Top 2 eigenvectors via deterministic block-4 subspace iteration + Jacobi.
+        let ((lam1, u1), (lam2, u2)) = top_two_eigenpairs(&cov, EMBEDDING);
+        let use1 = lam1 > 1e-12;
+        let use2 = lam2 > 1e-12;
 
-        // 3. Exact Nyström projection for all N albums.
-        let scale1 = if lam1 > 1e-12 {
-            -0.5 / lam1.sqrt()
-        } else {
-            0.0
-        };
-        let scale2 = if lam2 > 1e-12 {
-            -0.5 / lam2.sqrt()
-        } else {
-            0.0
-        };
+        // 3. Direct centered projection for all N albums.
         let mut xs = vec![0.0f32; n];
         let mut ys = vec![0.0f32; n];
-        for i in 0..n {
-            let row = &d2_to_landmarks[i * l..(i + 1) * l];
-            let mut mean_i = 0.0f64;
-            for &val in row {
-                mean_i += f64::from(val);
-            }
-            mean_i /= l as f64;
+        for (i, &a) in eligible.iter().enumerate() {
+            let c = index.album_centroid(a as usize);
             let mut s1 = 0.0f64;
             let mut s2 = 0.0f64;
-            for j in 0..l {
-                let centered = f64::from(row[j]) - row_mean[j] - mean_i + grand_mean;
-                s1 += v1[j] * centered;
-                s2 += v2[j] * centered;
+            for k in 0..EMBEDDING {
+                let d = f64::from(c[k]) - mean[k];
+                if use1 {
+                    s1 += d * u1[k];
+                }
+                if use2 {
+                    s2 += d * u2[k];
+                }
             }
-            xs[i] = (scale1 * s1) as f32;
-            ys[i] = (scale2 * s2) as f32;
+            xs[i] = s1 as f32;
+            ys[i] = s2 as f32;
         }
 
         // 4. Deterministic axis sign canonicalization.
@@ -274,7 +196,7 @@ impl AlbumMap2D {
         normalize_percentile(&mut xs);
         normalize_percentile(&mut ys);
 
-        // 6. 15-iteration 32 x 32 spatial-grid overlap repulsion.
+        // 6. 15-iteration adaptive spatial-grid overlap repulsion.
         repel_overlaps(&mut xs, &mut ys);
 
         let points: Vec<MapPoint> = eligible
@@ -545,14 +467,22 @@ fn normalize_percentile(coords: &mut [f32]) {
     }
 }
 
-/// 15-iteration `32 x 32` spatial-grid overlap repulsion in `[0.03, 0.97]^2`.
+/// 15-iteration adaptive spatial-grid overlap repulsion in `[0.03, 0.97]^2`.
+/// Uses squared-distance filtering (`sqrt` only on true overlaps) and a cell
+/// size matched to `r_min` (`grid_dim in 16..=128`).
 fn repel_overlaps(xs: &mut [f32], ys: &mut [f32]) {
     let n = xs.len();
     if n <= 1 {
         return;
     }
     let r_min = (0.65 / (n as f32).sqrt()).clamp(0.008, 0.055);
-    let mut cells: Vec<Vec<usize>> = vec![Vec::new(); REPULSION_GRID * REPULSION_GRID];
+    let r_min_sq = r_min * r_min;
+    // Floor ensures `cell_size = 1 / grid_dim >= r_min`, so every overlapping
+    // pair sits inside the 3 x 3 cell neighborhood (`grid_dim = 125` at 10k).
+    let grid_dim = (1.0 / r_min).floor().clamp(16.0, 128.0) as usize;
+    let grid_f = grid_dim as f32;
+    let grid_max = grid_dim as isize - 1;
+    let mut cells: Vec<Vec<usize>> = vec![Vec::new(); grid_dim * grid_dim];
     let mut dx_acc = vec![0.0f32; n];
     let mut dy_acc = vec![0.0f32; n];
 
@@ -561,37 +491,34 @@ fn repel_overlaps(xs: &mut [f32], ys: &mut [f32]) {
             cell.clear();
         }
         for i in 0..n {
-            let cx = ((xs[i] * REPULSION_GRID as f32).floor() as isize)
-                .clamp(0, REPULSION_GRID as isize - 1) as usize;
-            let cy = ((ys[i] * REPULSION_GRID as f32).floor() as isize)
-                .clamp(0, REPULSION_GRID as isize - 1) as usize;
-            cells[cy * REPULSION_GRID + cx].push(i);
+            let cx = ((xs[i] * grid_f).floor() as isize).clamp(0, grid_max) as usize;
+            let cy = ((ys[i] * grid_f).floor() as isize).clamp(0, grid_max) as usize;
+            cells[cy * grid_dim + cx].push(i);
         }
         dx_acc.fill(0.0);
         dy_acc.fill(0.0);
         let alpha = 0.35 * (1.0 - iter as f32 / REPULSION_ITERS as f32);
 
         for i in 0..n {
-            let cx = ((xs[i] * REPULSION_GRID as f32).floor() as isize)
-                .clamp(0, REPULSION_GRID as isize - 1);
-            let cy = ((ys[i] * REPULSION_GRID as f32).floor() as isize)
-                .clamp(0, REPULSION_GRID as isize - 1);
-            for ny in (cy - 1).max(0)..=(cy + 1).min(REPULSION_GRID as isize - 1) {
-                for nx in (cx - 1).max(0)..=(cx + 1).min(REPULSION_GRID as isize - 1) {
-                    for &j in &cells[ny as usize * REPULSION_GRID + nx as usize] {
+            let cx = ((xs[i] * grid_f).floor() as isize).clamp(0, grid_max);
+            let cy = ((ys[i] * grid_f).floor() as isize).clamp(0, grid_max);
+            for ny in (cy - 1).max(0)..=(cy + 1).min(grid_max) {
+                for nx in (cx - 1).max(0)..=(cx + 1).min(grid_max) {
+                    for &j in &cells[ny as usize * grid_dim + nx as usize] {
                         if i == j {
                             continue;
                         }
                         let dx = xs[i] - xs[j];
                         let dy = ys[i] - ys[j];
-                        let dist = dx.hypot(dy);
-                        if dist < r_min {
-                            let (ux, uy) = if dist < 1e-6 {
+                        let d2 = dx * dx + dy * dy;
+                        if d2 < r_min_sq {
+                            let (ux, uy, dist) = if d2 < 1e-12 {
                                 let hash = (i.wrapping_mul(2_654_435_761) ^ j) & 1023;
                                 let angle = hash as f32 * TAU / 1024.0;
-                                (angle.cos(), angle.sin())
+                                (angle.cos(), angle.sin(), 0.0)
                             } else {
-                                (dx / dist, dy / dist)
+                                let dist = d2.sqrt();
+                                (dx / dist, dy / dist, dist)
                             };
                             let push = (r_min - dist) * 0.5 * alpha;
                             dx_acc[i] += ux * push;
@@ -701,6 +628,9 @@ fn compute_region_labels(index: &SoundIndex, points: &[MapPoint]) -> Vec<MapRegi
     for pt in points {
         let raw = index.album_mean_tags(pt.album_idx as usize);
         for tag in MapLabelTag::ALL {
+            if tag.is_vocal_gender() {
+                continue;
+            }
             global_sums[usize::from(tag.index())] += f32::from(tag.raw_score(raw));
         }
         let cx =
@@ -719,18 +649,20 @@ fn compute_region_labels(index: &SoundIndex, points: &[MapPoint]) -> Vec<MapRegi
         }
         let count = cell.len() as f32;
         let mut cell_sums = [0.0f32; 26];
-        let mut sum_x = 0.0f64;
-        let mut sum_y = 0.0f64;
         for pt in cell {
-            sum_x += f64::from(pt.x);
-            sum_y += f64::from(pt.y);
             let raw = index.album_mean_tags(pt.album_idx as usize);
             for tag in MapLabelTag::ALL {
+                if tag.is_vocal_gender() {
+                    continue;
+                }
                 cell_sums[usize::from(tag.index())] += f32::from(tag.raw_score(raw));
             }
         }
         let mut best: Option<(f32, MapLabelTag)> = None;
         for tag in MapLabelTag::ALL {
+            if tag.is_vocal_gender() {
+                continue;
+            }
             let idx = usize::from(tag.index());
             let cell_mean = cell_sums[idx] / count;
             if cell_mean < tag.min_label_score() {
@@ -742,8 +674,33 @@ fn compute_region_labels(index: &SoundIndex, points: &[MapPoint]) -> Vec<MapRegi
             }
         }
         if let Some((score, tag)) = best {
-            let cx = (sum_x / cell.len() as f64).round().clamp(0.0, 65_535.0) as u16;
-            let cy = (sum_y / cell.len() as f64).round().clamp(0.0, 65_535.0) as u16;
+            // Weight the cell centroid by `tag.raw_score` so region labels
+            // land on the core of the genre island rather than cell midpoints.
+            let mut w_sum = 0.0f64;
+            let mut wx = 0.0f64;
+            let mut wy = 0.0f64;
+            for pt in cell {
+                let w = f64::from(tag.raw_score(index.album_mean_tags(pt.album_idx as usize)));
+                w_sum += w;
+                wx += w * f64::from(pt.x);
+                wy += w * f64::from(pt.y);
+            }
+            let (cx, cy) = if w_sum > 0.0 {
+                (
+                    (wx / w_sum).round().clamp(0.0, 65_535.0) as u16,
+                    (wy / w_sum).round().clamp(0.0, 65_535.0) as u16,
+                )
+            } else {
+                let inv = 1.0 / cell.len() as f64;
+                (
+                    (cell.iter().map(|p| f64::from(p.x)).sum::<f64>() * inv)
+                        .round()
+                        .clamp(0.0, 65_535.0) as u16,
+                    (cell.iter().map(|p| f64::from(p.y)).sum::<f64>() * inv)
+                        .round()
+                        .clamp(0.0, 65_535.0) as u16,
+                )
+            };
             candidates.push((score, cell.len() as u32, tag, cx, cy));
         }
     }
@@ -974,5 +931,94 @@ mod tests {
         assert_eq!(albums_in_polygon(&filtered, &all_box).len(), 10);
         let tiny_box = [(0, 0), (10, 0), (10, 10), (0, 10)];
         assert!(albums_in_polygon(&filtered, &tiny_box).is_empty());
+    }
+
+    #[test]
+    fn map_excludes_vocal_gender_and_pca_ignores_single_outlier() {
+        // 1. Vocal-gender scores (250) must never appear in primary_tags or region labels.
+        let mut rows = Vec::new();
+        for cluster in 0..3 {
+            for k in 0..8 {
+                let n = cluster * 8 + k;
+                let mut r = synth_row(
+                    &format!("v_tr_{n:02}"),
+                    &format!("v_al_{n:02}"),
+                    &format!("v_ar_{n:02}"),
+                    cluster,
+                    k,
+                );
+                r.tags[5] = 250; // female vocalists
+                r.tags[13] = 250; // male vocalists
+                rows.push(r);
+            }
+        }
+        let idx = SoundIndex::build_for_test(1, rows);
+        let proj = project_for_caller(&idx, &AlbumAllow::Everything);
+        for &ptag in &proj.primary_tags {
+            assert_ne!(ptag, MapLabelTag::FemaleVocals.index());
+            assert_ne!(ptag, MapLabelTag::MaleVocals.index());
+        }
+        for label in &proj.labels {
+            assert_ne!(label.tag, MapLabelTag::FemaleVocals);
+            assert_ne!(label.tag, MapLabelTag::MaleVocals);
+        }
+
+        // 2. Exact 200x200 PCA is deterministic for > 200 albums even with a single
+        //    orthogonal test-tone outlier and reversed input order.
+        let make_big_rows = || {
+            let mut big_rows = Vec::with_capacity(211);
+            for cluster in 0..3 {
+                for k in 0..70 {
+                    let n = cluster * 70 + k;
+                    big_rows.push(synth_row(
+                        &format!("b_tr_{n:03}"),
+                        &format!("b_al_{n:03}"),
+                        &format!("b_ar_{n:03}"),
+                        cluster,
+                        k % 10,
+                    ));
+                }
+            }
+            let mut outlier = synth_row("b_tone", "b_al_tone", "b_ar_tone", 0, 0);
+            let mut tone_vec = vec![0.0f32; EMBEDDING];
+            tone_vec[199] = 1.0;
+            outlier.vector = tone_vec.iter().flat_map(|x| x.to_le_bytes()).collect();
+            big_rows.push(outlier);
+            big_rows
+        };
+
+        let idx_a = SoundIndex::build_for_test(1, make_big_rows());
+        let mut rev_big = make_big_rows();
+        rev_big.reverse();
+        let idx_b = SoundIndex::build_for_test(1, rev_big);
+        let proj_a = project_for_caller(&idx_a, &AlbumAllow::Everything);
+        let proj_b = project_for_caller(&idx_b, &AlbumAllow::Everything);
+        assert_eq!(proj_a, proj_b, "PCA projection must be 100% deterministic");
+        assert_eq!(proj_a.album_ids.len(), 211);
+
+        // 3. Adaptive grid + squared-distance repulsion separates 2,500 tightly packed points
+        //    cleanly inside `[0.03, 0.97]^2` without NaNs.
+        let mut rx: Vec<f32> = (0..2500)
+            .map(|i| 0.1 + 0.8 * ((i % 50) as f32 / 50.0))
+            .collect();
+        let mut ry: Vec<f32> = (0..2500)
+            .map(|i| 0.1 + 0.8 * ((i / 50) as f32 / 50.0))
+            .collect();
+        // Force two coincident points to verify hash jitter separates them cleanly.
+        rx[1] = rx[0];
+        ry[1] = ry[0];
+        repel_overlaps(&mut rx, &mut ry);
+        assert!(
+            rx.iter()
+                .all(|v| v.is_finite() && (0.03..=0.97).contains(v))
+        );
+        assert!(
+            ry.iter()
+                .all(|v| v.is_finite() && (0.03..=0.97).contains(v))
+        );
+        assert!(
+            (rx[0] - rx[1]).hypot(ry[0] - ry[1]) > 1e-4,
+            "coincident points must be separated by overlap repulsion"
+        );
     }
 }

@@ -365,35 +365,50 @@ impl MapLabelTag {
             .unwrap_or(0)
     }
 
+    /// Whether this tag is a vocal-gender attribute excluded from 2D Sound Map
+    /// primary colors and geographic region labels so clusters label by music
+    /// style, mood, or texture rather than singer gender.
+    #[must_use]
+    pub const fn is_vocal_gender(self) -> bool {
+        matches!(self, Self::FemaleVocals | Self::MaleVocals)
+    }
+
     /// Minimum mean raw score for a map cell to take this label.
+    /// The 14 curated tags derive directly from [`CuratedSoundTag::thresholds`]
+    /// so map lifts share the exact v2 calibration.
     #[must_use]
     pub const fn min_label_score(self) -> f32 {
         match self {
-            Self::Electronic => 38.0,
-            Self::FemaleVocals => 34.0,
-            Self::Acoustic => 32.0,
-            Self::MaleVocals => 30.0,
-            Self::Dance => 30.0,
-            Self::Guitar => 28.0,
-            Self::Instrumental => 25.0,
-            Self::Chill | Self::Ambient => 22.0,
-            Self::Mellow => 20.0,
-            Self::Experimental => 18.0,
-            Self::Party => 15.0,
-            Self::Sad | Self::Happy => 14.0,
+            Self::Mellow => CuratedSoundTag::Mellow.thresholds().0 as f32,
+            Self::Chill => CuratedSoundTag::Chill.thresholds().0 as f32,
+            Self::Ambient => CuratedSoundTag::Ambient.thresholds().0 as f32,
+            Self::Sad => CuratedSoundTag::Sad.thresholds().0 as f32,
+            Self::Happy => CuratedSoundTag::Happy.thresholds().0 as f32,
+            Self::Party => CuratedSoundTag::Party.thresholds().0 as f32,
+            Self::Dance => CuratedSoundTag::Dance.thresholds().0 as f32,
+            Self::Experimental => CuratedSoundTag::Experimental.thresholds().0 as f32,
+            Self::Acoustic => CuratedSoundTag::Acoustic.thresholds().0 as f32,
+            Self::Instrumental => CuratedSoundTag::Instrumental.thresholds().0 as f32,
+            Self::Guitar => CuratedSoundTag::Guitar.thresholds().0 as f32,
+            Self::Electronic => CuratedSoundTag::Electronic.thresholds().0 as f32,
+            Self::FemaleVocals => CuratedSoundTag::FemaleVocals.thresholds().0 as f32,
+            Self::MaleVocals => CuratedSoundTag::MaleVocals.thresholds().0 as f32,
             Self::Rock | Self::Pop | Self::Indie | Self::Alternative => 36.0,
             Self::Folk | Self::Jazz | Self::Metal | Self::Punk => 24.0,
             Self::HipHop | Self::Soul | Self::Blues | Self::Country => 22.0,
         }
     }
 
-    /// Strongest map label tag for an album's mean 50-tag vector, or `255`
-    /// when no label clears a minimal floor.
+    /// Strongest map label tag for an album's mean 50-tag vector (excluding
+    /// vocal-gender tags), or `255` when no label clears a minimal floor.
     #[must_use]
     pub fn primary_for_raw(raw: &[u8; TAG_COUNT]) -> u8 {
         let mut best_idx = 255u8;
         let mut best_lift = 0.0f32;
         for tag in Self::ALL {
+            if tag.is_vocal_gender() {
+                continue;
+            }
             let score = f32::from(tag.raw_score(raw));
             let lift = score / tag.min_label_score();
             if lift >= 0.75 && lift > best_lift {
