@@ -56,20 +56,24 @@ Migrations live in `server/migrations/`, starting from the v3 baseline, and are 
 ### Running tests and checks
 
 ```bash
-make server-test            # full Rust suite
-make server-lint            # clippy, warnings are errors
-make server-fmt-check       # rustfmt
-make contract-check         # OpenAPI snapshot and generated TypeScript are in sync
-make frontend-check         # svelte-check
-make frontend-lint          # eslint
-make frontend-format-check  # prettier
-make frontend-test-server   # vitest, node project
-make frontend-test-client   # vitest, browser project
-make library-file-gate      # no file changes in the library outside the publisher
-make check                  # all of the above (not cargo deny or the container test)
+make gates                       # fast zero-compile source gates and dead-code scan
+make dead-code-scan              # unreferenced public Rust items
+make server-test                 # full Rust suite
+make server-lint                 # clippy (all targets and shipping build), warnings are errors
+make server-fmt-check            # rustfmt
+make contract-check              # OpenAPI snapshot and generated TypeScript are in sync
+make frontend-card-runtime-check # custom-card runtime shell is up to date
+make frontend-check              # svelte-check
+make frontend-lint               # eslint
+make frontend-format-check       # prettier
+make frontend-knip               # unused frontend files, exports and dependencies
+make frontend-budget             # production build and frontend size budgets
+make frontend-test-server        # vitest, node project
+make frontend-test-client        # vitest, browser project
+make check                       # all of the above (not cargo deny, cargo machete or container E2E)
 ```
 
-`python3 -I server/scripts/dead-code-scan.py server` fails on a public item nothing references; one that must stay goes in `server/scripts/dead-code-allowlist.txt` with its reason.
+`make dead-code-scan` (`python3 -I server/scripts/dead-code-scan.py server`) fails on a public item nothing references; one that must stay goes in `server/scripts/dead-code-allowlist.txt` with its reason.
 
 The timing budgets are ignored tests, which `.github/workflows/perf.yml` runs every Monday and by hand, built with the `local` profile (the release settings without LTO). To run one locally: `cd server && cargo test --profile local --test perf perf_100k -- --ignored --nocapture` (or `--test server login_p95`). Its small-machine job runs the published arm64 `:beta` image with 2 CPUs and 1 GB on a generated 100,000-track library, sealed from the internet (`server/scripts/perf-small-machine.sh`), and records boot time, first-scan speed, peak memory, idle writes and CPU, and one large Jellyfin list in the job summary and the `small-machine` artifact.
 

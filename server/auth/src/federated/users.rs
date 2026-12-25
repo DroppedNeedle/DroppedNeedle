@@ -41,8 +41,6 @@ pub struct OidcRoleDirective {
     pub sync: Option<RoleSyncPolicy>,
 }
 
-/// New-user role when the instance already has users.
-pub const ROLE_USER: &str = "user";
 /// New-user role for the first user on the instance.
 pub const ROLE_ADMIN: &str = "admin";
 
@@ -91,7 +89,7 @@ pub struct ProviderBinding {
 /// Fields for creating a user from a federated profile, with the provider
 /// binding written in the same transaction. The store picks the role:
 /// [`ROLE_ADMIN`] when the instance has no users at insert time, else
-/// [`ROLE_USER`]; a first create refuses with
+/// `initial_role`; a first create refuses with
 /// [`FederatedError::SetupRequired`] while first-admin setup asks for the
 /// code logged at boot.
 #[derive(Debug, Clone, PartialEq, Eq)]

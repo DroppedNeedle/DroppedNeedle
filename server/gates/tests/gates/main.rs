@@ -14,6 +14,7 @@ mod common {
 
 mod caller_shapes;
 mod compat_logging;
+mod docs_and_hygiene_gate;
 mod http_gate;
 mod providers_gate;
 mod raw_sql;

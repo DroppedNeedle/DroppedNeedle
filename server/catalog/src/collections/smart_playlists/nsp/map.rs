@@ -1,3 +1,10 @@
+//! Operator and field mapper from decoded `.nsp` nodes into intermediate rules.
+//!
+//! Translates each decoded field and operator against the live artist lookup
+//! into validated [`TrackRule`] leaves, expanded subgroups, boolean constants
+//! (for missing artists), or dropped markers. Records approximation notes when
+//! fractional durations or file-type rules widen or narrow the match set.
+
 use std::collections::HashMap;
 
 use droppedneedle_kernel::db::fold_text;

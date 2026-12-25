@@ -1,3 +1,10 @@
+//! Bounded JSON decoder for Navidrome `.nsp` smart playlist files.
+//!
+//! Enforces the file-size (`MAX_NSP_BYTES`), nesting-depth (`MAX_NSP_DEPTH`),
+//! and node-count (`MAX_NSP_NODES`) limits before building the raw rule tree.
+//! Normalizes case-insensitive keys, notes ignored sibling root lists or unused
+//! settings, and collects distinct folded artist names for one batched lookup.
+
 use std::collections::{BTreeMap, BTreeSet};
 
 use droppedneedle_kernel::db::fold_text;
