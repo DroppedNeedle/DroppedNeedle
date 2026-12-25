@@ -80,6 +80,7 @@
 	import { playerStore } from '$lib/features/player/state/player.svelte';
 	import { dayDate, longDayDate } from '$lib/features/discover/state/weekWords';
 	import { authStore } from '$lib/stores/authStore.svelte';
+	import { createUserChoice } from '$lib/stores/userChoice.svelte';
 	import type {
 		ChartSection,
 		Gap,
@@ -532,18 +533,20 @@
 
 	let arriving = $state(false);
 	const ARRIVAL_MS = 1600;
+	const lastArrivalWeek = createUserChoice<string | null>({
+		keyPrefix: 'dn:discover-arrival',
+		fallback: null,
+		parse: (raw) => raw || null,
+		serialize: (value) => value ?? ''
+	});
 	$effect(() => {
 		const weekAt = set?.week_start_at;
-		const userId = authStore.user?.id;
-		if (status !== 'ready' || !weekAt || !userId || prefersReducedMotion.current) return;
-		const key = `dn:discover-arrival:${userId}`;
+		if (status !== 'ready' || !weekAt || !authStore.user?.id || prefersReducedMotion.current)
+			return;
+		const stamp = String(weekAt);
 		untrack(() => {
-			try {
-				if (localStorage.getItem(key) === String(weekAt)) return;
-				localStorage.setItem(key, String(weekAt));
-			} catch {
-				return;
-			}
+			if (lastArrivalWeek.value === stamp) return;
+			lastArrivalWeek.set(stamp);
 			arriving = true;
 			setTimeout(() => (arriving = false), ARRIVAL_MS);
 		});

@@ -427,10 +427,10 @@ export const fetchRemoteTracksPage = (
 ) =>
 	queryClient.fetchQuery({
 		queryKey: RemoteQueryKeyFactory.tracks(userId(), source, params),
-		queryFn: () =>
+		queryFn: ({ signal: querySignal }) =>
 			api.v3.GET(
 				v3('/api/v3/remotes/{source}/tracks', { path: { source }, query: remoteQuery(params) }),
-				{ signal }
+				{ signal: AbortSignal.any([signal, querySignal]) }
 			)
 	});
 

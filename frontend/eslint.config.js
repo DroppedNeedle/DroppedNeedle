@@ -136,6 +136,131 @@ const retiredRules = [
 	}
 ];
 
+// TanStack Query tracking is wired through watchAnswers() in lib/queries/watchAnswers.ts.
+// Setting notifyOnChangeProps bypasses that tracking or triggers full re-renders on background refreshes.
+const notifyOnChangePropsRules = [
+	{
+		selector: "Property[key.name='notifyOnChangeProps'], Property[key.value='notifyOnChangeProps']",
+		message: 'Never set notifyOnChangeProps; query tracking is handled by watchAnswers().'
+	}
+];
+
+// Uniform 1px borders all round: never draw coloured or thick left-edge accent bars.
+const BORDER_LEFT_ACCENT =
+	'/(^|\\s)([^\\s:]+:)*border-l-([248]|primary|secondary|accent|warning|error|info|success|\\[)/';
+const BORDER_LEFT_ACCENT_MESSAGE =
+	'Never use coloured or thick left-edge accent bars; use uniform 1px borders all round.';
+const borderAccentRules = [
+	{
+		selector: `SvelteAttribute[key.name='class'] > SvelteLiteral[value=${BORDER_LEFT_ACCENT}]`,
+		message: BORDER_LEFT_ACCENT_MESSAGE
+	},
+	{
+		selector:
+			"SvelteDirective[kind='Class'][key.name.name=/^border-l-([248]|primary|secondary|accent|warning|error|info|success|\\[)/]",
+		message: BORDER_LEFT_ACCENT_MESSAGE
+	},
+	{
+		selector: `Literal[value=${BORDER_LEFT_ACCENT}]`,
+		message: BORDER_LEFT_ACCENT_MESSAGE
+	},
+	{
+		selector: `TemplateElement[value.raw=${BORDER_LEFT_ACCENT}]`,
+		message: BORDER_LEFT_ACCENT_MESSAGE
+	}
+];
+
+// Strict CSP forbids dynamic code evaluation and raw DOM markup sinks.
+// Markup from strings goes only through SafeHtml.svelte (sanitized via DOMPurify).
+const CSP_EVAL_MESSAGE = 'Strict CSP forbids eval() and dynamic Function constructors.';
+const CSP_DOM_MESSAGE =
+	'Never write raw HTML to the DOM or call document.write(); render sanitized markup through SafeHtml from $lib/ui.';
+const cspSinkRules = [
+	{
+		selector:
+			"CallExpression[callee.name='eval'], MemberExpression[computed=false][property.name='eval']",
+		message: CSP_EVAL_MESSAGE
+	},
+	{
+		selector: "NewExpression[callee.name='Function'], CallExpression[callee.name='Function']",
+		message: CSP_EVAL_MESSAGE
+	},
+	{
+		selector:
+			'MemberExpression[computed=false][property.name=/^(innerHTML|outerHTML|insertAdjacentHTML)$/], MemberExpression[computed=true][property.value=/^(innerHTML|outerHTML|insertAdjacentHTML)$/]',
+		message: CSP_DOM_MESSAGE
+	},
+	{
+		selector:
+			"MemberExpression[computed=false][object.name='document'][property.name=/^(write|writeln)$/], MemberExpression[computed=false][object.property.name=/^(document|contentDocument)$/][property.name=/^(write|writeln)$/]",
+		message: CSP_DOM_MESSAGE
+	}
+];
+
+// Query keys must go through lib/queries/keys.ts factories so user scope is never omitted.
+const rawQueryKeyRules = [
+	{
+		selector:
+			"Property[key.name='queryKey'] > ArrayExpression.value, Property[key.name='queryKey'] > TSAsExpression.value > ArrayExpression",
+		message:
+			'Build queryKey via a key factory using key() from $lib/queries/keys instead of an inline array literal.'
+	}
+];
+
+// Every queryFn calling the typed api client must bind AbortSignal from TanStack Query's context
+// so cancelled or superseded queries abort in-flight HTTP requests.
+const API_CALL =
+	":matches(CallExpression[callee.object.name='api'], CallExpression[callee.object.object.name='api'])";
+const QUERY_FN_TARGETS = [
+	"Property[key.name='queryFn'] > :matches(ArrowFunctionExpression, FunctionExpression)",
+	"Property[key.name='queryFn'] > ConditionalExpression > :matches(ArrowFunctionExpression, FunctionExpression)"
+];
+const ABORT_SIGNAL_MESSAGE =
+	'Bind `signal` from the queryFn context and forward it to api.* calls.';
+const abortSignalRules = QUERY_FN_TARGETS.flatMap((target) => [
+	{
+		// () => api.v3.GET(...)
+		selector: `${target}[params.length=0]:has(${API_CALL})`,
+		message: ABORT_SIGNAL_MESSAGE
+	},
+	{
+		// ({ pageParam }) => api.v3.GET(...)
+		selector: `${target}:has(${API_CALL}) > ObjectPattern.params:first-child:not(:has(Property[key.name='signal']))`,
+		message: ABORT_SIGNAL_MESSAGE
+	},
+	{
+		// ({ pageParam } = {}) => api.v3.GET(...)
+		selector: `${target}:has(${API_CALL}) > AssignmentPattern.params:first-child > ObjectPattern.left:not(:has(Property[key.name='signal']))`,
+		message: ABORT_SIGNAL_MESSAGE
+	},
+	{
+		// ({ signal: _signal }) => api.v3.GET(...)
+		selector: `${target}:has(${API_CALL}) > ObjectPattern.params:first-child > Property[key.name='signal'][value.name=/^_/]`,
+		message: ABORT_SIGNAL_MESSAGE
+	},
+	{
+		// ({ signal: _signal } = {}) => api.v3.GET(...)
+		selector: `${target}:has(${API_CALL}) > AssignmentPattern.params:first-child > ObjectPattern.left > Property[key.name='signal'][value.name=/^_/]`,
+		message: ABORT_SIGNAL_MESSAGE
+	},
+	{
+		// (ctx) => api.v3.GET(...) without reading ctx.signal
+		selector: `${target}[params.0.type='Identifier']:not(:has(MemberExpression[property.name='signal'])):has(${API_CALL})`,
+		message: ABORT_SIGNAL_MESSAGE
+	}
+]);
+
+// Per-user browser choices go through createUserChoice ($lib/stores/userChoice.svelte.ts)
+// so storage access stays account-isolated and resilient to unavailable storage.
+const localStorageRules = [
+	{
+		selector:
+			"Identifier[name='localStorage']:not(Property[computed=false] > Identifier.key):not(TSPropertySignature > Identifier.key):not(MethodDefinition > Identifier.key)",
+		message:
+			'Use createUserChoice from $lib/stores/userChoice.svelte for per-user browser choices instead of localStorage.'
+	}
+];
+
 // Buttons, cards and text inputs come from the kit in src/lib/ui, so their
 // look is defined in one place. Outside the kit a DaisyUI btn or card class
 // (bare or with one of its modifiers) is refused wherever a class can come
@@ -275,6 +400,54 @@ const featureBoundary = (name) => {
 // The transport itself: the api client and the page-scoped fetch it wraps.
 const TRANSPORT = ['src/lib/api/**', 'src/lib/utils/navigationAbort.ts'];
 
+// Verified infrastructure allowlists for the CSP, query-key, and localStorage rules.
+const CSP_ALLOWLIST = ['src/lib/ui/SafeHtml.svelte', 'src/lib/features/cards/frame/sdk.ts'];
+const QUERY_KEY_ALLOWLIST = ['src/lib/queries/keys.ts', 'src/lib/queries/featureKeys.ts'];
+const LOCAL_STORAGE_GENERAL_ALLOWLIST = [
+	'src/lib/stores/userChoice.svelte.ts',
+	'src/lib/stores/theme.svelte.ts',
+	'src/lib/stores/sidebar.svelte.ts',
+	'src/lib/utils/userSessionCleanup.ts',
+	'src/routes/+layout.ts',
+	'src/lib/features/player/state/storedSession.ts',
+	'src/lib/features/player/state/queueSync.svelte.ts',
+	'src/lib/features/player/state/eq.svelte.ts',
+	'src/lib/features/player/state/playerUtils.ts',
+	'src/lib/features/discover/state/deckSampler.svelte.ts',
+	'src/lib/features/library/state/rememberedFilters.svelte.ts',
+	'src/lib/features/profile/state/appearance.svelte.ts'
+];
+const LOCAL_STORAGE_QUERY_ALLOWLIST = [
+	'src/lib/queries/events/MuxEventStream.ts',
+	'src/lib/queries/musicbrainz/sourceScope.svelte.ts'
+];
+const LOCAL_STORAGE_SVELTE_ALLOWLIST = [
+	'src/lib/features/playlists/components/PlaylistExportModal.svelte'
+];
+
+// Shared production syntax rules applied across non-spec src/**/*.{ts,js,svelte}.
+const srcBaseSyntax = [
+	...queryClientRules,
+	...transportRules,
+	...markupRules,
+	...retiredRules,
+	...linkRules,
+	...notifyOnChangePropsRules,
+	...borderAccentRules
+];
+
+// Compose a flat-config no-restricted-syntax list without dropping shared rules.
+function srcSyntax({ csp = true, rawQueryKey = true, localStorage = true, extra = [] } = {}) {
+	return [
+		'error',
+		...srcBaseSyntax,
+		...(csp ? cspSinkRules : []),
+		...(rawQueryKey ? rawQueryKeyRules : []),
+		...(localStorage ? localStorageRules : []),
+		...extra
+	];
+}
+
 export default defineConfig(
 	includeIgnoreFile(gitignorePath),
 	js.configs.recommended,
@@ -334,44 +507,59 @@ export default defineConfig(
 		files: ['src/**/*.ts', 'src/**/*.js', 'src/**/*.svelte'],
 		ignores: [...TRANSPORT, 'src/**/*.spec.ts', 'src/**/*.test.ts', 'src/**/*.d.ts'],
 		rules: {
-			'no-restricted-syntax': [
-				'error',
-				...queryClientRules,
-				...transportRules,
-				...markupRules,
-				...retiredRules,
-				...linkRules
-			]
+			'no-restricted-syntax': srcSyntax()
 		}
 	},
 	{
 		files: ['src/lib/queries/**/*.ts', 'src/lib/features/*/queries/**/*.ts'],
-		ignores: ['src/**/*.spec.ts'],
+		ignores: ['src/**/*.spec.ts', 'src/**/*.test.ts'],
 		rules: {
-			'no-restricted-syntax': [
-				'error',
-				...queryClientRules,
-				...transportRules,
-				...markupRules,
-				...retiredRules,
-				...linkRules,
-				...mutationNameRules
-			]
+			'no-restricted-syntax': srcSyntax({
+				extra: [...mutationNameRules, ...abortSignalRules]
+			})
 		}
 	},
 	{
 		files: ['src/**/*.svelte'],
 		ignores: [...TRANSPORT, 'src/lib/ui/**'],
 		rules: {
-			'no-restricted-syntax': [
-				'error',
-				...queryClientRules,
-				...transportRules,
-				...markupRules,
-				...retiredRules,
-				...kitRules,
-				...linkRules
-			]
+			'no-restricted-syntax': srcSyntax({ extra: kitRules })
+		}
+	},
+	{
+		files: CSP_ALLOWLIST,
+		rules: {
+			'no-restricted-syntax': srcSyntax({ csp: false })
+		}
+	},
+	{
+		files: QUERY_KEY_ALLOWLIST,
+		rules: {
+			'no-restricted-syntax': srcSyntax({
+				rawQueryKey: false,
+				extra: [...mutationNameRules, ...abortSignalRules]
+			})
+		}
+	},
+	{
+		files: LOCAL_STORAGE_GENERAL_ALLOWLIST,
+		rules: {
+			'no-restricted-syntax': srcSyntax({ localStorage: false })
+		}
+	},
+	{
+		files: LOCAL_STORAGE_QUERY_ALLOWLIST,
+		rules: {
+			'no-restricted-syntax': srcSyntax({
+				localStorage: false,
+				extra: [...mutationNameRules, ...abortSignalRules]
+			})
+		}
+	},
+	{
+		files: LOCAL_STORAGE_SVELTE_ALLOWLIST,
+		rules: {
+			'no-restricted-syntax': srcSyntax({ localStorage: false, extra: kitRules })
 		}
 	},
 	{

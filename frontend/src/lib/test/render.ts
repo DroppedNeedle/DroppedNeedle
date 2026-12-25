@@ -3,6 +3,7 @@ import type { Component } from 'svelte';
 import { onTestFinished } from 'vitest';
 import { render } from 'vitest-browser-svelte';
 import { clearPersistedQueryCache } from '$lib/queries/IndexedDbPersister.svelte';
+import { watchAnswers } from '$lib/queries/watchAnswers';
 
 /**
  * Render a component under a fresh QueryClient (no retries, no persister),
@@ -23,10 +24,11 @@ export async function renderWithQuery<Props extends object>(
 		options.client ??
 		new QueryClient({
 			defaultOptions: {
-				queries: { retry: false, refetchOnWindowFocus: false, notifyOnChangeProps: 'all' },
+				queries: { retry: false, refetchOnWindowFocus: false },
 				mutations: { retry: false }
 			}
 		});
+	if (!options.client) watchAnswers(client.getQueryCache());
 	onTestFinished(async () => {
 		await client.cancelQueries();
 		client.clear();

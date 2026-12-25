@@ -4,30 +4,27 @@
 	import ListPageHeader from '$lib/ui/ListPageHeader.svelte';
 	import LibraryDashboard from '$lib/features/library/components/LibraryDashboard.svelte';
 	import { authStore } from '$lib/stores/authStore.svelte';
+	import { createUserChoice } from '$lib/stores/userChoice.svelte';
 	import { withBasePath } from '$lib/utils/basePath';
 	import Button from '$lib/ui/Button.svelte';
 	import IconButton from '$lib/ui/IconButton.svelte';
 	import { Headphones, SlidersHorizontal, Waypoints, X } from 'lucide-svelte';
 
 	const CONNECT_APPS_HREF = profileHref('my-app-passwords');
-	const BANNER_KEY = 'droppedneedle_connect_apps_banner_dismissed';
 
-	let bannerDismissed = $state(true); // assume dismissed until we read storage (no SSR flash)
+	const connectAppsBannerDismissed = createUserChoice<boolean>({
+		keyPrefix: 'droppedneedle_connect_apps_banner_dismissed',
+		fallback: false,
+		parse: (raw) => raw === '1',
+		serialize: (value) => (value ? '1' : '0')
+	});
+	const bannerDismissed = $derived(!authStore.user?.id || connectAppsBannerDismissed.value);
 	const musicBrainzCallbackFailed = $derived(
 		page.url.searchParams.get('musicbrainz') === 'callback-error'
 	);
 
-	$effect(() => {
-		if (typeof localStorage !== 'undefined') {
-			bannerDismissed = localStorage.getItem(BANNER_KEY) === '1';
-		}
-	});
-
 	function dismissBanner() {
-		bannerDismissed = true;
-		if (typeof localStorage !== 'undefined') {
-			localStorage.setItem(BANNER_KEY, '1');
-		}
+		connectAppsBannerDismissed.set(true);
 	}
 </script>
 

@@ -13,7 +13,7 @@
 		createImportListeningHistoryMutation,
 		getListeningHistoryQuery
 	} from '$lib/features/profile/queries/listening-history.svelte';
-	import { authStore } from '$lib/stores/authStore.svelte';
+	import { createUserChoice } from '$lib/stores/userChoice.svelte';
 	import Button from '$lib/ui/Button.svelte';
 
 	interface Props {
@@ -47,37 +47,20 @@
 		historyState === 'pending' || historyState === 'exporting' || historyState === 'importing'
 	);
 
-	const dismissKey = $derived(
-		authStore.user?.id ? `dn:lb-history-prompt-dismissed:${authStore.user.id}` : null
-	);
-	let dismissed = $state(false);
-	$effect(() => {
-		const key = dismissKey;
-		if (!key) {
-			dismissed = false;
-			return;
-		}
-		try {
-			dismissed = localStorage.getItem(key) === '1';
-		} catch {
-			dismissed = false;
-		}
+	const dismissedChoice = createUserChoice<boolean>({
+		keyPrefix: 'dn:lb-history-prompt-dismissed',
+		fallback: false,
+		parse: (raw) => raw === '1',
+		serialize: (value) => (value ? '1' : '0')
 	});
 
 	let importError = $state<string | null>(null);
 
 	const showProgress = $derived(ready && inFlight);
-	const showPrompt = $derived(ready && historyState === null && !dismissed);
+	const showPrompt = $derived(ready && historyState === null && !dismissedChoice.value);
 
 	function dismiss() {
-		dismissed = true;
-		const key = dismissKey;
-		if (!key) return;
-		try {
-			localStorage.setItem(key, '1');
-		} catch {
-			// Ignore storage failures (private mode / quota); keep dismissed for this session.
-		}
+		dismissedChoice.set(true);
 	}
 
 	async function startImport() {

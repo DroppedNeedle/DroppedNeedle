@@ -2,6 +2,7 @@
 	import { ArrowRight, ChevronDown, X } from 'lucide-svelte';
 
 	import { authStore } from '$lib/stores/authStore.svelte';
+	import { createUserChoice } from '$lib/stores/userChoice.svelte';
 	import { withBasePath } from '$lib/utils/basePath';
 	import { getLibraryActivityQuery } from '$lib/features/library-management/queries/LibraryActivityQueries.svelte';
 	import type {
@@ -35,8 +36,20 @@
 	let currentTime = $state(Date.now() / 1000);
 	let activityShell: HTMLDivElement | null = $state(null);
 	let expanded = $state(false);
-	let dismissedFailureKeys = $state<string[]>([]);
 	const effectiveNow = $derived(now ?? currentTime);
+
+	const MAX_DISMISSED_FAILURES = 50;
+	const dismissedFailures = createUserChoice<string[]>({
+		keyPrefix: 'droppedneedle:library-failure',
+		fallback: [],
+		parse: (raw) => {
+			if (!raw) return [];
+			const parsed: unknown = JSON.parse(raw);
+			return Array.isArray(parsed)
+				? parsed.filter((id): id is string => typeof id === 'string')
+				: [];
+		}
+	});
 
 	$effect(() => {
 		if (now !== undefined || rawWorkItems.length === 0) return;
@@ -92,25 +105,14 @@
 	const activity = $derived(activityOverride ?? activityQuery.data);
 	const rawWorkItems = $derived(activity?.work_items ?? []);
 
-	$effect(() => {
-		const currentUserId = userId;
-		const keys = rawWorkItems
-			.map((item) => failureStorageKey(currentUserId, item))
-			.filter((key): key is string => key !== null);
-		if (typeof localStorage === 'undefined') {
-			dismissedFailureKeys = [];
-			return;
-		}
-		dismissedFailureKeys = keys.filter((key) => localStorage.getItem(key) === '1');
-	});
+	const dismissedFailureIds = $derived(dismissedFailures.valueFor(userId));
 
 	const workItems = $derived(
 		rawWorkItems.filter((item) => {
 			if (item.kind === 'recovery') return true;
 			if (!item.failure_event_id || !item.failure_at) return true;
 			if (effectiveNow - item.failure_at >= 24 * 60 * 60) return false;
-			const key = failureStorageKey(userId, item);
-			return key === null || !dismissedFailureKeys.includes(key);
+			return !dismissedFailureIds.includes(item.failure_event_id);
 		})
 	);
 	const primary = $derived(workItems[0] ?? null);
@@ -132,24 +134,12 @@
 		if (additional.length === 0) expanded = false;
 	});
 
-	function failureStorageKey(
-		currentUserId: string | undefined,
-		item: LibraryWorkItem
-	): string | null {
-		return currentUserId && item.failure_event_id
-			? `droppedneedle:library-failure:${currentUserId}:${item.failure_event_id}`
-			: null;
-	}
-
 	function dismissFailure(item: LibraryWorkItem): void {
-		const key = failureStorageKey(userId, item);
-		if (!key) return;
-		dismissedFailureKeys = [...dismissedFailureKeys, key];
-		try {
-			localStorage.setItem(key, '1');
-		} catch {
-			// local dismissal still works when browser storage is unavailable
-		}
+		const eventId = item.failure_event_id;
+		if (!userId || !eventId) return;
+		const current = dismissedFailures.valueFor(userId);
+		if (current.includes(eventId)) return;
+		dismissedFailures.setFor(userId, [...current, eventId].slice(-MAX_DISMISSED_FAILURES));
 	}
 </script>
 

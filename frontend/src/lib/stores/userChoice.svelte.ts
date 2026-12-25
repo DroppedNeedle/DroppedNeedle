@@ -5,6 +5,10 @@ import { authStore } from '$lib/stores/authStore.svelte';
 export interface UserChoice<T> {
 	readonly value: T;
 	set(next: T): void;
+	/** Read the stored choice for a specific user id instead of the active session. */
+	valueFor(userId: string | null | undefined): T;
+	/** Save the choice for a specific user id instead of the active session. */
+	setFor(userId: string | null | undefined, next: T): void;
 }
 
 interface Options<T> {
@@ -41,22 +45,31 @@ export function createUserChoice<T>(options: Options<T>): UserChoice<T> {
 		return stored[userId];
 	}
 
+	function valueFor(userId: string | null | undefined): T {
+		if (!userId) return fallback;
+		return userId in setThisVisit ? setThisVisit[userId] : readStored(userId);
+	}
+
+	function setFor(userId: string | null | undefined, next: T): void {
+		if (!userId) return;
+		setThisVisit = { ...setThisVisit, [userId]: next };
+		try {
+			localStorage.setItem(storageKey(userId), serialize(next));
+		} catch {
+			/* the choice still holds for this visit */
+		}
+	}
+
 	return {
 		get value(): T {
-			const userId = authStore.user?.id;
-			if (!userId) return fallback;
-			return userId in setThisVisit ? setThisVisit[userId] : readStored(userId);
+			return valueFor(authStore.user?.id);
 		},
 
 		set(next: T): void {
-			const userId = authStore.user?.id;
-			if (!userId) return;
-			setThisVisit = { ...setThisVisit, [userId]: next };
-			try {
-				localStorage.setItem(storageKey(userId), serialize(next));
-			} catch {
-				/* the choice still holds for this visit */
-			}
-		}
+			setFor(authStore.user?.id, next);
+		},
+
+		valueFor,
+		setFor
 	};
 }

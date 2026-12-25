@@ -1,4 +1,16 @@
-const DISMISS_PREFIX = 'droppedneedle-year-ticket-dismissed:';
+import { createUserChoice } from '$lib/stores/userChoice.svelte';
+
+const dismissedYears = createUserChoice<number[]>({
+	keyPrefix: 'droppedneedle-year-ticket-dismissed',
+	fallback: [],
+	parse: (raw) => {
+		if (!raw) return [];
+		const parsed: unknown = JSON.parse(raw);
+		return Array.isArray(parsed)
+			? parsed.filter((year): year is number => typeof year === 'number' && Number.isInteger(year))
+			: [];
+	}
+});
 
 export interface YearTicketTarget {
 	year: number;
@@ -27,24 +39,14 @@ export function yearTicketTarget(now: Date = new Date()): YearTicketTarget | nul
 	return null;
 }
 
-function dismissKey(userId: string, year: number): string {
-	return `${DISMISS_PREFIX}${userId}:${year}`;
-}
-
 export function isYearTicketDismissed(userId: string, year: number): boolean {
-	if (!userId || typeof localStorage === 'undefined') return false;
-	try {
-		return localStorage.getItem(dismissKey(userId, year)) === '1';
-	} catch {
-		return false;
-	}
+	if (!userId) return false;
+	return dismissedYears.valueFor(userId).includes(year);
 }
 
 export function dismissYearTicket(userId: string, year: number): void {
-	if (!userId || typeof localStorage === 'undefined') return;
-	try {
-		localStorage.setItem(dismissKey(userId, year), '1');
-	} catch {
-		// Private browsing or full storage: keep going without persisting.
-	}
+	if (!userId) return;
+	const current = dismissedYears.valueFor(userId);
+	if (current.includes(year)) return;
+	dismissedYears.setFor(userId, [...current, year]);
 }
