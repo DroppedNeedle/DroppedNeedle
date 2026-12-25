@@ -362,27 +362,25 @@ impl DownloadStore<'_> {
         Ok(true)
     }
 
-    /// Hide at `now` the settled tasks Downloads > History shows that will
-    /// not run again, for one owner or, with `None`, for everyone, and
-    /// optionally narrowed to one album (`release_group_mbid`). Answers how
-    /// many were hidden.
+    /// The settled tasks Downloads > History shows that Clear may hide, for
+    /// one owner or, with `None`, for everyone, and optionally narrowed to
+    /// one album (`release_group_mbid`): completed, cancelled, partial and
+    /// failed tasks, upgrades included, except the ones the retry pass will
+    /// pick up again (listed by [`Self::list_retryable`] under `retry_max`
+    /// and passing `retries`). A task waiting on a held file is left to
+    /// [`Self::hide_history_tasks`], which re-checks it when hiding.
     ///
-    /// Completed, cancelled, partial and failed tasks are hidden, upgrades
-    /// included, except a task waiting on a held file (its own, or for a
-    /// failure its ask's) and a task the retry pass will pick up again
-    /// (listed by [`Self::list_retryable`] under `retry_max` and passing
-    /// `retries`). Nothing is deleted: the rows stay for what reads them as
-    /// memory (copies a landing turned down, the storage quota, the upgrade
-    /// sweep's spacing, the retry pass's newest task per ask), and their
-    /// attempts and kept files are left alone.
-    pub fn clear_history(
+    /// Nothing is deleted: the rows stay for what reads them as memory
+    /// (copies a landing turned down, the storage quota, the upgrade sweep's
+    /// spacing, the retry pass's newest task per ask), and their attempts and
+    /// kept files are left alone.
+    pub fn clear_history_candidates(
         &self,
         owner: Option<&str>,
         release_group_mbid: Option<&str>,
         retry_max: i64,
         retries: impl Fn(&TaskRow) -> bool,
-        now: f64,
-    ) -> Result<i64, StoreError> {
+    ) -> Result<Vec<String>, StoreError> {
         let shown: Vec<String> = match release_group_mbid {
             Some(mbid) => self
                 .conn
@@ -396,13 +394,9 @@ impl DownloadStore<'_> {
                 .collect::<Result<_, _>>()?,
         };
         if shown.is_empty() {
-            return Ok(0);
+            return Ok(Vec::new());
         }
-        let rows = HeldRows::new(self.conn);
         let mut stays = HashSet::new();
-        for chunk in shown.chunks(HELD_CHECK_CHUNK) {
-            stays.extend(rows.asks_holding(chunk)?);
-        }
         if retry_max > 0 {
             stays.extend(
                 self.list_retryable(retry_max)?
@@ -411,9 +405,25 @@ impl DownloadStore<'_> {
                     .map(|task| task.id),
             );
         }
+        Ok(shown.into_iter().filter(|id| !stays.contains(id)).collect())
+    }
+
+    /// Hide at `now` the settled tasks `task_ids` from Downloads > History,
+    /// answering how many were hidden. Tasks waiting on a held file (their
+    /// own, or for a failure their ask's), tasks already hidden and tasks no
+    /// longer settled are left as they are, so a repeated clear is safe.
+    pub fn hide_history_tasks(&self, task_ids: &[String], now: f64) -> Result<i64, StoreError> {
+        let rows = HeldRows::new(self.conn);
+        let mut held = HashSet::new();
+        for chunk in task_ids.chunks(HELD_CHECK_CHUNK) {
+            held.extend(rows.asks_holding(chunk)?);
+        }
         let mut hide = self.conn.prepare_cached(sql::HIDE_TASK.text())?;
         let mut hidden = 0;
-        for task_id in shown.iter().filter(|id| !stays.contains(*id)) {
+        for task_id in task_ids {
+            if held.contains(task_id) {
+                continue;
+            }
             hidden += hide.execute(params![task_id, ms(now)])? as i64;
         }
         Ok(hidden)
