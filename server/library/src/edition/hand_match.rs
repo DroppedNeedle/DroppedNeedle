@@ -117,10 +117,10 @@ pub(super) fn stored_placements(
 }
 
 /// Whether the app has written the file since a match made at `matched_at`
-/// (milliseconds): a run that writes files (a profile run, a tag edit, a
-/// duplicate resolution), planned after the match with something to write
-/// to this file, not failed or discarded, and whose album that run's undo
-/// has not put back. Its plan exists before the file is written, so a
+/// (milliseconds): a run that writes files (a profile run, a tag edit, or a
+/// historical duplicate resolution), planned after the match with something
+/// to write to this file, not failed or discarded, and whose album that
+/// run's undo has not put back. Its plan exists before the file is written, so a
 /// write still under way counts too. A scan would then put the file back
 /// on the track, so "Undo match" waits until that write is undone. The
 /// undo and the plan both ask this.

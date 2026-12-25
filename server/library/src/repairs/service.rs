@@ -15,13 +15,13 @@ use super::apply::apply_album;
 use super::classify;
 use super::hygiene;
 use super::models::{
-    EditionSummary, FindingCode, FindingPage, HYGIENE_VERSION, MANAGEMENT_MAPPING_VERSION,
-    NewRepair, Phase, Purpose, RepairEstimate, Summary, Verdict,
+    FindingCode, FindingPage, HYGIENE_VERSION, NewRepair, Phase, Purpose, RepairEstimate, Summary,
+    Verdict,
 };
 use super::plays;
 use super::reasons;
 use super::store::{self, RepairSnapshot, Unreadable, Watermark};
-use crate::identify::models::{IdentifyKind, LocalAlbumFacts, RecallResult};
+use crate::identify::models::{IdentifyKind, LocalAlbumFacts};
 use crate::identify::service::IdentifyService;
 use crate::identify::sqlite::{SqliteIdentifyStore, album_input_revision};
 use crate::jobs::OperationJob;
@@ -31,7 +31,6 @@ use crate::jobs::models::OperationError;
 use crate::jobs::service::job_detail;
 use crate::jobs::{self, OperationState, WorkState};
 use crate::reidentify::candidates::evaluation;
-use crate::reidentify::models::ReidentificationCandidate;
 use crate::scan::watcher::WorkWakeups;
 use crate::wiring::ScanCoordinator;
 use droppedneedle_kernel::db::{Db, DbError, Lane};
@@ -41,7 +40,6 @@ use droppedneedle_kernel::jobs::schedule::SplitMix64;
 use droppedneedle_kernel::page::TimeKey;
 use droppedneedle_kernel::runtime_config::Live;
 use droppedneedle_kernel::runtime_config::secret_sections::TypedLibrary;
-use droppedneedle_kernel::runtime_config::sections::LibraryManagement;
 use droppedneedle_providers::RequestPriority;
 
 /// Wait before a job the database was too busy for goes on, plus up to
@@ -195,11 +193,8 @@ impl Repairs {
             })
             .transpose()?;
         self.db.read_blocking("repairs.findings", |conn| {
-            let (_, snap) = store::repair_job(conn, job_id, purpose)?;
-            let mut page = store::findings_page(conn, job_id, purpose, codes, cursor, limit)?;
-            page.refresh_required = purpose == Purpose::ManagementReadiness
-                && snap.target_matcher_version != MANAGEMENT_MAPPING_VERSION;
-            Ok(page)
+            store::repair_job(conn, job_id, purpose)?;
+            Ok(store::findings_page(conn, job_id, codes, cursor, limit)?)
         })
     }
 
@@ -228,18 +223,6 @@ impl Repairs {
         jobs::wake(&self.wakeups, OperationKind::Repair);
         Ok(job)
     }
-
-    /// Dismiss a ready preparation report.
-    pub fn discard(
-        &self,
-        job_id: &str,
-        expected_row_revision: i64,
-    ) -> Result<OperationJob, OperationError> {
-        self.db
-            .write_blocking(Lane::Foreground, "repairs.discard", |tx| {
-                store::discard(tx, job_id, expected_row_revision, self.clock.now_secs())
-            })
-    }
 }
 
 /// The repairs worker the loop runs: it claims and works repair jobs and
@@ -262,7 +245,6 @@ pub struct RepairWorker {
     /// The latest ended scan when the one-time re-identifications were last
     /// checked; `None` until the first look after a server start.
     backfill_scan: Arc<Mutex<Option<Option<String>>>>,
-    management: Live<LibraryManagement>,
     library_settings: Live<TypedLibrary>,
     wakeups: WorkWakeups,
     /// The worker hands its job back between albums once this is
@@ -279,7 +261,6 @@ impl RepairWorker {
         store: Arc<SqliteIdentifyStore>,
         identify: Arc<IdentifyService>,
         coordinator: Arc<ScanCoordinator>,
-        management: Live<LibraryManagement>,
         library_settings: Live<TypedLibrary>,
     ) -> Self {
         Self {
@@ -292,7 +273,6 @@ impl RepairWorker {
             hygiene_scan: Arc::new(Mutex::new(None)),
             plays_scan: Arc::new(Mutex::new(None)),
             backfill_scan: Arc::new(Mutex::new(None)),
-            management,
             library_settings,
             wakeups: repairs.wakeups.clone(),
             shutdown: None,
@@ -716,34 +696,6 @@ impl RepairWorker {
         }
     }
 
-    /// Whether the album's root has automatic edition acceptance on: the
-    /// root's Library Management profile with its overrides, or the
-    /// default profile for a root without an assignment.
-    fn auto_accept_enabled(&self, root_id: &str) -> bool {
-        let settings = match self.management.get() {
-            Ok(settings) => settings,
-            Err(error) => {
-                tracing::warn!(%error, "library management settings unreadable; no automatic edition acceptance");
-                return false;
-            }
-        };
-        let profile = match settings
-            .root_assignments
-            .iter()
-            .find(|assignment| assignment.root_id == root_id)
-        {
-            Some(assignment) => {
-                crate::management::settings::pin_profile(&settings, assignment).ok()
-            }
-            None => settings
-                .profiles
-                .iter()
-                .find(|profile| profile.id == settings.default_profile_id)
-                .cloned(),
-        };
-        profile.is_some_and(|profile| profile.identity.automatic_edition_acceptance_enabled)
-    }
-
     /// Forget up to 20 empty duplicate copies whose accepted release group is
     /// held by another accepted live copy, once nothing of them can be put
     /// back and their files have been missing for a day (or their root was
@@ -937,6 +889,23 @@ impl RepairWorker {
         if snap.purpose == Purpose::PlayHistoryFiling {
             return self.file_plays(&job.id, worker);
         }
+        if snap.purpose == Purpose::ManagementReadiness {
+            // Retired purpose: settle any queued pre-upgrade job cleanly.
+            return self.db.write_blocking(
+                Lane::Background,
+                "repairs.end_retired_readiness",
+                |tx| {
+                    Ok(store::end(
+                        tx,
+                        &job.id,
+                        worker,
+                        OperationState::Cancelled,
+                        "IDENTITY_PREPARATION_DISCARDED",
+                        self.clock.now_secs(),
+                    )?)
+                },
+            );
+        }
         loop {
             let yielding = self.must_yield();
             let next = self
@@ -983,37 +952,29 @@ impl RepairWorker {
                         })?
                 }
                 (_, Phase::Apply) => {
-                    let accepted =
-                        self.db
-                            .write_blocking(Lane::Background, "repairs.apply_album", |tx| {
-                                if !jobs::holds(tx, &job.id, worker)? {
-                                    return Ok(None);
-                                }
-                                apply_album(
-                                    tx,
-                                    &job.id,
-                                    worker,
-                                    ordinal,
-                                    &album_id,
-                                    actor.as_deref(),
-                                    self.clock.now_secs(),
-                                    self.store.track_retargeter(),
-                                )
-                            })?;
-                    if let Some(survivor) = accepted {
-                        self.store.link_after_command(&survivor);
-                    }
+                    self.db
+                        .write_blocking(Lane::Background, "repairs.apply_album", |tx| {
+                            if !jobs::holds(tx, &job.id, worker)? {
+                                return Ok(());
+                            }
+                            apply_album(
+                                tx,
+                                &job.id,
+                                worker,
+                                ordinal,
+                                &album_id,
+                                actor.as_deref(),
+                                self.clock.now_secs(),
+                            )
+                        })?;
                 }
-                (purpose, Phase::DryRun) => match self.check(purpose, &album_id).await? {
+                (_, Phase::DryRun) => match self.check(&album_id).await? {
                     Checked::Found(verdict, identity_revision) => {
-                        let accepted = self.db.write_blocking(
-                            Lane::Background,
-                            "repairs.save_finding",
-                            |tx| {
+                        self.db
+                            .write_blocking(Lane::Background, "repairs.save_finding", |tx| {
                                 if !jobs::holds(tx, &job.id, worker)? {
-                                    return Ok(None);
+                                    return Ok(());
                                 }
-                                let now = self.clock.now_secs();
                                 store::save_finding(
                                     tx,
                                     &job.id,
@@ -1022,21 +983,9 @@ impl RepairWorker {
                                     &album_id,
                                     &verdict,
                                     identity_revision,
-                                    now,
-                                )?;
-                                store::auto_accept(
-                                    tx,
-                                    &job.id,
-                                    &album_id,
-                                    &verdict,
-                                    now,
-                                    self.store.track_retargeter(),
+                                    self.clock.now_secs(),
                                 )
-                            },
-                        )?;
-                        if let Some(survivor) = accepted {
-                            self.store.link_after_command(&survivor);
-                        }
+                            })?;
                     }
                     Checked::Deferred => {
                         return self.db.write_blocking(
@@ -1099,7 +1048,7 @@ impl RepairWorker {
     }
 
     /// Check one album against MusicBrainz.
-    async fn check(&self, purpose: Purpose, album_id: &str) -> Result<Checked, OperationError> {
+    async fn check(&self, album_id: &str) -> Result<Checked, OperationError> {
         let subject = self.db.read_blocking("repairs.check", |conn| {
             Ok::<_, OperationError>(store::subject(conn, album_id)?)
         })?;
@@ -1120,43 +1069,29 @@ impl RepairWorker {
                 "LOCAL_METADATA_POLICY",
             ));
         }
-        if purpose == Purpose::ManagementReadiness
-            && let Some(current) = subject.custom_current
-        {
-            return found(if current {
-                Verdict::new(FindingCode::Ready, "CUSTOM_EDITION_MANIFEST_VERIFIED")
-            } else {
-                Verdict::new(FindingCode::NeedsReview, "CUSTOM_MANIFEST_STALE")
-            });
+        let Some(identity) = subject.identity.clone() else {
+            return found(Verdict::new(FindingCode::Stale, "IDENTITY_CHANGED"));
+        };
+        if identity.manual {
+            return found(classify::existing_match(&identity, None, 0, 0));
         }
-        let identity = subject.identity.clone();
-        if purpose == Purpose::ExistingMatches {
-            match &identity {
-                None => return found(Verdict::new(FindingCode::Stale, "IDENTITY_CHANGED")),
-                Some(identity) if identity.manual => {
-                    return found(classify::existing_match(identity, None, 0, 0));
-                }
-                Some(identity) if identity.release_mbid.is_none() => {
-                    return found(Verdict::new(
-                        FindingCode::Unverifiable,
-                        "EVIDENCE_UNAVAILABLE",
-                    ));
-                }
-                Some(_) => {}
-            }
-        }
+        let Some(release) = identity.release_mbid.clone() else {
+            return found(Verdict::new(
+                FindingCode::Unverifiable,
+                "EVIDENCE_UNAVAILABLE",
+            ));
+        };
         let Some(facts) = self.facts(album_id)? else {
             return Ok(Checked::Found(
                 Box::new(Verdict::new(FindingCode::Stale, "IDENTITY_CHANGED")),
                 None,
             ));
         };
-        let release = identity.as_ref().and_then(|id| id.release_mbid.clone());
         let recall = self
             .identify
             .recall(
                 &facts,
-                release.as_deref(),
+                Some(release.as_str()),
                 Lane::Background,
                 RequestPriority::BackgroundSync,
             )
@@ -1168,76 +1103,26 @@ impl RepairWorker {
             return Ok(Checked::Deferred);
         };
         let candidates = evaluation(&facts, &recall, &ranking, false).candidates;
-        let identity = identity.unwrap_or(classify::IdentityState {
-            person_declined: subject.person_declined,
-            ..classify::IdentityState::default()
-        });
-        let verdict = match release {
-            Some(release) => {
-                let held = recall
-                    .releases
-                    .iter()
-                    .find(|candidate| candidate.answers_to(&release));
-                let candidate = held.and_then(|held| {
-                    candidates.iter().find(|candidate| {
-                        candidate
-                            .evidence
-                            .release_mbid
-                            .as_deref()
-                            .is_some_and(|id| id.eq_ignore_ascii_case(&held.id))
-                    })
-                });
-                if purpose == Purpose::ExistingMatches {
-                    classify::existing_match(
-                        &identity,
-                        candidate,
-                        held.map_or(0, |held| held.tracks.len()),
-                        facts.tracks.len(),
-                    )
-                } else {
-                    classify::readiness_exact(
-                        &identity,
-                        candidate,
-                        &subject.tracks,
-                        &recall.recording_aliases,
-                    )
-                }
-            }
-            None => classify::readiness_suggest(
-                &identity,
-                &candidates,
-                self.auto_accept_enabled(&subject.root_id),
-                |candidate| summary_for(&recall, candidate),
-            ),
-        };
-        found(verdict)
-    }
-}
-
-/// What the readiness report shows about a suggested edition.
-fn summary_for(recall: &RecallResult, candidate: &ReidentificationCandidate) -> EditionSummary {
-    let release = candidate.evidence.release_mbid.as_deref().and_then(|id| {
-        recall
+        let held = recall
             .releases
             .iter()
-            .find(|release| release.answers_to(id))
-    });
-    EditionSummary {
-        title: release.map_or_else(
-            || candidate.evidence.album_title.clone(),
-            |release| release.title.clone(),
-        ),
-        date: release
-            .and_then(|release| release.date.clone())
-            .or_else(|| candidate.release_date.clone()),
-        country: release.and_then(|release| release.country.clone()),
-        status: release.and_then(|release| release.status.clone()),
-        track_count: release.map_or(
-            (candidate.tracks.len() + candidate.unmatched_expected_tracks.len()) as u32,
-            |release| release.tracks.len() as u32,
-        ),
-        competing_count: 1,
-        auto_gate: None,
+            .find(|candidate| candidate.answers_to(&release));
+        let candidate = held.and_then(|held| {
+            candidates.iter().find(|candidate| {
+                candidate
+                    .evidence
+                    .release_mbid
+                    .as_deref()
+                    .is_some_and(|id| id.eq_ignore_ascii_case(&held.id))
+            })
+        });
+        let verdict = classify::existing_match(
+            &identity,
+            candidate,
+            held.map_or(0, |held| held.tracks.len()),
+            facts.tracks.len(),
+        );
+        found(verdict)
     }
 }
 

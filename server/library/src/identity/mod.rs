@@ -69,8 +69,8 @@ pub use fold::{
 pub use import::{ImportedFile, adopt_import, import_album};
 pub(crate) use import::{adopt_import_retargeting, save_album, save_track};
 pub(crate) use moves::{
-    Link, LinkedTrack, Spot, clear_chosen_flag, link, move_edition, place_mapping, place_scanned,
-    release_track, settle_tracks,
+    Link, LinkedTrack, Spot, clear_chosen_flag, link, move_edition, place_scanned, release_track,
+    settle_tracks,
 };
 pub use person::{
     Approved, Chosen, Matched, Offer, Removal, approve, choose, confirm, hand_back, hand_match,

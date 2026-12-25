@@ -84,7 +84,6 @@ pub(super) fn snapshot_fills_in_on_apply(snapshot: &Snapshot) -> bool {
         && !intent.direct_apply
         && intent.tag_edit.is_none()
         && intent.edition.is_none()
-        && intent.duplicate.is_none()
 }
 
 impl Management {

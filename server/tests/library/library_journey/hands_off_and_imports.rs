@@ -521,7 +521,7 @@ async fn management_leaves_a_folder_that_keeps_its_own_tags() {
     // A person's own edit of a tag there is the folder's own tags: it plans.
     let management = managed.management();
     let edit = management
-        .create_tag_edit(
+        .submit_tag_edit(
             droppedneedle_library::management::tag_edit::TagEditRequest {
                 local_track_id: own_tracks[0].clone(),
                 mode: droppedneedle_library::management::models::TagEditMode::SaveOverride,
@@ -534,6 +534,7 @@ async fn management_leaves_a_folder_that_keeps_its_own_tags() {
                 fields: vec![("title".to_owned(), serde_json::json!("Typo Fixed"))],
                 idempotency_key: Some("own-edit".to_owned()),
             },
+            false,
             "admin",
         )
         .expect("edit preview");
@@ -630,23 +631,26 @@ async fn a_management_run_has_the_scan_read_what_it_wrote() {
     assert_eq!(managed.automatic_runs().len(), runs, "no new run");
 
     let management = managed.management();
-    let edit = management
-        .create_tag_edit(
-            TagEditRequest {
-                local_track_id: track.clone(),
-                mode: TagEditMode::SaveOverride,
-                expected_settings_revision: managed.settings_revision(),
-                expected_policy_revision: managed
-                    .library
-                    .core
-                    .policy_revision()
-                    .expect("policy revision"),
-                fields: vec![("title".to_owned(), serde_json::json!("Fixed"))],
-                idempotency_key: Some("edit-after-scan".to_owned()),
-            },
-            "admin",
-        )
-        .expect("edit preview");
+    let edit = tag_edit_preview(
+        management
+            .submit_tag_edit(
+                TagEditRequest {
+                    local_track_id: track.clone(),
+                    mode: TagEditMode::SaveOverride,
+                    expected_settings_revision: managed.settings_revision(),
+                    expected_policy_revision: managed
+                        .library
+                        .core
+                        .policy_revision()
+                        .expect("policy revision"),
+                    fields: vec![("title".to_owned(), serde_json::json!("Fixed"))],
+                    idempotency_key: Some("edit-after-scan".to_owned()),
+                },
+                false,
+                "admin",
+            )
+            .expect("edit preview"),
+    );
     assert!(
         management_step(&managed.library).await,
         "edit planning runs"
@@ -843,23 +847,26 @@ async fn a_tag_edit_in_the_app_is_identified_again() {
     };
     let queued = jobs();
     let management = managed.management();
-    let edit = management
-        .create_tag_edit(
-            TagEditRequest {
-                local_track_id: tracks[0].clone(),
-                mode: TagEditMode::WriteOnce,
-                expected_settings_revision: managed.settings_revision(),
-                expected_policy_revision: managed
-                    .library
-                    .core
-                    .policy_revision()
-                    .expect("policy revision"),
-                fields: vec![("musicbrainz_release_id".to_owned(), json!(REL_2))],
-                idempotency_key: Some("edit-release".to_owned()),
-            },
-            "admin",
-        )
-        .expect("edit preview");
+    let edit = tag_edit_preview(
+        management
+            .submit_tag_edit(
+                TagEditRequest {
+                    local_track_id: tracks[0].clone(),
+                    mode: TagEditMode::WriteOnce,
+                    expected_settings_revision: managed.settings_revision(),
+                    expected_policy_revision: managed
+                        .library
+                        .core
+                        .policy_revision()
+                        .expect("policy revision"),
+                    fields: vec![("musicbrainz_release_id".to_owned(), json!(REL_2))],
+                    idempotency_key: Some("edit-release".to_owned()),
+                },
+                false,
+                "admin",
+            )
+            .expect("edit preview"),
+    );
     assert!(
         management_step(&managed.library).await,
         "edit planning runs"
@@ -1124,18 +1131,14 @@ async fn a_folder_preview_leaves_out_albums_already_organized() {
 /// track's own while the track keeps its name and the `.ttml` stays or
 /// travels with the album. A `.ttml` that can't be read or has no times,
 /// one the album leaves behind, or a track renamed away from it, still
-/// gets the `.lrc`. A duplicate resolution places one file by itself with
-/// no sidecars, so there only a `.ttml` already at its destination counts.
+/// gets the `.lrc`.
 #[tokio::test]
 async fn a_ttml_beside_a_track_stands_in_for_its_lrc() {
     use droppedneedle_kernel::runtime_config::sections::{
         FieldMode, LibraryManagementRootOverrides,
     };
-    use droppedneedle_library::management::duplicates::DuplicateRequest;
     use droppedneedle_library::management::enrich::LyricsFound;
-    use droppedneedle_library::management::models::{
-        CollisionKind, DuplicateAction, DuplicateIntent, Eligibility, PlannedItem,
-    };
+    use droppedneedle_library::management::models::PlannedItem;
     use droppedneedle_library::test_support::ScriptedEnrichment;
 
     let managed = ManagedLibrary::scripted(
@@ -1291,62 +1294,18 @@ async fn a_ttml_beside_a_track_stands_in_for_its_lrc() {
             Some("METADATA_UNAVAILABLE")
         );
     }
-    let dest = first.dest_rel.clone().expect("a destination");
-    std::fs::create_dir_all(managed.music.join(&dest).parent().expect("folder"))
-        .expect("folder made");
-    std::fs::write(managed.music.join(&dest), b"in the way").expect("file in the way");
-    let (clash, items) = managed
-        .preview_overridden(&album, "clash", organize(false, true, true))
-        .await;
-    let blocked = item(&items, &tracks[0]);
-    assert_eq!(blocked.eligibility, Eligibility::Blocked);
-    assert_eq!(
-        blocked.reason().map(|reason| reason.code.as_str()),
-        Some("PATH_COLLISION_DIFFERENT")
-    );
-    let management = managed.management();
-    let resolve = management
-        .create_duplicate_preview(
-            DuplicateRequest {
-                intent: DuplicateIntent {
-                    source_job_id: clash.job_id.clone(),
-                    source_plan_item_ordinal: blocked.ordinal,
-                    collision_kind: CollisionKind::SamePathDifferentContent,
-                    existing_root_id: "music".to_owned(),
-                    existing_relative_path: dest,
-                    existing_local_track_id: None,
-                    action: DuplicateAction::KeepExisting,
-                    alternate_relative_path: None,
-                },
-                expected_source_row_revision: management
-                    .detail(&clash.job_id)
-                    .expect("clash detail")
-                    .job
-                    .row_revision,
-                expected_settings_revision: managed.settings_revision(),
-                expected_policy_revision: managed
-                    .library
-                    .core
-                    .policy_revision()
-                    .expect("policy revision"),
-                idempotency_key: "keep existing".to_owned(),
-            },
-            "admin",
-        )
-        .expect("duplicate preview");
-    assert!(
-        management_step(&managed.library).await,
-        "duplicate planning runs"
-    );
-    let placed = management
-        .items(&resolve.job_id, -1, 10, &Default::default())
-        .expect("duplicate items")
-        .items;
-    assert_eq!(
-        placed[0].reason().map(|reason| reason.code.as_str()),
-        Some("METADATA_UNAVAILABLE"),
-        "{placed:?}"
-    );
+}
+
+fn tag_edit_preview(
+    handle: droppedneedle_library::management::tag_edit::TagEditHandle,
+) -> droppedneedle_library::management::models::PreviewHandle {
+    droppedneedle_library::management::models::PreviewHandle {
+        job_id: handle.job_id,
+        preview_token: handle.preview_token,
+        created_at: handle.created_at,
+        expires_at: handle.expires_at,
+        existing: handle.existing,
+    }
 }
 
 /// Track-stem `.ttml` sidecars follow their owning tracks across disc
@@ -1777,23 +1736,26 @@ async fn unmanaged_changes_do_not_take_the_album_over() {
 
     // A tag edit made in the app.
     let management = managed.management();
-    let edit = management
-        .create_tag_edit(
-            TagEditRequest {
-                local_track_id: track.clone(),
-                mode: TagEditMode::SaveOverride,
-                expected_settings_revision: managed.settings_revision(),
-                expected_policy_revision: managed
-                    .library
-                    .core
-                    .policy_revision()
-                    .expect("policy revision"),
-                fields: vec![("title".to_owned(), serde_json::json!("Edited In App"))],
-                idempotency_key: Some("edit".to_owned()),
-            },
-            "admin",
-        )
-        .expect("edit preview");
+    let edit = tag_edit_preview(
+        management
+            .submit_tag_edit(
+                TagEditRequest {
+                    local_track_id: track.clone(),
+                    mode: TagEditMode::SaveOverride,
+                    expected_settings_revision: managed.settings_revision(),
+                    expected_policy_revision: managed
+                        .library
+                        .core
+                        .policy_revision()
+                        .expect("policy revision"),
+                    fields: vec![("title".to_owned(), serde_json::json!("Edited In App"))],
+                    idempotency_key: Some("edit".to_owned()),
+                },
+                false,
+                "admin",
+            )
+            .expect("edit preview"),
+    );
     assert!(
         management_step(&managed.library).await,
         "edit planning runs"
@@ -5121,23 +5083,26 @@ async fn management_marks_dirty_for_non_from_match_tag_edit_but_not_profile_appl
     managed.library.dirty.clear(&["music".to_owned()]);
     let scan_before = managed.library.wakeups.revision("scan");
     let management = managed.management();
-    let edit = management
-        .create_tag_edit(
-            TagEditRequest {
-                local_track_id: tracks[0].clone(),
-                mode: TagEditMode::WriteOnce,
-                expected_settings_revision: managed.settings_revision(),
-                expected_policy_revision: managed
-                    .library
-                    .core
-                    .policy_revision()
-                    .expect("policy revision"),
-                fields: vec![("musicbrainz_release_id".to_owned(), json!(REL_2))],
-                idempotency_key: Some("edit-marks-dirty".to_owned()),
-            },
-            "admin",
-        )
-        .expect("edit preview");
+    let edit = tag_edit_preview(
+        management
+            .submit_tag_edit(
+                TagEditRequest {
+                    local_track_id: tracks[0].clone(),
+                    mode: TagEditMode::WriteOnce,
+                    expected_settings_revision: managed.settings_revision(),
+                    expected_policy_revision: managed
+                        .library
+                        .core
+                        .policy_revision()
+                        .expect("policy revision"),
+                    fields: vec![("musicbrainz_release_id".to_owned(), json!(REL_2))],
+                    idempotency_key: Some("edit-marks-dirty".to_owned()),
+                },
+                false,
+                "admin",
+            )
+            .expect("edit preview"),
+    );
     assert!(management_step(&managed.library).await);
     let applied = management_apply(&managed.library, &edit).await;
     assert_eq!(applied.job.state.as_str(), "succeeded");
@@ -6530,28 +6495,31 @@ async fn edit_tags_multi_value_on_pure_v23_warns_applies_and_refuses_link() {
         .core
         .policy_revision()
         .expect("policy revision");
-    let edit_handle = management
-        .create_tag_edit(
-            TagEditRequest {
-                local_track_id: tracks1[0].clone(),
-                mode: TagEditMode::WriteOnce,
-                expected_settings_revision: managed.settings_revision(),
-                expected_policy_revision: policy.clone(),
-                fields: vec![
-                    (
-                        "album_artists".to_owned(),
-                        serde_json::json!(["Alan Menken", "Howard Ashman"]),
-                    ),
-                    (
-                        "genre".to_owned(),
-                        serde_json::json!(["Soundtrack", "Musical"]),
-                    ),
-                ],
-                idempotency_key: Some("edit-tags-v23-ok".to_owned()),
-            },
-            "admin",
-        )
-        .expect("tag edit preview created");
+    let edit_handle = tag_edit_preview(
+        management
+            .submit_tag_edit(
+                TagEditRequest {
+                    local_track_id: tracks1[0].clone(),
+                    mode: TagEditMode::WriteOnce,
+                    expected_settings_revision: managed.settings_revision(),
+                    expected_policy_revision: policy.clone(),
+                    fields: vec![
+                        (
+                            "album_artists".to_owned(),
+                            serde_json::json!(["Alan Menken", "Howard Ashman"]),
+                        ),
+                        (
+                            "genre".to_owned(),
+                            serde_json::json!(["Soundtrack", "Musical"]),
+                        ),
+                    ],
+                    idempotency_key: Some("edit-tags-v23-ok".to_owned()),
+                },
+                false,
+                "admin",
+            )
+            .expect("tag edit preview created"),
+    );
     assert!(
         management_step(&managed.library).await,
         "edit planning runs"
@@ -6624,7 +6592,7 @@ async fn edit_tags_multi_value_on_pure_v23_warns_applies_and_refuses_link() {
         .policy_revision()
         .expect("policy revision");
     let link_preview = management_link
-        .create_tag_edit(
+        .submit_tag_edit(
             TagEditRequest {
                 local_track_id: tracks2[0].clone(),
                 mode: TagEditMode::WriteOnce,
@@ -6636,6 +6604,7 @@ async fn edit_tags_multi_value_on_pure_v23_warns_applies_and_refuses_link() {
                 )],
                 idempotency_key: Some("edit-tags-v23-link-preview".to_owned()),
             },
+            false,
             "admin",
         )
         .expect("link preview created");

@@ -411,6 +411,7 @@ fn identification_state(snapshot: &IdentificationSnapshot, failed_counts: bool) 
 fn operation_item(job: &OperationWork) -> WorkItem {
     let kind = match (job.kind, job.purpose.as_deref()) {
         (OperationKind::ExplicitReidentification, _) => WorkKind::Reidentification,
+        // Read-only historical mapping for retired `management_readiness` rows.
         (OperationKind::Repair, Some("management_readiness")) => WorkKind::IdentityPreparation,
         (OperationKind::LibraryManagement, _) => WorkKind::LibraryManagement,
         (OperationKind::BulkReviewApply, _) => WorkKind::IdentityReview,

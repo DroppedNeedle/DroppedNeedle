@@ -673,23 +673,6 @@ pub fn report_ready(
     Ok(changed == 1)
 }
 
-/// Set a ready job aside with `code`, its work never done. False when it
-/// was not ready.
-pub fn cancel_ready(
-    tx: &Transaction<'_>,
-    job_id: &str,
-    code: &str,
-    now: f64,
-) -> rusqlite::Result<bool> {
-    let changed = tx
-        .prepare_cached(sql::CANCEL_READY.text())?
-        .execute(named_params! { ":id": job_id, ":code": code, ":now": crate::clock::ms(now) })?;
-    if changed == 1 {
-        bump_operation_stream(tx)?;
-    }
-    Ok(changed == 1)
-}
-
 /// End a ready job that has nothing to write, as done with `code`.
 pub fn complete_ready(
     tx: &Transaction<'_>,

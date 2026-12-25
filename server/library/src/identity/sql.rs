@@ -1335,11 +1335,6 @@ droppedneedle_kernel::sql! {
     pub(super) SETTLE_TRACK = "DELETE FROM local_track_external_identities \
              WHERE provider = ?1 AND release_mbid IS NOT NULL \
              AND (?2 IS NULL OR lower(release_mbid) <> lower(?2)) AND local_track_id = ?3";
-    /// Who decided the album's (`?1`, provider `?3`) match when it names
-    /// release `?2`.
-    pub(super) SOURCE_NAMING_RELEASE = "SELECT decision_source \
-             FROM local_album_external_identities \
-             WHERE local_album_id = ?1 AND provider = ?3 AND release_mbid = ?2";
     /// A person's link of the album (`?1`, provider `?2`, group `?3`,
     /// release `?4`, matcher `?5`, attempt `?6`, by `?7`, at `?8`).
     pub(super) LINK_ALBUM = "INSERT INTO local_album_external_identities (local_album_id, \

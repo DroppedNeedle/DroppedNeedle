@@ -5007,7 +5007,7 @@ async fn unmatched_local_album_embeds_folder_cover_safely_and_supports_undo() {
     let policy = managed.library.core.policy_revision().expect("policy");
     let edit_handle = managed
         .management()
-        .create_tag_edit(
+        .submit_tag_edit(
             TagEditRequest {
                 local_track_id: track.clone(),
                 mode: TagEditMode::WriteOnce,
@@ -5016,6 +5016,7 @@ async fn unmatched_local_album_embeds_folder_cover_safely_and_supports_undo() {
                 fields: vec![("title".to_owned(), json!("Edited Unmatched Title"))],
                 idempotency_key: Some("unmatched-tag-edit".to_owned()),
             },
+            false,
             "admin",
         )
         .expect("tag edit queued");

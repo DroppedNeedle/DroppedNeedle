@@ -71,8 +71,9 @@ pub enum JobMode {
     Undo,
     /// Put files back the way they were before they were first managed.
     BaselineRestore,
-    /// Settle a file a preview could not place because another file
-    /// already sits at its destination.
+    /// Retired read-only historical variant (formerly standalone duplicate
+    /// resolution). Kept for schema CHECK parity and historical snapshot
+    /// decoding; never executed.
     DuplicateResolution,
 }
 
@@ -258,31 +259,6 @@ pub enum DuplicateAction {
     RecycleIncomingKeepExisting,
 }
 
-/// What kind of collision a duplicate resolution settles.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum CollisionKind {
-    SamePathSameContent,
-    SamePathDifferentContent,
-    SameReleasePositionDifferentContent,
-    NormalizedPathCollision,
-    SidecarCollision,
-    DestinationCreatedAfterPreview,
-}
-
-/// A duplicate resolution: the blocked file and what to do with it.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct DuplicateIntent {
-    pub source_job_id: String,
-    pub source_plan_item_ordinal: i64,
-    pub collision_kind: CollisionKind,
-    pub existing_root_id: String,
-    pub existing_relative_path: String,
-    pub existing_local_track_id: Option<String>,
-    pub action: DuplicateAction,
-    pub alternate_relative_path: Option<String>,
-}
-
 /// Which albums of a ready preview to apply.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
 #[serde(tag = "mode", rename_all = "snake_case")]
@@ -412,7 +388,6 @@ pub struct JobIntent {
     pub tag_edit: Option<TagEditIntent>,
     /// For an activation dry run: the library folder it proves.
     pub activation_root_id: Option<String>,
-    pub duplicate: Option<DuplicateIntent>,
     /// For an edition's tag write: the edition the person saw.
     pub edition: Option<EditionPin>,
     /// A preview of more than one album leaves out the albums already

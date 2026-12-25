@@ -1302,7 +1302,6 @@ impl LibraryServices {
             setup.identify_store.clone(),
             setup.identify.clone(),
             setup.coordinator.clone(),
-            setup.settings.management.clone(),
             setup.settings.library.clone(),
         )
     }

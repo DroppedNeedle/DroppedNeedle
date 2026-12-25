@@ -231,13 +231,6 @@ pub(super) REPORT_READY = "UPDATE library_operation_jobs SET state = 'ready', \
          lease_expires_at = NULL, heartbeat_at = NULL, updated_at = :now, \
          row_revision = row_revision + 1, event_revision = event_revision + 1 \
          WHERE id = :id AND state = 'running' AND lease_owner = :owner";
-/// Set a ready job aside without doing its work.
-pub(super) CANCEL_READY = "UPDATE library_operation_jobs SET state = 'cancelled', \
-         terminal_code = :code, terminal_at = :now, control_request = 'none', \
-         lease_owner = NULL, lease_expires_at = NULL, heartbeat_at = NULL, \
-         updated_at = :now, row_revision = row_revision + 1, \
-         event_revision = event_revision + 1 \
-         WHERE id = :id AND state = 'ready'";
 /// A released job waits until `:at` before a claim takes it again.
 pub(super) RETRY_AT = "UPDATE library_operation_jobs SET next_attempt_at = :at \
          WHERE id = :id AND state = 'queued'";

@@ -3351,7 +3351,7 @@ async fn a_library_folder_reached_through_a_symlink_takes_writes() {
         .expect("settings normalized");
 
     let edit = Management::new(&library)
-        .create_tag_edit(
+        .submit_tag_edit(
             TagEditRequest {
                 local_track_id: track.clone(),
                 mode: TagEditMode::SaveOverride,
@@ -3366,9 +3366,17 @@ async fn a_library_folder_reached_through_a_symlink_takes_writes() {
                 fields: vec![("title".to_owned(), serde_json::json!("Linked Title"))],
                 idempotency_key: Some("linked-edit".to_owned()),
             },
+            false,
             "admin",
         )
         .expect("edit preview");
+    let edit = droppedneedle_library::management::models::PreviewHandle {
+        job_id: edit.job_id,
+        preview_token: edit.preview_token,
+        created_at: edit.created_at,
+        expires_at: edit.expires_at,
+        existing: edit.existing,
+    };
     assert!(management_step(&library).await, "edit planning runs");
     let applied = management_apply(&library, &edit).await;
     assert_eq!(applied.job.state.as_str(), "succeeded");

@@ -90,31 +90,6 @@ pub(crate) fn place_scanned(
     Ok(())
 }
 
-/// Place files a repair mapped onto `release`, keeping the album's
-/// decision source on each row: an automatic album stays automatic and a
-/// chosen one stays chosen, and a person's row on an automatic album stays
-/// the person's. `false`, writing nothing, when the album's match no longer
-/// names `release`.
-pub(crate) fn place_mapping(
-    tx: &Transaction<'_>,
-    album_id: &str,
-    release: &str,
-    spots: &[Spot<'_>],
-    now: f64,
-) -> rusqlite::Result<bool> {
-    let source: Option<DecisionSource> = tx
-        .prepare_cached(sql::SOURCE_NAMING_RELEASE.text())?
-        .query_row(params![album_id, release, PROVIDER], |row| row.get(0))
-        .optional()?;
-    let Some(source) = source else {
-        return Ok(false);
-    };
-    for spot in spots {
-        write_track(tx, spot, release, source, now)?;
-    }
-    Ok(true)
-}
-
 fn write_track(
     tx: &Transaction<'_>,
     spot: &Spot<'_>,

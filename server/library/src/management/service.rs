@@ -742,7 +742,6 @@ impl Management {
                 && snapshot.target_root_id.as_deref() == spec.target_root_id
                 && snapshot.linked_job_id.as_deref() == spec.linked_job_id
                 && same_tag_edit
-                && existing_intent.duplicate == spec.intent.duplicate
                 && existing_intent.edition == spec.intent.edition
                 && existing_intent.skip_organized == spec.intent.skip_organized
                 && existing_intent.fetch_online == spec.intent.fetch_online
@@ -1385,42 +1384,6 @@ impl Management {
         })
     }
 
-    /// The cover art a planned file embeds or writes, by the hash the
-    /// preview lists: its bytes and MIME type. Blocking.
-    pub fn preview_artwork(
-        &self,
-        job_id: &str,
-        ordinal: i64,
-        sha256: &str,
-    ) -> Result<(Vec<u8>, String), ManagementError> {
-        let page = self.items(job_id, ordinal - 1, 1, &ItemFilter::default())?;
-        let item = page
-            .items
-            .into_iter()
-            .find(|item| item.ordinal == ordinal)
-            .ok_or(ManagementError::NotFound(
-                "That file is not in the preview.",
-            ))?;
-        let choice = item
-            .desired
-            .artwork
-            .iter()
-            .find(|choice| choice.blob_sha256 == sha256)
-            .ok_or(ManagementError::NotFound(
-                "That artwork is not in the preview.",
-            ))?;
-        let bytes = self
-            .parts
-            .db
-            .read_blocking("management.preview_artwork", |conn| {
-                Ok::<_, ManagementError>(self.parts.core.blobs.get(conn, sha256).ok())
-            })?
-            .ok_or(ManagementError::NotFound(
-                "That artwork is no longer kept; make a new preview.",
-            ))?;
-        Ok((bytes, choice.mime_type.clone()))
-    }
-
     /// A page of applied results. Blocking.
     pub fn results(
         &self,
@@ -1606,10 +1569,13 @@ impl Management {
         if !detail.ready_for_confirmation {
             return Err(stale("This preview is not ready to apply."));
         }
+        if snapshot.job_mode() == Some(JobMode::DuplicateResolution) {
+            return Err(stale(
+                "Standalone duplicate resolution previews are no longer supported. Make a new preview.",
+            ));
+        }
         let mode = match snapshot.job_mode() {
-            Some(
-                mode @ (JobMode::Undo | JobMode::BaselineRestore | JobMode::DuplicateResolution),
-            ) => mode,
+            Some(mode @ (JobMode::Undo | JobMode::BaselineRestore)) => mode,
             _ => JobMode::Apply,
         };
         self.begin(
@@ -1722,14 +1688,6 @@ impl Management {
                 if snapshot.preview_expires_at.is_some_and(|at| at <= now) {
                     return Err(ManagementError::Refused(PREVIEW_EXPIRED));
                 }
-            }
-            if bundles.is_empty() && mode == JobMode::DuplicateResolution && is_default_all {
-                // Keeping both files: the decision is the whole job.
-                store::complete_without_work(tx, job_id, "DUPLICATE_KEPT", now)?;
-                store::record_apply_key(tx, job_id, idempotency_key)?;
-                return jobs::job(tx, job_id)?.ok_or(ManagementError::NotFound(
-                    "This management job does not exist.",
-                ));
             }
             let edit = snapshot
                 .as_ref()
@@ -3190,7 +3148,11 @@ impl Management {
         let planned = match snapshot.job_mode() {
             Some(JobMode::Undo) => self.plan_undo(&snapshot, worker)?,
             Some(JobMode::BaselineRestore) => self.plan_baseline_restore(&snapshot, worker)?,
-            Some(JobMode::DuplicateResolution) => self.plan_duplicate(&snapshot, worker)?,
+            Some(JobMode::DuplicateResolution) => {
+                return Err(ManagementError::Conflict(
+                    "Standalone duplicate resolution jobs are no longer supported.".to_owned(),
+                ));
+            }
             _ => self.plan_preview(&snapshot, worker)?,
         };
         let Some(summary) = planned else {
@@ -4983,13 +4945,11 @@ impl Management {
             .as_ref()
             .map(|p| album_root.map_or(p, |root| p.for_root(root)));
         // Whether this album's root profile moves or renames files: then the
-        // album must still be exactly the files that were planned. A duplicate
-        // resolution moves one file of an album on purpose.
-        let organizes = snapshot.job_mode() != Some(JobMode::DuplicateResolution)
-            && (snapshot.target_root_id.is_some()
-                || root_pinned.is_some_and(|p| {
-                    p.profile.organization.rename_enabled || p.profile.organization.move_enabled
-                }));
+        // album must still be exactly the files that were planned.
+        let organizes = snapshot.target_root_id.is_some()
+            || root_pinned.is_some_and(|p| {
+                p.profile.organization.rename_enabled || p.profile.organization.move_enabled
+            });
         if !undo {
             self.album_gate(snapshot, items, organizes)?;
         }

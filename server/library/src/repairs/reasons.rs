@@ -27,11 +27,6 @@ pub const REPORT_CHANGED: Reason = reason(
     "The report changed since you opened it.",
     "Reload the report and try again.",
 );
-pub const RULES_CHANGED: Reason = reason(
-    "IDENTITY_RULES_CHANGED",
-    "This report was made with older rules.",
-    "Run a fresh identity check, then apply that one.",
-);
 pub const IDEMPOTENCY_KEY_EMPTY: Reason = reason(
     "INVALID_INPUT",
     "The request is missing its idempotency key.",

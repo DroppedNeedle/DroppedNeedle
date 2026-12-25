@@ -12,8 +12,8 @@ use rusqlite::{OptionalExtension as _, params};
 
 use super::enrich::LiveSources;
 use super::models::{
-    JobIntent, JobMode, ManagementError, Origin, OverrideMode, PreviewHandle, Selection,
-    SelectionKind, Summary, TagCardinality, TagEditField, TagEditIntent, TagEditMode, TagScope,
+    JobIntent, JobMode, ManagementError, Origin, OverrideMode, Selection, SelectionKind, Summary,
+    TagCardinality, TagEditField, TagEditIntent, TagEditMode, TagScope,
 };
 use super::planner::{self, PlanContext};
 use super::profile::{self, CompiledScripts};
@@ -359,23 +359,6 @@ impl Management {
             local_tags: identity_reason.is_some(),
             identity_reason,
             fields,
-        })
-    }
-
-    /// Turn a tag edit into a preview of the file (or, for album fields,
-    /// the whole album). Blocking.
-    pub fn create_tag_edit(
-        &self,
-        request: TagEditRequest,
-        actor: &str,
-    ) -> Result<PreviewHandle, ManagementError> {
-        let handle = self.submit_tag_edit(request, false, actor)?;
-        Ok(PreviewHandle {
-            job_id: handle.job_id,
-            preview_token: handle.preview_token,
-            created_at: handle.created_at,
-            expires_at: handle.expires_at,
-            existing: handle.existing,
         })
     }
 
