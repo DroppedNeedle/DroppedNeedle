@@ -18,18 +18,6 @@ import { createAppMutation, jamChanged, profileChanged } from '$lib/queries/effe
  *  set-password. */
 export type ProfileData = components['schemas']['ProfileResponse'];
 
-/** One row of the profile's connected-services grid, mapped at runtime from
- *  the connections aggregate and the remotes connection reads. `url` is the
- *  server address from the connection read. The server sends it only when the
- *  caller's own account is linked to that server; otherwise it is null and the
- *  card has no link. */
-export interface ProfileServiceConnection {
-	name: string;
-	enabled: boolean;
-	username: string;
-	url: string | null;
-}
-
 /** One card of the profile's libraries section, mapped at runtime from the
  *  per-source remotes stats reads (and the global library stats for local
  *  files). Sizes are null where v3 reports none; the section hides the size

@@ -2,11 +2,11 @@ import { page } from 'vitest/browser';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { render } from 'vitest-browser-svelte';
 
-import { h, resetLibraryManagementMocks } from './libraryManagementTestFixtures';
+import { h, resetLibraryManagementMocks } from '$lib/test/libraryManagementTestFixtures';
 
 vi.mock(
 	'$lib/features/library-management/queries/LibraryManagementMutations.svelte',
-	async () => (await import('./libraryManagementTestFixtures')).mutationsMock
+	async () => (await import('$lib/test/libraryManagementTestFixtures')).mutationsMock
 );
 
 import LibraryManagementPurgeDialog from './LibraryManagementPurgeDialog.svelte';

@@ -6,7 +6,6 @@ import {
 	fitCardBlocks,
 	hiddenLine,
 	layOut,
-	oversetBlocks,
 	tracksForColumns,
 	type MeasuredBand
 } from './layout';
@@ -81,7 +80,7 @@ describe('overset', () => {
 
 	it('hides nothing when every column fits', () => {
 		expect(
-			oversetBlocks(
+			fitCardBlocks(
 				[
 					band(
 						[
@@ -92,12 +91,12 @@ describe('overset', () => {
 					)
 				],
 				100
-			).size
+			).hidden.size
 		).toBe(0);
 	});
 
 	it('drops whole blocks from the end of each column, each column on its own', () => {
-		const hidden = oversetBlocks(
+		const hidden = fitCardBlocks(
 			[
 				band(
 					[
@@ -112,12 +111,12 @@ describe('overset', () => {
 				)
 			],
 			40 + BLOCK_GAP + 40
-		);
+		).hidden;
 		expect([...hidden].sort()).toEqual(['c', 'e']);
 	});
 
 	it('never shows a block below one that did not fit', () => {
-		const hidden = oversetBlocks(
+		const hidden = fitCardBlocks(
 			[
 				band([
 					['a', 30],
@@ -126,14 +125,14 @@ describe('overset', () => {
 				])
 			],
 			100
-		);
+		).hidden;
 		expect([...hidden].sort()).toEqual(['small', 'tall']);
 	});
 
 	it('gives later bands what the earlier ones leave, and hides every band after a cut', () => {
-		const fits = oversetBlocks([band([['a', 50]]), band([['b', 30]])], 50 + BAND_GAP + 30);
+		const fits = fitCardBlocks([band([['a', 50]]), band([['b', 30]])], 50 + BAND_GAP + 30).hidden;
 		expect(fits.size).toBe(0);
-		const cut = oversetBlocks(
+		const cut = fitCardBlocks(
 			[
 				band([
 					['a', 50],
@@ -143,15 +142,15 @@ describe('overset', () => {
 				band([['d', 10]])
 			],
 			100
-		);
+		).hidden;
 		expect([...cut].sort()).toEqual(['b', 'c', 'd']);
 	});
 
 	it('counts an empty band only by its floor', () => {
-		const hidden = oversetBlocks(
+		const hidden = fitCardBlocks(
 			[{ min: 44, columns: [[]] }, band([['a', 50]])],
 			44 + BAND_GAP + 40
-		);
+		).hidden;
 		expect([...hidden]).toEqual(['a']);
 	});
 

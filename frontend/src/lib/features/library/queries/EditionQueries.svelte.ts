@@ -570,15 +570,6 @@ export function createLeaveAlbumUnmanagedMutation() {
 	}));
 }
 
-/**
- * Refresh every screen that shows the album's edition after a change made
- * elsewhere (an identity report's undo): the album page, its edition plate
- * and sheet, and the unconfirmed list.
- */
-export function albumEditionChanged(userId: EditionUserId, localId: string): Effect[] {
-	return editionScope({ userId, localId });
-}
-
 // Writing the chosen edition's tags into its files, in a folder the app
 // does not write by itself, as the folder's Library Management profile
 // writes them: a preview job the person reads once it is planned, then its

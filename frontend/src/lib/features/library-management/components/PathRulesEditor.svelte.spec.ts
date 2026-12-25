@@ -7,8 +7,8 @@ import type {
 	PathRule
 } from '$lib/features/library-management/queries/types';
 import { apiError, fakeApi, type FakeRequest, type RouteData } from '$lib/test/api';
+import { baseSettings } from '$lib/test/libraryManagementTestFixtures';
 import { renderWithQuery } from '$lib/test/render';
-import { baseSettings } from './libraryManagementTestFixtures';
 import RulesCustomizeSheet from './RulesCustomizeSheet.svelte';
 
 type Answer = RouteData<'POST /api/v3/settings/library/naming-rules-preview'>;

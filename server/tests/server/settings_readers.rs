@@ -63,7 +63,6 @@ const WEB_NOT_READERS: &[&str] = &[
     "lib/features/library-management/components/LibraryManagementPurge",
     "lib/features/library-management/components/RulesCustomizeSheet",
     "lib/features/library-management/components/RulesTab",
-    "lib/features/library-management/components/libraryManagementTestFixtures",
     "lib/features/library-management/components/managementProfileLists",
     "lib/features/library-management/components/managementSettingsDraft",
     "routes/settings/",

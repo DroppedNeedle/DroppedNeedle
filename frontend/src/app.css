@@ -185,7 +185,6 @@
 	--color-navidrome: rgb(var(--brand-navidrome));
 	--color-plex: rgb(var(--brand-plex));
 	--color-listenbrainz: rgb(var(--brand-listenbrainz));
-	--color-lastfm: rgb(var(--brand-lastfm));
 	--color-localfiles: rgb(var(--brand-localfiles));
 	--color-spotify: rgb(var(--brand-spotify));
 }

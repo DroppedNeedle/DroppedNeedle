@@ -275,7 +275,6 @@ export const LibraryQueryKeyFactory = {
 	runFailures: (runId: string) => [...operations(), 'run-failures', runId] as const,
 	reviewsPrefix: reviews,
 	reviews: (params: object) => [...reviews(), params] as const,
-	reviewCount: (params: object) => [...reviews(), 'count', params] as const,
 	review: (reviewId: string) => [...reviews(), 'detail', reviewId] as const,
 	reviewJobs: () => [...reviews(), 'jobs'] as const,
 	policyPrefix: policy,

@@ -240,29 +240,20 @@ export type PathRule = Schemas['PathRule'];
 export type GenreCasing = Schemas['GenreCasing'];
 export type GenreAlias = Schemas['GenreAlias'];
 export type GenreMatchSource = Schemas['GenreMatchSource'];
-export type GenrePreviewStatus = Schemas['GenrePreviewStatus'];
-export type GenrePreviewItem = Schemas['GenrePreviewItem'];
-export type GenreListPreview = Schemas['GenreListPreview'];
 export type LibraryGenreCatalogItem = Schemas['LibraryGenreCatalogItem'];
-export type CanonicalGenreBucket = Schemas['CanonicalGenreBucket'];
 export type LibraryGenreCatalogResponse = Schemas['LibraryGenreCatalogResponse'];
 export type GenrePreviewRequest = Schemas['GenrePreviewRequest'];
 export type GenrePreviewResponse = Schemas['GenrePreviewResponse'];
-export type GenreEditScope = Schemas['GenreEditScope'];
 export type GenreAlbumQueueFilter = NonNullable<
 	NonNullable<
 		paths['/api/v3/library/management/genres/albums']['get']['parameters']['query']
 	>['filter']
 >;
-export type GenreSuggestionSource = Schemas['GenreSuggestionSource'];
 export type GenreSuggestionState = Schemas['GenreSuggestionState'];
 export type GenreSuggestionItem = Schemas['GenreSuggestionItem'];
-export type AlbumTrackGenreSummary = Schemas['AlbumTrackGenreSummary'];
 export type AlbumGenreEditorResponse = Schemas['AlbumGenreEditorResponse'];
 export type AlbumGenreSuggestionsResponse = Schemas['AlbumGenreSuggestionsResponse'];
 export type ApplyAlbumGenresRequest = Schemas['ApplyAlbumGenresRequest'];
-export type SkippedGenreAlbumReason = Schemas['SkippedGenreAlbumReason'];
-export type SkippedGenreAlbum = Schemas['SkippedGenreAlbum'];
 export type ApplyAlbumGenresResponse = Schemas['ApplyAlbumGenresResponse'];
 export type GenreCleanupAlbumRow = Schemas['GenreCleanupAlbumRow'];
 export type GenreCleanupAlbumPageResponse = Schemas['Page_GenreCleanupAlbumRow'];

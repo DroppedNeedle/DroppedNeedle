@@ -5,7 +5,7 @@ import { authStore } from '$lib/stores/authStore.svelte';
 import { apiError, fakeApi, type FakeRoutes, type RouteData } from '$lib/test/api';
 import { renderWithQuery } from '$lib/test/render';
 import ShelfBlock from './blocks/ShelfBlock.svelte';
-import { templateById } from '../studio/templates';
+import { TEMPLATES } from '../studio/templates';
 import VisualCardWidget from './VisualCardWidget.svelte';
 import type { VisualBlock, VisualCardDefinition } from './document';
 import { dayKey, fnv1a32 } from './seed';
@@ -108,9 +108,15 @@ async function show(
 	return api;
 }
 
+function pickTemplate() {
+	const found = TEMPLATES.find((template) => template.id === 'pick');
+	if (!found) throw new Error('missing pick template');
+	return found;
+}
+
 const oneColumn = (
 	blocks: VisualBlock[],
-	sources = templateById('pick').build({ artist: null }).definition.sources
+	sources = pickTemplate().build({ artist: null }).definition.sources
 ): VisualCardDefinition => ({
 	version: 1,
 	sources,
@@ -119,7 +125,7 @@ const oneColumn = (
 
 describe('a Studio card on Home', () => {
 	it("draws today's pick from the library, read with the day's shuffle", async () => {
-		const api = await show(templateById('pick').build({ artist: null }).definition, {
+		const api = await show(pickTemplate().build({ artist: null }).definition, {
 			items: [kindOfBlue],
 			total: 1
 		});

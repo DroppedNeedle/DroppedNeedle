@@ -1,6 +1,6 @@
-// Shared by the Rules tab's specs: the mocked query, mutation and
-// session-storage modules, and the settings they start from. Each spec mocks
-// the modules with these objects, so they all drive one set of fakes.
+// Shared by Library Management specs: the mocked query and mutation modules,
+// and the settings they start from. Each spec mocks the modules with these
+// objects, so they all drive one set of fakes.
 import { vi } from 'vitest';
 
 import type { LibraryManagementSettingsResponse } from '$lib/features/library-management/queries/types';
@@ -43,10 +43,6 @@ export const h = {
 	purgeImpact: vi.fn(),
 	purge: vi.fn(),
 	purgeData: null as Record<string, unknown> | null,
-	remember: vi.fn(),
-	rememberSession: vi.fn(),
-	forgetSession: vi.fn(),
-	readSession: vi.fn(),
 	operations: {
 		data: { pages: [{ items: [] as Array<Record<string, unknown>> }] },
 		isLoading: false,
@@ -300,7 +296,6 @@ export function resetLibraryManagementMocks(): void {
 	h.confirmActivationPending = false;
 	h.stopActivationPending = false;
 	h.purgeData = null;
-	h.readSession.mockReturnValue(null);
 	h.operations = {
 		data: { pages: [{ items: [] }] },
 		isLoading: false,

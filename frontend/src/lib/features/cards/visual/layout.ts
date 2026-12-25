@@ -264,16 +264,6 @@ export function fitCardBlocks(bands: readonly MeasuredBand[], room: number): Car
 	return { hidden, shelfLimits, clipped };
 }
 
-/**
- * The blocks that do not fit a plate `room` px tall. Bands take the room in
- * order, each as tall as its tallest column; a band that runs past what is
- * left drops whole blocks from the end of each column until it fits, and
- * every band after it is hidden.
- */
-export function oversetBlocks(bands: readonly MeasuredBand[], room: number): Set<string> {
-	return fitCardBlocks(bands, room).hidden;
-}
-
 /** "2 blocks hidden at 1/4", "1 block hidden on a phone". */
 export function hiddenLine(count: number, at: VisualBreakpoint): string {
 	const where = at === 'phone' ? 'on a phone' : `at ${BREAKPOINT_SHORT[at]}`;

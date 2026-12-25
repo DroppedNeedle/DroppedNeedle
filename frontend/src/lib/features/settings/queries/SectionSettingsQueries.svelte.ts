@@ -34,13 +34,11 @@ export type NavidromeSettings = Schemas['NavidromeConnection'];
 export type NewAccounts = Schemas['NewAccounts'];
 export type OidcSettings = Schemas['OidcConnection'];
 export type PlexSettings = Schemas['PlexConnection'];
-export type PlexVerifyResult = Schemas['PlexVerifyResponse'];
 export type ReleasePreferences = Schemas['UserPreferences'];
 export type SecuritySettings = Schemas['SecuritySettings'];
 export type SoundAnalysisSettings = Schemas['SoundAnalysisSettings'];
 export type SoundAnalysisStatus = Schemas['SoundAnalysisStatus'];
 export type SpotifySettings = Schemas['SpotifySettings'];
-export type VerifyResult = Schemas['VerifyConnectionResponse'];
 export type WrappedSettings = Schemas['WrappedSettings'];
 export type YouTubeSettings = Schemas['YouTubeConnection'];
 

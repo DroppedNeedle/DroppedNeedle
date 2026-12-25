@@ -12,10 +12,6 @@ import { applyEffects, createAppMutation, wantedChanged } from '$lib/queries/eff
 // `musicbrainz_id`.
 export type WantedWatchItem = components['schemas']['WantedItem'];
 export type WantedRetryingItem = components['schemas']['WantedRetryingItem'];
-export type WantedWatchesResponse = components['schemas']['WantedResponse'];
-export type WantedActionResponse = components['schemas']['WantedActionResponse'];
-
-export type WantedState = WantedWatchItem['state'];
 
 // Watch rows change only when the background sweep runs; SSE wanted_* events
 // invalidate for those. The read-only "still hunting" rows move on the retry

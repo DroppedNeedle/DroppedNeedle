@@ -10,11 +10,11 @@ import type {
 } from '$lib/features/library-management/queries/types';
 import { authStore } from '$lib/stores/authStore.svelte';
 import { apiError, fakeApi, type RouteData } from '$lib/test/api';
+import { baseSettings, profileId } from '$lib/test/libraryManagementTestFixtures';
 import { renderWithQuery } from '$lib/test/render';
 
 import '../../../../app.css';
 import { undoUntilDate } from './LibraryManagementDisplay';
-import { baseSettings, profileId } from './libraryManagementTestFixtures';
 import SingleAlbumOrganizeModal from './SingleAlbumOrganizeModal.svelte';
 
 type PreviewDetail = RouteData<'GET /api/v3/library/management/previews/{job_id}'>;

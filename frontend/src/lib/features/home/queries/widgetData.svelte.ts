@@ -15,7 +15,6 @@ import type { CustomWidgetConfig } from './layouts.svelte';
 
 type Schemas = components['schemas'];
 export type LibraryShelfConfig = Extract<CustomWidgetConfig, { widget: 'library_shelf' }>;
-export type ArtistGap = Schemas['ArtistGapResponse'];
 
 /** The most a shelf widget reads: three rows of seven. */
 export const SHELF_LIMIT = 24;

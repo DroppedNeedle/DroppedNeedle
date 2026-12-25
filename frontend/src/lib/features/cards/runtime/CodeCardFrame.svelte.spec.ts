@@ -12,7 +12,7 @@ import type { CardCapabilities } from '../queries/cards.svelte';
 import { cardConsole } from '../console/log.svelte';
 import { resetCardFontCache } from '../bridge/fonts';
 import { openAsCode } from '../studio/openAsCode';
-import { templateById } from '../studio/templates';
+import { TEMPLATES } from '../studio/templates';
 import { fnv1a32, dayKey } from '../visual/seed';
 import CodeCardFrame from './CodeCardFrame.svelte';
 import { parseCodeCardManifest } from './manifest';
@@ -620,7 +620,9 @@ it('reloads a fresh iframe cleanly when the html prop changes', async () => {
 });
 
 it('boots a Studio card opened as code, reading its shuffle by the day and drawing its cover', async () => {
-	const html = openAsCode(templateById('pick').build({ artist: null }));
+	const pickTemplate = TEMPLATES.find((template) => template.id === 'pick');
+	if (!pickTemplate) throw new Error('missing pick template');
+	const html = openAsCode(pickTemplate.build({ artist: null }));
 	const parsed = parseCodeCardManifest(html);
 	if (!parsed.ok) throw new Error(parsed.message);
 	const album = {

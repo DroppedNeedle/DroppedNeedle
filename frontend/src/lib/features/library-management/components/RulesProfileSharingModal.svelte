@@ -34,6 +34,7 @@
 	import Modal from '$lib/ui/Modal.svelte';
 	import StatusChip from '$lib/ui/StatusChip.svelte';
 	import TextAreaField from '$lib/ui/TextAreaField.svelte';
+	import { saveBlob } from '$lib/utils/blobDownload';
 
 	interface Props {
 		shareProfile: LibraryManagementProfile | null;
@@ -116,13 +117,10 @@
 
 	function downloadProfile(): void {
 		if (!shareResult) return;
-		const blob = new Blob([shareResult.document], { type: shareResult.mime_type });
-		const url = URL.createObjectURL(blob);
-		const link = document.createElement('a');
-		link.href = url;
-		link.download = shareResult.filename;
-		link.click();
-		URL.revokeObjectURL(url);
+		saveBlob(
+			new Blob([shareResult.document], { type: shareResult.mime_type }),
+			shareResult.filename
+		);
 		toastStore.show({ message: 'Rule set download started', type: 'success' });
 	}
 

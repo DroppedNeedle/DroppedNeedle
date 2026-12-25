@@ -48,7 +48,6 @@ export type { PlaylistV3UserId };
 
 export type PlaylistRequestStateV3 = components['schemas']['PlaylistRequestState'];
 export type PlaylistEntryStateV3 = components['schemas']['PlaylistEntryState'];
-export type PlaylistTrackJobStateV3 = components['schemas']['PlaylistTrackJobState'];
 export type TrackRequestFailureReasonV3 = components['schemas']['TrackRequestFailureReason'];
 export type ImportFailureReasonV3 = components['schemas']['ImportFailureReason'];
 
@@ -116,8 +115,6 @@ export const getPlaylistSyncQuery = (getId: Getter<string>, getEnabled: Getter<b
 				signal
 			})
 	}));
-
-export type PlaylistMemberV3 = components['schemas']['PlaylistMember'];
 
 /** The people the caller's playlist is shared with. */
 export const getPlaylistMembersV3Query = (getId: Getter<string>, getEnabled: Getter<boolean>) =>

@@ -13,8 +13,8 @@ import { authStore } from '$lib/stores/authStore.svelte';
 import { fakeApi, type FakeRoutes } from '$lib/test/api';
 import { renderWithQuery } from '$lib/test/render';
 import { hasUnsavedSettings } from '$lib/ui/settingsSection.svelte';
+import { baseSettings, profileId } from '$lib/test/libraryManagementTestFixtures';
 import GenresTab from './GenresTab.svelte';
-import { baseSettings, profileId } from './libraryManagementTestFixtures';
 
 vi.mock('$app/navigation', () => ({
 	beforeNavigate: vi.fn(),
