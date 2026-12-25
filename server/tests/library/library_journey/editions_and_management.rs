@@ -3038,8 +3038,9 @@ async fn library_management_preview_apply_undo() {
     use droppedneedle_library::management::models::{ItemFilter, Selection, SelectionKind};
     use droppedneedle_library::management::service::{ApplyRequest, Management, PreviewRequest};
     use droppedneedle_library::management::settings as lm;
-    use droppedneedle_library::tags::save::{TagEdit, save_tags};
+    use droppedneedle_library::tags::save::TagEdit;
     use droppedneedle_library::tags::{TagField, read_fields};
+    use droppedneedle_library::test_support::save_tags;
 
     let (scratch, library, music) = bare_library("lib-management-jobs").await;
     let first = plant(
@@ -3641,7 +3642,7 @@ async fn library_management_tools_journey() {
             droppedneedle_kernel::db::open_connection(&scratch.to_path_buf().join("app.db"))
                 .expect("db")
         };
-        droppedneedle_library::tags::save_tags(
+        droppedneedle_library::test_support::save_tags(
             &file,
             &[droppedneedle_library::tags::TagEdit::native(
                 "vorbis:SCRUB_ME",
@@ -4447,7 +4448,8 @@ async fn library_management_custom_edition_journey() {
     use droppedneedle_library::management::models::{Selection, SelectionKind};
     use droppedneedle_library::management::service::{Management, PreviewRequest};
     use droppedneedle_library::management::settings as lm;
-    use droppedneedle_library::tags::{TagEdit, TagField, read_fields, save_tags};
+    use droppedneedle_library::tags::{TagEdit, TagField, read_fields};
+    use droppedneedle_library::test_support::save_tags;
 
     let (scratch, library, music) = bare_library("lib-management-custom").await;
     let file = plant(&music, "custom/sealed track.flac", "management_full.flac");
@@ -4753,7 +4755,7 @@ async fn library_management_artwork_journey() {
     )
     .await;
     let file = plant(&music, "art/cover track.m4a", "management_full.m4a");
-    droppedneedle_library::tags::save_tags(
+    droppedneedle_library::test_support::save_tags(
         &file,
         &[
             TagEdit::native("mp4:\u{a9}wrt", vec!["Ada Composer".to_owned()]),
@@ -6988,7 +6990,8 @@ async fn direct_undo_executes_when_clean_returns_needs_review_when_mixed_and_all
     use droppedneedle_library::management::models::{
         SelectionKind, UndoMode, UndoOutcome, UndoRequest,
     };
-    use droppedneedle_library::tags::{TagEdit, TagField, save_tags};
+    use droppedneedle_library::tags::{TagEdit, TagField};
+    use droppedneedle_library::test_support::save_tags;
 
     let managed = ManagedLibrary::start("lib-direct-undo-mixed-partial", |profile| {
         profile.genres.enabled = false;
@@ -7463,7 +7466,7 @@ async fn activation_preflight_5_album_sample_confirms_and_organize_existing_work
         "UnmatchedSample/01.flac",
         "management_full.flac",
     );
-    droppedneedle_library::tags::save_tags(
+    droppedneedle_library::test_support::save_tags(
         &unmatched_file,
         &[
             droppedneedle_library::tags::TagEdit::verbatim(
@@ -7842,7 +7845,8 @@ async fn activation_confirm_organize_existing_uses_each_roots_assigned_profile()
     };
     use droppedneedle_library::management::settings as lm;
     use droppedneedle_library::tags::TagField;
-    use droppedneedle_library::tags::save::{TagEdit, save_tags};
+    use droppedneedle_library::tags::save::TagEdit;
+    use droppedneedle_library::test_support::save_tags;
 
     let managed = ManagedLibrary::start("lib-multi-root-organize-profiles", |profile| {
         profile.genres.enabled = false;
@@ -8077,7 +8081,8 @@ async fn genre_catalog_exact_album_counts_and_local_album_normalization() {
     use droppedneedle_library::management::models::{ItemFilter, Selection, SelectionKind};
     use droppedneedle_library::management::service::{ApplyRequest, Management, PreviewRequest};
     use droppedneedle_library::management::settings as lm;
-    use droppedneedle_library::tags::{TagEdit, TagField, read_fields, save_tags};
+    use droppedneedle_library::tags::{TagEdit, TagField, read_fields};
+    use droppedneedle_library::test_support::save_tags;
 
     let (_scratch, library, music) = bare_library("lib-genre-catalog-local").await;
     let t1 = plant(&music, "BandA/Album1/01 - One.flac", "management_full.flac");

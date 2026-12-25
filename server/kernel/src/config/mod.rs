@@ -200,6 +200,7 @@ impl AppConfig {
     }
 
     /// Read the deployment tier from the process environment.
+    #[allow(clippy::disallowed_methods)] // Sole authorized AppConfig environment reader.
     pub fn load() -> Result<Self, ConfigError> {
         Self::from_env(|name| std::env::var(name).ok())
     }

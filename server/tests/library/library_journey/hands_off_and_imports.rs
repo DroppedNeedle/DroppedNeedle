@@ -674,8 +674,9 @@ async fn a_management_run_has_the_scan_read_what_it_wrote() {
 async fn a_run_stays_undoable_after_identification_finds_the_same_release() {
     use droppedneedle_library::identify::models::IdentifyKind;
     use droppedneedle_library::management::models::SelectionKind;
-    use droppedneedle_library::tags::save::{TagEdit, save_tags};
+    use droppedneedle_library::tags::save::TagEdit;
     use droppedneedle_library::tags::{TagField, read_fields};
+    use droppedneedle_library::test_support::save_tags;
 
     let managed = ManagedLibrary::start("lib-run-reidentified", |_| {}).await;
     let rel = "auto/01.flac";
@@ -895,7 +896,7 @@ async fn a_run_over_a_file_changed_since_its_scan_is_identified_again() {
         ))
     };
     let queued = jobs();
-    droppedneedle_library::tags::save_tags(
+    droppedneedle_library::test_support::save_tags(
         &managed.path(&tracks[0]),
         &[title_edit("Changed before the run")],
     )
@@ -1080,7 +1081,7 @@ async fn a_folder_preview_leaves_out_albums_already_organized() {
     // only the change time says the file is not as the app left it.
     let file = managed.path(&first_tracks[0]);
     let before = std::fs::metadata(&file).expect("stat");
-    droppedneedle_library::tags::save_tags(&file, &[title_edit("FIRST 1")])
+    droppedneedle_library::test_support::save_tags(&file, &[title_edit("FIRST 1")])
         .expect("retagged outside the app");
     std::fs::File::options()
         .write(true)
@@ -1316,8 +1317,9 @@ async fn a_ttml_counts_only_where_the_folder_s_sidecars_go() {
     use droppedneedle_library::management::enrich::LyricsFound;
     use droppedneedle_library::matching::model::ReleaseMedium;
     use droppedneedle_library::tags::TagField;
-    use droppedneedle_library::tags::save::{TagEdit, save_tags};
+    use droppedneedle_library::tags::save::TagEdit;
     use droppedneedle_library::test_support::ScriptedEnrichment;
+    use droppedneedle_library::test_support::save_tags;
 
     let managed = ManagedLibrary::scripted(
         "lib-ttml-discs",
@@ -2126,7 +2128,8 @@ async fn the_picard_profile_writes_its_fields_in_every_format() {
     use droppedneedle_kernel::runtime_config::sections::{FieldMode, LibraryManagement};
     use droppedneedle_library::management::models::SelectionKind;
     use droppedneedle_library::tags::TagField;
-    use droppedneedle_library::tags::save::{TagEdit, save_tags};
+    use droppedneedle_library::tags::save::TagEdit;
+    use droppedneedle_library::test_support::save_tags;
 
     let managed = ManagedLibrary::start("lib-fields-formats", |profile| {
         for field in &mut profile.metadata.fields {
@@ -2272,9 +2275,9 @@ async fn the_picard_profile_writes_its_fields_in_every_format() {
 #[tokio::test]
 async fn a_hand_edit_of_a_managed_field_takes_the_album_over() {
     use droppedneedle_library::management::enrich::Cover;
-    use droppedneedle_library::tags::save::{PictureSpec, save_tags_with_pictures};
+    use droppedneedle_library::tags::save::PictureSpec;
     use droppedneedle_library::tags::{TagEdit, TagField, read_fields};
-    use droppedneedle_library::test_support::ScriptedEnrichment;
+    use droppedneedle_library::test_support::{ScriptedEnrichment, save_tags_with_pictures};
 
     let case = "isrc";
     let managed = ManagedLibrary::start("lib-takeover-isrc", |_| {}).await;
@@ -3437,8 +3440,9 @@ async fn a_persons_profile_run_takes_the_files_back() {
 /// the record follows the bytes.
 #[tokio::test]
 async fn an_unmanaged_change_stays_accepted_through_every_write() {
+    use droppedneedle_library::tags::TagEdit;
     use droppedneedle_library::tags::save::read_document;
-    use droppedneedle_library::tags::{TagEdit, save_tags};
+    use droppedneedle_library::test_support::save_tags;
 
     let managed = ManagedLibrary::start("lib-takeover-unmanaged-write", |_| {}).await;
     let (moved, moved_tracks) = managed.add_album("first", 1).await;
@@ -3530,7 +3534,8 @@ async fn an_unmanaged_change_stays_accepted_through_every_write() {
 #[tokio::test]
 async fn a_file_retagged_and_renamed_together_is_still_the_users() {
     use droppedneedle_library::removal::Mutations;
-    use droppedneedle_library::tags::{TagEdit, TagField, save_tags};
+    use droppedneedle_library::tags::{TagEdit, TagField};
+    use droppedneedle_library::test_support::save_tags;
 
     let managed = ManagedLibrary::start("lib-takeover-retag-rename", |_| {}).await;
     let (whole, whole_tracks) = managed.add_album("first", 2).await;

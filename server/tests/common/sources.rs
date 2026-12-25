@@ -95,6 +95,36 @@ impl Source {
             || self.path.contains("/tests/")
     }
 
+    /// A canonical `test_support` module file or folder:
+    /// `src/test_support.rs`, `src/test_support/...`,
+    /// `<crate>/src/test_support.rs`, `<crate>/src/test_support/...`,
+    /// or `kernel/src/db/test_support.rs`.
+    /// Compiled only under `#[cfg(any(test, feature = "test-support"))]`,
+    /// enforced by `source_gates::test_support_stays_in_named_places`.
+    pub fn is_test_support_file(&self) -> bool {
+        self.test_support_parent().is_some()
+    }
+
+    /// The declaring parent module of a canonical `test_support` file
+    /// (`src/lib.rs`, `<crate>/src/lib.rs`, or `kernel/src/db/mod.rs`), or
+    /// `None` for any other path.
+    pub fn test_support_parent(&self) -> Option<String> {
+        if self.path == "kernel/src/db/test_support.rs" {
+            return Some("kernel/src/db/mod.rs".to_owned());
+        }
+        if self.path == "src/test_support.rs" || self.path.starts_with("src/test_support/") {
+            return Some("src/lib.rs".to_owned());
+        }
+        let (crate_dir, rest) = self.path.split_once("/src/")?;
+        if !crate_dir.is_empty()
+            && !crate_dir.contains('/')
+            && (rest == "test_support.rs" || rest.starts_with("test_support/"))
+        {
+            return Some(format!("{crate_dir}/src/lib.rs"));
+        }
+        None
+    }
+
     /// The file with comment lines blanked, so docs may name the rules a
     /// gate looks for. Line numbers still point at the source.
     pub fn code(&self) -> String {

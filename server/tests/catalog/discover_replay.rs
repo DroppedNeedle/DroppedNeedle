@@ -338,6 +338,7 @@ struct Env {
 }
 
 impl Env {
+    #[allow(clippy::disallowed_methods)] // Ignored replay harness reads DN_REPLAY_* env vars directly.
     fn read() -> Self {
         let path = |name: &str| std::env::var_os(name).map(PathBuf::from);
         let db = path("DN_REPLAY_DB").unwrap_or_else(|| {

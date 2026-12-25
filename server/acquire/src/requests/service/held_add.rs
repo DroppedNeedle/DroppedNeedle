@@ -264,7 +264,8 @@ pub(crate) async fn add_held_tracks(
     let mut seen: HashSet<&str> = HashSet::new();
     let albums: Vec<String> = held
         .iter()
-        .filter_map(|(_, album)| seen.insert(album.as_str()).then(|| album.clone()))
+        .filter(|(_, album)| seen.insert(album.as_str()))
+        .map(|(_, album)| album.clone())
         .collect();
     let places = add_held(db, principal, albums, false).await?;
     Ok(held

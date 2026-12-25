@@ -2,7 +2,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use droppedneedle_library::matching::ReleaseMedium;
 use droppedneedle_library::tags::TagField;
-use droppedneedle_library::tags::save::{TagEdit, save_tags};
+use droppedneedle_library::tags::save::TagEdit;
+use droppedneedle_library::test_support::save_tags;
 use rusqlite::params;
 
 use super::helpers::*;

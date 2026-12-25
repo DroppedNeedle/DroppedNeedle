@@ -3,11 +3,8 @@
 //! jobs, logging and provider rate policy. Every other crate builds on it,
 //! and it depends on none of them.
 //!
-//! `unwrap`, `expect` and `panic!` are denied in non-test code, as in the
-//! server crate.
-
-#![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
-#![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used, clippy::panic))]
+//! `unwrap`, `expect` and `panic!` are denied in non-test code by the
+//! workspace lints in `server/Cargo.toml`.
 
 pub mod beneath;
 pub mod clock;

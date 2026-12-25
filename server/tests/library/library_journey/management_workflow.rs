@@ -18,7 +18,7 @@ async fn overview_counts_pipeline_buckets_without_touching_disk() {
 
     // Plant one unmatched album (not confirmed, not identified).
     let unmatched_file = plant(&managed.music, "Unmatched/01.flac", "management_full.flac");
-    droppedneedle_library::tags::save_tags(
+    droppedneedle_library::test_support::save_tags(
         &unmatched_file,
         &[
             TagEdit::verbatim(TagField::Album, vec!["Unmatched Album".to_owned()]),
@@ -689,7 +689,7 @@ async fn per_album_freshness_failure_isolates_and_replan_failed_rebuilds_only_fa
         .expect("apply queued");
 
     let path_b = managed.path(&tracks_b[0]);
-    droppedneedle_library::tags::save_tags(&path_b, &[title_edit("Changed Mid-Flight")])
+    droppedneedle_library::test_support::save_tags(&path_b, &[title_edit("Changed Mid-Flight")])
         .expect("mutated B on disk");
 
     while management_step(&managed.library).await {}
@@ -889,7 +889,7 @@ async fn replan_preview_album_handles_added_track_collisions_override_skip_and_c
 
     // 2. Add a second track to Album A on disk, rescan, then replan Album A in place.
     let extra_track = plant(&managed.music, "Replan A/02.flac", "management_full.flac");
-    droppedneedle_library::tags::save_tags(
+    droppedneedle_library::test_support::save_tags(
         &extra_track,
         &[
             TagEdit::verbatim(TagField::Title, vec!["Replan A 2".to_owned()]),
@@ -1207,7 +1207,7 @@ async fn replan_use_local_tags_applies_to_completion_on_matched_and_unconfirmed_
         "Unconfirmed Local Replan/01.flac",
         "management_full.flac",
     );
-    droppedneedle_library::tags::save_tags(
+    droppedneedle_library::test_support::save_tags(
         &unconfirmed_file,
         &[
             TagEdit::verbatim(TagField::Album, vec!["Unconfirmed Local Replan".to_owned()]),
@@ -1387,7 +1387,7 @@ async fn overview_respects_deferred_sources_excluded_roots_and_tagging_scripts()
         )
         .expect("local root adds");
     let local_file = plant(&local_dir, "LocalUnmatched/01.flac", "management_full.flac");
-    droppedneedle_library::tags::save_tags(
+    droppedneedle_library::test_support::save_tags(
         &local_file,
         &[
             TagEdit::verbatim(TagField::Album, vec!["Local Only Album".to_owned()]),
@@ -2116,9 +2116,9 @@ async fn stale_rules_only_preview_plans_only_stale_albums() {
     use droppedneedle_library::management::models::{Eligibility, Selection, SelectionKind};
     use droppedneedle_library::management::service::{DirectOrganizeRequest, PreviewRequest};
     use droppedneedle_library::management::settings as lm;
-    use droppedneedle_library::tags::save::save_tags;
     use droppedneedle_library::tags::{TagEdit, TagField};
     use droppedneedle_library::test_support::ScriptedEnrichment;
+    use droppedneedle_library::test_support::save_tags;
 
     let mut cover = Vec::new();
     image::RgbImage::from_pixel(8, 8, image::Rgb([40, 120, 200]))
@@ -2421,9 +2421,9 @@ async fn deferred_fingerprint_apply_safety_and_undo() {
     use droppedneedle_library::management::service::PreviewRequest;
     use droppedneedle_library::management::settings as lm;
     use droppedneedle_library::management::takeover;
-    use droppedneedle_library::tags::save::save_tags_with_pictures;
     use droppedneedle_library::tags::{TagEdit, TagField, read_fields};
     use droppedneedle_library::test_support::ScriptedEnrichment;
+    use droppedneedle_library::test_support::save_tags_with_pictures;
 
     // The preview reads caches only; applying it looks up the genre, the
     // lyrics and the cover it waited for.
@@ -2568,7 +2568,7 @@ async fn deferred_fingerprint_apply_safety_and_undo() {
         )
         .expect("rel_b");
     let path_b = managed.music.join(&rel_b);
-    droppedneedle_library::tags::save_tags(
+    droppedneedle_library::test_support::save_tags(
         &path_b,
         &[TagEdit::native("vorbis:MOOD", vec!["Tampered".to_owned()])],
     )
@@ -2747,9 +2747,9 @@ async fn applying_a_cache_only_preview_fills_in_only_what_it_waited_for() {
     use droppedneedle_library::management::service::ApplyRequest;
     use droppedneedle_library::management::settings as lm;
     use droppedneedle_library::publish::paths::hash_regular_file;
-    use droppedneedle_library::tags::save::save_tags_with_pictures;
     use droppedneedle_library::tags::{TagEdit, TagField, read_fields};
     use droppedneedle_library::test_support::ScriptedEnrichment;
+    use droppedneedle_library::test_support::save_tags_with_pictures;
 
     async fn cache_only(
         managed: &ManagedLibrary,
@@ -3042,7 +3042,7 @@ async fn mtime_preserving_edit_without_managed_path_revision_triggers_takeover()
     edited_title.push(replacement);
     assert_eq!(edited_title.len(), current_title.len());
 
-    droppedneedle_library::tags::save_tags(&path, &[title_edit(&edited_title)])
+    droppedneedle_library::test_support::save_tags(&path, &[title_edit(&edited_title)])
         .expect("in-place same-length tag edit");
     std::fs::OpenOptions::new()
         .write(true)
@@ -4281,7 +4281,7 @@ async fn direct_organize_converges_mixed_batch_reports_last_direct_run_and_repla
     // yields zero changes with a lasting Eligibility::Warning ("need an AcoustID
     // key") and empty deferred_sources.
     let warn_file = managed.path(&warn_tracks[0]);
-    droppedneedle_library::tags::save_tags(
+    droppedneedle_library::test_support::save_tags(
         &warn_file,
         &[droppedneedle_library::tags::TagEdit::verbatim(
             droppedneedle_library::tags::TagField::AcoustIdId,
@@ -5208,7 +5208,7 @@ async fn sidecars_and_file_errors_name_exact_paths_and_fix_lrc_bugs() {
     let fixture_mp3 = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("tests/fixtures/library/management_full.mp3");
     std::fs::copy(&fixture_mp3, &mp3_abs).expect("copy mp3 fixture");
-    droppedneedle_library::tags::save_tags(
+    droppedneedle_library::test_support::save_tags(
         &mp3_abs,
         &[
             droppedneedle_library::tags::TagEdit::verbatim(

@@ -1163,7 +1163,7 @@ pub(crate) fn project_with_rules(
         };
         for candidate in candidates {
             let require_canonical = *source == GenreSource::Listenbrainz && !candidate.curated;
-            let resolved = resolve_candidate(&candidate.name, &rules, require_canonical);
+            let resolved = resolve_candidate(&candidate.name, rules, require_canonical);
             for (folded, display) in resolved.outputs {
                 if seen.insert(folded.clone()) {
                     selected.push((folded, display, *source));

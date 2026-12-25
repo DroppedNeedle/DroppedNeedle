@@ -9,6 +9,9 @@ rust-version.workspace = true
 license.workspace = true
 publish = false
 
+[lints]
+workspace = true
+
 [dev-dependencies]
 regex = { workspace = true, features = ["default"] }
 toml.workspace = true

@@ -15,9 +15,6 @@
 //! their link, is kept by the one [`history::HistoryStore`] and read in by
 //! its job kinds.
 
-#![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
-#![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used, clippy::panic))]
-
 pub mod history;
 pub mod playback;
 pub mod remotes;

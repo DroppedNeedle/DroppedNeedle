@@ -97,7 +97,7 @@ jobs:
               - '!server/tool/tests/**'
               - '!server/gates/**'
               - '!server/deny.toml'
-              - '!server/clock-outside-kernel.txt'
+              - '!server/clippy.toml'
               - '!server/forget-coverage.txt'
               - '!server/size-budget.txt'
               - '!server/table-owners.txt'
@@ -263,9 +263,6 @@ jobs:
 
       - name: Check formatting
         run: cargo fmt --check
-
-      - name: Refuse file changes in the library outside the publisher
-        run: ./scripts/library-file-gate.sh
 
       - name: Refuse public items nothing references
         run: python3 -I scripts/dead-code-scan.py .

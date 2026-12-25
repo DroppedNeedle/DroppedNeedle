@@ -9,11 +9,14 @@
 mod contrib;
 mod enrichment;
 mod identify;
+mod tags;
 
 pub use contrib::*;
 pub use enrichment::{ScriptedAcoustId, ScriptedEnrichment};
 pub use identify::{FakeProviders, file_review};
+pub use tags::{save_tags, save_tags_with_pictures};
 
+use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -28,7 +31,7 @@ use crate::contrib::worker::{Claim, Completion, SPEC, Verdict};
 use crate::management::automatic::Settle;
 use crate::management::models::ManagementError;
 use crate::publish::place::{PlacementMode, Seams};
-use crate::publish::publisher::{BeforePlace, CrashPoint};
+use crate::publish::publisher::{CrashPoint, StepHook};
 use crate::publish::recovery::{BundleRecovery, reconcile_with};
 use crate::publish::{PublishError, Sandbox};
 use crate::removal::{MutationError, Removed};
@@ -184,6 +187,10 @@ impl crate::publish::paths::Sandbox {
     }
 }
 
+/// Test hook run with the destination just before a staged file is placed
+/// or an existing file is set aside.
+pub type BeforePlace = Box<dyn Fn(&Path) + Send + Sync>;
+
 impl<P: crate::publish::SpaceProbe> crate::publish::publisher::Publisher<P> {
     /// Arm one crash-injection point. Tests only; production never calls this.
     pub fn set_crash_point(&mut self, point: Option<CrashPoint>) {
@@ -206,14 +213,14 @@ impl<P: crate::publish::SpaceProbe> crate::publish::publisher::Publisher<P> {
     /// Run `hook` between the last destination check and the placement.
     /// Tests only; production never calls this.
     pub fn set_before_place(&mut self, hook: Option<BeforePlace>) {
-        self.before_place = hook;
+        self.hooks.before_place = hook.map(StepHook);
     }
 
     /// Run `hook` with the destination while the file there is being set
     /// aside, just before it moves. Tests only; production never calls
     /// this.
     pub fn set_before_set_aside(&mut self, hook: Option<BeforePlace>) {
-        self.before_set_aside = hook;
+        self.hooks.before_set_aside = hook.map(StepHook);
     }
 }
 
@@ -268,8 +275,8 @@ impl crate::publish::session::Publishing {
     /// so a test can put something in the way. Tests only.
     pub fn set_publish_hooks(
         &self,
-        before_place: Option<crate::publish::publisher::BeforePlace>,
-        before_set_aside: Option<crate::publish::publisher::BeforePlace>,
+        before_place: Option<BeforePlace>,
+        before_set_aside: Option<BeforePlace>,
     ) {
         let registry = self.core.live_registry();
         let mut cell = self

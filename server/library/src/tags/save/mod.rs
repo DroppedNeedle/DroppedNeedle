@@ -83,10 +83,9 @@ pub(crate) use id3_edit::{as_v23_holds, joined_on_v23};
 pub(crate) use inspect::inspect_opened;
 pub(crate) use vorbis::file_has_non_utf8_vorbis;
 
-use std::fs::{self, File, OpenOptions};
+use std::fs::{self, File};
 use std::io::ErrorKind;
-use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::path::Path;
 
 use lofty::file::TaggedFile;
 use thiserror::Error;
@@ -274,12 +273,6 @@ pub fn check_file_writable(
     inspect::inspect_file(at, false)?.check_writable(edits, pictures)
 }
 
-/// Apply `edits` to `path` through the full wrapper pipeline, on a copy
-/// beside it that replaces it only once verified.
-pub fn save_tags(path: &Path, edits: &[TagEdit]) -> Result<SaveReport, TagsError> {
-    save_tags_with_pictures(path, edits, None)
-}
-
 /// One embedded picture, as written and as read back.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PictureSpec {
@@ -295,42 +288,6 @@ pub struct PictureSpec {
     pub info: Option<[u32; 4]>,
 }
 
-/// [`save_tags`], also replacing the file's embedded pictures with
-/// `pictures` (in order) when given; `Some(&[])` removes them all. The
-/// verify then expects exactly those picture bytes.
-pub fn save_tags_with_pictures(
-    path: &Path,
-    edits: &[TagEdit],
-    pictures: Option<&[PictureSpec]>,
-) -> Result<SaveReport, TagsError> {
-    let format = format_for_path(path)?;
-    let save = writer(format).map_err(|refusal| refused(path, refusal))?;
-    if edits.is_empty() && pictures.is_none() {
-        return Ok(SaveReport {
-            format,
-            id3_version: None,
-            edits_applied: 0,
-        });
-    }
-    let temp = sibling_copy(path)?;
-    let saved = save(&temp, format, edits, pictures, None).and_then(|saved| {
-        fs::rename(&temp, path).map_err(|source| TagsError::Io {
-            path: path.display().to_string(),
-            source,
-        })?;
-        if let Some(dir) = path.parent()
-            && let Ok(handle) = File::open(dir)
-        {
-            let _ = handle.sync_all();
-        }
-        Ok(saved.report)
-    });
-    if saved.is_err() {
-        let _ = fs::remove_file(&temp);
-    }
-    saved
-}
-
 /// What a save in place left in the file: the report, the SHA-256 and size
 /// of the bytes saved, the post-edit scan metadata parsed from the same
 /// verify buffer, and whether the audio payload was verified byte-identical.
@@ -344,12 +301,13 @@ pub struct SavedInPlace {
     pub audio_verified_unchanged: bool,
 }
 
-/// Apply `edits` (and `pictures`, as [`save_tags_with_pictures`] takes
-/// them) to `path` itself, through the full wrapper pipeline: for a file
-/// that is already a private copy, such as the publisher's journal temp.
-/// Reuses `original_bytes` when the caller already read the file during
-/// staging so the pre-edit parse avoids an extra disk read. A refusal may
-/// leave `path` part written. Its extension names the container.
+/// Apply `edits` (and `pictures`, replacing embedded pictures when given;
+/// `Some(&[])` removes them all) to `path` itself, through the full wrapper
+/// pipeline: for a file that is already a private copy, such as the
+/// publisher's journal temp. Reuses `original_bytes` when the caller already
+/// read the file during staging so the pre-edit parse avoids an extra disk
+/// read. A refusal may leave `path` part written. Its extension names the
+/// container.
 pub fn save_in_place_with_bytes(
     path: &Path,
     edits: &[TagEdit],
@@ -359,47 +317,6 @@ pub fn save_in_place_with_bytes(
     let format = format_for_path(path)?;
     let save = writer(format).map_err(|refusal| refused(path, refusal))?;
     save(path, format, edits, pictures, original_bytes)
-}
-
-static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
-
-/// A hidden copy of `original` in its own folder, with its extension, for
-/// [`save_tags_with_pictures`] to save in and rename over it.
-fn sibling_copy(original: &Path) -> Result<PathBuf, TagsError> {
-    let dir = original.parent().filter(|dir| !dir.as_os_str().is_empty());
-    let dir = dir.map_or_else(|| PathBuf::from("."), Path::to_path_buf);
-    let extension = original
-        .extension()
-        .and_then(|ext| ext.to_str())
-        .unwrap_or("tmp");
-    let io = |path: &Path, source| TagsError::Io {
-        path: path.display().to_string(),
-        source,
-    };
-    for _ in 0..100 {
-        let count = TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
-        let temp = dir.join(format!(
-            ".dn-tagtmp-{}-{count}.{extension}",
-            std::process::id()
-        ));
-        match OpenOptions::new().write(true).create_new(true).open(&temp) {
-            Ok(_) => {
-                return match fs::copy(original, &temp) {
-                    Ok(_) => Ok(temp),
-                    Err(source) => {
-                        let _ = fs::remove_file(&temp);
-                        Err(io(&temp, source))
-                    }
-                };
-            }
-            Err(error) if error.kind() == ErrorKind::AlreadyExists => continue,
-            Err(source) => return Err(io(&temp, source)),
-        }
-    }
-    Err(io(
-        original,
-        std::io::Error::new(ErrorKind::AlreadyExists, "could not pick a temp name"),
-    ))
 }
 
 /// The whole file, with the SHA-256 of what was read.

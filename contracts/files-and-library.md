@@ -3,8 +3,8 @@
 Read before editing `server/library/**`, `server/acquire/src/landing/**`,
 `server/acquire/src/import_folder/**`, `server/sound/**`, or any file mutation,
 symlink, recycle bin, tag, loudness, sound, or `EditionMode` path.
-(`server/scripts/library-file-gate.sh` enforces publisher-only writes in
-`library/src`; `source_gates.rs` guards sound-vector isolation.)
+(`source_gates.rs` enforces publisher-only writes in `library/src` and guards
+sound-vector isolation.)
 
 ## Staged publisher and file safety
 

@@ -1228,7 +1228,8 @@ impl ManagedLibrary {
         edition: impl Fn(&mut Release),
     ) -> (String, Vec<String>) {
         use droppedneedle_library::tags::TagField;
-        use droppedneedle_library::tags::save::{TagEdit, save_tags};
+        use droppedneedle_library::tags::save::TagEdit;
+        use droppedneedle_library::test_support::save_tags;
         let nth = self.albums.replace(self.albums.get() + 1);
         let mut relative = Vec::new();
         for (index, fixture) in fixtures.iter().enumerate() {
@@ -1529,7 +1530,7 @@ impl ManagedLibrary {
         track: &str,
         edit: droppedneedle_library::tags::TagEdit,
     ) {
-        droppedneedle_library::tags::save_tags(&self.path(track), &[edit])
+        droppedneedle_library::test_support::save_tags(&self.path(track), &[edit])
             .expect("retagged outside the app");
         rescan(&self.library).await;
     }
@@ -1787,7 +1788,8 @@ impl ManagedLibrary {
     /// Retag every one of `tracks` to the album `title` outside the app,
     /// then scan.
     pub(super) async fn rename_outside(&self, tracks: &[String], title: &str) {
-        use droppedneedle_library::tags::{TagEdit, TagField, save_tags};
+        use droppedneedle_library::tags::{TagEdit, TagField};
+        use droppedneedle_library::test_support::save_tags;
         for track in tracks {
             save_tags(
                 &self.path(track),
@@ -2131,7 +2133,8 @@ pub(super) async fn album_at_rest(
     count: usize,
 ) -> (Scratch, LibrarySetup, PathBuf, String, Vec<String>) {
     use droppedneedle_library::tags::TagField;
-    use droppedneedle_library::tags::save::{TagEdit, save_tags};
+    use droppedneedle_library::tags::save::TagEdit;
+    use droppedneedle_library::test_support::save_tags;
 
     let (scratch, library, music) = bare_library(tag).await;
     // Every file's release group id is cleared: the fixtures' would name
@@ -2310,7 +2313,8 @@ impl ManagedLibrary {
     /// with its MusicBrainz ids removed, and rename each into `folder`.
     /// Returns the new paths, in order. Nothing is scanned.
     pub(super) fn retag_into(&self, tracks: &[String], title: &str, folder: &str) -> Vec<String> {
-        use droppedneedle_library::tags::{TagEdit, TagField, save_tags};
+        use droppedneedle_library::tags::{TagEdit, TagField};
+        use droppedneedle_library::test_support::save_tags;
         let mut moved = Vec::new();
         for (index, track) in tracks.iter().enumerate() {
             let from = self.path(track);
@@ -2525,7 +2529,8 @@ impl ManagedLibrary {
 impl ManagedLibrary {
     /// Take both AcoustID tags off the tracks' files from outside the app.
     pub(super) async fn strip_acoustid(&self, tracks: &[String]) {
-        use droppedneedle_library::tags::{TagEdit, TagField, save_tags};
+        use droppedneedle_library::tags::{TagEdit, TagField};
+        use droppedneedle_library::test_support::save_tags;
         for track in tracks {
             save_tags(
                 &self.path(track),
@@ -2655,7 +2660,7 @@ impl ManagedLibrary {
         folder: &str,
         count: usize,
     ) -> (String, Vec<String>) {
-        use droppedneedle_library::tags::save_tags;
+        use droppedneedle_library::test_support::save_tags;
         for n in 1..=count {
             let file = plant(
                 &self.music,
@@ -2706,7 +2711,8 @@ impl ManagedLibrary {
     /// and rename each into `retagged/`, in one go; scan. Returns the
     /// new paths.
     pub(super) async fn retag_keeping_ids(&self, tracks: &[String]) -> Vec<PathBuf> {
-        use droppedneedle_library::tags::{TagEdit, TagField, save_tags};
+        use droppedneedle_library::tags::{TagEdit, TagField};
+        use droppedneedle_library::test_support::save_tags;
         let paths: Vec<PathBuf> = tracks
             .iter()
             .enumerate()
@@ -2760,7 +2766,8 @@ impl ManagedLibrary {
         tracks: &[String],
         sibling: Option<&str>,
     ) -> Vec<String> {
-        use droppedneedle_library::tags::{TagEdit, TagField, save_tags};
+        use droppedneedle_library::tags::{TagEdit, TagField};
+        use droppedneedle_library::test_support::save_tags;
         let mut moved = Vec::new();
         for (index, track) in tracks.iter().enumerate() {
             let from = self.path(track);

@@ -164,6 +164,8 @@ fn plugin_env(spec: &LaunchSpec, sdk_dir: &Path) -> Vec<(String, String)> {
     let mut env = vec![
         (
             "PATH".to_owned(),
+            // Passes PATH through to the plugin child process.
+            #[allow(clippy::disallowed_methods)]
             std::env::var("PATH").unwrap_or_else(|_| "/usr/local/bin:/usr/bin:/bin".to_owned()),
         ),
         ("HOME".to_owned(), path_text(&spec.data_dir)),
@@ -203,6 +205,8 @@ fn plugin_env(spec: &LaunchSpec, sdk_dir: &Path) -> Vec<(String, String)> {
         "SSL_CERT_DIR",
         "REQUESTS_CA_BUNDLE",
     ] {
+        // Passes allowlisted timezone/proxy/CA variables through to the plugin child process.
+        #[allow(clippy::disallowed_methods)]
         if let Ok(value) = std::env::var(key) {
             env.push((key.to_owned(), value));
         }

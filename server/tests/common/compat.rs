@@ -42,6 +42,7 @@ pub fn bless_requested(compat_bless: Option<&str>, ci: Option<&str>) -> Result<b
 }
 
 /// [`bless_requested`] for this process. Panics on the refusal.
+#[allow(clippy::disallowed_methods)] // Test harness reads COMPAT_BLESS and CI flags directly.
 pub fn blessing() -> bool {
     let read = |name: &str| std::env::var_os(name).map(|v| v.to_string_lossy().into_owned());
     match bless_requested(read("COMPAT_BLESS").as_deref(), read("CI").as_deref()) {

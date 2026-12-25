@@ -141,6 +141,7 @@ async fn production_graph_boots_on_an_empty_dir_and_answers() {
         .unwrap();
     assert_eq!(health.status(), 200);
     assert!(health.headers().contains_key("x-request-id"));
+    #[allow(clippy::disallowed_methods)] // Loopback test reads setup status from its own server.
     let status = client
         .get(format!(
             "http://{}/api/v3/auth/setup/status",
@@ -185,6 +186,8 @@ async fn after_a_fresh_start_setup_asks_for_the_code_logged_at_boot() {
     let client = reqwest::Client::new();
     let address = running.address;
     let status = || async {
+        #[allow(clippy::disallowed_methods)]
+        // Loopback test reads setup status from its own server.
         let text = client
             .get(format!("http://{address}/api/v3/auth/setup/status"))
             .send()

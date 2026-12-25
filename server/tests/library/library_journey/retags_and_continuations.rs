@@ -9,7 +9,8 @@ use super::helpers::*;
 /// Returns where it is now.
 fn retag_outside(music: &Path, number: usize, title: &str, keep_ids: bool, rename: bool) -> String {
     use droppedneedle_library::tags::TagField;
-    use droppedneedle_library::tags::save::{TagEdit, save_tags};
+    use droppedneedle_library::tags::save::TagEdit;
+    use droppedneedle_library::test_support::save_tags;
 
     let from = format!("album/{number:02}.flac");
     let mut edits = vec![TagEdit::verbatim(TagField::Album, vec![title.to_owned()])];

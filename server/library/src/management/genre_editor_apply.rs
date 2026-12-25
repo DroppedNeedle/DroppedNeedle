@@ -189,7 +189,8 @@ impl Management {
                 .db
                 .read_blocking("management.single_genre_apply_state", |conn| {
                     let tracks = selection::tracks(conn, &scope)?;
-                    let snapshots = load_album_genre_snapshots(conn, &[album.id.clone()])?;
+                    let snapshots =
+                        load_album_genre_snapshots(conn, std::slice::from_ref(&album.id))?;
                     let gate = planner::match_gate(conn, &album.id, manage_unconfirmed)?;
                     Ok::<_, ManagementError>((tracks, snapshots, gate.is_some()))
                 })?;

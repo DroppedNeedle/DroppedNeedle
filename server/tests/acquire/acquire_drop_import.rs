@@ -32,7 +32,8 @@ use droppedneedle_library::identify::sources::{
 use droppedneedle_library::matching::{CreditedArtist, Release, ReleaseMedium, ReleaseTrack};
 use droppedneedle_library::scan::EffectivePolicy;
 use droppedneedle_library::tags::TagField;
-use droppedneedle_library::tags::save::{TagEdit, save_tags};
+use droppedneedle_library::tags::save::TagEdit;
+use droppedneedle_library::test_support::save_tags;
 use droppedneedle_library::wiring::LibrarySetup;
 use futures_util::future::BoxFuture;
 

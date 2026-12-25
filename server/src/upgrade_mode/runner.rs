@@ -144,6 +144,8 @@ impl ChildEnv {
     pub fn for_config(config: &AppConfig) -> Self {
         let mut env: Vec<(OsString, OsString)> = Vec::new();
         for name in std::iter::once("PATH").chain(PASSED_THROUGH.iter().copied()) {
+            // Passes PATH and proxy/locale variables through to the upgrade-tool child process.
+            #[allow(clippy::disallowed_methods)]
             if let Some(value) = std::env::var_os(name) {
                 env.push((name.into(), value));
             }

@@ -374,9 +374,9 @@ pub(super) fn set_aside_with(
                 #[cfg(unix)]
                 {
                     use std::os::unix::fs::MetadataExt as _;
-                    meta.file_type().is_file()
-                        && meta.uid() == unsafe { libc::geteuid() }
-                        && meta.nlink() == 1
+                    // SAFETY: `geteuid` has no preconditions and is always safe to call.
+                    let euid = unsafe { libc::geteuid() };
+                    meta.file_type().is_file() && meta.uid() == euid && meta.nlink() == 1
                 }
                 #[cfg(not(unix))]
                 {
@@ -599,6 +599,8 @@ fn rename_noreplace(from: &Path, to: &Path) -> Option<std::io::Result<()>> {
     let call = || {
         let from = CString::new(from.as_os_str().as_bytes())?;
         let to = CString::new(to.as_os_str().as_bytes())?;
+        // SAFETY: `from` and `to` are NUL-terminated path strings alive for the syscall,
+        // and the arguments match Linux's `renameat2(AT_FDCWD, from, AT_FDCWD, to, flags)` ABI.
         let status = unsafe {
             libc::syscall(
                 libc::SYS_renameat2,

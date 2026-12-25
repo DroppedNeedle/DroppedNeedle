@@ -36,9 +36,6 @@
 //! (`providers::musicbrainz::MusicBrainzClient`). The names are not
 //! re-exported here because several collide across modules.
 
-#![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
-#![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used, clippy::panic))]
-
 pub mod acoustid;
 pub mod audiodb;
 pub mod cache;

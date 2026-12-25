@@ -931,7 +931,8 @@ async fn automatic_run_is_not_held_by_an_edition_being_placed() {
 #[tokio::test]
 async fn a_merge_places_files_on_the_edition_the_album_has() {
     use droppedneedle_library::tags::TagField;
-    use droppedneedle_library::tags::save::{TagEdit, save_tags};
+    use droppedneedle_library::tags::save::TagEdit;
+    use droppedneedle_library::test_support::save_tags;
 
     for source in ["manual", "legacy_import"] {
         let rig = Rig::start(&format!("lib-merge-place-{source}")).await;
@@ -1081,7 +1082,8 @@ async fn a_file_that_joins_while_musicbrainz_is_asked_is_placed_next() {
     use std::sync::atomic::{AtomicBool, Ordering};
 
     use droppedneedle_library::tags::TagField;
-    use droppedneedle_library::tags::save::{TagEdit, save_tags};
+    use droppedneedle_library::tags::save::TagEdit;
+    use droppedneedle_library::test_support::save_tags;
 
     let rig = Rig::start("lib-place-late-file").await;
     let app = &rig.app;

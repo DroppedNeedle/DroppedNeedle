@@ -2,8 +2,6 @@
 //! journeys against the server container. Each mock listens on the
 //! address it is given and the program runs until SIGTERM or Ctrl-C.
 
-#![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
-
 use std::net::SocketAddr;
 use std::process::ExitCode;
 

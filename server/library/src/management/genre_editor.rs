@@ -644,7 +644,7 @@ impl Management {
             .parts
             .db
             .read_blocking("management.genre_editor_data", |conn| {
-                let mut by_album = load_tracks_for_albums(conn, &[album.id.clone()])?;
+                let mut by_album = load_tracks_for_albums(conn, std::slice::from_ref(&album.id))?;
                 let tracks = by_album.remove(&album.id).unwrap_or_default();
                 let json_self =
                     serde_json::to_string(&[&album.id]).unwrap_or_else(|_| "[]".to_owned());

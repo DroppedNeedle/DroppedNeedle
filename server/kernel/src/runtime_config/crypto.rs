@@ -110,7 +110,8 @@ impl std::fmt::Debug for Crypto {
 impl Drop for Crypto {
     fn drop(&mut self) {
         for byte in self.key.iter_mut() {
-            // Volatile so the wipe survives optimizer dead-store removal.
+            // SAFETY: `byte` is a valid, aligned, exclusively borrowed element of `self.key`;
+            // volatile so the wipe survives optimizer dead-store removal.
             unsafe {
                 std::ptr::write_volatile(byte, 0);
             }

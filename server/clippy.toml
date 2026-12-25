@@ -1,0 +1,14 @@
+allow-unwrap-in-tests = true
+allow-expect-in-tests = true
+allow-panic-in-tests = true
+
+disallowed-methods = [
+    { path = "reqwest::Response::bytes", reason = "use droppedneedle_kernel::http_client::read_capped to bound response bodies", allow-invalid = true },
+    { path = "reqwest::Response::text", reason = "use droppedneedle_kernel::http_client::read_capped to bound response bodies", allow-invalid = true },
+    { path = "reqwest::Response::text_with_charset", reason = "use droppedneedle_kernel::http_client::read_capped to bound response bodies", allow-invalid = true },
+    { path = "reqwest::Response::json", reason = "use droppedneedle_kernel::http_client::read_capped and serde_json::from_slice to bound response bodies", allow-invalid = true },
+    { path = "jiff::Timestamp::now", reason = "read wall time through droppedneedle_kernel::clock::Clock", allow-invalid = true },
+    { path = "jiff::Zoned::now", reason = "read wall time through droppedneedle_kernel::clock::Clock", allow-invalid = true },
+    { path = "std::env::var", reason = "load deployment configuration through AppConfig::load" },
+    { path = "std::env::var_os", reason = "load deployment configuration through AppConfig::load" },
+]

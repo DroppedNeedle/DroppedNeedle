@@ -69,7 +69,7 @@ impl AliasQuery<'_> {
         is_nfc: bool,
         is_fuzzy: bool,
         nfc: &mut HashSet<PathBuf>,
-        mut nfc_ungated: Option<&mut HashSet<PathBuf>>,
+        nfc_ungated: Option<&mut HashSet<PathBuf>>,
         fuzzy: &mut FuzzyHits,
     ) {
         let file_len = self
@@ -77,7 +77,7 @@ impl AliasQuery<'_> {
             .and_then(|_| resolved.metadata().map(|meta| meta.len() as i64).ok());
         if is_nfc {
             if let Some(want) = self.expected_size {
-                if let Some(ungated) = nfc_ungated.as_deref_mut()
+                if let Some(ungated) = nfc_ungated
                     && file_name != self.basename
                 {
                     ungated.insert(resolved.clone());

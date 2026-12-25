@@ -51,6 +51,7 @@ pub(crate) fn scratch_dir(tag: &str) -> crate::common::ScratchDir {
 /// (nextest, `cargo test`), else the path Cargo compiled in. Not a path
 /// beside the test executable: Rust 1.100's build-dir layout moved test
 /// executables out of `target/<profile>/deps`.
+#[allow(clippy::disallowed_methods)] // Reads Cargo/nextest binary path env vars for CLI integration tests.
 pub(crate) fn tool() -> PathBuf {
     // `option_env!` avoids failing compilation under POSIX `/bin/sh` rustc
     // wrappers that strip hyphenated env vars; `cargo test` and `nextest`

@@ -764,6 +764,7 @@ async fn run_startup_recovery(
 
 /// Every durable job kind that can be enqueued, so none waits with nothing to
 /// run it.
+#[allow(clippy::too_many_arguments)]
 fn build_job_handlers(
     p: &Platform,
     media: &MediaSetup,

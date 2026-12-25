@@ -402,9 +402,7 @@ fn probe_database(db_path: &Path) -> Database {
 /// unreadable.
 fn read_stamp(db_path: &Path) -> Result<(i64, i64), String> {
     let db = open_read_only(db_path)?;
-    let stamp: i64 = db
-        .query_row("PRAGMA user_version", [], |row| row.get(0))
-        .map_err(|error| error.to_string())?;
+    let stamp = crate::db::read_user_version(&db).map_err(|error| error.to_string())?;
     if stamp > 0 {
         return Ok((stamp, 0));
     }

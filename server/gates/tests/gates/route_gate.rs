@@ -39,11 +39,6 @@ const ALLOWED: &[Allowed] = &[
         why: "the covers debug tooling: mounted only under cfg(debug_assertions), never documented",
     },
     Allowed {
-        path: "media/src/test_support.rs",
-        calls: 1,
-        why: "test-support only: the stream route over a fake engine, for its slice tests",
-    },
-    Allowed {
         path: "src/upgrade_mode/mod.rs",
         calls: 1,
         why: "upgrade mode's web UI fallback: the server waiting for its upgrade serves the upgrade page, not the app",
@@ -59,7 +54,7 @@ fn routes_are_registered_only_through_the_mount() {
     let mut wrong = Vec::new();
     let mut seen: std::collections::BTreeMap<&str, usize> = std::collections::BTreeMap::new();
     for source in workspace_sources() {
-        if source.path == MOUNT {
+        if source.path == MOUNT || source.is_test_support_file() {
             continue;
         }
         let calls = source

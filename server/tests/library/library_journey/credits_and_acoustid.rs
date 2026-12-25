@@ -456,7 +456,8 @@ fn plant_edition(
     recordings: bool,
 ) {
     use droppedneedle_library::tags::TagField;
-    use droppedneedle_library::tags::save::{TagEdit, save_tags};
+    use droppedneedle_library::tags::save::TagEdit;
+    use droppedneedle_library::test_support::save_tags;
     for (index, track) in release.tracks.iter().enumerate() {
         let file = plant(
             music,
@@ -875,7 +876,8 @@ async fn albums_matched_to_a_group_only_get_an_edition_once() {
     use droppedneedle_library::edition::status::edition_status;
 
     use droppedneedle_library::tags::TagField;
-    use droppedneedle_library::tags::save::{TagEdit, save_tags};
+    use droppedneedle_library::tags::save::TagEdit;
+    use droppedneedle_library::test_support::save_tags;
 
     let (scratch, library, music) = bare_library("lib-group-only-relook").await;
     let editions: Vec<Release> = (1..=2)
@@ -1046,7 +1048,8 @@ async fn a_v2_carried_group_only_match_gets_the_edition_its_files_fit() {
     use droppedneedle_library::edition::status::edition_status;
     use droppedneedle_library::identify::models::IdentifyKind;
     use droppedneedle_library::tags::TagField;
-    use droppedneedle_library::tags::save::{TagEdit, save_tags};
+    use droppedneedle_library::tags::save::TagEdit;
+    use droppedneedle_library::test_support::save_tags;
 
     let (scratch, library, music) = bare_library("lib-carried-group-only").await;
     const ANOTHER_GROUP: &str = "5e1a0000-0009-4000-8000-0000000000ff";
@@ -1335,7 +1338,8 @@ async fn a_v2_carried_group_only_match_gets_the_edition_its_files_fit() {
 #[tokio::test]
 async fn albums_confirmed_before_the_newer_rules_are_checked_once() {
     use droppedneedle_library::tags::TagField;
-    use droppedneedle_library::tags::save::{TagEdit, save_tags};
+    use droppedneedle_library::tags::save::TagEdit;
+    use droppedneedle_library::test_support::save_tags;
 
     const NAMED_GROUP: &str = "5e1a0000-0009-4000-8000-0000000000ee";
     let (scratch, library, music) = bare_library("lib-older-confirmations").await;
@@ -1468,7 +1472,8 @@ async fn an_album_moves_to_the_edition_its_barcode_names_once() {
     use droppedneedle_library::identify::models::IdentifyKind;
     use droppedneedle_library::matching::ReleaseMedium;
     use droppedneedle_library::tags::TagField;
-    use droppedneedle_library::tags::save::{TagEdit, save_tags};
+    use droppedneedle_library::tags::save::TagEdit;
+    use droppedneedle_library::test_support::save_tags;
 
     let (scratch, library, music) = bare_library("lib-edition-ids").await;
     let (mut vinyl, mut cd) = sibling_editions(4, "Astral Weeks");
@@ -1754,7 +1759,8 @@ async fn an_album_left_on_the_placeholder_artist_takes_its_tracks_artist() {
     use droppedneedle_library::http::history::album_history_view;
     use droppedneedle_library::jobs::models::OperationError;
     use droppedneedle_library::tags::TagField;
-    use droppedneedle_library::tags::save::{TagEdit, save_tags};
+    use droppedneedle_library::tags::save::TagEdit;
+    use droppedneedle_library::test_support::save_tags;
 
     let (scratch, library, music) = bare_library("lib-placeholder-artist").await;
     for (number, title) in [(1, "Close To The Edge"), (2, "And You And I")] {

@@ -7478,7 +7478,7 @@ fn swap_crash_point_matrix_recovers_and_unwinds_cleanly() {
     let fp_a = write_fixture_source(&fix, "music", "staging/a.flac", "management_full.flac");
     write_fixture_source(&fix, "music", "staging/b.flac", "management_full.flac");
     let path_b = fix.sandbox.resolve("music", "staging/b.flac").unwrap();
-    tags::save::save_tags(
+    droppedneedle_library::test_support::save_tags(
         &path_b,
         &[tags::save::TagEdit::verbatim(
             TagField::Title,
@@ -7583,7 +7583,7 @@ fn swap_crash_point_matrix_recovers_and_unwinds_cleanly() {
     write_fixture_source(&fix_pre, "music", "staging/b.flac", "management_full.flac");
     let path_pa = fix_pre.sandbox.resolve("music", "staging/a.flac").unwrap();
     let path_pb = fix_pre.sandbox.resolve("music", "staging/b.flac").unwrap();
-    tags::save::save_tags(
+    droppedneedle_library::test_support::save_tags(
         &path_pb,
         &[tags::save::TagEdit::verbatim(
             TagField::Title,

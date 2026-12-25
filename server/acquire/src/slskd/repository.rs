@@ -1380,12 +1380,8 @@ pub fn aggregate_status(handle: &TaskHandle, transfers: &[&SlskdTransfer]) -> Ta
     for (key, acc) in ending_acc {
         if acc.conflicting_id_end || acc.in_window.len() >= 2 {
             succeeded_endings.insert(key, EndingState::AmbiguousOrStale);
-        } else if let Some(&ended_at_ms) = acc.in_window.values().next() {
-            if let Some(ms) = ended_at_ms {
-                succeeded_endings.insert(key, EndingState::Unique(ms));
-            } else if acc.saw_stale {
-                succeeded_endings.insert(key, EndingState::AmbiguousOrStale);
-            }
+        } else if let Some(&Some(ms)) = acc.in_window.values().next() {
+            succeeded_endings.insert(key, EndingState::Unique(ms));
         } else if acc.saw_stale {
             succeeded_endings.insert(key, EndingState::AmbiguousOrStale);
         }

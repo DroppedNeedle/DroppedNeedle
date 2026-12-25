@@ -46,10 +46,12 @@ pub fn open_file_beneath(root: &Path, path: &Path, links: RootLinks) -> io::Resu
     }
     // SAFETY: `file` owns an open descriptor for the length of both calls.
     let flags = unsafe { libc::fcntl(file.as_raw_fd(), libc::F_GETFL) };
+    if flags < 0 {
+        return Err(io::Error::last_os_error());
+    }
     // SAFETY: as above; only the status flags change.
-    if flags < 0
-        || unsafe { libc::fcntl(file.as_raw_fd(), libc::F_SETFL, flags & !libc::O_NONBLOCK) } < 0
-    {
+    let set = unsafe { libc::fcntl(file.as_raw_fd(), libc::F_SETFL, flags & !libc::O_NONBLOCK) };
+    if set < 0 {
         return Err(io::Error::last_os_error());
     }
     Ok(file)

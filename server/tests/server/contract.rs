@@ -27,6 +27,7 @@ const OPENAPI_OUT_ENV: &str = "DN_OPENAPI_OUT";
 /// building the server a second time.
 #[test]
 #[ignore = "writes the OpenAPI document for server/openapi/check.sh --from-tests"]
+#[allow(clippy::disallowed_methods)] // Contract writer reads DN_OPENAPI_OUT output path directly.
 fn write_openapi_document() {
     let out = std::env::var_os(OPENAPI_OUT_ENV)
         .unwrap_or_else(|| panic!("{OPENAPI_OUT_ENV} names the file to write"));

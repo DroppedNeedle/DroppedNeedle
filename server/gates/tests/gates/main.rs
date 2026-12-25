@@ -2,6 +2,8 @@
 //! document, database or value from a workspace crate. Gates that need one
 //! of those stay in the server's test binaries.
 
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
 #[allow(dead_code)]
 #[path = "../../../tests/common/sources.rs"]
 mod sources;

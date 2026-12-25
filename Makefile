@@ -62,7 +62,7 @@ server-fmt-check: ## Check Rust formatting
 	cd "$(SERVER_DIR)" && $(CARGO) fmt --check
 
 library-file-gate: ## Refuse file changes in the library outside the publisher
-	"$(SERVER_DIR)/scripts/library-file-gate.sh"
+	cd "$(SERVER_DIR)" && $(CARGO) test -p droppedneedle-gates library_file_changes_go_through_publisher
 
 frontend-check: ## Type-check the frontend (svelte-check)
 	cd "$(FRONTEND_DIR)" && $(PNPM) run check

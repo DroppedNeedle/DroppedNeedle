@@ -27,8 +27,6 @@
 //! database file. Zero writes means zero import writes: no entities, no
 //! config, no audit row.
 
-#![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
-
 use std::fmt::Display;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};

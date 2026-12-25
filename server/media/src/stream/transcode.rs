@@ -435,6 +435,7 @@ pub fn estimate_size(plan: &StreamPlan) -> Option<u64> {
 
 /// The first `ffmpeg` executable on `PATH`, or `None` when there is none.
 /// The server looks once, at boot; whether it found one is whether it can transcode.
+#[allow(clippy::disallowed_methods)] // Probes PATH at boot to locate the ffmpeg binary.
 pub fn ffmpeg_on_path() -> Option<PathBuf> {
     std::env::var_os("PATH").and_then(|paths| {
         std::env::split_paths(&paths)

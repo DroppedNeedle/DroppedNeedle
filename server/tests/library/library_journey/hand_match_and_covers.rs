@@ -131,7 +131,7 @@ async fn a_retag_placed_where_management_is_by_hand_is_left_out_of_wide_previews
 /// the app's own, revisable.
 #[tokio::test]
 async fn a_copy_takes_the_place_of_a_deleted_original() {
-    use droppedneedle_library::tags::save_tags;
+    use droppedneedle_library::test_support::save_tags;
 
     let case = "chosen edition";
     let managed = ManagedLibrary::start("lib-place-copy-chosen", |_| {}).await;
@@ -361,7 +361,8 @@ async fn a_translating_profile_writes_english_artist_names() {
     // The files credit the edition's artists, with their MusicBrainz ids,
     // under the names as credited.
     for track in &tracks {
-        use droppedneedle_library::tags::{TagEdit, save_tags};
+        use droppedneedle_library::tags::TagEdit;
+        use droppedneedle_library::test_support::save_tags;
         let owned = |values: &[&str]| values.iter().map(|v| (*v).to_owned()).collect::<Vec<_>>();
         save_tags(
             &managed.path(track),
@@ -569,8 +570,9 @@ fn sakamoto_alone(release: &mut Release) {
 async fn a_run_that_adds_ids_and_translates_keeps_the_artist() {
     use droppedneedle_catalog::local::store::LocalCatalog;
     use droppedneedle_library::management::models::SelectionKind;
-    use droppedneedle_library::tags::{TagEdit, TagField, save_tags};
+    use droppedneedle_library::tags::{TagEdit, TagField};
     use droppedneedle_library::test_support::ScriptedEnrichment;
+    use droppedneedle_library::test_support::save_tags;
 
     let scripted = Arc::new(ScriptedEnrichment::default());
     let managed = ManagedLibrary::scripted("lib-names-link", translating, scripted.clone()).await;
@@ -722,7 +724,8 @@ async fn a_run_that_adds_ids_and_translates_keeps_the_artist() {
 /// artist id.
 #[tokio::test]
 async fn an_identified_album_links_its_artist() {
-    use droppedneedle_library::tags::{TagEdit, TagField, save_tags};
+    use droppedneedle_library::tags::{TagEdit, TagField};
+    use droppedneedle_library::test_support::save_tags;
 
     let (scratch, library, music) = bare_library("lib-identify-links").await;
     let file = plant(&music, "album/01.flac", "management_full.flac");
@@ -771,8 +774,9 @@ async fn an_identified_album_links_its_artist() {
 #[tokio::test]
 async fn an_artist_whose_files_carry_a_merged_id_is_linked_and_kept() {
     use droppedneedle_library::identify::sources::ArtistAnswer;
-    use droppedneedle_library::tags::save::{TagEdit, save_tags};
+    use droppedneedle_library::tags::save::TagEdit;
     use droppedneedle_library::tags::{TagField, read_fields};
+    use droppedneedle_library::test_support::save_tags;
 
     // Recorded from MusicBrainz on 2026-10-17: the first id answers with a
     // redirect to the second.
@@ -1530,7 +1534,8 @@ struct HandMatchAlbum {
 /// no recording or track id and an odd title comes in its place.
 async fn hand_match_album(rig: &Rig, folder: &str) -> HandMatchAlbum {
     use droppedneedle_library::tags::TagField;
-    use droppedneedle_library::tags::save::{TagEdit, save_tags};
+    use droppedneedle_library::tags::save::TagEdit;
+    use droppedneedle_library::test_support::save_tags;
 
     let app = &rig.app;
     let music = app.config.root_app_dir.join("music");
@@ -2456,7 +2461,8 @@ async fn a_curator_uses_an_edition_no_junk_tagged_file_fits() {
     use droppedneedle_acquire::landing::library::LibraryLanding;
     use droppedneedle_acquire::landing::ports::LandingLibrary as _;
     use droppedneedle_library::tags::TagField;
-    use droppedneedle_library::tags::save::{TagEdit, save_tags};
+    use droppedneedle_library::tags::save::TagEdit;
+    use droppedneedle_library::test_support::save_tags;
 
     let rig = Rig::start("lib-junk-tagged").await;
     let app = &rig.app;
@@ -2939,7 +2945,8 @@ async fn a_re_ripped_track_is_managed_again_and_undo_gives_it_back() {
     use droppedneedle_library::catalog_actions::history::album_history;
     use droppedneedle_library::publish::record::record;
     use droppedneedle_library::tags::read::read_scan_metadata;
-    use droppedneedle_library::tags::{AudioFormat, TagField, read_fields, save_tags};
+    use droppedneedle_library::tags::{AudioFormat, TagField, read_fields};
+    use droppedneedle_library::test_support::save_tags;
 
     let managed = ManagedLibrary::start("lib-new-copy", |_| {}).await;
     let (album, tracks) = managed.add_album("first", 2).await;
@@ -4948,7 +4955,7 @@ async fn unmatched_local_album_embeds_folder_cover_safely_and_supports_undo() {
             let rel = format!("{folder}/01.flac");
             let file = plant(&managed.music, &rel, "flac_full_01.flac");
             // Give each unmatched album a distinct album title so they never merge.
-            droppedneedle_library::tags::save_tags(
+            droppedneedle_library::test_support::save_tags(
                 &file,
                 &[
                     droppedneedle_library::tags::TagEdit::verbatim(
@@ -5173,7 +5180,7 @@ async fn unmatched_local_album_embeds_folder_cover_safely_and_supports_undo() {
     let r1_file = plant(&managed.music, "multi-root/01.flac", "flac_full_01.flac");
     let r2_file = plant(&music2, "multi-root/02.flac", "flac_full_02.flac");
     for (num, path) in [(1, &r1_file), (2, &r2_file)] {
-        droppedneedle_library::tags::save_tags(
+        droppedneedle_library::test_support::save_tags(
             path,
             &[
                 droppedneedle_library::tags::TagEdit::verbatim(

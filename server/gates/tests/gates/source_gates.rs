@@ -13,7 +13,7 @@ use std::path::Path;
 
 use regex::Regex;
 
-use crate::common::sources::{server_dir, workspace_sources};
+use crate::common::sources::{Source, server_dir, split_literals, workspace_sources};
 
 /// A place under `server/`, a file or a folder ending in `/`.
 struct Place {
@@ -71,7 +71,7 @@ const OPENS: &[Place] = &[
     ),
     place(
         "kernel/src/data_dirs.rs",
-        "the read-only stamp probe of an existing database before the runtime opens it, upgrade mode's read of the v2 admins' passwords, and its tests",
+        "the read-only stamp probe of an existing database before the runtime opens it and upgrade mode's read of the v2 admins' passwords",
     ),
 ];
 
@@ -110,14 +110,7 @@ const RULES: &[Rule] = &[
             r"\.pragma\(",
             r"PRAGMA\s+[\w.]+\s*(?:=|\()",
         ],
-        allowed: &[
-            DB,
-            TOOL,
-            place(
-                "kernel/src/data_dirs.rs",
-                "its tests build a database in WAL mode to probe",
-            ),
-        ],
+        allowed: &[DB, TOOL],
     },
     Rule {
         what: "installs a connection hook, which only the lane may set",
@@ -176,7 +169,7 @@ fn the_database_is_reached_one_way() {
             .collect();
         let mut used = vec![false; rule.allowed.len()];
         for source in &sources {
-            let code = source.code();
+            let code = source.shipping_code();
             for pattern in &patterns {
                 for found in pattern.find_iter(&code) {
                     let place = rule
@@ -1498,32 +1491,32 @@ fn identity_reads_go_through_their_definitions() {
 /// request or a loop starts and waits for, or that logs its own end.
 const SPAWN_PLACES: &[&str] = &["kernel/src/jobs/", "kernel/src/db/"];
 
-const AWAITED: &str = "blocking file or store work, awaited by the request or loop that runs it";
 const UPLOAD_CLEANUP: &str = "removes unused uploads when the request's guard drops";
-const DROP_IMPORT_STEP: &str = "blocking file work, awaited by the drop import that runs it";
+const LIBRARY_CHECK: &str = "the library folder check, bounded by a timeout; one that hangs is left to end and none starts beside it";
+const ROOM_CHECK: &str =
+    "an upload's free-space check, bounded by a timeout; left to finish if the filesystem hangs";
+const SETUP_FOLDER_LOOK: &str = "the setup guide's folder look, bounded by a timeout and serialized by a turn lock; one that hangs is left to end";
+const CATALOG_LONG_READ: &str = "on_blocking_thread wrapper for catalog long-pool reads and the detached single-flight missing-tracks pass";
+const DISK_WATCH_READ: &str = "a free-space read of one folder, bounded by a timeout; one that hangs is left to end and none of the same folder starts beside it";
+const BUNDLE_READS: &str =
+    "the support bundle's local file reads, bounded by a timeout; left to finish if a disk hangs";
+const FAULT_SPACE: &str = "the free-space read behind a 5xx, bounded by a timeout; one that hangs is left to end and none starts beside it";
 const DROP_IMPORT: &str = "a drop import a request starts; it logs its own end";
 const HELD_ACTION: &str = "a held action a request starts and waits for, run detached so a dropped request cannot leave its entry claimed";
 const PREFS_SAVE: &str = "a listening settings save a request starts and waits for, run detached so a dropped request cannot leave a saved privacy choice unapplied";
 const MIX_REFRESH: &str = "a personal-mix refresh a request starts; it logs its own end";
 const SEARCH: &str = "an acquire search a request starts; it logs its own end";
-const LIBRARY_CHECK: &str = "the library folder check, bounded by a timeout; one that hangs is left to end and none starts beside it";
 const WORKER_CHILD: &str = "a landing or review the download worker waits for";
-const REQUEST: &str = "blocking file or store work, awaited by the request that runs it";
 const CATALOG_WARM: &str =
     "a background catalog warm a read starts, once per key; it logs its own end";
-const CATALOG_LONG_READ: &str = "the catalog's long-pool reads, each awaited by its request, and the missing-tracks pass a read starts, one at a time, which keeps its own result and logs its own failure";
 const DISCOVER_BUILD: &str = "a discover or home build a visit starts; it logs its own end";
 const SESSION_TOUCH: &str = "a session's last-seen touch, queued off the request path, one per session; it logs its own failure";
 const WARM_ENQUEUE: &str =
     "a page's image warm, queued off the request path; it logs its own failure";
 const BENCHMARKS: &str = "the read benchmarks, a test-only module";
-const IMAGE_WORK: &str = "image work off the async workers, awaited by the request";
 const COVER_FLIGHT: &str =
     "a cover fetch that still lands in the cache when its request stops waiting";
 const COVER_INDEX_LOAD: &str = "the cover cache index load a library view starts once, so the view never waits on the disk; its file work logs its own failure";
-const LOOP_STEP: &str =
-    "a blocking step awaited inside a supervised loop, its stop checked between steps";
-const JOB_STEP: &str = "blocking file and store work, awaited by the queued job that runs it, its stop checked between rows";
 const SCAN_WALK: &str = "scan walk tasks, owned and joined by the scan's drive";
 const TRANSCODE: &str = "ffmpeg's output pump and stderr reader, bound to one transcode";
 const PLUGIN_EVENTS: &str = "plugin event deliveries, each bounded by its call timeout";
@@ -1534,147 +1527,70 @@ const PLUGIN_CHILD: &str =
 const SHARED_FLIGHT: &str =
     "a coalesced flight that runs to its end when every caller stopped waiting, and logs a panic";
 const PROVIDER_FETCH: &str = "a provider fetch shared by its callers, which stores its answer when they stop waiting and logs a panic";
-const BOOT_STEP: &str = "boot-time file work, awaited before serving";
 const HTTP_SERVER: &str = "the HTTP server, joined by serve at the shutdown deadline";
-const OFFLINE_TOOL: &str = "the offline tool's file and database work, awaited";
 const UPGRADE_RUN: &str = "an upgrade tool run a signed-in admin starts in upgrade mode; it records its own end, and the mode's stop kills its child";
-const DISK_WATCH_READ: &str = "a free-space read of one folder, bounded by a timeout; one that hangs is left to end and none of the same folder starts beside it";
-const FAULT_SPACE: &str = "the free-space read behind a 5xx, bounded by a timeout; one that hangs is left to end and none starts beside it";
-const ROOM_CHECK: &str =
-    "an upload's free-space check, bounded by a timeout and awaited by the request";
-const BUNDLE_READS: &str =
-    "the support bundle's local file reads, bounded by a timeout and awaited by the request";
 const PROBLEM_CHECKS: &str = "the problems list's folder checks, one at a time and kept a minute; one that hangs is left to end and none starts beside it";
 const FOLDER_LISTING: &str = "a folder listing its asker waits on up to a deadline; one that hangs is left to end, and at most four run at once";
 
 const SPAWN_SITES: &[(&str, usize, &str)] = &[
-    ("acquire/src/deemix/cleanup.rs", 2, AWAITED),
-    ("acquire/src/deemix/source.rs", 2, AWAITED),
-    ("acquire/src/drop_import/http.rs", 1, UPLOAD_CLEANUP),
-    ("acquire/src/drop_import/http.rs", 1, ROOM_CHECK),
-    ("acquire/src/drop_import/mod.rs", 12, DROP_IMPORT_STEP),
+    ("acquire/src/downloads/worker/landings.rs", 2, WORKER_CHILD),
+    ("acquire/src/downloads/worker/review.rs", 1, WORKER_CHILD),
     ("acquire/src/drop_import/mod.rs", 1, DROP_IMPORT),
     ("acquire/src/held/http.rs", 1, HELD_ACTION),
-    ("acquire/src/held/service.rs", 9, AWAITED),
-    ("acquire/src/import_folder/mod.rs", 5, LOOP_STEP),
-    ("acquire/src/intake/dispose.rs", 1, AWAITED),
-    ("acquire/src/landing/hold.rs", 1, AWAITED),
-    ("acquire/src/landing/library.rs", 2, AWAITED),
-    ("acquire/src/landing/mod.rs", 2, AWAITED),
-    ("acquire/src/probes.rs", 4, AWAITED),
-    ("acquire/src/requests/batches/mod.rs", 1, AWAITED),
     ("acquire/src/requests/mix.rs", 1, MIX_REFRESH),
-    ("acquire/src/requests/service/edition.rs", 1, AWAITED),
     ("acquire/src/search_jobs/mod.rs", 1, SEARCH),
-    ("acquire/src/setup_folders/mod.rs", 1, AWAITED),
-    ("acquire/src/slskd/diagnosis.rs", 2, AWAITED),
-    ("acquire/src/slskd/repository.rs", 2, AWAITED),
-    ("acquire/src/sources.rs", 2, AWAITED),
-    ("acquire/src/sources/leftovers.rs", 1, AWAITED),
-    ("acquire/src/usenet/sabnzbd.rs", 4, AWAITED),
-    ("acquire/src/downloads/worker/mod.rs", 1, LIBRARY_CHECK),
-    ("acquire/src/downloads/worker/landings.rs", 3, WORKER_CHILD),
-    ("acquire/src/downloads/worker/orphans.rs", 1, AWAITED),
-    ("acquire/src/downloads/worker/review.rs", 1, WORKER_CHILD),
-    ("auth/src/avatars.rs", 2, REQUEST),
-    ("auth/src/passwords.rs", 1, REQUEST),
     ("auth/src/sqlite/api_keys.rs", 1, SESSION_TOUCH),
     ("auth/src/sqlite/app_passwords.rs", 1, SESSION_TOUCH),
     ("auth/src/sqlite/sessions.rs", 1, SESSION_TOUCH),
-    ("auth/src/users/hibp.rs", 1, REQUEST),
+    ("catalog/src/artwork/cache.rs", 1, COVER_INDEX_LOAD),
+    ("catalog/src/artwork/mod.rs", 2, COVER_FLIGHT),
+    ("catalog/src/artwork/warm.rs", 1, WARM_ENQUEUE),
+    ("catalog/src/discover/content.rs", 1, DISCOVER_BUILD),
+    ("catalog/src/discover/home/mod.rs", 1, DISCOVER_BUILD),
+    ("catalog/src/discover/page/mod.rs", 2, DISCOVER_BUILD),
+    ("catalog/src/local/perf_tests.rs", 1, BENCHMARKS),
     ("catalog/src/metadata/artist.rs", 1, CATALOG_WARM),
     ("catalog/src/metadata/discovery.rs", 1, CATALOG_WARM),
     ("catalog/src/metadata/search.rs", 1, CATALOG_WARM),
-    ("catalog/src/discover/content.rs", 1, DISCOVER_BUILD),
-    ("catalog/src/discover/home/mod.rs", 1, DISCOVER_BUILD),
-    ("catalog/src/discover/mixes/mod.rs", 1, AWAITED),
-    ("catalog/src/discover/page/mod.rs", 2, DISCOVER_BUILD),
-    ("catalog/src/discover/radio/mod.rs", 1, REQUEST),
-    ("catalog/src/discover/record/outcomes.rs", 1, AWAITED),
-    // The collections store's long background read: `Db::read_long` blocks.
-    ("catalog/src/collections/db.rs", 1, AWAITED),
-    ("catalog/src/local/file_lyrics.rs", 1, REQUEST),
-    ("catalog/src/local/store.rs", 1, CATALOG_LONG_READ),
-    ("catalog/src/local/perf_tests.rs", 2, BENCHMARKS),
-    ("catalog/src/artwork/cache.rs", 1, IMAGE_WORK),
-    ("catalog/src/artwork/cache.rs", 1, COVER_INDEX_LOAD),
-    ("catalog/src/artwork/local.rs", 2, IMAGE_WORK),
-    ("catalog/src/artwork/mod.rs", 2, COVER_FLIGHT),
-    ("catalog/src/artwork/mod.rs", 2, IMAGE_WORK),
-    ("catalog/src/artwork/warm.rs", 1, WARM_ENQUEUE),
-    ("compat/src/library.rs", 1, REQUEST),
-    ("compat/src/subsonic/store.rs", 1, REQUEST),
-    // The sound coverage read and the index load and search.
-    ("compat/src/sound.rs", 2, REQUEST),
-    ("kernel/src/disk.rs", 1, DISK_WATCH_READ),
-    ("kernel/src/runtime_config/store.rs", 3, AWAITED),
-    ("library/src/contrib/live.rs", 1, LOOP_STEP),
-    ("library/src/http/mod.rs", 1, REQUEST),
-    ("library/src/edition/service.rs", 9, LOOP_STEP),
-    ("library/src/identify/sources.rs", 3, LOOP_STEP),
-    ("library/src/identify/stores.rs", 2, LOOP_STEP),
-    ("library/src/jobs/worker.rs", 2, LOOP_STEP),
-    ("library/src/loops.rs", 3, LOOP_STEP),
-    ("library/src/management/mod.rs", 2, LOOP_STEP),
-    ("library/src/publish/session.rs", 1, LOOP_STEP),
-    ("library/src/removal/mod.rs", 1, REQUEST),
-    ("library/src/removal/recycle_bin.rs", 1, JOB_STEP),
-    ("library/src/repairs/mod.rs", 1, LOOP_STEP),
-    ("library/src/scan/coordinator.rs", 1, LOOP_STEP),
-    ("library/src/scan/pool.rs", 1, LOOP_STEP),
     ("library/src/scan/roots.rs", 1, FOLDER_LISTING),
     ("library/src/scan/walk.rs", 3, SCAN_WALK),
-    ("library/src/service.rs", 1, LOOP_STEP),
     ("media/src/playback/listening_routes.rs", 1, PREFS_SAVE),
-    ("media/src/stream/download.rs", 2, REQUEST),
-    ("media/src/stream/framing.rs", 1, REQUEST),
-    ("media/src/stream/gateway.rs", 1, REQUEST),
-    ("media/src/stream/local_files.rs", 1, REQUEST),
-    ("media/src/stream/plugin_url.rs", 2, REQUEST),
     ("media/src/stream/transcode.rs", 2, TRANSCODE),
     ("plugins/src/capabilities/events.rs", 2, PLUGIN_EVENTS),
-    ("plugins/src/capabilities/library_files.rs", 1, REQUEST),
-    ("plugins/src/capabilities/stream.rs", 1, REQUEST),
-    ("plugins/src/handlers.rs", 3, REQUEST),
     ("plugins/src/host.rs", 1, PLUGIN_REPLACED),
     ("plugins/src/process.rs", 5, PLUGIN_CHILD),
     ("providers/src/cache.rs", 1, PROVIDER_FETCH),
     ("providers/src/singleflight.rs", 1, SHARED_FLIGHT),
-    ("providers/src/youtube.rs", 1, REQUEST),
-    ("src/admin/backups.rs", 2, LOOP_STEP),
-    ("src/admin/handlers.rs", 1, REQUEST),
-    ("src/admin/problems.rs", 2, PROBLEM_CHECKS),
-    ("src/admin/support.rs", 1, BUNDLE_READS),
-    ("src/bootstrap/key_check.rs", 1, BOOT_STEP),
-    ("src/bootstrap/mod.rs", 2, BOOT_STEP),
-    ("src/bootstrap/platform.rs", 1, BOOT_STEP),
+    ("src/admin/problems.rs", 1, PROBLEM_CHECKS),
     ("src/bootstrap/serve.rs", 1, HTTP_SERVER),
-    ("src/bootstrap/setup_code.rs", 1, BOOT_STEP),
-    ("src/middleware.rs", 1, FAULT_SPACE),
-    ("src/settings/effects.rs", 1, LOOP_STEP),
-    ("src/settings/library_policy_service.rs", 1, REQUEST),
-    ("src/settings/registry.rs", 1, REQUEST),
-    ("src/settings/services.rs", 3, REQUEST),
-    ("src/settings/wiring.rs", 3, REQUEST),
-    ("src/upgrade_mode/mod.rs", 2, BOOT_STEP),
     ("src/upgrade_mode/mod.rs", 1, HTTP_SERVER),
     ("src/upgrade_mode/mod.rs", 2, UPGRADE_RUN),
-    ("src/upgrade_mode/mod.rs", 1, REQUEST),
-    ("src/upgrade_mode/mod.rs", 2, AWAITED),
-    ("src/upgrade_mode/sign_in.rs", 1, REQUEST),
-    ("tool/src/import/apply.rs", 1, OFFLINE_TOOL),
-    ("tool/src/tooling/reset_key.rs", 1, OFFLINE_TOOL),
-    ("tool/src/tooling/upgrade.rs", 1, OFFLINE_TOOL),
+];
+
+/// Non-awaited `spawn_blocking` sites: detached fire-and-forget cleanup,
+/// helper wrappers returning a `JoinHandle`, and timeout-bounded probes that
+/// detach if the blocking call hangs past its deadline.
+const DETACHED_BLOCKING_SITES: &[(&str, usize, &str)] = &[
+    ("acquire/src/downloads/worker/mod.rs", 1, LIBRARY_CHECK),
+    ("acquire/src/drop_import/http.rs", 1, ROOM_CHECK),
+    ("acquire/src/drop_import/http.rs", 1, UPLOAD_CLEANUP),
+    ("acquire/src/setup_folders/mod.rs", 1, SETUP_FOLDER_LOOK),
+    ("catalog/src/local/store.rs", 1, CATALOG_LONG_READ),
+    ("kernel/src/disk.rs", 1, DISK_WATCH_READ),
+    ("src/admin/support.rs", 1, BUNDLE_READS),
+    ("src/middleware.rs", 1, FAULT_SPACE),
 ];
 
 /// Every long-lived task runs on the supervisor, so it stops on the one
-/// token and shows in the admin jobs view. A spawn anywhere else is one of
-/// the listed sites, and a listed count that no longer matches fails too.
-/// A thread built with `thread::Builder` counts at its `.spawn(`.
+/// token and shows in the admin jobs view. Awaited `spawn_blocking` calls
+/// inherit their caller's lifecycle and are excluded; any other spawn in
+/// shipping code is one of the listed sites, and a listed count that no
+/// longer matches fails too. A thread built with `thread::Builder` counts
+/// at its `.spawn(`.
 #[test]
 fn every_spawn_is_supervised_or_listed() {
     let pattern = Regex::new(
-        r"tokio::spawn\(|task::spawn\(|spawn_blocking\(|thread::spawn\(|thread::Builder::new\(\)[^;]*?\.spawn(?:_unchecked)?\(|\b\w*(?:runtime|handle)\.spawn\(",
+        r"tokio::spawn\(|task::spawn\(|thread::spawn\(|thread::Builder::new\(\)[^;]*?\.spawn(?:_unchecked)?\(|\b\w*(?:runtime|handle)\.spawn\(",
     )
     .unwrap();
     let mut found: std::collections::BTreeMap<String, usize> = std::collections::BTreeMap::new();
@@ -1712,6 +1628,532 @@ fn every_spawn_is_supervised_or_listed() {
         "start long-lived work on the loop supervisor, or list the site with its reason:\n{}",
         wrong.join("\n")
     );
+}
+
+/// Index of the delimiter closing the `(`, `[`, or `{` opened at `open`.
+/// Expects comments and string/char literals to have been stripped first.
+fn closing_delimiter(code: &str, open: usize) -> Option<usize> {
+    let bytes = code.as_bytes();
+    let mut depth = 0usize;
+    for (at, &byte) in bytes.iter().enumerate().skip(open) {
+        match byte {
+            b'(' | b'[' | b'{' => depth += 1,
+            b')' | b']' | b'}' => {
+                depth = depth.checked_sub(1)?;
+                if depth == 0 {
+                    return Some(at);
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+/// Index of the `>` closing the `<` opened at `open`, ignoring `->` and `=>`.
+/// Expects comments and string/char literals to have been stripped first.
+fn closing_angle(code: &str, open: usize) -> Option<usize> {
+    let bytes = code.as_bytes();
+    let mut depth = 0usize;
+    for at in open..bytes.len() {
+        match bytes[at] {
+            b'<' => depth += 1,
+            b'>' if at > 0 && matches!(bytes[at - 1], b'-' | b'=') => {}
+            b'>' => {
+                depth = depth.checked_sub(1)?;
+                if depth == 0 {
+                    return Some(at);
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+/// Find the opening `(` of a `spawn_blocking` call (with optional turbofish
+/// `::<...>`) whose identifier ends at `ident_end`. Returns `None` for
+/// `fn spawn_blocking` definitions or non-call references.
+fn spawn_blocking_open_paren(code: &str, ident_start: usize, ident_end: usize) -> Option<usize> {
+    let before = code[..ident_start].trim_end();
+    if let Some(head) = before.strip_suffix("fn")
+        && !head
+            .chars()
+            .last()
+            .is_some_and(|c| c.is_alphanumeric() || c == '_')
+    {
+        return None;
+    }
+    let bytes = code.as_bytes();
+    let mut pos = ident_end;
+    while pos < bytes.len() && bytes[pos].is_ascii_whitespace() {
+        pos += 1;
+    }
+    if code[pos..].starts_with("::") {
+        pos += 2;
+        while pos < bytes.len() && bytes[pos].is_ascii_whitespace() {
+            pos += 1;
+        }
+        if bytes.get(pos) != Some(&b'<') {
+            return None;
+        }
+        let close = closing_angle(code, pos)?;
+        pos = close + 1;
+        while pos < bytes.len() && bytes[pos].is_ascii_whitespace() {
+            pos += 1;
+        }
+    }
+    (bytes.get(pos) == Some(&b'(')).then_some(pos)
+}
+
+fn is_ident_start(byte: u8) -> bool {
+    byte.is_ascii_alphabetic() || byte == b'_'
+}
+
+fn is_ident_continue(byte: u8) -> bool {
+    byte.is_ascii_alphanumeric() || byte == b'_'
+}
+
+fn preceded_by_dot_or_path(code: &str, pos: usize) -> bool {
+    let before = code[..pos].trim_end();
+    before.ends_with('.') || before.ends_with("::")
+}
+
+/// Whether the pattern of a `let <pat> [: Ty] = ...` statement (starting just
+/// after `let`) binds `ident`, including destructuring patterns like
+/// `let (h, _) = ...` or `let Foo { h } = ...`.
+fn let_pattern_shadows_ident(after_let: &str, ident: &str) -> bool {
+    let bytes = after_let.as_bytes();
+    let mut i = 0usize;
+    let mut depth = 0usize;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'(' | b'[' | b'{' => {
+                depth += 1;
+                i += 1;
+            }
+            b')' | b']' | b'}' => {
+                if depth == 0 {
+                    return false;
+                }
+                depth -= 1;
+                i += 1;
+            }
+            b';' => return false,
+            b'=' if depth == 0 => return false,
+            b':' if bytes.get(i + 1) == Some(&b':') => {
+                i += 2;
+            }
+            b':' if depth == 0 => return false,
+            b if is_ident_start(b) => {
+                let start = i;
+                i += 1;
+                while i < bytes.len() && is_ident_continue(bytes[i]) {
+                    i += 1;
+                }
+                let word = &after_let[start..i];
+                if word == ident && !preceded_by_dot_or_path(after_let, start) {
+                    return true;
+                }
+            }
+            _ => i += 1,
+        }
+    }
+    false
+}
+
+/// Scan `tail` (stripped code immediately after `let [mut] <ident> = ...spawn_blocking(...);`)
+/// for an unconditional brace-depth-0 `<ident>.await`.
+///
+/// Rejects if the enclosing scope ends first, if any early-exit token
+/// (`return`, `break`, `continue`, `?`) appears at any brace depth before the
+/// await, if `let [mut] <ident>` shadows or `drop(<ident>)` drops the handle
+/// at depth 0, or if `<ident>.await` is preceded by `.` / `::` (across
+/// whitespace) or short-circuiting `&&` / `||` in the same statement.
+fn bound_handle_is_awaited(tail: &str, ident: &str) -> bool {
+    let bytes = tail.as_bytes();
+    let mut i = 0usize;
+    let mut brace_depth = 0usize;
+    let mut paren_depth = 0usize;
+    let mut short_circuit_in_stmt = false;
+
+    while i < bytes.len() {
+        let byte = bytes[i];
+        if byte.is_ascii_whitespace() {
+            i += 1;
+            continue;
+        }
+        match byte {
+            b'{' => {
+                brace_depth += 1;
+                i += 1;
+            }
+            b'}' => {
+                if brace_depth == 0 {
+                    return false;
+                }
+                brace_depth -= 1;
+                if brace_depth == 0 {
+                    let after_close = tail[i + 1..].trim_start();
+                    let continues_expr = after_close.starts_with(|c: char| {
+                        matches!(
+                            c,
+                            '=' | '!'
+                                | '<'
+                                | '>'
+                                | '+'
+                                | '-'
+                                | '*'
+                                | '/'
+                                | '%'
+                                | '^'
+                                | '&'
+                                | '|'
+                                | '.'
+                        )
+                    }) || after_close.strip_prefix("as").is_some_and(|rest| {
+                        !rest
+                            .as_bytes()
+                            .first()
+                            .is_some_and(|c| is_ident_continue(*c))
+                    });
+                    if !continues_expr {
+                        short_circuit_in_stmt = false;
+                    }
+                }
+                i += 1;
+            }
+            b'(' | b'[' => {
+                paren_depth += 1;
+                i += 1;
+            }
+            b')' | b']' => {
+                paren_depth = paren_depth.saturating_sub(1);
+                i += 1;
+            }
+            b';' => {
+                if brace_depth == 0 {
+                    short_circuit_in_stmt = false;
+                }
+                i += 1;
+            }
+            b'?' => return false,
+            b'&' if brace_depth == 0 && bytes.get(i + 1) == Some(&b'&') => {
+                short_circuit_in_stmt = true;
+                i += 2;
+            }
+            b'|' if brace_depth == 0 && bytes.get(i + 1) == Some(&b'|') => {
+                short_circuit_in_stmt = true;
+                i += 2;
+            }
+            b if is_ident_start(b) => {
+                let start = i;
+                i += 1;
+                while i < bytes.len() && is_ident_continue(bytes[i]) {
+                    i += 1;
+                }
+                let word = &tail[start..i];
+                let raw_ident = tail[..start].ends_with("r#");
+                if !raw_ident && matches!(word, "return" | "break" | "continue") {
+                    return false;
+                }
+                if word == ident && !preceded_by_dot_or_path(tail, start) {
+                    let rest = tail[i..].trim_start();
+                    if rest.starts_with('=') && !rest.starts_with("==") && !rest.starts_with("=>") {
+                        return false;
+                    }
+                }
+                if brace_depth != 0 {
+                    continue;
+                }
+                if !raw_ident && word == "else" {
+                    short_circuit_in_stmt = true;
+                    continue;
+                }
+                if raw_ident {
+                    continue;
+                }
+                if word == "let" {
+                    if let_pattern_shadows_ident(&tail[i..], ident) {
+                        return false;
+                    }
+                    continue;
+                }
+                if word == "drop" {
+                    let rest = tail[i..].trim_start();
+                    if let Some(after_open) = rest.strip_prefix('(') {
+                        let inner = after_open.trim_start();
+                        if let Some(after_ident) = inner.strip_prefix(ident)
+                            && !after_ident
+                                .as_bytes()
+                                .first()
+                                .is_some_and(|c| is_ident_continue(*c))
+                            && after_ident.trim_start().starts_with(')')
+                        {
+                            return false;
+                        }
+                    }
+                    continue;
+                }
+                if word == ident
+                    && paren_depth == 0
+                    && !short_circuit_in_stmt
+                    && !preceded_by_dot_or_path(tail, start)
+                    && let Some(after_dot) = tail[i..].trim_start().strip_prefix('.')
+                    && let Some(after_await) = after_dot.trim_start().strip_prefix("await")
+                    && !after_await
+                        .as_bytes()
+                        .first()
+                        .is_some_and(|c| is_ident_continue(*c))
+                {
+                    return true;
+                }
+            }
+            _ => i += 1,
+        }
+    }
+    false
+}
+
+/// Whether the `spawn_blocking(` call starting at `call_start` (with its
+/// opening `(` at `open_paren`) is provably awaited: either immediately
+/// followed by `.await`, or bound as `let [mut] <ident> = ...spawn_blocking(...);`
+/// (excluding `_`) and unconditionally awaited at brace depth 0 in the same block.
+fn is_awaited_blocking_spawn(
+    code: &str,
+    call_start: usize,
+    open_paren: usize,
+    let_binding: &Regex,
+) -> bool {
+    let Some(close) = closing_delimiter(code, open_paren) else {
+        return false;
+    };
+    let rest = &code[close + 1..];
+    let after = rest.trim_start();
+    if let Some(after_dot) = after.strip_prefix('.') {
+        let after_ws = after_dot.trim_start();
+        if let Some(tail) = after_ws.strip_prefix("await")
+            && !tail
+                .chars()
+                .next()
+                .is_some_and(|c| c.is_alphanumeric() || c == '_')
+        {
+            return true;
+        }
+    }
+    if !after.starts_with(';') {
+        return false;
+    }
+    let Some(semi_offset) = rest.find(';') else {
+        return false;
+    };
+    let prefix = &code[..call_start];
+    let stmt_start = prefix.rfind([';', '{', '}']).map_or(0, |at| at + 1);
+    let stmt_head = &prefix[stmt_start..];
+    let Some(captures) = let_binding.captures(stmt_head) else {
+        return false;
+    };
+    let ident = &captures[1];
+    if ident == "_" {
+        return false;
+    }
+    bound_handle_is_awaited(&code[close + 1 + semi_offset + 1..], ident)
+}
+
+fn detached_blocking_violations(sources: &[Source], sites: &[(&str, usize, &str)]) -> Vec<String> {
+    let call = Regex::new(r"\bspawn_blocking\b").unwrap();
+    let let_binding = Regex::new(
+        r"(?s)^\s*let\s+(?:mut\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*(?::[^=;]+)?=\s*(?:[A-Za-z_][A-Za-z0-9_]*\s*(?:::|\.)\s*)*$",
+    )
+    .unwrap();
+    let mut found: std::collections::BTreeMap<String, usize> = std::collections::BTreeMap::new();
+    for source in sources {
+        if SPAWN_PLACES
+            .iter()
+            .any(|place| source.path.starts_with(place))
+        {
+            continue;
+        }
+        let (code, _) = split_literals(&source.shipping_code());
+        let detached = call
+            .find_iter(&code)
+            .filter_map(|found| {
+                let open_paren = spawn_blocking_open_paren(&code, found.start(), found.end())?;
+                Some((found.start(), open_paren))
+            })
+            .filter(|&(call_start, open_paren)| {
+                !is_awaited_blocking_spawn(&code, call_start, open_paren, &let_binding)
+            })
+            .count();
+        if detached > 0 {
+            found.insert(source.path.clone(), detached);
+        }
+    }
+    let mut listed: std::collections::BTreeMap<String, usize> = std::collections::BTreeMap::new();
+    for (path, count, _) in sites {
+        *listed.entry((*path).to_owned()).or_default() += count;
+    }
+    let mut wrong = Vec::new();
+    for (path, count) in &found {
+        match listed.get(path) {
+            Some(want) if want == count => {}
+            Some(want) => wrong.push(format!(
+                "{path}: {count} detached blocking spawns, {want} listed"
+            )),
+            None => wrong.push(format!(
+                "{path}: {count} detached blocking spawns, none listed"
+            )),
+        }
+    }
+    for (path, want) in &listed {
+        if !found.contains_key(path) {
+            wrong.push(format!("{path}: {want} listed, none found"));
+        }
+    }
+    wrong
+}
+
+/// Every `spawn_blocking` call in shipping code must either be directly
+/// awaited (immediate `.await` or bound to a local unconditionally awaited at
+/// brace depth 0 in the same scope) or explicitly listed in
+/// [`DETACHED_BLOCKING_SITES`] with its reason.
+#[test]
+fn detached_blocking_spawns_are_listed() {
+    let wrong = detached_blocking_violations(&workspace_sources(), DETACHED_BLOCKING_SITES);
+    assert!(
+        wrong.is_empty(),
+        "await spawn_blocking, or list intentional detached work in DETACHED_BLOCKING_SITES:\n{}",
+        wrong.join("\n")
+    );
+
+    // Keep every bait case in its own async fn so no case can accidentally
+    // rely on a later case's `?` or `return`.
+    let bait = [Source {
+        path: "acquire/src/bait.rs".to_owned(),
+        text: "\
+async fn bare_discard() {
+    let _ = tokio::task::spawn_blocking(|| work());
+}
+async fn wrapped_discard() {
+    let _ =
+        tokio::task::spawn_blocking(move || {
+            work();
+        });
+}
+async fn dropped_expr() {
+    drop(
+        tokio::task::spawn_blocking(|| work()),
+    );
+}
+async fn bare_multiline_with_string_paren() {
+    tokio::task::spawn_blocking(move || {
+        let s = \"not a closing paren )\";
+        work(s);
+    });
+}
+async fn turbofish_detached() {
+    tokio::task::spawn_blocking::<_, ()>(|| work());
+}
+async fn unused_binding() {
+    let _h = tokio::task::spawn_blocking(|| work());
+}
+async fn timeout_wrapped() {
+    let timed = tokio::task::spawn_blocking(|| work());
+    let _ = tokio::time::timeout(limit, timed).await;
+}
+async fn nested_if_await() {
+    let h = tokio::task::spawn_blocking(|| work());
+    if cond {
+        let _ = h.await;
+    }
+}
+async fn nested_timeout_async_block() {
+    let h = tokio::task::spawn_blocking(|| work());
+    let _ = tokio::time::timeout(limit, async move { h.await }).await;
+}
+async fn shadowed_binding() {
+    let h = tokio::task::spawn_blocking(|| work());
+    let h = other();
+    let _ = h.await;
+}
+async fn shadowed_destructure() {
+    let h = tokio::task::spawn_blocking(|| work());
+    let (h, _) = other();
+    let _ = h.await;
+}
+async fn early_question_mark() -> Result<(), ()> {
+    let h = tokio::task::spawn_blocking(|| work());
+    fallible()?;
+    let _ = h.await;
+    Ok(())
+}
+async fn early_return_in_block() -> Result<(), ()> {
+    let h = tokio::task::spawn_blocking(|| work());
+    if cond {
+        return Ok(());
+    }
+    let _ = h.await;
+    Ok(())
+}
+async fn dot_across_whitespace() {
+    let h = tokio::task::spawn_blocking(|| work());
+    let _ = other . h.await;
+}
+async fn path_separator() {
+    let h = tokio::task::spawn_blocking(|| work());
+    let _ = foo::h.await;
+}
+async fn dropped_before_await() {
+    let h = tokio::task::spawn_blocking(|| work());
+    drop(h);
+    let _ = h.await;
+}
+async fn else_if_conditional_await() {
+    let h = tokio::task::spawn_blocking(|| work());
+    if cond {
+        something();
+    } else if h.await.is_ok() {
+        other();
+    }
+}
+async fn reassigned_handle() {
+    let mut h = tokio::task::spawn_blocking(|| work());
+    if cond {
+        h = other();
+    }
+    let _ = h.await;
+}
+async fn short_circuit_across_block() {
+    let h = tokio::task::spawn_blocking(|| work());
+    let _ = cond && { 1 } == h.await.unwrap_or(0);
+}
+async fn paren_wrapped_await() {
+    let h = tokio::task::spawn_blocking(|| work());
+    let _ = some_macro!(cond, h.await);
+}
+async fn raw_ident_shadow() {
+    let h = tokio::task::spawn_blocking(|| work());
+    let r#h = other();
+    let _ = h.await;
+}
+async fn ok_immediate_and_bound() {
+    let _ok_immediate = tokio::task::spawn_blocking::<_, ()>(move || {
+        work()
+    })
+    .await;
+    let bound = tokio::task::spawn_blocking(|| work());
+    let _ok_bound = bound.await;
+}
+"
+        .to_owned(),
+    }];
+    let caught = detached_blocking_violations(&bait, &[]);
+    assert_eq!(
+        caught,
+        vec!["acquire/src/bait.rs: 21 detached blocking spawns, none listed"]
+    );
+    let stale = detached_blocking_violations(&[], &[("acquire/src/gone.rs", 1, "stale")]);
+    assert_eq!(stale, vec!["acquire/src/gone.rs: 1 listed, none found"]);
 }
 
 /// Where the settings store itself is held. Every other service reads its
@@ -1944,69 +2386,32 @@ fn no_loop_has_its_own_stop_or_time_seam() {
 /// `SystemClock`.
 const KERNEL_CLOCK: &str = "kernel/src/clock.rs";
 
-/// The files that still read the system clock outside the kernel, each with
-/// its reason, from `server/clock-outside-kernel.txt`.
-fn clock_outside_kernel() -> Vec<(String, String)> {
-    let list = std::fs::read_to_string(server_dir().join("clock-outside-kernel.txt"))
-        .expect("clock-outside-kernel.txt reads");
-    list.lines()
-        .map(str::trim)
-        .filter(|line| !line.is_empty() && !line.starts_with('#'))
-        .map(|line| {
-            let (path, why) = line
-                .split_once(char::is_whitespace)
-                .expect("each clock-outside-kernel.txt line is a path and a reason");
-            (path.to_owned(), why.trim().to_owned())
-        })
-        .collect()
-}
-
 /// Wall time comes from the kernel clock, so a test's `ManualClock` drives
-/// every path it reaches. Outside `kernel/src/clock.rs`, a read of
-/// `SystemTime::now()`, chrono's `Utc::now()` or `Local::now()`, or the time
-/// crate's `now_utc()` or `now_local()` must be listed in
-/// `server/clock-outside-kernel.txt`, and a listed file that stops reading
-/// the clock loses its line. `Instant::now()` is a monotonic timer and stays
-/// allowed.
+/// every path it reaches. Outside `kernel/src/clock.rs` and the offline tool
+/// (`tool/src/`), shipping code must never call `SystemTime::now()`,
+/// chrono's `Utc::now()` / `Local::now()`, jiff's `Timestamp::now()` /
+/// `Zoned::now()`, or the time crate's `now_utc()` / `now_local()`.
+/// `Instant::now()` is a monotonic timer and stays allowed.
 #[test]
 fn wall_time_comes_from_the_kernel_clock() {
-    let reads =
-        Regex::new(r"\b(?:SystemTime::now|Utc::now|Local::now)\b|\bnow_(?:utc|local)\b").unwrap();
-    let listed = clock_outside_kernel();
-    let sources = workspace_sources();
-    let mut used = vec![false; listed.len()];
+    let reads = Regex::new(
+        r"\b(?:SystemTime::now|Utc::now|Local::now|Timestamp::now|Zoned::now)\b|\bnow_(?:utc|local)\b",
+    )
+    .unwrap();
     let mut wrong = Vec::new();
-    for source in &sources {
-        if source.path == KERNEL_CLOCK {
+    for source in workspace_sources() {
+        if source.path == KERNEL_CLOCK || source.path.starts_with("tool/src/") {
             continue;
         }
         let code = source.shipping_code();
-        let hits: Vec<String> = reads
-            .find_iter(&code)
-            .map(|found| {
-                let line = code[..found.start()].matches('\n').count() + 1;
-                format!("{}:{line}: {}", source.path, found.as_str())
-            })
-            .collect();
-        match listed.iter().position(|(path, _)| *path == source.path) {
-            Some(at) => used[at] = !hits.is_empty(),
-            None => wrong.extend(hits),
-        }
-    }
-    for ((path, _), used) in listed.iter().zip(used) {
-        if !sources.iter().any(|source| source.path == *path) {
-            wrong.push(format!(
-                "{path}: listed in clock-outside-kernel.txt, but no longer exists"
-            ));
-        } else if !used {
-            wrong.push(format!(
-                "{path}: listed in clock-outside-kernel.txt, but no longer reads the clock; delete the line"
-            ));
+        for found in reads.find_iter(&code) {
+            let line = code[..found.start()].matches('\n').count() + 1;
+            wrong.push(format!("{}:{line}: {}", source.path, found.as_str()));
         }
     }
     assert!(
         wrong.is_empty(),
-        "read wall time through the kernel clock, or list the file:\n{}",
+        "read wall time through the kernel clock:\n{}",
         wrong.join("\n")
     );
 }
@@ -2203,10 +2608,12 @@ const LAYERS: &[(&str, &str)] = &[
     (".", "droppedneedle"),
 ];
 
-/// A crate's shipping dependencies point down the layers only. Cargo
-/// refuses a cycle; this also refuses an upward edge that makes none, any
-/// crate of the workspace left off the list, and any workspace crate in the
-/// gates crate's manifest, which must keep building in seconds.
+/// A crate's shipping dependencies point down the layers only, and every
+/// workspace member inherits `[workspace.lints]`. Cargo refuses a cycle;
+/// this also refuses an upward edge that makes none, any crate of the
+/// workspace left off the list, any member missing `[lints] workspace = true`,
+/// and any workspace crate in the gates crate's manifest, which must keep
+/// building in seconds.
 #[test]
 fn crates_depend_only_downward() {
     let server = &server_dir();
@@ -2221,6 +2628,23 @@ fn crates_depend_only_downward() {
         .map(|member| member.as_str().expect("member path"))
         .collect();
     let mut wrong = Vec::new();
+    for member in &members {
+        let member_manifest: toml::Table =
+            std::fs::read_to_string(server.join(member).join("Cargo.toml"))
+                .expect("member manifest reads")
+                .parse()
+                .expect("member manifest parses");
+        let inherits_lints = member_manifest
+            .get("lints")
+            .and_then(|lints| lints.get("workspace"))
+            .and_then(toml::Value::as_bool)
+            == Some(true);
+        if !inherits_lints {
+            wrong.push(format!(
+                "{member}: Cargo.toml must set `[lints] workspace = true`"
+            ));
+        }
+    }
     for member in members
         .iter()
         .copied()
@@ -2431,20 +2855,421 @@ const TEST_SUPPORT_SITES: &[(&str, &str)] = &[
     ),
 ];
 
-/// Test-only code lives in one place per crate: its `test_support`
-/// module, declared once in its `lib.rs`, and the few named sites above.
-/// Nothing else in shipping `src/` names the `test-support` feature, so no
-/// production type carries a field, variant or branch only tests see.
-#[test]
-fn test_support_stays_in_named_places() {
-    let declaration = Regex::new(
-        r#"(?m)^#\[cfg\(any\(test, feature = "test-support"\)\)\]\npub mod test_support;$"#,
+/// Replace every comment (`//...`, nested `/*...*/`) and the interior of
+/// every string/raw-string/char literal with ASCII spaces while preserving
+/// exact byte offsets and newlines.
+fn mask_comments_and_strings(text: &str) -> String {
+    let chars: Vec<(usize, char)> = text.char_indices().collect();
+    let mut out = String::with_capacity(text.len());
+    let push_masked = |out: &mut String, ch: char| {
+        if ch == '\n' {
+            out.push('\n');
+        } else {
+            for _ in 0..ch.len_utf8() {
+                out.push(' ');
+            }
+        }
+    };
+    let mut idx = 0usize;
+    while idx < chars.len() {
+        let c = chars[idx].1;
+        let next = chars.get(idx + 1).map(|&(_, ch)| ch);
+        if c == '/' && next == Some('/') {
+            while idx < chars.len() && chars[idx].1 != '\n' {
+                push_masked(&mut out, chars[idx].1);
+                idx += 1;
+            }
+            continue;
+        }
+        if c == '/' && next == Some('*') {
+            let mut depth = 1usize;
+            out.push_str("  ");
+            idx += 2;
+            while idx < chars.len() && depth > 0 {
+                let cur = chars[idx].1;
+                let peek = chars.get(idx + 1).map(|&(_, ch)| ch);
+                if cur == '/' && peek == Some('*') {
+                    depth += 1;
+                    out.push_str("  ");
+                    idx += 2;
+                } else if cur == '*' && peek == Some('/') {
+                    depth -= 1;
+                    out.push_str("  ");
+                    idx += 2;
+                } else {
+                    push_masked(&mut out, cur);
+                    idx += 1;
+                }
+            }
+            continue;
+        }
+        if c == '\'' {
+            if next == Some('\\') {
+                out.push('\'');
+                idx += 1;
+                while idx < chars.len() && chars[idx].1 != '\'' {
+                    if chars[idx].1 == '\\' {
+                        push_masked(&mut out, '\\');
+                        idx += 1;
+                        if idx < chars.len() {
+                            push_masked(&mut out, chars[idx].1);
+                            idx += 1;
+                        }
+                        continue;
+                    }
+                    push_masked(&mut out, chars[idx].1);
+                    idx += 1;
+                }
+                if idx < chars.len() {
+                    out.push('\'');
+                    idx += 1;
+                }
+                continue;
+            }
+            if let Some(&(_, mid)) = chars.get(idx + 1)
+                && mid != '\n'
+                && chars.get(idx + 2).map(|&(_, ch)| ch) == Some('\'')
+            {
+                out.push('\'');
+                push_masked(&mut out, mid);
+                out.push('\'');
+                idx += 3;
+                continue;
+            }
+        }
+        let prev_is_ident = idx > 0 && {
+            let p = chars[idx - 1].1;
+            p.is_alphanumeric() || p == '_'
+        };
+        let is_raw_start =
+            !prev_is_ident && (c == 'r' || (matches!(c, 'b' | 'c') && next == Some('r')));
+        if is_raw_start {
+            let prefix_len = if c == 'r' { 1 } else { 2 };
+            let mut quote = idx + prefix_len;
+            let mut hashes = 0usize;
+            while chars.get(quote).map(|&(_, ch)| ch) == Some('#') {
+                hashes += 1;
+                quote += 1;
+            }
+            if chars.get(quote).map(|&(_, ch)| ch) == Some('"') {
+                for &(_, ch) in &chars[idx..=quote] {
+                    out.push(ch);
+                }
+                idx = quote + 1;
+                while idx < chars.len() {
+                    if chars[idx].1 == '"'
+                        && (1..=hashes).all(|k| chars.get(idx + k).map(|&(_, ch)| ch) == Some('#'))
+                    {
+                        out.push('"');
+                        for _ in 0..hashes {
+                            out.push('#');
+                        }
+                        idx += 1 + hashes;
+                        break;
+                    }
+                    push_masked(&mut out, chars[idx].1);
+                    idx += 1;
+                }
+                continue;
+            }
+        }
+        if c == '"' {
+            out.push('"');
+            idx += 1;
+            while idx < chars.len() && chars[idx].1 != '"' {
+                if chars[idx].1 == '\\' {
+                    push_masked(&mut out, '\\');
+                    idx += 1;
+                    if idx < chars.len() {
+                        push_masked(&mut out, chars[idx].1);
+                        idx += 1;
+                    }
+                    continue;
+                }
+                push_masked(&mut out, chars[idx].1);
+                idx += 1;
+            }
+            if idx < chars.len() {
+                out.push('"');
+                idx += 1;
+            }
+            continue;
+        }
+        out.push(c);
+        idx += 1;
+    }
+    debug_assert_eq!(out.len(), text.len());
+    out
+}
+
+/// Whether an outer attribute slice from raw shipping source is
+/// `#[cfg(any(test, feature = "test-support"))]` (comments/whitespace aside).
+fn is_test_support_cfg_attr(raw_attr: &str, cfg_attr: &Regex) -> bool {
+    let mut uncommented = String::with_capacity(raw_attr.len());
+    let chars: Vec<char> = raw_attr.chars().collect();
+    let mut i = 0usize;
+    while i < chars.len() {
+        if chars[i] == '"' {
+            uncommented.push('"');
+            i += 1;
+            while i < chars.len() && chars[i] != '"' {
+                if chars[i] == '\\' {
+                    uncommented.push('\\');
+                    i += 1;
+                    if i < chars.len() {
+                        uncommented.push(chars[i]);
+                        i += 1;
+                    }
+                    continue;
+                }
+                uncommented.push(chars[i]);
+                i += 1;
+            }
+            if i < chars.len() {
+                uncommented.push('"');
+                i += 1;
+            }
+            continue;
+        }
+        if chars[i] == '/' && chars.get(i + 1) == Some(&'/') {
+            while i < chars.len() && chars[i] != '\n' {
+                i += 1;
+            }
+            continue;
+        }
+        if chars[i] == '/' && chars.get(i + 1) == Some(&'*') {
+            let mut depth = 1usize;
+            i += 2;
+            while i < chars.len() && depth > 0 {
+                if chars[i] == '/' && chars.get(i + 1) == Some(&'*') {
+                    depth += 1;
+                    i += 2;
+                } else if chars[i] == '*' && chars.get(i + 1) == Some(&'/') {
+                    depth -= 1;
+                    i += 2;
+                } else {
+                    i += 1;
+                }
+            }
+            uncommented.push(' ');
+            continue;
+        }
+        uncommented.push(chars[i]);
+        i += 1;
+    }
+    cfg_attr.is_match(uncommented.trim())
+}
+
+/// Walk backwards from `mod_pos` (the start of `mod test_support` in `masked`)
+/// over ONLY an optional visibility (`pub` or `pub(...)`) and immediately
+/// attached outer `#[...]` attributes, stopping on `;`, `{`, `}`, or any other
+/// token. Returns true iff one of those attached outer attributes is
+/// `#[cfg(any(test, feature = "test-support"))]`.
+fn mod_has_attached_test_support_cfg(
+    masked: &str,
+    raw_shipping: &str,
+    mod_pos: usize,
+    cfg_attr: &Regex,
+) -> bool {
+    let bytes = masked.as_bytes();
+    let mut cursor = mod_pos;
+    while cursor > 0 && bytes[cursor - 1].is_ascii_whitespace() {
+        cursor -= 1;
+    }
+    // Optional single visibility specifier: `pub` or `pub(...)`.
+    if cursor > 0 && bytes[cursor - 1] == b')' {
+        let mut depth = 0usize;
+        let mut at = cursor;
+        let mut open = None;
+        while at > 0 {
+            at -= 1;
+            match bytes[at] {
+                b')' => depth += 1,
+                b'(' => {
+                    depth -= 1;
+                    if depth == 0 {
+                        open = Some(at);
+                        break;
+                    }
+                }
+                _ => {}
+            }
+        }
+        if let Some(open_paren) = open {
+            let before_paren = masked[..open_paren].trim_end();
+            if let Some(before_pub) = before_paren.strip_suffix("pub")
+                && !before_pub
+                    .as_bytes()
+                    .last()
+                    .is_some_and(|b| is_ident_continue(*b))
+            {
+                cursor = before_pub.len();
+            }
+        }
+    } else if let Some(before_pub) = masked[..cursor].strip_suffix("pub")
+        && !before_pub
+            .as_bytes()
+            .last()
+            .is_some_and(|b| is_ident_continue(*b))
+    {
+        cursor = before_pub.len();
+    }
+
+    // Zero or more immediately attached outer `#[...]` attributes.
+    loop {
+        while cursor > 0 && bytes[cursor - 1].is_ascii_whitespace() {
+            cursor -= 1;
+        }
+        if cursor == 0 || bytes[cursor - 1] != b']' {
+            return false;
+        }
+        let close_bracket = cursor - 1;
+        let mut depth = 0usize;
+        let mut at = cursor;
+        let mut open_bracket = None;
+        while at > 0 {
+            at -= 1;
+            match bytes[at] {
+                b']' => depth += 1,
+                b'[' => {
+                    depth -= 1;
+                    if depth == 0 {
+                        open_bracket = Some(at);
+                        break;
+                    }
+                }
+                _ => {}
+            }
+        }
+        let Some(open) = open_bracket else {
+            return false;
+        };
+        let mut hash = open;
+        while hash > 0 && bytes[hash - 1].is_ascii_whitespace() {
+            hash -= 1;
+        }
+        // Only outer attributes (`#[...]`), never inner (`#![...]`).
+        if hash == 0 || bytes[hash - 1] != b'#' {
+            return false;
+        }
+        let attr_start = hash - 1;
+        if is_test_support_cfg_attr(&raw_shipping[attr_start..=close_bracket], cfg_attr) {
+            return true;
+        }
+        cursor = attr_start;
+    }
+}
+
+fn brace_depth_at(masked: &str, pos: usize) -> usize {
+    let mut depth = 0usize;
+    for byte in masked[..pos].bytes() {
+        match byte {
+            b'{' => depth += 1,
+            b'}' => depth = depth.saturating_sub(1),
+            _ => {}
+        }
+    }
+    depth
+}
+
+fn has_gated_external_test_support_mod(
+    masked: &str,
+    raw_shipping: &str,
+    mod_decl: &Regex,
+    cfg_attr: &Regex,
+) -> bool {
+    mod_decl.find_iter(masked).any(|found| {
+        brace_depth_at(masked, found.start()) == 0
+            && masked[found.end()..].trim_start().starts_with(';')
+            && mod_has_attached_test_support_cfg(masked, raw_shipping, found.start(), cfg_attr)
+    })
+}
+
+fn test_support_violations(sources: &[Source], sites: &[(&str, &str)]) -> Vec<String> {
+    let cfg_attr = Regex::new(
+        r#"^#\s*\[\s*cfg\s*\(\s*any\s*\(\s*(?:test\s*,\s*feature\s*=\s*"test-support"|feature\s*=\s*"test-support"\s*,\s*test)\s*,?\s*\)\s*\)\s*\]$"#,
     )
     .unwrap();
+    let mod_decl = Regex::new(r"\bmod\s+test_support\b").unwrap();
+    let attr_start_re = Regex::new(r"#\s*!?\s*\[").unwrap();
+    let path_assign = Regex::new(r"\bpath\s*=").unwrap();
     let mut wrong = Vec::new();
-    let mut seen = vec![false; TEST_SUPPORT_SITES.len()];
-    for source in workspace_sources() {
+    let mut seen = vec![false; sites.len()];
+
+    let processed: Vec<(&Source, String, String)> = sources
+        .iter()
+        .map(|source| {
+            let shipping = source.shipping_code();
+            let masked = mask_comments_and_strings(&shipping);
+            (source, shipping, masked)
+        })
+        .collect();
+    let by_path: std::collections::BTreeMap<&str, (&str, &str)> = processed
+        .iter()
+        .map(|(source, shipping, masked)| {
+            (source.path.as_str(), (shipping.as_str(), masked.as_str()))
+        })
+        .collect();
+
+    for (source, shipping, masked) in &processed {
         let code = source.code();
+        let path = source.path.as_str();
+
+        // Any `mod test_support` declaration in shipping code (anywhere on a
+        // line, file or inline) must have an attached outer
+        // `#[cfg(any(test, feature = "test-support"))]` attribute.
+        for found in mod_decl.find_iter(masked) {
+            if !mod_has_attached_test_support_cfg(masked, shipping, found.start(), &cfg_attr) {
+                let line = masked[..found.start()].matches('\n').count() + 1;
+                wrong.push(format!(
+                    "{path}:{line}: ungated `mod test_support`; gate it with `#[cfg(any(test, feature = \"test-support\"))]`"
+                ));
+            }
+        }
+
+        // Reject any `#[path = "..."]` or `#[cfg_attr(..., path = "...")]` in
+        // shipping code targeting `test_support`.
+        for found in attr_start_re.find_iter(masked) {
+            let open_bracket = found.end() - 1;
+            let Some(close_bracket) = closing_delimiter(masked, open_bracket) else {
+                continue;
+            };
+            if !path_assign.is_match(&masked[open_bracket..=close_bracket]) {
+                continue;
+            }
+            let raw_attr = &shipping[found.start()..=close_bracket];
+            if split_literals(raw_attr)
+                .1
+                .iter()
+                .any(|(_, value)| value.contains("test_support"))
+            {
+                let line = masked[..found.start()].matches('\n').count() + 1;
+                wrong.push(format!(
+                    "{path}:{line}: `#[path = ...]` reaches a test_support file from shipping code"
+                ));
+            }
+        }
+
+        // Every canonical `test_support` file must be gated by its declaring parent
+        // in real shipping code (never inside a comment, string literal, or nested mod).
+        if let Some(parent_path) = source.test_support_parent() {
+            match by_path.get(parent_path.as_str()) {
+                Some(&(parent_shipping, parent_masked))
+                    if has_gated_external_test_support_mod(
+                        parent_masked,
+                        parent_shipping,
+                        &mod_decl,
+                        &cfg_attr,
+                    ) => {}
+                Some(_) => wrong.push(format!(
+                    "{path}: declaring parent {parent_path} is missing `#[cfg(any(test, feature = \"test-support\"))]` directly gating `mod test_support;`"
+                )),
+                None => wrong.push(format!(
+                    "{path}: declaring parent {parent_path} not found"
+                )),
+            }
+        }
+
         let named: Vec<usize> = code
             .match_indices("test-support")
             .map(|(at, _)| at)
@@ -2452,16 +3277,15 @@ fn test_support_stays_in_named_places() {
         if named.is_empty() {
             continue;
         }
-        let path = source.path.as_str();
-        if let Some(site) = TEST_SUPPORT_SITES
-            .iter()
-            .position(|(site, _)| *site == path)
-        {
+        if let Some(site) = sites.iter().position(|(site, _)| *site == path) {
             seen[site] = true;
             continue;
         }
         let root = path == "src/lib.rs" || path.ends_with("/src/lib.rs");
-        if root && named.len() == 1 && declaration.find_iter(&code).count() == 1 {
+        if root
+            && named.len() == 1
+            && has_gated_external_test_support_mod(masked, shipping, &mod_decl, &cfg_attr)
+        {
             continue;
         }
         for at in named {
@@ -2476,14 +3300,170 @@ fn test_support_stays_in_named_places() {
             ));
         }
     }
-    for ((path, why), seen) in TEST_SUPPORT_SITES.iter().zip(seen) {
+    for ((path, why), seen) in sites.iter().zip(seen) {
         if !seen {
             wrong.push(format!(
                 "{path}: listed, but no longer names test-support; remove the entry ({why})"
             ));
         }
     }
+    wrong
+}
+
+/// Test-only code lives in one place per crate: its `test_support`
+/// module, declared once in its `lib.rs` (or `kernel/src/db/mod.rs`), and the
+/// few named sites above. Nothing else in shipping `src/` names the
+/// `test-support` feature, declares an ungated `mod test_support`, or reaches
+/// a `test_support` file through `#[path = ...]`, so no production type
+/// carries a field, variant or branch only tests see and
+/// `Source::is_test_support_file` only skips genuinely gated test-only files.
+#[test]
+fn test_support_stays_in_named_places() {
+    let wrong = test_support_violations(&workspace_sources(), TEST_SUPPORT_SITES);
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+
+    // Canonical vs non-canonical path checks for `Source::is_test_support_file`.
+    let canonical = [
+        "src/test_support.rs",
+        "src/test_support/helpers.rs",
+        "library/src/test_support/tags.rs",
+        "media/src/test_support.rs",
+        "kernel/src/db/test_support.rs",
+    ];
+    for path in canonical {
+        let src = Source {
+            path: path.to_owned(),
+            text: String::new(),
+        };
+        assert!(src.is_test_support_file(), "expected canonical: {path}");
+    }
+    let non_canonical = [
+        "library/src/sub/test_support.rs",
+        "library/src/sub/test_support/mod.rs",
+        "src/sub/test_support.rs",
+    ];
+    for path in non_canonical {
+        let src = Source {
+            path: path.to_owned(),
+            text: String::new(),
+        };
+        assert!(
+            !src.is_test_support_file(),
+            "nested test_support must not be skipped: {path}"
+        );
+    }
+
+    // Bait checks: ungated `mod test_support;` (file, inline, same-line
+    // attribute, or after a semicolon/block comment), cfg separated by a
+    // decoy item (even with its own attribute), raw-string decoy in parent,
+    // `#[path = "...test_support..."]`, and orphan `test_support.rs` all fail,
+    // while a properly gated canonical module passes.
+    let good = [
+        Source {
+            path: "foo/src/lib.rs".to_owned(),
+            text: "#[cfg(any(test, feature = \"test-support\"))]\npub mod test_support;\n"
+                .to_owned(),
+        },
+        Source {
+            path: "foo/src/test_support.rs".to_owned(),
+            text: "pub fn helper() {}\n".to_owned(),
+        },
+    ];
+    assert!(test_support_violations(&good, &[]).is_empty());
+
+    let ungated_root = [
+        Source {
+            path: "foo/src/lib.rs".to_owned(),
+            text: "pub mod test_support;\n".to_owned(),
+        },
+        Source {
+            path: "foo/src/test_support.rs".to_owned(),
+            text: "pub fn helper() {}\n".to_owned(),
+        },
+    ];
+    assert!(
+        test_support_violations(&ungated_root, &[]).len() >= 2,
+        "ungated root mod test_support must fail both parent and mod checks"
+    );
+
+    let ungated_nested = [Source {
+        path: "foo/src/sub.rs".to_owned(),
+        text: "mod test_support;\npub mod test_support { pub fn leak() {} }\n".to_owned(),
+    }];
+    assert_eq!(
+        test_support_violations(&ungated_nested, &[]).len(),
+        2,
+        "ungated nested and inline mod test_support must fail without mentioning test-support"
+    );
+
+    let same_line_attr = [Source {
+        path: "foo/src/sub.rs".to_owned(),
+        text: "#[allow(dead_code)] pub mod test_support;\npub mod a; pub mod test_support;\nmod inner { pub mod test_support; }\n/* note */ pub mod test_support;\n".to_owned(),
+    }];
+    assert_eq!(
+        test_support_violations(&same_line_attr, &[]).len(),
+        4,
+        "same-line attribute, post-semicolon, nested inline, and post-comment mod test_support must all fail"
+    );
+
+    let detached_cfg = [
+        Source {
+            path: "foo/src/lib.rs".to_owned(),
+            text: "#[cfg(any(test, feature = \"test-support\"))]\n#[allow(dead_code)] fn decoy() {}\npub mod test_support;\n".to_owned(),
+        },
+        Source {
+            path: "foo/src/test_support.rs".to_owned(),
+            text: "pub fn helper() {}\n".to_owned(),
+        },
+    ];
+    assert!(
+        test_support_violations(&detached_cfg, &[]).len() >= 2,
+        "cfg separated by an attributed decoy item must fail both mod and parent checks"
+    );
+
+    let raw_string_decoy = [
+        Source {
+            path: "foo/src/lib.rs".to_owned(),
+            text: "const DECOY: &str = r#\"#[cfg(any(test, feature = \"test-support\"))]\npub mod test_support;\"#;\n".to_owned(),
+        },
+        Source {
+            path: "foo/src/test_support.rs".to_owned(),
+            text: "pub fn helper() {}\n".to_owned(),
+        },
+    ];
+    let decoy_violations = test_support_violations(&raw_string_decoy, &[]);
+    assert!(
+        decoy_violations
+            .iter()
+            .any(|msg| msg.contains("declaring parent foo/src/lib.rs is missing")),
+        "raw-string decoy in parent must not satisfy parent gate: {decoy_violations:#?}"
+    );
+
+    let path_bypass = [Source {
+        path: "foo/src/sub.rs".to_owned(),
+        text: "#[path = \"test_support/tags.rs\"]\nmod leaked;\n#[cfg_attr(all(), path = \"test_support/more.rs\")]\nmod leaked_cfg;\n"
+            .to_owned(),
+    }];
+    assert_eq!(
+        test_support_violations(&path_bypass, &[]).len(),
+        2,
+        "#[path = \"test_support/...\"] and #[cfg_attr(..., path = \"test_support/...\")] in shipping code must fail"
+    );
+
+    let missing_mod = [
+        Source {
+            path: "foo/src/lib.rs".to_owned(),
+            text: "pub fn live() {}\n".to_owned(),
+        },
+        Source {
+            path: "foo/src/test_support.rs".to_owned(),
+            text: "pub fn helper() {}\n".to_owned(),
+        },
+    ];
+    assert!(
+        !test_support_violations(&missing_mod, &[]).is_empty(),
+        "test_support.rs without gated parent declaration must fail"
+    );
 }
 
 /// Admin-listed scrobble servers stay out of the providers crate: their
@@ -2655,5 +3635,130 @@ fn root_contract_stays_lean_and_in_parity() {
         leaks.is_empty(),
         "tracked contract files must stay public:\n{}",
         leaks.join("\n")
+    );
+}
+
+/// Shipping lines under `library/src/` (outside `publish/`) allowed to call a
+/// file-mutating `std::fs`/`tokio::fs` helper, as `(path, trimmed line, why)`.
+const LIBRARY_FILE_CHANGE_ALLOWED: &[(&str, &str, &str)] = &[(
+    "library/src/management/settings/activation.rs",
+    "let _ = std::fs::remove_file(&probe);",
+    "adding a library folder checks it is writable with an empty probe file of its own, removed at once; never a music file",
+)];
+
+/// Check shipping `library/src/` files outside `publish/` (and outside unit
+/// tests / `test_support`) for file-mutating `fs::` calls, direct imports, or
+/// wide/multiline `fs` imports that would hide a bare call.
+fn library_file_change_violations(
+    sources: &[Source],
+    allowed: &[(&str, &str, &str)],
+) -> Vec<String> {
+    const NAMES: &str =
+        "rename|copy|hard_link|symlink|soft_link|remove_file|remove_dir|remove_dir_all";
+    let calls = Regex::new(&format!(r"\bfs::({NAMES})\b")).unwrap();
+    let imports = Regex::new(&format!(
+        r"\buse\s+(?:std|tokio)::fs::(?:\{{[^}}]*\b)?({NAMES})\b"
+    ))
+    .unwrap();
+    // A whole-module import, an alias, or a use list split over lines would
+    // hide a bare call, so those are refused too.
+    let wide = Regex::new(r"\buse\s+(?:std|tokio)::fs(?:::\*|\s+as\s|::\{[^}]*$)").unwrap();
+
+    let mut used = vec![false; allowed.len()];
+    let mut wrong = Vec::new();
+    for source in sources {
+        if !source.path.starts_with("library/src/")
+            || source.path.starts_with("library/src/publish/")
+            || source.is_unit_test_file()
+            || source.is_test_support_file()
+        {
+            continue;
+        }
+        let code = source.shipping_code();
+        for (idx, line) in code.lines().enumerate() {
+            if !(calls.is_match(line) || imports.is_match(line) || wide.is_match(line)) {
+                continue;
+            }
+            let trimmed = line.trim();
+            match allowed
+                .iter()
+                .enumerate()
+                .position(|(at, (path, expected, _))| {
+                    !used[at] && *path == source.path && *expected == trimmed
+                }) {
+                Some(at) => used[at] = true,
+                None => wrong.push(format!(
+                    "{}:{}: file change outside the publisher: {trimmed}",
+                    source.path,
+                    idx + 1
+                )),
+            }
+        }
+    }
+    for ((path, line, why), matched) in allowed.iter().zip(used) {
+        if !matched {
+            wrong.push(format!(
+                "{path}: allowed line no longer found: {line} ({why})"
+            ));
+        }
+    }
+    wrong
+}
+
+/// Every rename, copy, link, and delete of a file in `library/src/` goes
+/// through the staged publisher in `server/library/src/publish/`.
+#[test]
+fn library_file_changes_go_through_publisher() {
+    let wrong = library_file_change_violations(&workspace_sources(), LIBRARY_FILE_CHANGE_ALLOWED);
+    assert!(
+        wrong.is_empty(),
+        "move the file change into server/library/src/publish/, or list it in \
+         LIBRARY_FILE_CHANGE_ALLOWED with its reason:\n{}",
+        wrong.join("\n")
+    );
+
+    // Bait checks: calls, direct imports, and wide/multiline imports fail in
+    // shipping library code, while publish/, test_support/, and #[cfg(test)]
+    // modules stay exempt.
+    let bait = [
+        Source {
+            path: "library/src/bait.rs".to_owned(),
+            text: "\
+use std::fs::remove_file;
+use tokio::fs::{self, copy};
+use std::fs::*;
+use tokio::fs as tfs;
+use std::fs::{
+    rename,
+};
+fn bad(a: &std::path::Path, b: &std::path::Path) {
+    let _ = std::fs::rename(a, b);
+    let _ = std::os::unix::fs::symlink(a, b);
+}
+#[cfg(test)]
+mod tests {
+    fn ok(a: &std::path::Path) {
+        let _ = std::fs::remove_dir_all(a);
+    }
+}
+"
+            .to_owned(),
+        },
+        Source {
+            path: "library/src/publish/place.rs".to_owned(),
+            text:
+                "fn ok(a: &std::path::Path, b: &std::path::Path) { let _ = std::fs::rename(a, b); }"
+                    .to_owned(),
+        },
+        Source {
+            path: "library/src/test_support/tags.rs".to_owned(),
+            text: "fn ok(a: &std::path::Path) { let _ = std::fs::remove_file(a); }".to_owned(),
+        },
+    ];
+    let caught = library_file_change_violations(&bait, &[]);
+    assert_eq!(
+        caught.len(),
+        7,
+        "expected all 7 bait lines caught and exemptions skipped: {caught:#?}"
     );
 }

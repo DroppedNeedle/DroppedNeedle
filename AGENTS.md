@@ -22,8 +22,7 @@ acquires music, and emulates Subsonic and Jellyfin, plus a SvelteKit SPA
 
 Run from repo root (`make help` lists targets; use `pnpm`, never `npm`):
 
-- Fast zero-compile gates (~1-2s): `cd server && cargo test -p droppedneedle-gates`
-  and `server/scripts/library-file-gate.sh`.
+- Fast zero-compile gates (~1-2s): `cd server && cargo test -p droppedneedle-gates`.
 - Focused Rust tests: `cd server && cargo test --test <binary> <module>`,
   `cargo test -p droppedneedle-<crate>`, or
   `cargo test -p droppedneedle-tool --test tool <module>`.

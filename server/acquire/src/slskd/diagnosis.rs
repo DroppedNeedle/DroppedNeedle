@@ -83,8 +83,8 @@ impl<T: SlskdHttp> SlskdRepository<T> {
 
         // Keep only completed-succeeded transfers, deduplicated to the latest
         // record per (username, normalized path), sorted newest-first.
-        let mut latest_by_key: HashMap<(&str, String), ((i64, i64), usize, &SlskdTransfer)> =
-            HashMap::new();
+        type LatestTransfer<'a> = ((i64, i64), usize, &'a SlskdTransfer);
+        let mut latest_by_key: HashMap<(&str, String), LatestTransfer<'_>> = HashMap::new();
         for (index, transfer) in transfers.iter().enumerate() {
             if !is_completed_succeeded(transfer) {
                 continue;

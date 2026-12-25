@@ -11,7 +11,8 @@ use axum::{Router, http::StatusCode, routing::get};
 use droppedneedle::bootstrap::Port;
 use droppedneedle_library::identify::models::RecallResult;
 use droppedneedle_library::matching::{CreditedArtist, Genre, Release, ReleaseTrack};
-use droppedneedle_library::tags::{TagEdit, TagField, read_fields, save_tags};
+use droppedneedle_library::tags::{TagEdit, TagField, read_fields};
+use droppedneedle_library::test_support::save_tags;
 use serde_json::{Value, json};
 use tokio::net::TcpListener;
 

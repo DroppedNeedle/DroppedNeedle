@@ -140,3 +140,8 @@ pub use writer::{
     WAIT_BUCKET_BOUNDS_MS, WATCH_TICK, WaitTimes, WalHold, apply_connection_pragmas, decide_lane,
     open_connection,
 };
+
+/// Read SQLite's `PRAGMA user_version` stamp from an open connection.
+pub fn read_user_version(conn: &rusqlite::Connection) -> rusqlite::Result<i64> {
+    conn.query_row("PRAGMA user_version", [], |row| row.get(0))
+}

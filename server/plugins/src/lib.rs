@@ -22,9 +22,6 @@
 //! - [`handlers`], [`models`], [`error`]: the HTTP routes.
 //! - [`wiring`]: the `AppState` bundle.
 
-#![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
-#![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used, clippy::panic))]
-
 pub mod capabilities;
 pub mod error;
 pub mod ext;

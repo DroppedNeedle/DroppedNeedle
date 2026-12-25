@@ -1069,8 +1069,7 @@ pub struct Publisher<P: SpaceProbe> {
     /// Seams for the move of a replaced file into its bin, so a test can
     /// give the bin a filesystem the library does not share.
     pub(crate) bin_seams: super::place::Seams,
-    pub(crate) before_place: Option<BeforePlace>,
-    pub(crate) before_set_aside: Option<BeforePlace>,
+    pub(crate) hooks: StepHooks,
     /// Wall clock read at the start of each publish: a publisher stays open
     /// for as long as the root set does.
     clock: Arc<dyn Clock>,
@@ -1110,9 +1109,16 @@ pub const NO_SAFE_METHOD_ORIGINAL_ASIDE: &str = "This folder has no safe way to 
      without risking an overwrite. The file that was there is kept under a hidden name beside \
      it until an administrator puts it back.";
 
-/// Test hook run with the destination just before a staged file is
-/// placed there, after every check has passed.
-pub type BeforePlace = Box<dyn Fn(&Path) + Send + Sync>;
+/// Test hook run with the destination just before a file step. Production
+/// never constructs one; test support arms it on a publisher.
+pub(crate) struct StepHook(pub(crate) Box<dyn Fn(&Path) + Send + Sync>);
+
+/// Test hooks run between publish steps. Production leaves both empty.
+#[derive(Default)]
+pub(crate) struct StepHooks {
+    pub(crate) before_place: Option<StepHook>,
+    pub(crate) before_set_aside: Option<StepHook>,
+}
 
 /// Runs in the transaction that records a change, with the bundle id and
 /// the publish's time in unix milliseconds. An error records nothing.
@@ -1233,8 +1239,7 @@ impl<P: SpaceProbe> Publisher<P> {
             injector: None,
             place_seams: super::place::Seams::default(),
             bin_seams: super::place::Seams::default(),
-            before_place: None,
-            before_set_aside: None,
+            hooks: StepHooks::default(),
             clock,
             undo_retention_days: AtomicI64::new(super::DEFAULT_UNDO_RETENTION_DAYS as i64),
             blobs,
@@ -2013,13 +2018,15 @@ impl<P: SpaceProbe> PublishRun<'_, P> {
             hooks: Hooks {
                 crash: self.injector,
                 before_place: self
+                    .hooks
                     .before_place
-                    .as_deref()
-                    .map(|hook| hook as &dyn Fn(&Path)),
+                    .as_ref()
+                    .map(|hook| &*hook.0 as &dyn Fn(&Path)),
                 before_set_aside: self
+                    .hooks
                     .before_set_aside
-                    .as_deref()
-                    .map(|hook| hook as &dyn Fn(&Path)),
+                    .as_ref()
+                    .map(|hook| &*hook.0 as &dyn Fn(&Path)),
                 add_budget: self.add_budget.as_ref(),
             },
         }

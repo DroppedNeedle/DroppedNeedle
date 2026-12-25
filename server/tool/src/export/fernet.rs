@@ -82,7 +82,8 @@ impl std::fmt::Debug for FernetKey {
 impl Drop for FernetKey {
     fn drop(&mut self) {
         for byte in self.raw.iter_mut() {
-            // Volatile so the wipe survives optimizer dead-store removal.
+            // SAFETY: `byte` is a valid, aligned, exclusively borrowed element of `self.raw`;
+            // volatile so the wipe survives optimizer dead-store removal.
             unsafe {
                 std::ptr::write_volatile(byte, 0);
             }

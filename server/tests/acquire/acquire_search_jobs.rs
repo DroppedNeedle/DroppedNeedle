@@ -1891,7 +1891,8 @@ async fn kept_rig_with(copies: &[Copy], saved: Value) -> KeptRig {
     use droppedneedle_library::identify::sources::ReleaseSource;
     use droppedneedle_library::scan::EffectivePolicy;
     use droppedneedle_library::tags::TagField;
-    use droppedneedle_library::tags::save::{TagEdit, save_tags};
+    use droppedneedle_library::tags::save::TagEdit;
+    use droppedneedle_library::test_support::save_tags;
 
     let db = AcquireDb::scratch().expect("scratch db");
     db.add_user("u1", "U", "user").await.expect("user seeds");

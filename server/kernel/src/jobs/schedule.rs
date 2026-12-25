@@ -7,11 +7,11 @@
 //! even a zero interval with instant failures still waits out the floor, so a
 //! broken seam burns log lines, never CPU.
 //!
-//! Randomness is a tiny self-contained splitmix64. The tree carries no RNG
-//! dependency and a loop timer does not need cryptographic randomness; tests
-//! seed it fixed and production seeds it from the clock.
+//! Randomness is a tiny self-contained splitmix64. A loop timer does not need
+//! cryptographic randomness; tests seed it fixed and production seeds it from
+//! the OS entropy source (`getrandom`).
 
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 
 /// Smallest gap the scheduler ever returns. Loops clamp their configured
 /// floor up to at least this so a zeroed config cannot spin.
@@ -146,7 +146,7 @@ impl Schedule {
 }
 
 /// Minimal splitmix64 for jitter draws. Deterministic per seed so tests can
-/// pin exact sequences; production seeds from the wall clock.
+/// pin exact sequences; production seeds from OS entropy.
 #[derive(Debug, Clone)]
 pub struct SplitMix64(u64);
 
@@ -156,15 +156,17 @@ impl SplitMix64 {
         Self(seed)
     }
 
-    /// Seed from the current wall clock. Two processes starting in the same
-    /// nanosecond still diverge on the first draw per loop, which is enough
-    /// spread for timer jitter.
+    /// Seed from OS entropy. Two processes starting at the same instant still
+    /// diverge on the first draw per loop, which is enough spread for timer
+    /// jitter without reading the wall clock.
     pub fn seed_from_time() -> u64 {
-        SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map(|span| span.as_nanos() as u64)
-            .unwrap_or(0x9E37_79B9_7F4A_7C15)
-            ^ (std::process::id() as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15)
+        let mut bytes = [0u8; 8];
+        let raw = if getrandom::fill(&mut bytes).is_ok() {
+            u64::from_ne_bytes(bytes)
+        } else {
+            0x9E37_79B9_7F4A_7C15
+        };
+        raw ^ (std::process::id() as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15)
     }
 
     /// Next raw output.
@@ -244,6 +246,13 @@ mod tests {
             floor.retry_delay(&mut rng, 100),
             Duration::from_secs(5 * 60),
             "floor: failures stack capped backoff, never spinning"
+        );
+
+        let seeds: std::collections::BTreeSet<u64> =
+            (0..8).map(|_| SplitMix64::seed_from_time()).collect();
+        assert!(
+            seeds.len() > 1,
+            "seed_from_time draws fresh entropy across calls"
         );
     }
 }

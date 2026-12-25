@@ -999,7 +999,8 @@ async fn jellyfin_pinned_reference_shapes() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn player_apps_send_only_proven_musicbrainz_ids() {
     use droppedneedle_library::tags::TagField;
-    use droppedneedle_library::tags::save::{TagEdit, save_tags};
+    use droppedneedle_library::tags::save::TagEdit;
+    use droppedneedle_library::test_support::save_tags;
 
     const TAG_RELEASE: &str = "0da3b3e3-1111-4444-8888-aaaaaaaaaaaa";
     const TAG_GROUP: &str = "b1392450-e666-3926-a536-22c65f834433";
@@ -4175,7 +4176,8 @@ async fn merged_artists_and_album_aliases_open_in_player_apps() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_artist_merged_by_its_musicbrainz_id_opens_in_player_apps() {
     use droppedneedle_library::tags::TagField;
-    use droppedneedle_library::tags::save::{TagEdit, save_tags};
+    use droppedneedle_library::tags::save::TagEdit;
+    use droppedneedle_library::test_support::save_tags;
 
     const ARTIST: &str = "aaaaaaaa-0000-4000-8000-000000000001";
     let rig = CompatApp::start("compat-converged-artist").await;

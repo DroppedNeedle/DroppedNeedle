@@ -885,33 +885,33 @@ impl RequestStore {
                         expected
                     ],
                 )?;
-                if changed > 0 && notifications.accepts(NotificationEventKind::RequestFailed) {
-                    if let Some(info) = tx
+                if changed > 0
+                    && notifications.accepts(NotificationEventKind::RequestFailed)
+                    && let Some(info) = tx
                         .prepare_cached(sql::REQUEST_NOTIFY_INFO.text())?
                         .query_row(params![&stored], sql::RequestNotifyInfo::read)
                         .optional()?
-                        && is_user_origin(&info.origin)
-                    {
-                        let recipients = active_requesters(tx, &stored)?;
-                        if !recipients.is_empty() {
-                            notifications.record(
-                                tx,
-                                NotificationEvent {
-                                    kind: NotificationEventKind::RequestFailed,
-                                    audience: NotificationAudience::Users(recipients),
-                                    dedupe_key: format!(
-                                        "request_failed:dispatch:{stored}:{completed_at}"
-                                    ),
-                                    payload: NotificationPayload {
-                                        artist: Some(info.artist_name),
-                                        title: Some(info.album_title),
-                                        track_title: info.track_title,
-                                        request_kind: Some(info.request_kind),
-                                        ..Default::default()
-                                    },
+                    && is_user_origin(&info.origin)
+                {
+                    let recipients = active_requesters(tx, &stored)?;
+                    if !recipients.is_empty() {
+                        notifications.record(
+                            tx,
+                            NotificationEvent {
+                                kind: NotificationEventKind::RequestFailed,
+                                audience: NotificationAudience::Users(recipients),
+                                dedupe_key: format!(
+                                    "request_failed:dispatch:{stored}:{completed_at}"
+                                ),
+                                payload: NotificationPayload {
+                                    artist: Some(info.artist_name),
+                                    title: Some(info.album_title),
+                                    track_title: info.track_title,
+                                    request_kind: Some(info.request_kind),
+                                    ..Default::default()
                                 },
-                            )?;
-                        }
+                            },
+                        )?;
                     }
                 }
                 Ok(changed > 0)

@@ -7,6 +7,9 @@ license.workspace = true
 description = "DroppedNeedle kernel: config, database, settings store, errors, events and jobs"
 publish = false
 
+[lints]
+workspace = true
+
 [dependencies]
 axum.workspace = true
 base64.workspace = true

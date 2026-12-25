@@ -10,6 +10,9 @@ publish = false
 [lib]
 doctest = false
 
+[lints]
+workspace = true
+
 [dependencies]
 axum = { version = "0.8", features = ["json", "query", "http1"] }
 serde_json = { version = "1", features = ["float_roundtrip"] }

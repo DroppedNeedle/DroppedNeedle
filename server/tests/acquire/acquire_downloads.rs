@@ -1238,7 +1238,8 @@ fn portishead(
 /// A held copy in `dir`: a library fixture tagged as track `track`.
 fn held_copy(dir: &std::path::Path, name: &str, fixture: &str, title: &str, track: u32) {
     use droppedneedle_library::tags::TagField;
-    use droppedneedle_library::tags::save::{TagEdit, save_tags};
+    use droppedneedle_library::tags::save::TagEdit;
+    use droppedneedle_library::test_support::save_tags;
     std::fs::create_dir_all(dir).expect("held dir");
     let path = dir.join(name);
     let source = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -3455,6 +3456,7 @@ async fn cancelled_task_during_enqueue_skips_client_and_emits_no_warn() {
     );
     // MockSlskd only inserts a peer bucket in `transfers` when POST /transfers/downloads/{peer}
     // is called; an empty list from GET /api/v0/transfers/downloads proves enqueue was never sent.
+    #[allow(clippy::disallowed_methods)] // Loopback mock inspection reads small JSON transfer list.
     let all_a_bytes = http
         .no_redirect()
         .get(format!("{}/api/v0/transfers/downloads", mock.base_url()))
@@ -3553,6 +3555,7 @@ async fn cancelled_task_during_enqueue_skips_client_and_emits_no_warn() {
     );
     // Verify POST /transfers/downloads/peer-1 really did run before abort (so Race B exercised
     // Journaled::AlreadyTerminal rather than the pre-enqueue check).
+    #[allow(clippy::disallowed_methods)] // Loopback mock inspection reads small JSON transfer list.
     let all_b_bytes = http
         .no_redirect()
         .get(format!("{}/api/v0/transfers/downloads", mock.base_url()))

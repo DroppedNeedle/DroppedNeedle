@@ -229,7 +229,7 @@ async fn a_rescan_of_unchanged_files_offers_nothing() {
     plant(&music, "Album/01.flac", "management_full.flac");
     plant(&music, "Album/02.mp3", "mp3_full_01.mp3");
     let joined_path = plant(&music, "Joined/03.flac", "flac_no_tags.flac");
-    droppedneedle_library::tags::save_tags(
+    droppedneedle_library::test_support::save_tags(
         &joined_path,
         &[
             droppedneedle_library::tags::TagEdit::new(
@@ -581,7 +581,8 @@ async fn a_rescan_offers_an_album_retagged_in_place() {
 #[tokio::test]
 async fn disc_folders_with_a_subtitle_hold_one_album() {
     use droppedneedle_library::tags::TagField;
-    use droppedneedle_library::tags::save::{TagEdit, save_tags};
+    use droppedneedle_library::tags::save::TagEdit;
+    use droppedneedle_library::test_support::save_tags;
 
     let scratch = ScratchDir::new("scan-disc-titles");
     let music = scratch.join("music");
@@ -627,7 +628,8 @@ async fn disc_folders_with_a_subtitle_hold_one_album() {
 #[tokio::test]
 async fn a_new_file_in_a_split_disc_folder_joins_its_siblings() {
     use droppedneedle_library::tags::TagField;
-    use droppedneedle_library::tags::save::{TagEdit, save_tags};
+    use droppedneedle_library::tags::save::TagEdit;
+    use droppedneedle_library::test_support::save_tags;
 
     let scratch = ScratchDir::new("scan-disc-split");
     let music = scratch.join("music");
@@ -3749,7 +3751,8 @@ async fn split_copies_of_one_edition_join_at_a_scan_end() {
     use droppedneedle_library::http::history::album_history_view;
     use droppedneedle_library::jobs::models::OperationError;
     use droppedneedle_library::tags::TagField;
-    use droppedneedle_library::tags::save::{TagEdit, save_tags};
+    use droppedneedle_library::tags::save::TagEdit;
+    use droppedneedle_library::test_support::save_tags;
 
     let dir = ScratchDir::new("copy-join");
     let music = dir.join("music");
@@ -4114,7 +4117,8 @@ impl CopyRig {
     /// when `ids`, else with its title and artist only.
     fn plant(&self, folder: &str, n: u16, ids: bool) -> String {
         use droppedneedle_library::tags::TagField;
-        use droppedneedle_library::tags::save::{TagEdit, save_tags};
+        use droppedneedle_library::tags::save::TagEdit;
+        use droppedneedle_library::test_support::save_tags;
         let rel = format!("{folder}/{n:02}.flac");
         let path = plant(&self.music, &rel, &format!("flac_full_0{n}.flac"));
         let tag = |field, value: String| TagEdit::new(field, vec![value]);
@@ -4244,7 +4248,7 @@ async fn an_undone_copy_join_holds_after_its_files_moved() {
     let from = rig.music.join(&copy_file);
     let to = rig.music.join(moved);
     std::fs::rename(&from, &to).expect("file moves");
-    droppedneedle_library::tags::save::save_tags(&to, &CopyRig::id_tags(2)).expect("tagged");
+    droppedneedle_library::test_support::save_tags(&to, &CopyRig::id_tags(2)).expect("tagged");
     rig.run(&format!(
         "UPDATE local_tracks SET relative_path = '{moved}', file_path = '{}', \
          path_hash = '{}' WHERE id = '{}'",
@@ -4439,7 +4443,8 @@ async fn a_joined_copy_takes_the_automatic_edition_undo_away() {
 async fn a_joined_copy_takes_the_edition_choice_undo_away() {
     use droppedneedle_library::identity::{Offer, Placed};
     use droppedneedle_library::tags::TagField;
-    use droppedneedle_library::tags::save::{TagEdit, save_tags};
+    use droppedneedle_library::tags::save::TagEdit;
+    use droppedneedle_library::test_support::save_tags;
 
     let dir = ScratchDir::new("copy-join-choice-undo");
     let music = dir.join("music");
@@ -9832,7 +9837,8 @@ impl ArtistRig {
         track_side: Side<'_>,
     ) {
         use droppedneedle_library::tags::TagField;
-        use droppedneedle_library::tags::save::{TagEdit, save_tags};
+        use droppedneedle_library::tags::save::TagEdit;
+        use droppedneedle_library::test_support::save_tags;
         let path = self.root.join(relative);
         if !path.exists() {
             plant(&self.root, relative, "management_full.flac");
@@ -13221,7 +13227,8 @@ impl ArtistRig {
         compilation: bool,
     ) {
         use droppedneedle_library::tags::TagField;
-        use droppedneedle_library::tags::save::{TagEdit, save_tags};
+        use droppedneedle_library::tags::save::TagEdit;
+        use droppedneedle_library::test_support::save_tags;
         let path = self.root.join(relative);
         if !path.exists() {
             plant(&self.root, relative, "flac_full_02.flac");

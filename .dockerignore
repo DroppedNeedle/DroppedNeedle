@@ -40,7 +40,7 @@ server/tests/
 server/tool/tests/
 server/openapi/
 server/deny.toml
-server/clock-outside-kernel.txt
+server/clippy.toml
 server/forget-coverage.txt
 server/size-budget.txt
 server/table-owners.txt

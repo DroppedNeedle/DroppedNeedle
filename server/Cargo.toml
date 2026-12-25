@@ -8,6 +8,16 @@ edition = "2024"
 rust-version = "1.100"
 license = "AGPL-3.0-or-later"
 
+[workspace.lints.clippy]
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
+todo = "deny"
+unimplemented = "deny"
+dbg_macro = "deny"
+disallowed_methods = "deny"
+undocumented_unsafe_blocks = "deny"
+
 [workspace.dependencies]
 droppedneedle-acquire = { path = "acquire", version = "3.5.0" }
 droppedneedle-auth = { path = "auth", version = "3.5.0" }
@@ -114,6 +124,9 @@ license.workspace = true
 
 [lib]
 doctest = false
+
+[lints]
+workspace = true
 
 [dependencies]
 droppedneedle-acquire.workspace = true

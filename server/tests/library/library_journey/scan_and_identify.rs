@@ -279,8 +279,9 @@ async fn library_management_placement_read_never_probes() {
 /// changes no artist row; undoing the run gives the row its old name back.
 #[tokio::test]
 async fn an_artist_renamed_by_a_managed_run_keeps_its_row() {
-    use droppedneedle_library::tags::save::{TagEdit, save_tags};
+    use droppedneedle_library::tags::save::TagEdit;
     use droppedneedle_library::tags::{TagField, read_fields};
+    use droppedneedle_library::test_support::save_tags;
 
     const ARTIST: &str = "10000000-0000-4000-8000-000000000005";
     let rig = Rig::start("lib-artist-rename").await;
@@ -1152,8 +1153,9 @@ async fn an_editions_tags_are_written_as_the_folders_profile_says() {
 #[tokio::test]
 async fn a_tagging_script_reads_the_files_values_and_writes_the_label() {
     use droppedneedle_library::management::settings::TAG_FILES_ONLY_PROFILE_ID as PICARD;
-    use droppedneedle_library::tags::save::{TagEdit, save_tags};
+    use droppedneedle_library::tags::save::TagEdit;
     use droppedneedle_library::tags::{TagField, read_fields};
+    use droppedneedle_library::test_support::save_tags;
 
     let rig = Rig::start("lib-script-reads").await;
     let app = &rig.app;
@@ -1869,7 +1871,8 @@ async fn a_file_moved_by_hand_keeps_its_ids() {
 #[tokio::test]
 async fn long_missing_album_is_not_taken_over() {
     use droppedneedle_library::tags::TagField;
-    use droppedneedle_library::tags::save::{TagEdit, save_tags};
+    use droppedneedle_library::tags::save::TagEdit;
+    use droppedneedle_library::test_support::save_tags;
 
     let rig = Rig::start("lib-no-takeover").await;
     let music = rig.app.config.root_app_dir.join("music");
@@ -2208,7 +2211,8 @@ async fn approve_first_candidate(library: &LibrarySetup, identify: &FakeProvider
 #[tokio::test(flavor = "multi_thread")]
 async fn a_removal_after_a_scan_changed_what_was_seen_moves_nothing() {
     use droppedneedle_library::tags::TagField;
-    use droppedneedle_library::tags::save::{TagEdit, save_tags};
+    use droppedneedle_library::tags::save::TagEdit;
+    use droppedneedle_library::test_support::save_tags;
 
     let rig = Rig::start("lib-remove-scanned").await;
     let app = &rig.app;
@@ -2430,8 +2434,9 @@ async fn an_album_removal_names_the_row_it_saw() {
 #[tokio::test]
 async fn undo_restores_values_no_new_edit_could_write() {
     use droppedneedle_library::publish::planner::PlanKind;
-    use droppedneedle_library::tags::save::{TagEdit, save_tags};
+    use droppedneedle_library::tags::save::TagEdit;
     use droppedneedle_library::tags::{TagField, read_fields};
+    use droppedneedle_library::test_support::save_tags;
 
     let (scratch, library, music) = bare_library("lib-undo-raw").await;
     let file = plant(&music, "album/01.flac", "management_full.flac");
@@ -2674,7 +2679,8 @@ async fn each_track_is_measured_once_until_its_file_changes() {
     use droppedneedle_library::loudness::{Pace, Sweep, TrackLevels};
     use droppedneedle_library::publish::planner::PlanKind;
     use droppedneedle_library::tags::TagField;
-    use droppedneedle_library::tags::save::{TagEdit, save_tags};
+    use droppedneedle_library::tags::save::TagEdit;
+    use droppedneedle_library::test_support::save_tags;
 
     let (scratch, library, music) = bare_library("lib-loudness").await;
     plant(&music, "One/LP/01.flac", "flac_full_01.flac");
@@ -3072,7 +3078,8 @@ async fn each_track_is_analysed_once_when_sound_analysis_is_on() {
     use droppedneedle_library::scan::{ScanKind, ScanRequest, ScanTrigger};
     use droppedneedle_library::sound::{Pace, SoundOutcome, SoundWaitReason, Sweep};
     use droppedneedle_library::tags::TagField;
-    use droppedneedle_library::tags::save::{TagEdit, save_tags};
+    use droppedneedle_library::tags::save::TagEdit;
+    use droppedneedle_library::test_support::save_tags;
 
     let (_scratch, library, music) = bare_library("lib-sound").await;
     // Tagged, so a file moved by hand continues its track.
@@ -4169,7 +4176,8 @@ async fn library_journey_undo_automatic_edition() {
     assert_eq!(before.0, "unmatched:AUTOMATIC_EDITION_UNDONE");
     {
         use droppedneedle_library::tags::TagField;
-        use droppedneedle_library::tags::save::{TagEdit, save_tags};
+        use droppedneedle_library::tags::save::TagEdit;
+        use droppedneedle_library::test_support::save_tags;
         save_tags(
             &music.join("album-r/01.flac"),
             &[TagEdit::verbatim(
@@ -4512,7 +4520,8 @@ async fn artist_duplicate_groups_list_open_and_dismiss() {
 /// MusicBrainz artist id when given, on both sides, and no release ids.
 fn tag_artist(file: &Path, album: &str, name: &str, sort: Option<&str>, id: Option<&str>) {
     use droppedneedle_library::tags::TagField;
-    use droppedneedle_library::tags::save::{TagEdit, save_tags};
+    use droppedneedle_library::tags::save::TagEdit;
+    use droppedneedle_library::test_support::save_tags;
     let one = |value: &str| vec![value.to_owned()];
     let maybe = |value: Option<&str>| value.map(one).unwrap_or_default();
     let edits = vec![
