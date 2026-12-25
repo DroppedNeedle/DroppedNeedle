@@ -190,7 +190,7 @@
 				{#if albumCount}<HomeSection
 						madeFrom="discover_shelf"
 						{section}
-						showConnectCard={false}
+						showFallback={false}
 					/>{/if}
 			</Card>
 		</div>

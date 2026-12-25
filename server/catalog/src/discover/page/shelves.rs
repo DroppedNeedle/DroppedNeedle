@@ -73,7 +73,6 @@ pub fn shelf(
         items,
         source,
         fallback_message: None,
-        connect_service: None,
         radio_seed_type: None,
         radio_seed_id: None,
     })

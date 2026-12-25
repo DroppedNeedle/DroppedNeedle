@@ -7,7 +7,6 @@
 	in the narrow and medium looks.
 -->
 <script lang="ts">
-	import { profilePath, settingsPath } from '$lib/features/settings/state/settingsPages';
 	import type {
 		AlbumRef,
 		ChartSection,
@@ -17,8 +16,6 @@
 	} from '$lib/features/discover/queries/types';
 	import type { Snippet } from 'svelte';
 	import { X, Check, Sparkles, Search } from 'lucide-svelte';
-	import JellyfinIcon from '$lib/media/icons/JellyfinIcon.svelte';
-	import ListenBrainzIcon from '$lib/media/icons/ListenBrainzIcon.svelte';
 	import SectionHead from '$lib/ui/SectionHead.svelte';
 	import PlaceMark from '$lib/features/album/components/PlaceMark.svelte';
 	import AddToLibraryButton from '$lib/features/library/components/AddToLibraryButton.svelte';
@@ -34,7 +31,6 @@
 	} from '$lib/utils/entityRoutes';
 	import { formatListenCount, formatListenedAt } from '$lib/utils/formatting';
 	import { libraryStore } from '$lib/stores/library';
-	import { authStore } from '$lib/stores/authStore.svelte';
 	import { EAGER_IMAGE_COUNT } from '$lib/media/lazyImage';
 	import ArtistImage from '$lib/media/ArtistImage.svelte';
 	import AlbumImage from '$lib/media/AlbumImage.svelte';
@@ -56,7 +52,7 @@
 
 	interface Props {
 		section: ChartSection;
-		showConnectCard?: boolean;
+		showFallback?: boolean;
 		headerLink?: string | null;
 		headerActions?: Snippet;
 		hideHeader?: boolean;
@@ -73,7 +69,7 @@
 
 	let {
 		section,
-		showConnectCard = true,
+		showFallback = true,
 		headerLink = null,
 		headerActions,
 		hideHeader = false,
@@ -112,20 +108,6 @@
 		const query = [track.artist_name, track.title].filter(Boolean).join(' ').trim();
 		return query ? withBasePath(`/search?q=${encodeURIComponent(query)}`) : null;
 	}
-
-	// Where the person connects the service a shelf waits on: their own
-	// listening accounts on the profile, a media server in the admin's
-	// settings. Null when they cannot connect it themselves.
-	const connect = $derived.by(() => {
-		switch (section.connect_service) {
-			case 'listenbrainz':
-				return { name: 'ListenBrainz', href: profilePath('my-listenbrainz') };
-			case 'jellyfin':
-				return authStore.isAdmin ? { name: 'Jellyfin', href: settingsPath('jellyfin') } : null;
-			default:
-				return null;
-		}
-	});
 
 	// Where a row of the narrow list opens: the album or artist, else a
 	// track's album here, its artist, or a search for it.
@@ -382,24 +364,13 @@
 		</SectionHead>
 	{/if}
 
-	{#if section.items.length === 0 && section.fallback_message && showConnectCard}
+	{#if section.items.length === 0 && section.fallback_message && showFallback}
 		<Card variant="bordered" class="border-dashed">
 			<div class="flex flex-col items-center gap-2 text-center">
 				<div class="mb-2">
-					{#if section.connect_service === 'listenbrainz'}
-						<ListenBrainzIcon class="h-5 w-5" />
-					{:else if section.connect_service === 'jellyfin'}
-						<JellyfinIcon class="h-5 w-5" />
-					{:else}
-						<Sparkles class="h-5 w-5" />
-					{/if}
+					<Sparkles class="h-5 w-5" />
 				</div>
 				<p class="text-muted text-sm">{section.fallback_message}</p>
-				{#if connect}
-					<Button variant="primary" size="sm" href={withBasePath(connect.href)} class="mt-2">
-						Connect {connect.name}
-					</Button>
-				{/if}
 			</div>
 		</Card>
 	{:else if section.type === 'genres'}

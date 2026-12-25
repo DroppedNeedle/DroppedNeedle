@@ -642,7 +642,6 @@ impl Builder<'_> {
                     items,
                     source: Some(source),
                     fallback_message: None,
-                    connect_service: None,
                     radio_seed_type: Some(RadioSeedKind::Artist),
                     radio_seed_id: Some(seed_mbid),
                 };

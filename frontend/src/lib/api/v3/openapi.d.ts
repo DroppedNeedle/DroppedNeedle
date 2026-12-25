@@ -17104,8 +17104,6 @@ export interface components {
         };
         /** @description A titled shelf of rows: the unit both home and discover render. */
         ChartSection: {
-            /** @description Service the user must connect for the full shelf, when gated. */
-            connect_service?: null | components["schemas"]["ShelfSource"];
             /** @description Explanation shown in place of rows when the shelf could not fill. */
             fallback_message?: string | null;
             /** @description Shelf rows. */

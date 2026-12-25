@@ -270,7 +270,6 @@ fn empty_shelf(title: &str, source: ListenSource, message: Option<String>) -> Ch
         items: Vec::new(),
         source: Some(source.into()),
         fallback_message: message,
-        connect_service: None,
         radio_seed_type: None,
         radio_seed_id: None,
     }
@@ -503,7 +502,6 @@ impl LiveRadio {
             items,
             source: Some(source.into()),
             fallback_message: None,
-            connect_service: None,
             radio_seed_type: Some(request.seed_type),
             radio_seed_id: Some(seed_id),
         })

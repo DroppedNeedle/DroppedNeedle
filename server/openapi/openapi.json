@@ -59624,17 +59624,6 @@
           "items"
         ],
         "properties": {
-          "connect_service": {
-            "oneOf": [
-              {
-                "type": "null"
-              },
-              {
-                "$ref": "#/components/schemas/ShelfSource"
-              }
-            ],
-            "description": "Service the user must connect for the full shelf, when gated."
-          },
           "fallback_message": {
             "type": [
               "string",

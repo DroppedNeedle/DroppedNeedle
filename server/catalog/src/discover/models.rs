@@ -172,9 +172,6 @@ pub struct ChartSection {
     /// Explanation shown in place of rows when the shelf could not fill.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fallback_message: Option<String>,
-    /// Service the user must connect for the full shelf, when gated.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub connect_service: Option<ShelfSource>,
     /// Radio seed kind, when the shelf is playable as radio.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub radio_seed_type: Option<RadioSeedKind>,
