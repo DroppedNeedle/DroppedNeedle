@@ -16,9 +16,15 @@ droppedneedle_kernel::sql! {
              created_at, upload_name, staging_dir) \
              VALUES (?1, ?2, ?3, 'processing', ?4, ?5, ?6)";
     /// Item `?1`, still to run, keeps `?3` of its files, `?2` of them, at
-    /// `?4`.
-    pub(super) KEEP_FILES = "UPDATE drop_import_items SET files_total = ?2, \
-             staging_paths = ?3, updated_at = ?4 WHERE id = ?1 AND status = 'processing'";
+    /// `?4`, on album `?5` (`?6` its title, `?7` its artist) when one song's
+    /// sound proved it.
+    pub(super) KEEP_PART = "UPDATE drop_import_items SET files_total = ?2, \
+             staging_paths = ?3, updated_at = ?4, release_group_mbid = ?5, album_title = ?6, \
+             artist_name = ?7 WHERE id = ?1 AND status = 'processing'";
+    /// A new processing item for part of a folder, as [`KEEP_PART`] writes one.
+    pub(super) INSERT_PART = "INSERT INTO drop_import_items (job_id, folder_name, status, \
+             files_total, staging_paths, updated_at, release_group_mbid, album_title, \
+             artist_name) VALUES (?1, ?2, 'processing', ?3, ?4, ?5, ?6, ?7, ?8)";
     /// Whether item `?1`'s folder was queued as several items.
     pub(super) SHARES_FOLDER = "SELECT EXISTS (SELECT 1 FROM drop_import_items i \
              JOIN drop_import_items o ON o.job_id = i.job_id \

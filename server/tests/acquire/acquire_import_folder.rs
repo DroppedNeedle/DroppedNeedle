@@ -1,11 +1,13 @@
 //! The import folder: an album copied in goes into the library with its
 //! cover and leaves the folder, as a local-only album when nothing
-//! identifies it; one whose files name two albums stays there, listed for
-//! admins only and never pruned; a folder still changing waits; a link is
-//! never followed and a folder overlapping the library imports nothing.
-//! Real landing port, publisher and catalog over one scratch database on a
-//! manual clock; MusicBrainz is a scripted release source.
+//! identifies it; a song no album names goes on the one its sound proves;
+//! what nothing places stays there, listed for admins only and never
+//! pruned; a folder still changing waits; a link is never followed and a
+//! folder overlapping the library imports nothing. Real landing port,
+//! publisher and catalog over one scratch database on a manual clock;
+//! MusicBrainz and AcoustID are scripted.
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -21,19 +23,27 @@ use droppedneedle_acquire::landing::library::LibraryLanding;
 use droppedneedle_acquire::landing::ports::{
     ImportFile, ImportOrigin, ImportRequest, LandingLibrary as _,
 };
+use droppedneedle_acquire::target::lookup::{AlbumRelease, AlbumTrack, ReleaseCandidate};
 use droppedneedle_auth::session::store::SessionKind;
 use droppedneedle_auth::{Role, User};
 use droppedneedle_kernel::runtime_config::sections::ImportFolder;
 use droppedneedle_kernel::runtime_config::{ConfigStore, Crypto};
 use droppedneedle_kernel::test_support::ManualClock;
+use droppedneedle_library::identify::models::LocalTrackFacts;
+use droppedneedle_library::identify::sources::{
+    AcoustIdUnavailable, AudioMatches, FingerprintSource, HeardFiles,
+};
 use droppedneedle_library::import::SidecarSource;
 use droppedneedle_library::matching::{CreditedArtist, Release, ReleaseMedium, ReleaseTrack};
 use droppedneedle_library::scan::EffectivePolicy;
 use droppedneedle_library::tags::TagField;
 use droppedneedle_library::tags::save::TagEdit;
 use droppedneedle_library::test_support::save_tags;
+use droppedneedle_providers::RequestPriority;
+use futures_util::future::BoxFuture;
 
 use crate::common::ScratchDir;
+use crate::common::acquire::FixedAlbums;
 use crate::common::auth::{AuthRig, test_principal};
 use crate::common::library::{every_priority, library_at};
 use crate::common::probe::Probe as _;
@@ -82,6 +92,34 @@ fn release() -> Release {
             })
             .collect(),
         ..Release::default()
+    }
+}
+
+/// AcoustID hearing one recording in each file it is told of, by file name.
+struct Hears(HashMap<&'static str, String>);
+
+impl FingerprintSource for Hears {
+    fn identify<'a>(
+        &'a self,
+        _tracks: &'a [LocalTrackFacts],
+        _priority: RequestPriority,
+    ) -> BoxFuture<'a, Result<AudioMatches, AcoustIdUnavailable>> {
+        Box::pin(async { Ok(AudioMatches::default()) })
+    }
+
+    fn identify_files<'a>(
+        &'a self,
+        files: &'a [(String, PathBuf)],
+        _priority: RequestPriority,
+    ) -> BoxFuture<'a, HeardFiles> {
+        let heard = files
+            .iter()
+            .filter_map(|(id, path)| {
+                let recording = self.0.get(path.file_name()?.to_str()?)?;
+                Some((id.clone(), vec![recording.clone()]))
+            })
+            .collect();
+        Box::pin(async move { Ok(heard) })
     }
 }
 
@@ -137,6 +175,17 @@ struct Rig {
 
 impl Rig {
     async fn new() -> Self {
+        Self::hearing(vec![release()], HashMap::new(), Arc::default()).await
+    }
+
+    /// A rig whose MusicBrainz knows `releases` to match files to and
+    /// `albums` to look a song's album up in, and whose AcoustID hears
+    /// `heard` ([`Hears`]).
+    async fn hearing(
+        releases: Vec<Release>,
+        heard: HashMap<&'static str, String>,
+        albums: Arc<FixedAlbums>,
+    ) -> Self {
         let scratch = AcquireDb::scratch().expect("scratch db");
         let clock = Arc::new(ManualClock::at(1_800_000_000_000));
         let db = AcquireDb::new(scratch.db().clone(), clock.clone());
@@ -152,7 +201,8 @@ impl Rig {
             .settings(config.clone())
             .build()
             .await;
-        let (library, _) = library_at(&platform);
+        let (mut library, _) = library_at(&platform);
+        library.imports.fingerprints = Arc::new(Hears(heard));
         let music = dir.join("music");
         std::fs::create_dir_all(&music).expect("music root");
         library
@@ -166,14 +216,15 @@ impl Rig {
         let auth = AuthRig::on(&platform);
         let port = Arc::new(LibraryLanding::new(
             &library,
-            every_priority(Arc::new(FixedReleases::one(release()))),
+            every_priority(Arc::new(FixedReleases(releases))),
         ));
-        let acquire = crate::common::bundles::acquire_landing_at(
+        let acquire = crate::common::bundles::acquire_knowing(
             &auth.platform,
             auth.deps.clone(),
             &library,
             &crate::common::bundles::collections_at(&auth.platform).stores,
             port.clone(),
+            albums,
         );
         let import = ScratchDir::new("import-folder");
         let rig = Self {
@@ -532,6 +583,182 @@ async fn a_folder_of_several_albums_goes_in_album_by_album() {
         .collect();
     left.sort();
     assert_eq!(left, ["cover.jpg", "d.flac"]);
+}
+
+/// A song with no album tag goes in on the album its sound and its tags
+/// prove together: the one the library already has first, else its artist's
+/// own. One whose title is another song's, whose length is another
+/// version's, or that only a compilation carries, is held with the others,
+/// and none is while MusicBrainz does not answer for one of them.
+#[tokio::test]
+async fn a_loose_song_goes_on_the_album_its_sound_proves() {
+    let recording = |n: u32| format!("7d0b7a1e-0000-4000-8000-0000000004{n:02}");
+    let mbid = |n: u32| format!("7d0b7a1e-0000-4000-8000-0000000005{n:02}");
+    let mut third = release();
+    third.id = mbid(1);
+    third.release_group_id = mbid(2);
+    third.title = "Third".to_owned();
+    third.tracks.truncate(1);
+    third.media[0].track_count = 1;
+    third.tracks[0].id = mbid(3);
+    third.tracks[0].recording_id = recording(5);
+    third.tracks[0].title = "Strangers".to_owned();
+
+    let on = |release: &str, group: &str, secondary: &[&str], date: &str| ReleaseCandidate {
+        id: release.to_owned(),
+        status: Some("Official".to_owned()),
+        date: Some(date.to_owned()),
+        release_group_mbid: group.to_owned(),
+        primary_type: Some("Album".to_owned()),
+        secondary_types: secondary.iter().map(|kind| (*kind).to_owned()).collect(),
+    };
+    let listing = |id: &str, group: &str, title: &str, songs: &[(&str, u32, Option<f64>)]| {
+        let release = AlbumRelease {
+            id: id.to_owned(),
+            title: title.to_owned(),
+            release_group_mbid: group.to_owned(),
+            artist: "Portishead".to_owned(),
+            various_artists: false,
+            year: None,
+            barcode: None,
+            tracks: songs
+                .iter()
+                .zip(1..)
+                .map(|((title, n, seconds), position)| AlbumTrack {
+                    disc: 1,
+                    position,
+                    title: (*title).to_owned(),
+                    duration_seconds: *seconds,
+                    recording_mbid: recording(*n),
+                    release_track_mbid: String::new(),
+                    isrcs: Vec::new(),
+                })
+                .collect(),
+        };
+        (id.to_owned(), release)
+    };
+    let (early, early_group, hits, hits_group) = (mbid(4), mbid(5), mbid(6), mbid(7));
+    let albums = Arc::new(FixedAlbums {
+        recordings: HashMap::from([
+            (
+                recording(1),
+                vec![
+                    on(&early, &early_group, &[], "1990"),
+                    on(RELEASE, GROUP, &[], "1994"),
+                ],
+            ),
+            (
+                recording(5),
+                vec![
+                    on(&hits, &hits_group, &["Compilation"], "1990"),
+                    on(&third.id, &third.release_group_id, &[], "2008"),
+                ],
+            ),
+            (
+                recording(6),
+                vec![on(&hits, &hits_group, &["Compilation"], "1990")],
+            ),
+            (recording(7), vec![on(&early, &early_group, &[], "1990")]),
+            (recording(8), vec![on(&early, &early_group, &[], "1990")]),
+        ]),
+        releases: HashMap::from([
+            listing(RELEASE, GROUP, "Dummy", &[("Sour Times", 1, Some(0.3))]),
+            listing(
+                &third.id,
+                &third.release_group_id,
+                "Third",
+                &[("Strangers", 5, None)],
+            ),
+            listing(
+                &hits,
+                &hits_group,
+                "Hits",
+                &[("Strangers", 5, None), ("Numb", 6, None)],
+            ),
+            listing(
+                &early,
+                &early_group,
+                "Early",
+                &[
+                    ("Sour Times", 1, Some(0.3)),
+                    ("Roads", 7, None),
+                    ("Biscuit", 8, Some(200.0)),
+                ],
+            ),
+        ]),
+        unanswered: Some(recording(5)).into(),
+        ..FixedAlbums::default()
+    });
+    let heard = HashMap::from([
+        ("sour.flac", recording(1)),
+        ("strangers.flac", recording(5)),
+        ("numb.flac", recording(6)),
+        ("other title.flac", recording(7)),
+        ("other length.flac", recording(8)),
+    ]);
+    let rig = Rig::hearing(vec![release(), third], heard, albums.clone()).await;
+    tagged(
+        &rig.import.join("Dummy/01.flac"),
+        "flac_full_01.flac",
+        "Dummy",
+        "Mysterons",
+        1,
+    );
+    rig.pass_after_quiet().await;
+    assert!(
+        rig.music
+            .join("Portishead/Dummy/0101 Mysterons.flac")
+            .is_file()
+    );
+
+    for (name, title) in [
+        ("sour.flac", "Sour Times"),
+        ("strangers.flac", "Strangers"),
+        ("numb.flac", "Numb"),
+        ("other title.flac", "Glory Box"),
+        ("other length.flac", "Biscuit"),
+        ("unheard.flac", "Mourning Air"),
+    ] {
+        let path = rig.import.join("Loose").join(name);
+        tagged(&path, "flac_full_02.flac", "", title, 0);
+    }
+    rig.pass_after_quiet().await;
+    let listed = rig.acquire.held.list(&admin(), None, None, false).await;
+    assert!(
+        listed.expect("held list").is_empty(),
+        "an outage holds none"
+    );
+    *albums.unanswered.lock().expect("outage") = None;
+    rig.pass().await;
+
+    for placed in [
+        "Portishead/Dummy/0102 Sour Times.flac",
+        "Portishead/Third/0101 Strangers.flac",
+    ] {
+        assert!(rig.music.join(placed).is_file(), "{placed}");
+    }
+    let listed = rig
+        .acquire
+        .held
+        .list(&admin(), None, None, false)
+        .await
+        .expect("held list");
+    assert_eq!(listed.len(), 1, "one entry holds the rest: {listed:?}");
+    let mut waiting: Vec<&str> = listed[0]
+        .files
+        .iter()
+        .map(|file| file.path.as_str())
+        .collect();
+    waiting.sort_unstable();
+    assert_eq!(
+        waiting,
+        [
+            "Loose/numb.flac",
+            "Loose/other length.flac",
+            "Loose/other title.flac",
+            "Loose/unheard.flac",
+        ]
+    );
 }
 
 /// An album folder whose files keep changing is not taken until they have

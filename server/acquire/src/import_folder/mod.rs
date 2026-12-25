@@ -13,8 +13,12 @@
 //!
 //! A folder that is not one album (nothing identifies it, some of its songs
 //! are tagged with another album than the one found, or it holds over 60
-//! audio files) runs as one item per album tag and album artist. Its
-//! untagged files are held together and its sidecars stay.
+//! audio files) runs as one item per album tag and album artist, and its
+//! sidecars stay. An untagged song becomes an item of its own only when
+//! AcoustID's recording and its title, artist and measured length agree on
+//! one release ([`crate::target::Targets::album_of_song`]): one the library
+//! has, else the artist's own album, EP or single, never one of a secondary
+//! type, a bootleg or a draw. The rest are held together.
 //!
 //! The albums waiting are drop import's own item rows, which this loop is
 //! the one reader of: a wait on MusicBrainz, AcoustID, the library or a

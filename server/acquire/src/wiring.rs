@@ -297,6 +297,7 @@ fn drop_imports(
     events: &EventHub,
     flows: &FlowsBundle,
     site: Arc<ImportSite>,
+    targets: Arc<Targets>,
 ) -> Arc<DropImports> {
     Arc::new(DropImports::new(
         DropStore::new(db.clone()),
@@ -306,6 +307,7 @@ fn drop_imports(
         flows.ticks.clone(),
         flows.ledger.clone(),
         site,
+        targets,
     ))
 }
 
@@ -1044,6 +1046,7 @@ impl AcquireSetup {
             &events,
             &core.flows,
             site.clone(),
+            clients.targets().clone(),
         );
         let held = Arc::new(HeldService::new(
             core.journal.clone(),

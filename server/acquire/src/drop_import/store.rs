@@ -16,6 +16,7 @@ use super::sql;
 use crate::db::{AcquireDb, ms_from_secs_f64 as ms, secs_f64_from_ms as secs};
 use crate::held::store::{EntryOrigin, GroupKey, HeldRows, NewEntry, NewFile};
 use crate::reason::Reason;
+use crate::target::SongAlbum;
 use droppedneedle_library::holdings::Holder;
 use serde::Serialize;
 use utoipa::ToSchema;
@@ -121,6 +122,15 @@ pub struct ItemRecord {
     /// names them below the import folder, and keeps the ones that went in
     /// once settled, until they have left the folder.
     pub staging_paths: Vec<String>,
+}
+
+/// Part of an import-folder folder, run as an item of its own.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FolderPart {
+    /// Its files, below the import folder.
+    pub files: Vec<String>,
+    /// The album one song's sound proved it belongs on.
+    pub album: Option<SongAlbum>,
 }
 
 /// Store failure: the database could not be read or written. The text
@@ -336,27 +346,42 @@ impl DropStore {
     }
 
     /// Queue import-folder item `item`, still to run, as one item for each
-    /// of `parts` (its files, below the folder), in one transaction: it
-    /// keeps the first part, and the others follow it.
+    /// of `parts`, in one transaction: it keeps the first part, and the
+    /// others follow it.
     pub async fn split_folder_item(
         &self,
         item: &ItemRecord,
-        parts: Vec<Vec<String>>,
+        parts: Vec<FolderPart>,
     ) -> Result<(), StoreError> {
         let item = item.clone();
         let clock = self.db.clock().clone();
         self.db
             .write_background("drop_import.split_folder_item", move |tx| {
                 let at = clock.now_ms();
-                for (index, files) in parts.iter().enumerate() {
+                for (index, FolderPart { files, album }) in parts.iter().enumerate() {
                     let total = i64::try_from(files.len()).unwrap_or(i64::MAX);
                     let files = serde_json::to_string(files).unwrap_or_else(|_| "[]".to_owned());
+                    let group = album.as_ref().map(|album| &album.release_group_mbid);
+                    let title = album.as_ref().map(|album| &album.title);
+                    let artist = album.as_ref().map(|album| &album.artist);
                     if index == 0 {
-                        tx.execute(sql::KEEP_FILES.text(), params![item.id, total, files, at])?;
+                        tx.execute(
+                            sql::KEEP_PART.text(),
+                            params![item.id, total, files, at, group, title, artist],
+                        )?;
                     } else {
                         tx.execute(
-                            sql::INSERT_ITEM.text(),
-                            params![item.job_id, item.folder_name, total, files, at],
+                            sql::INSERT_PART.text(),
+                            params![
+                                item.job_id,
+                                item.folder_name,
+                                total,
+                                files,
+                                at,
+                                group,
+                                title,
+                                artist
+                            ],
                         )?;
                     }
                 }

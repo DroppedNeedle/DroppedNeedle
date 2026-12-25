@@ -83,6 +83,38 @@ pub fn release_order(
     out
 }
 
+/// The releases a song nobody asked for may go on: the artist's official
+/// albums, EPs and singles, never one of a secondary type (a compilation,
+/// a live set). None when the best kind's earliest date is a draw between
+/// two release groups.
+pub fn own_releases(candidates: &[ReleaseCandidate]) -> HashSet<&str> {
+    let own: Vec<(&ReleaseCandidate, _)> = candidates
+        .iter()
+        .filter_map(|candidate| {
+            let (official, _, primary, secondary, date, _) = recording_release_group_rank(
+                candidate.status.as_deref(),
+                &candidate.secondary_types,
+                candidate.primary_type.as_deref(),
+                candidate.date.as_deref(),
+                &candidate.release_group_mbid,
+            );
+            (official == 0 && secondary == 0 && primary < 3).then_some((candidate, (primary, date)))
+        })
+        .collect();
+    let best = own.iter().map(|(_, rank)| rank).min();
+    let groups: HashSet<&str> = own
+        .iter()
+        .filter(|(_, rank)| Some(rank) == best)
+        .map(|(candidate, _)| candidate.release_group_mbid.as_str())
+        .collect();
+    if groups.len() > 1 {
+        return HashSet::new();
+    }
+    own.iter()
+        .map(|(candidate, _)| candidate.id.as_str())
+        .collect()
+}
+
 /// Distinct release groups worth checking for a library edition, best
 /// ranked first.
 pub fn groups_to_check(candidates: &[ReleaseCandidate]) -> Vec<String> {
@@ -159,5 +191,25 @@ mod tests {
             .map(|(id, _)| id)
             .collect();
         assert_eq!(order, ["wire-08", "bootleg"]);
+    }
+
+    #[test]
+    fn a_song_nobody_asked_for_goes_on_its_artists_own_release_or_nowhere() {
+        let mut bootleg = candidate("bootleg", "g-boot", "Album", &[]);
+        bootleg.status = Some("Bootleg".to_owned());
+        let mut candidates = vec![
+            bootleg,
+            candidate("comp", "g-comp", "Album", &["Compilation"]),
+            candidate("single", "g-single", "Single", &[]),
+            candidate("album", "g-album", "Album", &[]),
+            candidate("deluxe", "g-album", "Album", &[]),
+        ];
+        assert_eq!(
+            own_releases(&candidates),
+            HashSet::from(["single", "album", "deluxe"])
+        );
+        candidates.push(candidate("twin", "g-twin", "Album", &[]));
+        assert!(own_releases(&candidates).is_empty(), "a draw picks neither");
+        assert!(own_releases(&candidates[..2]).is_empty());
     }
 }
