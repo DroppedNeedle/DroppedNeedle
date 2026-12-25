@@ -477,6 +477,56 @@ fn canonical_artist_idx_and_collab_tokens_preserve_identity_and_diversity() {
             "Concrete",
             &[0.97, 0.243, 0.0, 0.0, 0.0, 0.0],
         ),
+        // Whitespace-only credit arriving between VA collab and solo album must NOT
+        // clobber the placeholder or prevent later upgrade to canonical "Poppy".
+        custom_row(
+            "collab_ws_between",
+            "al_va2",
+            Some("ar_poppy"),
+            "   ",
+            "ar_va",
+            "Various Artists",
+            "Whitespace Interlude",
+            &[0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0],
+        ),
+        // VA-collab-only artist with `artist_canonical_name = Some("Soloist")` and NO
+        // solo album must still store canonical "Soloist" immediately.
+        {
+            let mut row = custom_row(
+                "va_only_canon",
+                "al_va3",
+                Some("ar_va_only"),
+                "Host; Soloist",
+                "ar_va",
+                "Various Artists",
+                "VA Canon Feature",
+                &[0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.99],
+            );
+            row.artist_canonical_name = Some("Soloist".to_owned());
+            row
+        },
+        // Artist first seen with blank album_artist_name recovers when a later canonical
+        // display name arrives.
+        custom_row(
+            "blank_first",
+            "al_blank",
+            Some("ar_blank_recover"),
+            "",
+            "ar_blank_recover",
+            "",
+            "Blank Track",
+            &[0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.98],
+        ),
+        custom_row(
+            "blank_recovered",
+            "al_blank2",
+            Some("ar_blank_recover"),
+            "Recovered Name",
+            "ar_blank_recover",
+            "Recovered Name",
+            "Recovered Track",
+            &[0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.97],
+        ),
         custom_row(
             "solo_poppy_dup",
             "al_p1",
@@ -585,11 +635,24 @@ fn canonical_artist_idx_and_collab_tokens_preserve_identity_and_diversity() {
     let solo_poppy = index.track("solo_poppy_dup").unwrap();
 
     // 1. Canonical 1-to-1 primary artist identity across solo and collab tracks sharing local_artist_id,
-    //    AND canonical display name upgraded cleanly from "BABYMETAL; Poppy" to "Poppy".
+    //    AND canonical display name upgraded cleanly from "BABYMETAL; Poppy" to "Poppy",
+    //    immune to whitespace rows, VA-only `artist_canonical_name`, and initial blank names.
     assert_eq!(
         index.artist(solo_poppy.artist_idx).name,
         "Poppy",
-        "solo album must upgrade canonical artist:<id> display name from earlier VA collab credit"
+        "solo album must upgrade canonical artist:<id> display name even after a whitespace credit"
+    );
+    let va_only = index.track("va_only_canon").unwrap();
+    assert_eq!(
+        index.artist(va_only.artist_idx).name,
+        "Soloist",
+        "VA-collab-only track with artist_canonical_name must store canonical display name directly"
+    );
+    let recovered = index.track("blank_recovered").unwrap();
+    assert_eq!(
+        index.artist(recovered.artist_idx).name,
+        "Recovered Name",
+        "artist first interned with empty name must recover once a canonical display name arrives"
     );
     assert_eq!(
         index.artist_key_of(collab_same),

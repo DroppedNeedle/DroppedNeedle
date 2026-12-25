@@ -203,41 +203,13 @@ impl SoundIndex {
         id
     }
 
-    fn intern_artist(
-        &mut self,
-        key: String,
-        name: String,
-        mbid: Option<String>,
-        pre_tokens: Option<Vec<String>>,
-        canonical: bool,
-    ) -> u32 {
-        if let Some(&idx) = self.artist_at.get(&key) {
-            let slot = idx as usize;
-            if self.artists[slot].mbid.is_none() && mbid.is_some() {
-                self.artists[slot].mbid = mbid;
-            }
-            // Upgrade an earlier non-canonical multi-token collab placeholder once a
-            // canonical artist display name (from `local_artists` or a solo credit) arrives.
-            if canonical && !name.is_empty() && artist_tokens(&self.artists[slot].name).len() > 1 {
-                let parsed = pre_tokens.unwrap_or_else(|| artist_tokens(&name));
-                let mut token_ids = if parsed.is_empty() {
-                    vec![self.intern_token(key)]
-                } else {
-                    parsed
-                        .into_iter()
-                        .map(|tok| self.intern_token(tok))
-                        .collect()
-                };
-                token_ids.sort_unstable();
-                token_ids.dedup();
-                self.artists[slot].name = name;
-                self.artists[slot].token_ids = token_ids;
-            }
-            return idx;
+    fn artist_token_ids(&mut self, key: &str, name: &str, first_token_only: bool) -> Vec<u32> {
+        let mut parsed = artist_tokens(name);
+        if first_token_only && parsed.len() > 1 {
+            parsed.truncate(1);
         }
-        let parsed = pre_tokens.unwrap_or_else(|| artist_tokens(&name));
         let mut token_ids = if parsed.is_empty() {
-            vec![self.intern_token(key.clone())]
+            vec![self.intern_token(key.to_owned())]
         } else {
             parsed
                 .into_iter()
@@ -246,6 +218,37 @@ impl SoundIndex {
         };
         token_ids.sort_unstable();
         token_ids.dedup();
+        token_ids
+    }
+
+    fn intern_artist(
+        &mut self,
+        key: String,
+        name: String,
+        mbid: Option<String>,
+        first_token_only: bool,
+        canonical: bool,
+    ) -> u32 {
+        if let Some(&idx) = self.artist_at.get(&key) {
+            let slot = idx as usize;
+            if self.artists[slot].mbid.is_none() && mbid.is_some() {
+                self.artists[slot].mbid = mbid;
+            }
+            // Upgrade an earlier blank or non-canonical collab placeholder once a
+            // non-empty canonical display name (or any non-empty name over blank) arrives.
+            if !self.artists[slot].canonical && !name.trim().is_empty() {
+                let replace = canonical || self.artists[slot].name.trim().is_empty();
+                if replace {
+                    let token_ids = self.artist_token_ids(&key, &name, first_token_only);
+                    self.artists[slot].name = name;
+                    self.artists[slot].token_ids = token_ids;
+                    self.artists[slot].canonical = canonical;
+                }
+            }
+            return idx;
+        }
+        let has_name = !name.trim().is_empty();
+        let token_ids = self.artist_token_ids(&key, &name, first_token_only);
         let idx = self.artists.len() as u32;
         self.artist_at.insert(key.clone(), idx);
         self.artists.push(SoundArtist {
@@ -253,6 +256,7 @@ impl SoundIndex {
             name,
             mbid,
             token_ids,
+            canonical: canonical && has_name,
         });
         idx
     }
@@ -340,18 +344,11 @@ impl SoundIndex {
 
         // Intern the canonical album artist first so its `local_artists.display_name`
         // initializes `artist:<id>` whenever a track artist shares that id.
-        let album_artist_key = format!("artist:{}", row.album_artist_id);
-        let album_artist_tokens = artist_tokens(&row.album_artist_name);
-        let album_base_tokens = if album_artist_tokens.len() > 1 {
-            vec![album_artist_tokens[0].clone()]
-        } else {
-            album_artist_tokens
-        };
         let album_artist_idx = self.intern_artist(
-            album_artist_key,
+            format!("artist:{}", row.album_artist_id),
             row.album_artist_name,
             clean_mbid(row.album_artist_mbid),
-            Some(album_base_tokens),
+            true,
             true,
         );
 
@@ -359,40 +356,27 @@ impl SoundIndex {
         let canonical_track_name = row
             .artist_canonical_name
             .filter(|name| !name.trim().is_empty());
-        let (track_artist_key, track_artist_display, track_base_tokens, track_is_canonical) =
+        let (track_artist_key, track_artist_display, track_first_only, track_is_canonical) =
             match &row.artist_id {
                 Some(id) => {
                     // Keep `artist:<id>` strictly canonical: prefer `local_artists.display_name`
                     // from `tar` so collab credits on VA/other albums never pollute solo artist
                     // names or tokens regardless of row order.
                     if let Some(canon) = canonical_track_name {
-                        let canon_tokens = artist_tokens(&canon);
-                        let base = if canon_tokens.len() > 1 {
-                            vec![canon_tokens[0].clone()]
-                        } else {
-                            canon_tokens
-                        };
-                        (format!("artist:{id}"), canon, base, true)
-                    } else if track_tokens.len() > 1 {
-                        (
-                            format!("artist:{id}"),
-                            row.artist_name.clone(),
-                            vec![track_tokens[0].clone()],
-                            false,
-                        )
+                        (format!("artist:{id}"), canon, true, true)
                     } else {
                         (
                             format!("artist:{id}"),
                             row.artist_name.clone(),
-                            track_tokens.clone(),
                             true,
+                            track_tokens.len() <= 1,
                         )
                     }
                 }
                 None => (
                     format!("name:{}", artist_name_key(&row.artist_name)),
                     row.artist_name.clone(),
-                    track_tokens.clone(),
+                    false,
                     track_tokens.len() <= 1,
                 ),
             };
@@ -401,7 +385,7 @@ impl SoundIndex {
             track_artist_key,
             track_artist_display,
             track_artist_mbid,
-            Some(track_base_tokens),
+            track_first_only,
             track_is_canonical,
         );
         let mut track_token_ids: Vec<u32> = if track_tokens.is_empty() {

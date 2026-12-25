@@ -521,6 +521,10 @@ pub struct SoundArtist {
     /// Interned normalized artist token ids split on `;` and featuring markers
     /// (never `&`) so collaborations share tokens with solo credits.
     pub(crate) token_ids: Vec<u32>,
+    /// True once `name` holds a non-empty canonical single-artist display name
+    /// (from `local_artists.display_name` or a solo credit), skipping repeat
+    /// upgrade checks and token parsing on cache hits.
+    pub(crate) canonical: bool,
 }
 
 /// Interned album entry inside [`super::SoundIndex`].
