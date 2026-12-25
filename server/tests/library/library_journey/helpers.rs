@@ -145,14 +145,13 @@ impl Rig {
                 |row| row.get(0),
             )
             .expect("owner");
-        let identification = self.app.state().library_services.identification.clone();
+        let setup = self.app.state().library_services.setup.clone();
         let album = album.to_owned();
         tokio::task::spawn_blocking(move || {
-            identification.enqueue_identify(&album, IdentifyKind::Manual, &owner)
+            enqueue_identify(&setup, &album, IdentifyKind::Manual, &owner);
         })
         .await
-        .expect("enqueue joins")
-        .expect("identification queued");
+        .expect("enqueue joins");
     }
 
     /// Write the album's edition tags into its files as `headers`, the way
@@ -2996,4 +2995,38 @@ impl ManagedLibrary {
         let (_, items) = self.preview(SelectionKind::Roots, &["music"], key).await;
         items.iter().any(|item| item.album_id == album)
     }
+}
+
+/// Queue one catalog album for identification on the foreground lane.
+pub(super) fn enqueue_identify(
+    library: &LibrarySetup,
+    album_id: &str,
+    kind: droppedneedle_library::identify::models::IdentifyKind,
+    user_id: &str,
+) -> droppedneedle_library::identify::models::IdentifyJob {
+    assert!(
+        library
+            .identify_store
+            .album_facts(album_id)
+            .expect("album facts")
+            .is_some(),
+        "album {album_id} not in catalog"
+    );
+    let revision = library
+        .identify_store
+        .input_revision(album_id)
+        .expect("input revision");
+    let job_id = library.ids.new_id();
+    library
+        .identify
+        .enqueue_album(
+            &job_id,
+            album_id,
+            kind,
+            &revision,
+            Some(user_id),
+            library.clock.now_ms_u64(),
+            droppedneedle_kernel::db::Lane::Foreground,
+        )
+        .expect("identification queued")
 }

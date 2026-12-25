@@ -3,10 +3,7 @@
 use std::sync::Arc;
 
 use droppedneedle_kernel::clock::Clock;
-use droppedneedle_kernel::db::Lane;
-use droppedneedle_kernel::ids::IdGenerator;
 
-use super::identify::models::{IdentifyJob, IdentifyKind};
 use super::identify::service::IdentifyService;
 use super::identify::sqlite::SqliteIdentifyStore;
 use super::settings::LibrarySettings;
@@ -56,7 +53,6 @@ pub struct Identification {
     pub(crate) identify_store: Arc<SqliteIdentifyStore>,
     pub(crate) identify: Arc<IdentifyService>,
     pub(crate) settings: LibrarySettings,
-    pub(crate) ids: Arc<dyn IdGenerator>,
     pub(crate) clock: Arc<dyn Clock>,
 }
 
@@ -80,30 +76,5 @@ impl Identification {
             Ok(Err(error)) => tracing::warn!(%error, "identify jobs not requeued at startup"),
             Err(error) => tracing::warn!(%error, "identify job recovery did not run"),
         }
-    }
-
-    /// Enqueue one catalog album (a `local_albums.id`) for
-    /// identification. An album the catalog does not hold is a 404; a
-    /// live job on the same album revision comes back instead of a twin.
-    pub fn enqueue_identify(
-        &self,
-        album_id: &str,
-        kind: IdentifyKind,
-        user_id: &str,
-    ) -> Result<IdentifyJob, ServiceError> {
-        if self.identify_store.album_facts(album_id)?.is_none() {
-            return Err(ServiceError::NotFound);
-        }
-        let revision = self.identify_store.input_revision(album_id)?;
-        let job_id = self.ids.new_id();
-        Ok(self.identify.enqueue_album(
-            &job_id,
-            album_id,
-            kind,
-            &revision,
-            Some(user_id),
-            self.clock.now_ms_u64(),
-            Lane::Foreground,
-        )?)
     }
 }

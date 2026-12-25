@@ -1145,7 +1145,6 @@ impl LibrarySetup {
             identify_store: identify_store.clone(),
             identify: identify.clone(),
             settings: settings.clone(),
-            ids: platform.ids.clone(),
             clock: platform.clock.clone(),
         };
         let publishing = Publishing {

@@ -536,17 +536,6 @@ fn repel_overlaps(xs: &mut [f32], ys: &mut [f32]) {
     }
 }
 
-/// Build and filter the 2D map by `allow`, pack compact parallel arrays, and
-/// compute caller-visible TF-IDF region labels.
-#[must_use]
-pub fn project_for_caller(index: &SoundIndex, allow: &AlbumAllow) -> SoundMapProjection {
-    if allow.is_empty() {
-        return empty_projection(index.analysis_version());
-    }
-    let map = AlbumMap2D::build(index);
-    project_with_map(index, &map, allow)
-}
-
 /// Filter a pre-built shared [`AlbumMap2D`] by `allow`, pack compact parallel
 /// arrays, and compute caller-visible TF-IDF region labels.
 #[must_use]
@@ -740,58 +729,6 @@ fn compute_region_labels(index: &SoundIndex, points: &[MapPoint]) -> Vec<MapRegi
     labels
 }
 
-/// Return album ids whose projected `(x, y)` lies inside `polygon` (ray casting).
-#[must_use]
-pub fn albums_in_polygon(proj: &SoundMapProjection, polygon: &[(u16, u16)]) -> Vec<String> {
-    if polygon.len() < 3 {
-        return Vec::new();
-    }
-    let mut out = Vec::new();
-    for i in 0..proj.album_ids.len() {
-        let px = f64::from(proj.xs[i]);
-        let py = f64::from(proj.ys[i]);
-        let mut inside = false;
-        let mut j = polygon.len() - 1;
-        for k in 0..polygon.len() {
-            let (xi, yi) = (f64::from(polygon[k].0), f64::from(polygon[k].1));
-            let (xj, yj) = (f64::from(polygon[j].0), f64::from(polygon[j].1));
-            let intersects =
-                ((yi > py) != (yj > py)) && (px < (xj - xi) * (py - yi) / (yj - yi) + xi);
-            if intersects {
-                inside = !inside;
-            }
-            j = k;
-        }
-        if inside {
-            out.push(proj.album_ids[i].clone());
-        }
-    }
-    out
-}
-
-/// Collect up to `limit` analysed track ids belonging to `album_ids` permitted
-/// by `allow`, spread across albums in disc/track order.
-#[must_use]
-pub fn tracks_for_albums(
-    index: &SoundIndex,
-    album_ids: &[String],
-    allow: &AlbumAllow,
-    limit: usize,
-) -> Vec<String> {
-    if album_ids.is_empty() || limit == 0 {
-        return Vec::new();
-    }
-    let wanted: HashSet<u32> = album_ids
-        .iter()
-        .filter_map(|id| index.album_index(id))
-        .filter(|&idx| allow.allows(idx))
-        .collect();
-    if wanted.is_empty() {
-        return Vec::new();
-    }
-    index.tracks_in_albums(&wanted, limit)
-}
-
 #[cfg(test)]
 mod tests {
     use std::collections::HashSet;
@@ -799,6 +736,14 @@ mod tests {
     use super::*;
     use crate::sound::tags::CuratedSoundTag;
     use crate::sound::{EMBEDDING, TAG_COUNT, sql};
+
+    fn project_for_caller(index: &SoundIndex, allow: &AlbumAllow) -> SoundMapProjection {
+        if allow.is_empty() {
+            return empty_projection(index.analysis_version());
+        }
+        let map = AlbumMap2D::build(index);
+        project_with_map(index, &map, allow)
+    }
 
     fn synth_row(
         track_id: &str,
@@ -926,12 +871,6 @@ mod tests {
             distinct_groups.len(),
             "artist_groups must be densely remapped 0..G per caller"
         );
-
-        // 4. Polygon lasso selects points inside full bounding box and none inside empty corner.
-        let all_box = [(0, 0), (65535, 0), (65535, 65535), (0, 65535)];
-        assert_eq!(albums_in_polygon(&filtered, &all_box).len(), 10);
-        let tiny_box = [(0, 0), (10, 0), (10, 10), (0, 10)];
-        assert!(albums_in_polygon(&filtered, &tiny_box).is_empty());
     }
 
     #[test]

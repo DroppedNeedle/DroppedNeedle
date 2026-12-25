@@ -17,7 +17,6 @@ use std::sync::Arc;
 use std::time::Duration;
 
 const RELEASE_MBID: &str = "aff0622e-7bd3-4fb6-9ca3-0fa19dd2340b";
-const AVALON_MBID: &str = "0687c8a5-40a2-4a0c-bdc9-c1d80d94bef5";
 const IMMUNITY_MBID: &str = "c85ad49c-6bfb-4bdc-96f8-f5f305a8799e";
 const RETIRED_RECORDING_MBID: &str = "5224cfc7-b3bb-4008-a41b-21b168dc631f";
 const CANONICAL_RECORDING_MBID: &str = "33ea7e59-3691-4414-92d3-6bce48d5d9cc";
@@ -490,61 +489,24 @@ async fn explicit_nulls_decode_instead_of_failing() {
 
 #[test]
 fn ranking_orders_one_recording_without_substitution() {
-    // Live 2026-07-20: ranking only chooses among the release groups
-    // already attached to a recording. Official Album beats Bootleg Live;
-    // version-changing secondaries lose; dates break remaining ties.
-    let group = |id: &str, primary: &str, secondaries: Vec<&str>| musicbrainz::ReleaseGroupRef {
-        genres: Vec::new(),
-        id: id.to_owned(),
-        title: Some("T".to_owned()),
-        first_release_date: None,
-        primary_type: Some(primary.to_owned()),
-        primary_type_id: None,
-        secondary_types: secondaries.into_iter().map(str::to_owned).collect(),
-        artist_credit: Vec::new(),
-        disambiguation: None,
-    };
-    let official_album = musicbrainz::RecordingRelease {
-        id: RELEASE_MBID.to_owned(),
-        status: Some("Official".to_owned()),
-        date: Some("1982-01-01".to_owned()),
-        release_group: Some(group(
-            "aaaaaaaa-0000-0000-0000-000000000001",
-            "Album",
-            vec![],
-        )),
-    };
-    let bootleg_live = musicbrainz::RecordingRelease {
-        id: AVALON_MBID.to_owned(),
-        status: Some("Bootleg".to_owned()),
-        date: Some("1980-01-01".to_owned()),
-        release_group: Some(group(
-            "bbbbbbbb-0000-0000-0000-000000000002",
-            "Album",
-            vec!["Live"],
-        )),
-    };
-    let releases = vec![bootleg_live.clone(), official_album.clone()];
-    let (best, _) = musicbrainz::best_release_group_for_recording(&releases).expect("a group wins");
-    assert_eq!(best.id, "aaaaaaaa-0000-0000-0000-000000000001");
-    assert!(musicbrainz::best_release_group_for_recording(&[]).is_none());
-    assert!(
-        musicbrainz::best_release_group_for_recording(&[musicbrainz::RecordingRelease {
-            id: RELEASE_MBID.to_owned(),
-            status: None,
-            date: None,
-            release_group: None,
-        }])
-        .is_none()
-    );
-
-    let rank = musicbrainz::recording_release_group_rank(
+    // Live 2026-07-20: Official Album beats Bootleg Live; version-changing
+    // secondaries lose; dates break remaining ties.
+    let official_album = musicbrainz::recording_release_group_rank(
         Some("Official"),
         &[],
         Some("Album"),
         Some("1982-01-01"),
         "aaaaaaaa-0000-0000-0000-000000000001",
     );
+    let bootleg_live = musicbrainz::recording_release_group_rank(
+        Some("Bootleg"),
+        &["Live".to_owned()],
+        Some("Album"),
+        Some("1980-01-01"),
+        "bbbbbbbb-0000-0000-0000-000000000002",
+    );
+    assert!(official_album < bootleg_live);
+
     let worse = musicbrainz::recording_release_group_rank(
         Some("Official"),
         &["Live".to_owned()],
@@ -552,7 +514,7 @@ fn ranking_orders_one_recording_without_substitution() {
         Some("1982-01-01"),
         "aaaaaaaa-0000-0000-0000-000000000001",
     );
-    assert!(rank < worse);
+    assert!(official_album < worse);
 }
 
 #[tokio::test(start_paused = true)]

@@ -139,7 +139,7 @@ impl Ask {
                 .map(|tracks| !tracks.is_empty()),
             Ask::Lyrics => providers
                 .lrclib
-                .get_exact_lyrics("T", "A", "C", 60, PRIORITY)
+                .get_exact_lyrics_at(None, "T", "A", "C", 60, PRIORITY)
                 .await
                 .map(|lookup| lookup.found),
             Ask::WikidataTitle => providers
@@ -254,7 +254,8 @@ async fn recorded_catalog_answers_read_as_answered() {
     let wire = scripted(LRCLIB, &[(200, &[], LRCLIB_FOUND)]);
     let found = catalog_providers(&wire)
         .lrclib
-        .get_exact_lyrics(
+        .get_exact_lyrics_at(
+            None,
             "Bohemian Rhapsody",
             "Queen",
             "A Night at the Opera",
@@ -543,7 +544,7 @@ async fn lrclib_candidate(body: &str) -> lrclib::LyricsCandidate {
     let wire = scripted(LRCLIB, &[(200, &[], body)]);
     let found = catalog_providers(&wire)
         .lrclib
-        .get_exact_lyrics("T", "A", "C", 60, PRIORITY)
+        .get_exact_lyrics_at(None, "T", "A", "C", 60, PRIORITY)
         .await
         .unwrap();
     found.candidate.filter(|_| found.found).expect("found")

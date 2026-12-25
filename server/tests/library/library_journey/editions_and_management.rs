@@ -2978,22 +2978,25 @@ async fn the_scan_loop_sweeps_album_art_when_a_publish_asks() {
             .expect("download planted");
         library
             .imports
-            .import_download(&DownloadImport {
-                task_id: "task-picture".to_owned(),
-                origin: ImportOrigin::Download,
-                staging: None,
-                release,
-                files: vec![ImportSource {
-                    path: source,
-                    track: 0,
-                    replaces: Vec::new(),
-                    set_aside: false,
-                }],
-                extras: Vec::new(),
-                actor: None,
-                holders: Vec::new(),
-                require_tag_write: false,
-            })
+            .import_download_joined(
+                &DownloadImport {
+                    task_id: "task-picture".to_owned(),
+                    origin: ImportOrigin::Download,
+                    staging: None,
+                    release,
+                    files: vec![ImportSource {
+                        path: source,
+                        track: 0,
+                        replaces: Vec::new(),
+                        set_aside: false,
+                    }],
+                    extras: Vec::new(),
+                    actor: None,
+                    holders: Vec::new(),
+                    require_tag_write: false,
+                },
+                None,
+            )
             .expect("imported")
             .album_id
     };

@@ -447,7 +447,9 @@ impl PluginHost {
         Ok(runtime)
     }
 
-    /// Stop every plugin process. Server shutdown calls this.
+    /// Stop every running plugin process and mark all plugins disabled.
+    /// Test-cleanup helper: production server shutdown stops plugin processes
+    /// via `supervisor.token()` cancellation in `process.rs`.
     pub async fn stop_all(&self) {
         let runtimes: Vec<Arc<dyn PluginConnection>> = match self.running.lock() {
             Ok(mut running) => running.drain().map(|(_, entry)| entry.runtime).collect(),

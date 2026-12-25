@@ -11352,10 +11352,11 @@ async fn import_adopts_existing_artist_folder_casing_and_management_stays_clean(
         holders: Vec::new(),
         require_tag_write: false,
     };
-    let receipt = tokio::task::spawn_blocking(move || imports.import_download(&import_req))
-        .await
-        .unwrap()
-        .expect("import under existing lowercase artist folder must succeed on first try");
+    let receipt =
+        tokio::task::spawn_blocking(move || imports.import_download_joined(&import_req, None))
+            .await
+            .unwrap()
+            .expect("import under existing lowercase artist folder must succeed on first try");
 
     assert!(receipt.skipped.is_empty(), "skipped: {:?}", receipt.skipped);
     assert!(receipt.blocked.is_empty(), "blocked: {:?}", receipt.blocked);
@@ -11607,10 +11608,11 @@ async fn import_new_nested_artist_and_album_folders_succeed() {
         holders: Vec::new(),
         require_tag_write: false,
     };
-    let receipt = tokio::task::spawn_blocking(move || imports.import_download(&import_req))
-        .await
-        .unwrap()
-        .expect("brand-new nested folders must import cleanly");
+    let receipt =
+        tokio::task::spawn_blocking(move || imports.import_download_joined(&import_req, None))
+            .await
+            .unwrap()
+            .expect("brand-new nested folders must import cleanly");
 
     assert!(receipt.skipped.is_empty(), "skipped: {:?}", receipt.skipped);
     assert_eq!(receipt.paths.len(), 1);
@@ -11668,7 +11670,7 @@ async fn import_with_ambiguous_twin_ancestors_is_held_occupied_before_staging() 
         holders: Vec::new(),
         require_tag_write: false,
     };
-    let receipt = tokio::task::spawn_blocking(move || imports.import_download(&import_req))
+    let receipt = tokio::task::spawn_blocking(move || imports.import_download_joined(&import_req, None))
         .await
         .unwrap()
         .expect("ambiguous twins must be caught before staging as skipped, not Err(Occupied/LibraryChanged)");

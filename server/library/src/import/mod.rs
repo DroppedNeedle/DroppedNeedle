@@ -409,12 +409,6 @@ impl Imports {
         self.settings.library.read().map(|s| s.import_write_tags)
     }
 
-    /// Import a verified download as one staged bundle, filed by its
-    /// tags. Blocking: callers run it off the async runtime.
-    pub fn import_download(&self, import: &DownloadImport) -> Result<ImportedAlbum, ImportError> {
-        self.import_download_joined(import, None)
-    }
-
     /// Import a verified download as one staged bundle. With `join`, the
     /// files join the library album they were fetched for (see the module
     /// doc). Each source is opened by its path. Blocking: callers run it

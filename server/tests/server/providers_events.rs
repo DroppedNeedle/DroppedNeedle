@@ -705,7 +705,7 @@ async fn youtube_quota_is_reserved_before_http_and_kept() {
     let (_scratch, path) = quota_path("exhausted");
     let client = youtube(&providers, &path, 1);
 
-    assert_eq!(client.quota_remaining().await, 1, "exhausted");
+    assert_eq!(client.get_quota_status().await.remaining, 1, "exhausted");
     assert!(client.is_configured(), "exhausted");
     assert_eq!(
         client
@@ -740,7 +740,6 @@ async fn youtube_quota_is_reserved_before_http_and_kept() {
         json!({"date": "2026-05-05", "count": 1}),
         "exhausted"
     );
-    assert_eq!(client.quota_remaining().await, 0, "exhausted");
     let status = client.get_quota_status().await;
     assert_eq!(status.used, 1, "exhausted");
     assert_eq!(status.limit, 1, "exhausted");
@@ -775,7 +774,11 @@ async fn youtube_quota_is_reserved_before_http_and_kept() {
         "recreated"
     );
     clock.advance(24 * 3600 * 1000);
-    assert_eq!(second.quota_remaining().await, 1, "recreated, next day");
+    assert_eq!(
+        second.get_quota_status().await.remaining,
+        1,
+        "recreated, next day"
+    );
 
     // Two users sharing the one client of a quota path cannot spend the last
     // slot twice.

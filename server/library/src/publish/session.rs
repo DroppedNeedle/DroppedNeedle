@@ -1357,11 +1357,6 @@ impl Publishing {
             .map_err(publish_error)
     }
 
-    /// Unsettled publish bundles in the journal. Blocking.
-    pub fn held_publish_bundles(&self) -> Result<Vec<String>, ServiceError> {
-        self.core.held_bundles.list().map_err(publish_error)
-    }
-
     /// Drop expired preview seals.
     pub(crate) fn sweep_previews(&self) {
         let today = self.core.clock.today_day();

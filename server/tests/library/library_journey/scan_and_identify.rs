@@ -2110,10 +2110,7 @@ async fn journal_on_a_removed_root_waits() {
     assert_eq!(recovery.publish_recoveries.len(), 1);
     assert!(recovery.publish_recoveries[0].1.starts_with("Deferred"));
     assert_eq!(
-        library
-            .publishing
-            .held_publish_bundles()
-            .expect("held reads"),
+        library.held_bundles.list().expect("held reads"),
         vec!["bundle-1".to_owned()]
     );
     assert_eq!(
@@ -2133,10 +2130,7 @@ async fn journal_on_a_removed_root_waits() {
         .publish_tick()
         .expect("maintenance retries");
     assert_eq!(
-        library
-            .publishing
-            .held_publish_bundles()
-            .expect("held reads"),
+        library.held_bundles.list().expect("held reads"),
         vec!["bundle-1".to_owned()]
     );
 }

@@ -5928,22 +5928,25 @@ fn import_alone(
     let path = rig.landed(task_id, release, 1, FIXTURES[1]);
     rig.library
         .imports
-        .import_download(&DownloadImport {
-            task_id: task_id.to_owned(),
-            origin: ImportOrigin::Download,
-            staging: None,
-            release: release.clone(),
-            files: vec![ImportSource {
-                path,
-                track,
-                replaces: Vec::new(),
-                set_aside: false,
-            }],
-            extras: Vec::new(),
-            actor: None,
-            holders: Vec::new(),
-            require_tag_write: false,
-        })
+        .import_download_joined(
+            &DownloadImport {
+                task_id: task_id.to_owned(),
+                origin: ImportOrigin::Download,
+                staging: None,
+                release: release.clone(),
+                files: vec![ImportSource {
+                    path,
+                    track,
+                    replaces: Vec::new(),
+                    set_aside: false,
+                }],
+                extras: Vec::new(),
+                actor: None,
+                holders: Vec::new(),
+                require_tag_write: false,
+            },
+            None,
+        )
         .expect("imported")
 }
 
@@ -13312,22 +13315,25 @@ async fn pinned_sibling_retags_under_fill_missing_management_profile() {
         std::fs::copy(fixture(FIXTURES[0]), &ctrl_file).expect("copy ctrl");
         let imports = rig.library.imports.clone();
         let ctrl_done = tokio::task::spawn_blocking(move || {
-            imports.import_download(&DownloadImport {
-                task_id: "t-ctrl-sp".to_owned(),
-                origin: ImportOrigin::Download,
-                staging: None,
-                release: ctrl_rel,
-                files: vec![ImportSource {
-                    path: ctrl_file,
-                    track: 0,
-                    replaces: Vec::new(),
-                    set_aside: false,
-                }],
-                extras: Vec::new(),
-                actor: None,
-                holders: Vec::new(),
-                require_tag_write: false,
-            })
+            imports.import_download_joined(
+                &DownloadImport {
+                    task_id: "t-ctrl-sp".to_owned(),
+                    origin: ImportOrigin::Download,
+                    staging: None,
+                    release: ctrl_rel,
+                    files: vec![ImportSource {
+                        path: ctrl_file,
+                        track: 0,
+                        replaces: Vec::new(),
+                        set_aside: false,
+                    }],
+                    extras: Vec::new(),
+                    actor: None,
+                    holders: Vec::new(),
+                    require_tag_write: false,
+                },
+                None,
+            )
         })
         .await
         .expect("spawn_blocking")

@@ -765,11 +765,7 @@ async fn a_run_stays_undoable_after_identification_finds_the_same_release() {
             break;
         }
     }
-    managed
-        .library
-        .identification
-        .enqueue_identify(&album, IdentifyKind::Manual, "admin")
-        .expect("identification queued");
+    enqueue_identify(&managed.library, &album, IdentifyKind::Manual, "admin");
     let mut identified = 0;
     while managed.library.identification.identify_tick().await > 0 {
         identified += 1;
@@ -3734,22 +3730,25 @@ async fn an_import_in_place_of_a_missing_track_marks_nothing() {
     let imported = managed
         .library
         .imports
-        .import_download(&DownloadImport {
-            task_id: "task-1".to_owned(),
-            origin: ImportOrigin::Download,
-            staging: None,
-            release,
-            files: vec![ImportSource {
-                path: source,
-                track: 1,
-                replaces: Vec::new(),
-                set_aside: false,
-            }],
-            extras: Vec::new(),
-            actor: None,
-            holders: Vec::new(),
-            require_tag_write: false,
-        })
+        .import_download_joined(
+            &DownloadImport {
+                task_id: "task-1".to_owned(),
+                origin: ImportOrigin::Download,
+                staging: None,
+                release,
+                files: vec![ImportSource {
+                    path: source,
+                    track: 1,
+                    replaces: Vec::new(),
+                    set_aside: false,
+                }],
+                extras: Vec::new(),
+                actor: None,
+                holders: Vec::new(),
+                require_tag_write: false,
+            },
+            None,
+        )
         .expect("imported");
     rescan(&managed.library).await;
     managed.look(&album).await;
@@ -3803,17 +3802,20 @@ async fn an_import_that_cannot_read_the_albums_match_leaves_it_alone() {
             .collect();
         library
             .imports
-            .import_download(&DownloadImport {
-                task_id: task.to_owned(),
-                origin: ImportOrigin::Download,
-                staging: None,
-                release: release.clone(),
-                files,
-                extras: Vec::new(),
-                actor: None,
-                holders: Vec::new(),
-                require_tag_write: false,
-            })
+            .import_download_joined(
+                &DownloadImport {
+                    task_id: task.to_owned(),
+                    origin: ImportOrigin::Download,
+                    staging: None,
+                    release: release.clone(),
+                    files,
+                    extras: Vec::new(),
+                    actor: None,
+                    holders: Vec::new(),
+                    require_tag_write: false,
+                },
+                None,
+            )
             .expect("imported")
     };
     let relative = |path: &Path| {
@@ -4024,22 +4026,25 @@ async fn import_and_management_name_a_file_alike() {
         std::fs::copy(fixtures_dir().join("flac_full_02.flac"), &source).expect("download planted");
         let imported = library
             .imports
-            .import_download(&DownloadImport {
-                task_id: format!("task-{n}"),
-                origin: ImportOrigin::Download,
-                staging: None,
-                release,
-                files: vec![ImportSource {
-                    path: source,
-                    track: 0,
-                    replaces: Vec::new(),
-                    set_aside: false,
-                }],
-                extras: Vec::new(),
-                actor: None,
-                holders: Vec::new(),
-                require_tag_write: false,
-            })
+            .import_download_joined(
+                &DownloadImport {
+                    task_id: format!("task-{n}"),
+                    origin: ImportOrigin::Download,
+                    staging: None,
+                    release,
+                    files: vec![ImportSource {
+                        path: source,
+                        track: 0,
+                        replaces: Vec::new(),
+                        set_aside: false,
+                    }],
+                    extras: Vec::new(),
+                    actor: None,
+                    holders: Vec::new(),
+                    require_tag_write: false,
+                },
+                None,
+            )
             .expect("imported");
         let placed = imported.paths[0]
             .strip_prefix(&music)
@@ -4164,22 +4169,25 @@ async fn import_and_management_name_a_file_alike() {
         .expect("download planted");
     let compat_imported = library
         .imports
-        .import_download(&DownloadImport {
-            task_id: "task-compat".to_owned(),
-            origin: ImportOrigin::Download,
-            staging: None,
-            release: compat_release.clone(),
-            files: vec![ImportSource {
-                path: compat_source,
-                track: 0,
-                replaces: Vec::new(),
-                set_aside: false,
-            }],
-            extras: Vec::new(),
-            actor: None,
-            holders: Vec::new(),
-            require_tag_write: false,
-        })
+        .import_download_joined(
+            &DownloadImport {
+                task_id: "task-compat".to_owned(),
+                origin: ImportOrigin::Download,
+                staging: None,
+                release: compat_release.clone(),
+                files: vec![ImportSource {
+                    path: compat_source,
+                    track: 0,
+                    replaces: Vec::new(),
+                    set_aside: false,
+                }],
+                extras: Vec::new(),
+                actor: None,
+                holders: Vec::new(),
+                require_tag_write: false,
+            },
+            None,
+        )
         .expect("compat imported");
     let compat_placed = compat_imported.paths[0]
         .strip_prefix(&music)
@@ -4235,36 +4243,39 @@ async fn import_and_management_name_a_file_alike() {
         .expect("download planted");
     let err = library
         .imports
-        .import_download(&DownloadImport {
-            task_id: "task-unreadable".to_owned(),
-            origin: ImportOrigin::Download,
-            staging: None,
-            release: Release {
-                id: "e0000000-0000-4000-8000-00000000000d".to_owned(),
-                release_group_id: "e0000000-0000-4000-8000-00000000000e".to_owned(),
-                title: "Unreadable Album".to_owned(),
-                tracks: vec![ReleaseTrack {
-                    id: "e0000000-0000-4000-8000-00000000000b".to_owned(),
-                    recording_id: "e0000000-0000-4000-8000-00000000000c".to_owned(),
-                    ..compat_release.tracks[0].clone()
+        .import_download_joined(
+            &DownloadImport {
+                task_id: "task-unreadable".to_owned(),
+                origin: ImportOrigin::Download,
+                staging: None,
+                release: Release {
+                    id: "e0000000-0000-4000-8000-00000000000d".to_owned(),
+                    release_group_id: "e0000000-0000-4000-8000-00000000000e".to_owned(),
+                    title: "Unreadable Album".to_owned(),
+                    tracks: vec![ReleaseTrack {
+                        id: "e0000000-0000-4000-8000-00000000000b".to_owned(),
+                        recording_id: "e0000000-0000-4000-8000-00000000000c".to_owned(),
+                        ..compat_release.tracks[0].clone()
+                    }],
+                    artists: vec![CreditedArtist {
+                        id: "e0000000-0000-4000-8000-00000000000a".to_owned(),
+                        ..compat_release.artists[0].clone()
+                    }],
+                    ..compat_release
+                },
+                files: vec![ImportSource {
+                    path: unreadable_source,
+                    track: 0,
+                    replaces: Vec::new(),
+                    set_aside: false,
                 }],
-                artists: vec![CreditedArtist {
-                    id: "e0000000-0000-4000-8000-00000000000a".to_owned(),
-                    ..compat_release.artists[0].clone()
-                }],
-                ..compat_release
+                extras: Vec::new(),
+                actor: None,
+                holders: Vec::new(),
+                require_tag_write: false,
             },
-            files: vec![ImportSource {
-                path: unreadable_source,
-                track: 0,
-                replaces: Vec::new(),
-                set_aside: false,
-            }],
-            extras: Vec::new(),
-            actor: None,
-            holders: Vec::new(),
-            require_tag_write: false,
-        })
+            None,
+        )
         .expect_err("unreadable library_management must fail closed");
     assert!(
         matches!(err, ImportError::LocalFault(_)),
@@ -4334,22 +4345,25 @@ async fn a_file_staging_cannot_read_is_a_local_fault() {
     };
     let refused = library
         .imports
-        .import_download(&DownloadImport {
-            task_id: "task-1".to_owned(),
-            origin: ImportOrigin::Download,
-            staging: None,
-            release,
-            files: vec![ImportSource {
-                path: source.clone(),
-                track: 0,
-                replaces: Vec::new(),
-                set_aside: false,
-            }],
-            extras: Vec::new(),
-            actor: None,
-            holders: Vec::new(),
-            require_tag_write: false,
-        })
+        .import_download_joined(
+            &DownloadImport {
+                task_id: "task-1".to_owned(),
+                origin: ImportOrigin::Download,
+                staging: None,
+                release,
+                files: vec![ImportSource {
+                    path: source.clone(),
+                    track: 0,
+                    replaces: Vec::new(),
+                    set_aside: false,
+                }],
+                extras: Vec::new(),
+                actor: None,
+                holders: Vec::new(),
+                require_tag_write: false,
+            },
+            None,
+        )
         .expect_err("the file does not read");
     assert!(matches!(refused, ImportError::LocalFault(_)), "{refused:?}");
     assert!(source.is_file(), "the download stays");
@@ -4404,22 +4418,25 @@ async fn an_import_never_lands_under_an_excluded_path() {
             .join(format!("incoming/{task}/01.flac"));
         std::fs::create_dir_all(source.parent().expect("parent")).expect("mkdir");
         std::fs::copy(fixtures_dir().join("flac_full_02.flac"), &source).expect("download planted");
-        library.imports.import_download(&DownloadImport {
-            task_id: task.to_owned(),
-            origin: ImportOrigin::Download,
-            staging: None,
-            release: release.clone(),
-            files: vec![ImportSource {
-                path: source,
-                track: 0,
-                replaces: Vec::new(),
-                set_aside: false,
-            }],
-            extras: Vec::new(),
-            actor: None,
-            holders: Vec::new(),
-            require_tag_write: false,
-        })
+        library.imports.import_download_joined(
+            &DownloadImport {
+                task_id: task.to_owned(),
+                origin: ImportOrigin::Download,
+                staging: None,
+                release: release.clone(),
+                files: vec![ImportSource {
+                    path: source,
+                    track: 0,
+                    replaces: Vec::new(),
+                    set_aside: false,
+                }],
+                extras: Vec::new(),
+                actor: None,
+                holders: Vec::new(),
+                require_tag_write: false,
+            },
+            None,
+        )
     };
 
     let refused = import("task-1").expect_err("no folder takes the file");
@@ -5428,22 +5445,25 @@ async fn import_into_auto_managed_root_writes_and_moves_once_and_automatic_skips
     let imported = tokio::task::spawn_blocking({
         let imports = managed.library.imports.clone();
         move || {
-            imports.import_download(&DownloadImport {
-                task_id: "task-single-pass-1".to_owned(),
-                origin: ImportOrigin::Download,
-                staging: None,
-                release,
-                files: vec![ImportSource {
-                    path: src_audio,
-                    track: 0,
-                    replaces: Vec::new(),
-                    set_aside: false,
-                }],
-                extras: Vec::new(),
-                actor: Some("non-existent-actor".to_owned()),
-                holders: Vec::new(),
-                require_tag_write: false,
-            })
+            imports.import_download_joined(
+                &DownloadImport {
+                    task_id: "task-single-pass-1".to_owned(),
+                    origin: ImportOrigin::Download,
+                    staging: None,
+                    release,
+                    files: vec![ImportSource {
+                        path: src_audio,
+                        track: 0,
+                        replaces: Vec::new(),
+                        set_aside: false,
+                    }],
+                    extras: Vec::new(),
+                    actor: Some("non-existent-actor".to_owned()),
+                    holders: Vec::new(),
+                    require_tag_write: false,
+                },
+                None,
+            )
         }
     })
     .await
@@ -7127,7 +7147,7 @@ async fn repair_tags_plans_from_healed_header_for_organize_and_import() {
         holders: Vec::new(),
         require_tag_write: false,
     };
-    let receipt = tokio::task::spawn_blocking(move || imports.import_download(&req))
+    let receipt = tokio::task::spawn_blocking(move || imports.import_download_joined(&req, None))
         .await
         .unwrap()
         .expect("import");

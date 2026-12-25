@@ -677,32 +677,6 @@ pub fn recording_release_group_rank(
     )
 }
 
-/// Best release group attached to one recording, plus its rank. Returns
-/// `None` when the recording carries no usable group. Never looks beyond
-/// this recording's own releases: cross-recording substitution is the
-/// caller's bug, and this signature makes it unwritable.
-pub fn best_release_group_for_recording(
-    releases: &[RecordingRelease],
-) -> Option<(&ReleaseGroupRef, ReleaseGroupRank)> {
-    releases
-        .iter()
-        .filter_map(|release| {
-            let group = release.release_group.as_ref()?;
-            if group.id.is_empty() {
-                return None;
-            }
-            let rank = recording_release_group_rank(
-                release.status.as_deref(),
-                &group.secondary_types,
-                group.primary_type.as_deref(),
-                release.date.as_deref(),
-                &group.id,
-            );
-            Some((group, rank))
-        })
-        .min_by(|left, right| left.1.cmp(&right.1))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

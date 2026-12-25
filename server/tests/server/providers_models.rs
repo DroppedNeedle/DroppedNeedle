@@ -940,7 +940,8 @@ async fn read(provider: Provider, body: &str) -> Result<bool, ProviderError> {
             );
             let lookup = providers
                 .lrclib
-                .get_exact_lyrics(
+                .get_exact_lyrics_at(
+                    None,
                     "Bohemian Rhapsody",
                     "Queen",
                     "A Night at the Opera",

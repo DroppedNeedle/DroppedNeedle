@@ -406,14 +406,6 @@ impl ListeningStore {
         open_link(&self.crypto, &sealed).map(|(username, _)| ListenBrainzLink { username })
     }
 
-    /// Whether any ListenBrainz row exists, even one whose ciphertext no
-    /// longer opens.
-    pub async fn has_listenbrainz_link(&self, user_id: &str) -> bool {
-        self.listenbrainz_document(user_id, "has_link")
-            .await
-            .is_some()
-    }
-
     /// The decrypted ListenBrainz token, for server-side use only.
     pub async fn listenbrainz_token(&self, user_id: &str) -> Option<String> {
         let sealed = self.listenbrainz_document(user_id, "token").await?;

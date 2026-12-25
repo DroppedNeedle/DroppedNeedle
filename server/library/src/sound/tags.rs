@@ -283,12 +283,6 @@ impl MapLabelTag {
         }
     }
 
-    /// Lookup from dense index (`0..26`).
-    #[must_use]
-    pub fn from_index(idx: u8) -> Option<Self> {
-        Self::ALL.get(usize::from(idx)).copied()
-    }
-
     /// Human-readable UI label for 2D map regions and Listening Clock shifts.
     #[must_use]
     pub const fn label(self) -> &'static str {

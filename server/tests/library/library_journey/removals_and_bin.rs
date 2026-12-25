@@ -672,17 +672,20 @@ async fn an_upgrade_held_for_one_file_keeps_that_files_old_copy() {
             .collect();
         library
             .imports
-            .import_download(&DownloadImport {
-                task_id: task.to_owned(),
-                origin: ImportOrigin::Download,
-                staging: None,
-                release: release.clone(),
-                files,
-                extras: Vec::new(),
-                actor: None,
-                holders: Vec::new(),
-                require_tag_write: false,
-            })
+            .import_download_joined(
+                &DownloadImport {
+                    task_id: task.to_owned(),
+                    origin: ImportOrigin::Download,
+                    staging: None,
+                    release: release.clone(),
+                    files,
+                    extras: Vec::new(),
+                    actor: None,
+                    holders: Vec::new(),
+                    require_tag_write: false,
+                },
+                None,
+            )
             .expect("imported")
     };
     let relative = |path: &Path| {
@@ -825,7 +828,7 @@ async fn an_upgrade_plans_again_when_a_replaced_track_comes_back() {
     };
     let first = library
         .imports
-        .import_download(&import("task-mp3", "management_full.mp3", Vec::new()))
+        .import_download_joined(&import("task-mp3", "management_full.mp3", Vec::new()), None)
         .expect("imported");
     let old = first.paths[0]
         .strip_prefix(&music)
@@ -865,7 +868,7 @@ async fn an_upgrade_plans_again_when_a_replaced_track_comes_back() {
 
     let landed = library
         .imports
-        .import_download(&upgrade)
+        .import_download_joined(&upgrade, None)
         .expect("imported on the next plan");
     assert_eq!(landed.paths, std::slice::from_ref(&new));
     assert!(!music.join(&old).exists(), "the old copy left");
@@ -1600,22 +1603,25 @@ async fn a_switched_off_library_takes_no_file_changes() {
     std::fs::create_dir_all(download.parent().expect("parent")).expect("mkdir");
     std::fs::copy(fixtures_dir().join("management_full.mp3"), &download).expect("download");
     let land = || {
-        library.imports.import_download(&DownloadImport {
-            task_id: "task-off".to_owned(),
-            origin: ImportOrigin::Download,
-            staging: None,
-            release: release.clone(),
-            files: vec![ImportSource {
-                path: download.clone(),
-                track: 0,
-                replaces: Vec::new(),
-                set_aside: false,
-            }],
-            extras: Vec::new(),
-            actor: None,
-            holders: Vec::new(),
-            require_tag_write: false,
-        })
+        library.imports.import_download_joined(
+            &DownloadImport {
+                task_id: "task-off".to_owned(),
+                origin: ImportOrigin::Download,
+                staging: None,
+                release: release.clone(),
+                files: vec![ImportSource {
+                    path: download.clone(),
+                    track: 0,
+                    replaces: Vec::new(),
+                    set_aside: false,
+                }],
+                extras: Vec::new(),
+                actor: None,
+                holders: Vec::new(),
+                require_tag_write: false,
+            },
+            None,
+        )
     };
     let before = snapshot_tree(&music);
 

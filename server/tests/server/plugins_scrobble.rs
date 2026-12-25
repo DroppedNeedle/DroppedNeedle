@@ -212,7 +212,7 @@ async fn scrobble_routes_over_http() {
         .await
         .unwrap();
     assert_eq!(response.status(), StatusCode::BAD_REQUEST, "rejected");
-    assert!(!rig.deps.store.has_listenbrainz_link("user-1").await);
+    assert!(rig.deps.store.listenbrainz_link("user-1").await.is_none());
 
     *rig.verifier.0.lock().unwrap() = connected();
     let response = router
@@ -430,12 +430,11 @@ async fn scrobble_store_rows_survive_reopen() {
     assert!(prefs.navidrome_handles_external_scrobbles);
     assert_eq!(prefs.now_playing_visibility, Visibility::Full);
 
-    assert!(!store.has_listenbrainz_link("user-1").await);
+    assert!(store.listenbrainz_link("user-1").await.is_none());
     store
         .save_listenbrainz("user-1", "melody", "lb-token-1")
         .await
         .expect("save wins");
-    assert!(store.has_listenbrainz_link("user-1").await);
     assert_eq!(
         store
             .listenbrainz_link("user-1")
@@ -493,7 +492,7 @@ async fn scrobble_store_rows_survive_reopen() {
         "melody"
     );
     assert!(store.delete_listenbrainz("user-1").await.unwrap());
-    assert!(!store.has_listenbrainz_link("user-1").await);
+    assert!(store.listenbrainz_link("user-1").await.is_none());
     assert!(!store.delete_listenbrainz("user-1").await.unwrap());
     runtime.shutdown().await;
 }

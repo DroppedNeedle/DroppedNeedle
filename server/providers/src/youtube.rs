@@ -518,12 +518,6 @@ impl YouTubeClient {
         self.lock_settings().usable_key().is_some()
     }
 
-    /// Units of budget left today, never negative.
-    pub async fn quota_remaining(&self) -> u32 {
-        let status = self.quota_status().await;
-        status.remaining
-    }
-
     /// Quota status snapshot for the UI.
     pub async fn get_quota_status(&self) -> QuotaStatus {
         self.quota_status().await

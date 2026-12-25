@@ -33,8 +33,6 @@ pub use droppedneedle_acquire::notifications_port::{
 
 /// Maximum number of admin-configured notification targets.
 pub const MAX_ADMIN_TARGETS: u32 = 10;
-/// Maximum pending outbox rows retained per target.
-pub const MAX_PENDING_PER_TARGET: i64 = 200;
 /// Maximum outbox rows drained into one coalesced delivery batch.
 pub const BATCH_LIMIT: usize = 50;
 /// Outbox expiration cutoff (24 hours in milliseconds).

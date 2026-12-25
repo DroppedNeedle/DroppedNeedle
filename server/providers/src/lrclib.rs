@@ -486,35 +486,11 @@ impl LrclibClient {
         Ok((url, is_custom))
     }
 
-    /// Exact lyrics lookup at `priority` against the default origin.
-    ///
-    /// Verified against lrclib.net/api/get on 2026-10-20: tests/fixtures/lrclib/get_not_found.json.
-    ///
-    /// # Errors
-    ///
-    /// The typed failure of the call or of its answer.
-    pub async fn get_exact_lyrics(
-        &self,
-        track_name: &str,
-        artist_name: &str,
-        album_name: &str,
-        duration_secs: u32,
-        priority: RequestPriority,
-    ) -> Result<LyricsLookup, ProviderError> {
-        self.get_exact_lyrics_at(
-            None,
-            track_name,
-            artist_name,
-            album_name,
-            duration_secs,
-            priority,
-        )
-        .await
-    }
-
     /// Exact lyrics lookup at `priority`, optionally against a custom server
     /// address. A non-`lrclib.net` override routes through `lrclib-custom`;
     /// blocked or invalid overrides are refused before sending.
+    ///
+    /// Verified against lrclib.net/api/get on 2026-10-20: tests/fixtures/lrclib/get_not_found.json.
     ///
     /// # Errors
     ///

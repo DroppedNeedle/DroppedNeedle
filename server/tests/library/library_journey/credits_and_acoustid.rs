@@ -1304,10 +1304,7 @@ async fn a_v2_carried_group_only_match_gets_the_edition_its_files_fit() {
         "legacy_import".to_owned(),
     ));
     assert_eq!(release_of(&c), group_only);
-    library
-        .identification
-        .enqueue_identify(&c, IdentifyKind::Manual, "admin")
-        .expect("identification queued");
+    enqueue_identify(&library, &c, IdentifyKind::Manual, "admin");
     assert_eq!(library.identification.identify_tick().await, 1);
     assert_eq!(release_of(&c), group_only);
 

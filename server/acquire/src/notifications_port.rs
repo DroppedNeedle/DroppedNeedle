@@ -65,12 +65,6 @@ impl NotificationEventKind {
         }
     }
 
-    /// True for the 5 user-scoped events.
-    #[must_use]
-    pub const fn is_user(self) -> bool {
-        (self.bit() & USER_EVENTS_MASK) != 0
-    }
-
     /// True for the 3 admin-scoped events.
     #[must_use]
     pub const fn is_admin(self) -> bool {
