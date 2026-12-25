@@ -253,7 +253,7 @@ pub(super) async fn scout_picks(
         {
             continue;
         }
-        if !seen_artists.insert(artist_idx) {
+        if seen_artists.contains(&artist_idx) {
             continue;
         }
         let cand = &index.tracks()[pos];
@@ -263,6 +263,7 @@ pub(super) async fn scout_picks(
         {
             continue;
         }
+        seen_artists.insert(artist_idx);
         picked_positions.push(pos);
         picked.push((track_id, dist));
     }
@@ -398,16 +399,20 @@ async fn scout_discover_pool(
             if let Some(ref group) = rg
                 && (owned_mix_groups.contains(group)
                     || exclude.contains(group)
-                    || !seen_groups.insert(group.clone()))
+                    || seen_groups.contains(group))
             {
                 continue;
             }
             let artist_key = artist_mbid
                 .clone()
                 .unwrap_or_else(|| track.artist_name.to_ascii_lowercase());
-            if !seen_artists.insert(artist_key) {
+            if seen_artists.contains(&artist_key) {
                 continue;
             }
+            if let Some(ref group) = rg {
+                seen_groups.insert(group.clone());
+            }
+            seen_artists.insert(artist_key);
             let reason_line = track
                 .reason
                 .as_ref()
@@ -524,19 +529,21 @@ async fn scout_discover_pool(
             break;
         }
         let rg = candidate.release_group_mbid.as_str();
-        if !seen_groups.insert(rg.to_owned()) {
+        if seen_groups.contains(rg) {
             continue;
         }
         if !candidate_may_offer(&candidate, &facts) {
             continue;
         }
         let artist_key = candidate.artist_mbid.to_ascii_lowercase();
-        if !seen_artists.insert(artist_key) {
+        if seen_artists.contains(&artist_key) {
             continue;
         }
         let Some(pick_reason) = reason::reason(&candidate, &seeds) else {
             continue;
         };
+        seen_groups.insert(rg.to_owned());
+        seen_artists.insert(artist_key);
         let trace = clip_trace(&format!(
             "Discover · {}",
             pick_reason.line.trim_end_matches('.')

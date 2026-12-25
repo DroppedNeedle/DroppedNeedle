@@ -502,7 +502,7 @@ impl SoundSearch {
         let (version, index, map_2d) = match incremental {
             Some(triple) => triple,
             None => {
-                let (version, index) = self.db.read_long(
+                let (version, mut index) = self.db.read_long(
                     "library.sound_search_load",
                     &CancelFlag::never(),
                     // The version and its rows must agree, as in `vectors`.
@@ -519,6 +519,7 @@ impl SoundSearch {
                         Ok::<_, SoundError>((version, index))
                     },
                 )?;
+                index.shrink_after_cold_load();
                 (version, Arc::new(index), None)
             }
         };

@@ -56,6 +56,12 @@ pub struct SoundIndex {
     artists: Vec<SoundArtist>,
     artist_at: HashMap<String, u32>,
     artist_token_at: HashMap<String, u32>,
+    /// Interned per-track artist token overrides (tracks whose parsed credit
+    /// tokens differ from `artists[track.artist_idx].token_ids`).
+    collab_token_sets: Vec<Vec<u32>>,
+    collab_set_at: HashMap<Vec<u32>, u32>,
+    /// Sparse map from dense track index (`pos as u32`) to `collab_token_sets`.
+    track_collab_tokens: HashMap<u32, u32>,
     albums: Vec<SoundAlbum>,
     album_at: HashMap<String, u32>,
     /// Unit centroid vector per album (`A * EMBEDDING`).
@@ -133,11 +139,27 @@ impl SoundIndex {
         &self.artists[artist_idx as usize]
     }
 
-    /// Interned normalized artist token ids for `artist_idx`.
+    /// Interned normalized artist token ids for dense track index `pos`.
+    ///
+    /// Returns the sparse per-track collab token override when present, falling
+    /// back to the track's canonical artist token list.
     #[inline]
     #[must_use]
-    pub(crate) fn artist_tokens(&self, artist_idx: u32) -> &[u32] {
-        &self.artists[artist_idx as usize].token_ids
+    pub(crate) fn track_artist_tokens(&self, pos: usize) -> &[u32] {
+        if let Some(&set_id) = self.track_collab_tokens.get(&(pos as u32)) {
+            &self.collab_token_sets[set_id as usize]
+        } else {
+            &self.artists[self.tracks[pos].artist_idx as usize].token_ids
+        }
+    }
+
+    #[cfg(test)]
+    pub(in crate::sound) fn storage_capacities(&self) -> (usize, usize, usize) {
+        (
+            self.vectors.capacity(),
+            self.raw_tags.capacity(),
+            self.tracks.capacity(),
+        )
     }
 
     /// Lowercased MusicBrainz id of `track`'s interned track artist, when known.

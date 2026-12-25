@@ -1550,19 +1550,37 @@ async fn scout_respects_may_play_and_feedback() {
             )?;
         }
         // Symmetric 2-hop links: Solo (mb_member) -Forward-> Band (mb_seed) -Backward-> Bandmates.
+        // Also seed multi-kind rows (`member_of_band` active + `founder` ended) on the same
+        // artist pair and 8 distinct members (16 raw backward rows > 12) to prove dedup before
+        // the `<= 12` orchestra cap and `ended &= row.ended` preservation.
         tx.execute(
             "INSERT INTO catalog_band_links \
              (artist_mbid, position, kind, direction, linked_mbid, linked_name, ended) \
-             VALUES (?1, 0, 'member_of_band', 'forward', ?2, 'Seed Band', 0)",
+             VALUES (?1, 0, 'member_of_band', 'forward', ?2, 'Seed Band', 0), \
+                    (?1, 1, 'founder', 'forward', ?2, 'Seed Band (Founder)', 1)",
             rusqlite::params![mb_member, mb_seed],
         )?;
         tx.execute(
             "INSERT INTO catalog_band_links \
              (artist_mbid, position, kind, direction, linked_mbid, linked_name, ended) \
              VALUES (?1, 1, 'member_of_band', 'backward', ?2, 'Bandmate Close', 0), \
-                    (?1, 2, 'member_of_band', 'backward', ?3, 'Bandmate Far', 0)",
-            rusqlite::params![mb_seed, mb_mate, mb_mate_far],
+                    (?1, 2, 'member_of_band', 'backward', ?3, 'Bandmate Far', 0), \
+                    (?1, 3, 'founder', 'backward', ?4, 'Solo Member', 1), \
+                    (?1, 4, 'founder', 'backward', ?2, 'Bandmate Close', 1), \
+                    (?1, 5, 'founder', 'backward', ?3, 'Bandmate Far', 1)",
+            rusqlite::params![mb_seed, mb_mate, mb_mate_far, mb_member],
         )?;
+        for extra in 0..5u8 {
+            let extra_mbid = format!("10000000-0000-4000-8000-00000000009{extra}");
+            let pos_base = 6 + i64::from(extra) * 2;
+            tx.execute(
+                "INSERT INTO catalog_band_links \
+                 (artist_mbid, position, kind, direction, linked_mbid, linked_name, ended) \
+                 VALUES (?1, ?2, 'member_of_band', 'backward', ?4, 'Extra Member', 0), \
+                        (?1, ?3, 'founder', 'backward', ?4, 'Extra Member', 1)",
+                rusqlite::params![mb_seed, pos_base, pos_base + 1, extra_mbid],
+            )?;
+        }
 
         // Two kept Daily Mixes for ada:
         // - mix_0 (far, 85 deg via t_far) lists New track "Far Mix Song"

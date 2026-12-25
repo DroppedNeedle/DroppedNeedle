@@ -512,7 +512,7 @@ pub struct SoundStatusCounts {
 /// Interned artist entry inside [`super::SoundIndex`].
 #[derive(Debug, Clone)]
 pub struct SoundArtist {
-    /// Interning key (`"artist:<id>"`, `"artist:<id>:<tokens>"`, or `"name:<folded>"`).
+    /// Canonical interning key (`"artist:<id>"` or `"name:<folded>"`).
     pub key: String,
     /// Display name.
     pub name: String,

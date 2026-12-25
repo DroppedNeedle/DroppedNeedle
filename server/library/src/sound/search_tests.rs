@@ -99,9 +99,14 @@ async fn status_counts_does_not_wake_evicted_index_or_bump_last_used() {
         "status_counts must not cold-load SoundIndex"
     );
 
-    // 2. Resident: status_counts reuses resident count WITHOUT bumping last_used.
+    // 2. Resident: status_counts reuses resident count WITHOUT bumping last_used,
+    //    and cold streaming load reclaims Vec-doubling capacity slack.
     let idx = search.index().unwrap().unwrap();
     assert_eq!(idx.len(), 2);
+    let (vec_cap, tag_cap, track_cap) = idx.storage_capacities();
+    assert_eq!(vec_cap, idx.len() * EMBEDDING);
+    assert_eq!(tag_cap, idx.len() * TAG_COUNT);
+    assert_eq!(track_cap, idx.len());
     for (pos, track) in idx.tracks().iter().enumerate() {
         assert_eq!(idx.vector_at(pos), idx.track_vector(&track.track_id));
     }

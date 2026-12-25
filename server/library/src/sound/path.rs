@@ -288,7 +288,7 @@ fn pick_diverse_band(
             if picked.len() >= cap {
                 break;
             }
-            let toks = index.artist_tokens(tracks[item.2].artist_idx);
+            let toks = index.track_artist_tokens(item.2);
             if toks
                 .iter()
                 .any(|tok| token_counts.get(tok).copied().unwrap_or(0) >= per_artist)
@@ -599,7 +599,7 @@ fn dp_journey(
 
     let node_tokens: Vec<&[u32]> = nodes
         .iter()
-        .map(|&at| index.artist_tokens(tracks[at].artist_idx))
+        .map(|&at| index.track_artist_tokens(at))
         .collect();
 
     let strict_artist_cap = if count <= 10 {

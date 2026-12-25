@@ -510,7 +510,7 @@ async fn freeze_picks(
         if picked.len() >= limit {
             break;
         }
-        if below.contains(&track_id) || !seen_artists.insert(artist_idx) {
+        if below.contains(&track_id) || seen_artists.contains(&artist_idx) {
             continue;
         }
         let cand = &index.tracks()[pos];
@@ -520,6 +520,7 @@ async fn freeze_picks(
         {
             continue;
         }
+        seen_artists.insert(artist_idx);
         picked_positions.push(pos);
         picked.push((track_id, d_anc));
     }
@@ -758,13 +759,14 @@ async fn select_deep_cuts(
             continue;
         }
         let cand = &index.tracks()[*pos];
-        if !seen_artists.insert(cand.artist_idx)
+        if seen_artists.contains(&cand.artist_idx)
             || picked_positions
                 .iter()
                 .any(|&other| cand.same_song(&index.tracks()[other]))
         {
             continue;
         }
+        seen_artists.insert(cand.artist_idx);
         picked_positions.push(*pos);
         let word = closeness_word(Closeness::of(*dist));
         picked.push((track_id.clone(), clip_trace(&format!("Unplayed · {word}"))));
@@ -786,13 +788,14 @@ async fn select_deep_cuts(
                 continue;
             }
             let cand = &index.tracks()[*pos];
-            if !seen_artists.insert(cand.artist_idx)
+            if seen_artists.contains(&cand.artist_idx)
                 || picked_positions
                     .iter()
                     .any(|&other| cand.same_song(&index.tracks()[other]))
             {
                 continue;
             }
+            seen_artists.insert(cand.artist_idx);
             let months = ((now_ms.saturating_sub(last_played)) / (30 * 86_400_000)).max(6);
             let word = closeness_word(Closeness::of(*dist));
             picked_positions.push(*pos);

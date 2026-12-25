@@ -416,3 +416,266 @@ fn journey_penalizes_collab_endpoint_bounces_and_caps_corridor_flooding() {
         "signed projection should place near-start off-chord track in early band, got t={t}"
     );
 }
+
+#[test]
+fn canonical_artist_idx_and_collab_tokens_preserve_identity_and_diversity() {
+    let custom_row = |id: &str,
+                      album: &str,
+                      artist_id: Option<&str>,
+                      artist_name: &str,
+                      album_artist_id: &str,
+                      album_artist_name: &str,
+                      title: &str,
+                      coords: &[f32]|
+     -> sql::SearchTrack {
+        sql::SearchTrack {
+            track_id: id.to_owned(),
+            vector: unit_vec(coords),
+            tags: vec![10u8; TAG_COUNT],
+            title: title.to_owned(),
+            artist_name: artist_name.to_owned(),
+            artist_id: artist_id.map(str::to_owned),
+            artist_mbid: None,
+            recording_mbid: None,
+            album_id: album.to_owned(),
+            album_title: format!("Album {album}"),
+            album_artist_name: album_artist_name.to_owned(),
+            album_artist_id: album_artist_id.to_owned(),
+            album_artist_mbid: None,
+            release_group_mbid: None,
+            is_various_artists: album_artist_id == "ar_va",
+            album_total_tracks: 10,
+            art_missing: false,
+            duration_seconds: Some(210.0),
+            disc_number: 1,
+            track_number: 1,
+        }
+    };
+
+    // Collab track sharing `ar_poppy` arrives BEFORE any solo Poppy track (on a VA album)
+    // so we prove BOTH canonical `artist_idx` AND that solo "Poppy" never inherits "babymetal".
+    let rows = vec![
+        custom_row(
+            "seed_other",
+            "al_seed",
+            Some("ar_seed"),
+            "Seed Artist",
+            "ar_seed",
+            "Seed Artist",
+            "Seed Song",
+            &[1.0, 0.0, 0.0],
+        ),
+        custom_row(
+            "collab_same_id",
+            "al_va",
+            Some("ar_poppy"),
+            "BABYMETAL; Poppy",
+            "ar_va",
+            "Various Artists",
+            "Concrete",
+            &[0.97, 0.243, 0.0, 0.0, 0.0, 0.0],
+        ),
+        custom_row(
+            "solo_poppy_dup",
+            "al_p1",
+            Some("ar_poppy"),
+            "Poppy",
+            "ar_poppy",
+            "Poppy",
+            "Concrete (Remaster)",
+            &[0.96, 0.0, 0.28, 0.0, 0.0, 0.0],
+        ),
+        custom_row(
+            "solo_poppy_2",
+            "al_p2",
+            Some("ar_poppy"),
+            "Poppy",
+            "ar_poppy",
+            "Poppy",
+            "Bloodmoney",
+            &[0.95, 0.0, 0.0, 0.312, 0.0, 0.0],
+        ),
+        custom_row(
+            "solo_poppy_3",
+            "al_p3",
+            Some("ar_poppy"),
+            "Poppy",
+            "ar_poppy",
+            "Poppy",
+            "Fill the Crown",
+            &[0.94, 0.0, 0.0, 0.0, 0.341, 0.0],
+        ),
+        custom_row(
+            "solo_poppy_4",
+            "al_p4",
+            Some("ar_poppy"),
+            "Poppy",
+            "ar_poppy",
+            "Poppy",
+            "I Disagree",
+            &[0.93, 0.0, 0.0, 0.0, 0.0, 0.368],
+        ),
+        custom_row(
+            "solo_babymetal",
+            "al_bm",
+            Some("ar_bm"),
+            "BABYMETAL",
+            "ar_bm",
+            "BABYMETAL",
+            "Gimme Chocolate",
+            &[0.80, 0.60, 0.0],
+        ),
+        custom_row(
+            "collab_sep_id",
+            "al_bm_c",
+            Some("ar_bm"),
+            "BABYMETAL; Poppy",
+            "ar_bm",
+            "BABYMETAL",
+            "From Me to U",
+            &[0.80, 0.60, 0.0],
+        ),
+        // Sequential bracketed featuring tags: Gamma must match endpoint "Gamma".
+        custom_row(
+            "start_alpha",
+            "al_a",
+            Some("ar_alpha"),
+            "Alpha",
+            "ar_alpha",
+            "Alpha",
+            "Alpha Start",
+            &[0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0],
+        ),
+        custom_row(
+            "end_gamma",
+            "al_g",
+            Some("ar_gamma"),
+            "Gamma",
+            "ar_gamma",
+            "Gamma",
+            "Gamma End",
+            &[0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0],
+        ),
+        custom_row(
+            "seq_feat",
+            "al_sf",
+            Some("ar_alpha2"),
+            "Delta (feat. Beta) (feat. Gamma)",
+            "ar_alpha2",
+            "Delta",
+            "Multi Guest",
+            &[0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.707, 0.707, 0.0],
+        ),
+        custom_row(
+            "clean_mid",
+            "al_cm",
+            Some("ar_clean"),
+            "Clean Bridge",
+            "ar_clean",
+            "Clean Bridge",
+            "Clean Mid",
+            &[0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.70, 0.70, 0.14],
+        ),
+    ];
+
+    let mut index = SoundIndex::build_for_test(1, rows);
+    let collab_same = index.track("collab_same_id").unwrap();
+    let solo_poppy = index.track("solo_poppy_dup").unwrap();
+
+    // 1. Canonical 1-to-1 primary artist identity across solo and collab tracks sharing local_artist_id.
+    assert_eq!(
+        index.artist_key_of(collab_same),
+        "artist:ar_poppy",
+        "track_artist_key must stay strictly canonical artist:<id>"
+    );
+    assert_eq!(
+        collab_same.artist_idx, solo_poppy.artist_idx,
+        "solo and collab sharing local_artist_id must share one canonical artist_idx"
+    );
+    assert!(
+        collab_same.same_song(solo_poppy),
+        "same_song must still deduplicate solo vs collab sharing local_artist_id and title_key"
+    );
+
+    // 2. Sparse collab token overrides: solo "Poppy" shares the "poppy" token with both
+    //    "BABYMETAL; Poppy" credits (same OR separate local_artist_id) and NEVER inherits
+    //    "babymetal" even when the collab row arrived first.
+    let pos_solo_poppy = index.track_index("solo_poppy_dup").unwrap();
+    let pos_collab_same = index.track_index("collab_same_id").unwrap();
+    let pos_collab_sep = index.track_index("collab_sep_id").unwrap();
+    let pos_solo_bm = index.track_index("solo_babymetal").unwrap();
+    assert!(
+        shares_artist(
+            index.track_artist_tokens(pos_solo_poppy),
+            index.track_artist_tokens(pos_collab_same),
+        ),
+        "solo Poppy and same-id collab 'BABYMETAL; Poppy' must share the poppy token"
+    );
+    assert!(
+        shares_artist(
+            index.track_artist_tokens(pos_solo_poppy),
+            index.track_artist_tokens(pos_collab_sep),
+        ),
+        "solo Poppy and separate-id collab 'BABYMETAL; Poppy' must share the poppy token"
+    );
+    assert!(
+        !shares_artist(
+            index.track_artist_tokens(pos_solo_poppy),
+            index.track_artist_tokens(pos_solo_bm),
+        ),
+        "solo Poppy must not inherit babymetal token from an earlier collab row"
+    );
+
+    // 3. PER_ARTIST cap in similar() applies across solo + collab tracks of ar_poppy combined.
+    let sim = index
+        .similar("seed_other", 10, &|_| false)
+        .expect("similar");
+    let poppy_hits = sim
+        .iter()
+        .filter(|h| index.track(&h.track_id).unwrap().artist_idx == solo_poppy.artist_idx)
+        .count();
+    assert!(
+        !sim.iter().any(|h| h.track_id == "solo_poppy_dup"),
+        "same_song must exclude solo remaster matching same-id collab title: {sim:?}"
+    );
+    assert_eq!(
+        poppy_hits,
+        crate::sound::search::PER_ARTIST,
+        "PER_ARTIST must cap combined solo + collab tracks for canonical artist_idx: {sim:?}"
+    );
+
+    // 4. Sequential bracketed featuring tags: "Delta (feat. Beta) (feat. Gamma)" shares the
+    //    "gamma" token with endpoint "Gamma", so journey prefers clean_mid over seq_feat.
+    let allowed: HashSet<String> = ["al_a", "al_g", "al_sf", "al_cm"]
+        .into_iter()
+        .map(str::to_owned)
+        .collect();
+    let allow = AlbumAllow::from_album_ids(&index, &allowed);
+    let seq_path = journey(&index, "start_alpha", "end_gamma", &allow, 3, &|_| false)
+        .expect("seq feat journey");
+    let seq_ids: Vec<&str> = seq_path.steps.iter().map(|s| s.track_id.as_str()).collect();
+    assert_eq!(
+        seq_ids,
+        vec!["start_alpha", "clean_mid", "end_gamma"],
+        "consecutive bracketed featuring tag '(feat. Gamma)' must trigger endpoint-artist penalty: {seq_ids:?}"
+    );
+
+    // 5. In-place push_row overwrite clears stale collab overrides cleanly.
+    index.append_rows_for_test(vec![custom_row(
+        "collab_same_id",
+        "al_p1",
+        Some("ar_poppy"),
+        "Poppy",
+        "ar_poppy",
+        "Poppy",
+        "Concrete",
+        &[0.999, 0.044, 0.0],
+    )]);
+    assert!(
+        !shares_artist(
+            index.track_artist_tokens(pos_collab_same),
+            index.track_artist_tokens(pos_solo_bm),
+        ),
+        "in-place overwrite to solo credit must drop stale babymetal collab token"
+    );
+}
