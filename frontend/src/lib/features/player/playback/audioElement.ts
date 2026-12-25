@@ -148,6 +148,16 @@ export function claimPreviewElement(): PreviewLease {
 	};
 }
 
+/**
+ * Detaches the current media source from an `<audio>` element cleanly.
+ * Assigning `src = ''` resolves to the document URL and fires a spurious
+ * `MEDIA_ERR_SRC_NOT_SUPPORTED` onto a recycled deck.
+ */
+export function clearAudioElement(audio: HTMLAudioElement): void {
+	audio.removeAttribute('src');
+	audio.load();
+}
+
 function unlockElement(slot: {
 	element: HTMLAudioElement;
 	generation: number;
@@ -160,8 +170,7 @@ function unlockElement(slot: {
 		el.muted = false;
 		if (slot.held || slot.generation !== generation) return;
 		el.pause();
-		el.removeAttribute('src');
-		el.load();
+		clearAudioElement(el);
 	};
 	el.muted = true;
 	el.src = SILENT_CLIP;

@@ -9,7 +9,7 @@
 import type { TrackLoudness } from '../queries/loudness';
 
 // A crossfade shorter than this is none: the songs join instead.
-export const MIN_FADE_S = 3;
+export const MIN_FADE_S = 2;
 
 /** Where a song starts to fade out and where its sound ends, in seconds. */
 export interface SoundEdges {

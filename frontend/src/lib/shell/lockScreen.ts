@@ -26,6 +26,9 @@ export function lockScreenOf(player: MediaSessionPlayer): MediaSessionPlayer {
 		get isSeekable() {
 			return sample() ? false : player.isSeekable;
 		},
+		get serverNote() {
+			return sample() ? null : player.serverNote;
+		},
 		play: () => (sample() ? deckSampler.resume() : player.play()),
 		pause: () => (sample() ? deckSampler.pause() : player.pause()),
 		nextTrack: () => (sample() ? deckSampler.nextClip() : player.nextTrack()),

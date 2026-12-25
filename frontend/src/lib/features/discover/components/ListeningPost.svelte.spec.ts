@@ -4,7 +4,7 @@ import { toAuthUser } from '$lib/features/auth/queries/types';
 import type { SetPick } from '$lib/features/discover/queries/week.svelte';
 import { deckSampler } from '$lib/features/discover/state/deckSampler.svelte';
 import { queryClient } from '$lib/queries/QueryClient';
-import { startLockScreen } from '$lib/shell/lockScreen';
+import { lockScreenOf, startLockScreen } from '$lib/shell/lockScreen';
 import { authStore } from '$lib/stores/authStore.svelte';
 import { fakeApi } from '$lib/test/api';
 import { renderWithQuery } from '$lib/test/render';
@@ -48,18 +48,23 @@ class SilentAudio extends EventTarget {
 type LockPlayer = Parameters<typeof startLockScreen>[0];
 
 /** A player with `nowPlaying` loaded, or none. */
-function player(nowPlaying: LockPlayer['nowPlaying']): LockPlayer {
+function player(
+	nowPlaying: LockPlayer['nowPlaying'],
+	overrides: Partial<LockPlayer> = {}
+): LockPlayer {
 	return {
 		nowPlaying,
 		playbackState: nowPlaying ? 'paused' : 'idle',
 		progress: 0,
 		duration: nowPlaying ? 200 : 0,
 		isSeekable: !!nowPlaying,
+		serverNote: null,
 		play: () => {},
 		pause: () => {},
 		nextTrack: () => {},
 		previousTrack: () => {},
-		seekTo: () => {}
+		seekTo: () => {},
+		...overrides
 	};
 }
 
@@ -154,5 +159,33 @@ describe('a pick sampled on the counter', () => {
 		await expect.poll(() => navigator.mediaSession.metadata?.title).toBe('Lemon Meringue Tie');
 		expect(navigator.mediaSession.metadata?.album).toBe('Downtown Battle Mountain');
 		await expect.poll(lastSeek).toBeTypeOf('function');
+	});
+
+	it('forwards serverNote through lockScreenOf and suppresses it while sampling', async () => {
+		const waiting = player(
+			{
+				albumId: MBID,
+				albumName: 'Downtown Battle Mountain',
+				artistName: 'Dance Gavin Dance',
+				coverUrl: null,
+				sourceType: 'local',
+				trackName: 'Lemon Meringue Tie'
+			},
+			{ playbackState: 'loading', serverNote: 'Waiting for the server' }
+		);
+		const view = lockScreenOf(waiting);
+		expect(view.serverNote).toBe('Waiting for the server');
+
+		stopLockScreen = startLockScreen(waiting);
+		await expect.poll(() => navigator.mediaSession.playbackState).toBe('paused');
+
+		await renderWithQuery(PickSampleTestHarness, { pick: PICK }, { client: queryClient });
+		await page.getByRole('button', { name: 'Play a sample of Mothership' }).click();
+		await expect.poll(() => view.serverNote).toBeNull();
+		await expect.poll(() => navigator.mediaSession.playbackState).toBe('playing');
+
+		await page.getByRole('button', { name: 'Stop the sample' }).click();
+		await expect.poll(() => view.serverNote).toBe('Waiting for the server');
+		await expect.poll(() => navigator.mediaSession.playbackState).toBe('paused');
 	});
 });

@@ -166,9 +166,9 @@ function createPlayerStore() {
 	let playId = $state(0);
 	// Bumped whenever the additive Undo stack changes so reactive UI tracks it.
 	let undoRevision = $state(0);
-	// Why the last play ended, set wherever one ends; the scrobble manager
-	// reads it when it sees that play go.
+	// Why the last play ended and where it was, read when `playId` moves on or the player stops.
 	let playEnd: PlayEnd = 'stopped';
+	let playEndProgress: number | null = null;
 	// The load whose next track was asked for, so each play preloads once;
 	// null lets the next position ask again.
 	let preloadFor: number | null = null;
@@ -209,13 +209,19 @@ function createPlayerStore() {
 		return ++recovery.generation;
 	}
 
-	function isCurrent(gen: number): boolean {
-		return gen === recovery.generation;
-	}
+	const isCurrent = (gen: number) => gen === recovery.generation;
+	const isLive = (gen: number) =>
+		isCurrent(gen) && recovery.phase !== 'failed' && playbackState !== 'error';
+
+	const currentPosition = (): number => {
+		const t = landAt === null ? currentSource?.getCurrentTime() : undefined;
+		return t !== undefined && Number.isFinite(t) && t > 0 ? t : progress;
+	};
 
 	/** Another play begins; `endedBy` is why the last one ended. */
-	function newPlay(endedBy: PlayEnd): void {
+	function newPlay(endedBy: PlayEnd, endedAt: number | null = currentPosition()): void {
 		playEnd = endedBy;
+		playEndProgress = endedAt;
 		playId++;
 		serverWait.over();
 	}
@@ -415,6 +421,7 @@ function createPlayerStore() {
 		// Whatever the last load still reports is no longer about this player.
 		recovery.generation++;
 		playEnd = playEndFrom(playbackState, 'stopped');
+		playEndProgress = currentPosition();
 		radioSession.end();
 		transition.reset();
 		preloadFor = null;
@@ -429,6 +436,7 @@ function createPlayerStore() {
 		cancelSkip();
 		serverWait.over();
 		recovery.phase = 'idle';
+		recovery.transcoded = false;
 		recovery.failed = [];
 		unplayable = {};
 		converting = false;
@@ -476,6 +484,7 @@ function createPlayerStore() {
 		if (!item) return;
 		const gen = beginLoad(kind === 'rejoin' ? recovery.phase : LOAD_PHASE[kind]);
 		if (kind !== 'retry' && kind !== 'rejoin') {
+			recovery.transcoded = false;
 			recovery.directFailed = false;
 			recovery.fellBack = kind === 'fallback';
 		}
@@ -484,13 +493,14 @@ function createPlayerStore() {
 			if (!isCurrent(gen)) return;
 		}
 		const prevItem = currentSource ? (queue[currentIndex] ?? null) : null;
+		const outgoingProgress = currentPosition();
 		// A rejoin is the same play going on, so its session stays open.
 		if (kind !== 'rejoin') void session.end(progress);
 		transition.reset();
 		currentSource = null;
 		if (kind === 'fresh') {
 			// A song its keeper ends was not skipped by whoever listens here.
-			newPlay(playEndFrom(playbackState, sharing.locked ? 'stopped' : 'skipped'));
+			newPlay(playEndFrom(playbackState, sharing.locked ? 'stopped' : 'skipped'), outgoingProgress);
 			listenerPaused = recovery.restored = false;
 			progress = at;
 			duration = 0;
@@ -556,14 +566,14 @@ function createPlayerStore() {
 			if (kind !== 'rejoin') session.begin(sessionKeyFor(item));
 			// The level is in place before anything is heard, and stays for the song.
 			const factor = await level;
-			if (!isCurrent(gen)) return;
+			if (!isLive(gen)) return;
 			levels.set(source, factor);
 			levels.started(playId, source);
 			// Read now, not when the load began: Play and Pause may be pressed meanwhile.
 			const deferredPlay = item.sourceType === 'youtube' || item.sourceType === 'preview';
 			if (!deferredPlay && !listenerPaused) source.play();
 			await loadPromise;
-			if (!isCurrent(gen)) return;
+			if (!isLive(gen)) return;
 			const spot = landAt ?? built.start;
 			landAt = null;
 			// A conversion was started there; anything else, or a later seek, goes there now.
@@ -689,7 +699,6 @@ function createPlayerStore() {
 		recovery.heard += step;
 		if (recovery.heard >= REARM_AFTER_PLAYED_S && recovery.phase !== 'failed') {
 			recovery.phase = 'loading';
-			recovery.transcoded = false;
 			recovery.fellBack = false;
 		}
 	}
@@ -759,6 +768,7 @@ function createPlayerStore() {
 	function handover(next: Preload): boolean {
 		const step = order.atEnd();
 		if (step === null || queue[step.index] !== next.item) return false;
+		const outgoingProgress = currentPosition();
 		void session.end(duration || progress);
 		const gen = beginLoad('loading');
 		recovery.directFailed = false;
@@ -770,7 +780,7 @@ function createPlayerStore() {
 		playbackState = 'playing';
 		progress = 0;
 		duration = next.source.getDuration();
-		newPlay('finished');
+		newPlay('finished', outgoingProgress);
 		levels.started(playId, next.source);
 		subscribeToSource(next.source, gen);
 		session.begin(sessionKeyFor(next.item));
@@ -909,11 +919,12 @@ function createPlayerStore() {
 
 	/** Puts a song in the player at a spot, silent and with nothing loaded. */
 	function hold(shown: NowPlaying, seconds: number): void {
+		const outgoingProgress = currentPosition();
 		void session.end(progress);
 		beginLoad('idle');
 		transition.reset();
 		currentSource = null;
-		newPlay(playEndFrom(playbackState, 'stopped'));
+		newPlay(playEndFrom(playbackState, 'stopped'), outgoingProgress);
 		applyBuilt({ format: null, seekable: true });
 		isPlayerVisible = true;
 		recovery.failed = [];
@@ -1050,6 +1061,11 @@ function createPlayerStore() {
 		get playEnd() {
 			return playEnd;
 		},
+		/** Position in seconds where the outgoing play ended, captured before reset. */
+		get playEndProgress() {
+			return playEndProgress;
+		},
+		currentPosition,
 		/** The queue that has the player and is not the person's own, or null. */
 		get shared() {
 			return sharing.queue;
@@ -1072,18 +1088,19 @@ function createPlayerStore() {
 				return false;
 			}
 			changeQueue();
+			const outgoingProgress = currentPosition();
 			void session.end(progress);
 			transition.reset();
 			const gen = beginLoad('loading');
-			newPlay(playEndFrom(playbackState, 'skipped'));
+			newPlay(playEndFrom(playbackState, 'skipped'), outgoingProgress);
 			progress = 0;
 			duration = 0;
 			recovery.failed = [];
+			applyBuilt({ format: null, seekable: true });
 			currentSource = source;
 			transition.follow({ source, item: null, transcoded: false });
 			nowPlaying = metadata;
 			playbackState = 'loading';
-			isSeekable = true;
 			isPlayerVisible = true;
 			setQueue({ queue: [], currentIndex: 0, shuffleOrder: [] });
 			subscribeToSource(source, gen);
@@ -1133,20 +1150,12 @@ function createPlayerStore() {
 		...edits,
 
 		canUndoQueueEdit(): boolean {
-			void undoRevision;
-			void queue;
-			void currentIndex;
-			void shuffleEnabled;
-			void shuffleOrder;
+			void [undoRevision, queue, currentIndex, shuffleEnabled, shuffleOrder];
 			return edits.canUndoQueueEdit();
 		},
 
 		lastUndoLabel(): string | null {
-			void undoRevision;
-			void queue;
-			void currentIndex;
-			void shuffleEnabled;
-			void shuffleOrder;
+			void [undoRevision, queue, currentIndex, shuffleEnabled, shuffleOrder];
 			return edits.lastUndoLabel();
 		},
 

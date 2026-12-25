@@ -344,6 +344,13 @@ export function createQueueDj(deps: QueueDjDeps) {
 		}
 	}
 
+	function cancelPending(): void {
+		generation += 1;
+		deferred = false;
+		abortInFlight();
+		clearTimers();
+	}
+
 	function scheduleDeferCheck(): void {
 		if (deps.autoEffect === false || deferTimer) return;
 		deferTimer = setTimeout(() => {
@@ -569,10 +576,7 @@ export function createQueueDj(deps: QueueDjDeps) {
 	async function evaluate(): Promise<void> {
 		const currentPlayId = deps.player.playId;
 		if (lastObservedPlayId !== null && lastObservedPlayId !== currentPlayId) {
-			generation += 1;
-			abortInFlight();
-			clearTimers();
-			deferred = false;
+			cancelPending();
 			statusNote = null;
 			if (suppressedBridgePlayId !== null && suppressedBridgePlayId !== currentPlayId) {
 				suppressedBridgePlayId = null;
@@ -585,25 +589,22 @@ export function createQueueDj(deps: QueueDjDeps) {
 
 		const activeMode = modeChoice.value;
 		if (activeMode === 'off' || !deps.isSoundEnabled()) {
-			generation += 1;
-			abortInFlight();
-			deferred = false;
-			clearTimers();
+			cancelPending();
 			return;
 		}
 		if (isBlockedByPlaybackState()) {
-			generation += 1;
-			deferred = false;
-			abortInFlight();
-			clearTimers();
+			cancelPending();
 			return;
 		}
 		if (deps.player.queue.length === 0 || !deps.player.currentQueueItem) {
-			deferred = false;
+			cancelPending();
 			return;
 		}
 		if (busy) return;
-		if (Date.now() < retryAt) return;
+		if (Date.now() < retryAt) {
+			if (!retryTimer) scheduleRetry(retryAt - Date.now());
+			return;
+		}
 
 		if (shouldDeferForTransition()) {
 			deferred = true;
@@ -706,7 +707,9 @@ export function createQueueDj(deps: QueueDjDeps) {
 			(activeMode === 'scout' && scoutPreviewsChoice.value !== reqPreviews) ||
 			(activeMode === 'freeze' && freezeAnchorTrackId !== reqAnchor) ||
 			!deps.isSoundEnabled() ||
-			isBlockedByPlaybackState();
+			isBlockedByPlaybackState() ||
+			deps.player.queue.length === 0 ||
+			!deps.player.currentQueueItem;
 
 		try {
 			const response = await deps.fetchPicks(request, ctrl.signal);
@@ -815,10 +818,7 @@ export function createQueueDj(deps: QueueDjDeps) {
 				];
 
 				if (activeMode === 'off' || !enabled || shared !== null || radio || repeat === 'one') {
-					generation += 1;
-					abortInFlight();
-					clearTimers();
-					deferred = false;
+					cancelPending();
 					return;
 				}
 				untrack(() => {
@@ -831,10 +831,7 @@ export function createQueueDj(deps: QueueDjDeps) {
 	function setMode(next: QueueDjSelection): void {
 		if (!isQueueDjMode(next)) return;
 		if (next === modeChoice.value) return;
-		generation += 1;
-		abortInFlight();
-		clearTimers();
-		deferred = false;
+		cancelPending();
 		failures = 0;
 		retryAt = 0;
 		suppressedSeedKey = null;
@@ -865,10 +862,7 @@ export function createQueueDj(deps: QueueDjDeps) {
 		const current = deps.player.currentQueueItem;
 		const id = localTrackId(current);
 		if (!id || !current) return;
-		generation += 1;
-		abortInFlight();
-		clearTimers();
-		deferred = false;
+		cancelPending();
 		freezeAnchorTrackId = id;
 		freezeAnchorTitle = current.trackName;
 		emptySeedKeys.clear();
@@ -879,10 +873,7 @@ export function createQueueDj(deps: QueueDjDeps) {
 
 	function setScoutIncludePreviews(include: boolean): void {
 		if (scoutPreviewsChoice.value === include) return;
-		generation += 1;
-		abortInFlight();
-		clearTimers();
-		deferred = false;
+		cancelPending();
 		scoutPreviewsChoice.set(include);
 		emptySeedKeys.clear();
 		suppressedSeedKey = null;
@@ -930,10 +921,7 @@ export function createQueueDj(deps: QueueDjDeps) {
 	}
 
 	function reset(): void {
-		generation += 1;
-		abortInFlight();
-		clearTimers();
-		deferred = false;
+		cancelPending();
 		statusNote = null;
 		freezeAnchorTrackId = null;
 		freezeAnchorTitle = null;

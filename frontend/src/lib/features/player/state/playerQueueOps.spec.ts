@@ -1,5 +1,6 @@
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
 import type { QueueItem } from '$lib/features/player/playback/types';
+import { createQueueEdits, type QueueState } from './playerQueueMethods';
 import {
 	queueHasAlbums,
 	computeNextAlbumIndex,
@@ -97,5 +98,93 @@ describe('a repeating queue', () => {
 			index: 1,
 			lap: inOrder
 		});
+	});
+});
+
+describe('removing the active track while shuffled', () => {
+	function makeHolder(initial: QueueState) {
+		let state: QueueState = {
+			queue: [...initial.queue],
+			currentIndex: initial.currentIndex,
+			shuffleEnabled: initial.shuffleEnabled,
+			shuffleOrder: [...initial.shuffleOrder]
+		};
+		const load = vi.fn();
+		const stop = vi.fn();
+		const edits = createQueueEdits({
+			read: () => state,
+			set: (next) => {
+				state = {
+					queue: next.queue ?? state.queue,
+					currentIndex: next.currentIndex ?? state.currentIndex,
+					shuffleEnabled: next.shuffleEnabled ?? state.shuffleEnabled,
+					shuffleOrder: next.shuffleOrder ?? state.shuffleOrder
+				};
+			},
+			shared: () => null,
+			own: (fn) => fn,
+			persist: vi.fn(),
+			load,
+			start: vi.fn(),
+			stop
+		});
+		return {
+			get state() {
+				return state;
+			},
+			edits,
+			load,
+			stop
+		};
+	}
+
+	const track = (id: string): QueueItem =>
+		({
+			trackSourceId: id,
+			trackName: id,
+			artistName: 'Artist',
+			trackNumber: 1,
+			albumId: 'alb',
+			albumName: 'Album',
+			coverUrl: null,
+			sourceType: 'local'
+		}) as QueueItem;
+
+	it('advances to the next surviving item in shuffleOrder when removing the active track mid-order', () => {
+		// Play order: t2 (0) -> t0 (1, active) -> t3 (2, next) -> t1 (3).
+		const holder = makeHolder({
+			queue: [track('t0'), track('t1'), track('t2'), track('t3')],
+			currentIndex: 0,
+			shuffleEnabled: true,
+			shuffleOrder: [2, 0, 3, 1]
+		});
+
+		holder.edits.removeFromQueue(0);
+
+		// Surviving queue: [t1, t2, t3]. Play order: [t2 (1), t3 (2), t1 (0)]. Active must become t3 (index 2).
+		expect(holder.state.queue.map((i) => i.trackSourceId)).toEqual(['t1', 't2', 't3']);
+		expect(holder.state.shuffleOrder).toEqual([1, 2, 0]);
+		expect(holder.state.currentIndex).toBe(2);
+		expect(holder.state.queue[holder.state.currentIndex].trackSourceId).toBe('t3');
+		expect(holder.load).toHaveBeenCalledWith(2);
+	});
+
+	it('falls back to the previous surviving item in shuffleOrder when removing the last shuffled track', () => {
+		// Play order: t2 (0) -> t0 (1) -> t3 (2) -> t1 (3, active & last in shuffleOrder).
+		const holder = makeHolder({
+			queue: [track('t0'), track('t1'), track('t2'), track('t3')],
+			currentIndex: 1,
+			shuffleEnabled: true,
+			shuffleOrder: [2, 0, 3, 1]
+		});
+
+		holder.edits.removeFromQueue(1);
+
+		// Surviving queue: [t0, t2, t3]. Play order: [t2 (1), t0 (0), t3 (2)]. Active must become t3 (index 2).
+		expect(holder.state.queue.map((i) => i.trackSourceId)).toEqual(['t0', 't2', 't3']);
+		expect(holder.state.shuffleOrder).toEqual([1, 0, 2]);
+		expect(holder.state.currentIndex).toBe(2);
+		expect(holder.state.queue[holder.state.currentIndex].trackSourceId).toBe('t3');
+		expect(holder.load).toHaveBeenCalledWith(2);
 	});
 });

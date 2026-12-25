@@ -20,6 +20,7 @@ import type { PlaylistTrack } from '$lib/api/playlists';
 import {
 	makeTrackKey,
 	shouldAccumulate,
+	accumulateStepMs,
 	isLoopReset,
 	shouldScrobble,
 	SCROBBLE_TIME_THRESHOLD_MS,
@@ -211,6 +212,24 @@ describe('scrobble rules', () => {
 		[10, false]
 	])('a %s second progress step counts toward listening time: %s', (delta, expected) => {
 		expect(shouldAccumulate(delta)).toBe(expected);
+	});
+
+	it.each([
+		[15, 15, true], // background tab throttled 15s
+		[45, 45, true], // locked phone throttled 45s
+		[16.5, 15, true], // small clock skew within tolerance
+		[15, 1, false], // true forward seek
+		[45, 10, false], // true forward seek during throttled tick
+		[0, 15, false], // paused / stalled
+		[-10, 15, false] // seek backward
+	])('wall-clock-aware accumulation delta=%ss wall=%ss -> %s', (delta, wallElapsed, expected) => {
+		expect(shouldAccumulate(delta, wallElapsed)).toBe(expected);
+	});
+
+	it('clamps accumulated step to wallElapsed + 1s and remaining track duration', () => {
+		expect(accumulateStepMs(17, 15, 0, 200_000)).toBe(16_000);
+		expect(accumulateStepMs(45, 45, 180_000, 200_000)).toBe(20_000);
+		expect(accumulateStepMs(15, 1, 0, 200_000)).toBe(0);
 	});
 
 	it('treats a jump from the end back to the start as a new play', () => {

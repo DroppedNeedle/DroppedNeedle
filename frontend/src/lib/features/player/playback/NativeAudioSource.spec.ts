@@ -14,6 +14,9 @@ const hoisted = vi.hoisted(() => {
 		play: vi.fn(() => Promise.resolve()),
 		pause: vi.fn(),
 		load: vi.fn(),
+		removeAttribute: vi.fn((attr: string) => {
+			if (attr === 'src') audio.src = '';
+		}),
 		addEventListener: vi.fn((event: string, handler: EventListener) => {
 			const set = listeners.get(event) ?? new Set<EventListener>();
 			set.add(handler);
@@ -43,6 +46,7 @@ const hoisted = vi.hoisted(() => {
 		audio.play.mockImplementation(() => Promise.resolve());
 		audio.pause.mockReset();
 		audio.load.mockReset();
+		audio.removeAttribute.mockClear();
 		audio.addEventListener.mockClear();
 		audio.removeEventListener.mockClear();
 		resumeAudioEngine.mockReset();
@@ -52,7 +56,8 @@ const hoisted = vi.hoisted(() => {
 	return { audio, dispatch, reset, resumeAudioEngine };
 });
 
-vi.mock('./audioElement', () => ({
+vi.mock('./audioElement', async (importActual) => ({
+	...(await importActual<typeof import('./audioElement')>()),
 	resumeAudioEngine: hoisted.resumeAudioEngine,
 	tryGetAudioEngine: () => null
 }));
@@ -271,6 +276,106 @@ describe('NativeAudioSource', () => {
 		answer('unreachable');
 		await vi.advanceTimersByTimeAsync(0);
 		expect(onError.mock.calls).toEqual([[{ code: 'STREAM_REFUSED', message: 'unreachable' }]]);
+		vi.useRealTimers();
+	});
+
+	it('destroy cancels load timeout, settles pending load, and clears src via removeAttribute', async () => {
+		fresh();
+		vi.useFakeTimers();
+		const release = vi.fn();
+		const srcSets: string[] = [];
+		let currentSrc = '';
+		const trackedAudio = {
+			...hoisted.audio,
+			get src() {
+				return currentSrc;
+			},
+			set src(v: string) {
+				srcSets.push(v);
+				currentSrc = v;
+			},
+			removeAttribute: vi.fn((attr: string) => {
+				if (attr === 'src') currentSrc = '';
+			}),
+			load: vi.fn()
+		};
+		const trackedDeck: DeckLease = {
+			element: trackedAudio as unknown as HTMLAudioElement,
+			deck: 0,
+			held: () => true,
+			played: () => {},
+			release
+		};
+
+		const source = new NativeAudioSource('local', {
+			deck: trackedDeck,
+			url: '/slow.mp3',
+			seekable: true
+		});
+		const onError = vi.fn();
+		source.onError(onError);
+		const loadPromise = source.load();
+
+		// Destroy while load is still pending: settles loadPromise cleanly without assigning src = ''.
+		let settled = false;
+		void loadPromise.then(() => {
+			settled = true;
+		});
+		source.destroy();
+		await Promise.resolve();
+		await Promise.resolve();
+
+		expect(settled).toBe(true);
+		expect(trackedAudio.removeAttribute).toHaveBeenCalledWith('src');
+		expect(trackedAudio.load).toHaveBeenCalledTimes(2);
+		expect(srcSets).toEqual(['/slow.mp3']);
+		expect(release).toHaveBeenCalledTimes(1);
+
+		// Advancing past the 15s load timeout must never fire an error or clear the recycled deck.
+		trackedAudio.removeAttribute.mockClear();
+		vi.advanceTimersByTime(20_000);
+		expect(onError).not.toHaveBeenCalled();
+		expect(trackedAudio.removeAttribute).not.toHaveBeenCalled();
+		expect(srcSets).toEqual(['/slow.mp3']);
+		vi.useRealTimers();
+	});
+
+	it('clears audio element via removeAttribute rather than src = empty string on load timeout', async () => {
+		fresh();
+		vi.useFakeTimers();
+		const srcSets: string[] = [];
+		let currentSrc = '';
+		const trackedAudio = {
+			...hoisted.audio,
+			get src() {
+				return currentSrc;
+			},
+			set src(v: string) {
+				srcSets.push(v);
+				currentSrc = v;
+			},
+			removeAttribute: vi.fn((attr: string) => {
+				if (attr === 'src') currentSrc = '';
+			}),
+			load: vi.fn()
+		};
+		const trackedDeck: DeckLease = {
+			element: trackedAudio as unknown as HTMLAudioElement,
+			deck: 0,
+			held: () => true,
+			played: () => {},
+			release: vi.fn()
+		};
+		const source = new NativeAudioSource('local', {
+			deck: trackedDeck,
+			url: '/hang.mp3',
+			seekable: true
+		});
+		const loadPromise = source.load();
+		vi.advanceTimersByTime(15_000);
+		await expect(loadPromise).rejects.toThrow('load timed out');
+		expect(trackedAudio.removeAttribute).toHaveBeenCalledWith('src');
+		expect(srcSets).toEqual(['/hang.mp3']);
 		vi.useRealTimers();
 	});
 });

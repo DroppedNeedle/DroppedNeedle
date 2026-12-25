@@ -1,6 +1,11 @@
 import type { PlaybackSource, PlaybackState } from './types';
 import type { StreamRefusal } from './streamRefusal';
-import { resumeAudioEngine, tryGetAudioEngine, type DeckLease } from './audioElement';
+import {
+	clearAudioElement,
+	resumeAudioEngine,
+	tryGetAudioEngine,
+	type DeckLease
+} from './audioElement';
 import { claimPlaybackSession } from './audioEngine';
 
 const LOAD_TIMEOUT_MS = 15_000;
@@ -50,6 +55,8 @@ export class NativeAudioSource implements PlaybackSource {
 	private progressCallbacks: ((currentTime: number, duration: number) => void)[] = [];
 
 	private listeners: Array<{ event: string; handler: EventListener }> = [];
+	private loadTimeout: ReturnType<typeof setTimeout> | null = null;
+	private pendingLoadCancel: (() => void) | null = null;
 	private stallTimeoutHandle: ReturnType<typeof setTimeout> | null = null;
 	private pendingVolume = 75;
 	private destroyed = false;
@@ -84,15 +91,42 @@ export class NativeAudioSource implements PlaybackSource {
 	}
 
 	async load(_info?: unknown): Promise<void> {
+		this.pendingLoadCancel?.();
+		this.pendingLoadCancel = null;
 		this.destroyed = false;
 		this.started = this.loaded = false;
 		this.asking = null;
 		this.cleanupListeners();
+		this.clearLoadTimeout();
 		this.clearStallTimeout();
 		this.emitStateChange('loading');
 
 		await new Promise<void>((resolve, reject) => {
-			this.rejectLoad = reject;
+			let settled = false;
+			const finishOk = () => {
+				if (settled) return;
+				settled = true;
+				this.pendingLoadCancel = null;
+				this.rejectLoad = null;
+				this.clearLoadTimeout();
+				resolve();
+			};
+			this.rejectLoad = (reason: Error) => {
+				if (settled) return;
+				settled = true;
+				this.pendingLoadCancel = null;
+				this.rejectLoad = null;
+				this.clearLoadTimeout();
+				reject(reason);
+			};
+			this.pendingLoadCancel = () => {
+				if (settled) return;
+				settled = true;
+				this.pendingLoadCancel = null;
+				this.rejectLoad = null;
+				this.clearLoadTimeout();
+				resolve();
+			};
 
 			const emitProgress = () => {
 				const currentTime = this.getCurrentTime();
@@ -148,19 +182,20 @@ export class NativeAudioSource implements PlaybackSource {
 				this.startStallTimeout();
 			};
 
-			const timeoutHandle = setTimeout(() => {
+			this.loadTimeout = setTimeout(() => {
+				this.loadTimeout = null;
 				if (this.destroyed) return;
 				void this.fail(
 					'LOAD_TIMEOUT',
 					`Native audio source load timed out after ${LOAD_TIMEOUT_MS}ms`
 				);
 				this.cleanupListeners();
-				if (this.lease.held()) this.audio.src = '';
+				if (this.lease.held()) clearAudioElement(this.audio);
 			}, LOAD_TIMEOUT_MS);
 
 			const readyEvents = ['canplay', 'loadedmetadata', 'loadeddata'];
 			const handleReady = () => {
-				clearTimeout(timeoutHandle);
+				this.clearLoadTimeout();
 				// Single-shot: detach all ready listeners on first fire so the other
 				// two events never say it is ready again.
 				for (const event of readyEvents) {
@@ -169,7 +204,7 @@ export class NativeAudioSource implements PlaybackSource {
 				this.loaded = true;
 				emitProgress();
 				this.readyCallbacks.forEach((cb) => cb());
-				resolve();
+				finishOk();
 			};
 			for (const event of readyEvents) {
 				this.registerListener(event, handleReady);
@@ -181,7 +216,7 @@ export class NativeAudioSource implements PlaybackSource {
 			this.registerListener('waiting', onWaiting);
 			this.registerListener('timeupdate', onTimeUpdate);
 			this.registerListener('error', () => {
-				clearTimeout(timeoutHandle);
+				this.clearLoadTimeout();
 				onError();
 			});
 			this.registerListener('stalled', onStalled);
@@ -247,8 +282,7 @@ export class NativeAudioSource implements PlaybackSource {
 		this.asking = null;
 		this.clearStallTimeout();
 		// No address, rather than an empty one, which the element would report as a failure.
-		this.audio.removeAttribute('src');
-		this.audio.load();
+		clearAudioElement(this.audio);
 		this.emitStateChange('paused');
 	}
 
@@ -276,12 +310,15 @@ export class NativeAudioSource implements PlaybackSource {
 
 	destroy(): void {
 		this.destroyed = true;
+		this.clearLoadTimeout();
 		this.clearStallTimeout();
+		this.pendingLoadCancel?.();
+		this.pendingLoadCancel = null;
+		this.rejectLoad = null;
 		this.cleanupListeners();
 		// A deck another source holds now is left alone.
 		if (this.lease.held()) {
-			this.audio.src = '';
-			this.audio.load();
+			clearAudioElement(this.audio);
 			this.lease.release();
 		}
 		this.stateCallbacks = [];
@@ -370,6 +407,12 @@ export class NativeAudioSource implements PlaybackSource {
 			if (this.destroyed || this.audio.paused) return;
 			void this.fail('NETWORK_STALL', `Playback stalled for ${STALL_TIMEOUT_MS}ms`);
 		}, STALL_TIMEOUT_MS);
+	}
+
+	private clearLoadTimeout(): void {
+		if (!this.loadTimeout) return;
+		clearTimeout(this.loadTimeout);
+		this.loadTimeout = null;
 	}
 
 	private clearStallTimeout(): void {

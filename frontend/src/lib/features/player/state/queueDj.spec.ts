@@ -23,7 +23,8 @@ const mockEngine = {
 	fade: vi.fn(),
 	setLevel: vi.fn()
 };
-vi.mock('$lib/features/player/playback/audioElement', () => ({
+vi.mock('$lib/features/player/playback/audioElement', async (importActual) => ({
+	...(await importActual<typeof import('$lib/features/player/playback/audioElement')>()),
 	tryGetAudioEngine: () => mockEngine,
 	resumeAudioEngine: vi.fn(async () => undefined),
 	claimDeck: vi.fn()
@@ -320,6 +321,7 @@ describe('Queue DJ personalities and invariants', () => {
 		shared?: boolean;
 		radioActive?: boolean;
 		minRating?: number;
+		autoEffect?: boolean;
 		fetchPicks?: (req: DjPicksRequest, signal: AbortSignal) => Promise<DjPicksResponse>;
 		resolveYouTubeVideo?: (
 			artist: string,
@@ -420,7 +422,7 @@ describe('Queue DJ personalities and invariants', () => {
 			getMinRating: () => (minRating > 0 ? minRating : undefined),
 			fetchPicks,
 			resolveYouTubeVideo,
-			autoEffect: false
+			autoEffect: initial.autoEffect ?? false
 		});
 
 		return {
@@ -448,6 +450,12 @@ describe('Queue DJ personalities and invariants', () => {
 			},
 			setMinRating(stars: number) {
 				minRating = stars;
+			},
+			clearQueue() {
+				state = { queue: [], currentIndex: 0, shuffleEnabled: false, shuffleOrder: [] };
+			},
+			setQueue(items: QueueItem[]) {
+				state = { queue: items, currentIndex: 0, shuffleEnabled: false, shuffleOrder: [] };
 			}
 		};
 	}
@@ -1056,5 +1064,106 @@ describe('Queue DJ personalities and invariants', () => {
 			anchor_track_id: 'a1'
 		});
 		expect(unanalysed.player.queue.map((i) => i.trackSourceId)).toEqual(['a1', 'f-recovered']);
+	});
+
+	it('aborts in-flight pick/YouTube fetches and clears timers when the queue empties', async () => {
+		let capturedSignal: AbortSignal | null = null;
+		let resolvePending!: (res: DjPicksResponse) => void;
+		const h = makeDjHarness({
+			queue: [makeTrack('a1', 'alb-a', 1)],
+			fetchPicks: (_req, signal) => {
+				capturedSignal = signal;
+				return new Promise<DjPicksResponse>((resolve) => {
+					resolvePending = resolve;
+				});
+			}
+		});
+
+		h.dj.setMode('scout');
+		const pending = h.dj.evaluate();
+		expect(h.dj.busy).toBe(true);
+		expect(capturedSignal).not.toBeNull();
+		expect(capturedSignal!.aborted).toBe(false);
+
+		// Stopping playback empties the queue without bumping playId.
+		h.clearQueue();
+		await h.dj.evaluate();
+
+		expect(capturedSignal!.aborted).toBe(true);
+		expect(h.dj.busy).toBe(false);
+
+		// A late response after the queue was cleared must never resolve YouTube or mutate the queue.
+		resolvePending({
+			mode: 'scout',
+			picks: [
+				{
+					kind: 'discover_youtube',
+					trace: 'Late pick',
+					track: null,
+					discover: {
+						title: 'Late Track',
+						artist_name: 'Late Artist',
+						artist_mbid: null,
+						album_title: 'Late Album',
+						release_group_mbid: null,
+						duration_seconds: 200,
+						cover_url: null
+					}
+				}
+			],
+			status_note: null
+		});
+		await pending;
+		expect(h.resolveYouTubeVideo).not.toHaveBeenCalled();
+		expect(h.player.queue).toHaveLength(0);
+	});
+
+	it('re-arms retryTimer when evaluate runs before retryAt after a queue clear cancelled timers', async () => {
+		vi.useFakeTimers();
+		try {
+			let attempt = 0;
+			const h = makeDjHarness({
+				queue: [makeTrack('a1', 'alb-a', 1)],
+				autoEffect: true,
+				fetchPicks: async (req) => {
+					attempt += 1;
+					if (attempt === 1) throw new Error('temporary failure');
+					return {
+						mode: req.mode,
+						picks: [
+							{
+								kind: 'local',
+								trace: 'Recovered',
+								track: soundTrack('rec-1', 'alb-r', 1),
+								discover: null
+							}
+						],
+						status_note: null
+					};
+				}
+			});
+
+			h.dj.setMode('freeze');
+			await h.dj.evaluate();
+			expect(h.fetchPicks).toHaveBeenCalledTimes(1);
+
+			// Clearing the queue cancels the 5 s retryTimer while retryAt stays in the future.
+			h.clearQueue();
+			await h.dj.evaluate();
+
+			// Queue returns 1 s later (still before retryAt): evaluate() must re-arm retryTimer.
+			await vi.advanceTimersByTimeAsync(1_000);
+			h.setQueue([makeTrack('a1', 'alb-a', 1)]);
+			await h.dj.evaluate();
+			expect(h.fetchPicks).toHaveBeenCalledTimes(1);
+
+			// Remaining 4 s elapse: re-armed retryTimer fires and recovers picks cleanly.
+			await vi.advanceTimersByTimeAsync(4_000);
+			expect(h.fetchPicks).toHaveBeenCalledTimes(2);
+			expect(h.player.queue.map((i) => i.trackSourceId)).toEqual(['a1', 'rec-1']);
+			h.dj.dispose();
+		} finally {
+			vi.useRealTimers();
+		}
 	});
 });

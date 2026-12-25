@@ -77,18 +77,29 @@ function upcomingIndexSet(state: QueueState): Set<number> {
 	return new Set(order.slice(currentPos + 1));
 }
 
-/** `state` without the item at `index`; when that one was playing, the item after it is current. */
+/** `state` without the item at `index`; when that one was playing, the item after it in play order is current. */
 function without(state: QueueState, index: number): QueueState {
 	const { currentIndex, shuffleEnabled, shuffleOrder } = state;
 	const queue = state.queue.filter((_, i) => i !== index);
-	const stays = currentIndex > index ? currentIndex - 1 : currentIndex;
+	const nextShuffleOrder = shuffleEnabled
+		? shuffleOrder.filter((i) => i !== index).map((i) => (i > index ? i - 1 : i))
+		: shuffleOrder;
+	let nextCurrentIndex: number;
+	if (index === currentIndex) {
+		const shufflePos = shuffleEnabled ? shuffleOrder.indexOf(index) : -1;
+		if (shuffleEnabled && shufflePos >= 0 && nextShuffleOrder.length > 0) {
+			nextCurrentIndex = nextShuffleOrder[Math.min(shufflePos, nextShuffleOrder.length - 1)];
+		} else {
+			nextCurrentIndex = Math.min(index, queue.length - 1);
+		}
+	} else {
+		nextCurrentIndex = currentIndex > index ? currentIndex - 1 : currentIndex;
+	}
 	return {
 		queue,
-		currentIndex: index === currentIndex ? Math.min(index, queue.length - 1) : stays,
+		currentIndex: nextCurrentIndex,
 		shuffleEnabled,
-		shuffleOrder: shuffleEnabled
-			? shuffleOrder.filter((i) => i !== index).map((i) => (i > index ? i - 1 : i))
-			: shuffleOrder
+		shuffleOrder: nextShuffleOrder
 	};
 }
 

@@ -4,6 +4,7 @@
 // songs that follow each other on one album blend too, else they play
 // straight through; "even out volume" plays every song at a similar
 // loudness. Kept per user in this browser.
+import { MIN_FADE_S } from '$lib/features/player/playback/fadeWindow';
 import { createUserChoice } from '$lib/stores/userChoice.svelte';
 
 export interface BetweenSongs {
@@ -19,7 +20,7 @@ export interface BetweenSongs {
 export type Fade = Pick<BetweenSongs, 'seconds' | 'smart' | 'insideAlbums'>;
 
 export const CROSSFADE_MAX_S = 12;
-export const CROSSFADE_STEP_S = 2;
+export const CROSSFADE_STEP_S = MIN_FADE_S;
 
 const DEFAULTS: BetweenSongs = {
 	seconds: 0,

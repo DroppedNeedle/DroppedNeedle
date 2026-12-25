@@ -160,4 +160,88 @@ describe('a media server track the browser cannot play', () => {
 		]);
 		expect(toastStore.notify).not.toHaveBeenCalled();
 	});
+
+	it('preserves transcoded state after 30s heard so a post-30s decode error marks conversion_failed', async () => {
+		server('on');
+		const { element, loads } = fakeAudio((url) =>
+			url.includes('start_seconds=42') ? MEDIA_ERR_SRC_NOT_SUPPORTED : null
+		);
+		const track = item('alac-long', 'local', 'alac');
+
+		playerStore.playQueue([track]);
+		await expect.poll(() => playerStore.playbackState).toBe('playing');
+		expect(playerStore.converting).toBe(true);
+
+		// Advance 35s of listening in 2s steps so noteHeard() crosses REARM_AFTER_PLAYED_S (30s).
+		for (let t = 2; t <= 36; t += 2) {
+			element.currentTime = t;
+			element.dispatchEvent(new Event('timeupdate'));
+		}
+
+		// Seeking opens a new transcode pipe that fails to decode: must settle as conversion_failed.
+		playerStore.seekTo(42);
+		await expect.poll(() => playerStore.playbackState).toBe('error');
+
+		expect(loads).toEqual([
+			'/api/v3/stream/local/alac-long?format=flac',
+			'/api/v3/stream/local/alac-long?format=flac&start_seconds=42'
+		]);
+		expect(playerStore.unplayableReasonFor(playerStore.queue[0])).toBe('conversion_failed');
+	});
+
+	it('does not call source.play() after loudness resolves if the source already failed during load', async () => {
+		let resolveLoudness!: () => void;
+		const loudnessWait = new Promise<void>((resolve) => {
+			resolveLoudness = resolve;
+		});
+		const api = server('on');
+		api.use({
+			'GET /api/v3/library/tracks/{id}/loudness': async () => {
+				await loudnessWait;
+				return {
+					track_gain_db: null,
+					track_peak: null,
+					album_gain_db: null,
+					album_peak: null
+				};
+			}
+		});
+		const { element } = fakeAudio(() => MEDIA_ERR_SRC_NOT_SUPPORTED);
+		const playSpy = vi.spyOn(element, 'play');
+
+		playerStore.playQueue([item('broken-alac', 'local', 'alac')]);
+		await expect.poll(() => playerStore.playbackState).toBe('error');
+
+		// Loudness resolves AFTER the stream already settled into error: must bail before play().
+		resolveLoudness();
+		await Promise.resolve();
+		await Promise.resolve();
+		await new Promise<void>((resolve) => queueMicrotask(resolve));
+
+		expect(playSpy).not.toHaveBeenCalled();
+	});
+
+	it('resets transcoded state when switching from a transcoded track to a direct track', async () => {
+		server('on');
+		const { loads } = fakeAudio((url) => (url.includes('/direct-bad') ? MEDIA_ERR_NETWORK : null));
+
+		playerStore.playQueue([
+			item('alac-first', 'local', 'alac'),
+			item('direct-bad', 'local', 'mp3')
+		]);
+		await expect.poll(() => playerStore.playbackState).toBe('playing');
+		expect(playerStore.converting).toBe(true);
+
+		// Move to a direct track that fails: must NOT inherit transcoded=true or mark conversion_failed.
+		playerStore.nextTrack();
+		await expect.poll(() => playerStore.playbackState).toBe('error');
+
+		expect(loads).toEqual([
+			'/api/v3/stream/local/alac-first?format=flac',
+			'/api/v3/stream/local/direct-bad',
+			'/api/v3/stream/local/direct-bad'
+		]);
+		expect(playerStore.converting).toBe(false);
+		expect(playerStore.unplayableReasonFor(playerStore.queue[1])).toBeNull();
+	});
 });
