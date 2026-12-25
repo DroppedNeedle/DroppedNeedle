@@ -29,6 +29,11 @@ serves.
 
 ## Engineering bar (Ambitious, Lean, Efficient)
 
+- **Ambitious craft.** Aim for the complete, memorable version of what is in
+  scope rather than the smallest thing that passes. Sweat the algorithms,
+  visual polish, edge cases, and real-data behavior before calling work done;
+  never leave obvious loose ends for "later", and never cut corners with
+  shortcuts that compromise clarity, speed, or native feel.
 - **Fix root causes, not symptoms.** If a fix needs a special-case branch, a
   fallback flag, or a caller-side workaround, fix the underlying model or
   invariant instead.
