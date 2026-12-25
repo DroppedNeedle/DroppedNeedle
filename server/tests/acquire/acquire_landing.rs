@@ -2165,6 +2165,18 @@ async fn held_files_import_as_upgrades_or_discard() {
     let first = release.tracks[0].clone();
     let (rig, acquire, fixed) = LandingRig::with_releases(vec![release]).await;
     rig.db.add_user("u-bob", "Bob", "user").await.expect("user");
+    // Cid never chose a display name, so their name stays private.
+    rig.db.add_user("u-cid", "Cid", "user").await.expect("user");
+    rig.db
+        .write("test.names", |tx| {
+            tx.execute(
+                "UPDATE auth_users SET display_name_chosen = 1 WHERE id IN ('u-ada', 'u-bob')",
+                [],
+            )?;
+            Ok(())
+        })
+        .await
+        .expect("names");
     let LandingRig {
         db: _db,
         dir,
@@ -2247,11 +2259,50 @@ async fn held_files_import_as_upgrades_or_discard() {
                 )?;
                 ids.push((entry, tx.last_insert_rowid()));
             }
+            // Entries with no files still carry their owner's label.
+            for (id, owner, origin) in [(3, Some("u-cid"), "download"), (4, None, "import_folder")]
+            {
+                tx.execute(
+                    "INSERT INTO acquire_held_entries (id, user_id, origin, group_key, \
+                     release_group_mbid, state, created_at, expires_at) \
+                     VALUES (?1, ?2, ?3, ?4, ?5, 'held', 1, \
+                             CASE WHEN ?3 = 'import_folder' THEN NULL ELSE 2 END)",
+                    rusqlite::params![id, owner, origin, format!("album:{GOOD_GROUP}"), GOOD_GROUP],
+                )?;
+            }
             Ok(ids)
         })
         .await
         .expect("held rows");
     let ada = &test_principal("u-ada", Role::User, "sess-ada", SessionKind::Standard);
+    let admin = &test_principal("u-root", Role::Admin, "sess-root", SessionKind::Standard);
+    let (status, body) = held_call(&acquire, "GET", "/api/v3/held?all=true", None, admin).await;
+    assert_eq!(status, 200, "{body}");
+    let entries = body["entries"].as_array().expect("entries");
+    let bob = entries
+        .iter()
+        .find(|entry| entry["id"] == 2)
+        .expect("bobs entry");
+    assert_eq!(bob["user_id"], "u-bob", "{body}");
+    assert_eq!(bob["user_name"], "Bob", "{body}");
+    let own = entries
+        .iter()
+        .find(|entry| entry["id"] == 1)
+        .expect("adas entry");
+    assert_eq!(own["user_id"], "u-ada", "{body}");
+    assert_eq!(own["user_name"], "Ada", "{body}");
+    let private = entries
+        .iter()
+        .find(|entry| entry["id"] == 3)
+        .expect("cids entry");
+    assert_eq!(private["user_id"], "u-cid", "{body}");
+    assert_eq!(private["user_name"], "No display name", "{body}");
+    let import_folder = entries
+        .iter()
+        .find(|entry| entry["id"] == 4)
+        .expect("import folder entry");
+    assert!(import_folder["user_id"].is_null(), "{body}");
+    assert!(import_folder["user_name"].is_null(), "{body}");
     let only = |file: i64| Some(serde_json::json!({ "file_ids": [file] }));
 
     let import = |entry: i64| format!("/api/v3/held/{entry}/import");

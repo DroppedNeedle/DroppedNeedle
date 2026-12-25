@@ -41,6 +41,8 @@ function file(id: number, reason: 'no_better_than_yours' | 'no_album_match'): He
 function entry(id: number, reason: 'no_better_than_yours' | 'no_album_match'): HeldEntry {
 	return {
 		id,
+		user_id: null,
+		user_name: null,
 		origin: 'import_folder',
 		state: 'held',
 		release_group_mbid: null,
