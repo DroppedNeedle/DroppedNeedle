@@ -1,7 +1,8 @@
 <!--
 	Theme-safe 24-hour concentric vinyl-groove SVG dial for Your Listening Clock.
-	Uses only semantic CSS variables (zero hardcoded hexes) so Dark, Light and
-	Midnight themes all stay crisp and legible.
+	Uses only semantic CSS variables (zero hardcoded hexes), roving tabindex
+	(1 Tab stop total), pointer atan2 touch scrub, 45rpm vinyl center label, and
+	bidirectional slot rim arc highlight.
 -->
 <script lang="ts">
 	import type { TimeSlot } from '../queries/soundQueries.svelte';
@@ -10,15 +11,33 @@
 		hourlyPlays: number[];
 		currentSlot: TimeSlot;
 		timezone: string;
+		highlightedSlot?: TimeSlot | null;
+		onhoverslot?: (slot: TimeSlot | null) => void;
+		onselectslot?: (slot: TimeSlot) => void;
 	}
 
-	let { hourlyPlays, currentSlot, timezone }: Props = $props();
+	let {
+		hourlyPlays,
+		currentSlot,
+		timezone,
+		highlightedSlot = null,
+		onhoverslot,
+		onselectslot
+	}: Props = $props();
 
 	const SLOT_LABEL: Record<TimeSlot, string> = {
 		morning: 'Morning',
 		afternoon: 'Afternoon',
 		evening: 'Evening',
 		late_night: 'Late night'
+	};
+
+	// Inclusive start hour -> exclusive end hour (late_night wraps past 24 to 29 = 05:00).
+	const SLOT_SPAN: Record<TimeSlot, readonly [number, number]> = {
+		morning: [5, 12],
+		afternoon: [12, 17],
+		evening: [17, 22],
+		late_night: [22, 29]
 	};
 
 	function slotForHour(hour: number): TimeSlot {
@@ -45,7 +64,23 @@
 
 	const nowHour = $derived(currentHourInZone(timezone));
 	let focusedHour = $state<number | null>(null);
+	let svgEl = $state<SVGSVGElement | null>(null);
+	const spokeEls: Array<SVGGElement | null> = Array.from({ length: 24 }, () => null);
+	let scrubbing = false;
+
+	function bindSpoke(node: SVGGElement, hour: number) {
+		spokeEls[hour] = node;
+		return {
+			destroy() {
+				if (spokeEls[hour] === node) spokeEls[hour] = null;
+			}
+		};
+	}
+
 	const activeHour = $derived(focusedHour ?? nowHour);
+	const rimSlot = $derived<TimeSlot>(
+		highlightedSlot ?? (focusedHour !== null ? slotForHour(focusedHour) : currentSlot)
+	);
 
 	const counts = $derived(
 		Array.from({ length: 24 }, (_, hour) => Math.max(0, Number(hourlyPlays[hour] ?? 0)))
@@ -55,10 +90,13 @@
 	const CX = 150;
 	const CY = 150;
 	const INNER_R = 46;
+	const LABEL_DISC_R = 34;
 	const MAX_BAR_LEN = 66;
-	const LABEL_R = 132;
-	const POINTER_OUTER = 123;
-	const POINTER_INNER = 115;
+	const OUTER_R = INNER_R + MAX_BAR_LEN;
+	const ARC_R = OUTER_R + 5;
+	const LABEL_R = 134;
+	const POINTER_OUTER = 124;
+	const POINTER_INNER = 116;
 
 	function angleForHour(hour: number): number {
 		// 00:00 sits at 12 o'clock (-PI/2), moving clockwise 15 degrees per hour.
@@ -81,6 +119,19 @@
 		};
 	}
 
+	// SVG arc path framing the active or hovered circadian time slot along the outer rim.
+	const rimArcPath = $derived.by(() => {
+		const [startH, endH] = SLOT_SPAN[rimSlot];
+		const a1 = angleForHour(startH - 0.35);
+		const a2 = angleForHour(endH - 0.65);
+		const x1 = CX + Math.cos(a1) * ARC_R;
+		const y1 = CY + Math.sin(a1) * ARC_R;
+		const x2 = CX + Math.cos(a2) * ARC_R;
+		const y2 = CY + Math.sin(a2) * ARC_R;
+		const largeArc = a2 - a1 > Math.PI ? 1 : 0;
+		return `M ${x1.toFixed(1)} ${y1.toFixed(1)} A ${ARC_R} ${ARC_R} 0 ${largeArc} 1 ${x2.toFixed(1)} ${y2.toFixed(1)}`;
+	});
+
 	const pointerPoints = $derived.by(() => {
 		const angle = angleForHour(nowHour);
 		const tipX = CX + Math.cos(angle) * POINTER_INNER;
@@ -94,6 +145,7 @@
 	});
 
 	const formatHour = (h: number) => `${String(h % 24).padStart(2, '0')}:00`;
+	const activeCount = $derived(counts[activeHour] ?? 0);
 	const readout = $derived.by(() => {
 		const h = activeHour;
 		const plays = counts[h] ?? 0;
@@ -101,21 +153,123 @@
 		const word = plays === 1 ? 'play' : 'plays';
 		return `${formatHour(h)} - ${formatHour((h + 1) % 24)} · ${plays.toLocaleString()} ${word} · ${slot}`;
 	});
+
+	function setHoverHour(hour: number | null) {
+		focusedHour = hour;
+		onhoverslot?.(hour === null ? null : slotForHour(hour));
+	}
+
+	function moveFocusToHour(nextHour: number) {
+		setHoverHour(nextHour);
+		spokeEls[nextHour]?.focus();
+	}
+
+	function hourFromPointer(event: PointerEvent): number | null {
+		if (!svgEl) return null;
+		const rect = svgEl.getBoundingClientRect();
+		if (rect.width <= 0 || rect.height <= 0) return null;
+		const vx = ((event.clientX - rect.left) / rect.width) * 300;
+		const vy = ((event.clientY - rect.top) / rect.height) * 300;
+		const dx = vx - CX;
+		const dy = vy - CY;
+		const dist = Math.hypot(dx, dy);
+		if (dist < LABEL_DISC_R * 0.65 || dist > 144) return null;
+		let angle = Math.atan2(dy, dx) + Math.PI / 2;
+		if (angle < 0) angle += Math.PI * 2;
+		return Math.round((angle / (Math.PI * 2)) * 24) % 24;
+	}
+
+	function handleSvgPointerDown(event: PointerEvent) {
+		const hour = hourFromPointer(event);
+		if (hour === null) return;
+		scrubbing = true;
+		svgEl?.setPointerCapture(event.pointerId);
+		setHoverHour(hour);
+	}
+
+	function handleSvgPointerMove(event: PointerEvent) {
+		if (!scrubbing) return;
+		const hour = hourFromPointer(event);
+		if (hour !== null && hour !== focusedHour) {
+			setHoverHour(hour);
+		}
+	}
+
+	function handleSvgPointerUp(event: PointerEvent) {
+		if (!scrubbing) return;
+		scrubbing = false;
+		if (svgEl?.hasPointerCapture(event.pointerId)) {
+			svgEl.releasePointerCapture(event.pointerId);
+		}
+		const hour = hourFromPointer(event) ?? focusedHour;
+		if (hour !== null) {
+			setHoverHour(hour);
+			onselectslot?.(slotForHour(hour));
+		}
+	}
+
+	function handleSvgPointerCancel(event: PointerEvent) {
+		scrubbing = false;
+		if (svgEl?.hasPointerCapture(event.pointerId)) {
+			svgEl.releasePointerCapture(event.pointerId);
+		}
+	}
 </script>
 
 <div class="dn-clock-wheel">
 	<svg
+		bind:this={svgEl}
 		viewBox="0 0 300 300"
 		class="dn-clock-wheel__svg"
 		role="group"
 		aria-label="24-hour listening clock"
+		onpointerdown={handleSvgPointerDown}
+		onpointermove={handleSvgPointerMove}
+		onpointerup={handleSvgPointerUp}
+		onpointercancel={handleSvgPointerCancel}
+		onmouseleave={() => {
+			if (!scrubbing) setHoverHour(null);
+		}}
 	>
 		<!-- Concentric vinyl groove rings -->
 		<circle cx={CX} cy={CY} r={INNER_R} class="dn-clock-wheel__ring" />
 		<circle cx={CX} cy={CY} r={INNER_R + MAX_BAR_LEN * 0.35} class="dn-clock-wheel__groove" />
 		<circle cx={CX} cy={CY} r={INNER_R + MAX_BAR_LEN * 0.7} class="dn-clock-wheel__groove" />
-		<circle cx={CX} cy={CY} r={INNER_R + MAX_BAR_LEN} class="dn-clock-wheel__ring" />
-		<circle cx={CX} cy={CY} r="10" class="dn-clock-wheel__spindle" />
+		<circle cx={CX} cy={CY} r={OUTER_R} class="dn-clock-wheel__ring" />
+
+		<!-- Active / hovered circadian slot rim bracket -->
+		<path d={rimArcPath} class="dn-clock-wheel__rim-arc" aria-hidden="true" />
+
+		<!-- 45rpm vinyl center label printing focused / current hour + play count -->
+		<circle
+			cx={CX}
+			cy={CY}
+			r={LABEL_DISC_R}
+			class="dn-clock-wheel__label-disc"
+			aria-hidden="true"
+		/>
+		<circle cx={CX} cy={CY} r="3.5" class="dn-clock-wheel__spindle" aria-hidden="true" />
+		<text
+			x={CX}
+			y={CY - 12}
+			text-anchor="middle"
+			dominant-baseline="central"
+			class="dn-clock-wheel__center-hour"
+			aria-hidden="true"
+		>
+			{formatHour(activeHour)}
+		</text>
+		<text
+			x={CX}
+			y={CY + 14}
+			text-anchor="middle"
+			dominant-baseline="central"
+			class="dn-clock-wheel__center-plays"
+			aria-hidden="true"
+		>
+			{activeCount.toLocaleString()}
+			{activeCount === 1 ? 'play' : 'plays'}
+		</text>
 
 		<!-- Cardinal hour markers -->
 		{#each [0, 6, 12, 18] as cardinal (cardinal)}
@@ -126,38 +280,50 @@
 				text-anchor="middle"
 				dominant-baseline="central"
 				class="dn-clock-wheel__cardinal"
+				aria-hidden="true"
 			>
 				{String(cardinal).padStart(2, '0')}
 			</text>
 		{/each}
 
-		<!-- 24 interactive radial play bars -->
+		<!-- 24 interactive radial play bars (roving tabindex: 1 Tab stop total) -->
 		{#each counts as count, hour (hour)}
 			{@const c = barCoords(hour, count)}
-			{@const inCurrentSlot = slotForHour(hour) === currentSlot}
+			{@const slot = slotForHour(hour)}
+			{@const inHighlightedSlot = slot === rimSlot}
 			{@const isSelected = activeHour === hour}
-			{@const slotName = SLOT_LABEL[slotForHour(hour)]}
+			{@const slotName = SLOT_LABEL[slot]}
 			<g
+				use:bindSpoke={hour}
 				role="button"
-				tabindex="0"
-				aria-label="{formatHour(hour)} to {formatHour((hour + 1) % 24)}, {count} plays, {slotName}"
+				tabindex={isSelected ? 0 : -1}
+				aria-label="{formatHour(hour)} to {formatHour((hour + 1) % 24)}, {count} {count === 1
+					? 'play'
+					: 'plays'}, {slotName}"
 				aria-pressed={isSelected}
 				class="dn-clock-wheel__spoke"
-				onmouseenter={() => (focusedHour = hour)}
-				onmouseleave={() => (focusedHour = null)}
-				onfocus={() => (focusedHour = hour)}
-				onblur={() => (focusedHour = null)}
-				onclick={() => (focusedHour = focusedHour === hour ? null : hour)}
+				onmouseenter={() => setHoverHour(hour)}
+				onfocus={() => setHoverHour(hour)}
+				onblur={(e) => {
+					if (!(e.relatedTarget instanceof Node && svgEl?.contains(e.relatedTarget))) {
+						setHoverHour(null);
+					}
+				}}
+				onclick={() => {
+					setHoverHour(hour);
+					onselectslot?.(slot);
+				}}
 				onkeydown={(e) => {
 					if (e.key === 'Enter' || e.key === ' ') {
 						e.preventDefault();
-						focusedHour = focusedHour === hour ? null : hour;
+						setHoverHour(hour);
+						onselectslot?.(slot);
 					} else if (e.key === 'ArrowRight' || e.key === 'ArrowDown') {
 						e.preventDefault();
-						focusedHour = (hour + 1) % 24;
+						moveFocusToHour((activeHour + 1) % 24);
 					} else if (e.key === 'ArrowLeft' || e.key === 'ArrowUp') {
 						e.preventDefault();
-						focusedHour = (hour + 23) % 24;
+						moveFocusToHour((activeHour + 23) % 24);
 					}
 				}}
 			>
@@ -168,8 +334,8 @@
 					x2={c.x2}
 					y2={c.y2}
 					class="dn-clock-wheel__bar"
-					class:is-slot={inCurrentSlot && count > 0}
-					class:is-other={!inCurrentSlot && count > 0}
+					class:is-slot={inHighlightedSlot && count > 0}
+					class:is-other={!inHighlightedSlot && count > 0}
 					class:is-zero={count === 0}
 					class:is-selected={isSelected}
 				/>
@@ -198,6 +364,8 @@
 		height: auto;
 		display: block;
 		overflow: visible;
+		touch-action: none;
+		user-select: none;
 	}
 	.dn-clock-wheel__ring {
 		fill: none;
@@ -210,10 +378,37 @@
 		stroke-width: 1;
 		stroke-dasharray: 2 3;
 	}
+	.dn-clock-wheel__rim-arc {
+		fill: none;
+		stroke: var(--color-secondary);
+		stroke-width: 3;
+		stroke-linecap: round;
+	}
+	.dn-clock-wheel__label-disc {
+		fill: var(--color-base-100);
+		stroke: var(--dn-edge);
+		stroke-width: 1;
+	}
 	.dn-clock-wheel__spindle {
 		fill: var(--color-base-200);
 		stroke: var(--dn-edge);
-		stroke-width: 1.5;
+		stroke-width: 1;
+	}
+	.dn-clock-wheel__center-hour {
+		font-family: var(--font-mono);
+		font-size: 12px;
+		font-weight: 700;
+		font-variant-numeric: tabular-nums;
+		fill: var(--color-base-content);
+	}
+	.dn-clock-wheel__center-plays {
+		font-family: var(--font-mono);
+		font-size: 8.5px;
+		font-weight: 600;
+		font-variant-numeric: tabular-nums;
+		text-transform: uppercase;
+		letter-spacing: 0.04em;
+		fill: var(--dn-muted);
 	}
 	.dn-clock-wheel__cardinal {
 		font-family: var(--font-mono);

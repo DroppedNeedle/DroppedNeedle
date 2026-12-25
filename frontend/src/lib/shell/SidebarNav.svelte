@@ -9,7 +9,6 @@
 	import { LogOut, PanelLeft } from 'lucide-svelte';
 	import { part } from '$lib/ui/parts';
 	import SidebarServices from '$lib/shell/SidebarServices.svelte';
-	import { useIntegrationStatus } from '$lib/features/home/queries/home.svelte';
 	import { playerStore } from '$lib/features/player/state/player.svelte';
 	import { sidebarStore } from '$lib/stores/sidebar.svelte';
 	import { logout } from '$lib/utils/logout';
@@ -34,16 +33,8 @@
 
 	let { currentPath, viewer, updateAvailable, onsearch, ontoggle }: Props = $props();
 
-	const integrations = useIntegrationStatus();
-	const effectiveViewer = $derived<NavViewer>({
-		...viewer,
-		soundAnalysisEnabled: viewer.soundAnalysisEnabled ?? integrations.current.sound_analysis
-	});
-
 	function inGroup(group: SidebarGroup): NavItem[] {
-		return navItems.filter(
-			(item) => item.sidebar?.group === group && canSee(item, effectiveViewer)
-		);
+		return navItems.filter((item) => item.sidebar?.group === group && canSee(item, viewer));
 	}
 
 	const searchItems = $derived(inGroup('search'));

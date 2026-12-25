@@ -50,7 +50,15 @@
 			library: true,
 			say: songNamed(song.title)
 		}),
-		...soundTrackMenuItems(song.id, integrations.current.sound_analysis)
+		...soundTrackMenuItems(song.id, integrations.current.sound_analysis, {
+			title: song.title,
+			artist_name: song.artist ?? '',
+			album_id: song.track.album_id,
+			album_title: song.track.album_title,
+			art_missing:
+				song.art_missing || (!song.track.release_group_mbid && !song.track.cover_available),
+			duration_seconds: song.track.duration_seconds ?? null
+		})
 	]);
 </script>
 

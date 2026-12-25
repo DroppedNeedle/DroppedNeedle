@@ -14,6 +14,7 @@ let serverAnswers = true;
 let versionAsks = 0;
 
 vi.mock('$lib/features/player/playback/createSource', () => ({
+	ensureSourceModule: vi.fn(async () => undefined),
 	createPlaybackSource: vi.fn(() => {
 		capturedStateCallbacks = [];
 		capturedProgressCallbacks = [];

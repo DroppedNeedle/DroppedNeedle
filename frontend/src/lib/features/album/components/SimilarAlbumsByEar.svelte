@@ -64,9 +64,11 @@
 							/>
 						{/snippet}
 						{#snippet meta()}
-							<span class="truncate">{item.artist_name}</span>
-							<span aria-hidden="true">&nbsp;·&nbsp;</span>
-							<span class="tabular-nums">{item.match_pct}%</span>
+							<span class="flex min-w-0 items-baseline">
+								<span class="min-w-0 truncate">{item.artist_name}</span>
+								<span class="shrink-0" aria-hidden="true">&nbsp;·&nbsp;</span>
+								<span class="shrink-0 tabular-nums">{item.match_pct}%</span>
+							</span>
 						{/snippet}
 					</MediaTile>
 				</div>

@@ -13,6 +13,7 @@ vi.mock('$lib/media/lazyImage', () => ({
 
 // The queue never loads audio here: a source that does nothing.
 vi.mock('$lib/features/player/playback/createSource', () => ({
+	ensureSourceModule: async () => undefined,
 	createPlaybackSource: () => ({
 		type: 'local',
 		load: async () => undefined,

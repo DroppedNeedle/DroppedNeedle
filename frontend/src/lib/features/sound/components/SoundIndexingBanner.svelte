@@ -7,6 +7,7 @@
 	import Card from '$lib/ui/Card.svelte';
 	import LiveUpdatingBadge from '$lib/ui/LiveUpdatingBadge.svelte';
 	import StatRow, { type Stat } from '$lib/ui/StatRow.svelte';
+	import StatusChip from '$lib/ui/StatusChip.svelte';
 	import type { SoundStatusResponse } from '../queries/soundQueries.svelte';
 
 	interface Props {
@@ -22,7 +23,6 @@
 	const pct = $derived(
 		total > 0 ? Math.min(100, Math.round((status.analysed_count / total) * 100)) : 0
 	);
-	const badgeLabel = $derived(status.paused ? 'Paused' : 'Analysing');
 
 	const stats = $derived<Stat[]>([
 		{ label: 'Analysed', value: status.analysed_count.toLocaleString(), accent: true },
@@ -32,22 +32,28 @@
 </script>
 
 {#if compact}
-	<div class="dn-sound-strip" role="status" aria-live="polite" aria-label="Sound analysis progress">
-		<div class="flex flex-wrap items-center justify-between gap-2">
-			<div class="flex flex-wrap items-center gap-2.5">
-				<LiveUpdatingBadge label={badgeLabel} />
-				<span class="font-mono text-xs font-semibold tabular-nums text-base-content">
-					{status.analysed_count.toLocaleString()} of {total.toLocaleString()} analysed
-					<span aria-hidden="true">&nbsp;·&nbsp;</span>
-					{pct}%
-				</span>
+	<Card variant="bordered" padding="sm" as="section" aria-label="Sound analysis progress">
+		<div class="flex flex-col gap-2">
+			<div class="flex flex-wrap items-center justify-between gap-2">
+				<div class="flex flex-wrap items-center gap-2.5">
+					{#if status.paused}
+						<StatusChip tone="warning" size="sm">Paused</StatusChip>
+					{:else}
+						<LiveUpdatingBadge label="Analysing" />
+					{/if}
+					<span class="font-mono text-xs font-semibold tabular-nums text-base-content">
+						{status.analysed_count.toLocaleString()} of {total.toLocaleString()} analysed
+						<span aria-hidden="true">&nbsp;·&nbsp;</span>
+						{pct}%
+					</span>
+				</div>
+				<span class="font-mono text-xs text-muted">Yields to scans and playback</span>
 			</div>
-			<span class="font-mono text-xs text-muted">Yields to scans and playback</span>
+			<div class="dn-sound-bar" aria-hidden="true">
+				<div class="dn-sound-bar__fill" style:width="{pct}%"></div>
+			</div>
 		</div>
-		<div class="dn-sound-bar" aria-hidden="true">
-			<div class="dn-sound-bar__fill" style:width="{pct}%"></div>
-		</div>
-	</div>
+	</Card>
 {:else}
 	<Card variant="bordered" padding="lg" as="section" aria-label="Sound analysis warm-up">
 		<div class="space-y-5">
@@ -60,7 +66,11 @@
 						Map after five albums.
 					</p>
 				</div>
-				<LiveUpdatingBadge label={badgeLabel} />
+				{#if status.paused}
+					<StatusChip tone="warning" size="sm">Paused</StatusChip>
+				{:else}
+					<LiveUpdatingBadge label="Analysing" />
+				{/if}
 			</div>
 
 			<StatRow {stats} label="Sound analysis counts" />
@@ -68,7 +78,8 @@
 			<div class="space-y-2">
 				<div class="flex items-center justify-between font-mono text-xs tabular-nums text-muted">
 					<span>
-						{status.analysed_count.toLocaleString()} of {total.toLocaleString()} tracks ({pct}%)
+						{status.analysed_count.toLocaleString()} of {total.toLocaleString()}
+						{total === 1 ? 'track' : 'tracks'} ({pct}%)
 					</span>
 					<span>Yields to scans and playback</span>
 				</div>
@@ -88,15 +99,6 @@
 {/if}
 
 <style>
-	.dn-sound-strip {
-		display: flex;
-		flex-direction: column;
-		gap: 0.5rem;
-		border: 1px solid var(--dn-line);
-		border-radius: var(--radius-box);
-		background-color: var(--color-base-200);
-		padding: 0.75rem 1rem;
-	}
 	.dn-sound-bar {
 		height: 0.375rem;
 		width: 100%;

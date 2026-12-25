@@ -1,7 +1,8 @@
 <!--
 	Tab 4 of /sound: Your Listening Clock.
 	Strictly private 24h dial + honest 3-state circadian mixes (collecting / steady / ready),
-	one-time automatic IANA timezone sync, and skip-learning transparency.
+	bidirectional dial <-> card highlight, one-time automatic IANA timezone sync,
+	and skip-learning transparency.
 -->
 <script lang="ts">
 	import { ChevronDown, ChevronUp, Clock, Play } from 'lucide-svelte';
@@ -82,6 +83,34 @@
 	});
 
 	let expandedSlot = $state<TimeSlot | null>(null);
+	let hoveredWheelSlot = $state<TimeSlot | null>(null);
+	let hoveredCardSlot = $state<TimeSlot | null>(null);
+
+	function trackSlotHover(node: HTMLElement, slot: TimeSlot) {
+		const enter = () => {
+			hoveredCardSlot = slot;
+		};
+		const leave = () => {
+			if (hoveredCardSlot === slot) hoveredCardSlot = null;
+		};
+		const focusOut = (event: FocusEvent) => {
+			if (!(event.relatedTarget instanceof Node && node.contains(event.relatedTarget))) {
+				leave();
+			}
+		};
+		node.addEventListener('pointerenter', enter);
+		node.addEventListener('pointerleave', leave);
+		node.addEventListener('focusin', enter);
+		node.addEventListener('focusout', focusOut);
+		return {
+			destroy() {
+				node.removeEventListener('pointerenter', enter);
+				node.removeEventListener('pointerleave', leave);
+				node.removeEventListener('focusin', enter);
+				node.removeEventListener('focusout', focusOut);
+			}
+		};
+	}
 
 	const browserTz = browserIanaTimeZone();
 
@@ -116,11 +145,14 @@
 		}
 	}
 
-	function playMix(mix: ClockTimeMixView, startIndex = 0) {
+	function playMix(mix: ClockTimeMixView, startTrackId?: string) {
 		const playable = mix.tracks.filter((track) => track.playable);
 		if (playable.length === 0) return;
 		const items = playable.map(soundTrackToQueueItem);
-		const safeIndex = Math.max(0, Math.min(startIndex, items.length - 1));
+		const matched = startTrackId
+			? playable.findIndex((track) => track.track_id === startTrackId)
+			: 0;
+		const safeIndex = matched >= 0 ? matched : 0;
 		playerStore.playQueue(items, safeIndex, false);
 	}
 
@@ -148,13 +180,18 @@
 							24-hour pattern
 						</span>
 						<span class="font-mono text-xs uppercase tracking-[0.08em] text-secondary">
-							{SLOT_INFO[clock.current_slot].label}
+							{SLOT_INFO[hoveredCardSlot ?? hoveredWheelSlot ?? clock.current_slot].label}
 						</span>
 					</div>
 					<SoundClockWheel
 						hourlyPlays={clock.hourly_plays}
 						currentSlot={clock.current_slot}
 						timezone={clock.timezone}
+						highlightedSlot={hoveredCardSlot}
+						onhoverslot={(slot) => (hoveredWheelSlot = slot)}
+						onselectslot={(slot) => {
+							if (mixBySlot.has(slot)) expandedSlot = slot;
+						}}
 					/>
 				</Card>
 
@@ -191,129 +228,157 @@
 							<p class="text-sm font-medium text-base-content">{clock.status.shift_summary}</p>
 						{/if}
 
-						<div class="grid grid-cols-1 gap-4 sm:grid-cols-2">
+						<div class="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-1 xl:grid-cols-2">
 							{#each SLOT_ORDER as slot (slot)}
 								{@const summary = slotSummaryFor(clock.slots, slot)}
 								{@const mix = mixBySlot.get(slot) ?? null}
 								{@const isCurrent = clock.current_slot === slot}
 								{@const isExpanded = expandedSlot === slot}
-								{#if mix && isCurrent}
-									<Card
-										variant="paper"
-										padding="md"
-										as="article"
-										class="relative"
-										aria-label="{mix.name} (active now)"
-									>
-										<Tape look="embossed" size="sm" class="dn-clock-active-tape">Active now</Tape>
-										<div class="space-y-3 pt-1">
-											<div>
-												<p class="font-mono text-xs uppercase tracking-[0.1em]">
-													{SLOT_INFO[slot].hours}
-												</p>
-												<h3 class="mt-0.5 text-lg font-bold">{mix.name}</h3>
-											</div>
-											{#if mix.top_tags.length > 0}
-												<div class="flex flex-wrap gap-1.5">
-													{#each mix.top_tags.slice(0, 4) as tag (tag)}
-														<StatusChip tone="sound" size="xs">{tag}</StatusChip>
-													{/each}
+								{@const isLinked = hoveredWheelSlot === slot}
+								<div
+									class="dn-clock-slot"
+									class:dn-clock-slot--linked={isLinked}
+									use:trackSlotHover={slot}
+								>
+									{#if mix && isCurrent}
+										<Card
+											variant="paper"
+											padding="md"
+											as="article"
+											class="dn-clock-card relative"
+											aria-label="{mix.name} (active now)"
+										>
+											<Tape look="embossed" size="sm" class="dn-clock-active-tape">Active now</Tape>
+											<div class="space-y-3 pt-1">
+												<div>
+													<p class="font-mono text-xs uppercase tracking-[0.1em]">
+														{SLOT_INFO[slot].hours}
+													</p>
+													<h3 class="mt-0.5 text-lg font-bold">{mix.name}</h3>
 												</div>
-											{/if}
-											<p class="font-mono text-xs tabular-nums">
-												{mix.tracks.length}
-												{mix.tracks.length === 1 ? 'track' : 'tracks'}
-												<span aria-hidden="true">&nbsp;·&nbsp;</span>
-												Synced to your apps
-											</p>
-											<div class="flex flex-wrap items-center gap-2">
-												<Button
-													variant="primary"
-													size="sm"
-													icon={Play}
-													onclick={() => playMix(mix)}
-												>
-													Play mix
-												</Button>
-												<Button
-													variant="paper"
-													size="sm"
-													icon={isExpanded ? ChevronUp : ChevronDown}
-													aria-expanded={isExpanded}
-													onclick={() => (expandedSlot = isExpanded ? null : slot)}
-												>
-													{isExpanded ? 'Hide tracks' : 'Tracks'}
-												</Button>
-											</div>
-											{#if isExpanded}
-												{@render mixTrackList(mix)}
-											{/if}
-										</div>
-									</Card>
-								{:else if mix}
-									<Card variant="bordered" padding="md" as="article" aria-label={mix.name}>
-										<div class="space-y-3">
-											<div>
-												<p class="font-mono text-xs uppercase tracking-[0.1em] text-muted">
-													{SLOT_INFO[slot].hours}
+												{#if mix.top_tags.length > 0}
+													<div class="flex flex-wrap gap-1.5">
+														{#each mix.top_tags.slice(0, 4) as tag (tag)}
+															<StatusChip tone="sound" size="xs">{tag}</StatusChip>
+														{/each}
+													</div>
+												{/if}
+												<p class="font-mono text-xs tabular-nums">
+													{mix.tracks.length}
+													{mix.tracks.length === 1 ? 'track' : 'tracks'}
+													<span aria-hidden="true">&nbsp;·&nbsp;</span>
+													{summary.play_count.toLocaleString()}
+													{summary.play_count === 1 ? 'play' : 'plays'}
+													<span aria-hidden="true">&nbsp;·&nbsp;</span>
+													Synced to your apps
 												</p>
-												<h3 class="mt-0.5 text-base font-bold text-base-content">{mix.name}</h3>
-											</div>
-											{#if mix.top_tags.length > 0}
-												<div class="flex flex-wrap gap-1.5">
-													{#each mix.top_tags.slice(0, 4) as tag (tag)}
-														<StatusChip tone="sound" size="xs">{tag}</StatusChip>
-													{/each}
+												<div class="flex flex-wrap items-center gap-2">
+													<Button
+														variant="primary"
+														size="sm"
+														icon={Play}
+														onclick={() => playMix(mix)}
+													>
+														Play mix
+													</Button>
+													<Button
+														variant="paper"
+														size="sm"
+														icon={isExpanded ? ChevronUp : ChevronDown}
+														aria-expanded={isExpanded}
+														onclick={() => (expandedSlot = isExpanded ? null : slot)}
+													>
+														{isExpanded ? 'Hide tracks' : 'Tracks'}
+													</Button>
 												</div>
-											{/if}
-											<p class="font-mono text-xs tabular-nums text-muted">
-												{mix.tracks.length}
-												{mix.tracks.length === 1 ? 'track' : 'tracks'}
-												<span aria-hidden="true">&nbsp;·&nbsp;</span>
-												{summary.play_count.toLocaleString()} plays
-											</p>
-											<div class="flex flex-wrap items-center gap-2">
-												<Button
-													variant="outline"
-													size="sm"
-													icon={Play}
-													onclick={() => playMix(mix)}
-												>
-													Play mix
-												</Button>
-												<Button
-													variant="ghost"
-													size="sm"
-													icon={isExpanded ? ChevronUp : ChevronDown}
-													aria-expanded={isExpanded}
-													onclick={() => (expandedSlot = isExpanded ? null : slot)}
-												>
-													{isExpanded ? 'Hide tracks' : 'Tracks'}
-												</Button>
+												{#if isExpanded}
+													{@render mixTrackList(mix)}
+												{/if}
 											</div>
-											{#if isExpanded}
-												{@render mixTrackList(mix)}
-											{/if}
-										</div>
-									</Card>
-								{:else}
-									<Card variant="flat" padding="sm" as="article" aria-label={SLOT_INFO[slot].label}>
-										<div class="flex items-center justify-between gap-2">
-											<div>
-												<p class="text-sm font-semibold text-base-content">
-													{SLOT_INFO[slot].label}
+										</Card>
+									{:else if mix}
+										<Card
+											variant="bordered"
+											padding="md"
+											as="article"
+											class="dn-clock-card"
+											aria-label={mix.name}
+										>
+											<div class="space-y-3">
+												<div>
+													<p class="font-mono text-xs uppercase tracking-[0.1em] text-muted">
+														{SLOT_INFO[slot].hours}
+													</p>
+													<h3 class="mt-0.5 text-base font-bold text-base-content">{mix.name}</h3>
+												</div>
+												{#if mix.top_tags.length > 0}
+													<div class="flex flex-wrap gap-1.5">
+														{#each mix.top_tags.slice(0, 4) as tag (tag)}
+															<StatusChip tone="sound" size="xs">{tag}</StatusChip>
+														{/each}
+													</div>
+												{/if}
+												<p class="font-mono text-xs tabular-nums text-muted">
+													{mix.tracks.length}
+													{mix.tracks.length === 1 ? 'track' : 'tracks'}
+													<span aria-hidden="true">&nbsp;·&nbsp;</span>
+													{summary.play_count.toLocaleString()}
+													{summary.play_count === 1 ? 'play' : 'plays'}
 												</p>
-												<p class="font-mono text-xs text-muted">{SLOT_INFO[slot].hours}</p>
+												<div class="flex flex-wrap items-center gap-2">
+													<Button
+														variant="outline"
+														size="sm"
+														icon={Play}
+														onclick={() => playMix(mix)}
+													>
+														Play mix
+													</Button>
+													<Button
+														variant="ghost"
+														size="sm"
+														icon={isExpanded ? ChevronUp : ChevronDown}
+														aria-expanded={isExpanded}
+														onclick={() => (expandedSlot = isExpanded ? null : slot)}
+													>
+														{isExpanded ? 'Hide tracks' : 'Tracks'}
+													</Button>
+												</div>
+												{#if isExpanded}
+													{@render mixTrackList(mix)}
+												{/if}
 											</div>
-											<span class="font-mono text-xs tabular-nums text-muted">
-												Quiet hours
-												<span aria-hidden="true">&nbsp;·&nbsp;</span>
-												{summary.play_count.toLocaleString()}
-												{summary.play_count === 1 ? 'play' : 'plays'}
-											</span>
-										</div>
-									</Card>
-								{/if}
+										</Card>
+									{:else}
+										<Card
+											variant="flat"
+											padding="sm"
+											as="article"
+											class="dn-clock-card"
+											aria-label={SLOT_INFO[slot].label}
+										>
+											<div class="flex items-center justify-between gap-2">
+												<div>
+													<div class="flex items-center gap-2">
+														<p class="text-sm font-semibold text-base-content">
+															{SLOT_INFO[slot].label}
+														</p>
+														{#if isCurrent}
+															<StatusChip tone="sound" size="xs">Now</StatusChip>
+														{/if}
+													</div>
+													<p class="font-mono text-xs text-muted">{SLOT_INFO[slot].hours}</p>
+												</div>
+												<span class="font-mono text-xs tabular-nums text-muted">
+													Quiet hours
+													<span aria-hidden="true">&nbsp;·&nbsp;</span>
+													{summary.play_count.toLocaleString()}
+													{summary.play_count === 1 ? 'play' : 'plays'}
+												</span>
+											</div>
+										</Card>
+									{/if}
+								</div>
 							{/each}
 						</div>
 					{/if}
@@ -326,11 +391,12 @@
 						<Clock class="size-3.5" aria-hidden="true" />
 						Local time: {clock.timezone}
 					</span>
-					<div class="w-52">
+					<div class="w-full sm:w-52">
 						<SelectField
 							label="Listening clock timezone"
 							bare
 							size="sm"
+							class="w-full"
 							options={timezoneOptions}
 							disabled={updatePrefs.isPending}
 							bind:value={() => storedTimezone, (next) => void handleTimezoneChange(next)}
@@ -354,15 +420,15 @@
 
 {#snippet mixTrackList(mix: ClockTimeMixView)}
 	<ol class="dn-clock-tracks">
-		{#each mix.tracks.slice(0, 12) as track, index (track.track_id)}
+		{#each mix.tracks.slice(0, 12) as track (track.track_id)}
 			<li>
 				<button
 					type="button"
 					class="dn-clock-track-btn"
 					disabled={!track.playable}
-					onclick={() => playMix(mix, index)}
+					onclick={() => playMix(mix, track.track_id)}
 				>
-					<div class="size-8 shrink-0 overflow-hidden border border-line">
+					<div class="dn-clock-track-cover size-8 shrink-0 overflow-hidden">
 						<AlbumImage
 							albumId={track.album_id}
 							artMissing={track.art_missing}
@@ -403,6 +469,9 @@
 			flex: none;
 		}
 	}
+	.dn-clock-slot--linked :global(.dn-clock-card) {
+		border-color: var(--color-secondary);
+	}
 	:global(.dn-clock-active-tape) {
 		position: absolute;
 		top: -0.75rem;
@@ -412,10 +481,13 @@
 		margin: 0.5rem 0 0;
 		padding: 0.5rem 0 0;
 		list-style: none;
-		border-top: 1px solid var(--dn-line);
+		border-top: 1px solid color-mix(in oklab, currentColor 18%, transparent);
 		display: flex;
 		flex-direction: column;
 		gap: 0.25rem;
+	}
+	.dn-clock-track-cover {
+		border: 1px solid color-mix(in oklab, currentColor 18%, transparent);
 	}
 	.dn-clock-track-btn {
 		display: flex;
@@ -428,11 +500,16 @@
 		cursor: pointer;
 	}
 	.dn-clock-track-btn:hover:not(:disabled) {
-		background-color: color-mix(in oklab, var(--color-base-content) 8%, transparent);
+		background-color: color-mix(in oklab, currentColor 8%, transparent);
 	}
 	.dn-clock-track-btn:focus-visible {
 		outline: 2px solid var(--dn-focus);
 		outline-offset: -2px;
+	}
+	@media (pointer: coarse) {
+		.dn-clock-track-btn {
+			min-height: 2.75rem;
+		}
 	}
 	.dn-clock-footer {
 		display: flex;

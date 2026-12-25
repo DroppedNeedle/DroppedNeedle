@@ -1,4 +1,4 @@
-import { SvelteSet } from 'svelte/reactivity';
+import { SvelteMap, SvelteSet } from 'svelte/reactivity';
 import { api } from '$lib/api/client';
 import { getApiUrl } from '$lib/api/api-utils';
 import { v3 } from '$lib/api/v3/endpoint';
@@ -12,20 +12,39 @@ import type {
 	QueueDjSelection,
 	QueueItem
 } from '$lib/features/player/playback/types';
-import { createUserChoice } from '$lib/stores/userChoice.svelte';
+import { createUserChoice, type UserChoice } from '$lib/stores/userChoice.svelte';
 import { getCoverUrl } from '$lib/utils/errorHandling';
+import { registerUserSessionReset } from '$lib/utils/userSessionCleanup';
 import { playerStore } from './player.svelte';
 import type { QueueEdit, QueueEditResult } from './playerQueueMethods';
+import {
+	createQueueDjModeChoice,
+	isQueueDjMode,
+	parseQueueDjMode,
+	QUEUE_DJ_MODE_KEY_PREFIX,
+	QUEUE_DJ_MODES,
+	queueDjLabel,
+	queueDjModeChoice,
+	type QueueDjOption
+} from './queueDjMode.svelte';
 import { radioSession } from './radioSession.svelte';
 import type { RepeatMode } from './repeat.svelte';
 import type { SharedQueue } from './sharedQueue.svelte';
 import { skipByRating } from './skipByRating.svelte';
 
+export {
+	isQueueDjMode,
+	parseQueueDjMode,
+	QUEUE_DJ_MODE_KEY_PREFIX,
+	QUEUE_DJ_MODES,
+	queueDjLabel,
+	type QueueDjOption
+};
+
 type DjPick = components['schemas']['DjPick'];
 type DjPicksRequest = components['schemas']['DjPicksRequest'];
 type DjPicksResponse = components['schemas']['DjPicksResponse'];
 
-export const QUEUE_DJ_MODE_KEY_PREFIX = 'droppedneedle_queue_dj_mode';
 export const QUEUE_DJ_SCOUT_PREVIEWS_KEY_PREFIX = 'droppedneedle_queue_dj_scout_previews';
 
 /** Seconds before `transition.earliestStart(duration)` during which DJs hold off. */
@@ -37,31 +56,12 @@ const BRIDGE_SCAN_AHEAD = 20;
 const REPLENISH_THRESHOLD = 2;
 /** Server hard cap on `exclude_track_ids`. */
 const MAX_EXCLUDES = 200;
+/** Cap failed Scout YouTube hydration attempts per playId before backing off. */
+const MAX_FAILED_HYDRATIONS_PER_PLAY = 2;
 /** Exponential backoff steps (ms) after transient pick errors. */
 const BACKOFF_MS = [5_000, 15_000, 30_000, 60_000];
 /** Poll cadence (ms) ONLY while a DJ call is deferred inside the transition fence. */
 const DEFER_CHECK_MS = 1_000;
-
-export interface QueueDjOption {
-	id: QueueDjSelection;
-	label: string;
-	hint: string;
-}
-
-export const QUEUE_DJ_MODES: readonly QueueDjOption[] = [
-	{ id: 'off', label: 'Off', hint: 'Queue DJ is off' },
-	{ id: 'bridge', label: 'Bridge', hint: 'Smooths jumps between albums in your queue' },
-	{ id: 'freeze', label: 'Freeze', hint: 'Holds the sonic mood of the locked track' },
-	{ id: 'deep_cut', label: 'Deep Cut', hint: 'Finds unplayed tracks from your library' },
-	{ id: 'lineage', label: 'Lineage', hint: 'Follows band members and collaborations' },
-	{ id: 'scout', label: 'Scout', hint: 'Pulls nearby tracks from outside your library' }
-] as const;
-
-const VALID_MODES = new Set<string>(QUEUE_DJ_MODES.map((m) => m.id));
-
-export function queueDjLabel(mode: QueueDjSelection): string {
-	return QUEUE_DJ_MODES.find((m) => m.id === mode)?.label ?? 'Off';
-}
 
 export interface BridgeBoundary {
 	tail: QueueItem;
@@ -100,6 +100,8 @@ export interface QueueDjDeps {
 		title: string,
 		signal: AbortSignal
 	) => Promise<string | null>;
+	/** Optional shared mode choice store (defaults to an isolated per-instance choice). */
+	modeChoice?: UserChoice<QueueDjSelection>;
 	/** Run a reactive `$effect.root` watcher automatically (disable in Node unit tests). */
 	autoEffect?: boolean;
 }
@@ -178,7 +180,8 @@ export function findBridgeBoundary(
 export function pickToQueueItem(
 	pick: DjPick,
 	mode: QueueDjMode,
-	batchId: string
+	batchId: string,
+	resolvedVideoId?: string | null
 ): QueueItem | null {
 	if (pick.kind === 'local' || pick.kind === 'server_track') {
 		const track = pick.track;
@@ -239,9 +242,11 @@ export function pickToQueueItem(
 		};
 	}
 
-	// `discover_youtube`: resolved lazily after insertion so picking makes zero outbound HTTP calls.
+	// `discover_youtube`: never insert without a resolved non-empty YouTube video id.
+	const videoId = resolvedVideoId?.trim();
+	if (!videoId) return null;
 	return {
-		trackSourceId: '',
+		trackSourceId: videoId,
 		trackName: discover.title,
 		artistName: discover.artist_name,
 		trackNumber: 0,
@@ -261,17 +266,18 @@ export function pickToQueueItem(
 	};
 }
 
+function youtubeCacheKey(artist: string, title: string): string {
+	return `${artist.trim().toLowerCase()}::${title.trim().toLowerCase()}`;
+}
+
 export function createQueueDj(deps: QueueDjDeps) {
-	const modeChoice = createUserChoice<QueueDjSelection>({
-		keyPrefix: QUEUE_DJ_MODE_KEY_PREFIX,
-		fallback: 'off',
-		parse: (raw) => (raw && VALID_MODES.has(raw) ? (raw as QueueDjSelection) : 'off')
-	});
+	const modeChoice = deps.modeChoice ?? createQueueDjModeChoice();
 
 	const scoutPreviewsChoice = createUserChoice<boolean>({
 		keyPrefix: QUEUE_DJ_SCOUT_PREVIEWS_KEY_PREFIX,
 		fallback: true,
-		parse: (raw) => raw !== 'false'
+		parse: (raw) => raw !== 'false' && raw !== '"false"',
+		serialize: (v) => (v ? 'true' : 'false')
 	});
 
 	let busy = $state(false);
@@ -289,13 +295,17 @@ export function createQueueDj(deps: QueueDjDeps) {
 
 	let lastLocalSeedId: string | null = null;
 	let lastFilledPlayId: number | null = null;
+	let lastObservedPlayId: number | null = null;
 	let failures = 0;
 	let retryAt = 0;
 	const evaluatedBridgeKeys = new SvelteSet<string>();
 	const emptySeedKeys = new SvelteSet<string>();
 	const recentPickIds: string[] = [];
-	const hydratingEntryIds = new SvelteSet<string>();
+	const failedHydrationsByPlayId = new SvelteMap<number, number>();
+	const failedYouTubeKeys = new SvelteSet<string>();
 	let suppressedSeedKey: string | null = null;
+	let suppressedBridgePlayId: number | null = null;
+	let lastBridgeSeedKey: string | null = null;
 
 	function abortInFlight(): void {
 		inFlight?.abort();
@@ -424,60 +434,133 @@ export function createQueueDj(deps: QueueDjDeps) {
 		}
 	}
 
-	async function hydrateYouTubeEntries(entryIds: readonly string[]): Promise<void> {
-		for (const entryId of entryIds) {
-			if (hydratingEntryIds.has(entryId)) continue;
-			const item = deps.player.queue.find((q) => q.entryId === entryId);
-			if (!item || item.sourceType !== 'youtube' || item.trackSourceId) continue;
-			const query = item.discoverPreviewQuery ?? {
-				artist: item.artistName,
-				title: item.trackName
-			};
-			hydratingEntryIds.add(entryId);
-			const ctrl = new AbortController();
-			try {
-				const videoId = await deps.resolveYouTubeVideo(query.artist, query.title, ctrl.signal);
-				if (videoId) {
-					deps.player.patchQueueItemByEntryId?.(entryId, { trackSourceId: videoId });
-				} else if (scoutPreviewsChoice.value) {
-					deps.player.patchQueueItemByEntryId?.(entryId, {
-						sourceType: 'preview',
-						isPreview: true,
-						trackSourceId: item.albumId || `preview:${query.artist}:${query.title}`,
-						duration: 30
-					});
-				} else {
-					deps.player.applyQueueEdit({ removeEntryIds: [entryId], recordUndo: false });
+	function recordFailedYouTube(artist: string, title: string, playId: number): void {
+		const cacheKey = youtubeCacheKey(artist, title);
+		failedYouTubeKeys.add(cacheKey);
+		if (failedYouTubeKeys.size > MAX_EXCLUDES) {
+			const oldest = failedYouTubeKeys.values().next().value;
+			if (oldest !== undefined) failedYouTubeKeys.delete(oldest);
+		}
+		failedHydrationsByPlayId.set(playId, (failedHydrationsByPlayId.get(playId) ?? 0) + 1);
+	}
+
+	async function resolvePickItems(
+		picks: readonly DjPick[],
+		activeMode: QueueDjMode,
+		batchId: string,
+		reqPlayId: number,
+		includePreviews: boolean,
+		signal: AbortSignal,
+		gen: number
+	): Promise<{ items: QueueItem[]; aborted: boolean; hadHydrationFailure: boolean }> {
+		const items: QueueItem[] = [];
+		let hadHydrationFailure = false;
+
+		for (const pick of picks) {
+			if (signal.aborted || gen !== generation) {
+				return { items: [], aborted: true, hadHydrationFailure };
+			}
+			if (pick.kind !== 'discover_youtube') {
+				const item = pickToQueueItem(pick, activeMode, batchId);
+				if (item) items.push(item);
+				continue;
+			}
+			const discover = pick.discover;
+			if (!discover) continue;
+
+			const cacheKey = youtubeCacheKey(discover.artist_name, discover.title);
+			let videoId: string | null = null;
+			if (!failedYouTubeKeys.has(cacheKey)) {
+				try {
+					videoId = await deps.resolveYouTubeVideo(discover.artist_name, discover.title, signal);
+				} catch {
+					if (signal.aborted || gen !== generation) {
+						return { items: [], aborted: true, hadHydrationFailure };
+					}
+					videoId = null;
 				}
-			} catch {
-				if (scoutPreviewsChoice.value) {
-					deps.player.patchQueueItemByEntryId?.(entryId, {
-						sourceType: 'preview',
-						isPreview: true,
-						trackSourceId: item.albumId || `preview:${query.artist}:${query.title}`,
-						duration: 30
-					});
-				} else {
-					deps.player.applyQueueEdit({ removeEntryIds: [entryId], recordUndo: false });
+				if (signal.aborted || gen !== generation) {
+					return { items: [], aborted: true, hadHydrationFailure };
 				}
-			} finally {
-				hydratingEntryIds.delete(entryId);
+			}
+
+			if (videoId && videoId.trim()) {
+				const ytItem = pickToQueueItem(pick, activeMode, batchId, videoId.trim());
+				if (ytItem) items.push(ytItem);
+				continue;
+			}
+
+			hadHydrationFailure = true;
+			recordFailedYouTube(discover.artist_name, discover.title, reqPlayId);
+			if (includePreviews) {
+				const previewItem = pickToQueueItem(
+					{ ...pick, kind: 'discover_preview' },
+					activeMode,
+					batchId
+				);
+				if (previewItem) items.push(previewItem);
 			}
 		}
+
+		return { items, aborted: false, hadHydrationFailure };
 	}
 
 	function isBlockedByPlaybackState(): boolean {
 		return deps.player.shared !== null || deps.isRadioActive() || deps.player.repeatMode === 'one';
 	}
 
+	function shouldDeferForTransition(): boolean {
+		if (upcomingItems().length === 0) return false;
+		const current = deps.player.currentQueueItem;
+		if (current?.sourceType === 'preview' || current?.sourceType === 'youtube') return false;
+		return isInTransitionFence(
+			deps.player.playbackState,
+			deps.player.duration,
+			deps.player.progress,
+			deps.player.earliestTransitionStart()
+		);
+	}
+
+	function isBridgeBoundaryStillAdjacent(boundary: BridgeBoundary): boolean {
+		const { queue, currentIndex, shuffleEnabled, shuffleOrder } = deps.player;
+		if (currentIndex < 0 || currentIndex >= queue.length) return false;
+		const order = playOrder(queue, shuffleEnabled, shuffleOrder);
+		const curPos = order.indexOf(currentIndex);
+		if (curPos < 0) return false;
+		const tailIdx = queue.findIndex((item) => item.entryId === boundary.tail.entryId);
+		const headIdx = queue.findIndex((item) => item.entryId === boundary.head.entryId);
+		if (tailIdx < 0 || headIdx < 0) return false;
+		const tailPos = order.indexOf(tailIdx);
+		const headPos = order.indexOf(headIdx);
+		return tailPos >= curPos && headPos === tailPos + 1;
+	}
+
 	async function evaluate(): Promise<void> {
+		const currentPlayId = deps.player.playId;
+		if (lastObservedPlayId !== null && lastObservedPlayId !== currentPlayId) {
+			generation += 1;
+			abortInFlight();
+			clearTimers();
+			deferred = false;
+			if (suppressedBridgePlayId !== null && suppressedBridgePlayId !== currentPlayId) {
+				suppressedBridgePlayId = null;
+			}
+			for (const key of failedHydrationsByPlayId.keys()) {
+				if (key !== currentPlayId) failedHydrationsByPlayId.delete(key);
+			}
+		}
+		lastObservedPlayId = currentPlayId;
+
 		const activeMode = modeChoice.value;
 		if (activeMode === 'off' || !deps.isSoundEnabled()) {
+			generation += 1;
+			abortInFlight();
 			deferred = false;
 			clearTimers();
 			return;
 		}
 		if (isBlockedByPlaybackState()) {
+			generation += 1;
 			deferred = false;
 			abortInFlight();
 			clearTimers();
@@ -490,14 +573,7 @@ export function createQueueDj(deps: QueueDjDeps) {
 		if (busy) return;
 		if (Date.now() < retryAt) return;
 
-		if (
-			isInTransitionFence(
-				deps.player.playbackState,
-				deps.player.duration,
-				deps.player.progress,
-				deps.player.earliestTransitionStart()
-			)
-		) {
+		if (shouldDeferForTransition()) {
 			deferred = true;
 			scheduleDeferCheck();
 			return;
@@ -507,10 +583,11 @@ export function createQueueDj(deps: QueueDjDeps) {
 		let request: DjPicksRequest;
 		let seedKey: string;
 		let insertAfterEntryId: string | undefined;
-		let bridgeKey: string | null = null;
+		let bridgeBoundary: BridgeBoundary | null = null;
 		const minRating = deps.getMinRating();
 
 		if (activeMode === 'bridge') {
+			if (suppressedBridgePlayId === currentPlayId) return;
 			const boundary = findBridgeBoundary(
 				deps.player.queue,
 				deps.player.currentIndex,
@@ -522,7 +599,7 @@ export function createQueueDj(deps: QueueDjDeps) {
 				if (!statusNote) statusNote = 'No album jump ahead to bridge.';
 				return;
 			}
-			bridgeKey = boundary.key;
+			bridgeBoundary = boundary;
 			seedKey = `bridge:${boundary.key}`;
 			if (suppressedSeedKey === seedKey) return;
 			insertAfterEntryId = boundary.tail.entryId;
@@ -536,7 +613,13 @@ export function createQueueDj(deps: QueueDjDeps) {
 		} else {
 			const upcoming = upcomingItems();
 			if (upcoming.length >= REPLENISH_THRESHOLD) return;
-			if (upcoming.length > 0 && lastFilledPlayId === deps.player.playId) return;
+			if (upcoming.length > 0 && lastFilledPlayId === currentPlayId) return;
+			if (
+				activeMode === 'scout' &&
+				(failedHydrationsByPlayId.get(currentPlayId) ?? 0) >= MAX_FAILED_HYDRATIONS_PER_PLAY
+			) {
+				return;
+			}
 
 			if (activeMode === 'freeze') syncFreezeAnchor();
 
@@ -547,7 +630,7 @@ export function createQueueDj(deps: QueueDjDeps) {
 			}
 
 			const anchorId = activeMode === 'freeze' ? (freezeAnchorTrackId ?? seed.id) : undefined;
-			seedKey = `${activeMode}:${deps.player.playId}:${anchorId ?? seed.id}:${scoutPreviewsChoice.value}`;
+			seedKey = `${activeMode}:${currentPlayId}:${anchorId ?? seed.id}:${scoutPreviewsChoice.value}`;
 			if (suppressedSeedKey === seedKey || emptySeedKeys.has(seedKey)) return;
 
 			request = {
@@ -561,45 +644,63 @@ export function createQueueDj(deps: QueueDjDeps) {
 			};
 		}
 
+		const reqPlayId = currentPlayId;
+		const reqPreviews = scoutPreviewsChoice.value;
+		const reqAnchor = freezeAnchorTrackId;
 		const gen = ++generation;
 		const ctrl = new AbortController();
 		inFlight = ctrl;
 		busy = true;
 
+		const isStale = (): boolean =>
+			gen !== generation ||
+			ctrl.signal.aborted ||
+			modeChoice.value !== activeMode ||
+			deps.player.playId !== reqPlayId ||
+			(activeMode === 'scout' && scoutPreviewsChoice.value !== reqPreviews) ||
+			(activeMode === 'freeze' && freezeAnchorTrackId !== reqAnchor) ||
+			!deps.isSoundEnabled() ||
+			isBlockedByPlaybackState();
+
 		try {
 			const response = await deps.fetchPicks(request, ctrl.signal);
-			if (gen !== generation || modeChoice.value !== activeMode) return;
-			if (isBlockedByPlaybackState()) {
-				return;
-			}
+			if (isStale()) return;
 
 			failures = 0;
 			retryAt = 0;
 
-			// Re-check transition fence after async response so we never mutate inside crossfade.
-			if (
-				isInTransitionFence(
-					deps.player.playbackState,
-					deps.player.duration,
-					deps.player.progress,
-					deps.player.earliestTransitionStart()
-				)
-			) {
+			const batchId = `dj-${++batchCounter}`;
+			const resolved = await resolvePickItems(
+				response.picks ?? [],
+				activeMode,
+				batchId,
+				reqPlayId,
+				reqPreviews,
+				ctrl.signal,
+				gen
+			);
+			if (resolved.aborted || isStale()) return;
+
+			// Re-check transition fence after async response/hydration so we never mutate inside crossfade.
+			if (shouldDeferForTransition()) {
 				deferred = true;
 				scheduleDeferCheck();
 				return;
 			}
 
-			const batchId = `dj-${++batchCounter}`;
-			const items = (response.picks ?? [])
-				.map((pick) => pickToQueueItem(pick, activeMode, batchId))
-				.filter((item): item is QueueItem => item !== null);
+			if (bridgeBoundary) {
+				if (!isBridgeBoundaryStillAdjacent(bridgeBoundary)) return;
+				evaluatedBridgeKeys.add(bridgeBoundary.key);
+			} else if (upcomingItems().length >= REPLENISH_THRESHOLD) {
+				return;
+			}
 
-			if (bridgeKey) evaluatedBridgeKeys.add(bridgeKey);
-
+			const items = resolved.items;
 			if (items.length === 0) {
 				emptySeedKeys.add(seedKey);
-				statusNote = response.status_note ?? 'No matching tracks found right now.';
+				statusNote = resolved.hadHydrationFailure
+					? 'Could not resolve matching tracks right now.'
+					: (response.status_note ?? 'No matching tracks found right now.');
 				return;
 			}
 
@@ -613,16 +714,8 @@ export function createQueueDj(deps: QueueDjDeps) {
 			if (result && result.insertedEntryIds.length > 0) {
 				rememberPicks(items);
 				lastFilledPlayId = deps.player.playId;
+				if (bridgeBoundary) lastBridgeSeedKey = seedKey;
 				statusNote = response.status_note ?? label;
-
-				// Lazily hydrate any Scout `discover_youtube` picks after insertion.
-				const ytEntryIds = result.insertedEntryIds.filter((_, idx) => {
-					const item = items[idx];
-					return item?.sourceType === 'youtube' && !item.trackSourceId;
-				});
-				if (ytEntryIds.length > 0) {
-					void hydrateYouTubeEntries(ytEntryIds);
-				}
 			}
 		} catch (error) {
 			if (ctrl.signal.aborted || gen !== generation) return;
@@ -650,10 +743,14 @@ export function createQueueDj(deps: QueueDjDeps) {
 				const radio = deps.isRadioActive();
 				const repeat = deps.player.repeatMode;
 				const playId = deps.player.playId;
-				const queueLen = deps.player.queue.length;
+				const queue = deps.player.queue;
+				const queueLen = queue.length;
 				const currentIndex = deps.player.currentIndex;
+				const shuffleEnabled = deps.player.shuffleEnabled;
+				const shuffleOrder = deps.player.shuffleOrder;
 				const playbackState = deps.player.playbackState;
 				const previews = scoutPreviewsChoice.value;
+				const anchor = freezeAnchorTrackId;
 				void [
 					activeMode,
 					enabled,
@@ -661,13 +758,21 @@ export function createQueueDj(deps: QueueDjDeps) {
 					radio,
 					repeat,
 					playId,
+					queue,
 					queueLen,
 					currentIndex,
+					shuffleEnabled,
+					shuffleOrder,
 					playbackState,
-					previews
+					previews,
+					anchor
 				];
 
 				if (activeMode === 'off' || !enabled || shared !== null || radio || repeat === 'one') {
+					generation += 1;
+					abortInFlight();
+					clearTimers();
+					deferred = false;
 					return;
 				}
 				void evaluate();
@@ -676,7 +781,7 @@ export function createQueueDj(deps: QueueDjDeps) {
 	}
 
 	function setMode(next: QueueDjSelection): void {
-		if (!VALID_MODES.has(next)) return;
+		if (!isQueueDjMode(next)) return;
 		if (next === modeChoice.value) return;
 		generation += 1;
 		abortInFlight();
@@ -685,8 +790,11 @@ export function createQueueDj(deps: QueueDjDeps) {
 		failures = 0;
 		retryAt = 0;
 		suppressedSeedKey = null;
+		suppressedBridgePlayId = null;
+		lastBridgeSeedKey = null;
 		evaluatedBridgeKeys.clear();
 		emptySeedKeys.clear();
+		failedHydrationsByPlayId.clear();
 		lastFilledPlayId = null;
 		statusNote = null;
 
@@ -709,6 +817,10 @@ export function createQueueDj(deps: QueueDjDeps) {
 		const current = deps.player.currentQueueItem;
 		const id = localTrackId(current);
 		if (!id || !current) return;
+		generation += 1;
+		abortInFlight();
+		clearTimers();
+		deferred = false;
 		freezeAnchorTrackId = id;
 		freezeAnchorTitle = current.trackName;
 		emptySeedKeys.clear();
@@ -719,9 +831,14 @@ export function createQueueDj(deps: QueueDjDeps) {
 
 	function setScoutIncludePreviews(include: boolean): void {
 		if (scoutPreviewsChoice.value === include) return;
+		generation += 1;
+		abortInFlight();
+		clearTimers();
+		deferred = false;
 		scoutPreviewsChoice.set(include);
 		emptySeedKeys.clear();
 		suppressedSeedKey = null;
+		failedHydrationsByPlayId.clear();
 		lastFilledPlayId = null;
 
 		if (!include) {
@@ -739,10 +856,21 @@ export function createQueueDj(deps: QueueDjDeps) {
 
 	function undo(): boolean {
 		const activeMode = modeChoice.value;
-		const current = deps.player.currentQueueItem;
-		const seed = localTrackId(current) ?? lastLocalSeedId ?? '';
-		if (activeMode !== 'off') {
-			const anchorId = activeMode === 'freeze' ? (freezeAnchorTrackId ?? seed) : seed;
+		if (activeMode === 'bridge') {
+			const boundary = findBridgeBoundary(
+				deps.player.queue,
+				deps.player.currentIndex,
+				deps.player.shuffleEnabled,
+				deps.player.shuffleOrder
+			);
+			suppressedSeedKey =
+				lastBridgeSeedKey ??
+				(boundary ? `bridge:${boundary.key}` : `bridge:play:${deps.player.playId}`);
+			suppressedBridgePlayId = deps.player.playId;
+		} else if (activeMode !== 'off') {
+			const seed = resolveLocalSeed();
+			const seedId = seed?.id ?? '';
+			const anchorId = activeMode === 'freeze' ? (freezeAnchorTrackId ?? seedId) : seedId;
 			suppressedSeedKey = `${activeMode}:${deps.player.playId}:${anchorId}:${scoutPreviewsChoice.value}`;
 		}
 		const undone = Boolean(deps.player.undoLastQueueEdit());
@@ -752,10 +880,31 @@ export function createQueueDj(deps: QueueDjDeps) {
 		return undone;
 	}
 
-	function dispose(): void {
+	function reset(): void {
 		generation += 1;
 		abortInFlight();
 		clearTimers();
+		deferred = false;
+		statusNote = null;
+		freezeAnchorTrackId = null;
+		freezeAnchorTitle = null;
+		lastLocalSeedId = null;
+		lastFilledPlayId = null;
+		lastObservedPlayId = null;
+		failures = 0;
+		retryAt = 0;
+		suppressedSeedKey = null;
+		suppressedBridgePlayId = null;
+		lastBridgeSeedKey = null;
+		evaluatedBridgeKeys.clear();
+		emptySeedKeys.clear();
+		recentPickIds.length = 0;
+		failedHydrationsByPlayId.clear();
+		failedYouTubeKeys.clear();
+	}
+
+	function dispose(): void {
+		reset();
 		cleanupEffect?.();
 		cleanupEffect = null;
 	}
@@ -772,7 +921,7 @@ export function createQueueDj(deps: QueueDjDeps) {
 
 	const statusLine = $derived.by(() => {
 		const activeMode = modeChoice.value;
-		if (activeMode === 'off') return 'Pick a personality to shape what plays next.';
+		if (activeMode === 'off') return QUEUE_DJ_MODES[0].hint;
 		if (jamPaused) return 'Paused during Jam';
 		if (radioPaused) return 'Paused while Radio is playing';
 		if (repeatOnePaused) return 'Paused while Repeat One is on';
@@ -830,6 +979,7 @@ export function createQueueDj(deps: QueueDjDeps) {
 		relockFreeze,
 		setScoutIncludePreviews,
 		undo,
+		reset,
 		evaluate,
 		ensureRunning,
 		dispose
@@ -838,6 +988,7 @@ export function createQueueDj(deps: QueueDjDeps) {
 
 export const queueDj = createQueueDj({
 	player: playerStore,
+	modeChoice: queueDjModeChoice,
 	isSoundEnabled: () => Boolean(readIntegrationStatus()?.sound_analysis),
 	isRadioActive: () => radioSession.active,
 	getMinRating: () => (skipByRating.on ? skipByRating.floor.minStars : undefined),
@@ -852,3 +1003,5 @@ export const queueDj = createQueueDj({
 		return data.video_id ?? null;
 	}
 });
+
+registerUserSessionReset(() => queueDj.reset());

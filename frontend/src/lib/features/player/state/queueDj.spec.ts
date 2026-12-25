@@ -333,7 +333,12 @@ describe('Queue DJ personalities and invariants', () => {
 		shared?: boolean;
 		radioActive?: boolean;
 		minRating?: number;
-		fetchPicks?: (req: DjPicksRequest) => Promise<DjPicksResponse>;
+		fetchPicks?: (req: DjPicksRequest, signal: AbortSignal) => Promise<DjPicksResponse>;
+		resolveYouTubeVideo?: (
+			artist: string,
+			title: string,
+			signal: AbortSignal
+		) => Promise<string | null>;
 	}) {
 		let state: QueueState = {
 			queue: initial.queue,
@@ -377,6 +382,10 @@ describe('Queue DJ personalities and invariants', () => {
 				}))
 		);
 
+		const resolveYouTubeVideo = vi.fn(
+			initial.resolveYouTubeVideo ?? (async (): Promise<string | null> => null)
+		);
+
 		const player: QueueDjPlayer = {
 			get queue() {
 				return state.queue;
@@ -414,7 +423,8 @@ describe('Queue DJ personalities and invariants', () => {
 			earliestTransitionStart: () => earliestStart,
 			applyQueueEdit: edits.applyQueueEdit,
 			undoLastQueueEdit: edits.undoLastQueueEdit,
-			canUndoQueueEdit: edits.canUndoQueueEdit
+			canUndoQueueEdit: edits.canUndoQueueEdit,
+			patchQueueItemByEntryId: edits.patchQueueItemByEntryId
 		};
 
 		const dj = createQueueDj({
@@ -423,14 +433,16 @@ describe('Queue DJ personalities and invariants', () => {
 			isRadioActive: () => radioActive,
 			getMinRating: () => (minRating > 0 ? minRating : undefined),
 			fetchPicks,
-			resolveYouTubeVideo: vi.fn(async () => null),
+			resolveYouTubeVideo,
 			autoEffect: false
 		});
 
 		return {
 			dj,
 			player,
+			edits,
 			fetchPicks,
+			resolveYouTubeVideo,
 			setProgress(v: number) {
 				progress = v;
 			},
@@ -516,7 +528,7 @@ describe('Queue DJ personalities and invariants', () => {
 
 	it('defers queue mutation inside the 5.0s transition fence and runs after track transition', async () => {
 		const h = makeDjHarness({
-			queue: [makeTrack('a1', 'alb-a', 1)],
+			queue: [makeTrack('a1', 'alb-a', 1), makeTrack('a2', 'alb-a', 2)],
 			progress: 184,
 			duration: 200,
 			earliestStart: 188, // 12s crossfade -> 4.0s left before crossfade starts!
@@ -537,7 +549,7 @@ describe('Queue DJ personalities and invariants', () => {
 		h.dj.setMode('freeze');
 		await h.dj.evaluate();
 		expect(h.fetchPicks).not.toHaveBeenCalled();
-		expect(h.player.queue).toHaveLength(1);
+		expect(h.player.queue).toHaveLength(2);
 		expect(h.dj.deferred).toBe(true);
 
 		// Transition happens (next play starts at 0s -> out of fence).
@@ -545,7 +557,7 @@ describe('Queue DJ personalities and invariants', () => {
 		h.setEarliestStart(188);
 		await h.dj.evaluate();
 		expect(h.fetchPicks).toHaveBeenCalledTimes(1);
-		expect(h.player.queue.map((i) => i.trackSourceId)).toEqual(['a1', 'f1']);
+		expect(h.player.queue.map((i) => i.trackSourceId)).toEqual(['a1', 'a2', 'f1']);
 	});
 
 	it('Freeze pins anchor_track_id across DJ tracks and updates on relockFreeze', async () => {
@@ -660,5 +672,213 @@ describe('Queue DJ personalities and invariants', () => {
 			djMode: 'scout',
 			libraryPlace: 'on_server'
 		});
+	});
+
+	it('persists Queue DJ mode without JSON quotes and migrates legacy quoted values on reload', () => {
+		const h1 = makeDjHarness({ queue: [makeTrack('a1', 'alb-a', 1)] });
+		h1.dj.setMode('bridge');
+		expect(storage.get('droppedneedle_queue_dj_mode:dj-user')).toBe('bridge');
+
+		// Fresh instance over populated localStorage restores 'bridge' cleanly.
+		const h2 = makeDjHarness({ queue: [makeTrack('a1', 'alb-a', 1)] });
+		expect(h2.dj.mode).toBe('bridge');
+
+		// Legacy JSON-quoted values migrate cleanly too.
+		storage.set('droppedneedle_queue_dj_mode:dj-user', '"freeze"');
+		const h3 = makeDjHarness({ queue: [makeTrack('a1', 'alb-a', 1)] });
+		expect(h3.dj.mode).toBe('freeze');
+
+		storage.set('droppedneedle_queue_dj_mode:dj-user', '"off"');
+		const h4 = makeDjHarness({ queue: [makeTrack('a1', 'alb-a', 1)] });
+		expect(h4.dj.mode).toBe('off');
+	});
+
+	it('resolves Scout discover_youtube before insertion and never loops or inserts empty trackSourceId on failure', async () => {
+		const insertedDuringCall: QueueItem[] = [];
+		const h = makeDjHarness({
+			queue: [makeTrack('a1', 'alb-a', 1)],
+			fetchPicks: async (req) => ({
+				mode: req.mode,
+				picks: [
+					{
+						kind: 'discover_youtube',
+						trace: 'Discover · similar artist',
+						track: null,
+						discover: {
+							title: 'Unresolvable Track',
+							artist_name: 'Unknown Band',
+							artist_mbid: 'art-unk',
+							album_title: 'Ghost LP',
+							release_group_mbid: '22222222-3333-4444-8555-666666666666',
+							duration_seconds: 210,
+							cover_url: null
+						}
+					}
+				],
+				status_note: null
+			}),
+			resolveYouTubeVideo: async () => {
+				// While hydration is pending, queue must NEVER contain an empty YouTube entry.
+				insertedDuringCall.push(...h.player.queue.filter((i) => i.sourceType === 'youtube'));
+				return null;
+			}
+		});
+
+		h.dj.setMode('scout');
+		h.dj.setScoutIncludePreviews(false);
+		await h.dj.evaluate();
+		await h.dj.evaluate();
+		await h.dj.evaluate();
+
+		expect(insertedDuringCall).toHaveLength(0);
+		expect(h.player.queue.some((i) => i.sourceType === 'youtube' && i.trackSourceId === '')).toBe(
+			false
+		);
+		expect(h.player.queue).toHaveLength(1);
+		expect(h.fetchPicks).toHaveBeenCalledTimes(1);
+		expect(h.resolveYouTubeVideo).toHaveBeenCalledTimes(1);
+
+		// With previews enabled, failed hydration falls back to a playable preview item before insert.
+		h.dj.setScoutIncludePreviews(true);
+		await h.dj.evaluate();
+		expect(h.player.queue).toHaveLength(2);
+		expect(h.player.queue[1]).toMatchObject({
+			sourceType: 'preview',
+			isPreview: true,
+			trackName: 'Unresolvable Track'
+		});
+		// Cached failed (artist, title) avoids hammering resolveYouTubeVideo a second time.
+		expect(h.resolveYouTubeVideo).toHaveBeenCalledTimes(1);
+	});
+
+	it('drops stale fetchPicks responses on playId/relock/toggle changes and refuses missing insertAfterEntryId', async () => {
+		const holder = makeFakeQueueHolder({
+			queue: [makeTrack('a1', 'alb-a', 1), makeTrack('b1', 'alb-b', 1)],
+			currentIndex: 0,
+			shuffleEnabled: false,
+			shuffleOrder: []
+		});
+		const refused = holder.edits.applyQueueEdit({
+			insertAfterEntryId: 'e-does-not-exist',
+			insert: [makeTrack('bad', 'alb-x', 1)],
+			label: 'Stale bridge'
+		});
+		expect(refused?.insertedEntryIds).toEqual([]);
+		expect(holder.state.queue.map((i) => i.trackSourceId)).toEqual(['a1', 'b1']);
+
+		// Stale playId response is dropped when track advances mid-flight.
+		let resolvePending!: (res: DjPicksResponse) => void;
+		const h = makeDjHarness({
+			queue: [makeTrack('a1', 'alb-a', 1), makeTrack('b1', 'alb-b', 1)],
+			fetchPicks: () =>
+				new Promise<DjPicksResponse>((resolve) => {
+					resolvePending = resolve;
+				})
+		});
+
+		h.dj.setMode('freeze');
+		const pending = h.dj.evaluate();
+		h.advanceTo(1);
+		resolvePending({
+			mode: 'freeze',
+			picks: [
+				{ kind: 'local', trace: 'Stale', track: soundTrack('stale-1', 'alb-s', 1), discover: null }
+			],
+			status_note: null
+		});
+		await pending;
+		expect(h.player.queue.map((i) => i.trackSourceId)).toEqual(['a1', 'b1']);
+
+		// Stale Bridge response is dropped if boundary tail/head are no longer adjacent on arrival.
+		let resolveBridge!: (res: DjPicksResponse) => void;
+		const hb = makeDjHarness({
+			queue: [
+				makeTrack('a1', 'alb-a', 1),
+				makeTrack('a2', 'alb-a', 2),
+				makeTrack('b1', 'alb-b', 1)
+			],
+			fetchPicks: () =>
+				new Promise<DjPicksResponse>((resolve) => {
+					resolveBridge = resolve;
+				})
+		});
+		hb.dj.setMode('bridge');
+		const bridgePending = hb.dj.evaluate();
+		// Remove b1 while bridge request is in flight.
+		hb.edits.removeFromQueue(2);
+		resolveBridge({
+			mode: 'bridge',
+			picks: [
+				{
+					kind: 'local',
+					trace: 'Stale bridge',
+					track: soundTrack('br-stale', 'alb-m', 1),
+					discover: null
+				}
+			],
+			status_note: null
+		});
+		await bridgePending;
+		expect(hb.player.queue.map((i) => i.trackSourceId)).toEqual(['a1', 'a2']);
+	});
+
+	it('skips the 5.0s transition fence when upcoming is empty or playing a non-crossfaded source', async () => {
+		const emptyUpcoming = makeDjHarness({
+			queue: [makeTrack('a1', 'alb-a', 1)],
+			progress: 185,
+			duration: 200,
+			earliestStart: 188,
+			fetchPicks: async (req) => ({
+				mode: req.mode,
+				picks: [
+					{
+						kind: 'local',
+						trace: 'Last-second fill',
+						track: soundTrack('f1', 'alb-f', 1),
+						discover: null
+					}
+				],
+				status_note: null
+			})
+		});
+		emptyUpcoming.dj.setMode('freeze');
+		await emptyUpcoming.dj.evaluate();
+		expect(emptyUpcoming.dj.deferred).toBe(false);
+		expect(emptyUpcoming.fetchPicks).toHaveBeenCalledTimes(1);
+		expect(emptyUpcoming.player.queue.map((i) => i.trackSourceId)).toEqual(['a1', 'f1']);
+
+		const previewPlaying = makeDjHarness({
+			queue: [
+				makeTrack('a1', 'alb-a', 1),
+				makeTrack('prev-1', 'alb-p', 1, { sourceType: 'preview', isPreview: true, duration: 30 }),
+				makeTrack('a2', 'alb-a', 2)
+			],
+			currentIndex: 1,
+			progress: 28,
+			duration: 30,
+			earliestStart: 30,
+			fetchPicks: async (req) => ({
+				mode: req.mode,
+				picks: [
+					{
+						kind: 'local',
+						trace: 'Preview fill',
+						track: soundTrack('f2', 'alb-f', 2),
+						discover: null
+					}
+				],
+				status_note: null
+			})
+		});
+		previewPlaying.dj.setMode('deep_cut');
+		await previewPlaying.dj.evaluate();
+		expect(previewPlaying.dj.deferred).toBe(false);
+		expect(previewPlaying.fetchPicks).toHaveBeenCalledTimes(1);
+		expect(previewPlaying.player.queue.map((i) => i.trackSourceId)).toEqual([
+			'a1',
+			'prev-1',
+			'a2',
+			'f2'
+		]);
 	});
 });

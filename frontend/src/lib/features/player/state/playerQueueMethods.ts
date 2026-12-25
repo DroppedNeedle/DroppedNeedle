@@ -180,29 +180,34 @@ export function createQueueEdits(holder: QueueHolder) {
 			const curPos = order.indexOf(newCurrentIndex);
 			const minPos = Math.max(0, curPos + 1);
 			let targetPlayPos = order.length;
+			let refuseInsert = false;
 
 			if (edit.insertAfterEntryId) {
 				const anchorIdx = newQueue.findIndex((item) => item.entryId === edit.insertAfterEntryId);
 				const anchorPos = anchorIdx >= 0 ? order.indexOf(anchorIdx) : -1;
-				if (anchorPos >= 0) {
+				if (anchorPos < 0 || anchorPos < curPos) {
+					refuseInsert = true;
+				} else {
 					targetPlayPos = Math.max(minPos, anchorPos + 1);
 				}
 			} else if (edit.insertAt !== undefined) {
 				targetPlayPos = Math.max(minPos, Math.min(edit.insertAt, order.length));
 			}
 
-			if (!state.shuffleEnabled) {
-				newQueue.splice(targetPlayPos, 0, ...stamped);
-			} else {
-				const base = newQueue.length;
-				newQueue = [...newQueue, ...stamped];
-				const addedIndices = stamped.map((_, i) => base + i);
-				newShuffleOrder = [...newShuffleOrder];
-				newShuffleOrder.splice(targetPlayPos, 0, ...addedIndices);
-			}
+			if (!refuseInsert) {
+				if (!state.shuffleEnabled) {
+					newQueue.splice(targetPlayPos, 0, ...stamped);
+				} else {
+					const base = newQueue.length;
+					newQueue = [...newQueue, ...stamped];
+					const addedIndices = stamped.map((_, i) => base + i);
+					newShuffleOrder = [...newShuffleOrder];
+					newShuffleOrder.splice(targetPlayPos, 0, ...addedIndices);
+				}
 
-			for (const item of stamped) {
-				insertedEntryIds.push(item.entryId);
+				for (const item of stamped) {
+					insertedEntryIds.push(item.entryId);
+				}
 			}
 		}
 

@@ -316,6 +316,7 @@
 		--dn-muted: color-mix(in oklab, var(--dn-paper-content) 74%, var(--dn-paper));
 		--dn-title: var(--dn-paper-content);
 		--dn-warn-ink: var(--dn-paper-warning);
+		--color-secondary: var(--dn-paper-secondary);
 	}
 	/* amber fill on dark-mode cream paper needs an ink-side edge to read at 3:1 */
 	.dn-card-paper

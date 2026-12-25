@@ -509,7 +509,6 @@
 											icon={AudioWaveform}
 											label={djLabel}
 											active={djActive}
-											aria-pressed={djActive}
 											onclick={onOpenQueue}
 										/>
 									</div>

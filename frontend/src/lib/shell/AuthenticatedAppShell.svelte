@@ -21,9 +21,7 @@
 	} from '$lib/features/downloads/queries/downloadActivitySync';
 	import { playerStore } from '$lib/features/player/state/player.svelte';
 	import { startQueueSync } from '$lib/features/player/state/queueSync.svelte';
-	import { restoreOwnQueue } from '$lib/features/player/state/restoreSession';
 	import { toastStore } from '$lib/stores/toast';
-	import { scrobbleManager } from '$lib/features/player/state/scrobble.svelte';
 	import { serviceStatusStore } from '$lib/stores/serviceStatus';
 	import {
 		resumeAudioEngine,
@@ -31,7 +29,6 @@
 		setPreviewDeck,
 		unlockIdleDecks
 	} from '$lib/features/player/playback/audioElement';
-	import { eqStore } from '$lib/features/player/state/eq.svelte';
 	import { deckSampler } from '$lib/features/discover/state/deckSampler.svelte';
 	import {
 		playlistModalState,
@@ -184,6 +181,7 @@
 		navigationProgress.finish();
 	});
 
+	let mounted = true;
 	let cleanupResumeListeners: (() => void) | null = null;
 
 	function deferInit(fn: () => void): () => void {
@@ -198,7 +196,9 @@
 	onMount(() => {
 		if (deckA && deckB) {
 			setAudioDecks([deckA, deckB]);
-			eqStore.replayToEngine();
+			void import('$lib/features/player/state/eq.svelte').then(({ eqStore }) => {
+				if (mounted) eqStore.replayToEngine();
+			});
 		}
 		if (previewDeck) {
 			setPreviewDeck(previewDeck);
@@ -424,14 +424,29 @@
 		});
 		if (sessionUserId) {
 			const cancelDeferred = untrack(() => {
-				return deferInit(() => {
+				let cancelled = false;
+				const cancelIdle = deferInit(() => {
+					if (cancelled || authStore.user?.id !== sessionUserId) return;
 					// A host's player shows the Jam instead. Their own queue waits for its end.
 					void readHosting(JAM_WAIT_MS).then((hosting) => {
-						if (!hosting) void restoreOwnQueue(true);
+						if (cancelled || hosting || authStore.user?.id !== sessionUserId) return;
+						void import('$lib/features/player/state/restoreSession').then(({ restoreOwnQueue }) => {
+							if (!cancelled && authStore.user?.id === sessionUserId) {
+								void restoreOwnQueue(true);
+							}
+						});
 					});
-					void scrobbleManager.init();
+					void import('$lib/features/player/state/scrobble.svelte').then(({ scrobbleManager }) => {
+						if (!cancelled && authStore.user?.id === sessionUserId) {
+							void scrobbleManager.init();
+						}
+					});
 					syncStatus.connect();
 				});
+				return () => {
+					cancelled = true;
+					cancelIdle();
+				};
 			});
 			return () => {
 				cancelDeferred();
@@ -492,6 +507,7 @@
 	});
 
 	onDestroy(() => {
+		mounted = false;
 		stopLockScreen?.();
 		stopLockScreen = null;
 		setPreviewDeck(null);

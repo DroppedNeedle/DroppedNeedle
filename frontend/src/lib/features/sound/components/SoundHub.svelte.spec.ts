@@ -327,6 +327,6 @@ describe('SoundHub', () => {
 		await page.getByRole('tab', { name: 'Sound Map' }).click();
 		expect(testPage.url.searchParams.get('tab')).toBeNull();
 		await expect.poll(() => seenMapViews.includes('server')).toBe(true);
-		await expect.element(page.getByRole('img', { name: /2D Sound Map/i })).toBeVisible();
+		await expect.element(page.getByRole('application', { name: /2D Sound Map/i })).toBeVisible();
 	});
 });

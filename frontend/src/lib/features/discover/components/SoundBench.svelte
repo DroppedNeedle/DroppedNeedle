@@ -14,9 +14,11 @@
 -->
 <script lang="ts">
 	import type { Snippet } from 'svelte';
+	import { goto } from '$app/navigation';
 	import { AudioWaveform, Ban, Pause, Plus, Radio, Route } from 'lucide-svelte';
 	import { ApiError } from '$lib/api/errors';
 	import { withBasePath } from '$lib/utils/basePath';
+	import type { SoundSeedTrack } from '$lib/features/sound/state/soundMenu';
 	import AlbumImage from '$lib/media/AlbumImage.svelte';
 	import Button from '$lib/ui/Button.svelte';
 	import Knob from '$lib/ui/Knob.svelte';
@@ -55,13 +57,21 @@
 		bench: Bench;
 		/** Optional deep-linked local track id (`?tab=bench&seed=<id>`). */
 		initialSeedId?: string | null;
+		/** Optional navigation-state track metadata for instant frame-1 hydration. */
+		initialSeedTrack?: SoundSeedTrack | null;
 		/** Optional callback fired when the user switches the seed track. */
 		onseedchange?: (trackId: string) => void;
 		/** Drawn above the bench, and gone with it. */
 		head?: Snippet;
 	}
 
-	let { bench, initialSeedId = null, onseedchange, head }: Props = $props();
+	let {
+		bench,
+		initialSeedId = null,
+		initialSeedTrack = null,
+		onseedchange,
+		head
+	}: Props = $props();
 	/** The closeness word on a station's button. */
 	const WORDS: Record<Closeness, string> = {
 		very_close: 'very close',
@@ -75,13 +85,40 @@
 		further: 'Sounds a little like'
 	};
 
+	type BenchSeed = BenchTrack & { art_missing?: boolean };
+
 	// The seed starts from `initialSeedId` when deep-linked, else the server's pick,
-	// and changes when the user picks another track or switches to Now Playing.
-	let picked = $state<BenchTrack | null>(null);
-	const deepLinkedSeed = $derived.by<BenchTrack | null>(() => {
+	// and changes when the user picks another track, clicks Now Playing, or follows a new ?seed= link.
+	let picked = $state<BenchSeed | null>(null);
+	let lastInitialSeedId = $state<string | null>(null);
+	$effect(() => {
+		const next = initialSeedId?.trim() || null;
+		if (next !== lastInitialSeedId) {
+			lastInitialSeedId = next;
+			if (!next || picked?.track_id !== next) {
+				picked = null;
+				tunedId = null;
+			}
+		}
+	});
+
+	const deepLinkedSeed = $derived.by<BenchSeed | null>(() => {
 		const id = initialSeedId?.trim();
 		if (!id) return null;
 		if (bench.seed?.track_id === id) return bench.seed;
+		if (initialSeedTrack?.id === id) {
+			return {
+				track_id: id,
+				title: initialSeedTrack.title,
+				artist_name: initialSeedTrack.artist_name,
+				album_id: initialSeedTrack.album_id,
+				album_title: initialSeedTrack.album_title ?? null,
+				art_missing: initialSeedTrack.art_missing,
+				duration_seconds: initialSeedTrack.duration_seconds
+					? Math.round(initialSeedTrack.duration_seconds)
+					: null
+			};
+		}
 		const inQueue = playerStore.queue.find(
 			(item) => item.sourceType === 'local' && item.trackSourceId === id
 		);
@@ -92,19 +129,21 @@
 				artist_name: inQueue.artistName,
 				album_id: inQueue.albumId,
 				album_title: inQueue.albumName || null,
+				art_missing: !inQueue.coverUrl,
 				duration_seconds: inQueue.duration ? Math.round(inQueue.duration) : null
 			};
 		}
 		return {
 			track_id: id,
-			title: 'Selected track',
-			artist_name: 'From your library',
+			title: '',
+			artist_name: '',
 			album_id: '',
 			album_title: null,
 			duration_seconds: null
 		};
 	});
-	const seed = $derived(picked ?? deepLinkedSeed ?? bench.seed ?? null);
+	const seed = $derived<BenchSeed | null>(picked ?? deepLinkedSeed ?? bench.seed ?? null);
+	const seedDisplayTitle = $derived(seed?.title || 'this track');
 
 	const nowPlayingLocal = $derived.by<BenchTrack | null>(() => {
 		const item = playerStore.currentQueueItem;
@@ -219,12 +258,30 @@
 			artist_name: track.artist_name,
 			album_id: track.album_id,
 			album_title: track.album_title,
+			art_missing: track.art_missing,
 			duration_seconds: track.duration_seconds ? Math.round(track.duration_seconds) : null
 		};
 		tunedId = null;
 		choosing = false;
 		search = '';
 		onseedchange?.(track.id);
+	}
+
+	function openJourneyFromTuned() {
+		if (!tuned) return;
+		const state: App.PageState = {
+			soundSeedTrack: {
+				id: tuned.track_id,
+				title: tuned.title,
+				artist_name: tuned.artist_name,
+				album_id: tuned.album_id,
+				album_title: tuned.album_title,
+				duration_seconds: tuned.duration_seconds ?? null
+			}
+		};
+		void goto(withBasePath(`/sound?tab=journey&from=${encodeURIComponent(tuned.track_id)}`), {
+			state
+		});
 	}
 </script>
 
@@ -239,10 +296,11 @@
 			<p class="dn-bench__lede">More like one track, found by how your own files sound.</p>
 			<hr class="dn-bench__rule" />
 			<p class="dn-bench__label">Tuned to</p>
-			{#if seed}
+			{#if seed && seed.title}
 				<div class="dn-bench__seed">
 					<AlbumImage
 						albumId={seed.album_id}
+						artMissing={seed.art_missing}
 						alt={seed.album_title ?? seed.title}
 						size="sm"
 						rounded="sm"
@@ -257,6 +315,8 @@
 						</p>
 					</div>
 				</div>
+			{:else if seed}
+				<p class="dn-bench__note">Tuned to linked track from your shelves.</p>
 			{:else}
 				<p class="dn-bench__note">Pick one of your tracks to tune to.</p>
 			{/if}
@@ -276,15 +336,15 @@
 				<Scope
 					class="dn-bench__scope"
 					label={tuned
-						? `How ${seed.title} and ${tuned.title} sound, drawn over each other`
-						: `How ${seed.title} sounds`}
+						? `How ${seedDisplayTitle} and ${tuned.title} sound, drawn over each other`
+						: `How ${seedDisplayTitle} sounds`}
 					seed={seedMeasures}
 					seedKey={seed.track_id}
 					tuned={tuned ? shownMeasures : null}
 					{pulse}
 				/>
 				<p class="dn-bench__legend" aria-hidden="true">
-					<span class="dn-bench__key" data-trace="seed">{seed.title}</span>
+					<span class="dn-bench__key" data-trace="seed">{seed.title || 'Seed track'}</span>
 					{#if tuned}<span class="dn-bench__key" data-trace="tuned">{tuned.title}</span>{/if}
 					<span class="dn-bench__legend-note">200 measures a track, from your files</span>
 				</p>
@@ -295,7 +355,7 @@
 				>
 					{#snippet children(data)}
 						<TunerScale
-							label="Tracks that sound like {seed.title}"
+							label="Tracks that sound like {seedDisplayTitle}"
 							stations={data.tracks.map((s) => ({
 								...s,
 								id: s.track_id,
@@ -331,7 +391,7 @@
 			{#if tuned && seed}
 				<div class="dn-bench__dials">
 					<Meter
-						label="{tuned.title}: {SOUNDS[tuned.closeness].toLowerCase()} {seed.title}"
+						label="{tuned.title}: {SOUNDS[tuned.closeness].toLowerCase()} {seedDisplayTitle}"
 						value={1 - Math.min(1, tuned.distance / BENCH_CUT_OFF)}
 						caption="How close"
 					/>
@@ -363,7 +423,7 @@
 					</div>
 					<p class="dn-bench__close" aria-live="polite">
 						<AudioWaveform class="dn-bench__close-mark" aria-hidden="true" />
-						<span>{SOUNDS[tuned.closeness]} {seed.title}</span>
+						<span>{SOUNDS[tuned.closeness]} {seedDisplayTitle}</span>
 					</p>
 				</Panel>
 				{#if playing}
@@ -392,12 +452,7 @@
 						Start radio
 					</Button>
 				{/if}
-				<Button
-					variant="caps-link"
-					size="sm"
-					icon={Route}
-					href={withBasePath(`/sound?tab=journey&from=${encodeURIComponent(tuned.track_id)}`)}
-				>
+				<Button variant="caps-link" size="sm" icon={Route} onclick={openJourneyFromTuned}>
 					Journey from here
 				</Button>
 			{/if}

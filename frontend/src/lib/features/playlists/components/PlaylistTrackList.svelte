@@ -484,7 +484,14 @@
 				? []
 				: [
 						...queueMenuItems(() => rowItems(track), { library: !!track.library_file_id }),
-						...soundTrackMenuItems(track.library_file_id, integrations.current.sound_analysis)
+						...soundTrackMenuItems(track.library_file_id, integrations.current.sound_analysis, {
+							title: track.track_name,
+							artist_name: track.artist_name,
+							album_id: track.local_album_id ?? track.album_id ?? '',
+							album_title: track.album_name || null,
+							art_missing: !track.cover_url,
+							duration_seconds: track.duration ?? null
+						})
 					];
 		const albumId = track.local_album_id;
 		if (track.place === 'on_server' && albumId) {

@@ -46,11 +46,13 @@ export class PreviewAudioSource implements PlaybackSource {
 	private fetchAbort: AbortController | null = null;
 	private fadeTimer: ReturnType<typeof setInterval> | null = null;
 	private loadTimeout: ReturnType<typeof setTimeout> | null = null;
+	private pendingLoadCancel: (() => void) | null = null;
 	private baseVolume = 75;
 	private fallbackDuration = 30;
 	private destroyed = false;
 	private ready = false;
 	private wantPlay = false;
+	private playStarted = false;
 	private currentState: PlaybackState = 'idle';
 
 	constructor(opts: PreviewSourceInit) {
@@ -61,8 +63,11 @@ export class PreviewAudioSource implements PlaybackSource {
 	}
 
 	async load(info?: { url?: string; duration?: number }): Promise<void> {
+		this.pendingLoadCancel?.();
+		this.pendingLoadCancel = null;
 		this.destroyed = false;
 		this.ready = false;
+		this.playStarted = false;
 		this.cleanupListeners();
 		this.stopFadeTimer();
 		this.clearLoadTimeout();
@@ -111,17 +116,27 @@ export class PreviewAudioSource implements PlaybackSource {
 			const finishOk = () => {
 				if (settled) return;
 				settled = true;
+				this.pendingLoadCancel = null;
 				this.clearLoadTimeout();
 				resolve();
 			};
-			const finishErr = (code: string, message: string) => {
+			const reportError = (code: string, message: string) => {
+				this.clearLoadTimeout();
+				this.stopFadeTimer();
+				this.playStarted = false;
+				this.emitStateChange('error');
+				this.emitError(code, message);
+				if (!settled) {
+					settled = true;
+					this.pendingLoadCancel = null;
+					reject(new Error(message));
+				}
+			};
+			this.pendingLoadCancel = () => {
 				if (settled) return;
 				settled = true;
 				this.clearLoadTimeout();
-				this.stopFadeTimer();
-				this.emitStateChange('error');
-				this.emitError(code, message);
-				reject(new Error(message));
+				resolve();
 			};
 
 			const emitProgress = () => {
@@ -133,18 +148,21 @@ export class PreviewAudioSource implements PlaybackSource {
 			};
 
 			const onPlaying = () => {
+				this.playStarted = true;
 				this.applyEffectiveVolume();
 				this.syncFadeTimer();
 				if (this.currentState !== 'playing') this.emitStateChange('playing');
 			};
 
 			const onPause = () => {
+				this.playStarted = false;
 				this.stopFadeTimer();
 				if (this.audio.ended || this.audio.error) return;
 				this.emitStateChange('paused');
 			};
 
 			const onEnded = () => {
+				this.playStarted = false;
 				this.stopFadeTimer();
 				this.emitStateChange('ended');
 			};
@@ -162,17 +180,24 @@ export class PreviewAudioSource implements PlaybackSource {
 				if (this.destroyed) return;
 				const code = this.audio.error?.code ?? 0;
 				const unreadable = code === MEDIA_ERR_DECODE || code === MEDIA_ERR_SRC_NOT_SUPPORTED;
-				finishErr(unreadable ? UNPLAYABLE_ERROR : 'LOAD_ERROR', 'Preview stream failed to load');
+				reportError(unreadable ? UNPLAYABLE_ERROR : 'LOAD_ERROR', 'Preview stream failed to load');
 			};
 
 			const readyEvents = ['canplay', 'loadedmetadata', 'loadeddata'];
 			const handleReady = () => {
 				for (const event of readyEvents) this.unregisterListener(event, handleReady);
+				const autoStart = this.wantPlay && !this.playStarted;
 				this.ready = true;
 				emitProgress();
 				this.readyCallbacks.forEach((cb) => cb());
 				finishOk();
-				if (this.wantPlay && !this.destroyed && this.lease.held()) {
+				if (
+					autoStart &&
+					this.wantPlay &&
+					!this.playStarted &&
+					!this.destroyed &&
+					this.lease.held()
+				) {
 					void this.startElement();
 				}
 			};
@@ -184,7 +209,7 @@ export class PreviewAudioSource implements PlaybackSource {
 					this.audio.removeAttribute('src');
 					this.audio.load();
 				}
-				finishErr('LOAD_TIMEOUT', `Preview load timed out after ${LOAD_TIMEOUT_MS}ms`);
+				reportError('LOAD_TIMEOUT', `Preview load timed out after ${LOAD_TIMEOUT_MS}ms`);
 			}, LOAD_TIMEOUT_MS);
 
 			for (const event of readyEvents) this.registerListener(event, handleReady);
@@ -207,12 +232,13 @@ export class PreviewAudioSource implements PlaybackSource {
 	play(): void {
 		this.wantPlay = true;
 		audioFocus.interrupt();
-		if (this.destroyed || !this.lease.held() || !this.ready) return;
+		if (this.destroyed || !this.lease.held() || !this.ready || this.playStarted) return;
 		void this.startElement();
 	}
 
 	pause(): void {
 		this.wantPlay = false;
+		this.playStarted = false;
 		this.stopFadeTimer();
 		if (this.lease.held()) this.audio.pause();
 	}
@@ -250,6 +276,9 @@ export class PreviewAudioSource implements PlaybackSource {
 		this.destroyed = true;
 		this.wantPlay = false;
 		this.ready = false;
+		this.playStarted = false;
+		this.pendingLoadCancel?.();
+		this.pendingLoadCancel = null;
 		this.fetchAbort?.abort();
 		this.fetchAbort = null;
 		this.clearLoadTimeout();
@@ -285,12 +314,15 @@ export class PreviewAudioSource implements PlaybackSource {
 	}
 
 	private async startElement(): Promise<void> {
+		if (this.playStarted) return;
+		this.playStarted = true;
 		claimPlaybackSession();
 		audioFocus.interrupt();
 		this.applyEffectiveVolume();
 		try {
 			await this.audio.play();
 		} catch (err: unknown) {
+			this.playStarted = false;
 			const name = err instanceof DOMException || err instanceof Error ? err.name : '';
 			if (name === 'AbortError' || this.destroyed) return;
 			if (name === 'NotAllowedError') {

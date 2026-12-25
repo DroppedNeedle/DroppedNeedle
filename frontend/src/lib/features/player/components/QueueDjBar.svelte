@@ -122,7 +122,7 @@
 		--btn-border: var(--dn-edge);
 		background-color: var(--dn-selected);
 		border-color: var(--dn-edge);
-		border-width: 2px;
+		box-shadow: inset 0 0 0 1px var(--dn-edge);
 	}
 	.dn-dj-bar :global(.dn-dj-pill--sound.btn-active) {
 		--btn-bg: var(--dn-selected);
@@ -131,11 +131,17 @@
 		background-color: var(--dn-selected);
 		color: var(--color-secondary);
 		border-color: var(--color-secondary);
-		border-width: 2px;
+		box-shadow: inset 0 0 0 1px var(--color-secondary);
 	}
 
-	/* 44px minimum touch target on coarse pointers without expanding pill visuals */
+	/* 44px minimum touch target on coarse pointers without expanding pill visuals or clipping inside horizontal scroll */
 	@media (pointer: coarse) {
+		.dn-dj-bar__pills {
+			min-height: 2.75rem;
+			align-items: center;
+			padding-block: 0.5rem;
+			margin-block: 0.125rem -0.375rem;
+		}
 		.dn-dj-bar :global(.dn-dj-pill::before) {
 			position: absolute;
 			inset: -0.625rem -0.25rem;

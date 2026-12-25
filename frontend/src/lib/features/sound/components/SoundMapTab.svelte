@@ -9,7 +9,11 @@
 	import { untrack, type Component } from 'svelte';
 	import { SvelteMap, SvelteSet } from 'svelte/reactivity';
 	import { goto } from '$app/navigation';
-	import { CURATED_SOUND_TAGS, isCuratedSoundTag } from '$lib/features/library/state/rules/types';
+	import {
+		CURATED_SOUND_TAGS,
+		curatedSoundTagLabel,
+		isCuratedSoundTag
+	} from '$lib/features/library/state/rules/types';
 	import { playerStore } from '$lib/features/player/state/player.svelte';
 	import Button from '$lib/ui/Button.svelte';
 	import Card from '$lib/ui/Card.svelte';
@@ -40,7 +44,7 @@
 		map: import('../queries/soundQueries.svelte').SoundMapResponse;
 		mode: MapInteractionMode;
 		selectedAlbumId: string | null;
-		spotlightTag: CuratedSoundTag | null;
+		spotlightTags: readonly CuratedSoundTag[];
 		spotlightArtistGroup: number | null;
 		lassoAlbumIds: ReadonlySet<string>;
 		pinAAlbumId: string | null;
@@ -57,28 +61,30 @@
 
 	interface Props {
 		view: SoundViewScope;
-		spotlightTag: CuratedSoundTag | null;
+		spotlightTags: CuratedSoundTag[];
 		initialAlbumId: string;
 		journeyFromId: string;
 		journeyToId: string;
 		journeySteps: number;
 		enabled: boolean;
-		ontagchange: (tag: CuratedSoundTag | null) => void;
+		ontagschange: (tags: CuratedSoundTag[]) => void;
 		onalbumchange: (albumId: string) => void;
 		onopenjourney: (from: string, to: string, steps: number) => void;
+		onclearroute: () => void;
 	}
 
 	let {
 		view,
-		spotlightTag,
+		spotlightTags,
 		initialAlbumId,
 		journeyFromId,
 		journeyToId,
 		journeySteps,
 		enabled,
-		ontagchange,
+		ontagschange,
 		onalbumchange,
-		onopenjourney
+		onopenjourney,
+		onclearroute
 	}: Props = $props();
 
 	const MODE_OPTIONS: { value: MapInteractionMode; label: string }[] = [
@@ -137,8 +143,11 @@
 	// Quick-jump album search
 	let albumSearch = $state('');
 	let debouncedAlbumSearch = $state('');
+	let searchDismissed = $state(false);
+	let searchBoxEl = $state<HTMLDivElement | null>(null);
 	$effect(() => {
 		const raw = albumSearch;
+		searchDismissed = false;
 		const timer = setTimeout(() => (debouncedAlbumSearch = raw), 220);
 		return () => clearTimeout(timer);
 	});
@@ -146,6 +155,27 @@
 		() => debouncedAlbumSearch,
 		() => view
 	);
+	const showJumpPopover = $derived(
+		!searchDismissed && debouncedAlbumSearch.trim().length >= 2 && Boolean(albumSearchQuery.data)
+	);
+
+	$effect(() => {
+		if (!showJumpPopover) return;
+		const onPointerDown = (event: PointerEvent) => {
+			if (searchBoxEl && !searchBoxEl.contains(event.target as Node)) {
+				searchDismissed = true;
+			}
+		};
+		const onKeyDown = (event: KeyboardEvent) => {
+			if (event.key === 'Escape') searchDismissed = true;
+		};
+		window.addEventListener('pointerdown', onPointerDown);
+		window.addEventListener('keydown', onKeyDown);
+		return () => {
+			window.removeEventListener('pointerdown', onPointerDown);
+			window.removeEventListener('keydown', onKeyDown);
+		};
+	});
 
 	// Reset view-scoped caches when scope toggles.
 	let prevView: SoundViewScope | null = null;
@@ -163,15 +193,18 @@
 	});
 
 	async function ensureInspected(ids: string[]): Promise<SoundMapAlbumDetail[]> {
+		const reqView = view;
 		const missing = ids.filter((id) => Boolean(id) && !detailCache.has(id)).slice(0, 20);
 		if (missing.length > 0) {
 			try {
-				const res = await inspectMutation.mutateAsync({ albumIds: missing, view });
+				const res = await inspectMutation.mutateAsync({ albumIds: missing, view: reqView });
+				if (reqView !== view) return [];
 				for (const item of res.albums) detailCache.set(item.album_id, item);
 			} catch {
 				// Quietly keep what we already cached.
 			}
 		}
+		if (reqView !== view) return [];
 		return ids
 			.map((id) => detailCache.get(id))
 			.filter((item): item is SoundMapAlbumDetail => Boolean(item));
@@ -179,6 +212,7 @@
 
 	async function selectAlbum(albumId: string, focusOnMap = false) {
 		selectedAlbumId = albumId;
+		handledInitialAlbum = albumId;
 		onalbumchange(albumId);
 		if (focusOnMap) {
 			focusSeq += 1;
@@ -212,6 +246,8 @@
 	});
 
 	async function runJourney(fromTrackId: string, toTrackId: string, steps: number) {
+		lassoIds = [];
+		lassoTrackCount = 0;
 		try {
 			const res = await journeyMutation.mutateAsync({
 				fromTrackId,
@@ -236,6 +272,8 @@
 			toastStore.show({ message: 'That album has no analysed seed track yet', type: 'info' });
 			return;
 		}
+		lassoIds = [];
+		lassoTrackCount = 0;
 		if (!pinA || (pinA && pinB)) {
 			pinA = { albumId: detail.album_id, trackId: detail.sample_track_id };
 			pinB = null;
@@ -249,6 +287,8 @@
 
 	function pinFromInspector(slot: 'a' | 'b', album: SoundMapAlbumDetail) {
 		if (!album.sample_track_id) return;
+		lassoIds = [];
+		lassoTrackCount = 0;
 		mode = 'pin';
 		if (slot === 'a') {
 			pinA = { albumId: album.album_id, trackId: album.sample_track_id };
@@ -347,6 +387,16 @@
 		pinA = null;
 		pinB = null;
 		plottedJourney = null;
+		lastPlottedKey = '';
+		onclearroute();
+	}
+
+	function handleLassoSelect(ids: string[], tracks: number) {
+		if (ids.length > 0 && (plottedJourney || pinA || pinB)) {
+			clearRoute();
+		}
+		lassoIds = ids;
+		lassoTrackCount = tracks;
 	}
 
 	function focusInspector() {
@@ -356,6 +406,9 @@
 
 	const inspectedAlbum = $derived(
 		selectedAlbumId ? (detailCache.get(selectedAlbumId) ?? null) : null
+	);
+	const hasBannerPrimary = $derived(
+		lassoIds.length > 0 || Boolean(plottedJourney && plottedJourney.steps.length > 0)
 	);
 	const selectedArtistSpreadActive = $derived.by(() => {
 		if (spotlightArtistGroup === null || !selectedAlbumId || !mapQuery.data) return false;
@@ -377,19 +430,21 @@
 			onchange={(next) => (mode = next)}
 		/>
 
-		<div class="w-44">
+		<div class="flex-1 basis-36 sm:w-44 sm:flex-none">
 			<SelectField
 				label="Tag spotlight"
 				bare
 				size="sm"
+				class="w-full"
 				options={TAG_FILTER_OPTIONS}
 				bind:value={
-					() => spotlightTag ?? '', (raw) => ontagchange(raw && isCuratedSoundTag(raw) ? raw : null)
+					() => (spotlightTags.length === 1 ? spotlightTags[0] : ''),
+					(raw) => ontagschange(raw && isCuratedSoundTag(raw) ? [raw] : [])
 				}
 			/>
 		</div>
 
-		<div class="relative min-w-44 flex-1 sm:max-w-64">
+		<div class="relative flex-1 basis-44 sm:max-w-64" bind:this={searchBoxEl}>
 			<Input
 				type="search"
 				size="sm"
@@ -397,31 +452,41 @@
 				label="Find album on map"
 				placeholder="Find album..."
 				bind:value={albumSearch}
+				onfocus={() => (searchDismissed = false)}
 			/>
-			{#if debouncedAlbumSearch.trim().length >= 2 && albumSearchQuery.data}
+			{#if showJumpPopover && albumSearchQuery.data}
 				{@const hits = albumSearchQuery.data.items.filter((a) => mappedAlbumSet.has(a.id))}
-				<ul class="dn-map-jump-list" role="listbox" aria-label="Mapped album matches">
-					{#each hits as item (item.id)}
-						<li>
-							<button
-								type="button"
-								class="dn-map-jump-item"
-								onclick={() => {
-									albumSearch = '';
-									debouncedAlbumSearch = '';
-									void selectAlbum(item.id, true);
-								}}
-							>
-								<span class="truncate font-semibold">{item.title}</span>
-								<span class="truncate text-xs text-muted">{item.artist_name}</span>
-							</button>
-						</li>
-					{:else}
-						<li class="px-3 py-2 text-xs text-muted">No mapped album matches that search.</li>
-					{/each}
-				</ul>
+				<div class="dn-map-jump-popover" role="region" aria-label="Mapped album matches">
+					<ul class="dn-map-jump-list">
+						{#each hits as item (item.id)}
+							<li>
+								<button
+									type="button"
+									class="dn-map-jump-item"
+									onclick={() => {
+										albumSearch = '';
+										debouncedAlbumSearch = '';
+										searchDismissed = true;
+										void selectAlbum(item.id, true);
+									}}
+								>
+									<span class="truncate font-semibold">{item.title}</span>
+									<span class="truncate text-xs text-muted">{item.artist_name}</span>
+								</button>
+							</li>
+						{:else}
+							<li class="px-3 py-2 text-xs text-muted">No mapped album matches that search.</li>
+						{/each}
+					</ul>
+				</div>
 			{/if}
 		</div>
+
+		{#if spotlightTags.length > 1}
+			<Button variant="outline" size="sm" icon={X} onclick={() => ontagschange([])}>
+				{spotlightTags.map(curatedSoundTagLabel).join(' + ')}
+			</Button>
+		{/if}
 
 		{#if spotlightArtistGroup !== null}
 			<Button variant="outline" size="sm" icon={X} onclick={() => (spotlightArtistGroup = null)}>
@@ -513,7 +578,7 @@
 							map={mapData}
 							{mode}
 							{selectedAlbumId}
-							{spotlightTag}
+							{spotlightTags}
 							{spotlightArtistGroup}
 							lassoAlbumIds={lassoSet}
 							pinAAlbumId={pinA?.albumId ?? null}
@@ -523,10 +588,7 @@
 							{focusAlbumRequest}
 							onselectalbum={(id) => void selectAlbum(id, false)}
 							onpinclick={(id) => void handlePinClick(id)}
-							onlassoselect={(ids, tracks) => {
-								lassoIds = ids;
-								lassoTrackCount = tracks;
-							}}
+							onlassoselect={handleLassoSelect}
 							onrequestlabels={(ids) => void ensureInspected(ids)}
 							onfocusinspector={focusInspector}
 						/>
@@ -551,6 +613,7 @@
 						pinBAlbumId={pinB?.albumId ?? null}
 						artistSpreadActive={selectedArtistSpreadActive}
 						playingBusy={tracksMutation.isPending}
+						demotePlay={hasBannerPrimary}
 						onplay={(album) => void playAlbumFromInspector(album)}
 						onpina={(album) => pinFromInspector('a', album)}
 						onpinb={(album) => pinFromInspector('b', album)}
@@ -588,26 +651,29 @@
 			grid-template-columns: minmax(0, 1fr) 21rem;
 		}
 	}
-	.dn-map-jump-list {
+	.dn-map-jump-popover {
 		position: absolute;
 		left: 0;
 		right: 0;
 		top: calc(100% + 0.25rem);
 		z-index: 25;
-		margin: 0;
-		padding: 0.25rem;
-		list-style: none;
 		max-height: 14rem;
 		overflow-y: auto;
 		border: 1px solid var(--dn-edge);
 		border-radius: var(--radius-box);
 		background-color: var(--color-base-100);
 	}
+	.dn-map-jump-list {
+		margin: 0;
+		padding: 0.25rem;
+		list-style: none;
+	}
 	.dn-map-jump-item {
 		display: flex;
 		width: 100%;
 		flex-direction: column;
 		align-items: flex-start;
+		justify-content: center;
 		padding: 0.375rem 0.5rem;
 		border-radius: 0.25rem;
 		text-align: left;
@@ -615,5 +681,10 @@
 	}
 	.dn-map-jump-item:hover {
 		background-color: var(--color-base-200);
+	}
+	@media (pointer: coarse) {
+		.dn-map-jump-item {
+			min-height: 2.75rem;
+		}
 	}
 </style>

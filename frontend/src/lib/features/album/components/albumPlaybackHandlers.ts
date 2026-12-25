@@ -218,7 +218,15 @@ export function getTrackContextMenuItems(
 			icon: Radio,
 			onclick: () => void startRadio({ seed_type: 'track', seed_id: resolvedLocal.track_file_id })
 		});
-		items.push(...soundTrackMenuItems(resolvedLocal.track_file_id, soundAnalysisEnabled));
+		items.push(
+			...soundTrackMenuItems(resolvedLocal.track_file_id, soundAnalysisEnabled, {
+				title: track.title,
+				artist_name: album.artist_name,
+				album_id: album.musicbrainz_id,
+				album_title: album.title,
+				duration_seconds: resolvedLocal.duration_seconds ?? null
+			})
+		);
 		// Only a verified recording has copies to find, so the caller passes
 		// this for those tracks alone.
 		if (onFindCopies) {

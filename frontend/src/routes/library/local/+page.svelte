@@ -202,7 +202,14 @@
 		};
 		return [
 			...queueMenuItems(take, { nextFirst: true, library: true }),
-			...soundTrackMenuItems(t.track_file_id, integrations.current.sound_analysis)
+			...soundTrackMenuItems(t.track_file_id, integrations.current.sound_analysis, {
+				title: t.title,
+				artist_name: t.artist_name,
+				album_id: t.album_id,
+				album_title: t.album_name || null,
+				art_missing: !crateCoverUrl(t),
+				duration_seconds: t.duration_seconds ?? null
+			})
 		];
 	}
 

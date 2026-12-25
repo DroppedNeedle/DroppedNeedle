@@ -1,3 +1,4 @@
+import { SvelteSet } from 'svelte/reactivity';
 import {
 	createRequestAlbumMutation,
 	createRequestTrackMutation
@@ -6,6 +7,12 @@ import { createAddToLibraryMutation } from '$lib/features/library/queries/Librar
 import type { QueueItem } from '$lib/features/player/playback/types';
 import { libraryStore } from '$lib/stores/library';
 import { isValidMbid } from '$lib/utils/formatting';
+import { registerUserSessionReset } from '$lib/utils/userSessionCleanup';
+
+const sharedAsked = new SvelteSet<string>();
+registerUserSessionReset(() => {
+	sharedAsked.clear();
+});
 
 export interface KeepTarget {
 	album?: string;
@@ -40,20 +47,19 @@ export function createKeepActions() {
 	const albumRequest = createRequestAlbumMutation();
 	const songRequest = createRequestTrackMutation();
 	const addToLibrary = createAddToLibraryMutation();
-	let asked = $state<string[]>([]);
 
 	function isKept(target: KeepTarget | null): boolean {
 		const id = keepTargetId(target);
-		return Boolean(id && (asked.includes(id) || libraryStore.isRequested(target?.album)));
+		return Boolean(id && (sharedAsked.has(id) || libraryStore.isRequested(target?.album)));
 	}
 
 	function trigger(item: QueueItem | null, target: KeepTarget | null): void {
 		const id = keepTargetId(target);
 		if (!item || !target || !id || isKept(target)) return;
 		// Marked at once; a refused request takes the mark back.
-		asked = [...asked, id];
+		sharedAsked.add(id);
 		const revert = () => {
-			asked = asked.filter((one) => one !== id);
+			sharedAsked.delete(id);
 		};
 		if (target.addLocalAlbum) {
 			addToLibrary.mutateAsync([target.addLocalAlbum]).catch(revert);

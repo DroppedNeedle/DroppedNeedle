@@ -1,18 +1,20 @@
 <!--
 	Tab 5 of /sound: Sound Tags Explorer.
 	Multi-tag selection (up to 3 of the 14 curated sound tags combined) with
-	live co-occurrence counts, bottom-edge share rule (never a left-edge bar),
-	zero-dead-end disabling, and matching tracks printed in a PaperPanel.
+	live co-occurrence counts, MOOD/TEXTURE/VOCAL micro-category labels,
+	bottom-edge share rule (never a left-edge bar), zero-dead-end disabling,
+	kit NameTag pills, live playing track highlight, and PaperPanel ledger.
 -->
 <script lang="ts">
 	import { ListPlus, MapPin, Play, Shuffle, X } from 'lucide-svelte';
+	import NowPlayingIndicator from '$lib/features/player/components/NowPlayingIndicator.svelte';
 	import { playerStore } from '$lib/features/player/state/player.svelte';
 	import AlbumImage from '$lib/media/AlbumImage.svelte';
 	import Button from '$lib/ui/Button.svelte';
 	import Card from '$lib/ui/Card.svelte';
+	import NameTag from '$lib/ui/NameTag.svelte';
 	import PaperPanel from '$lib/ui/PaperPanel.svelte';
 	import QueryBoundary from '$lib/ui/QueryBoundary.svelte';
-	import StatusChip from '$lib/ui/StatusChip.svelte';
 	import { withBasePath } from '$lib/utils/basePath';
 	import { formatDurationSec } from '$lib/utils/formatting';
 	import {
@@ -29,12 +31,29 @@
 		selectedTags: CuratedSoundTag[];
 		enabled: boolean;
 		ontagschange: (next: CuratedSoundTag[]) => void;
-		onlocateonmap: (tag: CuratedSoundTag) => void;
+		onlocateonmap: (tags: CuratedSoundTag[]) => void;
 	}
 
 	let { view, selectedTags, enabled, ontagschange, onlocateonmap }: Props = $props();
 
 	const MAX_SELECTED = 3;
+
+	const TAG_CATEGORY: Record<CuratedSoundTag, 'MOOD' | 'TEXTURE' | 'VOCAL'> = {
+		mellow: 'MOOD',
+		chill: 'MOOD',
+		ambient: 'MOOD',
+		sad: 'MOOD',
+		happy: 'MOOD',
+		party: 'MOOD',
+		dance: 'MOOD',
+		experimental: 'MOOD',
+		acoustic: 'TEXTURE',
+		instrumental: 'TEXTURE',
+		guitar: 'TEXTURE',
+		electronic: 'TEXTURE',
+		female_vocals: 'VOCAL',
+		male_vocals: 'VOCAL'
+	};
 
 	const tagsQuery = getSoundTagsQuery(
 		() => view,
@@ -45,6 +64,12 @@
 		() => selectedTags,
 		() => view,
 		() => enabled && selectedTags.length > 0
+	);
+
+	const currentPlayingTrackId = $derived(
+		playerStore.currentQueueItem?.sourceType === 'local'
+			? playerStore.currentQueueItem.trackSourceId
+			: null
 	);
 
 	function toggleTag(tag: CuratedSoundTag) {
@@ -60,11 +85,14 @@
 		ontagschange([]);
 	}
 
-	function playTracks(tracks: SoundTaggedTrackItem[], startIndex = 0, shuffle = false) {
+	function playTracks(tracks: SoundTaggedTrackItem[], startTrackId?: string, shuffle = false) {
 		const playable = tracks.filter((track) => track.playable);
 		if (playable.length === 0) return;
 		const items = playable.map(soundTrackToQueueItem);
-		const safeIndex = Math.max(0, Math.min(startIndex, items.length - 1));
+		const matched = startTrackId
+			? playable.findIndex((track) => track.track_id === startTrackId)
+			: 0;
+		const safeIndex = matched >= 0 ? matched : 0;
 		playerStore.playQueue(items, safeIndex, shuffle);
 	}
 
@@ -109,7 +137,10 @@
 							aria-pressed={isSelected}
 							onclick={() => toggleTag(item.tag)}
 						>
-							<span class="dn-tag-tile__label">{item.label}</span>
+							<span class="dn-tag-tile__head">
+								<span class="dn-tag-tile__label">{item.label}</span>
+								<span class="dn-tag-tile__cat" aria-hidden="true">{TAG_CATEGORY[item.tag]}</span>
+							</span>
 							<span class="dn-tag-tile__count">{item.count.toLocaleString()}</span>
 							<span class="dn-tag-tile__share" aria-hidden="true">
 								<span class="dn-tag-tile__share-fill" style:width="{sharePct}%"></span>
@@ -119,20 +150,19 @@
 				</div>
 
 				{#if selectedTags.length > 0}
-					<div class="flex flex-wrap items-center gap-1.5 sm:hidden" aria-label="Active sound tags">
+					<div class="flex flex-wrap items-center gap-2" aria-label="Active sound tags">
 						{#each selectedTags as tag (tag)}
-							<button
-								type="button"
-								class="inline-flex items-center gap-1"
-								onclick={() => toggleTag(tag)}
-								aria-label="Remove {labelByTag.get(tag) ?? tag}"
-							>
-								<StatusChip tone="sound" size="sm">
-									{labelByTag.get(tag) ?? tag}
-									<X class="size-3" aria-hidden="true" />
-								</StatusChip>
-							</button>
+							<NameTag
+								surface="base"
+								name={labelByTag.get(tag) ?? tag}
+								onremove={() => toggleTag(tag)}
+							/>
 						{/each}
+						{#if selectedTags.length >= MAX_SELECTED}
+							<span class="font-mono text-xs text-muted">
+								Max {MAX_SELECTED} selected - remove one to swap
+							</span>
+						{/if}
 					</div>
 				{/if}
 			</div>
@@ -164,14 +194,14 @@
 												showing top {result.tracks.length}
 											{/if}
 										</p>
-										<h2 class="mt-0.5 truncate text-xl">{heading}</h2>
+										<h2 class="mt-0.5 text-xl">{heading}</h2>
 									</div>
 									<div class="flex flex-wrap items-center gap-2">
 										<Button
 											variant="primary"
 											size="sm"
 											icon={Play}
-											onclick={() => playTracks(result.tracks, 0, false)}
+											onclick={() => playTracks(result.tracks, undefined, false)}
 										>
 											Play all
 										</Button>
@@ -179,7 +209,7 @@
 											variant="paper"
 											size="sm"
 											icon={Shuffle}
-											onclick={() => playTracks(result.tracks, 0, true)}
+											onclick={() => playTracks(result.tracks, undefined, true)}
 										>
 											Shuffle
 										</Button>
@@ -187,7 +217,7 @@
 											variant="paper"
 											size="sm"
 											icon={MapPin}
-											onclick={() => onlocateonmap(selectedTags[0])}
+											onclick={() => onlocateonmap(selectedTags)}
 										>
 											Locate on Map
 										</Button>
@@ -200,15 +230,21 @@
 
 							<ol class="dn-tags-ledger">
 								{#each result.tracks as track, index (track.track_id)}
+									{@const isCurrentTrack = currentPlayingTrackId === track.track_id}
 									<li class="dn-tags-row">
 										<button
 											type="button"
 											class="dn-tags-row__btn"
+											class:is-playing={isCurrentTrack}
 											disabled={!track.playable}
-											onclick={() => playTracks(result.tracks, index, false)}
+											onclick={() => playTracks(result.tracks, track.track_id, false)}
 										>
 											<span class="dn-tags-row__num">
-												{String(index + 1).padStart(2, '0')}
+												{#if isCurrentTrack && playerStore.isPlaying}
+													<NowPlayingIndicator size="sm" color="bg-secondary" />
+												{:else}
+													{String(index + 1).padStart(2, '0')}
+												{/if}
 											</span>
 											<div class="size-10 shrink-0 overflow-hidden border border-paper-border">
 												<AlbumImage
@@ -221,7 +257,13 @@
 												/>
 											</div>
 											<span class="min-w-0 flex-1 text-left">
-												<span class="block truncate text-sm font-semibold">{track.title}</span>
+												<span
+													class="block truncate text-sm {isCurrentTrack
+														? 'font-bold text-secondary'
+														: 'font-semibold'}"
+												>
+													{track.title}
+												</span>
 												<span class="dn-tags-row__meta block truncate text-xs">
 													{track.artist_name}
 													{#if track.album_title}
@@ -305,10 +347,26 @@
 		background-color: var(--color-base-100);
 		cursor: not-allowed;
 	}
+	.dn-tag-tile__head {
+		display: flex;
+		width: 100%;
+		align-items: baseline;
+		justify-content: space-between;
+		gap: 0.375rem;
+	}
 	.dn-tag-tile__label {
 		font-size: 0.8125rem;
 		font-weight: 700;
 		line-height: 1.2;
+	}
+	.dn-tag-tile__cat {
+		flex: none;
+		font-family: var(--font-mono);
+		font-size: 0.5625rem;
+		font-weight: 600;
+		letter-spacing: 0.08em;
+		text-transform: uppercase;
+		color: var(--dn-muted);
 	}
 	.dn-tag-tile__count {
 		font-family: var(--font-mono);
@@ -364,6 +422,9 @@
 		color: inherit;
 		cursor: pointer;
 	}
+	.dn-tags-row__btn.is-playing {
+		background-color: color-mix(in oklab, var(--color-secondary) 10%, transparent);
+	}
 	.dn-tags-row__btn:hover:not(:disabled) {
 		background-color: color-mix(in oklab, var(--dn-paper-content) 6%, transparent);
 	}
@@ -379,12 +440,14 @@
 		font-variant-numeric: tabular-nums;
 	}
 	.dn-tags-row__num {
+		display: inline-flex;
 		width: 1.5rem;
 		flex: none;
-		color: var(--dn-paper-muted);
+		justify-content: center;
+		color: var(--dn-muted);
 	}
 	.dn-tags-row__meta {
-		color: var(--dn-paper-muted);
+		color: var(--dn-muted);
 	}
 	.dn-tags-row__score {
 		flex: none;
@@ -395,6 +458,6 @@
 		flex: none;
 		min-width: 2.75rem;
 		text-align: right;
-		color: var(--dn-paper-muted);
+		color: var(--dn-muted);
 	}
 </style>

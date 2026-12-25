@@ -6,6 +6,7 @@ import { api } from '$lib/api/client';
 import { createQuery, queryOptions } from '@tanstack/svelte-query';
 import { authStore } from '$lib/stores/authStore.svelte';
 import { toastStore } from '$lib/stores/toast';
+import { createUserChoice } from '$lib/stores/userChoice.svelte';
 import { setQueryDataWithPersister } from '$lib/queries/QueryClient';
 import {
 	applyEffects,
@@ -102,14 +103,21 @@ export const createUpdateScrobblePreferencesMutation = () =>
 				vars as components['schemas']['ScrobblePreferencesUpdate']
 			),
 		onMutate: () => ({ userId: authStore.user?.id }),
-		onSuccess: async (preferences, _vars, context) => {
+		onSuccess: async (preferences, vars, context) => {
 			const userId = context.userId;
 			if (!userId || authStore.user?.id !== userId) return;
+			if ('timezone' in vars) tzAutoSyncAttempted.set(true);
 			await setQueryDataWithPersister(ScrobblePreferencesQueryKeyFactory.get(userId), preferences);
 		}
 	}));
 
 const syncedTimezoneUsers: Record<string, true> = {};
+const tzAutoSyncAttempted = createUserChoice<boolean>({
+	keyPrefix: 'droppedneedle_tz_autosync_attempted',
+	fallback: false,
+	parse: (raw) => raw === 'true' || raw === '"true"',
+	serialize: (value) => (value ? 'true' : 'false')
+});
 
 /** Read the browser's IANA timezone when available (e.g. "Europe/London"), or null. */
 export function browserIanaTimeZone(): string | null {
@@ -122,16 +130,17 @@ export function browserIanaTimeZone(): string | null {
 }
 
 /**
- * Once per signed-in session, save the browser's IANA timezone when the user has
- * not set one yet (`prefs.timezone === null`), so the DST-aware Listening Clock
- * works automatically without asking. Silent on error.
+ * Once per signed-in account, save the browser's IANA timezone when the user has
+ * not set one yet (`prefs.timezone === null`) and hasn't explicitly chosen Server
+ * default, so the DST-aware Listening Clock works automatically without asking.
+ * Silent on error.
  */
 export async function syncBrowserTimezoneOnce(
 	prefs: ScrobblePreferences | null | undefined
 ): Promise<void> {
 	const userId = authStore.user?.id;
 	if (!userId || !prefs || prefs.timezone !== null) return;
-	if (syncedTimezoneUsers[userId]) return;
+	if (syncedTimezoneUsers[userId] || tzAutoSyncAttempted.value) return;
 	const tz = browserIanaTimeZone();
 	if (!tz) return;
 	syncedTimezoneUsers[userId] = true;
@@ -140,6 +149,7 @@ export async function syncBrowserTimezoneOnce(
 			timezone: tz
 		} as components['schemas']['ScrobblePreferencesUpdate']);
 		if (authStore.user?.id === userId) {
+			tzAutoSyncAttempted.set(true);
 			await setQueryDataWithPersister(ScrobblePreferencesQueryKeyFactory.get(userId), updated);
 			await applyEffects(soundClockChanged(userId));
 		}

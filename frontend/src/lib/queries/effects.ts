@@ -120,7 +120,8 @@ const placesOf = (userId: UserId): Sweep[] => [
 		ArtistQueryKeyFactory.feature,
 		DiscoverQueryKeyFactory.feature,
 		HomeQueryKeyFactory.feature,
-		PlaylistQueryKeyFactory.feature
+		PlaylistQueryKeyFactory.feature,
+		SoundQueryKeyFactory.feature
 	].map((feature): Sweep => ({ key: key(userScope(userId), feature) })),
 	{ key: SearchQueryKeyFactory.v3.root(userId) },
 	...cardReads(userId, LIBRARY_CARD_READS)
@@ -235,7 +236,8 @@ export const EFFECTS = {
 		{ key: DiscoverQueryKeyFactory.v3.allPlaylistSuggestions(userId) },
 		{ key: HomeQueryKeyFactory.home(userId) },
 		{ key: key(userScope(userId), AlbumQueryKeyFactory.feature, 'similar') },
-		{ key: key(userScope(userId), ArtistQueryKeyFactory.feature) }
+		{ key: key(userScope(userId), ArtistQueryKeyFactory.feature) },
+		{ key: SoundQueryKeyFactory.clockPrefix(userId) }
 	],
 	/**
 	 * The caller tuned what Discover offers them, or took it back: their
@@ -483,6 +485,7 @@ export const EFFECTS = {
 		{ everyScope: [PlaylistQueryKeyFactory.feature, 'smart-list'] },
 		{ everyScope: [PlaylistQueryKeyFactory.feature, 'smart-detail'] },
 		{ everyScope: [PlaylistQueryKeyFactory.feature, 'smart-matches'] },
+		{ everyScope: [SoundQueryKeyFactory.feature] },
 		...everyCardReads([...LIBRARY_CARD_READS, 'smart_playlists.tracks'])
 	],
 	/** The caller's library changed: by their own act, or an admin's on it. */
@@ -710,6 +713,7 @@ export const EFFECTS = {
 		{ key: PlaylistQueryKeyFactory.smartList(userId), mark: true },
 		{ key: PlaylistQueryKeyFactory.smartDetails(userId), mark: true },
 		{ key: PlaylistQueryKeyFactory.smartMatches(userId), mark: true },
+		{ key: SoundQueryKeyFactory.clockPrefix(userId), mark: true },
 		...cardReads(userId, ['library.tracks', 'smart_playlists.tracks'], { mark: true })
 	],
 	/** Which copies the caller's media servers hold of each album. */

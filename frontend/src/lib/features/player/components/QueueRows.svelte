@@ -328,7 +328,7 @@
 						<span class="truncate">{item.artistName}</span>
 						{#if item.djTrace}
 							<span class="dn-queue-trace min-w-0 truncate" title={item.djTrace}>
-								&nbsp;·&nbsp;{item.djTrace}
+								<span aria-hidden="true">&nbsp;·&nbsp;</span>{item.djTrace}
 							</span>
 						{/if}
 						{@render note?.(position)}

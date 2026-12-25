@@ -8,6 +8,16 @@ declare global {
 		interface PageState {
 			/** A page opened from the phone's list, in Settings or Profile, so Back returns to it. */
 			fromList?: boolean;
+			/** Optional track metadata passed when deep-linking into /sound (`?seed=` or `?from=`). */
+			soundSeedTrack?: {
+				id: string;
+				title: string;
+				artist_name: string;
+				album_id: string;
+				album_title?: string | null;
+				art_missing?: boolean;
+				duration_seconds?: number | null;
+			};
 		}
 	}
 }

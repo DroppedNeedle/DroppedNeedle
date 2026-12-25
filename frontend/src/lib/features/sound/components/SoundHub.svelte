@@ -102,7 +102,12 @@
 			if (!value) nextUrl.searchParams.delete(key);
 			else nextUrl.searchParams.set(key, value);
 		}
-		void goto(nextUrl, { replaceState: true, noScroll: true, keepFocus: true });
+		void goto(nextUrl, {
+			replaceState: true,
+			noScroll: true,
+			keepFocus: true,
+			state: page.state
+		});
 	}
 
 	function selectTab(next: SoundHubTab) {
@@ -116,8 +121,12 @@
 	const headerSubtitle = $derived.by(() => {
 		const s = statusQuery.data;
 		if (!s || !s.enabled) return 'Map, bridge and tune your library by how it sounds';
-		return `${s.analysed_count.toLocaleString()} analysed tracks · ${s.albums_mapped.toLocaleString()} albums · ${s.model_label}`;
+		const trackWord = s.analysed_count === 1 ? 'analysed track' : 'analysed tracks';
+		const albumWord = s.albums_mapped === 1 ? 'album' : 'albums';
+		return `${s.analysed_count.toLocaleString()} ${trackWord} · ${s.albums_mapped.toLocaleString()} ${albumWord} · ${s.model_label}`;
 	});
+
+	const seedTrackState = $derived(page.state.soundSeedTrack ?? null);
 
 	const benchModel = $derived.by<BenchModel>(() => {
 		const sections = discoverQuery.data?.sections ?? [];
@@ -135,7 +144,7 @@
 </script>
 
 <div class="min-h-[calc(100vh-200px)]">
-	<ListPageHeader title="Sound" ticket="DN / CC 3.2 - SND" subtitle={headerSubtitle} />
+	<ListPageHeader title="Sound" ticket="DN / CC 3.2 - SND" subtitle={headerSubtitle} longSubtitle />
 
 	<div class="space-y-6 px-4 pb-12 sm:px-6 lg:px-8">
 		<QueryBoundary query={statusQuery} what="the Sound engine">
@@ -183,16 +192,18 @@
 								{:else}
 									<SoundMapTab
 										view={viewScope}
-										spotlightTag={selectedTags[0] ?? null}
+										spotlightTags={selectedTags}
 										initialAlbumId={albumParam}
 										journeyFromId={fromParam}
 										journeyToId={toParam}
 										journeySteps={stepsParam}
 										enabled={true}
-										ontagchange={(tag) => updateUrl({ tag: tag ?? null })}
+										ontagschange={(tags) =>
+											updateUrl({ tag: tags.length > 0 ? tags.join(',') : null })}
 										onalbumchange={(id) => updateUrl({ album: id || null })}
 										onopenjourney={(from, to, steps) =>
 											updateUrl({ tab: 'journey', from, to, steps: String(steps) })}
+										onclearroute={() => updateUrl({ from: null, to: null, steps: null })}
 									/>
 								{/if}
 							{:else if activeTab === 'journey'}
@@ -208,6 +219,7 @@
 										fromTrackId={fromParam}
 										toTrackId={toParam}
 										steps={stepsParam}
+										initialSeedTrack={seedTrackState}
 										enabled={true}
 										onparamschange={({ from, to, steps }) =>
 											updateUrl({
@@ -223,6 +235,7 @@
 								<SoundBench
 									bench={benchModel}
 									initialSeedId={seedParam || null}
+									initialSeedTrack={seedTrackState}
 									onseedchange={(id) => updateUrl({ seed: id || null })}
 								/>
 							{:else if activeTab === 'clock'}
@@ -234,7 +247,8 @@
 									enabled={true}
 									ontagschange={(next) =>
 										updateUrl({ tag: next.length > 0 ? next.join(',') : null })}
-									onlocateonmap={(tag) => updateUrl({ tab: null, tag })}
+									onlocateonmap={(tags) =>
+										updateUrl({ tab: null, tag: tags.length > 0 ? tags.join(',') : null })}
 								/>
 							{/if}
 						</div>

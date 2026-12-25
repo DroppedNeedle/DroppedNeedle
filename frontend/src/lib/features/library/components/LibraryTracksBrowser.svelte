@@ -588,7 +588,14 @@
 				icon: Radio,
 				onclick: () => void startRadio({ seed_type: 'track', seed_id: track.id })
 			},
-			...soundTrackMenuItems(track.id, integrations.current.sound_analysis)
+			...soundTrackMenuItems(track.id, integrations.current.sound_analysis, {
+				title: track.title,
+				artist_name: track.artist_name,
+				album_id: track.album_id,
+				album_title: track.album_title,
+				art_missing: track.art_missing,
+				duration_seconds: track.duration_seconds ?? null
+			})
 		];
 	}
 

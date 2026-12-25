@@ -152,6 +152,8 @@
 	--dn-paper-white: #fffdf5;
 	/* amber as text on paper or that stock: 6.0 on the paper */
 	--dn-paper-warning: #855000;
+	/* plum as text on cream paper: 7.06 on #f6f3e8 */
+	--dn-paper-secondary: #6a3d8f;
 	/* the matte counter Discover's week lies on, its top and its foot */
 	--dn-mat-hi: #172018;
 	--dn-mat: #0f1610;
@@ -191,6 +193,8 @@
 	/* a step up from the dark island, with the same light ink (10.9) */
 	--dn-paper-white: #2c3a2f;
 	--dn-paper-warning: #f4bc65;
+	/* plum as text on midnight dark paper: 8.19 on #222d24 */
+	--dn-paper-secondary: #d7b8f0;
 	--dn-mat-hi: #172018;
 	--dn-mat: #0f1610;
 	--dn-focus: #d9f69a;
@@ -221,6 +225,8 @@
 	--dn-paper-border: #aebeaa;
 	--dn-paper-white: #ffffff;
 	--dn-paper-warning: #855000;
+	/* plum as text on light paper: 7.74 on #fffdf5 */
+	--dn-paper-secondary: #6a3d8f;
 	/* pale stone */
 	--dn-mat-hi: #f1f2e4;
 	--dn-mat: #e6e9d9;

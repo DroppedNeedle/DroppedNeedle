@@ -193,15 +193,15 @@ Your Listening Clock is private to your account and groups your analysed plays f
 
 Sound analysis derives 14 curated mood, vocal, texture, and instrument tags (`Mellow`, `Chill`, `Ambient`, `Sad`, `Happy`, `Party`, `Dance`, `Experimental`, `Acoustic`, `Instrumental`, `Guitar`, `Electronic`, `Female vocals`, and `Male vocals`) locally from each file's audio. Combine up to three tags at once with live co-occurrence counts (zero-match combinations stay disabled so you never hit an empty dead end), then play or shuffle the matching tracks, locate them on the Sound Map, or open a pre-filled Smart Playlist using those rules.
 
-### Queue DJs
+### Queue DJ
 
-Inside the player's Up Next queue drawer, **Auto-DJ** offers five local-only steering modes whenever sound analysis is on:
+Inside the player's Up Next queue drawer, **Queue DJ** offers five steering personalities whenever sound analysis is on:
 
-- **Bridge**: fills transitions toward the next anchor track in your queue.
-- **Freeze**: holds the current track's acoustic pocket steady.
-- **Deep Cut**: stays in the same sound while favouring tracks you have played least.
-- **Lineage**: drifts gradually by acoustic similarity without repeating the same cluster.
-- **Scout**: finds adjacent pockets of your library you rarely reach, with an optional **30s preview** toggle that steps through short previews without counting plays or scrobbles.
+- **Bridge**: scans ahead for real album boundaries (never splitting gapless albums) and inserts smooth acoustic stepping stones between them.
+- **Freeze**: locks onto the current track's acoustic pocket (with a one-click **Re-lock** when you move on) and keeps upcoming tracks in that mood.
+- **Deep Cut**: stays in the same sound while favouring tracks from your library you have played least.
+- **Lineage**: follows MusicBrainz band members, collaborations, and neighbouring artists in your library.
+- **Scout**: pulls nearby tracks from outside your library via YouTube, optional **Include 30s previews** (default on; off plays full tracks already on the server), or full on-server tracks, with one-click **Keep** or **Add** actions right in the player bar and queue.
 
 ### Smart playlist sound tags and similar albums by ear
 

@@ -20,6 +20,8 @@
 		pinBAlbumId?: string | null;
 		artistSpreadActive?: boolean;
 		playingBusy?: boolean;
+		/** Step Play down from acid primary while a lasso or route banner owns the view's primary CTA. */
+		demotePlay?: boolean;
 		onplay: (album: SoundMapAlbumDetail) => void;
 		onpina: (album: SoundMapAlbumDetail) => void;
 		onpinb: (album: SoundMapAlbumDetail) => void;
@@ -34,6 +36,7 @@
 		pinBAlbumId = null,
 		artistSpreadActive = false,
 		playingBusy = false,
+		demotePlay = false,
 		onplay,
 		onpina,
 		onpinb,
@@ -100,7 +103,7 @@
 
 			<div class="flex flex-wrap items-center gap-2">
 				<Button
-					variant="primary"
+					variant={demotePlay ? 'paper' : 'primary'}
 					size="sm"
 					icon={Play}
 					disabled={!album.playable}
@@ -114,6 +117,7 @@
 					size="sm"
 					icon={MapPin}
 					disabled={!album.sample_track_id}
+					active={isPinA}
 					aria-pressed={isPinA}
 					onclick={() => onpina(album)}
 				>
@@ -124,6 +128,7 @@
 					size="sm"
 					icon={MapPin}
 					disabled={!album.sample_track_id}
+					active={isPinB}
 					aria-pressed={isPinB}
 					onclick={() => onpinb(album)}
 				>
@@ -133,6 +138,7 @@
 					variant="paper"
 					size="sm"
 					icon={Users}
+					active={artistSpreadActive}
 					aria-pressed={artistSpreadActive}
 					onclick={() => ontoggleartistspread(album)}
 				>
@@ -176,13 +182,13 @@
 	}
 	.dn-map-slip__sub {
 		margin: 0;
-		color: var(--dn-paper-muted);
+		color: var(--dn-muted);
 	}
 	.dn-map-slip__meta {
 		margin: 0;
 		font-family: var(--font-mono);
 		font-size: 0.75rem;
 		font-variant-numeric: tabular-nums;
-		color: var(--dn-paper-muted);
+		color: var(--dn-muted);
 	}
 </style>

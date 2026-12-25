@@ -51,6 +51,7 @@
 		steerRadio
 	} from '$lib/features/player/playback/launchRadio';
 	import { createKeepActions, keepTargetFor } from '$lib/features/player/state/keepTrack.svelte';
+	import { queueDjLabel, queueDjModeChoice } from '$lib/features/player/state/queueDjMode.svelte';
 	import { useIntegrationStatus } from '$lib/features/home/queries/home.svelte';
 	import { skipByRating } from '$lib/features/player/state/skipByRating.svelte';
 	import { withBasePath } from '$lib/utils/basePath';
@@ -170,18 +171,22 @@
 	const integrations = useIntegrationStatus();
 
 	// Wake up a persisted non-Off Queue DJ lazily without pulling it into the Home bundle.
-	let djRestored = false;
+	let djRestoredForUser: string | null = null;
 	$effect(() => {
-		if (djRestored || !integrations.current.sound_analysis || !playerStore.hasQueue) return;
-		const userId = authStore.user?.id;
-		if (!userId) return;
-		try {
-			const saved = localStorage.getItem(`droppedneedle_queue_dj_mode:${userId}`);
-			if (!saved || saved === 'off') return;
-		} catch {
+		const userId = authStore.user?.id ?? null;
+		if (djRestoredForUser !== userId) {
+			djRestoredForUser = null;
+		}
+		if (
+			!userId ||
+			djRestoredForUser === userId ||
+			!integrations.current.sound_analysis ||
+			!playerStore.hasQueue
+		) {
 			return;
 		}
-		djRestored = true;
+		if (queueDjModeChoice.value === 'off') return;
+		djRestoredForUser = userId;
 		void import('$lib/features/player/state/queueDj.svelte').then((mod) =>
 			mod.queueDj.ensureRunning()
 		);
@@ -190,6 +195,13 @@
 	// A queue that is not the person's own: its line and its number, and no Shuffle, Repeat
 	// or Skip by rating. Where it plays elsewhere, Play alone is left, which brings it here.
 	const shared = $derived(playerStore.shared);
+	const djActive = $derived(
+		integrations.current.sound_analysis && queueDjModeChoice.value !== 'off' && !shared
+	);
+	const djActiveLabel = $derived(queueDjLabel(queueDjModeChoice.value));
+	const queueButtonLabel = $derived(
+		djActive ? `Toggle queue (Queue DJ: ${djActiveLabel})` : 'Toggle queue'
+	);
 	const locked = $derived(shared?.locked ?? null);
 	const queueCount = $derived(shared ? shared.count : playerStore.upcomingQueueLength);
 	// Play tries a shared queue's song again. A queue of one's own that stopped is closed.
@@ -292,11 +304,14 @@
 				variant={isOpenOn('queue') ? 'primary' : 'neutral'}
 				size="xs"
 				icon={ListMusic}
-				aria-label="Toggle queue"
+				aria-label={queueButtonLabel}
 				aria-pressed={isOpenOn('queue')}
 				class="dn-player__tab md:hidden"
 				onclick={() => toggleTab('queue')}
 			>
+				{#if djActive && !isOpenOn('queue')}
+					<span class="size-1.5 rounded-full bg-secondary" aria-hidden="true"></span>
+				{/if}
 				{#if shared?.count && !isOpenOn('queue')}
 					<span class="font-mono text-[0.6875rem] font-bold">{shared.count}</span>
 				{/if}
@@ -637,10 +652,13 @@
 							variant={isOpenOn('queue') ? 'primary' : 'neutral'}
 							shape="square"
 							icon={ListMusic}
-							label="Toggle queue"
+							label={queueButtonLabel}
 							aria-pressed={isOpenOn('queue')}
 							onclick={() => toggleTab('queue')}
 						/>
+						{#if djActive && !isOpenOn('queue')}
+							<span class="dn-player__dot dn-player__dot--dj" aria-hidden="true"></span>
+						{/if}
 						{#if queueCount > 0}
 							<span
 								class="dn-player__count"
@@ -978,6 +996,12 @@
 		border-radius: 999px;
 		background: var(--dn-title);
 		pointer-events: none;
+	}
+	/* a Queue DJ personality is active (sits opposite the top-right count pill) */
+	.dn-player__dot--dj {
+		right: auto;
+		left: 0.375rem;
+		background: var(--color-secondary);
 	}
 
 	.dn-player__source {

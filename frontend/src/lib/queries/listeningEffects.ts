@@ -51,7 +51,8 @@ export const LISTENING_EFFECTS = {
 		{ key: DiscoverQueryKeyFactory.v3.root(userId), dropSaved: true },
 		{ key: HomeQueryKeyFactory.home(userId), dropSaved: true },
 		{ key: ListeningHistoryQueryKeyFactory.get(userId) },
-		{ key: YearReviewQueryKeyFactory.all(userId) }
+		{ key: YearReviewQueryKeyFactory.all(userId) },
+		{ key: SoundQueryKeyFactory.clockPrefix(userId), dropSaved: true }
 	],
 	/**
 	 * The caller uploaded or asked for a ListenBrainz export: where their

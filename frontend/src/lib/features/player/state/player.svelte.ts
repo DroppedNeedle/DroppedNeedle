@@ -676,7 +676,7 @@ function createPlayerStore() {
 				void loadQueueItem(next.index);
 			}, ERROR_SKIP_DELAY_MS);
 		} else {
-			const reasoned = notConverting || refusal;
+			const reasoned = notConverting || refusal || previewUnavailable;
 			const note = `Can't play "${trackName}"${reasoned ? `: ${why}` : ''}`;
 			sayFailed(note, 'error', convertingOff);
 		}
