@@ -26,6 +26,7 @@ use droppedneedle_auth::federated::settings::InstallIds;
 use droppedneedle_kernel::clock::Clock;
 use droppedneedle_kernel::runtime_config::secret_sections::EventSource;
 use droppedneedle_kernel::runtime_config::settings_error::SettingsError;
+use droppedneedle_kernel::runtime_config::{TargetOrigin, TargetOriginError};
 use droppedneedle_media::remotes::connections::{ConnectionResolver, ResolvedConnection};
 use droppedneedle_media::remotes::models::SourceName;
 use droppedneedle_media::remotes::source::RemoteHandle;
@@ -338,21 +339,19 @@ impl LiveProbes {
     }
 }
 
-/// Require a usable service URL: non-blank, http(s), trailing slash
-/// stripped. Anything else is a 400 naming the field.
+/// Require a usable service URL: non-blank, valid http(s) origin (no
+/// credentials, control characters, backslash authority, or port 0), trailing
+/// slash stripped. Anything else is a 400 naming the field.
 pub fn require_service_url(url: &str, label: &str) -> Result<String, SettingsError> {
-    let trimmed = url.trim();
-    if trimmed.is_empty() {
-        return Err(SettingsError::InvalidInput {
+    match TargetOrigin::parse(url) {
+        Ok(_) => Ok(url.trim().trim_end_matches('/').to_owned()),
+        Err(TargetOriginError::Empty) => Err(SettingsError::InvalidInput {
             message: format!("{label} is required."),
-        });
-    }
-    if !(trimmed.starts_with("http://") || trimmed.starts_with("https://")) {
-        return Err(SettingsError::InvalidInput {
+        }),
+        Err(_) => Err(SettingsError::InvalidInput {
             message: format!("{label} must be an http(s) URL."),
-        });
+        }),
     }
-    Ok(trimmed.trim_end_matches('/').to_owned())
 }
 
 /// The HTTP status behind a failed provider call, when it had one.

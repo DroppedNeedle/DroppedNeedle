@@ -9,10 +9,10 @@ use droppedneedle_kernel::db::time::Millis;
 use droppedneedle_kernel::db::{Db, DbError, Lane};
 use droppedneedle_kernel::ids::IdGenerator;
 use droppedneedle_kernel::jobs::queue::JobQueue;
-use droppedneedle_kernel::runtime_config::secret_sections::{
-    NotificationSettings, ntfy_origin_key,
+use droppedneedle_kernel::runtime_config::secret_sections::NotificationSettings;
+use droppedneedle_kernel::runtime_config::{
+    Crypto, KeepMode, Live, ORIGIN_CHANGED_REASON, SECRET_MASK, TargetOrigin,
 };
-use droppedneedle_kernel::runtime_config::{Crypto, Live, SECRET_MASK};
 use rusqlite::{OptionalExtension, Transaction, params};
 
 use super::format::{DiscordWebhook, validate_ntfy_topic, validate_webhook_url};
@@ -64,10 +64,12 @@ impl NotificationStore {
         &self.clock
     }
 
-    /// Currently active `ntfy_server` from the live settings snapshot, or `None`
-    /// when the settings section is unreadable (fail closed).
-    pub fn current_ntfy_server(&self) -> Option<String> {
-        self.settings.read().map(|s| s.ntfy_server.clone())
+    /// Currently active `ntfy_server` and whether a non-empty `ntfy_token` is
+    /// stored, from the live settings snapshot, or `None` when unreadable (fail closed).
+    pub fn current_ntfy_origin_state(&self) -> Option<(String, bool)> {
+        self.settings
+            .read()
+            .map(|s| (s.ntfy_server.clone(), !s.ntfy_token.expose().is_empty()))
     }
 
     /// Build the transactional [`NotificationSink`] handle sharing this store's
@@ -515,6 +517,34 @@ impl NotificationStore {
                     .filter(|r| r.scope == NotificationScope::Admin)
                     .ok_or(NotificationError::NotFound)?;
 
+                let secret_sealed = match prepared.secret_sealed {
+                    Some(sealed) => sealed,
+                    None => {
+                        if prepared.kind == NotificationKind::Webhook
+                            && existing.kind == NotificationKind::Webhook
+                        {
+                            if !existing.secret_sealed.is_empty()
+                                && let Some(new_url) = prepared.url_plain.as_deref()
+                            {
+                                let old_url =
+                                    crypto.decrypt(&existing.url_sealed).map_err(|_| {
+                                        NotificationError::InvalidField {
+                                            field: "secret",
+                                            reason: ORIGIN_CHANGED_REASON.to_owned(),
+                                        }
+                                    })?;
+                                TargetOrigin::check_masked_keep(&old_url, new_url, KeepMode::Save)
+                                    .map_err(|reason| NotificationError::InvalidField {
+                                        field: "secret",
+                                        reason: reason.to_owned(),
+                                    })?;
+                            }
+                            existing.secret_sealed
+                        } else {
+                            String::new()
+                        }
+                    }
+                };
                 let (url_sealed, url_display) = match (prepared.url_sealed, prepared.url_display) {
                     (Some(sealed), Some(display)) => (sealed, display),
                     _ => {
@@ -535,18 +565,6 @@ impl NotificationStore {
                             });
                         }
                         (existing.url_sealed, existing.url_display)
-                    }
-                };
-                let secret_sealed = match prepared.secret_sealed {
-                    Some(sealed) => sealed,
-                    None => {
-                        if prepared.kind == NotificationKind::Webhook
-                            && existing.kind == NotificationKind::Webhook
-                        {
-                            existing.secret_sealed
-                        } else {
-                            String::new()
-                        }
                     }
                 };
                 tx.prepare_cached(sql::UPDATE_ADMIN_TARGET.text())?
@@ -702,6 +720,7 @@ impl NotificationStore {
                     name: name.to_owned(),
                     kind: NotificationKind::Ntfy,
                     ntfy_topic: topic,
+                    url_plain: None,
                     url_sealed: Some(String::new()),
                     url_display: Some(String::new()),
                     secret_sealed: Some(String::new()),
@@ -731,6 +750,7 @@ impl NotificationStore {
                     name: name.to_owned(),
                     kind: NotificationKind::Discord,
                     ntfy_topic: String::new(),
+                    url_plain: None,
                     url_sealed,
                     url_display,
                     secret_sealed: Some(String::new()),
@@ -741,8 +761,8 @@ impl NotificationStore {
             }
             NotificationKind::Webhook => {
                 let raw_url = input.url.as_deref().unwrap_or("").trim();
-                let (url_sealed, url_display) = if is_update && raw_url == SECRET_MASK {
-                    (None, None)
+                let (url_plain, url_sealed, url_display) = if is_update && raw_url == SECRET_MASK {
+                    (None, None, None)
                 } else {
                     let (normalized, display) = validate_webhook_url(raw_url, input.allow_lan)
                         .map_err(|reason| NotificationError::InvalidField {
@@ -753,7 +773,7 @@ impl NotificationStore {
                         .crypto
                         .encrypt(&normalized)
                         .map_err(|e| NotificationError::Internal(e.to_string()))?;
-                    (Some(sealed), Some(display))
+                    (Some(normalized), Some(sealed), Some(display))
                 };
                 let secret_sealed = match input.secret.as_deref().map(str::trim) {
                     None | Some("") => Some(String::new()),
@@ -777,6 +797,7 @@ impl NotificationStore {
                     name: name.to_owned(),
                     kind: NotificationKind::Webhook,
                     ntfy_topic: String::new(),
+                    url_plain,
                     url_sealed,
                     url_display,
                     secret_sealed,
@@ -793,6 +814,7 @@ struct PreparedAdminInput {
     name: String,
     kind: NotificationKind,
     ntfy_topic: String,
+    url_plain: Option<String>,
     url_sealed: Option<String>,
     url_display: Option<String>,
     secret_sealed: Option<String>,
@@ -890,18 +912,16 @@ fn ntfy_display_host(raw: &str) -> Option<String> {
     }
 }
 
-/// True when `old_server` was non-empty and `new_server` points to a different
-/// host/origin (or when `old_unreadable` is true, failing closed).
+/// True when the `ntfy_server` origin changed (including `"" -> non-empty`,
+/// `non-empty -> ""`, unparseable addresses, or an unreadable stored section).
+/// Only `"" -> ""` and equal [`TargetOrigin`]s return `false`.
 #[must_use]
 pub fn ntfy_host_changed(old_server: Option<&str>, new_server: &str) -> bool {
     let Some(old) = old_server else {
         // Unreadable stored section: fail closed as host-changed.
         return true;
     };
-    if old.trim().is_empty() {
-        return false;
-    }
-    ntfy_origin_key(old) != ntfy_origin_key(new_server)
+    TargetOrigin::check_masked_keep(old, new_server, KeepMode::Save).is_err()
 }
 
 impl From<DbError> for NotificationError {
@@ -930,10 +950,16 @@ mod tests {
     #[test]
     fn ntfy_host_changed_fails_closed_and_compares_origins() {
         assert!(ntfy_host_changed(None, "https://ntfy.sh"));
-        assert!(!ntfy_host_changed(Some(""), "https://ntfy.sh"));
+        assert!(!ntfy_host_changed(Some(""), ""));
+        assert!(ntfy_host_changed(Some(""), "https://ntfy.sh"));
+        assert!(ntfy_host_changed(Some("https://ntfy.sh"), ""));
         assert!(!ntfy_host_changed(
             Some("https://ntfy.sh"),
             "https://NTFY.SH:443/"
+        ));
+        assert!(ntfy_host_changed(
+            Some("https://ntfy.sh"),
+            "https://ntfy.sh."
         ));
         assert!(ntfy_host_changed(
             Some("https://ntfy.sh"),

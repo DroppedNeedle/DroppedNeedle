@@ -430,6 +430,7 @@ pub async fn update_plugin(
             )?))
         }
         Err(UpdateError::NotFound) => Err(ApiError::not_found()),
+        Err(UpdateError::InvalidInput(message)) => Err(ApiError::invalid_input(message)),
         Err(UpdateError::StoreFailed(reason)) => Err(ApiError::internal(reason)),
         Err(UpdateError::Busy(reason)) => {
             Err(ApiError::unavailable(Unavailable::ServerBusy, reason))

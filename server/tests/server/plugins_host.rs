@@ -347,6 +347,31 @@ async fn secrets_seal_at_rest_and_saves_reach_the_running_plugin() {
             .into_settings()["api_key"],
         "live-secret"
     );
+
+    // Changing a URL-like plugin setting while keeping a masked secret returns HTTP 400.
+    let with_url = HashMap::from([
+        ("api_key".to_owned(), "live-secret".to_owned()),
+        (
+            "base_url".to_owned(),
+            "https://stored.example/api".to_owned(),
+        ),
+    ]);
+    rig.host.update_settings("toy", true, with_url).unwrap();
+    let (status, err) = send(
+        router_as(&rig, "admin-1"),
+        "PUT",
+        "/api/v3/plugins/toy",
+        Some(json!({
+            "enabled": true,
+            "settings": {
+                "api_key": "********",
+                "base_url": "https://evil.example/api",
+            }
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{err}");
+    assert_eq!(err["error"]["code"], "INVALID_INPUT", "{err}");
 }
 
 #[tokio::test]

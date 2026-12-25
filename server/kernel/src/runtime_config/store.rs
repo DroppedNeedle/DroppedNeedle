@@ -46,7 +46,7 @@
 //! and counts only.
 
 use std::any::Any;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::marker::PhantomData;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock, PoisonError, RwLock};
@@ -59,11 +59,12 @@ use crate::db::{Db, DbError, DurableLane};
 use super::crypto::Crypto;
 use super::error::ConfigError;
 use super::ingest::{self, LegacyConfig};
-use super::mask::{Masked, SaveResolution, display_mask, resolve_for_probe, resolve_on_save};
-use super::plain::{Plain, PluginValues};
+use super::mask::{Masked, SaveResolution, display_mask, resolve_on_save};
+use super::origin::{KeepMode, TargetOrigin};
+use super::plain::Plain;
 use super::registry::{self, Listed};
-use super::secret_sections::{Indexers, NewznabIndexer, SecretSection};
-use super::sections::{PlainSection, PluginConfig, Plugins, Section};
+use super::secret_sections::{SecretBinding, SecretSection};
+use super::sections::{PlainSection, Section};
 use super::sql;
 
 /// Top-level instance-id key (single owner; the v2 `Settings` overwrite
@@ -490,20 +491,50 @@ impl ConfigStore {
     }
 
     /// Resolve submitted values for a connection probe: each secret that
-    /// still holds the mask becomes the stored plaintext, anything else is
-    /// tested as submitted (stripped where a save would strip). Nothing is
-    /// written.
+    /// still holds the mask becomes the stored plaintext (only when its bound
+    /// target origin matches the stored origin), anything else is tested as
+    /// submitted (stripped where a save would strip). Both stored and
+    /// submitted sections are normalized before comparison. Nothing is written.
     pub fn unmask<S: SecretSection>(&self, incoming: Masked<S>) -> Result<Plain<S>, ConfigError> {
         let mut submitted = incoming.into_inner();
+        submitted.normalize();
         let mut stored = self.decode_section::<S>()?;
         self.decrypt_in_place(&mut stored)?;
-        let stored_plain: Vec<String> = stored
+        stored.normalize();
+        let stored_fields: Vec<(String, Option<String>)> = stored
             .secret_fields()
             .iter()
-            .map(|field| field.value.expose().to_owned())
+            .map(|field| {
+                let url = match field.binding {
+                    SecretBinding::FixedHost => None,
+                    SecretBinding::Origin { url, .. } => Some(url.to_owned()),
+                };
+                (field.value.expose().to_owned(), url)
+            })
             .collect();
-        for (field, plain) in submitted.secret_fields().into_iter().zip(stored_plain) {
-            let resolved = resolve_for_probe(field.value.expose(), field.strip, &plain);
+        for (field, (plain, stored_url)) in submitted.secret_fields().into_iter().zip(stored_fields)
+        {
+            let resolved = match resolve_on_save(field.value.expose(), field.strip) {
+                SaveResolution::KeepStored => {
+                    if !plain.is_empty()
+                        && let (
+                            Some(stored_url),
+                            SecretBinding::Origin {
+                                url: submitted_url, ..
+                            },
+                        ) = (stored_url.as_deref(), field.binding)
+                    {
+                        TargetOrigin::check_masked_keep(stored_url, submitted_url, KeepMode::Probe)
+                            .map_err(|reason| ConfigError::Validation {
+                                section: S::KEY,
+                                field: field.field,
+                                reason: reason.to_owned(),
+                            })?;
+                    }
+                    plain
+                }
+                SaveResolution::StoreNew(value) => value,
+            };
             field.value.open(resolved);
         }
         Ok(Plain::opened(submitted))
@@ -535,8 +566,7 @@ impl ConfigStore {
         incoming: S,
     ) -> Result<Masked<S>, ConfigError> {
         incoming.validate()?;
-        let mut normalized = incoming;
-        normalized.normalize();
+        let mut incoming = incoming;
         self.change(
             DurableLane::Foreground,
             "config.save_secret",
@@ -551,7 +581,7 @@ impl ConfigStore {
                 let stored: S = match decode_value(S::KEY, stored.as_ref()) {
                     Ok(stored) => stored,
                     Err(error) => {
-                        let keeps_a_secret = normalized.secret_fields().into_iter().any(|field| {
+                        let keeps_a_secret = incoming.secret_fields().into_iter().any(|field| {
                             resolve_on_save(field.value.expose(), field.strip)
                                 == SaveResolution::KeepStored
                         });
@@ -568,7 +598,7 @@ impl ConfigStore {
                         S::default()
                     }
                 };
-                let sealed = self.seal(normalized, stored)?;
+                let sealed = self.seal(incoming, stored)?;
                 let mut resolved = sealed.0.clone();
                 self.decrypt_in_place(&mut resolved)?;
                 resolved.validate_resolved()?;
@@ -607,9 +637,7 @@ impl ConfigStore {
                 let proposed =
                     update(Masked::from_masked(current)).map_err(UpdateError::Rejected)?;
                 proposed.validate()?;
-                let mut normalized = proposed;
-                normalized.normalize();
-                let sealed = self.seal(normalized, stored)?;
+                let sealed = self.seal(proposed, stored)?;
                 let mut resolved = sealed.0.clone();
                 self.decrypt_in_place(&mut resolved)?;
                 resolved.validate_resolved()?;
@@ -617,237 +645,6 @@ impl ConfigStore {
             },
         )
         .map(masked_echo)
-    }
-
-    /// All configured indexers, keys masked, ordered by priority.
-    pub fn get_indexers(&self) -> Result<Vec<Masked<NewznabIndexer>>, ConfigError> {
-        let stored = self.decode_section::<Indexers>()?;
-        let mut out = Vec::with_capacity(stored.0.len());
-        for mut indexer in stored.0 {
-            let plaintext = self.inner.crypto.decrypt(indexer.api_key.expose())?;
-            let shown = display_mask(plaintext.trim()).to_owned();
-            indexer.api_key.close(shown);
-            out.push(indexer);
-        }
-        out.sort_by_key(|indexer| indexer.priority);
-        Ok(out.into_iter().map(Masked::from_masked).collect())
-    }
-
-    /// Resolve one submitted indexer for a caps probe: a masked key
-    /// becomes the stored key of the indexer with the same id (empty when
-    /// that id is unknown), anything else is tested as submitted.
-    pub fn unmask_indexer(
-        &self,
-        incoming: Masked<NewznabIndexer>,
-    ) -> Result<Plain<NewznabIndexer>, ConfigError> {
-        let mut submitted = incoming.into_inner();
-        let stored_key = self
-            .get_indexers_raw()?
-            .into_iter()
-            .find(|indexer| indexer.id == submitted.id)
-            .map(|indexer| indexer.api_key.expose().to_owned())
-            .unwrap_or_default();
-        let resolved = resolve_for_probe(submitted.api_key.expose(), true, &stored_key);
-        submitted.api_key.open(resolved);
-        Ok(Plain::opened(submitted))
-    }
-
-    /// All configured indexers with keys decrypted and stripped
-    /// (server-side only). Stripped on read so a key saved with stray
-    /// whitespace before the strip fix still authenticates.
-    pub fn get_indexers_raw(&self) -> Result<Vec<Plain<NewznabIndexer>>, ConfigError> {
-        let stored = self.decode_section::<Indexers>()?;
-        let mut out = Vec::with_capacity(stored.0.len());
-        for mut indexer in stored.0 {
-            let plaintext = self.inner.crypto.decrypt(indexer.api_key.expose())?;
-            indexer.api_key.open(plaintext.trim().to_owned());
-            out.push(indexer);
-        }
-        out.sort_by_key(|indexer| indexer.priority);
-        Ok(out.into_iter().map(Plain::opened).collect())
-    }
-
-    /// Upsert one indexer BY ID (a new id is minted when blank). The key is
-    /// encrypted, or preserved when the mask comes back. Returns the
-    /// indexer id.
-    pub fn save_indexer_blocking(&self, incoming: NewznabIndexer) -> Result<String, ConfigError> {
-        let mut row = incoming;
-        super::sections::normalize_http_url(&mut row.url, "https://");
-        if row.id.is_empty() {
-            row.id = uuid::Uuid::new_v4().simple().to_string();
-        }
-        let resolution = resolve_on_save(row.api_key.expose(), true);
-        let fresh = match &resolution {
-            SaveResolution::StoreNew(value) if !value.is_empty() => {
-                Some(self.inner.crypto.encrypt(value)?)
-            }
-            _ => None,
-        };
-        self.change(
-            DurableLane::Foreground,
-            "config.save_indexer",
-            Indexers::KEY,
-            |stored| {
-                let mut stored: Indexers = decode_value(Indexers::KEY, stored.as_ref())?;
-                let existing = stored.0.iter().find(|item| item.id == row.id);
-                let sealed = match resolution {
-                    SaveResolution::KeepStored => existing
-                        .map(|item| item.api_key.expose().to_owned())
-                        .unwrap_or_default(),
-                    SaveResolution::StoreNew(_) => fresh.unwrap_or_default(),
-                };
-                row.api_key.close(sealed);
-                let id = row.id.clone();
-                match stored.0.iter().position(|item| item.id == row.id) {
-                    Some(index) => stored.0[index] = row,
-                    None => stored.0.push(row),
-                }
-                Ok::<_, ConfigError>(Change::Write(encode_section(&stored)?, id))
-            },
-        )
-    }
-
-    /// Delete one indexer by id. Unknown ids are a silent no-op.
-    pub fn delete_indexer_blocking(&self, indexer_id: &str) -> Result<(), ConfigError> {
-        self.change(
-            DurableLane::Foreground,
-            "config.delete_indexer",
-            Indexers::KEY,
-            |stored| {
-                let stored: Indexers = decode_value(Indexers::KEY, stored.as_ref())?;
-                let kept: Vec<NewznabIndexer> = stored
-                    .0
-                    .into_iter()
-                    .filter(|item| item.id != indexer_id)
-                    .collect();
-                Ok::<_, ConfigError>(Change::Write(encode_section(&Indexers(kept))?, ()))
-            },
-        )
-    }
-
-    /// Persist a new priority order (1-based) from the dragged card order.
-    /// Ids not listed keep their relative order after the listed ones.
-    pub fn reorder_indexers_blocking(&self, ordered_ids: &[String]) -> Result<(), ConfigError> {
-        self.change(
-            DurableLane::Foreground,
-            "config.reorder_indexers",
-            Indexers::KEY,
-            |stored| {
-                let mut stored: Indexers = decode_value(Indexers::KEY, stored.as_ref())?;
-                for (position, wanted) in ordered_ids.iter().enumerate() {
-                    if let Some(item) = stored.0.iter_mut().find(|item| &item.id == wanted) {
-                        item.priority = position as i64 + 1;
-                    }
-                }
-                Ok::<_, ConfigError>(Change::Write(encode_section(&stored)?, ()))
-            },
-        )
-    }
-
-    /// One plugin's stored state (secret-flagged values still ciphertext).
-    pub fn get_plugin(&self, name: &str) -> Result<PluginConfig, ConfigError> {
-        let stored = self.decode_section::<Plugins>()?;
-        Ok(stored.0.get(name).cloned().unwrap_or_default())
-    }
-
-    /// One plugin's state with secret-flagged values masked (safe for API
-    /// responses). `secret_keys` comes from the plugin manifest.
-    pub fn get_plugin_masked(
-        &self,
-        name: &str,
-        secret_keys: &HashSet<String>,
-    ) -> Result<PluginConfig, ConfigError> {
-        let mut config = self.get_plugin(name)?;
-        for (key, value) in config.settings.iter_mut() {
-            if secret_keys.contains(key) {
-                let plaintext = self.inner.crypto.decrypt(value)?;
-                *value = display_mask(&plaintext).to_owned();
-            } else {
-                *value = self.open_plain_setting(value);
-            }
-        }
-        Ok(config)
-    }
-
-    /// A plugin value the manifest does not flag secret. The v2 import
-    /// seals every setting whose v2 manifest was missing, so such a value
-    /// can arrive as ciphertext under this install's key; it opens here.
-    /// Anything else (whatever a user typed) reads as stored.
-    fn open_plain_setting(&self, value: &str) -> String {
-        if value.starts_with(crate::runtime_config::crypto::CIPHER_PREFIX)
-            && let Ok(plaintext) = self.inner.crypto.decrypt(value)
-        {
-            return plaintext;
-        }
-        value.to_owned()
-    }
-
-    /// One plugin's state with secret-flagged values decrypted, for the
-    /// plugin host to hand to the plugin.
-    pub fn get_plugin_raw(
-        &self,
-        name: &str,
-        secret_keys: &HashSet<String>,
-    ) -> Result<PluginValues, ConfigError> {
-        let mut config = self.get_plugin(name)?;
-        for (key, value) in config.settings.iter_mut() {
-            if secret_keys.contains(key) {
-                *value = self.inner.crypto.decrypt(value)?;
-            } else {
-                *value = self.open_plain_setting(value);
-            }
-        }
-        Ok(PluginValues::opened(config.settings))
-    }
-
-    /// Save one plugin's state. Secret-flagged values resolve the mask
-    /// against the stored ciphertext and are encrypted at rest (v2 stored
-    /// them plaintext); other values store verbatim, masks included.
-    pub fn save_plugin_blocking(
-        &self,
-        name: &str,
-        incoming: PluginConfig,
-        secret_keys: &HashSet<String>,
-    ) -> Result<(), ConfigError> {
-        let mut sealed_new = HashMap::new();
-        for (key, value) in &incoming.settings {
-            if secret_keys.contains(key)
-                && let SaveResolution::StoreNew(plain) = resolve_on_save(value, false)
-                && !plain.is_empty()
-            {
-                sealed_new.insert(key.clone(), self.inner.crypto.encrypt(&plain)?);
-            }
-        }
-        self.change(
-            DurableLane::Foreground,
-            "config.save_plugin",
-            Plugins::KEY,
-            |stored| {
-                let mut stored: Plugins = decode_value(Plugins::KEY, stored.as_ref())?;
-                let current = stored.0.get(name).cloned().unwrap_or_default();
-                let mut merged = PluginConfig {
-                    enabled: incoming.enabled,
-                    settings: HashMap::new(),
-                };
-                for (key, value) in &incoming.settings {
-                    if secret_keys.contains(key) {
-                        let kept = match resolve_on_save(value, false) {
-                            SaveResolution::KeepStored => {
-                                current.settings.get(key).cloned().unwrap_or_default()
-                            }
-                            SaveResolution::StoreNew(_) => {
-                                sealed_new.get(key).cloned().unwrap_or_default()
-                            }
-                        };
-                        merged.settings.insert(key.clone(), kept);
-                    } else {
-                        merged.settings.insert(key.clone(), value.clone());
-                    }
-                }
-                stored.0.insert(name.to_owned(), merged);
-                Ok::<_, ConfigError>(Change::Write(encode_section(&stored)?, ()))
-            },
-        )
     }
 
     /// Open a plain section from its stored value, for [`Live`].
@@ -959,15 +756,48 @@ impl ConfigStore {
         mut normalized: S,
         mut stored: S,
     ) -> Result<Sealed<S>, ConfigError> {
-        let stored_fields: Vec<String> = stored
+        // Snapshot stored ciphertexts before normalizing `stored` so sections
+        // like `AdvancedSettings` never fill an empty ciphertext slot with a
+        // plaintext default during URL normalization.
+        let stored_ciphertexts: Vec<String> = stored
             .secret_fields()
             .iter()
             .map(|field| field.value.expose().to_owned())
             .collect();
-        for (field, stored_ciphertext) in normalized.secret_fields().into_iter().zip(stored_fields)
+        normalized.normalize();
+        stored.normalize();
+        let stored_urls: Vec<Option<String>> = stored
+            .secret_fields()
+            .iter()
+            .map(|field| match field.binding {
+                SecretBinding::FixedHost => None,
+                SecretBinding::Origin { url, .. } => Some(url.to_owned()),
+            })
+            .collect();
+        for (field, (stored_ciphertext, stored_url)) in normalized
+            .secret_fields()
+            .into_iter()
+            .zip(stored_ciphertexts.into_iter().zip(stored_urls))
         {
             match resolve_on_save(field.value.expose(), field.strip) {
-                SaveResolution::KeepStored => field.value.close(stored_ciphertext),
+                SaveResolution::KeepStored => {
+                    if !stored_ciphertext.is_empty()
+                        && let (
+                            Some(stored_url),
+                            SecretBinding::Origin {
+                                url: submitted_url, ..
+                            },
+                        ) = (stored_url.as_deref(), field.binding)
+                    {
+                        TargetOrigin::check_masked_keep(stored_url, submitted_url, KeepMode::Save)
+                            .map_err(|reason| ConfigError::Validation {
+                                section: S::KEY,
+                                field: field.field,
+                                reason: reason.to_owned(),
+                            })?;
+                    }
+                    field.value.close(stored_ciphertext);
+                }
                 SaveResolution::StoreNew(value) if value.is_empty() => {
                     field.value.close(String::new());
                 }
@@ -991,7 +821,11 @@ impl ConfigStore {
             .cloned()
     }
 
-    fn decode_section<S: Section>(&self) -> Result<S, ConfigError> {
+    pub(super) fn crypto(&self) -> &Crypto {
+        &self.inner.crypto
+    }
+
+    pub(super) fn decode_section<S: Section>(&self) -> Result<S, ConfigError> {
         let entry = self.entry(S::KEY);
         decode_value(S::KEY, entry.as_ref().map(|entry| &entry.value))
     }
@@ -1086,7 +920,7 @@ fn mask_in_place<S: SecretSection>(section: &mut S) {
     }
 }
 
-fn decode_value<S: Section>(
+pub(super) fn decode_value<S: Section>(
     key: &'static str,
     value: Option<&serde_json::Value>,
 ) -> Result<S, ConfigError> {
@@ -1099,7 +933,7 @@ fn decode_value<S: Section>(
     }
 }
 
-fn encode_section<S: Section>(section: &S) -> Result<serde_json::Value, ConfigError> {
+pub(super) fn encode_section<S: Section>(section: &S) -> Result<serde_json::Value, ConfigError> {
     serde_json::to_value(section).map_err(|error| ConfigError::SectionDecode {
         section: S::KEY,
         reason: error.to_string(),

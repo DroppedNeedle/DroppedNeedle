@@ -9,7 +9,7 @@ use droppedneedle_kernel::clock::Clock;
 use droppedneedle_kernel::db::{Db, DbError, Lane};
 use droppedneedle_kernel::ids::IdGenerator;
 use droppedneedle_kernel::jobs::queue::{JobCtx, JobError, JobQueue};
-use droppedneedle_kernel::runtime_config::Crypto;
+use droppedneedle_kernel::runtime_config::{Crypto, TargetOrigin};
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 
 use super::KIND;
@@ -212,7 +212,14 @@ impl ScrobblerStore {
                 if taken {
                     return Err(AdminError::NameTaken);
                 }
-                let address_changed = stored.base_url != base_url;
+                let origin_changed = match (
+                    TargetOrigin::parse(&stored.base_url),
+                    TargetOrigin::parse(&base_url),
+                ) {
+                    (Ok(old), Ok(new)) => old != new,
+                    _ => true,
+                };
+                let address_changed = stored.base_url != base_url || origin_changed;
                 tx.execute(
                     sql::UPDATE_SERVER.text(),
                     params![&id, &name, &base_url, enabled, now],

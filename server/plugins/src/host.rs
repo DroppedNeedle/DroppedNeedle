@@ -22,8 +22,8 @@ use std::sync::{Arc, Mutex, Weak};
 use serde_json::Value;
 
 use droppedneedle_kernel::jobs::plugin_ticks::{SqliteTickStore, TickStoreError};
-use droppedneedle_kernel::runtime_config::ConfigStore;
 use droppedneedle_kernel::runtime_config::sections::PluginConfig;
+use droppedneedle_kernel::runtime_config::{ConfigError, ConfigStore};
 
 use super::capabilities::events::EventState;
 use super::manifest::{Capability, PLUGIN_API_VERSION, PluginManifest, load_manifest};
@@ -85,6 +85,8 @@ impl LoadedPlugin {
 pub enum UpdateError {
     /// Unknown plugin name.
     NotFound,
+    /// Submitted settings failed validation (400). User-safe message.
+    InvalidInput(String),
     /// Stored settings failed to save. The message is log-only.
     StoreFailed(String),
     /// The database was too busy, or stopping, to take the save. The
@@ -604,10 +606,10 @@ impl PluginHost {
             .save_plugin_blocking(name, PluginConfig { enabled, settings }, &secret_keys)
             .map_err(|error| {
                 tracing::warn!(plugin = %name, %error, "plugin settings save failed");
-                if error.is_busy() {
-                    UpdateError::Busy(error.to_string())
-                } else {
-                    UpdateError::StoreFailed(error.to_string())
+                match error {
+                    ConfigError::Validation { reason, .. } => UpdateError::InvalidInput(reason),
+                    other if other.is_busy() => UpdateError::Busy(other.to_string()),
+                    other => UpdateError::StoreFailed(other.to_string()),
                 }
             })?;
         if !enabled {

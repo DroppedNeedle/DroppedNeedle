@@ -41,8 +41,24 @@ use crate::runtime_config::sections::{
     sanitize_subpath, strip_api_suffix,
 };
 
+/// How a secret field is bound to a target URL for mask-means-keep resolution.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SecretBinding<'a> {
+    /// Sent only to hardcoded provider host(s) or checked inbound.
+    FixedHost,
+    /// Sent to a caller-configured URL in this section.
+    Origin {
+        /// Companion URL value in this section.
+        url: &'a str,
+        /// Dot-separated JSON path of the URL field (e.g. `"jellyfin_url"`, `"sabnzbd.url"`).
+        url_field: &'static str,
+    },
+}
+
 /// One mutable secret field.
 pub struct SecretField<'a> {
+    /// Wire JSON field name for `ConfigError::Validation` (e.g. `"api_key"`, `"password"`).
+    pub field: &'static str,
     /// The secret value (ciphertext on load, plaintext after decrypt,
     /// mask or new value on save).
     pub value: &'a mut Secret,
@@ -50,6 +66,8 @@ pub struct SecretField<'a> {
     /// keys (a stray space earns a 403); false for passwords and
     /// verbatim-saved tokens, where edge whitespace may be meaningful.
     pub strip: bool,
+    /// Target origin binding enforced when a mask keeps a non-empty stored secret.
+    pub binding: SecretBinding<'a>,
 }
 
 /// A [`Section`] with encrypted secret fields.

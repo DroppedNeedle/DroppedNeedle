@@ -3,10 +3,11 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
 import { toAuthUser } from '$lib/features/auth/queries/types';
 import { authStore } from '$lib/stores/authStore.svelte';
-import { fakeApi, type FakeRoutes, type RouteData } from '$lib/test/api';
+import { apiError, fakeApi, type FakeRoutes, type RouteData } from '$lib/test/api';
 import { renderWithQuery } from '$lib/test/render';
 import { SECRET_MASK } from '$lib/ui/secretMask';
 
+import SettingsIndexers from './SettingsIndexers.svelte';
 import SettingsSources from './SettingsSources.svelte';
 
 type Deemix = RouteData<'GET /api/v3/acquire/deemix/status'>;
@@ -154,5 +155,34 @@ describe('Settings > Sources', () => {
 			api.calls('PUT /api/v3/settings/download-clients/source-priority').map((c) => c.body)
 		).toEqual([{ order: ['soulseek', 'deezer', 'usenet'] }]);
 		expect(api.calls('POST /api/v3/settings/download-client/test')).toHaveLength(1);
+	});
+});
+
+describe('SettingsIndexers', () => {
+	it('surfaces a 400 server message instead of generic reachability copy on test refusal', async () => {
+		const reason =
+			'API key: Server address changed; re-enter or clear this secret before saving or testing.';
+		fakeApi({
+			'GET /api/v3/settings/indexers/search-backend': { backend: 'indexers' },
+			'GET /api/v3/settings/indexers': [
+				{
+					id: 'idx-1',
+					name: 'NZBGeek',
+					url: 'https://api.nzbgeek.info',
+					api_key: SECRET_MASK,
+					categories: [3000, 3010, 3040],
+					enabled: true,
+					priority: 1
+				}
+			],
+			'GET /api/v3/plugins/sources': { sources: [] },
+			'POST /api/v3/settings/indexers/test': () => apiError(400, 'INVALID_INPUT', reason)
+		});
+
+		await renderWithQuery(SettingsIndexers, {});
+		await page.getByRole('button', { name: 'Edit' }).click();
+		await page.getByRole('button', { name: 'Test' }).click();
+		await expect.element(page.getByText(reason)).toBeVisible();
+		await expect.element(page.getByText("Couldn't reach the indexer")).not.toBeInTheDocument();
 	});
 });

@@ -110,14 +110,25 @@ pub fn is_valid_hhmm(value: &str) -> bool {
 }
 
 /// v2 URL normalization: strip, prepend `default_scheme` when schemeless,
-/// drop trailing slashes.
+/// normalize ASCII case on `http://`/`https://` while preserving other
+/// explicit schemes so downstream origin validation rejects them, and drop
+/// trailing slashes.
 pub fn normalize_http_url(url: &mut String, default_scheme: &str) {
-    let trimmed = url.trim().to_owned();
-    let mut owned = if trimmed.is_empty()
-        || trimmed.starts_with("http://")
-        || trimmed.starts_with("https://")
+    let trimmed = url.trim();
+    let mut owned = if trimmed.is_empty() {
+        String::new()
+    } else if let Some(colon_slash) = trimmed.find("://")
+        && is_valid_uri_scheme(&trimmed[..colon_slash])
     {
-        trimmed
+        let scheme = &trimmed[..colon_slash];
+        let rest = &trimmed[colon_slash..];
+        if scheme.eq_ignore_ascii_case("http") {
+            format!("http{rest}")
+        } else if scheme.eq_ignore_ascii_case("https") {
+            format!("https{rest}")
+        } else {
+            trimmed.to_owned()
+        }
     } else {
         format!("{default_scheme}{trimmed}")
     };
@@ -125,6 +136,15 @@ pub fn normalize_http_url(url: &mut String, default_scheme: &str) {
         owned.pop();
     }
     *url = owned;
+}
+
+fn is_valid_uri_scheme(scheme: &str) -> bool {
+    let mut bytes = scheme.bytes();
+    let Some(first) = bytes.next() else {
+        return false;
+    };
+    first.is_ascii_alphabetic()
+        && bytes.all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'-' | b'.'))
 }
 
 /// Strip one pasted `/api/v1` or `/api` suffix (Prowlarr/Lidarr precedent).

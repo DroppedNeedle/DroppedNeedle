@@ -8,8 +8,8 @@ use axum::body::Bytes;
 use droppedneedle_auth::Principal;
 use droppedneedle_kernel::clock::Clock;
 use droppedneedle_kernel::db::DbError;
-use droppedneedle_kernel::runtime_config::Live;
 use droppedneedle_kernel::runtime_config::sections::{CodeCardsPolicy, CustomCards};
+use droppedneedle_kernel::runtime_config::{KeepMode, Live, ORIGIN_CHANGED_REASON, TargetOrigin};
 use serde_json::{Map, Value};
 
 use super::cache::{CoalescedError, FeedCache, LoadOutcome};
@@ -81,6 +81,10 @@ impl From<FeedStoreError> for FeedError {
             FeedStoreError::HeaderNameChangedWithMask => Self::Invalid {
                 field: "header_value",
                 message: "Provide a new header value when changing the header name.".to_owned(),
+            },
+            FeedStoreError::OriginChangedWithMask => Self::Invalid {
+                field: "header_value",
+                message: ORIGIN_CHANGED_REASON.to_owned(),
             },
             FeedStoreError::Crypto(reason) => Self::Internal(reason),
             FeedStoreError::Db(error @ DbError::Busy { .. }) => Self::Busy(error.to_string()),
@@ -225,6 +229,12 @@ impl FeedService {
                             .to_owned(),
                     });
                 }
+                TargetOrigin::check_masked_keep(&existing.url, &url, KeepMode::Probe).map_err(
+                    |reason| FeedError::Invalid {
+                        field: "header_value",
+                        message: reason.to_owned(),
+                    },
+                )?;
                 let plaintext = self
                     .store
                     .decrypt_header(&existing.header_value_ciphertext)?;

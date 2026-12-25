@@ -27,6 +27,13 @@ pub enum ImportsError {
         /// What was wrong.
         message: String,
     },
+    /// One field's value was refused (400 with `{field, reason}` details).
+    InvalidField {
+        /// Wire field name.
+        field: String,
+        /// Plain-language reason.
+        reason: String,
+    },
     /// Valid input against the wrong state.
     Conflict {
         /// What was wrong.
@@ -83,6 +90,13 @@ impl From<ImportsError> for ApiError {
         match error {
             ImportsError::NotFound => ApiError::not_found(),
             ImportsError::InvalidInput { message } => ApiError::invalid_input(message),
+            ImportsError::InvalidField { field, reason } => {
+                droppedneedle_kernel::runtime_config::settings_error::SettingsError::InvalidField {
+                    field,
+                    reason,
+                }
+                .into()
+            }
             ImportsError::Conflict { message } => ApiError::conflict(message),
             ImportsError::ReconnectNeeded => ApiError::new(
                 StatusCode::CONFLICT,

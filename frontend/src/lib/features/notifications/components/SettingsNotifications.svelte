@@ -109,8 +109,9 @@
 					<div class="flex items-start gap-2.5">
 						<TriangleAlert class="mt-0.5 size-4 shrink-0 text-warning" aria-hidden="true" />
 						<p class="text-sm">
-							Changing the ntfy server clears the saved access token (unless you type a new one),
-							pauses every person's ntfy topic, and drops unsent ntfy alerts.
+							Changing the ntfy server requires clearing or re-entering any saved access token
+							before saving or testing, pauses every person's ntfy topic, and drops unsent ntfy
+							alerts.
 						</p>
 					</div>
 				</Card>

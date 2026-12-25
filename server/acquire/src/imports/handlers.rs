@@ -36,9 +36,7 @@ use utoipa::IntoParams;
 use super::error::ImportsError;
 use super::health::{DeemixStatusResponse, HealthProbes};
 use super::jobs::{ImportState, SpotifyImports};
-use super::lidarr::{
-    LIDARR_NOT_CONNECTED, LidarrClient, LidarrImportService, ServiceError, normalize_lidarr_url,
-};
+use super::lidarr::{LIDARR_NOT_CONNECTED, LidarrClient, LidarrImportService, ServiceError};
 use super::models::{
     LidarrArtistListResponse, LidarrConnectionSettings, LidarrImportRequest, LidarrImportResponse,
     LidarrTestResponse, SlskdStatusResponse, SpotifyAuthUrlResponse, SpotifyImportRequest,
@@ -233,15 +231,16 @@ pub async fn put_lidarr_config(
 pub async fn test_lidarr(
     State(deps): State<ImportsDeps>,
     _admin: Admin,
-    ValidJson(body): ValidJson<LidarrConnectionSettings>,
+    ValidJson(body): ValidJson<
+        droppedneedle_kernel::runtime_config::Masked<LidarrConnectionSettings>,
+    >,
 ) -> Result<Json<LidarrTestResponse>, ApiError> {
-    let mut api_key = body.api_key;
-    if api_key == droppedneedle_kernel::runtime_config::SECRET_MASK {
-        let stored = deps.lidarr_settings.get_raw().map_err(settings_failed)?;
-        api_key = stored.api_key.expose().to_owned();
-    }
-    let url = normalize_lidarr_url(&body.url);
-    let verdict = match deps.lidarr.system_status(&url, &api_key).await {
+    let resolved = deps.lidarr_settings.unmask(body)?;
+    let verdict = match deps
+        .lidarr
+        .system_status(&resolved.url, resolved.api_key.expose())
+        .await
+    {
         Err(error) => {
             tracing::warn!(%error, "lidarr test probe failed");
             Json(LidarrTestResponse {

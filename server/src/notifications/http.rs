@@ -10,9 +10,12 @@ use droppedneedle_auth::{Admin, User};
 use droppedneedle_kernel::error::{ApiError, Unavailable};
 use droppedneedle_kernel::extract::ValidJson;
 use droppedneedle_kernel::http_client::header_safe_token;
+use droppedneedle_kernel::runtime_config::mask::{SaveResolution, resolve_on_save};
 use droppedneedle_kernel::runtime_config::secret_sections::NotificationSettings;
 use droppedneedle_kernel::runtime_config::settings_error::SettingsError;
-use droppedneedle_kernel::runtime_config::{Masked, SECRET_MASK, Secret, Section};
+use droppedneedle_kernel::runtime_config::{
+    KeepMode, Masked, ORIGIN_CHANGED_REASON, Section, TargetOrigin,
+};
 use serde_json::json;
 
 use crate::settings::wiring::SettingsSetup;
@@ -85,8 +88,9 @@ pub async fn get_notification_settings(
 }
 
 /// Save instance-wide notification settings with fail-closed `ntfy_server`
-/// host-change handling (pauses user ntfy targets, clears masked token,
-/// deletes pending ntfy outbox rows, and cancels queued ntfy jobs).
+/// host-change handling (refuses masked tokens on origin change before mutating
+/// state; on explicit token clear/replacement, pauses user ntfy targets, deletes
+/// pending ntfy outbox rows, and cancels queued ntfy jobs).
 #[utoipa::path(
     put,
     tag = "notifications",
@@ -104,29 +108,50 @@ pub async fn put_notification_settings(
     _admin: Admin,
     ValidJson(incoming): ValidJson<Masked<NotificationSettings>>,
 ) -> Result<Json<NotificationSettingsSaved>, ApiError> {
-    // Step 1: Read old settings via Live handle; treat unreadable as host-changed (fail closed).
-    let old_server = setup.store().current_ntfy_server();
+    // Step 1: Read old origin and token presence via Live handle; treat unreadable as fail-closed.
+    let current = setup.store().current_ntfy_origin_state();
 
-    // Step 2: Validate proposed NotificationSettings & token FIRST before any mutation.
+    // Step 2: Validate proposed NotificationSettings, token safety, and origin binding
+    // BEFORE pausing user targets or sweeping the outbox.
     let mut host_changed = false;
     let prepared = incoming.try_map(|mut body| -> Result<NotificationSettings, ApiError> {
         body.validate()
             .map_err(|e| ApiError::from(SettingsError::from_config(e)))?;
         body.normalize();
 
-        host_changed = ntfy_host_changed(old_server.as_deref(), &body.ntfy_server);
+        let old_server = current.as_ref().map(|(server, _)| server.as_str());
+        host_changed = ntfy_host_changed(old_server, &body.ntfy_server);
 
-        // If host changed and incoming token is the mask, clear it so the old token
-        // is never sent to the new host. Validate any explicit non-empty token now.
-        if host_changed && body.ntfy_token.expose().trim() == SECRET_MASK {
-            body.ntfy_token = Secret::default();
-        } else {
-            let raw_token = body.ntfy_token.expose().trim();
-            if !raw_token.is_empty() && raw_token != SECRET_MASK && !header_safe_token(raw_token) {
-                return Err(ApiError::from(NotificationError::InvalidField {
-                    field: "ntfy_token",
-                    reason: "The ntfy access token must contain only printable ASCII characters without spaces or line breaks.".to_owned(),
-                }));
+        match resolve_on_save(body.ntfy_token.expose(), true) {
+            SaveResolution::KeepStored => match &current {
+                None => {
+                    return Err(ApiError::from(NotificationError::InvalidField {
+                        field: "ntfy_token",
+                        reason: ORIGIN_CHANGED_REASON.to_owned(),
+                    }));
+                }
+                Some((stored_server, true)) => {
+                    TargetOrigin::check_masked_keep(
+                        stored_server,
+                        &body.ntfy_server,
+                        KeepMode::Save,
+                    )
+                    .map_err(|reason| {
+                        ApiError::from(NotificationError::InvalidField {
+                            field: "ntfy_token",
+                            reason: reason.to_owned(),
+                        })
+                    })?;
+                }
+                Some((_, false)) => {}
+            },
+            SaveResolution::StoreNew(raw_token) => {
+                if !raw_token.is_empty() && !header_safe_token(&raw_token) {
+                    return Err(ApiError::from(NotificationError::InvalidField {
+                        field: "ntfy_token",
+                        reason: "The ntfy access token must contain only printable ASCII characters without spaces or line breaks.".to_owned(),
+                    }));
+                }
             }
         }
         Ok(body)

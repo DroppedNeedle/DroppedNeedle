@@ -16,10 +16,11 @@ use droppedneedle_kernel::http_client::{
     url_is_non_public_literal,
 };
 use droppedneedle_kernel::jobs::queue::{JobCtx, JobHandler, KindSpec, Outcome, PAYLOAD_INVALID};
+use droppedneedle_kernel::runtime_config::mask::{SaveResolution, resolve_on_save};
 use droppedneedle_kernel::runtime_config::secret_sections::{
-    NotificationSettings, normalize_ntfy_server, ntfy_origin_key,
+    NotificationSettings, normalize_ntfy_server,
 };
-use droppedneedle_kernel::runtime_config::{Crypto, Live, SECRET_MASK};
+use droppedneedle_kernel::runtime_config::{Crypto, KeepMode, Live, TargetOrigin};
 use futures_util::future::{BoxFuture, join_all};
 use reqwest::header::{AUTHORIZATION, CONTENT_TYPE, HeaderMap, HeaderValue, RETRY_AFTER};
 use reqwest::{Client, Url};
@@ -216,20 +217,23 @@ impl NotificationDeliverer {
             }
             _ => "droppedneedle-test".to_owned(),
         };
-        let token = if req.ntfy_token.trim() == SECRET_MASK {
-            let stored = self
-                .settings
-                .get()
-                .map_err(|e| NotificationError::SettingsUnreadable(e.to_string()))?;
-            if !stored.ntfy_server.trim().is_empty()
-                && ntfy_origin_key(&stored.ntfy_server) == ntfy_origin_key(&server)
-            {
-                stored.ntfy_token.expose().to_owned()
-            } else {
-                String::new()
+        let token = match resolve_on_save(&req.ntfy_token, true) {
+            SaveResolution::KeepStored => {
+                let stored = self
+                    .settings
+                    .get()
+                    .map_err(|e| NotificationError::SettingsUnreadable(e.to_string()))?;
+                let stored_token = stored.ntfy_token.expose();
+                if !stored_token.is_empty() {
+                    TargetOrigin::check_masked_keep(&stored.ntfy_server, &server, KeepMode::Probe)
+                        .map_err(|reason| NotificationError::InvalidField {
+                            field: "ntfy_token",
+                            reason: reason.to_owned(),
+                        })?;
+                }
+                stored_token.to_owned()
             }
-        } else {
-            req.ntfy_token.trim().to_owned()
+            SaveResolution::StoreNew(value) => value,
         };
         if !token.is_empty() && !header_safe_token(&token) {
             return Err(NotificationError::InvalidField {

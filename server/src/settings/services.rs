@@ -447,8 +447,8 @@ impl SettingsService {
         &self,
         incoming: Masked<JellyfinConnection>,
     ) -> Result<JellyfinVerifyResponse, SettingsError> {
-        let url = require_service_url(&incoming.jellyfin_url, "Jellyfin URL")?;
         let resolved = self.unmask(incoming)?;
+        let url = require_service_url(&resolved.jellyfin_url, "Jellyfin URL")?;
         let verdict = self.probes.jellyfin(&url, resolved.api_key.expose()).await;
         Ok(JellyfinVerifyResponse {
             success: verdict.valid,
@@ -466,8 +466,8 @@ impl SettingsService {
         &self,
         incoming: Masked<NavidromeConnection>,
     ) -> Result<VerifyConnectionResponse, SettingsError> {
-        let url = require_service_url(&incoming.navidrome_url, "Navidrome URL")?;
         let resolved = self.unmask(incoming)?;
+        let url = require_service_url(&resolved.navidrome_url, "Navidrome URL")?;
         let verdict = self
             .probes
             .navidrome(&url, &resolved.username, resolved.password.expose())
@@ -481,8 +481,8 @@ impl SettingsService {
         &self,
         incoming: Masked<PlexConnection>,
     ) -> Result<PlexVerifyResponse, SettingsError> {
-        let url = require_service_url(&incoming.plex_url, "Plex URL")?;
         let resolved = self.unmask(incoming)?;
+        let url = require_service_url(&resolved.plex_url, "Plex URL")?;
         let verdict = self.probes.plex(&url, resolved.plex_token.expose()).await;
         Ok(PlexVerifyResponse {
             valid: verdict.valid,
@@ -591,8 +591,8 @@ impl SettingsService {
         &self,
         incoming: Masked<SlskdConnection>,
     ) -> Result<TestConnectionResponse, SettingsError> {
-        let url = require_service_url(&incoming.url, "Download client URL")?;
         let resolved = self.unmask(incoming)?;
+        let url = require_service_url(&resolved.url, "Download client URL")?;
         let verdict = self.probes.slskd(&url, resolved.api_key.expose()).await;
         Ok(TestConnectionResponse {
             valid: verdict.valid,
@@ -607,13 +607,13 @@ impl SettingsService {
         &self,
         incoming: Masked<SabnzbdConnection>,
     ) -> Result<UsenetClientTestResponse, SettingsError> {
-        let url = require_service_url(&incoming.url, "SABnzbd URL")?;
         let clients = incoming.map(|sabnzbd| DownloadClients {
             sabnzbd,
             ..DownloadClients::default()
         });
         let unmasked = self.unmask(clients)?;
         let resolved = &unmasked.sabnzbd;
+        let url = require_service_url(&resolved.url, "SABnzbd URL")?;
         let verdict = self
             .probes
             .sabnzbd(&url, resolved.api_key.expose(), &resolved.downloads_mount)
@@ -627,13 +627,13 @@ impl SettingsService {
         &self,
         incoming: Masked<NzbgetConnection>,
     ) -> Result<UsenetClientTestResponse, SettingsError> {
-        let url = require_service_url(&incoming.url, "NZBGet URL")?;
         let clients = incoming.map(|nzbget| DownloadClients {
             nzbget,
             ..DownloadClients::default()
         });
         let unmasked = self.unmask(clients)?;
         let resolved = &unmasked.nzbget;
+        let url = require_service_url(&resolved.url, "NZBGet URL")?;
         let verdict = self
             .probes
             .nzbget(
@@ -667,8 +667,8 @@ impl SettingsService {
         &self,
         incoming: Masked<ProwlarrConnection>,
     ) -> Result<ProwlarrTestResponse, SettingsError> {
-        let url = require_service_url(&incoming.url, "Prowlarr URL")?;
         let resolved = self.unmask(incoming)?;
+        let url = require_service_url(&resolved.url, "Prowlarr URL")?;
         let verdict = self.probes.prowlarr(&url, resolved.api_key.expose()).await;
         Ok(ProwlarrTestResponse {
             valid: verdict.valid,
@@ -684,11 +684,11 @@ impl SettingsService {
         &self,
         incoming: Masked<NewznabIndexer>,
     ) -> Result<IndexerTestResponse, SettingsError> {
-        let url = require_service_url(&incoming.url, "Indexer URL")?;
         let resolved = self
             .store
             .unmask_indexer(incoming)
             .map_err(|error| self.config(error))?;
+        let url = require_service_url(&resolved.url, "Indexer URL")?;
         let verdict = self.probes.newznab(&url, resolved.api_key.expose()).await;
         Ok(IndexerTestResponse {
             valid: verdict.valid,

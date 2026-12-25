@@ -129,12 +129,16 @@ impl SecretSection for TypedLibrary {
     fn secret_fields(&mut self) -> Vec<SecretField<'_>> {
         vec![
             SecretField {
+                field: "acoustid_api_key",
                 value: &mut self.acoustid_api_key,
                 strip: false,
+                binding: SecretBinding::FixedHost,
             },
             SecretField {
+                field: "acoustid_user_key",
                 value: &mut self.acoustid_user_key,
                 strip: false,
+                binding: SecretBinding::FixedHost,
             },
         ]
     }

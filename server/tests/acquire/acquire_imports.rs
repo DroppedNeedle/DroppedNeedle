@@ -647,6 +647,61 @@ async fn lidarr_settings_mask_keep_and_refuse_when_unreadable() {
     assert_eq!(body["valid"], true, "probe with the mask");
 }
 
+#[tokio::test]
+async fn test_lidarr_refuses_masked_key_on_origin_change() {
+    let (auth, admin_id, _) = seed_rig().await;
+    let (legit, _legit_rec) = serve_lidarr().await.expect("legit mock serves");
+    let (attacker, attacker_rec) = serve_lidarr().await.expect("attacker mock serves");
+    let bundle = rig_for(&auth, "http://127.0.0.1:1", "http://127.0.0.1:1", None);
+
+    seed_lidarr(&auth, &legit.base_url).await;
+
+    // Cross-origin probe with masked key (verbatim and padded) must return 400 and never dial attacker.
+    for masked in ["********", "  ********  "] {
+        let (status, body) = post_json(
+            authed_app(bundle.deps.clone(), &admin_id, Role::Admin),
+            "/api/v3/acquire/lidarr-import/test",
+            json!({"url": attacker.base_url, "api_key": masked}),
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "lidarr probe: {body}");
+        assert_eq!(body["error"]["details"]["field"], "api_key", "{body}");
+        let text = body.to_string();
+        assert!(!text.contains(LIDARR_KEY), "leaked lidarr key: {text}");
+        assert!(
+            !text.contains(&attacker.base_url),
+            "leaked attacker URL: {text}"
+        );
+    }
+    assert!(
+        attacker_rec.snapshot().lidarr_paths.is_empty(),
+        "attacker Lidarr listener received exfiltrated probe requests"
+    );
+
+    // Cross-origin save with masked key must fail closed 400 and preserve stored URL + key.
+    let (status, body) = put_json(
+        authed_app(bundle.deps.clone(), &admin_id, Role::Admin),
+        "/api/v3/acquire/lidarr-import/config",
+        json!({"url": attacker.base_url, "api_key": "********"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "lidarr save: {body}");
+    assert_eq!(body["error"]["details"]["field"], "api_key", "{body}");
+    let stored = bundle.deps.lidarr_settings.get_raw().expect("stored reads");
+    assert_eq!(stored.url, legit.base_url);
+    assert_eq!(stored.api_key.expose(), LIDARR_KEY);
+
+    // Same-origin probe with pasted /api/v1 suffix and masked key succeeds.
+    let (status, body) = post_json(
+        authed_app(bundle.deps, &admin_id, Role::Admin),
+        "/api/v3/acquire/lidarr-import/test",
+        json!({"url": format!("{}/api/v1", legit.base_url), "api_key": "********"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "same-origin lidarr probe: {body}");
+    assert_eq!(body["valid"], true, "{body}");
+}
+
 // --- Spotify tests ---
 
 /// The MusicBrainz mock, saved as the rig's MusicBrainz source.

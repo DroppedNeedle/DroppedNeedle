@@ -3743,3 +3743,151 @@ mod tests {
         "expected all 7 bait lines caught and exemptions skipped: {caught:#?}"
     );
 }
+
+/// Every shipping source file allowed to reference `SECRET_MASK`,
+/// `resolve_on_save`, or the literal `"********"` mask sentinel. New secret
+/// holders must route through `ConfigStore` (`SecretSection` with
+/// `SecretBinding`) or enforce `TargetOrigin::check_masked_keep` before being
+/// listed here.
+const SECRET_MASK_ALLOWED: &[Place] = &[
+    place(
+        "kernel/src/runtime_config/mask.rs",
+        "defines SECRET_MASK, resolve_on_save, and display_mask",
+    ),
+    place(
+        "kernel/src/runtime_config/mod.rs",
+        "re-exports SECRET_MASK from runtime_config::mask",
+    ),
+    place(
+        "kernel/src/runtime_config/store.rs",
+        "central ConfigStore::seal and ConfigStore::unmask enforcing SecretBinding::Origin via TargetOrigin::check_masked_keep",
+    ),
+    place(
+        "kernel/src/runtime_config/store_collections.rs",
+        "ConfigStore indexer and plugin mask resolvers enforcing TargetOrigin::check_masked_keep",
+    ),
+    place(
+        "auth/src/users/services.rs",
+        "per-user Last.fm key pair pinned to fixed host ws.audioscrobbler.com (no caller-supplied target URL)",
+    ),
+    place(
+        "src/cards/feeds/models.rs",
+        "card-feed secret header parser producing HeaderInput::KeepExisting (origin-checked by FeedStore::update and FeedService::test_feed)",
+    ),
+    place(
+        "src/cards/feeds/service.rs",
+        "card-feed admin view masked header display (test_feed enforces TargetOrigin::check_masked_keep)",
+    ),
+    place(
+        "src/notifications/http.rs",
+        "put_notification_settings pre-save ntfy origin check enforcing TargetOrigin::check_masked_keep before pausing user targets",
+    ),
+    place(
+        "src/notifications/deliver.rs",
+        "test_ntfy_server live probe mask resolution enforcing TargetOrigin::check_masked_keep in KeepMode::Probe",
+    ),
+    place(
+        "src/notifications/store.rs",
+        "admin Discord/Webhook target URL and signing-secret mask parsing (Discord pins host to discord.com; Webhook enforces TargetOrigin::check_masked_keep in update_admin_target)",
+    ),
+];
+
+fn secret_mask_violations(sources: &[Source], allowed: &[Place]) -> Vec<String> {
+    let ident_pattern = Regex::new(r"\b(?:SECRET_MASK|resolve_on_save)\b").unwrap();
+    let mut used = vec![false; allowed.len()];
+    let mut wrong = Vec::new();
+    for source in sources {
+        if source.is_unit_test_file() || source.is_test_support_file() {
+            continue;
+        }
+        let code = source.shipping_code();
+        let (stripped, literals) = split_literals(&code);
+        let mut record = |line: usize, snippet: &str| match allowed
+            .iter()
+            .position(|place| source.path == place.path)
+        {
+            Some(at) => used[at] = true,
+            None => wrong.push(format!(
+                "{}:{line}: unreviewed mask reference ({snippet})",
+                source.path
+            )),
+        };
+        for found in ident_pattern.find_iter(&stripped) {
+            let line = stripped[..found.start()].matches('\n').count() + 1;
+            record(line, found.as_str());
+        }
+        for (line, value) in &literals {
+            if value == "********" {
+                record(*line, "\"********\"");
+            }
+        }
+    }
+    for (place, matched) in allowed.iter().zip(used) {
+        if !matched && !place.reserved {
+            wrong.push(format!(
+                "{}: allowed to reference SECRET_MASK/resolve_on_save, but nothing there does; remove the entry ({})",
+                place.path, place.why
+            ));
+        }
+    }
+    wrong
+}
+
+/// Shipping code outside the audited resolver allowlist must not handle
+/// `SECRET_MASK`, `resolve_on_save`, or literal `"********"` ad hoc; secret
+/// resolution goes through `ConfigStore` (`SecretBinding`) or an audited
+/// origin-checked store.
+#[test]
+fn secret_mask_stays_in_audited_resolvers() {
+    let wrong = secret_mask_violations(&workspace_sources(), SECRET_MASK_ALLOWED);
+    assert!(
+        wrong.is_empty(),
+        "route masked secrets through ConfigStore::unmask/seal or add an origin-checked \
+         resolver to SECRET_MASK_ALLOWED:\n{}",
+        wrong.join("\n")
+    );
+
+    let bait = [
+        Source {
+            path: "acquire/src/bait.rs".to_owned(),
+            text: "\
+fn bad_const(k: &str) -> bool {
+    k == droppedneedle_kernel::runtime_config::SECRET_MASK
+}
+fn bad_lit(k: &str) -> bool {
+    k == \"********\"
+}
+fn bad_raw_lit(k: &str) -> bool {
+    k == r#\"********\"#
+}
+fn bad_resolver(k: &str) -> bool {
+    let _ = droppedneedle_kernel::runtime_config::mask::resolve_on_save(k, false);
+    false
+}
+fn inline_comment_ok(k: &str) -> bool {
+    let _ = k; // SECRET_MASK resolve_on_save \"********\"
+    /* SECRET_MASK resolve_on_save \"********\" */
+    false
+}
+#[cfg(test)]
+mod tests {
+    fn ok(k: &str) -> bool {
+        let _ = droppedneedle_kernel::runtime_config::mask::resolve_on_save(k, false);
+        k == droppedneedle_kernel::runtime_config::SECRET_MASK || k == \"********\"
+    }
+}
+"
+            .to_owned(),
+        },
+        Source {
+            path: "kernel/src/runtime_config/mask.rs".to_owned(),
+            text: "pub const SECRET_MASK: &str = \"********\";".to_owned(),
+        },
+    ];
+    let caught = secret_mask_violations(&bait, &SECRET_MASK_ALLOWED[..1]);
+    assert_eq!(
+        caught.len(),
+        4,
+        "expected all 4 shipping bait references caught and comments/#[cfg(test)] skipped: {caught:#?}"
+    );
+}

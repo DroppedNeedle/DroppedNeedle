@@ -42,19 +42,6 @@ pub fn resolve_on_save(incoming: &str, strip: bool) -> SaveResolution {
     }
 }
 
-/// The value a connection probe should test for one submitted secret:
-/// the stored plaintext when the mask came back, otherwise the submitted
-/// value under the same strip rule a save applies. Verify endpoints test
-/// what the form holds, so this is the save rule pointed at the stored
-/// plaintext instead of the stored ciphertext.
-#[must_use]
-pub fn resolve_for_probe(incoming: &str, strip: bool, stored_plain: &str) -> String {
-    match resolve_on_save(incoming, strip) {
-        SaveResolution::KeepStored => stored_plain.to_owned(),
-        SaveResolution::StoreNew(value) => value,
-    }
-}
-
 /// The masked display for one decrypted secret: the mask when set, empty
 /// when unset (so clients can tell unset apart from set).
 #[must_use]

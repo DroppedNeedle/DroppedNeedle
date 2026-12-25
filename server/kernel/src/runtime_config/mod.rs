@@ -27,11 +27,13 @@ pub mod sections;
 pub mod settings_error;
 pub mod sql;
 pub mod store;
+mod store_collections;
 
 pub use crypto::{Crypto, KeyOrigin};
 pub use error::ConfigError;
 pub use ingest::LegacyConfig;
 pub use mask::{Masked, SECRET_MASK};
+pub use origin::{KeepMode, ORIGIN_CHANGED_REASON, TargetOrigin, TargetOriginError};
 pub use plain::{Plain, PluginValues};
 pub use registry::{KNOWN_TOP_LEVEL_KEYS, Listed};
 pub use secret::Secret;

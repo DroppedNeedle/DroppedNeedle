@@ -91,8 +91,10 @@ impl Section for AdvancedSettings {
 impl SecretSection for AdvancedSettings {
     fn secret_fields(&mut self) -> Vec<SecretField<'_>> {
         vec![SecretField {
+            field: "audiodb_api_key",
             value: &mut self.audiodb_api_key,
             strip: false,
+            binding: SecretBinding::FixedHost,
         }]
     }
 }

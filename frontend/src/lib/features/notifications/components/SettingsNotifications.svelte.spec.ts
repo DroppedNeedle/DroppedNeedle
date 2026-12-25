@@ -65,7 +65,11 @@ describe('SettingsNotifications', () => {
 
 		// 1px amber warning note appears before saving.
 		await expect
-			.element(page.getByText(/Changing the ntfy server clears the saved access token/))
+			.element(
+				page.getByText(
+					/Changing the ntfy server requires clearing or re-entering any saved access token/
+				)
+			)
 			.toBeVisible();
 
 		await page.getByRole('button', { name: 'Test ntfy server' }).click();

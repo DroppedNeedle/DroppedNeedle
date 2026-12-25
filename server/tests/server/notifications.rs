@@ -216,7 +216,7 @@ async fn journey_settings_admin_crud_ssrf_and_live_tests() {
     assert_eq!(saved["settings"]["ntfy_token"], "********");
     assert_eq!(saved["paused_user_ntfy_count"], 0);
 
-    // 4b. Probing a different/unsaved ntfy host with SECRET_MASK must NOT leak stored ntfy_token.
+    // 4b. Probing a different/unsaved ntfy host with SECRET_MASK must fail closed 400 and never dial it.
     let (st, probe_other) = app
         .call(
             "POST",
@@ -230,12 +230,13 @@ async fn journey_settings_admin_crud_ssrf_and_live_tests() {
             })),
         )
         .await;
-    assert_eq!(st, StatusCode::OK, "{probe_other}");
-    assert_eq!(probe_other["ok"], true, "{probe_other}");
-    let other_posts = mock2.take_posts();
-    assert_eq!(other_posts.len(), 1);
+    assert_eq!(st, StatusCode::BAD_REQUEST, "{probe_other}");
+    assert_eq!(
+        probe_other["error"]["details"]["field"], "ntfy_token",
+        "{probe_other}"
+    );
     assert!(
-        !other_posts[0].headers.contains_key("authorization"),
+        mock2.take_posts().is_empty(),
         "stored ntfy_token must never be sent to an unsaved different host"
     );
 
@@ -477,7 +478,8 @@ async fn journey_settings_admin_crud_ssrf_and_live_tests() {
         .await
         .unwrap();
 
-    let (st, switched) = app
+    // Switching host with masked token fails closed 400 without pausing Alice or sweeping outbox.
+    let (st, refused) = app
         .call(
             "PUT",
             "/api/v3/settings/notifications",
@@ -487,6 +489,31 @@ async fn journey_settings_admin_crud_ssrf_and_live_tests() {
                 "ntfy_server": format!("http://127.0.0.1:{port2}"),
                 "ntfy_allow_lan": true,
                 "ntfy_token": "********",
+            })),
+        )
+        .await;
+    assert_eq!(st, StatusCode::BAD_REQUEST, "{refused}");
+    assert_eq!(
+        refused["error"]["details"]["field"], "ntfy_token",
+        "{refused}"
+    );
+    let (st, alice_untouched) = app
+        .call("GET", "/api/v3/me/notifications", &alice_h, None)
+        .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(alice_untouched["ntfy"]["enabled"], true);
+
+    // Explicitly clearing the token allows switching host, pauses user ntfy, and sweeps outbox.
+    let (st, switched) = app
+        .call(
+            "PUT",
+            "/api/v3/settings/notifications",
+            &admin_h,
+            Some(json!({
+                "enabled": true,
+                "ntfy_server": format!("http://127.0.0.1:{port2}"),
+                "ntfy_allow_lan": true,
+                "ntfy_token": "",
             })),
         )
         .await;
@@ -1597,5 +1624,254 @@ async fn journey_acquire_transactional_event_hooks() {
     assert_eq!(count_outbox(&admin_target_id, "import_held"), 1);
 
     handle.abort();
+    app.stop().await;
+}
+
+#[tokio::test]
+async fn ntfy_and_webhook_refuse_masked_secret_on_origin_change() {
+    let (port1, mock1, h1) = start_mock_receiver().await;
+    let (port2, mock2, h2) = start_mock_receiver().await;
+    let app = TestApp::start_configured("notify-origin-guard", |c| c.with_test_hooks()).await;
+    let admin = app.login_admin().await;
+    let admin_h = [("authorization", admin.as_str())];
+    let alice = app.login_user("alice").await;
+    let alice_h = [("authorization", alice.authorization.as_str())];
+
+    let ntfy_secret = "tok-ntfy-origin-secret";
+    let (st, saved) = app
+        .call(
+            "PUT",
+            "/api/v3/settings/notifications",
+            &admin_h,
+            Some(json!({
+                "enabled": true,
+                "ntfy_server": format!("http://127.0.0.1:{port1}"),
+                "ntfy_allow_lan": true,
+                "ntfy_token": ntfy_secret,
+            })),
+        )
+        .await;
+    assert_eq!(st, StatusCode::OK, "{saved}");
+
+    // Configure Alice's ntfy target and enqueue an outbox row.
+    let (st, view) = app
+        .call(
+            "PUT",
+            "/api/v3/me/notifications/targets/ntfy",
+            &alice_h,
+            Some(json!({ "ntfy_topic": "alice-origin-topic" })),
+        )
+        .await;
+    assert_eq!(st, StatusCode::OK, "{view}");
+    let sink = app.state().notifications.sink();
+    let uid = alice.user_id.clone();
+    app.state()
+        .library
+        .db
+        .write(Lane::Foreground, "test.enqueue_origin_guard", move |tx| {
+            sink.record(
+                tx,
+                NotificationEvent {
+                    kind: NotificationEventKind::RequestReady,
+                    audience: NotificationAudience::Users(vec![uid]),
+                    dedupe_key: "origin-guard-row".to_owned(),
+                    payload: NotificationPayload {
+                        artist: Some("Sun Ra".to_owned()),
+                        title: Some("Lanquidity".to_owned()),
+                        ..Default::default()
+                    },
+                },
+            )
+        })
+        .await
+        .unwrap();
+
+    // Cross-origin ntfy probe with mask (and padded mask) must fail closed 400 with 0 hits on port2.
+    for masked in ["********", "  ********  "] {
+        let (st, err) = app
+            .call(
+                "POST",
+                "/api/v3/settings/notifications/test",
+                &admin_h,
+                Some(json!({
+                    "ntfy_server": format!("http://127.0.0.1:{port2}"),
+                    "ntfy_allow_lan": true,
+                    "ntfy_token": masked,
+                    "topic": "probe-topic",
+                })),
+            )
+            .await;
+        assert_eq!(st, StatusCode::BAD_REQUEST, "{err}");
+        assert_eq!(err["error"]["details"]["field"], "ntfy_token", "{err}");
+        assert!(!err.to_string().contains(ntfy_secret));
+        assert!(!err.to_string().contains(&port2.to_string()));
+    }
+    assert!(
+        mock2.take_posts().is_empty(),
+        "attacker ntfy host must receive zero HTTP requests"
+    );
+
+    // Cross-origin ntfy save with mask must fail closed 400 and NEVER pause Alice's target or sweep outbox.
+    let (st, err) = app
+        .call(
+            "PUT",
+            "/api/v3/settings/notifications",
+            &admin_h,
+            Some(json!({
+                "enabled": true,
+                "ntfy_server": format!("http://127.0.0.1:{port2}"),
+                "ntfy_allow_lan": true,
+                "ntfy_token": "********",
+            })),
+        )
+        .await;
+    assert_eq!(st, StatusCode::BAD_REQUEST, "{err}");
+    assert_eq!(err["error"]["details"]["field"], "ntfy_token", "{err}");
+    let (st, alice_view) = app
+        .call("GET", "/api/v3/me/notifications", &alice_h, None)
+        .await;
+    assert_eq!(st, StatusCode::OK, "{alice_view}");
+    assert_eq!(
+        alice_view["ntfy"]["enabled"], true,
+        "rejected 400 save must not pause user ntfy targets"
+    );
+    let outbox_rows: i64 = app
+        .db()
+        .query_row("SELECT COUNT(*) FROM app_notification_outbox", [], |r| {
+            r.get(0)
+        })
+        .unwrap();
+    assert_eq!(
+        outbox_rows, 1,
+        "rejected 400 save must not sweep pending ntfy outbox"
+    );
+
+    // Same-origin ntfy probe with mask succeeds and sends the stored Bearer token.
+    app.state().auth.limits.reset();
+    let (st, ok_probe) = app
+        .call(
+            "POST",
+            "/api/v3/settings/notifications/test",
+            &admin_h,
+            Some(json!({
+                "ntfy_server": format!("http://127.0.0.1:{port1}/"),
+                "ntfy_allow_lan": true,
+                "ntfy_token": "********",
+                "topic": "same-origin",
+            })),
+        )
+        .await;
+    assert_eq!(st, StatusCode::OK, "{ok_probe}");
+    assert_eq!(ok_probe["ok"], true, "{ok_probe}");
+    let posts = mock1.take_posts();
+    assert_eq!(posts.len(), 1);
+    assert_eq!(
+        posts[0].headers.get(header::AUTHORIZATION).unwrap(),
+        &format!("Bearer {ntfy_secret}")
+    );
+
+    // Admin webhook: cross-origin URL update with masked signing secret must fail closed 400.
+    let hook_secret = "hmac-origin-secret-1";
+    let (st, created) = app
+        .call(
+            "POST",
+            "/api/v3/admin/notifications",
+            &admin_h,
+            Some(json!({
+                "name": "Signed Hook",
+                "kind": "webhook",
+                "url": format!("http://127.0.0.1:{port1}/ops"),
+                "secret": hook_secret,
+                "allow_lan": true,
+                "enabled": true,
+                "events": { "approval_waiting": true, "import_held": false, "album_upgraded": false }
+            })),
+        )
+        .await;
+    assert_eq!(st, StatusCode::CREATED, "{created}");
+    let hook_id = created["id"].as_str().unwrap().to_owned();
+
+    let (st, err) = app
+        .call(
+            "PUT",
+            &format!("/api/v3/admin/notifications/{hook_id}"),
+            &admin_h,
+            Some(json!({
+                "name": "Signed Hook",
+                "kind": "webhook",
+                "url": format!("http://127.0.0.1:{port2}/steal"),
+                "secret": "********",
+                "allow_lan": true,
+                "enabled": true,
+                "events": { "approval_waiting": true, "import_held": false, "album_upgraded": false }
+            })),
+        )
+        .await;
+    assert_eq!(st, StatusCode::BAD_REQUEST, "{err}");
+    assert_eq!(err["error"]["details"]["field"], "secret", "{err}");
+    assert!(!err.to_string().contains(hook_secret));
+    assert!(!err.to_string().contains(&port2.to_string()));
+
+    // Same-origin webhook path update with masked secret succeeds and preserves HMAC signing.
+    let (st, updated) = app
+        .call(
+            "PUT",
+            &format!("/api/v3/admin/notifications/{hook_id}"),
+            &admin_h,
+            Some(json!({
+                "name": "Signed Hook",
+                "kind": "webhook",
+                "url": format!("http://127.0.0.1:{port1}/ops-v2"),
+                "secret": "********",
+                "allow_lan": true,
+                "enabled": true,
+                "events": { "approval_waiting": true, "import_held": false, "album_upgraded": false }
+            })),
+        )
+        .await;
+    assert_eq!(st, StatusCode::OK, "{updated}");
+    assert_eq!(updated["has_secret"], true);
+
+    let (st, test_hook) = app
+        .call(
+            "POST",
+            &format!("/api/v3/admin/notifications/test/{hook_id}"),
+            &admin_h,
+            None,
+        )
+        .await;
+    assert_eq!(st, StatusCode::OK, "{test_hook}");
+    assert_eq!(test_hook["ok"], true, "{test_hook}");
+    let hook_posts = mock1.take_posts();
+    assert_eq!(hook_posts.len(), 1);
+    assert_eq!(hook_posts[0].path, "/ops-v2");
+    assert!(
+        hook_posts[0]
+            .headers
+            .contains_key("x-droppedneedle-signature")
+    );
+
+    // Cross-origin webhook update clearing the secret succeeds.
+    let (st, moved) = app
+        .call(
+            "PUT",
+            &format!("/api/v3/admin/notifications/{hook_id}"),
+            &admin_h,
+            Some(json!({
+                "name": "Signed Hook",
+                "kind": "webhook",
+                "url": format!("http://127.0.0.1:{port2}/moved"),
+                "secret": "",
+                "allow_lan": true,
+                "enabled": true,
+                "events": { "approval_waiting": true, "import_held": false, "album_upgraded": false }
+            })),
+        )
+        .await;
+    assert_eq!(st, StatusCode::OK, "{moved}");
+    assert_eq!(moved["has_secret"], false);
+
+    h1.abort();
+    h2.abort();
     app.stop().await;
 }

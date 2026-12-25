@@ -88,6 +88,24 @@ async fn start_mock_upstream() -> (
             ),
         )
         .route(
+            "/@artist.json",
+            get(
+                |State(st): State<MockState>, headers: HeaderMap| async move {
+                    let n = st.hits.fetch_add(1, Ordering::SeqCst) + 1;
+                    let token = headers
+                        .get("x-feed-token")
+                        .and_then(|v| v.to_str().ok())
+                        .map(str::to_owned);
+                    *st.last_token.lock().unwrap() = token;
+                    (
+                        StatusCode::OK,
+                        [(header::CONTENT_TYPE, "application/json")],
+                        json!({ "ok": true, "hit": n, "path": "@artist" }).to_string(),
+                    )
+                },
+            ),
+        )
+        .route(
             "/slow-coalesce",
             get(|State(st): State<MockState>| async move {
                 let n = st.hits.fetch_add(1, Ordering::SeqCst) + 1;
@@ -990,4 +1008,153 @@ async fn singleflight_coalescing_cache_invalidation_and_member_visibility() {
 
     h1.abort();
     h2.abort();
+}
+
+#[tokio::test]
+async fn test_and_update_refuse_masked_header_on_origin_change() {
+    let app = TestApp::start("card-feeds-origin").await;
+    let admin = app.login_admin().await;
+    let (port, mock, h1, h2) = start_mock_upstream().await;
+    let secret = "feed-origin-secret-42";
+    let legit_url = format!("http://127.0.0.1:{port}/json");
+    let attacker_url = format!("http://127.0.0.1:{}/leak", mock.other_port);
+
+    let (status, created) = app
+        .call(
+            "POST",
+            ADMIN_FEEDS,
+            &[("authorization", &admin)],
+            Some(json!({
+                "slug": "origin-feed",
+                "description": "Origin pinned feed",
+                "url": legit_url,
+                "format": "json",
+                "header_name": "X-Feed-Token",
+                "header_value": secret,
+                "cache_ttl_seconds": 120,
+                "allow_lan": true,
+                "allow_members": false
+            })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{created}");
+
+    // Cross-origin test probe with masked header must fail closed 400 and send 0 requests to attacker.
+    let (status, bad_test) = app
+        .call(
+            "POST",
+            TEST_FEED,
+            &[("authorization", &admin)],
+            Some(json!({
+                "slug": "origin-feed",
+                "url": attacker_url,
+                "format": "json",
+                "header_name": "X-Feed-Token",
+                "header_value": "********",
+                "allow_lan": true
+            })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{bad_test}");
+    assert_eq!(bad_test["error"]["code"], "INVALID_FEED", "{bad_test}");
+    assert_eq!(
+        bad_test["error"]["details"]["field"], "header_value",
+        "{bad_test}"
+    );
+    assert!(!bad_test.to_string().contains(secret));
+    assert!(!bad_test.to_string().contains(&mock.other_port.to_string()));
+    assert_eq!(
+        mock.other_hits.load(Ordering::SeqCst),
+        0,
+        "attacker feed listener must receive zero requests"
+    );
+
+    // Cross-origin PUT with masked header must fail closed 400 and leave stored feed intact.
+    let (status, bad_put) = app
+        .call(
+            "PUT",
+            &format!("{ADMIN_FEEDS}/origin-feed"),
+            &[("authorization", &admin)],
+            Some(json!({
+                "description": "Rebound feed",
+                "url": attacker_url,
+                "format": "json",
+                "header_name": "X-Feed-Token",
+                "header_value": "********",
+                "cache_ttl_seconds": 120,
+                "allow_lan": true,
+                "allow_members": false
+            })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{bad_put}");
+    assert_eq!(bad_put["error"]["code"], "INVALID_FEED", "{bad_put}");
+    assert_eq!(
+        bad_put["error"]["details"]["field"], "header_value",
+        "{bad_put}"
+    );
+
+    // Same-origin path edit containing `@` in path (e.g. Mastodon RSS) keeps masked header on PUT + test.
+    let at_path_url = format!("http://127.0.0.1:{port}/@artist.json");
+    let (status, ok_put) = app
+        .call(
+            "PUT",
+            &format!("{ADMIN_FEEDS}/origin-feed"),
+            &[("authorization", &admin)],
+            Some(json!({
+                "description": "Same origin with @ path",
+                "url": at_path_url,
+                "format": "json",
+                "header_name": "X-Feed-Token",
+                "header_value": "********",
+                "cache_ttl_seconds": 120,
+                "allow_lan": true,
+                "allow_members": false
+            })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{ok_put}");
+
+    let (status, ok_test) = app
+        .call(
+            "POST",
+            TEST_FEED,
+            &[("authorization", &admin)],
+            Some(json!({
+                "slug": "origin-feed",
+                "url": at_path_url,
+                "format": "json",
+                "header_name": "X-Feed-Token",
+                "header_value": "********",
+                "allow_lan": true
+            })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{ok_test}");
+    assert_eq!(ok_test["ok"], true, "{ok_test}");
+    assert_eq!(mock.last_token.lock().unwrap().as_deref(), Some(secret));
+
+    // Changing origin with a fresh plaintext header succeeds.
+    let (status, replaced) = app
+        .call(
+            "PUT",
+            &format!("{ADMIN_FEEDS}/origin-feed"),
+            &[("authorization", &admin)],
+            Some(json!({
+                "description": "Moved with new key",
+                "url": attacker_url,
+                "format": "json",
+                "header_name": "X-Feed-Token",
+                "header_value": "fresh-feed-token",
+                "cache_ttl_seconds": 120,
+                "allow_lan": true,
+                "allow_members": false
+            })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{replaced}");
+
+    h1.abort();
+    h2.abort();
+    app.stop().await;
 }

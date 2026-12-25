@@ -7,7 +7,7 @@ use std::sync::Arc;
 use droppedneedle_kernel::clock::Clock;
 use droppedneedle_kernel::db::time::Millis;
 use droppedneedle_kernel::db::{Db, DbError, Lane};
-use droppedneedle_kernel::runtime_config::Crypto;
+use droppedneedle_kernel::runtime_config::{Crypto, KeepMode, TargetOrigin};
 use rusqlite::{OptionalExtension as _, params};
 
 use super::models::{HeaderInput, MAX_CARD_FEEDS, ValidatedFeedConfig, ViewerCardFeedItem};
@@ -63,6 +63,8 @@ pub enum FeedStoreError {
     MissingStoredHeader,
     #[error("cannot keep masked header value when changing the header name")]
     HeaderNameChangedWithMask,
+    #[error("cannot keep masked header value when changing the feed origin")]
+    OriginChangedWithMask,
     #[error("feed secret encryption failed: {0}")]
     Crypto(String),
     #[error("feed store error: {0}")]
@@ -283,6 +285,8 @@ impl FeedStore {
                         if !existing.header_name.eq_ignore_ascii_case(&name) {
                             return Err(FeedStoreError::HeaderNameChangedWithMask);
                         }
+                        TargetOrigin::check_masked_keep(&existing.url, &config.url, KeepMode::Save)
+                            .map_err(|_| FeedStoreError::OriginChangedWithMask)?;
                         (name, existing.header_value_ciphertext)
                     }
                     HeaderInput::Plaintext { name, .. } => {
