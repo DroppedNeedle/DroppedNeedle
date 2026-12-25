@@ -16,7 +16,7 @@ use super::sql;
 use crate::db::{AcquireDb, ms_from_secs_f64 as ms, secs_f64_from_ms as secs};
 use crate::held::store::{EntryOrigin, GroupKey, HeldRows, NewEntry, NewFile};
 use crate::reason::Reason;
-use droppedneedle_library::holdings::Holder;
+use droppedneedle_library::holdings::{Holder, Wants};
 use serde::Serialize;
 use utoipa::ToSchema;
 
@@ -167,6 +167,8 @@ impl JobRecord {
                 user_id: user_id.clone(),
                 approval: false,
                 asked_at: (self.created_at * 1000.0).round() as i64,
+                wants: Wants::Songs,
+                pressed_at: None,
             }],
             _ => Vec::new(),
         }

@@ -25,6 +25,7 @@ vi.mock('$lib/features/player/state/player.svelte', () => ({
 		isPlaying: false,
 		nowPlaying: null,
 		currentQueueItem: null,
+		playQueue: vi.fn(),
 		playMultipleNext: vi.fn(),
 		addMultipleToQueue: vi.fn(),
 		dropTracks: vi.fn()
@@ -37,6 +38,7 @@ import AlbumPage from '$lib/features/album/components/ProviderAlbumPage.svelte';
 import AlbumRoute from './+page.svelte';
 import type { Album } from '$lib/features/album/queries/types';
 import { authStore } from '$lib/stores/authStore.svelte';
+import { playerStore } from '$lib/features/player/state/player.svelte';
 import { AppearanceQueryKeyFactory, HomeQueryKeyFactory } from '$lib/queries/featureKeys';
 import { setQueryDataWithPersister } from '$lib/queries/QueryClient';
 import { STALE_DEFAULT } from '$lib/queries/staleTime';
@@ -585,6 +587,33 @@ describe('album detail page track removal', () => {
 		await vi.waitFor(() => expect(api.calls(matchRoute).length).toBe(before + 1));
 	});
 
+	it('asks an admin whether to remove a file someone else has, and tells a curator', async () => {
+		const refusal = 'Someone else has this music in their library, so nothing was removed.';
+		api.use({
+			[removeRoute]: ({ params, query }) =>
+				query.get('for_everyone') === 'true'
+					? removed(params.id)
+					: apiError(409, 'OTHERS_HAVE_IT', refusal)
+		});
+		signIn('trusted');
+		const curators = await renderPage();
+		await openRemoveFileDialog();
+		await page.getByRole('dialog').getByRole('button', { name: 'Remove', exact: true }).click();
+		await expect.element(page.getByRole('alert')).toHaveTextContent(refusal);
+		expect(page.getByRole('button', { name: 'Remove for everyone' }).elements()).toHaveLength(0);
+		curators.unmount();
+
+		signIn('admin');
+		await renderPage();
+		await openRemoveFileDialog();
+		await page.getByRole('dialog').getByRole('button', { name: 'Remove', exact: true }).click();
+		await expect
+			.element(page.getByRole('alert'))
+			.toHaveTextContent('Someone else has this in their library. Remove it for everyone?');
+		await page.getByRole('button', { name: 'Remove for everyone' }).click();
+		await expect.element(page.getByRole('dialog')).not.toBeInTheDocument();
+	});
+
 	it('drops the dialog on navigation and never refetches the old album', async () => {
 		const view = await renderPage();
 		await openRemoveFileDialog();
@@ -606,6 +635,58 @@ describe('album detail page track removal', () => {
 		finishRemoval();
 		await vi.waitFor(() => expect(view.client.isMutating()).toBe(0));
 		expect(oldAlbumReads()).toBe(before);
+	});
+});
+
+describe('a matched album they have a part of', () => {
+	it('marks a song they lack, adds it alone, and plays only theirs', async () => {
+		const tracks = songs.map((_, i) => ({
+			...localTrack(i, localAlbumId),
+			place: i === 1 ? ('on_server' as const) : ('yours' as const),
+			below_cutoff: false,
+			current_tier: 'lossless'
+		}));
+		status = (id) =>
+			id === albumId
+				? { album_id: localAlbumId, in_library: true, place: 'yours', track_count: 4, tracks }
+				: notHeld(id);
+		api.use({
+			'GET /api/v3/library/albums/{id}': { ...localAlbum(), mine_track_count: 3 },
+			'GET /api/v3/library/albums/match/{mbid}': {
+				items: tracks,
+				total: 4,
+				offset: 0,
+				limit: 500,
+				verified_track_ids: []
+			},
+			'POST /api/v3/me/library/tracks': { tracks: [{ id: 'file-1', place: 'yours' }] },
+			'DELETE /api/v3/me/library/tracks': { tracks: [{ id: 'file-2', place: 'on_server' }] }
+		});
+		const played = vi.mocked(playerStore.playQueue);
+		played.mockClear();
+		const playedIds = () => played.mock.calls.at(-1)?.[0].map((item) => item.trackSourceId);
+		await renderPage();
+
+		await expect.element(page.getByText(/In your library · 3 of 4 songs/)).toBeVisible();
+		await page.getByRole('button', { name: 'Play', exact: true }).first().click();
+		expect(playedIds()).toEqual(['file-0', 'file-2', 'file-3']);
+
+		const lacked = trackRow('Circumambient');
+		await expect.element(lacked.getByText('On the server')).toBeVisible();
+		await lacked.getByRole('button', { name: 'Play local file' }).click();
+		expect(playedIds()).toEqual(['file-0', 'file-1', 'file-2', 'file-3']);
+		expect(played.mock.calls.at(-1)?.[1]).toBe(1);
+
+		await lacked.getByRole('button', { name: 'Add Circumambient to your library' }).click();
+		await expect
+			.poll(() => api.calls('POST /api/v3/me/library/tracks').map((call) => call.body))
+			.toEqual([{ track_ids: ['file-1'] }]);
+
+		await trackRow('Ambrosia').getByLabelText('More actions').click();
+		await page.getByRole('menuitem', { name: 'Remove from my library' }).click();
+		await expect
+			.poll(() => api.calls('DELETE /api/v3/me/library/tracks').map((call) => call.body))
+			.toEqual([{ track_ids: ['file-2'] }]);
 	});
 });
 

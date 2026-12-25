@@ -215,6 +215,10 @@ pub struct LibraryAddsItem {
     pub cover_url: String,
     /// When they asked (RFC 3339).
     pub asked_at: String,
+    /// How many single songs of it they asked for; absent for the whole
+    /// album.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub songs: Option<u32>,
 }
 
 /// One person's asks to add albums the server holds ("Add from the

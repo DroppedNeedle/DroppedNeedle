@@ -177,12 +177,20 @@ impl SoundIndex {
         &self.artists[track.artist_idx as usize].key
     }
 
-    /// O(1) first analysed track id for `album_idx` by `(disc, track, id)`.
+    /// The first analysed track id of `album_idx` by `(disc, track, id)` that
+    /// `allow` permits: O(1) but for a caller who does not see that song.
     #[inline]
     #[must_use]
-    pub fn album_sample_track_id(&self, album_idx: u32) -> Option<&str> {
+    pub fn album_sample_track_id(&self, album_idx: u32, allow: &AlbumAllow) -> Option<&str> {
         let pos = self.albums.get(album_idx as usize)?.sample_track_pos? as usize;
-        self.tracks.get(pos).map(|t| t.track_id.as_str())
+        let sample = self.tracks.get(pos)?;
+        if allow.allows_track(sample) {
+            return Some(&sample.track_id);
+        }
+        self.tracks
+            .iter()
+            .find(|track| track.album_idx == album_idx && allow.allows_track(track))
+            .map(|track| track.track_id.as_str())
     }
 
     /// Ordered hit-share curated tags for `album_idx` matching `album_curated_mask`.
@@ -362,7 +370,7 @@ impl SoundIndex {
             return Some(Vec::new());
         }
         let nearest = (0..self.tracks.len())
-            .filter(|&at| at != seed_at && allow.allows(self.tracks[at].album_idx))
+            .filter(|&at| at != seed_at && allow.allows_track(&self.tracks[at]))
             .map(|at| (self.between_indices(seed_at, at), at))
             .collect();
         Some(self.listed(nearest, Some(seed_at), n, skip))
@@ -411,7 +419,7 @@ impl SoundIndex {
         }
         let centre: Vec<f32> = centre.iter().map(|value| (value / norm) as f32).collect();
         let nearest = (0..self.tracks.len())
-            .filter(|&at| allow.allows(self.tracks[at].album_idx))
+            .filter(|&at| allow.allows_track(&self.tracks[at]))
             .map(|at| {
                 let dot: f32 = centre.iter().zip(self.vector(at)).map(|(x, y)| x * y).sum();
                 ((1.0 - dot).max(0.0), at)
@@ -656,7 +664,7 @@ impl SoundIndex {
         let mut counts = [0u32; 14];
         let mut matching = 0u32;
         for track in &self.tracks {
-            if !allow.allows(track.album_idx) {
+            if !allow.allows_track(track) {
                 continue;
             }
             if (track.curated_mask & selected_mask) != selected_mask {
@@ -699,7 +707,7 @@ impl SoundIndex {
         let inv_k = 1.0 / selected.len() as f32;
         let mut scored: Vec<(f32, usize)> = Vec::new();
         for (at, track) in self.tracks.iter().enumerate() {
-            if !allow.allows(track.album_idx)
+            if !allow.allows_track(track)
                 || (track.curated_mask & selected_mask) != selected_mask
                 || skip_rested.contains(&track.track_id)
             {

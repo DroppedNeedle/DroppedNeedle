@@ -44,6 +44,7 @@ impl Seen {
         match self.mine_rule() {
             MineRule::Everything => Keep::Everything,
             MineRule::WalkWhole | MineRule::WalkOwn => Keep::Mine,
+            MineRule::WalkWholeSongs | MineRule::WalkOwnSongs => Keep::MineSongs,
         }
     }
 
@@ -53,9 +54,13 @@ impl Seen {
     pub(crate) fn mine_rule(&self) -> MineRule {
         match self.rule {
             ViewRule::Everything => MineRule::Everything,
-            ViewRule::Mine if self.view.whole => MineRule::WalkWhole,
-            ViewRule::Mine => MineRule::WalkOwn,
-            ViewRule::NotMine | ViewRule::Nobody => {
+            ViewRule::Mine => match (self.view.whole, self.by_song()) {
+                (true, false) => MineRule::WalkWhole,
+                (false, false) => MineRule::WalkOwn,
+                (true, true) => MineRule::WalkWholeSongs,
+                (false, true) => MineRule::WalkOwnSongs,
+            },
+            ViewRule::NotMine | ViewRule::Nobody | ViewRule::MineSongs | ViewRule::NotMineSongs => {
                 debug_assert!(
                     false,
                     "reads outside the lists keep only a person's own library"
@@ -70,15 +75,17 @@ impl Seen {
     pub(crate) fn mine_album_filter(&self, conn: &Connection) -> rusqlite::Result<MineAlbumFilter> {
         match self.mine_rule() {
             MineRule::Everything => Ok(MineAlbumFilter::Everything),
-            MineRule::WalkOwn if self.is_empty() => Ok(MineAlbumFilter::Empty),
-            MineRule::WalkWhole => Ok(MineAlbumFilter::Hidden(
+            MineRule::WalkOwn | MineRule::WalkOwnSongs if self.is_empty() => {
+                Ok(MineAlbumFilter::Empty)
+            }
+            MineRule::WalkWhole | MineRule::WalkWholeSongs => Ok(MineAlbumFilter::Hidden(
                 self.rows(conn, super::sql::VIEW_HIDDEN_ALBUM_IDS.text(), &[], |row| {
                     row.get::<_, String>(0)
                 })?
                 .into_iter()
                 .collect(),
             )),
-            MineRule::WalkOwn => Ok(MineAlbumFilter::Members(
+            MineRule::WalkOwn | MineRule::WalkOwnSongs => Ok(MineAlbumFilter::Members(
                 self.rows(conn, super::sql::VIEW_MEMBER_ALBUM_IDS.text(), &[], |row| {
                     row.get::<_, String>(0)
                 })?

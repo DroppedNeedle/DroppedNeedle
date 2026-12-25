@@ -13,17 +13,18 @@ import {
 	libraryPlacesChanged,
 	requestsChanged
 } from '$lib/queries/effects';
-import { bulkPlaceToast, placeToast } from '../state/place';
+import { bulkPlaceToast, placeToast, songsToast } from '../state/place';
 import { LibraryQueryKeyFactory } from './LibraryQueryKeyFactory';
 
-// A person's own library: Add and Remove act on albums the server holds,
-// by local album id. Nothing downloads and no file moves. And the admin's
-// picker of who has an album.
+// A person's own library: Add and Remove act on albums and songs the server
+// holds, by local id. No file moves. And the admin's picker of who has an
+// album.
 
 export type AlbumPerson = components['schemas']['AlbumPerson'];
 export type AlbumSelectionFilter = components['schemas']['AlbumSelectionFilter'];
 
 const LIBRARY_CHUNK = 100;
+const SONG_CHUNK = 500;
 
 async function addAlbums(albumIds: string[]) {
 	if (albumIds.length <= LIBRARY_CHUNK) {
@@ -39,15 +40,44 @@ async function addAlbums(albumIds: string[]) {
 	return { albums };
 }
 
+async function addSongs(trackIds: string[]) {
+	const tracks: components['schemas']['TrackPlace'][] = [];
+	for (let i = 0; i < trackIds.length; i += SONG_CHUNK) {
+		const res = await api.v3.POST(v3('/api/v3/me/library/tracks'), {
+			track_ids: trackIds.slice(i, i + SONG_CHUNK)
+		});
+		tracks.push(...res.tracks);
+	}
+	return { tracks };
+}
+
 /** Add albums the server holds to the caller's library, or ask to when their adds wait. */
 export const createAddToLibraryMutation = () =>
 	createAppMutation(() => ({
 		mutationFn: (albumIds: string[]) => addAlbums(albumIds),
-		onSuccess: (data) => toastStore.show(placeToast(data.albums.map((album) => album.place))),
+		// A restricted person's add waits, though an album they have a part of stays theirs.
+		onSuccess: (data) =>
+			toastStore.show(
+				placeToast(
+					data.albums.map(({ place }) =>
+						place === 'yours' && authStore.restricted ? 'waiting' : place
+					)
+				)
+			),
 		onError: (err) =>
 			toastStore.show({ message: errorMessage(err, "Couldn't add that."), type: 'error' }),
 		// What a partly held album lacks is requested.
 		effects: () => [libraryPlacesChanged(authStore.user?.id), requestsChanged(authStore.user?.id)]
+	}));
+
+/** Add only these songs to the caller's library, or ask to when their adds wait. Nothing downloads. */
+export const createAddSongsToLibraryMutation = () =>
+	createAppMutation(() => ({
+		mutationFn: (trackIds: string[]) => addSongs(trackIds),
+		onSuccess: (data) => toastStore.show(songsToast(data.tracks.map((track) => track.place))),
+		onError: (err) =>
+			toastStore.show({ message: errorMessage(err, "Couldn't add that."), type: 'error' }),
+		effects: () => [libraryPlacesChanged(authStore.user?.id)]
 	}));
 
 /** Bulk-add every matching unowned album on the server (minus optional exclusions). */
@@ -68,37 +98,62 @@ export const createAddMyLibraryFromViewMutation = () =>
 	}));
 
 /**
+ * Says what a Remove did. Its Undo puts back what went, except for a
+ * restricted person's Remove: adding it back would be a new ask, so they
+ * confirm first and get no Undo.
+ */
+function showRemoved(cancel: boolean | undefined, undo: (() => Promise<unknown>) | null) {
+	toastStore.show({
+		message: cancel ? 'Ask cancelled.' : 'Removed from your library.',
+		type: 'info',
+		action:
+			undo === null || (!cancel && authStore.restricted)
+				? undefined
+				: {
+						label: 'Undo',
+						run: () =>
+							undo().then(
+								() => applyEffects(libraryPlacesChanged(authStore.user?.id)),
+								(err: unknown) =>
+									toastStore.show({
+										message: errorMessage(err, "Couldn't undo that."),
+										type: 'error'
+									})
+							)
+					}
+	});
+}
+
+const removeFailed = (err: unknown) =>
+	toastStore.show({ message: errorMessage(err, "Couldn't remove that."), type: 'error' });
+
+/**
  * Take albums out of the caller's library, or cancel an ask still waiting
- * (`cancel`). The toast's Undo adds them back, except for a restricted
- * person's Remove: adding it back would be a new ask, so they confirm first
- * and get no Undo.
+ * (`cancel`). Undo sends back what the server answered they had: adding the
+ * albums again would bring songs they had left out.
  */
 export const createRemoveFromLibraryMutation = () =>
 	createAppMutation(() => ({
 		mutationFn: (vars: { albumIds: string[]; cancel?: boolean }) =>
 			api.v3.DELETE(v3('/api/v3/me/library/albums'), { album_ids: vars.albumIds }),
-		onSuccess: (_data, vars) =>
-			toastStore.show({
-				message: vars.cancel ? 'Ask cancelled.' : 'Removed from your library.',
-				type: 'info',
-				action:
-					!vars.cancel && authStore.restricted
-						? undefined
-						: {
-								label: 'Undo',
-								run: () =>
-									addAlbums(vars.albumIds).then(
-										() => applyEffects(libraryPlacesChanged(authStore.user?.id)),
-										(err: unknown) =>
-											toastStore.show({
-												message: errorMessage(err, "Couldn't undo that."),
-												type: 'error'
-											})
-									)
-							}
-			}),
-		onError: (err) =>
-			toastStore.show({ message: errorMessage(err, "Couldn't remove that."), type: 'error' }),
+		onSuccess: ({ removed }, vars) =>
+			showRemoved(
+				vars.cancel,
+				removed.length > 0
+					? () => api.v3.POST(v3('/api/v3/me/library/restore'), { albums: removed })
+					: null
+			),
+		onError: removeFailed,
+		effects: () => [libraryPlacesChanged(authStore.user?.id)]
+	}));
+
+/** Take single songs out of the caller's library, or cancel an ask for them (`cancel`). */
+export const createRemoveSongsFromLibraryMutation = () =>
+	createAppMutation(() => ({
+		mutationFn: (vars: { trackIds: string[]; cancel?: boolean }) =>
+			api.v3.DELETE(v3('/api/v3/me/library/tracks'), { track_ids: vars.trackIds }),
+		onSuccess: (_data, vars) => showRemoved(vars.cancel, () => addSongs(vars.trackIds)),
+		onError: removeFailed,
 		effects: () => [libraryPlacesChanged(authStore.user?.id)]
 	}));
 

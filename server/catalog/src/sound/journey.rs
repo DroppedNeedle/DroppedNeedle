@@ -45,7 +45,7 @@ pub(super) async fn journey(
             let from_track = index.track(&from_owned)?;
             let to_track = index.track(&to_owned)?;
             if scope == SoundViewScope::Mine
-                && (!allow.allows(from_track.album_idx) || !allow.allows(to_track.album_idx))
+                && (!allow.allows_track(from_track) || !allow.allows_track(to_track))
             {
                 return None;
             }

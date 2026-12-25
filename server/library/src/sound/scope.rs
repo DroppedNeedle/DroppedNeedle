@@ -3,7 +3,8 @@
 //! [`AlbumAllow`] packs a caller's visible albums into a compact bitset
 //! (`1.25 KB` at 10,000 albums) indexed by `SoundTrack::album_idx`, evaluated
 //! BEFORE any cosine dot product so small `Keep::Mine` libraries are never
-//! starved by `CUT_OFF` or top-N truncation.
+//! starved by `CUT_OFF` or top-N truncation. Someone who took out or lacks
+//! single songs carries those songs beside it ([`AlbumAllow::allows_track`]).
 
 use std::collections::{HashMap, HashSet};
 
@@ -12,6 +13,7 @@ use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 
+use super::models::SoundTrack;
 use super::search::SoundIndex;
 use super::sql;
 use crate::holdings::sql::Keep;
@@ -37,6 +39,11 @@ pub enum AlbumAllow {
     Empty,
     /// Bitset indexed by `SoundTrack::album_idx` (`u32`).
     Mask(Vec<u64>),
+    /// `albums`, less the songs of them the caller does not see one by one.
+    Songs {
+        albums: Box<Self>,
+        hidden: HashSet<String>,
+    },
 }
 
 impl AlbumAllow {
@@ -52,13 +59,27 @@ impl AlbumAllow {
                 let bit = album_idx & 63;
                 words.get(word).is_some_and(|w| (w >> bit) & 1 != 0)
             }
+            Self::Songs { albums, .. } => albums.allows(album_idx),
         }
+    }
+
+    /// Whether `track` itself is permitted: its album, and not a song of it
+    /// the caller does not see.
+    #[inline]
+    #[must_use]
+    pub fn allows_track(&self, track: &SoundTrack) -> bool {
+        self.allows(track.album_idx)
+            && !matches!(self, Self::Songs { hidden, .. } if hidden.contains(&track.track_id))
     }
 
     /// Whether no album is permitted.
     #[must_use]
     pub fn is_empty(&self) -> bool {
-        matches!(self, Self::Empty)
+        match self {
+            Self::Empty => true,
+            Self::Songs { albums, .. } => albums.is_empty(),
+            Self::Everything | Self::Mask(_) => false,
+        }
     }
 
     /// Whether every album is permitted.
@@ -146,9 +167,33 @@ impl AlbumAllow {
         if scope == SoundViewScope::Server {
             return Ok(Self::Everything);
         }
-        if holdings::keep(conn, person)? == Keep::Everything {
+        let kept = holdings::keep(conn, person)?;
+        if kept == Keep::Everything {
             return Ok(Self::Everything);
         }
+        let albums = Self::albums_of(conn, person, index)?;
+        if kept != Keep::MineSongs || albums.is_empty() {
+            return Ok(albums);
+        }
+        let mut stmt = conn.prepare_cached(sql::HIDDEN_SONGS.text())?;
+        holdings::bind_view(&mut stmt, person)?;
+        let mut rows = stmt.raw_query();
+        let mut hidden = HashSet::new();
+        while let Some(row) = rows.next()? {
+            hidden.insert(row.get::<_, String>(0)?);
+        }
+        Ok(Self::Songs {
+            albums: Box::new(albums),
+            hidden,
+        })
+    }
+
+    /// The albums a narrowed `person`'s library shows.
+    fn albums_of(
+        conn: &Connection,
+        person: &Principal,
+        index: &SoundIndex,
+    ) -> rusqlite::Result<Self> {
         if person.library_mode() == LibraryMode::Whole {
             let mut stmt = conn.prepare_cached(sql::WHOLE_HIDDEN_ALBUMS.text())?;
             holdings::bind_view(&mut stmt, person)?;
@@ -227,7 +272,46 @@ pub fn album_places_on(
     Ok(out)
 }
 
-/// Whether `person` may directly play a server track whose owning album stands
+/// Where each track in `tracks` (id and album id, all live on the server)
+/// stands in `person`'s library: where its album does, but for a song they
+/// lack or wait for on an album their library shows.
+pub fn track_places_on(
+    conn: &Connection,
+    person: &Principal,
+    tracks: &[(String, String)],
+) -> rusqlite::Result<HashMap<String, LibraryPlace>> {
+    let album_ids: Vec<String> = tracks.iter().map(|(_, album)| album.clone()).collect();
+    let albums = album_places_on(conn, person, &album_ids)?;
+    let mut places: HashMap<String, LibraryPlace> = tracks
+        .iter()
+        .filter_map(|(track, album)| Some((track.clone(), *albums.get(album)?)))
+        .collect();
+    if holdings::keep(conn, person)? != Keep::MineSongs {
+        return Ok(places);
+    }
+    let track_ids: Vec<&str> = tracks.iter().map(|(track, _)| track.as_str()).collect();
+    let mut stmt = conn.prepare_cached(sql::SOUND_HIDDEN_AMONG.text())?;
+    if let Some(at) = stmt.parameter_index(":track_ids")? {
+        stmt.raw_bind_parameter(at, holdings::json_ids(&track_ids)?)?;
+    }
+    holdings::bind_view(&mut stmt, person)?;
+    let mut rows = stmt.raw_query();
+    while let Some(row) = rows.next()? {
+        let row = sql::SoundHiddenTrackRow::read(row)?;
+        if let Some(place) = places.get_mut(&row.track_id)
+            && *place == LibraryPlace::Yours
+        {
+            *place = if row.asked {
+                LibraryPlace::Waiting
+            } else {
+                LibraryPlace::OnServer
+            };
+        }
+    }
+    Ok(places)
+}
+
+/// Whether `person` may directly play a server track which stands
 /// at `place` (restricted users may play only `Yours` from library lists).
 #[must_use]
 pub fn is_playable_in_library(person: &Principal, place: LibraryPlace) -> bool {

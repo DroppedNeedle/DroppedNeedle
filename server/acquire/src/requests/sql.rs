@@ -36,6 +36,9 @@ droppedneedle_kernel::sql! {
     /// of.
     pub(crate) HELD_ALBUMS = "SELECT a.id FROM json_each(?1) j \
          JOIN local_albums a ON a.id = j.value WHERE " + (owned_album!("a"));
+    /// The songs of a JSON list the server can play.
+    pub(crate) HELD_SONGS = "SELECT t.id FROM json_each(?1) j \
+         JOIN local_tracks t ON t.id = j.value WHERE +t.availability = 'indexed'";
     /// The live album each of album ids `?1` (a JSON list) names, itself
     /// or the album it was merged into, while the server holds music of
     /// it: the id asked, then the album's title, album artist and release
@@ -58,12 +61,20 @@ droppedneedle_kernel::sql! {
     fragment LIVE_ALBUM = "JOIN local_albums x ON x.id = j.value \
          JOIN local_albums a ON a.id = COALESCE(x.retired_into_album_id, x.id) \
          WHERE " + (owned_album!("a"));
-    /// The files of `?2` (a JSON list of track ids) whose album is `added`
-    /// in user `?1`'s library.
+    /// The files of `?2` (a JSON list of track ids) that are `added` in user
+    /// `?1`'s library: their album, and none of them left out.
     pub(crate) FILES_ADDED_FOR = "SELECT t.id FROM json_each(?2) j \
          CROSS JOIN local_tracks t ON t.id = j.value \
          JOIN library_user_albums m ON m.user_id = ?1 AND m.local_album_id = t.local_album_id \
-         WHERE m.state = 'added'";
+         WHERE m.state = 'added' AND NOT EXISTS (SELECT 1 FROM library_user_track_marks k \
+           WHERE k.user_id = ?1 AND k.local_track_id = t.id)";
+    /// User `?1` no longer waits for the recordings of songs `?2` (a JSON
+    /// list).
+    pub(crate) END_SONG_WAITS = "DELETE FROM acquire_album_waits WHERE user_id = ?1 \
+         AND request_key IN (SELECT 'track:' || lower(" + (recording_mbid!("i", "t")) + ") \
+         FROM json_each(?2) j JOIN local_tracks t ON t.id = j.value \
+         LEFT JOIN local_track_external_identities i ON i.local_track_id = t.id \
+           AND i.provider = 'musicbrainz')";
     /// User `?1` no longer waits for the release groups of albums `?2` (a
     /// JSON list).
     pub(crate) END_ALBUM_WAITS = "DELETE FROM acquire_album_waits WHERE user_id = ?1 \
@@ -73,17 +84,43 @@ droppedneedle_kernel::sql! {
          WHERE e.release_group_mbid IS NOT NULL)";
     /// Album `?1`'s title.
     pub(crate) ALBUM_TITLE = "SELECT title FROM local_albums WHERE id = ?1";
-    /// Every waiting ask to add an album the server holds, of the people
-    /// whose adds wait now, by person and then oldest first: the "Add from
-    /// the server" cards. Reads the small partial asked index.
+    /// Every waiting ask to add an album the server holds, or songs of one, of
+    /// the people whose adds wait now, by person and then oldest first: the
+    /// "Add from the server" cards. An album they have none of reads the small
+    /// partial asked index, one they have some of the asks beside it; `songs`
+    /// counts the single songs asked for, NULL for the whole album.
     pub(crate) LIBRARY_ADDS = "SELECT m.user_id, u.display_name AS requester_name, \
          a.id AS album_id, a.title, COALESCE(a.album_artist_name, '') AS artist_name, \
-         m.changed_at AS asked_at \
+         m.changed_at AS asked_at, \
+         (SELECT (SELECT COUNT(*) FROM local_tracks t WHERE t.local_album_id = a.id \
+            AND +t.availability = 'indexed' AND NOT EXISTS (SELECT 1 FROM \
+            library_user_track_marks k WHERE k.user_id = u.id AND k.local_track_id = t.id)) \
+          FROM library_user_partial_albums p WHERE p.user_id = u.id \
+            AND p.local_album_id = a.id AND p.whole_asked = 0) AS songs \
          FROM library_user_albums m INDEXED BY idx_library_user_albums_asked \
          JOIN auth_users u ON u.id = m.user_id \
          JOIN local_albums a ON a.id = m.local_album_id \
          WHERE m.state = 'asked' AND " + (restricted_account!("u")) + " \
-         AND " + (owned_album!("a")) + " ORDER BY m.user_id, m.changed_at, a.id";
+         AND " + (owned_album!("a")) + " \
+         UNION ALL \
+         SELECT u.id, u.display_name, a.id, a.title, COALESCE(a.album_artist_name, ''), \
+         COALESCE(MIN(NULLIF(q.at, 0)), m.changed_at), \
+         CASE WHEN MAX(q.whole) = 1 THEN NULL ELSE COUNT(*) END \
+         FROM auth_users u CROSS JOIN (" + ASKED_BESIDE + ") q ON q.user_id = u.id \
+         JOIN library_user_albums m ON m.user_id = u.id AND m.local_album_id = q.album \
+           AND m.state = 'added' \
+         JOIN local_albums a ON a.id = q.album \
+         WHERE " + (restricted_account!("u")) + " AND " + (owned_album!("a")) + " \
+         GROUP BY u.id, a.id ORDER BY 1, 6, 3";
+    /// Every song asked for on its own, and every album asked for whole by
+    /// someone who has a part of it.
+    fragment ASKED_BESIDE = "SELECT k.user_id, t.local_album_id AS album, k.changed_at AS at, \
+           0 AS whole \
+         FROM library_user_track_marks k INDEXED BY idx_library_user_track_marks_single \
+         JOIN local_tracks t ON t.id = k.local_track_id \
+         WHERE k.state = 'asked' AND k.by_album = 0 \
+         UNION ALL SELECT p.user_id, p.local_album_id, 0, 1 \
+         FROM library_user_partial_albums p WHERE p.whole_asked = 1";
     pub(crate) row LibraryAdd for [LIBRARY_ADDS] {
         user_id: String,
         requester_name: String,
@@ -91,16 +128,30 @@ droppedneedle_kernel::sql! {
         title: String,
         artist_name: String,
         asked_at: i64,
+        songs: Option<i64>,
     }
     /// How many people have an "Add from the server" card, for the badge:
     /// each restricted account stops at its first ask for an album the
-    /// server holds.
+    /// server holds, or for songs of one.
     pub(crate) LIBRARY_ADDS_PEOPLE = "SELECT COUNT(*) FROM auth_users u WHERE "
         + (restricted_account!("u"))
-        + " AND EXISTS (SELECT 1 FROM library_user_albums m \
+        + " AND (EXISTS (SELECT 1 FROM library_user_albums m \
          INDEXED BY idx_library_user_albums_asked \
          JOIN local_albums a ON a.id = m.local_album_id \
-         WHERE m.user_id = u.id AND m.state = 'asked' AND " + (owned_album!("a")) + ")";
+         WHERE m.user_id = u.id AND m.state = 'asked' AND " + (owned_album!("a")) + ") \
+         OR EXISTS (SELECT 1 FROM library_user_track_marks k \
+         INDEXED BY idx_library_user_track_marks_single \
+         JOIN local_tracks t ON t.id = k.local_track_id \
+         JOIN library_user_albums m ON m.user_id = u.id \
+           AND m.local_album_id = t.local_album_id AND m.state = 'added' \
+         JOIN local_albums a ON a.id = t.local_album_id \
+         WHERE k.user_id = u.id AND k.state = 'asked' AND k.by_album = 0 \
+           AND " + (owned_album!("a")) + ") \
+         OR EXISTS (SELECT 1 FROM library_user_partial_albums p \
+         JOIN library_user_albums m ON m.user_id = p.user_id \
+           AND m.local_album_id = p.local_album_id AND m.state = 'added' \
+         JOIN local_albums a ON a.id = p.local_album_id \
+         WHERE p.user_id = u.id AND p.whole_asked = 1 AND " + (owned_album!("a")) + "))";
     /// Settle the rows linked to one task (`?1`) as `?2`, stamping
     /// `completed_at` with `?3` unless it is NULL. Live rows always match;
     /// with `?4` set, failed, incomplete and mid-cancel rows match too (a
@@ -120,9 +171,9 @@ droppedneedle_kernel::sql! {
            AND status IN ('pending', 'queued', 'downloading', 'awaiting_approval', \
                           'failed', 'incomplete') \
          RETURNING musicbrainz_id_lower, request_kind, user_id, track_release_group_mbid";
-    /// The albums the files of download task `?1` were placed on.
-    pub(crate) TASK_PLACED_ALBUMS = "SELECT DISTINCT local_album_id FROM local_tracks \
-         WHERE download_task_id = ?1";
+    /// The files of download task `?1`, each with the album it was placed on.
+    pub(crate) TASK_PLACED = "SELECT local_album_id, id FROM local_tracks \
+         WHERE download_task_id = ?1 ORDER BY local_album_id, id";
     /// User `?2` asks for `?1` at `?4` (ms), approved as `?3` says. Asking
     /// again keeps an approval, and the latest ask counts.
     pub(crate) ASK = ASK_VALUES + KEEP_ASK + ", asked_at = MAX(asked_at, excluded.asked_at)";
@@ -168,13 +219,33 @@ droppedneedle_kernel::sql! {
          WHERE m.local_album_id = ?2 AND m.state IN ('added', 'asked') \
            AND u.library_mode = 'own'" + KEEP_ASK;
     /// Who waits for `?1`.
-    pub(crate) WAITS = "SELECT user_id, approved, asked_at FROM acquire_album_waits \
-         WHERE request_key = ?1";
+    pub(crate) WAITS = "SELECT w.user_id, w.approved, w.asked_at, o.pressed_at, o.carried_from \
+         FROM acquire_album_waits w LEFT JOIN acquire_wait_origins o \
+           ON o.request_key = w.request_key AND o.user_id = w.user_id \
+         WHERE w.request_key = ?1";
     pub(crate) row WaitRow for [WAITS] {
         user_id: String,
         approved: bool,
         asked_at: i64,
+        pressed_at: Option<i64>,
+        carried_from: Option<String>,
     }
+    /// User `?2` pressed Request for `?1` at `?3` (ms): their own ask for all
+    /// of it, whatever they waited for before.
+    pub(crate) PRESSED = "INSERT INTO acquire_wait_origins (request_key, user_id, pressed_at) \
+         VALUES (?1, ?2, ?3) ON CONFLICT (request_key, user_id) DO UPDATE \
+         SET pressed_at = excluded.pressed_at, carried_from = NULL";
+    /// Who holds only a part of album `?2`, which is being replaced under
+    /// `?1`, and has no ask of their own there.
+    pub(crate) PART_HOLDERS = "SELECT p.user_id FROM library_user_partial_albums p \
+         JOIN auth_users u ON u.id = p.user_id AND u.library_mode = 'own' \
+         WHERE p.local_album_id = ?2 AND p.whole_asked = 0 \
+           AND NOT EXISTS (SELECT 1 FROM acquire_album_waits w \
+             WHERE w.request_key = ?1 AND w.user_id = p.user_id)";
+    /// User `?2` waits for `?1` only to have their part of album `?3` back.
+    pub(crate) CARRIED = "INSERT INTO acquire_wait_origins (request_key, user_id, carried_from) \
+         SELECT w.request_key, w.user_id, ?3 FROM acquire_album_waits w \
+         WHERE w.request_key = ?1 AND w.user_id = ?2 ON CONFLICT DO NOTHING";
     /// Nobody waits for `?1` any more.
     pub(crate) END_WAITS = "DELETE FROM acquire_album_waits WHERE request_key = ?1";
     /// User `?2` no longer waits for `?1`.

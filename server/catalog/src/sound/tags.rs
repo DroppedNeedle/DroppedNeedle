@@ -90,7 +90,7 @@ pub(super) async fn tags_summary(
                     index
                         .tracks()
                         .iter()
-                        .filter(|t| allow.allows(t.album_idx))
+                        .filter(|t| allow.allows_track(t))
                         .count() as u32,
                 )
             };

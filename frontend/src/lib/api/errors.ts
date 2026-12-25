@@ -56,6 +56,11 @@ export function isStaleRevision(error: unknown): error is ApiError {
 	return error instanceof ApiError && error.code === 'STALE_REVISION';
 }
 
+/** Someone else has the music in their library: only an admin's word removes it for everyone. */
+export function isOthersHaveIt(error: unknown): error is ApiError {
+	return error instanceof ApiError && error.code === 'OTHERS_HAVE_IT';
+}
+
 /** The server filed nothing because the song asked for is already in the library. */
 export function isAlreadyInLibrary(error: unknown): error is ApiError {
 	return error instanceof ApiError && error.code === 'ALREADY_IN_LIBRARY';

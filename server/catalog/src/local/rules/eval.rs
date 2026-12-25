@@ -779,8 +779,8 @@ where
     // instead of `CROSS JOIN`ing from `library_user_albums`.
     let lead = if short.is_some() || filter.album_id.is_some() || filter.artist_id.is_some() {
         match seen.rule() {
-            ViewRule::Mine => ViewLead::Walk,
-            ViewRule::NotMine => ViewLead::Rest,
+            ViewRule::Mine => seen.over_songs(ViewLead::Walk),
+            ViewRule::NotMine => seen.over_songs(ViewLead::Rest),
             _ => raw_lead,
         }
     } else {
@@ -813,12 +813,12 @@ where
     // scanning/sorting completely (and reuse that total below).
     let total = if count_total && after.key.is_none() && after.offset > 0 {
         let computed = if personal {
-            seen.total(conn, |conn, seen, lead| {
+            seen.song_total(conn, |conn, seen, lead| {
                 read.count_planned(conn, seen, lead, &plan)
             })?
         } else {
             let totals =
-                seen.totals_on_conn(conn, &read.memo, &key, false, |conn, seen, lead| {
+                seen.song_totals_on_conn(conn, &read.memo, &key, false, |conn, seen, lead| {
                     Ok(vec![read.count(conn, seen, lead)?])
                 })?;
             first_total(&totals)
@@ -857,6 +857,7 @@ where
         && !seeded
         && read.toolbar.is_empty()
         && seen.is_few_removed()
+        && !seen.by_song()
         && let Some(lean_sort) = lean_sort
     {
         let page_sql = crate::local::view::sql::view_track_few_removed_offset_page(
@@ -990,12 +991,12 @@ where
             None if after.key.is_none() && after.offset == 0 && next.is_none() => {
                 items.len() as u64
             }
-            None if personal => seen.total(conn, |conn, seen, lead| {
+            None if personal => seen.song_total(conn, |conn, seen, lead| {
                 read.count_planned(conn, seen, lead, &plan)
             })?,
             None => {
                 let totals =
-                    seen.totals_on_conn(conn, &read.memo, &key, false, |conn, seen, lead| {
+                    seen.song_totals_on_conn(conn, &read.memo, &key, false, |conn, seen, lead| {
                         Ok(vec![read.count(conn, seen, lead)?])
                     })?;
                 first_total(&totals)
@@ -1024,7 +1025,7 @@ pub fn smart_track_letters_on_conn(
     let (counted, personal) =
         Counted::from_parts(user_id, filter, sort.into(), short, filter_values, memo);
     let key = total_key("track letters", filter, &counted.group, Some(sort));
-    seen.totals_on_conn(conn, memo, &key, personal, |conn, seen, lead| {
+    seen.song_totals_on_conn(conn, memo, &key, personal, |conn, seen, lead| {
         counted.letters(conn, seen, lead, sort)
     })
 }

@@ -9,8 +9,8 @@ use super::super::sql::{
 };
 use crate::local::sql::{
     ALBUM_FORMAT_COUNTS, ALBUM_RELEASE_KEY, ALBUM_RELEASE_YEAR, APPEARANCE_FILTER, DECADES,
-    FAVORITE_ALBUMS, FAVORITE_ARTISTS, FAVORITE_TRACKS, GENRES, LIVE_TRACK, musicbrainz,
-    owned_album, owned_album_indexed, track_codec,
+    FAVORITE_ALBUMS, FAVORITE_ARTISTS, FAVORITE_TRACKS, GENRES, LIVE_TRACK, LIVE_TRACK_WALK,
+    musicbrainz, owned_album, owned_album_indexed, track_codec,
 };
 
 droppedneedle_kernel::sql! {
@@ -116,6 +116,10 @@ pub(in crate::local::view) fn tally_tracks_from(tally: ViewTally) -> (String, St
                 from.to_owned(),
                 format!("t.availability = 'indexed'{clause}"),
             )
+        }
+        ViewTally::MembersSongs | ViewTally::WalkSongs | ViewTally::RestSongs => {
+            let (from, clause) = tally.lead().tracks();
+            (from.to_owned(), format!("{LIVE_TRACK_WALK}{clause}"))
         }
         ViewTally::Everything => unreachable!(),
     }
@@ -298,7 +302,7 @@ pub(crate) fn view_favorite_counts(rule: ViewWalkRule) -> String {
                 "FROM {FAVORITE_TRACKS} \
                  CROSS JOIN local_albums ta ON ta.id = t.local_album_id \
                  WHERE t.availability = 'indexed'{} AND ta.retired_into_album_id IS NULL",
-                rule.on("t", "local_album_id"),
+                rule.on_track("t"),
             ),
         ),
     };

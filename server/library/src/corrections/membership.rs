@@ -489,12 +489,7 @@ pub(super) fn regroup(
             live_sources.push(id.clone());
         }
     }
-    crate::holdings::follow_moved_albums(
-        tx,
-        live_sources
-            .iter()
-            .map(|source| (source.as_str(), dest.id.as_str())),
-    )?;
+    crate::holdings::follow_moved_albums(tx)?;
     let now_ms = crate::clock::ms(now);
     let moved_tracks_json = serde_json::to_string(&track_ids)
         .map_err(|error| rusqlite::Error::ToSqlConversionFailure(Box::new(error)))?;

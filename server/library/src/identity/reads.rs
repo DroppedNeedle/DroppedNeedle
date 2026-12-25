@@ -318,6 +318,21 @@ pub fn recording_album(
         .optional()
 }
 
+/// The streamable tracks of `recording_mbid` (any case) on proof, as
+/// [`recording_album`] judges it, on album `album_id`.
+pub fn recording_tracks(
+    conn: &Connection,
+    recording_mbid: &str,
+    album_id: &str,
+) -> rusqlite::Result<Vec<String>> {
+    conn.prepare_cached(sql::RECORDING_TRACKS.text())?
+        .query_map(
+            params![recording_mbid.to_ascii_lowercase(), PROVIDER, album_id],
+            |row| row.get(0),
+        )?
+        .collect()
+}
+
 /// The title and album artist of a live album a local-only album titled
 /// `title_folded` by `artist_folded` would repeat: one of that name, one
 /// owning `tagged_group`, or one the scan keyed on `tagged_release`.

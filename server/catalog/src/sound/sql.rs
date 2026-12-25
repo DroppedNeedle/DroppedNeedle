@@ -98,6 +98,11 @@ droppedneedle_kernel::sql! {
     pub(super) USER_REMOVED_ALBUMS = "SELECT local_album_id \
          FROM library_user_albums \
          WHERE user_id = ?1 AND state = 'removed'";
+    /// Songs explicitly removed one by one by user `?1`
+    /// (`idx_library_user_track_marks_single`), excluded from Scout Tier 3.
+    pub(super) USER_REMOVED_SONGS = "SELECT local_track_id \
+         FROM library_user_track_marks \
+         WHERE user_id = ?1 AND state = 'removed' AND by_album = 0";
 }
 
 /// `SOUND_ALBUMS_BY_IDS`.
@@ -107,7 +112,7 @@ pub(super) fn sound_albums_by_ids(rule: MineRule) -> String {
          COALESCE(an.display_name, a.album_artist_name, '') AS artist_name, \
          a.album_artist_id AS artist_id, \
          COALESCE({ALBUM_RELEASE_YEAR}, a.year) AS year, \
-         a.indexed_track_count AS track_count, \
+         {} AS track_count, \
          ae.release_group_mbid AS release_group_mbid, \
          COALESCE(w.source IN ('folder','embedded'), 0) AS cover_available \
          FROM local_albums a \
@@ -116,6 +121,7 @@ pub(super) fn sound_albums_by_ids(rule: MineRule) -> String {
            ON ae.local_album_id = a.id AND {} \
          LEFT JOIN local_album_artwork w ON w.local_album_id = a.id \
          WHERE a.id IN (SELECT value FROM json_each(?1)) AND {}{}",
+        rule.walk().album_tracks("a"),
         musicbrainz!("ae"),
         owned_album!("a"),
         rule.on("a", "id")
@@ -145,6 +151,6 @@ pub(super) fn sound_tracks_by_ids(rule: MineRule) -> String {
            AND t.availability = 'indexed' AND {}{}",
         musicbrainz!("ae"),
         owned_album!("a"),
-        rule.on("a", "id")
+        rule.on_track("t")
     ))
 }

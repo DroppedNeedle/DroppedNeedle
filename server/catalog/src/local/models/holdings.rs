@@ -9,6 +9,8 @@ use super::{AlbumPlace, AlbumQuery, FormatMode, LibraryPlace, RatingMode, Tracks
 
 /// The most albums one Add, Remove or admin add names.
 pub const MAX_LIBRARY_ALBUMS: usize = 100;
+/// The most songs one Add or Remove names.
+pub const MAX_LIBRARY_TRACKS: usize = 500;
 /// The most accounts one admin add names.
 pub const MAX_LIBRARY_PEOPLE: usize = 50;
 /// The most albums one filtered bulk-add request may exclude by id.
@@ -29,6 +31,58 @@ pub struct LibraryAddResponse {
     /// now: `yours`, `waiting` (an ask an admin decides), or `not_held` for
     /// an id the server holds no music of (nothing was written for it).
     pub albums: Vec<AlbumPlace>,
+}
+
+/// What a person had of an album they took out: what an Undo sends back.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct RemovedAlbum {
+    /// The album.
+    pub album_id: String,
+    /// They had the whole album, so songs that reach it later were theirs
+    /// too; else only a part of it.
+    pub whole: bool,
+    /// Of a whole album the songs they had taken out of it, of a part the
+    /// songs they had.
+    pub track_ids: Vec<String>,
+}
+
+/// What a Remove took out: the albums that were in the caller's library.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, ToSchema)]
+pub struct LibraryRemoveResponse {
+    /// Each as it was, to undo the Remove with.
+    pub removed: Vec<RemovedAlbum>,
+}
+
+/// Albums to put back as a Remove answered them, 1-100.
+#[derive(Debug, Clone, Deserialize, ToSchema)]
+pub struct LibraryRestore {
+    /// The `removed` entries of the Remove to undo.
+    pub albums: Vec<RemovedAlbum>,
+}
+
+/// Songs to add to or take out of the caller's library, 1-500.
+#[derive(Debug, Clone, Deserialize, ToSchema)]
+pub struct LibraryTrackIds {
+    /// Local track ids, 1-500.
+    pub track_ids: Vec<String>,
+}
+
+/// Where one song stands in the caller's library.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, ToSchema)]
+pub struct TrackPlace {
+    /// The track id as given.
+    pub id: String,
+    /// `yours`, `waiting`, `on_server`, or `not_held` for an id the server
+    /// cannot play (nothing was written for it).
+    pub place: LibraryPlace,
+}
+
+/// What adding or taking out songs did, one entry per song named, in the
+/// order given.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, ToSchema)]
+pub struct LibraryTracksResponse {
+    /// Each song and where it stands now.
+    pub tracks: Vec<TrackPlace>,
 }
 
 /// An account's library setting, as an admin sets it.

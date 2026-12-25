@@ -52,6 +52,6 @@ pub(super) fn artists_for_genres(genres: ListLen, rule: MineRule) -> String {
          ON aie.local_artist_id = gc.local_artist_id AND aie.provider = 'musicbrainz' \
          ORDER BY gc.genre_folded, artist_mbid",
         vec!["?"; genres.get()].join(","),
-        rule.on("track", "local_album_id")
+        rule.on_track("track")
     ))
 }

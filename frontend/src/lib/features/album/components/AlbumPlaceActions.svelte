@@ -1,16 +1,19 @@
 <!--
 	An album page's place in the caller's library and what they can do about
 	it, in the action row: On the server with Add (or Ask to add, when their
-	adds wait), or Waiting for approval with Cancel ask. In the library, the
-	page shows its own mark. `items()` (read through `bind:this`) gives the
-	page's menu Remove from my library, and for an admin "Add to someone's
+	adds wait), or Waiting for approval with Cancel ask. A copy short of its
+	edition also offers only the songs that are here, as Add asks for the rest.
+	In the library, the page shows its own mark. `items()` (read through
+	`bind:this`) gives the page's menu Remove from my library, Add the whole
+	album when they have a part, and for an admin "Add to someone's
 	library...", whose dialog this holds. A restricted person confirms a
 	Remove first, since adding it back waits for an admin.
 -->
 <script lang="ts">
-	import { CircleMinus, Plus, UserPlus, X } from 'lucide-svelte';
+	import { CircleMinus, Plus, SquarePlus, UserPlus, X } from 'lucide-svelte';
 	import type { components } from '$lib/api/v3/openapi';
 	import {
+		createAddSongsToLibraryMutation,
 		createAddToLibraryMutation,
 		createRemoveFromLibraryMutation
 	} from '$lib/features/library/queries/LibraryPlaces.svelte';
@@ -26,11 +29,16 @@
 		title: string;
 		artist: string;
 		place: components['schemas']['LibraryPlace'];
+		/** They have only some of the songs of an album of theirs. */
+		part?: boolean;
+		/** The songs the server has, by local track id, when its copy is short of the edition. */
+		songsHere?: string[];
 	}
 
-	let { albumId, title, artist, place }: Props = $props();
+	let { albumId, title, artist, place, part = false, songsHere = [] }: Props = $props();
 
 	const add = createAddToLibraryMutation();
+	const addSongs = createAddSongsToLibraryMutation();
 	const remove = createRemoveFromLibraryMutation();
 	let pickerOpen = $state(false);
 	let confirmRemove = $state(false);
@@ -42,6 +50,14 @@
 				label: "Add to someone's library...",
 				icon: UserPlus,
 				onclick: () => (pickerOpen = true)
+			});
+		}
+		if (place === 'yours' && part) {
+			out.push({
+				label: authStore.restricted ? 'Ask for the whole album' : 'Add the whole album',
+				icon: SquarePlus,
+				disabled: add.isPending,
+				onclick: () => add.mutate([albumId])
 			});
 		}
 		if (place === 'yours') {
@@ -57,6 +73,20 @@
 	}
 </script>
 
+{#snippet onlyHere()}
+	{#if songsHere.length > 0}
+		<Button
+			variant="outline"
+			loading={addSongs.isPending}
+			class="max-sm:w-full"
+			onclick={() => addSongs.mutate(songsHere)}
+		>
+			{authStore.restricted ? 'Ask for' : 'Add'} only the {songsHere.length}
+			{songsHere.length === 1 ? 'song' : 'songs'} here
+		</Button>
+	{/if}
+{/snippet}
+
 {#if place === 'on_server' && authStore.restricted}
 	<Button
 		variant="primary"
@@ -67,6 +97,7 @@
 	>
 		Ask to add
 	</Button>
+	{@render onlyHere()}
 	<PlaceMark {place} long size="md" />
 {:else if place === 'on_server'}
 	<PlaceMark {place} long size="md" />
@@ -79,6 +110,7 @@
 	>
 		Add to my library
 	</Button>
+	{@render onlyHere()}
 {:else if place === 'waiting'}
 	<!-- On a phone the mark takes its own row, as Cancel ask needs the width. -->
 	<span class="contents max-sm:flex max-sm:basis-full max-sm:justify-center">

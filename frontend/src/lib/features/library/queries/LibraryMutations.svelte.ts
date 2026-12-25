@@ -71,13 +71,16 @@ export function createRemoveLibraryAlbumMutation() {
 			albumId,
 			expectedRevision,
 			expectedListingRevision,
-			stopWanted
+			stopWanted,
+			forEveryone = false
 		}: {
 			mbid: string;
 			albumId: string;
 			expectedRevision: number;
 			expectedListingRevision: number;
 			stopWanted: boolean;
+			/** An admin's word to remove what someone else has in their library. */
+			forEveryone?: boolean;
 		}) =>
 			api.v3.DELETE(
 				v3('/api/v3/library/albums/{id}', {
@@ -86,7 +89,8 @@ export function createRemoveLibraryAlbumMutation() {
 						expected_revision: expectedRevision,
 						expected_listing_revision: expectedListingRevision,
 						delete_files: true,
-						stop_wanted: stopWanted
+						stop_wanted: stopWanted,
+						for_everyone: forEveryone
 					}
 				})
 			),
@@ -190,17 +194,20 @@ export function createRemoveLibraryTrackMutation() {
 			// `albumId`, the library album's own id, also refreshes its edition plans.
 			mutationFn: ({
 				fileId,
-				expectedRevision
+				expectedRevision,
+				forEveryone = false
 			}: {
 				fileId: string;
 				expectedRevision: number;
 				albumMbid: string;
 				albumId?: string;
+				/** An admin's word to remove what someone else has in their library. */
+				forEveryone?: boolean;
 			}) =>
 				api.v3.DELETE(
 					v3('/api/v3/library/tracks/{id}', {
 						path: { id: fileId },
-						query: { expected_revision: expectedRevision }
+						query: { expected_revision: expectedRevision, for_everyone: forEveryone }
 					})
 				),
 			onSuccess: (result) => playerStore.dropTracks(result.removed_track_ids),

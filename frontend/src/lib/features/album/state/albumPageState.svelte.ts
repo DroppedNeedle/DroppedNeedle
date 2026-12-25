@@ -1,4 +1,4 @@
-import { mayPlay } from '$lib/features/library/state/place';
+import { FOR_EVERYONE, mayPlay, songsToPlay } from '$lib/features/library/state/place';
 import { untrack } from 'svelte';
 import { SvelteMap, SvelteSet } from 'svelte/reactivity';
 import { useQueryClient } from '@tanstack/svelte-query';
@@ -21,7 +21,11 @@ import type { RemoteTrack } from '$lib/features/remote-library/queries/types';
 import { libraryStore } from '$lib/stores/library';
 import { useIntegrationStatus } from '$lib/features/home/queries/home.svelte';
 import { ApiError } from '$lib/api/errors';
-import { compareDiscTrack, getDiscTrackKey } from '$lib/features/player/playback/queueHelpers';
+import {
+	compareDiscTrack,
+	getDiscTrackKey,
+	normalizeDiscNumber
+} from '$lib/features/player/playback/queueHelpers';
 import type { QueueItem } from '$lib/features/player/playback/types';
 import { launchRemotePlayback } from '$lib/features/player/playback/launchRemotePlayback';
 import { launchLocalPlayback } from '$lib/features/player/playback/launchLocalPlayback';
@@ -56,7 +60,7 @@ import { authStore } from '$lib/stores/authStore.svelte';
 import { getDownloadAccessQuery } from '$lib/features/album/queries/DownloadAccessQuery.svelte';
 import { createRemoveLibraryTrackMutation } from '$lib/features/library/queries/LibraryMutations.svelte';
 import { toastStore } from '$lib/stores/toast';
-import { isStaleRevision } from '$lib/api/errors';
+import { isOthersHaveIt, isStaleRevision } from '$lib/api/errors';
 import { getActiveRequestsQuery } from '$lib/features/requests/queries/RequestQueries.svelte';
 import { createSwitchRequestedEditionMutation } from '$lib/features/library/queries/EditionQueries.svelte';
 import type { EditionRequestPick } from '$lib/features/library/components/edition/editionSheetState.svelte';
@@ -636,7 +640,7 @@ export function createAlbumPageState(
 	// another version, an extra) plays individually from its own section, and
 	// while the rows follow the plan the files carry the edition's numbering.
 	// With no plan, or a plan that keeps nothing, every held file plays.
-	const localMatchForPlayback = $derived.by(() => {
+	const localPlayable = $derived.by(() => {
 		// Waiting for approval, or theirs only to ask for: nothing plays yet.
 		if (!mayPlay(libraryStatus?.place)) return null;
 		if (localMatch && editionRows && localOnEdition.length > 0) {
@@ -651,6 +655,10 @@ export function createAlbumPageState(
 			tracks: localMatch.tracks.filter((t) => kept.has(String(t.track_file_id)))
 		};
 	});
+	// Of an album of theirs, the songs they have.
+	const localMatchForPlayback = $derived(
+		localPlayable && { ...localPlayable, tracks: songsToPlay(localPlayable.tracks) }
+	);
 	const localTracksForPlayback = $derived(localMatchForPlayback?.tracks ?? []);
 
 	const tracksGetters = {
@@ -669,6 +677,11 @@ export function createAlbumPageState(
 		title: string
 	): void {
 		if (!album) return;
+		const pressed = localPlayable?.tracks.find(
+			(track) =>
+				track.track_number === trackPosition &&
+				normalizeDiscNumber(track.disc_number) === discNumber
+		);
 		playSourceTrackImpl(
 			source,
 			trackPosition,
@@ -676,7 +689,7 @@ export function createAlbumPageState(
 			title,
 			album,
 			jellyfinMatch,
-			localMatchForPlayback,
+			localPlayable && { ...localPlayable, tracks: songsToPlay(localPlayable.tracks, pressed) },
 			navidromeMatch,
 			plexMatch,
 			tracksInfo?.tracks ?? []
@@ -690,7 +703,8 @@ export function createAlbumPageState(
 		resolvedNavidrome: RemoteTrack | null = null,
 		resolvedPlex: RemoteTrack | null = null,
 		onShare?: () => void,
-		onFindCopies?: () => void
+		onFindCopies?: () => void,
+		placeItems?: MenuItem[]
 	): MenuItem[] {
 		if (!album) return [];
 		return getTrackContextMenuItemsImpl(
@@ -707,7 +721,8 @@ export function createAlbumPageState(
 				: undefined,
 			onShare,
 			onFindCopies,
-			integrations.sound_analysis
+			integrations.sound_analysis,
+			placeItems
 		);
 	}
 
@@ -720,6 +735,8 @@ export function createAlbumPageState(
 		title: string;
 	} | null>(null);
 	let removeFileError = $state<string | null>(null);
+	// Someone else has the song: an admin's next Remove takes it from everyone.
+	let removeFileForEveryone = $state(false);
 
 	// A route change must not leave the old dialog (and its stale ids) on screen.
 	$effect(() => {
@@ -727,6 +744,7 @@ export function createAlbumPageState(
 		if (removeFileTarget && removeFileTarget.albumCacheId !== activeAlbumId) {
 			removeFileTarget = null;
 			removeFileError = null;
+			removeFileForEveryone = false;
 		}
 	});
 
@@ -736,6 +754,7 @@ export function createAlbumPageState(
 		const revision = localMatch?.tracks.find((t) => t.track_file_id === fileId)?.row_revision;
 		if (!albumMbid || !fileId || !albumCacheId || revision === undefined) return;
 		removeFileError = null;
+		removeFileForEveryone = false;
 		removeFileTarget = { fileId, revision, albumMbid, albumCacheId, title };
 	}
 
@@ -752,7 +771,8 @@ export function createAlbumPageState(
 			{
 				fileId: target.fileId,
 				expectedRevision: target.revision,
-				albumMbid: target.albumMbid
+				albumMbid: target.albumMbid,
+				forEveryone: removeFileForEveryone
 			},
 			{
 				onSuccess: () => {
@@ -766,6 +786,11 @@ export function createAlbumPageState(
 						removeFileTarget = null;
 						removeFileError = null;
 						toastStore.show({ message: error.message, type: 'error' });
+						return;
+					}
+					if (isOthersHaveIt(error)) {
+						removeFileForEveryone = authStore.isAdmin;
+						removeFileError = authStore.isAdmin ? FOR_EVERYONE : error.message;
 						return;
 					}
 					removeFileError = "Couldn't remove this file";
@@ -858,6 +883,9 @@ export function createAlbumPageState(
 		},
 		get removeFileError() {
 			return removeFileError;
+		},
+		get removeFileForEveryone() {
+			return removeFileForEveryone;
 		},
 		openRemoveFileDialog,
 		closeRemoveFileDialog,

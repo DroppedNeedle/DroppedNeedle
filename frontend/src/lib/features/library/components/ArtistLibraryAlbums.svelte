@@ -126,7 +126,13 @@
 							{#if album.year}<span>{album.year}</span><span aria-hidden="true">·</span>{/if}
 							<span>{kind}</span>
 							<span aria-hidden="true">·</span>
-							<span>{trackCountLabel(album.track_count, album.expected_track_count)}</span>
+							<span>
+								{trackCountLabel(
+									album.track_count,
+									album.expected_track_count,
+									album.mine_track_count
+								)}
+							</span>
 						</p>
 						<div class="mt-3 flex flex-wrap items-center gap-2">
 							<LibraryFormatBadge format={album.format} bitrate={album.bit_rate} />

@@ -35,6 +35,7 @@
 	import { mayPlay } from '$lib/features/library/state/place';
 	import LibraryViewSwitch, { readView } from './LibraryViewSwitch.svelte';
 	import NobodyEmpty from './NobodyEmpty.svelte';
+	import SongPlaceActions from './SongPlaceActions.svelte';
 	import IconButton from '$lib/ui/IconButton.svelte';
 	import ListPageHeader from '$lib/ui/ListPageHeader.svelte';
 	import LibraryFormatBadge from '$lib/features/library/components/LibraryFormatBadge.svelte';
@@ -576,8 +577,11 @@
 	}
 
 	const integrations = useIntegrationStatus();
+	let songPlace = $state<SongPlaceActions>();
 
 	function getTrackMenuItems(track: TrackView): MenuItem[] {
+		const place = songPlace?.items(track) ?? [];
+		if (!mayPlay(track.place)) return place;
 		return [
 			...queueMenuItems(() => fromLibrary([track]), {
 				library: true,
@@ -595,7 +599,8 @@
 				album_title: track.album_title,
 				art_missing: track.art_missing,
 				duration_seconds: track.duration_seconds ?? null
-			})
+			}),
+			...place
 		];
 	}
 
@@ -768,9 +773,7 @@
 			role="cell"
 			class="shrink-0 transition-opacity [@media(hover:hover)]:lg:opacity-0 group-focus-within:opacity-100 group-hover:opacity-100"
 		>
-			{#if playable}
-				<ContextMenu items={getTrackMenuItems(track)} position="end" size="xs" />
-			{/if}
+			<ContextMenu items={getTrackMenuItems(track)} position="end" size="xs" />
 		</div>
 	</div>
 {/snippet}
@@ -1003,6 +1006,8 @@
 		</div>
 	</QueryBoundary>
 </div>
+
+<SongPlaceActions bind:this={songPlace} />
 
 <RuleFilterSheet
 	bind:open={rulesOpen}

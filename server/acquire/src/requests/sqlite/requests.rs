@@ -274,7 +274,7 @@ pub(super) fn begin_tx(
                 made_from
             ],
         )?;
-        waits::ask(
+        waits::request(
             tx,
             &stored,
             owner,
@@ -338,7 +338,7 @@ pub(super) fn attach_tx(
         sql::ATTACH_LISTENER.text(),
         params![user_id, stored, ms_from_secs(now), name, made_from],
     )?;
-    waits::ask(tx, stored, user_id, approved, ms_from_secs(now))?;
+    waits::request(tx, stored, user_id, approved, ms_from_secs(now))?;
     Ok(true)
 }
 

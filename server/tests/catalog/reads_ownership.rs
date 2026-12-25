@@ -1938,7 +1938,7 @@ mod views {
                     "UPDATE local_tracks SET local_album_id = 'v-al0500' WHERE id = 'v-t0077-0'; \
                      UPDATE library_catalog_revision SET value = value + 1 WHERE singleton = 1",
                 )?;
-                droppedneedle_library::holdings::follow_moved_albums(tx, [("v-al0077", "v-al0500")])
+                droppedneedle_library::holdings::follow_moved_albums(tx)
                     .map_err(droppedneedle_kernel::db::DbError::from)
             })
             .await

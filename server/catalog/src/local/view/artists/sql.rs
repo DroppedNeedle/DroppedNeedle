@@ -116,6 +116,11 @@ droppedneedle_kernel::sql_choice! {
         LessRestAlbums,
         /// The kept counts less the albums a whole-library person removed.
         LessRemoved,
+        /// Counted song by song, from the person's own albums or from every
+        /// one, for a person who does not see every song of the albums
+        /// their library shows.
+        MembersSongs,
+        WalkSongs,
     }
 }
 
@@ -131,6 +136,10 @@ impl ArtistTally {
             (ViewTally::Removed, false) => Self::Removed,
             (ViewTally::Removed, true) => Self::LessRemoved,
             (ViewTally::Nobody, _) => Self::Nobody,
+            (ViewTally::MembersSongs, _) => Self::MembersSongs,
+            (ViewTally::WalkSongs, _) => Self::WalkSongs,
+            // The artists a person lacks are those of the albums they lack.
+            (ViewTally::RestSongs, _) => Self::RestAlbums,
             (ViewTally::Everything, _) => Self::Everything,
         }
     }
@@ -146,6 +155,8 @@ impl ArtistTally {
             Self::LessMembers => Some((ViewLead::Members, true)),
             Self::LessRestAlbums => Some((ViewLead::RestAlbums, true)),
             Self::LessRemoved => Some((ViewLead::Removed, true)),
+            Self::MembersSongs => Some((ViewLead::MembersSongs, false)),
+            Self::WalkSongs => Some((ViewLead::WalkSongs, false)),
         }
     }
 
@@ -156,6 +167,7 @@ impl ArtistTally {
             Self::Members | Self::LessRestAlbums | Self::LessRemoved => ViewRule::Mine,
             Self::RestAlbums | Self::Removed | Self::LessMembers => ViewRule::NotMine,
             Self::Nobody => ViewRule::Nobody,
+            Self::MembersSongs | Self::WalkSongs => ViewRule::MineSongs,
         }
     }
 
@@ -173,7 +185,12 @@ impl ArtistTally {
     pub fn has_inline_tracks(self) -> bool {
         matches!(
             self,
-            Self::Members | Self::RestAlbums | Self::Removed | Self::Nobody
+            Self::Members
+                | Self::RestAlbums
+                | Self::Removed
+                | Self::Nobody
+                | Self::MembersSongs
+                | Self::WalkSongs
         )
     }
 
@@ -269,6 +286,17 @@ pub fn view_counts_cte(
             owned_album!("a"),
         );
     }
+    // Song by song, an album counts the songs the person sees and an artist
+    // appears where one of them credits it.
+    let by_song = lead.rule() == ViewRule::MineSongs;
+    let songs = ViewWalkRule::WalkOwnSongs;
+    let album_tracks = format!("a.id, a.album_artist_id, {}", songs.album_tracks("a"));
+    let credit_tracks = format!("p.local_artist_id, 0, 1, 0, {}", songs.credit_tracks("p"));
+    let credited = if by_song {
+        format!(" AND {} > 0", songs.credit_tracks("p"))
+    } else {
+        String::new()
+    };
     // An artist leads each album as its first album artist, or once at
     // its first other credit; an appearance is the kept credit pair's.
     let (album_cols, album_select, count_cols, sums, led, co_led, appears) =
@@ -285,12 +313,20 @@ pub fn view_counts_cte(
         } else if with_tracks {
             (
                 "id, leader, tracks",
-                "a.id, a.album_artist_id, a.indexed_track_count",
+                if by_song {
+                    album_tracks.as_str()
+                } else {
+                    "a.id, a.album_artist_id, a.indexed_track_count"
+                },
                 "artist_id, album_count, appearance_count, led_tracks, appear_tracks",
                 "SUM(led), SUM(appears), SUM(led_t), SUM(app_t)",
                 ", 1 AS led, 0 AS appears, va.tracks AS led_t, 0 AS app_t",
                 ", 1, 0, va.tracks, 0",
-                Some("p.local_artist_id, 0, 1, 0, p.indexed_tracks"),
+                Some(if by_song {
+                    credit_tracks.as_str()
+                } else {
+                    "p.local_artist_id, 0, 1, 0, p.indexed_tracks"
+                }),
             )
         } else {
             (
@@ -308,7 +344,7 @@ pub fn view_counts_cte(
             format!(
                 " UNION ALL SELECT {cols} FROM view_albums va \
                  CROSS JOIN library_artist_album_credits p ON p.local_album_id = va.id \
-                 WHERE +p.appearance = 1"
+                 WHERE +p.appearance = 1{credited}"
             )
         })
         .unwrap_or_default();
@@ -469,12 +505,19 @@ pub fn view_artist_min_tracks_page(
     let keys = favorite_artist_keys(ArtistSort::Name, shape.descending);
     let owned_mla = owned_album!("mla");
     let rule_mla = rule.on("mla", "id");
-    let rule_map = rule.on("map", "local_album_id");
-    let co_led = artist_led_tracks_over("r.id", &rule_mla, &rule.on("mlb", "id"));
+    let rule_map = rule.on_credit("map", false);
+    let tracks_mla = rule.album_tracks("mla");
+    let tracks_map = rule.credit_tracks("map");
+    let co_led = artist_led_tracks_over(
+        "r.id",
+        |album| rule.album_tracks(album),
+        &rule_mla,
+        &rule.on("mlb", "id"),
+    );
     let led = || {
         format!(
             "(s.album_count > 0 AND ( \
-                (SELECT COALESCE(SUM(mla.indexed_track_count), 0) FROM local_albums mla \
+                (SELECT COALESCE(SUM({tracks_mla}), 0) FROM local_albums mla \
                  INDEXED BY idx_local_albums_artist_id \
                  WHERE mla.album_artist_id = r.id AND {owned_mla}{rule_mla}) > ? \
                 OR (EXISTS (SELECT 1 FROM local_album_artists mlaa \
@@ -486,7 +529,7 @@ pub fn view_artist_min_tracks_page(
     };
     let app = || {
         format!(
-            "(s.appearance_count > 0 AND (SELECT COALESCE(SUM(map.indexed_tracks), 0) \
+            "(s.appearance_count > 0 AND (SELECT COALESCE(SUM({tracks_map}), 0) \
               FROM library_artist_album_credits map WHERE map.local_artist_id = r.id \
               AND map.live = 1 AND map.appearance = 1{rule_map}) > ?)"
         )

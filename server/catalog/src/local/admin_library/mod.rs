@@ -214,24 +214,32 @@ async fn set_library(
 ) -> Result<AccountLibrary, LibraryFailure> {
     let setting = LibrarySetting::from_stored(body.library_mode, body.adds_need_approval);
     let id = user_id.to_owned();
-    // The albums an own library starts with, listed before the write: it
-    // walks the person's requests and playlists, which a write must not.
-    let seed: Vec<(String, bool)> = if setting.mode == LibraryMode::Own {
+    // The albums and songs an own library starts with, listed before the
+    // write: it walks the person's requests and playlists, which a write
+    // must not.
+    type Seeds = Vec<(String, bool)>;
+    let (albums, songs): (Seeds, Seeds) = if setting.mode == LibraryMode::Own {
         deps.catalog
             .read_long("admin_library.seed", move |conn| {
                 let whole = holdings::account(conn, &id)?
                     .is_some_and(|person| person.library_mode() == LibraryMode::Whole);
                 if !whole {
-                    return Ok(Vec::new());
+                    return Ok((Vec::new(), Vec::new()));
                 }
-                conn.prepare_cached(sql::SEED_ALBUMS.text())?
-                    .query_map(params![id], sql::SeedAlbum::read)?
-                    .map(|row| row.map(|row| (row.album_id, row.approval)))
-                    .collect()
+                let read = |statement: &'static str| -> rusqlite::Result<Seeds> {
+                    conn.prepare_cached(statement)?
+                        .query_map(params![id], sql::Seed::read)?
+                        .map(|row| row.map(|row| (row.id, row.approval)))
+                        .collect()
+                };
+                Ok((
+                    read(sql::SEED_ALBUMS.text())?,
+                    read(sql::SEED_SONGS.text())?,
+                ))
             })
             .await?
     } else {
-        Vec::new()
+        (Vec::new(), Vec::new())
     };
     let id = user_id.to_owned();
     let at = deps.clock.now_ms();
@@ -246,7 +254,7 @@ async fn set_library(
                 && setting.mode == LibraryMode::Own
                 && let Some(person) = holdings::account(tx, &id)?
             {
-                holdings::seed_on_switch(tx, &person, &seed, at)?;
+                holdings::seed_on_switch(tx, &person, &albums, &songs, at)?;
             }
             Ok::<_, WriteError>(true)
         })

@@ -36,6 +36,7 @@ use rusqlite::{OptionalExtension, Transaction, params};
 
 use crate::catalog_actions::ActionKind;
 use crate::catalog_revision::bump_catalog;
+use crate::holdings;
 use crate::management::takeover;
 use crate::publish::PublishError;
 use crate::publish::bin::{BinsUnknown, fresh_entry, serving};
@@ -227,6 +228,11 @@ pub const STALE_EXCLUSION: Reason = reason(
     "The album's management exclusion changed before it could be removed.",
     "Reload the album page and try again.",
 );
+pub const OTHERS_HAVE_IT: Reason = reason(
+    "OTHERS_HAVE_IT",
+    "Someone else has this music in their library, so nothing was removed.",
+    "Take it out of your own library instead. An admin can remove it for everyone.",
+);
 pub const STALE_ALBUM_REMOVAL: Reason = reason(
     "STALE_REVISION",
     "This album changed after you opened it, so nothing was removed.",
@@ -322,6 +328,15 @@ pub const PUT_BACK_FAILED: Reason = reason(
     "The files could not be put back. They are still in the recycle bin.",
     "Check that the server can write to the library folder, then try again.",
 );
+
+/// What a person is about to remove from the server.
+#[derive(Debug, Clone, Copy)]
+pub enum Doomed<'a> {
+    /// A live album, by its local id.
+    Album(&'a str),
+    /// Single songs.
+    Tracks(&'a [String]),
+}
 
 /// Why a mutation did not happen.
 #[derive(Debug)]
@@ -482,6 +497,32 @@ impl Mutations {
             actor,
             RemovalEntry::Now,
         )
+    }
+
+    /// Refuse removing songs from the server that someone but `actor` added
+    /// to their library, unless `for_everyone`: an admin said so.
+    pub fn check_others(
+        &self,
+        what: Doomed<'_>,
+        actor: &str,
+        for_everyone: bool,
+    ) -> Result<(), MutationError> {
+        if for_everyone {
+            return Ok(());
+        }
+        let others = self.db.read_blocking("mutations.others_have", |conn| {
+            Ok::<_, MutationError>(match what {
+                Doomed::Album(album) => {
+                    let songs = holdings::album_songs(conn, album)?;
+                    holdings::others_have(conn, actor, &songs)?
+                }
+                Doomed::Tracks(songs) => holdings::others_have(conn, actor, songs)?,
+            })
+        })?;
+        if others {
+            return Err(MutationError::Conflict(OTHERS_HAVE_IT));
+        }
+        Ok(())
     }
 
     fn remove_album_with(
@@ -658,6 +699,25 @@ impl Mutations {
             recycled: done.recycled,
             removal_id: done.removal_id,
         })
+    }
+
+    /// Whoever had song `track_id`, whose file a duplicate resolution
+    /// recycled, has the copy that stayed at `root_id:relative_path`.
+    pub(crate) fn holders_follow_copy(
+        &self,
+        track_id: &str,
+        (root_id, relative_path): (&str, &str),
+    ) -> Result<(), MutationError> {
+        self.db
+            .write_blocking(Lane::Background, "mutations.holders_follow_copy", |tx| {
+                if let Some(kept) =
+                    crate::management::store::lookup_track_at_path(tx, root_id, relative_path)?
+                {
+                    holdings::songs::follow_track(tx, track_id, &kept, true)?;
+                    bump_catalog(tx)?;
+                }
+                Ok::<_, MutationError>(())
+            })
     }
 
     /// Move files the album's edition has no place for, which a person

@@ -8,6 +8,7 @@ use std::collections::HashSet;
 use rusqlite::Connection;
 use rusqlite::types::Value;
 
+use super::apps::hidden_tracks_on_conn;
 use super::sql::{ViewEmptiedLead, ViewRule, ViewTally, ViewTrackSort};
 use super::{
     FILTER_KEEPS, LibraryView, Seen, Walked, album_places_known_on_conn, album_places_on_conn,
@@ -46,7 +47,7 @@ fn stats_on_conn(
                 format_breakdown: Default::default(),
             });
         }
-        let delta_lead = match seen.totals() {
+        let delta_lead = match seen.song_totals() {
             (ViewTally::Removed, true) => Some(ViewEmptiedLead::Removed),
             (ViewTally::RestAlbums, true) => Some(ViewEmptiedLead::RestAlbums),
             _ => None,
@@ -136,6 +137,7 @@ fn stats_on_conn(
         let formats = seen.tallies_on_conn(
             conn,
             memo,
+            seen.song_totals(),
             "library.stats.formats",
             sql::view_track_formats,
             |row| {
@@ -381,6 +383,7 @@ impl LocalCatalog {
                 seen.tallies_on_conn(
                     conn,
                     &memo,
+                    seen.totals(),
                     "library.albums.formats",
                     sql::view_album_formats,
                     |row| {
@@ -409,14 +412,22 @@ impl LocalCatalog {
         let genres = self
             .read("library.genres", move |conn| {
                 let seen = Seen::read_totals_in(conn, &view, &memo)?;
-                seen.tallies_on_conn(conn, &memo, "library.genres", sql::view_genres, |row| {
-                    Ok(Tally {
-                        key: row.get("folded_name")?,
-                        name: row.get("name")?,
-                        first: unsigned(row.get("track_count")?),
-                        second: unsigned(row.get("album_count")?),
-                    })
-                })
+                let songs = seen.song_totals();
+                seen.tallies_on_conn(
+                    conn,
+                    &memo,
+                    songs,
+                    "library.genres",
+                    sql::view_genres,
+                    |row| {
+                        Ok(Tally {
+                            key: row.get("folded_name")?,
+                            name: row.get("name")?,
+                            first: unsigned(row.get("track_count")?),
+                            second: unsigned(row.get("album_count")?),
+                        })
+                    },
+                )
             })
             .await?;
         Ok(genres
@@ -450,8 +461,13 @@ impl LocalCatalog {
                     .map(|one| one.text().to_owned());
                 return decade_covers(conn, &Seen::everything(), counts, &covers, None);
             }
-            let counted =
-                seen.tallies_on_conn(conn, &memo, "library.decades", sql::view_decades, |row| {
+            let counted = seen.tallies_on_conn(
+                conn,
+                &memo,
+                seen.totals(),
+                "library.decades",
+                sql::view_decades,
+                |row| {
                     let decade: i64 = row.get("decade")?;
                     Ok(Tally {
                         key: decade.to_string(),
@@ -459,7 +475,8 @@ impl LocalCatalog {
                         first: unsigned(row.get("album_count")?),
                         second: 0,
                     })
-                })?;
+                },
+            )?;
             let mut counts: Vec<(i64, u64)> = counted
                 .into_iter()
                 .filter_map(|tally| Some((tally.key.parse().ok()?, tally.first)))
@@ -633,13 +650,15 @@ impl LocalCatalog {
                         album_ids.sort_unstable();
                         album_ids.dedup();
                         let places = album_places_on_conn(conn, &view_for_surprise, &album_ids)?;
+                        let hidden = hidden_tracks_on_conn(conn, &view_for_surprise, &drawn)?;
                         Ok(drawn
                             .into_iter()
                             .filter(|id| {
-                                tracks
-                                    .get(id)
-                                    .and_then(|track| places.get(&track.album_id))
-                                    .is_some_and(|place| *place == LibraryPlace::Yours)
+                                !hidden.contains_key(id)
+                                    && tracks
+                                        .get(id)
+                                        .and_then(|track| places.get(&track.album_id))
+                                        .is_some_and(|place| *place == LibraryPlace::Yours)
                             })
                             .take(usize::try_from(limit).unwrap_or(usize::MAX))
                             .collect())

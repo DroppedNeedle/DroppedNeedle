@@ -278,11 +278,14 @@ export function createRemoveEditionExtrasMutation() {
 		mutationFn: ({
 			localId,
 			trackIds,
-			identityRevision
+			identityRevision,
+			forEveryone = false
 		}: {
 			localId: string;
 			trackIds: string[];
 			identityRevision: number;
+			/** An admin's word to remove what someone else has in their library. */
+			forEveryone?: boolean;
 		}) =>
 			api.v3.POST(
 				v3('/api/v3/library/albums/{album_id}/edition/extras/remove', {
@@ -290,7 +293,8 @@ export function createRemoveEditionExtrasMutation() {
 				}),
 				{
 					track_ids: trackIds,
-					expected_identity_revision: identityRevision
+					expected_identity_revision: identityRevision,
+					for_everyone: forEveryone
 				}
 			),
 		onSuccess: (result) => playerStore.dropTracks(result.removed_track_ids),

@@ -214,7 +214,7 @@ droppedneedle_kernel::sql! {
 /// `text` keeping the songs of the albums `rule` keeps, in its [`KEPT`]
 /// slot.
 fn kept(text: &str, rule: MineRule) -> String {
-    rule.text(text.replacen(KEPT, &rule.on("t", "local_album_id"), 1))
+    rule.text(text.replacen(KEPT, &rule.on_track("t"), 1))
 }
 
 /// `ADDED_RECENTLY`.

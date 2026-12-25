@@ -390,7 +390,7 @@ impl CompatLibrary {
     ) -> Result<Vec<String>, CompatError> {
         let tracks = match seed {
             SoundSeed::Track(id) => return Ok(vec![id.to_owned()]),
-            SoundSeed::Album(id) => self.album_tracks(id).await?,
+            SoundSeed::Album(id) => self.album_tracks_for(view, id).await?,
             SoundSeed::Artist(id) => {
                 let query = TrackQuery {
                     artist_ids: vec![id.to_owned()],
@@ -624,6 +624,17 @@ impl CompatLibrary {
             .catalog
             .tracks(view, query, order, limit, offset)
             .await?)
+    }
+
+    /// [`Self::album_tracks`] for the person of `view`: the songs they have of
+    /// an album of theirs, all of any other.
+    pub async fn album_tracks_for(
+        &self,
+        view: &LibraryView,
+        album_id: &str,
+    ) -> Result<Vec<PlayerTrack>, CompatError> {
+        let tracks = self.album_tracks(album_id).await?;
+        Ok(self.catalog.without_hidden(view, tracks).await?)
     }
 
     /// An album's tracks in disc and track order, by its id: whatever the

@@ -103,7 +103,7 @@ pub(super) fn radio_tracks_by_artists(artists: ListLen, rule: MineRule) -> Strin
            AND (artist_mbid IN (SELECT mbid FROM wanted) \
                 OR album_artist_mbid IN (SELECT mbid FROM wanted)) \
          ORDER BY RANDOM() LIMIT ?",
-        rule = rule.on("a", "id")
+        rule = rule.on_track("t")
     ))
 }
 
@@ -112,7 +112,7 @@ pub(super) fn radio_tracks_by_ids(ids: ListLen, rule: MineRule) -> String {
     rule.text(format!(
         "{RADIO_TRACK_COLUMNS}FROM ({RADIO_TRACK_SELECT}{rule}) WHERE id IN ({})",
         marks(ids),
-        rule = rule.on("a", "id")
+        rule = rule.on_track("t")
     ))
 }
 
@@ -136,7 +136,7 @@ pub(super) fn radio_tracks_of_albums(albums: ListLen, rule: MineRule) -> String 
          {RADIO_TRACK_COLUMNS}FROM ({RADIO_TRACK_SELECT}{rule} AND t.id IN (SELECT id FROM candidates)) \
          WHERE release_group_mbid IN (SELECT mbid FROM wanted) \
          ORDER BY disc_number, track_number, id LIMIT ?",
-        rule = rule.on("a", "id")
+        rule = rule.on_track("t")
     ))
 }
 

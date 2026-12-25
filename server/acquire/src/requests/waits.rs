@@ -34,6 +34,22 @@ pub(crate) fn ask(
     Ok(())
 }
 
+/// User `user_id` pressed Request for `key` at `at_ms`: [`ask`], for all of
+/// it. A Retry is an [`ask`] alone, so songs they took out one by one since
+/// the Request stay out when it lands.
+pub(crate) fn request(
+    conn: &Connection,
+    key: &str,
+    user_id: &str,
+    approved: bool,
+    at_ms: i64,
+) -> rusqlite::Result<()> {
+    ask(conn, key, user_id, approved, at_ms)?;
+    conn.prepare_cached(sql::PRESSED.text())?
+        .execute(params![key, user_id, at_ms])?;
+    Ok(())
+}
+
 /// The ask time of someone whose own ask is not on record: before every
 /// removal, so what lands for them never brings back an album they took
 /// out.
@@ -89,14 +105,23 @@ pub(crate) fn ask_for_cancelled(conn: &Connection, key: &str) -> rusqlite::Resul
 /// everyone whose own library held it waits for the replacement, an added
 /// album approved and an ask still asking, as of their own change. A whole
 /// library needs no wait: it shows the replacement anyway. A removal that
-/// kept no album row carries nobody.
+/// kept no album row carries nobody. Someone who held only a part of it
+/// waits for that part ([`super::settle`]).
 pub(crate) fn carry_holders(
     conn: &Connection,
     key: &str,
     album: Option<&str>,
 ) -> rusqlite::Result<()> {
+    let parts: Vec<String> = conn
+        .prepare_cached(sql::PART_HOLDERS.text())?
+        .query_map(params![key, album], |row| row.get(0))?
+        .collect::<rusqlite::Result<_>>()?;
     conn.prepare_cached(sql::CARRY_HOLDERS.text())?
         .execute(params![key, album])?;
+    let mut carried = conn.prepare_cached(sql::CARRIED.text())?;
+    for user_id in parts {
+        carried.execute(params![key, user_id, album])?;
+    }
     Ok(())
 }
 

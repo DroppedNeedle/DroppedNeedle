@@ -805,4 +805,43 @@ describe('multi-copy labels and immediate join in the edition sheet', () => {
 			.not.toBeInTheDocument();
 		expect(oncopychange).toHaveBeenCalledWith('local-1');
 	});
+
+	it('asks an admin before moving extras someone else has', async () => {
+		signInAs('admin', { id: 'user-1' });
+		const extras = 'POST /api/v3/library/albums/{album_id}/edition/extras/remove' as const;
+		const plan = cdPlan();
+		const api = serveEdition({
+			plans: {
+				current: {
+					...plan,
+					files: [
+						...plan.files,
+						{
+							...plan.files[0],
+							local_track_id: 'file-copy',
+							fate: 'duplicate',
+							edition_position: null
+						}
+					],
+					duplicate_count: 1
+				} as EditionPlan,
+				'release-remaster': remasterPlan()
+			},
+			routes: { [extras]: apiError(409, 'OTHERS_HAVE_IT', 'Someone else has this music.') }
+		});
+		await openSheet();
+
+		await sheet()
+			.getByRole('button', { name: /1 file not on this edition/ })
+			.click();
+		await sheet().getByRole('button', { name: 'Move to recycle bin' }).click();
+		await expect.element(page.getByText(/Remove it for everyone\?/)).toBeVisible();
+		await page.getByRole('button', { name: 'Remove for everyone' }).click();
+		await expect
+			.poll(() => api.calls(extras).map((call) => call.body))
+			.toMatchObject([
+				{ track_ids: ['file-copy'], for_everyone: false },
+				{ track_ids: ['file-copy'], for_everyone: true }
+			]);
+	});
 });

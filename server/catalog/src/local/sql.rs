@@ -54,7 +54,7 @@ use super::player::{
 };
 use super::stores::{AlbumSort, ArtistScope, ArtistSort, TrackSort};
 use super::view::artists::sql::artist_kept_scope;
-use super::view::sql::{MineRule, ViewRule, ViewWalkRule, kept_on};
+use super::view::sql::{MineRule, ViewRule, ViewWalkRule, kept_on, kept_track};
 use droppedneedle_library::holdings::sql::Keep;
 use droppedneedle_library::identity::asked_groups;
 use droppedneedle_library::{
@@ -209,13 +209,13 @@ macro_rules! first_co_credit {
 }
 
 /// The owned albums artist `artist_id` leads, as its first album artist or
-/// at its first other credit, once each, as `mla.{column}` / `mlb.{column}`
-/// rows. `on_mla` and `on_mlb` keep the view's albums on each arm.
-fn artist_led_albums(artist_id: &str, column: &str, on_mla: &str, on_mlb: &str) -> String {
+/// at its first other credit, once each, as the columns given for `mla` and
+/// `mlb`. `on_mla` and `on_mlb` keep the view's albums on each arm.
+fn artist_led_albums(artist_id: &str, [mla, mlb]: [&str; 2], on_mla: &str, on_mlb: &str) -> String {
     format!(
-        "SELECT mla.{column} FROM local_albums mla \
+        "SELECT {mla} FROM local_albums mla \
          INDEXED BY idx_local_albums_artist_id WHERE mla.album_artist_id = {artist_id} AND {}{on_mla} \
-         UNION ALL SELECT mlb.{column} FROM local_album_artists mlaa \
+         UNION ALL SELECT {mlb} FROM local_album_artists mlaa \
          INDEXED BY idx_local_album_artists_reverse \
          JOIN local_albums mlb ON mlb.id = mlaa.local_album_id \
          WHERE mlaa.local_artist_id = {artist_id} AND mlb.album_artist_id != {artist_id} AND {}{on_mlb} \
@@ -229,10 +229,17 @@ fn artist_led_albums(artist_id: &str, column: &str, on_mla: &str, on_mlb: &str) 
 /// Whether artist `artist_id` leads more than `?` indexed tracks on
 /// [`artist_led_albums`], summing the trigger-kept `indexed_track_count`
 /// without touching `local_tracks`.
-pub fn artist_led_tracks_over(artist_id: &str, on_mla: &str, on_mlb: &str) -> String {
+/// `tracks` counts one album alias's.
+pub fn artist_led_tracks_over(
+    artist_id: &str,
+    tracks: impl Fn(&str) -> String,
+    on_mla: &str,
+    on_mlb: &str,
+) -> String {
+    let columns = ["mla", "mlb"].map(|album| format!("{} AS tracks", tracks(album)));
     format!(
         "(SELECT COALESCE(SUM(owned.tracks), 0) FROM ( {}) owned) > ?",
-        artist_led_albums(artist_id, "indexed_track_count AS tracks", on_mla, on_mlb),
+        artist_led_albums(artist_id, [&columns[0], &columns[1]], on_mla, on_mlb),
     )
 }
 
@@ -245,13 +252,19 @@ pub fn artist_led_tracks_over(artist_id: &str, on_mla: &str, on_mlb: &str) -> St
 pub fn artist_min_led_tracks(artist_id: &str, rule: ViewRule) -> String {
     let (on_mla, on_mlb) = (rule.on("mla.id"), rule.on("mlb.id"));
     if rule != ViewRule::Everything {
-        return artist_led_tracks_over(artist_id, &on_mla, &on_mlb);
+        let tracks = |album: &str| format!("{album}.indexed_track_count");
+        return artist_led_tracks_over(artist_id, tracks, &on_mla, &on_mlb);
     }
     format!(
         "EXISTS (SELECT 1 FROM ({}) owned \
          JOIN local_tracks ml INDEXED BY idx_local_tracks_album_availability ON {} \
          LIMIT 1 OFFSET ?)",
-        artist_led_albums(artist_id, "id AS album_id", &on_mla, &on_mlb),
+        artist_led_albums(
+            artist_id,
+            ["mla.id AS album_id", "mlb.id AS album_id"],
+            &on_mla,
+            &on_mlb
+        ),
         album_track!("ml", "owned.album_id"),
     )
 }
@@ -2605,11 +2618,12 @@ pub fn artist_album_counts(ids: ListLen, rule: ViewWalkRule) -> String {
     }
     let rule_la = rule.on("la", "id");
     let rule_lb = rule.on("lb", "id");
+    let (tracks_la, tracks_lb) = (rule.album_tracks("la"), rule.album_tracks("lb"));
     format!(
         "SELECT artist_id AS id, SUM(total) AS total, SUM(tracks) AS tracks \
          FROM ( \
              SELECT la.album_artist_id AS artist_id, COUNT(*) AS total, \
-                    SUM(la.indexed_track_count) AS tracks \
+                    SUM({tracks_la}) AS tracks \
              FROM local_albums la \
              WHERE la.album_artist_id IN ({ids}) AND {}{rule_la} \
              GROUP BY la.album_artist_id \
@@ -2617,7 +2631,7 @@ pub fn artist_album_counts(ids: ListLen, rule: ViewWalkRule) -> String {
              SELECT co.artist_id, COUNT(*) AS total, SUM(co.tracks) AS tracks \
              FROM ( \
                  SELECT DISTINCT laa.local_artist_id AS artist_id, lb.id AS album_id, \
-                        lb.indexed_track_count AS tracks \
+                        {tracks_lb} AS tracks \
                  FROM local_album_artists laa \
                  JOIN local_albums lb ON lb.id = laa.local_album_id \
                  WHERE laa.local_artist_id IN ({ids}) AND lb.album_artist_id != laa.local_artist_id \
@@ -2633,11 +2647,12 @@ pub fn artist_album_counts(ids: ListLen, rule: ViewWalkRule) -> String {
 /// artist id, from the kept artist and album pairs of the view's live
 /// albums. An appearance is on an album led by someone else.
 pub fn artist_credit_counts(ids: ListLen, rule: ViewWalkRule) -> String {
-    let p_where = rule.on("p", "local_album_id");
+    let p_where = rule.on_credit("p", false);
+    let tracks = rule.credit_tracks("p");
     format!(
-        "SELECT p.local_artist_id AS id, SUM(p.indexed_tracks) AS tracks, \
+        "SELECT p.local_artist_id AS id, SUM({tracks}) AS tracks, \
          SUM(p.appearance) AS appearances, \
-         SUM(p.appearance * p.indexed_tracks) AS appearance_tracks \
+         SUM(p.appearance * {tracks}) AS appearance_tracks \
          FROM library_artist_album_credits p \
          WHERE p.local_artist_id IN ({}) AND p.live = 1{p_where} GROUP BY 1",
         marks(ids),
@@ -2826,7 +2841,7 @@ fn player_track_filter(shape: TrackShape, key: TrackKey, row_check: bool, keep: 
         PlayedFilter::Played => " AND t.id IN (SELECT value FROM json_each(?))",
         PlayedFilter::Unplayed => " AND t.id NOT IN (SELECT value FROM json_each(?))",
     });
-    text.push_str(&kept_on(keep, "t.local_album_id"));
+    text.push_str(&kept_track(keep, "t"));
     text
 }
 
@@ -2866,7 +2881,7 @@ pub fn player_drawn_tracks(keep: Keep) -> String {
         "SELECT t.id FROM json_each(?) d \
          CROSS JOIN local_tracks t ON t.search_key = d.value \
          WHERE t.availability = 'indexed'{} ORDER BY d.key",
-        kept_on(keep, "t.local_album_id"),
+        kept_track(keep, "t"),
     )
 }
 

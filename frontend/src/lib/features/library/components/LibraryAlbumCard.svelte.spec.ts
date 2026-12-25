@@ -67,6 +67,11 @@ describe('LibraryAlbumCard.svelte', () => {
 		}
 	});
 
+	it('counts the songs they have of an album they have a part of', async () => {
+		await render(LibraryAlbumCard, { props: { album: { ...album, mine_track_count: 9 } } });
+		await expect.element(page.getByText('9 of 12 songs')).toBeVisible();
+	});
+
 	it('says how many tracks a copy is missing and then opens that copy, not its release group', async () => {
 		const releaseGroup = 'b1392450-e666-3926-a536-22c65f834433';
 		const linked: AlbumView = {

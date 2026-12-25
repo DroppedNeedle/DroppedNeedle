@@ -54,6 +54,11 @@ pub struct AlbumView {
     pub guess_contradicted: bool,
     /// Streamable tracks on this album.
     pub track_count: u64,
+    /// How many of them the caller's library holds, when that is fewer though
+    /// the album is `yours`: they have only some of its songs, or took some
+    /// out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mine_track_count: Option<u64>,
     /// Tracks the album's edition has: the matched MusicBrainz release's
     /// tracklist while the catalog holds it, else the totals its files'
     /// tags give; a guess the files' tags contradict counts by its tags.
@@ -127,6 +132,7 @@ impl From<(AlbumRecord, bool, bool, LibraryPlace)> for AlbumView {
             identity_state: identity_state(album.linked),
             guess_contradicted: album.guess_contradicted,
             track_count: album.track_count,
+            mine_track_count: None,
             expected_track_count: None,
             unowned_count: None,
             total_duration_seconds: album.total_duration_seconds,
@@ -346,7 +352,8 @@ pub struct TrackView {
     pub art_missing: bool,
     /// True when the caller favorited this track.
     pub favorite: bool,
-    /// Where the owning album stands in the caller's library.
+    /// Where the song stands in the caller's library: as its album does, but
+    /// for a song they took out, lack or wait for.
     pub place: LibraryPlace,
     /// The track row's revision, which its removal echoes.
     pub row_revision: i64,

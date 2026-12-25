@@ -16624,7 +16624,7 @@
             }
           },
           "409": {
-            "description": "The edition changed since the plan was read (STALE_REVISION), the library is busy or off, or a file is outside the library folders",
+            "description": "Someone else has a picked file in their library (OTHERS_HAVE_IT), the edition changed since the plan was read (STALE_REVISION), the library is busy or off, or a file is outside the library folders",
             "content": {
               "application/json": {
                 "schema": {
@@ -19031,6 +19031,15 @@
             "schema": {
               "type": "boolean"
             }
+          },
+          {
+            "name": "for_everyone",
+            "in": "query",
+            "description": "Remove it even when someone else has it in their library. An admin's\nword only: ignored for anyone else, who is refused (OTHERS_HAVE_IT).",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            }
           }
         ],
         "responses": {
@@ -19085,7 +19094,7 @@
             }
           },
           "409": {
-            "description": "The album or its tracks changed since the values sent, the library is busy or off, or a file is outside the library folders",
+            "description": "Someone else has the album or a song of it in their library (OTHERS_HAVE_IT), it changed since the values sent, the library is busy or off, or a file is outside the library folders",
             "content": {
               "application/json": {
                 "schema": {
@@ -30459,6 +30468,15 @@
             "schema": {
               "type": "boolean"
             }
+          },
+          {
+            "name": "for_everyone",
+            "in": "query",
+            "description": "Remove it even when someone else has it in their library. An admin's\nword only: ignored for anyone else, who is refused (OTHERS_HAVE_IT).",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            }
           }
         ],
         "responses": {
@@ -30513,7 +30531,7 @@
             }
           },
           "409": {
-            "description": "The track changed since the revision sent, the library is busy or off, or the file is outside the library folders",
+            "description": "Someone else has the track in their library (OTHERS_HAVE_IT), it changed since the revision sent, the library is busy or off, or the file is outside the library folders",
             "content": {
               "application/json": {
                 "schema": {
@@ -33017,7 +33035,7 @@
         "tags": [
           "library"
         ],
-        "summary": "Take albums out of the caller's library.\n`DELETE /api/v3/me/library/albums`. 1-100 album ids. Files never move:\nthe albums stay on the server, and Add brings them back. An ask still\nwaiting for an admin is cancelled. Ids the server holds nothing of are\nleft out.",
+        "summary": "Take albums out of the caller's library.\n`DELETE /api/v3/me/library/albums`. 1-100 album ids. Files never move:\nthe albums stay on the server, and Add brings them back. An ask still\nwaiting for an admin is cancelled. Ids the server holds nothing of are\nleft out. Answers what the caller had of each album, which\n`POST /api/v3/me/library/restore` puts back.",
         "operationId": "remove_from_library_handler",
         "requestBody": {
           "content": {
@@ -33030,8 +33048,15 @@
           "required": true
         },
         "responses": {
-          "204": {
-            "description": "Removed"
+          "200": {
+            "description": "Removed; what the caller had of each",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LibraryRemoveResponse"
+                }
+              }
+            }
           },
           "400": {
             "description": "No album ids, or more than 100 (INVALID_INPUT)",
@@ -33093,6 +33118,158 @@
           },
           "400": {
             "description": "Invalid filter or exclusion count (INVALID_INPUT)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": [
+              "user"
+            ]
+          }
+        ]
+      }
+    },
+    "/api/v3/me/library/restore": {
+      "post": {
+        "tags": [
+          "library"
+        ],
+        "summary": "Undo taking albums out of the caller's library.\n`POST /api/v3/me/library/restore`. The entries\n`DELETE /api/v3/me/library/albums` answered, 1-100: a whole album comes\nback without the songs the caller had taken out of it, a part with the\nsongs it had. Nothing downloads. It waits for an admin when the\ncaller's adds need approval.",
+        "operationId": "restore_to_library_handler",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/LibraryRestore"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LibraryAddResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "No albums, or more than 100 (INVALID_INPUT)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": [
+              "user"
+            ]
+          }
+        ]
+      }
+    },
+    "/api/v3/me/library/tracks": {
+      "post": {
+        "tags": [
+          "library"
+        ],
+        "summary": "Add songs the server holds to the caller's library.\n`POST /api/v3/me/library/tracks`. 1-500 track ids. Only those songs\njoin: an album the caller had nothing of shows with them alone, and\nsongs that reach it later stay out. Nothing downloads. They wait for an\nadmin when the caller's adds need approval.",
+        "operationId": "add_tracks_to_library_handler",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/LibraryTrackIds"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LibraryTracksResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "No track ids, or more than 500 (INVALID_INPUT)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": [
+              "user"
+            ]
+          }
+        ]
+      },
+      "delete": {
+        "tags": [
+          "library"
+        ],
+        "summary": "Take songs out of the caller's library.\n`DELETE /api/v3/me/library/tracks`. 1-500 track ids. Files never move\nand nobody else's library changes; the rest of the album stays. Adding\nthe songs, or the whole album, brings them back.",
+        "operationId": "remove_tracks_from_library_handler",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/LibraryTrackIds"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LibraryTracksResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "No track ids, or more than 500 (INVALID_INPUT)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The server knows none of the songs named (NOT_FOUND)",
             "content": {
               "application/json": {
                 "schema": {
@@ -53854,6 +54031,15 @@
             "type": "boolean",
             "description": "True for compilations and various-artists sets."
           },
+          "mine_track_count": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "How many of them the caller's library holds, when that is fewer though\nthe album is `yours`: they have only some of its songs, or took some\nout.",
+            "minimum": 0
+          },
           "place": {
             "$ref": "#/components/schemas/LibraryPlace",
             "description": "Where the album stands in the caller's library; `not_held` for one\nwith no streamable track."
@@ -72512,6 +72698,15 @@
             "type": "string",
             "description": "The album's cover route."
           },
+          "songs": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "How many single songs of it they asked for; absent for the whole\nalbum.",
+            "minimum": 0
+          },
           "title": {
             "type": "string",
             "description": "Album title."
@@ -74128,6 +74323,22 @@
           }
         }
       },
+      "LibraryRemoveResponse": {
+        "type": "object",
+        "description": "What a Remove took out: the albums that were in the caller's library.",
+        "required": [
+          "removed"
+        ],
+        "properties": {
+          "removed": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/RemovedAlbum"
+            },
+            "description": "Each as it was, to undo the Remove with."
+          }
+        }
+      },
       "LibraryRemovedRoot": {
         "type": "object",
         "description": "A removed library root that still has indexed tracks in the catalog.",
@@ -74231,6 +74442,22 @@
               "$ref": "#/components/schemas/LibraryRestorableRoot"
             },
             "description": "Restorable roots, sorted by id."
+          }
+        }
+      },
+      "LibraryRestore": {
+        "type": "object",
+        "description": "Albums to put back as a Remove answered them, 1-100.",
+        "required": [
+          "albums"
+        ],
+        "properties": {
+          "albums": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/RemovedAlbum"
+            },
+            "description": "The `removed` entries of the Remove to undo."
           }
         }
       },
@@ -74539,6 +74766,38 @@
           }
         ],
         "description": "One held track on the album status view, judged against the upgrade\nsettings."
+      },
+      "LibraryTrackIds": {
+        "type": "object",
+        "description": "Songs to add to or take out of the caller's library, 1-500.",
+        "required": [
+          "track_ids"
+        ],
+        "properties": {
+          "track_ids": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Local track ids, 1-500."
+          }
+        }
+      },
+      "LibraryTracksResponse": {
+        "type": "object",
+        "description": "What adding or taking out songs did, one entry per song named, in the\norder given.",
+        "required": [
+          "tracks"
+        ],
+        "properties": {
+          "tracks": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/TrackPlace"
+            },
+            "description": "Each song and where it stands now."
+          }
+        }
       },
       "LibraryViewKind": {
         "type": "string",
@@ -83410,7 +83669,7 @@
                 },
                 "place": {
                   "$ref": "#/components/schemas/LibraryPlace",
-                  "description": "Where the owning album stands in the caller's library."
+                  "description": "Where the song stands in the caller's library: as its album does, but\nfor a song they took out, lack or wait for."
                 },
                 "recording_mbid": {
                   "type": [
@@ -90172,6 +90431,10 @@
             "format": "int64",
             "description": "The `identity_revision` the edition plan showed."
           },
+          "for_everyone": {
+            "type": "boolean",
+            "description": "Remove it even when someone else has it in their library. An admin's\nword only: ignored for anyone else, who is refused (OTHERS_HAVE_IT)."
+          },
           "track_ids": {
             "type": "array",
             "items": {
@@ -90233,6 +90496,32 @@
           "status": {
             "type": "string",
             "description": "Always \"ok\"."
+          }
+        }
+      },
+      "RemovedAlbum": {
+        "type": "object",
+        "description": "What a person had of an album they took out: what an Undo sends back.",
+        "required": [
+          "album_id",
+          "whole",
+          "track_ids"
+        ],
+        "properties": {
+          "album_id": {
+            "type": "string",
+            "description": "The album."
+          },
+          "track_ids": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Of a whole album the songs they had taken out of it, of a part the\nsongs they had."
+          },
+          "whole": {
+            "type": "boolean",
+            "description": "They had the whole album, so songs that reach it later were theirs\ntoo; else only a part of it."
           }
         }
       },
@@ -100978,6 +101267,24 @@
           }
         }
       },
+      "TrackPlace": {
+        "type": "object",
+        "description": "Where one song stands in the caller's library.",
+        "required": [
+          "id",
+          "place"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "The track id as given."
+          },
+          "place": {
+            "$ref": "#/components/schemas/LibraryPlace",
+            "description": "`yours`, `waiting`, `on_server`, or `not_held` for an id the server\ncannot play (nothing was written for it)."
+          }
+        }
+      },
       "TrackPopularityFlames": {
         "type": "string",
         "description": "Which flames a person's album pages show on popular tracks.",
@@ -101678,7 +101985,7 @@
           },
           "place": {
             "$ref": "#/components/schemas/LibraryPlace",
-            "description": "Where the owning album stands in the caller's library."
+            "description": "Where the song stands in the caller's library: as its album does, but\nfor a song they took out, lack or wait for."
           },
           "recording_mbid": {
             "type": [

@@ -55,6 +55,7 @@
 	import PlaceMark from './PlaceMark.svelte';
 	import { notMine } from '$lib/features/library/state/place';
 	import type { components } from '$lib/api/v3/openapi';
+	import { trackCountLabel } from '$lib/utils/trackCount';
 
 	interface Props {
 		album: AlbumBasicInfo;
@@ -81,6 +82,8 @@
 		localAlbumId?: string;
 		/** Where the active copy stands in the caller's library, once its status is read. */
 		place?: components['schemas']['LibraryPlace'];
+		/** The open copy's songs, by local track id, when it is short of its edition. */
+		songsHere?: string[];
 		localCopies?: AlbumView[];
 		/** True when the open local copy has zero files, even when `localCopies` is filtered empty. */
 		noLocalFiles?: boolean;
@@ -144,6 +147,7 @@
 		releaseGroupMbid = '',
 		localAlbumId = '',
 		place,
+		songsHere = [],
 		localCopies = [],
 		noLocalFiles = false,
 		onshare,
@@ -283,6 +287,8 @@
 	const otherPlace = $derived(owned && notMine(shownPlace));
 	// The copy the place actions act on: the open one, else the one the header names.
 	const placeAlbumId = $derived(localAlbumId || album.local_album_id || '');
+	// How many songs of the open copy are theirs, when that is not all.
+	const mineTrackCount = $derived(localCopies[0]?.mine_track_count);
 	let placeMenu = $state<{ items: () => MenuItem[] } | null>(null);
 
 	const facts = $derived.by(() => {
@@ -485,6 +491,7 @@
 				title={album.title}
 				artist={album.artist_name}
 				place={shownPlace}
+				{songsHere}
 			/>
 		{:else if otherPlace}
 			<PlaceMark place={shownPlace} long size="md" />
@@ -496,10 +503,15 @@
 					title={album.title}
 					artist={album.artist_name}
 					place="yours"
+					part={mineTrackCount != null}
 				/>
 			{/if}
 			{#if libraryUnmatchedOnly}
 				<StatusChip tone="error" size="md" icon={TriangleAlert}>Unmatched files only</StatusChip>
+			{:else if mineTrackCount != null}
+				<StatusChip tone="action" size="md" icon={Check}>
+					In your library · {trackCountLabel(localCopies[0].track_count, null, mineTrackCount)}
+				</StatusChip>
 			{:else if libraryComplete || !editionCounts}
 				<StatusChip tone="action" size="md" icon={Check}>In your library</StatusChip>
 			{:else}
