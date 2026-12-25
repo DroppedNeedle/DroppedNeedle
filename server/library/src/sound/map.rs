@@ -837,6 +837,7 @@ mod tests {
             title: format!("Track {track_id}"),
             artist_name: format!("Artist {artist_id}"),
             artist_id: Some(artist_id.to_owned()),
+            artist_canonical_name: None,
             artist_mbid: None,
             recording_mbid: None,
             album_id: album_id.to_owned(),

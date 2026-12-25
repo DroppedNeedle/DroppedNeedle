@@ -183,6 +183,7 @@ droppedneedle_kernel::sql! {
         "SELECT s.local_track_id AS track_id, s.vector, s.tags, t.title AS title, \
          COALESCE(NULLIF(t.artist_name, ''), t.album_artist_name, '') AS artist_name, \
          ta.local_artist_id AS artist_id, \
+         tar.display_name AS artist_canonical_name, \
          COALESCE(ae.provider_artist_id, t.embedded_artist_mbid) AS artist_mbid, ",
         crate::recording_mbid!("te", "t"),
         " AS recording_mbid, \
@@ -209,6 +210,7 @@ droppedneedle_kernel::sql! {
          ON ale.local_album_id = a.id AND ale.provider = 'musicbrainz' \
          LEFT JOIN local_album_artwork w ON w.local_album_id = a.id \
          LEFT JOIN local_track_artists ta ON ta.local_track_id = t.id AND ta.position = 0 \
+         LEFT JOIN local_artists tar ON tar.id = ta.local_artist_id \
          LEFT JOIN local_artist_external_identities ae \
          ON ae.local_artist_id = ta.local_artist_id AND ae.provider = 'musicbrainz' \
          LEFT JOIN local_track_external_identities te ON te.local_track_id = t.id \
@@ -234,6 +236,7 @@ droppedneedle_kernel::sql! {
         title: String,
         artist_name: String,
         artist_id: Option<String>,
+        artist_canonical_name: Option<String>,
         artist_mbid: Option<String>,
         recording_mbid: Option<String>,
         album_id: String,

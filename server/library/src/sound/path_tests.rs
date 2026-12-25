@@ -27,6 +27,7 @@ fn row(
         title: format!("Title {id}"),
         artist_name: artist.to_owned(),
         artist_id: Some(artist.to_owned()),
+        artist_canonical_name: None,
         artist_mbid: None,
         recording_mbid: recording.map(str::to_owned),
         album_id: album.to_owned(),
@@ -435,6 +436,7 @@ fn canonical_artist_idx_and_collab_tokens_preserve_identity_and_diversity() {
             title: title.to_owned(),
             artist_name: artist_name.to_owned(),
             artist_id: artist_id.map(str::to_owned),
+            artist_canonical_name: None,
             artist_mbid: None,
             recording_mbid: None,
             album_id: album.to_owned(),
@@ -582,7 +584,13 @@ fn canonical_artist_idx_and_collab_tokens_preserve_identity_and_diversity() {
     let collab_same = index.track("collab_same_id").unwrap();
     let solo_poppy = index.track("solo_poppy_dup").unwrap();
 
-    // 1. Canonical 1-to-1 primary artist identity across solo and collab tracks sharing local_artist_id.
+    // 1. Canonical 1-to-1 primary artist identity across solo and collab tracks sharing local_artist_id,
+    //    AND canonical display name upgraded cleanly from "BABYMETAL; Poppy" to "Poppy".
+    assert_eq!(
+        index.artist(solo_poppy.artist_idx).name,
+        "Poppy",
+        "solo album must upgrade canonical artist:<id> display name from earlier VA collab credit"
+    );
     assert_eq!(
         index.artist_key_of(collab_same),
         "artist:ar_poppy",

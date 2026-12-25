@@ -452,7 +452,7 @@ async fn clock_and_skips_enforce_s2_5_isolation_and_divergence_gate() {
             ins.execute(rusqlite::params![
                 format!("bo-n-{i}"),
                 tid,
-                base_day_ms + 1 * 3_600_000 + i * 60_000
+                base_day_ms + 3_600_000 + i * 60_000
             ])?;
         }
         Ok::<_, DbError>(())

@@ -401,7 +401,7 @@ fn select_corridor(
             Some(&mut overflow),
         );
         for at in picked {
-            if nodes.len() - 1 >= max_interior {
+            if nodes.len() > max_interior {
                 break;
             }
             if seen.insert(at) {
@@ -517,14 +517,14 @@ fn select_corridor(
 
     // Tiny single-artist library fallback: only backfill capped overflow tracks
     // when the entire diverse corridor holds fewer than `MAX_DP_COUNT` nodes.
-    if nodes.len() - 1 < MAX_DP_COUNT && !overflow.is_empty() {
+    if nodes.len() <= MAX_DP_COUNT && !overflow.is_empty() {
         overflow.sort_by(|a, b| {
             a.0.total_cmp(&b.0)
                 .then_with(|| a.1.total_cmp(&b.1))
                 .then_with(|| tracks[a.2].track_id.cmp(&tracks[b.2].track_id))
         });
         for (_, _, at) in overflow {
-            if nodes.len() - 1 >= MAX_DP_COUNT {
+            if nodes.len() > MAX_DP_COUNT {
                 break;
             }
             if seen.insert(at) {

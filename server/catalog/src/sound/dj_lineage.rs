@@ -78,16 +78,18 @@ fn upsert_hop1_bridge(
 ) {
     let priority = member_band_priority(kind);
     if let Some(existing) = list.iter_mut().find(|item| item.mbid == mbid) {
-        let better_label = (!ended && existing.ended)
-            || (ended == existing.ended
-                && (priority < existing.priority
-                    || (priority == existing.priority
-                        && existing.name.trim().is_empty()
-                        && !name.trim().is_empty())));
+        let has_name = !name.trim().is_empty();
+        let existing_empty = existing.name.trim().is_empty();
+        let better_label =
+            (!ended && existing.ended) || (ended == existing.ended && priority < existing.priority);
         existing.ended &= ended;
         if better_label {
-            existing.name = name;
+            if has_name {
+                existing.name = name;
+            }
             existing.priority = priority;
+        } else if existing_empty && has_name {
+            existing.name = name;
         }
     } else {
         list.push(Hop1Bridge {
@@ -99,16 +101,21 @@ fn upsert_hop1_bridge(
     }
 }
 
+struct BridgeExpansion {
+    name: String,
+    ended: bool,
+    wanted_dir: LinkDirection,
+}
+
+type BridgeExpansionMap = HashMap<String, BridgeExpansion>;
+
 /// Reduce raw 1-hop `catalog_band_links` rows into deduplicated 1-hop linked
 /// artists and bounded 2-hop bridge targets.
 fn collect_hop1_links(
     seed_mbid: &str,
     seed_name: &str,
     hop1: &[sql::BandLinkRow],
-) -> (
-    HashMap<String, LineageArtist>,
-    HashMap<String, (String, bool, LinkDirection)>,
-) {
+) -> (HashMap<String, LineageArtist>, BridgeExpansionMap) {
     let mut linked: HashMap<String, LineageArtist> = HashMap::new();
     let mut hop1_members: Vec<Hop1Bridge> = Vec::new();
     let mut hop1_bands: Vec<Hop1Bridge> = Vec::new();
@@ -164,14 +171,18 @@ fn collect_hop1_links(
     // Symmetric bounded 2-hop expansion in one batched read:
     // - Band -> Member (Backward) -> Other Band (Forward)
     // - Solo -> Band (Forward) -> Bandmate (Backward)
-    let mut bridges: HashMap<String, (String, bool, LinkDirection)> = HashMap::new();
+    let mut bridges: BridgeExpansionMap = HashMap::new();
     if !hop1_members.is_empty() && hop1_members.len() <= LINEAGE_MAX_MEMBERS_FOR_2HOP {
         hop1_members.sort_by_key(|b| (b.ended, b.priority));
         hop1_members.truncate(LINEAGE_2HOP_MEMBER_CAP);
         for bridge in hop1_members {
             bridges.insert(
                 bridge.mbid,
-                (bridge.name, bridge.ended, LinkDirection::Forward),
+                BridgeExpansion {
+                    name: bridge.name,
+                    ended: bridge.ended,
+                    wanted_dir: LinkDirection::Forward,
+                },
             );
         }
     }
@@ -179,11 +190,11 @@ fn collect_hop1_links(
         hop1_bands.sort_by_key(|b| (b.ended, b.priority));
         hop1_bands.truncate(LINEAGE_2HOP_MEMBER_CAP);
         for bridge in hop1_bands {
-            bridges.entry(bridge.mbid).or_insert((
-                bridge.name,
-                bridge.ended,
-                LinkDirection::Backward,
-            ));
+            bridges.entry(bridge.mbid).or_insert(BridgeExpansion {
+                name: bridge.name,
+                ended: bridge.ended,
+                wanted_dir: LinkDirection::Backward,
+            });
         }
     }
     (linked, bridges)
@@ -194,7 +205,7 @@ fn collect_hop1_links(
 /// falsely trigger the orchestra hub guard.
 fn apply_hop2_links(
     seed_mbid: &str,
-    bridges: &HashMap<String, (String, bool, LinkDirection)>,
+    bridges: &BridgeExpansionMap,
     hop2: &[sql::BandLinkRow],
     linked: &mut HashMap<String, LineageArtist>,
 ) {
@@ -213,7 +224,12 @@ fn apply_hop2_links(
             continue;
         }
         let source = row.artist_mbid.trim().to_ascii_lowercase();
-        let Some((bridge_name, hop1_ended, wanted_dir)) = bridges.get(&source) else {
+        let Some(BridgeExpansion {
+            name: bridge_name,
+            ended: hop1_ended,
+            wanted_dir,
+        }) = bridges.get(&source)
+        else {
             continue;
         };
         if row.direction != *wanted_dir {
@@ -293,7 +309,7 @@ pub(super) async fn lineage_picks(
     let track_artist = index.artist(cur_track.artist_idx);
     let Some(seed_mbid) = index
         .track_artist_mbid(cur_track)
-        .or_else(|| album_artist.mbid.as_deref())
+        .or(album_artist.mbid.as_deref())
         .map(str::to_owned)
     else {
         return Ok(DjPicksResponse {
@@ -602,13 +618,13 @@ mod tests {
         );
         for i in 0..8usize {
             let key = format!("m-{i}");
-            let (name, ended, dir) = bridges.get(&key).expect("bridge present");
-            assert_eq!(name, &format!("Member {i}"));
+            let bridge = bridges.get(&key).expect("bridge present");
+            assert_eq!(bridge.name, format!("Member {i}"));
             assert!(
-                !ended,
+                !bridge.ended,
                 "active member_of_band + ended founder must deduplicate to ended = false"
             );
-            assert_eq!(*dir, LinkDirection::Forward);
+            assert_eq!(bridge.wanted_dir, LinkDirection::Forward);
             assert!(!linked.get(&key).expect("linked").ended);
         }
 
@@ -644,9 +660,51 @@ mod tests {
             collect_hop1_links("solo-seed", "Solo Seed", &solo_hop1);
         assert_eq!(solo_bridges.len(), 2);
         assert!(
-            !solo_bridges["band-ok"].1,
+            !solo_bridges["band-ok"].ended,
             "active band + ended founder must deduplicate to active bridge"
         );
+        // Empty-name higher-priority row never blanks out an existing bridge name,
+        // and a later non-empty row fills an initially blank name.
+        let (_, empty_guard) = collect_hop1_links(
+            "band-seed",
+            "Seed Band",
+            &[
+                link_row(
+                    "band-seed",
+                    "m-keep",
+                    "Kept Name",
+                    BandLinkKind::Founder,
+                    LinkDirection::Backward,
+                    true,
+                ),
+                link_row(
+                    "band-seed",
+                    "m-keep",
+                    "   ",
+                    BandLinkKind::MemberOfBand,
+                    LinkDirection::Backward,
+                    false,
+                ),
+                link_row(
+                    "band-seed",
+                    "m-fill",
+                    "",
+                    BandLinkKind::MemberOfBand,
+                    LinkDirection::Backward,
+                    false,
+                ),
+                link_row(
+                    "band-seed",
+                    "m-fill",
+                    "Filled Name",
+                    BandLinkKind::Founder,
+                    LinkDirection::Backward,
+                    true,
+                ),
+            ],
+        );
+        assert_eq!(empty_guard["m-keep"].name, "Kept Name");
+        assert_eq!(empty_guard["m-fill"].name, "Filled Name");
 
         let mut hop2 = Vec::new();
         // band-ok: 10 distinct members x 2 kinds = 20 rows, plus 5 IsPerson/Subgroup rows.

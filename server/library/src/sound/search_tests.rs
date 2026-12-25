@@ -408,6 +408,7 @@ fn album_curated_mask_uses_hit_share_and_similar_albums_enforces_diversity() {
             title: format!("Song {tid}"),
             artist_name: format!("Artist {arid}"),
             artist_id: Some(arid.to_owned()),
+            artist_canonical_name: None,
             artist_mbid: None,
             recording_mbid: None,
             album_id: aid.to_owned(),
