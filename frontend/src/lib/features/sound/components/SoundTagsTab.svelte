@@ -38,6 +38,20 @@
 
 	const MAX_SELECTED = 3;
 
+	const QUICK_COMBOS: readonly {
+		tags: readonly [CuratedSoundTag, CuratedSoundTag];
+		label: string;
+	}[] = [
+		{ tags: ['mellow', 'acoustic'], label: 'Mellow + Acoustic' },
+		{ tags: ['sad', 'female_vocals'], label: 'Sad + Female vocals' },
+		{ tags: ['chill', 'electronic'], label: 'Chill + Electronic' },
+		{ tags: ['ambient', 'instrumental'], label: 'Ambient + Instrumental' },
+		{ tags: ['guitar', 'male_vocals'], label: 'Guitar + Male vocals' },
+		{ tags: ['experimental', 'electronic'], label: 'Experimental + Electronic' },
+		{ tags: ['happy', 'guitar'], label: 'Happy + Guitar' },
+		{ tags: ['mellow', 'instrumental'], label: 'Mellow + Instrumental' }
+	];
+
 	const TAG_CATEGORY: Record<CuratedSoundTag, 'MOOD' | 'TEXTURE' | 'VOCAL'> = {
 		mellow: 'MOOD',
 		chill: 'MOOD',
@@ -107,7 +121,15 @@
 	<QueryBoundary query={tagsQuery} what="sound tags">
 		{#snippet children(summary)}
 			{@const total = Math.max(1, summary.total_analysed_tracks)}
+			{@const maxTagCount = Math.max(1, ...summary.tags.map((t) => t.count))}
 			{@const labelByTag = new Map(summary.tags.map((item) => [item.tag, item.label]))}
+			{@const countByTag = new Map(summary.tags.map((item) => [item.tag, item.count]))}
+			{@const quickCombos =
+				selectedTags.length === 0
+					? QUICK_COMBOS.filter((combo) =>
+							combo.tags.every((tag) => (countByTag.get(tag) ?? 0) > 0)
+						).slice(0, 4)
+					: []}
 			<div class="space-y-3">
 				<div class="flex flex-wrap items-center justify-between gap-2">
 					<p class="font-mono text-xs uppercase tracking-[0.1em] text-muted">
@@ -128,13 +150,18 @@
 						{@const isSelected = selectedTags.includes(item.tag)}
 						{@const atCap = !isSelected && selectedTags.length >= MAX_SELECTED}
 						{@const isDisabled = !isSelected && (item.count === 0 || atCap)}
-						{@const sharePct = Math.min(100, Math.round((item.count / total) * 100))}
+						{@const libraryPct = Math.min(100, Math.round((item.count / total) * 100))}
+						{@const histPct =
+							item.count > 0 ? Math.max(6, Math.round((item.count / maxTagCount) * 100)) : 0}
 						<button
 							type="button"
 							class="dn-tag-tile"
 							class:is-selected={isSelected}
 							disabled={isDisabled}
 							aria-pressed={isSelected}
+							title="{item.label} - {item.count.toLocaleString()} {item.count === 1
+								? 'track'
+								: 'tracks'} ({libraryPct}% of library)"
 							onclick={() => toggleTag(item.tag)}
 						>
 							<span class="dn-tag-tile__label">{item.label}</span>
@@ -143,11 +170,29 @@
 								<span class="dn-tag-tile__cat" aria-hidden="true">{TAG_CATEGORY[item.tag]}</span>
 							</span>
 							<span class="dn-tag-tile__share" aria-hidden="true">
-								<span class="dn-tag-tile__share-fill" style:width="{sharePct}%"></span>
+								<span class="dn-tag-tile__share-fill" style:width="{histPct}%"></span>
 							</span>
 						</button>
 					{/each}
 				</div>
+
+				{#if quickCombos.length > 0}
+					<div class="flex flex-wrap items-center gap-2" role="group" aria-label="Quick tag combos">
+						<span class="font-mono text-xs font-semibold uppercase tracking-[0.1em] text-muted">
+							Quick combos
+						</span>
+						{#each quickCombos as combo (combo.label)}
+							<Button
+								variant="neutral"
+								size="xs"
+								pill
+								onclick={() => ontagschange([...combo.tags])}
+							>
+								{combo.label}
+							</Button>
+						{/each}
+					</div>
+				{/if}
 
 				{#if selectedTags.length > 0}
 					<div class="flex flex-wrap items-center gap-2" aria-label="Active sound tags">
@@ -243,7 +288,10 @@
 												{#if isCurrentTrack && playerStore.isPlaying}
 													<NowPlayingIndicator size="sm" color="bg-secondary" />
 												{:else}
-													{String(index + 1).padStart(2, '0')}
+													<span class="dn-tags-row__index">
+														{String(index + 1).padStart(2, '0')}
+													</span>
+													<Play class="dn-tags-row__play size-3" aria-hidden="true" />
 												{/if}
 											</span>
 											<div class="size-10 shrink-0 overflow-hidden border border-paper-border">
@@ -321,8 +369,8 @@
 		align-items: flex-start;
 		justify-content: space-between;
 		gap: 0.375rem;
-		min-height: 4.5rem;
-		padding: 0.625rem 0.75rem 0.75rem;
+		min-height: 4.75rem;
+		padding: 0.625rem 0.75rem 1rem;
 		border: 1px solid var(--dn-line);
 		border-radius: var(--radius-box);
 		background-color: var(--color-base-200);
@@ -379,14 +427,14 @@
 		color: var(--color-secondary);
 		font-weight: 700;
 	}
-	/* 2px horizontal library-share rule strictly along the bottom edge (never a left-edge bar). */
+	/* 3px inset horizontal sonic-fingerprint histogram bar along the bottom (clear of border-radius, never a left-edge bar). */
 	.dn-tag-tile__share {
 		position: absolute;
-		left: 0;
-		right: 0;
-		bottom: 0;
-		height: 2px;
-		background-color: var(--color-base-300);
+		left: 0.75rem;
+		right: 0.75rem;
+		bottom: 0.375rem;
+		height: 3px;
+		background-color: var(--dn-line);
 	}
 	.dn-tag-tile__share-fill {
 		display: block;
@@ -444,8 +492,21 @@
 		display: inline-flex;
 		width: 1.5rem;
 		flex: none;
+		align-items: center;
 		justify-content: center;
 		color: var(--dn-muted);
+	}
+	.dn-tags-row__btn :global(.dn-tags-row__play) {
+		display: none;
+		color: var(--color-secondary);
+	}
+	.dn-tags-row__btn:hover:not(:disabled) .dn-tags-row__index,
+	.dn-tags-row__btn:focus-visible:not(:disabled) .dn-tags-row__index {
+		display: none;
+	}
+	.dn-tags-row__btn:hover:not(:disabled) :global(.dn-tags-row__play),
+	.dn-tags-row__btn:focus-visible:not(:disabled) :global(.dn-tags-row__play) {
+		display: block;
 	}
 	.dn-tags-row__meta {
 		color: var(--dn-muted);

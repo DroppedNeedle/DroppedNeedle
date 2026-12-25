@@ -8,13 +8,15 @@
 	import AlbumImage from '$lib/media/AlbumImage.svelte';
 	import Button from '$lib/ui/Button.svelte';
 	import Card from '$lib/ui/Card.svelte';
-	import StatusChip from '$lib/ui/StatusChip.svelte';
+	import { withBasePath } from '$lib/utils/basePath';
 	import { localAlbumHref } from '$lib/utils/entityRoutes';
-	import type { SoundMapAlbumDetail } from '../queries/soundQueries.svelte';
+	import type { CuratedSoundTag, SoundMapAlbumDetail } from '../queries/soundQueries.svelte';
 
 	interface Props {
 		album: SoundMapAlbumDetail | null;
 		loading?: boolean;
+		coordinate?: string | null;
+		spotlightTags?: readonly CuratedSoundTag[];
 		playingAlbumId?: string | null;
 		pinAAlbumId?: string | null;
 		pinBAlbumId?: string | null;
@@ -26,11 +28,15 @@
 		onpina: (album: SoundMapAlbumDetail) => void;
 		onpinb: (album: SoundMapAlbumDetail) => void;
 		ontoggleartistspread: (album: SoundMapAlbumDetail) => void;
+		ontoggletag?: (tag: CuratedSoundTag) => void;
+		ontunebyear?: (album: SoundMapAlbumDetail) => void;
 	}
 
 	let {
 		album,
 		loading = false,
+		coordinate = null,
+		spotlightTags = [],
 		playingAlbumId = null,
 		pinAAlbumId = null,
 		pinBAlbumId = null,
@@ -40,11 +46,18 @@
 		onplay,
 		onpina,
 		onpinb,
-		ontoggleartistspread
+		ontoggleartistspread,
+		ontoggletag,
+		ontunebyear
 	}: Props = $props();
 
 	const isPinA = $derived(Boolean(album && pinAAlbumId === album.album_id));
 	const isPinB = $derived(Boolean(album && pinBAlbumId === album.album_id));
+	const byEarHref = $derived(
+		album?.sample_track_id
+			? withBasePath(`/sound?tab=bench&seed=${encodeURIComponent(album.sample_track_id)}`)
+			: null
+	);
 </script>
 
 <Card variant="paper" padding="md" as="section" aria-label="Selected map album" class="dn-map-slip">
@@ -75,6 +88,9 @@
 				<div class="min-w-0 flex-1 space-y-1">
 					<p class="dn-map-slip__kicker">
 						Inspection slip
+						{#if coordinate}
+							<span aria-hidden="true">&nbsp;·&nbsp;</span>{coordinate}
+						{/if}
 						{#if playingAlbumId === album.album_id}
 							<span aria-hidden="true">&nbsp;·&nbsp;</span>Now playing
 						{/if}
@@ -92,11 +108,20 @@
 			</div>
 
 			{#if album.top_tags.length > 0}
-				<div class="flex flex-wrap gap-1.5" aria-label="Sound tags">
+				<div class="flex flex-wrap gap-1.5" role="group" aria-label="Spotlight sound tags on map">
 					{#each album.top_tags as tag (tag)}
-						<StatusChip tone="sound" size="xs" icon={AudioWaveform}>
+						{@const isSpotlighted = spotlightTags.includes(tag)}
+						<Button
+							variant="paper"
+							size="xs"
+							pill
+							icon={AudioWaveform}
+							active={isSpotlighted}
+							aria-pressed={isSpotlighted}
+							onclick={() => ontoggletag?.(tag)}
+						>
 							{curatedSoundTagLabel(tag)}
-						</StatusChip>
+						</Button>
 					{/each}
 				</div>
 			{/if}
@@ -146,7 +171,7 @@
 				</Button>
 			</div>
 
-			<div class="border-t border-paper-border pt-2.5">
+			<div class="flex flex-wrap items-center gap-x-4 gap-y-1 border-t border-paper-border pt-2.5">
 				<Button
 					variant="caps-link"
 					size="sm"
@@ -155,6 +180,30 @@
 				>
 					Open album
 				</Button>
+				{#if byEarHref && album.sample_track_id}
+					<Button
+						variant="caps-link"
+						size="sm"
+						icon={AudioWaveform}
+						href={byEarHref}
+						onclick={(event: MouseEvent) => {
+							if (
+								event.metaKey ||
+								event.ctrlKey ||
+								event.shiftKey ||
+								event.altKey ||
+								event.button !== 0 ||
+								!ontunebyear
+							) {
+								return;
+							}
+							event.preventDefault();
+							ontunebyear(album);
+						}}
+					>
+						Tune in By Ear
+					</Button>
+				{/if}
 			</div>
 		</div>
 	{:else}
@@ -174,7 +223,7 @@
 	.dn-map-slip__kicker {
 		margin: 0;
 		font-family: var(--font-mono);
-		font-size: 0.6875rem;
+		font-size: 0.75rem;
 		font-weight: 700;
 		letter-spacing: 0.12em;
 		text-transform: uppercase;

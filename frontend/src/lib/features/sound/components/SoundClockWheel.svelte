@@ -32,17 +32,27 @@
 		late_night: 'Late night'
 	};
 
-	// Inclusive start hour -> exclusive end hour (late_night wraps past 24 to 29 = 05:00).
+	// Inclusive start hour -> exclusive end hour matching server/catalog/src/discover/clock/build.rs
+	// (late_night wraps past 24 to 29 = 05:00).
 	const SLOT_SPAN: Record<TimeSlot, readonly [number, number]> = {
-		morning: [5, 12],
-		afternoon: [12, 17],
+		morning: [5, 11],
+		afternoon: [11, 17],
 		evening: [17, 22],
 		late_night: [22, 29]
 	};
+	const BOUNDARY_HOURS = [5, 11, 17, 22] as const;
+	const QUADRANT_SPECS: readonly { slot: TimeSlot; label: string; invert: boolean }[] = [
+		{ slot: 'morning', label: 'MORNING', invert: true },
+		{ slot: 'afternoon', label: 'AFTERNOON', invert: true },
+		{ slot: 'evening', label: 'EVENING', invert: false },
+		{ slot: 'late_night', label: 'LATE NIGHT', invert: false }
+	];
+
+	const uid = $props.id();
 
 	function slotForHour(hour: number): TimeSlot {
-		if (hour >= 5 && hour <= 11) return 'morning';
-		if (hour >= 12 && hour <= 16) return 'afternoon';
+		if (hour >= 5 && hour <= 10) return 'morning';
+		if (hour >= 11 && hour <= 16) return 'afternoon';
 		if (hour >= 17 && hour <= 21) return 'evening';
 		return 'late_night';
 	}
@@ -87,14 +97,18 @@
 	);
 	const maxPlays = $derived(Math.max(1, ...counts));
 
-	const CX = 150;
-	const CY = 150;
+	const SVG_SIZE = 328;
+	const CX = SVG_SIZE / 2;
+	const CY = SVG_SIZE / 2;
 	const INNER_R = 46;
 	const LABEL_DISC_R = 34;
 	const MAX_BAR_LEN = 66;
 	const OUTER_R = INNER_R + MAX_BAR_LEN;
 	const ARC_R = OUTER_R + 5;
-	const LABEL_R = 134;
+	const BOUNDARY_INNER = OUTER_R - 4;
+	const BOUNDARY_OUTER = ARC_R + 7;
+	const LABEL_R = 132;
+	const QUADRANT_R = 148;
 	const POINTER_OUTER = 124;
 	const POINTER_INNER = 116;
 
@@ -102,6 +116,39 @@
 		// 00:00 sits at 12 o'clock (-PI/2), moving clockwise 15 degrees per hour.
 		return (hour / 24) * Math.PI * 2 - Math.PI / 2;
 	}
+
+	function quadrantArcPath(slot: TimeSlot, invert: boolean): string {
+		const [startH, endH] = SLOT_SPAN[slot];
+		const aStart = angleForHour(startH - 0.45);
+		const aEnd = angleForHour(endH - 0.55);
+		const a1 = invert ? aEnd : aStart;
+		const a2 = invert ? aStart : aEnd;
+		const sweep = invert ? 0 : 1;
+		const x1 = CX + Math.cos(a1) * QUADRANT_R;
+		const y1 = CY + Math.sin(a1) * QUADRANT_R;
+		const x2 = CX + Math.cos(a2) * QUADRANT_R;
+		const y2 = CY + Math.sin(a2) * QUADRANT_R;
+		return `M ${x1.toFixed(1)} ${y1.toFixed(1)} A ${QUADRANT_R} ${QUADRANT_R} 0 0 ${sweep} ${x2.toFixed(1)} ${y2.toFixed(1)}`;
+	}
+
+	const boundaryTicks = BOUNDARY_HOURS.map((hour) => {
+		const angle = angleForHour(hour - 0.5);
+		const cos = Math.cos(angle);
+		const sin = Math.sin(angle);
+		return {
+			hour,
+			x1: CX + cos * BOUNDARY_INNER,
+			y1: CY + sin * BOUNDARY_INNER,
+			x2: CX + cos * BOUNDARY_OUTER,
+			y2: CY + sin * BOUNDARY_OUTER
+		};
+	});
+
+	const quadrantArcs = QUADRANT_SPECS.map((spec) => ({
+		...spec,
+		pathId: `${uid}-quad-${spec.slot}`,
+		d: quadrantArcPath(spec.slot, spec.invert)
+	}));
 
 	function barCoords(hour: number, count: number) {
 		const angle = angleForHour(hour);
@@ -168,12 +215,12 @@
 		if (!svgEl) return null;
 		const rect = svgEl.getBoundingClientRect();
 		if (rect.width <= 0 || rect.height <= 0) return null;
-		const vx = ((event.clientX - rect.left) / rect.width) * 300;
-		const vy = ((event.clientY - rect.top) / rect.height) * 300;
+		const vx = ((event.clientX - rect.left) / rect.width) * SVG_SIZE;
+		const vy = ((event.clientY - rect.top) / rect.height) * SVG_SIZE;
 		const dx = vx - CX;
 		const dy = vy - CY;
 		const dist = Math.hypot(dx, dy);
-		if (dist < LABEL_DISC_R * 0.65 || dist > 144) return null;
+		if (dist < LABEL_DISC_R * 0.65 || dist > 158) return null;
 		let angle = Math.atan2(dy, dx) + Math.PI / 2;
 		if (angle < 0) angle += Math.PI * 2;
 		return Math.round((angle / (Math.PI * 2)) * 24) % 24;
@@ -219,7 +266,7 @@
 <div class="dn-clock-wheel">
 	<svg
 		bind:this={svgEl}
-		viewBox="0 0 300 300"
+		viewBox="0 0 {SVG_SIZE} {SVG_SIZE}"
 		class="dn-clock-wheel__svg"
 		role="group"
 		aria-label="24-hour listening clock"
@@ -231,11 +278,43 @@
 			if (!scrubbing) setHoverHour(null);
 		}}
 	>
+		<defs>
+			{#each quadrantArcs as arc (arc.slot)}
+				<path id={arc.pathId} d={arc.d} fill="none" />
+			{/each}
+		</defs>
+
 		<!-- Concentric vinyl groove rings -->
 		<circle cx={CX} cy={CY} r={INNER_R} class="dn-clock-wheel__ring" />
 		<circle cx={CX} cy={CY} r={INNER_R + MAX_BAR_LEN * 0.35} class="dn-clock-wheel__groove" />
 		<circle cx={CX} cy={CY} r={INNER_R + MAX_BAR_LEN * 0.7} class="dn-clock-wheel__groove" />
 		<circle cx={CX} cy={CY} r={OUTER_R} class="dn-clock-wheel__ring" />
+
+		<!-- Hairline circadian quadrant boundary ticks -->
+		{#each boundaryTicks as tick (tick.hour)}
+			<line
+				x1={tick.x1}
+				y1={tick.y1}
+				x2={tick.x2}
+				y2={tick.y2}
+				class="dn-clock-wheel__boundary"
+				aria-hidden="true"
+			/>
+		{/each}
+
+		<!-- Engraved circadian quadrant rim labels -->
+		{#each quadrantArcs as arc (arc.slot)}
+			<text
+				class="dn-clock-wheel__quadrant"
+				class:is-active={rimSlot === arc.slot}
+				dominant-baseline="central"
+				aria-hidden="true"
+			>
+				<textPath href="#{arc.pathId}" startOffset="50%" text-anchor="middle">
+					{arc.label}
+				</textPath>
+			</text>
+		{/each}
 
 		<!-- Active / hovered circadian slot rim bracket -->
 		<path d={rimArcPath} class="dn-clock-wheel__rim-arc" aria-hidden="true" />
@@ -360,7 +439,7 @@
 	}
 	.dn-clock-wheel__svg {
 		width: 100%;
-		max-width: 18rem;
+		max-width: 19rem;
 		height: auto;
 		display: block;
 		overflow: visible;
@@ -377,6 +456,22 @@
 		stroke: var(--dn-line);
 		stroke-width: 1;
 		stroke-dasharray: 2 3;
+	}
+	.dn-clock-wheel__boundary {
+		stroke: var(--dn-edge);
+		stroke-width: 1;
+	}
+	.dn-clock-wheel__quadrant {
+		font-family: var(--font-mono);
+		font-size: 8.5px;
+		font-weight: 600;
+		letter-spacing: 0.16em;
+		text-transform: uppercase;
+		fill: var(--dn-muted);
+	}
+	.dn-clock-wheel__quadrant.is-active {
+		fill: var(--color-secondary);
+		font-weight: 700;
 	}
 	.dn-clock-wheel__rim-arc {
 		fill: none;

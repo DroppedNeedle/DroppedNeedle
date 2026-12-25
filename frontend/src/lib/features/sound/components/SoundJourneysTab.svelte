@@ -6,8 +6,9 @@
 	step upgrade, live playing-hop highlight, Save playlist, and Plot on Map.
 -->
 <script lang="ts">
-	import { ArrowLeftRight, ListPlus, MapPin, Play, Search, X } from 'lucide-svelte';
+	import { ArrowLeftRight, ListPlus, MapPin, Play } from 'lucide-svelte';
 	import { untrack } from 'svelte';
+	import { SvelteMap } from 'svelte/reactivity';
 	import { goto } from '$app/navigation';
 	import { ApiError } from '$lib/api/errors';
 	import NowPlayingIndicator from '$lib/features/player/components/NowPlayingIndicator.svelte';
@@ -17,7 +18,6 @@
 	import Button from '$lib/ui/Button.svelte';
 	import Card from '$lib/ui/Card.svelte';
 	import IconButton from '$lib/ui/IconButton.svelte';
-	import Input from '$lib/ui/Input.svelte';
 	import PaperPanel from '$lib/ui/PaperPanel.svelte';
 	import ReceiptStrip, { type ReceiptCell } from '$lib/ui/ReceiptStrip.svelte';
 	import SegmentedChoice from '$lib/ui/SegmentedChoice.svelte';
@@ -26,23 +26,24 @@
 	import { formatDurationSec, isValidMbid } from '$lib/utils/formatting';
 	import {
 		createBuildSoundJourneyMutation,
+		createInspectSoundMapMutation,
 		createSaveSoundPlaylistMutation,
-		getSoundTrackSearchQuery,
+		getSoundMapQuery,
 		soundTrackToQueueItem,
 		type JourneyResponse,
+		type SoundMapAlbumDetail,
 		type SoundViewScope
 	} from '../queries/soundQueries.svelte';
 	import type { SoundSeedTrack } from '../state/soundMenu';
+	import { prefersReducedMotion } from './soundMapAtlas';
+	import { buildAcousticSparkline, pickSuggestedTripSeeds } from './soundJourneyTrips';
+	import SoundJourneyEndpointPicker from './SoundJourneyEndpointPicker.svelte';
+	import SoundJourneySuggestedTrips, {
+		type HydratedSuggestedTrip,
+		type JourneyPickedTrack
+	} from './SoundJourneySuggestedTrips.svelte';
 
-	interface PickedTrack {
-		id: string;
-		title: string;
-		artist_name: string;
-		album_id: string;
-		release_group_mbid?: string | null;
-		cover_url?: string | null;
-		art_missing?: boolean;
-	}
+	type PickedTrack = JourneyPickedTrack;
 
 	interface Props {
 		view: SoundViewScope;
@@ -73,81 +74,54 @@
 		{ value: '16', label: '16' }
 	];
 	const NEXT_STEP_MAP: Record<number, number | null> = { 5: 7, 7: 12, 12: 16, 16: null };
-	const SEARCH_DEBOUNCE_MS = 220;
 
 	let pickedFrom = $state<PickedTrack | null>(null);
 	let pickedTo = $state<PickedTrack | null>(null);
 
-	let queryFrom = $state('');
-	let debouncedFrom = $state('');
-	let fromDismissed = $state(false);
-	let fromSearchBoxEl = $state<HTMLDivElement | null>(null);
-
-	let queryTo = $state('');
-	let debouncedTo = $state('');
-	let toDismissed = $state(false);
-	let toSearchBoxEl = $state<HTMLDivElement | null>(null);
-
-	$effect(() => {
-		const raw = queryFrom;
-		fromDismissed = false;
-		const timer = setTimeout(() => (debouncedFrom = raw), SEARCH_DEBOUNCE_MS);
-		return () => clearTimeout(timer);
-	});
-	$effect(() => {
-		const raw = queryTo;
-		toDismissed = false;
-		const timer = setTimeout(() => (debouncedTo = raw), SEARCH_DEBOUNCE_MS);
-		return () => clearTimeout(timer);
-	});
-
-	const searchFromQuery = getSoundTrackSearchQuery(
-		() => debouncedFrom,
-		() => view
-	);
-	const searchToQuery = getSoundTrackSearchQuery(
-		() => debouncedTo,
-		() => view
-	);
-
-	const showFromResults = $derived(
-		!fromDismissed && debouncedFrom.trim().length >= 2 && Boolean(searchFromQuery.data)
-	);
-	const showToResults = $derived(
-		!toDismissed && debouncedTo.trim().length >= 2 && Boolean(searchToQuery.data)
-	);
-
-	$effect(() => {
-		if (!showFromResults && !showToResults) return;
-		const onPointerDown = (event: PointerEvent) => {
-			const target = event.target as Node;
-			if (showFromResults && fromSearchBoxEl && !fromSearchBoxEl.contains(target)) {
-				fromDismissed = true;
-			}
-			if (showToResults && toSearchBoxEl && !toSearchBoxEl.contains(target)) {
-				toDismissed = true;
-			}
-		};
-		const onKeyDown = (event: KeyboardEvent) => {
-			if (event.key === 'Escape') {
-				fromDismissed = true;
-				toDismissed = true;
-			}
-		};
-		window.addEventListener('pointerdown', onPointerDown);
-		window.addEventListener('keydown', onKeyDown);
-		return () => {
-			window.removeEventListener('pointerdown', onPointerDown);
-			window.removeEventListener('keydown', onKeyDown);
-		};
-	});
-
 	const journeyMutation = createBuildSoundJourneyMutation();
 	const savePlaylist = createSaveSoundPlaylistMutation();
+	const inspectTripsMutation = createInspectSoundMapMutation();
+
+	const mapQuery = getSoundMapQuery(
+		() => view,
+		() => enabled && !fromTrackId && !toTrackId
+	);
 
 	let journey = $state<JourneyResponse | null>(null);
 	let journeyError = $state<string | null>(null);
 	let lastRequestKey = '';
+
+	const tripDetailCache = new SvelteMap<string, SoundMapAlbumDetail>();
+	let prevTripView: SoundViewScope | null = null;
+	$effect(() => {
+		const cur = view;
+		if (prevTripView !== null && prevTripView !== cur) {
+			untrack(() => {
+				tripDetailCache.clear();
+				lastTripInspectKey = '';
+			});
+		}
+		prevTripView = cur;
+	});
+
+	const hopRowEls: Record<number, HTMLLIElement | null> = {};
+	function bindHopRow(node: HTMLLIElement, stepIndex: number) {
+		hopRowEls[stepIndex] = node;
+		return {
+			destroy() {
+				if (hopRowEls[stepIndex] === node) hopRowEls[stepIndex] = null;
+			}
+		};
+	}
+
+	function scrollToHop(stepIndex: number) {
+		const el = hopRowEls[stepIndex];
+		if (!el) return;
+		el.scrollIntoView({
+			behavior: prefersReducedMotion() ? 'auto' : 'smooth',
+			block: 'center'
+		});
+	}
 
 	function queueItemToPickedTrack(item: QueueItem): PickedTrack {
 		const localAlbumId = item.localAlbumId?.trim() ?? '';
@@ -184,9 +158,8 @@
 		};
 	}
 
-	const resolvedFrom = $derived.by<PickedTrack | null>(() => {
+	const hydratedFrom = $derived.by<PickedTrack | null>(() => {
 		if (!fromTrackId) return null;
-		if (pickedFrom?.id === fromTrackId) return pickedFrom;
 		const first = journey?.steps[0];
 		if (first && first.track_id === fromTrackId) {
 			return {
@@ -197,21 +170,24 @@
 				art_missing: first.art_missing
 			};
 		}
-		return (
-			seedStateMeta(fromTrackId) ??
-			queueTrackMeta(fromTrackId) ?? {
-				id: fromTrackId,
-				title: 'Linked start track',
-				artist_name: '',
-				album_id: '',
-				art_missing: true
-			}
-		);
+		if (pickedFrom?.id === fromTrackId) return pickedFrom;
+		return seedStateMeta(fromTrackId) ?? queueTrackMeta(fromTrackId);
 	});
 
-	const resolvedTo = $derived.by<PickedTrack | null>(() => {
+	const resolvedFrom = $derived<PickedTrack | null>(
+		!fromTrackId
+			? null
+			: (hydratedFrom ?? {
+					id: fromTrackId,
+					title: 'Linked start track',
+					artist_name: '',
+					album_id: '',
+					art_missing: true
+				})
+	);
+
+	const hydratedTo = $derived.by<PickedTrack | null>(() => {
 		if (!toTrackId) return null;
-		if (pickedTo?.id === toTrackId) return pickedTo;
 		const last = journey?.steps.at(-1);
 		if (last && last.track_id === toTrackId) {
 			return {
@@ -222,22 +198,96 @@
 				art_missing: last.art_missing
 			};
 		}
-		return (
-			seedStateMeta(toTrackId) ??
-			queueTrackMeta(toTrackId) ?? {
-				id: toTrackId,
-				title: 'Linked destination track',
-				artist_name: '',
-				album_id: '',
-				art_missing: true
-			}
-		);
+		if (pickedTo?.id === toTrackId) return pickedTo;
+		return seedStateMeta(toTrackId) ?? queueTrackMeta(toTrackId);
 	});
+
+	const resolvedTo = $derived<PickedTrack | null>(
+		!toTrackId
+			? null
+			: (hydratedTo ?? {
+					id: toTrackId,
+					title: 'Linked destination track',
+					artist_name: '',
+					album_id: '',
+					art_missing: true
+				})
+	);
 
 	const nowPlayingLocal = $derived.by<PickedTrack | null>(() => {
 		const item = playerStore.currentQueueItem;
 		if (!item || item.sourceType !== 'local' || !item.trackSourceId) return null;
 		return queueItemToPickedTrack(item);
+	});
+
+	const suggestedSeeds = $derived.by(() => {
+		if (fromTrackId || toTrackId) return [];
+		return pickSuggestedTripSeeds(mapQuery.data, nowPlayingLocal?.album_id || null);
+	});
+
+	let lastTripInspectKey = '';
+	$effect(() => {
+		if (!enabled || fromTrackId || toTrackId || suggestedSeeds.length === 0) return;
+		const uniqueIds = Array.from(
+			new Set(suggestedSeeds.flatMap((seed) => [seed.fromAlbumId, seed.toAlbumId]))
+		);
+		const missing = uniqueIds.filter((id) => !tripDetailCache.has(id)).slice(0, 6);
+		if (missing.length === 0) return;
+		const reqView = view;
+		const reqKey = `${reqView}|${missing.join(',')}`;
+		if (reqKey === lastTripInspectKey) return;
+		lastTripInspectKey = reqKey;
+		untrack(() => {
+			void inspectTripsMutation
+				.mutateAsync({ albumIds: missing, view: reqView })
+				.then((res) => {
+					if (reqView !== view) return;
+					for (const item of res.albums) tripDetailCache.set(item.album_id, item);
+				})
+				.catch(() => {
+					// Quietly leave Suggested Trips hidden if inspect fails.
+				});
+		});
+	});
+
+	const suggestedTrips = $derived.by<HydratedSuggestedTrip[]>(() => {
+		if (fromTrackId || toTrackId || suggestedSeeds.length === 0) return [];
+		const out: HydratedSuggestedTrip[] = [];
+		for (const seed of suggestedSeeds) {
+			const toDetail = tripDetailCache.get(seed.toAlbumId);
+			if (!toDetail?.sample_track_id) continue;
+			let fromTrack: PickedTrack;
+			if (seed.kind === 'now_playing' && nowPlayingLocal) {
+				fromTrack = nowPlayingLocal;
+			} else {
+				const fromDetail = tripDetailCache.get(seed.fromAlbumId);
+				if (!fromDetail?.sample_track_id) continue;
+				fromTrack = {
+					id: fromDetail.sample_track_id,
+					title: fromDetail.title,
+					artist_name: fromDetail.artist_name,
+					album_id: fromDetail.album_id,
+					art_missing: fromDetail.art_missing
+				};
+			}
+			const toTrack: PickedTrack = {
+				id: toDetail.sample_track_id,
+				title: toDetail.title,
+				artist_name: toDetail.artist_name,
+				album_id: toDetail.album_id,
+				art_missing: toDetail.art_missing
+			};
+			if (fromTrack.id === toTrack.id) continue;
+			out.push({
+				key: seed.key,
+				kind: seed.kind,
+				fromRegion: seed.fromRegion,
+				toRegion: seed.toRegion,
+				from: fromTrack,
+				to: toTrack
+			});
+		}
+		return out;
 	});
 
 	const currentPlayingTrackId = $derived(
@@ -286,17 +336,11 @@
 
 	function selectFrom(track: PickedTrack) {
 		pickedFrom = track;
-		queryFrom = '';
-		debouncedFrom = '';
-		fromDismissed = true;
 		onparamschange({ from: track.id, to: toTrackId, steps });
 	}
 
 	function selectTo(track: PickedTrack) {
 		pickedTo = track;
-		queryTo = '';
-		debouncedTo = '';
-		toDismissed = true;
 		onparamschange({ from: fromTrackId, to: track.id, steps });
 	}
 
@@ -311,11 +355,18 @@
 	}
 
 	function swapEndpoints() {
-		const nextFrom = resolvedTo;
-		const nextTo = resolvedFrom;
+		// Copy only genuinely resolved tracks; never copy loading fallback stubs into pickedFrom/pickedTo.
+		const nextFrom = hydratedTo;
+		const nextTo = hydratedFrom;
 		pickedFrom = nextFrom;
 		pickedTo = nextTo;
 		onparamschange({ from: toTrackId, to: fromTrackId, steps });
+	}
+
+	function launchSuggestedTrip(trip: HydratedSuggestedTrip) {
+		pickedFrom = trip.from;
+		pickedTo = trip.to;
+		onparamschange({ from: trip.from.id, to: trip.to.id, steps });
 	}
 
 	function smoothnessWord(pct: number): string {
@@ -375,93 +426,35 @@
 	const hasWeakestHop = $derived(
 		Boolean(journey && journey.max_hop_distance != null && journey.max_hop_distance > 0.15)
 	);
+	const sparkline = $derived(
+		journey
+			? buildAcousticSparkline(
+					journey.steps,
+					journey.weakest_hop_index,
+					hasWeakestHop,
+					journey.avg_smoothness_pct
+				)
+			: null
+	);
 </script>
 
 <div class="space-y-6">
 	<Card variant="bordered" padding="md" as="section" aria-label="Journey endpoints">
 		<div class="dn-journey-pickers">
-			<!-- Start track A -->
-			<div class="min-w-0 flex-1 space-y-2">
-				<div class="flex items-center justify-between gap-2">
-					<span class="font-mono text-xs font-semibold uppercase tracking-[0.12em] text-muted">
-						Start track (A)
-					</span>
-					{#if nowPlayingLocal && nowPlayingLocal.id !== fromTrackId}
-						<Button variant="caps-link" size="xs" onclick={() => selectFrom(nowPlayingLocal)}>
-							Use now playing
-						</Button>
-					{/if}
-				</div>
-
-				{#if resolvedFrom}
-					<div class="dn-journey-picked">
-						<div class="size-10 shrink-0 overflow-hidden border border-line">
-							<AlbumImage
-								albumId={resolvedFrom.album_id}
-								mbid={resolvedFrom.release_group_mbid ?? ''}
-								customUrl={resolvedFrom.cover_url ?? null}
-								artMissing={resolvedFrom.art_missing}
-								alt={resolvedFrom.title}
-								size="xs"
-								rounded="none"
-								className="h-full w-full"
-							/>
-						</div>
-						<div class="min-w-0 flex-1">
-							<p class="truncate text-sm font-semibold">{resolvedFrom.title}</p>
-							{#if resolvedFrom.artist_name}
-								<p class="truncate text-xs text-muted">{resolvedFrom.artist_name}</p>
-							{/if}
-						</div>
-						<IconButton
-							icon={X}
-							size="sm"
-							variant="ghost"
-							label="Clear start track"
-							onclick={clearFrom}
-						/>
-					</div>
-				{:else}
-					<div class="relative" bind:this={fromSearchBoxEl}>
-						<Input
-							type="search"
-							size="sm"
-							icon={Search}
-							label="Search start track"
-							placeholder="Search a track in your library..."
-							bind:value={queryFrom}
-							onfocus={() => (fromDismissed = false)}
-						/>
-						{#if showFromResults && searchFromQuery.data}
-							<div class="dn-journey-popover" role="region" aria-label="Start track matches">
-								<ul class="dn-journey-results">
-									{#each searchFromQuery.data.items as track (track.id)}
-										<li>
-											<button
-												type="button"
-												class="dn-journey-result"
-												onclick={() =>
-													selectFrom({
-														id: track.id,
-														title: track.title,
-														artist_name: track.artist_name,
-														album_id: track.album_id,
-														art_missing: track.art_missing
-													})}
-											>
-												<span class="truncate font-semibold">{track.title}</span>
-												<span class="truncate text-xs text-muted">{track.artist_name}</span>
-											</button>
-										</li>
-									{:else}
-										<li class="px-3 py-2 text-xs text-muted">No matching tracks found.</li>
-									{/each}
-								</ul>
-							</div>
-						{/if}
-					</div>
-				{/if}
-			</div>
+			<SoundJourneyEndpointPicker
+				{view}
+				heading="Start track (A)"
+				searchLabel="Search start track"
+				placeholder="Search a track in your library..."
+				matchesLabel="Start track matches"
+				clearLabel="Clear start track"
+				selected={resolvedFrom}
+				nowPlayingShortcut={nowPlayingLocal && nowPlayingLocal.id !== fromTrackId
+					? nowPlayingLocal
+					: null}
+				onselect={selectFrom}
+				onclear={clearFrom}
+			/>
 
 			<!-- Swap button -->
 			<div class="flex items-end justify-center pb-1">
@@ -476,88 +469,20 @@
 				/>
 			</div>
 
-			<!-- Destination track B -->
-			<div class="min-w-0 flex-1 space-y-2">
-				<div class="flex items-center justify-between gap-2">
-					<span class="font-mono text-xs font-semibold uppercase tracking-[0.12em] text-muted">
-						Destination track (B)
-					</span>
-					{#if nowPlayingLocal && nowPlayingLocal.id !== toTrackId && fromTrackId}
-						<Button variant="caps-link" size="xs" onclick={() => selectTo(nowPlayingLocal)}>
-							Use now playing
-						</Button>
-					{/if}
-				</div>
-
-				{#if resolvedTo}
-					<div class="dn-journey-picked">
-						<div class="size-10 shrink-0 overflow-hidden border border-line">
-							<AlbumImage
-								albumId={resolvedTo.album_id}
-								mbid={resolvedTo.release_group_mbid ?? ''}
-								customUrl={resolvedTo.cover_url ?? null}
-								artMissing={resolvedTo.art_missing}
-								alt={resolvedTo.title}
-								size="xs"
-								rounded="none"
-								className="h-full w-full"
-							/>
-						</div>
-						<div class="min-w-0 flex-1">
-							<p class="truncate text-sm font-semibold">{resolvedTo.title}</p>
-							{#if resolvedTo.artist_name}
-								<p class="truncate text-xs text-muted">{resolvedTo.artist_name}</p>
-							{/if}
-						</div>
-						<IconButton
-							icon={X}
-							size="sm"
-							variant="ghost"
-							label="Clear destination track"
-							onclick={clearTo}
-						/>
-					</div>
-				{:else}
-					<div class="relative" bind:this={toSearchBoxEl}>
-						<Input
-							type="search"
-							size="sm"
-							icon={Search}
-							label="Search destination track"
-							placeholder="Search where to land..."
-							bind:value={queryTo}
-							onfocus={() => (toDismissed = false)}
-						/>
-						{#if showToResults && searchToQuery.data}
-							<div class="dn-journey-popover" role="region" aria-label="Destination track matches">
-								<ul class="dn-journey-results">
-									{#each searchToQuery.data.items as track (track.id)}
-										<li>
-											<button
-												type="button"
-												class="dn-journey-result"
-												onclick={() =>
-													selectTo({
-														id: track.id,
-														title: track.title,
-														artist_name: track.artist_name,
-														album_id: track.album_id,
-														art_missing: track.art_missing
-													})}
-											>
-												<span class="truncate font-semibold">{track.title}</span>
-												<span class="truncate text-xs text-muted">{track.artist_name}</span>
-											</button>
-										</li>
-									{:else}
-										<li class="px-3 py-2 text-xs text-muted">No matching tracks found.</li>
-									{/each}
-								</ul>
-							</div>
-						{/if}
-					</div>
-				{/if}
-			</div>
+			<SoundJourneyEndpointPicker
+				{view}
+				heading="Destination track (B)"
+				searchLabel="Search destination track"
+				placeholder="Search where to land..."
+				matchesLabel="Destination track matches"
+				clearLabel="Clear destination track"
+				selected={resolvedTo}
+				nowPlayingShortcut={nowPlayingLocal && nowPlayingLocal.id !== toTrackId && fromTrackId
+					? nowPlayingLocal
+					: null}
+				onselect={selectTo}
+				onclear={clearTo}
+			/>
 
 			<!-- Steps selector -->
 			<div class="space-y-2 lg:shrink-0">
@@ -606,6 +531,48 @@
 							label="Journey summary"
 							class="w-full sm:w-auto sm:min-w-64 sm:max-w-md sm:flex-1"
 						/>
+						{#if sparkline}
+							<div class="dn-journey-spark" style:width="{sparkline.width}px">
+								<svg
+									viewBox="0 0 {sparkline.width} {sparkline.height}"
+									class="dn-journey-spark__svg"
+									role="img"
+									aria-label={sparkline.description}
+								>
+									<line
+										x1="2"
+										y1={sparkline.height - 2.5}
+										x2={sparkline.width - 2}
+										y2={sparkline.height - 2.5}
+										class="dn-journey-spark__base"
+									/>
+									{#each sparkline.bars as bar (bar.stepIndex)}
+										<rect
+											x={bar.x}
+											y={bar.y}
+											width={bar.width}
+											height={bar.height}
+											class="dn-journey-spark__bar"
+											class:is-weak={bar.isWeakest}
+										/>
+									{/each}
+									{#if sparkline.bars.length >= 2}
+										<polyline points={sparkline.polylinePoints} class="dn-journey-spark__arc" />
+									{/if}
+								</svg>
+								<div class="dn-journey-spark__hits" aria-label="Jump to journey transition">
+									{#each sparkline.bars as bar (bar.stepIndex)}
+										<button
+											type="button"
+											class="dn-journey-spark__hit"
+											title="Hop {bar.hopNumber} - {bar.pct}% match"
+											aria-label="Jump to hop {bar.hopNumber}, {bar.pct}% match"
+											onclick={() => scrollToHop(bar.stepIndex)}
+										></button>
+									{/each}
+								</div>
+							</div>
+						{/if}
 						<div class="flex flex-wrap items-center gap-2">
 							<Button variant="primary" size="sm" icon={Play} onclick={() => playJourney()}>
 								Play journey
@@ -636,7 +603,11 @@
 						{@const isWeakest = journey.weakest_hop_index === index && hasWeakestHop}
 						{@const isCurrentHop = currentPlayingTrackId === step.track_id}
 						{#if index > 0 && step.smoothness_pct != null}
-							<li class="dn-journey-hop" aria-label="Transition smoothness {step.smoothness_pct}%">
+							<li
+								use:bindHopRow={index}
+								class="dn-journey-hop"
+								aria-label="Transition smoothness {step.smoothness_pct}%"
+							>
 								<span class="dn-journey-hop__rail" aria-hidden="true"></span>
 								<span class="dn-journey-hop__badge" class:is-weak={isWeakest}>
 									{step.smoothness_pct}%
@@ -672,7 +643,8 @@
 									{#if isCurrentHop && playerStore.isPlaying}
 										<NowPlayingIndicator size="sm" color="bg-secondary" />
 									{:else}
-										{String(index + 1).padStart(2, '0')}
+										<span class="dn-journey-step__index">{String(index + 1).padStart(2, '0')}</span>
+										<Play class="dn-journey-step__play size-3" aria-hidden="true" />
 									{/if}
 								</span>
 								<div class="size-11 shrink-0 overflow-hidden border border-paper-border">
@@ -717,6 +689,8 @@
 				</ol>
 			</PaperPanel>
 		</div>
+	{:else if !fromTrackId && !toTrackId && suggestedTrips.length > 0}
+		<SoundJourneySuggestedTrips trips={suggestedTrips} onpick={launchSuggestedTrip} />
 	{:else}
 		<Card variant="note" padding="md">
 			<div class="flex flex-wrap items-center justify-between gap-3">
@@ -746,51 +720,6 @@
 			align-items: flex-start;
 		}
 	}
-	.dn-journey-picked {
-		display: flex;
-		align-items: center;
-		gap: 0.625rem;
-		border: 1px solid var(--dn-line);
-		border-radius: var(--radius-box);
-		background-color: var(--color-base-100);
-		padding: 0.375rem 0.5rem;
-	}
-	.dn-journey-popover {
-		position: absolute;
-		left: 0;
-		right: 0;
-		top: calc(100% + 0.25rem);
-		z-index: 20;
-		max-height: 15rem;
-		overflow-y: auto;
-		border: 1px solid var(--dn-edge);
-		border-radius: var(--radius-box);
-		background-color: var(--color-base-100);
-	}
-	.dn-journey-results {
-		margin: 0;
-		padding: 0.25rem;
-		list-style: none;
-	}
-	.dn-journey-result {
-		display: flex;
-		width: 100%;
-		flex-direction: column;
-		align-items: flex-start;
-		justify-content: center;
-		padding: 0.375rem 0.5rem;
-		border-radius: 0.25rem;
-		text-align: left;
-		cursor: pointer;
-	}
-	.dn-journey-result:hover {
-		background-color: var(--color-base-200);
-	}
-	@media (pointer: coarse) {
-		.dn-journey-result {
-			min-height: 2.75rem;
-		}
-	}
 
 	.dn-journey-head {
 		display: flex;
@@ -800,6 +729,52 @@
 		gap: 0.875rem;
 		padding: 0.75rem 1.25rem;
 		border-bottom: 1px solid var(--dn-paper-border);
+	}
+	.dn-journey-spark {
+		position: relative;
+		height: 2rem;
+		flex: none;
+		border: 1px solid var(--dn-paper-border);
+		background-color: var(--dn-paper-white);
+	}
+	.dn-journey-spark__svg {
+		display: block;
+		width: 100%;
+		height: 100%;
+	}
+	.dn-journey-spark__base {
+		stroke: var(--dn-paper-border);
+		stroke-width: 1;
+	}
+	.dn-journey-spark__bar {
+		fill: var(--color-secondary);
+	}
+	.dn-journey-spark__bar.is-weak {
+		fill: var(--dn-paper-warning);
+	}
+	.dn-journey-spark__arc {
+		fill: none;
+		stroke: var(--dn-paper-content);
+		stroke-width: 1;
+		stroke-linejoin: round;
+	}
+	.dn-journey-spark__hits {
+		position: absolute;
+		inset: 0;
+		display: flex;
+		padding: 0 3px;
+	}
+	.dn-journey-spark__hit {
+		flex: 1;
+		height: 100%;
+		background: transparent;
+		border: 0;
+		padding: 0;
+		cursor: pointer;
+	}
+	.dn-journey-spark__hit:focus-visible {
+		outline: 2px solid var(--dn-focus);
+		outline-offset: -2px;
 	}
 	.dn-journey-ledger {
 		margin: 0;
@@ -820,7 +795,7 @@
 	}
 	.dn-journey-hop__badge {
 		font-family: var(--font-mono);
-		font-size: 0.6875rem;
+		font-size: 0.75rem;
 		font-weight: 700;
 		font-variant-numeric: tabular-nums;
 		letter-spacing: 0.06em;
@@ -828,11 +803,11 @@
 		color: var(--color-secondary);
 	}
 	.dn-journey-hop__badge.is-weak {
-		color: var(--color-warning);
+		color: var(--dn-paper-warning);
 	}
 	.dn-journey-hop__diag {
 		font-family: var(--font-mono);
-		font-size: 0.6875rem;
+		font-size: 0.75rem;
 		color: var(--dn-muted);
 	}
 	.dn-journey-step__btn {
@@ -865,9 +840,22 @@
 		display: inline-flex;
 		width: 1.5rem;
 		flex: none;
+		align-items: center;
 		justify-content: center;
 		font-weight: 700;
 		color: var(--dn-muted);
+	}
+	.dn-journey-step__btn :global(.dn-journey-step__play) {
+		display: none;
+		color: var(--color-secondary);
+	}
+	.dn-journey-step__btn:hover:not(:disabled) .dn-journey-step__index,
+	.dn-journey-step__btn:focus-visible:not(:disabled) .dn-journey-step__index {
+		display: none;
+	}
+	.dn-journey-step__btn:hover:not(:disabled) :global(.dn-journey-step__play),
+	.dn-journey-step__btn:focus-visible:not(:disabled) :global(.dn-journey-step__play) {
+		display: block;
 	}
 	.dn-journey-step__meta {
 		color: var(--dn-muted);

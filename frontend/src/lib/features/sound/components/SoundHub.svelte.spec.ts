@@ -247,7 +247,20 @@ describe('SoundHub', () => {
 		// Map tab below 5-album floor shows calm unlock note while Sound Tags works live.
 		await expect.element(page.getByText(/at least 5 albums/i)).toBeVisible();
 		await page.getByRole('tab', { name: 'Sound Tags' }).click();
-		await expect.element(page.getByRole('button', { name: /Mellow/i })).toBeVisible();
+		await expect
+			.element(
+				page
+					.getByRole('group', { name: 'Curated sound tags' })
+					.getByRole('button', { name: /Mellow/i })
+			)
+			.toBeVisible();
+		await expect
+			.element(
+				page
+					.getByRole('group', { name: 'Quick tag combos' })
+					.getByRole('button', { name: 'Mellow + Instrumental' })
+			)
+			.toBeVisible();
 	});
 
 	it('syncs all 5 tabs, LibraryViewSwitch, URL deep-links, and multi-tag selection in ready state', async () => {
@@ -260,6 +273,25 @@ describe('SoundHub', () => {
 			'GET /api/v3/sound/map': ({ query }) => {
 				seenMapViews.push(query.get('view') ?? 'mine');
 				return MAP_DATA;
+			},
+			'POST /api/v3/sound/map/inspect': ({ body }) => {
+				const ids = (body as { album_ids: string[] }).album_ids ?? [];
+				return {
+					albums: ids.map((id) => ({
+						album_id: id,
+						title: `Album ${id}`,
+						artist_id: `ar-${id}`,
+						artist_name: `Artist ${id}`,
+						year: 2022,
+						track_count: 10,
+						analysed_count: 10,
+						art_missing: true,
+						place: 'yours' as const,
+						playable: true,
+						sample_track_id: `tr-${id}`,
+						top_tags: ['mellow' as const]
+					}))
+				};
 			},
 			'GET /api/v3/sound/clock': CLOCK_DATA,
 			'GET /api/v3/sound/tags': ({ query }) => {
@@ -319,6 +351,9 @@ describe('SoundHub', () => {
 		await page.getByRole('tab', { name: 'Journeys' }).click();
 		expect(testPage.url.searchParams.get('tab')).toBe('journey');
 		await expect.element(page.getByText('Start track (A)')).toBeVisible();
+		await expect
+			.element(page.getByRole('region', { name: 'Suggested sonic journeys' }))
+			.toBeVisible();
 
 		await page.getByRole('tab', { name: 'By Ear Bench' }).click();
 		expect(testPage.url.searchParams.get('tab')).toBe('bench');

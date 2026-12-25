@@ -1,25 +1,49 @@
 <!--
-	Lazy-loaded HiDPI HTML5 <canvas> surveyor plate for the 2D Sound Map.
+	Lazy-loaded HiDPI HTML5 <canvas> archival vinyl-atlas plate for the 2D Sound Map.
 	Caches resolved CSS tokens on themeStore.resolved and prefers-contrast,
 	coalesces draws via rAF, avoids redundant GPU backing reallocations, and
-	handles Pan, Lasso, Pin A-B, Multi-Tag/Artist spotlight, Now Playing beacon,
-	surveyor hover loupe, progressive zoom labels, pinch-zoom, and arrow keys.
+	handles Pan, Lasso, Pin A-B, Multi-Tag/Artist evolution constellation, deep-zoom
+	real album sleeves (>= 2.6x), smooth 260ms camera tweens, Now Playing beacon +
+	Next vector, surveyor coordinate grid, hover loupe, pinch-zoom, and arrow keys.
 -->
 <script lang="ts">
 	import { Crosshair, Minus, Plus, RotateCcw } from 'lucide-svelte';
 	import { onMount, untrack } from 'svelte';
-	import { SvelteMap } from 'svelte/reactivity';
-	import { CURATED_SOUND_TAG_BITS } from '$lib/features/library/state/rules/types';
+	import { SvelteMap, SvelteSet } from 'svelte/reactivity';
+	import {
+		CURATED_SOUND_TAG_BITS,
+		isCuratedSoundTag
+	} from '$lib/features/library/state/rules/types';
 	import { playerStore } from '$lib/features/player/state/player.svelte';
 	import { themeStore } from '$lib/stores/theme.svelte';
 	import IconButton from '$lib/ui/IconButton.svelte';
-	import type { CuratedSoundTag, SoundMapResponse } from '../queries/soundQueries.svelte';
+	import type {
+		CuratedSoundTag,
+		SoundMapAlbumDetail,
+		SoundMapResponse
+	} from '../queries/soundQueries.svelte';
+	import {
+		buildTagColorSlots,
+		clampViewportPan,
+		computeCenterIndex,
+		computeCenterWorld,
+		computeFitIndices,
+		createSleeveCache,
+		easeOutCubic,
+		findDirectionalAlbumIndex,
+		findNearestAlbumIndex,
+		findNearestJourneyStopId,
+		MAP_SLEEVE_ZOOM_THRESHOLD,
+		prefersReducedMotion,
+		regionCentroidForTag,
+		resolveMapPalette,
+		type MapCamera
+	} from './soundMapAtlas';
 	import {
 		albumScreenPos,
 		MAP_LABEL_ZOOM_THRESHOLD,
 		MAP_MAX_ZOOM,
 		MAP_MIN_ZOOM,
-		MAP_PADDING_PX,
 		pointInPolygon,
 		renderSoundMap,
 		type MapPalette,
@@ -38,12 +62,13 @@
 		pinAAlbumId: string | null;
 		pinBAlbumId: string | null;
 		journeyAlbumIds: readonly string[];
-		labelByAlbumId: ReadonlyMap<string, string>;
+		detailByAlbumId: ReadonlyMap<string, SoundMapAlbumDetail>;
 		focusAlbumRequest: { albumId: string; seq: number } | null;
 		onselectalbum: (albumId: string) => void;
 		onpinclick: (albumId: string) => void;
 		onlassoselect: (albumIds: string[], totalTracks: number) => void;
 		onrequestlabels: (albumIds: string[]) => void;
+		ontagschange: (tags: CuratedSoundTag[]) => void;
 		onfocusinspector: () => void;
 	}
 
@@ -57,16 +82,18 @@
 		pinAAlbumId,
 		pinBAlbumId,
 		journeyAlbumIds,
-		labelByAlbumId,
+		detailByAlbumId,
 		focusAlbumRequest,
 		onselectalbum,
 		onpinclick,
 		onlassoselect,
 		onrequestlabels,
+		ontagschange,
 		onfocusinspector
 	}: Props = $props();
 
 	const HOVER_INSPECT_DEBOUNCE_MS = 120;
+	const CAMERA_TWEEN_MS = 260;
 	const SWATCH_CLASSES = [
 		'bg-primary',
 		'bg-secondary',
@@ -87,6 +114,7 @@
 	let backingWidth = 0;
 	let backingHeight = 0;
 	let rafId = 0;
+	let tweenRafId = 0;
 
 	let zoom = $state(1);
 	let panX = $state(0);
@@ -107,6 +135,8 @@
 	let lassoPath = $state<{ x: number; y: number }[]>([]);
 	let statusText = $state('');
 
+	const sleeveCache = createSleeveCache(() => scheduleDraw(), 48);
+
 	const viewport = $derived<MapViewport>({ width, height, zoom, panX, panY });
 
 	const albumIndexById = $derived.by(() => {
@@ -126,7 +156,8 @@
 	});
 
 	const nowPlayingIndex = $derived.by<number | null>(() => {
-		const id = playerStore.currentQueueItem?.albumId;
+		const item = playerStore.currentQueueItem;
+		const id = item?.localAlbumId || item?.albumId;
 		if (!id) return null;
 		const hit = albumIndexById.get(id);
 		return hit !== undefined ? hit : null;
@@ -143,7 +174,8 @@
 		const curPos = order.indexOf(curIdx);
 		if (curPos < 0) return null;
 		for (let pos = curPos + 1; pos < order.length; pos++) {
-			const albumId = queue[order[pos]]?.albumId;
+			const entry = queue[order[pos]];
+			const albumId = entry?.localAlbumId || entry?.albumId;
 			if (!albumId) continue;
 			const hit = albumIndexById.get(albumId);
 			if (hit !== undefined && hit !== nowPlayingIndex) return hit;
@@ -151,109 +183,143 @@
 		return null;
 	});
 
-	const legendSwatches = $derived.by(() => {
-		const counts = new SvelteMap<number, number>();
-		for (const tagIdx of map.primary_tags) {
-			if (tagIdx === 255) continue;
-			counts.set(tagIdx, (counts.get(tagIdx) ?? 0) + 1);
-		}
-		return [...counts.entries()]
-			.sort((a, b) => b[1] - a[1])
-			.slice(0, 4)
-			.map(([tagIdx]) => ({
+	const tagColorSlots = $derived(buildTagColorSlots(map.primary_tags));
+
+	const legendSwatches = $derived.by(() =>
+		tagColorSlots.rankedTags.slice(0, 6).map(({ tagIdx, slot }) => {
+			const label = map.tag_labels[tagIdx] ?? `Region ${tagIdx + 1}`;
+			const slug = label.trim().toLowerCase().replace(/\s+/g, '_');
+			const curatedTag: CuratedSoundTag | null = isCuratedSoundTag(slug) ? slug : null;
+			return {
 				tagIdx,
-				label: map.tag_labels[tagIdx] ?? `Region ${tagIdx + 1}`,
-				swatchClass: SWATCH_CLASSES[tagIdx % SWATCH_CLASSES.length]
-			}));
+				label,
+				curatedTag,
+				swatchClass: SWATCH_CLASSES[slot % SWATCH_CLASSES.length]
+			};
+		})
+	);
+
+	// Up to 12 visible albums near viewport center eligible for deep-zoom sleeves (>= 2.6x).
+	const visibleSleeveIds = $derived.by<ReadonlySet<string>>(() => {
+		const out = new SvelteSet<string>();
+		const vp = viewport;
+		if (vp.zoom < MAP_SLEEVE_ZOOM_THRESHOLD || map.album_ids.length === 0) return out;
+		const cx = vp.width / 2;
+		const cy = vp.height / 2;
+		const hasSpotlight = requiredTagMask !== 0 || spotlightArtistGroup !== null;
+		const candidates: { id: string; d2: number }[] = [];
+
+		for (let i = 0; i < map.album_ids.length; i++) {
+			const pt = albumScreenPos(map, i, vp);
+			if (pt.x < 12 || pt.x > vp.width - 12 || pt.y < 12 || pt.y > vp.height - 12) continue;
+			if (hasSpotlight) {
+				const matchesTag =
+					requiredTagMask === 0 || (map.curated_masks[i] & requiredTagMask) === requiredTagMask;
+				const matchesArtist =
+					spotlightArtistGroup === null || map.artist_groups[i] === spotlightArtistGroup;
+				if (!matchesTag || !matchesArtist) continue;
+			}
+			const id = map.album_ids[i];
+			const dx = pt.x - cx;
+			const dy = pt.y - cy;
+			const d2 = id === selectedAlbumId ? -1 : dx * dx + dy * dy;
+			candidates.push({ id, d2 });
+		}
+		candidates.sort((a, b) => a.d2 - b.d2);
+		for (const item of candidates.slice(0, 12)) out.add(item.id);
+		return out;
 	});
 
 	// Cache resolved CSS tokens whenever theme or high-contrast preference changes.
 	const palette = $derived.by<MapPalette>(() => {
-		const resolvedTheme = themeStore.resolved;
-		const hc = highContrast;
 		const target = canvasEl ?? (typeof document !== 'undefined' ? document.documentElement : null);
-		const style =
-			target && typeof getComputedStyle === 'function' ? getComputedStyle(target) : null;
-		const read = (prop: string, fallback: string) =>
-			style?.getPropertyValue(prop).trim() || fallback;
-		const isLight = resolvedTheme === 'light';
-
-		const primary = read('--color-primary', 'currentColor');
-		const secondary = read('--color-secondary', primary);
-		const info = read('--color-info', secondary);
-		const warning = read('--color-warning', primary);
-		const success = read('--color-success', secondary);
-		const error = read('--color-error', warning);
-		const muted = read('--dn-muted', 'currentColor');
-
-		return {
-			bg: isLight
-				? read('--color-base-200', read('--color-base-100', 'Canvas'))
-				: read('--dn-vinyl', read('--color-base-100', 'Canvas')),
-			grid: read('--dn-line', muted),
-			edge: read('--dn-edge', muted),
-			text: read('--color-base-content', 'CanvasText'),
-			muted,
-			secondary,
-			primary,
-			tags: [primary, secondary, info, warning, success, error],
-			isLight,
-			highContrast: hc,
-			monoFont: read('--font-mono', 'monospace')
-		};
+		return resolveMapPalette(target, themeStore.resolved, highContrast);
 	});
 
-	function clampPan(
-		nextPanX: number,
-		nextPanY: number,
-		nextZoom: number
-	): { x: number; y: number } {
-		const usableW = Math.max(1, width - MAP_PADDING_PX * 2);
-		const usableH = Math.max(1, height - MAP_PADDING_PX * 2);
-		const slack = 32;
-		const maxPanX = Math.max(0, (usableW / 2) * Math.max(0, nextZoom - 1) + slack);
-		const maxPanY = Math.max(0, (usableH / 2) * Math.max(0, nextZoom - 1) + slack);
-		return {
-			x: Math.max(-maxPanX, Math.min(maxPanX, nextPanX)),
-			y: Math.max(-maxPanY, Math.min(maxPanY, nextPanY))
-		};
+	function cancelCameraTween() {
+		if (tweenRafId) {
+			cancelAnimationFrame(tweenRafId);
+			tweenRafId = 0;
+		}
 	}
 
-	function zoomAround(factor: number, anchorX = width / 2, anchorY = height / 2) {
+	function animateViewportTo(target: MapCamera, durationMs = CAMERA_TWEEN_MS) {
+		cancelCameraTween();
+		const targetZoom = Math.min(MAP_MAX_ZOOM, Math.max(MAP_MIN_ZOOM, target.zoom));
+		const clamped = clampViewportPan(target.panX, target.panY, targetZoom, width, height);
+		const startZoom = zoom;
+		const startPanX = panX;
+		const startPanY = panY;
+
+		const negligible =
+			Math.abs(targetZoom - startZoom) < 0.002 &&
+			Math.abs(clamped.x - startPanX) < 0.5 &&
+			Math.abs(clamped.y - startPanY) < 0.5;
+		if (
+			negligible ||
+			durationMs <= 0 ||
+			prefersReducedMotion() ||
+			typeof requestAnimationFrame !== 'function'
+		) {
+			zoom = targetZoom;
+			panX = clamped.x;
+			panY = clamped.y;
+			return;
+		}
+
+		const startTime = performance.now();
+		const step = (now: number) => {
+			const elapsed = now - startTime;
+			const progress = Math.min(1, elapsed / durationMs);
+			const eased = easeOutCubic(progress);
+			zoom = startZoom + (targetZoom - startZoom) * eased;
+			panX = startPanX + (clamped.x - startPanX) * eased;
+			panY = startPanY + (clamped.y - startPanY) * eased;
+			if (progress < 1) {
+				tweenRafId = requestAnimationFrame(step);
+			} else {
+				tweenRafId = 0;
+				zoom = targetZoom;
+				panX = clamped.x;
+				panY = clamped.y;
+			}
+		};
+		tweenRafId = requestAnimationFrame(step);
+	}
+
+	function fitIndices(indices: readonly number[], maxZoom = 4.2) {
+		if (indices.length === 0) return;
+		animateViewportTo(computeFitIndices(map, indices, width, height, maxZoom));
+	}
+
+	function zoomAround(factor: number, anchorX = width / 2, anchorY = height / 2, animate = false) {
 		const nextZoom = Math.min(MAP_MAX_ZOOM, Math.max(MAP_MIN_ZOOM, zoom * factor));
 		if (nextZoom === zoom) return;
 		const ratio = nextZoom / zoom;
-		const next = clampPan(
+		const next = clampViewportPan(
 			anchorX - width / 2 - (anchorX - width / 2 - panX) * ratio,
 			anchorY - height / 2 - (anchorY - height / 2 - panY) * ratio,
-			nextZoom
+			nextZoom,
+			width,
+			height
 		);
-		panX = next.x;
-		panY = next.y;
-		zoom = nextZoom;
+		if (animate) {
+			animateViewportTo({ zoom: nextZoom, panX: next.x, panY: next.y }, 160);
+		} else {
+			cancelCameraTween();
+			panX = next.x;
+			panY = next.y;
+			zoom = nextZoom;
+		}
 	}
 
 	function resetView() {
-		zoom = 1;
-		panX = 0;
-		panY = 0;
+		animateViewportTo({ zoom: 1, panX: 0, panY: 0 });
 	}
 
 	function centerOnIndex(index: number, targetZoom?: number) {
 		const nextZoom = targetZoom !== undefined ? Math.max(zoom, targetZoom) : zoom;
-		const usableW = Math.max(1, width - MAP_PADDING_PX * 2);
-		const usableH = Math.max(1, height - MAP_PADDING_PX * 2);
-		const baseX = MAP_PADDING_PX + (map.xs[index] / 65535) * usableW;
-		const baseY = MAP_PADDING_PX + (map.ys[index] / 65535) * usableH;
-		const clampedZoom = Math.min(MAP_MAX_ZOOM, Math.max(MAP_MIN_ZOOM, nextZoom));
-		const next = clampPan(
-			-(baseX - width / 2) * clampedZoom,
-			-(baseY - height / 2) * clampedZoom,
-			clampedZoom
-		);
-		zoom = clampedZoom;
-		panX = next.x;
-		panY = next.y;
+		animateViewportTo(computeCenterIndex(map, index, width, height, nextZoom));
 	}
 
 	function locatePlaying() {
@@ -263,20 +329,27 @@
 		statusText = 'Centered on currently playing album';
 	}
 
-	function findNearestIndex(px: number, py: number, maxRadius: number): number | null {
-		let bestIdx: number | null = null;
-		let bestDistSq = maxRadius * maxRadius;
-		for (let i = 0; i < map.album_ids.length; i++) {
-			const pt = albumScreenPos(map, i, viewport);
-			const dx = pt.x - px;
-			const dy = pt.y - py;
-			const d2 = dx * dx + dy * dy;
-			if (d2 <= bestDistSq) {
-				bestDistSq = d2;
-				bestIdx = i;
-			}
+	function handleLegendFocus(item: (typeof legendSwatches)[number]) {
+		const alreadyActive =
+			item.curatedTag !== null &&
+			spotlightTags.length === 1 &&
+			spotlightTags[0] === item.curatedTag;
+		if (alreadyActive) {
+			ontagschange([]);
+			resetView();
+			statusText = `Cleared ${item.label} spotlight`;
+			return;
 		}
-		return bestIdx;
+		if (item.curatedTag !== null) {
+			ontagschange([item.curatedTag]);
+		}
+		const centroid = regionCentroidForTag(map, item.tagIdx);
+		if (centroid) {
+			animateViewportTo(
+				computeCenterWorld(centroid.nx, centroid.ny, width, height, Math.max(zoom, 1.9))
+			);
+		}
+		statusText = `Focused ${item.label} region`;
 	}
 
 	function drawCanvas() {
@@ -301,6 +374,7 @@
 			palette,
 			map,
 			albumIndexById,
+			tagSlotByIdx: tagColorSlots.slotByTag,
 			mode,
 			selectedAlbumId,
 			requiredTagMask,
@@ -309,7 +383,9 @@
 			pinAAlbumId,
 			pinBAlbumId,
 			journeyAlbumIds,
-			labelByAlbumId,
+			detailByAlbumId,
+			sleeveAlbumIds: visibleSleeveIds,
+			getSleeveImage: (id) => sleeveCache.getLoaded(id),
 			nowPlayingIndex,
 			nextQueuedIndex,
 			hoveredIndex,
@@ -326,6 +402,7 @@
 		});
 	}
 
+	// Find album / deep-linked ?album= camera focus.
 	let lastHandledFocusSeq = 0;
 	$effect(() => {
 		const req = focusAlbumRequest;
@@ -336,19 +413,56 @@
 		untrack(() => centerOnIndex(idx, 2.2));
 	});
 
+	// Auto-frame when a Sonic Journey is plotted onto the plate.
+	let lastFramedJourneyKey = '';
+	$effect(() => {
+		const key = journeyAlbumIds.join(',');
+		if (!sized || !key) {
+			if (!key) lastFramedJourneyKey = '';
+			return;
+		}
+		if (key === lastFramedJourneyKey) return;
+		const indices: number[] = [];
+		for (const id of journeyAlbumIds) {
+			const idx = albumIndexById.get(id);
+			if (idx !== undefined) indices.push(idx);
+		}
+		if (indices.length === 0) return;
+		lastFramedJourneyKey = key;
+		untrack(() => fitIndices(indices, 3.6));
+	});
+
+	// Auto-frame when Artist spread toggles on.
+	let lastFramedArtistGroup: number | null = null;
+	$effect(() => {
+		const group = spotlightArtistGroup;
+		if (!sized || group === null) {
+			if (group === null) lastFramedArtistGroup = null;
+			return;
+		}
+		if (group === lastFramedArtistGroup) return;
+		const indices: number[] = [];
+		for (let i = 0; i < map.artist_groups.length; i++) {
+			if (map.artist_groups[i] === group) indices.push(i);
+		}
+		if (indices.length === 0) return;
+		lastFramedArtistGroup = group;
+		untrack(() => fitIndices(indices, 3.6));
+	});
+
 	// 120ms debounced desktop hover inspection for the surveyor loupe plate.
 	$effect(() => {
 		const idx = hoveredIndex;
 		if (idx === null || idx >= map.album_ids.length) return;
 		const albumId = map.album_ids[idx];
-		if (!albumId || labelByAlbumId.has(albumId)) return;
+		if (!albumId || detailByAlbumId.has(albumId)) return;
 		const timer = setTimeout(() => {
 			onrequestlabels([albumId]);
 		}, HOVER_INSPECT_DEBOUNCE_MS);
 		return () => clearTimeout(timer);
 	});
 
-	// Debounced progressive zoom label inspection (up to 12 visible albums near center).
+	// Debounced progressive zoom inspection (up to 12 visible albums near center).
 	$effect(() => {
 		const vp = viewport;
 		if (vp.zoom < MAP_LABEL_ZOOM_THRESHOLD || map.album_ids.length === 0) return;
@@ -360,7 +474,7 @@
 				const pt = albumScreenPos(map, i, vp);
 				if (pt.x < 12 || pt.x > vp.width - 12 || pt.y < 12 || pt.y > vp.height - 12) continue;
 				const id = map.album_ids[i];
-				if (labelByAlbumId.has(id)) continue;
+				if (detailByAlbumId.has(id)) continue;
 				const dx = pt.x - cx;
 				const dy = pt.y - cy;
 				visible.push({ id, d2: dx * dx + dy * dy });
@@ -370,6 +484,16 @@
 			onrequestlabels(visible.slice(0, 12).map((item) => item.id));
 		}, 240);
 		return () => clearTimeout(timer);
+	});
+
+	// Prefetch bounded LRU sleeves (>= 2.6x) strictly for inspected albums with art_missing === false.
+	$effect(() => {
+		if (visibleSleeveIds.size === 0) return;
+		for (const albumId of visibleSleeveIds) {
+			const detail = detailByAlbumId.get(albumId);
+			if (!detail || detail.art_missing) continue;
+			sleeveCache.request(albumId, false);
+		}
 	});
 
 	onMount(() => {
@@ -392,7 +516,7 @@
 				height = Math.max(280, Math.round(rect.height));
 				dpr = Math.min(2, window.devicePixelRatio || 1);
 				sized = true;
-				const clamped = clampPan(panX, panY, zoom);
+				const clamped = clampViewportPan(panX, panY, zoom, width, height);
 				panX = clamped.x;
 				panY = clamped.y;
 			};
@@ -404,6 +528,8 @@
 		return () => {
 			mq?.removeEventListener('change', onContrastChange);
 			observer?.disconnect();
+			cancelCameraTween();
+			sleeveCache.clear();
 			if (rafId) {
 				cancelAnimationFrame(rafId);
 				rafId = 0;
@@ -417,6 +543,7 @@
 		void viewport;
 		void dpr;
 		void map;
+		void tagColorSlots;
 		void mode;
 		void selectedAlbumId;
 		void requiredTagMask;
@@ -425,7 +552,8 @@
 		void pinAAlbumId;
 		void pinBAlbumId;
 		void journeyAlbumIds;
-		void labelByAlbumId;
+		void detailByAlbumId;
+		void visibleSleeveIds;
 		void nowPlayingIndex;
 		void nextQueuedIndex;
 		void hoveredIndex;
@@ -457,6 +585,7 @@
 
 	function handlePointerDown(event: PointerEvent) {
 		if (!canvasEl) return;
+		cancelCameraTween();
 		canvasEl.setPointerCapture(event.pointerId);
 		const pt = canvasCoords(event);
 		upsertPointer(event.pointerId, pt.x, pt.y);
@@ -510,7 +639,13 @@
 					lassoPath = [...lassoPath, pt];
 				}
 			} else if (mode === 'pan') {
-				const clamped = clampPan(panX + (pt.x - lastPointerX), panY + (pt.y - lastPointerY), zoom);
+				const clamped = clampViewportPan(
+					panX + (pt.x - lastPointerX),
+					panY + (pt.y - lastPointerY),
+					zoom,
+					width,
+					height
+				);
 				panX = clamped.x;
 				panY = clamped.y;
 				lastPointerX = pt.x;
@@ -526,7 +661,7 @@
 		}
 
 		if (event.pointerType !== 'touch') {
-			const hit = findNearestIndex(pt.x, pt.y, 16);
+			const hit = findNearestAlbumIndex(map, viewport, pt.x, pt.y, 16);
 			if (hit !== hoveredIndex) hoveredIndex = hit;
 		}
 	}
@@ -566,7 +701,22 @@
 
 		if (mode === 'pin' || !dragMoved) {
 			const hitRadius = event.pointerType === 'touch' ? 28 : 16;
-			const idx = findNearestIndex(pt.x, pt.y, hitRadius);
+			if (!dragMoved && journeyAlbumIds.length > 0) {
+				const stopId = findNearestJourneyStopId(
+					map,
+					viewport,
+					journeyAlbumIds,
+					albumIndexById,
+					pt.x,
+					pt.y,
+					event.pointerType === 'touch' ? 22 : 13
+				);
+				if (stopId) {
+					onselectalbum(stopId);
+					return;
+				}
+			}
+			const idx = findNearestAlbumIndex(map, viewport, pt.x, pt.y, hitRadius);
 			if (idx !== null) {
 				const albumId = map.album_ids[idx];
 				if (mode === 'pin') {
@@ -591,6 +741,7 @@
 
 	function handleWheel(event: WheelEvent) {
 		event.preventDefault();
+		cancelCameraTween();
 		const rect = canvasEl?.getBoundingClientRect();
 		const x = rect ? event.clientX - rect.left : width / 2;
 		const y = rect ? event.clientY - rect.top : height / 2;
@@ -616,28 +767,9 @@
 		event.preventDefault();
 
 		const curIdx = selectedAlbumId ? (albumIndexById.get(selectedAlbumId) ?? 0) : 0;
-		const curX = map.xs[curIdx];
-		const curY = map.ys[curIdx];
-		let bestIdx: number | null = null;
-		let bestScore = Infinity;
-
-		for (let i = 0; i < map.album_ids.length; i++) {
-			if (i === curIdx) continue;
-			const dx = map.xs[i] - curX;
-			const dy = map.ys[i] - curY;
-			const along = dx * vec[0] + dy * vec[1];
-			if (along <= 0) continue;
-			const perp = Math.abs(dx * vec[1] - dy * vec[0]);
-			const score = along + perp * 2.2;
-			if (score < bestScore) {
-				bestScore = score;
-				bestIdx = i;
-			}
-		}
-
-		const targetIdx = bestIdx ?? curIdx;
+		const targetIdx = findDirectionalAlbumIndex(map, curIdx, vec[0], vec[1]);
 		onselectalbum(map.album_ids[targetIdx]);
-		const title = labelByAlbumId.get(map.album_ids[targetIdx]);
+		const title = detailByAlbumId.get(map.album_ids[targetIdx])?.title;
 		statusText = title
 			? `Focused ${title}`
 			: `Focused album ${targetIdx + 1} of ${map.album_ids.length}`;
@@ -677,7 +809,7 @@
 				icon={Plus}
 				label="Zoom in"
 				class="dn-map-ctrl"
-				onclick={() => zoomAround(1.35)}
+				onclick={() => zoomAround(1.35, width / 2, height / 2, true)}
 			/>
 			<IconButton
 				variant="neutral"
@@ -686,7 +818,7 @@
 				icon={Minus}
 				label="Zoom out"
 				class="dn-map-ctrl"
-				onclick={() => zoomAround(1 / 1.35)}
+				onclick={() => zoomAround(1 / 1.35, width / 2, height / 2, true)}
 			/>
 			<IconButton
 				variant="neutral"
@@ -712,17 +844,27 @@
 		</div>
 	</div>
 
-	<div class="dn-map-legend" aria-hidden="true">
-		<span>Dot size = analysed tracks</span>
+	<div class="dn-map-legend">
+		<span aria-hidden="true">Dot size = analysed tracks</span>
 		{#if legendSwatches.length > 0}
-			<span class="dn-map-legend__swatches">
+			<div class="dn-map-legend__swatches" role="group" aria-label="Focus map region">
 				{#each legendSwatches as item (item.tagIdx)}
-					<span class="dn-map-legend__item">
-						<span class="size-2 shrink-0 rounded-full {item.swatchClass}"></span>
+					{@const isActive =
+						item.curatedTag !== null &&
+						spotlightTags.length === 1 &&
+						spotlightTags[0] === item.curatedTag}
+					<button
+						type="button"
+						class="dn-map-legend__item"
+						class:is-active={isActive}
+						aria-pressed={item.curatedTag !== null ? isActive : undefined}
+						onclick={() => handleLegendFocus(item)}
+					>
+						<span class="size-2 shrink-0 rounded-full {item.swatchClass}" aria-hidden="true"></span>
 						<span>{item.label}</span>
-					</span>
+					</button>
 				{/each}
-			</span>
+			</div>
 		{/if}
 	</div>
 
@@ -795,7 +937,7 @@
 		background-color: var(--color-base-200);
 		padding: 0.375rem 0.75rem;
 		font-family: var(--font-mono);
-		font-size: 0.6875rem;
+		font-size: 0.75rem;
 		letter-spacing: 0.06em;
 		text-transform: uppercase;
 		color: var(--dn-muted);
@@ -804,11 +946,39 @@
 		display: flex;
 		flex-wrap: wrap;
 		align-items: center;
-		gap: 0.375rem 0.75rem;
+		gap: 0.25rem 0.375rem;
 	}
 	.dn-map-legend__item {
 		display: inline-flex;
 		align-items: center;
 		gap: 0.3125rem;
+		padding: 0.125rem 0.4375rem;
+		border: 1px solid transparent;
+		border-radius: 9999px;
+		font: inherit;
+		letter-spacing: inherit;
+		text-transform: inherit;
+		color: inherit;
+		background: transparent;
+		cursor: pointer;
+	}
+	.dn-map-legend__item:hover {
+		border-color: var(--dn-edge);
+		color: var(--color-base-content);
+	}
+	.dn-map-legend__item.is-active {
+		border-color: var(--color-secondary);
+		background-color: var(--color-base-300);
+		color: var(--color-base-content);
+	}
+	.dn-map-legend__item:focus-visible {
+		outline: 2px solid var(--dn-focus);
+		outline-offset: 2px;
+	}
+	@media (pointer: coarse) {
+		.dn-map-legend__item {
+			min-height: 2.25rem;
+			padding: 0.25rem 0.5rem;
+		}
 	}
 </style>

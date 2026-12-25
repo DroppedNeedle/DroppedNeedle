@@ -1,0 +1,387 @@
+import { getApiUrl } from '$lib/api/api-utils';
+import { preferredAlbumCoverPath } from '$lib/api/covers';
+import type { SoundMapResponse } from '../queries/soundQueries.svelte';
+import type { MapPalette, MapViewport } from './soundMapDraw';
+
+export const MAP_MIN_ZOOM = 0.85;
+export const MAP_MAX_ZOOM = 14;
+export const MAP_LABEL_ZOOM_THRESHOLD = 2.5;
+export const MAP_SLEEVE_ZOOM_THRESHOLD = 2.6;
+export const MAP_SLEEVE_LARGE_ZOOM = 5;
+export const MAP_PADDING_PX = 34;
+
+export const SURVEYOR_COLS = ['A', 'B', 'C', 'D', 'E', 'F'] as const;
+export const SURVEYOR_ROWS = ['1', '2', '3', '4'] as const;
+
+export interface MapCamera {
+	zoom: number;
+	panX: number;
+	panY: number;
+}
+
+export interface TagColorSlots {
+	/** Per-map palette slot (`0..5`) for each `primary_tags` index. */
+	slotByTag: ReadonlyMap<number, number>;
+	/** Frequency-ordered tag indices with guaranteed-distinct slots for the top 6. */
+	rankedTags: ReadonlyArray<{ tagIdx: number; count: number; slot: number }>;
+}
+
+/** Normalized surveyor plate coordinate (`A1`..`F4`) from `0..=65535` map coords. */
+export function surveyorCoord(xRaw: number, yRaw: number): string {
+	const nx = Math.max(0, Math.min(1, xRaw / 65535));
+	const ny = Math.max(0, Math.min(1, yRaw / 65535));
+	const col = Math.min(SURVEYOR_COLS.length - 1, Math.floor(nx * SURVEYOR_COLS.length));
+	const row = Math.min(SURVEYOR_ROWS.length - 1, Math.floor(ny * SURVEYOR_ROWS.length));
+	return `${SURVEYOR_COLS[col]}${SURVEYOR_ROWS[row]}`;
+}
+
+/**
+ * Assigns guaranteed-distinct palette slots (`0..5`) to the top 6 most common
+ * `primary_tags` on the current map so legend swatches never collide.
+ */
+export function buildTagColorSlots(primaryTags: readonly number[]): TagColorSlots {
+	const counts = new Map<number, number>();
+	for (const tagIdx of primaryTags) {
+		if (tagIdx === 255) continue;
+		counts.set(tagIdx, (counts.get(tagIdx) ?? 0) + 1);
+	}
+	const sorted = [...counts.entries()].sort((a, b) => b[1] - a[1] || a[0] - b[0]);
+	const slotByTag = new Map<number, number>();
+	const rankedTags: Array<{ tagIdx: number; count: number; slot: number }> = [];
+	for (let rank = 0; rank < sorted.length; rank++) {
+		const [tagIdx, count] = sorted[rank];
+		const slot = rank % 6;
+		slotByTag.set(tagIdx, slot);
+		rankedTags.push({ tagIdx, count, slot });
+	}
+	return { slotByTag, rankedTags };
+}
+
+/** Centroid (`0..1`, `0..1`) for a legend tag, preferring its server region anchor. */
+export function regionCentroidForTag(
+	map: SoundMapResponse,
+	tagIdx: number
+): { nx: number; ny: number } | null {
+	const label = map.tag_labels[tagIdx]?.trim().toLowerCase();
+	if (label) {
+		const region = map.regions.find((r) => r.label.trim().toLowerCase() === label);
+		if (region) {
+			return { nx: region.x / 65535, ny: region.y / 65535 };
+		}
+	}
+	let sumX = 0;
+	let sumY = 0;
+	let count = 0;
+	for (let i = 0; i < map.primary_tags.length; i++) {
+		if (map.primary_tags[i] !== tagIdx) continue;
+		sumX += map.xs[i] / 65535;
+		sumY += map.ys[i] / 65535;
+		count += 1;
+	}
+	if (count === 0) return null;
+	return { nx: sumX / count, ny: sumY / count };
+}
+
+export function easeOutCubic(t: number): number {
+	const clamped = Math.max(0, Math.min(1, t));
+	return 1 - Math.pow(1 - clamped, 3);
+}
+
+export function prefersReducedMotion(): boolean {
+	return (
+		typeof window !== 'undefined' &&
+		typeof window.matchMedia === 'function' &&
+		window.matchMedia('(prefers-reduced-motion: reduce)').matches
+	);
+}
+
+export function clampViewportPan(
+	nextPanX: number,
+	nextPanY: number,
+	nextZoom: number,
+	width: number,
+	height: number
+): { x: number; y: number } {
+	const usableW = Math.max(1, width - MAP_PADDING_PX * 2);
+	const usableH = Math.max(1, height - MAP_PADDING_PX * 2);
+	const slack = 32;
+	const maxPanX = Math.max(0, (usableW / 2) * Math.max(0, nextZoom - 1) + slack);
+	const maxPanY = Math.max(0, (usableH / 2) * Math.max(0, nextZoom - 1) + slack);
+	return {
+		x: Math.max(-maxPanX, Math.min(maxPanX, nextPanX)),
+		y: Math.max(-maxPanY, Math.min(maxPanY, nextPanY))
+	};
+}
+
+export function computeCenterWorld(
+	nx: number,
+	ny: number,
+	width: number,
+	height: number,
+	targetZoom: number
+): MapCamera {
+	const usableW = Math.max(1, width - MAP_PADDING_PX * 2);
+	const usableH = Math.max(1, height - MAP_PADDING_PX * 2);
+	const baseX = MAP_PADDING_PX + nx * usableW;
+	const baseY = MAP_PADDING_PX + ny * usableH;
+	const zoom = Math.min(MAP_MAX_ZOOM, Math.max(MAP_MIN_ZOOM, targetZoom));
+	const clamped = clampViewportPan(
+		-(baseX - width / 2) * zoom,
+		-(baseY - height / 2) * zoom,
+		zoom,
+		width,
+		height
+	);
+	return { zoom, panX: clamped.x, panY: clamped.y };
+}
+
+export function computeCenterIndex(
+	map: SoundMapResponse,
+	index: number,
+	width: number,
+	height: number,
+	targetZoom: number
+): MapCamera {
+	return computeCenterWorld(
+		map.xs[index] / 65535,
+		map.ys[index] / 65535,
+		width,
+		height,
+		targetZoom
+	);
+}
+
+/** Computes a smooth framing camera enclosing all `indices` inside ~72% of the plate. */
+export function computeFitIndices(
+	map: SoundMapResponse,
+	indices: readonly number[],
+	width: number,
+	height: number,
+	maxZoom = 4.2
+): MapCamera {
+	if (indices.length === 0) return { zoom: 1, panX: 0, panY: 0 };
+	if (indices.length === 1) return computeCenterIndex(map, indices[0], width, height, 2.2);
+
+	let minNx = 1;
+	let maxNx = 0;
+	let minNy = 1;
+	let maxNy = 0;
+	for (const idx of indices) {
+		const nx = map.xs[idx] / 65535;
+		const ny = map.ys[idx] / 65535;
+		if (nx < minNx) minNx = nx;
+		if (nx > maxNx) maxNx = nx;
+		if (ny < minNy) minNy = ny;
+		if (ny > maxNy) maxNy = ny;
+	}
+
+	const usableW = Math.max(1, width - MAP_PADDING_PX * 2);
+	const usableH = Math.max(1, height - MAP_PADDING_PX * 2);
+	const spanW = Math.max(0.06, maxNx - minNx) * usableW;
+	const spanH = Math.max(0.06, maxNy - minNy) * usableH;
+	const fitZoom = Math.min((width * 0.72) / spanW, (height * 0.72) / spanH);
+	const targetZoom = Math.min(maxZoom, Math.max(1, fitZoom));
+	return computeCenterWorld((minNx + maxNx) / 2, (minNy + maxNy) / 2, width, height, targetZoom);
+}
+
+export interface SleeveCache {
+	request(albumId: string, artMissing: boolean): HTMLImageElement | null;
+	getLoaded(albumId: string): HTMLImageElement | null;
+	clear(): void;
+}
+
+/**
+ * Bounded LRU `HTMLImageElement` cache for deep-zoom (`>= 2.6x`) vinyl sleeves.
+ * Strictly honors `artMissing` (never fires a request when missing).
+ */
+export function createSleeveCache(onLoad: () => void, maxEntries = 48): SleeveCache {
+	const cache = new Map<string, HTMLImageElement>();
+	const failed = new Set<string>();
+
+	function touch(albumId: string, img: HTMLImageElement): void {
+		cache.delete(albumId);
+		cache.set(albumId, img);
+	}
+
+	function evictIfNeeded(): void {
+		while (cache.size >= maxEntries) {
+			const oldestKey = cache.keys().next().value;
+			if (oldestKey === undefined) break;
+			cache.delete(oldestKey);
+		}
+	}
+
+	return {
+		request(albumId: string, artMissing: boolean): HTMLImageElement | null {
+			if (!albumId || artMissing || failed.has(albumId)) return null;
+			const existing = cache.get(albumId);
+			if (existing) {
+				touch(albumId, existing);
+				return existing.complete && existing.naturalWidth > 0 ? existing : null;
+			}
+			if (typeof Image === 'undefined') return null;
+
+			evictIfNeeded();
+			const img = new Image();
+			img.decoding = 'async';
+			img.onload = () => {
+				if (cache.get(albumId) === img && img.naturalWidth > 0) {
+					onLoad();
+				}
+			};
+			img.onerror = () => {
+				if (cache.get(albumId) === img) cache.delete(albumId);
+				failed.add(albumId);
+				if (failed.size > maxEntries * 4) {
+					const oldest = failed.values().next().value;
+					if (oldest !== undefined) failed.delete(oldest);
+				}
+			};
+			cache.set(albumId, img);
+			img.src = getApiUrl(preferredAlbumCoverPath(albumId, 250));
+			return img.complete && img.naturalWidth > 0 ? img : null;
+		},
+
+		getLoaded(albumId: string): HTMLImageElement | null {
+			const existing = cache.get(albumId);
+			if (!existing || !existing.complete || existing.naturalWidth <= 0) return null;
+			return existing;
+		},
+
+		clear(): void {
+			cache.clear();
+			failed.clear();
+		}
+	};
+}
+
+/** Resolves theme-native CSS tokens for the 2D Sound Map canvas plate. */
+export function resolveMapPalette(
+	target: Element | null,
+	resolvedTheme: string,
+	highContrast: boolean
+): MapPalette {
+	const style = target && typeof getComputedStyle === 'function' ? getComputedStyle(target) : null;
+	const read = (prop: string, fallback: string) => style?.getPropertyValue(prop).trim() || fallback;
+	const isLight = resolvedTheme === 'light';
+
+	const primary = read('--color-primary', 'currentColor');
+	const secondary = read('--color-secondary', primary);
+	const info = read('--color-info', secondary);
+	const warning = read('--color-warning', primary);
+	const success = read('--color-success', secondary);
+	const error = read('--color-error', warning);
+	const muted = read('--dn-muted', 'currentColor');
+
+	return {
+		bg: isLight
+			? read('--color-base-200', read('--color-base-100', 'Canvas'))
+			: read('--dn-vinyl', read('--color-base-100', 'Canvas')),
+		grid: read('--dn-line', muted),
+		edge: read('--dn-edge', muted),
+		text: read('--color-base-content', 'CanvasText'),
+		muted,
+		secondary,
+		primary,
+		tags: [primary, secondary, info, warning, success, error],
+		isLight,
+		highContrast,
+		monoFont: read('--font-mono', 'monospace')
+	};
+}
+
+/** Projects normalized map coordinates to canvas CSS pixels. */
+export function projectAlbumPoint(
+	map: SoundMapResponse,
+	index: number,
+	vp: MapViewport
+): { x: number; y: number } {
+	const usableW = Math.max(1, vp.width - MAP_PADDING_PX * 2);
+	const usableH = Math.max(1, vp.height - MAP_PADDING_PX * 2);
+	const cx = vp.width / 2;
+	const cy = vp.height / 2;
+	const baseX = MAP_PADDING_PX + (map.xs[index] / 65535) * usableW;
+	const baseY = MAP_PADDING_PX + (map.ys[index] / 65535) * usableH;
+	return {
+		x: cx + (baseX - cx) * vp.zoom + vp.panX,
+		y: cy + (baseY - cy) * vp.zoom + vp.panY
+	};
+}
+
+/** Finds the nearest album index to `(px, py)` within `maxRadius`, or null. */
+export function findNearestAlbumIndex(
+	map: SoundMapResponse,
+	vp: MapViewport,
+	px: number,
+	py: number,
+	maxRadius: number
+): number | null {
+	let bestIdx: number | null = null;
+	let bestDistSq = maxRadius * maxRadius;
+	for (let i = 0; i < map.album_ids.length; i++) {
+		const pt = projectAlbumPoint(map, i, vp);
+		const dx = pt.x - px;
+		const dy = pt.y - py;
+		const d2 = dx * dx + dy * dy;
+		if (d2 <= bestDistSq) {
+			bestDistSq = d2;
+			bestIdx = i;
+		}
+	}
+	return bestIdx;
+}
+
+/** Finds the nearest plotted journey stop circle to `(px, py)` within `maxRadius`, or null. */
+export function findNearestJourneyStopId(
+	map: SoundMapResponse,
+	vp: MapViewport,
+	journeyAlbumIds: readonly string[],
+	albumIndexById: ReadonlyMap<string, number>,
+	px: number,
+	py: number,
+	maxRadius: number
+): string | null {
+	let bestId: string | null = null;
+	let bestDistSq = maxRadius * maxRadius;
+	for (const albumId of journeyAlbumIds) {
+		const idx = albumIndexById.get(albumId);
+		if (idx === undefined) continue;
+		const pt = projectAlbumPoint(map, idx, vp);
+		const dx = pt.x - px;
+		const dy = pt.y - py;
+		const d2 = dx * dx + dy * dy;
+		if (d2 <= bestDistSq) {
+			bestDistSq = d2;
+			bestId = albumId;
+		}
+	}
+	return bestId;
+}
+
+/** Finds the closest directional neighbor for arrow-key navigation on the 2D plate. */
+export function findDirectionalAlbumIndex(
+	map: SoundMapResponse,
+	curIdx: number,
+	dirX: number,
+	dirY: number
+): number {
+	const curX = map.xs[curIdx];
+	const curY = map.ys[curIdx];
+	let bestIdx: number | null = null;
+	let bestScore = Infinity;
+
+	for (let i = 0; i < map.album_ids.length; i++) {
+		if (i === curIdx) continue;
+		const dx = map.xs[i] - curX;
+		const dy = map.ys[i] - curY;
+		const along = dx * dirX + dy * dirY;
+		if (along <= 0) continue;
+		const perp = Math.abs(dx * dirY - dy * dirX);
+		const score = along + perp * 2.2;
+		if (score < bestScore) {
+			bestScore = score;
+			bestIdx = i;
+		}
+	}
+	return bestIdx ?? curIdx;
+}

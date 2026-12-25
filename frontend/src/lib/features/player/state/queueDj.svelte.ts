@@ -145,7 +145,9 @@ export function isInTransitionFence(
 /**
  * Scans up to `BRIDGE_SCAN_AHEAD` upcoming pairs in play order for the first
  * real album boundary where both sides are local tracks, neither is already a
- * bridge track, and `!followsOnAlbum(tail, head)`. Never splits gapless albums.
+ * bridge track, and `!followsOnAlbum(tail, head)`. Never splits gapless albums,
+ * and stops immediately if an upcoming bridge track is encountered ahead so
+ * Bridge calmly stages one boundary at a time.
  */
 export function findBridgeBoundary(
 	queue: readonly QueueItem[],
@@ -164,7 +166,8 @@ export function findBridgeBoundary(
 		const tail = queue[order[pos]];
 		const head = queue[order[pos + 1]];
 		if (!tail || !head) continue;
-		if (tail.djMode === 'bridge' || head.djMode === 'bridge') continue;
+		if (head.djMode === 'bridge') return null;
+		if (tail.djMode === 'bridge') continue;
 		if (followsOnAlbum(tail, head)) continue;
 		const tailId = localTrackId(tail);
 		const headId = localTrackId(head);
@@ -631,12 +634,22 @@ export function createQueueDj(deps: QueueDjDeps) {
 			}
 
 			const anchorId = activeMode === 'freeze' ? (freezeAnchorTrackId ?? seed.id) : undefined;
+			let prevTailId: string | null = null;
+			if (activeMode === 'freeze' && upcoming.length > 0) {
+				for (let i = upcoming.length - 1; i >= 0; i--) {
+					const id = localTrackId(upcoming[i]);
+					if (id) {
+						prevTailId = id;
+						break;
+					}
+				}
+			}
 			seedKey = `${activeMode}:${currentPlayId}:${anchorId ?? seed.id}:${scoutPreviewsChoice.value}`;
 			if (suppressedSeedKey === seedKey || emptySeedKeys.has(seedKey)) return;
 
 			request = {
 				mode: activeMode,
-				current_track_id: seed.id,
+				current_track_id: prevTailId ?? seed.id,
 				anchor_track_id: anchorId ?? null,
 				exclude_track_ids: buildExcludes(),
 				include_previews: activeMode === 'scout' ? scoutPreviewsChoice.value : null,

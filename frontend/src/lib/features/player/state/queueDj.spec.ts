@@ -903,4 +903,126 @@ describe('Queue DJ personalities and invariants', () => {
 		expect(noopUndo.fetchPicks).toHaveBeenCalledTimes(1);
 		expect(noopUndo.player.queue.map((i) => i.trackSourceId)).toEqual(['a1', 'u1']);
 	});
+
+	it('stages Bridge one album boundary at a time, preserves status, and bridges the next boundary once past it', async () => {
+		const h = makeDjHarness({
+			queue: [
+				makeTrack('a1', 'alb-a', 1),
+				makeTrack('b1', 'alb-b', 1),
+				makeTrack('c1', 'alb-c', 1)
+			],
+			fetchPicks: async (req) => {
+				if (req.current_track_id === 'a1' && req.next_track_id === 'b1') {
+					return {
+						mode: req.mode,
+						picks: [
+							{
+								kind: 'local',
+								trace: 'Bridge 1/2 · 78%',
+								track: soundTrack('br1', 'alb-x', 1),
+								discover: null
+							},
+							{
+								kind: 'local',
+								trace: 'Bridge 2/2 · 82%',
+								track: soundTrack('br2', 'alb-y', 2),
+								discover: null
+							}
+						],
+						status_note: null
+					};
+				}
+				return {
+					mode: req.mode,
+					picks: [
+						{
+							kind: 'local',
+							trace: 'Bridge 1/1 · 84%',
+							track: soundTrack('br3', 'alb-z', 1),
+							discover: null
+						}
+					],
+					status_note: null
+				};
+			}
+		});
+
+		h.dj.setMode('bridge');
+		await h.dj.evaluate();
+
+		expect(h.fetchPicks).toHaveBeenCalledTimes(1);
+		expect(h.player.queue.map((i) => i.trackSourceId)).toEqual(['a1', 'br1', 'br2', 'b1', 'c1']);
+		expect(h.dj.statusLine).toBe('Inserted 2 bridge tracks');
+
+		// Re-evaluating immediately after insert must NOT cascade onto boundary #2 (b1 -> c1).
+		expect(findBridgeBoundary(h.player.queue, 0, false, [])).toBeNull();
+		await h.dj.evaluate();
+		expect(h.fetchPicks).toHaveBeenCalledTimes(1);
+		expect(h.dj.statusLine).toBe('Inserted 2 bridge tracks');
+
+		// While boundary #1's bridge tracks are still ahead (on br1, with br2 ahead), still hold off.
+		h.advanceTo(1);
+		expect(findBridgeBoundary(h.player.queue, 1, false, [])).toBeNull();
+		await h.dj.evaluate();
+		expect(h.fetchPicks).toHaveBeenCalledTimes(1);
+
+		// Once playback advances past boundary #1 onto b1, boundary #2 (b1 -> c1) bridges automatically.
+		h.advanceTo(3);
+		await h.dj.evaluate();
+		expect(h.fetchPicks).toHaveBeenCalledTimes(2);
+		expect(h.fetchPicks.mock.calls[1][0]).toMatchObject({
+			mode: 'bridge',
+			current_track_id: 'b1',
+			next_track_id: 'c1'
+		});
+		expect(h.player.queue.map((i) => i.trackSourceId)).toEqual([
+			'a1',
+			'br1',
+			'br2',
+			'b1',
+			'br3',
+			'c1'
+		]);
+		expect(h.dj.statusLine).toBe('Inserted 1 bridge track');
+	});
+
+	it('Freeze seeds current_track_id from the last upcoming local track while keeping anchor_track_id locked', async () => {
+		const h = makeDjHarness({
+			queue: [makeTrack('a1', 'alb-a', 1), makeTrack('a2', 'alb-a', 2)],
+			fetchPicks: async (req) => ({
+				mode: req.mode,
+				picks: [
+					{
+						kind: 'local',
+						trace: 'Locked · very close',
+						track: soundTrack(`f${h.fetchPicks.mock.calls.length}`, 'alb-f', 1),
+						discover: null
+					}
+				],
+				status_note: null
+			})
+		});
+
+		h.dj.setMode('freeze');
+		await h.dj.evaluate();
+
+		expect(h.fetchPicks).toHaveBeenCalledTimes(1);
+		expect(h.fetchPicks.mock.calls[0][0]).toMatchObject({
+			mode: 'freeze',
+			current_track_id: 'a2',
+			anchor_track_id: 'a1'
+		});
+		expect(h.player.queue.map((i) => i.trackSourceId)).toEqual(['a1', 'a2', 'f1']);
+
+		// Advance to a2 (f1 is now the last upcoming local track): next pick continues from f1 while anchored to a1.
+		h.advanceTo(1);
+		await h.dj.evaluate();
+		expect(h.fetchPicks).toHaveBeenCalledTimes(2);
+		expect(h.fetchPicks.mock.calls[1][0]).toMatchObject({
+			mode: 'freeze',
+			current_track_id: 'f1',
+			anchor_track_id: 'a1'
+		});
+		expect(h.player.queue.map((i) => i.trackSourceId)).toEqual(['a1', 'a2', 'f1', 'f2']);
+	});
 });

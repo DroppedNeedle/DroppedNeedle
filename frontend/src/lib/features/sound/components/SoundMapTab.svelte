@@ -38,6 +38,7 @@
 		type SoundViewScope
 	} from '../queries/soundQueries.svelte';
 	import type { MapInteractionMode } from './SoundMapCanvas.svelte';
+	import { surveyorCoord } from './soundMapAtlas';
 	import SoundMapInspector from './SoundMapInspector.svelte';
 
 	type MapCanvasComponent = Component<{
@@ -50,12 +51,13 @@
 		pinAAlbumId: string | null;
 		pinBAlbumId: string | null;
 		journeyAlbumIds: readonly string[];
-		labelByAlbumId: ReadonlyMap<string, string>;
+		detailByAlbumId: ReadonlyMap<string, SoundMapAlbumDetail>;
 		focusAlbumRequest: { albumId: string; seq: number } | null;
 		onselectalbum: (albumId: string) => void;
 		onpinclick: (albumId: string) => void;
 		onlassoselect: (albumIds: string[], totalTracks: number) => void;
 		onrequestlabels: (albumIds: string[]) => void;
+		ontagschange: (tags: CuratedSoundTag[]) => void;
 		onfocusinspector: () => void;
 	}>;
 
@@ -133,11 +135,6 @@
 
 	// Client-side inspection cache (cleared when view changes).
 	const detailCache = new SvelteMap<string, SoundMapAlbumDetail>();
-	const labelByAlbumId = $derived.by(() => {
-		const m = new SvelteMap<string, string>();
-		for (const [id, detail] of detailCache) m.set(id, detail.title);
-		return m;
-	});
 	const lassoSet = $derived(new SvelteSet(lassoIds));
 
 	// Quick-jump album search
@@ -188,6 +185,12 @@
 				lassoIds = [];
 				lassoTrackCount = 0;
 				spotlightArtistGroup = null;
+				if (!journeyFromId && !journeyToId) {
+					plottedJourney = null;
+					pinA = null;
+					pinB = null;
+					lastPlottedKey = '';
+				}
 			});
 		}
 		prevView = cur;
@@ -286,6 +289,8 @@
 			pinA = { albumId: detail.album_id, trackId: detail.sample_track_id };
 			pinB = null;
 			plottedJourney = null;
+			lastPlottedKey = '';
+			if (journeyFromId || journeyToId) onclearroute();
 			return;
 		}
 		if (pinA.trackId === detail.sample_track_id) return;
@@ -298,6 +303,10 @@
 		lassoIds = [];
 		lassoTrackCount = 0;
 		mode = 'pin';
+		if (journeyFromId || journeyToId) {
+			lastPlottedKey = '';
+			onclearroute();
+		}
 		if (slot === 'a') {
 			pinA = { albumId: album.album_id, trackId: album.sample_track_id };
 			if (pinB && pinB.trackId !== album.sample_track_id) {
@@ -323,7 +332,44 @@
 		const idx = mapData.album_ids.indexOf(album.album_id);
 		if (idx === -1) return;
 		const group = mapData.artist_groups[idx];
-		spotlightArtistGroup = spotlightArtistGroup === group ? null : group;
+		const nextGroup = spotlightArtistGroup === group ? null : group;
+		spotlightArtistGroup = nextGroup;
+		if (nextGroup !== null) {
+			const artistAlbumIds: string[] = [];
+			for (let i = 0; i < mapData.album_ids.length && artistAlbumIds.length < 20; i++) {
+				if (mapData.artist_groups[i] === nextGroup) {
+					artistAlbumIds.push(mapData.album_ids[i]);
+				}
+			}
+			if (artistAlbumIds.length > 0) {
+				void ensureInspected(artistAlbumIds);
+			}
+		}
+	}
+
+	function toggleInspectorTag(tag: CuratedSoundTag) {
+		if (spotlightTags.includes(tag)) {
+			ontagschange(spotlightTags.filter((item) => item !== tag));
+		} else {
+			ontagschange([tag]);
+		}
+	}
+
+	function tuneAlbumInByEar(album: SoundMapAlbumDetail) {
+		if (!album.sample_track_id) return;
+		const state: App.PageState = {
+			soundSeedTrack: {
+				id: album.sample_track_id,
+				title: '',
+				artist_name: album.artist_name,
+				album_id: album.album_id,
+				album_title: album.title,
+				art_missing: album.art_missing
+			}
+		};
+		void goto(withBasePath(`/sound?tab=bench&seed=${encodeURIComponent(album.sample_track_id)}`), {
+			state
+		});
 	}
 
 	async function playAlbumFromInspector(album: SoundMapAlbumDetail) {
@@ -420,6 +466,12 @@
 	const inspectedAlbum = $derived(
 		selectedAlbumId ? (detailCache.get(selectedAlbumId) ?? null) : null
 	);
+	const selectedCoordinate = $derived.by<string | null>(() => {
+		if (!selectedAlbumId || !mapQuery.data) return null;
+		const idx = mapQuery.data.album_ids.indexOf(selectedAlbumId);
+		if (idx === -1) return null;
+		return surveyorCoord(mapQuery.data.xs[idx], mapQuery.data.ys[idx]);
+	});
 	const hasBannerPrimary = $derived(
 		lassoIds.length > 0 || Boolean(plottedJourney && plottedJourney.steps.length > 0)
 	);
@@ -597,12 +649,13 @@
 							pinAAlbumId={pinA?.albumId ?? null}
 							pinBAlbumId={pinB?.albumId ?? null}
 							{journeyAlbumIds}
-							{labelByAlbumId}
+							detailByAlbumId={detailCache}
 							{focusAlbumRequest}
 							onselectalbum={(id) => void selectAlbum(id, false)}
 							onpinclick={(id) => void handlePinClick(id)}
 							onlassoselect={handleLassoSelect}
 							onrequestlabels={(ids) => void ensureInspected(ids)}
+							{ontagschange}
 							onfocusinspector={focusInspector}
 						/>
 					{:else}
@@ -621,8 +674,10 @@
 					<SoundMapInspector
 						album={inspectedAlbum}
 						loading={inspectMutation.isPending && Boolean(selectedAlbumId)}
-						playingAlbumId={playerStore.currentQueueItem?.localAlbumId ??
-							playerStore.currentQueueItem?.albumId ??
+						coordinate={selectedCoordinate}
+						{spotlightTags}
+						playingAlbumId={playerStore.currentQueueItem?.localAlbumId ||
+							playerStore.currentQueueItem?.albumId ||
 							null}
 						pinAAlbumId={pinA?.albumId ?? null}
 						pinBAlbumId={pinB?.albumId ?? null}
@@ -633,6 +688,8 @@
 						onpina={(album) => pinFromInspector('a', album)}
 						onpinb={(album) => pinFromInspector('b', album)}
 						ontoggleartistspread={toggleArtistSpread}
+						ontoggletag={toggleInspectorTag}
+						ontunebyear={tuneAlbumInByEar}
 					/>
 				</div>
 			</div>

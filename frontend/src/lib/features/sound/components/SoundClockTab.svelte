@@ -42,8 +42,8 @@
 
 	const SLOT_ORDER: readonly TimeSlot[] = ['morning', 'afternoon', 'evening', 'late_night'];
 	const SLOT_INFO: Record<TimeSlot, { label: string; hours: string }> = {
-		morning: { label: 'Morning', hours: '05:00 - 11:59' },
-		afternoon: { label: 'Afternoon', hours: '12:00 - 16:59' },
+		morning: { label: 'Morning', hours: '05:00 - 10:59' },
+		afternoon: { label: 'Afternoon', hours: '11:00 - 16:59' },
 		evening: { label: 'Evening', hours: '17:00 - 21:59' },
 		late_night: { label: 'Late night', hours: '22:00 - 04:59' }
 	};
@@ -200,6 +200,20 @@
 
 				<div class="min-w-0 flex-1 space-y-4">
 					{#if clock.status.state === 'collecting'}
+						{@const playsPct =
+							clock.status.needed_plays > 0
+								? Math.min(
+										100,
+										Math.round((clock.status.analysed_plays / clock.status.needed_plays) * 100)
+									)
+								: 0}
+						{@const slotsPct =
+							clock.status.needed_slots > 0
+								? Math.min(
+										100,
+										Math.round((clock.status.active_slots / clock.status.needed_slots) * 100)
+									)
+								: 0}
 						<Card
 							variant="note"
 							padding="md"
@@ -211,12 +225,105 @@
 								Your private time-of-day mixes unlock once we have enough analysed plays across
 								different parts of the day.
 							</p>
-							<p class="mt-2 font-mono text-xs tabular-nums text-base-content">
-								{clock.status.analysed_plays.toLocaleString()} of
-								{clock.status.needed_plays.toLocaleString()} analysed plays across
-								{clock.status.active_slots} of {clock.status.needed_slots} times of day
-							</p>
+
+							<div class="mt-4 grid grid-cols-1 gap-3 sm:grid-cols-2">
+								<div class="space-y-1.5">
+									<div
+										class="flex items-baseline justify-between gap-2 font-mono text-xs tabular-nums"
+									>
+										<span class="uppercase tracking-[0.08em] text-muted">Analysed plays</span>
+										<span class="font-semibold text-base-content">
+											{clock.status.analysed_plays.toLocaleString()} /
+											{clock.status.needed_plays.toLocaleString()}
+										</span>
+									</div>
+									<div
+										class="dn-clock-progress"
+										role="progressbar"
+										aria-label="Analysed plays toward listening clock unlock"
+										aria-valuemin={0}
+										aria-valuemax={clock.status.needed_plays}
+										aria-valuenow={Math.min(clock.status.analysed_plays, clock.status.needed_plays)}
+									>
+										<span class="dn-clock-progress__fill" style:width="{playsPct}%"></span>
+									</div>
+								</div>
+
+								<div class="space-y-1.5">
+									<div
+										class="flex items-baseline justify-between gap-2 font-mono text-xs tabular-nums"
+									>
+										<span class="uppercase tracking-[0.08em] text-muted">Active windows</span>
+										<span class="font-semibold text-base-content">
+											{clock.status.active_slots} / {clock.status.needed_slots}
+										</span>
+									</div>
+									<div
+										class="dn-clock-progress"
+										role="progressbar"
+										aria-label="Active times of day toward listening clock unlock"
+										aria-valuemin={0}
+										aria-valuemax={clock.status.needed_slots}
+										aria-valuenow={Math.min(clock.status.active_slots, clock.status.needed_slots)}
+									>
+										<span class="dn-clock-progress__fill" style:width="{slotsPct}%"></span>
+									</div>
+								</div>
+							</div>
 						</Card>
+
+						<div class="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-1 xl:grid-cols-2">
+							{#each SLOT_ORDER as slot (slot)}
+								{@const summary = slotSummaryFor(clock.slots, slot)}
+								{@const isCurrent = clock.current_slot === slot}
+								{@const isLinked = hoveredWheelSlot === slot}
+								<div
+									class="dn-clock-slot"
+									class:dn-clock-slot--linked={isLinked}
+									use:trackSlotHover={slot}
+								>
+									<Card
+										variant="bordered"
+										padding="sm"
+										as="article"
+										class="dn-clock-card"
+										aria-label={SLOT_INFO[slot].label}
+									>
+										<div class="space-y-2">
+											<div class="flex items-baseline justify-between gap-2">
+												<div class="flex items-center gap-2">
+													<h3 class="text-sm font-bold text-base-content">
+														{SLOT_INFO[slot].label}
+													</h3>
+													{#if isCurrent}
+														<StatusChip tone="sound" size="xs">Now</StatusChip>
+													{/if}
+												</div>
+												<span class="font-mono text-xs tabular-nums text-muted">
+													{SLOT_INFO[slot].hours}
+												</span>
+											</div>
+
+											<p class="font-mono text-xs tabular-nums text-muted">
+												{summary.play_count.toLocaleString()}
+												{summary.play_count === 1 ? 'play' : 'plays'}
+												<span aria-hidden="true">&nbsp;·&nbsp;</span>
+												{summary.distinct_tracks.toLocaleString()}
+												{summary.distinct_tracks === 1 ? 'track' : 'tracks'}
+											</p>
+
+											{#if summary.top_tags.length > 0}
+												<div class="flex flex-wrap gap-1.5">
+													{#each summary.top_tags.slice(0, 3) as tag (tag)}
+														<StatusChip tone="sound" size="xs">{tag}</StatusChip>
+													{/each}
+												</div>
+											{/if}
+										</div>
+									</Card>
+								</div>
+							{/each}
+						</div>
 					{:else if clock.status.state === 'steady'}
 						<Card variant="note" padding="md" as="section" aria-label="Steady listening pattern">
 							<h2 class="text-lg text-base-content">Steady taste all day</h2>
@@ -474,6 +581,18 @@
 	}
 	.dn-clock-slot--linked :global(.dn-clock-card) {
 		border-color: var(--color-secondary);
+	}
+	.dn-clock-progress {
+		height: 0.5rem;
+		width: 100%;
+		overflow: hidden;
+		border: 1px solid var(--dn-edge);
+		background-color: var(--color-base-100);
+	}
+	.dn-clock-progress__fill {
+		display: block;
+		height: 100%;
+		background-color: var(--color-secondary);
 	}
 	:global(.dn-clock-active-tape) {
 		position: absolute;

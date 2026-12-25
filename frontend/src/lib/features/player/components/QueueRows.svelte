@@ -327,7 +327,10 @@
 					<p class="dn-queue-artist flex min-w-0 items-baseline text-xs text-muted">
 						<span class="truncate">{item.artistName}</span>
 						{#if item.djTrace}
-							<span class="dn-queue-trace min-w-0 truncate" title={item.djTrace}>
+							<span
+								class="dn-queue-trace shrink-0 max-w-[55%] truncate font-mono text-[0.75rem] tabular-nums"
+								title={item.djTrace}
+							>
 								<span aria-hidden="true">&nbsp;·&nbsp;</span>{item.djTrace}
 							</span>
 						{/if}
