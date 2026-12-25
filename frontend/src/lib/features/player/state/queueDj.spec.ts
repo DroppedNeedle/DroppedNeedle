@@ -965,6 +965,7 @@ describe('Queue DJ personalities and invariants', () => {
 		expect(findBridgeBoundary(h.player.queue, 1, false, [])).toBeNull();
 		await h.dj.evaluate();
 		expect(h.fetchPicks).toHaveBeenCalledTimes(1);
+		expect(h.dj.statusLine).toBe('Bridge staged ahead');
 
 		// Once playback advances past boundary #1 onto b1, boundary #2 (b1 -> c1) bridges automatically.
 		h.advanceTo(3);
@@ -984,6 +985,12 @@ describe('Queue DJ personalities and invariants', () => {
 			'c1'
 		]);
 		expect(h.dj.statusLine).toBe('Inserted 1 bridge track');
+
+		// Once playback passes the final bridge onto c1 with no jumps ahead, stale status clears.
+		h.advanceTo(5);
+		await h.dj.evaluate();
+		expect(h.fetchPicks).toHaveBeenCalledTimes(2);
+		expect(h.dj.statusLine).toBe('No album jump ahead to bridge.');
 	});
 
 	it('Freeze seeds current_track_id from the last upcoming local track while keeping anchor_track_id locked', async () => {
@@ -1024,5 +1031,43 @@ describe('Queue DJ personalities and invariants', () => {
 			anchor_track_id: 'a1'
 		});
 		expect(h.player.queue.map((i) => i.trackSourceId)).toEqual(['a1', 'a2', 'f1', 'f2']);
+
+		// Removing an unanalysed upcoming track changes prevTailId in seedKey so Freeze is never
+		// poisoned in emptySeedKeys on the same playId.
+		const unanalysed = makeDjHarness({
+			queue: [makeTrack('a1', 'alb-a', 1), makeTrack('raw-1', 'alb-raw', 1)],
+			fetchPicks: async (req) => ({
+				mode: req.mode,
+				picks:
+					req.current_track_id === 'raw-1'
+						? []
+						: [
+								{
+									kind: 'local',
+									trace: 'Locked · very close',
+									track: soundTrack('f-recovered', 'alb-f', 1),
+									discover: null
+								}
+							],
+				status_note:
+					req.current_track_id === 'raw-1' ? 'Current track has not been analysed yet' : null
+			})
+		});
+		unanalysed.dj.setMode('freeze');
+		await unanalysed.dj.evaluate();
+		expect(unanalysed.fetchPicks).toHaveBeenCalledTimes(1);
+		expect(unanalysed.fetchPicks.mock.calls[0][0].current_track_id).toBe('raw-1');
+		expect(unanalysed.player.queue.map((i) => i.trackSourceId)).toEqual(['a1', 'raw-1']);
+
+		// Remove raw-1 while still on a1 (same playId): Freeze must immediately retry with a1.
+		unanalysed.edits.removeFromQueue(1);
+		await unanalysed.dj.evaluate();
+		expect(unanalysed.fetchPicks).toHaveBeenCalledTimes(2);
+		expect(unanalysed.fetchPicks.mock.calls[1][0]).toMatchObject({
+			mode: 'freeze',
+			current_track_id: 'a1',
+			anchor_track_id: 'a1'
+		});
+		expect(unanalysed.player.queue.map((i) => i.trackSourceId)).toEqual(['a1', 'f-recovered']);
 	});
 });

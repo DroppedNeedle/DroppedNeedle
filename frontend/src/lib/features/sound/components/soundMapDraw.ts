@@ -6,6 +6,7 @@ import {
 	MAP_PADDING_PX,
 	MAP_SLEEVE_LARGE_ZOOM,
 	MAP_SLEEVE_ZOOM_THRESHOLD,
+	matchesMapSpotlight,
 	SURVEYOR_COLS,
 	SURVEYOR_ROWS
 } from './soundMapAtlas';
@@ -304,11 +305,8 @@ export function renderSoundMap(input: MapDrawInput): void {
 		if (pt.x < -20 || pt.x > width + 20 || pt.y < -20 || pt.y > height + 20) continue;
 
 		const albumId = map.album_ids[i];
-		const matchesTag =
-			requiredTagMask === 0 || (map.curated_masks[i] & requiredTagMask) === requiredTagMask;
-		const matchesArtist =
-			spotlightArtistGroup === null || map.artist_groups[i] === spotlightArtistGroup;
-		const inSpotlight = !hasSpotlight || (matchesTag && matchesArtist);
+		const inSpotlight =
+			!hasSpotlight || matchesMapSpotlight(map, i, requiredTagMask, spotlightArtistGroup);
 		const isSelected = albumId === selectedAlbumId;
 		const isLassoed = lassoAlbumIds.has(albumId);
 		const tagIdx = map.primary_tags[i];
@@ -380,14 +378,29 @@ export function renderSoundMap(input: MapDrawInput): void {
 		}
 	}
 
-	// 5. Deep-zoom real uncropped square album sleeves (selected sleeve last on top)
+	// 5. Deep-zoom square album sleeves (selected sleeve last on top)
 	if (pendingSleeves.length > 0 && sleeveSize > 0) {
 		pendingSleeves.sort((a, b) => Number(a.isSelected) - Number(b.isSelected));
 		const half = sleeveSize / 2;
 		for (const item of pendingSleeves) {
 			const rx = Math.round(item.x - half);
 			const ry = Math.round(item.y - half);
-			ctx.drawImage(item.img, rx, ry, sleeveSize, sleeveSize);
+			const nw = item.img.naturalWidth || item.img.width;
+			const nh = item.img.naturalHeight || item.img.height;
+			if (nw > 0 && nh > 0) {
+				const side = Math.min(nw, nh);
+				ctx.drawImage(
+					item.img,
+					(nw - side) / 2,
+					(nh - side) / 2,
+					side,
+					side,
+					rx,
+					ry,
+					sleeveSize,
+					sleeveSize
+				);
+			}
 			if (item.isSelected) {
 				ctx.strokeStyle = pal.bg;
 				ctx.lineWidth = 4;
@@ -423,7 +436,7 @@ export function renderSoundMap(input: MapDrawInput): void {
 		if (pt.x < -24 || pt.x > width + 24 || pt.y < -24 || pt.y > height + 24) continue;
 		const label = region.label.toUpperCase();
 		const textW = ctx.measureText(label).width;
-		const padX = Math.max(28, textW / 2 + 12);
+		const padX = Math.max(28, textW / 2 + 24);
 		const padY = 26;
 		const lx = Math.max(padX, Math.min(width - padX, pt.x));
 		const ly = Math.max(padY, Math.min(height - padY, pt.y));
@@ -523,6 +536,9 @@ export function renderSoundMap(input: MapDrawInput): void {
 		for (const [albumId, detail] of detailByAlbumId) {
 			const idx = albumIndexById.get(albumId);
 			if (idx === undefined) continue;
+			if (hasSpotlight && !matchesMapSpotlight(map, idx, requiredTagMask, spotlightArtistGroup)) {
+				continue;
+			}
 			const pt = albumScreenPos(map, idx, vp);
 			if (pt.x < 8 || pt.x > width - 60 || pt.y < 14 || pt.y > height - 14) continue;
 			const shortTitle =
@@ -582,7 +598,8 @@ export function renderSoundMap(input: MapDrawInput): void {
 				ctx.arc(nextPt.x, nextPt.y, nextRing, 0, Math.PI * 2);
 				ctx.stroke();
 				const nextOffset = nextIsSleeve ? sleeveSize / 2 + 14 : 18;
-				const nextPlateY = nextPt.y < 32 ? nextPt.y + nextOffset : nextPt.y - nextOffset;
+				const nextPlateY =
+					nextPt.y < nextOffset + 12 ? nextPt.y + nextOffset : nextPt.y - nextOffset;
 				drawLabelPlate(
 					ctx,
 					'NEXT',

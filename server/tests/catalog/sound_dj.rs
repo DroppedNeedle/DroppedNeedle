@@ -989,6 +989,39 @@ async fn scout_respects_may_play_and_feedback() {
         "{body}"
     );
 
+    // 5b. Freeze falls back to an analysed anchor_track_id when current_track_id is unanalysed.
+    let (status, body) = api(
+        &app,
+        &ada.authorization,
+        "POST",
+        "/api/v3/sound/dj/picks",
+        Some(json!({
+            "mode": "freeze",
+            "current_track_id": "t_unanalysed_tail",
+            "anchor_track_id": "t_seed",
+            "min_rating": 4,
+            "limit": 2
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let fallback_ids: Vec<&str> = body["picks"]
+        .as_array()
+        .expect("freeze fallback picks")
+        .iter()
+        .filter_map(|p| p["track"]["track_id"].as_str())
+        .collect();
+    assert!(
+        !fallback_ids.is_empty(),
+        "Freeze should fall back to analysed anchor_track_id when current_track_id is unanalysed: {body}"
+    );
+    assert!(
+        body["picks"][0]["trace"]
+            .as_str()
+            .is_some_and(|t| t.starts_with("Locked to ")),
+        "{body}"
+    );
+
     // 6. Deep Cut: unplayed + skit guard (excludes played t_smooth, skit t_skit, lowrated, rested).
     let (status, body) = api(
         &app,

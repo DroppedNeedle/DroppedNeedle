@@ -184,10 +184,27 @@ export function computeFitIndices(
 	return computeCenterWorld((minNx + maxNx) / 2, (minNy + maxNy) / 2, width, height, targetZoom);
 }
 
+/** True when the mapped album at `index` satisfies the active tag and artist spotlight filters. */
+export function matchesMapSpotlight(
+	map: SoundMapResponse,
+	index: number,
+	requiredTagMask: number,
+	spotlightArtistGroup: number | null
+): boolean {
+	if (requiredTagMask !== 0 && (map.curated_masks[index] & requiredTagMask) !== requiredTagMask) {
+		return false;
+	}
+	if (spotlightArtistGroup !== null && map.artist_groups[index] !== spotlightArtistGroup) {
+		return false;
+	}
+	return true;
+}
+
 export interface SleeveCache {
 	request(albumId: string, artMissing: boolean): HTMLImageElement | null;
 	getLoaded(albumId: string): HTMLImageElement | null;
 	clear(): void;
+	destroy(): void;
 }
 
 /**
@@ -197,6 +214,12 @@ export interface SleeveCache {
 export function createSleeveCache(onLoad: () => void, maxEntries = 48): SleeveCache {
 	const cache = new Map<string, HTMLImageElement>();
 	const failed = new Set<string>();
+	let destroyed = false;
+
+	function detach(img: HTMLImageElement): void {
+		img.onload = null;
+		img.onerror = null;
+	}
 
 	function touch(albumId: string, img: HTMLImageElement): void {
 		cache.delete(albumId);
@@ -207,13 +230,23 @@ export function createSleeveCache(onLoad: () => void, maxEntries = 48): SleeveCa
 		while (cache.size >= maxEntries) {
 			const oldestKey = cache.keys().next().value;
 			if (oldestKey === undefined) break;
+			const oldestImg = cache.get(oldestKey);
+			if (oldestImg) detach(oldestImg);
 			cache.delete(oldestKey);
 		}
 	}
 
+	function clearEntries(): void {
+		for (const img of cache.values()) {
+			detach(img);
+		}
+		cache.clear();
+		failed.clear();
+	}
+
 	return {
 		request(albumId: string, artMissing: boolean): HTMLImageElement | null {
-			if (!albumId || artMissing || failed.has(albumId)) return null;
+			if (destroyed || !albumId || artMissing || failed.has(albumId)) return null;
 			const existing = cache.get(albumId);
 			if (existing) {
 				touch(albumId, existing);
@@ -225,11 +258,13 @@ export function createSleeveCache(onLoad: () => void, maxEntries = 48): SleeveCa
 			const img = new Image();
 			img.decoding = 'async';
 			img.onload = () => {
+				if (destroyed) return;
 				if (cache.get(albumId) === img && img.naturalWidth > 0) {
 					onLoad();
 				}
 			};
 			img.onerror = () => {
+				if (destroyed) return;
 				if (cache.get(albumId) === img) cache.delete(albumId);
 				failed.add(albumId);
 				if (failed.size > maxEntries * 4) {
@@ -243,14 +278,19 @@ export function createSleeveCache(onLoad: () => void, maxEntries = 48): SleeveCa
 		},
 
 		getLoaded(albumId: string): HTMLImageElement | null {
+			if (destroyed) return null;
 			const existing = cache.get(albumId);
 			if (!existing || !existing.complete || existing.naturalWidth <= 0) return null;
 			return existing;
 		},
 
 		clear(): void {
-			cache.clear();
-			failed.clear();
+			clearEntries();
+		},
+
+		destroy(): void {
+			destroyed = true;
+			clearEntries();
 		}
 	};
 }

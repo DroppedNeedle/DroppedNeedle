@@ -176,6 +176,7 @@
 
 	// Reset view-scoped caches when scope toggles.
 	let prevView: SoundViewScope | null = null;
+	let pendingViewSync = $state(false);
 	$effect(() => {
 		const cur = view;
 		if (prevView !== null && prevView !== cur) {
@@ -191,9 +192,29 @@
 					pinB = null;
 					lastPlottedKey = '';
 				}
+				pendingViewSync = selectedAlbumId !== null;
 			});
 		}
 		prevView = cur;
+	});
+
+	// Re-inspect selectedAlbumId once the new view's map settles, or clear if absent.
+	$effect(() => {
+		if (!pendingViewSync || mapQuery.isPlaceholderData) return;
+		const mapData = mapQuery.data;
+		if (!mapData) return;
+		pendingViewSync = false;
+		untrack(() => {
+			const id = selectedAlbumId;
+			if (!id) return;
+			if (mapData.album_ids.includes(id)) {
+				void ensureInspected([id]);
+			} else {
+				selectedAlbumId = null;
+				handledInitialAlbum = '';
+				onalbumchange('');
+			}
+		});
 	});
 
 	async function ensureInspected(ids: string[]): Promise<SoundMapAlbumDetail[]> {
@@ -215,6 +236,7 @@
 	}
 
 	async function selectAlbum(albumId: string, focusOnMap = false) {
+		pendingViewSync = false;
 		selectedAlbumId = albumId;
 		handledInitialAlbum = albumId;
 		onalbumchange(albumId);
@@ -271,11 +293,13 @@
 			if (last) pinB = { albumId: last.album_id, trackId: last.track_id };
 		} catch {
 			if (gen !== routeGeneration || reqView !== view) return;
+			plottedJourney = null;
 			toastStore.show({ message: "Couldn't plot a journey between those points", type: 'error' });
 		}
 	}
 
 	async function handlePinClick(albumId: string) {
+		pendingViewSync = false;
 		const [detail] = await ensureInspected([albumId]);
 		selectedAlbumId = albumId;
 		if (!detail?.sample_track_id) {

@@ -388,27 +388,26 @@ async fn freeze_picks(
     skips: &SkipProfile,
     exclude: &HashSet<String>,
 ) -> Result<DjPicksResponse, SoundApiError> {
-    if index.track(cur_id).is_none() {
-        return Ok(DjPicksResponse {
-            mode: QueueDjMode::Freeze,
-            picks: Vec::new(),
-            status_note: Some("Current track has not been analysed yet".to_owned()),
-        });
-    }
-    let limit = req.limit.unwrap_or(2);
     let asked_anchor = req
         .anchor_track_id
         .as_deref()
         .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .unwrap_or(cur_id);
-    let anchor_id = if index.track(asked_anchor).is_some() {
-        asked_anchor.to_owned()
-    } else {
-        cur_id.to_owned()
+        .filter(|s| !s.is_empty());
+    let cur_analysed = index.track(cur_id).is_some();
+    let valid_anchor = asked_anchor.filter(|a| index.track(a).is_some());
+    let (cur_owned, anchor_id) = match (cur_analysed, valid_anchor) {
+        (true, Some(anc)) => (cur_id.to_owned(), anc.to_owned()),
+        (true, None) => (cur_id.to_owned(), cur_id.to_owned()),
+        (false, Some(anc)) => (anc.to_owned(), anc.to_owned()),
+        (false, None) => {
+            return Ok(DjPicksResponse {
+                mode: QueueDjMode::Freeze,
+                picks: Vec::new(),
+                status_note: Some("Current track has not been analysed yet".to_owned()),
+            });
+        }
     };
-
-    let cur_owned = cur_id.to_owned();
+    let limit = req.limit.unwrap_or(2);
     let anc_owned = anchor_id.clone();
     let excl = exclude.clone();
     let skips_clone = skips.clone();

@@ -34,6 +34,7 @@
 		findNearestAlbumIndex,
 		findNearestJourneyStopId,
 		MAP_SLEEVE_ZOOM_THRESHOLD,
+		matchesMapSpotlight,
 		prefersReducedMotion,
 		regionCentroidForTag,
 		resolveMapPalette,
@@ -212,12 +213,8 @@
 		for (let i = 0; i < map.album_ids.length; i++) {
 			const pt = albumScreenPos(map, i, vp);
 			if (pt.x < 12 || pt.x > vp.width - 12 || pt.y < 12 || pt.y > vp.height - 12) continue;
-			if (hasSpotlight) {
-				const matchesTag =
-					requiredTagMask === 0 || (map.curated_masks[i] & requiredTagMask) === requiredTagMask;
-				const matchesArtist =
-					spotlightArtistGroup === null || map.artist_groups[i] === spotlightArtistGroup;
-				if (!matchesTag || !matchesArtist) continue;
+			if (hasSpotlight && !matchesMapSpotlight(map, i, requiredTagMask, spotlightArtistGroup)) {
+				continue;
 			}
 			const id = map.album_ids[i];
 			const dx = pt.x - cx;
@@ -342,6 +339,8 @@
 		}
 		if (item.curatedTag !== null) {
 			ontagschange([item.curatedTag]);
+		} else if (spotlightTags.length > 0) {
+			ontagschange([]);
 		}
 		const centroid = regionCentroidForTag(map, item.tagIdx);
 		if (centroid) {
@@ -465,12 +464,16 @@
 	// Debounced progressive zoom inspection (up to 12 visible albums near center).
 	$effect(() => {
 		const vp = viewport;
+		const tagMask = requiredTagMask;
+		const artistGroup = spotlightArtistGroup;
 		if (vp.zoom < MAP_LABEL_ZOOM_THRESHOLD || map.album_ids.length === 0) return;
 		const timer = setTimeout(() => {
 			const cx = vp.width / 2;
 			const cy = vp.height / 2;
+			const hasSpotlight = tagMask !== 0 || artistGroup !== null;
 			const visible: { id: string; d2: number }[] = [];
 			for (let i = 0; i < map.album_ids.length; i++) {
+				if (hasSpotlight && !matchesMapSpotlight(map, i, tagMask, artistGroup)) continue;
 				const pt = albumScreenPos(map, i, vp);
 				if (pt.x < 12 || pt.x > vp.width - 12 || pt.y < 12 || pt.y > vp.height - 12) continue;
 				const id = map.album_ids[i];
@@ -529,7 +532,7 @@
 			mq?.removeEventListener('change', onContrastChange);
 			observer?.disconnect();
 			cancelCameraTween();
-			sleeveCache.clear();
+			sleeveCache.destroy();
 			if (rafId) {
 				cancelAnimationFrame(rafId);
 				rafId = 0;
@@ -552,7 +555,7 @@
 		void pinAAlbumId;
 		void pinBAlbumId;
 		void journeyAlbumIds;
-		void detailByAlbumId;
+		void detailByAlbumId.size;
 		void visibleSleeveIds;
 		void nowPlayingIndex;
 		void nextQueuedIndex;
@@ -701,7 +704,7 @@
 
 		if (mode === 'pin' || !dragMoved) {
 			const hitRadius = event.pointerType === 'touch' ? 28 : 16;
-			if (!dragMoved && journeyAlbumIds.length > 0) {
+			if (journeyAlbumIds.length > 0) {
 				const stopId = findNearestJourneyStopId(
 					map,
 					viewport,
@@ -712,7 +715,11 @@
 					event.pointerType === 'touch' ? 22 : 13
 				);
 				if (stopId) {
-					onselectalbum(stopId);
+					if (mode === 'pin') {
+						onpinclick(stopId);
+					} else {
+						onselectalbum(stopId);
+					}
 					return;
 				}
 			}

@@ -104,6 +104,7 @@
 		node.addEventListener('focusout', focusOut);
 		return {
 			destroy() {
+				leave();
 				node.removeEventListener('pointerenter', enter);
 				node.removeEventListener('pointerleave', leave);
 				node.removeEventListener('focusin', enter);

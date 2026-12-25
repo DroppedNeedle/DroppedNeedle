@@ -1,4 +1,4 @@
-import { page } from 'vitest/browser';
+import { page, userEvent } from 'vitest/browser';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 vi.mock('$app/state', async () => ({ page: (await import('$lib/test/page.svelte')).testPage }));
@@ -293,6 +293,66 @@ describe('SoundHub', () => {
 					}))
 				};
 			},
+			'POST /api/v3/sound/journey': ({ body }) => {
+				const { from_track_id, to_track_id, steps } = body as {
+					from_track_id: string;
+					to_track_id: string;
+					steps: number;
+				};
+				return {
+					requested_steps: steps,
+					avg_smoothness_pct: 70,
+					max_hop_distance: 0.22,
+					weakest_hop_index: 2,
+					steps: [
+						{
+							track_id: from_track_id,
+							title: 'Start Song',
+							artist_name: 'Artist A',
+							artist_id: 'ar-a',
+							album_id: 'al-1',
+							album_title: 'Album al-1',
+							art_missing: true,
+							disc_number: 1,
+							track_number: 1,
+							duration_seconds: 200,
+							place: 'yours' as const,
+							playable: true,
+							smoothness_pct: null
+						},
+						{
+							track_id: 'tr-mid',
+							title: 'Bridge Song',
+							artist_name: 'Artist Mid',
+							artist_id: 'ar-mid',
+							album_id: 'al-2',
+							album_title: 'Album al-2',
+							art_missing: true,
+							disc_number: 1,
+							track_number: 2,
+							duration_seconds: 210,
+							place: 'yours' as const,
+							playable: true,
+							smoothness_pct: 82
+						},
+						{
+							track_id: to_track_id,
+							title: 'End Song',
+							artist_name: 'Artist B',
+							artist_id: 'ar-b',
+							album_id: 'al-5',
+							album_title: 'Album al-5',
+							art_missing: true,
+							disc_number: 1,
+							track_number: 3,
+							duration_seconds: 220,
+							place: 'yours' as const,
+							playable: true,
+							smoothness_pct: 58
+						}
+					]
+				};
+			},
 			'GET /api/v3/sound/clock': CLOCK_DATA,
 			'GET /api/v3/sound/tags': ({ query }) => {
 				seenTagViews.push(query.get('view') ?? 'mine');
@@ -351,9 +411,21 @@ describe('SoundHub', () => {
 		await page.getByRole('tab', { name: 'Journeys' }).click();
 		expect(testPage.url.searchParams.get('tab')).toBe('journey');
 		await expect.element(page.getByText('Start track (A)')).toBeVisible();
-		await expect
-			.element(page.getByRole('region', { name: 'Suggested sonic journeys' }))
-			.toBeVisible();
+		const suggestedRegion = page.getByRole('region', { name: 'Suggested sonic journeys' });
+		await expect.element(suggestedRegion).toBeVisible();
+
+		// Launch a suggested trip and verify sparkline ARIA group + roving tabindex keyboard navigation.
+		await suggestedRegion.getByRole('button').first().click();
+		const sparkGroup = page.getByRole('group', { name: 'Jump to journey transition' });
+		await expect.element(sparkGroup).toBeVisible();
+		const hop1 = sparkGroup.getByRole('button', { name: /Jump to hop 1/i });
+		const hop2 = sparkGroup.getByRole('button', { name: /Jump to hop 2/i });
+		await expect.element(hop1).toHaveAttribute('tabindex', '0');
+		await expect.element(hop2).toHaveAttribute('tabindex', '-1');
+		await hop1.click();
+		await userEvent.keyboard('{ArrowRight}');
+		await expect.element(hop2).toHaveAttribute('tabindex', '0');
+		await expect.element(hop1).toHaveAttribute('tabindex', '-1');
 
 		await page.getByRole('tab', { name: 'By Ear Bench' }).click();
 		expect(testPage.url.searchParams.get('tab')).toBe('bench');

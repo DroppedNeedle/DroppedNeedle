@@ -114,6 +114,47 @@
 		};
 	}
 
+	let activeSparkIdx = $state(0);
+	let hoveredSparkIdx = $state<number | null>(null);
+	let focusedSparkIdx = $state<number | null>(null);
+	const sparkBtnEls: Record<number, HTMLButtonElement | null> = {};
+	function bindSparkBtn(node: HTMLButtonElement, idx: number) {
+		let currentIdx = idx;
+		sparkBtnEls[currentIdx] = node;
+		return {
+			update(nextIdx: number) {
+				if (nextIdx === currentIdx) return;
+				if (sparkBtnEls[currentIdx] === node) sparkBtnEls[currentIdx] = null;
+				currentIdx = nextIdx;
+				sparkBtnEls[currentIdx] = node;
+			},
+			destroy() {
+				if (sparkBtnEls[currentIdx] === node) sparkBtnEls[currentIdx] = null;
+				if (hoveredSparkIdx === currentIdx) hoveredSparkIdx = null;
+				if (focusedSparkIdx === currentIdx) focusedSparkIdx = null;
+			}
+		};
+	}
+
+	function handleSparkKeydown(event: KeyboardEvent, idx: number) {
+		const count = sparkline?.bars.length ?? 0;
+		if (count === 0) return;
+		let nextIdx: number | null = null;
+		if (event.key === 'ArrowRight') {
+			nextIdx = (idx + 1) % count;
+		} else if (event.key === 'ArrowLeft') {
+			nextIdx = (idx - 1 + count) % count;
+		} else if (event.key === 'Home') {
+			nextIdx = 0;
+		} else if (event.key === 'End') {
+			nextIdx = count - 1;
+		}
+		if (nextIdx === null) return;
+		event.preventDefault();
+		activeSparkIdx = nextIdx;
+		sparkBtnEls[nextIdx]?.focus();
+	}
+
 	function scrollToHop(stepIndex: number) {
 		const el = hopRowEls[stepIndex];
 		if (!el) return;
@@ -221,13 +262,21 @@
 	});
 
 	const suggestedSeeds = $derived.by(() => {
-		if (fromTrackId || toTrackId) return [];
+		if (fromTrackId || toTrackId || mapQuery.isPlaceholderData) return [];
 		return pickSuggestedTripSeeds(mapQuery.data, nowPlayingLocal?.album_id || null);
 	});
 
 	let lastTripInspectKey = '';
 	$effect(() => {
-		if (!enabled || fromTrackId || toTrackId || suggestedSeeds.length === 0) return;
+		if (
+			!enabled ||
+			fromTrackId ||
+			toTrackId ||
+			mapQuery.isPlaceholderData ||
+			suggestedSeeds.length === 0
+		) {
+			return;
+		}
 		const uniqueIds = Array.from(
 			new Set(suggestedSeeds.flatMap((seed) => [seed.fromAlbumId, seed.toAlbumId]))
 		);
@@ -436,6 +485,10 @@
 				)
 			: null
 	);
+	const clampedActiveSparkIdx = $derived(
+		sparkline && sparkline.bars.length > 0 ? Math.min(activeSparkIdx, sparkline.bars.length - 1) : 0
+	);
+	const highlightedSparkIdx = $derived(hoveredSparkIdx ?? focusedSparkIdx);
 </script>
 
 <div class="space-y-6">
@@ -546,7 +599,7 @@
 										y2={sparkline.height - 2.5}
 										class="dn-journey-spark__base"
 									/>
-									{#each sparkline.bars as bar (bar.stepIndex)}
+									{#each sparkline.bars as bar, idx (bar.stepIndex)}
 										<rect
 											x={bar.x}
 											y={bar.y}
@@ -554,20 +607,42 @@
 											height={bar.height}
 											class="dn-journey-spark__bar"
 											class:is-weak={bar.isWeakest}
+											class:is-active={highlightedSparkIdx === idx}
 										/>
 									{/each}
 									{#if sparkline.bars.length >= 2}
 										<polyline points={sparkline.polylinePoints} class="dn-journey-spark__arc" />
 									{/if}
 								</svg>
-								<div class="dn-journey-spark__hits" aria-label="Jump to journey transition">
-									{#each sparkline.bars as bar (bar.stepIndex)}
+								<div
+									class="dn-journey-spark__hits"
+									role="group"
+									aria-label="Jump to journey transition"
+								>
+									{#each sparkline.bars as bar, idx (bar.stepIndex)}
 										<button
 											type="button"
+											use:bindSparkBtn={idx}
 											class="dn-journey-spark__hit"
+											tabindex={clampedActiveSparkIdx === idx ? 0 : -1}
 											title="Hop {bar.hopNumber} - {bar.pct}% match"
 											aria-label="Jump to hop {bar.hopNumber}, {bar.pct}% match"
-											onclick={() => scrollToHop(bar.stepIndex)}
+											onpointerenter={() => (hoveredSparkIdx = idx)}
+											onpointerleave={() => {
+												if (hoveredSparkIdx === idx) hoveredSparkIdx = null;
+											}}
+											onfocus={() => {
+												activeSparkIdx = idx;
+												focusedSparkIdx = idx;
+											}}
+											onblur={() => {
+												if (focusedSparkIdx === idx) focusedSparkIdx = null;
+											}}
+											onkeydown={(event) => handleSparkKeydown(event, idx)}
+											onclick={() => {
+												activeSparkIdx = idx;
+												scrollToHop(bar.stepIndex);
+											}}
 										></button>
 									{/each}
 								</div>
@@ -751,6 +826,16 @@
 	}
 	.dn-journey-spark__bar.is-weak {
 		fill: var(--dn-paper-warning);
+	}
+	.dn-journey-spark__bar.is-active {
+		fill: var(--dn-paper-content);
+		stroke: var(--dn-paper-content);
+		stroke-width: 1;
+	}
+	.dn-journey-spark__bar.is-weak.is-active {
+		fill: var(--dn-paper-warning);
+		stroke: var(--dn-paper-content);
+		stroke-width: 1;
 	}
 	.dn-journey-spark__arc {
 		fill: none;
