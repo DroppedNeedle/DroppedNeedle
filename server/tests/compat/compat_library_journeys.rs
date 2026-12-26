@@ -2915,7 +2915,7 @@ async fn apps_list_other_peoples_public_playlists_only_on_request() {
     .await;
     assert_eq!(
         status,
-        StatusCode::NO_CONTENT,
+        StatusCode::OK,
         "remove One's album: {}",
         String::from_utf8_lossy(&removed)
     );

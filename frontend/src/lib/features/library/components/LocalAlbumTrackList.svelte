@@ -1,5 +1,5 @@
 <script lang="ts">
-	import { ChevronDown, ChevronUp, FileText, Play } from 'lucide-svelte';
+	import { ChevronDown, ChevronUp, FileText, Play, Plus } from 'lucide-svelte';
 	import { SvelteSet } from 'svelte/reactivity';
 	import Button from '$lib/ui/Button.svelte';
 	import IconButton from '$lib/ui/IconButton.svelte';
@@ -17,6 +17,8 @@
 	} from '$lib/features/player/playback/queueHelpers';
 	import { formatBytes, formatDurationSec } from '$lib/utils/formatting';
 	import type { TrackView } from '$lib/features/library/queries/types';
+	import PlaceMark from '$lib/features/album/components/PlaceMark.svelte';
+	import { addLabel, addWord, mayPlay, notMine, songsToPlay } from '../state/place';
 	import { artistHref } from '$lib/utils/entityRoutes';
 	import ContextMenu, { type MenuItem } from '$lib/ui/ContextMenu.svelte';
 
@@ -37,6 +39,11 @@
 		framed?: boolean;
 		/** Off while the album waits for approval: the rows show in muted ink and do not play. */
 		playable?: boolean;
+		/**
+		 * Add one song to the caller's library. Set on an album of theirs: a song
+		 * they lack shows in muted ink with where it stands and Add.
+		 */
+		onAddSong?: (trackId: string) => void;
 	}
 
 	let {
@@ -48,10 +55,21 @@
 		onRateTrack,
 		onFavoriteTrack,
 		framed = true,
-		playable = true
+		playable = true,
+		onAddSong
 	}: Props = $props();
 
 	const rated = $derived(Boolean(onRateTrack || onFavoriteTrack));
+
+	// The album's songs from the one pressed on.
+	function play(track: TrackView): void {
+		const songs = songsToPlay(tracks, track);
+		playerStore.playQueue(
+			withPlayedFrom(buildDiscoveryQueueFromLocal(songs), { kind: 'album', id: track.album_id }),
+			songs.indexOf(track),
+			false
+		);
+	}
 
 	// Rows expand to show file details (and on narrow screens, size, stars and heart).
 	const opened = new SvelteSet<string>();
@@ -84,7 +102,9 @@
 		? 'mt-3 divide-base-content/10 overflow-hidden rounded-box border border-base-content/10 bg-base-100'
 		: 'divide-paper-border/70'}"
 >
-	{#each tracks as track, index (track.id)}
+	{#each tracks as track (track.id)}
+		{@const lacks = Boolean(onAddSong) && notMine(track.place)}
+		{@const plays = playable && mayPlay(track.place)}
 		<li
 			class="px-2 py-0.5 transition-colors hover:bg-base-content/4 hover:[--dn-quiet-ink:currentColor] focus-within:[--dn-quiet-ink:currentColor] sm:px-4"
 		>
@@ -116,7 +136,7 @@
 				</div>
 				<div class="order-2 min-w-0 flex-1 py-1">
 					<p
-						class="text-[0.9375rem] leading-snug font-semibold break-words {playable
+						class="text-[0.9375rem] leading-snug font-semibold break-words {plays && !lacks
 							? ''
 							: 'text-muted'}"
 					>
@@ -128,6 +148,9 @@
 					>
 						{track.artist_name || 'Unknown artist'}
 					</a>
+					{#if lacks}
+						<PlaceMark place={track.place} quiet class="ml-1.5" />
+					{/if}
 					{#if notes?.get(track.id)}
 						<p class="text-xs text-info">{notes.get(track.id)}</p>
 					{/if}
@@ -140,22 +163,26 @@
 				<span class="order-6 hidden w-16 shrink-0 text-right text-sm tabular-nums sm:block">
 					{track.file_size_bytes > 0 ? formatBytes(track.file_size_bytes) : '—'}
 				</span>
+				{#if lacks && track.place === 'on_server'}
+					<Button
+						variant="primary"
+						size="xs"
+						icon={Plus}
+						class="order-7 shrink-0"
+						aria-label={addLabel(track.title)}
+						onclick={() => onAddSong?.(track.id)}
+					>
+						{addWord()}
+					</Button>
+				{/if}
 				<Button
 					variant="accent"
 					size="xs"
 					icon={Play}
 					class="order-7 shrink-0 [&_.lucide-play]:fill-current"
 					aria-label={`Play ${track.title}`}
-					disabled={!playable}
-					onclick={() =>
-						playerStore.playQueue(
-							withPlayedFrom(buildDiscoveryQueueFromLocal(tracks), {
-								kind: 'album',
-								id: track.album_id
-							}),
-							index,
-							false
-						)}
+					disabled={!plays}
+					onclick={() => play(track)}
 				>
 					<LocalFilesIcon class="h-4 w-4" />
 				</Button>

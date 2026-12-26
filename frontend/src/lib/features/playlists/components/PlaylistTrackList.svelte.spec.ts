@@ -290,9 +290,10 @@ describe("a playlist song's source", () => {
 });
 
 describe('songs outside your library', () => {
-	it("adds an on-server song's album by its local id, and a waiting song does not play", async () => {
+	it('adds an on-server song or its album by local id, and a waiting song does not play', async () => {
 		const api = fakeApi({
-			'POST /api/v3/me/library/albums': { albums: [{ id: 'album-7', place: 'yours' }] }
+			'POST /api/v3/me/library/albums': { albums: [{ id: 'album-7', place: 'yours' }] },
+			'POST /api/v3/me/library/tracks': { tracks: [{ id: 'lt-7', place: 'yours' }] }
 		});
 		const local = { source_type: 'local', library_file_id: 'lt-7', available_sources: ['local'] };
 		await renderWithQuery(PlaylistTrackList, {
@@ -313,5 +314,11 @@ describe('songs outside your library', () => {
 		expect(api.calls('POST /api/v3/me/library/albums')[0]?.body).toEqual({
 			album_ids: ['album-7']
 		});
+
+		await page.getByLabelText('More actions for Harbour Bells').click();
+		await page.getByRole('menuitem', { name: 'Add song' }).click();
+		await expect
+			.poll(() => api.calls('POST /api/v3/me/library/tracks').map((call) => call.body))
+			.toEqual([{ track_ids: ['lt-7'] }]);
 	});
 });

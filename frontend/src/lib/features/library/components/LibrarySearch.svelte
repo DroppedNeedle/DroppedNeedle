@@ -11,6 +11,7 @@
 	import { playerStore } from '$lib/features/player/state/player.svelte';
 	import type { TrackView } from '$lib/features/library/queries/types';
 	import { artistHref, libraryAlbumHref } from '$lib/utils/entityRoutes';
+	import { trackCountLabel } from '$lib/utils/trackCount';
 	import { withBasePath } from '$lib/utils/basePath';
 	import IconButton from '$lib/ui/IconButton.svelte';
 	import Input from '$lib/ui/Input.svelte';
@@ -250,8 +251,7 @@
 									</div>
 								</div>
 								<span class="shrink-0 text-xs text-muted">
-									{album.track_count}
-									{album.track_count === 1 ? 'track' : 'tracks'}
+									{trackCountLabel(album.track_count, null, album.mine_track_count)}
 								</span>
 							</a>
 						{/each}

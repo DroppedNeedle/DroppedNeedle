@@ -758,7 +758,7 @@ async fn asks_for_what_the_server_holds_join_the_library() {
         Some(json!({"album_ids": ["al1"]})),
     )
     .await;
-    assert_eq!(status, StatusCode::NO_CONTENT);
+    assert_eq!(status, StatusCode::OK);
     let (status, body) = call_restricted(
         &state,
         Method::POST,
@@ -812,7 +812,7 @@ async fn asks_for_what_the_server_holds_join_the_library() {
     // Remove, then Add again, asks again while her adds wait.
     let ids = json!({"album_ids": ["al2"]});
     let (status, _) = call_restricted(&state, Method::DELETE, adds, Some(ids.clone())).await;
-    assert_eq!(status, StatusCode::NO_CONTENT);
+    assert_eq!(status, StatusCode::OK);
     assert_eq!(holding(&db, ADA, "al2").as_deref(), Some("removed"));
     let (_, body) = call_restricted(&state, Method::POST, adds, Some(ids.clone())).await;
     assert_eq!(body["albums"][0]["place"], "waiting");
@@ -879,6 +879,204 @@ async fn asks_for_what_the_server_holds_join_the_library() {
     assert_eq!(holding(&db, ADA, "bulk-104").as_deref(), Some("added"));
     assert_eq!(holding(&db, ADA, "bulk-105"), None);
     assert_eq!(holding(&db, ADA, "bulk-119"), None);
+}
+
+/// The marks of `who`, `track state` each, in order.
+fn marks(db: &AcquireDb, who: Who) -> Vec<String> {
+    db.db().column::<String>(
+        "SELECT local_track_id || ' ' || state FROM library_user_track_marks \
+         WHERE user_id = ?1 ORDER BY 1",
+        [who.0],
+    )
+}
+
+/// A library by the song: only the songs named join or leave, an album they
+/// bring is theirs in part, the last song takes a part's album along, and an
+/// Undo puts back exactly what a Remove took.
+#[tokio::test]
+#[allow(clippy::too_many_lines)]
+async fn single_songs_join_and_leave_a_library() {
+    let (state, db, dispatch) = setup().await;
+    seed_edition_album(&db).await;
+    place_al1_on_its_edition(&db, 3).await;
+    db.write("test.own_libraries", |tx| {
+        tx.execute_batch("UPDATE auth_users SET library_mode = 'own', adds_need_approval = 0")?;
+        Ok(())
+    })
+    .await
+    .unwrap();
+    let own = |who: Who, waits: bool| {
+        test_principal(who.0, who.1, "sess-test", SessionKind::Standard)
+            .with_username_display(who.2)
+            .with_library(droppedneedle_auth::LibrarySetting::from_stored(
+                droppedneedle_auth::LibraryMode::Own,
+                waits,
+            ))
+    };
+    let send = async |who: Who, waits: bool, method: Method, uri: &str, body: Value| {
+        call_on(
+            with_test_principal(router(&state), own(who, waits)),
+            method,
+            uri,
+            None,
+            Some(body),
+        )
+        .await
+    };
+    let (tracks, albums) = ("/api/v3/me/library/tracks", "/api/v3/me/library/albums");
+    let (put, delete) = (Method::POST, Method::DELETE);
+
+    // One song: the album shows with it alone, and nothing downloads.
+    let (status, body) = send(
+        BOB,
+        false,
+        put.clone(),
+        tracks,
+        json!({"track_ids": ["t1", "nope"]}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(
+        body["tracks"],
+        json!([{"id": "t1", "place": "yours"}, {"id": "nope", "place": "not_held"}])
+    );
+    assert_eq!(holding(&db, BOB, "al1").as_deref(), Some("added"));
+    assert_eq!(marks(&db, BOB), ["t3 absent"]);
+    assert!(dispatch.take_calls().await.is_empty(), "nothing downloads");
+
+    // Taking the part out and back leaves it as it was.
+    let (status, body) = send(
+        BOB,
+        false,
+        delete.clone(),
+        albums,
+        json!({"album_ids": ["al1"]}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(
+        body["removed"],
+        json!([{"album_id": "al1", "whole": false, "track_ids": ["t1"]}])
+    );
+    let restore = "/api/v3/me/library/restore";
+    let back = json!({"albums": body["removed"]});
+    let (status, body) = send(BOB, false, put.clone(), restore, back).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["albums"][0]["place"], "yours");
+    assert_eq!(marks(&db, BOB), ["t3 absent"]);
+
+    // Its last song takes the album along: he never had more of it.
+    let (status, body) = send(
+        BOB,
+        false,
+        delete.clone(),
+        tracks,
+        json!({"track_ids": ["t1"]}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["tracks"][0]["place"], "on_server");
+
+    // The whole album without one song, taken out and put back the same.
+    let (_, body) = send(
+        BOB,
+        false,
+        put.clone(),
+        albums,
+        json!({"album_ids": ["al1"]}),
+    )
+    .await;
+    assert_eq!(body["albums"][0]["place"], "yours");
+    dispatch.take_calls().await;
+    assert!(marks(&db, BOB).is_empty());
+    send(
+        BOB,
+        false,
+        delete.clone(),
+        tracks,
+        json!({"track_ids": ["t3"]}),
+    )
+    .await;
+    assert_eq!(marks(&db, BOB), ["t3 removed"]);
+    let (_, body) = send(
+        BOB,
+        false,
+        delete.clone(),
+        albums,
+        json!({"album_ids": ["al1"]}),
+    )
+    .await;
+    assert_eq!(
+        body["removed"],
+        json!([{"album_id": "al1", "whole": true, "track_ids": ["t3"]}])
+    );
+    let back = json!({"albums": body["removed"]});
+    send(BOB, false, put.clone(), restore, back).await;
+    assert_eq!(holding(&db, BOB, "al1").as_deref(), Some("added"));
+    assert_eq!(marks(&db, BOB), ["t3 removed"]);
+    assert!(
+        dispatch.take_calls().await.is_empty(),
+        "an Undo downloads nothing"
+    );
+
+    // A song asked for that the server holds joins alone.
+    let ask = json!({"recording_mbid": MBID_C, "artist_name": "A", "track_title": "T"});
+    let (status, body) = send(TRUSTED, false, put.clone(), "/api/v3/requests/tracks", ask).await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{body}");
+    assert_eq!(body["place"], "yours");
+    assert_eq!(marks(&db, TRUSTED), ["t1 absent"]);
+
+    // Songs of a person whose adds wait are asked for by the song.
+    db.write("test.restrict_ada", |tx| {
+        tx.execute_batch("UPDATE auth_users SET adds_need_approval = 1 WHERE id = 'u-ada'")?;
+        Ok(())
+    })
+    .await
+    .unwrap();
+    let (_, body) = send(ADA, true, put.clone(), tracks, json!({"track_ids": ["t1"]})).await;
+    assert_eq!(body["tracks"][0]["place"], "waiting");
+    let cards = async || {
+        call(
+            &state,
+            Method::GET,
+            "/api/v3/requests/approvals/batches",
+            Some(ADMIN),
+            None,
+        )
+        .await
+        .1["library_adds"]
+            .clone()
+    };
+    let decide = async |body: Value| {
+        call(
+            &state,
+            Method::POST,
+            "/api/v3/requests/approvals/library-adds/u-ada/decide",
+            Some(ADMIN),
+            Some(body),
+        )
+        .await
+        .1
+    };
+    assert_eq!(cards().await[0]["items"][0]["songs"], 1);
+    let body = decide(json!({"approve_ids": ["al1"], "reject_ids": []})).await;
+    assert_eq!(body, json!({"approved": 1, "rejected": 0, "skipped": 0}));
+    assert_eq!(marks(&db, ADA), ["t3 absent"]);
+    // Another song of an album she has: the ask stands beside what is hers.
+    let (_, body) = send(ADA, true, put, tracks, json!({"track_ids": ["t3"]})).await;
+    assert_eq!(body["tracks"][0]["place"], "waiting");
+    assert_eq!(cards().await[0]["items"][0]["songs"], 1);
+    let body = decide(json!({"approve_ids": [], "reject_ids": ["al1"]})).await;
+    assert_eq!(body, json!({"approved": 0, "rejected": 1, "skipped": 0}));
+    assert_eq!(holding(&db, ADA, "al1").as_deref(), Some("added"));
+    assert_eq!(marks(&db, ADA), ["t3 absent"]);
+    assert_eq!(cards().await, json!([]));
+
+    // Nothing named, or nothing known.
+    let (status, _) = send(BOB, false, delete.clone(), tracks, json!({"track_ids": []})).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let (status, _) = send(BOB, false, delete, tracks, json!({"track_ids": ["nope"]})).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
 }
 
 /// A song the library gains after its download failed is not fetched
@@ -3498,6 +3696,67 @@ async fn a_fetch_joins_the_copy_the_album_page_shows() {
         }),
         "{case}"
     );
+}
+
+// "Get missing" pressed by someone who has only part of the album asks for
+// all of it for them; by someone who has none, it asks for nothing.
+#[tokio::test]
+async fn an_edition_fetch_makes_a_part_whole() {
+    for (part, waits) in [(true, 1), (false, 0)] {
+        let (mut state, db, dispatch) = setup().await;
+        db.write("test.seed_part", move |tx| {
+            tx.execute_batch(&format!(
+                "INSERT INTO local_artists (id, display_name, folded_name, kind, created_at, \
+                   updated_at) VALUES ('ar1', 'A', 'a', 'person', 0, 0);
+                 INSERT INTO local_albums (id, root_id, grouping_key, title, title_folded,
+                   album_artist_name, album_artist_name_folded, album_artist_id, grouping_source,
+                   created_at, updated_at)
+                   VALUES ('al1', 'r1', 'g', 'T', 't', 'A', 'a', 'ar1', 'automatic', 0, 0);
+                 INSERT INTO local_tracks (id, local_album_id, root_id, file_path, relative_path,
+                   path_hash, file_size_bytes, file_mtime_ns, stat_revision, title, title_folded,
+                   album_title, album_title_folded, file_format, ingest_source, imported_at,
+                   membership_source)
+                   VALUES ('t1', 'al1', 'r1', '1', '1', '1', 1, 0, 's', 'T', 't', 'T', 't',
+                     'flac', 'scan', 0, 'automatic');
+                 INSERT INTO local_album_external_identities (local_album_id, provider,
+                   release_group_mbid, release_mbid, decision_source, selected_at)
+                   VALUES ('al1', 'musicbrainz', '{MBID_A}', 'rel-x', 'automatic', 0);"
+            ))?;
+            if part {
+                tx.execute_batch(
+                    "INSERT INTO library_user_albums (user_id, local_album_id, state, changed_at)
+                       VALUES ('u-tris', 'al1', 'added', 1);
+                     INSERT INTO library_user_partial_albums (user_id, local_album_id)
+                       VALUES ('u-tris', 'al1');",
+                )?;
+            }
+            Ok(())
+        })
+        .await
+        .unwrap();
+        state.edition_plans = Arc::new(NoPlan);
+        let person = test_principal(TRUSTED.0, TRUSTED.1, "sess-test", SessionKind::Standard)
+            .with_username_display(TRUSTED.2)
+            .with_library(droppedneedle_auth::LibrarySetting::from_stored(
+                droppedneedle_auth::LibraryMode::Own,
+                false,
+            ));
+        let (status, body) = call_on(
+            with_test_principal(router(&state), person),
+            Method::POST,
+            &format!("/api/v3/albums/{MBID_A}/edition/acquire?album_id=al1"),
+            None,
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(dispatch.take_calls().await.len(), 1, "{body}");
+        let found: Vec<i64> = db.db().column(
+            "SELECT COUNT(*) FROM acquire_album_waits WHERE user_id = 'u-tris'",
+            [],
+        );
+        assert_eq!(found, [waits], "has a part: {part}");
+    }
 }
 
 // A removed album (no indexed files) neither pins a new request to its old

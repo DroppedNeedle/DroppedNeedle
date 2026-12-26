@@ -206,8 +206,7 @@ droppedneedle_kernel::sql! {
          FROM catalog_weekly_set_picks k WHERE k.user_id = ?1 AND k.week_start_at = \
            (SELECT MAX(week_start_at) FROM catalog_weekly_sets WHERE user_id = ?1)) s \
          JOIN local_tracks t ON t.local_album_id = s.album_id \
-         WHERE t.availability = 'indexed' \
-         ORDER BY s.pick_no, t.disc_number, t.track_number, t.id";
+         WHERE t.availability = 'indexed'";
     /// The library's tracks of person `?1`'s newest set: for each pick in
     /// order, the tracks of the first album that owns its group, by disc
     /// and track.
@@ -408,7 +407,7 @@ pub(in crate::discover) fn pool_library_artists(rule: MineRule) -> String {
         _ => rule.text(format!(
             "{POOL_LIBRARY_ARTISTS_HEAD} AND EXISTS (SELECT 1 FROM library_artist_album_credits c \
              WHERE c.local_artist_id = r.id{})",
-            rule.on("c", "local_album_id")
+            rule.walk().on_credit("c", false)
         )),
     }
 }
@@ -465,8 +464,10 @@ pub(in crate::discover) fn shelf_never_played(rule: MineRule) -> String {
 /// `APP_LIST_SET_TRACKS`: binds the person.
 pub(in crate::discover) fn app_list_set_tracks(rule: MineRule) -> String {
     rule.text(format!(
-        "{APP_LIST_SET_TRACKS_HEAD}{}{APP_LIST_SET_TRACKS_TAIL}",
-        rule.filter("o", "album_id")
+        "{APP_LIST_SET_TRACKS_HEAD}{}{APP_LIST_SET_TRACKS_TAIL}{} \
+         ORDER BY s.pick_no, t.disc_number, t.track_number, t.id",
+        rule.filter("o", "album_id"),
+        rule.on_track("t")
     ))
 }
 
@@ -475,7 +476,7 @@ pub(in crate::discover) fn app_list_album_tracks(rule: MineRule) -> String {
     rule.text(format!(
         "{APP_LIST_ALBUM_TRACKS_HEAD}{} \
          ORDER BY a.key, t.disc_number, t.track_number, t.id",
-        rule.on("t", "local_album_id")
+        rule.on_track("t")
     ))
 }
 

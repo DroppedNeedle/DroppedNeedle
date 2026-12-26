@@ -6850,6 +6850,8 @@ async fn a_held_release_track_is_not_given_away() {
                     user_id: "u-ada".to_owned(),
                     approval: false,
                     asked_at: 1,
+                    wants: droppedneedle_library::holdings::Wants::Album,
+                    pressed_at: None,
                 }],
                 sidecars: Vec::new(),
                 require_tag_write: false,

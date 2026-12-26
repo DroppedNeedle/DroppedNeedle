@@ -190,12 +190,10 @@ impl FileCatalog {
         let (user_id, album_id) = (user_id.to_owned(), album_id.to_owned());
         self.db
             .read("stream-album-restricted", move |conn| {
-                let Some((resolved_album_id, mut album)) = album_with_id_on(conn, &album_id)?
-                else {
+                let Some((_, mut album)) = album_with_id_on(conn, &album_id)? else {
                     return Ok(None);
                 };
-                if !album.files.is_empty() && !owns_added_album(conn, &user_id, &resolved_album_id)?
-                {
+                if !album.files.is_empty() {
                     let ids: Vec<String> = album
                         .files
                         .iter()
@@ -282,14 +280,15 @@ fn album_with_id_on(
     )))
 }
 
-fn owns_added_album(
+fn owns_added_song(
     conn: &rusqlite::Connection,
     user_id: &str,
     album_id: &str,
+    track_id: &str,
 ) -> rusqlite::Result<bool> {
     Ok(conn
-        .prepare_cached(sql::MAY_PLAY_OWN_ALBUM.text())?
-        .query_row(rusqlite::params![user_id, album_id], |_| Ok(()))
+        .prepare_cached(sql::MAY_PLAY_OWN_SONG.text())?
+        .query_row(rusqlite::params![user_id, album_id, track_id], |_| Ok(()))
         .optional()?
         .is_some())
 }
@@ -306,7 +305,7 @@ fn may_play_resolved_on(
     now: i64,
 ) -> rusqlite::Result<bool> {
     // Arm 1: the track's album is `added` in the caller's own library.
-    if owns_added_album(conn, user_id, album_id)? {
+    if owns_added_song(conn, user_id, album_id, track_id)? {
         return Ok(true);
     }
     // Arm 2: placed in the queue of the live Jam the caller is currently in.

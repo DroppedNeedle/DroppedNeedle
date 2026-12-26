@@ -115,13 +115,14 @@ describe('an approval card', () => {
 				requester_name: 'Mo',
 				created_at: '2026-12-16T10:00:00Z',
 				waiting: 2,
-				items: [ask('album-1', 'Winter Psalms'), ask('album-2', 'Salt and Static')]
+				items: [{ ...ask('album-1', 'Winter Psalms'), songs: 3 }, ask('album-2', 'Salt and Static')]
 			}
 		});
 
 		await expect.element(page.getByText('Add from the server')).toBeVisible();
 		await expect.element(page.getByText('Asked by Mo')).toBeVisible();
 		await page.getByRole('button', { name: 'Show the 2 albums' }).click();
+		await expect.element(page.getByText('3 songs of Winter Psalms')).toBeVisible();
 		await page.getByRole('checkbox', { name: 'Approve Salt and Static' }).click();
 		await page.getByRole('button', { name: 'Approve 1' }).click();
 

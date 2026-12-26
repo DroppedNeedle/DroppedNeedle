@@ -613,7 +613,7 @@ impl SubsonicStore {
         if album.record.track_count == 0 {
             return Ok(None);
         }
-        let tracks = self.library.album_tracks(rg_mbid).await?;
+        let tracks = self.album_tracks(rg_mbid).await?;
         let mut disc_titles: Vec<(i64, String)> = Vec::new();
         for track in &tracks {
             if let Some(title) = &track.disc_subtitle
@@ -631,9 +631,17 @@ impl SubsonicStore {
         }))
     }
 
-    /// Tracks of an album.
+    /// The songs the caller has of an album of theirs, or all of any other.
+    async fn album_tracks(&self, id: &str) -> Result<Vec<PlayerTrack>, CompatError> {
+        match &self.view {
+            Some(view) => self.library.album_tracks_for(view, id).await,
+            None => self.library.album_tracks(id).await,
+        }
+    }
+
+    /// Tracks of an album, as [`Self::album_tracks`].
     pub async fn get_album_tracks(&self, rg_mbid: &str) -> Result<Vec<ViewTrack>, CompatError> {
-        let tracks = self.library.album_tracks(rg_mbid).await?;
+        let tracks = self.album_tracks(rg_mbid).await?;
         self.tracks_for_caller(tracks).await
     }
 

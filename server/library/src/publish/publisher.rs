@@ -308,20 +308,19 @@ pub(super) fn commit_bundle(
     // placements (bumping row_revision once) and adopt new tracks.
     let mut moved_albums: Vec<(&str, &str)> = Vec::new();
     let mut synced_album_tracks: Vec<crate::scan::sqlite_store::PublishedAlbumTrack> = Vec::new();
-    // Adopted albums by the people whose libraries they join.
-    let mut held_for: Vec<(&[crate::holdings::Holder], Vec<String>)> = Vec::new();
+    // Adopted songs, as (album, track), by the people whose libraries they
+    // join.
+    type Landing<'a> = (&'a [crate::holdings::Holder], Vec<(String, String)>);
+    let mut held_for: Vec<Landing<'_>> = Vec::new();
     for (track, written) in commit.tracks.iter().zip(&written) {
         if let Some(adoption) = &track.adopt {
             let (joined, album_id) = adopt_track(conn, track, adoption)?;
             if !adoption.holders.is_empty() {
                 let holders = adoption.holders.as_slice();
+                let song = (album_id, track.track_id.clone());
                 match held_for.iter_mut().find(|(those, _)| *those == holders) {
-                    Some((_, albums)) => {
-                        if !albums.contains(&album_id) {
-                            albums.push(album_id);
-                        }
-                    }
-                    None => held_for.push((holders, vec![album_id])),
+                    Some((_, songs)) => songs.push(song),
+                    None => held_for.push((holders, vec![song])),
                 }
             }
             if let Some(identity) = &track.identity {
@@ -400,9 +399,6 @@ pub(super) fn commit_bundle(
                 track.placed_stat
             ])?;
     }
-    for (holders, albums) in held_for {
-        let _ = crate::holdings::land(conn, &albums, holders, crate::clock::ms(now))?;
-    }
     if !synced_album_tracks.is_empty() {
         crate::scan::sqlite_store::sync_published_album_groupings(conn, &synced_album_tracks, now)?;
     }
@@ -423,6 +419,22 @@ pub(super) fn commit_bundle(
     // seal never writes over a person's rows.
     if !imported.is_empty() {
         crate::identity::adopt_import_retargeting(tx, &imported, now, retargeter)?;
+    }
+    // Every person keeps what they had of a song whose file was replaced or
+    // had gone, now that the new row's identity is known; only then does the
+    // landing add what was asked for.
+    for track in &commit.tracks {
+        if let Some((replaced, _)) = &track.replaces {
+            let side_by_side = track.adopt.is_none();
+            crate::holdings::songs::follow_track(conn, replaced, &track.track_id, side_by_side)?;
+        }
+        if track.adopt.is_some() {
+            crate::holdings::songs::arrived(conn, &track.track_id)?;
+        }
+    }
+    for (holders, songs) in held_for {
+        let placed = crate::holdings::songs::Placed::group(songs);
+        let _ = crate::holdings::land(conn, &placed, holders, crate::clock::ms(now))?;
     }
     if !commit.sidecars.is_empty() {
         let now_ms = crate::clock::ms(now);

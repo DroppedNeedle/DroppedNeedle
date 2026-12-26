@@ -7,7 +7,9 @@ use droppedneedle_auth::Principal;
 use droppedneedle_kernel::db::DbError;
 use droppedneedle_library::holdings::LibraryPlace;
 use droppedneedle_library::sound::path::smoothness_pct;
-use droppedneedle_library::sound::scope::{album_places_on, is_playable_in_library};
+use droppedneedle_library::sound::scope::{
+    album_places_on, is_playable_in_library, track_places_on,
+};
 use droppedneedle_library::sound::{CuratedSoundTag, MODEL_LABEL, MapLabelTag, SoundViewScope};
 use droppedneedle_media::stream::local_files::may_play_on;
 use rusqlite::types::Value;
@@ -98,7 +100,7 @@ pub(super) async fn hydrate_tracks(
     let (rows, places, may_play_allowed) = deps
         .db
         .read("sound.hydrate_tracks", move |conn| {
-            // One snapshot so track rows, album places, and MAY_PLAY agree.
+            // One snapshot so track rows, their places, and MAY_PLAY agree.
             let rows = mine_rows(
                 conn,
                 &view,
@@ -109,11 +111,14 @@ pub(super) async fn hydrate_tracks(
             if scope == SoundViewScope::Mine || rows.is_empty() {
                 return Ok::<_, DbError>((rows, HashMap::new(), HashSet::new()));
             }
-            let album_ids: Vec<String> = rows.iter().map(|r| r.album_id.clone()).collect();
-            let places = album_places_on(conn, &caller_owned, &album_ids)?;
+            let tracks: Vec<(String, String)> = rows
+                .iter()
+                .map(|r| (r.track_id.clone(), r.album_id.clone()))
+                .collect();
+            let places = track_places_on(conn, &caller_owned, &tracks)?;
             let restricted_check: Vec<String> = if caller_owned.restricted() {
                 rows.iter()
-                    .filter(|r| places.get(&r.album_id).copied() != Some(LibraryPlace::Yours))
+                    .filter(|r| places.get(&r.track_id).copied() != Some(LibraryPlace::Yours))
                     .map(|r| r.track_id.clone())
                     .collect()
             } else {
@@ -145,7 +150,7 @@ pub(super) async fn hydrate_tracks(
         let place = match scope {
             SoundViewScope::Mine => LibraryPlace::Yours,
             SoundViewScope::Server => places
-                .get(&row.album_id)
+                .get(&row.track_id)
                 .copied()
                 .unwrap_or(LibraryPlace::OnServer),
         };
@@ -369,13 +374,15 @@ pub(super) async fn map_inspect(
             HashMap::new()
         } else {
             deps.sound_search
-                .query_index(move |idx| {
+                .query_index_for(caller, scope, move |idx, allow| {
                     let mut info = HashMap::with_capacity(hydrated_ids.len());
                     for id in hydrated_ids {
                         if let Some(album_idx) = idx.album_index(&id) {
                             let sa = idx.album(album_idx);
                             let top_tags = idx.album_curated_tags(album_idx as usize);
-                            let sample = idx.album_sample_track_id(album_idx).map(str::to_owned);
+                            let sample = idx
+                                .album_sample_track_id(album_idx, allow)
+                                .map(str::to_owned);
                             info.insert(id, (sa.analysed_count, top_tags, sample));
                         }
                     }
@@ -503,7 +510,10 @@ pub(super) async fn map_tracks(
             let mut by_album: HashMap<u32, Vec<usize>> =
                 HashMap::with_capacity(wanted_albums.len());
             for (at, track) in index.tracks().iter().enumerate() {
-                if wanted_albums.contains(&track.album_idx) && !skips.is_rested(&track.track_id) {
+                if wanted_albums.contains(&track.album_idx)
+                    && allow.allows_track(track)
+                    && !skips.is_rested(&track.track_id)
+                {
                     by_album.entry(track.album_idx).or_default().push(at);
                 }
             }

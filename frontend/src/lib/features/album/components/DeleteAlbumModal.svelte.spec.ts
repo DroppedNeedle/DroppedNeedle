@@ -1,6 +1,7 @@
 import { page, userEvent } from 'vitest/browser';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { apiError, fakeApi, type FakeApi, type RouteData } from '$lib/test/api';
+import { signInAs } from '$lib/test/fixtures';
 import { renderWithQuery } from '$lib/test/render';
 
 import DeleteAlbumModal from './DeleteAlbumModal.svelte';
@@ -44,6 +45,13 @@ async function renderModal(ondeleted = vi.fn(), onclose = vi.fn()) {
 			onclose
 		}))
 	};
+}
+
+function signInAdmin() {
+	signInAs('admin');
+	api.use({
+		'GET /api/v3/settings/library-management': apiError(503, 'SERVER_BUSY', 'Busy')
+	});
 }
 
 function remove() {
@@ -173,6 +181,28 @@ describe('DeleteAlbumModal', () => {
 		await expect.element(page.getByText("Couldn't remove this album")).toBeVisible();
 		await expect.element(page.getByRole('heading', { name: 'Remove Album' })).toBeVisible();
 		expect(ondeleted).not.toHaveBeenCalled();
+	});
+
+	it('asks an admin first when someone else has the album, then removes it for everyone', async () => {
+		signInAdmin();
+		const { ondeleted } = await renderModal();
+		await vi.waitFor(() => expect(api.calls(detailRoute)).toHaveLength(1));
+		api.use({
+			[removeRoute]: ({ query }) =>
+				query.get('for_everyone') === 'true'
+					? { id: 'local-1', removed_track_ids: [] }
+					: apiError(409, 'OTHERS_HAVE_IT', 'Someone else has this music in their library.')
+		});
+
+		await remove();
+
+		await expect
+			.element(page.getByRole('alert'))
+			.toHaveTextContent('Someone else has this in their library. Remove it for everyone?');
+		expect(ondeleted).not.toHaveBeenCalled();
+
+		await page.getByRole('button', { name: 'Remove for everyone' }).click();
+		await vi.waitFor(() => expect(ondeleted).toHaveBeenCalledOnce());
 	});
 
 	it('closes with the keyboard without removing the album', async () => {

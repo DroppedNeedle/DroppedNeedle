@@ -6,11 +6,13 @@
 		trackTitle: string;
 		removing: boolean;
 		error: string | null;
+		/** The error asked whether to remove it for everyone, which Remove now does. */
+		forEveryone?: boolean;
 		onconfirm: () => void;
 		onclose: () => void;
 	}
 
-	let { trackTitle, removing, error, onconfirm, onclose }: Props = $props();
+	let { trackTitle, removing, error, forEveryone = false, onconfirm, onclose }: Props = $props();
 
 	let open = $state(true);
 
@@ -30,6 +32,8 @@
 	{/if}
 	{#snippet actions()}
 		<Button size="sm" onclick={cancel} disabled={removing} autofocus>Cancel</Button>
-		<Button variant="danger" size="sm" loading={removing} onclick={onconfirm}>Remove</Button>
+		<Button variant="danger" size="sm" loading={removing} onclick={onconfirm}>
+			{forEveryone ? 'Remove for everyone' : 'Remove'}
+		</Button>
 	{/snippet}
 </Modal>

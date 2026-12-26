@@ -422,6 +422,14 @@ describe('library tracks page', () => {
 		await page.getByRole('radio', { name: 'On the server' }).click();
 		await expect.element(page.getByRole('button', { name: 'Play Server Song' })).toBeDisabled();
 		expect(page.getByRole('button', { name: 'Play all tracks' }).elements()).toHaveLength(0);
+
+		// Its menu asks for the song alone.
+		api.use({ 'POST /api/v3/me/library/tracks': { tracks: [{ id: 's1', place: 'waiting' }] } });
+		await page.getByLabelText('More actions').click();
+		await page.getByRole('menuitem', { name: 'Ask to add' }).click();
+		await expect
+			.poll(() => api.calls('POST /api/v3/me/library/tracks').map((call) => call.body))
+			.toEqual([{ track_ids: ['s1'] }]);
 	});
 
 	it('sorts by album, A to Z', async () => {

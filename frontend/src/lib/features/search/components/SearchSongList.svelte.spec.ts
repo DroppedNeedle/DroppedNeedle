@@ -115,4 +115,29 @@ describe('search song list', () => {
 			duration_seconds: 158
 		});
 	});
+
+	it("takes a song out of your library and adds one that is on the server, from a row's menu", async () => {
+		const api = fakeApi({
+			'POST /api/v3/me/library/tracks': { tracks: [{ id: 'track-2', place: 'yours' }] },
+			'DELETE /api/v3/me/library/tracks': { tracks: [{ id: 'track-1', place: 'on_server' }] }
+		});
+		await renderWithQuery(SearchSongList, {
+			songs: toSearchSongs([
+				rows[0],
+				{ ...rows[0], id: 'track-2', title: 'Moonflowers', place: 'on_server' }
+			])
+		});
+
+		await page.getByLabelText('More actions for Sunflowers').click();
+		await page.getByRole('menuitem', { name: 'Remove from my library' }).click();
+		await expect
+			.poll(() => api.calls('DELETE /api/v3/me/library/tracks').map((call) => call.body))
+			.toEqual([{ track_ids: ['track-1'] }]);
+
+		await page.getByLabelText('More actions for Moonflowers').click();
+		await page.getByRole('menuitem', { name: 'Add to my library' }).click();
+		await expect
+			.poll(() => api.calls('POST /api/v3/me/library/tracks').map((call) => call.body))
+			.toEqual([{ track_ids: ['track-2'] }]);
+	});
 });

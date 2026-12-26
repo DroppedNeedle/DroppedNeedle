@@ -1746,3 +1746,108 @@ async fn scout_respects_may_play_and_feedback() {
     trap_handle.abort();
     app.stop().await;
 }
+
+/// A song taken out by itself is no pick of its album's: the map, its album's
+/// sample, the tags, similar songs and journeys leave it out of the person's
+/// library, and the server's view says it is not theirs.
+#[tokio::test]
+async fn a_song_taken_out_leaves_the_sound_picks_of_ones_library() {
+    let app = TestApp::start_with("sound-song-out", closed_outbound()).await;
+    let admin = app.login_admin().await;
+    let settings = json!({ "sound_analysis_enabled": true, "sound_analysis_paused": false });
+    let (status, body) = api(
+        &app,
+        &admin,
+        "PUT",
+        "/api/v3/settings/library/sound-analysis",
+        Some(settings),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let ada = app.login_user("ada").await;
+    let ada_id = ada.user_id.clone();
+    app.seed_tx(move |tx| -> Result<(), rusqlite::Error> {
+        for (artist, album, track, no, degrees) in [
+            ("ar_seed", "al_seed", "t_seed", 1, 0.0),
+            ("ar_pair", "al_pair", "t_out", 1, 4.0),
+            ("ar_pair", "al_pair", "t_kept", 2, 8.0),
+        ] {
+            insert_album_track(
+                tx,
+                artist,
+                artist,
+                None,
+                album,
+                album,
+                None,
+                track,
+                track,
+                no,
+                1,
+                200.0,
+                degrees,
+                &[(28, 220)],
+            )?;
+        }
+        tx.execute(
+            "UPDATE auth_users SET library_mode = 'own', adds_need_approval = 0 WHERE id = ?1",
+            [&ada_id],
+        )?;
+        tx.execute(
+            "INSERT INTO library_user_albums (user_id, local_album_id, state, changed_at) \
+             VALUES (?1, 'al_seed', 'added', 1000), (?1, 'al_pair', 'added', 1000)",
+            [&ada_id],
+        )?;
+        Ok(())
+    })
+    .await
+    .expect("seeds");
+
+    let ask = async |method: &str, uri: &str, body: Option<Value>| {
+        api(&app, &ada.authorization, method, uri, body).await
+    };
+    let analysed = async || ask("GET", "/api/v3/sound/tags?view=mine", None).await.1;
+    assert_eq!(analysed().await["total_analysed_tracks"], json!(3));
+
+    let song = Some(json!({ "track_ids": ["t_out"] }));
+    let (status, body) = ask("DELETE", "/api/v3/me/library/tracks", song).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+
+    assert_eq!(analysed().await["total_analysed_tracks"], json!(2));
+    let pair = |view: &str| Some(json!({ "album_ids": ["al_pair"], "view": view }));
+    let places = |body: &Value| -> Vec<(String, String)> {
+        let text = |value: &Value| value.as_str().unwrap_or_default().to_owned();
+        body["tracks"]
+            .as_array()
+            .expect("tracks")
+            .iter()
+            .map(|track| (text(&track["track_id"]), text(&track["place"])))
+            .collect()
+    };
+    let of = |pairs: &[(&str, &str)]| -> Vec<(String, String)> {
+        pairs
+            .iter()
+            .map(|(track, place)| ((*track).to_owned(), (*place).to_owned()))
+            .collect()
+    };
+    let (_, body) = ask("POST", "/api/v3/sound/map/tracks", pair("mine")).await;
+    assert_eq!(places(&body), of(&[("t_kept", "yours")]), "{body}");
+    let (_, body) = ask("POST", "/api/v3/sound/map/tracks", pair("server")).await;
+    assert_eq!(
+        places(&body),
+        of(&[("t_out", "on_server"), ("t_kept", "yours")]),
+        "{body}"
+    );
+    let (_, body) = ask("POST", "/api/v3/sound/map/inspect", pair("mine")).await;
+    assert_eq!(
+        body["albums"][0]["sample_track_id"],
+        json!("t_kept"),
+        "{body}"
+    );
+    assert_eq!(body["albums"][0]["track_count"], json!(1), "{body}");
+    let to = |id: &str| Some(json!({ "from_track_id": "t_seed", "to_track_id": id, "steps": 3 }));
+    let (status, _) = ask("POST", "/api/v3/sound/journey", to("t_out")).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    let (status, body) = ask("POST", "/api/v3/sound/journey", to("t_kept")).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+}

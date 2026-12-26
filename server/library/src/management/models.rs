@@ -726,6 +726,10 @@ pub struct DesiredDocument {
     /// recycle bin through a publisher removal bundle.
     #[serde(default)]
     pub recycle_incoming: bool,
+    /// With [`Self::recycle_incoming`], the root and path of the file that
+    /// stays: whoever had the recycled song has that one.
+    #[serde(default)]
+    pub kept_in_place: Option<(String, String)>,
     /// The cover art the plan embeds or writes, as the pages show it.
     pub artwork: Vec<ArtworkChoice>,
 }

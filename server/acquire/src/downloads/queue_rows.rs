@@ -25,7 +25,7 @@ use crate::edition::EditionMode;
 use crate::held::store::{FileState, HeldRows};
 use crate::reason::Reason;
 use crate::requests::settle::{
-    clear_request_release, land_library_copy, push_asked_events, relink,
+    clear_request_release, copy_is_short, land_library_copy, push_asked_events, relink,
 };
 use crate::requests::waits;
 
@@ -259,10 +259,12 @@ impl DownloadStore<'_> {
         if landed_short {
             return Ok(false);
         }
-        Ok(droppedneedle_library::identity::reads::group_owned(
-            self.conn,
-            task.release_group_mbid.trim(),
-        )?)
+        // A copy holding only some songs of the album is not what it asks for.
+        let group = task.release_group_mbid.trim();
+        Ok(
+            droppedneedle_library::identity::reads::group_owned(self.conn, group)?
+                && !copy_is_short(self.conn, group)?,
+        )
     }
 
     /// Stop the retries of a failed or short task by itself because

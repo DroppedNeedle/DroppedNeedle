@@ -759,6 +759,10 @@ droppedneedle_kernel::sql! {
     pub(super) RECORDING_ALBUM = "SELECT r.album_id FROM ("
         + (holds_recording!("= ?1", "?2")) + ") r JOIN local_albums ra ON ra.id = r.album_id \
          WHERE " + (owned_album!("ra")) + " ORDER BY r.album_created_at, r.album_id LIMIT 1";
+    /// The indexed tracks holding recording `?1` (lowercased) on proof on
+    /// album `?3`.
+    pub(super) RECORDING_TRACKS = "SELECT r.track_id FROM ("
+        + (holds_recording!("= ?1", "?2")) + ") r WHERE r.album_id = ?3 ORDER BY r.track_id";
     /// The live album a local-only album would repeat: one titled `?1` by
     /// `?2` (both folded), one that owns release group `?3` (lowered), or
     /// one the scan keyed on its release, `?4` (`mbid:` and the lowered

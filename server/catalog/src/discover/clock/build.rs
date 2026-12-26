@@ -155,7 +155,7 @@ pub(crate) fn analyze(
         let Some(track) = index.track(track_id) else {
             continue;
         };
-        if !allow.allows(track.album_idx) {
+        if !allow.allows_track(track) {
             continue;
         }
         let Some(vec) = index.track_vector(track_id) else {

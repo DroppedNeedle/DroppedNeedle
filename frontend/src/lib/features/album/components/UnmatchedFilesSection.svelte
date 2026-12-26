@@ -2,13 +2,16 @@
 	import { Pause, Play, Trash2, TriangleAlert, X } from 'lucide-svelte';
 
 	import { streamUrlFor } from '$lib/features/player/playback/streamUrl';
-	import { isStaleRevision } from '$lib/api/errors';
+	import { isOthersHaveIt, isStaleRevision } from '$lib/api/errors';
 	import { createRemoveLibraryTrackMutation } from '$lib/features/library/queries/LibraryMutations.svelte';
+	import { FOR_EVERYONE } from '$lib/features/library/state/place';
+	import { authStore } from '$lib/stores/authStore.svelte';
 	import { formatCountdown } from '$lib/features/downloads/queries/downloadStatus';
 	import { toastStore } from '$lib/stores/toast';
 	import type { UnmatchedFile } from './albumEdition';
 	import Button from '$lib/ui/Button.svelte';
 	import Card from '$lib/ui/Card.svelte';
+	import ConfirmDialog from '$lib/ui/ConfirmDialog.svelte';
 	import IconButton from '$lib/ui/IconButton.svelte';
 
 	interface Props {
@@ -24,26 +27,48 @@
 	const remove = createRemoveLibraryTrackMutation();
 	// two-step inline confirm: first click arms THIS row, second click removes
 	let confirmingId = $state<string | null>(null);
+	// The file someone else has too, for an admin to remove for everyone.
+	let everyones = $state<UnmatchedFile | null>(null);
+	let confirmEveryone = $state(false);
 
 	function handleRemove(file: UnmatchedFile): void {
-		if (file.rowRevision === null) return;
 		if (confirmingId !== file.id) {
 			confirmingId = file.id;
 			return;
 		}
 		confirmingId = null;
+		removeFile(file, false);
+	}
+
+	function removeFile(file: UnmatchedFile, forEveryone: boolean): void {
+		if (file.rowRevision === null) return;
 		if (activeId === file.id) stopPreview();
 		remove.mutate(
-			{ fileId: file.id, expectedRevision: file.rowRevision, albumMbid, albumId },
+			{
+				fileId: file.id,
+				expectedRevision: file.rowRevision,
+				albumMbid,
+				albumId,
+				forEveryone
+			},
 			{
 				onSuccess: () => {
 					toastStore.show({ message: 'File removed', type: 'success' });
 				},
-				onError: (error) =>
+				onError: (error) => {
+					if (isOthersHaveIt(error) && authStore.isAdmin) {
+						everyones = file;
+						confirmEveryone = true;
+						return;
+					}
 					toastStore.show({
-						message: isStaleRevision(error) ? error.message : "Couldn't remove this file",
+						message:
+							isStaleRevision(error) || isOthersHaveIt(error)
+								? error.message
+								: "Couldn't remove this file",
 						type: 'error'
-					})
+					});
+				}
 			}
 		);
 	}
@@ -204,3 +229,12 @@
 		onloadedmetadata={() => (mediaDuration = audioEl?.duration ?? 0)}
 	></audio>
 {/if}
+
+<ConfirmDialog
+	bind:open={confirmEveryone}
+	title="Remove for everyone?"
+	message={FOR_EVERYONE}
+	confirmLabel="Remove for everyone"
+	tone="danger"
+	onconfirm={() => everyones && removeFile(everyones, true)}
+/>

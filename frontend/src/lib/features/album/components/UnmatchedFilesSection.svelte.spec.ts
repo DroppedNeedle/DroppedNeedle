@@ -1,6 +1,6 @@
 import { page } from 'vitest/browser';
 import { beforeEach, describe, expect, it } from 'vitest';
-import { fakeApi } from '$lib/test/api';
+import { apiError, fakeApi } from '$lib/test/api';
 import { signInAs } from '$lib/test/fixtures';
 import { renderWithQuery } from '$lib/test/render';
 import type { UnmatchedFile } from './albumEdition';
@@ -54,6 +54,33 @@ describe('UnmatchedFilesSection', () => {
 		const [call] = api.calls('DELETE /api/v3/library/tracks/{id}');
 		expect(call?.params).toEqual({ id: 'f-wrong' });
 		expect(call?.query.get('expected_revision')).toBe('6');
+	});
+
+	it('asks an admin before removing a file someone else has too', async () => {
+		const api = fakeApi({
+			'DELETE /api/v3/library/tracks/{id}': ({ params, query }) =>
+				query.get('for_everyone') === 'true'
+					? { id: params.id, removed_track_ids: [params.id] }
+					: apiError(409, 'OTHERS_HAVE_IT', 'Someone else has this music.')
+		});
+		await renderWithQuery(UnmatchedFilesSection, {
+			files: [orphan()],
+			albumMbid: 'rg-1',
+			albumId: 'local-1',
+			canRemove: true
+		});
+		await page.getByRole('button', { name: /^Remove$/ }).click();
+		await page.getByRole('button', { name: /Remove file/ }).click();
+
+		await expect.element(page.getByText(/Remove it for everyone\?/)).toBeVisible();
+		await page.getByRole('button', { name: 'Remove for everyone' }).click();
+		await expect
+			.poll(() =>
+				api
+					.calls('DELETE /api/v3/library/tracks/{id}')
+					.map((call) => call.query.get('for_everyone'))
+			)
+			.toEqual(['false', 'true']);
 	});
 
 	it('offers no removal for a file the status does not list', async () => {

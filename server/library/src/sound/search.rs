@@ -25,7 +25,7 @@ pub use super::models::{
     TagCount, TaggedTrackHit, TagsSummary, TrackDisplay, VERY_CLOSE_UNDER, title_key,
 };
 use super::path::JourneyPath;
-use super::scope::{AlbumAllow, SoundViewScope, album_places_on, is_playable_in_library};
+use super::scope::{AlbumAllow, SoundViewScope, is_playable_in_library, track_places_on};
 use super::tags::CuratedSoundTag;
 use super::{ANALYSIS_VERSION, SoundError, SoundMark, sql};
 use crate::holdings::sql::Keep;
@@ -132,7 +132,7 @@ impl SoundSearch {
                 ] {
                     statement.raw_bind_parameter(at, value)?;
                 }
-                if let Some(person) = person.filter(|_| kept == Keep::Mine) {
+                if let Some(person) = person.filter(|_| kept != Keep::Everything) {
                     holdings::bind_view(&mut statement, &person)?;
                 }
                 let mut rows = statement.raw_query();
@@ -350,7 +350,7 @@ impl SoundSearch {
                 };
                 let mut stmt = conn.prepare_cached(&sql::track_displays(kept))?;
                 stmt.raw_bind_parameter(1, &ids_json)?;
-                if kept == Keep::Mine {
+                if kept != Keep::Everything {
                     holdings::bind_view(&mut stmt, person)?;
                 }
                 let mut rows = stmt.raw_query();
@@ -361,9 +361,11 @@ impl SoundSearch {
                 let places = match scope {
                     SoundViewScope::Mine => HashMap::new(),
                     SoundViewScope::Server => {
-                        let album_ids: Vec<String> =
-                            raw_rows.iter().map(|r| r.album_id.clone()).collect();
-                        album_places_on(conn, person, &album_ids)?
+                        let tracks: Vec<(String, String)> = raw_rows
+                            .iter()
+                            .map(|r| (r.track_id.clone(), r.album_id.clone()))
+                            .collect();
+                        track_places_on(conn, person, &tracks)?
                     }
                 };
                 let mut out = HashMap::with_capacity(raw_rows.len());
@@ -371,7 +373,7 @@ impl SoundSearch {
                     let place = match scope {
                         SoundViewScope::Mine => LibraryPlace::Yours,
                         SoundViewScope::Server => places
-                            .get(&row.album_id)
+                            .get(&row.track_id)
                             .copied()
                             .unwrap_or(LibraryPlace::OnServer),
                     };
@@ -606,22 +608,6 @@ impl SoundSearch {
     pub async fn index_snapshot(&self) -> Result<Option<Arc<SoundIndex>>, SoundError> {
         let search = self.clone();
         Self::run_blocking(move || search.index()).await
-    }
-
-    /// Run a pure CPU read over the active [`SoundIndex`] snapshot on the
-    /// blocking pool (`None` when sound analysis is off).
-    pub async fn query_index<T: Send + 'static>(
-        &self,
-        work: impl FnOnce(&Arc<SoundIndex>) -> T + Send + 'static,
-    ) -> Result<Option<T>, SoundError> {
-        let search = self.clone();
-        Self::run_blocking(move || {
-            let Some(index) = search.index()? else {
-                return Ok(None);
-            };
-            Ok(Some(work(&index)))
-        })
-        .await
     }
 
     /// Run a caller-scoped CPU read over the active [`SoundIndex`] and

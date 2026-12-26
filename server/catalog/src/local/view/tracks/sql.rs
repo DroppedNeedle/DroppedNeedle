@@ -82,7 +82,7 @@ pub fn view_track_marks(order: CheckpointOrder, rule: ViewWalkRule) -> String {
     let (live, by) = order.walk();
     format!(
         "SELECT t.search_key FROM local_tracks t WHERE {live}{} ORDER BY {by}",
-        rule.on("t", "local_album_id")
+        rule.on_track("t")
     )
 }
 
@@ -99,7 +99,7 @@ pub fn view_tracks_from(order: CheckpointOrder, rule: ViewWalkRule) -> String {
     };
     format!(
         "SELECT t.id FROM local_tracks t WHERE {live}{} AND {from} ORDER BY {by} LIMIT ? OFFSET ?",
-        rule.on("t", "local_album_id")
+        rule.on_track("t")
     )
 }
 
@@ -204,6 +204,12 @@ droppedneedle_kernel::sql_choice! {
         Removed,
         /// A track of their removed albums from some years.
         RemovedOfYears,
+        /// [`Self::Members`], [`Self::MembersOfYears`] and
+        /// [`Self::PlayerMembers`] for a person who does not see every song
+        /// of their albums.
+        MembersSongs,
+        MembersSongsOfYears,
+        PlayerMembersSongs,
     }
 }
 
@@ -416,7 +422,7 @@ pub fn view_track_words_page(
         "SELECT {} FROM local_tracks t WHERE +{}{TRACK_SCOPE}{}{} ORDER BY {} LIMIT ?",
         key_columns(&keys),
         track_words(short),
-        rule.on("t", "local_album_id"),
+        rule.on_track("t"),
         after(&keys, shape.after_cursor),
         order_by(&keys),
     );
@@ -428,7 +434,7 @@ pub fn view_track_words_count(short: ListLen, rule: ViewWalkRule) -> String {
     format!(
         "SELECT COUNT(*) FROM local_tracks t WHERE +{}{TRACK_SCOPE}{}",
         track_words(short),
-        rule.on("t", "local_album_id"),
+        rule.on_track("t"),
     )
 }
 
@@ -442,7 +448,7 @@ pub fn view_favorite_track_page(
     let inner = format!(
         "SELECT {} FROM {FAVORITE_TRACKS} WHERE +{LIVE_TRACK_WALK}{}{} ORDER BY {} LIMIT ?",
         key_columns(&keys),
-        rule.on("t", "local_album_id"),
+        rule.on_track("t"),
         after(&keys, shape.after_cursor),
         order_by(&keys),
     );
@@ -453,7 +459,7 @@ pub fn view_favorite_track_page(
 pub fn view_favorite_track_count(rule: ViewWalkRule) -> String {
     format!(
         "SELECT COUNT(*) FROM {FAVORITE_TRACKS} WHERE {LIVE_TRACK_WALK}{}",
-        rule.on("t", "local_album_id"),
+        rule.on_track("t"),
     )
 }
 
@@ -471,7 +477,7 @@ pub fn view_genre_seeded_track_page(
          CROSS JOIN local_tracks t ON t.id = g.local_track_id \
          WHERE g.folded_name = ? AND +{LIVE_TRACK_WALK}{}{} ORDER BY {} LIMIT ?",
         key_columns(&keys),
-        rule.on("t", "local_album_id"),
+        rule.on_track("t"),
         after(&keys, shape.after_cursor),
         order_by(&keys),
     );
@@ -540,6 +546,15 @@ pub fn view_random_tracks(pick: RandomPick) -> String {
             " AND t.year BETWEEN ? AND ?",
         ),
         RandomPick::PlayerMembers => (ViewLead::Members, "t.availability = 'indexed'", ""),
+        RandomPick::MembersSongs => (ViewLead::MembersSongs, LIVE_TRACK_WALK, ""),
+        RandomPick::MembersSongsOfYears => (
+            ViewLead::MembersSongs,
+            LIVE_TRACK_WALK,
+            " AND t.year BETWEEN ? AND ?",
+        ),
+        RandomPick::PlayerMembersSongs => {
+            (ViewLead::MembersSongs, "t.availability = 'indexed'", "")
+        }
         RandomPick::Removed => (ViewLead::Removed, LIVE_TRACK_WALK, ""),
         RandomPick::RemovedOfYears => (
             ViewLead::Removed,
@@ -563,12 +578,12 @@ pub fn view_random_year_tracks(sampled: bool, rule: ViewWalkRule) -> String {
                  WHERE {LIVE_TRACK_WALK} AND t.year BETWEEN ? AND ? \
                  ORDER BY random() LIMIT ? \
              ) p WHERE 1=1{} LIMIT ?",
-            rule.on("p", "local_album_id"),
+            rule.on_track("p"),
         );
     }
     format!(
         "SELECT t.id FROM local_tracks t INDEXED BY idx_local_tracks_year_id \
          WHERE {LIVE_TRACK_WALK}{} AND t.year BETWEEN ? AND ? ORDER BY random() LIMIT ?",
-        rule.on("t", "local_album_id"),
+        rule.on_track("t"),
     )
 }
