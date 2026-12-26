@@ -39,7 +39,9 @@ use droppedneedle_kernel::runtime_config::sections::LibraryManagement;
 
 use super::PublishError;
 use super::journal::{FileJournal, JournalKind, JournalReplacement, JournalWriter};
-use super::paths::{self, FileStat, ResolvedRoot, Root, RootKind, Sandbox};
+use super::paths::{
+    self, FileStat, ResolvedRoot, Root, RootKind, Sandbox, resolve_roots, resolve_roots_skipping,
+};
 use super::place::Seams;
 use super::publisher::durable;
 use crate::scan::fs::RECYCLE_BIN_DIRECTORY_NAME;
@@ -185,6 +187,12 @@ pub fn choose(
         unusable: Vec::new(),
     };
     for root in library {
+        if root.real.is_none() {
+            choice
+                .roots
+                .push(Root::recycle_of(&root.id, &root.configured));
+            continue;
+        }
         let own = root.configured.join(RECYCLE_BIN_DIRECTORY_NAME);
         let linked =
             std::fs::symlink_metadata(&own).is_ok_and(|meta| meta.file_type().is_symlink());
@@ -304,6 +312,10 @@ pub struct BinSource {
     /// The bin paths known to have their row, so a session that finds the
     /// marker reads the table once per path.
     recorded: Arc<Mutex<BTreeSet<String>>>,
+    /// Cold-path lock serializing first-time marker creation (`!has_marker` +
+    /// `Marking::Record`) and first process DB recording across concurrent
+    /// lock-free session preparations. Never taken on the steady-state hot path.
+    mark_lock: Arc<Mutex<()>>,
 }
 
 /// Whether a check of the configured bin may mark it.
@@ -361,7 +373,14 @@ impl BinSource {
             downloads,
             logged: Arc::default(),
             recorded: Arc::default(),
+            mark_lock: Arc::default(),
         }
+    }
+
+    /// Current saved revision of the Library Management settings section
+    /// (in-memory atomic/snapshot revision, no filesystem or SQLite I/O).
+    pub(crate) fn management_revision(&self) -> i64 {
+        self.management.revision()
     }
 
     /// The bins for `registry`'s roots now. Blocking: it resolves the
@@ -413,9 +432,37 @@ impl BinSource {
             return Ok(choice);
         };
         if has_marker(dir) {
-            if marking == Marking::Record {
-                self.record(path);
+            if marking == Marking::Compare || self.known_recorded(path) {
+                return Ok(choice);
             }
+            let _mark_guard = self
+                .mark_lock
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            self.record(path);
+            return Ok(choice);
+        }
+        if marking == Marking::Record {
+            let _mark_guard = self
+                .mark_lock
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            if has_marker(dir) {
+                self.record(path);
+                return Ok(choice);
+            }
+            let marked = self.marked(path).map_err(|error| {
+                tracing::warn!(%error, "the recycle bin's mark could not be read; removals and upgrades wait");
+                BinsUnknown::Unreachable
+            })?;
+            if marked || self.looks_unmounted(path, dir)? {
+                return Err(BinsUnknown::Unmarked);
+            }
+            if let Err(error) = mark_folder(dir) {
+                tracing::warn!(%error, "the recycle bin marker could not be written; removals and upgrades wait");
+                return Err(BinsUnknown::Unreachable);
+            }
+            self.record(path);
             return Ok(choice);
         }
         let marked = self.marked(path).map_err(|error| {
@@ -424,13 +471,6 @@ impl BinSource {
         })?;
         if marked || self.looks_unmounted(path, dir)? {
             return Err(BinsUnknown::Unmarked);
-        }
-        if marking == Marking::Record {
-            if let Err(error) = mark_folder(dir) {
-                tracing::warn!(%error, "the recycle bin marker could not be written; removals and upgrades wait");
-                return Err(BinsUnknown::Unreachable);
-            }
-            self.record(path);
         }
         Ok(choice)
     }
@@ -551,6 +591,10 @@ impl BinSource {
         let choice = choose(saved, &resolve_roots(&registry), &mut trees)
             .map_err(|_| AcceptFolderError::NotTheBin)?;
         let dir = configured_dir(&choice).ok_or(AcceptFolderError::NotTheBin)?;
+        let _mark_guard = self
+            .mark_lock
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
         if has_marker(dir) {
             return Ok(false);
         }
@@ -572,15 +616,28 @@ impl BinSource {
         &self,
         registry: &RootRegistry,
     ) -> Result<(Vec<Root>, Vec<String>), BinsUnknown> {
-        let resolved = resolve_roots(registry);
+        self.for_expiry_skipping(registry, &|_| false)
+    }
+
+    /// Like [`Self::for_expiry`], skipping `canonicalize` and bin inspection
+    /// for any library root where `skip(&root.path)` returns true (such as a
+    /// mount already isolated as wedged in `BlockingPool`).
+    pub fn for_expiry_skipping(
+        &self,
+        registry: &RootRegistry,
+        skip: &dyn Fn(&Path) -> bool,
+    ) -> Result<(Vec<Root>, Vec<String>), BinsUnknown> {
+        let resolved = resolve_roots_skipping(registry, skip);
         let downloads = (self.downloads)().ok_or(BinsUnknown::DownloadsUnread)?;
         let choice = self.read(&resolved, Some(&downloads), Marking::Compare)?;
         let left_out = paths::left_out(&resolved);
-        Ok(expiry_guard(
+        let library = library_roots(registry);
+        Ok(expiry_guard_skipping(
             choice.roots,
-            &library_roots(registry),
+            &library,
             &downloads,
             &left_out,
+            skip,
         ))
     }
 
@@ -733,16 +790,6 @@ fn write_marker(dir: &Path) -> std::io::Result<()> {
     std::fs::File::open(dir)?.sync_all()
 }
 
-/// Every saved root of `registry` with the real folder it resolves to now.
-/// Blocking: it reads the disk.
-fn resolve_roots(registry: &RootRegistry) -> Vec<ResolvedRoot> {
-    registry
-        .roots()
-        .iter()
-        .map(|root| ResolvedRoot::of(&root.id, &root.path))
-        .collect()
-}
-
 /// What is wrong with `choice`, in one line for the log.
 fn problems(choice: &BinChoice) -> Option<String> {
     let mut lines: Vec<String> = Vec::new();
@@ -875,12 +922,45 @@ pub fn expiry_guard(
     downloads: &[PathBuf],
     left_out: &[String],
 ) -> (Vec<Root>, Vec<String>) {
+    expiry_guard_skipping(bins, library, downloads, left_out, &|_| false)
+}
+
+fn expiry_guard_skipping(
+    bins: Vec<Root>,
+    library: &[Root],
+    downloads: &[PathBuf],
+    left_out: &[String],
+    skip: &dyn Fn(&Path) -> bool,
+) -> (Vec<Root>, Vec<String>) {
     let real = |path: &Path| resolve_existing(path).unwrap_or_else(|_| path.to_path_buf());
-    let real_library: Vec<PathBuf> = library.iter().map(|root| real(&root.dir)).collect();
+    let skipped_roots: BTreeSet<&str> = library
+        .iter()
+        .filter(|root| skip(&root.dir))
+        .map(|root| root.id.as_str())
+        .collect();
+    let real_library: Vec<PathBuf> = library
+        .iter()
+        .map(|root| {
+            if skipped_roots.contains(root.id.as_str()) {
+                root.dir.clone()
+            } else {
+                real(&root.dir)
+            }
+        })
+        .collect();
     let real_downloads: Vec<PathBuf> = downloads.iter().map(|tree| real(tree)).collect();
     let mut kept = Vec::new();
     let mut dropped = Vec::new();
     for bin in bins {
+        if matches!(&bin.kind, RootKind::Bin { serves: Some(root) } if skipped_roots.contains(root.as_str()))
+            || skip(&bin.dir)
+        {
+            dropped.push(format!(
+                "recycle bin expiry leaves recycle bin {} alone: its library folder is not responding",
+                bin.id
+            ));
+            continue;
+        }
         let dir = real(&bin.dir);
         let why = if dir.parent().is_none() {
             Some("is the filesystem root")

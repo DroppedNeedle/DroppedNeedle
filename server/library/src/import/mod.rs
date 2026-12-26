@@ -92,7 +92,7 @@ use super::matching::Release;
 use super::publish::import_staging::{
     copy_in, remove_staging, staging_needs_attention, staging_rel, staging_settled,
 };
-use super::publish::paths::{ResolvedRoot, left_out};
+use super::publish::paths::{left_out, resolve_roots_skipping};
 use super::publish::planner::{
     AlbumJoin, Capability, CopySeal, JoinedTrack, PlanBundle, PlanItem, PlanKind, Removal,
     RemoveItem, SealRecheck, SealedPreview,
@@ -506,14 +506,10 @@ impl Imports {
         let (prepared, replaced_snapshot) =
             self.collect_import_sources(import, initial_release, &registry, open_source)?;
         // A folder reached through a link into another takes no managed
-        // writes.
-        let left_out = left_out(
-            &registry
-                .roots()
-                .iter()
-                .map(|root| ResolvedRoot::of(&root.id, &root.path))
-                .collect::<Vec<_>>(),
-        );
+        // writes; skip any root already isolated as wedged in `io_pool`.
+        let left_out = left_out(&resolve_roots_skipping(&registry, &|path| {
+            self.core.io_pool.is_root_wedged(path)
+        }));
         let ctx_initial = ImportPlanContext {
             import,
             release: initial_release,
@@ -624,19 +620,20 @@ impl Imports {
             if let Some(local) = local {
                 // Hold the exclusive write lock across the local-twin check and
                 // publish so two concurrent uploads of one album never both land
-                // as local-only albums.
-                let mut cell = self
-                    .core
-                    .publish
-                    .write()
-                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                // as local-only albums, preparing the session lock-free first.
                 if crate::publish::session::switched_off(&self.core.live_registry()) {
                     tracing::info!("a landing waits: the library is switched off");
                     return Err(ImportError::LibraryOff);
                 }
-                cell.refresh(&registry, &self.core.root_dirs)
+                let opened = self
+                    .core
+                    .write_open_publish(&registry)
                     .map_err(store_fault)?;
-                let open = cell.open_ref().map_err(store_fault)?;
+                if crate::publish::session::switched_off(&self.core.live_registry()) {
+                    tracing::info!("a landing waits: the library is switched off");
+                    return Err(ImportError::LibraryOff);
+                }
+                let open = opened.guard.open_ref().map_err(store_fault)?;
                 let (lock_join, joined, folders) =
                     join_lookup.read(&self.db, "import.join_state")?;
                 if lock_join != join || joined != early_joined || folders != early_folders {
@@ -1175,14 +1172,11 @@ impl Imports {
             return Ok(());
         }
         {
-            let mut cell = self
+            let mut opened = self
                 .core
-                .publish
-                .write()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
-            cell.refresh(registry, &self.core.root_dirs)
+                .write_open_publish(registry)
                 .map_err(store_fault)?;
-            cell.retry_held().map_err(store_fault)?;
+            opened.guard.retry_held().map_err(store_fault)?;
         }
         let attention = self
             .db

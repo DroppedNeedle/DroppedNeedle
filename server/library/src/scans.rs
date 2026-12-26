@@ -293,16 +293,9 @@ impl Scans {
         // Open (or reopen) the publish cell under the new root set.
         // A reconcile failure here is a 409: the root is registered
         // but publishing stays closed until recovery passes.
-        {
-            let mut cell = self
-                .core
-                .publish
-                .write()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
-            let session = cell.session(&registry);
-            cell.refresh_to(session, &self.core.root_dirs)
-                .map_err(publish_error)?;
-        }
+        self.core
+            .write_open_publish(&registry)
+            .map_err(publish_error)?;
         Ok((root, revision))
     }
 

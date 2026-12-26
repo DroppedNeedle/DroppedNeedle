@@ -241,14 +241,8 @@ impl crate::publish::session::Publishing {
     /// Arm (or clear) a crash point on the open publisher, so a test can
     /// stop a publish part way as a killed process would. Tests only.
     pub fn arm_publish_crash(&self, point: Option<crate::publish::CrashPoint>) {
-        let registry = self.core.live_registry();
-        let mut cell = self
-            .core
-            .publish
-            .write()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        if cell.refresh(&registry, &self.core.root_dirs).is_ok()
-            && let Ok(open) = cell.open()
+        if let Ok(mut opened) = self.core.write_open_live_publish()
+            && let Ok(open) = opened.guard.open()
         {
             open.publisher.set_crash_point(point);
         }
@@ -257,14 +251,8 @@ impl crate::publish::session::Publishing {
     /// Make placement on the open publisher behave like a filesystem
     /// without one of its steps. Tests only.
     pub fn set_publish_seams(&self, seams: crate::publish::place::Seams) {
-        let registry = self.core.live_registry();
-        let mut cell = self
-            .core
-            .publish
-            .write()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        if cell.refresh(&registry, &self.core.root_dirs).is_ok()
-            && let Ok(open) = cell.open()
+        if let Ok(mut opened) = self.core.write_open_live_publish()
+            && let Ok(open) = opened.guard.open()
         {
             open.publisher.set_place_seams(seams);
         }
@@ -278,18 +266,54 @@ impl crate::publish::session::Publishing {
         before_place: Option<BeforePlace>,
         before_set_aside: Option<BeforePlace>,
     ) {
-        let registry = self.core.live_registry();
-        let mut cell = self
-            .core
-            .publish
-            .write()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        if cell.refresh(&registry, &self.core.root_dirs).is_ok()
-            && let Ok(open) = cell.open()
+        if let Ok(mut opened) = self.core.write_open_live_publish()
+            && let Ok(open) = opened.guard.open()
         {
             open.publisher.set_before_place(before_place);
             open.publisher.set_before_set_aside(before_set_aside);
         }
+    }
+}
+
+impl crate::wiring::LibraryCore {
+    /// Open `publish` for reading against `registry` and report whether the
+    /// sandbox holds `root_id` and its `bins_unknown` state. Tests only.
+    pub fn test_read_open_publish_state(
+        &self,
+        registry: &RootRegistry,
+        root_id: &str,
+    ) -> Result<(bool, Option<crate::publish::bin::BinsUnknown>), PublishError> {
+        let cell = self.read_open_publish(registry)?;
+        let open = cell.open_ref()?;
+        Ok((
+            open.sandbox.root_dir(root_id).is_ok(),
+            open.sandbox.bins_unknown(),
+        ))
+    }
+
+    /// Non-blocking `try_read_open_publish` returning whether a guard was
+    /// acquired. Tests only.
+    pub fn test_try_read_open_publish(
+        &self,
+        registry: &RootRegistry,
+    ) -> Result<bool, PublishError> {
+        Ok(self.try_read_open_publish(registry)?.is_some())
+    }
+
+    /// Whether the currently open `PublishCell` sandbox contains `root_id`,
+    /// without triggering a refresh. Tests only.
+    pub fn test_open_publish_has_root(&self, root_id: &str) -> bool {
+        let cell = self
+            .publish
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        cell.open_ref()
+            .is_ok_and(|open| open.sandbox.root_dir(root_id).is_ok())
+    }
+
+    /// Access the shared root-scoped blocking pool. Tests only.
+    pub fn test_io_pool(&self) -> &crate::scan::pool::BlockingPool {
+        &self.io_pool
     }
 }
 

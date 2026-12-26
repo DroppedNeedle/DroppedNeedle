@@ -618,25 +618,18 @@ impl Publishing {
     /// One publish maintenance tick: purge expired operation
     /// snapshots plus expired preview seals. Returns snapshots purged.
     pub fn publish_tick(&self) -> Result<usize, PublishError> {
-        let mut cell = self
-            .core
-            .publish
-            .write()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        let registry = self.core.live_registry();
+        let mut opened = self.core.write_open_live_publish()?;
         // Reconcile-on-reopen (and the retry of held bundles) can resume
         // renames. Held bundles wait while the library is switched off.
-        let session = cell.session(&registry);
-        let reopen = cell.needs_refresh(&session);
-        let retry =
-            !reopen && !crate::publish::session::switched_off(&registry) && cell.has_held()?;
-        cell.refresh_to(session, &self.core.root_dirs)?;
+        let retry = !opened.reopened
+            && !crate::publish::session::switched_off(&opened.registry)
+            && opened.guard.has_held()?;
         if retry {
-            cell.retry_held()?;
+            opened.guard.retry_held()?;
         }
         // Each step is a short background write, never held back while
         // the WAL is full, so the cell is not held for long.
-        let purged = match cell.cell.as_ref() {
+        let purged = match opened.guard.cell.as_ref() {
             Some(_) => {
                 let purged = snapshots::purge_expired(&self.db, self.core.clock.today_day())?;
                 // Generated files a preview planned (covers, lyrics) wait in
@@ -651,7 +644,7 @@ impl Publishing {
             }
             None => 0,
         };
-        drop(cell);
+        drop(opened);
         // Outside the cell: the undo folder's own lock keeps the sweep off
         // a copy whose reference is still being written.
         let management_freed =
@@ -724,23 +717,38 @@ impl Publishing {
         pass: &ExpiryPass,
         go_on: &dyn Fn() -> bool,
     ) -> Result<ExpiryReport, PublishError> {
-        let report = expiry::expire(
+        let report = expiry::expire_prepared(
             &self.db,
             pass,
             &self.expiry,
-            // Asked again under each hold of the publish lock: a library
-            // switched off meanwhile stops the pass there.
             &|| {
                 if self.core.switched_off() {
                     return None;
                 }
                 self.expiry_sandbox()
             },
-            || {
-                self.core
+            // Prepare `expiry_sandbox()` completely outside `publish.write()`,
+            // then re-check settings revisions under the lock so a library
+            // switched off or edited while waiting stops or refreshes cleanly.
+            || loop {
+                let lib_rev = self.settings.library.revision();
+                let mgmt_rev = self.core.bins.management_revision();
+                if self.core.switched_off() {
+                    return None;
+                }
+                let sandbox = self.expiry_sandbox()?;
+                let guard = self
+                    .core
                     .publish
                     .write()
-                    .unwrap_or_else(PoisonError::into_inner)
+                    .unwrap_or_else(PoisonError::into_inner);
+                if self.settings.library.revision() != lib_rev
+                    || self.core.bins.management_revision() != mgmt_rev
+                {
+                    drop(guard);
+                    continue;
+                }
+                return Some((sandbox, guard));
             },
             go_on,
         )?;
@@ -765,7 +773,11 @@ impl Publishing {
     pub fn expiry_sandbox(&self) -> Option<Sandbox> {
         let library = self.settings.library.read()?;
         let registry = super::settings::registry_from(&library);
-        let (bins, dropped) = match self.core.bins.for_expiry(&registry) {
+        let (bins, dropped) = match self
+            .core
+            .bins
+            .for_expiry_skipping(&registry, &|path| self.core.io_pool.is_root_wedged(path))
+        {
             Ok(found) => found,
             Err(cause) => {
                 self.expiry.note(

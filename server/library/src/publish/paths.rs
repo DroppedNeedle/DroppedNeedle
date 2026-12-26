@@ -613,6 +613,44 @@ impl ResolvedRoot {
     }
 }
 
+/// Every saved root of `registry` with the real folder it resolves to now.
+/// Blocking: it reads the disk.
+pub(crate) fn resolve_roots(registry: &crate::scan::roots::RootRegistry) -> Vec<ResolvedRoot> {
+    resolve_roots_skipping(registry, &|_| false)
+}
+
+/// Every saved root of `registry` with the real folder it resolves to now,
+/// skipping `std::fs::canonicalize` for any root path where `skip(path)` is
+/// true (returning `real: None` without touching a wedged mount).
+pub(crate) fn resolve_roots_skipping(
+    registry: &crate::scan::roots::RootRegistry,
+    skip: &dyn Fn(&Path) -> bool,
+) -> Vec<ResolvedRoot> {
+    resolve_library_roots(registry.roots(), skip)
+}
+
+/// Resolve each configured root in `roots`, skipping paths where `skip(path)`
+/// returns true.
+pub(crate) fn resolve_library_roots(
+    roots: &[crate::scan::roots::LibraryRoot],
+    skip: &dyn Fn(&Path) -> bool,
+) -> Vec<ResolvedRoot> {
+    roots
+        .iter()
+        .map(|root| {
+            if skip(&root.path) {
+                ResolvedRoot {
+                    id: root.id.clone(),
+                    configured: root.path.clone(),
+                    real: None,
+                }
+            } else {
+                ResolvedRoot::of(&root.id, &root.path)
+            }
+        })
+        .collect()
+}
+
 /// The roots that take no managed writes: each one reached through a link
 /// (its real folder is not its configured path) whose real folder is,
 /// holds or sits inside another root's. Through both ids, two catalogs

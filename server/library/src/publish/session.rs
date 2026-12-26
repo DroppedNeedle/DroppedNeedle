@@ -13,9 +13,8 @@ use std::sync::Arc;
 
 use crate::adapters::FsSpaceProbe;
 use crate::management::models::JobMode;
-use crate::publish::bin::BinSource;
 use crate::publish::journal::{JournalState, JournalStore};
-use crate::publish::paths::{ResolvedRoot, Root, left_out};
+use crate::publish::paths::{ResolvedRoot, Root, left_out, resolve_roots};
 use crate::publish::planner::{
     Capability, CollisionGate, DiskPreflight, FileFingerprint, GeneratedOutput, PlanBundle,
     PlanItem, PlanKind, STAGED_HEADROOM_BYTES, SealRecheck, SealedPreview,
@@ -30,7 +29,7 @@ use crate::scan::roots::RootRegistry;
 use crate::service::ServiceError;
 use crate::tags::AudioFormat;
 use crate::tags::TrackFile;
-use crate::wiring::RootDirs;
+use crate::wiring::{ApplyPrepared, RootDirs};
 use droppedneedle_kernel::clock::Clock;
 use droppedneedle_kernel::db::{CancelFlag, Db, DbError, Lane};
 use droppedneedle_kernel::jobs::queue::JobQueue;
@@ -86,6 +85,33 @@ pub(crate) struct SessionRoots {
 }
 
 impl SessionRoots {
+    /// Build a session snapshot from already-resolved roots, `left_out` ids,
+    /// and resolved recycle bins (computed lock-free outside `PublishCell`).
+    pub(crate) fn build(
+        registry: &RootRegistry,
+        resolved: Vec<ResolvedRoot>,
+        left_out: &[String],
+        bins: Result<Vec<Root>, crate::publish::bin::BinsUnknown>,
+    ) -> Self {
+        let kept = |root: &Root| !left_out.contains(&root.id);
+        Self {
+            library: PublishCell::root_dirs(registry)
+                .into_iter()
+                .filter(kept)
+                .collect(),
+            remove_only: PublishCell::remove_only_dirs(registry)
+                .into_iter()
+                .filter(kept)
+                .collect(),
+            resolved: resolved
+                .into_iter()
+                .filter(|root| !left_out.contains(&root.id))
+                .map(|root| (root.id, root.real))
+                .collect(),
+            bins,
+        }
+    }
+
     pub(crate) fn is_empty(&self) -> bool {
         self.library.is_empty() && self.remove_only.is_empty()
     }
@@ -93,14 +119,14 @@ impl SessionRoots {
 
 /// Publish state. Empty until the first usable root is configured;
 /// reopened (with reconciliation) whenever the usable roots or the
-/// recycle bins change. One mutex serializes publishes against reopens.
-/// No read or write closure takes that mutex, so holding it across a
-/// database call cannot deadlock the lane.
+/// recycle bins change. Session preparation (`resolve_roots`, recycle-bin
+/// checks/marking) runs lock-free on [`crate::wiring::LibraryCore`] before
+/// acquiring this cell's `RwLock`. No database read or write closure takes
+/// that lock, so holding it across a database call cannot deadlock the lane.
 pub struct PublishCell {
     db: Db,
     /// Wall time for the publisher and its recovery.
     clock: Arc<dyn Clock>,
-    bins: BinSource,
     /// The jobs table a commit queues its follow-up work on.
     jobs: JobQueue,
     /// The undo folder each publisher keeps before-states in.
@@ -116,9 +142,10 @@ pub struct PublishCell {
     track_retargeter: Arc<dyn crate::corrections::continuation::TrackRetargeter>,
     pub(crate) cell: Option<OpenPublish>,
     placement: RootPlacement,
-    /// The roots last left out of the session, so each change is logged
-    /// once.
-    left_out: std::sync::Mutex<Vec<String>>,
+    /// Monotonic `(registry_epoch, management_rev)` of the last session
+    /// installed into `cell`, preventing stale lock-free preparations from
+    /// downgrading a newer session.
+    applied_revs: Option<(u64, i64)>,
     /// The (bundle, root) pairs recovery last found waiting for their
     /// library folder, so each change is logged once.
     waiting: BTreeSet<(String, String)>,
@@ -432,36 +459,24 @@ fn cleared(path: &std::path::Path) -> bool {
     gone(path) && path.parent().is_some_and(|folder| folder.is_dir())
 }
 
-/// Every saved root with the real folder it resolves to now. Blocking: it
-/// reads the disk.
-fn resolve_roots(registry: &RootRegistry) -> Vec<ResolvedRoot> {
-    registry
-        .roots()
-        .iter()
-        .map(|root| ResolvedRoot::of(&root.id, &root.path))
-        .collect()
-}
-
-/// The saved roots that take no file changes now, as [`left_out`] decides
-/// over the folders they resolve to. Blocking: it reads the disk.
 /// Whether the library-wide switch is off while folders are set. With no
 /// folder nothing can be written anyway, and other answers say why.
 pub(crate) fn switched_off(registry: &RootRegistry) -> bool {
     !registry.enabled() && !registry.roots().is_empty()
 }
 
+/// The saved roots that take no file changes now, as [`left_out`] decides
+/// over the folders they resolve to. Blocking: it reads the disk.
 pub(crate) fn left_out_now(registry: &RootRegistry) -> Vec<String> {
     left_out(&resolve_roots(registry))
 }
 
 impl PublishCell {
-    /// An unopened cell over the application database, taking its
-    /// recycle bins from `bins` and queueing a commit's follow-up work on
-    /// `jobs`, with before-states kept in `blobs`.
+    /// An unopened cell over the application database, queueing a commit's
+    /// follow-up work on `jobs`, with before-states kept in `blobs`.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn new(
         db: Db,
-        bins: BinSource,
         jobs: JobQueue,
         clock: Arc<dyn Clock>,
         blobs: BlobStore,
@@ -473,7 +488,6 @@ impl PublishCell {
         Self {
             db,
             clock,
-            bins,
             jobs,
             blobs,
             watcher_sync,
@@ -482,7 +496,7 @@ impl PublishCell {
             track_retargeter,
             cell: None,
             placement: RootPlacement::default(),
-            left_out: std::sync::Mutex::default(),
+            applied_revs: None,
             waiting: BTreeSet::new(),
         }
     }
@@ -611,55 +625,25 @@ impl PublishCell {
             .collect()
     }
 
-    /// The roots and bins a session would open over now. The roots and
-    /// bins are resolved here, once per call. A root [`left_out`] names
-    /// takes no managed writes.
-    pub(crate) fn session(&self, registry: &RootRegistry) -> SessionRoots {
-        let resolved = resolve_roots(registry);
-        let left_out = left_out(&resolved);
-        self.log_left_out(&left_out);
-        let bins = self.bins.current_over(&resolved).map(|choice| choice.roots);
-        let kept = |root: &Root| !left_out.contains(&root.id);
-        SessionRoots {
-            library: Self::root_dirs(registry).into_iter().filter(kept).collect(),
-            remove_only: Self::remove_only_dirs(registry)
-                .into_iter()
-                .filter(kept)
-                .collect(),
-            resolved: resolved
-                .into_iter()
-                .filter(|root| !left_out.contains(&root.id))
-                .map(|root| (root.id, root.real))
-                .collect(),
-            bins,
+    /// True when the cell already matches `session` (closed if `session` is
+    /// empty, or open over an equal `SessionRoots`).
+    pub(crate) fn matches_session(&self, session: &SessionRoots) -> bool {
+        if session.is_empty() {
+            self.cell.is_none()
+        } else {
+            self.cell.as_ref().map(|open| &open.session) == Some(session)
         }
     }
 
-    fn log_left_out(&self, ids: &[String]) {
-        let mut logged = self
-            .left_out
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        if logged.as_slice() == ids {
-            return;
-        }
-        if !ids.is_empty() {
-            tracing::warn!(
-                roots = ids.join(", "),
-                "library folders reached through a link into another library folder take no file changes"
-            );
-        }
-        *logged = ids.to_vec();
+    pub(crate) fn applied_revs(&self) -> Option<(u64, i64)> {
+        self.applied_revs
     }
 
-    /// [`Self::refresh_to`] the session `registry` calls for now.
-    pub(crate) fn refresh(
-        &mut self,
-        registry: &RootRegistry,
-        space_roots: &RootDirs,
-    ) -> Result<Vec<crate::publish::recovery::BundleRecovery>, PublishError> {
-        let session = self.session(registry);
-        self.refresh_to(session, space_roots)
+    pub(crate) fn merge_applied_revs(&mut self, revs: (u64, i64)) {
+        self.applied_revs = Some(match self.applied_revs {
+            Some(applied) => (applied.0.max(revs.0), applied.1.max(revs.1)),
+            None => revs,
+        });
     }
 
     /// Reconcile and (re)open when `session` differs from the open one:
@@ -875,68 +859,97 @@ impl crate::wiring::LibraryCore {
         bytes: &mut Option<Vec<u8>>,
         terms: impl FnOnce() -> crate::publish::publisher::AddTerms<'a>,
     ) -> Option<Result<AddedPluginFile, PluginFileRefusal>> {
+        use std::sync::atomic::Ordering;
         let _root_guard = self.root_activity.enter_publish([first.to_owned()]);
-        let mut cell = match self.publish.try_write() {
-            Ok(cell) => cell,
-            Err(std::sync::TryLockError::Poisoned(poisoned)) => poisoned.into_inner(),
+        // Fast contention pre-check before lock-free session preparation.
+        match self.publish.try_write() {
+            Ok(cell) => drop(cell),
+            Err(std::sync::TryLockError::Poisoned(poisoned)) => drop(poisoned.into_inner()),
             Err(std::sync::TryLockError::WouldBlock) => return None,
-        };
-        let registry = self.refresh_registry();
-        // The registry leaves out a root it cannot use; the plugin's file
-        // never goes to the one after it instead.
-        match registry.roots().first() {
-            Some(root) if root.id == first => {
-                if root.policy == EffectivePolicy::Excluded {
-                    return Some(Err(PluginFileRefusal::FolderUnusable(
-                        "the first library folder is excluded from the library",
-                    )));
+        }
+        let terms = terms();
+        loop {
+            if terms.cancelled.load(Ordering::SeqCst) {
+                return Some(Err(PluginFileRefusal::Cancelled));
+            }
+            let lib_rev = self.library.revision();
+            let registry = self.refresh_registry();
+            // The registry leaves out a root it cannot use; the plugin's file
+            // never goes to the one after it instead.
+            match registry.roots().first() {
+                Some(root) if root.id == first => {
+                    if root.policy == EffectivePolicy::Excluded {
+                        return Some(Err(PluginFileRefusal::FolderUnusable(
+                            "the first library folder is excluded from the library",
+                        )));
+                    }
+                    if root.policy_for(&root.path.join(relative_path)) == EffectivePolicy::Excluded
+                    {
+                        return Some(Err(PluginFileRefusal::FolderUnusable(
+                            "that path is excluded from the library by a path rule",
+                        )));
+                    }
                 }
-                if root.policy_for(&root.path.join(relative_path)) == EffectivePolicy::Excluded {
+                _ => {
                     return Some(Err(PluginFileRefusal::FolderUnusable(
-                        "that path is excluded from the library by a path rule",
+                        "the first library folder isn't usable; check it in the library settings",
                     )));
                 }
             }
-            _ => {
+            if switched_off(&registry) {
                 return Some(Err(PluginFileRefusal::FolderUnusable(
-                    "the first library folder isn't usable; check it in the library settings",
+                    "the library is switched off; try again once it is on",
                 )));
             }
+            let prep = self.prepare_session(&registry);
+            let mut cell = match self.publish.try_write() {
+                Ok(cell) => cell,
+                Err(std::sync::TryLockError::Poisoned(poisoned)) => poisoned.into_inner(),
+                Err(std::sync::TryLockError::WouldBlock) => return None,
+            };
+            if self.library.revision() != lib_rev || self.bins.management_revision() != prep.revs.1
+            {
+                drop(cell);
+                if std::time::Instant::now() >= terms.deadline {
+                    return Some(Err(PluginFileRefusal::Busy));
+                }
+                continue;
+            }
+            match self.apply_prepared_session(&mut cell, &prep) {
+                Ok(ApplyPrepared::Matched | ApplyPrepared::Installed { .. }) => {}
+                Ok(ApplyPrepared::Stale) => {
+                    drop(cell);
+                    if std::time::Instant::now() >= terms.deadline {
+                        return Some(Err(PluginFileRefusal::Busy));
+                    }
+                    continue;
+                }
+                Err(error) => return Some(Err(PluginFileRefusal::Publish(error))),
+            }
+            if terms.cancelled.load(Ordering::SeqCst) {
+                return Some(Err(PluginFileRefusal::Cancelled));
+            }
+            let bytes = bytes.take()?;
+            return Some(self.publish_plugin_file(
+                &mut cell,
+                &registry,
+                (plugin, relative_path, first),
+                bytes,
+                terms,
+            ));
         }
-        if switched_off(&registry) {
-            return Some(Err(PluginFileRefusal::FolderUnusable(
-                "the library is switched off; try again once it is on",
-            )));
-        }
-        let session = cell.session(&registry);
-        let terms = terms();
-        if terms.cancelled.load(std::sync::atomic::Ordering::SeqCst) {
-            return Some(Err(PluginFileRefusal::Cancelled));
-        }
-        let bytes = bytes.take()?;
-        Some(self.publish_plugin_file(
-            &mut cell,
-            session,
-            &registry,
-            (plugin, relative_path, first),
-            bytes,
-            terms,
-        ))
     }
 
     /// Publish the plugin's file under the cell the caller holds. `file` is the plugin, the path and the root id.
     fn publish_plugin_file(
         &self,
         cell: &mut PublishCell,
-        session: SessionRoots,
         registry: &RootRegistry,
         (plugin, relative_path, first): (&str, &str, &str),
         bytes: Vec<u8>,
         terms: crate::publish::publisher::AddTerms<'_>,
     ) -> Result<AddedPluginFile, PluginFileRefusal> {
         use crate::publish::add::{Added, AddedFile, Origin};
-        cell.refresh_to(session, &self.root_dirs)
-            .map_err(PluginFileRefusal::Publish)?;
         let unusable = PluginFileRefusal::FolderUnusable(
             "the library folder is reached through a link into another library folder",
         );
@@ -1351,17 +1364,18 @@ impl Publishing {
         // runs off the async runtime.
         let core = self.core.clone();
         let recovered = tokio::task::spawn_blocking(move || {
-            let registry = core.live_registry();
-            let mut cell = core
-                .publish
-                .write()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
-            let recoveries = cell
-                .refresh(&registry, &core.root_dirs)
-                .unwrap_or_else(|error| {
+            let (cell, registry, recoveries) = match core.write_open_live_publish() {
+                Ok(opened) => (opened.guard, opened.registry, opened.recoveries),
+                Err(error) => {
                     tracing::error!(%error, "publish recovery did not run; managed writes stay closed");
-                    Vec::new()
-                });
+                    let registry = core.live_registry();
+                    let cell = core
+                        .publish
+                        .write()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner());
+                    (cell, registry, Vec::new())
+                }
+            };
             // Copies an interrupted download import left in the hidden
             // import folders, once no bundle still waits on them.
             let roots: Vec<PathBuf> = registry
@@ -2126,18 +2140,9 @@ impl Publishing {
     /// way is finished or unwound before anyone asks how it ended.
     /// Blocking.
     pub(crate) fn settle_publishes(&self) -> Result<(), PublishError> {
-        let mut cell = self
-            .core
-            .publish
-            .write()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        let registry = self.core.live_registry();
-        let session = cell.session(&registry);
-        let reopen = cell.needs_refresh(&session);
-        let retry = !reopen && cell.has_held()?;
-        cell.refresh_to(session, &self.core.root_dirs)?;
-        if retry {
-            cell.retry_held()?;
+        let mut opened = self.core.write_open_live_publish()?;
+        if !opened.reopened && opened.guard.has_held()? {
+            opened.guard.retry_held()?;
         }
         Ok(())
     }
@@ -2158,17 +2163,11 @@ impl Publishing {
         &self,
         root_id: &str,
     ) -> Result<Option<PlacementCheck>, PublishError> {
-        // The roots are read under the lock, so a probe waiting out a
-        // write runs against the folders saved when it gets its turn.
-        let mut cell = self
-            .core
-            .publish
-            .write()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        let registry = self.core.live_registry();
-        let session = cell.session(&registry);
-        cell.refresh_to(session, &self.core.root_dirs)?;
-        cell.recheck_placement(root_id)
+        // `write_open_live_publish` prepares lock-free and re-checks saved
+        // settings under the write lock, so a probe waiting out a write still
+        // runs against the folders saved when it gets its turn.
+        let opened = self.core.write_open_live_publish()?;
+        opened.guard.recheck_placement(root_id)
     }
 
     /// Take `targets` out of the library and their files to the recycle

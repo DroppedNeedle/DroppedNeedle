@@ -1610,7 +1610,7 @@ const WARM_ENQUEUE: &str =
 const COVER_FLIGHT: &str =
     "a cover fetch that still lands in the cache when its request stops waiting";
 const COVER_INDEX_LOAD: &str = "the cover cache index load a library view starts once, so the view never waits on the disk; its file work logs its own failure";
-const SCAN_WALK: &str = "scan walk tasks, owned and joined by the scan's drive";
+const ROOT_IO_BOUNDED: &str = "per-root bounded blocking I/O; releases its worker permit on timeout or drop while fencing the root path until the OS call returns";
 const TRANSCODE: &str = "ffmpeg's output pump and stderr reader, bound to one transcode";
 const PLUGIN_EVENTS: &str = "plugin event deliveries, each bounded by its call timeout";
 const PLUGIN_REPLACED: &str =
@@ -1645,7 +1645,6 @@ const SPAWN_SITES: &[(&str, usize, &str)] = &[
     ("catalog/src/metadata/discovery.rs", 1, CATALOG_WARM),
     ("catalog/src/metadata/search.rs", 1, CATALOG_WARM),
     ("library/src/scan/roots.rs", 1, FOLDER_LISTING),
-    ("library/src/scan/walk.rs", 3, SCAN_WALK),
     ("media/src/playback/listening_routes.rs", 1, PREFS_SAVE),
     ("media/src/stream/transcode.rs", 2, TRANSCODE),
     ("plugins/src/capabilities/events.rs", 2, PLUGIN_EVENTS),
@@ -1669,6 +1668,7 @@ const DETACHED_BLOCKING_SITES: &[(&str, usize, &str)] = &[
     ("acquire/src/setup_folders/mod.rs", 1, SETUP_FOLDER_LOOK),
     ("catalog/src/local/store.rs", 1, CATALOG_LONG_READ),
     ("kernel/src/disk.rs", 1, DISK_WATCH_READ),
+    ("library/src/scan/pool.rs", 1, ROOT_IO_BOUNDED),
     ("src/admin/support.rs", 1, BUNDLE_READS),
     ("src/middleware.rs", 1, FAULT_SPACE),
 ];

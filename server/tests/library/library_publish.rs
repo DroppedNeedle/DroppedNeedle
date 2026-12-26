@@ -14943,3 +14943,678 @@ async fn management_apply_scan_unsettled_written_roots_respects_source_stat_fres
         }
     }
 }
+
+#[test]
+fn publish_cell_prepare_session_does_not_hold_publish_rwlock() {
+    use droppedneedle_kernel::runtime_config::sections::LibraryManagement;
+    use droppedneedle_library::wiring::{
+        LibraryCore, LibraryPorts, LibrarySetup, NoopTrackRetargeter,
+    };
+    use droppedneedle_providers::Providers;
+    use std::sync::{Arc, mpsc};
+
+    let fix = fixture("publish-lock-free-prep");
+    let bin_dir = fix.dir.join("configured-bin");
+    std::fs::create_dir_all(&bin_dir).unwrap();
+    let db = restart(&fix);
+
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let mut config = droppedneedle_kernel::config::AppConfig::with_root(0, &fix.dir);
+    config.library_db_path = fix.db_path.clone();
+    let platform = runtime.block_on(
+        crate::common::TestPlatform::on(&db, &fix.dir)
+            .config(config)
+            .clock(Arc::new(ManualClock::at(60 * 86_400_000)))
+            .build(),
+    );
+    let bin_path_str = bin_dir.to_string_lossy().into_owned();
+    platform
+        .settings
+        .update_blocking::<LibraryManagement, String, _>(
+            DurableLane::Foreground,
+            move |mut stored| {
+                stored.recycle_bin_path = bin_path_str;
+                Ok(stored)
+            },
+        )
+        .unwrap();
+
+    // Gate DownloadTrees with a deterministic channel barrier so we can observe
+    // whether `PublishCell`'s global RwLock is held during session preparation.
+    let (entered_tx, entered_rx) = mpsc::channel::<()>();
+    let (release_tx, release_rx) = mpsc::channel::<()>();
+    let release_rx = Arc::new(std::sync::Mutex::new(release_rx));
+    let gate_enabled = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let gate_enabled_cb = Arc::clone(&gate_enabled);
+    let downloads: publish::bin::DownloadTrees = Arc::new(move || {
+        if gate_enabled_cb.load(std::sync::atomic::Ordering::SeqCst) {
+            let _ = entered_tx.send(());
+            let _ = release_rx.lock().unwrap().recv();
+        }
+        Some(Vec::new())
+    });
+
+    let queue = JobQueue::new(db.clone(), Arc::new(SystemClock));
+    let core = LibraryCore::build(
+        &platform,
+        queue.clone(),
+        downloads,
+        Arc::new(NoopTrackRetargeter),
+    )
+    .unwrap();
+    let mut outbound = crate::common::closed_outbound();
+    outbound.identify_providers = droppedneedle::bootstrap::Port::given(Arc::new(
+        droppedneedle_library::test_support::FakeProviders::default(),
+    ));
+    outbound.contribution_providers = droppedneedle::bootstrap::Port::given(
+        crate::common::library::ScriptedContrib::default().providers(),
+    );
+    let providers = Arc::new(Providers::unpaced(Arc::new(
+        droppedneedle_providers::test_support::ScriptedWire::new(),
+    )));
+    let mb_source = providers.musicbrainz.live_source(platform.settings.live());
+    let endpoints = outbound.library(&providers, mb_source.clone(), platform.clock.clone());
+    let setup = LibrarySetup::build(
+        &platform,
+        providers,
+        mb_source,
+        queue,
+        endpoints,
+        LibraryPorts {
+            enrichment: Arc::new(crate::common::library::NoEnrichment::over(&platform)),
+            scan_completed: Arc::new(|| {}),
+            core,
+        },
+    )
+    .unwrap();
+
+    setup
+        .scans
+        .add_root(
+            Some("music".to_owned()),
+            fix.dir.join("music").to_string_lossy().into_owned(),
+            droppedneedle_library::scan::EffectivePolicy::Automatic,
+        )
+        .unwrap();
+
+    // Enable the barrier and trigger `publish_tick` on a worker thread.
+    gate_enabled.store(true, std::sync::atomic::Ordering::SeqCst);
+    let publishing = setup.publishing.clone();
+    let worker = std::thread::spawn(move || publishing.publish_tick());
+
+    entered_rx
+        .recv_timeout(std::time::Duration::from_secs(5))
+        .expect("worker entered DownloadTrees during session prep");
+
+    // While session preparation is paused in FS/settings work, the global
+    // `publish` RwLock must NOT be held for reading OR writing.
+    let read_unblocked = setup.publish.try_read().is_ok();
+    let write_unblocked = setup.publish.try_write().is_ok();
+
+    let _ = release_tx.send(());
+    worker.join().unwrap().unwrap();
+
+    assert!(
+        read_unblocked && write_unblocked,
+        "PublishCell RwLock must not be held during session preparation (read_unblocked={read_unblocked}, write_unblocked={write_unblocked})"
+    );
+}
+
+#[test]
+fn publish_cell_try_read_contention_toctou_non_downgrade_and_erofs_marker() {
+    use droppedneedle_kernel::runtime_config::secret_sections::{
+        IdentificationPolicy, LibraryRoot as StoredRoot, TypedLibrary,
+    };
+    use droppedneedle_kernel::runtime_config::sections::LibraryManagement;
+    use droppedneedle_library::publish::session::PluginFileRefusal;
+    use droppedneedle_library::wiring::{
+        LibraryCore, LibraryPorts, LibrarySetup, NoopTrackRetargeter,
+    };
+    use droppedneedle_providers::Providers;
+    use std::sync::{
+        Arc,
+        atomic::{AtomicBool, AtomicUsize, Ordering},
+        mpsc,
+    };
+
+    let fix = fixture("publish-toctou-and-erofs");
+    let bin_dir = fix.dir.join("configured-bin");
+    let music2_dir = fix.dir.join("music2");
+    let music3_dir = fix.dir.join("music3");
+    std::fs::create_dir_all(&bin_dir).unwrap();
+    std::fs::create_dir_all(&music2_dir).unwrap();
+    std::fs::create_dir_all(&music3_dir).unwrap();
+    let db = restart(&fix);
+
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let mut config = droppedneedle_kernel::config::AppConfig::with_root(0, &fix.dir);
+    config.library_db_path = fix.db_path.clone();
+    let platform = runtime.block_on(
+        crate::common::TestPlatform::on(&db, &fix.dir)
+            .config(config)
+            .clock(Arc::new(ManualClock::at(60 * 86_400_000)))
+            .build(),
+    );
+    let bin_path_str = bin_dir.to_string_lossy().into_owned();
+    platform
+        .settings
+        .update_blocking::<LibraryManagement, String, _>(
+            DurableLane::Foreground,
+            move |mut stored| {
+                stored.recycle_bin_path = bin_path_str;
+                Ok(stored)
+            },
+        )
+        .unwrap();
+
+    let download_calls = Arc::new(AtomicUsize::new(0));
+    let pause_once = Arc::new(AtomicBool::new(false));
+    let (entered_tx, entered_rx) = mpsc::channel::<()>();
+    let (release_tx, release_rx) = mpsc::channel::<()>();
+    let release_rx = Arc::new(std::sync::Mutex::new(release_rx));
+    let download_calls_cb = Arc::clone(&download_calls);
+    let pause_once_cb = Arc::clone(&pause_once);
+    let downloads: publish::bin::DownloadTrees = Arc::new(move || {
+        download_calls_cb.fetch_add(1, Ordering::SeqCst);
+        if pause_once_cb.swap(false, Ordering::SeqCst) {
+            let _ = entered_tx.send(());
+            let _ = release_rx.lock().unwrap().recv();
+        }
+        Some(Vec::new())
+    });
+
+    let queue = JobQueue::new(db.clone(), Arc::new(SystemClock));
+    let core = LibraryCore::build(
+        &platform,
+        queue.clone(),
+        downloads,
+        Arc::new(NoopTrackRetargeter),
+    )
+    .unwrap();
+    let mut outbound = crate::common::closed_outbound();
+    outbound.identify_providers = droppedneedle::bootstrap::Port::given(Arc::new(
+        droppedneedle_library::test_support::FakeProviders::default(),
+    ));
+    outbound.contribution_providers = droppedneedle::bootstrap::Port::given(
+        crate::common::library::ScriptedContrib::default().providers(),
+    );
+    let providers = Arc::new(Providers::unpaced(Arc::new(
+        droppedneedle_providers::test_support::ScriptedWire::new(),
+    )));
+    let mb_source = providers.musicbrainz.live_source(platform.settings.live());
+    let endpoints = outbound.library(&providers, mb_source.clone(), platform.clock.clone());
+    let setup = LibrarySetup::build(
+        &platform,
+        providers,
+        mb_source,
+        queue,
+        endpoints,
+        LibraryPorts {
+            enrichment: Arc::new(crate::common::library::NoEnrichment::over(&platform)),
+            scan_completed: Arc::new(|| {}),
+            core,
+        },
+    )
+    .unwrap();
+
+    // 0. Unopened cell rejects stale `reg_v0` once `reg_v1` is live (refreshed only).
+    let reg_v0 = setup.core.live_registry();
+    let music_path = fix.dir.join("music").to_string_lossy().into_owned();
+    platform
+        .settings
+        .update_secret_blocking::<TypedLibrary, String, _>(move |stored| {
+            let mut settings = stored.into_inner();
+            settings.library_roots.push(StoredRoot {
+                id: "music".to_owned(),
+                path: music_path,
+                label: "music".to_owned(),
+                policy: IdentificationPolicy::Automatic,
+                rules: Vec::new(),
+            });
+            Ok(settings)
+        })
+        .unwrap();
+    let reg_v1 = setup.core.refresh_registry();
+    assert!(
+        !setup.core.test_try_read_open_publish(&reg_v0).unwrap(),
+        "try_read_open_publish must reject stale reg_v0 on an unopened cell"
+    );
+    assert!(
+        !setup.core.test_open_publish_has_root("music"),
+        "cell stays unopened after stale try_read_open_publish"
+    );
+    let (opened_music, _) = setup
+        .core
+        .test_read_open_publish_state(&reg_v0, "music")
+        .unwrap();
+    assert!(
+        opened_music,
+        "read_open_publish(&reg_v0) must converge forward onto live reg_v1"
+    );
+
+    // 2. Fast contention check in `try_read_open_publish`: while a writer holds
+    //    `setup.publish.write()`, `try_read_open_publish` returns `Ok(None)`
+    //    immediately with ZERO `DownloadTrees` / `prepare_session` invocations.
+    {
+        let _write_guard = setup.publish.write().unwrap();
+        let calls_before = download_calls.load(Ordering::SeqCst);
+        let got = setup.core.test_try_read_open_publish(&reg_v1).unwrap();
+        assert!(
+            !got,
+            "try_read_open_publish must return None under write lock"
+        );
+        assert_eq!(
+            download_calls.load(Ordering::SeqCst),
+            calls_before,
+            "try_read_open_publish must skip prepare_session when publish.write() is held"
+        );
+    }
+
+    // 3. TOCTOU non-downgrade: Thread A starts `read_open_publish(&reg_v1)` and
+    //    pauses inside lock-free `prepare_session`. While paused, Thread B adds
+    //    `music2` (`reg_v2`) and opens `PublishCell` at `reg_v2`. When Thread A
+    //    resumes, `PublishCell` must stay at `reg_v2` (no downgrade, no livelock).
+    pause_once.store(true, Ordering::SeqCst);
+    let core_a = setup.core.clone();
+    let reg_v1_clone = reg_v1.clone();
+    let thread_a =
+        std::thread::spawn(move || core_a.test_read_open_publish_state(&reg_v1_clone, "music2"));
+    entered_rx
+        .recv_timeout(std::time::Duration::from_secs(5))
+        .expect("Thread A paused inside DownloadTrees");
+
+    // Hold `.publish.read()` concurrently while Thread A is in `prepare_session`,
+    // proving readers are unblocked, then drop it and install `reg_v2`.
+    {
+        let _reader = setup
+            .publish
+            .try_read()
+            .expect("readers must not be blocked by lock-free prepare_session");
+    }
+    setup
+        .scans
+        .add_root(
+            Some("music2".to_owned()),
+            music2_dir.to_string_lossy().into_owned(),
+            droppedneedle_library::scan::EffectivePolicy::Automatic,
+        )
+        .unwrap();
+    assert!(
+        setup.core.test_open_publish_has_root("music2"),
+        "reg_v2 installed music2"
+    );
+
+    // Unpause Thread A: it must converge cleanly onto `reg_v2` without downgrading.
+    release_tx.send(()).unwrap();
+    let (saw_music2, bins_unknown) = thread_a.join().unwrap().unwrap();
+    assert!(
+        saw_music2,
+        "stale reg_v1 caller must converge onto live reg_v2 instead of downgrading"
+    );
+    assert_eq!(bins_unknown, None);
+    assert!(
+        setup.core.test_open_publish_has_root("music2"),
+        "PublishCell must still hold reg_v2 (music2 present)"
+    );
+
+    // 3b. Multi-edit non-downgrade: `reg_v1 -> reg_v2 (installed) -> reg_v3 (refreshed only)`.
+    //     Neither `try_read_open_publish(&reg_v1)` nor `read_open_publish(&reg_v1)` may
+    //     downgrade `PublishCell` from `reg_v2` back to `reg_v1`.
+    let music3_path = music3_dir.to_string_lossy().into_owned();
+    platform
+        .settings
+        .update_secret_blocking::<TypedLibrary, String, _>(move |stored| {
+            let mut settings = stored.into_inner();
+            settings.library_roots.push(StoredRoot {
+                id: "music3".to_owned(),
+                path: music3_path,
+                label: "music3".to_owned(),
+                policy: IdentificationPolicy::Automatic,
+                rules: Vec::new(),
+            });
+            Ok(settings)
+        })
+        .unwrap();
+    let _reg_v3 = setup.core.refresh_registry();
+    assert!(
+        setup.core.test_open_publish_has_root("music2")
+            && !setup.core.test_open_publish_has_root("music3"),
+        "reg_v3 refreshed only: PublishCell must still hold reg_v2 before stale callers run"
+    );
+    assert!(
+        !setup.core.test_try_read_open_publish(&reg_v1).unwrap(),
+        "try_read_open_publish(&reg_v1) must reject stale snapshot instead of downgrading reg_v2"
+    );
+    assert!(
+        setup.core.test_open_publish_has_root("music2")
+            && !setup.core.test_open_publish_has_root("music3"),
+        "PublishCell must stay at reg_v2 after stale try_read_open_publish(&reg_v1)"
+    );
+    let (saw_music3, bins_unknown_v3) = setup
+        .core
+        .test_read_open_publish_state(&reg_v1, "music3")
+        .unwrap();
+    assert!(
+        saw_music3 && setup.core.test_open_publish_has_root("music2"),
+        "read_open_publish(&reg_v1) must converge forward onto reg_v3 without downgrading"
+    );
+    assert_eq!(bins_unknown_v3, None);
+
+    // 3c. `try_add_plugin_file` honors `terms.deadline` on concurrent revision retries.
+    {
+        pause_once.store(true, Ordering::SeqCst);
+        let core_p = setup.core.clone();
+        let cancelled = Arc::new(AtomicBool::new(false));
+        let deadline = std::time::Instant::now();
+        let plugin_thread = std::thread::spawn(move || {
+            core_p.add_plugin_file(
+                "test-plugin",
+                "Artist/Album/01.flac",
+                b"audio".to_vec(),
+                deadline,
+                &cancelled,
+                &|_, _| Ok(true),
+                &|_, _, _| Ok(()),
+            )
+        });
+        entered_rx
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .expect("plugin add paused inside DownloadTrees");
+        platform
+            .settings
+            .update_secret_blocking::<TypedLibrary, String, _>(|stored| {
+                let mut settings = stored.into_inner();
+                if let Some(root) = settings.library_roots.last_mut() {
+                    root.label = "Music 3".to_owned();
+                }
+                Ok(settings)
+            })
+            .unwrap();
+        release_tx.send(()).unwrap();
+        let err = plugin_thread
+            .join()
+            .unwrap()
+            .expect_err("expired deadline on concurrent library settings edit must return Busy");
+        assert!(
+            matches!(err, PluginFileRefusal::Busy),
+            "expected PluginFileRefusal::Busy, got {err:?}"
+        );
+    }
+
+    // 4. Read-only configured bin (`0o555`): marker write fails cleanly outside
+    //    the publish lock, yielding `BinsUnknown::Unreachable`.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        let ro_bin = fix.dir.join("ro-bin");
+        std::fs::create_dir_all(&ro_bin).unwrap();
+        std::fs::set_permissions(&ro_bin, std::fs::Permissions::from_mode(0o555)).unwrap();
+        let ro_bin_str = ro_bin.to_string_lossy().into_owned();
+        platform
+            .settings
+            .update_blocking::<LibraryManagement, String, _>(
+                DurableLane::Foreground,
+                move |mut stored| {
+                    stored.recycle_bin_path = ro_bin_str;
+                    Ok(stored)
+                },
+            )
+            .unwrap();
+        let reg_v3 = setup.core.live_registry();
+        let state = setup.core.test_read_open_publish_state(&reg_v3, "music2");
+        // Restore writable mode before ScratchDir cleanup so drop never fails.
+        let _ = std::fs::set_permissions(&ro_bin, std::fs::Permissions::from_mode(0o755));
+        let (has_music2, bins_unknown) = state.unwrap();
+        assert!(has_music2);
+        // When running as root (uid 0), 0o555 is still writable, so only assert
+        // `Unreachable` for non-root test runs.
+        // SAFETY: `geteuid` has no preconditions and cannot fail.
+        if unsafe { libc::geteuid() } != 0 {
+            assert_eq!(
+                bins_unknown,
+                Some(publish::bin::BinsUnknown::Unreachable),
+                "unwritable configured bin must surface BinsUnknown::Unreachable"
+            );
+        }
+    }
+}
+
+/// Recycle-bin expiry skips wedged roots in `for_expiry_skipping` / `expiry_sandbox`
+/// (never calling `canonicalize` or scanning `<wedged>/.recycle`) and prepares its
+/// sandbox completely outside `publish.write()`.
+#[test]
+fn recycle_bin_expiry_skips_wedged_root_and_prepares_outside_publish_lock() {
+    use droppedneedle_kernel::clock::SystemClock;
+    use droppedneedle_kernel::jobs::queue::JobQueue;
+    use droppedneedle_library::scan::pool::RootWait;
+    use droppedneedle_library::wiring::{
+        LibraryCore, LibraryPorts, LibrarySetup, NoopTrackRetargeter,
+    };
+    use droppedneedle_providers::Providers;
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+        mpsc,
+    };
+    use std::time::Duration;
+
+    let fix = fixture("expiry-wedged-lock-free");
+    let hung_dir = fix.dir.join("hung");
+    std::fs::create_dir_all(&hung_dir).unwrap();
+    // Broken symlink at `hung/.recycle`: if expiry did not skip wedged `hung`,
+    // `choose()` would flag it unusable instead of dropping it as unresponsive.
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(fix.dir.join("missing-target"), hung_dir.join(".recycle")).unwrap();
+
+    let db = restart(&fix);
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let mut config = droppedneedle_kernel::config::AppConfig::with_root(0, &fix.dir);
+    config.library_db_path = fix.db_path.clone();
+    let platform = runtime.block_on(
+        crate::common::TestPlatform::on(&db, &fix.dir)
+            .config(config)
+            .clock(Arc::new(ManualClock::at(60 * 86_400_000)))
+            .build(),
+    );
+
+    let pause_on_call = Arc::new(AtomicUsize::new(0));
+    let call_count = Arc::new(AtomicUsize::new(0));
+    let (entered_tx, entered_rx) = mpsc::channel::<()>();
+    let (release_tx, release_rx) = mpsc::channel::<()>();
+    let release_rx = Arc::new(std::sync::Mutex::new(release_rx));
+    let pause_on_call_cb = Arc::clone(&pause_on_call);
+    let call_count_cb = Arc::clone(&call_count);
+    let downloads: publish::bin::DownloadTrees = Arc::new(move || {
+        let n = call_count_cb.fetch_add(1, Ordering::SeqCst) + 1;
+        if pause_on_call_cb.load(Ordering::SeqCst) == n {
+            let _ = entered_tx.send(());
+            let _ = release_rx.lock().unwrap().recv();
+        }
+        Some(Vec::new())
+    });
+
+    let queue = JobQueue::new(db.clone(), Arc::new(SystemClock));
+    let core = LibraryCore::build(
+        &platform,
+        queue.clone(),
+        downloads,
+        Arc::new(NoopTrackRetargeter),
+    )
+    .unwrap();
+    let mut outbound = crate::common::closed_outbound();
+    outbound.identify_providers = droppedneedle::bootstrap::Port::given(Arc::new(
+        droppedneedle_library::test_support::FakeProviders::default(),
+    ));
+    outbound.contribution_providers = droppedneedle::bootstrap::Port::given(
+        crate::common::library::ScriptedContrib::default().providers(),
+    );
+    let providers = Arc::new(Providers::unpaced(Arc::new(
+        droppedneedle_providers::test_support::ScriptedWire::new(),
+    )));
+    let mb_source = providers.musicbrainz.live_source(platform.settings.live());
+    let endpoints = outbound.library(&providers, mb_source.clone(), platform.clock.clone());
+    let setup = LibrarySetup::build(
+        &platform,
+        providers,
+        mb_source,
+        queue,
+        endpoints,
+        LibraryPorts {
+            enrichment: Arc::new(crate::common::library::NoEnrichment::over(&platform)),
+            scan_completed: Arc::new(|| {}),
+            core,
+        },
+    )
+    .unwrap();
+
+    setup
+        .scans
+        .add_root(
+            Some("music".to_owned()),
+            fix.dir.join("music").to_string_lossy().into_owned(),
+            droppedneedle_library::scan::EffectivePolicy::Automatic,
+        )
+        .unwrap();
+    setup
+        .scans
+        .add_root(
+            Some("hung".to_owned()),
+            hung_dir.to_string_lossy().into_owned(),
+            droppedneedle_library::scan::EffectivePolicy::Automatic,
+        )
+        .unwrap();
+
+    // 1. Wedge `hung` in the shared `BlockingPool`.
+    let (wedge_entered_tx, wedge_entered_rx) = mpsc::channel::<()>();
+    let (wedge_release_tx, wedge_release_rx) = mpsc::channel::<()>();
+    let pool = setup.core.test_io_pool().clone();
+    let hung_clone = hung_dir.clone();
+    runtime.block_on(async {
+        let handle = pool
+            .start_root(
+                hung_clone,
+                "hung",
+                "test_wedge",
+                RootWait::SkipIfBusy,
+                Duration::from_secs(5),
+                None,
+                move || {
+                    let _ = wedge_entered_tx.send(());
+                    let _ = wedge_release_rx.recv();
+                },
+            )
+            .await
+            .unwrap();
+        wedge_entered_rx
+            .recv_timeout(Duration::from_secs(5))
+            .expect("wedged thread entered");
+        handle.mark_wedged_and_detach();
+    });
+    assert!(pool.is_root_wedged(&hung_dir));
+
+    // 2. While `hung` is wedged with a broken `.recycle` symlink, verify
+    //    `for_expiry_skipping` drops `hung` specifically because its library
+    //    folder is not responding (proving `choose()` skipped `symlink_metadata`
+    //    via `root.real.is_none()` instead of moving it to `choice.unusable`).
+    let bins_probe = publish::bin::BinSource::new(
+        db.clone(),
+        platform.clock.clone(),
+        platform.settings.live(),
+        platform.settings.live(),
+        Arc::new(|| Some(Vec::new())),
+    );
+    let (kept_bins, dropped_reasons) = bins_probe
+        .for_expiry_skipping(&setup.core.live_registry(), &|p| pool.is_root_wedged(p))
+        .expect("for_expiry_skipping succeeds with healthy root");
+    assert!(
+        kept_bins.iter().any(|bin| bin.id.contains("music")),
+        "healthy root's .recycle bin must stay kept: {kept_bins:?}"
+    );
+    assert!(
+        !kept_bins.iter().any(|bin| bin.id.contains("hung")),
+        "wedged root's .recycle bin must not stay kept: {kept_bins:?}"
+    );
+    assert!(
+        dropped_reasons
+            .iter()
+            .any(|line| line.contains("hung") && line.contains("not responding")),
+        "wedged root must be dropped as not responding, not marked unusable: {dropped_reasons:?}"
+    );
+
+    // 2b. Remove the broken `.recycle` symlink while `hung` is still wedged so
+    //     `expiry_sandbox()` would include `hung` unless it skips wedged roots.
+    #[cfg(unix)]
+    std::fs::remove_file(hung_dir.join(".recycle")).unwrap();
+
+    let sandbox = setup
+        .publishing
+        .expiry_sandbox()
+        .expect("expiry_sandbox builds with healthy root");
+    let bin_ids: Vec<&str> = sandbox
+        .bins()
+        .unwrap()
+        .iter()
+        .map(|bin| bin.id.as_str())
+        .collect();
+    assert!(
+        bin_ids.iter().any(|id| id.contains("music")),
+        "healthy root's .recycle bin must stay in expiry sandbox: {bin_ids:?}"
+    );
+    assert!(
+        !bin_ids.iter().any(|id| id.contains("hung")),
+        "wedged root's .recycle bin must be skipped by expiry sandbox: {bin_ids:?}"
+    );
+
+    // 3. `recycle_expiry_tick` prepares `expiry_sandbox()` BEFORE acquiring `publish.write()`.
+    //    Pause on the 2nd DownloadTrees call (the `prepare_and_hold` sandbox prep before
+    //    the final hold) and verify `publish.try_write()` succeeds while paused.
+    call_count.store(0, Ordering::SeqCst);
+    pause_on_call.store(2, Ordering::SeqCst);
+    let publishing = setup.publishing.clone();
+    let expiry_thread = std::thread::spawn(move || publishing.recycle_expiry_tick(&|| true));
+    entered_rx
+        .recv_timeout(Duration::from_secs(5))
+        .expect("expiry prepare_and_hold paused inside DownloadTrees");
+    {
+        let _write_guard = setup
+            .publish
+            .try_write()
+            .expect("expiry sandbox prep must not hold publish.write()");
+    }
+    release_tx.send(()).unwrap();
+    let report = expiry_thread.join().unwrap().unwrap();
+    assert!(report.finished, "expiry pass completes cleanly");
+
+    // 4. Unwedge `hung` and confirm `expiry_sandbox()` now includes both roots.
+    pause_on_call.store(0, Ordering::SeqCst);
+    wedge_release_tx.send(()).unwrap();
+    runtime.block_on(pool.wait_root_clear(&hung_dir));
+    assert!(!pool.is_root_wedged(&hung_dir));
+    let recovered_sandbox = setup
+        .publishing
+        .expiry_sandbox()
+        .expect("expiry_sandbox rebuilds after hung root recovers");
+    let recovered_ids: Vec<&str> = recovered_sandbox
+        .bins()
+        .unwrap()
+        .iter()
+        .map(|bin| bin.id.as_str())
+        .collect();
+    assert!(
+        recovered_ids.iter().any(|id| id.contains("music")),
+        "healthy root's .recycle bin stays present after recovery: {recovered_ids:?}"
+    );
+    assert!(
+        recovered_ids.iter().any(|id| id.contains("hung")),
+        "recovered root's .recycle bin must rejoin expiry sandbox: {recovered_ids:?}"
+    );
+}

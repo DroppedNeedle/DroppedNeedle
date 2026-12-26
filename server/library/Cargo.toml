@@ -58,3 +58,4 @@ test-support = [
 
 [dev-dependencies]
 droppedneedle-kernel = { workspace = true, features = ["test-support"] }
+tokio = { workspace = true, features = ["test-util"] }

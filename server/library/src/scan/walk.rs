@@ -13,8 +13,8 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
-use std::time::{Duration, Instant};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::time::Duration;
 
 use tokio::sync::mpsc;
 use unicode_normalization::UnicodeNormalization;
@@ -24,9 +24,9 @@ use super::models::{
     EffectivePolicy, Event, FailureCode, Phase, RunState, ScanFailureRecord, ScanInventoryItem,
     ScanRun, ScanScope, ScopeDiscoveryState, Verdict,
 };
-use super::pool::BlockingPool;
+use super::pool::{BlockingPool, RootIoError, RootWait};
 use super::revision::{exact_stat_revision, mtime_ns_from_metadata};
-use super::roots::{PolicyResolver, yielded_by};
+use super::roots::{LibraryRoot, PolicyResolver, yielded_by_resolved};
 use super::seams::Checkpoint;
 use super::sqlite_store::SqliteScanStore;
 use super::stop::RunStop;
@@ -36,13 +36,11 @@ use super::store::{ClassifyInput, ScanStoreError};
 pub const INVENTORY_QUEUE_SIZE: usize = 256;
 /// Inventory rows persisted per batch.
 pub const INVENTORY_BATCH_SIZE: usize = 256;
-/// Reap horizon for wedged detached walkers as a multiple of the walk
-/// deadline.
-pub const DETACHED_WALKER_REAP_MULTIPLIER: f64 = 3.0;
 /// Default walk deadline.
 pub const DEFAULT_WALK_DEADLINE_SECS: f64 = 30.0;
-/// Default cap on in-flight detached walkers.
-pub const DEFAULT_MAX_DETACHED_WALKERS: usize = 4;
+/// Cap on cross-root canonicalization when computing folder overlaps so one
+/// unresponsive sibling root never delays a healthy root's walk.
+const OVERLAP_RESOLVE_DEADLINE: Duration = Duration::from_secs(2);
 
 /// A file the scan reads: its extension, in any case, is one a tag reader
 /// takes (`crate::tags::format_for_extension`, the one list).
@@ -169,53 +167,43 @@ fn walk_error_code(error: &std::io::Error) -> FailureCode {
 }
 
 /// Thread-safe liveness signal written by the walk producer: `WALK_TIMEOUT`
-/// fires only when no progress
-/// signal arrived for the whole deadline.
+/// fires only when no progress tick arrived for the whole deadline.
 #[derive(Debug)]
 struct WalkHeartbeat {
-    inner: Mutex<HeartbeatState>,
-}
-
-#[derive(Debug)]
-struct HeartbeatState {
-    touched_at: Instant,
-    last_directory: String,
+    ticks: AtomicU64,
+    last_directory: Mutex<String>,
 }
 
 impl WalkHeartbeat {
     fn new() -> Self {
         Self {
-            inner: Mutex::new(HeartbeatState {
-                touched_at: Instant::now(),
-                last_directory: String::new(),
-            }),
+            ticks: AtomicU64::new(0),
+            last_directory: Mutex::new(String::new()),
         }
     }
 
     fn touch(&self, directory: &str) {
-        let mut state = self
-            .inner
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        state.touched_at = Instant::now();
+        self.ticks.fetch_add(1, Ordering::Relaxed);
         if !directory.is_empty() {
-            state.last_directory = directory.to_owned();
+            let mut last = self
+                .last_directory
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            if last.as_str() != directory {
+                last.clear();
+                last.push_str(directory);
+            }
         }
     }
 
-    fn age(&self) -> Duration {
-        self.inner
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .touched_at
-            .elapsed()
+    fn ticks(&self) -> u64 {
+        self.ticks.load(Ordering::Relaxed)
     }
 
     fn last_directory(&self) -> String {
-        self.inner
+        self.last_directory
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .last_directory
             .clone()
     }
 }
@@ -276,12 +264,6 @@ pub struct InventoryScanner {
     store: Arc<SqliteScanStore>,
     pool: BlockingPool,
     walk_deadline: Duration,
-    max_detached_walkers: usize,
-    detached: Arc<Mutex<HashMap<u64, Instant>>>,
-    next_detached_id: AtomicU64,
-    detached_reap_multiplier: f64,
-    pending_probes: Arc<AtomicUsize>,
-    probe_max_workers: usize,
     clock: Arc<dyn droppedneedle_kernel::clock::Clock>,
 }
 
@@ -295,79 +277,15 @@ impl InventoryScanner {
             store,
             pool,
             walk_deadline: Duration::from_secs_f64(DEFAULT_WALK_DEADLINE_SECS),
-            max_detached_walkers: DEFAULT_MAX_DETACHED_WALKERS,
-            detached: Arc::new(Mutex::new(HashMap::new())),
-            next_detached_id: AtomicU64::new(1),
-            detached_reap_multiplier: DETACHED_WALKER_REAP_MULTIPLIER,
-            pending_probes: Arc::new(AtomicUsize::new(0)),
-            probe_max_workers: 1,
             clock,
         }
     }
 
-    fn reap_stale_detached_walkers(&self) -> usize {
-        // Forget detached walkers older than the reap horizon so
-        // scans keep moving; a late finish stays a safe noop via the
-        // reaper task's remove.
-        let horizon = self.walk_deadline.mul_f64(self.detached_reap_multiplier);
-        let now = Instant::now();
-        let mut detached = self
-            .detached
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        let stale: Vec<u64> = detached
-            .iter()
-            .filter(|(_, started)| now.duration_since(**started) > horizon)
-            .map(|(id, _)| *id)
-            .collect();
-        for id in &stale {
-            detached.remove(id);
-        }
-        stale.len()
-    }
-
-    fn detach_walker(&self, handle: tokio::task::JoinHandle<()>) -> bool {
-        // The cap is enforced. Beyond max in-flight wedged walkers
-        // the task is refused (and counted as leaked) instead of being
-        // tracked silently; the caller fails the run with
-        // WALKER_UNAVAILABLE.
-        if handle.is_finished() {
-            return true;
-        }
-        let mut detached = self
-            .detached
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        if detached.len() >= self.max_detached_walkers {
-            drop(detached);
-            self.reap_stale_detached_walkers();
-            detached = self
-                .detached
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
-            if detached.len() >= self.max_detached_walkers {
-                tracing::warn!(
-                    max = self.max_detached_walkers,
-                    "library_scan event=detached_walker_cap_exceeded"
-                );
-                return false;
-            }
-        }
-        let id = self.next_detached_id.fetch_add(1, Ordering::Relaxed);
-        detached.insert(id, Instant::now());
-        drop(detached);
-        // A late finish of an already-reaped walker is a safe noop: the
-        // remove tolerates the missing entry and the join result is
-        // consumed so no error escapes.
-        let detached_map = Arc::clone(&self.detached);
-        tokio::spawn(async move {
-            let _ = handle.await;
-            detached_map
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner())
-                .remove(&id);
-        });
-        true
+    /// Override the per-root probe/walk stall deadline.
+    #[must_use]
+    pub fn with_walk_deadline(mut self, walk_deadline: Duration) -> Self {
+        self.walk_deadline = walk_deadline;
+        self
     }
 
     fn record_failure(
@@ -421,60 +339,98 @@ impl InventoryScanner {
     async fn probe_selected(
         &self,
         root: &Path,
+        root_id: &str,
         selected: &Path,
     ) -> Result<ScopeFolder, ProbeOutcome> {
-        // One probe slot by default. When occupied, give
-        // the wedged stat one bounded deadline to finish before failing
-        // the run.
-        if !self.claim_probe_slot() {
-            tokio::time::sleep(self.walk_deadline).await;
-            if !self.claim_probe_slot() {
-                return Err(ProbeOutcome::Unavailable);
-            }
-        }
-        let pending = Arc::clone(&self.pending_probes);
-        let released = Arc::new(AtomicBool::new(false));
-        let job_released = Arc::clone(&released);
-        let root = root.to_owned();
-        let selected = selected.to_owned();
-        let pool = self.pool.clone();
-        let job = tokio::spawn(async move {
-            let result = pool.run(move || scope_folder(&root, &selected)).await;
-            if !job_released.swap(true, Ordering::SeqCst) {
-                pending.fetch_sub(1, Ordering::SeqCst);
-            }
-            result
-        });
-        match tokio::time::timeout(self.walk_deadline, job).await {
-            Ok(Ok(Ok(found))) => Ok(found),
-            Ok(Ok(Err(_)) | Err(_)) => Err(ProbeOutcome::Wedged),
-            Err(_) => {
-                // Tombstone the slot so it is recovered instead of
-                // staying occupied for the process lifetime.
-                if !released.swap(true, Ordering::SeqCst) {
-                    self.pending_probes.fetch_sub(1, Ordering::SeqCst);
-                }
+        let probe_root = root.to_owned();
+        let probe_selected = selected.to_owned();
+        match self
+            .pool
+            .run_root_timeout(
+                root.to_owned(),
+                root_id,
+                "scan_probe",
+                RootWait::Until(self.walk_deadline),
+                self.walk_deadline,
+                move || scope_folder(&probe_root, &probe_selected),
+            )
+            .await
+        {
+            Ok(found) => Ok(found),
+            Err(RootIoError::TimedOut | RootIoError::AlreadyWedged | RootIoError::Panicked) => {
                 Err(ProbeOutcome::Wedged)
             }
+            Err(
+                RootIoError::Busy
+                | RootIoError::PoolBusy
+                | RootIoError::CapacityExhausted
+                | RootIoError::Cancelled,
+            ) => Err(ProbeOutcome::Unavailable),
         }
     }
 
-    fn claim_probe_slot(&self) -> bool {
-        let mut current = self.pending_probes.load(Ordering::SeqCst);
-        loop {
-            if current >= self.probe_max_workers {
-                return false;
-            }
-            match self.pending_probes.compare_exchange(
-                current,
-                current + 1,
-                Ordering::SeqCst,
-                Ordering::SeqCst,
-            ) {
-                Ok(_) => return true,
-                Err(actual) => current = actual,
+    /// Resolve cross-root overlaps for `root_id` through `BlockingPool`,
+    /// skipping other roots already marked wedged and bounding each sibling
+    /// root's `canonicalize` so one hung mount never blocks healthy roots.
+    async fn resolve_yielded_for_root(&self, roots: &[LibraryRoot], root_id: &str) -> Vec<PathBuf> {
+        if roots.len() <= 1 {
+            return Vec::new();
+        }
+        let other_bound = OVERLAP_RESOLVE_DEADLINE.min(self.walk_deadline);
+        let mut resolved = Vec::with_capacity(roots.len());
+        for entry in roots {
+            if entry.id == root_id {
+                let id = entry.id.clone();
+                let path = entry.path.clone();
+                let res = self
+                    .pool
+                    .run_root_timeout(
+                        entry.path.clone(),
+                        &entry.id,
+                        "scan_overlap_resolve",
+                        RootWait::Until(self.walk_deadline),
+                        self.walk_deadline,
+                        move || crate::publish::paths::ResolvedRoot::of(&id, &path),
+                    )
+                    .await
+                    .unwrap_or_else(|_| crate::publish::paths::ResolvedRoot {
+                        id: entry.id.clone(),
+                        configured: entry.path.clone(),
+                        real: None,
+                    });
+                resolved.push(res);
+            } else if self.pool.is_root_wedged(&entry.path) {
+                resolved.push(crate::publish::paths::ResolvedRoot {
+                    id: entry.id.clone(),
+                    configured: entry.path.clone(),
+                    real: None,
+                });
+            } else {
+                let id = entry.id.clone();
+                let path = entry.path.clone();
+                let res = self
+                    .pool
+                    .run_root_timeout(
+                        entry.path.clone(),
+                        &entry.id,
+                        "scan_overlap_resolve",
+                        RootWait::Until(other_bound),
+                        other_bound,
+                        move || crate::publish::paths::ResolvedRoot::of(&id, &path),
+                    )
+                    .await
+                    .unwrap_or_else(|_| crate::publish::paths::ResolvedRoot {
+                        id: entry.id.clone(),
+                        configured: entry.path.clone(),
+                        real: None,
+                    });
+                resolved.push(res);
             }
         }
+        yielded_by_resolved(roots, &resolved, root_id)
+            .into_iter()
+            .map(|overlap| overlap.folder)
+            .collect()
     }
 
     /// Discover every scope of a run.
@@ -493,6 +449,8 @@ impl InventoryScanner {
         let mut current = run.clone();
         let mut unavailable_scopes = 0usize;
         let mut linked_scopes = 0usize;
+        let mut wedged_scopes = 0usize;
+        let mut probe_unavailable_scopes = 0usize;
         for scope in scopes {
             if self.store.scope_discovery_state(
                 stop,
@@ -535,7 +493,7 @@ impl InventoryScanner {
             } else {
                 root.join(&scope.relative_path)
             };
-            match self.probe_selected(&root, &selected).await {
+            match self.probe_selected(&root, &scope.root_id, &selected).await {
                 Err(ProbeOutcome::Unavailable) => {
                     self.record_failure(
                         stop,
@@ -543,7 +501,7 @@ impl InventoryScanner {
                         scope,
                         scope.relative_path.clone(),
                         FailureCode::ProbeUnavailable,
-                        "A previous root probe never completed; scanning is paused until the filesystem responds or the service restarts.".to_owned(),
+                        "A previous root probe never completed; scanning is paused for this folder until the filesystem responds.".to_owned(),
                     )?;
                     self.store.complete_scope_discovery(
                         stop,
@@ -553,11 +511,9 @@ impl InventoryScanner {
                         ScopeDiscoveryState::Unavailable,
                         Some(FailureCode::ProbeUnavailable),
                     )?;
-                    return self.fail_run(
-                        &run.id,
-                        current.row_revision,
-                        FailureCode::ProbeUnavailable,
-                    );
+                    unavailable_scopes += 1;
+                    probe_unavailable_scopes += 1;
+                    continue;
                 }
                 Err(ProbeOutcome::Wedged) => {
                     tracing::warn!(run_id = %run.id, root_id = %scope.root_id, "library_scan event=walk_timeout");
@@ -580,7 +536,9 @@ impl InventoryScanner {
                         ScopeDiscoveryState::Unavailable,
                         Some(FailureCode::WalkTimeout),
                     )?;
-                    return self.fail_run(&run.id, current.row_revision, FailureCode::WalkTimeout);
+                    unavailable_scopes += 1;
+                    wedged_scopes += 1;
+                    continue;
                 }
                 Ok(ScopeFolder::Renamed) => {
                     self.store.begin_scope_walk(
@@ -664,8 +622,9 @@ impl InventoryScanner {
                     .await?;
                 current = next;
                 // GH-444: a transient mid-walk stall must not fail the whole
-                // run. Re-walk boundedly (worst case 3 walks + 2 sleeps);
-                // only the exact WALK_TIMEOUT code retries.
+                // run. Wait boundedly for the root's blocked syscall to unwind
+                // before retrying (worst case 3 walks); mounts that stay wedged
+                // break out without spawning duplicate walkers.
                 if !completed && code == Some(FailureCode::WalkTimeout) {
                     current = self.store.reread_run(stop, &run.id)?.0;
                     if restarts < 2
@@ -673,7 +632,15 @@ impl InventoryScanner {
                         && checkpoint.check(&run.id, &scope.policy_revision)
                     {
                         restarts += 1;
-                        tokio::time::sleep(self.walk_deadline).await;
+                        if tokio::time::timeout(
+                            self.walk_deadline,
+                            self.pool.wait_root_clear(&root),
+                        )
+                        .await
+                        .is_err()
+                        {
+                            break (false, code);
+                        }
                         current = self.store.reread_run(stop, &run.id)?.0;
                         if current.state != RunState::Running(Phase::Discovering)
                             || !checkpoint.check(&run.id, &scope.policy_revision)
@@ -724,10 +691,17 @@ impl InventoryScanner {
         }
         if unavailable_scopes > 0 && unavailable_scopes == scopes.len() {
             // GH-296: every scope proved unreachable, so the run fails
-            // instead of completing silently green.
+            // instead of completing silently green, preserving exact
+            // single-root failure codes.
             tracing::warn!(run_id = %run.id, count = unavailable_scopes, "library_scan event=all_scopes_unavailable");
             let code = if linked_scopes == unavailable_scopes {
                 FailureCode::ScopeThroughLink
+            } else if wedged_scopes == unavailable_scopes {
+                FailureCode::WalkTimeout
+            } else if probe_unavailable_scopes == unavailable_scopes {
+                FailureCode::ProbeUnavailable
+            } else if wedged_scopes + probe_unavailable_scopes == unavailable_scopes {
+                FailureCode::WalkTimeout
             } else {
                 FailureCode::RootUnavailable
             };
@@ -749,6 +723,9 @@ impl InventoryScanner {
         generation: u64,
         stop: &RunStop,
     ) -> Result<(ScanRun, bool, Option<FailureCode>), ScanStoreError> {
+        let yielded = self
+            .resolve_yielded_for_root(resolver.registry().roots(), &scope.root_id)
+            .await;
         let (sender, mut receiver) = mpsc::channel::<WalkMessage>(INVENTORY_QUEUE_SIZE);
         let stopped = Arc::new(AtomicBool::new(false));
         let _stop_guard = StopGuard(Arc::clone(&stopped));
@@ -757,18 +734,16 @@ impl InventoryScanner {
         let producer_stopped = Arc::clone(&stopped);
         let producer_selected = selected.to_owned();
         let producer_root = root.to_owned();
-        let producer_roots = resolver.registry().roots().to_vec();
-        let producer_root_id = scope.root_id.clone();
-        let pool = self.pool.clone();
-        let mut producer = Some(tokio::spawn(async move {
-            // A panic drops the sender before `Done`; the consumer reads
-            // that as an incomplete walk.
-            let _ = pool
-                .run(move || {
-                    let yielded: Vec<PathBuf> = yielded_by(&producer_roots, &producer_root_id)
-                        .into_iter()
-                        .map(|overlap| overlap.folder)
-                        .collect();
+        let producer_handle = self
+            .pool
+            .start_root(
+                root.to_owned(),
+                &scope.root_id,
+                "scan_walk",
+                RootWait::Until(self.walk_deadline),
+                self.walk_deadline,
+                Some(Arc::clone(&stopped)),
+                move || {
                     produce_inventory(
                         &producer_selected,
                         &producer_root,
@@ -778,9 +753,79 @@ impl InventoryScanner {
                         &producer_heartbeat,
                         &folder_device,
                     )
-                })
-                .await;
-        }));
+                },
+            )
+            .await;
+        let mut producer = match producer_handle {
+            Ok(handle) => Some(handle),
+            Err(RootIoError::CapacityExhausted) => {
+                self.record_failure(
+                    stop,
+                    &run.id,
+                    scope,
+                    scope.relative_path.clone(),
+                    FailureCode::WalkerUnavailable,
+                    "Too many wedged directory walks are still in flight; the walk was not started."
+                        .to_owned(),
+                )?;
+                self.store.complete_scope_discovery(
+                    stop,
+                    &run.id,
+                    &scope.root_id,
+                    &scope.relative_path,
+                    ScopeDiscoveryState::PartiallyRead,
+                    Some(FailureCode::WalkerUnavailable),
+                )?;
+                return Ok((run.clone(), false, Some(FailureCode::WalkerUnavailable)));
+            }
+            Err(RootIoError::AlreadyWedged | RootIoError::TimedOut) => {
+                self.record_failure(
+                    stop,
+                    &run.id,
+                    scope,
+                    scope.relative_path.clone(),
+                    FailureCode::WalkTimeout,
+                    format!(
+                        "The directory walk could not start within {:.1}s.",
+                        self.walk_deadline.as_secs_f64()
+                    ),
+                )?;
+                self.store.complete_scope_discovery(
+                    stop,
+                    &run.id,
+                    &scope.root_id,
+                    &scope.relative_path,
+                    ScopeDiscoveryState::PartiallyRead,
+                    Some(FailureCode::WalkTimeout),
+                )?;
+                return Ok((run.clone(), false, Some(FailureCode::WalkTimeout)));
+            }
+            Err(
+                RootIoError::Busy
+                | RootIoError::PoolBusy
+                | RootIoError::Cancelled
+                | RootIoError::Panicked,
+            ) => {
+                self.record_failure(
+                    stop,
+                    &run.id,
+                    scope,
+                    scope.relative_path.clone(),
+                    FailureCode::WalkerUnavailable,
+                    "The directory walk could not start because the worker pool is busy."
+                        .to_owned(),
+                )?;
+                self.store.complete_scope_discovery(
+                    stop,
+                    &run.id,
+                    &scope.root_id,
+                    &scope.relative_path,
+                    ScopeDiscoveryState::PartiallyRead,
+                    Some(FailureCode::WalkerUnavailable),
+                )?;
+                return Ok((run.clone(), false, Some(FailureCode::WalkerUnavailable)));
+            }
+        };
 
         let mut batch: Vec<(PathBuf, DiscoveredFile, String)> = Vec::new();
         let mut current = run.clone();
@@ -795,9 +840,10 @@ impl InventoryScanner {
         // First degraded code becomes the scope diagnostic.
         let mut degraded_code: Option<FailureCode> = None;
         let mut stale_cleanup_pending = true;
-        let mut last_checkpoint = Instant::now();
-        let mut last_log = Instant::now();
-        let mut last_item_at = Instant::now();
+        let mut last_checkpoint = tokio::time::Instant::now();
+        let mut last_log = tokio::time::Instant::now();
+        let mut last_progress_at = tokio::time::Instant::now();
+        let mut last_ticks = heartbeat.ticks();
         // Distinct persisted keys within one discovery generation.
         let mut seen: HashSet<String> = HashSet::new();
         let mut discovered = 0usize;
@@ -823,9 +869,12 @@ impl InventoryScanner {
                     break;
                 }
                 Err(_) => {
-                    if heartbeat.age() > self.walk_deadline
-                        && last_item_at.elapsed() > self.walk_deadline
-                    {
+                    let current_ticks = heartbeat.ticks();
+                    if current_ticks != last_ticks {
+                        last_ticks = current_ticks;
+                        last_progress_at = tokio::time::Instant::now();
+                    }
+                    if last_progress_at.elapsed() >= self.walk_deadline {
                         completed = false;
                         stopped.store(true, Ordering::Relaxed);
                         walk_failure_code = Some(FailureCode::WalkTimeout);
@@ -846,24 +895,11 @@ impl InventoryScanner {
                                 self.walk_deadline.as_secs_f64()
                             ),
                         )?;
-                        // The producer is wedged in a syscall; awaiting it
-                        // would wedge the scan worker, so it is detached
-                        // instead (never awaited either way). This
-                        // branch breaks right after, so the take below only
-                        // misses if the branch ever re-runs; skipping then
-                        // keeps the timeout in force instead of panicking.
-                        if let Some(handle) = producer.take()
-                            && !self.detach_walker(handle)
-                        {
-                            walk_failure_code = Some(FailureCode::WalkerUnavailable);
-                            self.record_failure(
-                                stop,
-                                &run.id,
-                                scope,
-                                scope.relative_path.clone(),
-                                FailureCode::WalkerUnavailable,
-                                "Too many wedged directory walks are still in flight; the walk was not started.".to_owned(),
-                            )?;
+                        // The producer is wedged in a syscall; release its
+                        // pool permit immediately while `BlockingPool` keeps
+                        // the root fenced until the OS syscall unwinds.
+                        if let Some(handle) = producer.take() {
+                            handle.mark_wedged_and_detach();
                         }
                         detached = true;
                         break;
@@ -874,11 +910,12 @@ impl InventoryScanner {
                         discard_remaining = true;
                         control_exit = true;
                     }
-                    last_checkpoint = Instant::now();
+                    last_checkpoint = tokio::time::Instant::now();
                     continue;
                 }
             };
-            last_item_at = Instant::now();
+            last_progress_at = tokio::time::Instant::now();
+            last_ticks = heartbeat.ticks();
             match item {
                 WalkMessage::Done => break,
                 // Recorded however the run ends.
@@ -994,7 +1031,7 @@ impl InventoryScanner {
                             discard_remaining = true;
                             control_exit = true;
                         }
-                        last_checkpoint = Instant::now();
+                        last_checkpoint = tokio::time::Instant::now();
                     } else if last_checkpoint.elapsed() >= Duration::from_millis(250) {
                         if !checkpoint.check(&run.id, &scope.policy_revision) {
                             completed = false;
@@ -1002,14 +1039,14 @@ impl InventoryScanner {
                             discard_remaining = true;
                             control_exit = true;
                         }
-                        last_checkpoint = Instant::now();
+                        last_checkpoint = tokio::time::Instant::now();
                     }
                     if last_log.elapsed() >= Duration::from_secs(30) {
                         tracing::info!(
                             discovered = discovered + batch.len(),
                             "library_scan event=discovery_progress"
                         );
-                        last_log = Instant::now();
+                        last_log = tokio::time::Instant::now();
                     }
                 }
             }
@@ -1033,7 +1070,7 @@ impl InventoryScanner {
             }
         }
         if !detached && let Some(handle) = producer.take() {
-            let _ = handle.await;
+            let _ = handle.join().await;
         }
         current.row_revision = row_revision;
         if !completed {
@@ -1338,7 +1375,7 @@ pub fn digest_folder(root: &Path, rel_dir: &str) -> std::io::Result<Option<Folde
             Err(error) => return Err(error),
         }
     };
-    let read = match read_folder(&path, &relative, None, stat, 0.0) {
+    let read = match read_folder(&path, &relative, None, stat, 0.0, &|| false, &|| {}) {
         Ok(Some(read)) => read,
         Ok(None) => return Ok(None),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
@@ -1364,6 +1401,8 @@ pub fn digest_folder(root: &Path, rel_dir: &str) -> std::io::Result<Option<Folde
             Some(read.key.clone()),
             child_stat,
             0.0,
+            &|| false,
+            &|| {},
         ) {
             total.digest = total.digest.wrapping_add(child_read.own.digest);
             total.audio_files += child_read.own.audio_files;
@@ -1507,10 +1546,25 @@ impl FolderRecord {
         read_at: f64,
         stop: &dyn Fn() -> bool,
     ) -> std::io::Result<Self> {
+        self.pass_with_progress(root, starts, read_at, stop, &|| {})
+    }
+
+    /// [`Self::pass`] with a progress callback invoked per directory and every
+    /// 64 directory entries so stall detection distinguishes a large healthy
+    /// tree from a wedged mount.
+    pub fn pass_with_progress(
+        &self,
+        root: &Path,
+        starts: &[String],
+        read_at: f64,
+        stop: &dyn Fn() -> bool,
+        on_progress: &dyn Fn(),
+    ) -> std::io::Result<Self> {
         let root_meta = std::fs::metadata(root)?;
         if !root_meta.is_dir() {
             return Err(std::io::Error::other("library folder is not a folder"));
         }
+        on_progress();
         let mut next = Self {
             folders: HashMap::new(),
             starts: starts.to_vec(),
@@ -1540,6 +1594,7 @@ impl FolderRecord {
                         "folder walk stopped",
                     ));
                 }
+                on_progress();
                 let is_root = relative.as_os_str().is_empty();
                 let path = root.join(&relative);
                 let stat = if is_root {
@@ -1552,15 +1607,22 @@ impl FolderRecord {
                 };
                 let read = match self.folders.get(&relative) {
                     Some(old) if old.stat == stat && !old.stat.racy(old.read_at) => old.clone(),
-                    _ => match read_folder(&path, &relative, above, stat, read_at) {
-                        Ok(Some(read)) => read,
-                        Ok(None) => continue,
-                        Err(error) if is_root => return Err(error),
-                        Err(error) => {
-                            tracing::debug!(path = %path.display(), %error, "folder watcher skipping an unreadable folder");
-                            continue;
+                    _ => {
+                        match read_folder(&path, &relative, above, stat, read_at, stop, on_progress)
+                        {
+                            Ok(Some(read)) => read,
+                            Ok(None) => continue,
+                            Err(error)
+                                if is_root || error.kind() == std::io::ErrorKind::Interrupted =>
+                            {
+                                return Err(error);
+                            }
+                            Err(error) => {
+                                tracing::debug!(path = %path.display(), %error, "folder watcher skipping an unreadable folder");
+                                continue;
+                            }
                         }
-                    },
+                    }
                 };
                 for name in &read.subfolders {
                     stack.push((relative.join(name), Some(read.key.clone())));
@@ -1595,6 +1657,8 @@ fn read_folder(
     above: Option<String>,
     stat: FolderStat,
     read_at: f64,
+    stop: &dyn Fn() -> bool,
+    on_progress: &dyn Fn(),
 ) -> std::io::Result<Option<FolderRead>> {
     use sha2::{Digest as _, Sha256};
 
@@ -1610,7 +1674,16 @@ fn read_folder(
     let mut files: Vec<(Vec<u8>, u64, i64)> = Vec::new();
     let mut subfolders = Vec::new();
     let mut audio_files = 0i64;
-    for entry in entries {
+    for (index, entry) in entries.enumerate() {
+        if index & 63 == 0 {
+            if stop() {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::Interrupted,
+                    "folder walk stopped",
+                ));
+            }
+            on_progress();
+        }
         let Ok(entry) = entry else { continue };
         let Ok(file_type) = entry.file_type() else {
             continue;
@@ -1994,5 +2067,278 @@ mod tests {
             std::os::unix::fs::symlink(&root, &link).expect("symlink");
             assert!(mounts_walked(&link, &link, &folder_device).is_empty());
         }
+    }
+
+    struct AlwaysGoCheckpoint;
+    impl Checkpoint for AlwaysGoCheckpoint {
+        fn check(&self, _run_id: &str, _policy_revision: &str) -> bool {
+            true
+        }
+    }
+
+    /// Multi-root `discover` skips a wedged root (`Unavailable` /
+    /// `WalkTimeout`) and finishes scanning healthy roots without blocking
+    /// inside `yielded_by_resolved` or leaking `BlockingPool` permits; a
+    /// single-scope run targeting only the wedged root still fails with
+    /// `WalkTimeout`.
+    #[tokio::test(start_paused = true)]
+    async fn multi_root_discover_skips_wedged_root_and_scans_healthy_root() {
+        use super::super::models::{Outcome, ScanKind, ScanRequest, ScanTrigger};
+        use super::super::roots::RootRegistry;
+        use droppedneedle_kernel::clock::SystemClock;
+        use droppedneedle_kernel::db::Db;
+        use std::sync::{Barrier, mpsc};
+
+        let scratch =
+            droppedneedle_kernel::test_support::ScratchDir::new("walk-wedged-multi").expect("dir");
+        let hung = scratch.join("hung");
+        let healthy = scratch.join("healthy");
+        std::fs::create_dir_all(&hung).expect("hung");
+        std::fs::create_dir_all(healthy.join("Artist/Album")).expect("healthy");
+        std::fs::write(healthy.join("Artist/Album/01.flac"), b"fake-audio-1").expect("write 1");
+        std::fs::write(healthy.join("Artist/Album/02.flac"), b"fake-audio-2").expect("write 2");
+
+        let db = Db::scratch("walk-wedged-multi").expect("db");
+        let clock: Arc<dyn droppedneedle_kernel::clock::Clock> = Arc::new(SystemClock);
+        let store = Arc::new(SqliteScanStore::new(db, Arc::clone(&clock)));
+        let pool = BlockingPool::new(4);
+
+        // Pre-wedge `hung` on the shared BlockingPool using a channel barrier.
+        let (entered_tx, entered_rx) = tokio::sync::oneshot::channel::<()>();
+        let (release_tx, release_rx) = mpsc::channel::<()>();
+        {
+            let mut wedge = std::pin::pin!(pool.run_root_timeout(
+                hung.clone(),
+                "hung",
+                "scan_probe",
+                RootWait::SkipIfBusy,
+                Duration::from_secs(5),
+                move || {
+                    let _ = entered_tx.send(());
+                    let _ = release_rx.recv();
+                },
+            ));
+            tokio::select! {
+                res = wedge.as_mut() => panic!("expected wedged op, got {res:?}"),
+                entered = entered_rx => entered.expect("entered"),
+            };
+            assert!(futures_util::poll!(wedge.as_mut()).is_pending());
+            tokio::time::advance(Duration::from_secs(6)).await;
+            assert_eq!(wedge.await, Err(RootIoError::TimedOut));
+        }
+        assert!(pool.is_root_wedged(&hung));
+
+        let registry = RootRegistry::new(
+            vec![
+                LibraryRoot::new("hung", hung.clone(), EffectivePolicy::Automatic),
+                LibraryRoot::new("healthy", healthy.clone(), EffectivePolicy::Automatic),
+            ],
+            true,
+            "rev-1",
+        );
+        let root_paths = registry.root_paths();
+        let resolver = PolicyResolver::new(registry.clone());
+        let scanner = InventoryScanner::new(Arc::clone(&store), pool.clone(), Arc::clone(&clock))
+            .with_walk_deadline(Duration::from_secs(5));
+
+        // 1. Multi-root scan: `hung` is Unavailable(WalkTimeout), `healthy` completes.
+        let req = ScanRequest {
+            kind: ScanKind::Incremental,
+            trigger: ScanTrigger::Automatic,
+            scopes: registry.scheduled_root_scopes(),
+            requested_by_user_id: None,
+            policy_revision: registry.fingerprint().to_owned(),
+        };
+        let created = store
+            .request_run(&req, "run-multi", 100.0)
+            .expect("create run");
+        let (run, scopes, _) = store.get_run(&created.run_id).expect("get run");
+        let run = store
+            .transition(
+                &RunStop::never(),
+                &run.id,
+                run.row_revision,
+                Event::Claim,
+                100.0,
+                None,
+            )
+            .expect("start run");
+        let after = scanner
+            .discover(
+                &run,
+                &scopes,
+                &root_paths,
+                &resolver,
+                &AlwaysGoCheckpoint,
+                &RunStop::never(),
+            )
+            .await
+            .expect("discover succeeds");
+        assert_eq!(
+            after.state,
+            RunState::Running(Phase::Discovering),
+            "multi-root discover keeps run alive when healthy scopes remain"
+        );
+        assert_eq!(
+            store
+                .scope_discovery_state(&RunStop::never(), &run.id, "hung", ".")
+                .expect("hung state"),
+            ScopeDiscoveryState::Unavailable
+        );
+        assert_eq!(
+            store
+                .scope_discovery_state(&RunStop::never(), &run.id, "healthy", ".")
+                .expect("healthy state"),
+            ScopeDiscoveryState::Completed
+        );
+        let failures = store.failures(&run.id).expect("failures");
+        assert!(
+            failures
+                .iter()
+                .any(|f| f.root_id == "hung" && f.failure_code == FailureCode::WalkTimeout),
+            "expected WalkTimeout failure row for hung root: {failures:?}"
+        );
+        let (items, _) = store
+            .inventory_page(&RunStop::never(), &run.id, None, 100)
+            .expect("inventory page");
+        assert_eq!(items.len(), 2, "healthy root tracks persisted");
+
+        // All 4 BlockingPool permits are still free.
+        let barrier = Arc::new(Barrier::new(4));
+        let mut workers = Vec::new();
+        for _ in 0..4 {
+            let p = pool.clone();
+            let b = Arc::clone(&barrier);
+            workers.push(tokio::spawn(async move {
+                p.run(move || {
+                    b.wait();
+                })
+                .await
+                .expect("permit free");
+            }));
+        }
+        for w in workers {
+            w.await.expect("joins");
+        }
+
+        // End the multi-root run before starting a single-scope run.
+        let _ = store.transition(
+            &RunStop::never(),
+            &after.id,
+            after.row_revision,
+            Event::Fail,
+            101.0,
+            Some(FailureCode::WalkTimeout),
+        );
+
+        // 2. Single-scope run on `hung` alone still fails with `WalkTimeout`.
+        let single_scope = ScanScope::root("hung", &hung.to_string_lossy(), registry.fingerprint());
+        let single_req = ScanRequest {
+            kind: ScanKind::Incremental,
+            trigger: ScanTrigger::Manual,
+            scopes: vec![single_scope],
+            requested_by_user_id: None,
+            policy_revision: registry.fingerprint().to_owned(),
+        };
+        let single_created = store
+            .request_run(&single_req, "run-single", 102.0)
+            .expect("create single");
+        let (s_run, s_scopes, _) = store.get_run(&single_created.run_id).expect("get single");
+        let s_run = store
+            .transition(
+                &RunStop::never(),
+                &s_run.id,
+                s_run.row_revision,
+                Event::Claim,
+                102.0,
+                None,
+            )
+            .expect("start single");
+        let s_after = scanner
+            .discover(
+                &s_run,
+                &s_scopes,
+                &root_paths,
+                &resolver,
+                &AlwaysGoCheckpoint,
+                &RunStop::never(),
+            )
+            .await
+            .expect("single discover");
+        assert_eq!(
+            s_after.state,
+            RunState::Ended {
+                outcome: Outcome::Failed,
+                reached: Some(Phase::Discovering),
+            }
+        );
+        assert_eq!(s_after.terminal_code, Some(FailureCode::WalkTimeout));
+
+        release_tx.send(()).expect("release hung thread");
+        pool.wait_root_clear(&hung).await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn resolve_yielded_waits_for_healthy_busy_sibling_and_preserves_overlap() {
+        use droppedneedle_kernel::clock::SystemClock;
+        use droppedneedle_kernel::db::Db;
+        use std::sync::mpsc;
+
+        let scratch =
+            droppedneedle_kernel::test_support::ScratchDir::new("walk-overlap-busy").expect("dir");
+        let outer = scratch.join("outer");
+        let inner = outer.join("sub");
+        std::fs::create_dir_all(&inner).expect("mkdir overlapping roots");
+
+        // First-saved root (`inner`) wins the overlap, so `outer` yields `inner`.
+        let roots = vec![
+            LibraryRoot::new("inner", inner.clone(), EffectivePolicy::Automatic),
+            LibraryRoot::new("outer", outer.clone(), EffectivePolicy::Automatic),
+        ];
+
+        let db = Db::scratch("walk-overlap-busy-sibling").expect("db");
+        let clock: Arc<dyn droppedneedle_kernel::clock::Clock> = Arc::new(SystemClock);
+        let store = Arc::new(SqliteScanStore::new(db, Arc::clone(&clock)));
+        let pool = BlockingPool::new(2);
+        let scanner = InventoryScanner::new(store, pool.clone(), clock);
+
+        // Simulate a concurrently running healthy watcher pass on sibling `inner`.
+        let (entered_tx, entered_rx) = tokio::sync::oneshot::channel::<()>();
+        let (release_tx, release_rx) = mpsc::channel::<()>();
+        let sibling_handle = pool
+            .start_root(
+                inner.clone(),
+                "inner",
+                "watcher_quick_pass",
+                RootWait::SkipIfBusy,
+                Duration::from_secs(5),
+                None,
+                move || {
+                    let _ = entered_tx.send(());
+                    let _ = release_rx.recv();
+                },
+            )
+            .await
+            .expect("start busy sibling op");
+        entered_rx.await.expect("sibling op entered blocking pool");
+
+        // `resolve_yielded_for_root` for `outer` must wait briefly (`RootWait::Until`)
+        // for healthy sibling `inner` instead of `SkipIfBusy`-dropping the overlap.
+        let mut resolve_fut = std::pin::pin!(scanner.resolve_yielded_for_root(&roots, "outer"));
+        assert!(
+            futures_util::poll!(resolve_fut.as_mut()).is_pending(),
+            "resolve_yielded_for_root must wait for a concurrently running healthy sibling"
+        );
+
+        release_tx.send(()).expect("release healthy sibling");
+        sibling_handle.join().await.expect("sibling finishes");
+
+        let yielded = resolve_fut.await;
+        let expected = std::fs::canonicalize(&inner).expect("canonical inner");
+        assert_eq!(
+            yielded,
+            vec![expected],
+            "outer root must still yield overlapping inner folder after healthy sibling finishes"
+        );
     }
 }
