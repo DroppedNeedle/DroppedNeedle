@@ -1391,6 +1391,8 @@ mod tests {
     async fn public_no_redirect_ignores_http_proxy() {
         use std::sync::atomic::{AtomicUsize, Ordering};
 
+        #[allow(clippy::disallowed_methods)]
+        // Subprocess test reads child sentinel env vars directly.
         if std::env::var("DN_PROXY_TRAP_CHILD").ok().as_deref() == Some("1") {
             let localhost_target = std::env::var("DN_PROXY_TRAP_LOCALHOST").unwrap();
             let loopback_target = std::env::var("DN_PROXY_TRAP_LOOPBACK").unwrap();
@@ -1425,7 +1427,12 @@ mod tests {
                         .await
                         .unwrap_or_else(|e| panic!("{label} to {target} failed: {e}"));
                     assert_eq!(resp.status().as_u16(), 200, "{label} {target}");
-                    let body = resp.text().await.unwrap();
+                    let body = String::from_utf8(
+                        read_capped(resp, 64)
+                            .await
+                            .unwrap_or_else(|_| panic!("{label} {target} body read failed")),
+                    )
+                    .unwrap();
                     assert_eq!(
                         body, "direct",
                         "{label} {target} must reach target directly, not proxy"
