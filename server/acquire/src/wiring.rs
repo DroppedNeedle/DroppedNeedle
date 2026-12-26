@@ -67,6 +67,7 @@ use crate::target::lookup::AlbumLookup;
 use crate::usenet::indexer::{Indexer, PluginIndexers};
 use crate::usenet::newznab::NewznabIndexer;
 use crate::usenet::prowlarr::ProwlarrIndexer;
+use droppedneedle_auth::session::stated::StatedAddresses;
 use droppedneedle_auth::users::UsersDeps;
 use droppedneedle_catalog::collections::store::Stores as CollectionsStores;
 use droppedneedle_kernel::clock::Clock;
@@ -986,9 +987,9 @@ impl AcquireSetup {
             spotify_imports,
             syncs: sync_store,
             probes: Arc::new(LiveProbes::bundle(&probes)),
-            ids: ids.clone(),
             base_path: config.base_path.clone(),
             trusted_proxies: config.trusted_proxies.clone(),
+            stated: StatedAddresses::new(config_store.live()),
         };
 
         // Finished downloads reach the library through its import seam.

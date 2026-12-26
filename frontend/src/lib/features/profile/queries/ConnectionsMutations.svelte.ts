@@ -107,7 +107,7 @@ export const createConnectSpotifyMutation = () =>
 	createAppMutation(() => ({
 		effects: () => [],
 		mutationFn: async () => {
-			const data = await api.v3.GET(v3('/api/v3/acquire/spotify/auth/url'));
+			const data = await api.v3.POST(v3('/api/v3/acquire/spotify/auth/url'));
 			window.location.href = data.auth_url;
 		}
 	}));

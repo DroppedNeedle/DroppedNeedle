@@ -21,8 +21,8 @@ change. (`route_gate.rs`, `http_gate.rs`, `caller_shapes.rs`, `auth_e2e.rs`,
   two OAuth 2.0 form exceptions (`POST /api/v3/auth/app-connect/token` and
   `POST /api/v3/auth/app-connect/device`).
 - **Browser callbacks** (OIDC/SSO, Spotify, MusicBrainz): redirect into the web
-  UI (never JSON) using base path + fixed failure code only (`no-store` for SSO;
-  never echo request or upstream strings).
+  UI (never JSON) using base path + fixed failure code only (`no-store` on every
+  callback response; never echo request or upstream strings).
 - **Pagination, payloads and streaming**: adopt `Page<T>` + `PageRequest`
   (`kernel/src/page.rs`: opaque cursor, clamped limit, `total` only when
   counted) on list endpoints. Keep list rows slim, stream or chunk large

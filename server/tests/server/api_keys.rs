@@ -351,7 +351,7 @@ async fn scopes_and_csrf_exemption() {
         assert_eq!(status, StatusCode::FORBIDDEN, "stats_health blocked {path}");
     }
 
-    // read_only: 200 on library reads & /me; 403 on mutations, settings, plugins, spotify auth url.
+    // read_only: 200 on library reads & /me; 403 on mutations, settings, plugins.
     for path in [
         "/api/v3/library/stats",
         "/api/v3/library/albums",
@@ -371,7 +371,6 @@ async fn scopes_and_csrf_exemption() {
         "/api/v3/settings/library",
         "/api/v3/settings/connect-apps",
         "/api/v3/plugins",
-        "/api/v3/acquire/spotify/auth/url",
         "/api/v3/acquire/listenbrainz/playlists",
         "/api/v3/acquire/lidarr-import/config",
         "/api/v3/admin/backups",
@@ -462,6 +461,7 @@ async fn scopes_and_csrf_exemption() {
         ("GET", "/api/v3/me/connections"),
         ("GET", "/api/v3/admin/scrobble-servers"),
         ("GET", "/api/v3/remotes/jellyfin/connection"),
+        ("POST", "/api/v3/acquire/spotify/auth/url"),
         ("GET", "/api/v3/settings/security"),
         ("PUT", "/api/v3/settings/new-accounts"),
         ("GET", "/api/v3/settings/oidc"),
@@ -488,6 +488,41 @@ async fn scopes_and_csrf_exemption() {
             status,
             StatusCode::FORBIDDEN,
             "full_access must be blocked on {method} {path}"
+        );
+    }
+
+    // Spotify OAuth start is POST-only (GET -> 405 before session gate) and
+    // denied on POST across every API key scope.
+    let (status, _, _) = call(
+        app.clone(),
+        "GET",
+        "/api/v3/acquire/spotify/auth/url",
+        &[("x-api-key", ro_key.as_str())],
+        None,
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::METHOD_NOT_ALLOWED,
+        "GET /api/v3/acquire/spotify/auth/url must 405"
+    );
+    for (name, key) in [
+        ("stats_health", stats_key.as_str()),
+        ("read_only", ro_key.as_str()),
+        ("full_access", full_key.as_str()),
+    ] {
+        let (status, _, _) = call(
+            app.clone(),
+            "POST",
+            "/api/v3/acquire/spotify/auth/url",
+            &[("x-api-key", key)],
+            None,
+        )
+        .await;
+        assert_eq!(
+            status,
+            StatusCode::FORBIDDEN,
+            "{name} must be blocked on POST /api/v3/acquire/spotify/auth/url"
         );
     }
 }
@@ -770,6 +805,7 @@ fn openapi_routes_align_with_api_key_scope_policy() {
                 || path.starts_with("/api/v3/settings/public-address")
                 || path == "/api/v3/events/stream"
                 || path == "/api/v3/remotes/{source}/connection"
+                || path == "/api/v3/acquire/spotify/auth/url"
             {
                 checked_sensitive.insert(path.as_str());
                 for scope in ApiKeyScope::ALL {

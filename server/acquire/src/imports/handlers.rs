@@ -6,30 +6,38 @@
 //! bodies through [`ValidJson`] so malformed input stays inside the shared
 //! envelope. [`routes`] mounts every handler in the group of its caller
 //! extractor, so those routes 401 anonymously, and the Spotify OAuth
-//! callback in the public group (it is identified by its state token). It
-//! exchanges the code with the redirect URI stored next to the state at
-//! authorize time.
+//! callback in the public group (bound to the starting browser by an
+//! `HttpOnly` state cookie checked before any SQLite read). It exchanges
+//! the code with the redirect URI stored next to the state at authorize
+//! time.
 
 use std::sync::Arc;
-
-use base64::Engine as _;
-use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 
 use axum::{
     Json,
     extract::{Path, Request, State},
-    http::StatusCode,
+    http::{
+        HeaderMap, HeaderValue, StatusCode,
+        header::{CACHE_CONTROL, ORIGIN, PRAGMA},
+    },
     response::{IntoResponse, Redirect, Response},
 };
-use droppedneedle_auth::session::middleware::effective_origin;
+use droppedneedle_auth::routes::native::PeerAddr;
+use droppedneedle_auth::session::{
+    cookies::{self, SecureMark},
+    cors,
+    middleware::effective_origin,
+    origin::named_origin,
+    stated::StatedAddresses,
+};
 use droppedneedle_auth::{Admin, User};
 use droppedneedle_catalog::collections::SPOTIFY_LIKED_SOURCE_REF;
 use droppedneedle_kernel::config::TrustedProxies;
 use droppedneedle_kernel::error::ApiError;
 use droppedneedle_kernel::extract::{ValidJson, ValidQuery};
-use droppedneedle_kernel::ids::IdGenerator;
 use droppedneedle_kernel::jobs::queue::JobError;
 use droppedneedle_kernel::mount::{Routes, routes};
+use droppedneedle_kernel::runtime_config::origin::Origin;
 use serde::Deserialize;
 use utoipa::IntoParams;
 
@@ -46,7 +54,11 @@ use super::models::{
 use super::spotify::{ImportFailure, SpotifyImportService};
 use super::spotify_albums::AlbumResolver;
 use super::spotify_client::{SpotifyClient, SpotifyError, now_unix_secs};
-use super::spotify_oauth::{PendingAuth, SPOTIFY_CALLBACK_PATH, SpotifyConnection, redirect_uri};
+use super::spotify_oauth::{
+    CookieSlot, PendingAuth, SPOTIFY_CALLBACK_PATH, STATE_TTL_SECS, SpotifyConnection,
+    format_binding_cookie, mint_oauth_token, redirect_uri, spotify_state_cookie_path,
+    state_storage_key, verify_binding_cookie,
+};
 use super::spotify_store::{CollectionsPlaylistBridge, SqliteSpotifyLinks, SqliteSpotifyStates};
 use super::{FOLLOWED_ARTISTS_REF, LIKED_SONGS_NAME, LIKED_SONGS_REF, SAVED_ALBUMS_REF};
 use crate::client_error::ClientError;
@@ -83,12 +95,13 @@ pub struct ImportsDeps {
     pub syncs: SyncStore,
     /// Probes behind the download client status reads.
     pub probes: Arc<HealthProbes>,
-    /// Fresh ids, the OAuth state fallback when the OS RNG fails.
-    pub ids: Arc<dyn IdGenerator>,
     /// Deployment base path (between origin and callback, exactly once).
     pub base_path: String,
     /// Reverse proxies whose forwarded headers name this server's address.
     pub trusted_proxies: TrustedProxies,
+    /// Admin-stated public addresses, so HTTPS sign-in behind an unlisted proxy
+    /// still marks the Spotify binding cookie `Secure`.
+    pub stated: StatedAddresses,
 }
 
 impl ImportsDeps {
@@ -378,29 +391,120 @@ fn callback_uri(deps: &ImportsDeps, request: &Request) -> Result<String, Imports
 }
 
 /// Authorize URL for the caller's Spotify link flow. Requires the admin
-/// app to be enabled and complete.
-#[utoipa::path(get, tag = "imports", path = "/api/v3/acquire/spotify/auth/url",
+/// app to be enabled and complete, and binds the state to this browser with
+/// an `HttpOnly` cookie.
+#[utoipa::path(post, tag = "imports", path = "/api/v3/acquire/spotify/auth/url",
     responses(
         (status = 200, description = "Authorize URL", body = SpotifyAuthUrlResponse),
-        (status = 400, description = "Spotify is not set up, or no Redirect Origin is set and the request names no address to build one from"),
+        (status = 400, description = "Spotify is not set up, no Redirect Origin is set and the request names no address to build one from, or the browser address does not match the configured Redirect Origin"),
     ))]
 pub async fn get_spotify_auth_url(
     State(deps): State<ImportsDeps>,
     User(principal): User,
+    peer: PeerAddr,
     request: Request,
-) -> Result<Json<SpotifyAuthUrlResponse>, ApiError> {
+) -> Result<Response, ApiError> {
     let uri = callback_uri(&deps, &request)?;
-    let state = fresh_state(&deps);
-    let response = deps.spotify_service().auth_url(&uri, &state)?;
+    let scheme = request.uri().scheme_str().unwrap_or("http");
+    let secure = cookies::secure_for_sign_in(
+        scheme,
+        request.headers(),
+        deps.trusted_proxies.is_trusted(peer.0),
+        &deps.stated,
+    );
+    check_cookie_jar_preflight(&deps, &request, &uri, secure)?;
+    let state = mint_oauth_token().map_err(|cause| ImportsError::internal(&cause))?;
+    let nonce = mint_oauth_token().map_err(|cause| ImportsError::internal(&cause))?;
+    let body = deps.spotify_service().auth_url(&uri, &state)?;
+    let slot = CookieSlot::from_secure(secure.is_secure());
+    let binding_key = state_storage_key(slot, &state, &nonce);
     let pending = PendingAuth {
         user_id: principal.user_id().to_owned(),
         redirect_uri: uri,
     };
     deps.spotify_states
-        .store_state(&state, &pending)
+        .store_state(&binding_key, &pending)
         .await
         .map_err(|cause| ImportsError::internal(&cause))?;
-    Ok(Json(response))
+    let mut response = Json(body).into_response();
+    let cookie_value = format_binding_cookie(&state, &nonce);
+    let cookie_path = spotify_state_cookie_path(&deps.base_path);
+    for value in
+        cookies::SPOTIFY_STATE_COOKIE.set(&cookie_value, &cookie_path, STATE_TTL_SECS, secure)
+    {
+        cookies::push_set_cookie(response.headers_mut(), &value);
+    }
+    insert_no_store(response.headers_mut());
+    Ok(response)
+}
+
+/// Verify that the browser's cookie jar for this `POST /auth/url` request will
+/// carry `SPOTIFY_STATE_COOKIE` back to `callback_uri`. Runs only when a
+/// browser `Origin` or `Referer` header is present so headless Bearer callers
+/// stay unaffected.
+fn check_cookie_jar_preflight(
+    deps: &ImportsDeps,
+    request: &Request,
+    callback_uri: &str,
+    secure: SecureMark,
+) -> Result<(), ImportsError> {
+    let raw_origin = request
+        .headers()
+        .get(ORIGIN)
+        .and_then(|value| value.to_str().ok())
+        .map(str::trim)
+        .filter(|value| !value.is_empty());
+    let cookie_jar_origin =
+        if cfg!(debug_assertions) && raw_origin.is_some_and(cors::is_debug_origin) {
+            effective_origin(request, &deps.trusted_proxies)
+        } else {
+            named_origin(request.headers())
+        };
+    let Some(jar) = cookie_jar_origin else {
+        return Ok(());
+    };
+    let Some(cb) = Origin::from_url(callback_uri) else {
+        return Err(ImportsError::InvalidInput {
+            message: NO_CALLBACK_ADDRESS.to_owned(),
+        });
+    };
+    if !jar.same_host(&cb) {
+        return Err(ImportsError::InvalidInput {
+            message:
+                "Open DroppedNeedle at the configured Spotify redirect address to connect Spotify."
+                    .to_owned(),
+        });
+    }
+    if secure.is_secure() && !cb.is_https() {
+        return Err(ImportsError::InvalidInput {
+            message: "The configured Spotify redirect address uses http:// while you are connected over https://. Update Redirect address under Settings > Services, Spotify."
+                .to_owned(),
+        });
+    }
+    Ok(())
+}
+
+/// Stamp `Cache-Control: no-store` and `Pragma: no-cache` on OAuth start and
+/// redirect responses.
+fn insert_no_store(headers: &mut HeaderMap) {
+    headers.insert(CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    headers.insert(PRAGMA, HeaderValue::from_static("no-cache"));
+}
+
+/// Single exit point for every Spotify callback redirect: normalizes
+/// `base_path`, preserves `307 Temporary Redirect`, adds `no-store` /
+/// `no-cache`, and clears both cookie names only when requested.
+fn spotify_redirect(base_path: &str, suffix: &str, clear_cookie: bool) -> Response {
+    let location = format!("{}{suffix}", base_path.trim_end_matches('/'));
+    let mut response = Redirect::temporary(&location).into_response();
+    insert_no_store(response.headers_mut());
+    if clear_cookie {
+        let path = spotify_state_cookie_path(base_path);
+        for value in cookies::SPOTIFY_STATE_COOKIE.clear(&path) {
+            cookies::push_set_cookie(response.headers_mut(), &value);
+        }
+    }
+    response
 }
 
 /// OAuth callback query (`code`, `state`, `error`, all optional).
@@ -415,52 +519,84 @@ pub struct SpotifyCallbackQuery {
     pub error: Option<String>,
 }
 
-/// Spotify OAuth callback. State-identified, so it sits outside the
-/// session gate: every outcome redirects to the profile page with
-/// `spotify=connected` or `spotify=error` with an optional `reason`.
+/// Spotify OAuth callback. Browser-bound via `SPOTIFY_STATE_COOKIE`, so it
+/// sits outside the session gate and every outcome redirects to the profile
+/// page with `spotify=connected` or `spotify=error` and an optional `reason`.
 #[utoipa::path(get, tag = "imports", path = "/api/v3/acquire/spotify/auth/callback",
     params(SpotifyCallbackQuery),
     responses((status = 307, description = "Redirect to the profile page")))]
 pub async fn spotify_callback(
     State(deps): State<ImportsDeps>,
+    headers: HeaderMap,
     ValidQuery(query): ValidQuery<SpotifyCallbackQuery>,
 ) -> Response {
-    finish_spotify_link(&deps, query).await
+    finish_spotify_link(&deps, &headers, query).await
 }
 
-/// Consume the state, exchange the code with the redirect URI stored at
-/// authorize time (Spotify rejects any other), read the Spotify profile
+/// Verify the browser-binding cookie before touching SQLite, consume the
+/// slot-bound state, exchange the code with the redirect URI stored at
+/// authorize time (Spotify rejects any other), read the Spotify profile,
 /// and store the link.
-async fn finish_spotify_link(deps: &ImportsDeps, query: SpotifyCallbackQuery) -> Response {
-    let profile = |suffix: &str| format!("{}{suffix}", deps.base_path);
-    if query.error.is_some() || query.code.is_none() || query.state.is_none() {
-        return Redirect::temporary(&profile("/profile?spotify=error")).into_response();
+async fn finish_spotify_link(
+    deps: &ImportsDeps,
+    headers: &HeaderMap,
+    query: SpotifyCallbackQuery,
+) -> Response {
+    let raw_cookie = cookies::SPOTIFY_STATE_COOKIE.read_marked(headers);
+    if query.error.is_some() {
+        let Some((cookie, is_secure)) = raw_cookie else {
+            return spotify_redirect(&deps.base_path, "/profile?spotify=error", false);
+        };
+        let Some(state) = query.state.as_deref() else {
+            return spotify_redirect(&deps.base_path, "/profile?spotify=error", true);
+        };
+        let Some(nonce) = verify_binding_cookie(&cookie, state) else {
+            return spotify_redirect(&deps.base_path, "/profile?spotify=error", false);
+        };
+        let binding_key = state_storage_key(CookieSlot::from_secure(is_secure), state, nonce);
+        if let Err(cause) = deps.spotify_states.consume_state(&binding_key).await {
+            tracing::warn!(%cause, "spotify state cleanup after provider error failed");
+        }
+        return spotify_redirect(&deps.base_path, "/profile?spotify=error", true);
     }
-    let pending = match deps
-        .spotify_states
-        .consume_state(query.state.as_deref().unwrap_or_default())
-        .await
-    {
+    let (Some(code), Some(state)) = (query.code.as_deref(), query.state.as_deref()) else {
+        return spotify_redirect(&deps.base_path, "/profile?spotify=error", false);
+    };
+    let Some((cookie, is_secure)) = raw_cookie else {
+        return spotify_redirect(
+            &deps.base_path,
+            "/profile?spotify=error&reason=state",
+            false,
+        );
+    };
+    let Some(nonce) = verify_binding_cookie(&cookie, state) else {
+        return spotify_redirect(
+            &deps.base_path,
+            "/profile?spotify=error&reason=state",
+            false,
+        );
+    };
+    let binding_key = state_storage_key(CookieSlot::from_secure(is_secure), state, nonce);
+    let pending = match deps.spotify_states.consume_state(&binding_key).await {
         Ok(Some(pending)) => pending,
         Ok(None) => {
-            return Redirect::temporary(&profile("/profile?spotify=error&reason=state"))
-                .into_response();
+            return spotify_redirect(&deps.base_path, "/profile?spotify=error&reason=state", true);
         }
         Err(cause) => {
             tracing::error!(%cause, "spotify state lookup failed");
-            return Redirect::temporary(&profile("/profile?spotify=error")).into_response();
+            return spotify_redirect(&deps.base_path, "/profile?spotify=error", true);
         }
     };
     // The settings read logs a section that does not read.
     let Ok(raw) = deps.spotify_settings.get_raw() else {
-        return Redirect::temporary(&profile("/profile?spotify=error")).into_response();
+        return spotify_redirect(&deps.base_path, "/profile?spotify=error", true);
     };
     let grant = match deps
         .spotify
         .exchange_code(
             &raw.client_id,
             raw.client_secret.expose(),
-            query.code.as_deref().unwrap_or_default(),
+            code,
             &pending.redirect_uri,
         )
         .await
@@ -468,16 +604,18 @@ async fn finish_spotify_link(deps: &ImportsDeps, query: SpotifyCallbackQuery) ->
         Ok(grant) => grant,
         Err(cause) => {
             tracing::warn!(?cause, "spotify token exchange failed");
-            return Redirect::temporary(&profile("/profile?spotify=error&reason=token"))
-                .into_response();
+            return spotify_redirect(&deps.base_path, "/profile?spotify=error&reason=token", true);
         }
     };
     let me = match deps.spotify.profile(&grant.access_token).await {
         Ok(me) => me,
         Err(cause) => {
             tracing::warn!(?cause, "spotify callback /me failed");
-            return Redirect::temporary(&profile("/profile?spotify=error&reason=network"))
-                .into_response();
+            return spotify_redirect(
+                &deps.base_path,
+                "/profile?spotify=error&reason=network",
+                true,
+            );
         }
     };
     let (username, spotify_user_id) = match me {
@@ -498,14 +636,14 @@ async fn finish_spotify_link(deps: &ImportsDeps, query: SpotifyCallbackQuery) ->
     };
     if let Err(cause) = deps.spotify_links.upsert(&pending.user_id, &link).await {
         tracing::error!(%cause, "spotify link write failed");
-        return Redirect::temporary(&profile("/profile?spotify=error")).into_response();
+        return spotify_redirect(&deps.base_path, "/profile?spotify=error", true);
     }
     // Best effort: a sync held for want of a link runs at its next due
     // check anyway.
     if let Err(error) = deps.syncs.wake_unlinked(&pending.user_id).await {
         tracing::warn!(%error, "spotify syncs not woken after a reconnect");
     }
-    Redirect::temporary(&profile("/profile?spotify=connected")).into_response()
+    spotify_redirect(&deps.base_path, "/profile?spotify=connected", true)
 }
 
 /// Unlink the caller's Spotify account.
@@ -850,15 +988,4 @@ pub async fn get_deemix_status(
     _admin: Admin,
 ) -> Json<DeemixStatusResponse> {
     Json(deps.probes.deemix.status())
-}
-
-/// Fresh OAuth state token: 32 random bytes, base64url, unpadded.
-/// Falls back to a request id when the OS
-/// RNG is unavailable, so auth never hard-fails on entropy.
-fn fresh_state(deps: &ImportsDeps) -> String {
-    let mut bytes = [0u8; 32];
-    if getrandom::fill(&mut bytes).is_err() {
-        return deps.ids.new_id();
-    }
-    URL_SAFE_NO_PAD.encode(bytes)
 }

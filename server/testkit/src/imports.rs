@@ -130,6 +130,7 @@ pub struct MockRecorder {
     refuse_refresh: Arc<Mutex<Option<(u16, &'static str)>>>,
     library: Arc<Mutex<MockLibrary>>,
     lidarr_statuses: ScriptedStatuses,
+    registered_redirect: Arc<Mutex<Option<String>>>,
 }
 
 impl MockRecorder {
@@ -283,9 +284,20 @@ impl MockRecorder {
         Some(limit.1)
     }
 
+    /// Override the redirect URI the mock Spotify app lists for this test.
+    pub fn set_registered_redirect_uri(&self, uri: &str) {
+        if let Ok(mut slot) = self.registered_redirect.lock() {
+            *slot = Some(uri.to_owned());
+        }
+    }
+
     /// The redirect URI the mock app lists.
     pub fn registered_redirect_uri(&self) -> String {
-        SPOTIFY_REGISTERED_REDIRECT.to_owned()
+        self.registered_redirect
+            .lock()
+            .ok()
+            .and_then(|slot| slot.clone())
+            .unwrap_or_else(|| SPOTIFY_REGISTERED_REDIRECT.to_owned())
     }
 
     /// Snapshot the calls recorded so far.

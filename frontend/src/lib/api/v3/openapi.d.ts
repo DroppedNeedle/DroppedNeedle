@@ -197,9 +197,9 @@ export interface paths {
             cookie?: never;
         };
         /**
-         * Spotify OAuth callback. State-identified, so it sits outside the
-         *     session gate: every outcome redirects to the profile page with
-         *     `spotify=connected` or `spotify=error` with an optional `reason`.
+         * Spotify OAuth callback. Browser-bound via `SPOTIFY_STATE_COOKIE`, so it
+         *     sits outside the session gate and every outcome redirects to the profile
+         *     page with `spotify=connected` or `spotify=error` and an optional `reason`.
          */
         get: operations["spotify_callback"];
         put?: never;
@@ -217,13 +217,14 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
+        get?: never;
+        put?: never;
         /**
          * Authorize URL for the caller's Spotify link flow. Requires the admin
-         *     app to be enabled and complete.
+         *     app to be enabled and complete, and binds the state to this browser with
+         *     an `HttpOnly` cookie.
          */
-        get: operations["get_spotify_auth_url"];
-        put?: never;
-        post?: never;
+        post: operations["get_spotify_auth_url"];
         delete?: never;
         options?: never;
         head?: never;
@@ -12256,8 +12257,9 @@ export interface paths {
         get: operations["get_notification_settings"];
         /**
          * Save instance-wide notification settings with fail-closed `ntfy_server`
-         *     host-change handling (pauses user ntfy targets, clears masked token,
-         *     deletes pending ntfy outbox rows, and cancels queued ntfy jobs).
+         *     host-change handling (refuses masked tokens on origin change before mutating
+         *     state; on explicit token clear/replacement, pauses user ntfy targets, deletes
+         *     pending ntfy outbox rows, and cancels queued ntfy jobs).
          */
         put: operations["put_notification_settings"];
         post?: never;
@@ -38031,7 +38033,7 @@ export interface operations {
                     "application/json": components["schemas"]["SpotifyAuthUrlResponse"];
                 };
             };
-            /** @description Spotify is not set up, or no Redirect Origin is set and the request names no address to build one from */
+            /** @description Spotify is not set up, no Redirect Origin is set and the request names no address to build one from, or the browser address does not match the configured Redirect Origin */
             400: {
                 headers: {
                     [name: string]: unknown;

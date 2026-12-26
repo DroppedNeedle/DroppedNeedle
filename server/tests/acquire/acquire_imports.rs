@@ -18,7 +18,9 @@ use crate::common::acquire::FixedAlbums;
 use crate::common::bundles::{idle_host, quiet_ticks};
 use axum::Router;
 use axum::body::Body;
-use axum::http::{Request, StatusCode};
+use axum::http::header::{CACHE_CONTROL, COOKIE, LOCATION, PRAGMA, SET_COOKIE};
+use axum::http::{HeaderMap, Method, Request, StatusCode};
+use axum::response::Response;
 use droppedneedle_acquire::clients::LiveClients;
 use droppedneedle_acquire::db::AcquireDb;
 use droppedneedle_acquire::downloads::journal::Journal;
@@ -32,6 +34,8 @@ use droppedneedle_acquire::settings::{ConfigLidarrSettings, ConfigSpotifySetting
 use droppedneedle_acquire::target::Targets;
 use droppedneedle_acquire::test_support::imports_router;
 use droppedneedle_acquire::wiring::ClientLives;
+use droppedneedle_auth::session::stated::StatedAddresses;
+use droppedneedle_auth::session::tokens::hash_token;
 use droppedneedle_auth::users::roles::{Role, SessionKind};
 use droppedneedle_catalog::collections::db::CollectionsDb;
 use droppedneedle_catalog::collections::models::PlaylistTrack;
@@ -47,7 +51,9 @@ use droppedneedle_kernel::runtime_config::secret_sections::SpotifySettings as Sp
 use droppedneedle_kernel::runtime_config::secret_sections::{
     DownloadClients, LidarrImportConnection, SabnzbdConnection, SlskdConnection,
 };
-use droppedneedle_kernel::runtime_config::sections::{MbSourceMode, MusicBrainzSettings};
+use droppedneedle_kernel::runtime_config::sections::{
+    MbSourceMode, MusicBrainzSettings, PublicAddress,
+};
 use droppedneedle_plugins::host::PluginHost;
 use droppedneedle_providers::images::check_spotify_cover_url;
 use droppedneedle_providers::spotify::TokenGrant;
@@ -70,8 +76,6 @@ use imports::spotify_oauth::{PendingAuth, SPOTIFY_CALLBACK_PATH, SpotifyConnecti
 use imports::spotify_store::{CollectionsPlaylistBridge, SqliteSpotifyLinks, SqliteSpotifyStates};
 use serde_json::{Value, json};
 use tower::ServiceExt as _;
-
-use crate::common::{FIXED_ID, FixedIdGenerator};
 
 /// The shared providers over the real wire, with Spotify at the given
 /// loopback mocks and every other provider closed.
@@ -218,9 +222,9 @@ fn rig_with(
         spotify_imports,
         syncs,
         probes: Arc::new(LiveProbes::bundle(&probes)),
-        ids: Arc::new(FixedIdGenerator::new(FIXED_ID)),
         base_path: String::new(),
         trusted_proxies: Default::default(),
+        stated: StatedAddresses::new(platform.settings.live()),
     };
     start_runners(
         &queue,
@@ -752,28 +756,161 @@ fn state_from_auth_url(auth_url: &str) -> String {
         .expect("state param present")
 }
 
-/// Start the authorize step for `user_id`; answers the authorize URL and
-/// its state token.
-async fn authorize(bundle_deps: ImportsDeps, user_id: &str) -> (String, String) {
-    let (status, body) = get_json(
-        authed_app(bundle_deps, user_id, Role::User),
-        "/api/v3/acquire/spotify/auth/url",
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK);
+/// Pull all `Set-Cookie` headers from a response as strings.
+fn set_cookie_headers(response: &Response) -> Vec<String> {
+    response
+        .headers()
+        .get_all(SET_COOKIE)
+        .iter()
+        .filter_map(|value| value.to_str().ok())
+        .map(str::to_owned)
+        .collect()
+}
+
+/// Extract the `name=value` pair from the active (non-clearing) `Set-Cookie` header.
+fn active_cookie_pair(set_cookies: &[String]) -> String {
+    set_cookies
+        .iter()
+        .find(|line| !line.contains("Max-Age=0"))
+        .and_then(|line| line.split(';').next())
+        .expect("active Set-Cookie header present")
+        .to_owned()
+}
+
+/// Assert `Cache-Control: no-store` and `Pragma: no-cache`.
+fn assert_no_store(headers: &HeaderMap) {
+    assert_eq!(
+        headers.get(CACHE_CONTROL).and_then(|v| v.to_str().ok()),
+        Some("no-store"),
+        "expected Cache-Control: no-store"
+    );
+    assert_eq!(
+        headers.get(PRAGMA).and_then(|v| v.to_str().ok()),
+        Some("no-cache"),
+        "expected Pragma: no-cache"
+    );
+}
+
+/// Assert the response clears both plain and `__Secure-` Spotify state cookies
+/// at `expected_path`.
+fn assert_clears_both_spotify_cookies(set_cookies: &[String], expected_path: &str) {
+    assert_eq!(
+        set_cookies.len(),
+        2,
+        "expected both plain and __Secure- clears, saw {set_cookies:?}"
+    );
+    let path_attr = format!("Path={expected_path}");
+    assert!(
+        set_cookies[0].starts_with("droppedneedle_spotify_state=; HttpOnly; SameSite=Lax; ")
+            && !set_cookies[0].contains("Secure")
+            && set_cookies[0].contains(&path_attr)
+            && set_cookies[0].contains("Max-Age=0"),
+        "unexpected plain clear: {}",
+        set_cookies[0]
+    );
+    assert!(
+        set_cookies[1]
+            .starts_with("__Secure-droppedneedle_spotify_state=; HttpOnly; SameSite=Lax; Secure; ")
+            && set_cookies[1].contains(&path_attr)
+            && set_cookies[1].contains("Max-Age=0"),
+        "unexpected __Secure- clear: {}",
+        set_cookies[1]
+    );
+}
+
+/// Send `request` and decode both JSON body and headers.
+async fn request_json_with_headers(
+    app: Router,
+    request: Request<Body>,
+) -> (StatusCode, HeaderMap, Value) {
+    let response = app.oneshot(request).await.expect("router answers");
+    let status = response.status();
+    let headers = response.headers().clone();
+    let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+        .await
+        .expect("body reads");
+    let json: Value = serde_json::from_slice(&bytes).expect("body is json");
+    (status, headers, json)
+}
+
+/// Count rows currently in `spotify_auth_requests`.
+async fn count_spotify_auth_requests(db: &Db) -> i64 {
+    db.read("test.spotify_auth_requests.count", |conn| {
+        conn.query_row("SELECT COUNT(*) FROM spotify_auth_requests", [], |row| {
+            row.get(0)
+        })
+        .map_err(droppedneedle_kernel::db::DbError::from)
+    })
+    .await
+    .expect("state count reads")
+}
+
+/// Start the authorize step for `user_id` over plain HTTP; answers the
+/// authorize URL, its state token, the active cookie `name=value`, and all
+/// emitted `Set-Cookie` lines.
+async fn authorize_with_cookies(
+    bundle_deps: ImportsDeps,
+    user_id: &str,
+) -> (String, String, String, Vec<String>) {
+    let response = authed_app(bundle_deps, user_id, Role::User)
+        .oneshot(
+            Request::post("/api/v3/acquire/spotify/auth/url")
+                .header("host", "app.test")
+                .body(Body::empty())
+                .expect("request builds"),
+        )
+        .await
+        .expect("router answers");
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_no_store(response.headers());
+    let set_cookies = set_cookie_headers(&response);
+    let cookie_pair = active_cookie_pair(&set_cookies);
+    let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+        .await
+        .expect("body reads");
+    let body: Value = serde_json::from_slice(&bytes).expect("body is json");
     let auth_url = body["auth_url"].as_str().expect("auth url").to_owned();
     // The accounts host is the mock's, so the page is under its address.
     assert!(auth_url.starts_with("http://127.0.0.1:"));
     assert!(auth_url.contains("/authorize?"));
     assert!(auth_url.contains("test-client"));
     let state = state_from_auth_url(&auth_url);
-    (auth_url, state)
+    (auth_url, state, cookie_pair, set_cookies)
+}
+
+/// Start the authorize step for `user_id`; answers the authorize URL, its
+/// state token, and the binding cookie header pair.
+async fn authorize(bundle_deps: ImportsDeps, user_id: &str) -> (String, String, String) {
+    let (auth_url, state, cookie_pair, _) = authorize_with_cookies(bundle_deps, user_id).await;
+    (auth_url, state, cookie_pair)
 }
 
 /// Link `user_id` through the real authorize + callback flow. Authorize
 /// must name the URI the mock app lists, as Spotify requires.
 async fn link_spotify(bundle_deps: ImportsDeps, recorder: &MockRecorder, user_id: &str) {
-    let (auth_url, state) = authorize(bundle_deps.clone(), user_id).await;
+    let (auth_url, state, cookie_pair, set_cookies) =
+        authorize_with_cookies(bundle_deps.clone(), user_id).await;
+    assert_eq!(
+        set_cookies.len(),
+        2,
+        "plain HTTP auth/url sets plain cookie + __Secure- clear: {set_cookies:?}"
+    );
+    assert!(
+        set_cookies[0].starts_with("droppedneedle_spotify_state=")
+            && set_cookies[0].contains(
+                "HttpOnly; SameSite=Lax; Path=/api/v3/acquire/spotify/auth/callback; Max-Age=600"
+            )
+            && !set_cookies[0].contains("Secure"),
+        "plain cookie line: {}",
+        set_cookies[0]
+    );
+    assert!(
+        set_cookies[1].starts_with("__Secure-droppedneedle_spotify_state=;")
+            && set_cookies[1]
+                .contains("Secure; Path=/api/v3/acquire/spotify/auth/callback; Max-Age=0"),
+        "__Secure- clear line: {}",
+        set_cookies[1]
+    );
     let listed = recorder
         .registered_redirect_uri()
         .replace(':', "%3A")
@@ -787,15 +924,18 @@ async fn link_spotify(bundle_deps: ImportsDeps, recorder: &MockRecorder, user_id
         .oneshot(
             Request::get(callback)
                 .header("host", "app.test")
+                .header(COOKIE, cookie_pair)
                 .body(Body::empty())
                 .expect("request builds"),
         )
         .await
         .expect("router answers");
     assert_eq!(response.status(), StatusCode::TEMPORARY_REDIRECT);
+    assert_no_store(response.headers());
+    assert_clears_both_spotify_cookies(&set_cookie_headers(&response), SPOTIFY_CALLBACK_PATH);
     let location = response
         .headers()
-        .get("location")
+        .get(LOCATION)
         .and_then(|value| value.to_str().ok())
         .unwrap_or("");
     assert!(
@@ -846,11 +986,13 @@ async fn poll_job_done(rig: &Rig, user_id: &str, spotify_id: &str) -> ImportStat
     .await
 }
 
-/// A GET as a reverse proxy at `peer` would forward it: the browser asked
+/// A request as a reverse proxy at `peer` would forward it: the browser asked
 /// for `https://music.example`, the proxy reached the server as `app.test`.
-fn forwarded_get(path: &str, peer: &str) -> Request<Body> {
+fn forwarded_request(method: Method, path: &str, peer: &str) -> Request<Body> {
     let peer: std::net::SocketAddr = peer.parse().expect("peer parses");
-    Request::get(path)
+    Request::builder()
+        .method(method)
+        .uri(path)
         .header("host", "app.test")
         .header("x-forwarded-proto", "https")
         .header("x-forwarded-host", "music.example")
@@ -864,14 +1006,14 @@ fn forwarded_get(path: &str, peer: &str) -> Request<Body> {
 async fn callback_addresses(deps: &ImportsDeps, admin_id: &str, peer: &str) -> String {
     let (status, shown) = request_json(
         authed_app(deps.clone(), admin_id, Role::Admin),
-        forwarded_get("/api/v3/acquire/spotify/redirect-uri", peer),
+        forwarded_request(Method::GET, "/api/v3/acquire/spotify/redirect-uri", peer),
     )
     .await;
     assert_eq!(status, StatusCode::OK);
     let shown = shown["redirect_uri"].as_str().expect("address").to_owned();
     let (status, link) = request_json(
         authed_app(deps.clone(), admin_id, Role::Admin),
-        forwarded_get("/api/v3/acquire/spotify/auth/url", peer),
+        forwarded_request(Method::POST, "/api/v3/acquire/spotify/auth/url", peer),
     )
     .await;
     assert_eq!(status, StatusCode::OK);
@@ -957,13 +1099,17 @@ async fn spotify_callback_address_follows_the_origin_or_a_trusted_proxy() {
     );
 
     // No address to work out: an honest 400 that names the field, no guess.
-    for path in [
-        "/api/v3/acquire/spotify/redirect-uri",
-        "/api/v3/acquire/spotify/auth/url",
+    for (method, path) in [
+        (Method::GET, "/api/v3/acquire/spotify/redirect-uri"),
+        (Method::POST, "/api/v3/acquire/spotify/auth/url"),
     ] {
         let (status, body) = request_json(
             authed_app(bundle.deps.clone(), &admin_id, Role::Admin),
-            Request::get(path).body(Body::empty()).expect("builds"),
+            Request::builder()
+                .method(method)
+                .uri(path)
+                .body(Body::empty())
+                .expect("builds"),
         )
         .await;
         assert_eq!(status, StatusCode::BAD_REQUEST, "no host: {path}");
@@ -1041,28 +1187,25 @@ async fn spotify_callback_rejects_error_and_replayed_state() {
         "saw {location}"
     );
 
-    // Bad code names the token reason.
-    let (status, body) = get_json(
-        authed_app(bundle.deps.clone(), &user_id, Role::User),
-        "/api/v3/acquire/spotify/auth/url",
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK);
-    let state = state_from_auth_url(body["auth_url"].as_str().unwrap_or(""));
+    // Bad code names the token reason and clears both cookie names.
+    let (_, state, cookie_pair) = authorize(bundle.deps.clone(), &user_id).await;
     let response = anon_app(bundle.deps.clone())
         .oneshot(
             Request::get(format!(
                 "/api/v3/acquire/spotify/auth/callback?code=bad-code&state={state}"
             ))
             .header("host", "app.test")
+            .header(COOKIE, &cookie_pair)
             .body(Body::empty())
             .expect("request builds"),
         )
         .await
         .expect("router answers");
+    assert_no_store(response.headers());
+    assert_clears_both_spotify_cookies(&set_cookie_headers(&response), SPOTIFY_CALLBACK_PATH);
     let location = response
         .headers()
-        .get("location")
+        .get(LOCATION)
         .and_then(|value| value.to_str().ok())
         .unwrap_or("")
         .to_owned();
@@ -1071,11 +1214,55 @@ async fn spotify_callback_rejects_error_and_replayed_state() {
         "saw {location}"
     );
 
-    // Replaying the consumed state fails closed.
+    // Replaying the consumed state with the same cookie fails closed and clears both cookie names.
     let response = anon_app(bundle.deps)
         .oneshot(
             Request::get(format!(
                 "/api/v3/acquire/spotify/auth/callback?code=good-code&state={state}"
+            ))
+            .header("host", "app.test")
+            .header(COOKIE, &cookie_pair)
+            .body(Body::empty())
+            .expect("request builds"),
+        )
+        .await
+        .expect("router answers");
+    assert_no_store(response.headers());
+    assert_clears_both_spotify_cookies(&set_cookie_headers(&response), SPOTIFY_CALLBACK_PATH);
+    let location = response
+        .headers()
+        .get(LOCATION)
+        .and_then(|value| value.to_str().ok())
+        .unwrap_or("")
+        .to_owned();
+    assert!(
+        location.ends_with("/profile?spotify=error&reason=state"),
+        "saw {location}"
+    );
+}
+
+#[tokio::test]
+async fn spotify_callback_blocks_cross_user_csrf_and_state_burn() {
+    let (auth, admin_id, user_a) = seed_rig().await;
+    let user_b = auth.seed_user("bob", Role::User).await.id;
+    let (api, accounts, covers, _) = serve_spotify().await.expect("mock serves");
+    let bundle = rig_for(
+        &auth,
+        &api.base_url,
+        &accounts.base_url,
+        Some(&covers.base_url),
+    );
+    seed_spotify_app(bundle.deps.clone(), &admin_id).await;
+
+    // User A starts linking Spotify; User B also starts their own flow.
+    let (_, state_a, cookie_a) = authorize(bundle.deps.clone(), &user_a).await;
+    let (_, _state_b, cookie_b) = authorize(bundle.deps.clone(), &user_b).await;
+
+    // 1. User B's browser without any cookie hits callback with User A's state.
+    let response = anon_app(bundle.deps.clone())
+        .oneshot(
+            Request::get(format!(
+                "{SPOTIFY_CALLBACK_PATH}?code=good-code&state={state_a}"
             ))
             .header("host", "app.test")
             .body(Body::empty())
@@ -1083,15 +1270,755 @@ async fn spotify_callback_rejects_error_and_replayed_state() {
         )
         .await
         .expect("router answers");
+    assert_eq!(response.status(), StatusCode::TEMPORARY_REDIRECT);
+    assert_no_store(response.headers());
+    assert!(
+        set_cookie_headers(&response).is_empty(),
+        "missing cookie must not emit Set-Cookie clear"
+    );
     let location = response
         .headers()
-        .get("location")
+        .get(LOCATION)
         .and_then(|value| value.to_str().ok())
-        .unwrap_or("")
-        .to_owned();
+        .unwrap_or("");
+    assert_eq!(location, "/profile?spotify=error&reason=state");
+
+    // 2. User B's browser holding Cookie_b hits callback with User A's state.
+    let response = anon_app(bundle.deps.clone())
+        .oneshot(
+            Request::get(format!(
+                "{SPOTIFY_CALLBACK_PATH}?code=good-code&state={state_a}"
+            ))
+            .header("host", "app.test")
+            .header(COOKIE, &cookie_b)
+            .body(Body::empty())
+            .expect("request builds"),
+        )
+        .await
+        .expect("router answers");
+    assert_eq!(response.status(), StatusCode::TEMPORARY_REDIRECT);
+    assert_no_store(response.headers());
     assert!(
-        location.ends_with("/profile?spotify=error&reason=state"),
-        "saw {location}"
+        set_cookie_headers(&response).is_empty(),
+        "foreign cookie mismatch must not wipe the browser's active cookie"
+    );
+    let location = response
+        .headers()
+        .get(LOCATION)
+        .and_then(|value| value.to_str().ok())
+        .unwrap_or("");
+    assert_eq!(location, "/profile?spotify=error&reason=state");
+    assert!(
+        bundle
+            .spotify_links
+            .get(&user_a)
+            .await
+            .expect("link reads")
+            .is_none(),
+        "user A must not receive a Spotify link from User B's browser"
+    );
+
+    // 3. Zero state-burn DoS: User A's state is still intact and completes cleanly.
+    let response = anon_app(bundle.deps.clone())
+        .oneshot(
+            Request::get(format!(
+                "{SPOTIFY_CALLBACK_PATH}?code=good-code&state={state_a}"
+            ))
+            .header("host", "app.test")
+            .header(COOKIE, &cookie_a)
+            .body(Body::empty())
+            .expect("request builds"),
+        )
+        .await
+        .expect("router answers");
+    assert_eq!(response.status(), StatusCode::TEMPORARY_REDIRECT);
+    assert_no_store(response.headers());
+    assert_clears_both_spotify_cookies(&set_cookie_headers(&response), SPOTIFY_CALLBACK_PATH);
+    assert_eq!(
+        response
+            .headers()
+            .get(LOCATION)
+            .and_then(|v| v.to_str().ok()),
+        Some("/profile?spotify=connected")
+    );
+    assert!(
+        bundle
+            .spotify_links
+            .get(&user_a)
+            .await
+            .expect("link reads")
+            .is_some(),
+        "user A's legitimate callback must still link after unauthenticated probes"
+    );
+}
+
+#[tokio::test]
+async fn spotify_callback_rejects_stolen_state_with_forged_nonce_without_burning_row() {
+    let (auth, admin_id, user_a) = seed_rig().await;
+    let (api, accounts, covers, _) = serve_spotify().await.expect("mock serves");
+    let bundle = rig_for(
+        &auth,
+        &api.base_url,
+        &accounts.base_url,
+        Some(&covers.base_url),
+    );
+    seed_spotify_app(bundle.deps.clone(), &admin_id).await;
+
+    let (_, state_a, cookie_a) = authorize(bundle.deps.clone(), &user_a).await;
+    let stolen_hash = hash_token(&state_a);
+    let wrong_nonce_43 = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
+
+    // Valid-length forged nonce reaches storage-key lookup, matches 0 rows, never burns real row.
+    let response = anon_app(bundle.deps.clone())
+        .oneshot(
+            Request::get(format!(
+                "{SPOTIFY_CALLBACK_PATH}?code=good-code&state={state_a}"
+            ))
+            .header("host", "app.test")
+            .header(
+                COOKIE,
+                format!("droppedneedle_spotify_state={stolen_hash}.{wrong_nonce_43}"),
+            )
+            .body(Body::empty())
+            .expect("request builds"),
+        )
+        .await
+        .expect("router answers");
+    assert_eq!(response.status(), StatusCode::TEMPORARY_REDIRECT);
+    assert_no_store(response.headers());
+    assert_eq!(
+        response
+            .headers()
+            .get(LOCATION)
+            .and_then(|v| v.to_str().ok()),
+        Some("/profile?spotify=error&reason=state")
+    );
+    assert!(
+        bundle
+            .spotify_links
+            .get(&user_a)
+            .await
+            .expect("link reads")
+            .is_none()
+    );
+
+    // User A's real row is still intact and completes with the real cookie.
+    let response = anon_app(bundle.deps.clone())
+        .oneshot(
+            Request::get(format!(
+                "{SPOTIFY_CALLBACK_PATH}?code=good-code&state={state_a}"
+            ))
+            .header("host", "app.test")
+            .header(COOKIE, &cookie_a)
+            .body(Body::empty())
+            .expect("request builds"),
+        )
+        .await
+        .expect("router answers");
+    assert_eq!(
+        response
+            .headers()
+            .get(LOCATION)
+            .and_then(|v| v.to_str().ok()),
+        Some("/profile?spotify=connected")
+    );
+}
+
+#[tokio::test]
+async fn spotify_callback_binds_secure_cookie_slot_and_subpath() {
+    const TRUSTED: &str = "127.0.0.1:4000";
+    let (auth, admin_id, user_a) = seed_rig().await;
+    let (api, accounts, covers, recorder) = serve_spotify().await.expect("mock serves");
+    let bundle = rig_for(
+        &auth,
+        &api.base_url,
+        &accounts.base_url,
+        Some(&covers.base_url),
+    );
+    seed_spotify_app(bundle.deps.clone(), &admin_id).await;
+
+    // 1. Trusted HTTPS proxy sets __Secure- cookie and binds slot="sec".
+    let response = authed_app(bundle.deps.clone(), &user_a, Role::User)
+        .oneshot(forwarded_request(
+            Method::POST,
+            "/api/v3/acquire/spotify/auth/url",
+            TRUSTED,
+        ))
+        .await
+        .expect("router answers");
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_no_store(response.headers());
+    let set_cookies = set_cookie_headers(&response);
+    assert_eq!(
+        set_cookies.len(),
+        1,
+        "HTTPS sets only __Secure-: {set_cookies:?}"
+    );
+    assert!(
+        set_cookies[0].starts_with("__Secure-droppedneedle_spotify_state=")
+            && set_cookies[0].contains("HttpOnly; SameSite=Lax; Secure; Path=/api/v3/acquire/spotify/auth/callback; Max-Age=600"),
+        "unexpected __Secure- Set-Cookie: {}",
+        set_cookies[0]
+    );
+    let secure_cookie_pair = active_cookie_pair(&set_cookies);
+    let cookie_value = secure_cookie_pair
+        .split_once('=')
+        .expect("pair")
+        .1
+        .to_owned();
+    let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+        .await
+        .expect("body reads");
+    let body: Value = serde_json::from_slice(&bytes).expect("body is json");
+    let state_a = state_from_auth_url(body["auth_url"].as_str().expect("auth_url"));
+
+    // Plain-HTTP cookie tossing: replaying the exact cookie value under the plain name fails
+    // because slot="plain" != slot="sec", and leaves User A's row unburned.
+    let response = anon_app(bundle.deps.clone())
+        .oneshot(
+            Request::get(format!(
+                "{SPOTIFY_CALLBACK_PATH}?code=good-code&state={state_a}"
+            ))
+            .header("host", "music.example")
+            .header(
+                COOKIE,
+                format!("droppedneedle_spotify_state={cookie_value}"),
+            )
+            .body(Body::empty())
+            .expect("request builds"),
+        )
+        .await
+        .expect("router answers");
+    assert_eq!(response.status(), StatusCode::TEMPORARY_REDIRECT);
+    assert_eq!(
+        response
+            .headers()
+            .get(LOCATION)
+            .and_then(|v| v.to_str().ok()),
+        Some("/profile?spotify=error&reason=state")
+    );
+    assert!(
+        bundle
+            .spotify_links
+            .get(&user_a)
+            .await
+            .expect("link reads")
+            .is_none()
+    );
+
+    // Completing with the genuine __Secure- cookie succeeds and clears both names.
+    recorder
+        .set_registered_redirect_uri("https://music.example/api/v3/acquire/spotify/auth/callback");
+    let response = anon_app(bundle.deps.clone())
+        .oneshot(
+            Request::get(format!(
+                "{SPOTIFY_CALLBACK_PATH}?code=good-code&state={state_a}"
+            ))
+            .header("host", "music.example")
+            .header(COOKIE, &secure_cookie_pair)
+            .body(Body::empty())
+            .expect("request builds"),
+        )
+        .await
+        .expect("router answers");
+    assert_eq!(response.status(), StatusCode::TEMPORARY_REDIRECT);
+    assert_no_store(response.headers());
+    assert_clears_both_spotify_cookies(&set_cookie_headers(&response), SPOTIFY_CALLBACK_PATH);
+    assert_eq!(
+        response
+            .headers()
+            .get(LOCATION)
+            .and_then(|v| v.to_str().ok()),
+        Some("/profile?spotify=connected")
+    );
+
+    // 2. Stated public_address behind an unlisted HTTPS-hiding proxy still emits __Secure-.
+    auth.config
+        .save(PublicAddress {
+            origins: vec!["https://stated.example".to_owned()],
+        })
+        .await
+        .expect("public_address saves");
+    let (status, _) = put_json(
+        authed_app(bundle.deps.clone(), &admin_id, Role::Admin),
+        "/api/v3/acquire/spotify/settings",
+        json!({
+            "client_id": "test-client",
+            "client_secret": "********",
+            "enabled": true,
+            "spotify_redirect_origin": "https://stated.example",
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let response = authed_app(bundle.deps.clone(), &user_a, Role::User)
+        .oneshot(
+            Request::post("/api/v3/acquire/spotify/auth/url")
+                .header("host", "internal.lan:8688")
+                .header("origin", "https://stated.example")
+                .body(Body::empty())
+                .expect("request builds"),
+        )
+        .await
+        .expect("router answers");
+    assert_eq!(response.status(), StatusCode::OK);
+    let stated_cookies = set_cookie_headers(&response);
+    assert_eq!(stated_cookies.len(), 1, "{stated_cookies:?}");
+    assert!(
+        stated_cookies[0].starts_with("__Secure-droppedneedle_spotify_state=")
+            && stated_cookies[0].contains("Secure;"),
+        "stated https address must set __Secure-: {}",
+        stated_cookies[0]
+    );
+
+    // 3. Sub-path normalization ("/needle", "/needle/", and "/"): single-slash Path & Location.
+    let (status, _) = put_json(
+        authed_app(bundle.deps.clone(), &admin_id, Role::Admin),
+        "/api/v3/acquire/spotify/settings",
+        json!({
+            "client_id": "test-client",
+            "client_secret": "********",
+            "enabled": true,
+            "spotify_redirect_origin": "",
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    for (base_path, expected_cookie_path, expected_redirect_prefix, expected_registered) in [
+        (
+            "/needle",
+            "/needle/api/v3/acquire/spotify/auth/callback",
+            "/needle/profile?spotify=connected",
+            "http://app.test/needle/api/v3/acquire/spotify/auth/callback",
+        ),
+        (
+            "/needle/",
+            "/needle/api/v3/acquire/spotify/auth/callback",
+            "/needle/profile?spotify=connected",
+            "http://app.test/needle/api/v3/acquire/spotify/auth/callback",
+        ),
+        (
+            "/",
+            "/api/v3/acquire/spotify/auth/callback",
+            "/profile?spotify=connected",
+            "http://app.test/api/v3/acquire/spotify/auth/callback",
+        ),
+    ] {
+        recorder.set_registered_redirect_uri(expected_registered);
+        let mut mounted = bundle.deps.clone();
+        mounted.base_path = base_path.to_owned();
+        let (_, state, cookie_pair, set_cookies) =
+            authorize_with_cookies(mounted.clone(), &user_a).await;
+        assert!(
+            set_cookies[0].contains(&format!("Path={expected_cookie_path};")),
+            "base_path={base_path:?}: {}",
+            set_cookies[0]
+        );
+        let response = anon_app(mounted)
+            .oneshot(
+                Request::get(format!(
+                    "{SPOTIFY_CALLBACK_PATH}?code=good-code&state={state}"
+                ))
+                .header("host", "app.test")
+                .header(COOKIE, &cookie_pair)
+                .body(Body::empty())
+                .expect("request builds"),
+            )
+            .await
+            .expect("router answers");
+        assert_eq!(response.status(), StatusCode::TEMPORARY_REDIRECT);
+        assert_no_store(response.headers());
+        assert_clears_both_spotify_cookies(&set_cookie_headers(&response), expected_cookie_path);
+        assert_eq!(
+            response
+                .headers()
+                .get(LOCATION)
+                .and_then(|v| v.to_str().ok()),
+            Some(expected_redirect_prefix),
+            "base_path={base_path:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn spotify_callback_cookie_clearing_discipline_across_outcomes() {
+    let (auth, admin_id, user_a) = seed_rig().await;
+    let (api, accounts, covers, _) = serve_spotify().await.expect("mock serves");
+    let bundle = rig_for(
+        &auth,
+        &api.base_url,
+        &accounts.base_url,
+        Some(&covers.base_url),
+    );
+    seed_spotify_app(bundle.deps.clone(), &admin_id).await;
+
+    // 1. Expired state (>600s) with matching cookie -> reason=state + clears both cookie names.
+    let (_, expired_state, expired_cookie) = authorize(bundle.deps.clone(), &user_a).await;
+    auth.clock().advance(601_000);
+    let response = anon_app(bundle.deps.clone())
+        .oneshot(
+            Request::get(format!(
+                "{SPOTIFY_CALLBACK_PATH}?code=good-code&state={expired_state}"
+            ))
+            .header("host", "app.test")
+            .header(COOKIE, &expired_cookie)
+            .body(Body::empty())
+            .expect("request builds"),
+        )
+        .await
+        .expect("router answers");
+    assert_eq!(response.status(), StatusCode::TEMPORARY_REDIRECT);
+    assert_no_store(response.headers());
+    assert_clears_both_spotify_cookies(&set_cookie_headers(&response), SPOTIFY_CALLBACK_PATH);
+    assert_eq!(
+        response
+            .headers()
+            .get(LOCATION)
+            .and_then(|v| v.to_str().ok()),
+        Some("/profile?spotify=error&reason=state")
+    );
+
+    // 2. /me network failure (closed Spotify API host) -> reason=network + clears both cookie names.
+    let mut offline_deps = bundle.deps.clone();
+    offline_deps.spotify = SpotifyClient::new(&providers_at(
+        &auth.platform,
+        "http://127.0.0.1:9",
+        &accounts.base_url,
+        None,
+    ));
+    let (_, net_state, net_cookie) = authorize(offline_deps.clone(), &user_a).await;
+    let response = anon_app(offline_deps)
+        .oneshot(
+            Request::get(format!(
+                "{SPOTIFY_CALLBACK_PATH}?code=good-code&state={net_state}"
+            ))
+            .header("host", "app.test")
+            .header(COOKIE, &net_cookie)
+            .body(Body::empty())
+            .expect("request builds"),
+        )
+        .await
+        .expect("router answers");
+    assert_eq!(response.status(), StatusCode::TEMPORARY_REDIRECT);
+    assert_no_store(response.headers());
+    assert_clears_both_spotify_cookies(&set_cookie_headers(&response), SPOTIFY_CALLBACK_PATH);
+    assert_eq!(
+        response
+            .headers()
+            .get(LOCATION)
+            .and_then(|v| v.to_str().ok()),
+        Some("/profile?spotify=error&reason=network")
+    );
+
+    // 3. Provider error with matching state -> cleans up DB row, clears both cookies, never echoes query.
+    let (_, err_state, err_cookie) = authorize(bundle.deps.clone(), &user_a).await;
+    let response = anon_app(bundle.deps.clone())
+        .oneshot(
+            Request::get(format!(
+                "{SPOTIFY_CALLBACK_PATH}?error=access_denied&state={err_state}"
+            ))
+            .header("host", "app.test")
+            .header(COOKIE, &err_cookie)
+            .body(Body::empty())
+            .expect("request builds"),
+        )
+        .await
+        .expect("router answers");
+    assert_eq!(response.status(), StatusCode::TEMPORARY_REDIRECT);
+    assert_no_store(response.headers());
+    assert_clears_both_spotify_cookies(&set_cookie_headers(&response), SPOTIFY_CALLBACK_PATH);
+    let location = response
+        .headers()
+        .get(LOCATION)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("");
+    assert_eq!(location, "/profile?spotify=error");
+    assert!(!location.contains("access_denied") && !location.contains(&err_state));
+    // Verify DB row was cleaned up on matched provider error.
+    let replay = anon_app(bundle.deps.clone())
+        .oneshot(
+            Request::get(format!(
+                "{SPOTIFY_CALLBACK_PATH}?code=good-code&state={err_state}"
+            ))
+            .header("host", "app.test")
+            .header(COOKIE, &err_cookie)
+            .body(Body::empty())
+            .expect("request builds"),
+        )
+        .await
+        .expect("router answers");
+    assert_eq!(
+        replay.headers().get(LOCATION).and_then(|v| v.to_str().ok()),
+        Some("/profile?spotify=error&reason=state")
+    );
+
+    // 4. Provider error without state, cookie present -> clears both cookies.
+    let (_, _, present_cookie) = authorize(bundle.deps.clone(), &user_a).await;
+    let response = anon_app(bundle.deps.clone())
+        .oneshot(
+            Request::get(format!("{SPOTIFY_CALLBACK_PATH}?error=access_denied"))
+                .header("host", "app.test")
+                .header(COOKIE, &present_cookie)
+                .body(Body::empty())
+                .expect("request builds"),
+        )
+        .await
+        .expect("router answers");
+    assert_no_store(response.headers());
+    assert_clears_both_spotify_cookies(&set_cookie_headers(&response), SPOTIFY_CALLBACK_PATH);
+    assert_eq!(
+        response
+            .headers()
+            .get(LOCATION)
+            .and_then(|v| v.to_str().ok()),
+        Some("/profile?spotify=error")
+    );
+
+    // 5. Provider error with NO cookie -> 0 Set-Cookie headers (blocks <img> cookie wiping).
+    let response = anon_app(bundle.deps.clone())
+        .oneshot(
+            Request::get(format!("{SPOTIFY_CALLBACK_PATH}?error=access_denied"))
+                .header("host", "app.test")
+                .body(Body::empty())
+                .expect("request builds"),
+        )
+        .await
+        .expect("router answers");
+    assert_no_store(response.headers());
+    assert!(
+        set_cookie_headers(&response).is_empty(),
+        "error without cookie must not emit Set-Cookie"
+    );
+
+    // 6. Provider error with mismatched state -> 0 Set-Cookie headers and preserves active row.
+    let (_, active_state, active_cookie) = authorize(bundle.deps.clone(), &user_a).await;
+    let response = anon_app(bundle.deps.clone())
+        .oneshot(
+            Request::get(format!(
+                "{SPOTIFY_CALLBACK_PATH}?error=access_denied&state=foreign-state"
+            ))
+            .header("host", "app.test")
+            .header(COOKIE, &active_cookie)
+            .body(Body::empty())
+            .expect("request builds"),
+        )
+        .await
+        .expect("router answers");
+    assert_no_store(response.headers());
+    assert!(
+        set_cookie_headers(&response).is_empty(),
+        "foreign error state must not wipe active cookie"
+    );
+    let ok = anon_app(bundle.deps)
+        .oneshot(
+            Request::get(format!(
+                "{SPOTIFY_CALLBACK_PATH}?code=good-code&state={active_state}"
+            ))
+            .header("host", "app.test")
+            .header(COOKIE, &active_cookie)
+            .body(Body::empty())
+            .expect("request builds"),
+        )
+        .await
+        .expect("router answers");
+    assert_eq!(
+        ok.headers().get(LOCATION).and_then(|v| v.to_str().ok()),
+        Some("/profile?spotify=connected")
+    );
+}
+
+#[tokio::test]
+async fn spotify_auth_url_preflight_checks_cookie_jar_compatibility() {
+    const TRUSTED: &str = "127.0.0.1:4000";
+    let (auth, admin_id, user_a) = seed_rig().await;
+    let (api, accounts, covers, _) = serve_spotify().await.expect("mock serves");
+    let bundle = rig_for(
+        &auth,
+        &api.base_url,
+        &accounts.base_url,
+        Some(&covers.base_url),
+    );
+    seed_spotify_app(bundle.deps.clone(), &admin_id).await;
+
+    // 1. Cross-host spotify_redirect_origin -> 400 INVALID_INPUT, 0 rows inserted.
+    let (status, _) = put_json(
+        authed_app(bundle.deps.clone(), &admin_id, Role::Admin),
+        "/api/v3/acquire/spotify/settings",
+        json!({
+            "client_id": "test-client",
+            "client_secret": "********",
+            "enabled": true,
+            "spotify_redirect_origin": "http://127.0.0.1:8688",
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, _, body) = request_json_with_headers(
+        authed_app(bundle.deps.clone(), &user_a, Role::User),
+        Request::post("/api/v3/acquire/spotify/auth/url")
+            .header("host", "localhost:8688")
+            .header("origin", "http://localhost:8688")
+            .body(Body::empty())
+            .expect("request builds"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert_eq!(body["error"]["code"], "INVALID_INPUT");
+    assert_eq!(
+        body["error"]["message"],
+        "Open DroppedNeedle at the configured Spotify redirect address to connect Spotify."
+    );
+    assert_eq!(
+        count_spotify_auth_requests(&bundle.db).await,
+        0,
+        "preflight failure must not insert any state row"
+    );
+
+    // 2. HTTPS -> HTTP downgrade on same host (trusted proxy) -> 400 INVALID_INPUT, 0 rows.
+    let (status, _) = put_json(
+        authed_app(bundle.deps.clone(), &admin_id, Role::Admin),
+        "/api/v3/acquire/spotify/settings",
+        json!({
+            "client_id": "test-client",
+            "client_secret": "********",
+            "enabled": true,
+            "spotify_redirect_origin": "http://music.example:8688",
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let peer: std::net::SocketAddr = TRUSTED.parse().expect("peer");
+    let (status, _, body) = request_json_with_headers(
+        authed_app(bundle.deps.clone(), &user_a, Role::User),
+        Request::post("/api/v3/acquire/spotify/auth/url")
+            .header("host", "music.example")
+            .header("origin", "https://music.example")
+            .header("x-forwarded-proto", "https")
+            .extension(axum::extract::ConnectInfo(peer))
+            .body(Body::empty())
+            .expect("request builds"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert_eq!(body["error"]["code"], "INVALID_INPUT");
+    assert_eq!(
+        body["error"]["message"],
+        "The configured Spotify redirect address uses http:// while you are connected over https://. Update Redirect address under Settings > Services, Spotify."
+    );
+    assert_eq!(count_spotify_auth_requests(&bundle.db).await, 0);
+
+    // 3. Same-host unlisted proxy (Origin matches spotify_redirect_origin) -> 200 OK.
+    let (status, _) = put_json(
+        authed_app(bundle.deps.clone(), &admin_id, Role::Admin),
+        "/api/v3/acquire/spotify/settings",
+        json!({
+            "client_id": "test-client",
+            "client_secret": "********",
+            "enabled": true,
+            "spotify_redirect_origin": "https://stated.example",
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, headers, _) = request_json_with_headers(
+        authed_app(bundle.deps.clone(), &user_a, Role::User),
+        Request::post("/api/v3/acquire/spotify/auth/url")
+            .header("host", "internal.lan:8688")
+            .header("origin", "https://stated.example")
+            .body(Body::empty())
+            .expect("request builds"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_no_store(&headers);
+
+    // 4. Same-host HTTP page -> HTTPS redirect -> 200 OK with plain (non-Secure) cookie.
+    let (status, headers, _) = request_json_with_headers(
+        authed_app(bundle.deps.clone(), &user_a, Role::User),
+        Request::post("/api/v3/acquire/spotify/auth/url")
+            .header("host", "stated.example:8688")
+            .header("origin", "http://stated.example:8688")
+            .body(Body::empty())
+            .expect("request builds"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let cookies: Vec<&str> = headers
+        .get_all(SET_COOKIE)
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .collect();
+    assert!(
+        cookies[0].starts_with("droppedneedle_spotify_state=") && !cookies[0].contains("Secure"),
+        "HTTP page must receive plain cookie even when callback is https: {cookies:?}"
+    );
+}
+
+#[tokio::test]
+async fn spotify_auth_multi_tab_latest_wins_without_wiping_active_cookie() {
+    let (auth, admin_id, user_a) = seed_rig().await;
+    let (api, accounts, covers, _) = serve_spotify().await.expect("mock serves");
+    let bundle = rig_for(
+        &auth,
+        &api.base_url,
+        &accounts.base_url,
+        Some(&covers.base_url),
+    );
+    seed_spotify_app(bundle.deps.clone(), &admin_id).await;
+
+    // Tab 1 starts (S1), then Tab 2 starts (S2) overwriting the browser cookie to C2.
+    let (_, state_1, _cookie_1) = authorize(bundle.deps.clone(), &user_a).await;
+    let (_, state_2, cookie_2) = authorize(bundle.deps.clone(), &user_a).await;
+
+    // Tab 1 completes with C2 -> reason=state and does NOT clear C2.
+    let response = anon_app(bundle.deps.clone())
+        .oneshot(
+            Request::get(format!(
+                "{SPOTIFY_CALLBACK_PATH}?code=good-code&state={state_1}"
+            ))
+            .header("host", "app.test")
+            .header(COOKIE, &cookie_2)
+            .body(Body::empty())
+            .expect("request builds"),
+        )
+        .await
+        .expect("router answers");
+    assert_eq!(response.status(), StatusCode::TEMPORARY_REDIRECT);
+    assert_no_store(response.headers());
+    assert!(
+        set_cookie_headers(&response).is_empty(),
+        "stale tab 1 must not wipe tab 2's active cookie"
+    );
+    assert_eq!(
+        response
+            .headers()
+            .get(LOCATION)
+            .and_then(|v| v.to_str().ok()),
+        Some("/profile?spotify=error&reason=state")
+    );
+
+    // Tab 2 completes immediately with C2 -> connected and clears both cookie names.
+    let response = anon_app(bundle.deps)
+        .oneshot(
+            Request::get(format!(
+                "{SPOTIFY_CALLBACK_PATH}?code=good-code&state={state_2}"
+            ))
+            .header("host", "app.test")
+            .header(COOKIE, &cookie_2)
+            .body(Body::empty())
+            .expect("request builds"),
+        )
+        .await
+        .expect("router answers");
+    assert_eq!(response.status(), StatusCode::TEMPORARY_REDIRECT);
+    assert_no_store(response.headers());
+    assert_clears_both_spotify_cookies(&set_cookie_headers(&response), SPOTIFY_CALLBACK_PATH);
+    assert_eq!(
+        response
+            .headers()
+            .get(LOCATION)
+            .and_then(|v| v.to_str().ok()),
+        Some("/profile?spotify=connected")
     );
 }
 

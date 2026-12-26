@@ -442,7 +442,7 @@
         "tags": [
           "imports"
         ],
-        "summary": "Spotify OAuth callback. State-identified, so it sits outside the\nsession gate: every outcome redirects to the profile page with\n`spotify=connected` or `spotify=error` with an optional `reason`.",
+        "summary": "Spotify OAuth callback. Browser-bound via `SPOTIFY_STATE_COOKIE`, so it\nsits outside the session gate and every outcome redirects to the profile\npage with `spotify=connected` or `spotify=error` and an optional `reason`.",
         "operationId": "spotify_callback",
         "parameters": [
           {
@@ -484,11 +484,11 @@
       }
     },
     "/api/v3/acquire/spotify/auth/url": {
-      "get": {
+      "post": {
         "tags": [
           "imports"
         ],
-        "summary": "Authorize URL for the caller's Spotify link flow. Requires the admin\napp to be enabled and complete.",
+        "summary": "Authorize URL for the caller's Spotify link flow. Requires the admin\napp to be enabled and complete, and binds the state to this browser with\nan `HttpOnly` cookie.",
         "operationId": "get_spotify_auth_url",
         "responses": {
           "200": {
@@ -502,7 +502,7 @@
             }
           },
           "400": {
-            "description": "Spotify is not set up, or no Redirect Origin is set and the request names no address to build one from",
+            "description": "Spotify is not set up, no Redirect Origin is set and the request names no address to build one from, or the browser address does not match the configured Redirect Origin",
             "content": {
               "application/json": {
                 "schema": {
@@ -47102,7 +47102,7 @@
         "tags": [
           "notifications"
         ],
-        "summary": "Save instance-wide notification settings with fail-closed `ntfy_server`\nhost-change handling (pauses user ntfy targets, clears masked token,\ndeletes pending ntfy outbox rows, and cancels queued ntfy jobs).",
+        "summary": "Save instance-wide notification settings with fail-closed `ntfy_server`\nhost-change handling (refuses masked tokens on origin change before mutating\nstate; on explicit token clear/replacement, pauses user ntfy targets, deletes\npending ntfy outbox rows, and cancels queued ntfy jobs).",
         "operationId": "put_notification_settings",
         "requestBody": {
           "content": {

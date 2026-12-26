@@ -126,8 +126,12 @@
 	async function reconnect() {
 		try {
 			await reconnectMutation.mutateAsync();
-		} catch {
-			toastStore.show({ message: "Couldn't start Spotify sign-in", type: 'error' });
+		} catch (err) {
+			const message =
+				err instanceof ApiError && err.code === 'INVALID_INPUT' && err.message
+					? err.message
+					: "Couldn't start Spotify sign-in";
+			toastStore.show({ message, type: 'error' });
 		}
 	}
 

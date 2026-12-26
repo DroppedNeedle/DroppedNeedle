@@ -6,6 +6,7 @@
 	happened.
 -->
 <script lang="ts">
+	import { ApiError } from '$lib/api/errors';
 	import { getSpotifyLinkQuery } from '$lib/features/playlists/queries/spotify.svelte';
 	import { getConnectionsQuery } from '$lib/features/profile/queries/ConnectionsQuery.svelte';
 	import {
@@ -45,11 +46,16 @@
 
 	async function start() {
 		error = null;
+		setUpHint = false;
 		try {
 			await connect.mutateAsync();
-		} catch {
-			error = 'Could not start Spotify sign-in.';
-			setUpHint = true;
+		} catch (err) {
+			if (err instanceof ApiError && err.code === 'INVALID_INPUT' && err.message) {
+				error = err.message;
+			} else {
+				error = 'Could not start Spotify sign-in.';
+				setUpHint = true;
+			}
 		}
 	}
 

@@ -48,6 +48,7 @@ pub const GLOBAL_DENY_EXACT: &[&str] = &[
     "/api/v3/me/username",
     "/api/v3/me/email",
     "/api/v3/remotes/{source}/connection",
+    "/api/v3/acquire/spotify/auth/url",
     "/api/v3/events/stream",
     "/api/v3/custom-cards/runtime",
 ];
@@ -173,6 +174,7 @@ mod tests {
             "/api/v3/me/shares/{share_id}",
             "/api/v3/jam/guests",
             "/api/v3/remotes/{source}/connection",
+            "/api/v3/acquire/spotify/auth/url",
             "/api/v3/admin/users",
             "/api/v3/admin/users/{id}/role",
             "/api/v3/admin/app-passwords",
