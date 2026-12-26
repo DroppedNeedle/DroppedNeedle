@@ -9,8 +9,10 @@ import type { HeldEntry, HeldFile } from '$lib/features/downloads/queries/types'
 
 import HeldSection from './HeldSection.svelte';
 
-function file(id: number, reason: 'no_better_than_yours' | 'no_album_match'): HeldFile {
-	const same = reason === 'no_better_than_yours';
+type Reason = 'no_better_than_yours' | 'fingerprint_unconfirmed' | 'no_album_match';
+
+function file(id: number, reason: Reason): HeldFile {
+	const same = reason !== 'no_album_match';
 	return {
 		id,
 		original_name: `Album ${id}/01 Song.flac`,
@@ -38,7 +40,7 @@ function file(id: number, reason: 'no_better_than_yours' | 'no_album_match'): He
 	};
 }
 
-function entry(id: number, reason: 'no_better_than_yours' | 'no_album_match'): HeldEntry {
+function entry(id: number, reason: Reason): HeldEntry {
 	return {
 		id,
 		origin: 'import_folder',
@@ -76,7 +78,7 @@ const done = (entry_id: number) => ({
 	message: null
 });
 
-const many = (n: number, reason: 'no_better_than_yours' | 'no_album_match') =>
+const many = (n: number, reason: Reason) =>
 	Array.from({ length: n }, (_, i) => entry(i + 1, reason));
 
 describe('the held list in bulk', () => {
@@ -96,7 +98,7 @@ describe('the held list in bulk', () => {
 			})
 		});
 		await renderWithQuery(HeldSection, {
-			entries: [...many(6, 'no_better_than_yours'), entry(7, 'no_album_match')]
+			entries: [...many(6, 'no_better_than_yours'), entry(7, 'fingerprint_unconfirmed')]
 		});
 
 		const selectAll = page.getByRole('button', { name: 'Select all shown (7)' });

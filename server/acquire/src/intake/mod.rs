@@ -39,6 +39,8 @@ pub enum Gate {
     /// track. The check that held a file is skipped, the comparisons with
     /// the library's copy still run, and a file is never dropped as
     /// already owned: one no better than the library's copy stays held.
+    /// One that would replace a copy needs AcoustID to name its recording,
+    /// unless the hold already asked the person to choose between the two.
     PersonChoseFile,
     /// The held list retried, by itself, files our side could not take:
     /// as [`Gate::PersonChoseFile`], except that a track the library
@@ -88,8 +90,9 @@ pub enum Origin {
 #[derive(Debug, Clone)]
 pub struct IntakeFile {
     pub file: LandedFile,
-    /// The hold a person is importing the file from, under
-    /// [`Gate::PersonChoseFile`].
+    /// The hold a person is answering by importing the file, under
+    /// [`Gate::PersonChoseFile`]. `None` when the press does not overrule
+    /// AcoustID's doubt about it.
     pub held_for: Option<Reason>,
     /// A song's file from another edition of its album, matched without
     /// its release ids: it adds the song and leaves the album's identity

@@ -247,6 +247,21 @@ fn library_busy(error: droppedneedle_kernel::db::DbError) -> Deferred {
     }
 }
 
+/// Whether a hold already asked the person to choose between the file and
+/// the library's copy, was about the album and never the file, or came
+/// after a check cleared the file to replace that copy.
+fn chose_to_replace(reason: Reason) -> bool {
+    matches!(
+        reason,
+        Reason::NoBetterThanYours
+            | Reason::VersionLowerQuality
+            | Reason::AlbumNeedsCheck
+            | Reason::FingerprintMismatch
+            | Reason::FingerprintUnconfirmed
+            | Reason::UpgradeBlocked
+    )
+}
+
 /// Steps 1 to 4: versions, upgrades, the join, the fingerprint gate.
 async fn plan(
     library: &dyn LandingLibrary,
@@ -551,7 +566,14 @@ async fn plan(
             .filter(|(file, _)| held_for(*file) == Some(Reason::AcoustidUnavailable))
             .copied()
             .collect(),
-        Gate::PersonChoseFile => Vec::new(),
+        Gate::PersonChoseFile => import
+            .iter()
+            .filter(|(file, _)| {
+                replaces.get(file).is_some_and(|old| !old.is_empty())
+                    && !held_for(*file).is_some_and(chose_to_replace)
+            })
+            .copied()
+            .collect(),
     };
     if !checked.is_empty() {
         let heard = answers.of(library, batch, &checked).await;
@@ -652,7 +674,29 @@ async fn plan(
                     }
                 }
             }
-            (Gate::PersonChoseFile, _) => {}
+            // As for a Match, except that every file not confirmed keeps one
+            // reason, whose button says it replaces the library's copy.
+            (Gate::PersonChoseFile, heard) => {
+                for (file, track) in &checked {
+                    let recording = &release.tracks[*track].recording_id;
+                    let detail = match &heard {
+                        Err(unavailable) => unavailable.to_string(),
+                        Ok(heard) => match heard.get(&file.to_string()).map(Vec::as_slice) {
+                            None | Some([]) => {
+                                "AcoustID could not confirm the recording".to_owned()
+                            }
+                            Some(names)
+                                if names.iter().any(|id| id.eq_ignore_ascii_case(recording)) =>
+                            {
+                                continue;
+                            }
+                            Some(_) => "AcoustID identified a different recording".to_owned(),
+                        },
+                    };
+                    refused.insert(*file);
+                    planned.hold(*file, Some(*track), Reason::FingerprintUnconfirmed, detail);
+                }
+            }
         }
         import.retain(|(file, _)| !refused.contains(file));
     }

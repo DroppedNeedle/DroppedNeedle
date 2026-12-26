@@ -542,7 +542,7 @@ impl Reason {
                 "Listen to it: import or match it if it is right, otherwise discard it."
             }
             Self::FingerprintUnconfirmed => {
-                "Re-check them later, or listen and import them if they are right."
+                "Re-check them later, or listen and use them if they are right."
             }
             Self::AlbumVersionOnly => {
                 "Choose Get it from the album on the request to take the album's track as this song."
