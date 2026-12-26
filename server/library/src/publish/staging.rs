@@ -353,7 +353,18 @@ pub fn document_for_write(
     updates: &TagUpdates,
     heal: bool,
 ) -> Result<TagDocument, PublishError> {
-    let mut document = document_from_file_with(file, heal)?;
+    let document = document_from_file_with(file, heal)?;
+    prepare_document_for_write(document, file.path(), updates)
+}
+
+/// Apply [`document_for_write`]'s before-state preparation to an already-read
+/// [`TagDocument`], checking opaque-field conflicts, inserting missing update
+/// targets, and recording held pictures when `updates` replaces them.
+pub(crate) fn prepare_document_for_write(
+    mut document: TagDocument,
+    path: &Path,
+    updates: &TagUpdates,
+) -> Result<TagDocument, PublishError> {
     let opaque = updates.targets().find_map(|target| match target {
         TagTarget::Field(field) if document.opaque.iter().any(|name| name == field.name()) => {
             Some(field.name())
@@ -364,7 +375,7 @@ pub fn document_for_write(
         return Err(PublishError::Capability(
             format!(
                 "field {name} of '{}' holds a value undo could not restore",
-                message_name_path(file.path())
+                message_name_path(path)
             )
             .into(),
         ));
@@ -385,7 +396,7 @@ pub fn document_for_write(
             return Err(PublishError::Capability(
                 format!(
                     "a picture in '{}' has a MIME type undo could not restore",
-                    message_name_path(file.path())
+                    message_name_path(path)
                 )
                 .into(),
             ));

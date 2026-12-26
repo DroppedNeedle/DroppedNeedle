@@ -7862,3 +7862,388 @@ fn mp3_leading_tags_over_max_raw_header_bytes_refused_before_reading() {
         assert!(err.to_string().contains("exceeds"), "{name}: {err}");
     }
 }
+
+/// Covers mixed ID3v2.3 conflicting reads, pure ID3v2.4 conflicting legacy
+/// frame resolution, untouched MP4 `covr` preservation when dropped by lofty,
+/// and MP4 empty-`data` vs truly dataless `----` freeform handling.
+#[test]
+fn mixed_id3v23_and_v24_legacy_and_mp4_covr_empty_freeform() {
+    use lofty::config::{ParseOptions, WriteOptions};
+    use lofty::file::AudioFile as _;
+    use lofty::mp4::{Atom, AtomData, AtomIdent, DataType, Mp4File};
+    use lofty::tag::TagExt as _;
+
+    let txxx = |desc: &str, val: &str| {
+        let mut payload = vec![3u8]; // UTF-8
+        payload.extend_from_slice(desc.as_bytes());
+        payload.push(0);
+        payload.extend_from_slice(val.as_bytes());
+        payload
+    };
+
+    // 1. Mixed ID3v2.3 with `TDRC="2020"` + conflicting duplicate `TYER`:
+    //    `read_document` must succeed BEFORE saving, `read_tag_only` must still
+    //    surface `TDRC` via `mixed_v23_date` fallback when `TYER` is conflicting
+    //    and non-numeric, while an unrelated Title edit still refuses and an
+    //    explicit Date edit succeeds cleanly.
+    let (_d1, mixed_v23) = raw_id3_mp3(
+        "mixed-v23-read-before-save",
+        3,
+        &[
+            ("TIT2", latin1(&["Old Title"])),
+            ("TYER", latin1(&["2020"])),
+            ("TYER", latin1(&["2021"])),
+            ("TDRC", latin1(&["2020"])),
+        ],
+    );
+    let doc = tags::read_document(track_file(&mixed_v23))
+        .expect("mixed ID3v2.3 with conflicting TYER must remain readable before save");
+    assert_eq!(
+        doc.values.get(&TagField::Date),
+        Some(&vec!["2020".to_owned()])
+    );
+    // Scanner/tag-reader path (`mixed_v23_date` fallback when lofty yields no
+    // RecordingDate on a mixed ID3v2.3 tag with conflicting `TYER` frames).
+    let (_d1b, mixed_v23_scan_date) = raw_id3_mp3(
+        "mixed-v23-scan-date-conflicting-tyer",
+        3,
+        &[
+            ("TIT2", latin1(&["Mixed Date Read"])),
+            ("TYER", latin1(&["bad1"])),
+            ("TYER", latin1(&["bad2"])),
+            ("TDRC", latin1(&["2020"])),
+        ],
+    );
+    let scanned_tag =
+        tags::read::read_tag_only(track_file(&mixed_v23_scan_date), tags::AudioFormat::Mp3)
+            .expect("read_tag_only on mixed ID3v2.3 with conflicting TYER succeeds");
+    assert_eq!(
+        scanned_tag.year,
+        Some(2020),
+        "mixed_v23_date fallback must still recover TDRC when conflicting TYER breaks upgrade"
+    );
+    let title_only = [TagEdit::set_title("Unrelated")];
+    assert!(matches!(
+        tags::save::check_file_writable(track_file(&mixed_v23), &title_only, None),
+        Err(TagsError::SaveRefused { .. })
+    ));
+    let edit_date = [
+        TagEdit::set_title("Updated"),
+        TagEdit::new(TagField::Date, vec!["2022".to_owned()]),
+    ];
+    tags::save::check_file_writable(track_file(&mixed_v23), &edit_date, None)
+        .expect("date edit passes preflight on mixed v2.3");
+    save_tags(&mixed_v23, &edit_date).expect("date edit saves cleanly on mixed v2.3");
+    let after = tags::read_document(track_file(&mixed_v23)).unwrap();
+    assert_eq!(
+        after.values.get(&TagField::Date),
+        Some(&vec!["2022".to_owned()])
+    );
+    assert!(
+        !id3_frames(&mixed_v23).1.iter().any(|(id, _)| id == "TYER"),
+        "conflicting TYER frames must be removed after upgrade"
+    );
+
+    // 2. Pure ID3v2.4 with conflicting legacy frames (`TYER`, `TORY`,
+    //    `TXXX:ARTISTSORT`, `TXXX:DISCSUBTITLE`): unrelated Title edit and
+    //    native `id3:TDRC` edit must refuse; field edits (including matching
+    //    existing v2.4 value!) must clear the conflicting legacy frames cleanly.
+    let (_d2, v24_legacy_date) = raw_id3_mp3(
+        "v24-conflicting-tyer",
+        4,
+        &[
+            ("TIT2", latin1(&["Legacy Date"])),
+            ("TDRC", latin1(&["2020"])),
+            ("TYER", latin1(&["2019"])),
+            ("TYER", latin1(&["2021"])),
+        ],
+    );
+    assert!(matches!(
+        tags::save::check_file_writable(track_file(&v24_legacy_date), &title_only, None),
+        Err(TagsError::SaveRefused { .. })
+    ));
+    assert!(matches!(
+        tags::save::check_file_writable(
+            track_file(&v24_legacy_date),
+            &[TagEdit::native("id3:TDRC", vec!["2020".to_owned()])],
+            None
+        ),
+        Err(TagsError::SaveRefused { .. })
+    ));
+    let same_date_edit = [TagEdit::new(TagField::Date, vec!["2020".to_owned()])];
+    tags::save::check_file_writable(track_file(&v24_legacy_date), &same_date_edit, None)
+        .expect("Date field edit must cover conflicting legacy TYER on v2.4");
+    save_tags(&v24_legacy_date, &same_date_edit)
+        .expect("Date field edit matching TDRC must still clear conflicting TYER");
+    assert!(
+        !id3_frames(&v24_legacy_date)
+            .1
+            .iter()
+            .any(|(id, _)| id == "TYER"),
+        "conflicting legacy TYER must be removed"
+    );
+
+    let (_d2b, v24_legacy_others) = raw_id3_mp3(
+        "v24-conflicting-legacy-aliases",
+        4,
+        &[
+            ("TIT2", latin1(&["Legacy Aliases"])),
+            ("TSOP", latin1(&["Beatles, The"])),
+            ("TXXX", txxx("ARTISTSORT", "Beatles")),
+            ("TXXX", txxx("artistsort", "The Beatles")),
+            ("TDOR", latin1(&["1969"])),
+            ("TORY", latin1(&["1968"])),
+            ("TORY", latin1(&["1970"])),
+            ("TSST", latin1(&["Disc A"])),
+            ("TXXX", txxx("DISCSUBTITLE", "Sub 1")),
+            ("TXXX", txxx("discsubtitle", "Sub 2")),
+        ],
+    );
+    let alias_edits = [
+        TagEdit::new(TagField::ArtistSort, vec!["Beatles, The".to_owned()]),
+        TagEdit::new(TagField::OriginalDate, vec!["1969".to_owned()]),
+        TagEdit::new(TagField::DiscSubtitle, vec!["Disc A".to_owned()]),
+    ];
+    tags::save::check_file_writable(track_file(&v24_legacy_others), &alias_edits, None)
+        .expect("field edits must cover conflicting v2.4 legacy aliases");
+    save_tags(&v24_legacy_others, &alias_edits)
+        .expect("field edits must remove conflicting v2.4 legacy aliases cleanly");
+
+    // 3. MP4 `covr` genuinely dropped by lofty (DataType::Other(28) with 4-byte
+    //    payload, which lofty's `handle_covr` discards and `mp4_data_item` would
+    //    classify as an integer without its `covr` guard) must be preserved
+    //    byte-for-byte when `pictures` is None, and replaced when `pictures` is Some.
+    let (_d3, m4a_covr) = temp_copy("management_full.m4a", "mp4-dropped-covr");
+    let weird_covr = vec![0xDE, 0xAD, 0xBE, 0xEF];
+    {
+        let mut file = Mp4File::read_from(
+            &mut std::fs::File::open(&m4a_covr).unwrap(),
+            ParseOptions::new(),
+        )
+        .unwrap();
+        let mut ilst = file.ilst_mut().unwrap().clone();
+        ilst.remove_pictures();
+        ilst.insert(Atom::new(
+            AtomIdent::Fourcc(*b"covr"),
+            AtomData::Unknown {
+                code: DataType::Other(28),
+                data: weird_covr.clone(),
+            },
+        ));
+        ilst.save_to_path(&m4a_covr, WriteOptions::new()).unwrap();
+    }
+    assert!(
+        tags::read_document(track_file(&m4a_covr))
+            .expect("read dropped-covr m4a")
+            .pictures
+            .is_empty(),
+        "precondition: lofty must drop DataType::Other(28) covr on read"
+    );
+    save_tags(&m4a_covr, &[TagEdit::set_title("Kept Dropped Covr")])
+        .expect("text-only MP4 edit must preserve dropped covr atom");
+    let kept_covr: Vec<(u32, Vec<u8>)> = mp4_atoms(&m4a_covr)
+        .into_iter()
+        .filter(|atom| &atom.kind == b"covr")
+        .flat_map(|atom| atom.types.into_iter().zip(atom.data))
+        .collect();
+    assert_eq!(kept_covr, vec![(28, weird_covr)]);
+    tags::save::save_in_place_with_bytes(&m4a_covr, &[], Some(&[]), None)
+        .expect("explicit picture clear replaces dropped covr");
+    assert!(
+        !mp4_atoms(&m4a_covr)
+            .iter()
+            .any(|atom| &atom.kind == b"covr"),
+        "explicit pictures edit must remove dropped covr"
+    );
+
+    // 3b. Partial `covr` drop: M4A carrying a valid PNG plus an empty 0-byte
+    //     `data` sub-box inside `covr` (which lofty drops on read so native_covr == 1
+    //     != total_covr == 2) preserves BOTH sub-boxes on a text-only edit.
+    let (_d3b, m4a_partial_covr) = temp_copy("management_full.m4a", "mp4-partial-covr");
+    let png_bytes = vec![
+        0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D,
+    ];
+    {
+        let mut file = Mp4File::read_from(
+            &mut std::fs::File::open(&m4a_partial_covr).unwrap(),
+            ParseOptions::new(),
+        )
+        .unwrap();
+        let mut ilst = file.ilst_mut().unwrap().clone();
+        ilst.remove_pictures();
+        ilst.insert(
+            Atom::from_collection(
+                AtomIdent::Fourcc(*b"covr"),
+                vec![
+                    AtomData::Unknown {
+                        code: DataType::Png,
+                        data: png_bytes.clone(),
+                    },
+                    AtomData::Unknown {
+                        code: DataType::Png,
+                        data: Vec::new(),
+                    },
+                ],
+            )
+            .unwrap(),
+        );
+        ilst.save_to_path(&m4a_partial_covr, WriteOptions::new())
+            .unwrap();
+    }
+    assert_eq!(
+        tags::read_document(track_file(&m4a_partial_covr))
+            .expect("read partial-covr m4a")
+            .pictures
+            .len(),
+        1,
+        "precondition: lofty must keep only the non-empty PNG and drop the empty covr data sub-box"
+    );
+    save_tags(
+        &m4a_partial_covr,
+        &[TagEdit::set_title("Kept Partial Covr")],
+    )
+    .expect("text-only MP4 edit must preserve partially dropped covr");
+    let kept_partial: Vec<(u32, Vec<u8>)> = mp4_atoms(&m4a_partial_covr)
+        .into_iter()
+        .filter(|atom| &atom.kind == b"covr")
+        .flat_map(|atom| atom.types.into_iter().zip(atom.data))
+        .collect();
+    assert_eq!(kept_partial, vec![(14, png_bytes), (14, Vec::new())]);
+
+    // 4a. MP4 `----` with 16-byte empty `data` sub-box (`type=0, data=[]`) is preserved byte-for-byte.
+    let (_d4a, m4a_empty_data) = temp_copy("management_full.m4a", "mp4-empty-data-freeform");
+    {
+        let mut file = Mp4File::read_from(
+            &mut std::fs::File::open(&m4a_empty_data).unwrap(),
+            ParseOptions::new(),
+        )
+        .unwrap();
+        let mut ilst = file.ilst_mut().unwrap().clone();
+        ilst.insert(Atom::new(
+            AtomIdent::Freeform {
+                mean: "com.apple.iTunes".into(),
+                name: "EMPTY_DATA".into(),
+            },
+            AtomData::Unknown {
+                code: DataType::Reserved,
+                data: Vec::new(),
+            },
+        ));
+        ilst.save_to_path(&m4a_empty_data, WriteOptions::new())
+            .unwrap();
+    }
+    save_tags(&m4a_empty_data, &[TagEdit::set_title("Kept Empty Data")])
+        .expect("empty-data MP4 freeform must be preserved byte-for-byte");
+    let kept_empty: Vec<(u32, Vec<u8>)> = mp4_atoms(&m4a_empty_data)
+        .into_iter()
+        .filter(|atom| &atom.kind == b"----" && atom.name.as_deref() == Some("EMPTY_DATA"))
+        .flat_map(|atom| atom.types.into_iter().zip(atom.data))
+        .collect();
+    assert_eq!(kept_empty, vec![(0, Vec::new())]);
+
+    // 4b. Truly dataless `----` atom (zero `data` sub-boxes: `mean` + `name` only):
+    //     construct by taking a `----` atom with a 16-byte empty `data` sub-box and
+    //     shrinking `----` and `ilst` by 16 bytes, placing a 16-byte `free` box right
+    //     after `ilst` inside `meta` so `moov` size and `stco` offsets stay identical.
+    let (_d4b, m4a_dataless) = temp_copy("management_full.m4a", "mp4-dataless-freeform");
+    {
+        let mut file = Mp4File::read_from(
+            &mut std::fs::File::open(&m4a_dataless).unwrap(),
+            ParseOptions::new(),
+        )
+        .unwrap();
+        let mut ilst = file.ilst_mut().unwrap().clone();
+        ilst.remove(&AtomIdent::Freeform {
+            mean: "com.apple.iTunes".into(),
+            name: "ARTISTS".into(),
+        })
+        .for_each(drop);
+        ilst.insert(Atom::new(
+            AtomIdent::Freeform {
+                mean: "com.apple.iTunes".into(),
+                name: "ARTISTS".into(),
+            },
+            AtomData::Unknown {
+                code: DataType::Reserved,
+                data: Vec::new(),
+            },
+        ));
+        ilst.save_to_path(&m4a_dataless, WriteOptions::new())
+            .unwrap();
+
+        let mut bytes = std::fs::read(&m4a_dataless).unwrap();
+        let find = |buf: &[u8], start: usize, end: usize, kind: &[u8; 4]| {
+            mp4_boxes(buf, start, end)
+                .into_iter()
+                .find(|(held, _, _)| held == kind)
+                .map(|(_, content, end)| (content - 8, content, end))
+                .unwrap()
+        };
+        let (_, moov_c, moov_e) = find(&bytes, 0, bytes.len(), b"moov");
+        let (_, udta_c, udta_e) = find(&bytes, moov_c, moov_e, b"udta");
+        let (_, meta_c, meta_e) = find(&bytes, udta_c, udta_e, b"meta");
+        let (ilst_s, ilst_c, ilst_e) = find(&bytes, meta_c + 4, meta_e, b"ilst");
+        let target = mp4_boxes(&bytes, ilst_c, ilst_e)
+            .into_iter()
+            .find(|(kind, content, end)| {
+                kind == b"----"
+                    && mp4_boxes(&bytes, *content, *end)
+                        .iter()
+                        .any(|(ck, cc, ce)| ck == b"name" && &bytes[*cc + 4..*ce] == b"ARTISTS")
+            })
+            .expect("inserted ARTISTS freeform");
+        let (ff_s, ff_c, ff_e) = (target.1 - 8, target.1, target.2);
+        let (_, data_c, data_e) = find(&bytes, ff_c, ff_e, b"data");
+        let data_s = data_c - 8;
+        let removed_len = data_e - data_s;
+        assert_eq!(removed_len, 16);
+        assert_eq!(data_e, ff_e, "data box at end of freeform");
+        // Shift trailing ilst bytes (after data_e up to ilst_e) left by 16 bytes.
+        bytes.copy_within(data_e..ilst_e, data_s);
+        // Write a 16-byte `free` box at the freed tail right after the shrunken ilst.
+        let free_at = ilst_e - removed_len;
+        bytes[free_at..free_at + 4].copy_from_slice(&(removed_len as u32).to_be_bytes());
+        bytes[free_at + 4..free_at + 8].copy_from_slice(b"free");
+        bytes[free_at + 8..ilst_e].fill(0);
+        // Shrink freeform and ilst sizes by 16.
+        let new_ff_len = ((ff_e - ff_s) - removed_len) as u32;
+        bytes[ff_s..ff_s + 4].copy_from_slice(&new_ff_len.to_be_bytes());
+        let new_ilst_len = ((ilst_e - ilst_s) - removed_len) as u32;
+        bytes[ilst_s..ilst_s + 4].copy_from_slice(&new_ilst_len.to_be_bytes());
+        std::fs::write(&m4a_dataless, &bytes).unwrap();
+    }
+    let dl_doc = tags::read_document(track_file(&m4a_dataless)).expect("read dataless m4a");
+    assert!(
+        !dl_doc.values.contains_key(&TagField::Artists),
+        "dataless ARTISTS freeform must read as absent, not empty string: {:?}",
+        dl_doc.values.get(&TagField::Artists)
+    );
+    let preflight_err = tags::save::check_file_writable(
+        track_file(&m4a_dataless),
+        &[TagEdit::set_title("Blocked Dataless")],
+        None,
+    )
+    .expect_err("unrelated edit on dataless freeform must refuse at check_file_writable");
+    assert!(
+        matches!(preflight_err, TagsError::SaveRefused { .. }),
+        "{preflight_err:?}"
+    );
+    let save_err = save_tags(&m4a_dataless, &[TagEdit::set_title("Blocked Dataless")])
+        .expect_err("unrelated edit on dataless freeform must refuse on save");
+    assert!(
+        matches!(save_err, TagsError::SaveRefused { .. }),
+        "{save_err:?}"
+    );
+    let replace_artists = [TagEdit::new(
+        TagField::Artists,
+        vec!["Radiohead".to_owned()],
+    )];
+    tags::save::check_file_writable(track_file(&m4a_dataless), &replace_artists, None)
+        .expect("explicit edit targeting dataless freeform passes preflight");
+    save_tags(&m4a_dataless, &replace_artists)
+        .expect("explicit edit targeting dataless freeform succeeds");
+    assert_eq!(
+        mp4_freeform(&m4a_dataless, "ARTISTS"),
+        vec!["Radiohead".to_owned()]
+    );
+}

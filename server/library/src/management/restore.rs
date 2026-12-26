@@ -180,7 +180,12 @@ impl Management {
                 .parts
                 .publishing
                 .baseline_files(&track_ids, &override_of)
-                .map_err(|error| ManagementError::Store(format!("{error:?}")))?;
+                .map_err(|error| match error {
+                    crate::service::ServiceError::Conflict { message } => {
+                        ManagementError::Conflict(message)
+                    }
+                    other => ManagementError::Store(format!("{other:?}")),
+                })?;
             let mut items = Vec::new();
             let base = |track: &selection::CatalogTrack, ordinal: i64| PlannedItem {
                 ordinal,

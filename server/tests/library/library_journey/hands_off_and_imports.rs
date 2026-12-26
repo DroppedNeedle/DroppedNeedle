@@ -7166,3 +7166,218 @@ async fn raw_header_undo_and_restore_ignore_unreadable_live_tags() {
         .unwrap();
     assert_eq!(std::fs::read(&disk).expect("read"), orig);
 }
+
+/// Single-pass adoption of a FLAC carrying a leading ID3v2 prefix with
+/// `normalize_tags: true`, tag writes, and embedded cover art prepares
+/// `planned_before` via `prepare_document_for_write`, heals the container,
+/// embeds cover art, and skips undo snapshot persistence for adoptions.
+#[tokio::test]
+async fn single_pass_adopt_normalize_tags_verifies_planned_before_and_skips_snapshots() {
+    use droppedneedle_kernel::runtime_config::sections::LibraryManagementRootAssignment;
+    use droppedneedle_library::import::{DownloadImport, ImportOrigin, ImportSource};
+    use droppedneedle_library::management::activation::{
+        ActivationConfirm, ActivationPreflightProof, ActivationPreflightRequest,
+    };
+    use droppedneedle_library::management::enrich::Cover;
+    use droppedneedle_library::management::settings as lm;
+    use droppedneedle_library::matching::model::ReleaseRelations;
+    use droppedneedle_library::matching::{CreditedArtist, Release, ReleaseTrack};
+    use droppedneedle_library::tags::{self, TagField};
+    use droppedneedle_library::test_support::ScriptedEnrichment;
+
+    let mut cover_png = Vec::new();
+    let img = image::RgbImage::from_pixel(4, 4, image::Rgb([40, 180, 90]));
+    image::DynamicImage::ImageRgb8(img)
+        .write_to(
+            &mut std::io::Cursor::new(&mut cover_png),
+            image::ImageFormat::Png,
+        )
+        .expect("encode cover png");
+
+    let scripted = Arc::new(ScriptedEnrichment {
+        cover: Some(Cover {
+            bytes: cover_png.clone(),
+            mime: "image/png".to_owned(),
+        }),
+        ..ScriptedEnrichment::default()
+    });
+    *scripted.relations.lock().expect("relations") = Some(ReleaseRelations::default());
+
+    let managed = ManagedLibrary::scripted(
+        "lib-adopt-norm-single-pass",
+        |profile| {
+            profile.metadata.enabled = true;
+            profile.metadata.normalize_tags = true;
+            profile.genres.enabled = false;
+            profile.enrichment.lyrics.enabled = false;
+            profile.enrichment.replaygain.enabled = false;
+            profile.artwork.embedded_enabled = true;
+            profile.artwork.external_enabled = false;
+            profile.organization.move_enabled = true;
+            profile.organization.rename_enabled = true;
+        },
+        scripted,
+    )
+    .await;
+
+    let current = managed
+        .library
+        .management_settings
+        .get_settings()
+        .expect("get settings");
+    let mut proposed = current.settings.clone();
+    proposed.root_assignments.retain(|a| a.root_id != "music");
+    proposed
+        .root_assignments
+        .push(LibraryManagementRootAssignment {
+            root_id: "music".to_owned(),
+            enabled: true,
+            profile_id: Some(lm::PICARD_ORGANIZER_PROFILE_ID.to_owned()),
+            automatic_scan_discovered: false,
+            automatic_acquisitions: true,
+            automatic_drop_imports: true,
+            ..LibraryManagementRootAssignment::default()
+        });
+    let policy_rev = managed
+        .library
+        .core
+        .policy_revision()
+        .expect("policy revision");
+    let management = managed.management();
+    let preflight = tokio::task::spawn_blocking({
+        let management = management.clone();
+        let proposed = proposed.clone();
+        let expected_settings_revision = current.settings_revision.clone();
+        move || {
+            management.activation_preflight(
+                ActivationPreflightRequest {
+                    root_id: "music".to_owned(),
+                    settings: proposed,
+                    expected_settings_revision,
+                    expected_policy_revision: policy_rev,
+                    sample_size: Some(5),
+                },
+                "admin",
+            )
+        }
+    })
+    .await
+    .expect("spawn_blocking preflight")
+    .expect("preflight succeeds");
+    management
+        .confirm_activation(
+            ActivationConfirm {
+                settings: proposed,
+                proofs: Vec::new(),
+                preflight_proofs: vec![ActivationPreflightProof {
+                    root_id: preflight.root_id,
+                    preflight_token: preflight.preflight_token,
+                    proposed_settings_revision: preflight.proposed_settings_revision,
+                    profile_revision: preflight.profile_revision,
+                    naming_revision: preflight.naming_revision,
+                    root_policy_revision: preflight.root_policy_revision,
+                    expires_at: Some(preflight.expires_at),
+                }],
+                expected_settings_revision: current.settings_revision,
+                confirmation: true,
+                organize_existing: false,
+            },
+            "admin",
+        )
+        .expect("confirm activation");
+
+    // Prepend a leading ID3v2.3 prefix to a FLAC so single-pass sets `normalize_tags: true`.
+    let flac_bytes = std::fs::read(fixtures_dir().join("flac_full_01.flac")).expect("read flac");
+    let frame_body = b"\x00Legacy";
+    let frame_len = frame_body.len() as u32;
+    let tag_size = 10 + frame_len;
+    let mut prefixed = Vec::with_capacity(10 + tag_size as usize + flac_bytes.len());
+    prefixed.extend_from_slice(b"ID3\x03\x00\x00");
+    prefixed.push(((tag_size >> 21) & 0x7f) as u8);
+    prefixed.push(((tag_size >> 14) & 0x7f) as u8);
+    prefixed.push(((tag_size >> 7) & 0x7f) as u8);
+    prefixed.push((tag_size & 0x7f) as u8);
+    prefixed.extend_from_slice(b"TIT2");
+    prefixed.extend_from_slice(&frame_len.to_be_bytes());
+    prefixed.extend_from_slice(&[0, 0]);
+    prefixed.extend_from_slice(frame_body);
+    prefixed.extend_from_slice(&flac_bytes);
+
+    let src_dir = managed.scratch.join("incoming-adopt-norm");
+    std::fs::create_dir_all(&src_dir).expect("mkdir");
+    let src_audio = src_dir.join("01.flac");
+    std::fs::write(&src_audio, &prefixed).expect("write prefixed flac");
+
+    let release = Release {
+        id: "rel-adopt-norm-1".to_owned(),
+        release_group_id: "rg-adopt-norm-1".to_owned(),
+        title: "Healed Single Pass Album".to_owned(),
+        artists: vec![CreditedArtist {
+            id: "art-adopt-norm-1".to_owned(),
+            name: "Healed Artist".to_owned(),
+            sort_name: Some("Artist, Healed".to_owned()),
+            join: String::new(),
+            disambiguation: None,
+        }],
+        date: Some("2025".to_owned()),
+        tracks: vec![ReleaseTrack {
+            id: "rt-adopt-norm-1".to_owned(),
+            recording_id: "rec-adopt-norm-1".to_owned(),
+            title: "Healed Track".to_owned(),
+            disc: 1,
+            position: 1,
+            ..ReleaseTrack::default()
+        }],
+        ..Release::default()
+    };
+
+    let imported = tokio::task::spawn_blocking({
+        let imports = managed.library.imports.clone();
+        move || {
+            imports.import_with_sidecars(
+                &DownloadImport {
+                    task_id: "task-adopt-norm-1".to_owned(),
+                    origin: ImportOrigin::Download,
+                    staging: None,
+                    release,
+                    files: vec![ImportSource {
+                        path: src_audio,
+                        track: 0,
+                        replaces: Vec::new(),
+                        set_aside: false,
+                    }],
+                    extras: Vec::new(),
+                    actor: Some("non-existent-actor".to_owned()),
+                    holders: Vec::new(),
+                    require_tag_write: false,
+                },
+                None,
+                &|path| std::fs::File::open(path),
+                &[],
+            )
+        }
+    })
+    .await
+    .expect("spawn_blocking import")
+    .expect("single-pass adopt with normalize_tags + cover art succeeds");
+
+    let landed_bytes = std::fs::read(&imported.paths[0]).expect("read landed file");
+    assert!(
+        landed_bytes.starts_with(b"fLaC"),
+        "leading ID3v2 prefix must be healed on single-pass adopt"
+    );
+    let landed_doc = tags::read_document(track_file(&imported.paths[0])).expect("read landed doc");
+    assert_eq!(
+        landed_doc.values.get(&TagField::Title),
+        Some(&vec!["Healed Track".to_owned()])
+    );
+    assert!(
+        !landed_doc.pictures.is_empty(),
+        "embedded cover art must land during single-pass adopt with normalize_tags"
+    );
+    assert_eq!(
+        managed.count("SELECT COUNT(*) FROM library_publish_snapshots"),
+        0,
+        "adoptions must skip undo snapshot persistence"
+    );
+}

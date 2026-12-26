@@ -721,6 +721,7 @@ mod tests {
         assert!(!is_disc_directory("Discography"));
         // The multi-disc naming preset: `{medium_format} {medium_number:02d}`.
         assert!(is_disc_directory("12\" Vinyl 01"));
+        assert!(is_disc_directory("12 Vinyl 01"));
         assert!(is_disc_directory("12_ Vinyl 02"));
         assert!(is_disc_directory("Copy Control CD 01"));
         assert!(is_disc_directory("Copy_Control_CD_01"));

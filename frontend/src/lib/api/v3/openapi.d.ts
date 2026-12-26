@@ -13370,6 +13370,7 @@ export interface components {
             blockers: string[];
             bucket: components["schemas"]["AlbumBucket"];
             local_album_id: string;
+            lyrics_files_count: number;
             path_change_count: number;
             risk: components["schemas"]["AlbumRiskTier"];
             sample_paths: components["schemas"]["SamplePathChangeView"][];
@@ -25065,6 +25066,8 @@ export interface components {
             };
             /** Format: int64 */
             item_count: number;
+            /** Format: int64 */
+            lyrics_files_count: number;
             metadata_snapshot_ids: string[];
             /**
              * Format: int64

@@ -1,9 +1,13 @@
 import { describe, expect, it } from 'vitest';
 
+import { baseSettings } from '$lib/test/libraryManagementTestFixtures';
+import type { ManagementSummary } from '$lib/features/library-management/queries/types';
 import {
 	MANAGEMENT_REASON_LABELS,
+	changeKindsSentence,
 	lookedUpOnApplySentence,
 	managementReasonLabel,
+	profileChangeKinds,
 	titleManagementValue
 } from './LibraryManagementDisplay';
 
@@ -106,5 +110,62 @@ describe('lookedUpOnApplySentence', () => {
 		expect(lookedUpOnApplySentence({ lrclib: 0 })).toBeNull();
 		expect(lookedUpOnApplySentence({})).toBeNull();
 		expect(lookedUpOnApplySentence(undefined)).toBeNull();
+	});
+});
+
+describe('profileChangeKinds', () => {
+	it('reports lyrics files for synced-lyrics-only plans and omits them when none are planned', () => {
+		const template = baseSettings().profiles[0];
+		const lyricsOnlyProfile = {
+			...template,
+			organization: { ...template.organization, move_enabled: false, rename_enabled: false },
+			metadata: { ...template.metadata, enabled: false },
+			genres: { ...template.genres, enabled: false },
+			artwork: { ...template.artwork, embedded_enabled: false, external_enabled: false },
+			enrichment: {
+				lyrics: {
+					...template.enrichment.lyrics,
+					enabled: true,
+					write_plain: false,
+					write_synced: true
+				},
+				replaygain: { ...template.enrichment.replaygain, enabled: false }
+			}
+		};
+		const baseSummary: ManagementSummary = {
+			item_count: 2,
+			eligible_count: 2,
+			warning_count: 0,
+			blocked_count: 0,
+			no_change_count: 0,
+			stale_count: 0,
+			tag_change_count: 0,
+			artwork_change_count: 0,
+			path_change_count: 0,
+			sidecar_change_count: 0,
+			lyrics_files_count: 2,
+			bundle_count: 1,
+			ready_bundle_count: 1,
+			needs_call_bundle_count: 0,
+			organized_bundle_count: 0,
+			deferred_bundle_count: 0,
+			deferred_no_change_bundle_count: 0,
+			estimated_temporary_bytes: 0,
+			expanded_track_count: 2,
+			organized_album_count: 0,
+			organized_file_count: 0,
+			deferred_sources: {},
+			formats: { flac: 2 },
+			reasons: {},
+			roots: { 'root-music': 2 },
+			metadata_snapshot_ids: []
+		};
+
+		const kinds = profileChangeKinds(lyricsOnlyProfile, baseSummary);
+		expect(kinds).toEqual(['lyrics files']);
+		expect(changeKindsSentence(kinds)).toBe('Lyrics files.');
+		expect(
+			profileChangeKinds(lyricsOnlyProfile, { ...baseSummary, lyrics_files_count: 0 })
+		).toEqual([]);
 	});
 });

@@ -225,7 +225,7 @@ pub(super) fn apply(
         if !genre_edited {
             keep_legacy_genre(&mut native, atoms);
         }
-        keep_dropped_atoms(&mut native, atoms);
+        keep_dropped_atoms(&mut native, atoms, pictures.is_some());
     }
     for edit in edits {
         match edit {
@@ -460,11 +460,46 @@ fn keep_legacy_genre(native: &mut Ilst, atoms: &[Mp4AtomTruth]) {
 
 /// Put back atoms lofty's read dropped, with their own bytes: an integer
 /// of 8 bytes (lofty reads integer types at 1 to 4, so an iTunes `cnID`
-/// of 8 is lost) or an empty payload (`pgap`). An edit to the same atom
+/// of 8 is lost), an empty payload (`pgap`), or an untouched `covr` box
+/// whose data type or payload lofty dropped. An edit to the same atom
 /// replaces it after.
-fn keep_dropped_atoms(native: &mut Ilst, atoms: &[Mp4AtomTruth]) {
+fn keep_dropped_atoms(native: &mut Ilst, atoms: &[Mp4AtomTruth], pictures_edited: bool) {
+    if !pictures_edited {
+        let total_covr: usize = atoms
+            .iter()
+            .filter(|atom| atom.kind == *b"covr")
+            .map(|atom| atom.items.len())
+            .sum();
+        let native_covr: usize = (&*native)
+            .into_iter()
+            .filter(|atom| atom.ident() == &AtomIdent::Fourcc(*b"covr"))
+            .map(|atom| atom.data().count())
+            .sum();
+        if total_covr > 0 && native_covr != total_covr {
+            let data: Option<Vec<AtomData>> = atoms
+                .iter()
+                .filter(|atom| atom.kind == *b"covr")
+                .flat_map(|atom| atom.items.iter().zip(&atom.types))
+                .map(|(item, code)| {
+                    let Mp4Item::Bytes(bytes) = item else {
+                        return None;
+                    };
+                    Some(AtomData::Unknown {
+                        code: DataType::from((*code)?),
+                        data: bytes.clone(),
+                    })
+                })
+                .collect();
+            if let Some(data) = data
+                && let Some(restored) = Atom::from_collection(AtomIdent::Fourcc(*b"covr"), data)
+            {
+                let _ = native.remove(&AtomIdent::Fourcc(*b"covr")).count();
+                native.insert(restored);
+            }
+        }
+    }
     for atom in atoms {
-        // `gnre` is `keep_legacy_genre`'s, and pictures are saved apart.
+        // `gnre` is `keep_legacy_genre`'s, and `covr` is handled above when untouched.
         if matches!(&atom.kind, b"----" | b"gnre" | b"covr")
             || native.get(&AtomIdent::Fourcc(atom.kind)).is_some()
         {

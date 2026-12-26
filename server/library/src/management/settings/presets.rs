@@ -1343,11 +1343,10 @@ mod tests {
     ];
 
     /// Every template against every input: the path the template engine
-    /// gave, except where a comment names a known difference. D1: a folder
-    /// that renders empty now stops the import. D2: a value ending in a
-    /// dot before an added `.{ext}` keeps its dot, and a file name that is
-    /// only dots stops the import. CUT: names are cut at 240 bytes, not 252.
-    /// `{LONG}` is a 228-byte title.
+    /// gave, except where a comment names a known difference. D2: a value
+    /// ending in a dot before an added `.{ext}` keeps its dot, and a file
+    /// name that is only dots stops the import. CUT: names are cut at 240
+    /// bytes, not 252. `{LONG}` is a 228-byte title.
     const TABLE: &[(&str, [Option<&str>; 11])] = &[
         (
             "{albumartist}/{album} ({year})/{disc:02d}{track:02d} {title}.{ext}",
@@ -1513,7 +1512,7 @@ mod tests {
             "{year}/{albumartist}/{title}.{ext}",
             [
                 Some("1994/Portishead/Sour Times.flac"),
-                None, // D1
+                Some("Portishead/Sour Times.flac"),
                 Some("1991/Portishead/Sour Times.flac"),
                 Some("1994/Portishead/AC_DC_ Live_.flac"),
                 Some("1994/Portishead/Sour Times.flac"),

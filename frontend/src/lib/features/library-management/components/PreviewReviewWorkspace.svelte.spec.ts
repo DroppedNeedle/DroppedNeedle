@@ -114,6 +114,7 @@ function basePreview(overrides: Record<string, unknown> = {}): PreviewData {
 			ready_bundle_count: 2,
 			needs_call_bundle_count: 1,
 			organized_bundle_count: 10,
+			lyrics_files_count: 0,
 			deferred_sources: {}
 		},
 		...overrides

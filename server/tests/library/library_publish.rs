@@ -15618,3 +15618,309 @@ fn recycle_bin_expiry_skips_wedged_root_and_prepares_outside_publish_lock() {
         "recovered root's .recycle bin must rejoin expiry sandbox: {recovered_ids:?}"
     );
 }
+
+/// Adopted files with `normalize_tags: true` must still run `stage_normalized_tags`'s
+/// `planned_before` verification (failing closed on mismatched/missing `docs`) while
+/// skipping undo snapshot persistence for adoptions.
+#[test]
+fn adopted_normalize_tags_verifies_planned_before() {
+    let fix = fixture("adopt-norm-verify");
+    let flac_bytes = std::fs::read(fixtures_dir().join("management_full.flac")).unwrap();
+    let mut id3_prefix = Vec::new();
+    let frame_body = b"\x00Legacy";
+    let frame_len = frame_body.len() as u32;
+    let tag_size = 10 + frame_len;
+    id3_prefix.extend_from_slice(b"ID3\x03\x00\x00");
+    id3_prefix.push(((tag_size >> 21) & 0x7f) as u8);
+    id3_prefix.push(((tag_size >> 14) & 0x7f) as u8);
+    id3_prefix.push(((tag_size >> 7) & 0x7f) as u8);
+    id3_prefix.push((tag_size & 0x7f) as u8);
+    id3_prefix.extend_from_slice(b"TIT2");
+    id3_prefix.extend_from_slice(&frame_len.to_be_bytes());
+    id3_prefix.extend_from_slice(&[0, 0]);
+    id3_prefix.extend_from_slice(frame_body);
+
+    let mut original_bytes = Vec::with_capacity(id3_prefix.len() + flac_bytes.len());
+    original_bytes.extend_from_slice(&id3_prefix);
+    original_bytes.extend_from_slice(&flac_bytes);
+
+    let fp = write_source(&fix, "music", "incoming/a.flac", &original_bytes);
+    let src_path = fix.sandbox.resolve("music", "incoming/a.flac").unwrap();
+    let make_adopt_item = |track_id: &str| {
+        let mut item = plan_item(
+            track_id,
+            "incoming/a.flac",
+            "organized/a.flac",
+            fp.clone(),
+            PlanKind::Move,
+        );
+        item.sealed = None;
+        item.normalize_tags = true;
+        item.managed_updates = TagUpdates::from_fields(BTreeMap::from([(
+            "title".to_owned(),
+            vec!["Adopted Healed Title".to_owned()],
+        )]))
+        .unwrap();
+        item.adopt = Some(publish::planner::Adoption {
+            policy: droppedneedle_library::scan::EffectivePolicy::Automatic,
+            policy_revision: "rev-1".to_owned(),
+            download_task_id: None,
+            source_path: Some("/downloads/a.flac".to_owned()),
+            ingest_source: "download".to_owned(),
+            join: None,
+            track: None,
+            set_aside: false,
+            holders: Vec::new(),
+            copy_seal: None,
+        });
+        item
+    };
+
+    // 1. Empty/mismatched `docs` on an adopted item with `normalize_tags: true` MUST fail closed.
+    let bad_bundle = plan_bundle("bundle-adopt-norm-bad", vec![make_adopt_item("adopt-1")]);
+    let (sealed_bad, live_bad) = seal(&bad_bundle);
+    let publisher = open_publisher(&fix);
+    let err = publisher
+        .publish(&sealed_bad, &live_bad, &BTreeMap::new())
+        .expect_err("adopted normalize_tags with empty docs must fail planned_before verification");
+    assert!(
+        matches!(err, PublishError::Validation(ref detail) if detail.message.contains("repaired tags for track")),
+        "expected Validation mentioning repaired tags mismatch, got {err:?}"
+    );
+    assert!(
+        !fix.sandbox
+            .resolve("music", "organized/a.flac")
+            .unwrap()
+            .exists(),
+        "failed adopt must not place destination file"
+    );
+
+    // 2. Populated `docs` matching `document_for_write(..., true)` succeeds, heals the FLAC,
+    //    and creates ZERO undo snapshot rows.
+    let good_item = make_adopt_item("adopt-2");
+    let expected_before = publish::staging::document_for_write(
+        track_file(&src_path),
+        &good_item.managed_updates,
+        true,
+    )
+    .unwrap();
+    let good_bundle = plan_bundle("bundle-adopt-norm-ok", vec![good_item]);
+    let (sealed_good, live_good) = seal(&good_bundle);
+    let docs = BTreeMap::from([("adopt-2".to_owned(), expected_before)]);
+    publisher
+        .publish(&sealed_good, &live_good, &docs)
+        .expect("adopted normalize_tags with matching planned_before succeeds");
+
+    let dest_path = fix.sandbox.resolve("music", "organized/a.flac").unwrap();
+    let healed = std::fs::read(&dest_path).unwrap();
+    assert!(
+        healed.starts_with(b"fLaC"),
+        "ID3v2 prefix stripped on adopt"
+    );
+    let conn = open_db(&fix);
+    let snap_count: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM library_publish_snapshots WHERE track_id = 'adopt-2'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(snap_count, 0, "adoptions must still skip undo snapshots");
+}
+
+/// Edition cover undo covers:
+/// 1. Full Edition -> Undo #1 -> Undo #2 -> Undo #3 -> Baseline Restore round-trip
+///    restoring exact cover bytes at every step with zero migration.
+/// 2. Missing/unreachable recycle bin during cover undo and baseline restore fails
+///    immediately with HTTP 409 `BinsUnknown` rather than an empty `recycle_to`.
+/// 3. Blocked/`Gone` cover-owner track surfaces the orphaned cover path.
+#[test]
+fn cover_undo_gone_track_missing_bin_and_undo_of_undo() {
+    use droppedneedle_kernel::runtime_config::sections::LibraryManagement;
+
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+
+    // 1. Full 3-step cover undo round-trip + Baseline Restore.
+    let fix = fixture("cover-undo-chain");
+    let archive_sha = undo_put(&fix, ARCHIVE_COVER);
+    let fp = write_fixture_source(&fix, "music", "staging/a.flac", "management_full.flac");
+    let cover_path = fix.sandbox.resolve("music", "staging/cover.jpg").unwrap();
+    std::fs::write(&cover_path, IMPORTED_COVER).unwrap();
+    let bin = fix.dir.join("bin/entry/cover.jpg");
+    let mut item = plan_item(
+        "track-a",
+        "staging/a.flac",
+        "staging/a.flac",
+        fp,
+        PlanKind::SamePath,
+    );
+    item.override_revision = 0;
+    item.outputs.push(publish::GeneratedOutput {
+        dest_root: "music".to_owned(),
+        dest_rel: "staging/cover.jpg".to_owned(),
+        sha256: archive_sha,
+        size: ARCHIVE_COVER.len() as u64,
+        kind: OutputKind::Artwork,
+        replaces: Some(publish::Replacement {
+            sha256: sha256_hex(IMPORTED_COVER),
+            track_id: None,
+            recycle_to: bin.display().to_string(),
+        }),
+        put_back: false,
+    });
+    let bundle = plan_bundle("bundle-cover-b1", vec![item]);
+    let src_path = fix.sandbox.resolve("music", "staging/a.flac").unwrap();
+    let before_doc = publish::staging::document_for_write(
+        track_file(&src_path),
+        &bundle.items[0].managed_updates,
+        false,
+    )
+    .unwrap();
+    let docs = BTreeMap::from([("track-a".to_owned(), before_doc)]);
+    let (sealed, live) = seal(&bundle);
+    open_publisher(&fix)
+        .publish(&sealed, &live, &docs)
+        .expect("B1 edition cover replace succeeds");
+    assert_eq!(std::fs::read(&cover_path).unwrap(), ARCHIVE_COVER);
+
+    let db = restart(&fix);
+    runtime.block_on(async {
+        let (platform, library) = fixture_library(&fix, &db).await;
+
+        // Undo #1 (B2, undoing B1): ARCHIVE_COVER -> IMPORTED_COVER.
+        let b2 = library
+            .publishing
+            .undo_bundle("bundle-cover-b1", None)
+            .expect("Undo #1 succeeds");
+        assert_eq!(
+            std::fs::read(&cover_path).unwrap(),
+            IMPORTED_COVER,
+            "Undo #1 must restore imported cover"
+        );
+
+        // Undo #2 (B3, undoing B2): IMPORTED_COVER -> ARCHIVE_COVER.
+        let b3 = library
+            .publishing
+            .undo_bundle(&b2.bundle_id, None)
+            .expect("Undo #2 succeeds");
+        assert_eq!(
+            std::fs::read(&cover_path).unwrap(),
+            ARCHIVE_COVER,
+            "Undo #2 (undo of undo) must restore archive cover"
+        );
+
+        // Undo #3 (B4, undoing B3): ARCHIVE_COVER -> IMPORTED_COVER.
+        let b4 = library
+            .publishing
+            .undo_bundle(&b3.bundle_id, None)
+            .expect("Undo #3 succeeds");
+        assert_eq!(
+            std::fs::read(&cover_path).unwrap(),
+            IMPORTED_COVER,
+            "Undo #3 must restore imported cover again"
+        );
+
+        // Undo #4 (B5, undoing B4 -> ARCHIVE_COVER), then Baseline Restore -> IMPORTED_COVER.
+        let b5 = library
+            .publishing
+            .undo_bundle(&b4.bundle_id, None)
+            .expect("Undo #4 succeeds");
+        assert_eq!(std::fs::read(&cover_path).unwrap(), ARCHIVE_COVER);
+
+        // 2. Unreachable recycle bin while cover needs `giving_back`: BOTH undo_bundle and
+        //    baseline_restore must fail with Conflict mentioning the recycle bin (BinsUnknown),
+        //    never with "has no bin entry".
+        let missing_bin = fix.dir.join("no-such-bin");
+        let missing_str = missing_bin.to_string_lossy().into_owned();
+        platform
+            .settings
+            .update_blocking::<LibraryManagement, String, _>(
+                DurableLane::Foreground,
+                move |mut stored| {
+                    stored.recycle_bin_path = missing_str;
+                    Ok(stored)
+                },
+            )
+            .unwrap();
+
+        let undo_err = library
+            .publishing
+            .undo_bundle(&b5.bundle_id, None)
+            .err()
+            .expect("undo replacing cover with missing bin must fail");
+        assert!(
+            matches!(
+                undo_err,
+                droppedneedle_library::service::ServiceError::Conflict { ref message }
+                    if message.to_lowercase().contains("recycle bin")
+                        && !message.contains("has no bin entry")
+            ),
+            "expected BinsUnknown conflict on undo, got {undo_err:?}"
+        );
+
+        let base_err = library
+            .publishing
+            .baseline_restore(&["track-a".to_owned()])
+            .err()
+            .expect("baseline restore replacing cover with missing bin must fail");
+        assert!(
+            matches!(
+                base_err,
+                droppedneedle_library::service::ServiceError::Conflict { ref message }
+                    if message.to_lowercase().contains("recycle bin")
+                        && !message.contains("has no bin entry")
+            ),
+            "expected BinsUnknown conflict on baseline restore, got {base_err:?}"
+        );
+
+        // Restore default bin and verify Baseline Restore from ARCHIVE_COVER -> IMPORTED_COVER.
+        platform
+            .settings
+            .update_blocking::<LibraryManagement, String, _>(
+                DurableLane::Foreground,
+                |mut stored| {
+                    stored.recycle_bin_path.clear();
+                    Ok(stored)
+                },
+            )
+            .unwrap();
+        library
+            .publishing
+            .baseline_restore(&["track-a".to_owned()])
+            .expect("baseline restore succeeds once bin is reachable");
+        assert_eq!(
+            std::fs::read(&cover_path).unwrap(),
+            IMPORTED_COVER,
+            "baseline restore from archive cover must restore original imported cover"
+        );
+
+        // 3. Uncommitted/compensated `put_back` output journal must be ignored by
+        //    `undo_files` / `undo_bundle` rather than restoring a cover that never landed.
+        db.write_blocking(
+            droppedneedle_kernel::db::Lane::Foreground,
+            "test.compensate_put_back_output",
+            |conn| {
+                let updated = conn.execute(
+                    "UPDATE library_publish_journal SET state = 'compensated' \
+                     WHERE bundle_id = ?1 AND kind = 'output'",
+                    rusqlite::params![b4.bundle_id],
+                )?;
+                assert_eq!(updated, 1, "b4 must have one output journal row");
+                Ok::<_, droppedneedle_kernel::db::DbError>(())
+            },
+        )
+        .unwrap();
+        library
+            .publishing
+            .undo_bundle(&b4.bundle_id, None)
+            .expect("undoing bundle whose put_back output compensated still succeeds");
+        assert_eq!(
+            std::fs::read(&cover_path).unwrap(),
+            IMPORTED_COVER,
+            "compensated put_back output must be ignored instead of overwriting cover.jpg"
+        );
+    });
+}

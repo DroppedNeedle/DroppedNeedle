@@ -359,6 +359,9 @@ struct Placement {
     /// Normalize malformed tag headers during staging when requested by an
     /// active management profile.
     normalize_tags: bool,
+    /// Prepared pre-write tag document for post-heal semantic verification
+    /// when `normalize_tags` is true.
+    planned_before: Option<super::publish::TagDocument>,
     /// Picture bytes that must be present in the blob store under the bundle
     /// id before staging writes embedded pictures.
     embedded_blobs: Vec<(String, Vec<u8>)>,
@@ -1504,6 +1507,7 @@ impl Imports {
             copy_seal: None,
         };
         let mut items = Vec::with_capacity(placements.len());
+        let mut docs = BTreeMap::new();
         let mut next_sidecar = 0usize;
         let mut pending_cover = external_cover_output;
         for placement in placements {
@@ -1551,6 +1555,11 @@ impl Imports {
             }
             if placement.tags.pictures().is_some() || !outputs.is_empty() {
                 capabilities.push(Capability::Artwork);
+            }
+            if placement.normalize_tags
+                && let Some(before) = placement.planned_before.as_ref()
+            {
+                docs.insert(placement.track_id.clone(), before.clone());
             }
             items.push(PlanItem {
                 track_id: placement.track_id.clone(),
@@ -1646,7 +1655,7 @@ impl Imports {
             self.core.clock.today_day() + 1,
         );
         open.publisher
-            .publish(&sealed, &live, &BTreeMap::new())
+            .publish(&sealed, &live, &docs)
             .map_err(|error| match error {
                 PublishError::Collision(detail) => ImportError::Occupied(detail.message),
                 PublishError::JoinChanged(detail) => ImportError::LibraryChanged(detail.message),
@@ -1956,8 +1965,14 @@ impl Imports {
             &pinned.profile.artwork,
             extras.cover.as_ref(),
         );
-        let mut planned_updates: Vec<(String, TagUpdates, bool, Vec<(String, Vec<u8>)>)> =
-            Vec::with_capacity(placements.len());
+        type PlannedUpdate = (
+            String,
+            TagUpdates,
+            bool,
+            Vec<(String, Vec<u8>)>,
+            Option<super::publish::TagDocument>,
+        );
+        let mut planned_updates: Vec<PlannedUpdate> = Vec::with_capacity(placements.len());
 
         for placement in placements.iter() {
             let format = placement.format;
@@ -2057,15 +2072,34 @@ impl Imports {
                 EffectivePolicy::LocalMetadata => return Ok((None, None)),
                 EffectivePolicy::Automatic => {}
             }
-            planned_updates.push((dest_rel, tag_plan.updates, normalize_file, embedded_blobs));
+            let planned_before = if normalize_file {
+                match super::publish::staging::prepare_document_for_write(
+                    doc,
+                    &placement.source,
+                    &tag_plan.updates,
+                ) {
+                    Ok(prepared) => Some(prepared),
+                    Err(_) => return Ok((None, None)),
+                }
+            } else {
+                None
+            };
+            planned_updates.push((
+                dest_rel,
+                tag_plan.updates,
+                normalize_file,
+                embedded_blobs,
+                planned_before,
+            ));
         }
 
-        for (placement, (dest_rel, updates, normalize_file, embedded_blobs)) in
+        for (placement, (dest_rel, updates, normalize_file, embedded_blobs, planned_before)) in
             placements.iter_mut().zip(planned_updates)
         {
             placement.dest_rel = dest_rel;
             placement.tags = updates;
             placement.normalize_tags = normalize_file;
+            placement.planned_before = planned_before;
             placement.embedded_blobs = embedded_blobs;
         }
 
@@ -2763,6 +2797,7 @@ fn build_placements(
                 .get(ordinal)
                 .is_some_and(|file| file.set_aside),
             normalize_tags: false,
+            planned_before: None,
             embedded_blobs: Vec::new(),
         });
     }

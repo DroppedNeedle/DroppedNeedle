@@ -4203,6 +4203,9 @@ impl Management {
         let files = match self.parts.publishing.undo_files(bundle_id, &override_of) {
             Ok(files) => files,
             Err(crate::service::ServiceError::NotFound) => Default::default(),
+            Err(crate::service::ServiceError::Conflict { message }) => {
+                return Err(ManagementError::Conflict(message));
+            }
             Err(error) => return Err(ManagementError::Store(format!("{error:?}"))),
         };
         let source_of = |track_id: &str| {
@@ -4308,6 +4311,22 @@ impl Management {
             let mut item = template(first.track_id.as_deref().unwrap_or_default(), first_ordinal);
             item.block(reasons::undo_nothing());
             items.push(item);
+        }
+        for left in &files.outputs_left {
+            let target_idx = items
+                .iter()
+                .position(|item| item.track_id.as_deref() == Some(left.track_id.as_str()))
+                .or_else(|| items.iter().position(|item| !item.eligibility.writes()))
+                .unwrap_or(0);
+            if let Some(target) = items.get_mut(target_idx) {
+                target.facts.warnings.push(format!(
+                    "{} was left as it is because the track it belongs to is missing or blocked.",
+                    left.dest_rel
+                ));
+                if target.eligibility == super::models::Eligibility::Eligible {
+                    target.eligibility = super::models::Eligibility::Warning;
+                }
+            }
         }
         // A file whose saved copy is gone cannot be undone at all, now or
         // later, so it does not hold the rest of the bundle back.

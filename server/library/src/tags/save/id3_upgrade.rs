@@ -6,7 +6,8 @@ use std::collections::HashMap;
 
 use super::document::FieldRead;
 use super::id3::{
-    date_parts, frame_key, id3_read_as, id3_text, key_multiset, raw_map, same_key, text_map,
+    date_parts, field_owns_id3_text_key, frame_key, id3_read_as, id3_text, key_multiset, raw_map,
+    read_people_field, text_map,
 };
 use super::id3_bytes::{
     DeepId3, FrameStatus, Id3FrameTruth, Id3TextTruth, People, decode_people, encode_id3_strings,
@@ -221,20 +222,48 @@ pub(super) fn upgrade_notes_for_edits(
     Ok(notes)
 }
 
+/// Read `field` from a mixed ID3v2.3 tag whose conflicting duplicate frames
+/// prevent a clean `upgrade_to_v24`. Matches `upgrade_to_v24`'s precedence
+/// (v2.4 home first, falling back to v2.3) so read-only inspection and
+/// planning can still see current values and plan replacing edits.
+pub(super) fn read_field_for_list(tag: &DeepId3, field: TagField) -> FieldRead {
+    if MOVED_FIELDS.iter().any(|(moved, _)| *moved == field) {
+        return match id3_read_as(tag, field, false) {
+            FieldRead::Absent => match id3_read_as(tag, field, true) {
+                FieldRead::Values(values) => FieldRead::Values(values),
+                FieldRead::Absent | FieldRead::Opaque => FieldRead::Absent,
+            },
+            other => other,
+        };
+    }
+    if field == TagField::Isrc {
+        return id3_read_as(tag, TagField::Isrc, true);
+    }
+    if PEOPLE_FIELDS.contains(&field) {
+        if let Id3Target::People(id, role) = field.id3(false)
+            && let Some(moved) = people_move(tag).filter(|people| {
+                decode_people(&people_payload(false, &people.pairs))
+                    .ok()
+                    .as_ref()
+                    == Some(&people.pairs)
+            })
+        {
+            return read_people_field(tag, id, role, Some(&moved.pairs));
+        }
+        return match id3_read_as(tag, field, false) {
+            FieldRead::Absent => id3_read_as(tag, field, true),
+            other => other,
+        };
+    }
+    id3_read_as(tag, field, false)
+}
+
 /// The tag without the frames of each field `edits` write that holds
 /// copies which disagree; unchanged (and not copied) when there are none.
 /// The save gives such a field the edit's value, so nothing it keeps is
 /// lost, as a v2.3 save that edits the field allows (`check_edits`). Native
 /// and spelling edits name no field, so they cover nothing.
 fn without_edited_conflicts<'a>(tag: Cow<'a, DeepId3>, edits: &[TagEdit]) -> Cow<'a, DeepId3> {
-    let owns = |field: TagField, key: &str| {
-        [false, true].into_iter().any(|v23| match field.id3(v23) {
-            Id3Target::Text(id) => same_key(id, key),
-            Id3Target::User(desc) => same_key(&format!("TXXX:{desc}"), key),
-            Id3Target::SplitDate => matches!(key, "TYER" | "TDAT" | "TIME"),
-            _ => false,
-        })
-    };
     let fields: Vec<TagField> = edits
         .iter()
         .filter(|edit| edit.native.is_none() && edit.spelling.is_none())
@@ -242,17 +271,23 @@ fn without_edited_conflicts<'a>(tag: Cow<'a, DeepId3>, edits: &[TagEdit]) -> Cow
         .filter(|field| {
             tag.conflicting_text_keys
                 .iter()
-                .any(|key| owns(*field, key))
+                .any(|key| field_owns_id3_text_key(*field, key))
         })
         .collect();
     if fields.is_empty() {
         return tag;
     }
     let mut tag = tag.into_owned();
-    tag.frames
-        .retain(|frame| !fields.iter().any(|field| owns(*field, &frame_key(frame))));
-    tag.conflicting_text_keys
-        .retain(|key| !fields.iter().any(|field| owns(*field, key)));
+    tag.frames.retain(|frame| {
+        !fields
+            .iter()
+            .any(|field| field_owns_id3_text_key(*field, &frame_key(frame)))
+    });
+    tag.conflicting_text_keys.retain(|key| {
+        !fields
+            .iter()
+            .any(|field| field_owns_id3_text_key(*field, key))
+    });
     Cow::Owned(tag)
 }
 

@@ -2751,3 +2751,251 @@ async fn grouping_lock_compilation_prepass_and_detach_sticky_rescan() {
         "automatic identify must not overwrite DETACHED_BY_PERSON"
     );
 }
+
+/// ReplayGain overrides skip decoding/deferral under `FillMissing` when all
+/// needed fields are supplied, while `album_aware: true` still includes every
+/// track in the album `BlockSummary` whenever any track needs album ReplayGain.
+#[tokio::test]
+async fn replaygain_overrides_skip_decode_and_respect_album_aware() {
+    use droppedneedle_kernel::runtime_config::sections::ReplayGainMode;
+    use droppedneedle_library::tags::loudness::{BlockSummary, gain_text};
+
+    let managed = ManagedLibrary::start("lm-rg-override-decode", |profile| {
+        profile.organization.rename_enabled = false;
+        profile.organization.move_enabled = false;
+        profile.artwork.external_enabled = false;
+        profile.artwork.embedded_enabled = false;
+        profile.enrichment.lyrics.enabled = false;
+        profile.genres.enabled = false;
+        profile.enrichment.replaygain.enabled = true;
+        profile.enrichment.replaygain.mode = ReplayGainMode::FillMissing;
+        profile.enrichment.replaygain.album_aware = true;
+        profile.enrichment.replaygain.required = false;
+    })
+    .await;
+
+    let (album, tracks) = managed.add_album("rg-ov-2track", 2).await;
+    let insert_override = |id: &str, track_id: &str, field: &str, value: &str| {
+        let value_json = serde_json::to_string(&vec![value]).unwrap();
+        managed
+            .db()
+            .execute(
+                "INSERT INTO library_management_overrides (id, subject_kind, local_album_id, \
+                 local_track_id, field_name, value_json, mode, subject_revision, created_at, updated_at) \
+                 VALUES (?1, 'track', NULL, ?2, ?3, ?4, 'replace', 1, 1, 1)",
+                params![id, track_id, field, value_json],
+            )
+            .expect("insert override");
+    };
+    let encode_blocks = |lufs: f64| -> Vec<u8> {
+        let index = (lufs - (-70.0)).floor() as u8;
+        let energy = 10f64.powf((lufs + 0.691) / 10.0);
+        let mut bytes = vec![1u8, index];
+        bytes.extend_from_slice(&100u32.to_le_bytes());
+        bytes.extend_from_slice(&(100.0 * energy).to_le_bytes());
+        bytes
+    };
+    let seed_loudness = |track_id: &str, peak: f64, blocks: &[u8]| {
+        managed
+            .db()
+            .execute(
+                "INSERT INTO library_loudness_measurements \
+                 (local_track_id, stat_revision, outcome, peak, blocks, measured_at, measure_version) \
+                 SELECT id, stat_revision, 'measured', ?2, ?3, 1000, 2 FROM local_tracks WHERE id = ?1",
+                params![track_id, peak, blocks],
+            )
+            .expect("seed loudness measurement");
+    };
+    let planned_field = |item: &droppedneedle_library::management::models::PlannedItem,
+                         field: &str|
+     -> Option<String> {
+        item.diff
+            .field_mutations
+            .iter()
+            .find(|mutation| mutation.name == field)
+            .map(|mutation| mutation.after.to_string())
+    };
+
+    // 1. Cache-only preview (`fetch_online = false`) with Track 1 fully overridden
+    //    and Track 2 unoverridden: Track 1 must NOT defer "replaygain", while
+    //    Track 2 DOES defer "replaygain" and stays blocked under required=true.
+    insert_override("ov-1-tg", &tracks[0], "replaygain_track_gain", "-6.50 dB");
+    insert_override("ov-1-tp", &tracks[0], "replaygain_track_peak", "0.910000");
+    insert_override("ov-1-ag", &tracks[0], "replaygain_album_gain", "-6.00 dB");
+    insert_override("ov-1-ap", &tracks[0], "replaygain_album_peak", "0.950000");
+
+    let (_, cache_partial) = managed
+        .preview_as(
+            SelectionKind::Albums,
+            &[&album],
+            "rg-ov-cache-partial",
+            |req| req.fetch_online = false,
+        )
+        .await;
+    assert_eq!(cache_partial.len(), 2);
+    let t1_cache = cache_partial
+        .iter()
+        .find(|i| i.track_id.as_deref() == Some(tracks[0].as_str()))
+        .expect("track 1");
+    let t2_cache = cache_partial
+        .iter()
+        .find(|i| i.track_id.as_deref() == Some(tracks[1].as_str()))
+        .expect("track 2");
+    assert!(
+        !t1_cache
+            .diff
+            .deferred_sources
+            .iter()
+            .any(|s| s == "replaygain"),
+        "fully overridden track 1 must not defer replaygain in cache-only preview: {:?}",
+        t1_cache.diff.deferred_sources
+    );
+    assert!(
+        t2_cache
+            .diff
+            .deferred_sources
+            .iter()
+            .any(|s| s == "replaygain"),
+        "unoverridden track 2 must defer replaygain in cache-only preview: {:?}",
+        t2_cache.diff.deferred_sources
+    );
+
+    // Enable `required = true` for the remainder: unmeasured Track 2 blocks, while
+    // seeded measurements and full overrides unblock cleanly.
+    managed.edit_settings(|settings| {
+        for profile in &mut settings.profiles {
+            profile.enrichment.replaygain.required = true;
+        }
+    });
+    let (_, required_partial) = managed
+        .preview_as(
+            SelectionKind::Albums,
+            &[&album],
+            "rg-ov-required-partial",
+            |req| req.fetch_online = false,
+        )
+        .await;
+    let t2_required = required_partial
+        .iter()
+        .find(|i| i.track_id.as_deref() == Some(tracks[1].as_str()))
+        .expect("track 2");
+    assert_eq!(
+        t2_required.eligibility,
+        Eligibility::Blocked,
+        "unoverridden track 2 must block under required=true when unmeasured"
+    );
+
+    // 2. Seed distinct stored loudness measurements for Track 1 (-14 LUFS, peak 0.80)
+    //    and Track 2 (-23 LUFS, peak 0.25) while Track 1 remains overridden and
+    //    Track 2 remains unoverridden: `album_aware: true` MUST include Track 1 in
+    //    the album `BlockSummary` so Track 2 gets the merged album gain and peak
+    //    0.800000 (NOT its standalone +5.00 dB / 0.250000), while Track 1 keeps its
+    //    own overridden ReplayGain values.
+    let blocks_t1 = encode_blocks(-14.0);
+    let blocks_t2 = encode_blocks(-23.0);
+    let mut expected_merged = BlockSummary::decode(&blocks_t1).expect("decode t1 summary");
+    expected_merged.merge(&BlockSummary::decode(&blocks_t2).expect("decode t2 summary"));
+    let expected_album_gain = gain_text(expected_merged.loudness().expect("merged loudness"));
+    let expected_t2_gain = gain_text(
+        BlockSummary::decode(&blocks_t2)
+            .expect("decode t2 summary")
+            .loudness()
+            .expect("t2 loudness"),
+    );
+    assert_ne!(
+        expected_album_gain, expected_t2_gain,
+        "sanity check: merged album gain differs from Track 2 standalone gain"
+    );
+
+    seed_loudness(&tracks[0], 0.80, &blocks_t1);
+    seed_loudness(&tracks[1], 0.25, &blocks_t2);
+
+    let (_, merged_items) = managed
+        .preview_as(
+            SelectionKind::Albums,
+            &[&album],
+            "rg-ov-album-aware-merge",
+            |req| req.fetch_online = false,
+        )
+        .await;
+    assert_eq!(merged_items.len(), 2);
+    let t1_merged = merged_items
+        .iter()
+        .find(|i| i.track_id.as_deref() == Some(tracks[0].as_str()))
+        .expect("track 1");
+    let t2_merged = merged_items
+        .iter()
+        .find(|i| i.track_id.as_deref() == Some(tracks[1].as_str()))
+        .expect("track 2");
+    assert_eq!(t1_merged.eligibility, Eligibility::Eligible);
+    assert_eq!(t2_merged.eligibility, Eligibility::Eligible);
+    assert!(
+        planned_field(t2_merged, "replaygain_track_gain")
+            .is_some_and(|v| v.contains(&expected_t2_gain)),
+        "track 2 track gain should reflect its own -23 LUFS ({expected_t2_gain}): {:?}",
+        t2_merged.diff.field_mutations
+    );
+    assert!(
+        planned_field(t2_merged, "replaygain_album_peak").is_some_and(|v| v.contains("0.800000")),
+        "track 2 album peak must include overridden track 1's 0.80 peak: {:?}",
+        t2_merged.diff.field_mutations
+    );
+    assert!(
+        planned_field(t2_merged, "replaygain_album_gain")
+            .is_some_and(|v| v.contains(&expected_album_gain) && !v.contains(&expected_t2_gain)),
+        "track 2 album gain must reflect merged BlockSummary ({expected_album_gain}), not standalone {expected_t2_gain}: {:?}",
+        t2_merged.diff.field_mutations
+    );
+    assert!(
+        planned_field(t1_merged, "replaygain_track_gain").is_some_and(|v| v.contains("-6.50 dB"))
+            && planned_field(t1_merged, "replaygain_album_gain")
+                .is_some_and(|v| v.contains("-6.00 dB"))
+            && planned_field(t1_merged, "replaygain_album_peak")
+                .is_some_and(|v| v.contains("0.950000")),
+        "track 1 must keep its own overridden tags: {:?}",
+        t1_merged.diff.field_mutations
+    );
+
+    // 3. Clear stored loudness and override all 4 ReplayGain fields on Track 2 as well:
+    //    in cache-only preview (`fetch_online = false`), NEITHER track defers
+    //    "replaygain", BOTH are Eligible under required=true with zero ReplayGain
+    //    warnings, and applying succeeds cleanly.
+    managed
+        .db()
+        .execute("DELETE FROM library_loudness_measurements", [])
+        .expect("clear loudness rows");
+    insert_override("ov-2-tg", &tracks[1], "replaygain_track_gain", "-5.50 dB");
+    insert_override("ov-2-tp", &tracks[1], "replaygain_track_peak", "0.880000");
+    insert_override("ov-2-ag", &tracks[1], "replaygain_album_gain", "-6.00 dB");
+    insert_override("ov-2-ap", &tracks[1], "replaygain_album_peak", "0.950000");
+
+    let (full_handle, full_items) = managed
+        .preview_as(
+            SelectionKind::Albums,
+            &[&album],
+            "rg-ov-both-cache",
+            |req| req.fetch_online = false,
+        )
+        .await;
+    assert_eq!(full_items.len(), 2);
+    for item in &full_items {
+        assert_eq!(
+            item.eligibility,
+            Eligibility::Eligible,
+            "fully overridden album must unblock required ReplayGain: {:?}",
+            item.facts
+        );
+        assert!(
+            !item.diff.deferred_sources.iter().any(|s| s == "replaygain"),
+            "fully overridden album must skip ReplayGain decode/deferral in cache-only preview: {:?}",
+            item.diff.deferred_sources
+        );
+        assert!(
+            !item.facts.warnings.iter().any(|w| w.contains("ReplayGain")),
+            "fully overridden album must emit no ReplayGain warning: {:?}",
+            item.facts.warnings
+        );
+    }
+    let applied = management_apply(&managed.library, &full_handle).await;
+    assert_eq!(applied.job.state.as_str(), "succeeded", "{:?}", applied.job);
+}

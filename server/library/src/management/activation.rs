@@ -95,6 +95,7 @@ pub struct ActivationPreflightAlbumView {
     pub path_change_count: usize,
     pub sidecar_change_count: usize,
     pub artwork_change_count: usize,
+    pub lyrics_files_count: usize,
     pub blocked_count: usize,
     pub warning_count: usize,
     pub will_fetch_on_apply: Vec<String>,
@@ -325,6 +326,7 @@ fn summarize_preflight_album(
     let mut path_change_count = 0usize;
     let mut sidecar_change_count = 0usize;
     let mut artwork_change_count = 0usize;
+    let mut lyrics_files_count = 0usize;
     let mut blocked_count = 0usize;
     let mut warnings = Vec::new();
     let mut blockers = Vec::new();
@@ -334,22 +336,18 @@ fn summarize_preflight_album(
     let mut seen_tag_fields = BTreeSet::new();
 
     for item in items {
-        if item.diff.tags_changed {
+        let counts = super::models::diff_change_counts(&item.diff);
+        if counts.tags_changed {
             tag_change_count += 1;
         }
-        if item.diff.path_changed {
+        if counts.path_changed {
             path_change_count += 1;
         }
-        sidecar_change_count += item.diff.sidecars.len();
-        if item.diff.artwork_changed
-            || item
-                .diff
-                .generated
-                .iter()
-                .any(|gen_out| gen_out.kind == "artwork")
-        {
+        sidecar_change_count += counts.sidecar_files;
+        if counts.artwork_changed {
             artwork_change_count += 1;
         }
+        lyrics_files_count += counts.lyrics_files;
         if item.eligibility == Eligibility::Blocked {
             blocked_count += 1;
         }
@@ -417,6 +415,7 @@ fn summarize_preflight_album(
         path_change_count,
         sidecar_change_count,
         artwork_change_count,
+        lyrics_files_count,
         blocked_count,
         warning_count: warnings.len(),
         will_fetch_on_apply,
@@ -1014,5 +1013,100 @@ impl Management {
             confirmed_at: self.parts.clock.now_secs(),
             confirmed_by: None,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::management::models::{DesiredDocument, GeneratedFile, ItemDiff, ItemFacts};
+
+    fn test_candidate() -> PreflightAlbumCandidate {
+        PreflightAlbumCandidate {
+            id: "alb-lyrics".to_owned(),
+            row_revision: 1,
+            title: "Lyrics Album".to_owned(),
+            album_artist_name: Some("Artist".to_owned()),
+            year: Some(2020),
+            is_compilation: false,
+            has_cover: false,
+            max_disc: 1,
+            track_count: 2,
+            is_matched: true,
+            is_flagged: false,
+            is_unconfirmed: false,
+            is_custom: false,
+            is_excluded: false,
+            is_taken_over: false,
+            has_queue_error: false,
+            is_organized: false,
+        }
+    }
+
+    fn item_with_diff(track_id: &str, diff: ItemDiff) -> PlannedItem {
+        PlannedItem {
+            ordinal: 0,
+            bundle_ordinal: 0,
+            album_id: "alb-lyrics".to_owned(),
+            artist_id: None,
+            album_revision: 1,
+            track_id: Some(track_id.to_owned()),
+            source_root: "music".to_owned(),
+            source_rel: format!("Artist/Lyrics Album/{track_id}.flac"),
+            dest_root: Some("music".to_owned()),
+            dest_rel: Some(format!("Artist/Lyrics Album/{track_id}.flac")),
+            eligibility: Eligibility::Eligible,
+            estimated_bytes: 0,
+            fingerprint: "sha".to_owned(),
+            desired: DesiredDocument::default(),
+            diff,
+            facts: ItemFacts::default(),
+        }
+    }
+
+    #[test]
+    fn preflight_counts_generated_lyrics_files() {
+        let candidate = test_candidate();
+        let mut lyrics_gen = ItemDiff::default();
+        lyrics_gen.generated.push(GeneratedFile {
+            kind: "lyrics".to_owned(),
+            destination_relative_path: "Artist/Lyrics Album/01.lrc".to_owned(),
+        });
+        let mut lyrics_and_art_removed = ItemDiff::default();
+        lyrics_and_art_removed
+            .removed_generated
+            .push(GeneratedFile {
+                kind: "lyrics".to_owned(),
+                destination_relative_path: "Artist/Lyrics Album/02.lrc".to_owned(),
+            });
+        lyrics_and_art_removed
+            .removed_generated
+            .push(GeneratedFile {
+                kind: "artwork".to_owned(),
+                destination_relative_path: "Artist/Lyrics Album/cover.jpg".to_owned(),
+            });
+
+        let view = summarize_preflight_album(
+            &candidate,
+            PreflightStratum::Standard,
+            &[
+                item_with_diff("01", lyrics_gen),
+                item_with_diff("02", lyrics_and_art_removed),
+            ],
+        );
+        let json = serde_json::to_value(&view).expect("serialize preflight album view");
+        assert_eq!(view.bucket, AlbumBucket::Ready);
+        assert_eq!(view.tag_change_count, 0);
+        assert_eq!(view.path_change_count, 0);
+        assert_eq!(view.sidecar_change_count, 0);
+        assert_eq!(
+            view.artwork_change_count, 1,
+            "removed generated artwork must count toward artwork_change_count"
+        );
+        assert_eq!(
+            json["lyrics_files_count"],
+            serde_json::json!(2),
+            "generated and removed lyrics files must count toward lyrics_files_count: {json}"
+        );
     }
 }

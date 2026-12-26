@@ -362,6 +362,11 @@
 			parts.push(`${album.tag_change_count} ${album.tag_change_count === 1 ? 'tag' : 'tags'}`);
 		}
 		if (album.artwork_change_count > 0) parts.push(`${album.artwork_change_count} artwork`);
+		if (album.lyrics_files_count > 0) {
+			parts.push(
+				`${album.lyrics_files_count} ${album.lyrics_files_count === 1 ? 'lyrics file' : 'lyrics files'}`
+			);
+		}
 		if (album.sidecar_change_count > 0) {
 			parts.push(
 				`${album.sidecar_change_count} ${album.sidecar_change_count === 1 ? 'sidecar' : 'sidecars'}`

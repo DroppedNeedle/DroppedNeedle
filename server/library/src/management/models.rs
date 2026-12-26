@@ -684,6 +684,39 @@ impl ItemDiff {
     }
 }
 
+/// Per-item change counts shared by [`Summary`] and activation preflight.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct DiffChangeCounts {
+    pub tags_changed: bool,
+    pub path_changed: bool,
+    pub sidecar_files: usize,
+    pub artwork_changed: bool,
+    pub lyrics_files: usize,
+}
+
+/// Count per-item diff categories across generated and removed outputs.
+pub(crate) fn diff_change_counts(diff: &ItemDiff) -> DiffChangeCounts {
+    let has_kind = |kind: &str| {
+        diff.generated.iter().any(|f| f.kind == kind)
+            || diff.removed_generated.iter().any(|f| f.kind == kind)
+    };
+    let count_kind = |kind: &str| {
+        diff.generated.iter().filter(|f| f.kind == kind).count()
+            + diff
+                .removed_generated
+                .iter()
+                .filter(|f| f.kind == kind)
+                .count()
+    };
+    DiffChangeCounts {
+        tags_changed: diff.tags_changed,
+        path_changed: diff.path_changed,
+        sidecar_files: diff.sidecars.len(),
+        artwork_changed: diff.artwork_changed || has_kind("artwork"),
+        lyrics_files: count_kind("lyrics"),
+    }
+}
+
 /// Facts about a file the pages show next to its plan, and its reason.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
@@ -856,6 +889,9 @@ pub struct Summary {
     pub sidecar_change_count: i64,
     #[schema(required = true)]
     #[serde(default)]
+    pub lyrics_files_count: i64,
+    #[schema(required = true)]
+    #[serde(default)]
     pub estimated_temporary_bytes: i64,
     #[schema(required = true)]
     #[serde(default)]
@@ -909,29 +945,21 @@ impl Summary {
             if !item.diff.changes_anything() {
                 self.no_change_count = (self.no_change_count + delta).max(0);
             }
-            if item.diff.tags_changed {
+            let counts = diff_change_counts(&item.diff);
+            if counts.tags_changed {
                 self.tag_change_count = (self.tag_change_count + delta).max(0);
             }
-            if item.diff.path_changed {
+            if counts.path_changed {
                 self.path_change_count = (self.path_change_count + delta).max(0);
             }
-            if !item.diff.sidecars.is_empty() {
+            if counts.sidecar_files > 0 {
                 self.sidecar_change_count = (self.sidecar_change_count + delta).max(0);
             }
-            if item.diff.artwork_changed
-                || item
-                    .diff
-                    .generated
-                    .iter()
-                    .any(|file| file.kind == "artwork")
-                || item
-                    .diff
-                    .removed_generated
-                    .iter()
-                    .any(|file| file.kind == "artwork")
-            {
+            if counts.artwork_changed {
                 self.artwork_change_count = (self.artwork_change_count + delta).max(0);
             }
+            let lyrics = i64::try_from(counts.lyrics_files).unwrap_or(0);
+            self.lyrics_files_count = (self.lyrics_files_count + lyrics * delta).max(0);
             let bytes = i64::try_from(item.estimated_bytes).unwrap_or(0);
             self.estimated_temporary_bytes =
                 (self.estimated_temporary_bytes + bytes * delta).max(0);
@@ -1270,5 +1298,71 @@ impl From<rusqlite::Error> for ManagementError {
 impl From<serde_json::Error> for ManagementError {
     fn from(error: serde_json::Error) -> Self {
         Self::Store(error.to_string())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn lyrics_only_item(generated: bool) -> PlannedItem {
+        let mut diff = ItemDiff::default();
+        let entry = GeneratedFile {
+            kind: "lyrics".to_owned(),
+            destination_relative_path: "Artist/Album/01 Song.lrc".to_owned(),
+        };
+        if generated {
+            diff.generated.push(entry);
+        } else {
+            diff.removed_generated.push(entry);
+        }
+        PlannedItem {
+            ordinal: 0,
+            bundle_ordinal: 0,
+            album_id: "alb-1".to_owned(),
+            artist_id: None,
+            album_revision: 1,
+            track_id: Some("trk-1".to_owned()),
+            source_root: "music".to_owned(),
+            source_rel: "Artist/Album/01 Song.flac".to_owned(),
+            dest_root: Some("music".to_owned()),
+            dest_rel: Some("Artist/Album/01 Song.flac".to_owned()),
+            eligibility: Eligibility::Eligible,
+            estimated_bytes: 0,
+            fingerprint: "sha".to_owned(),
+            desired: DesiredDocument::default(),
+            diff,
+            facts: ItemFacts {
+                audio_format: "flac".to_owned(),
+                ..ItemFacts::default()
+            },
+        }
+    }
+
+    #[test]
+    fn summary_counts_lyrics_files_and_deserializes_legacy_json() {
+        let mut summary = Summary::default();
+        let gen_item = lyrics_only_item(true);
+        let rem_item = lyrics_only_item(false);
+
+        summary.count(&gen_item);
+        let encoded = serde_json::to_value(&summary).expect("serialize summary");
+        assert_eq!(encoded["lyrics_files_count"], serde_json::json!(1));
+        assert_eq!(summary.no_change_count, 0);
+
+        summary.count(&rem_item);
+        let encoded = serde_json::to_value(&summary).expect("serialize summary");
+        assert_eq!(encoded["lyrics_files_count"], serde_json::json!(2));
+
+        summary.uncount(&gen_item);
+        summary.uncount(&rem_item);
+        let encoded = serde_json::to_value(&summary).expect("serialize summary");
+        assert_eq!(encoded["lyrics_files_count"], serde_json::json!(0));
+
+        // Legacy summary_json rows persisted without `lyrics_files_count` must deserialize to 0.
+        let legacy: Summary =
+            serde_json::from_str(r#"{"item_count":3,"tag_change_count":1}"#).expect("legacy deser");
+        let legacy_json = serde_json::to_value(&legacy).expect("serialize legacy");
+        assert_eq!(legacy_json["lyrics_files_count"], serde_json::json!(0));
     }
 }

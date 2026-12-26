@@ -1203,11 +1203,20 @@ pub(crate) struct UndoFile {
     pub sidecars_left: Vec<String>,
 }
 
+/// A generated output owned by a blocked track that cannot be undone or restored.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct OutputLeft {
+    pub track_id: String,
+    pub dest_rel: String,
+}
+
 /// What undoing one bundle would do.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct UndoFiles {
     pub eligible: Vec<UndoFile>,
     pub blocked: Vec<(String, UndoSkip)>,
+    /// Generated outputs owned by blocked tracks that cannot be undone or restored.
+    pub outputs_left: Vec<OutputLeft>,
 }
 
 /// Why a baseline restore leaves one file alone.
@@ -2892,7 +2901,50 @@ impl Publishing {
                         located,
                     ));
                 }
-                let outputs = crate::publish::operations::outputs_of(conn, bundle_id)?;
+                let mut outputs = crate::publish::operations::outputs_of(conn, bundle_id)?;
+                // `library_publish_outputs_rule` excludes `put_back = 1` outputs so
+                // undo-restored covers are not misclassified as app-generated files.
+                // Supplement landed `put_back` outputs from the committed bundle so
+                // undoing an Undo still restores the replaced archive cover.
+                let landed_outputs: HashSet<(&str, &str, &str)> = journals
+                    .iter()
+                    .filter(|journal| {
+                        journal.kind == crate::publish::JournalKind::Output
+                            && matches!(
+                                journal.state,
+                                JournalState::Committed
+                                    | JournalState::CleanupPending
+                                    | JournalState::Cleaned
+                            )
+                    })
+                    .map(|journal| {
+                        (
+                            journal.dest_root.as_str(),
+                            journal.dest_rel.as_str(),
+                            journal.staged_sha256.as_str(),
+                        )
+                    })
+                    .collect();
+                for item in &source.items {
+                    for output in item.outputs.iter().filter(|output| output.put_back) {
+                        if !landed_outputs.contains(&(
+                            output.dest_root.as_str(),
+                            output.dest_rel.as_str(),
+                            output.sha256.as_str(),
+                        )) {
+                            continue;
+                        }
+                        let entry = outputs.entry(item.track_id.clone()).or_default();
+                        let already = entry.iter().any(|existing| {
+                            existing.dest_root == output.dest_root
+                                && existing.dest_rel == output.dest_rel
+                                && existing.sha256 == output.sha256
+                        });
+                        if !already {
+                            entry.push(output.clone());
+                        }
+                    }
+                }
                 let replaced = replaced_files(conn, blobs, &source)?;
                 Ok::<_, PublishError>(Some((rows, outputs, replaced, sidecar_original_blobs)))
             })
@@ -3117,7 +3169,10 @@ impl Publishing {
                 match (unchanged, replaced.get(&key)) {
                     (true, None) => removals.push(output.clone()),
                     (true, Some(Some((sha256, size)))) => {
-                        put_back.push(self.giving_back(&open.sandbox, output, sha256, *size))
+                        put_back.push(
+                            self.giving_back(&open.sandbox, output, sha256, *size)
+                                .map_err(publish_error)?,
+                        );
                     }
                     // Changed since, or the replaced bytes are gone: it stays.
                     _ => left.push(output.dest_rel.clone()),
@@ -3156,6 +3211,22 @@ impl Publishing {
                 },
             });
         }
+        for (track_id, _) in &files.blocked {
+            if let Some(track_outputs) = outputs.get(track_id.as_str()) {
+                for output in track_outputs {
+                    let already = files
+                        .outputs_left
+                        .iter()
+                        .any(|left| left.track_id == *track_id && left.dest_rel == output.dest_rel);
+                    if !already {
+                        files.outputs_left.push(OutputLeft {
+                            track_id: track_id.clone(),
+                            dest_rel: output.dest_rel.clone(),
+                        });
+                    }
+                }
+            }
+        }
         Ok(files)
     }
 
@@ -3169,20 +3240,27 @@ impl Publishing {
         output: &GeneratedOutput,
         sha256: &str,
         size: u64,
-    ) -> GeneratedOutput {
+    ) -> Result<GeneratedOutput, PublishError> {
+        if let Some(cause) = sandbox.bins_unknown() {
+            return Err(PublishError::BinsUnknown(cause));
+        }
         let name = Path::new(&output.dest_rel)
             .file_name()
             .map(|name| name.to_string_lossy().into_owned())
             .unwrap_or_default();
-        let recycle_to = sandbox
-            .bin_for(&output.dest_root)
-            .ok()
-            .and_then(|bin| {
-                crate::publish::bin::fresh_entry(&bin.dir, &name, self.core.clock.now_system())
-            })
-            .map(|entry| entry.display().to_string())
-            .unwrap_or_default();
-        GeneratedOutput {
+        let bin = sandbox.bin_for(&output.dest_root)?;
+        let entry = crate::publish::bin::fresh_entry(&bin.dir, &name, self.core.clock.now_system())
+            .ok_or_else(|| {
+                PublishError::Cleanup(
+                    format!(
+                        "could not create a recycle bin entry for {}",
+                        output.dest_rel
+                    )
+                    .into(),
+                )
+            })?;
+        let recycle_to = entry.display().to_string();
+        Ok(GeneratedOutput {
             dest_root: output.dest_root.clone(),
             dest_rel: output.dest_rel.clone(),
             sha256: sha256.to_owned(),
@@ -3194,7 +3272,7 @@ impl Publishing {
                 recycle_to,
             }),
             put_back: true,
-        }
+        })
     }
 
     /// Restore tracks to their immutable first-management baselines.
@@ -3512,7 +3590,10 @@ impl Publishing {
                 match originals.get(&place) {
                     None => removals.push(output),
                     Some(Some((sha256, size))) => {
-                        put_back.push(self.giving_back(&sandbox, &output, sha256, *size));
+                        put_back.push(
+                            self.giving_back(&sandbox, &output, sha256, *size)
+                                .map_err(publish_error)?,
+                        );
                     }
                     // The original's bytes are gone: the cover stays.
                     Some(None) => left.push(output.dest_rel.clone()),

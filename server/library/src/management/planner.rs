@@ -2638,15 +2638,20 @@ fn measure_replaygain(
     ctx: &PlanContext<'_>,
     album_id: &str,
     tracks: &[CatalogTrack],
+    overrides: &[Overrides],
     whole_album: bool,
     extras: &mut super::enrich::AlbumExtras,
     inspections: &mut TrackInspectionCache,
 ) {
+    use super::profile::{
+        FieldOverride, effective_field_override, has_non_empty, replaygain_fields_needed,
+    };
     use crate::tags::loudness::{self, Unanalysed};
     use droppedneedle_kernel::runtime_config::sections::ReplayGainMode;
 
     let settings = &ctx.pinned.profile.enrichment.replaygain;
-    if !settings.enabled || settings.mode == ReplayGainMode::Preserve || tracks.is_empty() {
+    let needed = replaygain_fields_needed(settings, whole_album);
+    if needed.is_empty() || tracks.is_empty() {
         return;
     }
     let paths: Vec<(&str, Option<(&std::path::Path, std::path::PathBuf)>)> = tracks
@@ -2662,30 +2667,56 @@ fn measure_replaygain(
             )
         })
         .collect();
-    if settings.mode == ReplayGainMode::FillMissing {
-        let mut needed = vec![TagField::ReplayGainTrackGain, TagField::ReplayGainTrackPeak];
-        if settings.album_aware && whole_album {
-            needed.extend([TagField::ReplayGainAlbumGain, TagField::ReplayGainAlbumPeak]);
+    let check_healing =
+        ctx.pinned.profile.metadata.enabled && ctx.pinned.profile.metadata.normalize_tags;
+    let mut needs_track = vec![false; tracks.len()];
+    let mut needs_album_fields = false;
+    for (idx, (track_id, path)) in paths.iter().enumerate() {
+        let track_overrides = &overrides[idx];
+        let unoverridden: Vec<TagField> = needed
+            .iter()
+            .copied()
+            .filter(|field| {
+                effective_field_override(track_overrides, *field) == FieldOverride::None
+            })
+            .collect();
+        if unoverridden.is_empty() {
+            continue;
         }
-        let check_healing =
-            ctx.pinned.profile.metadata.enabled && ctx.pinned.profile.metadata.normalize_tags;
-        let complete = paths.iter().all(|(track_id, path)| {
-            path.as_ref()
-                .and_then(|(root, path)| {
-                    inspections
-                        .document(track_id, TrackFile::new(root, path), check_healing)
-                        .ok()
-                })
-                .is_some_and(|doc| {
-                    needed
-                        .iter()
-                        .all(|field| doc.managed.field(*field).is_some())
-                })
-        });
-        if complete {
-            return;
+        let doc = if settings.mode == ReplayGainMode::FillMissing {
+            path.as_ref().and_then(|(root, path)| {
+                inspections
+                    .document(track_id, TrackFile::new(root, path), check_healing)
+                    .ok()
+            })
+        } else {
+            None
+        };
+        for field in unoverridden {
+            let needs_field = settings.mode == ReplayGainMode::Replace
+                || doc
+                    .as_ref()
+                    .is_none_or(|doc| !has_non_empty(doc.managed.field(field).map(Vec::as_slice)));
+            if needs_field {
+                needs_track[idx] = true;
+                if matches!(
+                    field,
+                    TagField::ReplayGainAlbumGain | TagField::ReplayGainAlbumPeak
+                ) {
+                    needs_album_fields = true;
+                }
+            }
         }
     }
+    if !needs_track.iter().any(|needed| *needed) {
+        return;
+    }
+    let must_measure = |idx: usize| needs_album_fields || needs_track[idx];
+    let decode_count = if needs_album_fields {
+        tracks.len()
+    } else {
+        needs_track.iter().filter(|needed| **needed).count()
+    };
     // The loudness loop's measurements of the files' current bytes, so a file
     // it has measured is not decoded again. Gains come from block summaries,
     // the form those are kept in, so a stored and a fresh measurement of the
@@ -2721,7 +2752,10 @@ fn measure_replaygain(
     // the same rule the loudness loop used to accept it; a file changed since
     // is measured again.
     let mut known: HashMap<&str, (f64, loudness::BlockSummary)> = HashMap::new();
-    for (track_id, path) in &paths {
+    for (idx, (track_id, path)) in paths.iter().enumerate() {
+        if !must_measure(idx) {
+            continue;
+        }
         let (Some(row), Some((root, path))) = (stored.remove(*track_id), path) else {
             continue;
         };
@@ -2749,23 +2783,28 @@ fn measure_replaygain(
     let local_only = !ctx.live.contains(super::enrich::Source::Replaygain);
     if tracks
         .iter()
-        .any(|track| !known.contains_key(track.id.as_str()))
+        .enumerate()
+        .any(|(idx, track)| must_measure(idx) && !known.contains_key(track.id.as_str()))
     {
-        if local_only && settings.album_aware && whole_album {
-            for track in tracks {
-                extras.replaygain_deferred.insert(track.id.clone());
+        if local_only && needs_album_fields {
+            for (idx, track) in tracks.iter().enumerate() {
+                if needs_track[idx] {
+                    extras.replaygain_deferred.insert(track.id.clone());
+                }
             }
             return;
         }
-        if !local_only && tracks.len() > MAX_REPLAYGAIN_TRACKS {
+        if !local_only && decode_count > MAX_REPLAYGAIN_TRACKS {
             extras.replaygain_note = Some(format!(
                 "The album has more than {MAX_REPLAYGAIN_TRACKS} files, too many to measure."
             ));
             return;
         }
         if !local_only && std::time::Instant::now() >= ctx.analysis_until {
-            for track in tracks {
-                extras.replaygain_deferred.insert(track.id.clone());
+            for (idx, track) in tracks.iter().enumerate() {
+                if needs_track[idx] {
+                    extras.replaygain_deferred.insert(track.id.clone());
+                }
             }
             extras.replaygain_note = Some(
                 "This run's time for measuring loudness ran out, so the next run measures it."
@@ -2777,13 +2816,18 @@ fn measure_replaygain(
     let deadline = (std::time::Instant::now() + loudness::ALBUM_BUDGET).min(ctx.analysis_until);
     let mut measured = Vec::new();
     let mut whole = true;
-    for (track_id, path) in &paths {
+    for (idx, (track_id, path)) in paths.iter().enumerate() {
+        if !must_measure(idx) {
+            continue;
+        }
         if let Some(found) = known.remove(*track_id) {
             measured.push((*track_id, found));
             continue;
         }
         if local_only {
-            extras.replaygain_deferred.insert((*track_id).to_owned());
+            if needs_track[idx] {
+                extras.replaygain_deferred.insert((*track_id).to_owned());
+            }
             continue;
         }
         let result = match path {
@@ -2793,8 +2837,10 @@ fn measure_replaygain(
         match result {
             Ok(found) => measured.push((*track_id, (found.peak, found.summary()))),
             Err(Unanalysed::OutOfTime | Unanalysed::Stopped) => {
-                for track in tracks {
-                    extras.replaygain_deferred.insert(track.id.clone());
+                for (i, track) in tracks.iter().enumerate() {
+                    if needs_track[i] {
+                        extras.replaygain_deferred.insert(track.id.clone());
+                    }
                 }
                 extras.replaygain_note =
                     Some("Measuring the album took too long, so it was stopped.".to_owned());
@@ -2802,7 +2848,9 @@ fn measure_replaygain(
             }
             Err(Unanalysed::Unreadable) => {
                 whole = false;
-                extras.replaygain_deferred.insert((*track_id).to_owned());
+                if needs_track[idx] {
+                    extras.replaygain_deferred.insert((*track_id).to_owned());
+                }
                 extras.replaygain_track_notes.insert(
                     (*track_id).to_owned(),
                     "Track could not be read for ReplayGain.".to_owned(),
@@ -2817,7 +2865,7 @@ fn measure_replaygain(
             }
         }
     }
-    let album = (settings.album_aware && whole && whole_album)
+    let album = (needs_album_fields && whole)
         .then(|| {
             let mut merged = loudness::BlockSummary::default();
             for (_, (_, summary)) in &measured {
@@ -2833,7 +2881,7 @@ fn measure_replaygain(
         })
         .flatten();
     if !whole {
-        if settings.album_aware {
+        if needs_album_fields {
             extras.replaygain_note = Some(
                 "Not every file of the album could be decoded, so no album gain was written."
                     .to_owned(),
@@ -3702,19 +3750,6 @@ pub(super) fn plan_album_raw(
     extras.cover_owner = tracks.first().map(|track| track.id.clone());
     let mut inspections = TrackInspectionCache::default();
     let prepared_cover = prepare_embedded_cover(ctx, &extras);
-    // A selection of single files is not the whole album.
-    let measuring = std::time::Instant::now();
-    measure_replaygain(
-        ctx,
-        &scope.album_id,
-        tracks,
-        scope.track_ids.is_none(),
-        &mut extras,
-        &mut inspections,
-    );
-    *ctx.analysis_spent
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner) += measuring.elapsed();
     let mut saved = ctx.parts.db.read_blocking("management.overrides", |conn| {
         let mut all = Vec::with_capacity(tracks.len());
         for track in tracks {
@@ -3727,6 +3762,20 @@ pub(super) fn plan_album_raw(
             *overrides = with_tag_edit(std::mem::take(overrides), edit, &track.id);
         }
     }
+    // A selection of single files is not the whole album.
+    let measuring = std::time::Instant::now();
+    measure_replaygain(
+        ctx,
+        &scope.album_id,
+        tracks,
+        &saved,
+        scope.track_ids.is_none(),
+        &mut extras,
+        &mut inspections,
+    );
+    *ctx.analysis_spent
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner) += measuring.elapsed();
     let subjects: Vec<AcoustIdSubject<'_>> = tracks
         .iter()
         .zip(&saved)

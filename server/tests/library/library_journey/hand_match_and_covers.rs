@@ -5261,3 +5261,80 @@ async fn unmatched_local_album_embeds_folder_cover_safely_and_supports_undo() {
         "multi-root album artwork source must be local_files"
     );
 }
+
+/// When the cover-owning track (track 1) is missing (`Gone`) at undo time,
+/// the undo preview surfaces a plain warning naming the orphaned cover path
+/// rather than silently dropping it.
+#[tokio::test]
+async fn cover_undo_gone_track_surfaces_outputs_left_warning() {
+    let archive = cover_png([30, 30, 200]);
+    let own = cover_png([200, 30, 30]);
+    let sources = edition_sources(Ok(Some(archive.clone())));
+    let managed = ManagedLibrary::scripted(
+        "lm-cover-undo-gone-track",
+        edition_cover_profile,
+        sources.clone(),
+    )
+    .await;
+    let (album, tracks) = managed.add_album("gone-cover", 2).await;
+    let cover = managed.music.join("gone-cover/cover.png");
+    std::fs::write(&cover, &own).unwrap();
+
+    let (run, generated) = managed.run_album(&album, "replace-2track").await;
+    assert_eq!(generated, ["gone-cover/cover.png"]);
+    assert_eq!(std::fs::read(&cover).unwrap(), archive);
+
+    // Delete track 1 (the cover owner) from disk so it becomes `Gone` at undo time.
+    let track1_path = managed.path(&tracks[0]);
+    std::fs::remove_file(&track1_path).expect("remove track 1");
+
+    let management = managed.management();
+    let detail = management.detail(&run).expect("detail");
+    let undo_handle = management
+        .undo_preview(&run, detail.job.row_revision, "undo-gone-cover", "admin")
+        .expect("undo preview");
+    assert!(
+        management_step(&managed.library).await,
+        "undo planning runs"
+    );
+    let undo_items = management
+        .items(
+            &undo_handle.job_id,
+            -1,
+            50,
+            &droppedneedle_library::management::models::ItemFilter::default(),
+        )
+        .expect("undo items")
+        .items;
+    assert_eq!(
+        undo_items.len(),
+        2,
+        "both album tracks appear in undo preview"
+    );
+    let owner_item = undo_items
+        .iter()
+        .find(|item| item.track_id.as_deref() == Some(tracks[0].as_str()))
+        .expect("missing cover owner appears in undo preview");
+    let sibling_item = undo_items
+        .iter()
+        .find(|item| item.track_id.as_deref() == Some(tracks[1].as_str()))
+        .expect("sibling track appears in undo preview");
+    assert!(
+        owner_item
+            .facts
+            .warnings
+            .iter()
+            .any(|w| w.contains("gone-cover/cover.png")),
+        "undo preview must attribute orphaned cover warning to the Gone owning track: {:?}",
+        owner_item.facts.warnings
+    );
+    assert!(
+        !sibling_item
+            .facts
+            .warnings
+            .iter()
+            .any(|w| w.contains("gone-cover/cover.png")),
+        "orphaned cover warning must not be misattributed to sibling track: {:?}",
+        sibling_item.facts.warnings
+    );
+}

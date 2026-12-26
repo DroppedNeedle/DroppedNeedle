@@ -247,6 +247,69 @@ pub(crate) fn compile_checked_naming(
             }
         }
     }
+    let compat =
+        droppedneedle_kernel::runtime_config::sections::PathCompatibilitySettings::default();
+    let [rich, blank] = crate::import::naming::validation_contexts();
+    let validate_context =
+        |context: &script::Variables| -> Result<(String, String), LanguageFault> {
+            let raw = script::render_compiled_text_with_budget(
+                &segments,
+                context,
+                &compat,
+                &mut script::Budget::default(),
+            )?;
+            let path = script::finish_path(&raw, &compat, "/music")?;
+            let ext = context
+                .get("ext")
+                .map(script::Value::text)
+                .unwrap_or_default();
+            let suffix = format!(".{ext}");
+            let raw_leaf = raw.rsplit('/').next().unwrap_or_default();
+            let cleaned_leaf = path.rsplit('/').next().unwrap_or_default();
+            let bare_extension_leaf = !ext.is_empty()
+                && (cleaned_leaf.eq_ignore_ascii_case(&ext)
+                    || raw_leaf
+                        .len()
+                        .checked_sub(suffix.len())
+                        .is_some_and(|stem_len| {
+                            raw_leaf
+                                .get(stem_len..)
+                                .is_some_and(|tail| tail.eq_ignore_ascii_case(&suffix))
+                                && raw_leaf[..stem_len]
+                                    .trim_matches(|c| c == ' ' || c == '.')
+                                    .is_empty()
+                        }));
+            if bare_extension_leaf {
+                return Err(rule_fault(
+                    format!("The file name must have a non-empty name before .{ext}."),
+                    1,
+                    1,
+                ));
+            }
+            Ok((path, suffix))
+        };
+    let has_extensioned_stem = |path: &str, suffix: &str| -> bool {
+        if suffix.len() <= 1 {
+            return false;
+        }
+        let leaf = path.rsplit('/').next().unwrap_or_default();
+        leaf.len()
+            .checked_sub(suffix.len())
+            .filter(|stem| *stem > 0)
+            .and_then(|stem| leaf.get(stem..))
+            .is_some_and(|tail| tail.eq_ignore_ascii_case(suffix))
+    };
+    let (rich_path, rich_suffix) = validate_context(&rich)?;
+    let (blank_path, blank_suffix) = validate_context(&blank)?;
+    if has_extensioned_stem(&rich_path, &rich_suffix)
+        && !has_extensioned_stem(&blank_path, &blank_suffix)
+    {
+        return Err(rule_fault(
+            format!("The file name must have a non-empty name before {blank_suffix}."),
+            1,
+            1,
+        ));
+    }
     Ok(segments)
 }
 

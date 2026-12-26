@@ -14,8 +14,8 @@ use super::id3_bytes::{
 };
 use super::id3_edit::{self, Id3Edit};
 use super::id3_upgrade::{
-    as_saved, as_saved_for_edits, frames_kept_once, unmovable_frames_for_edits,
-    upgrade_notes_for_edits,
+    as_saved, as_saved_for_edits, frames_kept_once, is_mixed_v23, read_field_for_list,
+    unmovable_frames_for_edits, upgrade_notes_for_edits, upgrade_to_v24,
 };
 use super::kept::{LeftAlone, PicturesPlan, TagsKept};
 use super::{PictureSpec, Refusal, TagEdit, TagFormat, mismatch};
@@ -35,7 +35,24 @@ impl TagFormat for Id3 {
 
     fn list(mut tag: DeepId3, document: &mut FieldDocument) -> Result<(), Refusal> {
         dedup_identical_frames(&mut tag);
-        let tag = as_saved(tag)?;
+        if is_mixed_v23(&tag) {
+            if let Ok(upgraded) = upgrade_to_v24(&tag) {
+                document.native = id3_native(&upgraded.tag);
+                let reads = TagField::ALL
+                    .into_iter()
+                    .map(|field| (field, id3_read(&upgraded.tag, field)))
+                    .collect();
+                collect_reads(document, reads);
+                return Ok(());
+            }
+            document.native = id3_native(&tag);
+            let reads = TagField::ALL
+                .into_iter()
+                .map(|field| (field, read_field_for_list(&tag, field)))
+                .collect();
+            collect_reads(document, reads);
+            return Ok(());
+        }
         document.native = id3_native(&tag);
         let reads = TagField::ALL
             .into_iter()
@@ -123,7 +140,7 @@ impl TagFormat for Id3 {
     }
 
     fn same_target(a: &Id3Edit, b: &Id3Edit) -> bool {
-        a.key() == b.key()
+        same_key(&a.key(), &b.key())
     }
 
     /// A text, user text, `UFID` or lyrics edit whose frame already holds
@@ -333,10 +350,43 @@ pub(crate) fn mixed_v23_date(tag_bytes: &[u8]) -> Option<String> {
         return None;
     }
     dedup_identical_frames(&mut tag);
-    match id3_read(&as_saved(tag).ok()?, TagField::Date) {
+    let read = match as_saved(tag.clone()) {
+        Ok(upgraded) => id3_read(&upgraded, TagField::Date),
+        Err(_) => read_field_for_list(&tag, TagField::Date),
+    };
+    match read {
         FieldRead::Values(values) => values.into_iter().next(),
         FieldRead::Absent | FieldRead::Opaque => None,
     }
+}
+
+/// Legacy ID3v2.3 text/`TXXX` frame keys whose values moved to a different
+/// ID3v2.4 home for `field`. Empty for fields whose v2.3 and v2.4 keys match
+/// (or non-text frames such as `IPLS`/`TIPL`).
+pub(super) fn field_legacy_id3_keys(field: TagField) -> &'static [&'static str] {
+    match field {
+        TagField::Date => &["TYER", "TDAT", "TIME"],
+        TagField::OriginalDate => &["TORY"],
+        TagField::TitleSort => &["TXXX:TITLESORT"],
+        TagField::ArtistSort => &["TXXX:ARTISTSORT"],
+        TagField::AlbumSort => &["TXXX:ALBUMSORT"],
+        TagField::DiscSubtitle => &["TXXX:DISCSUBTITLE"],
+        _ => &[],
+    }
+}
+
+/// True when `key` is a text/`TXXX` frame key owned by `field` in ID3v2.4 or
+/// as a legacy ID3v2.3 alias.
+pub(super) fn field_owns_id3_text_key(field: TagField, key: &str) -> bool {
+    let v24_owned = match field.id3(false) {
+        Id3Target::Text(id) => same_key(id, key),
+        Id3Target::User(desc) => same_key(&format!("TXXX:{desc}"), key),
+        _ => false,
+    };
+    v24_owned
+        || field_legacy_id3_keys(field)
+            .iter()
+            .any(|legacy| same_key(legacy, key))
 }
 
 /// ID3 text frames no writable field owns, in either tag version.
@@ -775,44 +825,7 @@ pub(super) fn id3_read_as(tag: &DeepId3, field: TagField, v23: bool) -> FieldRea
                 _ => FieldRead::Opaque,
             }
         }
-        Id3Target::People(id, role) => {
-            let mut owned: Vec<(String, String)> = Vec::new();
-            for (index, source) in people_sources(id, role).into_iter().enumerate() {
-                match people_pairs(tag, source) {
-                    Ok(pairs) => owned.extend(
-                        pairs
-                            .into_iter()
-                            .filter(|(pair_role, _)| role_owns(source, role, pair_role)),
-                    ),
-                    // Only the primary frame being read poisons this field as
-                    // opaque; a malformed secondary fallback (e.g. odd-count
-                    // TIPL when reading TMCL performers) is left untouched.
-                    Err(_) if index == 0 => return FieldRead::Opaque,
-                    Err(_) => {}
-                }
-            }
-            let values: Vec<String> = owned
-                .iter()
-                .map(|(instrument, name)| match role {
-                    Role::Named(_) => name.clone(),
-                    Role::Performer => performer_text(instrument, name),
-                })
-                .collect();
-            // A pair that would not come back from its text (no name, a
-            // name ending in parentheses) cannot be written back.
-            let faithful = owned.iter().zip(&values).all(|(pair, value)| {
-                !pair.1.is_empty()
-                    && match role {
-                        Role::Named(_) => true,
-                        Role::Performer => performer_pair(value) == *pair,
-                    }
-            });
-            if faithful {
-                values_or_absent(values)
-            } else {
-                FieldRead::Opaque
-            }
-        }
+        Id3Target::People(id, role) => read_people_field(tag, id, role, None),
         Id3Target::Comment => {
             let owned: Vec<String> = tag
                 .frames
@@ -830,6 +843,59 @@ pub(super) fn id3_read_as(tag: &DeepId3, field: TagField, v23: bool) -> FieldRea
                 _ => FieldRead::Opaque,
             }
         }
+    }
+}
+
+/// Read a credits field from its people frames, optionally substituting
+/// pre-merged `TIPL` pairs (used when inspecting mixed ID3v2.3 tags).
+pub(super) fn read_people_field(
+    tag: &DeepId3,
+    id: &'static str,
+    role: Role,
+    tipl_override: Option<&[(String, String)]>,
+) -> FieldRead {
+    let mut owned: Vec<(String, String)> = Vec::new();
+    for (index, source) in people_sources(id, role).into_iter().enumerate() {
+        let pairs = if source == "TIPL"
+            && let Some(merged) = tipl_override
+        {
+            Ok(merged.to_vec())
+        } else {
+            people_pairs(tag, source)
+        };
+        match pairs {
+            Ok(pairs) => owned.extend(
+                pairs
+                    .into_iter()
+                    .filter(|(pair_role, _)| role_owns(source, role, pair_role)),
+            ),
+            // Only the primary frame being read poisons this field as
+            // opaque; a malformed secondary fallback (e.g. odd-count
+            // TIPL when reading TMCL performers) is left untouched.
+            Err(_) if index == 0 => return FieldRead::Opaque,
+            Err(_) => {}
+        }
+    }
+    let values: Vec<String> = owned
+        .iter()
+        .map(|(instrument, name)| match role {
+            Role::Named(_) => name.clone(),
+            Role::Performer => performer_text(instrument, name),
+        })
+        .collect();
+    // A pair that would not come back from its text (no name, a
+    // name ending in parentheses) cannot be written back.
+    let faithful = owned.iter().zip(&values).all(|(pair, value)| {
+        !pair.1.is_empty()
+            && match role {
+                Role::Named(_) => true,
+                Role::Performer => performer_pair(value) == *pair,
+            }
+    });
+    if faithful {
+        values_or_absent(values)
+    } else {
+        FieldRead::Opaque
     }
 }
 
@@ -1096,4 +1162,39 @@ pub(super) fn key_multiset(frames: &[Id3FrameTruth]) -> BTreeMap<String, usize> 
         *counts.entry(frame_key(frame)).or_insert(0) += 1;
     }
     counts
+}
+
+#[cfg(test)]
+mod tests {
+    use super::field_legacy_id3_keys;
+    use crate::tags::fields::{Id3Target, TagField};
+
+    #[test]
+    fn field_legacy_id3_keys_matches_tag_field_matrix() {
+        for field in TagField::ALL {
+            let v23 = field.id3(true);
+            let v24 = field.id3(false);
+            let expected: Vec<String> = if v23 == v24 {
+                Vec::new()
+            } else {
+                match v23 {
+                    Id3Target::Text(id) => vec![id.to_owned()],
+                    Id3Target::User(desc) => vec![format!("TXXX:{desc}")],
+                    Id3Target::SplitDate => {
+                        vec!["TYER".to_owned(), "TDAT".to_owned(), "TIME".to_owned()]
+                    }
+                    Id3Target::People(..)
+                    | Id3Target::Pair(..)
+                    | Id3Target::Ufid(_)
+                    | Id3Target::Lyrics
+                    | Id3Target::Comment => Vec::new(),
+                }
+            };
+            let actual: Vec<String> = field_legacy_id3_keys(field)
+                .iter()
+                .map(|key| (*key).to_owned())
+                .collect();
+            assert_eq!(actual, expected, "legacy ID3 keys mismatch for {field:?}");
+        }
+    }
 }

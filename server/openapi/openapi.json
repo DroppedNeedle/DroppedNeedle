@@ -51025,6 +51025,7 @@
           "path_change_count",
           "sidecar_change_count",
           "artwork_change_count",
+          "lyrics_files_count",
           "blocked_count",
           "warning_count",
           "will_fetch_on_apply",
@@ -51062,6 +51063,10 @@
           },
           "local_album_id": {
             "type": "string"
+          },
+          "lyrics_files_count": {
+            "type": "integer",
+            "minimum": 0
           },
           "path_change_count": {
             "type": "integer",
@@ -77179,6 +77184,7 @@
           "artwork_change_count",
           "path_change_count",
           "sidecar_change_count",
+          "lyrics_files_count",
           "estimated_temporary_bytes",
           "expanded_track_count",
           "organized_album_count",
@@ -77246,6 +77252,10 @@
             }
           },
           "item_count": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "lyrics_files_count": {
             "type": "integer",
             "format": "int64"
           },

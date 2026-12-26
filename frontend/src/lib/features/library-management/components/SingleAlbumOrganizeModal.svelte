@@ -14,6 +14,7 @@
 		CheckCircle2,
 		ChevronRight,
 		ExternalLink,
+		FileText,
 		FolderCog,
 		Image as ImageIcon,
 		Layers,
@@ -103,7 +104,13 @@
 	}
 
 	const TERMINAL_STATES = new Set(['succeeded', 'failed', 'cancelled', 'stopped', 'discarded']);
-	const CHANGE_ICONS = { path: FolderCog, tag: Tags, artwork: ImageIcon, sidecar: Layers };
+	const CHANGE_ICONS = {
+		path: FolderCog,
+		tag: Tags,
+		artwork: ImageIcon,
+		lyrics: FileText,
+		sidecar: Layers
+	};
 
 	let {
 		open = $bindable(false),

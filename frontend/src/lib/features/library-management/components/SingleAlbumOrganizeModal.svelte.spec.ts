@@ -150,6 +150,7 @@ function previewDetail(overrides: Partial<PreviewDetail> = {}): PreviewDetail {
 			artwork_change_count: 1,
 			path_change_count: 1,
 			sidecar_change_count: 1,
+			lyrics_files_count: 0,
 			expanded_track_count: 0,
 			estimated_temporary_bytes: 1024,
 			organized_album_count: 0,

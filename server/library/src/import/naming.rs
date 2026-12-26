@@ -459,6 +459,99 @@ pub fn example_track(album: ExampleAlbum) -> ExampleTrack {
     }
 }
 
+/// Rich and all-optional-blank sample contexts for dual-context naming script
+/// validation so scripts that only work when optional tags are populated
+/// (such as a blank optional leaf filename) are rejected at save time.
+pub(crate) fn validation_contexts() -> [Variables; 2] {
+    let mut rich = example_track(ExampleAlbum::TwoDiscs).variables();
+    for (name, sample) in [
+        ("disc_subtitle", "Twilight to Starlight"),
+        ("albumartist_disambiguation", "US rock band"),
+        ("artist_disambiguation", "US rock band"),
+        ("genre", "Alternative Rock"),
+        ("primary_genre", "Alternative Rock"),
+        ("secondary_release_type", "Live"),
+        ("barcode", "724384086121"),
+        ("asin", "B000002TPF"),
+        ("isrc", "USVI29500001"),
+        ("comment", "Remastered"),
+        ("release_status", "official"),
+        ("release_country", "US"),
+        ("artwork_type", "front"),
+        ("artwork_comment", "Cover"),
+        ("artwork_extension", "jpg"),
+        ("artwork_format", "jpeg"),
+    ] {
+        let empty = rich
+            .get(name)
+            .is_none_or(|value| value.text().trim().is_empty());
+        if empty {
+            rich.insert(name.to_owned(), Value::Text(sample.to_owned()));
+        }
+    }
+    for (name, sample) in [
+        ("genres", "Alternative Rock"),
+        ("secondary_release_types", "Live"),
+    ] {
+        let empty = match rich.get(name) {
+            Some(Value::List(items)) => items.is_empty(),
+            _ => true,
+        };
+        if empty {
+            rich.insert(name.to_owned(), Value::List(vec![sample.to_owned()]));
+        }
+    }
+
+    const CORE_VARS: &[&str] = &[
+        "albumartist",
+        "album_artist",
+        "album_artist_display",
+        "album_artists",
+        "primary_album_artist",
+        "initial",
+        "artist",
+        "artist_display",
+        "artists",
+        "album",
+        "title",
+        "track",
+        "track_number",
+        "total_tracks",
+        "disc",
+        "disc_number",
+        "total_discs",
+        "medium_number",
+        "is_multi_disc",
+        "ext",
+        "extension",
+        "codec",
+    ];
+    const LIST_VARS: &[&str] = &[
+        "secondary_release_types",
+        "genres",
+        "artist_sorts",
+        "album_artist_sorts",
+    ];
+    let mut blank = example_track(ExampleAlbum::OneDisc).variables();
+    for name in crate::management::settings::naming_variables() {
+        if CORE_VARS.contains(&name) {
+            continue;
+        }
+        let value = if LIST_VARS.contains(&name) {
+            Value::List(Vec::new())
+        } else if name == "bitrate" {
+            Value::Int(0)
+        } else if matches!(name, "sample_rate" | "bit_depth") {
+            Value::Null
+        } else {
+            Value::Text(String::new())
+        };
+        blank.insert(name.to_owned(), value);
+    }
+
+    [rich, blank]
+}
+
 /// The path `script` gives the first example track, shown under the
 /// setting and checked on save.
 pub fn example(script: &str) -> Result<String, ScriptFault> {
@@ -467,14 +560,16 @@ pub fn example(script: &str) -> Result<String, ScriptFault> {
 }
 
 /// Check a naming script a person saves: it passes the checks every
-/// naming script passes, and places the example track.
+/// naming script passes, and places both the rich and all-optional-blank
+/// example tracks.
 pub fn check(script: &str) -> Result<(), SettingsError> {
     validate_naming_language(script, "Import naming script")?;
-    example(script)
-        .map(drop)
-        .map_err(|fault| SettingsError::InvalidInput {
+    for context in validation_contexts() {
+        render(script, &context, "/music").map_err(|fault| SettingsError::InvalidInput {
             message: format!("Import naming script: {fault}"),
-        })
+        })?;
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -531,5 +626,45 @@ mod tests {
             upper.get("extension"),
             Some(&Value::Text("FLAC".to_owned()))
         );
+    }
+
+    #[test]
+    fn check_validates_dual_context_and_rejects_leading_slash_and_blank_leaf() {
+        // Leading optional segment is valid in both rich and all-optional-blank contexts.
+        check("{release_type}/{albumartist}/{album}/{track:02d} - {title}.{ext}")
+            .expect("leading optional segment passes dual-context check");
+
+        // Literal leading slash / backslash must fail.
+        assert!(check("/{albumartist}/{title}.{ext}").is_err());
+        assert!(check("\\{albumartist}/{title}.{ext}").is_err());
+
+        // Blank-leaf optional script passes a rich context but must fail dual-context validation.
+        assert!(
+            check("{albumartist}/{album}/{disc_subtitle}").is_err(),
+            "optional leaf without fallback must fail import naming check"
+        );
+        assert!(
+            check("{albumartist}/{album}/{disc_subtitle}.{ext}").is_err(),
+            "optional leaf stem without fallback must fail import naming check"
+        );
+        assert!(
+            validate_naming_language("{albumartist}/{album}/{disc_subtitle}", "Profile").is_err(),
+            "optional leaf without fallback must fail management naming check"
+        );
+        assert!(
+            validate_naming_language("{albumartist}/{album}/{disc_subtitle}.{ext}", "Profile")
+                .is_err(),
+            "optional leaf stem before .{{ext}} without fallback must fail management naming check"
+        );
+        assert!(
+            validate_naming_language("{albumartist}/{album}/ . {ext}", "Profile").is_err(),
+            "bare extension leaf after spaced dot must fail management naming check"
+        );
+        assert!(
+            validate_naming_language("{albumartist}/{album}/.{ext}.", "Profile").is_err(),
+            "bare extension leaf with trailing dot must fail management naming check"
+        );
+        validate_naming_language("{albumartist}/{album_disambiguation}/{title}", "Profile")
+            .expect("intentionally extensionless management template must remain valid");
     }
 }

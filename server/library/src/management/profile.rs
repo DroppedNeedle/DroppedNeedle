@@ -1116,6 +1116,7 @@ pub fn plan_tags(
         .or(extras.replaygain_note.as_deref());
     section_fields.extend(replaygain(
         profile,
+        overrides,
         file_extras.and_then(|extra| extra.replaygain.as_ref()),
         replaygain_note,
         extras.unasked.contains(super::enrich::Source::Replaygain)
@@ -1135,8 +1136,8 @@ pub fn plan_tags(
         }
         let name = field.name();
         let value = match mode.as_str() {
-            "replace" => values.clone(),
-            "clear" => Vec::new(),
+            "replace" if has_non_empty(Some(values.as_slice())) => values.clone(),
+            "replace" | "clear" => Vec::new(),
             _ => before.get(name).cloned().unwrap_or_default(),
         };
         desired.insert(name.to_owned(), value);
@@ -1809,20 +1810,48 @@ fn preserved_native(name: &str) -> Vec<String> {
     keys.iter().map(|key| (*key).to_owned()).collect()
 }
 
-/// Put measured ReplayGain into the file's fields as the profile's mode
-/// says: preserve never writes, fill-missing writes absent fields only,
-/// replace writes them all. Album values follow `album_aware`. Returns the
-/// fields this section answers for when it runs. `unasked`: the plan did not
-/// ask for the measuring and left this file for apply, so nothing is missing
-/// yet that the file should warn about.
-fn replaygain(
-    profile: &LibraryManagementProfile,
-    measured: Option<&super::enrich::ReplayGainValues>,
-    note: Option<&str>,
-    unasked: bool,
-    desired: &mut BTreeMap<String, Vec<String>>,
-    warnings: &mut Vec<String>,
-) -> Result<&'static [TagField], ItemReason> {
+/// Effective override state for one tag field, resolving the last matching
+/// entry (track overrides and live tag-editor edits beat album overrides).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum FieldOverride<'a> {
+    None,
+    Preserve,
+    Cleared,
+    Set(&'a [String]),
+}
+
+/// True when `values` holds at least one non-empty, non-whitespace string.
+pub(crate) fn has_non_empty(values: Option<&[String]>) -> bool {
+    values.is_some_and(|vs| vs.iter().any(|v| !v.trim().is_empty()))
+}
+
+/// Effective override for `field` from `overrides`, letting later entries
+/// (track overrides and tag edits) win over earlier album-wide entries.
+pub(crate) fn effective_field_override<'a>(
+    overrides: &'a super::planner::Overrides,
+    field: TagField,
+) -> FieldOverride<'a> {
+    let Some((_, mode, values)) = overrides
+        .fields
+        .iter()
+        .rev()
+        .find(|(candidate, _, _)| *candidate == field)
+    else {
+        return FieldOverride::None;
+    };
+    match mode.as_str() {
+        "replace" if has_non_empty(Some(values.as_slice())) => FieldOverride::Set(values),
+        "replace" | "clear" => FieldOverride::Cleared,
+        _ => FieldOverride::Preserve,
+    }
+}
+
+/// ReplayGain tag fields required by `settings` for a single-track or
+/// whole-album plan.
+pub(crate) fn replaygain_fields_needed(
+    settings: &droppedneedle_kernel::runtime_config::sections::ReplayGainManagementSettings,
+    whole_album: bool,
+) -> &'static [TagField] {
     use droppedneedle_kernel::runtime_config::sections::ReplayGainMode;
     const TRACK_FIELDS: &[TagField] =
         &[TagField::ReplayGainTrackGain, TagField::ReplayGainTrackPeak];
@@ -1832,17 +1861,54 @@ fn replaygain(
         TagField::ReplayGainAlbumGain,
         TagField::ReplayGainAlbumPeak,
     ];
-    let settings = &profile.enrichment.replaygain;
     if !settings.enabled || settings.mode == ReplayGainMode::Preserve {
-        return Ok(&[]);
-    }
-    let fields = if settings.album_aware {
+        &[]
+    } else if settings.album_aware && whole_album {
         ALBUM_FIELDS
     } else {
         TRACK_FIELDS
-    };
-    let mut missing = false;
+    }
+}
+
+/// Put measured ReplayGain into the file's fields as the profile's mode
+/// says: preserve never writes, fill-missing writes absent fields only,
+/// replace writes them all. Album values follow `album_aware`. Returns the
+/// fields this section answers for when it runs. `unasked`: the plan did not
+/// ask for the measuring and left this file for apply, so nothing is missing
+/// yet that the file should warn about.
+fn replaygain(
+    profile: &LibraryManagementProfile,
+    overrides: &super::planner::Overrides,
+    measured: Option<&super::enrich::ReplayGainValues>,
+    note: Option<&str>,
+    unasked: bool,
+    desired: &mut BTreeMap<String, Vec<String>>,
+    warnings: &mut Vec<String>,
+) -> Result<&'static [TagField], ItemReason> {
+    use droppedneedle_kernel::runtime_config::sections::ReplayGainMode;
+    let settings = &profile.enrichment.replaygain;
+    let fields = replaygain_fields_needed(settings, true);
+    if fields.is_empty() {
+        return Ok(&[]);
+    }
+    let mut unmeasured = false;
+    let mut missing_from_override = false;
     for &field in fields {
+        let present = has_non_empty(desired.get(field.name()).map(Vec::as_slice));
+        match effective_field_override(overrides, field) {
+            FieldOverride::Set(_) => continue,
+            FieldOverride::Cleared => {
+                missing_from_override = true;
+                continue;
+            }
+            FieldOverride::Preserve => {
+                if !present {
+                    missing_from_override = true;
+                }
+                continue;
+            }
+            FieldOverride::None => {}
+        }
         let value = measured.and_then(|found| match field {
             TagField::ReplayGainTrackGain => Some(&found.track_gain),
             TagField::ReplayGainTrackPeak => Some(&found.track_peak),
@@ -1850,19 +1916,18 @@ fn replaygain(
             TagField::ReplayGainAlbumPeak => found.album_peak.as_ref(),
             _ => None,
         });
-        let present = desired.contains_key(field.name());
         match value {
             Some(value) if settings.mode == ReplayGainMode::Replace || !present => {
                 desired.insert(field.name().to_owned(), vec![value.clone()]);
             }
             Some(_) => {}
-            None => missing |= !present || settings.mode == ReplayGainMode::Replace,
+            None => unmeasured |= !present || settings.mode == ReplayGainMode::Replace,
         }
     }
-    if missing {
-        if settings.required {
-            return Err(reasons::metadata_unavailable("ReplayGain"));
-        }
+    if (unmeasured || missing_from_override) && settings.required {
+        return Err(reasons::metadata_unavailable("ReplayGain"));
+    }
+    if unmeasured {
         match note {
             Some(note) => warnings.push(super::enrich::replaygain_unmeasured(Some(note))),
             // A file whose measuring this plan did not ask for and left for
@@ -4871,5 +4936,186 @@ mod tests {
             root_path_compatibility(&stored, "music-missing"),
             Err(ManagementError::Invalid(_))
         ));
+    }
+
+    #[test]
+    fn replaygain_overrides_unblock_required_and_skip_decode() {
+        use droppedneedle_kernel::runtime_config::sections::ReplayGainMode;
+
+        let mut stored = settings::initial_settings();
+        if let Some(profile) = stored
+            .profiles
+            .iter_mut()
+            .find(|p| p.id == settings::EVERYTHING_PROFILE_ID)
+        {
+            profile.metadata.enabled = true;
+            profile.enrichment.replaygain.enabled = true;
+            profile.enrichment.replaygain.mode = ReplayGainMode::FillMissing;
+            profile.enrichment.replaygain.album_aware = false;
+            profile.enrichment.replaygain.required = true;
+            profile.enrichment.lyrics.enabled = false;
+            profile.genres.enabled = false;
+        }
+        let pinned = pin(&stored, settings::EVERYTHING_PROFILE_ID, None).expect("pinned");
+        let scripts = CompiledScripts::new(&pinned);
+        let track = ReleaseTrack {
+            title: "Track".to_owned(),
+            disc: 1,
+            position: 1,
+            ..ReleaseTrack::default()
+        };
+        let release = Release {
+            tracks: vec![track.clone()],
+            ..Release::default()
+        };
+        let empty_doc = TagDocument::empty();
+
+        // 1. Track override (last entry) beats album override and unblocks required ReplayGain
+        //    with zero unmeasured warnings even when measurement is absent.
+        let overrides = Overrides {
+            fields: vec![
+                (
+                    TagField::ReplayGainTrackGain,
+                    "clear".to_owned(),
+                    Vec::new(),
+                ),
+                (
+                    TagField::ReplayGainTrackGain,
+                    "replace".to_owned(),
+                    vec!["-6.50 dB".to_owned()],
+                ),
+                (
+                    TagField::ReplayGainTrackPeak,
+                    "replace".to_owned(),
+                    vec!["0.910000".to_owned()],
+                ),
+            ],
+            revision: 1,
+        };
+        let planned = plan_tags(
+            &pinned,
+            &scripts,
+            &FileInput {
+                release: &release,
+                track: &track,
+                doc: &empty_doc,
+                format: "flac",
+                id3v23: false,
+                writable: true,
+                overrides: &overrides,
+                extras: &AlbumExtras::default(),
+                track_id: "track-1",
+                lyrics: &LyricsAnswer::Off,
+            },
+        )
+        .expect("explicit ReplayGain overrides must satisfy required ReplayGain");
+        assert!(
+            !planned.warnings.iter().any(|w| w.contains("ReplayGain")),
+            "expected no ReplayGain warning when overridden: {:?}",
+            planned.warnings
+        );
+        assert_eq!(
+            planned.desired.get("replaygain_track_gain"),
+            Some(&vec!["-6.50 dB".to_owned()])
+        );
+        assert_eq!(
+            planned.desired.get("replaygain_track_peak"),
+            Some(&vec!["0.910000".to_owned()])
+        );
+
+        // 2. Explicit clear override on a required ReplayGain field MUST block even when the
+        //    file on disk already held ReplayGain tags.
+        let mut with_rg_doc = TagDocument::empty();
+        with_rg_doc.managed.insert(
+            TagTarget::Field(TagField::ReplayGainTrackGain),
+            vec!["-5.00 dB".to_owned()],
+        );
+        with_rg_doc.managed.insert(
+            TagTarget::Field(TagField::ReplayGainTrackPeak),
+            vec!["0.800000".to_owned()],
+        );
+        for clear_override in [
+            Overrides {
+                fields: vec![(
+                    TagField::ReplayGainTrackGain,
+                    "clear".to_owned(),
+                    Vec::new(),
+                )],
+                revision: 2,
+            },
+            Overrides {
+                fields: vec![(
+                    TagField::ReplayGainTrackGain,
+                    "replace".to_owned(),
+                    vec![String::new()],
+                )],
+                revision: 3,
+            },
+        ] {
+            let blocked = plan_tags(
+                &pinned,
+                &scripts,
+                &FileInput {
+                    release: &release,
+                    track: &track,
+                    doc: &with_rg_doc,
+                    format: "flac",
+                    id3v23: false,
+                    writable: true,
+                    overrides: &clear_override,
+                    extras: &AlbumExtras::default(),
+                    track_id: "track-1",
+                    lyrics: &LyricsAnswer::Off,
+                },
+            );
+            assert!(
+                blocked.is_err(),
+                "clearing a required ReplayGain field via override must block"
+            );
+        }
+
+        // 3. When required is false, clearing ReplayGain via override clears cleanly without
+        //    emitting a misleading unmeasured warning.
+        let mut optional_pinned = pinned.clone();
+        optional_pinned.profile.enrichment.replaygain.required = false;
+        let clear_optional = Overrides {
+            fields: vec![(
+                TagField::ReplayGainTrackGain,
+                "clear".to_owned(),
+                Vec::new(),
+            )],
+            revision: 4,
+        };
+        let planned_optional = plan_tags(
+            &optional_pinned,
+            &scripts,
+            &FileInput {
+                release: &release,
+                track: &track,
+                doc: &with_rg_doc,
+                format: "flac",
+                id3v23: false,
+                writable: true,
+                overrides: &clear_optional,
+                extras: &AlbumExtras::default(),
+                track_id: "track-1",
+                lyrics: &LyricsAnswer::Off,
+            },
+        )
+        .expect("clearing optional ReplayGain succeeds");
+        assert!(
+            !planned_optional
+                .warnings
+                .iter()
+                .any(|w| w.contains("ReplayGain")),
+            "clearing optional ReplayGain must not warn as unmeasured: {:?}",
+            planned_optional.warnings
+        );
+        assert!(
+            !planned_optional
+                .desired
+                .contains_key("replaygain_track_gain"),
+            "cleared ReplayGain field must be absent from desired"
+        );
     }
 }

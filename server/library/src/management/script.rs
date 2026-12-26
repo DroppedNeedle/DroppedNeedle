@@ -846,6 +846,16 @@ pub fn compile_naming(source: &str) -> Result<Vec<Segment>, ScriptFault> {
     if !literal.is_empty() {
         segments.push(Segment::Literal(literal));
     }
+    if matches!(
+        segments.first(),
+        Some(Segment::Literal(text)) if text.starts_with('/') || text.starts_with('\\')
+    ) {
+        return fault(
+            "Naming scripts must produce a relative path and cannot start with '/' or '\\'.",
+            1,
+            1,
+        );
+    }
     Ok(segments)
 }
 
@@ -913,21 +923,33 @@ fn truncate_bytes(text: &str, max: usize) -> &str {
 }
 
 fn sanitize_value(value: &str, compat: &PathCompatibilitySettings) -> String {
-    value
-        .chars()
-        .map(|c| {
-            let bad = if compat.windows_compatible {
-                invalid_path_char(c)
-            } else {
-                matches!(c, '/' | '\\') || c.is_control()
-            };
-            if bad {
-                compat.separator_replacement.clone()
-            } else {
-                c.to_string()
+    let mut out = String::with_capacity(value.len());
+    let mut prev: Option<char> = None;
+    let mut in_quotes = false;
+    for c in value.chars() {
+        if c == '"' && compat.windows_compatible {
+            if !in_quotes && prev.is_some_and(|p| p.is_ascii_digit()) {
+                prev = Some(c);
+                continue;
             }
-        })
-        .collect()
+            in_quotes = !in_quotes;
+            out.push_str(&compat.separator_replacement);
+            prev = Some(c);
+            continue;
+        }
+        let bad = if compat.windows_compatible {
+            invalid_path_char(c)
+        } else {
+            matches!(c, '/' | '\\') || c.is_control()
+        };
+        if bad {
+            out.push_str(&compat.separator_replacement);
+        } else {
+            out.push(c);
+        }
+        prev = Some(c);
+    }
+    out
 }
 
 /// Maximum UTF-8 byte length allowed for a leaf filename component, clamped to
@@ -1225,12 +1247,16 @@ pub(crate) fn check_path_limits(
     Ok(())
 }
 
+/// Clean and validate a rendered naming path. Callers must only pass text
+/// rendered from [`compile_naming`], which rejects literal leading `/` and `\`,
+/// so any leading `/` here comes from an empty leading optional segment and
+/// collapses just like empty interior segments.
 pub(crate) fn finish_path(
     rendered: &str,
     compat: &PathCompatibilitySettings,
     root: &str,
 ) -> Result<String, ScriptFault> {
-    if rendered.is_empty() || rendered.starts_with('/') || rendered.ends_with('/') {
+    if rendered.is_empty() || rendered.ends_with('/') {
         return fault(
             "The naming script made an empty folder or file name, or a path that leaves the library folder.",
             1,
@@ -1257,7 +1283,7 @@ pub(crate) fn finish_path(
     // clean a name down to `.` or `..`.
     if cleaned
         .iter()
-        .any(|part| matches!(part.as_str(), "." | ".."))
+        .any(|part| part.is_empty() || matches!(part.as_str(), "." | ".."))
     {
         return fault(
             "The naming script made an empty folder or file name, or a path that leaves the library folder.",
@@ -1854,6 +1880,32 @@ mod tests {
 
         assert!(
             render_path(
+                "/{title}.{ext}",
+                &vars(&[
+                    ("title", Value::Text("Song".into())),
+                    ("ext", Value::Text("flac".into())),
+                ]),
+                &compat,
+                "/music",
+            )
+            .is_err(),
+            "literal leading slash must be refused"
+        );
+        assert!(
+            render_path(
+                "\\{title}.{ext}",
+                &vars(&[
+                    ("title", Value::Text("Song".into())),
+                    ("ext", Value::Text("flac".into())),
+                ]),
+                &compat,
+                "/music",
+            )
+            .is_err(),
+            "literal leading backslash must be refused"
+        );
+        assert_eq!(
+            render_path(
                 "{year}/{title}.{ext}",
                 &vars(&[
                     ("year", Value::Text(String::new())),
@@ -1863,8 +1915,8 @@ mod tests {
                 &compat,
                 "/music",
             )
-            .is_err(),
-            "leading slash must still be refused"
+            .expect("empty leading optional token collapses"),
+            "Song.flac"
         );
         assert!(
             render_path(
@@ -1905,5 +1957,99 @@ mod tests {
         let expr = compile_expression("initial(\"The Cure\")", 1, 1).expect("compile");
         let val = evaluate(&expr, &Variables::new(), &mut Budget::default()).expect("eval");
         assert_eq!(val, Value::Text("C".into()));
+    }
+
+    #[test]
+    fn empty_leading_optional_and_vinyl_inch_normalization() {
+        let compat = PathCompatibilitySettings::default();
+
+        // 1. Literal leading '/' or '\' must be rejected at parse time.
+        assert!(
+            compile_naming("/{title}.{ext}").is_err(),
+            "literal leading '/' must be rejected at parse time"
+        );
+        assert!(
+            compile_naming("\\{title}.{ext}").is_err(),
+            "literal leading '\\' must be rejected at parse time"
+        );
+
+        // 2. Empty leading optional segments collapse cleanly like mid-path segments,
+        //    while empty leaf filename and all-empty segments remain refused.
+        let path = render_path(
+            "{release_type}/{albumartist}/{album}/{track:02d} - {title}.{ext}",
+            &vars(&[
+                ("release_type", Value::Text(String::new())),
+                ("albumartist", Value::Text("Radiohead".into())),
+                ("album", Value::Text("OK Computer".into())),
+                ("track", Value::Int(1)),
+                ("title", Value::Text("Airbag".into())),
+                ("ext", Value::Text("flac".into())),
+            ]),
+            &compat,
+            "/music",
+        )
+        .expect("empty leading optional segment must collapse");
+        assert_eq!(path, "Radiohead/OK Computer/01 - Airbag.flac");
+
+        assert!(
+            render_path(
+                "{release_type}/{year}/{disc_subtitle}",
+                &vars(&[
+                    ("release_type", Value::Text(String::new())),
+                    ("year", Value::Text(String::new())),
+                    ("disc_subtitle", Value::Text(String::new())),
+                ]),
+                &compat,
+                "/music",
+            )
+            .is_err(),
+            "all-empty path must be rejected"
+        );
+        assert!(
+            render_path(
+                "{albumartist}/{album}/{disc_subtitle}",
+                &vars(&[
+                    ("albumartist", Value::Text("Radiohead".into())),
+                    ("album", Value::Text("OK Computer".into())),
+                    ("disc_subtitle", Value::Text(String::new())),
+                ]),
+                &compat,
+                "/music",
+            )
+            .is_err(),
+            "blank leaf filename must be rejected"
+        );
+
+        // 3. Vinyl/medium inch-mark normalization strips `"` after ASCII digits outside quotes
+        //    and round-trips with `scan::naming::is_disc_directory`.
+        let render_disc = |medium: &str, title: &str| {
+            render_path(
+                "{medium_format} {disc:02d}/{title}.{ext}",
+                &vars(&[
+                    ("medium_format", Value::Text(medium.into())),
+                    ("disc", Value::Int(1)),
+                    ("title", Value::Text(title.into())),
+                    ("ext", Value::Text("flac".into())),
+                ]),
+                &compat,
+                "/music",
+            )
+            .expect("disc path renders")
+        };
+        let vinyl = render_disc("12\" Vinyl", "Song \"1999\" (Remix)");
+        assert_eq!(vinyl, "12 Vinyl 01/Song _1999_ (Remix).flac");
+        let disc_dir = vinyl.split('/').next().expect("disc dir");
+        assert!(
+            crate::scan::naming::is_disc_directory(disc_dir),
+            "normalized disc folder '{disc_dir}' must parse as a disc directory"
+        );
+        assert_eq!(
+            render_disc("7\" / 12\" Vinyl", "Track"),
+            "7 _ 12 Vinyl 01/Track.flac"
+        );
+        assert_eq!(
+            render_disc("5.25\" Floppy Disk", "Track"),
+            "5.25 Floppy Disk 01/Track.flac"
+        );
     }
 }
