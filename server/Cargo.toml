@@ -79,7 +79,7 @@ url = "2"
 utoipa = "5"
 # Registers each route and its document entry from one `#[utoipa::path]`.
 # 0.3 needs utoipa 6.
-utoipa-axum = "=0.2.0"
+utoipa-axum = "=0.3.0"
 uuid = { version = "1", features = ["v4"] }
 zip = { version = "9", default-features = false, features = ["deflate-flate2"] }
 aes = "0.9"
