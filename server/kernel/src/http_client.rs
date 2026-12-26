@@ -20,6 +20,9 @@
 //! any non-blocked address directly with standard timeouts; and
 //! [`lan_no_redirect`](HttpClientFactory::lan_no_redirect) restricts plain
 //! local-network traffic to private and loopback addresses directly.
+//! Every client trusts the public roots compiled in plus the system store,
+//! which `SSL_CERT_FILE` and `SSL_CERT_DIR` override, so a service behind a
+//! private CA works once that CA is in either.
 //! Provider rates live in the providers crate's rate table, and every
 //! provider in that crate sends through its executor, which paces,
 //! retries and cools down.
@@ -902,6 +905,103 @@ mod tests {
         socket.write_all(reply).await.unwrap();
         let status = pending.await.unwrap().unwrap().status().as_u16();
         (String::from_utf8(raw).unwrap().to_lowercase(), status)
+    }
+
+    /// Ask an HTTPS server whose certificate the test CA signed, with every
+    /// client that may reach loopback.
+    async fn ask_private_ca_server() -> Vec<Result<u16, String>> {
+        use tokio_rustls::rustls::{
+            ServerConfig,
+            pki_types::{CertificateDer, PrivateKeyDer, pem::PemObject as _},
+        };
+        let cert =
+            CertificateDer::from_pem_slice(include_bytes!("../testdata/tls/server.pem")).unwrap();
+        let key =
+            PrivateKeyDer::from_pem_slice(include_bytes!("../testdata/tls/server.key")).unwrap();
+        let config = ServerConfig::builder()
+            .with_no_client_auth()
+            .with_single_cert(vec![cert], key)
+            .unwrap();
+        let acceptor = tokio_rustls::TlsAcceptor::from(Arc::new(config));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("https://{}/", listener.local_addr().unwrap());
+        tokio::spawn(async move {
+            while let Ok((socket, _)) = listener.accept().await {
+                // A client that refuses the certificate ends the handshake.
+                let Ok(mut stream) = acceptor.accept(socket).await else {
+                    continue;
+                };
+                let mut head = [0u8; 4096];
+                let _ = stream.read(&mut head).await;
+                let _ = stream
+                    .write_all(b"HTTP/1.1 204 No Content\r\nconnection: close\r\n\r\n")
+                    .await;
+                let _ = stream.shutdown().await;
+            }
+        });
+
+        let factory = HttpClientFactory::new().unwrap();
+        let mut answers = Vec::new();
+        for client in [
+            factory.shared(),
+            factory.no_redirect(),
+            factory.same_host_redirects(),
+            factory.public_no_redirect(),
+            factory.public_direct_no_redirect(),
+            factory.safe_lan_no_redirect(),
+            factory.lan_no_redirect(),
+            factory.card_feed_public(),
+            factory.card_feed(),
+            factory.remote_audio(),
+            factory.direct_no_redirect(),
+            factory.lan_probe(),
+        ] {
+            let answer = client.get(&url).send().await;
+            answers.push(
+                answer
+                    .map(|response| response.status().as_u16())
+                    .map_err(transport_error),
+            );
+        }
+        answers
+    }
+
+    /// A private CA is refused until `SSL_CERT_FILE` names it, then every
+    /// client trusts it. The variable is read when the clients are built, so
+    /// the trusted half runs this same test in a process of its own.
+    #[tokio::test]
+    // Reads only the marker this test sets on its own child process.
+    #[allow(clippy::disallowed_methods)]
+    async fn a_private_ca_is_trusted_through_ssl_cert_file() {
+        const TRUSTED: &str = "DROPPEDNEEDLE_TEST_CA_TRUSTED";
+        if std::env::var_os(TRUSTED).is_some() {
+            for answer in ask_private_ca_server().await {
+                assert_eq!(answer, Ok(204));
+            }
+            return;
+        }
+
+        for answer in ask_private_ca_server().await {
+            let error = answer.unwrap_err();
+            assert!(error.contains("UnknownIssuer"), "{error}");
+        }
+        let run = tokio::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "http_client::tests::a_private_ca_is_trusted_through_ssl_cert_file",
+            ])
+            .env(TRUSTED, "1")
+            .env(
+                "SSL_CERT_FILE",
+                concat!(env!("CARGO_MANIFEST_DIR"), "/testdata/tls/ca.pem"),
+            )
+            .env_remove("SSL_CERT_DIR")
+            .output()
+            .await
+            .unwrap();
+        let text = String::from_utf8_lossy(&run.stdout);
+        assert!(run.status.success(), "{text}");
+        assert!(text.contains("1 passed"), "{text}");
     }
 
     /// A reqwest error found further down the chain keeps its URL, so its
