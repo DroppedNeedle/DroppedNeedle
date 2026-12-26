@@ -22,6 +22,7 @@ use axum::{
     routing::get,
 };
 use serde_json::{Value, json};
+use tokio::sync::{Notify, oneshot};
 
 use crate::scripted::ScriptedStatuses;
 use crate::usenet::ServerGuard;
@@ -121,12 +122,15 @@ pub fn spotify_track(id: &str, name: &str, artist: &str, album: (&str, &str), is
     })
 }
 
+type ItemsGate = (Arc<Notify>, oneshot::Receiver<()>);
+
 /// Cloneable recorder handle shared by a mock app and its test.
 #[derive(Debug, Clone, Default)]
 pub struct MockRecorder {
     inner: Arc<Mutex<RecordedCalls>>,
     limit_playlists: Arc<std::sync::atomic::AtomicBool>,
     limit_playlist_items: Arc<Mutex<(usize, u64)>>,
+    playlist_items_gates: Arc<Mutex<HashMap<String, ItemsGate>>>,
     refuse_refresh: Arc<Mutex<Option<(u16, &'static str)>>>,
     library: Arc<Mutex<MockLibrary>>,
     lidarr_statuses: ScriptedStatuses,
@@ -282,6 +286,26 @@ impl MockRecorder {
         }
         limit.0 -= 1;
         Some(limit.1)
+    }
+
+    /// Park the next `/playlists/{id}/items` call: `entered` is notified once
+    /// the handler is reached and it waits on `release` before answering.
+    /// Dropping `release` (including on panic) unparks the handler cleanly.
+    /// One-shot per registration.
+    pub fn gate_playlist_items(&self, id: &str) -> (Arc<Notify>, oneshot::Sender<()>) {
+        let entered = Arc::new(Notify::new());
+        let (release_tx, release_rx) = oneshot::channel();
+        if let Ok(mut gates) = self.playlist_items_gates.lock() {
+            gates.insert(id.to_owned(), (Arc::clone(&entered), release_rx));
+        }
+        (entered, release_tx)
+    }
+
+    fn take_playlist_items_gate(&self, id: &str) -> Option<ItemsGate> {
+        self.playlist_items_gates
+            .lock()
+            .ok()
+            .and_then(|mut gates| gates.remove(id))
     }
 
     /// Override the redirect URI the mock Spotify app lists for this test.
@@ -788,6 +812,10 @@ async fn spotify_items(
     }
     if id == SPOTIFY_PLAYLIST_NOT_JOINED {
         return StatusCode::FORBIDDEN.into_response();
+    }
+    if let Some((entered, release)) = state.recorder.take_playlist_items_gate(&id) {
+        entered.notify_one();
+        let _ = release.await;
     }
     if let Some((_, tracks)) = state.recorder.playlist(&id) {
         let items: Vec<Value> = tracks

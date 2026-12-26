@@ -684,6 +684,14 @@ impl SoundSearch {
                 return Ok(None);
             };
             let allow = search.allow_for_principal(&person, scope, &index)?;
+            if scope == SoundViewScope::Mine
+                && (!index
+                    .track(&start)
+                    .is_some_and(|t| allow.allows(t.album_idx))
+                    || !index.track(&end).is_some_and(|t| allow.allows(t.album_idx)))
+            {
+                return Ok(None);
+            }
             Ok(index.journey(&start, &end, &allow, count, &|_| false))
         })
         .await

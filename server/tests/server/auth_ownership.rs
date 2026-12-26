@@ -882,6 +882,10 @@ const BODY_ID_OPERATIONS: &[(&str, &str)] = &[
     ("POST", "/api/v3/jam/songs/place"),
     ("PUT", "/api/v3/jam/playing"),
     ("POST", "/api/v3/jam/playing/ask"),
+    ("POST", "/api/v3/sound/map/inspect"),
+    ("POST", "/api/v3/sound/map/tracks"),
+    ("POST", "/api/v3/sound/journey"),
+    ("POST", "/api/v3/sound/dj/picks"),
 ];
 
 /// Resource families whose reads (GET and HEAD) hold nothing one user
@@ -3351,6 +3355,22 @@ async fn caller_keyed_state_stays_with_its_caller() {
         Some(0),
         "B must not see A's album under view=mine: {body}"
     );
+    // Asking similar-by-ear for A's album under view=mine returns only B's own library albums.
+    let (status, body) = call(
+        &app,
+        &bob,
+        "GET",
+        "/api/v3/library/albums/al_sbe_2/similar-by-ear?view=mine",
+        None,
+    )
+    .await;
+    ok(
+        status,
+        &body,
+        "B reads similar-by-ear for A's album under view=mine",
+    );
+    assert_eq!(body["albums"].as_array().map(Vec::len), Some(1), "{body}");
+    assert_eq!(body["albums"][0]["album_id"], json!("al_sbe_1"), "{body}");
     app.stop().await;
 }
 
@@ -3621,6 +3641,293 @@ async fn body_ids_never_reach_another_users_resources() {
         before,
         "B reached A's Jam"
     );
+
+    // Sound Hub POST body-ID endpoints (`map/inspect`, `map/tracks`, `journey`, and `dj/picks`):
+    // switching ada/bob to `library_mode = 'own'` at the end of this test verifies that naming
+    // another user's private library albums or tracks in the request body under `view=mine`
+    // (or omitted default `view`) never returns another user's items.
+    let (status, body) = call(
+        &app,
+        &admin,
+        "PUT",
+        "/api/v3/settings/library/sound-analysis",
+        Some(json!({
+            "sound_analysis_enabled": true,
+            "sound_analysis_paused": false
+        })),
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::OK,
+        "admin enables sound analysis: {body}"
+    );
+    let ada_id = ada.id.clone();
+    let bob_id = bob.id.clone();
+    app.seed_tx(move |tx| -> Result<(), rusqlite::Error> {
+        let vec_bytes = |deg: f64| -> Vec<u8> {
+            let rad = deg.to_radians();
+            let mut v = vec![0.0f32; 200];
+            v[0] = rad.cos() as f32;
+            v[1] = rad.sin() as f32;
+            v.iter().flat_map(|f| f.to_le_bytes()).collect()
+        };
+        let tags = vec![10u8; 50];
+        tx.execute(
+            "UPDATE auth_users SET library_mode = 'own', adds_need_approval = 0 WHERE id IN (?1, ?2)",
+            rusqlite::params![&ada_id, &bob_id],
+        )?;
+        for (ar, alb, tid, deg) in [
+            ("ar_body_a1", "al_body_a1", "t_body_a1", 0.0f64),
+            ("ar_body_a2", "al_body_a2", "t_body_a2", 4.0f64),
+            ("ar_body_b1", "al_body_b1", "t_body_b1", 2.0f64),
+        ] {
+            tx.execute(
+                "INSERT OR IGNORE INTO local_artists (id, display_name, folded_name, kind, created_at, updated_at) \
+                 VALUES (?1, ?1, ?1, 'group', 1, 1)",
+                [ar],
+            )?;
+            tx.execute(
+                "INSERT OR IGNORE INTO local_albums \
+                 (id, root_id, grouping_key, title, title_folded, album_artist_name, album_artist_name_folded, \
+                  album_artist_id, year, grouping_source, created_at, updated_at) \
+                 VALUES (?1, 'r1', ?1, ?1, ?1, ?2, ?2, ?2, 2022, 'automatic', 1, 1)",
+                rusqlite::params![alb, ar],
+            )?;
+            tx.execute(
+                "INSERT OR IGNORE INTO local_album_artists (local_album_id, position, local_artist_id, role) \
+                 VALUES (?1, 0, ?2, 'main')",
+                rusqlite::params![alb, ar],
+            )?;
+            tx.execute(
+                "INSERT INTO local_tracks \
+                 (id, local_album_id, root_id, file_path, relative_path, path_hash, file_size_bytes, \
+                  file_mtime_ns, stat_revision, title, title_folded, artist_name, artist_name_folded, \
+                  album_title, album_title_folded, album_artist_name, album_artist_name_folded, \
+                  disc_number, track_number, year, duration_seconds, file_format, availability, \
+                  ingest_source, imported_at, membership_source) \
+                 VALUES (?1, ?2, 'r1', ?3, ?4, ?5, 1000, 1, 'rev1', ?1, ?1, ?6, ?6, ?2, ?2, ?6, ?6, \
+                  1, 1, 2022, 200.0, 'flac', 'indexed', 'scan', 1, 'automatic')",
+                rusqlite::params![
+                    tid,
+                    alb,
+                    format!("/music/{tid}.flac"),
+                    format!("{tid}.flac"),
+                    format!("hash-{tid}"),
+                    ar,
+                ],
+            )?;
+            tx.execute(
+                "INSERT INTO local_track_artists (local_track_id, position, local_artist_id, role) \
+                 VALUES (?1, 0, ?2, 'main')",
+                rusqlite::params![tid, ar],
+            )?;
+            tx.execute(
+                "INSERT INTO library_sound_analyses \
+                 (local_track_id, analysis_version, stat_revision, model, outcome, vector, tags, \
+                  analysed_seconds, analysed_at, tags_indexed_version) \
+                 VALUES (?1, 1, 'rev1', 'MSD_musicnn', 'analysed', ?2, ?3, 180.0, 1000, 1)",
+                rusqlite::params![tid, vec_bytes(deg), &tags],
+            )?;
+        }
+        for alb in ["al_body_a1", "al_body_a2"] {
+            tx.execute(
+                "INSERT INTO library_user_albums (user_id, local_album_id, state, changed_at) \
+                 VALUES (?1, ?2, 'added', 1000)",
+                rusqlite::params![&ada_id, alb],
+            )?;
+        }
+        tx.execute(
+            "INSERT INTO library_user_albums (user_id, local_album_id, state, changed_at) \
+             VALUES (?1, 'al_body_b1', 'added', 1000)",
+            [&bob_id],
+        )?;
+        Ok(())
+    })
+    .await
+    .expect("seed sound hub body-id fixtures");
+
+    // 1. POST /api/v3/sound/map/inspect (default omitted view and explicit view=mine).
+    for payload in [
+        json!({"album_ids": ["al_body_a1", "al_body_a2"]}),
+        json!({"album_ids": ["al_body_a1", "al_body_a2"], "view": "mine"}),
+    ] {
+        let (status, body) = call(
+            &app,
+            &bob,
+            "POST",
+            "/api/v3/sound/map/inspect",
+            Some(payload.clone()),
+        )
+        .await;
+        assert_eq!(
+            status,
+            StatusCode::OK,
+            "B inspects A's albums under mine/default view: {body}"
+        );
+        assert_eq!(
+            body["albums"],
+            json!([]),
+            "B must not inspect A's albums: {body}"
+        );
+
+        let (status, body) = call(
+            &app,
+            &ada,
+            "POST",
+            "/api/v3/sound/map/inspect",
+            Some(payload),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "A inspects own albums: {body}");
+        assert_eq!(body["albums"].as_array().map(Vec::len), Some(2), "{body}");
+    }
+
+    // 2. POST /api/v3/sound/map/tracks (default omitted view and explicit view=mine).
+    for payload in [
+        json!({"album_ids": ["al_body_a1", "al_body_a2"]}),
+        json!({"album_ids": ["al_body_a1", "al_body_a2"], "view": "mine"}),
+    ] {
+        let (status, body) = call(
+            &app,
+            &bob,
+            "POST",
+            "/api/v3/sound/map/tracks",
+            Some(payload.clone()),
+        )
+        .await;
+        assert_eq!(
+            status,
+            StatusCode::OK,
+            "B fetches tracks for A's albums under mine/default view: {body}"
+        );
+        assert_eq!(
+            body["tracks"],
+            json!([]),
+            "B must not fetch A's tracks: {body}"
+        );
+
+        let (status, body) = call(
+            &app,
+            &ada,
+            "POST",
+            "/api/v3/sound/map/tracks",
+            Some(payload),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "A fetches own map tracks: {body}");
+        assert_eq!(body["tracks"].as_array().map(Vec::len), Some(2), "{body}");
+    }
+
+    // 3. POST /api/v3/sound/journey (foreign and mixed endpoints -> 404; own journey excludes B's track).
+    for payload in [
+        json!({"from_track_id": "t_body_a1", "to_track_id": "t_body_a2", "steps": 3}),
+        json!({"from_track_id": "t_body_a1", "to_track_id": "t_body_a2", "steps": 3, "view": "mine"}),
+        json!({"from_track_id": "t_body_b1", "to_track_id": "t_body_a2", "steps": 3}),
+        json!({"from_track_id": "t_body_b1", "to_track_id": "t_body_a2", "steps": 3, "view": "mine"}),
+    ] {
+        let (status, body) = call(&app, &bob, "POST", "/api/v3/sound/journey", Some(payload)).await;
+        assert_eq!(
+            status,
+            StatusCode::NOT_FOUND,
+            "B journey with A's track must 404: {body}"
+        );
+    }
+    let (status, body) = call(
+        &app,
+        &ada,
+        "POST",
+        "/api/v3/sound/journey",
+        Some(json!({"from_track_id": "t_body_a1", "to_track_id": "t_body_a2", "steps": 3, "view": "mine"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "A runs own journey: {body}");
+    let ada_steps = body["steps"].as_array().expect("steps");
+    assert!(
+        !ada_steps.iter().any(|s| s["track_id"] == "t_body_b1"),
+        "A's journey must not include B's private track as interior step: {body}"
+    );
+
+    // 4. POST /api/v3/sound/dj/picks (non-vacuous caller isolation: with `t_body_a2` unexcluded,
+    //    B receives only `t_body_b1`, A receives only `t_body_a2`, and foreign `anchor_track_id`
+    //    is neither returned nor hydrated into B's trace).
+    for payload in [
+        json!({"mode": "freeze", "current_track_id": "t_body_a1"}),
+        json!({"mode": "freeze", "current_track_id": "t_body_a1", "view": "mine"}),
+    ] {
+        let (status, body) = call(
+            &app,
+            &bob,
+            "POST",
+            "/api/v3/sound/dj/picks",
+            Some(payload.clone()),
+        )
+        .await;
+        assert_eq!(
+            status,
+            StatusCode::OK,
+            "B calls dj/picks freeze under mine/default view: {body}"
+        );
+        let bob_picked: Vec<&str> = body["picks"]
+            .as_array()
+            .expect("picks")
+            .iter()
+            .filter_map(|p| p["track"]["track_id"].as_str())
+            .collect();
+        assert_eq!(
+            bob_picked,
+            vec!["t_body_b1"],
+            "B must receive own track and never A's unexcluded t_body_a2: {body}"
+        );
+
+        let (status, body) =
+            call(&app, &ada, "POST", "/api/v3/sound/dj/picks", Some(payload)).await;
+        assert_eq!(
+            status,
+            StatusCode::OK,
+            "A calls dj/picks freeze under mine/default view: {body}"
+        );
+        let ada_picked: Vec<&str> = body["picks"]
+            .as_array()
+            .expect("picks")
+            .iter()
+            .filter_map(|p| p["track"]["track_id"].as_str())
+            .collect();
+        assert_eq!(
+            ada_picked,
+            vec!["t_body_a2"],
+            "A must receive own track and never B's t_body_b1: {body}"
+        );
+    }
+
+    for payload in [
+        json!({"mode": "freeze", "current_track_id": "t_body_a1", "anchor_track_id": "t_body_a2"}),
+        json!({"mode": "freeze", "current_track_id": "t_body_a1", "anchor_track_id": "t_body_a2", "view": "mine"}),
+    ] {
+        let (status, body) =
+            call(&app, &bob, "POST", "/api/v3/sound/dj/picks", Some(payload)).await;
+        assert_eq!(
+            status,
+            StatusCode::OK,
+            "B calls dj/picks freeze with A's anchor under mine/default view: {body}"
+        );
+        let picked: Vec<&str> = body["picks"]
+            .as_array()
+            .expect("picks")
+            .iter()
+            .filter_map(|p| p["track"]["track_id"].as_str())
+            .collect();
+        assert_eq!(
+            picked,
+            vec!["t_body_b1"],
+            "B must still receive own track and never A's tracks: {body}"
+        );
+        let trace = body["picks"][0]["trace"].as_str().unwrap_or("");
+        assert!(
+            !trace.contains("t_body_a2"),
+            "dj/picks trace must not hydrate A's private anchor title for B: {body}"
+        );
+    }
     app.stop().await;
 }
 

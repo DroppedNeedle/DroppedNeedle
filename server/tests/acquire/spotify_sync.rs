@@ -318,6 +318,10 @@ async fn spotify_sync_playlist_lifecycle_and_recovery() {
     rig.reset_phase().await;
     an_import_queued_before_sync_leaves_the_playlist_to_it(&rig, &ada).await;
     rig.reset_phase().await;
+    mid_fetch_sync_enable_leaves_playlist_to_sync(&rig, &ada).await;
+    rig.reset_phase().await;
+    replace_from_source_unless_commits_and_rolls_back_atomically(&rig, &ada).await;
+    rig.reset_phase().await;
     liked_songs_take_new_likes_at_the_top_from_the_first_page(&rig, &ada).await;
     rig.reset_phase().await;
     saved_albums_become_favorites_and_requests(&rig, &ada).await;
@@ -641,6 +645,290 @@ async fn an_import_queued_before_sync_leaves_the_playlist_to_it(rig: &Rig, ada: 
         )
         .unwrap();
     assert_eq!(kept, 3, "every song the playlist took is still kept");
+}
+
+/// Enabling sync while an import is parked mid-fetch (past the pre-fetch check,
+/// holding `spotify.import` in `running`) causes the import to detect `enabled`
+/// atomically inside `replace_tracks_unless_synced`, wake sync, and return
+/// without overwriting the playlist; the deferred sync pass then appends the
+/// new song while preserving the song removed on Spotify.
+async fn mid_fetch_sync_enable_leaves_playlist_to_sync(rig: &Rig, ada: &Login) {
+    rig.spotify
+        .set_playlist("sp-mid", "v1", vec![song(1), song(2)]);
+    let playlist_id = rig.import(ada, "sp-mid", 2).await;
+    assert_eq!(titles(&rig.app, &playlist_id), ["Song 1", "Song 2"]);
+    let kept_before: i64 = rig
+        .app
+        .db()
+        .query_row(
+            "SELECT COUNT(*) FROM catalog_playlist_source_songs WHERE playlist_id = ?1",
+            [&playlist_id],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(kept_before, 2);
+
+    // Spotify removes Song 1 and adds Song 3 while we gate the re-import fetch.
+    rig.spotify
+        .set_playlist("sp-mid", "v2", vec![song(2), song(3)]);
+    let (entered, release) = rig.spotify.gate_playlist_items("sp-mid");
+
+    let (status, body) = rig
+        .call(
+            ada,
+            "POST",
+            "/api/v3/acquire/spotify/playlists/sp-mid/import",
+            Some(json!({"name": "Road Trip"})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+
+    // Wait until the import is past the pre-fetch `left_to_sync` check and
+    // actively parked inside `/playlists/sp-mid/items`.
+    entered.notified().await;
+
+    // Enable sync while the import is mid-fetch; the initial sync pass runs,
+    // sees `import_waiting == true`, re-queues itself behind the running import,
+    // and finishes (`done > 0`).
+    let (status, body) = rig.switch(ada, &playlist_id, true).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    rig.app
+        .until("sync pass defers behind running import", || async {
+            (rig.passes(&playlist_id, "done") > 0
+                && rig.passes(&playlist_id, "running") == 0
+                && rig.passes(&playlist_id, "queued") > 0)
+                .then_some(())
+        })
+        .await;
+
+    // Reset `next_check_at` to a sentinel so we can assert `wake_in_tx` bumps it.
+    rig.app
+        .seed(format!(
+            "UPDATE acquire_playlist_syncs SET next_check_at = 1 \
+             WHERE playlist_id = '{playlist_id}'"
+        ))
+        .await;
+
+    let _ = release.send(());
+    rig.app
+        .until("mid-fetch import settles without replacing", || async {
+            (!rig.import_waiting(ada, "sp-mid")).then_some(())
+        })
+        .await;
+
+    assert_eq!(
+        titles(&rig.app, &playlist_id),
+        ["Song 1", "Song 2"],
+        "late import must not overwrite playlist after mid-fetch sync enable"
+    );
+    let next_check_at: i64 = rig
+        .app
+        .db()
+        .query_row(
+            "SELECT next_check_at FROM acquire_playlist_syncs WHERE playlist_id = ?1",
+            [&playlist_id],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert!(
+        next_check_at > 1,
+        "wake_in_tx must bump next_check_at (got {next_check_at})"
+    );
+    assert!(
+        rig.passes(&playlist_id, "queued") > 0,
+        "spotify.sync pass must remain queued"
+    );
+
+    // Clear the deferred 15s queued row so `rig.pass` wakes and runs immediately
+    // without sleeping or racing against a pre-claimed job.
+    rig.app
+        .seed(
+            "DELETE FROM durable_jobs \
+             WHERE kind = 'spotify.sync' AND state = 'queued'",
+        )
+        .await;
+    rig.pass(ada, "sp-mid", &playlist_id).await;
+
+    assert_eq!(
+        titles(&rig.app, &playlist_id),
+        ["Song 1", "Song 2", "Song 3"],
+        "sync preserved Song 1 and appended Song 3"
+    );
+    let kept_after: i64 = rig
+        .app
+        .db()
+        .query_row(
+            "SELECT COUNT(*) FROM catalog_playlist_source_songs WHERE playlist_id = ?1",
+            [&playlist_id],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(kept_after, 3, "every synced song is recorded");
+}
+
+/// Direct single-transaction commit, rollback, and ownership-first proof for
+/// `OwnedPlaylists::replace_from_source_unless`:
+/// - `Ok(true)`: commits closure writes in 1 transaction without touching playlist rows.
+/// - `Err(_)`: rolls back closure writes and leaves playlist rows unchanged.
+/// - Non-owner caller: returns `Ok(Some(Written::Missing))` without running `unless`.
+/// - `Ok(false)`: replaces playlist rows in 1 transaction.
+async fn replace_from_source_unless_commits_and_rolls_back_atomically(rig: &Rig, ada: &Login) {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    use droppedneedle_catalog::collections::store::PlaylistStore;
+    use droppedneedle_catalog::collections::store::playlists::{
+        NewEntry, SourceAlbum, SourceEntry, Written,
+    };
+    use droppedneedle_kernel::db::DbError;
+
+    const SENTINEL_COMMIT: i64 = 8_000_000_000_000;
+    const SENTINEL_ROLLBACK: i64 = 7_000_000_000_000;
+
+    #[derive(Debug)]
+    enum ProbeError {
+        Db(DbError),
+        Boom,
+    }
+    impl std::fmt::Display for ProbeError {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            match self {
+                Self::Db(err) => write!(f, "{err}"),
+                Self::Boom => write!(f, "probe boom"),
+            }
+        }
+    }
+    impl From<DbError> for ProbeError {
+        fn from(err: DbError) -> Self {
+            Self::Db(err)
+        }
+    }
+
+    rig.spotify
+        .set_playlist("sp-atom", "v1", vec![song(1), song(2)]);
+    let playlist_id = rig.import(ada, "sp-atom", 2).await;
+    // Far-future next_check_at keeps the background due tick idle during commit counting.
+    rig.app
+        .seed(format!(
+            "INSERT INTO acquire_playlist_syncs (playlist_id, enabled, whole_albums, \
+             enabled_at, next_check_at) VALUES ('{playlist_id}', 1, 0, 1, 9000000000000)"
+        ))
+        .await;
+
+    let collections_db = rig.app.state().catalog.collections.db.clone();
+    let playlists = PlaylistStore::new(collections_db.clone());
+    let commits = collections_db.commits();
+    let replacement = || {
+        vec![SourceEntry {
+            song_id: "sp-song-9".to_owned(),
+            album: SourceAlbum::default(),
+            entry: NewEntry {
+                track_name: "Song 9".to_owned(),
+                artist_name: "Aurora Current".to_owned(),
+                album_name: "Album 9".to_owned(),
+                source_type: "spotify".to_owned(),
+                ..NewEntry::default()
+            },
+        }]
+    };
+    let read_next_check = || -> i64 {
+        rig.app
+            .db()
+            .query_row(
+                "SELECT next_check_at FROM acquire_playlist_syncs WHERE playlist_id = ?1",
+                [&playlist_id],
+                |row| row.get(0),
+            )
+            .unwrap()
+    };
+
+    // Case A: `unless` writes and returns Ok(true) -> Ok(None), 1 commit, tracks untouched.
+    let before_a = *commits.borrow();
+    let pid_a = playlist_id.clone();
+    let out_a = playlists
+        .owned_by(&ada.user_id)
+        .replace_from_source_unless(&playlist_id, replacement(), move |tx, _now| {
+            tx.execute(
+                "UPDATE acquire_playlist_syncs SET next_check_at = ?1 WHERE playlist_id = ?2",
+                rusqlite::params![SENTINEL_COMMIT, &pid_a],
+            )
+            .map_err(DbError::from)?;
+            Ok::<bool, ProbeError>(true)
+        })
+        .await
+        .expect("case A succeeds");
+    assert!(out_a.is_none(), "unless=true must skip replace");
+    assert_eq!(titles(&rig.app, &playlist_id), ["Song 1", "Song 2"]);
+    assert_eq!(read_next_check(), SENTINEL_COMMIT);
+    assert!(
+        *commits.borrow() - before_a <= 1,
+        "case A must commit in at most 1 transaction"
+    );
+
+    // Case B: `unless` writes then returns Err -> rollback of closure write + tracks untouched.
+    let pid_b = playlist_id.clone();
+    let out_b = playlists
+        .owned_by(&ada.user_id)
+        .replace_from_source_unless(&playlist_id, replacement(), move |tx, _now| {
+            tx.execute(
+                "UPDATE acquire_playlist_syncs SET next_check_at = ?1 WHERE playlist_id = ?2",
+                rusqlite::params![SENTINEL_ROLLBACK, &pid_b],
+            )
+            .map_err(DbError::from)?;
+            Err::<bool, ProbeError>(ProbeError::Boom)
+        })
+        .await;
+    assert!(matches!(out_b, Err(ProbeError::Boom)));
+    assert_eq!(titles(&rig.app, &playlist_id), ["Song 1", "Song 2"]);
+    assert_eq!(
+        read_next_check(),
+        SENTINEL_COMMIT,
+        "failed unless closure must roll back its SQLite write"
+    );
+
+    // Case D: non-owner caller returns Ok(Some(Written::Missing)) without invoking `unless`.
+    let unless_ran = Arc::new(AtomicBool::new(false));
+    let ran_flag = Arc::clone(&unless_ran);
+    let pid_d = playlist_id.clone();
+    let out_d = playlists
+        .owned_by("not-ada-owner")
+        .replace_from_source_unless(&playlist_id, replacement(), move |tx, _now| {
+            ran_flag.store(true, Ordering::SeqCst);
+            tx.execute(
+                "UPDATE acquire_playlist_syncs SET next_check_at = ?1 WHERE playlist_id = ?2",
+                rusqlite::params![SENTINEL_ROLLBACK, &pid_d],
+            )
+            .map_err(DbError::from)?;
+            Ok::<bool, ProbeError>(true)
+        })
+        .await
+        .expect("case D returns Missing cleanly");
+    assert!(
+        matches!(out_d, Some(Written::Missing)),
+        "non-owner must get Written::Missing, got {out_d:?}"
+    );
+    assert!(
+        !unless_ran.load(Ordering::SeqCst),
+        "non-owner call must never invoke `unless`"
+    );
+    assert_eq!(read_next_check(), SENTINEL_COMMIT);
+    assert_eq!(titles(&rig.app, &playlist_id), ["Song 1", "Song 2"]);
+
+    // Case C: `unless` returns Ok(false) -> Ok(Some(Written::Done(()))), 1 commit, tracks replaced.
+    let before_c = *commits.borrow();
+    let out_c = playlists
+        .owned_by(&ada.user_id)
+        .replace_from_source_unless(&playlist_id, replacement(), |_tx, _now| {
+            Ok::<bool, ProbeError>(false)
+        })
+        .await
+        .expect("case C succeeds");
+    assert!(matches!(out_c, Some(Written::Done(()))));
+    assert_eq!(titles(&rig.app, &playlist_id), ["Song 9"]);
+    assert!(
+        *commits.borrow() - before_c <= 1,
+        "case C must commit in at most 1 transaction"
+    );
 }
 
 /// Liked Songs is read newest first, only to the first page holding a

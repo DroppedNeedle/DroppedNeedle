@@ -392,8 +392,9 @@ impl SpotifyImportService {
     /// A playlist whose sync was turned on after this import was queued is
     /// left to the sync: the replace would wipe what the sync recorded, so
     /// its pass is queued instead and nothing is written, the cover
-    /// included. That is checked first, to spare the reads, and again
-    /// right before the replace, which closes the window.
+    /// included. Sync is checked once before fetching to spare the reads,
+    /// and again atomically in the same write transaction as the replace,
+    /// so sync enablement can never race between check and overwrite.
     pub async fn populate_playlist(
         &self,
         user_id: &str,
@@ -435,12 +436,13 @@ impl SpotifyImportService {
             })
             .collect();
         let written = rows.len();
-        if self.left_to_sync(playlist_id).await? {
+        if !self
+            .playlists
+            .replace_tracks_unless_synced(user_id, playlist_id, &rows, &self.syncs)
+            .await?
+        {
             return Ok(0);
         }
-        self.playlists
-            .replace_tracks(user_id, playlist_id, &rows)
-            .await?;
         if let Some(info) = &info
             && let CoverOutcome::Skipped(reason) = self
                 .persist_cover(user_id, spotify_playlist_id, playlist_id, info)

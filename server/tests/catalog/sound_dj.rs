@@ -634,10 +634,17 @@ async fn scout_respects_may_play_and_feedback() {
                 rusqlite::params![&ada_id, alb],
             )?;
         }
-        // restricted owns ONLY al_seed.
+        // restricted owns ONLY al_seed, plus a pending 'asked' request on al_srv_fb
+        // so one fixture covers all 4 places: yours (al_seed), waiting (al_srv_fb),
+        // on_server+MAY_PLAY (al_srv_pl), and on_server unplayable (al_srv_ok).
         tx.execute(
             "INSERT INTO library_user_albums (user_id, local_album_id, state, changed_at) \
              VALUES (?1, 'al_seed', 'added', 1000)",
+            [&restricted_id],
+        )?;
+        tx.execute(
+            "INSERT INTO library_user_albums (user_id, local_album_id, state, changed_at) \
+             VALUES (?1, 'al_srv_fb', 'asked', 1000)",
             [&restricted_id],
         )?;
         // whole_u removed al_srv_ok, al_srv_fb, al_srv_pl.
@@ -1343,6 +1350,475 @@ async fn scout_respects_may_play_and_feedback() {
     assert_eq!(body["seed"]["track_id"], json!("t_smooth"), "{body}");
     assert_eq!(body["seed"]["title"], json!("Smooth Song"), "{body}");
     assert_eq!(body["seed"]["art_missing"], json!(true), "{body}");
+
+    // 11c. Sound Hub LibraryMode::Own & MAY_PLAY isolation across all 7 remaining routes.
+    // Route 1: GET /api/v3/sound/map (view=mine, view=server, and Whole-mode removed exclusion).
+    let (status, body) = api(
+        &app,
+        &restricted.authorization,
+        "GET",
+        "/api/v3/sound/map?view=mine",
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let r_map_mine: Vec<&str> = body["album_ids"]
+        .as_array()
+        .expect("album_ids")
+        .iter()
+        .filter_map(Value::as_str)
+        .collect();
+    assert_eq!(
+        r_map_mine,
+        vec!["al_seed"],
+        "restricted view=mine map must exclude asked, unowned, and Ada's albums: {body}"
+    );
+
+    let (status, body) = api(
+        &app,
+        &restricted.authorization,
+        "GET",
+        "/api/v3/sound/map?view=server",
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let r_map_server: Vec<&str> = body["album_ids"]
+        .as_array()
+        .expect("album_ids")
+        .iter()
+        .filter_map(Value::as_str)
+        .collect();
+    for expected in ["al_seed", "al_srv_fb", "al_srv_ok", "al_srv_pl"] {
+        assert!(
+            r_map_server.contains(&expected),
+            "restricted view=server map missing {expected}: {body}"
+        );
+    }
+
+    let (status, body) = api(
+        &app,
+        &whole_u.authorization,
+        "GET",
+        "/api/v3/sound/map?view=mine",
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let w_map_mine: Vec<&str> = body["album_ids"]
+        .as_array()
+        .expect("album_ids")
+        .iter()
+        .filter_map(Value::as_str)
+        .collect();
+    assert!(w_map_mine.contains(&"al_seed") && w_map_mine.contains(&"al_smooth"));
+    for removed in ["al_srv_ok", "al_srv_fb", "al_srv_pl"] {
+        assert!(
+            !w_map_mine.contains(&removed),
+            "whole_u view=mine map leaked removed album {removed}: {body}"
+        );
+    }
+
+    // Route 2: POST /api/v3/sound/map/inspect (view=mine isolation + view=server MAY_PLAY gate).
+    let (status, body) = api(
+        &app,
+        &restricted.authorization,
+        "POST",
+        "/api/v3/sound/map/inspect",
+        Some(json!({
+            "album_ids": ["al_seed", "al_srv_fb", "al_srv_ok", "al_srv_pl", "al_smooth"],
+            "view": "mine"
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let r_insp_mine = body["albums"].as_array().expect("albums");
+    assert_eq!(r_insp_mine.len(), 1, "{body}");
+    assert_eq!(r_insp_mine[0]["album_id"], json!("al_seed"));
+    assert_eq!(r_insp_mine[0]["place"], json!("yours"));
+    assert_eq!(r_insp_mine[0]["playable"], json!(true));
+
+    let (status, body) = api(
+        &app,
+        &restricted.authorization,
+        "POST",
+        "/api/v3/sound/map/inspect",
+        Some(json!({
+            "album_ids": ["al_seed", "al_srv_fb", "al_srv_ok", "al_srv_pl"],
+            "view": "server"
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let r_insp_srv: Vec<(&str, &str, bool)> = body["albums"]
+        .as_array()
+        .expect("albums")
+        .iter()
+        .map(|a| {
+            (
+                a["album_id"].as_str().expect("album_id"),
+                a["place"].as_str().expect("place"),
+                a["playable"].as_bool().expect("playable"),
+            )
+        })
+        .collect();
+    assert_eq!(
+        r_insp_srv,
+        vec![
+            ("al_seed", "yours", true),
+            ("al_srv_fb", "waiting", false),
+            ("al_srv_ok", "on_server", false),
+            ("al_srv_pl", "on_server", true),
+        ],
+        "restricted map/inspect view=server must enforce MAY_PLAY: {body}"
+    );
+
+    // Route 3: POST /api/v3/sound/map/tracks (view=mine isolation + view=server MAY_PLAY gate).
+    let (status, body) = api(
+        &app,
+        &restricted.authorization,
+        "POST",
+        "/api/v3/sound/map/tracks",
+        Some(json!({
+            "album_ids": ["al_seed", "al_srv_fb", "al_srv_ok", "al_srv_pl", "al_smooth"],
+            "view": "mine",
+            "limit": 20
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let r_mt_mine: Vec<&str> = body["tracks"]
+        .as_array()
+        .expect("tracks")
+        .iter()
+        .filter_map(|t| t["track_id"].as_str())
+        .collect();
+    assert_eq!(r_mt_mine, vec!["t_seed"], "{body}");
+
+    let (status, body) = api(
+        &app,
+        &restricted.authorization,
+        "POST",
+        "/api/v3/sound/map/tracks",
+        Some(json!({
+            "album_ids": ["al_seed", "al_srv_fb", "al_srv_ok", "al_srv_pl"],
+            "view": "server",
+            "limit": 20
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let mut r_mt_srv: Vec<(&str, &str, bool)> = body["tracks"]
+        .as_array()
+        .expect("tracks")
+        .iter()
+        .map(|t| {
+            (
+                t["track_id"].as_str().expect("track_id"),
+                t["place"].as_str().expect("place"),
+                t["playable"].as_bool().expect("playable"),
+            )
+        })
+        .collect();
+    r_mt_srv.sort_by_key(|(id, _, _)| *id);
+    assert_eq!(
+        r_mt_srv,
+        vec![
+            ("t_seed", "yours", true),
+            ("t_srv_fb", "waiting", false),
+            ("t_srv_ok", "on_server", false),
+            ("t_srv_pl", "on_server", true),
+        ],
+        "restricted map/tracks view=server must enforce MAY_PLAY: {body}"
+    );
+
+    // Route 4: POST /api/v3/sound/journey (view=mine rejects unowned/asked endpoints with 404;
+    // view=server annotates every step with accurate place and MAY_PLAY playable).
+    for (from_id, to_id) in [
+        ("t_seed", "t_srv_ok"),
+        ("t_srv_fb", "t_seed"),
+        ("t_srv_pl", "t_far"),
+    ] {
+        let (status, body) = api(
+            &app,
+            &restricted.authorization,
+            "POST",
+            "/api/v3/sound/journey",
+            Some(json!({
+                "from_track_id": from_id,
+                "to_track_id": to_id,
+                "steps": 3,
+                "view": "mine"
+            })),
+        )
+        .await;
+        assert_eq!(
+            status,
+            StatusCode::NOT_FOUND,
+            "restricted journey view=mine must reject ({from_id} -> {to_id}): {body}"
+        );
+    }
+
+    for (from_id, to_id, expected_start, expected_end) in [
+        ("t_seed", "t_srv_ok", ("yours", true), ("on_server", false)),
+        (
+            "t_srv_fb",
+            "t_srv_pl",
+            ("waiting", false),
+            ("on_server", true),
+        ),
+    ] {
+        let (status, body) = api(
+            &app,
+            &restricted.authorization,
+            "POST",
+            "/api/v3/sound/journey",
+            Some(json!({
+                "from_track_id": from_id,
+                "to_track_id": to_id,
+                "steps": 3,
+                "view": "server"
+            })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let j_steps = body["steps"].as_array().expect("steps");
+        assert!(j_steps.len() >= 2, "{body}");
+        assert_eq!(j_steps[0]["track_id"], json!(from_id));
+        assert_eq!(
+            (
+                j_steps[0]["place"].as_str().expect("place"),
+                j_steps[0]["playable"].as_bool().expect("playable"),
+            ),
+            expected_start,
+            "{body}"
+        );
+        let last = j_steps.last().expect("last step");
+        assert_eq!(last["track_id"], json!(to_id));
+        assert_eq!(
+            (
+                last["place"].as_str().expect("place"),
+                last["playable"].as_bool().expect("playable"),
+            ),
+            expected_end,
+            "{body}"
+        );
+        for step in j_steps {
+            let tid = step["track_id"].as_str().expect("track_id");
+            let place = step["place"].as_str().expect("place");
+            let playable = step["playable"].as_bool().expect("playable");
+            let expected_playable = place == "yours" || tid == "t_srv_pl";
+            assert_eq!(
+                playable, expected_playable,
+                "journey step {tid} ({place}) violated MAY_PLAY: {body}"
+            );
+            if tid == "t_srv_fb" {
+                assert_eq!(place, "waiting", "{body}");
+            }
+        }
+    }
+
+    // Route 5: GET /api/v3/sound/tags (view=mine counts only added albums; zero count on unowned tags).
+    let (status, body) = api(
+        &app,
+        &restricted.authorization,
+        "GET",
+        "/api/v3/sound/tags?view=mine",
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["total_analysed_tracks"], json!(1), "{body}");
+    assert_eq!(body["matching_tracks"], json!(1), "{body}");
+    let tag_count_in = |resp: &Value, slug: &str| -> u64 {
+        resp["tags"]
+            .as_array()
+            .expect("tags")
+            .iter()
+            .find(|t| t["slug"] == slug)
+            .and_then(|t| t["count"].as_u64())
+            .expect("tag slug present")
+    };
+    assert_eq!(tag_count_in(&body, "ambient"), 1, "{body}");
+    assert_eq!(tag_count_in(&body, "electronic"), 1, "{body}");
+    assert_eq!(
+        tag_count_in(&body, "acoustic"),
+        0,
+        "restricted view=mine must not count unowned acoustic tracks: {body}"
+    );
+    assert_eq!(
+        tag_count_in(&body, "mellow"),
+        0,
+        "restricted view=mine must not count unowned mellow tracks: {body}"
+    );
+
+    let (status, body) = api(
+        &app,
+        &restricted.authorization,
+        "GET",
+        "/api/v3/sound/tags?view=mine&selected=ambient",
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["total_analysed_tracks"], json!(1), "{body}");
+    assert_eq!(body["matching_tracks"], json!(1), "{body}");
+
+    let (status, body) = api(
+        &app,
+        &restricted.authorization,
+        "GET",
+        "/api/v3/sound/tags?view=server",
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(
+        body["total_analysed_tracks"].as_u64().unwrap_or(0) >= 15,
+        "{body}"
+    );
+    assert!(tag_count_in(&body, "acoustic") > 0, "{body}");
+    assert!(tag_count_in(&body, "mellow") > 0, "{body}");
+
+    // Route 6: GET /api/v3/sound/tags/tracks (view=mine isolation + view=server MAY_PLAY).
+    let (status, body) = api(
+        &app,
+        &restricted.authorization,
+        "GET",
+        "/api/v3/sound/tags/tracks?tags=ambient&view=mine&limit=20",
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let r_tt_mine: Vec<&str> = body["tracks"]
+        .as_array()
+        .expect("tracks")
+        .iter()
+        .filter_map(|t| t["track_id"].as_str())
+        .collect();
+    assert_eq!(r_tt_mine, vec!["t_seed"], "{body}");
+
+    let (status, body) = api(
+        &app,
+        &restricted.authorization,
+        "GET",
+        "/api/v3/sound/tags/tracks?tags=ambient&view=server&limit=20",
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let r_tt_srv: std::collections::HashMap<&str, (&str, bool)> = body["tracks"]
+        .as_array()
+        .expect("tracks")
+        .iter()
+        .map(|t| {
+            (
+                t["track_id"].as_str().expect("track_id"),
+                (
+                    t["place"].as_str().expect("place"),
+                    t["playable"].as_bool().expect("playable"),
+                ),
+            )
+        })
+        .collect();
+    assert_eq!(r_tt_srv.get("t_seed"), Some(&("yours", true)), "{body}");
+    assert_eq!(
+        r_tt_srv.get("t_srv_fb"),
+        Some(&("waiting", false)),
+        "{body}"
+    );
+    assert_eq!(
+        r_tt_srv.get("t_srv_ok"),
+        Some(&("on_server", false)),
+        "{body}"
+    );
+    assert_eq!(
+        r_tt_srv.get("t_srv_pl"),
+        Some(&("on_server", true)),
+        "{body}"
+    );
+
+    // Route 7: GET /api/v3/library/albums/{id}/similar-by-ear (view=mine excludes asked/unowned/Ada
+    // while returning caller's own matching albums; view=server is fail-closed via is_playable_in_library).
+    for target in ["al_seed", "al_unm1"] {
+        let (status, body) = api(
+            &app,
+            &restricted.authorization,
+            "GET",
+            &format!("/api/v3/library/albums/{target}/similar-by-ear?view=mine&limit=10"),
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(
+            body["albums"].as_array().map(Vec::len),
+            Some(0),
+            "restricted similar-by-ear view=mine for {target} leaked unowned album: {body}"
+        );
+    }
+
+    let (status, body) = api(
+        &app,
+        &restricted.authorization,
+        "GET",
+        "/api/v3/library/albums/al_smooth/similar-by-ear?view=mine&limit=10",
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let r_sbe_mine: Vec<&str> = body["albums"]
+        .as_array()
+        .expect("albums")
+        .iter()
+        .filter_map(|a| a["album_id"].as_str())
+        .collect();
+    assert_eq!(
+        r_sbe_mine,
+        vec!["al_seed"],
+        "restricted similar-by-ear view=mine for al_smooth must return only al_seed and exclude asked/unowned albums: {body}"
+    );
+    assert_eq!(body["albums"][0]["place"], json!("yours"), "{body}");
+    assert_eq!(body["albums"][0]["playable"], json!(true), "{body}");
+
+    let (status, body) = api(
+        &app,
+        &restricted.authorization,
+        "GET",
+        "/api/v3/library/albums/al_smooth/similar-by-ear?view=server&limit=10",
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let r_sbe_srv: std::collections::HashMap<&str, (&str, bool)> = body["albums"]
+        .as_array()
+        .expect("albums")
+        .iter()
+        .map(|a| {
+            (
+                a["album_id"].as_str().expect("album_id"),
+                (
+                    a["place"].as_str().expect("place"),
+                    a["playable"].as_bool().expect("playable"),
+                ),
+            )
+        })
+        .collect();
+    assert_eq!(r_sbe_srv.get("al_seed"), Some(&("yours", true)), "{body}");
+    assert_eq!(
+        r_sbe_srv.get("al_srv_fb"),
+        Some(&("waiting", false)),
+        "{body}"
+    );
+    assert_eq!(
+        r_sbe_srv.get("al_srv_ok"),
+        Some(&("on_server", false)),
+        "{body}"
+    );
+    assert_eq!(
+        r_sbe_srv.get("al_srv_pl"),
+        Some(&("on_server", false)),
+        "similar-by-ear view=server must remain fail-closed without sample-track MAY_PLAY: {body}"
+    );
 
     // 12. GET /api/v3/sound/clock is strictly read-only (0 SQLite writes/commits,
     //     0 discover.mixes jobs enqueued), S2-5 isolated, and does not duplicate tracks in slots[].

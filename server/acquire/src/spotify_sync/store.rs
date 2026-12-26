@@ -70,6 +70,29 @@ pub(super) fn enqueue(
     Ok(())
 }
 
+/// Queue playlist `playlist_id`'s pass now on `tx`, while its sync is on.
+/// Answers whether it is on.
+fn wake_tx(
+    tx: &Transaction,
+    queue: &JobQueue,
+    playlist_id: &str,
+    now: i64,
+) -> Result<bool, JobError> {
+    let on = tx
+        .query_row(
+            sql::SYNC_ROW.text(),
+            params![playlist_id],
+            sql::SyncColumns::read,
+        )
+        .optional()?
+        .is_some_and(|row| row.enabled);
+    if on {
+        tx.execute(sql::SET_NEXT_CHECK.text(), params![playlist_id, now])?;
+        enqueue(queue, tx, playlist_id)?;
+    }
+    Ok(on)
+}
+
 /// The sync rows and the queue their passes run on.
 #[derive(Clone)]
 pub struct SyncStore {
@@ -223,21 +246,20 @@ impl SyncStore {
         let (playlist_id, now, queue) = (playlist_id.to_owned(), self.now_ms(), self.queue.clone());
         self.db
             .write(Lane::Foreground, "spotify_sync.wake", move |tx| {
-                let on = tx
-                    .query_row(
-                        sql::SYNC_ROW.text(),
-                        params![playlist_id],
-                        sql::SyncColumns::read,
-                    )
-                    .optional()?
-                    .is_some_and(|row| row.enabled);
-                if on {
-                    tx.execute(sql::SET_NEXT_CHECK.text(), params![playlist_id, now])?;
-                    enqueue(&queue, tx, &playlist_id)?;
-                }
-                Ok(on)
+                wake_tx(tx, &queue, &playlist_id, now)
             })
             .await
+    }
+
+    /// Queue playlist `playlist_id`'s pass now on the caller's write
+    /// transaction, while its sync is on. Answers whether it is on.
+    pub(crate) fn wake_in_tx(
+        &self,
+        tx: &Transaction,
+        playlist_id: &str,
+        now: i64,
+    ) -> Result<bool, JobError> {
+        wake_tx(tx, &self.queue, playlist_id, now)
     }
 
     /// Queue a pass now for each of user `user_id`'s syncs that failed for

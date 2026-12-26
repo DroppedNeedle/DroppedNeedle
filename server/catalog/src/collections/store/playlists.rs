@@ -34,7 +34,7 @@ use super::listed::hold_listed_albums;
 use crate::local::view::playable::refuses_entries;
 use crate::local::view::{LibraryView, places_in_order};
 use droppedneedle_auth::users::roles::Admin;
-use droppedneedle_kernel::db::{DbError, fold_text};
+use droppedneedle_kernel::db::{DbError, Lane, fold_text};
 use droppedneedle_kernel::entry_cover::entry_cover;
 use droppedneedle_kernel::jobs::queue::JobQueue;
 
@@ -976,6 +976,23 @@ fn insert_source_entries(
     }
     hold_listed_albums(tx, playlist_id, &added, now)?;
     Ok(added)
+}
+
+fn replace_from_source_on(
+    tx: &Transaction,
+    user_id: &str,
+    playlist_id: &str,
+    songs: &[SourceEntry],
+    now: i64,
+) -> Result<Written<()>, DbError> {
+    if !touch(tx, playlist_id, user_id, now)? {
+        return Ok(Written::Missing);
+    }
+    tx.execute(sql::CLEAR_SOURCE_SONGS.text(), params![playlist_id])?;
+    tx.execute(sql::CLEAR_ENTRIES.text(), params![playlist_id])?;
+    let songs: Vec<&SourceEntry> = songs.iter().collect();
+    insert_source_entries(tx, playlist_id, None, &songs, now)?;
+    Ok(Written::Done(()))
 }
 
 /// Insert `entries` at `position` (clamped; None appends) and renumber.
@@ -2483,15 +2500,49 @@ impl OwnedPlaylists<'_> {
         self.store
             .db
             .write("playlists.replace_from_source", move |tx| {
-                if !touch(tx, &playlist_id, &user_id, now)? {
-                    return Ok(Written::Missing);
-                }
-                tx.execute(sql::CLEAR_SOURCE_SONGS.text(), params![playlist_id])?;
-                tx.execute(sql::CLEAR_ENTRIES.text(), params![playlist_id])?;
-                let songs: Vec<&SourceEntry> = songs.iter().collect();
-                insert_source_entries(tx, &playlist_id, None, &songs, now)?;
-                Ok(Written::Done(()))
+                replace_from_source_on(tx, &user_id, &playlist_id, &songs, now)
             })
+            .await
+    }
+
+    /// Replace every entry with `songs` unless `unless` reports on the same
+    /// `Lane::Foreground` write transaction that another owner took over
+    /// (for example, live sync was enabled while the import fetched).
+    /// Checks playlist ownership (`owns`, covering non-owner, missing, and
+    /// app-kept playlists) first and returns `Ok(Some(Written::Missing))`
+    /// without invoking `unless` when the caller does not own it.
+    /// Returns `Ok(None)` when `unless` returned `true`, committing whatever
+    /// `unless` wrote while leaving playlist rows untouched.
+    pub async fn replace_from_source_unless<F, E>(
+        &self,
+        playlist_id: &str,
+        songs: Vec<SourceEntry>,
+        unless: F,
+    ) -> Result<Option<Written<()>>, E>
+    where
+        F: FnOnce(&Transaction, i64) -> Result<bool, E> + Send + 'static,
+        E: From<DbError> + std::fmt::Display + Send + 'static,
+    {
+        let (user_id, playlist_id) = (self.user_id.to_owned(), playlist_id.to_owned());
+        let now = self.store.db.now_ms();
+        self.store
+            .db
+            .database()
+            .write(
+                Lane::Foreground,
+                "playlists.replace_from_source",
+                move |tx| {
+                    if !owns(tx, &playlist_id, &user_id).map_err(DbError::from)? {
+                        return Ok(Some(Written::Missing));
+                    }
+                    if unless(tx, now)? {
+                        return Ok(None);
+                    }
+                    replace_from_source_on(tx, &user_id, &playlist_id, &songs, now)
+                        .map(Some)
+                        .map_err(E::from)
+                },
+            )
             .await
     }
 

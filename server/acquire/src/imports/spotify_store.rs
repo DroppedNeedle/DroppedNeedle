@@ -23,6 +23,7 @@ use super::spotify_client::SpotifyError;
 use super::spotify_oauth::{PendingAuth, STATE_TTL_SECS, SpotifyConnection};
 use super::sql;
 use crate::db::AcquireDb;
+use crate::spotify_sync::store::SyncStore;
 use droppedneedle_auth::sqlite::UserConnections;
 use droppedneedle_auth::times::{parse_iso, to_iso};
 use droppedneedle_catalog::collections::db::StoreError;
@@ -32,6 +33,7 @@ use droppedneedle_catalog::collections::store::playlists::{
 };
 use droppedneedle_kernel::clock::Clock;
 use droppedneedle_kernel::db::DbError;
+use droppedneedle_kernel::jobs::queue::JobError;
 use droppedneedle_kernel::runtime_config::crypto::Crypto;
 
 /// The `user_connections.service` tag for Spotify links.
@@ -333,7 +335,7 @@ impl CollectionsPlaylistBridge {
         tracks: &[ImportedTrack],
     ) -> Result<(), SpotifyError> {
         let songs = tracks.iter().map(source_entry).collect();
-        match self
+        let written = self
             .playlists
             .owned_by(user_id)
             .replace_from_source(playlist_id, songs)
@@ -341,7 +343,55 @@ impl CollectionsPlaylistBridge {
             .map_err(|error| match error {
                 StoreError::Busy(_) => SpotifyError::Busy,
                 other => SpotifyError::Store(other.to_string()),
-            })? {
+            })?;
+        self.finish_replace(user_id, playlist_id, written).await
+    }
+
+    /// Replace every row on `playlist_id` with `tracks` unless live sync is
+    /// already enabled, checking sync and waking its pass in the exact same
+    /// `Lane::Foreground` transaction. Returns `Ok(false)` when sync took
+    /// ownership and no playlist rows were changed, or `Ok(true)` once the
+    /// rows were replaced (followed by best-effort library linking).
+    pub async fn replace_tracks_unless_synced(
+        &self,
+        user_id: &str,
+        playlist_id: &str,
+        tracks: &[ImportedTrack],
+        syncs: &SyncStore,
+    ) -> Result<bool, SpotifyError> {
+        let songs = tracks.iter().map(source_entry).collect();
+        let syncs = syncs.clone();
+        let pid = playlist_id.to_owned();
+        let outcome = self
+            .playlists
+            .owned_by(user_id)
+            .replace_from_source_unless(playlist_id, songs, move |tx, now| {
+                syncs.wake_in_tx(tx, &pid, now)
+            })
+            .await
+            .map_err(|error: JobError| {
+                if error.is_busy() {
+                    SpotifyError::Busy
+                } else {
+                    SpotifyError::Store(error.to_string())
+                }
+            })?;
+        match outcome {
+            None => Ok(false),
+            Some(written) => {
+                self.finish_replace(user_id, playlist_id, written).await?;
+                Ok(true)
+            }
+        }
+    }
+
+    async fn finish_replace(
+        &self,
+        user_id: &str,
+        playlist_id: &str,
+        written: Written<()>,
+    ) -> Result<(), SpotifyError> {
+        match written {
             Written::Done(()) => {
                 // Best effort: the rows are in, and opening the playlist links again.
                 if let Err(error) = self
