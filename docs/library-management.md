@@ -25,6 +25,8 @@ The **Organize** tab opens directly on your library's live status. A band at the
 
 The line under the card says what the next run covers, such as "This run: Whole library · each folder's rules". Use **Change** to narrow it to one library folder, run every folder under one rule set instead of **Each folder's rules**, or include albums already organized under the current rules. A run covers only folders DroppedNeedle organizes: folders left alone are marked in the folder list and can't be picked, and while every folder is left alone the run buttons wait until you turn one on in **Rules**.
 
+Library Management can organize and measure ReplayGain for up to 1,000 files per album. For larger albums, split the album into smaller ones before rebuilding the review.
+
 From live status you have three ways to run:
 
 - **Try it on 5 albums**: organizes 5 ready albums straight away under the same safety gates as automatic management so you can check the results in your player first, with one-click **Undo** right on the banner before organizing the rest.
