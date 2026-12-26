@@ -233,7 +233,11 @@ async fn check_watch(
     summary: &mut WantedSummary,
 ) -> Result<Checked, RequestsError> {
     let at = epoch(now);
-    if deps.library.contains(&watch.key).await {
+    let satisfied = match watch.kind {
+        WatchKind::Missing => deps.library.contains(&watch.key).await,
+        WatchKind::Partial => deps.library.is_complete(&watch.key).await,
+    };
+    if satisfied {
         let fulfilled = deps
             .ledger
             .settle_in_library(&watch.key, WatchOutcome::InLibrary, at)
@@ -269,10 +273,15 @@ async fn check_watch(
     let request = deps.ledger.get(RequestKind::Album, &watch.key).await?;
     let (target, plan) = deps.targets.watched(watch, request.as_ref()).await;
     if target.tracklist_unread {
-        // No copy could be judged, so none is searched for.
-        tracing::debug!(key = %watch.key, "wanted check waits for MusicBrainz");
+        // No copy could be judged, so none is searched for. Record the error
+        // outcome and postpone without inflating check_count or quiet_streak.
+        tracing::warn!(
+            key = %watch.key,
+            "wanted check could not read MusicBrainz tracklist; postponing"
+        );
         let next = at + UNREAD_RETRY.as_secs();
-        deps.watches.postpone(&watch.key, next, None).await?;
+        deps.watches.postpone_error(&watch.key, next, at).await?;
+        summary.errors += 1;
         return Ok(Checked::Yes);
     }
     let ordered: Vec<_> = in_try_order(&sources, &config.source_order)
@@ -535,7 +544,6 @@ async fn enrol_watches(now: i64, settings: &WantedSettings, deps: &WantedDeps) -
             continue;
         }
         let keys: Vec<String> = rows.iter().map(|row| row.key.clone()).collect();
-        let owned = deps.library.owned_set(&keys).await;
         let task_ids: Vec<String> = rows.iter().filter_map(|row| row.task_id.clone()).collect();
         let tasks = match deps.downloads.tasks_by_ids(&task_ids).await {
             Ok(tasks) => Some(tasks),
@@ -551,13 +559,11 @@ async fn enrol_watches(now: i64, settings: &WantedSettings, deps: &WantedDeps) -
                 continue;
             }
         };
+        let mut candidates = Vec::new();
         for row in rows {
             let Some(user_id) = row.user_id.clone().filter(|user| !user.is_empty()) else {
                 continue;
             };
-            if owned.contains(&row.key) {
-                continue;
-            }
             if let Some(task_id) = row.task_id.as_deref() {
                 let Some(tasks) = tasks.as_ref() else {
                     continue;
@@ -573,6 +579,23 @@ async fn enrol_watches(now: i64, settings: &WantedSettings, deps: &WantedDeps) -
                 Some(watch) if watch.state != WatchState::Fulfilled => continue,
                 existing => existing.and_then(|watch| watch.first_release_date.clone()),
             };
+            candidates.push((row, user_id, stored));
+        }
+        if candidates.is_empty() {
+            continue;
+        }
+        let candidate_keys: Vec<String> = candidates
+            .iter()
+            .map(|(row, _, _)| row.key.clone())
+            .collect();
+        let satisfied = match kind {
+            WatchKind::Missing => deps.library.owned_set(&candidate_keys).await,
+            WatchKind::Partial => deps.library.complete_set(&candidate_keys).await,
+        };
+        for (row, user_id, stored) in candidates {
+            if satisfied.contains(&row.key) {
+                continue;
+            }
             let date = watch_date(&deps.targets, &row.key, stored.as_deref(), row.year).await;
             let watch = WantedWatch {
                 key: row.key.clone(),

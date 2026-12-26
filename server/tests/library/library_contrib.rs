@@ -2294,3 +2294,312 @@ async fn get_contribution_requires_curator_and_trusted_origin() {
     );
     proxied.stop().await;
 }
+
+/// Slow MusicBrainz backlogs past the default 10-minute job timeout complete
+/// under `SPEC`'s generous `run_timeout`, and a permanently hung verification
+/// transitions the draft cleanly to retry/review instead of stranding
+/// `verifying`.
+#[tokio::test(start_paused = true)]
+async fn worker_timeout_does_not_strand_verifying() {
+    use std::time::Duration;
+
+    use contrib::worker::MAX_AUTOMATIC_WINDOW_SECONDS;
+    use droppedneedle_kernel::jobs::queue::{Handlers, start_runners};
+    use droppedneedle_kernel::jobs::{CancellationToken, Supervisor};
+
+    struct DelayedMusicBrainz {
+        delay: Duration,
+        answer: Option<MusicBrainzVerifiedRelease>,
+        started: Arc<tokio::sync::Notify>,
+    }
+
+    impl MusicBrainzContrib for DelayedMusicBrainz {
+        fn get_release_for_verification<'a>(
+            &'a self,
+            _release_mbid: &'a str,
+            _priority: RequestPriority,
+            _bypass_cache: bool,
+        ) -> BoxFuture<'a, Result<Option<MusicBrainzVerifiedRelease>, ProviderFailure>> {
+            let delay = self.delay;
+            let answer = self.answer.clone();
+            let started = Arc::clone(&self.started);
+            Box::pin(async move {
+                started.notify_one();
+                if delay == Duration::MAX {
+                    std::future::pending::<()>().await;
+                } else {
+                    tokio::time::sleep(delay).await;
+                }
+                Ok(answer)
+            })
+        }
+
+        fn resolve_url<'a>(
+            &'a self,
+            _url: &'a str,
+            _relation: UrlRelation,
+            _priority: RequestPriority,
+            _bypass_cache: bool,
+        ) -> BoxFuture<'a, Result<MusicBrainzUrlResolution, ContribError>> {
+            Box::pin(async { Ok(MusicBrainzUrlResolution::default()) })
+        }
+
+        fn search_duplicate_releases<'a>(
+            &'a self,
+            _facts: &'a DuplicateSearchFacts,
+            _limit: usize,
+            _priority: RequestPriority,
+        ) -> BoxFuture<'a, Result<Vec<MusicBrainzVerifiedRelease>, ContribError>> {
+            Box::pin(async { Ok(Vec::new()) })
+        }
+    }
+
+    // 1. Slow 12-minute MusicBrainz response succeeds under SPEC's generous
+    //    run_timeout instead of getting hard-aborted at the 10-minute default.
+    let slow_rig = Rig::new();
+    let slow_verifying = to_verifying(&slow_rig).await;
+    let slow_started = Arc::new(tokio::sync::Notify::new());
+    let slow_worker = Arc::new(VerificationWorker::new(
+        slow_rig.service.clone(),
+        Arc::new(DelayedMusicBrainz {
+            delay: Duration::from_secs(12 * 60),
+            answer: Some(verified_release(MBID_RELEASE, MBID_GROUP)),
+            started: Arc::clone(&slow_started),
+        }),
+    ));
+    let supervisor = Supervisor::new(Arc::new(slow_rig.clock.clone()), CancellationToken::new());
+    start_runners(
+        slow_rig.store.queue(),
+        &supervisor,
+        Handlers::default().with(SPEC, slow_worker.handler()),
+    )
+    .expect("runner starts");
+    slow_started.notified().await;
+    for _ in 0..20 {
+        tokio::time::advance(Duration::from_secs(60)).await;
+        let state = slow_rig
+            .service
+            .get(&slow_verifying.id)
+            .await
+            .unwrap()
+            .state;
+        if state != ContributionState::Verifying {
+            break;
+        }
+    }
+    for _ in 0..64 {
+        let state = slow_rig
+            .service
+            .get(&slow_verifying.id)
+            .await
+            .unwrap()
+            .state;
+        if state != ContributionState::Verifying {
+            break;
+        }
+        tokio::task::yield_now().await;
+    }
+    supervisor.shutdown(Duration::from_secs(5)).await;
+    let slow_done = slow_rig.service.get(&slow_verifying.id).await.unwrap();
+    assert_eq!(
+        slow_done.state,
+        ContributionState::Linked,
+        "12-minute slow MB backlog must finish under SPEC's generous run_timeout"
+    );
+
+    // 2. Routine supervisor shutdown cancellation must leave the draft in
+    //    Verifying and return the job as Outcome::Busy without spending an
+    //    attempt or forcing NeedsReview (even past MAX_AUTOMATIC_WINDOW_SECONDS).
+    let shutdown_rig = Rig::new();
+    let shutdown_verifying = to_verifying(&shutdown_rig).await;
+    shutdown_rig
+        .clock
+        .set(millis(NOW + MAX_AUTOMATIC_WINDOW_SECONDS + 60.0));
+    let shutdown_started = Arc::new(tokio::sync::Notify::new());
+    let shutdown_worker = Arc::new(VerificationWorker::new(
+        shutdown_rig.service.clone(),
+        Arc::new(DelayedMusicBrainz {
+            delay: Duration::MAX,
+            answer: None,
+            started: Arc::clone(&shutdown_started),
+        }),
+    ));
+    let supervisor = Supervisor::new(
+        Arc::new(shutdown_rig.clock.clone()),
+        CancellationToken::new(),
+    );
+    start_runners(
+        shutdown_rig.store.queue(),
+        &supervisor,
+        Handlers::default().with(SPEC, shutdown_worker.handler()),
+    )
+    .expect("runner starts");
+    shutdown_started.notified().await;
+    supervisor.shutdown(Duration::from_secs(5)).await;
+    let shutdown_after = shutdown_rig
+        .service
+        .get(&shutdown_verifying.id)
+        .await
+        .unwrap();
+    assert_eq!(
+        shutdown_after.state,
+        ContributionState::Verifying,
+        "supervisor shutdown must not mutate a verifying draft to NeedsReview"
+    );
+    assert!(
+        shutdown_after.review_reason.is_none(),
+        "supervisor shutdown must not attach a failure review reason"
+    );
+    let (shutdown_job_state, shutdown_attempts): (String, i64) = shutdown_rig
+        .db
+        .query_row(
+            "SELECT state, attempts FROM durable_jobs \
+             WHERE kind = ?1 AND idempotency_key = ?2 ORDER BY id DESC LIMIT 1",
+            params![VERIFY.name(), &shutdown_verifying.id],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!(shutdown_job_state, "queued");
+    assert_eq!(
+        shutdown_attempts, 0,
+        "shutdown cancellation must return Outcome::Busy without spending an attempt"
+    );
+
+    // 3. A fetch timeout inside MAX_AUTOMATIC_WINDOW_SECONDS must schedule the
+    //    retry strictly in the future relative to post-timeout time (never in
+    //    the past from a stale pre-fetch timestamp).
+    let retry_rig = Rig::new();
+    let retry_verifying = to_verifying(&retry_rig).await;
+    let retry_started = Arc::new(tokio::sync::Notify::new());
+    let retry_worker = Arc::new(VerificationWorker::new(
+        retry_rig.service.clone(),
+        Arc::new(DelayedMusicBrainz {
+            delay: Duration::MAX,
+            answer: None,
+            started: Arc::clone(&retry_started),
+        }),
+    ));
+    let supervisor = Supervisor::new(Arc::new(retry_rig.clock.clone()), CancellationToken::new());
+    start_runners(
+        retry_rig.store.queue(),
+        &supervisor,
+        Handlers::default().with(SPEC, retry_worker.handler()),
+    )
+    .expect("runner starts");
+    retry_started.notified().await;
+    let timeout_secs = contrib::worker::VERIFICATION_FETCH_TIMEOUT.as_secs();
+    let post_timeout_ms = millis(NOW + timeout_secs as f64);
+    let step_secs = 20u64;
+    for _ in 0..(timeout_secs / step_secs) {
+        retry_rig.clock.advance((step_secs * 1_000) as i64);
+        tokio::time::advance(Duration::from_secs(step_secs)).await;
+    }
+    for _ in 0..60 {
+        let (state, attempts): (String, i64) = retry_rig
+            .db
+            .query_row(
+                "SELECT state, attempts FROM durable_jobs \
+                 WHERE kind = ?1 AND idempotency_key = ?2 ORDER BY id DESC LIMIT 1",
+                params![VERIFY.name(), &retry_verifying.id],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .unwrap();
+        if state == "queued" && attempts >= 1 {
+            break;
+        }
+        tokio::time::advance(Duration::from_secs(1)).await;
+        tokio::task::yield_now().await;
+    }
+    supervisor.shutdown(Duration::from_secs(5)).await;
+    let retry_after = retry_rig.service.get(&retry_verifying.id).await.unwrap();
+    assert_eq!(
+        retry_after.state,
+        ContributionState::Verifying,
+        "in-window fetch timeout must stay Verifying for retry"
+    );
+    let (retry_state, retry_attempts, retry_error, retry_not_before): (
+        String,
+        i64,
+        Option<String>,
+        i64,
+    ) = retry_rig
+        .db
+        .query_row(
+            "SELECT state, attempts, last_error, not_before_at FROM durable_jobs \
+             WHERE kind = ?1 AND idempotency_key = ?2 ORDER BY id DESC LIMIT 1",
+            params![VERIFY.name(), &retry_verifying.id],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+        )
+        .unwrap();
+    assert_eq!(retry_state, "queued");
+    assert_eq!(retry_attempts, 1);
+    assert_eq!(retry_error.as_deref(), Some(FAILURE_MB_UNAVAILABLE));
+    assert!(
+        retry_not_before > post_timeout_ms,
+        "retry due time ({retry_not_before}) must be strictly after post-timeout time ({post_timeout_ms})"
+    );
+
+    // 4. Permanently hung MusicBrainz call past the automatic window must
+    //    transition the draft cleanly to NeedsReview instead of stranding
+    //    Verifying when the fetch times out.
+    let hung_rig = Rig::new();
+    let hung_verifying = to_verifying(&hung_rig).await;
+    hung_rig
+        .clock
+        .set(millis(NOW + MAX_AUTOMATIC_WINDOW_SECONDS + 60.0));
+    let hung_started = Arc::new(tokio::sync::Notify::new());
+    let hung_worker = Arc::new(VerificationWorker::new(
+        hung_rig.service.clone(),
+        Arc::new(DelayedMusicBrainz {
+            delay: Duration::MAX,
+            answer: None,
+            started: Arc::clone(&hung_started),
+        }),
+    ));
+    let supervisor = Supervisor::new(Arc::new(hung_rig.clock.clone()), CancellationToken::new());
+    start_runners(
+        hung_rig.store.queue(),
+        &supervisor,
+        Handlers::default().with(SPEC, hung_worker.handler()),
+    )
+    .expect("runner starts");
+    hung_started.notified().await;
+    for _ in 0..35 {
+        tokio::time::advance(Duration::from_secs(60)).await;
+        let state = hung_rig
+            .service
+            .get(&hung_verifying.id)
+            .await
+            .unwrap()
+            .state;
+        if state != ContributionState::Verifying {
+            break;
+        }
+    }
+    for _ in 0..64 {
+        let state = hung_rig
+            .service
+            .get(&hung_verifying.id)
+            .await
+            .unwrap()
+            .state;
+        if state != ContributionState::Verifying {
+            break;
+        }
+        tokio::task::yield_now().await;
+    }
+    supervisor.shutdown(Duration::from_secs(5)).await;
+    let hung_done = hung_rig.service.get(&hung_verifying.id).await.unwrap();
+    assert_eq!(
+        hung_done.state,
+        ContributionState::NeedsReview,
+        "timed-out verification must transition cleanly to NeedsReview instead of stranding Verifying"
+    );
+    assert_eq!(
+        hung_done
+            .review_reason
+            .as_ref()
+            .map(|reason| reason.code.as_str()),
+        Some(FAILURE_MB_UNAVAILABLE)
+    );
+}

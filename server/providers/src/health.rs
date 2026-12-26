@@ -24,16 +24,23 @@ use std::{
 
 /// How long a degraded entry lives after its latest failure (v2 default).
 pub const ENTRY_TTL: Duration = Duration::from_secs(300);
-/// The window the failure threshold counts inside (v2 breaker timeout).
-pub const FAILURE_WINDOW: Duration = Duration::from_secs(60);
+/// The default window the failure threshold counts inside. Wide enough for
+/// five sequential 15-second timeouts with small gaps between calls, while
+/// keeping spread-out blips (e.g. 30 seconds apart) from tripping degraded
+/// status.
+pub const FAILURE_WINDOW: Duration = Duration::from_secs(90);
+/// ListenBrainz's failure window: covers five sequential 2-attempt
+/// `BackgroundSync` timeouts (~30.5 s each, ~122 s span) with headroom.
+const LISTENBRAINZ_FAILURE_WINDOW: Duration = Duration::from_secs(180);
 
 /// A source the provider clients report on, with what a run of failures
-/// means for the user. Capabilities, messages and thresholds are v2's.
+/// means for the user.
 struct Watched {
     source: &'static str,
     capability: &'static str,
     message: &'static str,
     threshold: usize,
+    failure_window: Duration,
 }
 
 const WATCHED: &[Watched] = &[
@@ -43,6 +50,7 @@ const WATCHED: &[Watched] = &[
         message: "MusicBrainz, our main source for music data, is having trouble - \
                   search and album or artist details may be incomplete for now.",
         threshold: 5,
+        failure_window: FAILURE_WINDOW,
     },
     Watched {
         source: "musicbrainz-brainzmash",
@@ -50,12 +58,14 @@ const WATCHED: &[Watched] = &[
         message: "BrainzMash, our community source for music data, is having trouble - \
                   search and album or artist details may be incomplete for now.",
         threshold: 5,
+        failure_window: FAILURE_WINDOW,
     },
     Watched {
         source: "listenbrainz",
         capability: "music data",
         message: "ListenBrainz music data is temporarily unavailable.",
-        threshold: 10,
+        threshold: 5,
+        failure_window: LISTENBRAINZ_FAILURE_WINDOW,
     },
     Watched {
         source: "lastfm",
@@ -63,18 +73,21 @@ const WATCHED: &[Watched] = &[
         message: "Last.fm is temporarily unavailable - scrobbling and Now Playing updates \
                   may be delayed.",
         threshold: 5,
+        failure_window: FAILURE_WINDOW,
     },
     Watched {
         source: "audiodb",
         capability: "artist info",
         message: "Extra artist artwork (TheAudioDB) is temporarily unavailable.",
         threshold: 5,
+        failure_window: FAILURE_WINDOW,
     },
     Watched {
         source: "wikidata",
         capability: "artist info",
         message: "Artist bios and images (Wikipedia) are temporarily unavailable.",
         threshold: 5,
+        failure_window: FAILURE_WINDOW,
     },
     Watched {
         source: "acoustid",
@@ -82,6 +95,7 @@ const WATCHED: &[Watched] = &[
         message: "AcoustID, our fingerprint identification source, is having trouble - \
                   identification falls back to review for now.",
         threshold: 5,
+        failure_window: FAILURE_WINDOW,
     },
 ];
 
@@ -150,9 +164,9 @@ impl ServiceHealth {
             recent.pop_front();
         }
         let sustained = recent.len() == watched.threshold
-            && recent
-                .front()
-                .is_some_and(|first| now.saturating_duration_since(*first) <= FAILURE_WINDOW);
+            && recent.front().is_some_and(|first| {
+                now.saturating_duration_since(*first) <= watched.failure_window
+            });
         if sustained {
             state.mark(
                 watched.source,
@@ -290,5 +304,111 @@ mod tests {
             health.current(start + Duration::from_secs(300)).is_empty(),
             "spread out or interrupted: never degraded"
         );
+    }
+
+    /// Five sequential ListenBrainz timeouts reliably trip degraded status
+    /// for both single-attempt (`UserInitiated`, 15s-spaced) and 2-attempt
+    /// (`BackgroundSync`, 31s-spaced, 124s span) cadences while MusicBrainz
+    /// still ignores 30s-spaced blips; cancelling `Executor::send` mid-retry
+    /// after attempt 1 timed out records the failure, while cancelling during
+    /// attempt 1 before any error does not falsely record one.
+    #[tokio::test(start_paused = true)]
+    async fn listenbrainz_timeouts_trip_service_health() {
+        use std::sync::Arc;
+
+        use droppedneedle_kernel::clock::SystemClock;
+        use reqwest::Url;
+
+        use crate::executor::{Executor, Prepared, Request, Wire, WireAnswer, WireError};
+        use crate::limiter::{RateLimiter, RatePolicy};
+        use crate::{RequestPriority, listenbrainz};
+
+        // 1. UserInitiated cadence: 5 sequential 15s-spaced timeouts.
+        let health = ServiceHealth::new();
+        let start = Instant::now();
+        for step in 0..5 {
+            health.record_failure("listenbrainz", start + Duration::from_millis(step * 15_200));
+        }
+        let degraded = health.current(start + Duration::from_secs(65));
+        assert_eq!(
+            degraded.len(),
+            1,
+            "5 sequential 15s ListenBrainz timeouts must trip degraded status: {degraded:?}"
+        );
+        assert_eq!(degraded[0].service, "listenbrainz");
+
+        // 2. BackgroundSync cadence: 5 sequential 2-attempt timeouts spaced
+        //    31s apart (124s span) trip ListenBrainz, while MusicBrainz still
+        //    ignores 30s-spaced blips (120s span > 90s).
+        let bg_health = ServiceHealth::new();
+        for step in 0..5 {
+            bg_health.record_failure("listenbrainz", start + Duration::from_secs(step * 31));
+            bg_health.record_failure("musicbrainz", start + Duration::from_secs(step * 30));
+        }
+        let bg_degraded = bg_health.current(start + Duration::from_secs(130));
+        assert_eq!(
+            bg_degraded.len(),
+            1,
+            "5 sequential 31s ListenBrainz BackgroundSync timeouts must trip degraded status while MusicBrainz stays healthy: {bg_degraded:?}"
+        );
+        assert_eq!(bg_degraded[0].service, "listenbrainz");
+
+        // 3. Executor::send Drop guard:
+        //    (a) Cancelling during attempt 1 before any timeout/error must NOT
+        //        record a spurious failure.
+        //    (b) Cancelling mid-retry AFTER attempt 1 timed out MUST record a
+        //        failure so 5 such calls trip ServiceHealth.
+        struct HangingWire;
+        impl Wire for HangingWire {
+            fn send<'a>(
+                &'a self,
+                _: Prepared<'a>,
+            ) -> std::pin::Pin<
+                Box<dyn std::future::Future<Output = Result<WireAnswer, WireError>> + Send + 'a>,
+            > {
+                Box::pin(std::future::pending())
+            }
+        }
+
+        let exec_health = Arc::new(ServiceHealth::new());
+        let executor = Executor::new(
+            &listenbrainz::SPEC,
+            Arc::new(RateLimiter::new(RatePolicy::new(10.0, 10))),
+            Arc::new(HangingWire),
+            exec_health.clone(),
+            Arc::new(SystemClock),
+        );
+        let url = Url::parse("https://api.listenbrainz.org/1/user/test/listens").unwrap();
+        for _ in 0..5 {
+            let req = Request::get(&url, &[], &[]).unwrap();
+            // Outer 5s deadline drops send() during attempt 1 (< 15s spec timeout).
+            let _ = tokio::time::timeout(
+                Duration::from_secs(5),
+                executor.send(req, RequestPriority::BackgroundSync),
+            )
+            .await;
+        }
+        assert!(
+            exec_health.current(Instant::now()).is_empty(),
+            "cancelling during attempt 1 before any error must not falsely trip ServiceHealth"
+        );
+
+        for _ in 0..5 {
+            let req = Request::get(&url, &[], &[]).unwrap();
+            // Outer 20s deadline drops send() after attempt 1's 15s timeout
+            // while attempt 2 is in flight or backing off.
+            let _ = tokio::time::timeout(
+                Duration::from_secs(20),
+                executor.send(req, RequestPriority::BackgroundSync),
+            )
+            .await;
+        }
+        let live = exec_health.current(Instant::now());
+        assert_eq!(
+            live.len(),
+            1,
+            "dropped timed-out ListenBrainz calls must still trip ServiceHealth: {live:?}"
+        );
+        assert_eq!(live[0].service, "listenbrainz");
     }
 }

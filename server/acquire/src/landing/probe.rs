@@ -195,8 +195,13 @@ fn collect(
     }
     let meta = match std::fs::symlink_metadata(path) {
         Ok(meta) => meta,
-        Err(_) => {
+        Err(error) => {
             if depth == 0 {
+                tracing::warn!(
+                    path = %path.display(),
+                    %error,
+                    "landing probe reported path not found or unreadable"
+                );
                 landing.missing.push(path.to_path_buf());
             }
             return;

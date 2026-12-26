@@ -465,6 +465,69 @@ impl LibraryPresence {
         }
         owned
     }
+
+    /// True when the library holds a complete copy of `mbid` (zero missing
+    /// audio tracks on its accepted edition). A catalog read failure is logged
+    /// and reads as incomplete so partial watches keep waiting.
+    pub async fn is_complete(&self, mbid: &str) -> bool {
+        let marked = self
+            .mbids
+            .lock()
+            .map(|owned| owned.contains(mbid))
+            .unwrap_or(false);
+        if marked {
+            return true;
+        }
+        match crate::edition::library_complete(&self.catalog, mbid.trim()).await {
+            Ok(complete) => complete,
+            Err(error) => {
+                tracing::warn!(mbid, %error, "library completeness unreadable");
+                false
+            }
+        }
+    }
+
+    /// Subset of `mbids` held completely in the library (zero missing audio
+    /// tracks), read in one database snapshot. On a catalog read failure, logs
+    /// and returns only the in-memory marks.
+    pub async fn complete_set(&self, mbids: &[String]) -> HashSet<String> {
+        let mut complete = HashSet::new();
+        let mut to_check = Vec::new();
+        {
+            let marked = self.mbids.lock().ok();
+            for mbid in mbids {
+                if marked.as_ref().is_some_and(|set| set.contains(mbid)) {
+                    complete.insert(mbid.clone());
+                } else {
+                    to_check.push(mbid.clone());
+                }
+            }
+        }
+        to_check.sort();
+        to_check.dedup();
+        if to_check.is_empty() {
+            return complete;
+        }
+        match self
+            .catalog
+            .read_long_async("acquire.edition.library_complete_many", move |conn| {
+                let mut found = Vec::new();
+                for mbid in to_check {
+                    if crate::edition::group_complete(conn, mbid.trim())? {
+                        found.push(mbid);
+                    }
+                }
+                Ok::<_, DbError>(found)
+            })
+            .await
+        {
+            Ok(found) => complete.extend(found),
+            Err(error) => {
+                tracing::warn!(%error, "library completeness batch unreadable");
+            }
+        }
+        complete
+    }
 }
 
 /// Admin directory: upgrades are a curator action owned by the oldest

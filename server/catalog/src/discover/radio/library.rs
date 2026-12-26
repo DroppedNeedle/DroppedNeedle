@@ -321,8 +321,12 @@ impl RadioLibrary {
         let picks: Vec<Option<String>> = entries
             .iter()
             .map(|entry| {
-                seed_mbid(entry.artist_id.as_deref())
-                    .or_else(|| seed_mbid(entry.recording_artist_mbid.as_deref()))
+                let named = if entry.local_artist {
+                    entry.local_artist_mbid.as_deref()
+                } else {
+                    entry.artist_id.as_deref()
+                };
+                seed_mbid(named).or_else(|| seed_mbid(entry.recording_artist_mbid.as_deref()))
             })
             .collect();
         let unresolved = entries

@@ -4730,3 +4730,447 @@ async fn deferred_cleanup_skips_folder_shared_by_active_sibling_and_reimport_dra
         "detached run_to_end held action must release entry back to held before shutdown returns"
     );
 }
+
+/// Deleting a quarantine entry or clearing quarantine must also clear matching
+/// `download_import_decisions` rejection rows so `album_rejected_copies` and
+/// `album_wrong_album_copies` allow retrying the copy, while never deleting
+/// `download_tasks` rows or unrelated album decisions.
+#[test]
+fn quarantine_delete_clears_rejected_copy_decision() {
+    use downloads::landing_rows::{ImportDecisionRow, ImportOutcome};
+    use downloads::source_tag::SourceTag;
+    use downloads::sources::SourceHandle;
+
+    let dir = scratch_dir("quarantine-clears-decision");
+    let conn = scratch_store(&dir);
+    let store = DownloadStore::new(&conn);
+    let now = 1_700_000_000.0;
+    let ttl = 7.0 * 24.0 * 3600.0;
+
+    // Seed three album tasks: target rg-q1, unrelated rg-keep, and uppercase RG-UPPER.
+    store
+        .insert_task(
+            &NewTask {
+                release_group_mbid: "rg-q1".to_owned(),
+                ..new_task("t-q1")
+            },
+            now,
+        )
+        .unwrap();
+    store
+        .insert_task(
+            &NewTask {
+                release_group_mbid: "rg-keep".to_owned(),
+                ..new_task("t-keep")
+            },
+            now,
+        )
+        .unwrap();
+    store
+        .insert_task(
+            &NewTask {
+                release_group_mbid: "RG-UPPER".to_owned(),
+                ..new_task("t-upper")
+            },
+            now,
+        )
+        .unwrap();
+
+    let mut slsk_handle = SourceHandle::new(SourceTag::Soulseek);
+    slsk_handle.username = "PeerOne".to_owned();
+    slsk_handle.filenames = vec![r"music\Album\01.flac".to_owned()];
+
+    let mut usenet_handle = SourceHandle::new(SourceTag::Usenet);
+    usenet_handle.release_identity = "usenet-rel-1".to_owned();
+
+    let mut keep_handle = SourceHandle::new(SourceTag::Usenet);
+    keep_handle.release_identity = "usenet-keep".to_owned();
+
+    let mut upper_handle = SourceHandle::new(SourceTag::Usenet);
+    upper_handle.release_identity = "usenet-upper".to_owned();
+
+    let slsk_json = serde_json::to_string(&slsk_handle).unwrap();
+    let usenet_json = serde_json::to_string(&usenet_handle).unwrap();
+    let keep_json = serde_json::to_string(&keep_handle).unwrap();
+    let upper_json = serde_json::to_string(&upper_handle).unwrap();
+
+    store
+        .insert_attempt(
+            "a-slsk-wt",
+            "t-q1",
+            "soulseek",
+            0,
+            "job-slsk-wt",
+            &slsk_json,
+            AttemptState::Complete,
+            now,
+        )
+        .unwrap();
+    store
+        .record_import_decision(&ImportDecisionRow {
+            task_id: "t-q1".to_owned(),
+            attempt_id: Some("a-slsk-wt".to_owned()),
+            outcome: ImportOutcome::Rejected,
+            reason_code: Some(Reason::WrongTrack),
+            detail: Some("wrong track".to_owned()),
+            files_total: 1,
+            checks_json: "[]".to_owned(),
+            missing_positions: "[]".to_owned(),
+            decided_at: now,
+            ..ImportDecisionRow::default()
+        })
+        .unwrap();
+
+    store
+        .insert_attempt(
+            "a-slsk-wa",
+            "t-q1",
+            "soulseek",
+            1,
+            "job-slsk-wa",
+            &slsk_json,
+            AttemptState::Complete,
+            now,
+        )
+        .unwrap();
+    store
+        .record_import_decision(&ImportDecisionRow {
+            task_id: "t-q1".to_owned(),
+            attempt_id: Some("a-slsk-wa".to_owned()),
+            outcome: ImportOutcome::Rejected,
+            reason_code: Some(Reason::WrongAlbum),
+            detail: Some("wrong album".to_owned()),
+            files_total: 1,
+            checks_json: "[]".to_owned(),
+            missing_positions: "[]".to_owned(),
+            decided_at: now,
+            ..ImportDecisionRow::default()
+        })
+        .unwrap();
+
+    store
+        .insert_attempt(
+            "a-usenet",
+            "t-q1",
+            "usenet",
+            2,
+            "job-usenet",
+            &usenet_json,
+            AttemptState::Complete,
+            now,
+        )
+        .unwrap();
+    store
+        .record_import_decision(&ImportDecisionRow {
+            task_id: "t-q1".to_owned(),
+            attempt_id: Some("a-usenet".to_owned()),
+            outcome: ImportOutcome::Rejected,
+            reason_code: Some(Reason::NotAnUpgrade),
+            detail: Some("not better".to_owned()),
+            files_total: 1,
+            checks_json: "[]".to_owned(),
+            missing_positions: "[]".to_owned(),
+            decided_at: now,
+            ..ImportDecisionRow::default()
+        })
+        .unwrap();
+
+    store
+        .insert_attempt(
+            "a-keep",
+            "t-keep",
+            "usenet",
+            0,
+            "job-keep",
+            &keep_json,
+            AttemptState::Complete,
+            now,
+        )
+        .unwrap();
+    store
+        .record_import_decision(&ImportDecisionRow {
+            task_id: "t-keep".to_owned(),
+            attempt_id: Some("a-keep".to_owned()),
+            outcome: ImportOutcome::Rejected,
+            reason_code: Some(Reason::WrongTrack),
+            detail: Some("keep wrong track".to_owned()),
+            files_total: 1,
+            checks_json: "[]".to_owned(),
+            missing_positions: "[]".to_owned(),
+            decided_at: now,
+            ..ImportDecisionRow::default()
+        })
+        .unwrap();
+
+    store
+        .insert_attempt(
+            "a-upper",
+            "t-upper",
+            "usenet",
+            0,
+            "job-upper",
+            &upper_json,
+            AttemptState::Complete,
+            now,
+        )
+        .unwrap();
+    store
+        .record_import_decision(&ImportDecisionRow {
+            task_id: "t-upper".to_owned(),
+            attempt_id: Some("a-upper".to_owned()),
+            outcome: ImportOutcome::Rejected,
+            reason_code: Some(Reason::WrongTrack),
+            detail: Some("upper wrong track".to_owned()),
+            files_total: 1,
+            checks_json: "[]".to_owned(),
+            missing_positions: "[]".to_owned(),
+            decided_at: now,
+            ..ImportDecisionRow::default()
+        })
+        .unwrap();
+
+    // Record quarantine rows matching each rejected copy, passing a raw legacy
+    // 0x1F / backslash / mixed-case Soulseek identity directly so the
+    // canonicalization path is exercised end-to-end.
+    let raw_legacy_slsk = "PeerOne\u{1f}music\\Album\\01.flac";
+    let slsk_identity = canonical_soulseek_identity(r"PeerOne/music\Album\01.flac");
+    store
+        .record_quarantine(
+            "soulseek",
+            raw_legacy_slsk,
+            QuarantineReason::VerifyFailed.as_str(),
+            None,
+            Some("rg-q1"),
+            now,
+            ttl,
+        )
+        .unwrap();
+    store
+        .record_quarantine(
+            "usenet",
+            "usenet-rel-1",
+            QuarantineReason::VerifyFailed.as_str(),
+            None,
+            Some("rg-q1"),
+            now,
+            ttl,
+        )
+        .unwrap();
+    store
+        .record_quarantine(
+            "usenet",
+            "usenet-keep",
+            QuarantineReason::VerifyFailed.as_str(),
+            None,
+            Some("rg-keep"),
+            now,
+            ttl,
+        )
+        .unwrap();
+    // Quarantine stores lowercase release_group_mbid while download_tasks holds
+    // uppercase RG-UPPER.
+    store
+        .record_quarantine(
+            "usenet",
+            "usenet-upper",
+            QuarantineReason::VerifyFailed.as_str(),
+            None,
+            Some("rg-upper"),
+            now,
+            ttl,
+        )
+        .unwrap();
+
+    let slsk_q_id: i64 = conn
+        .query_row(
+            "SELECT id FROM download_quarantine WHERE source = 'soulseek' AND release_group_mbid = 'rg-q1'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+
+    // Deleting the Soulseek quarantine entry clears its rejected decisions on rg-q1.
+    assert!(store.delete_quarantine(slsk_q_id).unwrap());
+    let after_del = store.album_rejected_copies("rg-q1", true).unwrap();
+    assert!(
+        after_del
+            .reason("soulseek", std::slice::from_ref(&slsk_identity))
+            .is_none(),
+        "deleting quarantine must clear matching wrong_track rejection decision"
+    );
+    assert!(
+        store.album_wrong_album_copies("rg-q1").unwrap().is_empty(),
+        "deleting quarantine must clear matching wrong_album rejection decision"
+    );
+    // Unrelated copies stay rejected; download_tasks rows are never deleted.
+    assert_eq!(
+        after_del.reason("usenet", &["usenet-rel-1".to_owned()]),
+        Some(Reason::NotAnUpgrade),
+        "other source on same album stays intact"
+    );
+    assert_eq!(
+        store
+            .album_rejected_copies("rg-keep", true)
+            .unwrap()
+            .reason("usenet", &["usenet-keep".to_owned()]),
+        Some(Reason::WrongTrack),
+        "unrelated album stays intact"
+    );
+    assert!(store.get_task("t-q1").unwrap().is_some());
+
+    // Clearing all quarantine clears the remaining matching rejected decisions,
+    // including uppercase release_group_mbid tasks matched by lowercase quarantine.
+    let cleared = store.clear_quarantine().unwrap();
+    assert_eq!(cleared, 3);
+    assert!(
+        store
+            .album_rejected_copies("rg-q1", true)
+            .unwrap()
+            .reason("usenet", &["usenet-rel-1".to_owned()])
+            .is_none(),
+        "clear_quarantine must clear matching not_an_upgrade decision"
+    );
+    assert!(
+        store
+            .album_rejected_copies("rg-keep", true)
+            .unwrap()
+            .reason("usenet", &["usenet-keep".to_owned()])
+            .is_none(),
+        "clear_quarantine must clear remaining album decisions"
+    );
+    assert!(
+        store
+            .album_rejected_copies("RG-UPPER", true)
+            .unwrap()
+            .reason("usenet", &["usenet-upper".to_owned()])
+            .is_none(),
+        "clear_quarantine must clear rejected decision on uppercase release_group_mbid task"
+    );
+    // download_tasks rows must NEVER be deleted.
+    assert!(store.get_task("t-q1").unwrap().is_some());
+    assert!(store.get_task("t-keep").unwrap().is_some());
+    assert!(store.get_task("t-upper").unwrap().is_some());
+
+    // Verify EXPLAIN QUERY PLAN for the rejected-decision lookup and delete
+    // under realistic table skew (thousands of track tasks with empty
+    // release_group_mbid plus album tasks and import decisions), both with
+    // and without sqlite_stat1.
+    let eqp = |conn: &Connection, sql: &str| -> Vec<String> {
+        conn.prepare(sql)
+            .unwrap()
+            .query_map([], |row| row.get::<_, String>(3))
+            .unwrap()
+            .collect::<Result<Vec<_>, _>>()
+            .unwrap()
+    };
+    let check_plans = |conn: &Connection, label: &str| {
+        let select_plan = eqp(
+            conn,
+            "EXPLAIN QUERY PLAN \
+             SELECT d.id, a.handle_json \
+             FROM download_tasks t \
+             CROSS JOIN download_import_decisions d ON d.task_id = t.id \
+             CROSS JOIN download_attempts a ON a.id = d.attempt_id \
+             WHERE t.release_group_mbid IN ('rg-q1', 'rg-q1', 'RG-Q1') \
+               AND d.outcome = 'rejected' \
+               AND d.reason_code IN ('wrong_track', 'not_an_upgrade', 'wrong_album') \
+               AND a.handle_json != ''",
+        );
+        assert!(
+            select_plan.iter().all(|line| !line.starts_with("SCAN ")),
+            "rejected-decision select must have zero table scans ({label}): {select_plan:?}"
+        );
+        assert!(
+            select_plan
+                .iter()
+                .any(|line| line.contains("SEARCH t USING INDEX idx_download_tasks_rgmbid")),
+            "expected idx_download_tasks_rgmbid on t ({label}): {select_plan:?}"
+        );
+        assert!(
+            select_plan.iter().any(
+                |line| line.contains("SEARCH d USING INDEX idx_download_import_decisions_task")
+            ),
+            "expected idx_download_import_decisions_task on d ({label}): {select_plan:?}"
+        );
+        assert!(
+            select_plan
+                .iter()
+                .any(|line| line
+                    .contains("SEARCH a USING INDEX sqlite_autoindex_download_attempts_1")),
+            "expected PK index search on a ({label}): {select_plan:?}"
+        );
+        let delete_plan = eqp(
+            conn,
+            "EXPLAIN QUERY PLAN DELETE FROM download_import_decisions WHERE id = 1",
+        );
+        assert!(
+            delete_plan.iter().all(|line| !line.starts_with("SCAN ")),
+            "rejected-decision delete must use PK ({label}): {delete_plan:?}"
+        );
+    };
+    conn.execute_batch("BEGIN;").unwrap();
+    for i in 0..2_000 {
+        store
+            .insert_task(
+                &NewTask {
+                    id: format!("t-track-{i}"),
+                    release_group_mbid: String::new(),
+                    ..new_task("t-track")
+                },
+                now,
+            )
+            .unwrap();
+    }
+    conn.execute(
+        "UPDATE download_tasks SET download_type = 'track' WHERE id LIKE 't-track-%'",
+        [],
+    )
+    .unwrap();
+    for i in 0..64 {
+        let task_id = format!("t-pad-{i}");
+        store
+            .insert_task(
+                &NewTask {
+                    id: task_id.clone(),
+                    release_group_mbid: format!("rg-pad-{i}"),
+                    ..new_task("t-pad")
+                },
+                now,
+            )
+            .unwrap();
+        for j in 0..3 {
+            let attempt_id = format!("a-pad-{i}-{j}");
+            store
+                .insert_attempt(
+                    &attempt_id,
+                    &task_id,
+                    "usenet",
+                    j,
+                    &format!("job-pad-{i}-{j}"),
+                    &usenet_json,
+                    AttemptState::Complete,
+                    now,
+                )
+                .unwrap();
+            store
+                .record_import_decision(&ImportDecisionRow {
+                    task_id: task_id.clone(),
+                    attempt_id: Some(attempt_id),
+                    outcome: ImportOutcome::Rejected,
+                    reason_code: Some(Reason::WrongTrack),
+                    detail: Some("skew pad".to_owned()),
+                    files_total: 1,
+                    checks_json: "[]".to_owned(),
+                    missing_positions: "[]".to_owned(),
+                    decided_at: now,
+                    ..ImportDecisionRow::default()
+                })
+                .unwrap();
+        }
+    }
+    conn.execute_batch("COMMIT; ANALYZE;").unwrap();
+    check_plans(&conn, "with sqlite_stat1");
+    conn.execute_batch("DELETE FROM sqlite_stat1; ANALYZE sqlite_schema;")
+        .unwrap();
+    check_plans(&conn, "without sqlite_stat1");
+}

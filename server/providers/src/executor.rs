@@ -1031,6 +1031,32 @@ impl Executor {
         if priority == RequestPriority::ImageFetch && cooling > USER_COOLDOWN_WAIT {
             return Err(self.decline(cooling));
         }
+        // If a caller drops `send` mid-retry (for instance under an outer
+        // timeout) after an attempt already timed out or hit a breaker error,
+        // still record that failure on ServiceHealth and the limiter.
+        struct PendingFailure<'a> {
+            executor: &'a Executor,
+            record_on_drop: bool,
+        }
+        impl Drop for PendingFailure<'_> {
+            fn drop(&mut self) {
+                if self.record_on_drop {
+                    self.executor
+                        .health
+                        .record_failure(self.executor.spec.health_key, std::time::Instant::now());
+                    if self
+                        .executor
+                        .run_reached(self.executor.limiter.note_failure())
+                    {
+                        self.executor.limiter.cool_down(FAILURE_COOLDOWN);
+                    }
+                }
+            }
+        }
+        let mut pending = PendingFailure {
+            executor: self,
+            record_on_drop: false,
+        };
         let budget = Budget::for_priority(priority);
         let mut first_sent: Option<Instant> = None;
         let mut last_error: Option<ProviderError> = None;
@@ -1050,6 +1076,7 @@ impl Executor {
             let slot = match slot {
                 Ok(slot) => slot,
                 Err(Refused::TooLong { wait }) => {
+                    pending.record_on_drop = false;
                     return Err(match last_error {
                         Some(error) if off_host => self.finish_off_host(error),
                         Some(error) => self.finish(error),
@@ -1057,6 +1084,7 @@ impl Executor {
                     });
                 }
                 Err(Refused::OverCapacity(_)) => {
+                    pending.record_on_drop = false;
                     return Err(ProviderError::Invalid {
                         provider: self.spec.source,
                         reason: "the rate row grants no requests",
@@ -1069,6 +1097,7 @@ impl Executor {
             drop(slot);
             let error = match outcome {
                 Ok(reply) => {
+                    pending.record_on_drop = false;
                     self.limiter.clear_headerless_limits();
                     self.answered(None);
                     return Ok(reply);
@@ -1090,12 +1119,14 @@ impl Executor {
                 None
             };
             let Some(wait) = wait else {
+                pending.record_on_drop = false;
                 return Err(if off_host {
                     self.finish_off_host(error)
                 } else {
                     self.finish(error)
                 });
             };
+            pending.record_on_drop = !off_host && error.trips_breaker();
             last_error = Some(error);
             tokio::time::sleep(wait).await;
             attempt += 1;

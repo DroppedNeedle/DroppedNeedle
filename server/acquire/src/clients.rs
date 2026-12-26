@@ -390,7 +390,7 @@ fn sabnzbd_queue(
         client,
         &sab.url,
         sab.api_key.expose(),
-        PathBuf::from(sab.downloads_mount.clone()),
+        PathBuf::from(sab.downloads_mount.trim()),
         policy.clone(),
     )))
 }
@@ -423,7 +423,7 @@ fn nzbget_queue(
     Some(Arc::new(NzbgetQueue::new(
         client,
         &nzbget.url,
-        PathBuf::from(nzbget.downloads_mount.clone()),
+        PathBuf::from(nzbget.downloads_mount.trim()),
         policy.clone(),
     )))
 }

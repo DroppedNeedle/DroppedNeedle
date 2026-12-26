@@ -196,13 +196,24 @@ droppedneedle_kernel::sql! {
          + (recording_mbid!("ti", "t"))
          + ", '')) = lower(p.recording_mbid) \
           ORDER BY t.id LIMIT 1) AS recording_artist_mbid ";
-    /// A playlist's entries in playlist order.
+    /// A playlist's entries in playlist order, with whether each stored artist
+    /// id names a library artist and that non-placeholder artist's MusicBrainz
+    /// id.
     pub(super) PLAYLIST_ENTRIES = PLAYLIST_ENTRY_SELECT
-        + "FROM catalog_playlist_tracks p WHERE p.playlist_id = ?1 ORDER BY p.position";
+        + ", EXISTS (SELECT 1 FROM local_artists la WHERE la.id = p.artist_id) AS local_artist, \
+         (SELECT lower(le.provider_artist_id) FROM local_artists la \
+          CROSS JOIN local_artist_external_identities le \
+            ON le.local_artist_id = la.id AND le.provider = 'musicbrainz' \
+          WHERE la.id = p.artist_id \
+            AND la.kind NOT IN ('various_artists', 'unknown')) \
+           AS local_artist_mbid \
+         FROM catalog_playlist_tracks p WHERE p.playlist_id = ?1 ORDER BY p.position";
     pub(super) row PlaylistEntry for [PLAYLIST_ENTRIES] {
         artist_id: Option<String>,
         artist_name: String,
         recording_artist_mbid: Option<String>,
+        local_artist: bool,
+        local_artist_mbid: Option<String>,
     }
     /// Every entry of a user's own playlists, leaving out the ones the app
     /// makes for them (the Weekly Mix, lists on rotation), with whether its stored artist id

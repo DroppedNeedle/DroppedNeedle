@@ -20,7 +20,8 @@ use std::time::Duration;
 use droppedneedle_kernel::db::Lane;
 use droppedneedle_kernel::jobs::queue::{JobCtx, JobError, JobHandler, JobKind, KindSpec, Outcome};
 use droppedneedle_kernel::jobs::{
-    AlreadyRunning, BoxFuture, Next, Schedule, Supervisor, Tick, TickCtx, TickResult,
+    AlreadyRunning, BoxFuture, CancellationToken, Next, Schedule, Supervisor, Tick, TickCtx,
+    TickResult,
 };
 use droppedneedle_providers::RequestPriority;
 use rusqlite::Transaction;
@@ -36,14 +37,22 @@ use super::transition::Finish;
 pub const MAX_AUTOMATIC_WINDOW_SECONDS: f64 = 2.0 * 60.0 * 60.0;
 pub const MAX_AUTOMATIC_ATTEMPTS: u32 = 10;
 pub const CLEANUP_INTERVAL_SECONDS: f64 = 60.0 * 60.0;
+/// Maximum time one MusicBrainz verification read waits before the handler
+/// settles the draft to retry or review itself, leaving headroom inside
+/// [`SPEC`]'s `run_timeout` so a timeout never strands a draft in `verifying`.
+pub const VERIFICATION_FETCH_TIMEOUT: Duration = Duration::from_secs(25 * 60);
 
 /// The verification job kind; its key is the contribution id.
 pub const VERIFY: JobKind = JobKind::new("library.contribution_verify");
 
 /// How verification jobs run. The handler sends a job to review after
 /// [`MAX_AUTOMATIC_ATTEMPTS`]; the module's own limit sits above it, so it
-/// only ends a job that keeps timing out or crashing.
-pub const SPEC: KindSpec = KindSpec::new(VERIFY).max_attempts(MAX_AUTOMATIC_ATTEMPTS + 2);
+/// only ends a job that keeps timing out or crashing. `run_timeout` sits
+/// above [`VERIFICATION_FETCH_TIMEOUT`] to absorb slow MusicBrainz backlogs
+/// while letting the handler settle timeouts cleanly.
+pub const SPEC: KindSpec = KindSpec::new(VERIFY)
+    .max_attempts(MAX_AUTOMATIC_ATTEMPTS + 2)
+    .run_timeout(Duration::from_secs(30 * 60));
 
 /// Finishes the claimed job inside the caller's write; `LeaseLost` rolls
 /// that write back.
@@ -140,9 +149,10 @@ impl VerificationWorker {
             attempt: job.attempt(),
             complete: Arc::new(move |tx| ctx.complete(tx)),
         };
-        match self.run_claimed(&claim, self.service.now()).await {
-            Ok(verdict) => verdict.job,
-            Err(ContribError::Busy(_)) => Outcome::Busy,
+        let token = job.token().clone();
+        match self.run_claimed_inner(&claim, None, &token).await {
+            Ok(Some(verdict)) => verdict.job,
+            Ok(None) | Err(ContribError::Busy(_)) => Outcome::Busy,
             Err(error) => {
                 tracing::warn!(
                     code = error.code(),
@@ -159,6 +169,30 @@ impl VerificationWorker {
     }
 
     pub async fn run_claimed(&self, job: &Claim, now: f64) -> Result<Verdict, ContribError> {
+        match self
+            .run_claimed_inner(job, Some(now), &CancellationToken::new())
+            .await?
+        {
+            Some(verdict) => Ok(verdict),
+            None => Ok(Verdict {
+                outcome: VerificationOutcome::RetryScheduled,
+                job: Outcome::Busy,
+            }),
+        }
+    }
+
+    /// Run one claimed verification while observing `token` and
+    /// [`VERIFICATION_FETCH_TIMEOUT`]. Cancellation returns `Ok(None)` so the
+    /// handler puts the job back as `Outcome::Busy` without spending an
+    /// attempt or mutating the draft; a fetch timeout settles cleanly via
+    /// `retry_or_review` using a post-timeout timestamp.
+    async fn run_claimed_inner(
+        &self,
+        job: &Claim,
+        fixed_now: Option<f64>,
+        token: &CancellationToken,
+    ) -> Result<Option<Verdict>, ContribError> {
+        let start_now = fixed_now.unwrap_or_else(|| self.service.now());
         let contribution = match self
             .service
             .get_as(&job.contribution_id, Lane::Background)
@@ -166,29 +200,71 @@ impl VerificationWorker {
         {
             Ok(contribution) => contribution,
             Err(ContribError::ContributionNotFound | ContribError::AlbumNotFound) => {
-                return Ok(Verdict::done(VerificationOutcome::SubjectMissing));
+                return Ok(Some(Verdict::done(VerificationOutcome::SubjectMissing)));
             }
             Err(other) => return Err(other),
         };
         if contribution.state != ContributionState::Verifying
             || contribution.result_release_mbid.is_none()
         {
-            return Ok(Verdict::done(VerificationOutcome::NoLongerVerifying));
+            return Ok(Some(Verdict::done(VerificationOutcome::NoLongerVerifying)));
         }
         let release_mbid = contribution.result_release_mbid.clone().unwrap_or_default();
         // Background priority: verification never jumps the user queue.
-        let verified = match self
-            .musicbrainz
-            .get_release_for_verification(&release_mbid, RequestPriority::BackgroundSync, true)
-            .await
-        {
+        let fetch = self.musicbrainz.get_release_for_verification(
+            &release_mbid,
+            RequestPriority::BackgroundSync,
+            true,
+        );
+        let fetched = tokio::select! {
+            biased;
+            () = token.cancelled() => {
+                tracing::debug!(
+                    contribution_id = %job.contribution_id,
+                    attempt = job.attempt,
+                    "contribution verification cancelled; returning job without spending attempt"
+                );
+                return Ok(None);
+            }
+            result = tokio::time::timeout(VERIFICATION_FETCH_TIMEOUT, fetch) => match result {
+                Ok(outcome) => outcome,
+                Err(_) => {
+                    let post_timeout_now = match fixed_now {
+                        Some(given) => given + VERIFICATION_FETCH_TIMEOUT.as_secs_f64(),
+                        None => self
+                            .service
+                            .now()
+                            .max(start_now + VERIFICATION_FETCH_TIMEOUT.as_secs_f64()),
+                    };
+                    tracing::warn!(
+                        contribution_id = %job.contribution_id,
+                        attempt = job.attempt,
+                        timeout_secs = VERIFICATION_FETCH_TIMEOUT.as_secs(),
+                        "contribution verification timed out waiting for MusicBrainz; scheduling retry or review"
+                    );
+                    return self
+                        .retry_or_review(
+                            job,
+                            &contribution,
+                            FAILURE_MB_UNAVAILABLE,
+                            post_timeout_now,
+                            None,
+                        )
+                        .await
+                        .map(Some);
+                }
+            },
+        };
+        let now = fixed_now.unwrap_or_else(|| self.service.now());
+        let verified = match fetched {
             Ok(verified) => verified,
             // Deterministic payload-shape failure: review immediately, no
             // retry, breaker untouched.
             Err(ProviderFailure::Unmappable) => {
                 return self
                     .finish_without_candidate(job, &contribution, UNMAPPABLE_PROVIDER_PAYLOAD, now)
-                    .await;
+                    .await
+                    .map(Some);
             }
             Err(ProviderFailure::Unavailable {
                 retry_after_seconds,
@@ -199,13 +275,15 @@ impl VerificationWorker {
                     .filter(|candidate| candidate.is_finite() && *candidate > 0.0);
                 return self
                     .retry_or_review(job, &contribution, FAILURE_MB_UNAVAILABLE, now, retry_after)
-                    .await;
+                    .await
+                    .map(Some);
             }
         };
         let Some(verified) = verified else {
             return self
                 .retry_or_review(job, &contribution, FAILURE_MB_NOT_PROPAGATED, now, None)
-                .await;
+                .await
+                .map(Some);
         };
         if verified.release_mbid != release_mbid {
             return self
@@ -215,7 +293,8 @@ impl VerificationWorker {
                     FAILURE_RETURNED_RELEASE_MISMATCH,
                     now,
                 )
-                .await;
+                .await
+                .map(Some);
         }
         let (decision, context) = self
             .service
@@ -281,7 +360,7 @@ impl VerificationWorker {
                 .after_linked(&contribution, invalidation, now)
                 .await?;
         }
-        Ok(Verdict::done(result))
+        Ok(Some(Verdict::done(result)))
     }
 
     async fn retry_or_review(

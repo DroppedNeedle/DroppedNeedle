@@ -221,6 +221,17 @@ impl DownloadStore<'_> {
                     sql::STOP_WATCH.text(),
                     params![task.release_group_mbid, task.user_id],
                 )?;
+                if task.download_type == "album"
+                    && !matches!(
+                        task.origin,
+                        DispatchOrigin::Upgrade | DispatchOrigin::Edition
+                    )
+                {
+                    self.conn.execute(
+                        sql::NOTE_WATCH_REMOVED.text(),
+                        params![task.release_group_mbid],
+                    )?;
+                }
             }
         }
         Ok(outcome)
@@ -419,9 +430,10 @@ impl DownloadStore<'_> {
         Ok(hidden)
     }
 
-    /// Remove every quarantine row in the group of `id` (older rows included),
-    /// so the whole blocked copy may be tried again. Answers false when no row
-    /// with `id` exists.
+    /// Remove every quarantine row in the group of `id` (older rows included)
+    /// and clear matching rejected `download_import_decisions` rows so the
+    /// whole blocked copy may be tried again. Answers false when no row with
+    /// `id` exists.
     pub fn delete_quarantine(&self, id: i64) -> Result<bool, StoreError> {
         let Some(key) = self
             .conn
@@ -434,32 +446,143 @@ impl DownloadStore<'_> {
         else {
             return Ok(false);
         };
-        let removed = if key.group_key.starts_with("row:") {
-            self.conn
-                .execute(sql::DELETE_QUARANTINE_BY_ID.text(), params![id])?
+        let deleted = if key.group_key.starts_with("row:") {
+            let mut stmt = self
+                .conn
+                .prepare_cached(sql::DELETE_QUARANTINE_BY_ID.text())?;
+            stmt.query_map(params![id], sql::DeletedQuarantineRow::read)?
+                .collect::<rusqlite::Result<Vec<_>>>()?
         } else if let Some(rg) = key
             .release_group_mbid
             .as_deref()
             .filter(|value| !value.is_empty())
         {
-            self.conn.execute(
-                sql::DELETE_QUARANTINE_GROUP_BY_RG.text(),
-                params![rg, key.group_key],
-            )?
+            let mut stmt = self
+                .conn
+                .prepare_cached(sql::DELETE_QUARANTINE_GROUP_BY_RG.text())?;
+            stmt.query_map(params![rg, key.group_key], sql::DeletedQuarantineRow::read)?
+                .collect::<rusqlite::Result<Vec<_>>>()?
         } else {
-            self.conn.execute(
-                sql::DELETE_QUARANTINE_GROUP_NO_RG.text(),
-                params![key.group_key],
-            )?
+            let mut stmt = self
+                .conn
+                .prepare_cached(sql::DELETE_QUARANTINE_GROUP_NO_RG.text())?;
+            stmt.query_map(params![key.group_key], sql::DeletedQuarantineRow::read)?
+                .collect::<rusqlite::Result<Vec<_>>>()?
         };
-        Ok(removed > 0)
+        if !deleted.is_empty() {
+            self.clear_rejected_decisions_for(&deleted)?;
+        }
+        Ok(!deleted.is_empty())
     }
 
-    /// Remove every quarantine entry, so every blocked release may be
-    /// tried again. Answers the entries removed.
+    /// Remove every quarantine entry and clear matching rejected
+    /// `download_import_decisions` rows so every blocked release may be tried
+    /// again. Answers the quarantine entries removed.
     pub fn clear_quarantine(&self) -> Result<i64, StoreError> {
-        let removed = self.conn.execute(sql::CLEAR_QUARANTINE.text(), [])?;
-        Ok(removed as i64)
+        let deleted = {
+            let mut stmt = self.conn.prepare_cached(sql::CLEAR_QUARANTINE.text())?;
+            stmt.query_map([], sql::DeletedQuarantineRow::read)?
+                .collect::<rusqlite::Result<Vec<_>>>()?
+        };
+        if !deleted.is_empty() {
+            self.clear_rejected_decisions_for(&deleted)?;
+        }
+        Ok(deleted.len() as i64)
+    }
+
+    /// Clear `download_import_decisions` rejection rows whose album and source
+    /// identity match any of `deleted`. Never deletes `download_tasks` rows.
+    fn clear_rejected_decisions_for(
+        &self,
+        deleted: &[sql::DeletedQuarantineRow],
+    ) -> Result<(), StoreError> {
+        use std::collections::{BTreeMap, HashSet};
+
+        use super::quarantine::{
+            canonical_soulseek_identity, failover_identities, soulseek_display,
+        };
+        use super::source_tag::SourceTag;
+        use super::sources::SourceHandle;
+
+        struct AlbumDeleted {
+            identities: HashSet<(String, String)>,
+            soulseek_users: HashSet<String>,
+        }
+
+        let mut by_album: BTreeMap<&str, AlbumDeleted> = BTreeMap::new();
+        for row in deleted {
+            let Some(rg) = row
+                .release_group_mbid
+                .as_deref()
+                .map(str::trim)
+                .filter(|value| !value.is_empty())
+            else {
+                continue;
+            };
+            let entry = by_album.entry(rg).or_insert_with(|| AlbumDeleted {
+                identities: HashSet::new(),
+                soulseek_users: HashSet::new(),
+            });
+            if row.source == "soulseek" {
+                entry.identities.insert((
+                    row.source.clone(),
+                    canonical_soulseek_identity(&row.identity),
+                ));
+                if let (Some(user), _) = soulseek_display(&row.identity) {
+                    entry.soulseek_users.insert(user.to_lowercase());
+                }
+            } else {
+                entry
+                    .identities
+                    .insert((row.source.clone(), row.identity.clone()));
+            }
+        }
+        if by_album.is_empty() {
+            return Ok(());
+        }
+
+        let mut find = self
+            .conn
+            .prepare_cached(sql::REJECTED_DECISIONS_FOR_ALBUM.text())?;
+        let mut drop_decision = self
+            .conn
+            .prepare_cached(sql::DELETE_IMPORT_DECISION_BY_ID.text())?;
+        for (rg, targets) in by_album {
+            let rg_lower = rg.to_ascii_lowercase();
+            let rg_upper = rg.to_ascii_uppercase();
+            let candidates = find
+                .query_map(
+                    params![rg, rg_lower, rg_upper],
+                    sql::RejectedDecisionRow::read,
+                )?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            for decision in candidates {
+                let handle = match serde_json::from_str::<SourceHandle>(&decision.handle_json) {
+                    Ok(handle) => handle,
+                    Err(error) => {
+                        tracing::warn!(
+                            decision_id = decision.id,
+                            %error,
+                            "rejected import decision handle did not decode while clearing quarantine"
+                        );
+                        continue;
+                    }
+                };
+                let source = handle.source.to_string();
+                let matches_identity = failover_identities(&handle)
+                    .into_iter()
+                    .any(|identity| targets.identities.contains(&(source.clone(), identity)));
+                let matches_slsk_user = handle.source == SourceTag::Soulseek
+                    && !handle.username.trim().is_empty()
+                    && targets
+                        .soulseek_users
+                        .contains(&handle.username.trim().to_lowercase());
+                if matches_identity || matches_slsk_user {
+                    drop_decision.execute(params![decision.id])?;
+                }
+            }
+        }
+        Ok(())
     }
 }
 

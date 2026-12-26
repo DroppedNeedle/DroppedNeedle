@@ -1782,7 +1782,7 @@ impl SabnzbdQueue {
         category: &str,
     ) -> Result<Option<PathBuf>, SabnzbdError> {
         if let Some(cached) = self.complete_dir_cache.lock().await.clone()
-            && let Some(local) = exact_local_storage(&self.mount, &cached, storage)
+            && let Some(local) = resolve_exact_local_storage(&self.mount, &cached, storage).await
         {
             return Ok(Some(local));
         }
@@ -1790,13 +1790,24 @@ impl SabnzbdQueue {
         if !config.misc.complete_dir.is_empty() {
             *self.complete_dir_cache.lock().await = Some(config.misc.complete_dir.clone());
         }
-        if let Some(local) = exact_local_storage(&self.mount, &config.misc.complete_dir, storage) {
+        if let Some(local) =
+            resolve_exact_local_storage(&self.mount, &config.misc.complete_dir, storage).await
+        {
             return Ok(Some(local));
         }
-        let Some(dir) = category_dir(&config.categories, category) else {
-            return Ok(None);
-        };
-        Ok(exact_local_storage(&self.mount, dir, storage))
+        if let Some(dir) = category_dir(&config.categories, category)
+            && let Some(local) = resolve_exact_local_storage(&self.mount, dir, storage).await
+        {
+            return Ok(Some(local));
+        }
+        tracing::warn!(
+            storage,
+            complete_dir = %config.misc.complete_dir,
+            category,
+            mount = %self.mount.display(),
+            "SABnzbd storage path did not match complete_dir or category folder"
+        );
+        Ok(None)
     }
 }
 
@@ -1920,7 +1931,11 @@ pub(super) fn exact_local_storage(
     complete_dir: &str,
     storage: &str,
 ) -> Option<PathBuf> {
-    if complete_dir.is_empty() || has_parent_segment(complete_dir) || has_parent_segment(storage) {
+    if mount.as_os_str().is_empty()
+        || complete_dir.is_empty()
+        || has_parent_segment(complete_dir)
+        || has_parent_segment(storage)
+    {
         return None;
     }
     let complete = posix_parts(complete_dir);
@@ -1930,6 +1945,35 @@ pub(super) fn exact_local_storage(
     let remote = posix_parts(storage);
     let relative = strip_prefix(&remote, &complete).filter(|rest| !rest.is_empty())?;
     Some(mount.join(relative.join("/")))
+}
+
+/// Cleanup-evidence mapping when the client's complete root is known exactly,
+/// falling back to a bounded suffix walk under `mount` when the direct join
+/// is not an existing directory on disk (such as a mount pointed at a category
+/// subfolder). Preserves `exact_local_storage`'s `..` traversal refusal and
+/// returns the direct path if the folder is already absent from disk.
+pub(super) async fn resolve_exact_local_storage(
+    mount: &Path,
+    complete_dir: &str,
+    storage: &str,
+) -> Option<PathBuf> {
+    let direct = exact_local_storage(mount, complete_dir, storage)?;
+    if tokio::fs::symlink_metadata(&direct)
+        .await
+        .map(|meta| meta.is_dir())
+        .unwrap_or(false)
+    {
+        return Some(direct);
+    }
+    let complete = posix_parts(complete_dir);
+    let remote = posix_parts(storage);
+    let relative = strip_prefix(&remote, &complete).filter(|rest| !rest.is_empty())?;
+    let walk_mount = mount.to_path_buf();
+    let owned: Vec<String> = relative.to_vec();
+    let walked = tokio::task::spawn_blocking(move || suffix_walk(&walk_mount, &owned))
+        .await
+        .unwrap_or(None);
+    Some(walked.unwrap_or(direct))
 }
 
 /// The absolute folder of one category, when SABnzbd keeps its jobs outside
@@ -1957,7 +2001,7 @@ fn has_parent_segment(path: &str) -> bool {
 
 /// Whether a client-side folder is a safe absolute path, POSIX or Windows
 /// (drive or UNC), with at least one real path component.
-fn is_absolute_dir(dir: &str) -> bool {
+pub(super) fn is_absolute_dir(dir: &str) -> bool {
     // SABnzbd's trailing `*` unpacks files flat into the category folder
     // with no per-job subfolder, so the folder can never map to one job.
     if dir.ends_with('*') || has_parent_segment(dir) {
@@ -2383,6 +2427,15 @@ mod tests {
                 "\\\\nas\\music\\droppedneedle-t1-0",
             ),
             Some(PathBuf::from("/mount/droppedneedle-t1-0"))
+        );
+        assert_eq!(
+            exact_local_storage(
+                Path::new(""),
+                "/media/music/complete",
+                "/media/music/complete/droppedneedle-t1-0",
+            ),
+            None,
+            "empty mount must never probe relative to the working directory"
         );
         for (root, storage) in [
             ("/", "/media/music/complete/droppedneedle-t1-0"),

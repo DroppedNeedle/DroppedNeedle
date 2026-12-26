@@ -103,8 +103,10 @@ pub(crate) fn usenet_mounts(section: &DownloadClients) -> Vec<PathBuf> {
             (&section.nzbget.url, &section.nzbget.downloads_mount),
         ]
         .into_iter()
-        .filter(|(url, _)| !url.is_empty())
-        .map(|(_, mount)| PathBuf::from(mount)),
+        .filter(|(url, _)| !url.trim().is_empty())
+        .map(|(_, mount)| mount.trim())
+        .filter(|mount| !mount.is_empty())
+        .map(PathBuf::from),
     )
 }
 
@@ -115,11 +117,17 @@ pub(crate) fn usenet_mounts(section: &DownloadClients) -> Vec<PathBuf> {
 fn orphan_mounts(section: &DownloadClients) -> Vec<PathBuf> {
     let sab = &section.sabnzbd;
     let nzbget = &section.nzbget;
-    let sab_set_up = !sab.url.is_empty() && !sab.api_key.expose().is_empty();
+    let sab_set_up = !sab.url.trim().is_empty() && !sab.api_key.expose().trim().is_empty();
     distinct(
         [
-            sab_set_up.then(|| PathBuf::from(&sab.downloads_mount)),
-            (!nzbget.url.is_empty()).then(|| PathBuf::from(&nzbget.downloads_mount)),
+            sab_set_up
+                .then(|| sab.downloads_mount.trim())
+                .filter(|mount| !mount.is_empty())
+                .map(PathBuf::from),
+            (!nzbget.url.trim().is_empty())
+                .then(|| nzbget.downloads_mount.trim())
+                .filter(|mount| !mount.is_empty())
+                .map(PathBuf::from),
         ]
         .into_iter()
         .flatten(),

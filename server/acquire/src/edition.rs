@@ -11,8 +11,10 @@
 //! the files' tags contradict; the request's own release (if any) stands.
 
 use droppedneedle_kernel::db::{Db, DbError};
+use droppedneedle_library::edition::coverage::{CopyCoverage, judge_copy};
 use droppedneedle_library::identity::DecisionSource;
 use droppedneedle_library::identity::reads::copy_for_group;
+use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
 
 use crate::requests::sql;
@@ -105,6 +107,34 @@ fn pick(identity: Option<&str>, source: Option<DecisionSource>) -> Option<Chosen
         release_mbid,
         basis,
     })
+}
+
+/// Whether the library holds a complete copy of `release_group_mbid`: the
+/// copy the album page opens exists and has zero missing audio tracks on its
+/// accepted edition. Missing, partial, and unidentified or unconfirmed copies
+/// return `false` so partial watches enrol and stay watching until every
+/// missing audio track lands.
+pub fn group_complete(conn: &Connection, release_group_mbid: &str) -> Result<bool, DbError> {
+    if release_group_mbid.trim().is_empty() {
+        return Ok(false);
+    }
+    let Some(copy) = copy_for_group(conn, release_group_mbid)? else {
+        return Ok(false);
+    };
+    Ok(matches!(
+        judge_copy(conn, &copy.album_id)?,
+        CopyCoverage::Complete
+    ))
+}
+
+/// Whether the library holds a complete copy of `release_group_mbid`, read
+/// over the reader pool.
+pub async fn library_complete(db: &Db, release_group_mbid: &str) -> Result<bool, DbError> {
+    let release_group_mbid = release_group_mbid.trim().to_owned();
+    db.read("acquire.edition.library_complete", move |conn| {
+        group_complete(conn, &release_group_mbid)
+    })
+    .await
 }
 
 /// Whether the app leaves a library album's files as they are: a person

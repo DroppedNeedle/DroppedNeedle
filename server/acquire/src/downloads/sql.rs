@@ -805,6 +805,12 @@ droppedneedle_kernel::sql! {
     pub(super) STOP_WATCH = "UPDATE wanted_watches SET state = 'stopped' \
              WHERE release_group_mbid_lower = lower(?1) AND user_id = ?2 \
                AND state = 'watching'";
+    /// Remember on the album's (`?1`) request row that its download was
+    /// stopped, so the wanted enrolment sweep does not create a fresh watch
+    /// before the album is explicitly requested again.
+    pub(super) NOTE_WATCH_REMOVED = "UPDATE request_history \
+             SET watch_removed_generation = generation \
+             WHERE musicbrainz_id_lower = lower(?1) AND request_kind = 'album'";
     /// The settled tasks of one owner (`?1`, NULL for everyone) that the
     /// Downloads page still shows.
     pub(super) SHOWN_SETTLED_TASK_IDS = "SELECT id FROM download_tasks \
@@ -836,21 +842,56 @@ droppedneedle_kernel::sql! {
         group_key: String,
     }
     /// Remove one never-grouped quarantine row by primary key (`?1`).
-    pub(super) DELETE_QUARANTINE_BY_ID = "DELETE FROM download_quarantine WHERE id = ?1";
+    pub(super) DELETE_QUARANTINE_BY_ID = "DELETE FROM download_quarantine WHERE id = ?1 \
+             RETURNING source, identity, release_group_mbid";
     /// Remove every quarantine row in a release-group-backed group (`?1`
     /// non-empty release_group_mbid via `idx_download_quarantine_release_group`,
     /// `?2` group key), older rows included.
     pub(super) DELETE_QUARANTINE_GROUP_BY_RG = "DELETE FROM download_quarantine \
-             WHERE release_group_mbid = ?1 AND (" + QUARANTINE_GROUP_KEY_EXPR + ") = ?2";
+             WHERE release_group_mbid = ?1 AND (" + QUARANTINE_GROUP_KEY_EXPR + ") = ?2 \
+             RETURNING source, identity, release_group_mbid";
     /// Remove every quarantine row in a no-release-group folder group (`NULL`
     /// and legacy `''` together via `MULTI-INDEX OR` on
     /// `idx_download_quarantine_release_group`, `?1` group key), older rows
     /// included.
     pub(super) DELETE_QUARANTINE_GROUP_NO_RG = "DELETE FROM download_quarantine \
              WHERE (release_group_mbid IS NULL OR release_group_mbid = '') \
-               AND (" + QUARANTINE_GROUP_KEY_EXPR + ") = ?1";
+               AND (" + QUARANTINE_GROUP_KEY_EXPR + ") = ?1 \
+             RETURNING source, identity, release_group_mbid";
     /// Remove every quarantine entry.
-    pub(super) CLEAR_QUARANTINE = "DELETE FROM download_quarantine";
+    pub(super) CLEAR_QUARANTINE = "DELETE FROM download_quarantine \
+             RETURNING source, identity, release_group_mbid";
+    /// One deleted quarantine row returned by quarantine deletion statements.
+    pub(super) row DeletedQuarantineRow for [
+        DELETE_QUARANTINE_BY_ID,
+        DELETE_QUARANTINE_GROUP_BY_RG,
+        DELETE_QUARANTINE_GROUP_NO_RG,
+        CLEAR_QUARANTINE
+    ] {
+        source: String,
+        identity: String,
+        release_group_mbid: Option<String>,
+    }
+    /// Rejected import decisions for album `?1` / `?2` / `?3` (exact,
+    /// lowercase and uppercase forms) with `CROSS JOIN` pinning the plan to
+    /// `idx_download_tasks_rgmbid` -> `idx_download_import_decisions_task` ->
+    /// `download_attempts` PK even under skewed `sqlite_stat1` distributions.
+    pub(super) REJECTED_DECISIONS_FOR_ALBUM = "SELECT d.id, a.handle_json \
+             FROM download_tasks t \
+             CROSS JOIN download_import_decisions d ON d.task_id = t.id \
+             CROSS JOIN download_attempts a ON a.id = d.attempt_id \
+             WHERE t.release_group_mbid IN (?1, ?2, ?3) \
+               AND d.outcome = 'rejected' \
+               AND d.reason_code IN ('wrong_track', 'not_an_upgrade', 'wrong_album') \
+               AND a.handle_json != ''";
+    /// One rejected import decision `REJECTED_DECISIONS_FOR_ALBUM` reads.
+    pub(super) row RejectedDecisionRow for [REJECTED_DECISIONS_FOR_ALBUM] {
+        id: i64,
+        handle_json: String,
+    }
+    /// Delete one rejected import decision by primary key (`?1`) when its
+    /// matching quarantine blocklist entry is cleared.
+    pub(super) DELETE_IMPORT_DECISION_BY_ID = "DELETE FROM download_import_decisions WHERE id = ?1";
 }
 
 /// `?, ?, ...` for a list of `len` values.

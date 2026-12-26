@@ -1122,3 +1122,176 @@ async fn listening_data_loved_uses_six_hour_stats_cache_ttl() {
     assert_eq!(third.len(), 1);
     assert_eq!(script.loved_reads.load(Ordering::SeqCst), 2);
 }
+
+/// Playlist radio resolves a playlist entry's local artist UUID through
+/// `local_artist_external_identities` to its real MusicBrainz MBID and skips
+/// sentinel/placeholder artist IDs such as the local Various Artists UUID.
+#[tokio::test]
+async fn playlist_artists_resolves_local_artist_mbid() {
+    use std::sync::Arc;
+
+    const LOCAL_ARTIST_UUID: &str = "aaaa1111-1111-4111-8111-111111111111";
+    const REAL_ARTIST_MBID: &str = "bbbb2222-2222-4222-8222-222222222222";
+    const VA_SENTINEL: &str = "00000000-0000-4000-8000-000000000001";
+
+    let rig = AuthRig::new("radio-playlist-local-mbid").await;
+    rig.platform
+        .db
+        .write(Lane::Foreground, "test.playlist_local_artist", |tx| {
+            tx.execute(
+                "INSERT OR IGNORE INTO auth_users (id, display_name, role, created_at) \
+                 VALUES ('user-1', 'Ada', 'user', 0)",
+                [],
+            )?;
+            tx.execute(
+                "INSERT INTO local_artists (id, display_name, folded_name, kind, \
+                 created_at, updated_at) VALUES (?1, 'Portishead', 'portishead', 'group', 1, 1)",
+                [LOCAL_ARTIST_UUID],
+            )?;
+            tx.execute(
+                "INSERT INTO local_artist_external_identities (local_artist_id, provider, \
+                 provider_artist_id, decision_source, selected_at) \
+                 VALUES (?1, 'musicbrainz', ?2, 'manual', 1)",
+                [LOCAL_ARTIST_UUID, REAL_ARTIST_MBID],
+            )?;
+            tx.execute(
+                "INSERT INTO local_albums (id, root_id, grouping_key, title, title_folded, \
+                 album_artist_id, grouping_source, created_at, updated_at) \
+                 VALUES ('alb-p', 'r1', 'alb-p', 'Dummy', 'dummy', ?1, 'automatic', 1, 1)",
+                [LOCAL_ARTIST_UUID],
+            )?;
+            tx.execute(
+                "INSERT INTO local_tracks (id, local_album_id, root_id, file_path, \
+                 relative_path, path_hash, file_size_bytes, file_mtime_ns, stat_revision, \
+                 title, title_folded, artist_name, album_title, album_title_folded, \
+                 file_format, availability, ingest_source, imported_at, membership_source, \
+                 embedded_release_group_mbid) \
+                 VALUES ('trk-p1', 'alb-p', 'r1', '/music/p1.flac', 'p1.flac', 'hp1', 1, 1, \
+                 'sp1', 'Mysterons', 'mysterons', 'Portishead', 'Dummy', 'dummy', 'flac', \
+                 'indexed', 'scan', 1, 'automatic', 'cccc3333-3333-4333-8333-333333333333')",
+                [],
+            )?;
+            tx.execute(
+                "INSERT INTO local_track_artists (local_track_id, position, local_artist_id, role) \
+                 VALUES ('trk-p1', 0, ?1, 'main')",
+                [LOCAL_ARTIST_UUID],
+            )?;
+            tx.execute(
+                "INSERT INTO catalog_playlists (id, name, created_at, updated_at, user_id) \
+                 VALUES ('pl-local', 'Local Artists', 1, 1, 'user-1')",
+                [],
+            )?;
+            // Entry 1: stores the local artist UUID with blank artist_name so
+            // only local_artist_external_identities can resolve the MBID.
+            tx.execute(
+                "INSERT INTO catalog_playlist_tracks (id, playlist_id, position, track_name, \
+                 artist_name, album_name, artist_id, source_type, created_at) \
+                 VALUES ('pt-1', 'pl-local', 0, 'Mysterons', '', 'Dummy', ?1, 'library', 1)",
+                [LOCAL_ARTIST_UUID],
+            )?;
+            // Entry 2: stores the local Various Artists sentinel UUID.
+            tx.execute(
+                "INSERT INTO catalog_playlist_tracks (id, playlist_id, position, track_name, \
+                 artist_name, album_name, artist_id, source_type, created_at) \
+                 VALUES ('pt-2', 'pl-local', 1, 'Compilation Track', 'Various Artists', \
+                 'Comp', ?1, 'library', 1)",
+                [VA_SENTINEL],
+            )?;
+            Ok::<_, DbError>(())
+        })
+        .await
+        .expect("seeded playlist");
+
+    sound_on(&rig, false);
+    let script = Arc::new(Script::default());
+    let dir = crate::common::ScratchDir::new("radio-playlist-local-mbid");
+    let app = discover_routes(discover_deps(&rig, &dir, Providers::closed(), |network| {
+        *network = Arc::clone(&script) as Arc<_>;
+    }));
+
+    let (ids, _, body) = plan(
+        &app,
+        json!({"seed_type": "playlist", "seed_id": "pl-local", "mode": "hybrid", "count": 5}),
+    )
+    .await;
+    assert_eq!(
+        ids,
+        ["trk-p1"],
+        "playlist radio must resolve local artist UUID to its MusicBrainz MBID: {body}"
+    );
+    let (sug_status, sug_body) = call(
+        &app,
+        "POST",
+        "/api/v3/discover/playlist-suggestions",
+        Some(json!({"playlist_id": "pl-local", "count": 5})),
+    )
+    .await;
+    assert_eq!(sug_status, 200, "{sug_body}");
+    assert_eq!(
+        sug_body["profile"]["artist_mbids"],
+        json!([REAL_ARTIST_MBID]),
+        "playlist_artists must resolve local artist UUID to real MBID and exclude local VA sentinel: {sug_body}"
+    );
+    assert_eq!(sug_body["profile"]["track_count"], 2, "{sug_body}");
+
+    // Verify EXPLAIN QUERY PLAN for PLAYLIST_ENTRIES (with local_artist and
+    // local_artist_mbid subselects) both with and without sqlite_stat1.
+    // Seed enough artists so ANALYZE reflects multi-row selectivity instead of
+    // a 1-row table scan.
+    rig.platform
+        .db
+        .write(Lane::Foreground, "test.playlist_eqp_pad", |tx| {
+            for i in 0..64usize {
+                let la = format!("pad-artist-{i}");
+                let ext = mbid(5000 + i);
+                tx.execute(
+                    "INSERT INTO local_artists (id, display_name, folded_name, kind, \
+                     created_at, updated_at) VALUES (?1, ?1, ?1, 'group', 1, 1)",
+                    [&la],
+                )?;
+                tx.execute(
+                    "INSERT INTO local_artist_external_identities (local_artist_id, provider, \
+                     provider_artist_id, decision_source, selected_at) \
+                     VALUES (?1, 'musicbrainz', ?2, 'manual', 1)",
+                    [&la, &ext],
+                )?;
+            }
+            Ok::<_, DbError>(())
+        })
+        .await
+        .expect("pad artists");
+    let plan_sql = "EXPLAIN QUERY PLAN \
+        SELECT p.artist_id, p.artist_name, \
+         EXISTS (SELECT 1 FROM local_artists la WHERE la.id = p.artist_id) AS local_artist, \
+         (SELECT lower(le.provider_artist_id) FROM local_artists la \
+          CROSS JOIN local_artist_external_identities le \
+            ON le.local_artist_id = la.id AND le.provider = 'musicbrainz' \
+          WHERE la.id = p.artist_id \
+            AND la.kind NOT IN ('various_artists', 'unknown')) AS local_artist_mbid \
+        FROM catalog_playlist_tracks p WHERE p.playlist_id = 'pl-local' ORDER BY p.position";
+    for (label, prep) in [
+        ("with sqlite_stat1", "ANALYZE;"),
+        (
+            "without sqlite_stat1",
+            "DELETE FROM sqlite_stat1; ANALYZE sqlite_schema;",
+        ),
+    ] {
+        let lines: Vec<String> = rig
+            .platform
+            .db
+            .write(Lane::Foreground, "test.playlist_eqp", move |tx| {
+                tx.execute_batch(prep)?;
+                let mut stmt = tx.prepare(plan_sql)?;
+                let rows = stmt
+                    .query_map([], |row| row.get::<_, String>(3))?
+                    .collect::<Result<Vec<_>, _>>()?;
+                Ok::<_, DbError>(rows)
+            })
+            .await
+            .expect("eqp runs");
+        assert!(
+            lines.iter().all(|line| !line.starts_with("SCAN ")),
+            "PLAYLIST_ENTRIES must stay indexed ({label}): {lines:?}"
+        );
+    }
+}

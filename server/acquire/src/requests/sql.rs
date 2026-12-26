@@ -610,6 +610,12 @@ droppedneedle_kernel::sql! {
     pub(crate) POSTPONE_WATCH = "UPDATE wanted_watches SET next_check_at = ?2, \
          first_release_date = COALESCE(?3, first_release_date) \
          WHERE release_group_mbid_lower = ?1";
+    /// Record an unread target lookup on watch `?1`: postpone until `?2`,
+    /// stamp `last_checked_at` to `?3` and `last_outcome` to `?4`, without
+    /// incrementing `check_count` or `quiet_streak`.
+    pub(crate) POSTPONE_WATCH_ERROR = "UPDATE wanted_watches SET next_check_at = ?2, \
+         last_checked_at = ?3, last_outcome = ?4 \
+         WHERE release_group_mbid_lower = ?1";
     /// Make watch `?1` due at `?2`.
     pub(crate) WATCH_DUE_AT = "UPDATE wanted_watches SET next_check_at = ?2 \
          WHERE release_group_mbid_lower = ?1";

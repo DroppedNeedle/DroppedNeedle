@@ -218,6 +218,28 @@ impl WantedStore {
             .map_err(|error| lane_error("wanted.postpone", error))
     }
 
+    /// Record a failed target lookup on watch `key`: move its next check to
+    /// `at` and stamp `last_checked_at` and `last_outcome = Error` without
+    /// incrementing `check_count` or `quiet_streak`.
+    pub async fn postpone_error(&self, key: &str, at: u64, now: u64) -> Result<(), RequestsError> {
+        let key = key.to_lowercase();
+        self.db
+            .write_background("wanted.postpone_error", move |tx| {
+                tx.execute(
+                    sql::POSTPONE_WATCH_ERROR.text(),
+                    params![
+                        key,
+                        ms_from_secs(at),
+                        ms_from_secs(now),
+                        WatchOutcome::Error
+                    ],
+                )?;
+                Ok(())
+            })
+            .await
+            .map_err(|error| lane_error("wanted.postpone_error", error))
+    }
+
     /// Enrol a watch. A fulfilled watch re-arms with fresh counters (the
     /// album was re-requested and failed again); any other existing watch
     /// stays untouched, so enrolment never overrides a human stop.

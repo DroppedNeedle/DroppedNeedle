@@ -5420,3 +5420,195 @@ async fn fit_other_edition_promotes_deezer_misfit_on_unpinned_download_and_skips
 
     drop(rig.staging);
 }
+
+/// On an initial review look (`replaces.is_none()`), when one source fails to
+/// answer (`failed > 0`) while another source returns only an unsure folder
+/// (`Verdict::Park`), the worker defers via `LookAgainAt` instead of
+/// immediately parking an incomplete list for manual pick (or settling an
+/// upgrade prematurely).
+#[tokio::test]
+async fn first_look_with_failed_source_defers_instead_of_parking() {
+    use axum::{http::StatusCode, routing::get};
+    use droppedneedle_acquire::clients::LiveClients;
+    use droppedneedle_acquire::downloads::worker::{WorkerPorts, WorkerSettings};
+    use droppedneedle_acquire::landing::LandingService;
+    use droppedneedle_acquire::landing::library::LibraryLanding;
+    use droppedneedle_acquire::readiness::SourceReadiness;
+    use droppedneedle_acquire::target::Targets;
+    use droppedneedle_acquire::wiring::ClientLives;
+    use droppedneedle_kernel::http_client::HttpClientFactory;
+    use droppedneedle_kernel::runtime_config::secret_sections::NewznabIndexer as Indexer;
+    use droppedneedle_providers::{ProviderEndpoints, Providers, ReqwestWire};
+    use droppedneedle_testkit::usenet::{SabnzbdMock, serve_loopback};
+
+    let slskd = MockSlskd::start().await.expect("slskd starts");
+    // Only 2 of 4 tracks -> unsure copy -> Verdict::Park under WhenUnsure.
+    slskd.script_responses(vec![peer(
+        "partial-peer",
+        r"@@music\Massive Attack\Blue Lines",
+        &[0, 1],
+    )]);
+    let sab = SabnzbdMock::new();
+    let (sab_base, _sab_server) = serve_loopback(sab.router()).await.expect("sab serves");
+    // Failing Usenet indexer -> failed == 1 on the initial look.
+    let idx_router = axum::Router::new().route(
+        "/api",
+        get(|| async { (StatusCode::INTERNAL_SERVER_ERROR, "indexer outage") }),
+    );
+    let (idx_base, _idx_server) = serve_loopback(idx_router).await.expect("indexer serves");
+
+    let scratch = AcquireDb::scratch().expect("scratch");
+    let clock = Arc::new(droppedneedle_kernel::test_support::ManualClock::at(
+        1_800_000_000_000,
+    ));
+    let db = AcquireDb::new(scratch.db().clone(), clock.clone());
+    db.add_user("u1", "U", "user").await.expect("user");
+
+    let staging = crate::common::ScratchDir::new("first-look-failed-source");
+    let journal = Arc::new(Journal::new(db.clone(), quiet_ticks()));
+    let settings = droppedneedle_acquire::test_support::scratch_settings(&staging.join("settings"))
+        .expect("settings");
+    save_slskd(&settings, &slskd.base_url());
+    std::fs::create_dir_all(staging.join("sab")).expect("sab dir");
+    crate::common::acquire::save_sabnzbd(&settings, &sab_base, &staging.join("sab"));
+    settings
+        .save_indexer_blocking(Indexer {
+            name: "OutageIndexer".to_owned(),
+            url: format!("{idx_base}/api"),
+            api_key: "NZKEY".into(),
+            categories: vec![3010, 3040],
+            enabled: true,
+            ..Default::default()
+        })
+        .expect("indexer saves");
+    settings
+        .save_blocking(
+            droppedneedle_kernel::runtime_config::sections::SourcePriority(vec![
+                "soulseek".to_owned(),
+                "usenet".to_owned(),
+            ]),
+        )
+        .expect("source priority saves");
+    save_policy(&settings, |policy| {
+        policy.search_review = "when_unsure".to_owned();
+    });
+
+    let dir = db.path().parent().expect("dir").to_path_buf();
+    let platform = crate::common::TestPlatform::on(db.db(), &dir).build().await;
+    let (library, _) = crate::common::library::library_at(&platform);
+    let plugins = crate::common::bundles::idle_host_over(&db).await;
+    let targets = Arc::new(Targets::new(
+        journal.clone(),
+        Arc::new(fixed_albums()),
+        crate::common::bundles::closed_catalog(db.db()).await,
+    ));
+    let landing = Arc::new(LandingService::new(
+        journal.clone(),
+        Arc::new(LibraryLanding::new(
+            &library,
+            library.imports.releases.clone(),
+        )),
+        settings.live(),
+        dir.join("held"),
+        settings.live(),
+        settings.live(),
+    ));
+    let http = HttpClientFactory::new().expect("http");
+    let newznab = Providers::unpaced_on(
+        Arc::new(ReqwestWire::new(&http)),
+        clock.clone(),
+        ProviderEndpoints::closed(),
+    )
+    .newznab;
+    let clients = Arc::new(LiveClients::new(
+        http.no_redirect().clone(),
+        http.same_host_redirects().clone(),
+        http.public_no_redirect().clone(),
+        newznab,
+        ClientLives::new(&settings),
+        staging.join("slskd"),
+        journal.clone(),
+        targets.clone(),
+        plugins.clone(),
+        droppedneedle_acquire::test_support::deemix_wiring(&settings, clock.clone())
+            .expect("deemix"),
+    ));
+    let worker_settings = Arc::new(WorkerSettings::new(&settings, clients));
+    let worker = Arc::new(DownloadWorker::new(
+        journal.clone(),
+        worker_settings.clone(),
+        SourceReadiness::new(worker_settings),
+        EventHub::new(),
+        Default::default(),
+        WorkerPorts {
+            landing,
+            plugins,
+            targets,
+            probe_wake: Arc::new(tokio::sync::watch::Sender::new(0)),
+        },
+    ));
+
+    let task_id = "0123456789abcdef0123456789ab0099";
+    seed_task(&journal, task_id, "user", Some(RELEASE), 1_800_000_000.0).await;
+    worker.run_once(1).await;
+    looks_settle(&worker).await;
+
+    let task = journal
+        .read_task(task_id)
+        .await
+        .expect("reads")
+        .expect("task exists");
+    assert!(
+        task.search_job_id.is_none(),
+        "initial look with a failed source must defer via LookAgainAt instead of parking an incomplete list"
+    );
+    assert_eq!(task.status.as_str(), "queued");
+    let searched_after_first = slskd.search_texts().len();
+
+    // During the 15-minute defer window, another pass must neither re-search
+    // nor start a download attempt.
+    clock.advance(5 * 60 * 1_000);
+    worker.run_once(2).await;
+    looks_settle(&worker).await;
+    let waiting = journal
+        .read_task(task_id)
+        .await
+        .expect("reads")
+        .expect("task exists");
+    assert_eq!(waiting.status.as_str(), "queued");
+    assert!(
+        waiting.search_job_id.is_none(),
+        "task must remain deferred during the 15-minute wait"
+    );
+    assert_eq!(
+        slskd.search_texts().len(),
+        searched_after_first,
+        "no new search should run before LookAgainAt expires"
+    );
+    let attempt_count: i64 = db.db().one(
+        "SELECT COUNT(*) FROM download_attempts WHERE task_id = ?1",
+        [task_id],
+    );
+    assert_eq!(attempt_count, 0, "no download may start while deferred");
+
+    // Once the 24-hour defer window passes with the source still down, the
+    // task parks for manual pick instead of spinning forever.
+    clock.advance(25 * 3_600 * 1_000);
+    worker.run_once(3).await;
+    looks_settle(&worker).await;
+    let parked = journal
+        .read_task(task_id)
+        .await
+        .expect("reads")
+        .expect("task exists");
+    assert!(
+        parked.search_job_id.is_some(),
+        "task must park after the 24-hour defer window expires"
+    );
+    assert_eq!(
+        parked.candidate_index, None,
+        "parked task waits for manual pick rather than taking an unsure copy"
+    );
+
+    drop(staging);
+}

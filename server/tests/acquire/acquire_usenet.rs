@@ -3328,3 +3328,187 @@ async fn newznab_and_prowlarr_use_primary_artist_diacritics_and_stripped_album_f
         .collect();
     assert_eq!(p_track_queries, vec!["Artist Song Name"]);
 }
+
+/// SABnzbd and NZBGet exact local storage handle category-subfolder mounts via
+/// bounded suffix matching (rejecting `..` traversal), NZBGet maps category
+/// `DestDir` outside global `DestDir`, and Usenet mounts are trimmed and
+/// enforced by overlap checks including symlinked ancestors.
+#[tokio::test]
+async fn sabnzbd_exact_local_storage_suffix_and_overlap() {
+    use droppedneedle_acquire::folder_overlap::folder_clear;
+    use droppedneedle_acquire::usenet::nzbget::{NzbgetClient, NzbgetQueue};
+    use droppedneedle_acquire::wiring::recycle_guard;
+    use droppedneedle_kernel::runtime_config::secret_sections::{
+        DownloadClients, NzbgetConnection, SabnzbdConnection,
+    };
+    use droppedneedle_testkit::nzbget::NzbgetMock;
+
+    // 1. SABnzbd category-subfolder mount: mount points at complete_dir/music,
+    //    while SAB reports /downloads/complete/music/droppedneedle-sub-0.
+    let sab_mount = temp_dir("sab-suffix-mount");
+    write_file(&sab_mount.join("droppedneedle-sub-0/01.flac"), b"FLAC");
+    let sab_mock = SabnzbdMock::new();
+    sab_mock.state().complete_dir = "/downloads/complete".to_owned();
+    sab_mock.history_job(
+        "nzo-sub",
+        "droppedneedle-sub-0",
+        "Completed",
+        "/downloads/complete/music/droppedneedle-sub-0",
+        4,
+        "",
+    );
+    sab_mock.history_job(
+        "nzo-escape",
+        "droppedneedle-escape-0",
+        "Completed",
+        "/downloads/complete/music/../../etc/evil",
+        4,
+        "",
+    );
+    let (sab_base, _sab_server) = serve_loopback(sab_mock.router()).await.expect("sab serves");
+    let sab_queue = queue_for(&sab_mock, &sab_base, sab_mount.to_path_buf());
+
+    let sub = sab_queue
+        .inspect_materialization(&handle("droppedneedle-sub-0", "nzo-sub"))
+        .await
+        .expect("materializes");
+    assert_eq!(
+        std::path::PathBuf::from(&sub.workspace_path)
+            .canonicalize()
+            .expect("exists on disk"),
+        sab_mount
+            .join("droppedneedle-sub-0")
+            .canonicalize()
+            .expect("canonical target"),
+        "bounded suffix match must resolve category-subfolder mount"
+    );
+
+    let escape = sab_queue
+        .inspect_materialization(&handle("droppedneedle-escape-0", "nzo-escape"))
+        .await
+        .expect("materializes");
+    assert_eq!(
+        escape.workspace_path, "",
+        ".. traversal in storage path must never map"
+    );
+
+    // 2. NZBGet category DestDir outside global DestDir.
+    let nzb_mount = temp_dir("nzbget-cat-dest");
+    write_file(&nzb_mount.join("droppedneedle-nzb-0/01.flac"), b"FLAC");
+    let nzb_mock = NzbgetMock::new();
+    {
+        let mut st = nzb_mock.state();
+        st.config
+            .push(("Category9.Name".to_owned(), "music".to_owned()));
+        st.config.push((
+            "Category9.DestDir".to_owned(),
+            "/media/music/complete".to_owned(),
+        ));
+    }
+    nzb_mock.history_job(
+        42,
+        "droppedneedle-nzb-0",
+        "SUCCESS/ALL",
+        "/media/music/complete/droppedneedle-nzb-0",
+        4,
+    );
+    nzb_mock.state().history[0]["Category"] = serde_json::json!("music");
+    let (nzb_base, _nzb_server) = serve_loopback(nzb_mock.router()).await.expect("nzb serves");
+    let nzb_factory =
+        droppedneedle_kernel::http_client::HttpClientFactory::new().expect("http factory");
+    let nzb_queue = NzbgetQueue::new(
+        NzbgetClient::new(
+            nzb_factory.same_host_redirects().clone(),
+            nzb_factory.no_redirect().clone(),
+            nzb_factory.public_no_redirect().clone(),
+            &nzb_base,
+            "",
+            "",
+            3,
+            Duration::from_millis(1),
+        ),
+        &nzb_base,
+        nzb_mount.to_path_buf(),
+        test_policy(),
+    );
+    let nzb_mat = nzb_queue
+        .inspect_materialization(&handle("droppedneedle-nzb-0", "42"))
+        .await
+        .expect("nzb materializes");
+    assert_eq!(
+        nzb_mat.workspace_path,
+        nzb_mount.join("droppedneedle-nzb-0").display().to_string(),
+        "NZBGet category DestDir outside global DestDir must map to local mount"
+    );
+
+    // 3. Usenet overlap guard: trimmed mounts for SABnzbd + NZBGet, including
+    //    detection through a symlinked ancestor directory.
+    let overlap_root = temp_dir("usenet-overlap");
+    let real_parent = overlap_root.join("real");
+    let sab_dir = real_parent.join("sab-downloads");
+    let nzb_dir = real_parent.join("nzb-downloads");
+    std::fs::create_dir_all(&sab_dir).expect("sab dir");
+    std::fs::create_dir_all(&nzb_dir).expect("nzb dir");
+    let settings =
+        droppedneedle_acquire::test_support::scratch_settings(&overlap_root.join("settings"))
+            .expect("settings");
+    settings
+        .save_secret_blocking(DownloadClients {
+            sabnzbd: SabnzbdConnection {
+                enabled: true,
+                url: "  http://sab.local:8080  ".to_owned(),
+                downloads_mount: format!("  {}  ", sab_dir.display()),
+                ..SabnzbdConnection::default()
+            },
+            nzbget: NzbgetConnection {
+                enabled: true,
+                url: "  http://nzbget.local:6789  ".to_owned(),
+                downloads_mount: format!("  {}  ", nzb_dir.display()),
+                ..NzbgetConnection::default()
+            },
+        })
+        .expect("download clients save");
+
+    let guard = recycle_guard(
+        &settings,
+        overlap_root.join("staging"),
+        overlap_root.join("slskd"),
+        overlap_root.join("plugins"),
+    );
+    let trees = guard().expect("guard reads");
+    assert!(
+        trees.contains(&sab_dir),
+        "trimmed SABnzbd mount must be in download trees: {trees:?}"
+    );
+    assert!(
+        trees.contains(&nzb_dir),
+        "trimmed NZBGet mount must be in download trees: {trees:?}"
+    );
+    assert!(
+        folder_clear(
+            &sab_dir.canonicalize().unwrap(),
+            [("downloads", trees.clone())]
+        )
+        .is_err(),
+        "folder_clear must reject overlap with SABnzbd mount"
+    );
+    assert!(
+        folder_clear(
+            &nzb_dir.canonicalize().unwrap(),
+            [("downloads", trees.clone())]
+        )
+        .is_err(),
+        "folder_clear must reject overlap with NZBGet mount"
+    );
+    #[cfg(unix)]
+    {
+        let alias = overlap_root.join("alias");
+        std::os::unix::fs::symlink(&real_parent, &alias).expect("symlink");
+        let aliased_sub = alias.join("nzb-downloads").join("sub");
+        std::fs::create_dir_all(&aliased_sub).expect("sub dir");
+        assert!(
+            folder_clear(&aliased_sub.canonicalize().unwrap(), [("downloads", trees)]).is_err(),
+            "folder_clear must reject overlap through a symlinked ancestor"
+        );
+    }
+}

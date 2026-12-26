@@ -969,6 +969,8 @@ impl<T: SlskdHttp> SlskdRepository<T> {
         timeout: std::time::Duration,
     ) -> Result<(Vec<SearchResult>, bool), ClientError> {
         let deadline = tokio::time::Instant::now() + timeout + self.policy.completion_grace;
+        let mut flush_deadline: Option<tokio::time::Instant> = None;
+        let mut zero_interval_polls: u8 = 0;
         loop {
             if tokio::time::Instant::now() >= deadline {
                 tracing::warn!(
@@ -991,6 +993,31 @@ impl<T: SlskdHttp> SlskdRepository<T> {
             let state = self.client.get_search_state(search_id).await?;
             if state.is_complete {
                 let responses = self.client.get_search_responses(search_id).await?;
+                if state.response_count > 0 && responses.is_empty() {
+                    let now = tokio::time::Instant::now();
+                    let grace_end = *flush_deadline
+                        .get_or_insert_with(|| deadline.min(now + self.policy.completion_grace));
+                    if now < grace_end {
+                        let wait = self
+                            .policy
+                            .poll_interval
+                            .min(grace_end.saturating_duration_since(now));
+                        if wait.is_zero() {
+                            zero_interval_polls = zero_interval_polls.saturating_add(1);
+                            if zero_interval_polls > 8 {
+                                return Ok((Vec::new(), true));
+                            }
+                        }
+                        tracing::debug!(
+                            %search_id,
+                            response_count = state.response_count,
+                            remaining_ms = grace_end.saturating_duration_since(now).as_millis() as u64,
+                            "slskd search complete with pending responses; re-polling inside grace window"
+                        );
+                        tokio::time::sleep(wait).await;
+                        continue;
+                    }
+                }
                 return Ok((parse_search_responses(&responses), true));
             }
             tokio::time::sleep(self.policy.poll_interval).await;

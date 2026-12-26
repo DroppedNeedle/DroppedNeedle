@@ -281,6 +281,7 @@ async fn ticks(db: &AcquireDb, events: &EventHub) -> Arc<dyn TickSink> {
 
 struct Wanted {
     deps: WantedDeps,
+    settings: ConfigStore,
     library: Arc<LibraryPresence>,
     events: EventHub,
     slskd: MockSlskd,
@@ -361,6 +362,7 @@ async fn wanted_with_slskd(db: &AcquireDb, slskd_on: bool) -> Wanted {
             )),
             ticks: ticks(db, &events).await,
         },
+        settings,
         library,
         events,
         slskd,
@@ -1909,5 +1911,324 @@ async fn follow_poll_reads_fresh_feed_without_musicbrainz_calls_and_caches_fallb
         wire.sent().len(),
         3,
         "weekly MB fallback runs once after 7 days"
+    );
+}
+
+/// Partial album watches check edition completeness rather than plain album
+/// ownership: a partial album with missing audio tracks enrols and stays
+/// watching until its missing tracks land, records unread MusicBrainz target
+/// lookups cleanly as an error outcome without inflating `check_count`, and
+/// settles as fulfilled only once zero audio tracks remain missing.
+#[tokio::test]
+async fn partial_watch_enrols_and_waits_for_missing_tracks() {
+    use droppedneedle_acquire::requests::ledger::WatchKind;
+    use droppedneedle_kernel::db::Lane;
+    use droppedneedle_library::identify::sqlite::SqliteIdentifyStore;
+    use droppedneedle_library::matching::{CreditedArtist, Release, ReleaseMedium, ReleaseTrack};
+
+    const RG: &str = "11111111-2222-4333-8444-555555555555";
+    const REL: &str = "aaaaaaaa-2222-4333-8444-555555555555";
+
+    let db = AcquireDb::scratch().unwrap();
+    let rig = wanted(&db).await;
+    // Enable partial-album watching on the live watcher settings store.
+    rig.settings
+        .save_blocking(WantedWatcher {
+            enabled: true,
+            watch_partial_albums: true,
+            max_checks_per_sweep: 20,
+            auto_download_on_find: true,
+        })
+        .expect("watcher settings save");
+
+    // Seed a 2-track MusicBrainz release document and a library copy holding
+    // only track 1 of 2 (owned by the library, yet incomplete).
+    let release = Release {
+        id: REL.to_owned(),
+        release_group_id: RG.to_owned(),
+        title: "Partial Record".to_owned(),
+        artists: vec![CreditedArtist {
+            id: "cccccccc-2222-4333-8444-555555555555".to_owned(),
+            name: "Massive Attack".to_owned(),
+            ..CreditedArtist::default()
+        }],
+        media: vec![ReleaseMedium {
+            position: 1,
+            format: Some("CD".to_owned()),
+            title: None,
+            track_count: 2,
+        }],
+        tracks: vec![
+            ReleaseTrack {
+                id: "dddddddd-0001-4333-8444-555555555555".to_owned(),
+                recording_id: "eeeeeeee-0001-4333-8444-555555555555".to_owned(),
+                title: "Safe From Harm".to_owned(),
+                disc: 1,
+                position: 1,
+                absolute_position: 1,
+                length_ms: Some(331_000),
+                ..ReleaseTrack::default()
+            },
+            ReleaseTrack {
+                id: "dddddddd-0002-4333-8444-555555555555".to_owned(),
+                recording_id: "eeeeeeee-0002-4333-8444-555555555555".to_owned(),
+                title: "One Love".to_owned(),
+                disc: 1,
+                position: 2,
+                absolute_position: 2,
+                length_ms: Some(288_000),
+                ..ReleaseTrack::default()
+            },
+        ],
+        ..Release::default()
+    };
+    SqliteIdentifyStore::new(db.db().clone(), db.clock().clone())
+        .save_release(&release, Lane::Background)
+        .expect("release document saves");
+
+    db.write("test.seed_partial_album", move |tx| {
+        tx.execute(
+            "INSERT INTO local_artists (id, display_name, folded_name, kind, created_at, updated_at) \
+             VALUES ('art-1', 'Massive Attack', 'massive attack', 'group', 1, 1)",
+            [],
+        )?;
+        tx.execute(
+            "INSERT INTO local_albums (id, root_id, grouping_key, title, title_folded, \
+             album_artist_id, album_artist_name, grouping_source, created_at, updated_at) \
+             VALUES ('alb-partial', 'r1', 'alb-partial', 'Partial Record', 'partial record', \
+             'art-1', 'Massive Attack', 'automatic', 1, 1)",
+            [],
+        )?;
+        tx.execute(
+            "INSERT INTO local_album_external_identities (local_album_id, provider, \
+             release_group_mbid, release_mbid, decision_source, selected_at) \
+             VALUES ('alb-partial', 'musicbrainz', ?1, ?2, 'manual', 1)",
+            rusqlite::params![RG, REL],
+        )?;
+        tx.execute(
+            "INSERT INTO local_tracks (id, local_album_id, root_id, file_path, relative_path, \
+             path_hash, file_size_bytes, file_mtime_ns, stat_revision, title, title_folded, \
+             artist_name, album_title, album_title_folded, disc_number, track_number, \
+             duration_seconds, duration_measured, file_format, availability, ingest_source, \
+             imported_at, membership_source) \
+             VALUES ('trk-1', 'alb-partial', 'r1', '/music/01.flac', '01.flac', 'h1', 100, 1, \
+             's1', 'Safe From Harm', 'safe from harm', 'Massive Attack', 'Partial Record', \
+             'partial record', 1, 1, 331.0, 1, 'flac', 'indexed', 'scan', 1, 'automatic')",
+            [],
+        )?;
+        tx.execute(
+            "INSERT INTO local_track_external_identities (local_track_id, provider, \
+             recording_mbid, release_mbid, release_track_mbid, decision_source, selected_at) \
+             VALUES ('trk-1', 'musicbrainz', 'eeeeeeee-0001-4333-8444-555555555555', ?1, \
+             'dddddddd-0001-4333-8444-555555555555', 'manual', 1)",
+            rusqlite::params![REL],
+        )?;
+        Ok(())
+    })
+    .await
+    .expect("partial library copy seeded");
+
+    // Incomplete album request must enrol even though the library owns 1 track.
+    seed_request(&rig.deps.ledger, RG, "incomplete", None).await;
+    // A second failed request with no stored release document exercises
+    // persistent MusicBrainz target-lookup failure handling on Wanted rows.
+    const RG_UNREAD: &str = "99999999-2222-4333-8444-555555555555";
+    seed_request(&rig.deps.ledger, RG_UNREAD, "failed", None).await;
+    let first = wanted_tick(NOW, &rig.deps).await;
+    assert_eq!(
+        first.enrolled, 2,
+        "partial album with missing tracks and missing album must both enrol"
+    );
+    let watch = rig.deps.watches.get(RG).await.unwrap().expect("enrolled");
+    assert_eq!(watch.kind, WatchKind::Partial);
+    assert_eq!(watch.state, WatchState::Watching);
+
+    // When due while track 2 is still missing:
+    // - the partial watch must stay Watching (never settled early as InLibrary)
+    // - the unread missing watch must record WatchOutcome::Error and increment
+    //   summary.errors without inflating check_count.
+    let due = watch.next_check_at as i64;
+    let checked = wanted_tick(due, &rig.deps).await;
+    assert_eq!(
+        checked.fulfilled, 0,
+        "still partial: must not settle as fulfilled"
+    );
+    assert_eq!(
+        checked.errors, 1,
+        "unread MB tracklist must count as an error"
+    );
+    let after_partial = rig.deps.watches.get(RG).await.unwrap().expect("watch kept");
+    assert_eq!(after_partial.state, WatchState::Watching);
+    let after_unread = rig
+        .deps
+        .watches
+        .get(RG_UNREAD)
+        .await
+        .unwrap()
+        .expect("unread watch kept");
+    assert_eq!(after_unread.state, WatchState::Watching);
+    assert_eq!(after_unread.last_outcome, Some(WatchOutcome::Error));
+    assert_eq!(
+        after_unread.check_count, 0,
+        "unread target must not inflate check_count"
+    );
+    assert_eq!(after_unread.next_check_at as i64, due + 86_400);
+
+    // Land the missing second track so zero audio tracks remain missing.
+    db.write("test.complete_partial_album", move |tx| {
+        tx.execute(
+            "INSERT INTO local_tracks (id, local_album_id, root_id, file_path, relative_path, \
+             path_hash, file_size_bytes, file_mtime_ns, stat_revision, title, title_folded, \
+             artist_name, album_title, album_title_folded, disc_number, track_number, \
+             duration_seconds, duration_measured, file_format, availability, ingest_source, \
+             imported_at, membership_source) \
+             VALUES ('trk-2', 'alb-partial', 'r1', '/music/02.flac', '02.flac', 'h2', 100, 1, \
+             's2', 'One Love', 'one love', 'Massive Attack', 'Partial Record', \
+             'partial record', 1, 2, 288.0, 1, 'flac', 'indexed', 'scan', 1, 'automatic')",
+            [],
+        )?;
+        tx.execute(
+            "INSERT INTO local_track_external_identities (local_track_id, provider, \
+             recording_mbid, release_mbid, release_track_mbid, decision_source, selected_at) \
+             VALUES ('trk-2', 'musicbrainz', 'eeeeeeee-0002-4333-8444-555555555555', ?1, \
+             'dddddddd-0002-4333-8444-555555555555', 'manual', 1)",
+            rusqlite::params![REL],
+        )?;
+        Ok(())
+    })
+    .await
+    .expect("missing track landed");
+
+    let next_due = after_partial.next_check_at as i64;
+    let settled = wanted_tick(next_due, &rig.deps).await;
+    assert_eq!(
+        settled.fulfilled, 1,
+        "complete album must settle partial watch"
+    );
+    let done = rig
+        .deps
+        .watches
+        .get(RG)
+        .await
+        .unwrap()
+        .expect("fulfilled watch");
+    assert_eq!(done.state, WatchState::Fulfilled);
+    assert_eq!(status_of(&rig.deps.ledger, RG).await, "imported");
+}
+
+/// Stopping a failed album task before the Wanted sweep runs must tombstone
+/// the request's watch generation so the sweep does not enrol a fresh watch,
+/// while a later explicit re-request bumps generation and enrols cleanly.
+#[tokio::test]
+async fn stop_task_tombstones_before_wanted_sweep() {
+    let db = AcquireDb::scratch().unwrap();
+    let rig = wanted(&db).await;
+    seed_task(&db, "t-stop-tombstone", "rg-stop", TaskStatus::Failed).await;
+    seed_request(
+        &rig.deps.ledger,
+        "rg-stop",
+        "failed",
+        Some("t-stop-tombstone"),
+    )
+    .await;
+
+    // User stops the failed task before any Wanted sweep has enrolled a watch.
+    let journal = Journal::new(db.clone(), quiet_ticks());
+    let task = journal
+        .read_task("t-stop-tombstone")
+        .await
+        .expect("reads task")
+        .expect("task present");
+    journal
+        .run("test.stop_task", move |store| {
+            store.stop_task(&task, NOW as f64)
+        })
+        .await
+        .expect("stop_task succeeds");
+
+    // The 15-minute Wanted sweep runs and must not enrol a watch.
+    let sweep = wanted_tick(NOW + 900, &rig.deps).await;
+    assert_eq!(
+        sweep.enrolled, 0,
+        "stopped task must tombstone request_history before Wanted sweep runs"
+    );
+    assert!(
+        rig.deps.watches.get("rg-stop").await.unwrap().is_none(),
+        "no watch should be created for a stopped request"
+    );
+
+    // A later explicit re-request bumps request_history.generation, so if it
+    // fails again it enrols cleanly.
+    assert!(
+        rig.deps
+            .ledger
+            .update_status(
+                RequestKind::Album,
+                "rg-stop",
+                RequestStatus::Failed,
+                None,
+                None
+            )
+            .await
+            .unwrap()
+    );
+    let reenrol = wanted_tick(NOW + 1_800, &rig.deps).await;
+    assert_eq!(
+        reenrol.enrolled, 1,
+        "explicit re-request after stop must enrol cleanly"
+    );
+
+    // Stopping a failed background upgrade task must NOT tombstone an
+    // incomplete user request watch for the same album.
+    rig.settings
+        .save_blocking(WantedWatcher {
+            enabled: true,
+            watch_partial_albums: true,
+            max_checks_per_sweep: 20,
+            auto_download_on_find: true,
+        })
+        .expect("watcher settings save");
+    seed_request(&rig.deps.ledger, "rg-upgrade-stop", "incomplete", None).await;
+    let upgrade_task = NewTask {
+        id: "t-upgrade-stop".to_owned(),
+        user_id: "user-1".to_owned(),
+        artist_name: "Massive Attack".to_owned(),
+        album_title: "rg-upgrade-stop".to_owned(),
+        release_group_mbid: "rg-upgrade-stop".to_owned(),
+        origin: "upgrade".to_owned(),
+        retry_count: 0,
+    };
+    journal
+        .run("test.seed_upgrade_task", move |store| {
+            store.insert_task(&upgrade_task, NOW as f64)
+        })
+        .await
+        .expect("upgrade task seeds");
+    behind(&db, "t-upgrade-stop", TaskStatus::Failed).await;
+    let upgrade_row = journal
+        .read_task("t-upgrade-stop")
+        .await
+        .expect("reads upgrade task")
+        .expect("upgrade task present");
+    journal
+        .run("test.stop_upgrade_task", move |store| {
+            store.stop_task(&upgrade_row, (NOW + 1_900) as f64)
+        })
+        .await
+        .expect("stop_task on upgrade succeeds");
+
+    let after_upgrade_stop = wanted_tick(NOW + 2_700, &rig.deps).await;
+    assert_eq!(
+        after_upgrade_stop.enrolled, 1,
+        "stopping a background upgrade task must not tombstone an incomplete user request"
+    );
+    assert!(
+        rig.deps
+            .watches
+            .get("rg-upgrade-stop")
+            .await
+            .unwrap()
+            .is_some(),
+        "incomplete user request watch must still enrol after stopping an upgrade task"
     );
 }

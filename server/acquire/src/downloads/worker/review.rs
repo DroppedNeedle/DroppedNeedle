@@ -340,6 +340,25 @@ impl DownloadWorker {
                 return Reviewed::Search;
             }
             Verdict::Nothing => return Reviewed::Search,
+            // A source failed to answer the initial look while another source
+            // returned only unsure copies: defer and look again before parking
+            // an incomplete list (or settling an upgrade as empty).
+            Verdict::Park if replaces.is_none() && failed > 0 => {
+                let now = self.now_unix_f64();
+                match next_look(task.created_at, now) {
+                    Some(at) => {
+                        tracing::info!(
+                            task_id = %task.id,
+                            failed,
+                            candidates = candidates.len(),
+                            wait_minutes = ((at - now) / 60.0).round(),
+                            "search review: a source did not answer the first look; looking again later"
+                        );
+                        return Reviewed::LookAgainAt(at);
+                    }
+                    None => ReviewOutcome::Park,
+                }
+            }
             // MusicBrainz did not answer for the tracklist, so no folder
             // could be judged: the album waits and is looked at again,
             // each wait longer, before it waits for a pick.
